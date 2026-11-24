@@ -24,7 +24,7 @@ use crate::agent::loop_::SessionChunkEvent;
 use crate::agent::session::session_handle::SessionHandle;
 use crate::agent::session::session_task::{SessionMessage, SessionTask};
 use crate::agent::session_state::{
-    SessionState, SessionStatus, SharedLatestSession, SharedSessionSnapshots,
+    PendingIntent, SessionState, SessionStatus, SharedLatestSession, SharedSessionSnapshots,
 };
 use crate::agent_config::AgentConfig;
 use crate::cancellation::CancelHandle;
@@ -58,6 +58,55 @@ pub enum SessionOpenOutcome {
     AlreadyActive,
     /// Session was on disk (Closed); we just resumed it into memory.
     ResumedFromDisk,
+}
+
+/// How a routed intent turn enters its execution session — the delivery half of
+/// the "what happens while a turn is running" rule, decided once from
+/// `TurnOrigin::policy()` and applied by [`SessionManager::send_routed_intent`]
+/// on every transport that routes a turn in.
+///
+/// The queue row travels inside the `Queue` arm because writing it is only
+/// correct as part of one operation with the handoff (see the ordering note on
+/// that method); a caller that could record it separately is a caller that will
+/// eventually record it after the send.
+pub enum RoutedIntent {
+    /// A person's own turn (ADR-044 §4.5): take effect now by aborting the turn
+    /// that was running when it arrived. Nothing is queued, so nothing is
+    /// shown as waiting.
+    Supersede,
+    /// A peer or service turn (ADR-099 §5.5.5): become the next turn, and let
+    /// the execution UI show it while the session is busy.
+    Queue(PendingIntent),
+    /// Become the next turn with nothing to show: the session is idle, or the
+    /// turn owes no Chat row that a queue line could point at.
+    NextTurn,
+}
+
+impl RoutedIntent {
+    /// Decide the arm from the two facts that exist about a routed turn — the
+    /// sender's declaration under the origin's ceiling, and whether the turn
+    /// owes its Chat a row a queue line can point at.
+    ///
+    /// A pure function for the same reason the desktop's composer button is one
+    /// (`composerButtonState`): the rule must be drivable from a test without a
+    /// running session, and two transports that each restate it drift.
+    ///
+    /// `row` is built only when the queue arm is taken. A preview computed for a
+    /// turn that interrupts its own session is work spent on a row nobody reads.
+    pub fn resolve(
+        origin: acowork_core::intent::TurnOrigin,
+        declared: Option<bool>,
+        owes_chat_row: bool,
+        row: impl FnOnce() -> PendingIntent,
+    ) -> Self {
+        if origin.policy().supersedes(declared) {
+            RoutedIntent::Supersede
+        } else if owes_chat_row {
+            RoutedIntent::Queue(row())
+        } else {
+            RoutedIntent::NextTurn
+        }
+    }
 }
 
 /// Configuration for SessionManager.
@@ -1660,14 +1709,16 @@ impl SessionManager {
             let session_override = session_state
                 .conversation()
                 .and_then(|c| c.context_window());
-            let caps = self.core.get_model_capabilities(m);
+            let caps = self.core.model_caps(m, initial_provider.as_deref());
             let resolved = crate::agent::session_config::resolve_effective_context_window(
                 session_override,
                 self.core.context_window_override,
                 self.core.manifest_context_window,
                 caps.as_ref(),
             );
-            let budget = self.core.context_trim_budget_with(Some(resolved), m);
+            let budget = self
+                .core
+                .context_trim_budget_with(Some(resolved), m, initial_provider.as_deref());
             session_state.history_mut().set_max_tokens(budget);
 
             // Reasoning-effort chain (ADR-110 adds layer 2), resolved by the
@@ -1684,7 +1735,7 @@ impl SessionManager {
             // This call site used to spell the chain out by hand with layer 2
             // missing; it now shares the one implementation the HTTP/MQTT
             // readers already use, so the three surfaces cannot drift.
-            let caps = self.core.get_model_capabilities(m);
+            let caps = self.core.model_caps(m, initial_provider.as_deref());
             let effort = crate::agent::session_config::llm_effects::
                 resolve_effective_reasoning_effort(
                     caps.as_ref(),
@@ -2142,9 +2193,100 @@ impl SessionManager {
         }
     }
 
+    /// One-step send (ADR-044 §4.5): hand `msg` to the session task **and**
+    /// abort the turn that was running when it arrived, as one operation.
+    ///
+    /// This is the delivery primitive behind `ChatMessage { interrupt: true }`
+    /// — the desktop composer's "send while a turn is running", which used to
+    /// be two user actions (park the draft locally, then press stop) and two
+    /// independent HTTP requests whose order the client could not guarantee.
+    ///
+    /// The ordering is the whole correctness argument, and it lives here
+    /// because this is the layer that owns both facts (`sessions` and
+    /// `cancel_handles`):
+    ///
+    /// 1. **Capture the generation first.** [`Self::cancel_handle`] returns a
+    ///    snapshot of the *current* `CancelHandle`. `SessionCore::
+    ///    begin_new_request` installs a fresh one at every `run_inner` entry,
+    ///    so a captured handle is retired — and cancelling it a no-op — once
+    ///    the turn it names has ended. That is what keeps the abort from
+    ///    landing on the turn this very message opens.
+    /// 2. **Hand off, and only then abort.** A full or closed channel means
+    ///    the human's words were dropped; aborting the running turn as well
+    ///    would lose both. On `Err` nothing is cancelled.
+    ///
+    /// An idle session is the ordinary no-op case: the captured generation is
+    /// already retired, the message is delivered, and the cancel costs nothing.
+    ///
+    /// Lock discipline (2026-08-20 incident): the caller holds the
+    /// session-manager mutex, and `CancelHandle::cancel` only takes the
+    /// generation's own `parking_lot` slot and wakes waiters — it never
+    /// re-enters this mutex, so holding it across the cancel is safe.
+    pub fn send_to_session_superseding(
+        &mut self,
+        session_id: &str,
+        msg: SessionMessage,
+    ) -> Result<()> {
+        let superseded = self.cancel_handle(session_id);
+        self.send_to_session(session_id, msg)?;
+        if let Some(handle) = superseded {
+            handle.cancel(crate::cancellation::CancellationReason::UserStop {
+                source: crate::cancellation::StopSource::ChatPanel {
+                    agent_id: self.agent_id().to_string(),
+                    session_id: session_id.to_string(),
+                },
+                reason: "superseded_by_user_message".to_string(),
+            });
+            tracing::info!(
+                session_id = %session_id,
+                "ADR-044 §4.5: one-step send — running turn superseded by the user's message"
+            );
+        }
+        Ok(())
+    }
+
+    /// Deliver a **routed** intent turn: the two delivery semantics an inbound
+    /// turn can have, chosen by the caller from the origin policy
+    /// (`TurnOrigin::policy().supersede`) and never re-derived per transport.
+    ///
+    /// Both transports that route a turn into an execution session — the Chat
+    /// Router's `deliver_turn` and the deterministic `deliver_intent_turn` —
+    /// go through here, because the sequencing rules are identical and two
+    /// copies of them drift:
+    ///
+    /// * [`RoutedIntent::Queue`] records the pending row **before** the handoff
+    ///   (ADR-099 §5.5.5). Recording after raced an idle session that woke,
+    ///   started its turn and ran its empty dequeue removal first, leaving the
+    ///   row pushed right after stuck in the queue forever.
+    /// * [`RoutedIntent::Supersede`] hands the message over **before** aborting
+    ///   the running turn (ADR-044 §4.5), so the human's words are never the
+    ///   casualty of a full or closed channel. It writes no queue row: a turn
+    ///   that takes effect immediately is not waiting.
+    pub fn send_routed_intent(
+        &mut self,
+        session_id: &str,
+        msg: SessionMessage,
+        delivery: RoutedIntent,
+    ) -> Result<()> {
+        match delivery {
+            RoutedIntent::Supersede => self.send_to_session_superseding(session_id, msg),
+            RoutedIntent::Queue(intent) => {
+                self.record_pending_intent(session_id, intent);
+                self.send_to_session(session_id, msg)
+            }
+            RoutedIntent::NextTurn => self.send_to_session(session_id, msg),
+        }
+    }
+
     /// Record a routed intent in the target session's pending queue so the
     /// execution UI can show it while the session is still busy (ADR-099,
     /// design 27 §5.5.5).
+    ///
+    /// Private on purpose: the only caller is [`Self::send_routed_intent`],
+    /// which owns the record-before-handoff ordering. A public entry here
+    /// would let a transport write the row after the send — the race that
+    /// left rows stuck in the queue forever — so the invariant is enforced by
+    /// the module boundary, not by a comment.
     ///
     /// Only meaningful for a session that is already running a turn: an idle
     /// session dequeues the intent immediately and the message appears in its
@@ -2152,7 +2294,7 @@ impl SessionManager {
     /// persistent conversation (ephemeral) simply has nowhere to record.
     /// Pushes one state change so the projection is live without waiting for
     /// the next turn boundary.
-    pub fn record_pending_intent(
+    fn record_pending_intent(
         &self,
         session_id: &str,
         intent: crate::agent::session_state::PendingIntent,
@@ -2977,7 +3119,7 @@ impl SessionManager {
     /// Updates the shared AgentCore's `global_provider_list`, version, and
     /// `provider_key_vault`. No per-session broadcast is needed — sessions
     /// query the shared cache on demand via
-    /// [`AgentCore::get_provider`] / [`AgentCore::get_model_capabilities`].
+    /// [`AgentCore::get_provider`] / [`AgentCore::model_caps`].
     pub fn update_global_provider_list(
         &mut self,
         provider_list: Vec<acowork_core::protocol::ProviderListItem>,
@@ -3015,15 +3157,15 @@ impl SessionManager {
             .map(|r| (r.provider_id.clone(), r.model_id.clone()))
             .collect();
 
-        // Replace the shared global provider list (live read-view for sessions).
-        {
-            let mut list = self.core.global_provider_list.write().unwrap();
-            *list = provider_list;
-        }
+        // Replace the shared global provider list (live read-view for sessions)
+        // AND rebuild the derived capability index in the same step — the two
+        // are one write, so no session can observe a list whose capabilities
+        // are still indexed from the previous provider set.
+        self.core.set_provider_list(provider_list);
 
         // Notify all active sessions so they emit an updated state to the frontend.
         // The shared global_provider_list on AgentCore is already updated above,
-        // so sessions can query it on demand via get_model_capabilities.
+        // so sessions can query it on demand via `model_caps`.
         let session_count = self.broadcast(SessionMessage::ProviderListUpdated).len();
         tracing::debug!(
             session_count = %session_count,
@@ -3083,7 +3225,7 @@ impl SessionManager {
             //   2. caps.default_reasoning_effort
             //   3. supports_reasoning -> Auto
             //   4. None (model doesn't support reasoning)
-            let caps = self.core.get_model_capabilities(&model);
+            let caps = self.core.model_caps(&model, provider.as_deref());
             // ADR-061 §13.4: reject model switches to models whose effective
             // input budget cannot run the 8-level compression loop.
             if let Some(caps) = caps.as_ref()
@@ -3763,7 +3905,10 @@ impl SessionManager {
         self.current_model_and_provider()
     }
 
-    /// First provider in the global inventory that exposes `model`.
+    /// The provider the capability index resolves `model` to.
+    ///
+    /// Asked of the index rather than re-derived from `serving_providers`, so
+    /// the provider seeded here is the same row `model_caps` will answer from.
     ///
     /// Used only when `agent_config.json` sets `default_model` without a
     /// `default_provider` (hand-edited config, or a provider that was renamed
@@ -3772,10 +3917,7 @@ impl SessionManager {
     /// same shape the pre-ADR-110 fallback can produce, and the model menu
     /// still shows the model so the user can re-pick.
     fn provider_serving_model(&self, model: &str) -> Option<String> {
-        let list = self.core.global_provider_list.read().ok()?;
-        list.iter()
-            .find(|p| p.models.iter().any(|m| m.id == model))
-            .map(|p| p.id.clone())
+        self.core.resolved_provider(model, None)
     }
 
     /// Resolve the account_id the next newly-created session should inherit.
@@ -5626,10 +5768,8 @@ mod tests {
 
         // A configured inventory so the provider auto-resolution path can be
         // exercised (default_provider unset ⇒ first provider serving the id).
-        core.global_provider_list
-            .write()
-            .unwrap()
-            .push(acowork_core::protocol::ProviderListItem {
+        let mut providers = core.global_provider_list.read().unwrap().clone();
+        providers.push(acowork_core::protocol::ProviderListItem {
                 id: "inventory-provider".to_string(),
                 base_url: String::new(),
                 protocol_type: acowork_core::protocol::ProtocolType::OpenAI,
@@ -5660,6 +5800,7 @@ mod tests {
                 compact_model: None,
                 custom: false,
             });
+        core.set_provider_list(providers);
 
         let mut manager = SessionManager::new(core.clone(), SessionManagerConfig::default());
         // `create_frontend_session` resolves the workspace context through the
@@ -7306,5 +7447,377 @@ mod tests {
             "an empty policy must persist as None (inherit the agent layer)"
         );
         assert!(!manager.set_session_tool_policy("no-such-session", None));
+    }
+
+    // ── One-step send: `send_to_session_superseding` ─────────────────────
+    //
+    // ADR-044 §4.5. "Send while a turn is running" used to be two requests
+    // (POST /messages, then POST /stop) whose order the client could not
+    // guarantee. It is one delivery primitive now, and the ordering IS the
+    // feature: capture the running generation → hand the message over →
+    // abort, and only if the handoff succeeded.
+    //
+    // These drive the real method against a real SessionManager (the same
+    // hand-injected `SessionHandle` pattern as the debug-mode test above), so
+    // they fail if the ordering breaks — not merely if the cancel primitive
+    // changes.
+
+    /// A bare manager holding one injected session task: a real mpsc inbox of
+    /// `capacity`, plus a registered cancel-generation slot the test controls.
+    fn manager_with_one_session(
+        capacity: usize,
+    ) -> (
+        SessionManager,
+        tokio::sync::mpsc::Receiver<SessionMessage>,
+        Arc<parking_lot::Mutex<CancelHandle>>,
+        String,
+    ) {
+        use crate::agent::session::session_handle::SessionHandle;
+        use crate::agent::session_state::{SessionRuntimeSnapshot, SessionStatus};
+
+        let manifest = acowork_core::AgentManifest::from_toml(
+            r#"
+            agent_id = "com.test.supersede"
+            version = "1.0.0"
+            name = "Test one-step send"
+            description = "Pin send_to_session_superseding ordering"
+            author = "test"
+            runtime_version = "0.1.0"
+
+            [llm]
+            provider = "mock"
+            model = "test-model"
+            "#,
+        )
+        .unwrap();
+        let provider = Arc::new(acowork_core::providers::mock::MockProvider::single_text(
+            "test",
+        ));
+        let core = Arc::new(AgentCore::new(
+            crate::config::RuntimeConfig::default(),
+            manifest,
+            provider,
+            Vec::<crate::agent::agent_core::BuiltinToolEntry>::new(),
+        ));
+        let mut manager = SessionManager::new(core, SessionManagerConfig::default());
+
+        let sid = "s-supersede".to_string();
+        let (inbound_tx, inbound_rx) = tokio::sync::mpsc::channel::<SessionMessage>(capacity);
+        let (agent_inbound_tx, _agent_inbound_rx) =
+            tokio::sync::mpsc::channel::<crate::agent::inbound::InboundMessage>(1);
+        let (_status_tx, status_rx) = tokio::sync::watch::channel(SessionStatus::Idle);
+        manager.sessions.insert(
+            sid.clone(),
+            SessionHandle {
+                session_id: sid.clone(),
+                inbound_tx,
+                agent_inbound_tx,
+                join_handle: tokio::spawn(async {}),
+                status_rx,
+                last_active_at: std::sync::Mutex::new(std::time::Instant::now()),
+                pending_debug_handles: Arc::new(tokio::sync::Mutex::new(None)),
+                snapshot: Arc::new(std::sync::RwLock::new(SessionRuntimeSnapshot {
+                    session_id: sid.clone(),
+                    status: r#""idle""#.to_string(),
+                    model: None,
+                    provider: None,
+                    account_id: None,
+                    ratio: None,
+                    todos_json: None,
+                    context_usage: None,
+                })),
+                workspace_id: Arc::new(std::sync::RwLock::new("__agent_home__".to_string())),
+                current_work_dir: Arc::new(std::sync::RwLock::new(None)),
+                conversation: None,
+            },
+        );
+
+        // The generation the running turn owns. `create_session` registers the
+        // task's own slot; here the test owns it so it can also swap it, which
+        // is what `SessionCore::begin_new_request` does at every turn entry.
+        let slot = Arc::new(parking_lot::Mutex::new(CancelHandle::new()));
+        manager.cancel_handles.insert(sid.clone(), Arc::clone(&slot));
+
+        (manager, inbound_rx, slot, sid)
+    }
+
+    /// The payload the execution surface actually posts.
+    fn one_step_chat_message(text: &str) -> SessionMessage {
+        let message_id = format!("m-{text}");
+        SessionMessage::ChatMessage {
+            content: text.to_string(),
+            message_id: message_id.clone(),
+            chat_trigger_row_id: String::new(),
+            active_skill: None,
+            attached_items: None,
+            content_parts: None,
+            surface: crate::agent::intent_turn::TurnSurface::new(
+                String::new(),
+                &message_id,
+                "nicholas",
+                Some(true),
+            ),
+            speaker: None,
+        }
+    }
+
+    /// The feature: the message reaches the session inbox AND the turn that
+    /// was running when it arrived is aborted, in one call.
+    #[tokio::test]
+    async fn superseding_send_delivers_the_message_and_aborts_the_running_turn() {
+        let (mut manager, mut inbox, slot, sid) = manager_with_one_session(4);
+        let running = slot.lock().clone();
+
+        manager
+            .send_to_session_superseding(&sid, one_step_chat_message("now"))
+            .expect("handoff must succeed");
+
+        match inbox.try_recv().expect("message must be in the inbox") {
+            SessionMessage::ChatMessage { content, .. } => assert_eq!(content, "now"),
+            other => panic!("expected ChatMessage, got {other:?}"),
+        }
+        assert!(running.is_cancelled(), "the running turn must be aborted");
+        match running.reason() {
+            Some(crate::cancellation::CancellationReason::UserStop { reason, .. }) => {
+                assert_eq!(reason, "superseded_by_user_message");
+            }
+            other => panic!("expected a user stop, got {other:?}"),
+        }
+    }
+
+    /// The invariant that keeps a one-step send from losing both facts: a
+    /// dropped message must NOT take the running turn down with it.
+    #[tokio::test]
+    async fn superseding_send_never_aborts_when_the_handoff_fails() {
+        let (mut manager, mut inbox, slot, sid) = manager_with_one_session(1);
+        let running = slot.lock().clone();
+        // Fill the inbox so the next handoff hits backpressure.
+        manager
+            .send_to_session(&sid, one_step_chat_message("first"))
+            .expect("first handoff fills the capacity-1 channel");
+
+        let err = manager
+            .send_to_session_superseding(&sid, one_step_chat_message("dropped"))
+            .expect_err("a full channel must refuse the message");
+        assert!(err.to_string().contains("full"), "{err}");
+
+        assert!(
+            !running.is_cancelled(),
+            "a message nobody received must not abort the running turn"
+        );
+        assert!(running.reason().is_none());
+        // The refused message is not in the inbox either — no partial delivery.
+        match inbox.try_recv().expect("the first message is still queued") {
+            SessionMessage::ChatMessage { content, .. } => assert_eq!(content, "first"),
+            other => panic!("expected ChatMessage, got {other:?}"),
+        }
+        assert!(inbox.try_recv().is_err(), "the dropped message must not appear");
+    }
+
+    /// The capture reads the slot **through** the Arc at call time, so it aims
+    /// at the generation that is current when the message arrives — never a
+    /// stale clone held from an earlier turn (ADR-044 §4.5).
+    ///
+    /// Here the turn the human first saw has already ended and another one
+    /// started before the message lands: that newer turn is the one running
+    /// when the message arrives, so it is the one the send supersedes.
+    ///
+    /// The companion property — the abort can never land on the turn this
+    /// message itself opens — follows from the capture preceding the handoff
+    /// inside the method, plus `SessionCore::begin_new_request` swapping the
+    /// slot at every turn entry (pinned by the cancellation integration tests:
+    /// a retired generation is inert once the slot moves on).
+    #[tokio::test]
+    async fn superseding_send_captures_the_generation_current_at_call_time() {
+        let (mut manager, mut inbox, slot, sid) = manager_with_one_session(4);
+        let retired = slot.lock().clone();
+        // The turn running when the message arrives.
+        let current = CancelHandle::new();
+        *slot.lock() = current.clone();
+
+        manager
+            .send_to_session_superseding(&sid, one_step_chat_message("now"))
+            .expect("handoff must succeed");
+
+        assert!(inbox.try_recv().is_ok(), "message must be delivered");
+        assert!(
+            current.is_cancelled(),
+            "the generation current at arrival is the one superseded"
+        );
+        assert!(
+            !retired.is_cancelled(),
+            "an already-retired generation must not be touched"
+        );
+    }
+
+    /// An evicted / never-registered session has no generation to abort; the
+    /// delivery itself is still attempted and reports its own error.
+    /// The waiting-queue defect (2026-11-24): a Chat message typed into the
+    /// execution card's reply box parked in the pending queue while the same
+    /// words in the execution composer aborted the turn. `RoutedIntent::resolve`
+    /// is where the two transports stop disagreeing, so the whole matrix is
+    /// pinned here — no running session needed, because the decision is pure.
+    #[test]
+    fn a_routed_turn_interrupts_only_for_a_person_under_the_ceiling() {
+        use acowork_core::intent::TurnOrigin;
+        let row = || crate::agent::session_state::PendingIntent {
+            message_id: "m-1".into(),
+            from: "user:u-1".into(),
+            preview: "p".into(),
+            from_chat: true,
+        };
+        // A human Chat turn: interrupt by default, park on request.
+        assert!(matches!(
+            RoutedIntent::resolve(TurnOrigin::Chat, None, true, row),
+            RoutedIntent::Supersede
+        ));
+        assert!(matches!(
+            RoutedIntent::resolve(TurnOrigin::Chat, Some(true), true, row),
+            RoutedIntent::Supersede
+        ));
+        assert!(matches!(
+            RoutedIntent::resolve(TurnOrigin::Chat, Some(false), true, row),
+            RoutedIntent::Queue(_)
+        ));
+        // A peer or a PM wake-up: the declaration cannot buy the abort, and the
+        // queue row is what the execution UI shows instead.
+        for origin in [
+            TurnOrigin::AgentRequest,
+            TurnOrigin::AgentResponse,
+            TurnOrigin::PmTask,
+        ] {
+            assert!(matches!(
+                RoutedIntent::resolve(origin, Some(true), true, row),
+                RoutedIntent::Queue(_)
+            ));
+            assert!(matches!(
+                RoutedIntent::resolve(origin, None, true, row),
+                RoutedIntent::Queue(_)
+            ));
+            // Nothing to point a waiting line at → plain next turn, no row.
+            assert!(matches!(
+                RoutedIntent::resolve(origin, Some(true), false, row),
+                RoutedIntent::NextTurn
+            ));
+        }
+    }
+
+    #[tokio::test]
+    async fn superseding_send_without_a_registered_generation_still_delivers() {
+        let (mut manager, mut inbox, _slot, sid) = manager_with_one_session(4);
+        manager.cancel_handles.remove(&sid);
+
+        manager
+            .send_to_session_superseding(&sid, one_step_chat_message("now"))
+            .expect("no cancel slot is the ordinary no-op case, not an error");
+
+        assert!(inbox.try_recv().is_ok(), "message must be delivered");
+    }
+
+    // ── `send_routed_intent`: the composition, not just the resolver ──────
+    //
+    // `RoutedIntent::resolve` is pinned above as a pure function. These drive
+    // the real method, because the reason it exists is the ORDER of its two
+    // effects, and a resolver test cannot see that.
+
+    /// Give the injected session a real conversation and a busy status, so a
+    /// queue row has somewhere to land (`record_pending_intent` is a no-op on
+    /// an idle session or one without a conversation). Returns the conversation
+    /// to read the queue back, and the TempDir to keep the JSONL alive.
+    fn busy_session_with_conversation(
+        manager: &mut SessionManager,
+        sid: &str,
+    ) -> (
+        Arc<crate::conversation::ConversationSession>,
+        tempfile::TempDir,
+    ) {
+        let dir = tempfile::tempdir().expect("temp work dir");
+        let (conv, _meta_rx, _state_rx) = crate::conversation::ConversationSession::new(
+            dir.path(),
+            sid,
+            crate::conversation::SessionConfig {
+                agent_id: "com.test.supersede".to_string(),
+                workspace_id: None,
+                model: Some("test-model".to_string()),
+                provider: Some("mock".to_string()),
+            },
+            8,
+            SessionManager::new_committed_lines(),
+        )
+        .expect("conversation on disk");
+        let conv = Arc::new(conv);
+        let handle = manager.sessions.get_mut(sid).expect("the injected session");
+        handle.conversation = Some(Arc::clone(&conv));
+        // A watch receiver keeps its last value after the sender drops, so the
+        // busy status survives without holding the sender.
+        let (_busy_tx, busy_rx) = tokio::sync::watch::channel(SessionStatus::Thinking);
+        handle.status_rx = busy_rx;
+        (conv, dir)
+    }
+
+    fn routed_row(message_id: &str) -> crate::agent::session_state::PendingIntent {
+        crate::agent::session_state::PendingIntent {
+            message_id: message_id.to_string(),
+            from: "user:nicholas".to_string(),
+            preview: "waiting".to_string(),
+            from_chat: true,
+        }
+    }
+
+    /// The queue row is recorded **before** the handoff, and unconditionally:
+    /// a refused message still leaves the row. This is what fails if the arm
+    /// is refactored to `send_to_session(..)?; record_pending_intent(..)` —
+    /// the early return skips the record, and the idle-session race the
+    /// ordering exists for (dequeue removal running before the row is pushed)
+    /// comes back. A full channel is the deterministic way to refuse a handoff.
+    #[tokio::test]
+    async fn routed_queue_records_the_row_even_when_the_handoff_is_refused() {
+        let (mut manager, mut inbox, _slot, sid) = manager_with_one_session(1);
+        let (conv, _dir) = busy_session_with_conversation(&mut manager, &sid);
+        manager
+            .send_to_session(&sid, one_step_chat_message("first"))
+            .expect("first handoff fills the capacity-1 channel");
+
+        let err = manager
+            .send_routed_intent(
+                &sid,
+                one_step_chat_message("queued"),
+                RoutedIntent::Queue(routed_row("m-queued")),
+            )
+            .expect_err("a full channel must refuse the message");
+        assert!(err.to_string().contains("full"), "{err}");
+
+        let queue = conv.pending_intents();
+        assert_eq!(queue.len(), 1, "the row is recorded before the handoff");
+        assert_eq!(queue[0].message_id, "m-queued");
+        // The refused message itself is not in the inbox — no partial delivery.
+        assert!(inbox.try_recv().is_ok(), "the first message is still queued");
+        assert!(inbox.try_recv().is_err(), "the refused message must not appear");
+    }
+
+    /// A turn that takes effect immediately is not waiting: the Supersede arm
+    /// writes no queue row even though the session is busy and the turn owes
+    /// its Chat a row. This is the user-visible half of the waiting-queue
+    /// defect — the pending box must stay empty for a person's own message.
+    #[tokio::test]
+    async fn routed_supersede_writes_no_queue_row_and_aborts_the_running_turn() {
+        let (mut manager, mut inbox, slot, sid) = manager_with_one_session(4);
+        let (conv, _dir) = busy_session_with_conversation(&mut manager, &sid);
+        let running = slot.lock().clone();
+
+        manager
+            .send_routed_intent(
+                &sid,
+                one_step_chat_message("now"),
+                RoutedIntent::Supersede,
+            )
+            .expect("handoff must succeed");
+
+        assert!(
+            conv.pending_intents().is_empty(),
+            "a turn that starts immediately was never waiting"
+        );
+        assert!(running.is_cancelled(), "the running turn is superseded");
+        assert!(inbox.try_recv().is_ok(), "the message must be delivered");
     }
 }

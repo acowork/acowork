@@ -1,5 +1,5 @@
 /**
- * Save As target picker for a hosted app's save (ADR-118 §6.4).
+ * Save As target picker for a hosted app's save (ADR-121 §6.4).
  *
  * The app hands bytes to the host; the host is the only side that can reach the
  * workspace, so the user picks where the file goes here — workspace, directory,

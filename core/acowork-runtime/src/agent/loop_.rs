@@ -295,6 +295,10 @@ pub enum ChunkEvent {
         /// `persist_and_emit_tool_results` it's a fresh seq that fits
         /// between the assistant that owned them and the next round.
         seq: u64,
+        /// The row's persisted metadata (e.g. a tool_result's `produced`
+        /// deliverable facts), carried live so the frontend's projection equals
+        /// the JSONL-restored one. `None` for records without metadata.
+        metadata: Option<serde_json::Value>,
     },
     /// ADR-043: config fields changed (title, model, provider, workspace,
     /// reasoning_effort, temperature). Published Retained to sessions/{sid}/config.
@@ -463,7 +467,6 @@ pub struct AgentLoop {
     /// Per-turn read_image budget shared by parallel tool calls.
     pub(crate) image_read_budget:
         Arc<std::sync::Mutex<acowork_core::tools::traits::ImageReadBudget>>,
-
     /// ADR-032 C4b: Compression action receiver.
     ///
     /// Set by the creator (SessionTask / Gateway wiring) to enable
@@ -780,6 +783,9 @@ impl AgentLoop {
                 .conversation
                 .as_ref()
                 .and_then(|c| c.initiator()),
+            // Pre-extraction happens before the turn's loop starts, so there is
+            // no turn to attribute a produced file to.
+            produced_files: None,
         };
         match tool.execute_with_context(params, &ctx).await {
             Ok(result) if result.ok => Ok(result.content),
@@ -790,9 +796,29 @@ impl AgentLoop {
         }
     }
 
-    /// Look up model capabilities by exact model name (delegates to AgentCore).
-    pub(crate) fn get_model_capabilities(&self, model_name: &str) -> Option<ModelCapabilitiesInfo> {
-        self.core.get_model_capabilities(model_name)
+    /// The provider this session's model is configured under, if known.
+    ///
+    /// Paired with [`Self::model_caps`] so every capability lookup names its
+    /// provider: the same model id can be served by several providers with
+    /// different capabilities (a hand-configured custom provider next to an
+    /// aggregator), and the id alone does not say which one this session uses.
+    pub(crate) fn current_provider(&self) -> Option<&str> {
+        self.session.provider.as_deref()
+    }
+
+    /// Model capabilities for this session's model, provider-scoped.
+    ///
+    /// The ONE capability lookup for the loop. Use
+    /// [`AgentCore::model_caps`] directly when the model belongs to a provider
+    /// other than this session's (a compact candidate, a fallback target).
+    pub(crate) fn model_caps(&self, model_name: &str) -> Option<ModelCapabilitiesInfo> {
+        self.core.model_caps(model_name, self.current_provider())
+    }
+
+    /// Output-token cap for this session's model, provider-scoped.
+    pub(crate) fn max_output_tokens_limit(&self, model_name: &str) -> u64 {
+        self.core
+            .max_output_tokens_limit(model_name, self.current_provider())
     }
 
     /// Resolve the current model name for capability lookups.
@@ -1522,7 +1548,11 @@ impl AgentLoop {
                                     } else {
                                         Some(title_provider_id.clone())
                                     };
-                                    let caps = core_clone.get_model_capabilities(&compact_model);
+                                    // The title call runs against `provider_id`
+                                    // above — the session's own provider unless the
+                                    // title provider was resolved separately.
+                                    let caps = core_clone
+                                        .model_caps(&compact_model, provider_id.as_deref());
                                     conv.accumulate_llm_usage(
                                         &usage,
                                         &crate::conversation::ModelUsageAttribution {
@@ -2475,7 +2505,7 @@ impl AgentLoop {
             .debug_observer
             .on_phase_enter(crate::debug::protocol::DebugPhase::ToolExecution)
             .await;
-        let (tagged_results, interrupt) = self
+        let (mut tagged_results, interrupt) = self
             .dispatch_and_merge_tools(calls_to_execute, &deduped_calls, &blocked_info)
             .await;
 
@@ -2484,9 +2514,16 @@ impl AgentLoop {
         let transient_flags: Vec<bool> = tagged_results.iter().map(|out| out.is_transient).collect();
         let mut image_parts = Vec::new();
         let mut image_labels = Vec::new();
-        for (tc, output) in deduped_calls.iter().zip(tagged_results.iter()) {
+        for (tc, output) in deduped_calls.iter().zip(tagged_results.iter_mut()) {
             tool_contents.push(output.content.clone());
             if !output.parts.is_empty() {
+                // Persist the bytes and attach them to THIS call's produced list.
+                // Deliberately before the label/parts merge below and independent
+                // of it: whether the model gets to *see* the image (capability,
+                // budget) and whether the human gets to *open* it are two questions.
+                let artifacts =
+                    self.absorb_image_parts(tc, &output.parts, output.image_path.as_deref());
+                output.produced.extend(artifacts);
                 let label = output.image_path.as_deref().map(|path| {
                     let escaped = path.replace('&', "&amp;").replace('"', "&quot;").replace('<', "&lt;").replace('>', "&gt;");
                     format!("<tool_image tool=\"{}\" path=\"{}\"/>", tc.function.name, escaped)
@@ -2496,7 +2533,11 @@ impl AgentLoop {
             }
         }
         // ── ⑧ Persist + emit + append + pre-trim tool results ──
-        self.persist_and_emit_tool_results(&deduped_calls, &tool_contents);
+        // Each call's produced files ride on its own tool_result metadata; the
+        // frontend derives the deliverables banner from them (no turn-end row).
+        // The outputs are the single source of truth for both content and
+        // produced facts — no parallel slice to keep index-aligned.
+        self.persist_and_emit_tool_results(&deduped_calls, &tagged_results);
         // Single 90% projected-input line, enforced again before appending
         // tool results (the tool-loop's next LLM call is guarded pre-request,
         // but compacting here keeps the results from ever landing in history
@@ -2909,6 +2950,85 @@ mod tests {
             "only the human's turn is replayable: {replayable:?}"
         );
         assert!(!replayable[0].content.contains("<tool_image"));
+    }
+
+    /// A Stop must leave the interrupted reply in the transcript ONCE.
+    ///
+    /// Every path that reaches `handle_stopped` has already flushed the open
+    /// streaming line to JSONL (mid-stream in `loop_llm`'s control arms, at
+    /// `Finished`/`Error`, and at a tool boundary in `prepare_tool_calls`), so
+    /// appending `content` there wrote a second identical assistant record —
+    /// two identical bubbles in the chat (2026-11-24 incident, transcript
+    /// 20261124_160815_df5044 lines 613/614, right before the inserted user
+    /// message).
+    #[tokio::test]
+    async fn handle_stopped_persists_the_interrupted_reply_once() {
+        use std::sync::atomic::AtomicUsize;
+        use tempfile::tempdir;
+
+        let dir = tempdir().unwrap();
+        let work_dir = dir.path();
+        let session_id = "test-stop-persists-once";
+        let config = crate::conversation::SessionConfig {
+            agent_id: "com.test.loop".to_string(),
+            workspace_id: None,
+            model: None,
+            provider: None,
+        };
+        let (conversation, _config_rx, _state_rx) = ConversationSession::new(
+            work_dir,
+            session_id,
+            config,
+            0,
+            Arc::new(AtomicUsize::new(0)),
+        )
+        .unwrap();
+        let conversation = Arc::new(conversation);
+        let (mut agent_loop, _) = AgentLoop::new(
+            RuntimeConfig::default(),
+            test_manifest(),
+            Arc::new(MockProvider::single_text("ok")),
+            entries(vec![]),
+            test_budget(),
+            None,
+            Some(conversation.clone()),
+        );
+
+        // The shape a Stop actually leaves behind: the loop's Stop arm flushed
+        // the open assistant line into JSONL before returning the stopped
+        // response that `handle_stopped` is then handed.
+        agent_loop
+            .session_core
+            .flush_and_new_streaming_line("assistant", Some(&conversation));
+        agent_loop
+            .session_core
+            .append_streaming_delta("assistant", "half a sentence");
+        agent_loop
+            .session_core
+            .flush_streaming_line(Some(&conversation));
+
+        agent_loop.handle_stopped("half a sentence").await;
+        conversation.flush_pending().await.expect("flush should succeed");
+
+        let content = std::fs::read_to_string(
+            work_dir
+                .join("conversations")
+                .join(format!("{session_id}.jsonl")),
+        )
+        .unwrap();
+        let replies: Vec<crate::conversation::ConversationEntry> = content
+            .lines()
+            .map(|line| {
+                serde_json::from_str::<crate::conversation::ConversationEntry>(line).unwrap()
+            })
+            .filter(|entry| entry.role == "assistant")
+            .collect();
+        assert_eq!(
+            replies.len(),
+            1,
+            "the interrupted reply must land once, not twice: {replies:?}"
+        );
+        assert_eq!(replies[0].content, "half a sentence");
     }
 
     fn test_manifest() -> acowork_core::AgentManifest {
@@ -3720,6 +3840,7 @@ mod tests {
                     chat_attachment_ids: Vec::new(),
                     chat_row_id: String::new(),
                     aware_users: Vec::new(),
+                    interrupt: None,
                 },
             )))
             .unwrap();

@@ -93,7 +93,7 @@ pub struct CreateFileBody {
 /// workspace_id are in the querystring).
 ///
 /// `contentBase64` carries binary bytes instead of `content` as text — the
-/// write-back path of a hosted app's visual canvas (ADR-118): WordCraft
+/// write-back path of a hosted app's visual canvas (ADR-121): WordCraft
 /// hands back a `.docx` byte array, not a string. When both fields are
 /// present `contentBase64` wins.
 #[derive(Debug, Clone, Deserialize, Default)]

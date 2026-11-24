@@ -1,5 +1,5 @@
 /**
- * Chat-side handle for a visual workspace file (ADR-118). The live canvas
+ * Chat-side handle for a visual workspace file (ADR-121). The live canvas
  * lives in the editor pane; this card is a filename + optional thumbnail
  * so the transcript can reopen it without embedding an iframe in the
  * windowed row list.

@@ -353,7 +353,6 @@
     "address": {
       "label": "这条消息投给哪个任务？",
       "subject": "{{name}} — 投给哪个任务？",
-      "pick": "投给哪个任务",
       "composerHint": "输入消息...（@ 可选择投给哪个任务）",
       "noPreference": "不指定 — 由 agent 决定",
       "empty": "这里还没有可继续的任务",
@@ -410,7 +409,6 @@
     "retry": "重试",
     "taskList": "待办 ({{completed}}/{{total}})",
     "currentTask": "当前任务：{{current}}",
-    "messageQueue": "消息队列 ({{count}})",
     "pendingQueue": "等待处理 ({{count}})",
     "pendingFromChat": "来自对话",
     "pendingNoPreview": "（无预览）",
@@ -423,8 +421,7 @@
     "sendFailedNotConnected": "发送失败:Agent 可能尚未连接,请稍候重试",
     "modelSwitchFailed": "切换模型失败:{{model}}",
     "reasoningEffortFailed": "推理强度设置失败",
-    "addToQueue": "加入队列",
-    "sendQueuedAndStop": "发送队列 & 停止",
+    "sendAndInterrupt": "发送并打断当前回答",
     "stop": "停止",
     "copy": "复制",
     "resend": "重新发送",
@@ -435,7 +432,7 @@
     "inputParamsConnecting": "输入参数... (Connecting to agent...)",
     "inputParamsReconnecting": "输入参数...（正在重新连接...）",
     "inputParamsStale": "输入参数...（连接状态异常，正在恢复...）",
-    "inputParamsQueueing": "输入参数...（加入队列，等下一轮）",
+    "inputParamsInterrupt": "输入参数...（发送将打断当前回答）",
     "selectModel": "选择模型",
     "readOnlySession": "该会话已共享，你只有只读权限",
     "readOnlySessionPlaceholder": "只读会话：由其他账号共享",
@@ -452,7 +449,7 @@
     "inputMessageConnecting": "输入消息...（正在连接 Agent...）",
     "inputMessageReconnecting": "输入消息...（正在重新连接...）",
     "inputMessageStale": "输入消息...（连接状态异常，正在恢复...）",
-    "inputMessageQueueing": "输入消息...（加入队列，等下一轮）",
+    "inputMessageInterrupt": "输入消息...（发送将打断当前回答）",
     "inputGatewayDisconnected": "Gateway 未连接",
     "connectionBanner": {
       "connecting": "正在连接 Agent",
@@ -652,12 +649,12 @@
     "nodeDeleted": "已从本网关移除该节点"
   },
   "agentHub": {
-    "dialogTitle": "Agent 库",
-    "tabLibrary": "Agent 库",
+    "dialogTitle": "Agent Hub",
+    "tabLibrary": "Agent Hub",
     "tabLocal": "本地",
     "searchPlaceholder": "搜索 Agent…",
     "retry": "重试",
-    "catalogEmpty": "Agent 库暂无内容",
+    "catalogEmpty": "Agent Hub 暂无内容",
     "noResults": "没有匹配的 Agent",
     "clearSearch": "清除搜索",
     "install": "安装",
@@ -1331,7 +1328,7 @@
     },
     "showSource": "显示源码",
     "previewDisabled": "当前文件不支持预览",
-    "previewLoading": "正在加载预览...",
+    "previewLoading": "页面加载中",
     "previewDoubleClickHint": "双击切换到编辑器",
     "previewLoadFailed": "预览加载失败",
     "previewRetry": "重试",
@@ -1400,6 +1397,12 @@
     "loadingUrl": "正在加载页面...",
     "urlLoadError": "此页面无法加载",
     "openInBrowser": "在浏览器中打开",
+    "downloadBlocked": "该页面尝试下载文件。应用内浏览器不支持下载，可在系统浏览器中完成。",
+    "previewAddressLabel": "预览地址",
+    "previewErrorTitle": "无法在内嵌浏览器中打开此页面",
+    "previewErrorBlockedScheme": "仅支持预览 http / https 地址。",
+    "previewErrorInvalidUrl": "地址格式无效。",
+    "previewErrorFailed": "预览窗口启动失败",
     "navBack": "后退",
     "navForward": "前进",
     "navRefresh": "刷新",
@@ -1629,9 +1632,6 @@
     "importDropZone": "点击选择或拖入 .zip 文件"
   },
   "statusBar": {
-    "agent": "agent",
-    "context": "context",
-    "cached": "已缓存",
     "mqttDisconnected": "实时连接已断开{{reason}}，正在自动重连…"
   },
   "debugPanel": {
@@ -2664,6 +2664,9 @@
     "deleteConfirm": "删除「{{name}}」及其全部聊天记录？此操作不可撤销。",
     "deleteSaved": "群聊已删除"
   },
+  "groupTasks": {
+    "title": "任务"
+  },
   "groupChatPrompt": {
     "title": "群聊提示词 (chat.md)",
     "isDefault": "默认",
@@ -2746,6 +2749,13 @@
     "upstream": "上游项目",
     "noReadme": "该应用暂无说明文档。",
     "selectHint": "选择一个应用查看详情。"
+  },
+  "deliverables": {
+    "title": "本轮产出（{{count}}）",
+    "title_one": "本轮产出",
+    "openFailed": "无法打开 {{filename}}",
+    "imageAlt": "{{filename}} 的缩略图",
+    "size": "{{size}}"
   },
   "saveAs": {
     "title": "另存为",

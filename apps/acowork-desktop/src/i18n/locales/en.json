@@ -258,7 +258,6 @@
     "address": {
       "label": "Which task should this go to?",
       "subject": "{{name}} — which task?",
-      "pick": "Which task",
       "composerHint": "Type a message... (@ picks which task to send it to)",
       "noPreference": "No preference — let the agent decide",
       "empty": "Nothing to continue here yet",
@@ -315,7 +314,6 @@
     "retry": "Retry",
     "taskList": "to dos ({{completed}}/{{total}})",
     "currentTask": "Current: {{current}}",
-    "messageQueue": "Message queue ({{count}})",
     "pendingQueue": "Waiting ({{count}})",
     "pendingFromChat": "from chat",
     "pendingNoPreview": "(no preview)",
@@ -328,8 +326,7 @@
     "sendFailedNotConnected": "Failed to send message: the agent may not be connected yet. Please wait and try again.",
     "modelSwitchFailed": "Failed to switch model: {{model}}",
     "reasoningEffortFailed": "Failed to update reasoning effort",
-    "addToQueue": "Add to queue",
-    "sendQueuedAndStop": "Send queued & stop",
+    "sendAndInterrupt": "Send and interrupt",
     "stop": "Stop",
     "copy": "Copy",
     "resend": "Resend",
@@ -340,12 +337,12 @@
     "inputParamsConnecting": "Enter params... (Connecting to agent...)",
     "inputParamsReconnecting": "Enter params... (Reconnecting...)",
     "inputParamsStale": "Enter params... (Connection glitch, recovering...)",
-    "inputParamsQueueing": "Enter params... (queued until next turn)",
+    "inputParamsInterrupt": "Enter params... (sends now and interrupts the running turn)",
     "inputMessage": "Type a message... (Enter to send, Shift+Enter for new line)",
     "inputMessageConnecting": "Type a message... (Connecting to agent...)",
     "inputMessageReconnecting": "Type a message... (Reconnecting...)",
     "inputMessageStale": "Type a message... (Connection glitch, recovering...)",
-    "inputMessageQueueing": "Type a message... (queued until next turn)",
+    "inputMessageInterrupt": "Type a message... (sends now and interrupts the running turn)",
     "inputGatewayDisconnected": "Gateway not connected",
     "connectionBanner": {
       "connecting": "Connecting to agent",
@@ -652,12 +649,12 @@
     "nodeDeleted": "Node removed from this Gateway"
   },
   "agentHub": {
-    "dialogTitle": "Agent Library",
-    "tabLibrary": "Agent Library",
+    "dialogTitle": "Agent Hub",
+    "tabLibrary": "Agent Hub",
     "tabLocal": "Local",
-    "searchPlaceholder": "Search the library...",
+    "searchPlaceholder": "Search the hub...",
     "retry": "Retry",
-    "catalogEmpty": "The library is empty",
+    "catalogEmpty": "The hub is empty",
     "noResults": "No matching agents",
     "clearSearch": "Clear search",
     "install": "Install",
@@ -1638,10 +1635,10 @@
     },
     "showSource": "Show source",
     "previewDisabled": "Preview is not available for this file",
-    "previewLoading": "Loading preview...",
+    "previewLoading": "Loading page",
     "previewDoubleClickHint": "Double-click to open in editor",
     "previewLoadFailed": "Failed to load preview",
-    "previewRetry": "Retry",
+    "previewRetry": "Try again",
     "docViewer": {
       "saveAs": "Save as",
       "openExternally": "Open externally",
@@ -1707,6 +1704,12 @@
     "loadingUrl": "Loading page...",
     "urlLoadError": "This page could not be loaded",
     "openInBrowser": "Open in browser",
+    "downloadBlocked": "This page tried to download a file. Downloads are not supported in the in-app browser.",
+    "previewAddressLabel": "Preview address",
+    "previewErrorTitle": "This page could not be opened in the in-app browser",
+    "previewErrorBlockedScheme": "Only http and https addresses can be previewed.",
+    "previewErrorInvalidUrl": "That address is not a valid URL.",
+    "previewErrorFailed": "The preview surface failed to start",
     "navBack": "Back",
     "navForward": "Forward",
     "navRefresh": "Refresh",
@@ -1919,9 +1922,6 @@
     "distillerRunFailed": "Last distill failed: {{error}}"
   },
   "statusBar": {
-    "agent": "agent",
-    "context": "context",
-    "cached": "cached",
     "mqttDisconnected": "Realtime connection lost{{reason}}, retrying…"
   },
   "exploreBlock": {
@@ -2653,6 +2653,9 @@
     "deleteConfirm": "Delete \"{{name}}\" and its entire message history? This cannot be undone.",
     "deleteSaved": "Group chat deleted"
   },
+  "groupTasks": {
+    "title": "Tasks"
+  },
   "groupChatPrompt": {
     "title": "Group chat prompt (chat.md)",
     "isDefault": "Default",
@@ -2735,6 +2738,13 @@
     "upstream": "Upstream",
     "noReadme": "No README for this app.",
     "selectHint": "Select an app to view details."
+  },
+  "deliverables": {
+    "title": "Deliverables from this turn ({{count}})",
+    "title_one": "Deliverable from this turn",
+    "openFailed": "Cannot open {{filename}}",
+    "imageAlt": "Thumbnail of {{filename}}",
+    "size": "{{size}}"
   },
   "saveAs": {
     "title": "Save As",

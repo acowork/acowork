@@ -1,4 +1,4 @@
-# ADR-118: Dual canvas for hosted apps — user surface vs agent workspace files
+# ADR-121: Dual canvas for hosted apps — user surface vs agent workspace files
 
 **Status**: Accepted (2026-11-19; the user decided "the left-nav surface is the user's own canvas; in chat the agent operates on a file in its own workspace, same as generating an image — write it, then preview and edit; chat must be able to open an iframe on that file; co-edit happens only when the app UI itself hosts a chat". Same-day revision: the agent's document is not conversation memory; the workspace file is the source of truth.)
 **Date**: 2026-11-19

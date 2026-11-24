@@ -564,7 +564,7 @@ describe("ADR-078 follow-up: git-changed nudge → git status refresh", () => {
     });
 });
 
-describe("ADR-118: auto-open visual canvas preview", () => {
+describe("ADR-121: auto-open visual canvas preview", () => {
     const realOpenPreview = useFileEditorStore.getState().openPreview;
 
     beforeEach(() => {

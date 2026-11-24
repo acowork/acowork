@@ -1,6 +1,6 @@
 /**
  * Write bytes back into a workspace file — the save half of the hosted-app
- * visual canvas (ADR-118).
+ * visual canvas (ADR-121).
  *
  * The text save path (`fileEditorStore.saveFile`) PUTs a string `content`;
  * a hosted app hands back an `ArrayBuffer` (`.docx`, `.xlsx`, `.pptx`,
@@ -118,7 +118,7 @@ async function createWorkspaceFile(file: WorkspaceFileRef, relPath: string): Pro
 }
 
 /**
- * Save As (ADR-118): write the app's bytes under the name the app chose, in
+ * Save As (ADR-121): write the app's bytes under the name the app chose, in
  * the directory of `file` — `relPath: ""` means the workspace root. The same
  * name overwrites; another name is a new sibling file, which is what an app's
  * Save As / Export asks for and what keeps a `.pdf` export off the `.docx`.
@@ -166,7 +166,7 @@ export class SaveCancelled extends Error {
 }
 
 /**
- * One hosted-app save, whichever surface it came from (ADR-118 §6.4).
+ * One hosted-app save, whichever surface it came from (ADR-121 §6.4).
  *
  * - `saveAs: false` with a file bound to the surface → that file is overwritten.
  * - `saveAs: true`, or nothing bound (the left-nav app canvas) → the user picks

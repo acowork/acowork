@@ -1,11 +1,11 @@
-# ADR-120: Unified Gateway Cache Management — Service-Self-Reported Disk Usage, a Cache-Management Card, and a Global Watermark Alarm
+# ADR-123: Unified Gateway Cache Management — Service-Self-Reported Disk Usage, a Cache-Management Card, and a Global Watermark Alarm
 
 **Status**: Accepted (2026-11-23; user ruled: "there should be one cache management for the whole Gateway — the frontend can see current cache disk usage, like WeChat's storage management, and the user can delete caches themselves"; "the global disk watermark must be added, like a server disk alarm, e.g. 90% — Desktop pops a dialog, the user clicks it to jump to the Gateway cache-management page and decides which services' caches to clean. The Gateway is only responsible for alarming the frontend"; "both data and cache usage are self-reported by services, deletion may only delete caches, how much to delete is decided by each service itself, the Gateway takes no part in business and only communicates/forwards. This is sound and must be held".)
 **Date**: 2026-11-23
 **Deciders**: User
 
 **Related**:
-- [ADR-119](./ADR-119-chunked-resumable-upload.md) (§7 Q2/Q2-bis: no per-store quota for the transfer store; this ADR takes over its disk governance)
+- [ADR-122](./ADR-122-chunked-resumable-upload.md) (§7 Q2/Q2-bis: no per-store quota for the transfer store; this ADR takes over its disk governance)
 - [ADR-009](./ADR-009-gateway-workspace-isolation.md) / the AGENTS.md Gateway boundary red line (Gateway = communication + resource management + reverse proxy; agent-private data only via Runtime HTTP, enforced by `run_gateway_fs_redline`)
 - [ADR-101](./ADR-101-memory-standalone-mcp-service.md) (memory data only through `memory_proxy`; the Gateway MUST NOT open `instances/*/memory.db`)
 - [ADR-055](./ADR-055-remote-runtime-node-topology.md) (Node topology: Runtime-side reports ride back through the Node reverse proxy)
@@ -25,7 +25,7 @@
 
 | # | Decision | Conclusion |
 |---|---|---|
-| D1 | Governance model | **Unified cache management replaces per-feature quotas** (taking over ADR-119 Q2's ruling: "a dedicated limit here means little"). Many services deployed on the Gateway consume disk; one unified governance surface instead. A new service joins automatically by implementing the self-report protocol |
+| D1 | Governance model | **Unified cache management replaces per-feature quotas** (taking over ADR-122 Q2's ruling: "a dedicated limit here means little"). Many services deployed on the Gateway consume disk; one unified governance surface instead. A new service joins automatically by implementing the self-report protocol |
 | D2 | Self-report protocol | Each data-owning service exposes a pair of admin endpoints: `storage-report` (bytes by category + cache/data classification + what is cleanable) and `cleanup` (executes per category). **What and how much to delete (retention policy) is decided by the service itself**; the Gateway never carries deletion-parameter semantics |
 | D3 | Gateway role | **Aggregate + forward only**: one aggregation endpoint merges per-service reports for a single frontend read; cleanup requests are forwarded to the owning service. The Gateway MUST NOT scan disks for statistics and MUST NOT execute deletions itself (red lines, §3) |
 | D4 | Cache/data split | **Cache class** (deleting loses no user asset: logs, leftover `.uploads` chunks, package download caches, …) gets a "clean" button; **data class** (memory.db, doc library, pm SQLite, chat `files/` attachments, in-flight transfer-store entries) shows usage + controlled entries only (e.g. "clean expired transfers") and **MUST NOT** offer bulk deletion |
@@ -44,13 +44,13 @@ The four the user ruled "must be held", all MUST-level:
 
 ### 1.4 Explicitly not doing
 
-- No per-store / per-owner write quotas (ADR-119 Q2 ruling).
+- No per-store / per-owner write quotas (ADR-122 Q2 ruling).
 - No watermark-triggered automatic write rejection (a `disk_pressure`-style gate) — the alarm is the only action; if a real incident ever shows "disk filled between alarm and user response", the upgrade path is "reject cache-class writes at the watermark", not done in this ADR, kept on file as an upgrade.
 - No platform-level automatic cleanup (LRU eviction etc.) — auto-delete risks wiping data class and violates red line 3.
 
 ## 2. Context
 
-The ADR-119 review found the transfer store is a shared multi-agent write surface with a disk-exhaustion risk (M2) and originally suggested per-owner + global quotas. The user ruled against per-feature quotas: many services are deployed on the Gateway (gateway itself, user, memory, pm, doc, node, runtime, embed, lsp-relay), all consuming disk; per-feature limits are scattered patchwork. The right shape is one unified governance surface — "like WeChat's storage management": usage visible, classification clear, cleanup user-driven. One global safeguard remains: a disk-watermark alarm (e.g. 90%) pops a dialog, but all action after the alarm stays in the user's hands — the Gateway never auto-remediates beyond its authority.
+The ADR-122 review found the transfer store is a shared multi-agent write surface with a disk-exhaustion risk (M2) and originally suggested per-owner + global quotas. The user ruled against per-feature quotas: many services are deployed on the Gateway (gateway itself, user, memory, pm, doc, node, runtime, embed, lsp-relay), all consuming disk; per-feature limits are scattered patchwork. The right shape is one unified governance surface — "like WeChat's storage management": usage visible, classification clear, cleanup user-driven. One global safeguard remains: a disk-watermark alarm (e.g. 90%) pops a dialog, but all action after the alarm stays in the user's hands — the Gateway never auto-remediates beyond its authority.
 
 ## 3. Architecture
 
@@ -70,7 +70,7 @@ graph LR
 | Service | Cache class (cleanable) | Data class (display / controlled cleanup only) | Report channel |
 |---|---|---|---|
 | Gateway itself | `data/logs`, package-manager download cache | — | local (the sole red-line-1 exception) |
-| user service | transfer-store completed/expired entries (controlled, paired with ADR-119 D10 TTL) | chat `files/` attachments, in-flight transfers, account data | user admin endpoints |
+| user service | transfer-store completed/expired entries (controlled, paired with ADR-122 D10 TTL) | chat `files/` attachments, in-flight transfers, account data | user admin endpoints |
 | memory service | — | `instances/*/memory.db` + vector indexes | `memory_proxy` |
 | pm service | — | project/task SQLite | pm admin endpoints |
 | doc service | — | document library | doc admin endpoints |
@@ -90,7 +90,7 @@ One classification criterion: **does deletion lose a user/business asset?** Cach
 
 | Alternative | Why rejected |
 |---|---|
-| per-store / per-owner quotas (the ADR-119 review's original M2 suggestion) | User ruling: "a dedicated limit means little"; a scattered configuration surface, every new feature patching its own; superseded by unified cache management |
+| per-store / per-owner quotas (the ADR-122 review's original M2 suggestion) | User ruling: "a dedicated limit means little"; a scattered configuration surface, every new feature patching its own; superseded by unified cache management |
 | Gateway scans service directories for statistics | Violates red line 1 (`run_gateway_fs_redline`, ADR-101); directory semantics belong to each service — the Gateway cannot correctly tell cache from data, so scanning is already an overreach into business |
 | Watermark-triggered automatic write rejection (a `disk_pressure` gate) | User ruling: "the Gateway is only responsible for alarming the frontend"; auto-rejection translates infrastructure state into a business error every write path in every service must handle — high complexity, and the power to act should not leave the user |
 | Platform-level automatic cleanup (LRU / periodic eviction) | Violates red line 3 (services decide how much to delete); auto-delete risks wiping data class |
@@ -98,8 +98,8 @@ One classification criterion: **does deletion lose a user/business asset?** Cach
 
 ## 5. Consequences
 
-- Upside: one governance surface; a new service joins by implementing two endpoints; users get full visibility and control over disk usage; the Gateway boundary stays clean (no scans, no deletion execution, no auto-remediation); ADR-119's transfer store needs no quota of its own.
-- Downside / residual risk (explicitly accepted): the alarm is after-the-fact visibility + manual reclamation — **it produces no backpressure**. A runaway writer can keep filling the disk between alarm and user response, harming same-machine SQLite services (memory/pm/doc write failures). Mitigations: ADR-119 D10's 24 h TTL auto-recycling, the response headroom the 90% threshold leaves, and the dialog's immediacy. Accepted by user ruling (Q2-bis); if incidents materialize, the upgrade path is in §1.4.
+- Upside: one governance surface; a new service joins by implementing two endpoints; users get full visibility and control over disk usage; the Gateway boundary stays clean (no scans, no deletion execution, no auto-remediation); ADR-122's transfer store needs no quota of its own.
+- Downside / residual risk (explicitly accepted): the alarm is after-the-fact visibility + manual reclamation — **it produces no backpressure**. A runaway writer can keep filling the disk between alarm and user response, harming same-machine SQLite services (memory/pm/doc write failures). Mitigations: ADR-122 D10's 24 h TTL auto-recycling, the response headroom the 90% threshold leaves, and the dialog's immediacy. Accepted by user ruling (Q2-bis); if incidents materialize, the upgrade path is in §1.4.
 - Rollback: the card, the aggregation endpoint and the alarm event are all additive — removing them returns to the "no governance surface" state; per-service self-report endpoints are read-only + explicit-cleanup, no destructive surface.
 
 ## 6. Open questions (engineering side, not ruling items)

@@ -1,5 +1,5 @@
 /**
- * Visual hosted-app preview (ADR-118): workspace files whose preview is
+ * Visual hosted-app preview (ADR-121): workspace files whose preview is
  * the hosted-app iframe rather than Monaco / ImageViewer / the built-in
  * document viewers.
  *

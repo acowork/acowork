@@ -2,7 +2,7 @@
 
 **版本**：1.2（2026-11-21；按 `ui.canvas.extensions` 数据驱动接管 Office / PDF / 图片格式，新增保存回写与 page host 模式）
 **状态**：已接受，已实现（FigCraft / WordCraft / GridCraft / DeckCraft / PdfCraft / VectorCraft / LightCraft）
-**权威决策**：[ADR-118](../../adr/zh/ADR-118-hosted-app-dual-canvas.md)
+**权威决策**：[ADR-121](../../adr/zh/ADR-121-hosted-app-dual-canvas.md)
 **前置**：[ADR-116](../../adr/zh/ADR-116-hosted-application-framework.md) · [设计文档 34](./34-hosted-application-framework.md)
 **English counterpart**：[Design Doc 35](../en/35-hosted-app-dual-canvas.md)
 
@@ -197,7 +197,7 @@ DOC / PM 不要改成「先写 workspace 再上传」。它们的产物就是库
 
 ### 6.5 为什么不在气泡里
 
-同 ADR-118：`VirtualRowList` 会卸行。图片已经是「卡片 + 点开/灯箱」，`.figcraft` 同样。
+同 ADR-121：`VirtualRowList` 会卸行。图片已经是「卡片 + 点开/灯箱」，`.figcraft` 同样。
 
 ---
 

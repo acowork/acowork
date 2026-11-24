@@ -341,7 +341,7 @@ export async function handleFsChanged(ev: WorkspaceFsChangeEvent): Promise<void>
 }
 
 /**
- * ADR-118: the first write of a visual canvas file in the selected agent's
+ * ADR-121: the first write of a visual canvas file in the selected agent's
  * current session workspace opens the editor preview. Once per path so a
  * later save does not steal the tab the reader already has open.
  */

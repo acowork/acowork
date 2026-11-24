@@ -329,7 +329,6 @@
     "retry": "再試行",
     "taskList": "タスクリスト（{{completed}}/{{total}}）",
     "currentTask": "現在のタスク：{{current}}",
-    "messageQueue": "メッセージキュー（{{count}}）",
     "pendingQueue": "待機中（{{count}}）",
     "pendingFromChat": "チャットから",
     "pendingNoPreview": "（プレビューなし）",
@@ -341,8 +340,7 @@
     "sendFailedNotConnected": "メッセージの送信に失敗しました:エージェントはまだ接続されていない可能性があります。しばらくしてから再試行してください",
     "modelSwitchFailed": "モデルの切り替えに失敗しました:{{model}}",
     "reasoningEffortFailed": "推論強度の設定に失敗しました",
-    "addToQueue": "キューに追加",
-    "sendQueuedAndStop": "キューを送信して停止",
+    "sendAndInterrupt": "送信して現在の回答を中断",
     "stop": "停止",
     "copy": "コピー",
     "resend": "再送信",
@@ -351,7 +349,7 @@
     "imageUnsupportedDesc": "以下の画像対応モデルに切り替えてください：",
     "inputParams": "パラメータを入力...（Enterで送信、Shift+Enterで改行）",
     "inputParamsConnecting": "パラメータを入力...（Agentに接続中...）",
-    "inputParamsQueueing": "パラメータを入力...（キューに追加、次のターンで送信）",
+    "inputParamsInterrupt": "パラメータを入力...（送信すると現在の回答を中断します）",
     "selectReasoningEffort": "思考深度",
     "selectModel": "Select model",
     "readOnlySession": "このセッションは共有されており、読み取り専用です",
@@ -366,7 +364,7 @@
     "compacting": "コンテキスト圧縮中...",
     "inputMessage": "メッセージを入力...（Enterで送信、Shift+Enterで改行）",
     "inputMessageConnecting": "メッセージを入力...（Agentに接続中...）",
-    "inputMessageQueueing": "メッセージを入力...（キューに追加、次のターンで送信）",
+    "inputMessageInterrupt": "メッセージを入力...（送信すると現在の回答を中断します）",
     "inputGatewayDisconnected": "Gateway 未接続",
     "ariaLabelChatMessages": "チャットメッセージ",
     "ariaLabelScrollToBottom": "一番下までスクロール",
@@ -1090,7 +1088,7 @@
       "open": "キャンバスを開く"
     },
     "showSource": "ソースを表示",
-    "previewLoading": "プレビューを読み込み中...",
+    "previewLoading": "ページを読み込み中",
     "previewDoubleClickHint": "ダブルクリックでエディタを開く",
     "previewLoadFailed": "プレビューの読み込みに失敗しました",
     "previewRetry": "再試行",
@@ -1159,6 +1157,12 @@
     "loadingUrl": "ページを読み込み中...",
     "urlLoadError": "このページを読み込めませんでした",
     "openInBrowser": "ブラウザで開く",
+    "downloadBlocked": "このページはファイルをダウンロードしようとしました。アプリ内ブラウザではダウンロードできません。",
+    "previewAddressLabel": "プレビューアドレス",
+    "previewErrorTitle": "このページをアプリ内ブラウザで開けませんでした",
+    "previewErrorBlockedScheme": "プレビューできるのは http / https のアドレスだけです。",
+    "previewErrorInvalidUrl": "アドレスの形式が正しくありません。",
+    "previewErrorFailed": "プレビュー画面を起動できませんでした",
     "navBack": "戻る",
     "navForward": "進む",
     "navRefresh": "更新",
@@ -1387,9 +1391,6 @@
     "importDropZone": "クリックして選択、または .zip をドロップ"
   },
   "statusBar": {
-    "agent": "agent",
-    "context": "context",
-    "cached": "キャッシュ済み",
     "mqttDisconnected": "リアルタイム接続が切断されました{{reason}}。再接続中…"
   },
   "debugPanel": {
@@ -2194,12 +2195,12 @@
     "mentionMenu": "@{{name}}"
   },
   "agentHub": {
-    "dialogTitle": "Agent Library",
-    "tabLibrary": "Agent Library",
+    "dialogTitle": "Agent Hub",
+    "tabLibrary": "Agent Hub",
     "tabLocal": "Local",
-    "searchPlaceholder": "Search the library...",
+    "searchPlaceholder": "Search the hub...",
     "retry": "Retry",
-    "catalogEmpty": "The library is empty",
+    "catalogEmpty": "The hub is empty",
     "noResults": "No matching agents",
     "clearSearch": "Clear search",
     "install": "Install",
@@ -2291,6 +2292,13 @@
     "upstream": "アップストリーム",
     "noReadme": "README がありません。",
     "selectHint": "アプリを選択して詳細を表示します。"
+  },
+  "deliverables": {
+    "title": "このターンの成果物（{{count}}）",
+    "title_one": "このターンの成果物",
+    "openFailed": "{{filename}} を開けません",
+    "imageAlt": "{{filename}} のサムネイル",
+    "size": "{{size}}"
   },
   "saveAs": {
     "title": "名前を付けて保存",

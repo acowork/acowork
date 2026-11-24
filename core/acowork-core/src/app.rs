@@ -210,7 +210,7 @@ pub struct AppNavSpec {
     pub order: i32,
 }
 
-/// How Desktop previews this app's Agent artefacts (ADR-118).
+/// How Desktop previews this app's Agent artefacts (ADR-121).
 ///
 /// Distinguishes the preview channel, not whether a file exists:
 /// `library` (DOC/PM) opens a library resource; `visual` (FigCraft and other

@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 /**
  * `SaveAsDialog` — the host-side target picker a hosted app's Save As asks for
- * (ADR-118 §6.4). Pinned: the name is prefilled from the app, the path preview
+ * (ADR-121 §6.4). Pinned: the name is prefilled from the app, the path preview
  * shows where the bytes will land, Save settles the pending promise with that
  * path, Cancel settles it with null, and a cleared name cannot be saved.
  */

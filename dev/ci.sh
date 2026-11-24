@@ -333,8 +333,21 @@ run_gateway_auth_scope_redline() {
     # it is a fourth trusted *writer*, not a second *authority*. The property
     # the red line protects (never assert an identity from a client claim) is
     # unchanged.
+    #
+    # A *forwarding* site is not a writer, and the two must not be conflated: a
+    # proxy that strips this family now asks
+    # `auth_middleware::is_identity_assertion_header` (which lives in an allowed
+    # file) instead of naming the constants, so `mcp_proxy` stays out of the
+    # allowlist — adding it would blind the guard to that file's real production
+    # code, and it forwards headers for a living.
+    #
+    # `ADMIN_SCOPE_HEADER` / `CHAT_SCOPE_HEADER` joined the pattern after
+    # `mcp_proxy` was caught forwarding them: same family, same forgery vector,
+    # previously unguarded because ADR-076 §决策 4 only named the auth-* pair. A
+    # new identity header must be added here AND to the predicate; the predicate
+    # is what strips it, this is what notices a second writer.
     offenders=$(scan_production \
-        '(USER_SCOPE_HEADER|"x-user-id"|AUTH_USER_HEADER|AUTH_ROLE_HEADER|AUTH_AS_USER_HEADER|"x-auth-)' \
+        '(USER_SCOPE_HEADER|"x-user-id"|AUTH_USER_HEADER|AUTH_ROLE_HEADER|AUTH_AS_USER_HEADER|"x-auth-|ADMIN_SCOPE_HEADER|"x-acowork-scope-admin"|CHAT_SCOPE_HEADER|"x-acowork-chat-scope")' \
         "$root" \
         '/http/(auth_middleware|user_proxy|doc_proxy|intent_api)\.rs$')
     if [ -n "$offenders" ]; then
@@ -949,6 +962,185 @@ run_app_framework_redline() {
     echo "Hosted-app framework red line: OK"
 }
 
+run_desktop_ipc_scope_redline() {
+    echo "Checking ADR-118 in-app browser IPC-scope red line..."
+    local failed=0
+    local caps="$SCRIPT_DIR/../apps/acowork-desktop/src-tauri/capabilities"
+    local hits
+
+    # `windows: ["…"]` makes a capability apply to *every* webview of the
+    # matching window (tauri-utils acl/capability.rs: "the capability will be
+    # enabled on all the webviews of that window, regardless of the value of
+    # webviews"). The in-app browser (src-tauri/src/browser/) puts untrusted
+    # third-party documents in exactly such child webviews, so a window-scoped
+    # capability hands a rendered website the app's IPC surface — `shell:allow-
+    # open`, `fs`, … . Capabilities must therefore be scoped by webview label.
+    hits=$(grep -rnE '"windows"[[:space:]]*:[[:space:]]*\[[[:space:]]*"' \
+        --include='*.json' "$caps" || true)
+    if [ -n "$hits" ]; then
+        echo "ERROR: capability is scoped by window label, so preview webviews inherit it (ADR-118):"
+        echo "$hits"
+        failed=1
+    fi
+    if ! grep -qE '"webviews"' "$caps/default.json"; then
+        echo "ERROR: capabilities/default.json must scope main-capability by \"webviews\" (ADR-118)."
+        failed=1
+    fi
+    hits=$(grep -rnE '"preview' --include='*.json' "$caps" || true)
+    if [ -n "$hits" ]; then
+        echo "ERROR: a capability names a preview webview; previews must hold no IPC permission (ADR-118):"
+        echo "$hits"
+        failed=1
+    fi
+
+    if [ "$failed" -ne 0 ]; then
+        exit 1
+    fi
+    echo "In-app browser IPC-scope red line: OK"
+}
+
+# ADR-119 §Falsifiability: the deliverables row must not know **what** produced
+# a file. The whole point of the design is that swapping the Playwright MCP for
+# any other image-returning MCP is a no-op in both processes — so a tool name, a
+# product name or an MCP tool prefix appearing in the deliverables code path is
+# the design being violated, not a style nit.
+#
+# Three checks, because the failure has three shapes:
+#
+#   1. product vocabulary in *code* (a `screenshot`/`playwright` branch is the
+#      coupling; the same word in a comment explaining why there is no branch is
+#      documentation, so leading-comment lines are skipped);
+#   2. an identity comparison (`tool_name ==`, `toolName ===`) — the generic
+#      form of the same mistake;
+#   3. the runtime module importing a concrete tool module, which is the
+#      compile-time version of both.
+#
+# The four scanned files must exist: a renamed file would make every grep pass
+# vacuously, and a guard that cannot fail is worse than none.
+run_deliverables_coupling_redline() {
+    echo "Checking ADR-119 deliverables decoupling red line..."
+    local root="$SCRIPT_DIR/.."
+    local rust_mod="$root/core/acowork-runtime/src/agent/turn_deliverables.rs"
+    local ts_lib="$root/apps/acowork-desktop/src/lib/deliverableFiles.ts"
+    local ts_row="$root/apps/acowork-desktop/src/components/chat/ChatDeliverablesRow.tsx"
+    local f
+    for f in "$rust_mod" "$ts_lib" "$ts_row"; do
+        if [ ! -f "$f" ]; then
+            echo "ERROR: the ADR-119 red line points at a file that no longer exists:"
+            echo "  $f"
+            echo "Point run_deliverables_coupling_redline at the new location — a guard"
+            echo "over a missing file passes vacuously."
+            exit 1
+        fi
+    done
+
+    local offenders
+    # The test region is out of scope, and not as a convenience: a unit test that
+    # *names* a screenshot is the opposite of the coupling this guard hunts — it
+    # is the swap test, asserting that an image-returning tool lands in the row
+    # without the production code knowing which tool it was. Only the code that
+    # ships can couple, so scanning stops at `#[cfg(test)]` — the same marker
+    # convention `scan_production` (above) documents. Two scanners, one
+    # convention: change it in both, or a violation hides in the gap.
+    #
+    # Comment lines are skipped because "we deliberately do not branch on the
+    # browser here" is the design being explained, not violated. Only whole-line
+    # comments are recognised (`//`, `/*`, `*`, `{/*`), so trailing prose after
+    # code still counts — write the explanation on its own line.
+    offenders=$(awk '
+        FNR == 1 { in_tests = 0 }
+        /^#\[cfg\(test\)\]/ { in_tests = 1 }
+        in_tests { next }
+        $0 ~ /^[[:space:]]*(\/\/|\/\*|\*|\{\/\*)/ { next }
+        $0 ~ /(playwright|[Ss]creenshot|browser|chromium|mcp_[a-z0-9]+__)/ { print FILENAME ":" FNR ":" $0; next }
+        $0 ~ /(tool_?[Nn]ame|function\.name)[[:space:]]*(==|!=|===|!==)/ { print FILENAME ":" FNR ":" $0 }
+    ' "$rust_mod" "$ts_lib" "$ts_row" 2>/dev/null || true)
+    if [ -n "$offenders" ]; then
+        echo "ERROR: the deliverables code path branches on what produced a file (ADR-119):"
+        echo "$offenders"
+        echo "Tools declare files and image parts; the Runtime decides what to show."
+        echo "A tool name here means the row stops being general — see ADR-119"
+        echo "§Falsifiability for the swap test this protects."
+        exit 1
+    fi
+
+    if grep -qE '^[[:space:]]*use[[:space:]]+crate::tools::builtin' "$rust_mod" 2>/dev/null; then
+        echo "ERROR: turn_deliverables.rs imports a concrete tool module (ADR-119):"
+        grep -nE '^[[:space:]]*use[[:space:]]+crate::tools::builtin' "$rust_mod"
+        echo "The module owns the rules, not the tool set; a tool-side dependency"
+        echo "turns \"any MCP that returns an image\" back into \"that one MCP\"."
+        exit 1
+    fi
+
+    echo "Deliverables decoupling red line: OK"
+}
+
+run_model_caps_redline() {
+    echo "Checking model-capability single-entry red line..."
+    local root="$SCRIPT_DIR/.."
+    local catalog="$root/core/acowork-core/src/model_caps.rs"
+    if [ ! -f "$catalog" ]; then
+        echo "ERROR: the model-capability red line points at a file that no longer exists:"
+        echo "  $catalog"
+        echo "Every capability answer must come out of that index — a guard over a"
+        echo "missing file passes vacuously."
+        exit 1
+    fi
+
+    # 1. ONE writer for the provider list.
+    #
+    # `AgentCore::set_provider_list` replaces the list AND rebuilds the derived
+    # `ModelCatalog` in one step. Any second write path — including a `.push()`
+    # on the guard — leaves the index answering from the previous provider set,
+    # which is precisely the bug this red line exists to prevent (2026-11-23: a
+    # user-configured `image` capability on a custom provider was unreachable
+    # because a same-named text-only row in another provider came first).
+    #
+    # The rule is judged structurally, not by comment: a `.write()` within four
+    # lines of a `global_provider_list` mention is a write of that list. The one
+    # permitted site is `agent_core.rs`'s `set_provider_list` body.
+    local offenders
+    offenders=$(cd "$root/core" && find acowork-runtime/src -name '*.rs' -print0 \
+        | xargs -0 awk '
+            FNR == 1 { pending = 0 }
+            /global_provider_list/ { pending = 4 }
+            pending > 0 && /\.write\(\)/ { print FILENAME ":" FNR ":" $0 }
+            { if (pending > 0) pending-- }
+        ' 2>/dev/null | grep -v '^acowork-runtime/src/agent/agent_core.rs:' || true)
+    if [ -n "$offenders" ]; then
+        echo "ERROR: the provider list is written outside AgentCore::set_provider_list:"
+        echo "$offenders"
+        echo "Write it through set_provider_list (clone the list, then pass it in):"
+        echo "the capability index is rebuilt there, and nowhere else."
+        exit 1
+    fi
+
+    # 2. The pre-catalog lookups must not come back.
+    #
+    # Each of these answered "what can this model do" by matching the model id
+    # alone, so it silently answered from whichever provider came first. A
+    # reinvention under the old name is the cheapest way to reintroduce the
+    # multi-provider bug, so the names themselves are the tripwire.
+    offenders=$(grep -rnE '\b(get_model_capabilities|max_output_tokens_limit_for_model|gateway_model_capabilities)\b' \
+        "$root/core/acowork-core/src" "$root/core/acowork-runtime/src" 2>/dev/null || true)
+    if [ -n "$offenders" ]; then
+        echo "ERROR: a provider-blind capability lookup was reintroduced:"
+        echo "$offenders"
+        echo "Use AgentCore::model_caps(model, provider) / max_output_tokens_limit("
+        echo "model, provider) / serving_providers(model) — all backed by ModelCatalog."
+        exit 1
+    fi
+
+    echo "Model-capability single-entry red line: OK"
+}
+
+run_effect_deps_redline() {
+    echo "Checking deps-less setState effect red line (feedback-loop risk)..."
+    if ! node "$SCRIPT_DIR/check-effect-deps.mjs" "$SCRIPT_DIR/../apps/acowork-desktop/src"; then
+        exit 1
+    fi
+}
+
 run_all_redlines() {
     run_node_redline
     run_mqtt_redline
@@ -968,6 +1160,10 @@ run_all_redlines() {
     run_agent_skill_tool_redline
     run_css_theme_redline
     run_app_framework_redline
+    run_desktop_ipc_scope_redline
+    run_deliverables_coupling_redline
+    run_model_caps_redline
+    run_effect_deps_redline
 }
 
 run_clippy() {

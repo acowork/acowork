@@ -305,7 +305,7 @@ impl McpClient {
 
     /// Like [`Self::call_tool`], and for HTTP transports attach
     /// `X-MCP-Workspace-Root` so hosted apps can confine `open_file` /
-    /// `save_file` to this Agent's current workspace (ADR-118).
+    /// `save_file` to this Agent's current workspace (ADR-121).
     pub async fn call_tool_in_workspace(
         &self,
         tool_name: &str,

@@ -1,20 +1,20 @@
-# ADR-119：分块可续传上传 —— 统一二进制块通道，覆盖 user→agent、hosted-app 存盘与 agent→agent intent 附件
+# ADR-122：分块可续传上传 —— 统一二进制块通道，覆盖 user→agent、hosted-app 存盘与 agent→agent intent 附件
 
 **状态**：已接受（2026-11-23；用户定案「不仅 hosted-app 存盘，还要包括 user→agent、agent→agent 的文件传递；intent 机制不带附件的要补上」。单文件默认上限 1 GiB 可配置。v1.1 同日评审修正：Q1–Q4 + Q2-bis 拍板定案，见 §7。）
 **日期**：2026-11-23
 **决策者**：用户
 **修订**：
-- **v1.1（2026-11-23，评审后修正）**——① D12 transfer store 归属钉死 **user 服务**（消除「Gateway/user 服务」双写含糊），引用校验补**创建者绑定**（`creator_instance_id`）；② §3 补契约细则：上限语义收口、输入校验、单写者与 complete 竞态、校验失败后 re-PUT 恢复、原子替换、声明值不当事实、客户端流式哈希、sweeper 归属；③ §4.3 补 response 方向 `attachments` 首版 MUST 忽略；④ §6 补双跳传输天花板（用户拍板接受，优化数据驱动）；⑤ 磁盘治理**不设 per-store 配额**，改走 [ADR-120](./ADR-120-gateway-unified-cache-management.md) Gateway 统一缓存管理（全局水位报警 + Desktop 弹框 + 缓存管理卡片）。
+- **v1.1（2026-11-23，评审后修正）**——① D12 transfer store 归属钉死 **user 服务**（消除「Gateway/user 服务」双写含糊），引用校验补**创建者绑定**（`creator_instance_id`）；② §3 补契约细则：上限语义收口、输入校验、单写者与 complete 竞态、校验失败后 re-PUT 恢复、原子替换、声明值不当事实、客户端流式哈希、sweeper 归属；③ §4.3 补 response 方向 `attachments` 首版 MUST 忽略；④ §6 补双跳传输天花板（用户拍板接受，优化数据驱动）；⑤ 磁盘治理**不设 per-store 配额**，改走 [ADR-123](./ADR-123-gateway-unified-cache-management.md) Gateway 统一缓存管理（全局水位报警 + Desktop 弹框 + 缓存管理卡片）。
 - v1.0（2026-11-23）——初版定案。
 
 **关联**：
 - [ADR-046](./ADR-046-unified-attachment-entries.md) / [ADR-040](./ADR-040-runtime-adapter-use-case-layer.md)（附件条目 union 与 Runtime use-case 层）
 - [ADR-055](./ADR-055-remote-runtime-node-topology.md)（Gateway → Node → Runtime 三跳反代，单请求体 cap 每跳都在）
 - [ADR-009](./ADR-009-gateway-workspace-isolation.md)（工作区文件只走 Runtime；跨 agent 不读私有 workspace）
-- [ADR-118](./ADR-118-hosted-app-dual-canvas.md)（hosted-app 存盘 `PUT /workspaces/file`）
+- [ADR-121](./ADR-121-hosted-app-dual-canvas.md)（hosted-app 存盘 `PUT /workspaces/file`）
 - [设计文档 27](../../design/zh/27-intent-messaging-and-group-chat.md)（intent 信封 / params 分工；群聊 `chat_attachment_ids` 引用 + node-auth 拉取模式，本 ADR 把它推广到 agent→agent）
 - [ADR-112](./ADR-112-workspace-preview-capability-ticket.md)（能力票据先例：引用带授权坐标，不暴露裸路径）
-- [ADR-120](./ADR-120-gateway-unified-cache-management.md)（Gateway 统一缓存管理：磁盘水位报警与各服务自报清理，v1.1 起承接本 ADR 的磁盘治理）
+- [ADR-123](./ADR-123-gateway-unified-cache-management.md)（Gateway 统一缓存管理：磁盘水位报警与各服务自报清理，v1.1 起承接本 ADR 的磁盘治理）
 
 > 中文文档为 source of truth，英文 counterpart 按约定同 commit 维护。
 
@@ -35,7 +35,7 @@
 | D3 | 接口语义 | 借 tus 最小四动词：`POST` 创建（总长+sha256）→ `PUT …/{offset}` 收块（幂等）→ `HEAD` 查 offset（续传）→ `POST …/complete` 流式合并校验。**不引 tus 库 / tusd** |
 | D4 | 进度 | 已确认字节/总长；前端 `File.slice` 循环+回调，**不引 Uppy / tus-js-client** |
 | D5 | 块落地与合并 | 块存临时目录 `.uploads/{uploadId}/{offset}`；complete 按 offset 升序**流式 append**，**MUST NOT** 整份读内存；校验总长+sha256 后才替换目标 |
-| D6 | 上限解耦 | 单跳 body cap 保持 64 MiB 不动；单文件上限解耦、可配置、默认 **1 GiB**（取代 `MAX_UPLOAD_BYTES`，见 §3 上限语义）；磁盘是最终天花板，治理走 [ADR-120](./ADR-120-gateway-unified-cache-management.md) 统一缓存管理 + 全局水位报警（v1.1：不设 per-store 配额） |
+| D6 | 上限解耦 | 单跳 body cap 保持 64 MiB 不动；单文件上限解耦、可配置、默认 **1 GiB**（取代 `MAX_UPLOAD_BYTES`，见 §3 上限语义）；磁盘是最终天花板，治理走 [ADR-123](./ADR-123-gateway-unified-cache-management.md) 统一缓存管理 + 全局水位报警（v1.1：不设 per-store 配额） |
 | D7 | 范围 | **四条生产者全覆盖**：user→agent（单聊 composer 与群聊 mention 上传）、hosted-app 存盘、agent→agent intent 附件。统一同一分块契约，存储落点各异（§4） |
 | D8 | 断点续传 | 保留 `HEAD` offset，跨会话续传 |
 | D9 | 小文件不走分块 | <2 MiB 仍走现有单请求路由；**MUST NOT** 给小附件加三次往返 |
@@ -127,7 +127,7 @@ composer / mention 上传 >2 MiB 改走 §3；<2 MiB 走现 multipart。群聊�
 | # | 问题 | 定案 |
 |---|---|---|
 | Q1 | transfer store 落哪个服务 | **user 服务**。三个独立证据：① 群聊 `files/` 先例——设计 27 §4.2.1「唯一写入口所在的受信任服务」；② 拉取路径今天已经过 user 服务——`download_chat_attachment` 鉴权后转发 `user_process` 端口（`core/acowork-gateway/src/http/intent_api.rs`），D13 复用该形状；③ Gateway 边界红线（通信+资源管理+反代，不持业务数据）排除 Gateway 存储，Node 本地则跨机拉取路径断裂（ADR-055） |
-| Q2 | in-flight 配额策略 | **不设 per-store / per-owner 配额**（用户拍板：「单独给这个设限意义不大」——Gateway 上部署的多个服务都有磁盘占用，应统一治理）。磁盘治理升级为 Gateway 级统一缓存管理，见 [ADR-120](./ADR-120-gateway-unified-cache-management.md)：各服务自报占用、settings/gateway 缓存管理卡片、用户自行清理；transfer store 只保留 D10 TTL 自动回收 |
-| Q2-bis | 全局磁盘水位 | **加，报警形态**（用户拍板）：水位（如 90%）触发时 Gateway 只报警到前端，Desktop 弹框提醒，用户点击弹框跳转 settings/gateway 缓存管理页面，自行决定清理哪些服务的缓存；**不做自动写入拒绝**。残留风险（报警到用户响应之间磁盘继续增长）显式接受，D10 TTL 为自动兜底。详见 ADR-120 D5 |
+| Q2 | in-flight 配额策略 | **不设 per-store / per-owner 配额**（用户拍板：「单独给这个设限意义不大」——Gateway 上部署的多个服务都有磁盘占用，应统一治理）。磁盘治理升级为 Gateway 级统一缓存管理，见 [ADR-123](./ADR-123-gateway-unified-cache-management.md)：各服务自报占用、settings/gateway 缓存管理卡片、用户自行清理；transfer store 只保留 D10 TTL 自动回收 |
+| Q2-bis | 全局磁盘水位 | **加，报警形态**（用户拍板）：水位（如 90%）触发时 Gateway 只报警到前端，Desktop 弹框提醒，用户点击弹框跳转 settings/gateway 缓存管理页面，自行决定清理哪些服务的缓存；**不做自动写入拒绝**。残留风险（报警到用户响应之间磁盘继续增长）显式接受，D10 TTL 为自动兜底。详见 ADR-123 D5 |
 | Q3 | complete 校验失败恢复粒度 | **保留块 + re-PUT 任意 offset 后 re-complete**（§3 契约细则；D10 已保留块，只差契约一句），不强制全量重传；per-chunk digest 留升级项，与乱序并发块同批 |
 | Q4 | response intent 是否带 attachments | **首版仅 request 方向**；response 的 `attachments` MUST 忽略且不报错（§4.3），将来放开为纯增量 |

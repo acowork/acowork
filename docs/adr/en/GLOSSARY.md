@@ -163,7 +163,7 @@ The most frequently translated cluster; 压缩 must render consistently.
 | 聊天预览 | chat preview | open that workspace file in the editor pane; never a transcript-row iframe |
 | 共编 | co-edit | only inside the app's own UI |
 | hosted adapter | hosted adapter | ACowork glue binary, e.g. `figcraft-acowork` |
-| `library` / `visual` / `none` | `library` / `visual` / `none` | `ui.canvas.kind` (ADR-118) |
+| `library` / `visual` / `none` | `library` / `visual` / `none` | `ui.canvas.kind` (ADR-121) |
 
 ## 10. Section headings & normative words
 

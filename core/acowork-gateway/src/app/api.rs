@@ -64,7 +64,7 @@ pub struct AppDto {
     pub mcp_url: Option<String>,
     pub ui_path: String,
     pub ui_mode: String,
-    /// ADR-118 preview channel: `library` | `visual` | `none` | empty.
+    /// ADR-121 preview channel: `library` | `visual` | `none` | empty.
     pub canvas_kind: String,
     /// Template such as `/?file={workspace_file}` for `visual` apps.
     pub canvas_preview_path: String,

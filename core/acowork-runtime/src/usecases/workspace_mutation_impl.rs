@@ -925,7 +925,7 @@ mod tests {
         RuntimeWorkspaceMutationService::new(dir.path().to_path_buf())
     }
 
-    /// A hosted app's visual canvas saves through `contentBase64` (ADR-118):
+    /// A hosted app's visual canvas saves through `contentBase64` (ADR-121):
     /// the bytes land on disk verbatim, and a broken payload is refused
     /// instead of truncating the file.
     #[tokio::test]

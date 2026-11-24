@@ -36,7 +36,7 @@ const MCP_STREAMABLE_ACCEPT: &str = "application/json, text/event-stream";
 const MCP_JSON_CONTENT_TYPE: &str = "application/json";
 /// Streamable HTTP session header used to preserve MCP server state.
 const MCP_SESSION_ID_HEADER: &str = "Mcp-Session-Id";
-/// Absolute path of the calling Agent's current workspace (ADR-118).
+/// Absolute path of the calling Agent's current workspace (ADR-121).
 pub const MCP_WORKSPACE_ROOT_HEADER: &str = "X-MCP-Workspace-Root";
 
 // ── Transport Trait ──────────────────────────────────────────────────────
@@ -50,7 +50,7 @@ pub trait McpTransportConn: Send + Sync {
     /// Close the connection.
     async fn close(&mut self) -> Result<()>;
 
-    /// Attach the session workspace root to the next HTTP request (ADR-118).
+    /// Attach the session workspace root to the next HTTP request (ADR-121).
     /// Stdio transports ignore this.
     fn set_workspace_root(&mut self, _root: Option<&str>) {}
 }

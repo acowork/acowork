@@ -2,7 +2,7 @@
 
 **Version**: 1.2 (2026-11-21; formats are routed by `ui.canvas.extensions`, plus save-back and the page host mode)
 **Status**: Accepted, implemented (FigCraft / WordCraft / GridCraft / DeckCraft / PdfCraft / VectorCraft / LightCraft)
-**Authoritative decision**: [ADR-118](../../adr/en/ADR-118-hosted-app-dual-canvas.md)
+**Authoritative decision**: [ADR-121](../../adr/en/ADR-121-hosted-app-dual-canvas.md)
 **Depends on**: [ADR-116](../../adr/en/ADR-116-hosted-application-framework.md) · [Design doc 34](./34-hosted-application-framework.md)
 
 > The Chinese document is the source of truth. This English counterpart is kept in the same commit by convention.

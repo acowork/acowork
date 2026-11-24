@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 /**
  * `workspaceFileSave.ts` — the binary write-back of a hosted app's visual
- * canvas (ADR-118).
+ * canvas (ADR-121).
  *
  * Pinned: the bytes ride as `contentBase64` (the Runtime's binary save
  * channel — the text `content` field would corrupt a `.docx`), the URL is
