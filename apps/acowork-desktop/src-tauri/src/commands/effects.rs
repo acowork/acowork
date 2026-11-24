@@ -73,6 +73,7 @@ pub fn set_window_effect(
             state: Some(EffectState::Active),
             radius: None,
             color,
+            interactive: false,
         };
 
         if let Some(window) = app.get_webview_window("main") {
