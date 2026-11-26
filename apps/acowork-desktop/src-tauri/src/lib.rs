@@ -655,6 +655,8 @@ pub fn run() {
             commands::agent::upload_agent_file,
             commands::agent::upload_user_avatar_file,
             commands::chat::upload_file,
+            // Hosted-app bridge: bytes of a file the host's dialog picked (ADR-116).
+            commands::hosted_app_file::read_host_file_bytes,
             commands::vault::list_keys,
             commands::vault::add_key,
             commands::vault::remove_key,

@@ -3,14 +3,16 @@
  *
  * The two security-relevant facts pinned here are: the capability ticket is
  * delivered in the URL **fragment** (never a query string), and the sandbox
- * deliberately omits `allow-same-origin` so the app runs in an opaque origin.
- * PM and DOC are both exercised as the first registered apps.
+ * keeps `allow-same-origin` so the app runs against a real origin and its
+ * storage APIs work. PM and DOC are both exercised as the first registered
+ * apps.
  */
 
 import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
 import { act, render, screen, waitFor } from "@testing-library/react";
 import { AppFrame } from "./AppFrame";
 import { mintAppTicket, type AppDto } from "../../lib/apps-api";
+import { pickHostFile, type PickedHostFile } from "../../lib/hostFilePicker";
 
 vi.mock("../../lib/config", () => ({
     getGatewayUrl: () => "http://127.0.0.1:19876",
@@ -21,9 +23,14 @@ vi.mock("../../lib/apps-api", async (importOriginal) => {
     return { ...actual, mintAppTicket: vi.fn() };
 });
 
+// The native dialog is the host's, not the frame's: the picker is stood in for
+// so the bridge hand-over is what this file tests.
+vi.mock("../../lib/hostFilePicker", () => ({ pickHostFile: vi.fn() }));
+
 const GATEWAY = "http://127.0.0.1:19876";
 const TICKET = "v1.1899999999.68656d616e.00112233445566778899aabbccddeeff";
 const mint = vi.mocked(mintAppTicket);
+const pick = vi.mocked(pickHostFile);
 
 function makeApp(id: string): AppDto {
     return {
@@ -70,9 +77,28 @@ async function mountedFrame() {
     return frame;
 }
 
+/** A figcraft frame that has booted, plus everything the host posted to it. */
+async function bootedFrame() {
+    const posted: Array<Record<string, unknown>> = [];
+    await act(async () => {
+        render(<AppFrame app={makeApp("figcraft")} />);
+    });
+    const frame = await mountedFrame();
+    Object.defineProperty(frame, "contentWindow", {
+        configurable: true,
+        value: { postMessage: (data: Record<string, unknown>) => posted.push(data) },
+    });
+    await act(async () => {
+        fromApp(frame, { type: "hello", bridge: 2 });
+    });
+    return { frame, posted };
+}
+
 beforeEach(() => {
     mint.mockReset();
     mint.mockResolvedValue(TICKET);
+    pick.mockReset();
+    pick.mockResolvedValue(null);
 });
 
 afterEach(() => {
@@ -292,5 +318,90 @@ describe("AppFrame", () => {
         });
         expect(screen.getByText("unauthorized")).toBeTruthy();
         expect(document.querySelector("iframe")).toBeNull();
+    });
+
+    it("announces the extra bridge features an app may ask for", async () => {
+        const { posted } = await bootedFrame();
+        expect(posted.find((p) => p.type === "caps")?.features).toEqual(["openRequest"]);
+    });
+
+    it("picks a file for an app whose own chooser cannot open", async () => {
+        pick.mockResolvedValue({ name: "Mobileapp.figcraft", bytes: new Uint8Array([80, 75]) });
+        const { frame, posted } = await bootedFrame();
+
+        await act(async () => {
+            fromApp(frame, { type: "openRequest", id: "host-1", accept: ".figcraft,.json" });
+        });
+
+        expect(pick).toHaveBeenCalledWith({ accept: ".figcraft,.json" });
+        const delivered = posted.find((p) => p.type === "openFile");
+        expect(delivered).toMatchObject({ id: "host-1", name: "Mobileapp.figcraft" });
+        expect(Array.from(delivered?.bytes as Uint8Array)).toEqual([80, 75]);
+    });
+
+    it("answers a dismissed dialog so the app stops waiting for a file", async () => {
+        pick.mockResolvedValue(null);
+        const { frame, posted } = await bootedFrame();
+
+        await act(async () => {
+            fromApp(frame, { type: "openRequest", id: "host-1" });
+        });
+
+        expect(posted.some((p) => p.type === "openCancelled" && p.id === "host-1")).toBe(true);
+        expect(posted.some((p) => p.type === "openFile")).toBe(false);
+    });
+
+    it("names the failure to the user when the picked file cannot be read", async () => {
+        pick.mockRejectedValue(new Error("'Mobileapp.figcraft' is larger than the app bridge's 64 MB limit"));
+        const { frame, posted } = await bootedFrame();
+
+        await act(async () => {
+            fromApp(frame, { type: "openRequest", id: "host-1" });
+        });
+
+        // The frame still gets its answer; the reason is the host's to show.
+        expect(posted.some((p) => p.type === "openCancelled" && p.id === "host-1")).toBe(true);
+        expect(screen.getByText(/larger than the app bridge's/)).toBeTruthy();
+    });
+
+    it("runs one dialog at a time", async () => {
+        let release: (file: PickedHostFile | null) => void = () => {};
+        pick.mockReturnValue(new Promise((resolve) => { release = resolve; }));
+        const { frame, posted } = await bootedFrame();
+
+        await act(async () => {
+            fromApp(frame, { type: "openRequest", id: "host-1" });
+            fromApp(frame, { type: "openRequest", id: "host-2" });
+        });
+        expect(pick).toHaveBeenCalledTimes(1);
+        // A refused request is answered, not dropped: the app keeps its own picker
+        // outstanding until something closes it, and silence makes it wait.
+        expect(posted.some((p) => p.type === "openCancelled" && p.id === "host-2")).toBe(true);
+
+        await act(async () => {
+            release({ name: "a.figcraft", bytes: new Uint8Array([1]) });
+        });
+        const delivered = posted.filter((p) => p.type === "openFile");
+        expect(delivered.map((p) => p.id)).toEqual(["host-1"]);
+    });
+
+    it("re-keys the entry URL when the same version is reinstalled", async () => {
+        // An app's entry page is woven at serve time, and a response with only
+        // `Last-Modified` stays heuristically fresh for a while: a WebView that
+        // has loaded it keeps answering from that copy. The version is what a
+        // reinstall under test does NOT change, so it cannot be the only key.
+        const app = { ...makeApp("figcraft"), installed_at: "2026-11-26T22:00:00+08:00" };
+        const { rerender } = render(<AppFrame app={app} />);
+        const frame = await mountedFrame();
+        expect(new URL(frame.src).searchParams.get("v")).toBe("1.0.0-20261126T2200000800");
+
+        // The reinstall the version alone cannot see.
+        await act(async () => {
+            rerender(<AppFrame app={{ ...app, installed_at: "2026-11-26T23:04:15+08:00" }} />);
+        });
+        await waitFor(() => {
+            const el = document.querySelector("iframe") as HTMLIFrameElement;
+            expect(new URL(el.src).searchParams.get("v")).toBe("1.0.0-20261126T2304150800");
+        });
     });
 });

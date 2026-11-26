@@ -31,7 +31,7 @@
 | 4 | 进程 | `runtime = "legacy"`（PM/DOC）沿用已验证的 ADR-064 supervisor（含 `--gateway-url`、token env、身份注入测试套件）；`runtime = "generic"` 走框架配置驱动 supervisor（`app::supervisor`）。两者统一投影到 `resolve_app_port()`，禁止每个应用各写一套 Rust supervisor |
 | 5 | 网络 | 应用只监听 `127.0.0.1`，桌面端与 Agent **一律经 Gateway**：`/api/apps/{id}/ui/*`（静态 bundle）、`/api/apps/{id}/api/*`（应用 REST）、`{mcp.gateway_path}`（MCP）。`/api/pm\|doc/*` 保留为字节级兼容别名，Desktop 与 agent manifest 零改动 |
 | 6 | MCP | 仍以 HTTP（Streamable HTTP 无状态子集，单 `POST /mcp`）为主。`build_available_mcps()` 中 pm/doc 两处硬编码改为遍历 registry：禁用应用立即从 catalog 消失，新应用声明 `auto_inject` 即自动进入 catalog，无需改代码。memory 保持 ADR-101 原路径不动 |
-| 7 | 前端 | 应用自己 serve `/ui/`；Desktop 只提供 iframe 容器 + `postMessage` 窄桥（theme / locale / accent / ready / notify）。`sandbox` **带 `allow-same-origin`**（见 §1.4）：不带时 iframe 是 opaque origin，`localStorage` / `IndexedDB` 一律抛 `SecurityError`，应用存不住偏好、存不住用户自加字体。应用拿到的是 **Gateway 的源**，不是 Desktop 窗口的源，父窗口 DOM 与 Bearer token 仍不可达 |
+| 7 | 前端 | 应用自己 serve `/ui/`；Desktop 只提供 iframe 容器 + `postMessage` 窄桥（方向与消息面见 §3.4）。`sandbox` **带 `allow-same-origin`**（见 §1.4）：不带时 iframe 是 opaque origin，`localStorage` / `IndexedDB` 一律抛 `SecurityError`，应用存不住偏好、存不住用户自加字体。应用拿到的是 **Gateway 的源**，不是 Desktop 窗口的源，父窗口 DOM 与 Bearer token 仍不可达 |
 | 8 | 认证 | 主窗口用已登录的 Bearer 换短期 HMAC **app session ticket**，经 iframe URL **fragment**（不进 query、日志、Referer）传给应用页；应用页把 ticket 放进 `X-App-Session` 头，Gateway 逐请求校验并注入可信身份。可选一次性交换为 `HttpOnly; SameSite=Strict; Path=/api/apps/{id}/` cookie |
 | 9 | 身份 | 反代剥离客户端自报的 `X-Actor` / `x-actor-admin` / `x-app-id` / `Authorization` / cookie，注入 `X-App-Id` / `X-App-User` / `X-Actor` / `x-actor-admin=false` / `X-App-Platform-Url`。延续 ADR-064 Phase 3 的反伪造语义 |
 | 10 | 平台接口 | `/api/platform/{identity,context,agents,notify}` 最小集合，按 `app.toml` 声明的 `permissions.platform` **默认拒绝**。应用后端凭 supervisor 注入的 internal service token + `X-App-Id` 调用；webview 永远拿不到平台凭证 |
@@ -121,13 +121,31 @@ MCP **刻意不放在 `/api/apps/{id}/` 通配下**：Agent 侧继续走已验�
 | 平台接口 | `core/acowork-gateway/src/app/platform.rs` |
 | 会话票据 | `core/acowork-gateway/src/app/ticket.rs`（独立 HMAC 域，与 ADR-112 预览票据互不验签） |
 | 应用自带页面 | `core/acowork-pm/src/ui.rs`、`core/acowork-doc/src/ui.rs` |
-| Desktop | `apps/acowork-desktop/src/lib/apps-api.ts`、`src/components/apps/AppFrame.tsx`、`src/views/ExtensionsView.tsx` |
+| Desktop | `apps/acowork-desktop/src/lib/apps-api.ts`、`src/components/apps/AppFrame.tsx`、`src/lib/hostFilePicker.ts`、`src-tauri/src/commands/hosted_app_file.rs`、`src/views/ExtensionsView.tsx` |
 
 ### 3.3 安全要点
 
 - ticket = `v1.<expires>.<user_hex>.<mac_hex>`，MAC 覆盖 `(expires, app_id, user_id)`，长度前缀防字段混淆；换一个 app id 无法重放；密钥进程内随机，Gateway 重启即全部失效。
 - `auth_middleware::is_public_path()` 仅对 `/api/apps/{id}/{ui|api|session}/...` 放行；`/api/apps`、`/api/apps/{id}/enable|disable|session-ticket` 仍在 bearer 闸门内。所有公开通道在 `app::proxy` handler 内二次校验，静态页面不含敏感数据。
 - cookie 版本 `Path=/api/apps/{id}/` 精确隔离；header 版本（`X-App-Session`）优先，规避跨站 iframe 的 SameSite 限制。
+
+### 3.4 postMessage 桥的消息面（bridge v2）
+
+桥是双向 `postMessage({channel:"acowork", …})`，消息面按方向固定：
+
+| 方向 | 消息 | 语义 |
+|---|---|---|
+| app → host | `hello{bridge}` | 应用已启动、可以接收文档；`bridge` 决定宿主是否重投并要求回执（裸 `ready` 按 v1：一次投递、无回执、失败静默） |
+| app → host | `opened{id}` / `openFailed{id,error}` | 对一次 `openFile` 投递的判定；`openFailed.error` 原样显示给用户 |
+| app → host | `saveFile{name,bytes,saveAs}` / `error{message}` / `notify{message}` | 写回与提示 |
+| app → host | `openRequest{id,accept}` | 应用请宿主代弹文件选择框（见下） |
+| host → app | `caps{features}` | 宿主能力声明（当前 `openRequest`）；应用只在能力在列时才交出 chooser |
+| host → app | `theme` / `locale` / `openFile{id,name,bytes}` / `saved` / `saveFailed` | 主题同步与文档投递；`openFile` 一名两用 —— id 等于某个 `openRequest` 时是回答应用的 chooser，否则是宿主主动投递一份文档（工作区文件） |
+| host → app | `openCancelled{id}` | 用户关掉了宿主的对话框；应用必须让自己的 picker 收口，否则后续 Open 一直被占住 |
+
+`openRequest` 是为 WebKit 加的：WKWebView 只承认「窗口仍持有当次用户激活」时弹出的 file chooser，而 egui/wasm 应用从下一帧 RAF 里 `input.click()`，点击被静默丢弃 —— 同一个包在 WebView2（Chromium）里正常、在 macOS 上永远弹不出框，且没有任何报错。宿主改弹原生对话框：它不吃用户激活。安全形状是 —— 路径只来自宿主自己那次对话框的结果，绝不接受 iframe 传进来的路径；`read_host_file_bytes` 以 `tauri::ipc::Response` 原样回字节（不过 base64），上限 64 MiB。`dialog:allow-open` 本来就是主 webview 的 capability，iframe 没有 IPC 面，因此这条通道不扩大任何权限面。回答 `openRequest` 的字节必须**回到发起点击的那个 input**（`DataTransfer` 写 `input.files` 再派发 `change`），由引擎自己的读取路径把文件交给正在等它的那个回调：一个应用可能有不止一个 file input（FigCraft 的 File ▸ Open 与颜色面板的 Choose image 共用 `pick_open_contents`），固定送到某个应用入口就是把一个对话框答成另一个。accept 随 `openRequest` 上行，宿主对话框因此只给应用真正接受的那类文件；宿主侧一次只能开一个系统对话框，被它挡下的请求立刻回 `openCancelled`，不让应用等自己的超时。
+
+入口页不可被启发式缓存。应用服务出去的 `/ui/` HTML 不是包里那个文件 —— 桥脚本是 serve 时织进去的，所以这份响应的身份属于**正在运行的二进制**，不属于 URL。只有 `Last-Modified`、没有 `Cache-Control` 的响应会被引擎按启发式判鲜（约取「距今修改时间」的 10%），WebKit 因此在数小时内直接回放缓存、根本不发请求；**同版本重装**（测试包、热修）URL 一字不变，旧桥面就一直占着页面。规则两侧各一条：应用侧对注入后的 HTML 发 `Cache-Control: no-cache`（哈希命名的 js/wasm 保持可缓存，名字即内容），宿主侧入口 URL 以 `v={version}-{installed_at}` 定 key —— 安装时间戳每次重装都变，这正是版本号给不了的信号。
 
 ---
 

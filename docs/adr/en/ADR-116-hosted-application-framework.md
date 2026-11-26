@@ -33,7 +33,7 @@
 | 4 | Process | `runtime = "legacy"` (PM/DOC) keeps the proven ADR-064 supervisors with their bespoke args and identity-injection tests; `runtime = "generic"` uses the framework's configuration-driven supervisor. Both project into one `resolve_app_port()` |
 | 5 | Network | Apps bind `127.0.0.1` only. Desktop and Agents always go through the Gateway: `/api/apps/{id}/ui/*`, `/api/apps/{id}/api/*`, and `{mcp.gateway_path}`. `/api/pm\|doc/*` remain byte-compatible aliases — zero changes in Desktop and agent manifests |
 | 6 | MCP | Still HTTP (stateless Streamable HTTP subset, single `POST /mcp`). The two hardcoded pm/doc pushes in `build_available_mcps()` become a registry walk: disabling an app removes it from the catalog on the next hot push; a new app with `auto_inject` needs no code change. memory keeps its ADR-101 branch |
-| 7 | Front end | The app serves `/ui/`; Desktop contributes only an iframe container and a narrow `postMessage` bridge (theme / locale / accent / ready / notify). The sandbox **includes** `allow-same-origin` (§1.4): without it the frame has an opaque origin and `localStorage` / `IndexedDB` throw `SecurityError`, so an app cannot keep preferences or user-added fonts. The origin it gets is the **Gateway's**, not the Desktop window's, so the parent DOM and the bearer token stay out of reach |
+| 7 | Front end | The app serves `/ui/`; Desktop contributes only an iframe container and a narrow `postMessage` bridge (directions and message set in §3.4). The sandbox **includes** `allow-same-origin` (§1.4): without it the frame has an opaque origin and `localStorage` / `IndexedDB` throw `SecurityError`, so an app cannot keep preferences or user-added fonts. The origin it gets is the **Gateway's**, not the Desktop window's, so the parent DOM and the bearer token stay out of reach |
 | 8 | Auth | The authenticated main window mints a short-lived HMAC **app session ticket**, passed through the iframe URL **fragment** (never query string, logs or Referer). The app page sends it in `X-App-Session`; the Gateway verifies per request and injects trusted identity. Optional one-time exchange for an `HttpOnly; SameSite=Strict; Path=/api/apps/{id}/` cookie |
 | 9 | Identity | The proxy strips client-asserted `X-Actor` / `x-actor-admin` / `x-app-id` / `Authorization` / cookie and injects `X-App-Id` / `X-App-User` / `X-Actor` / `x-actor-admin=false` / `X-App-Platform-Url`, preserving ADR-064 Phase 3 anti-spoofing |
 | 10 | Platform API | Minimal `/api/platform/{identity,context,agents,notify}`, **default-deny** against `permissions.platform` in `app.toml`. Called by the app backend with the supervisor-injected internal service token + `X-App-Id`; the webview never holds a platform credential |
@@ -123,13 +123,31 @@ MCP is deliberately **not** under the `/api/apps/{id}/` wildcard: Agents keep th
 | Platform API | `core/acowork-gateway/src/app/platform.rs` |
 | Session ticket | `core/acowork-gateway/src/app/ticket.rs` (separate HMAC domain from ADR-112) |
 | App-owned pages | `core/acowork-pm/src/ui.rs`, `core/acowork-doc/src/ui.rs` |
-| Desktop | `src/lib/apps-api.ts`, `src/components/apps/AppFrame.tsx`, `src/views/ExtensionsView.tsx` |
+| Desktop | `src/lib/apps-api.ts`, `src/components/apps/AppFrame.tsx`, `src/lib/hostFilePicker.ts`, `src-tauri/src/commands/hosted_app_file.rs`, `src/views/ExtensionsView.tsx` |
 
 ### 3.3 Security
 
 - Ticket = `v1.<expires>.<user_hex>.<mac_hex>`; MAC covers `(expires, app_id, user_id)` with length prefixes; a ticket cannot be replayed against another app; the in-memory key rotates on every Gateway restart.
 - `auth_middleware::is_public_path()` exempts only `/api/apps/{id}/{ui|api|session}/...`. `/api/apps`, `/api/apps/{id}/enable|disable|session-ticket` stay behind the bearer gate. Every exempt channel re-verifies inside `app::proxy`.
 - The cookie variant scopes `Path=/api/apps/{id}/`; the header variant (`X-App-Session`) is preferred and avoids SameSite restrictions in cross-site iframes.
+
+### 3.4 The postMessage bridge surface (bridge v2)
+
+The bridge is two-way `postMessage({channel:"acowork", …})`; the message set is fixed per direction:
+
+| Direction | Messages | Meaning |
+|---|---|---|
+| app → host | `hello{bridge}` | The app is up and can take a document; `bridge` decides whether the host re-delivers and demands an ack (a bare `ready` is treated as v1: one hand-over, no ack, silent failure) |
+| app → host | `opened{id}` / `openFailed{id,error}` | The verdict on one `openFile` delivery; `openFailed.error` is shown to the user verbatim |
+| app → host | `saveFile{name,bytes,saveAs}` / `error{message}` / `notify{message}` | Write-back and notices |
+| app → host | `openRequest{id,accept}` | The app asks the host to raise the file chooser (see below) |
+| host → app | `caps{features}` | What this shell implements (`openRequest` today); an app hands its chooser over only when the feature is listed |
+| host → app | `theme` / `locale` / `openFile{id,name,bytes}` / `saved` / `saveFailed` | Theme sync and document delivery; `openFile` carries two duties — when its id matches an `openRequest` it answers the app's chooser, otherwise the host is offering a document of its own (a workspace file) |
+| host → app | `openCancelled{id}` | The user dismissed the host's dialog; the app must settle its own picker or every later Open stays blocked |
+
+`openRequest` exists because of WebKit: WKWebView honours a file chooser only while the window still holds its current user activation, and an egui/wasm app calls `input.click()` from a later animation frame, so the click is dropped without a word — the same package works in WebView2 (Chromium) and never opens a panel on macOS. A native dialog needs no user activation, so the host raises it instead. The security shape: the path comes only from the host's own dialog result, never from a path a frame asserts; `read_host_file_bytes` returns the bytes raw through `tauri::ipc::Response` (no base64), capped at 64 MiB. `dialog:allow-open` was already a capability of the main webview and a frame has no IPC surface, so the channel widens no permission. The bytes that answer an `openRequest` go **back through the input that clicked** (a `DataTransfer` written to `input.files`, then a `change` event), so the engine's own reader hands the file to whichever callback is waiting for it: an app can have more than one file input (FigCraft's File ▸ Open and the colour panel's Choose image share `pick_open_contents`), and posting to a fixed app entry would answer one dialog as the other. The `accept` list travels up with the request, so the host's dialog offers only what the app takes; the host raises one system dialog at a time and answers a request it cannot serve with `openCancelled` at once, rather than letting the app wait for its own timeout.
+
+The entry page must not be heuristically cacheable. The `/ui/` HTML an app serves is not the file in the package — the bridge script is woven in at serve time — so that response is identified by the running binary, not by its URL. A response carrying only `Last-Modified` with no `Cache-Control` is treated as fresh by heuristic (engines take roughly 10% of the age since modification), which lets WebKit replay its disk cache for hours without issuing a request at all; a **reinstall under the same version** (a test package, a hot fix) leaves the entry URL byte-identical, so the old bridge keeps owning the page. Two rules follow, one per side: the app answers the injected HTML with `Cache-Control: no-cache` (content-hashed js/wasm stay cacheable — their name is their bytes), and the host keys the entry URL on `v={version}-{installed_at}` — the install stamp moves on every install, which is the signal a version cannot carry.
 
 ---
 

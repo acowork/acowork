@@ -10,6 +10,7 @@ pub mod debug;
 pub mod doc_convert;
 pub mod effects;
 pub mod gateway;
+pub mod hosted_app_file;
 pub mod hub;
 pub mod netinfo;
 pub mod platform;

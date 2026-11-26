@@ -235,6 +235,16 @@ ACowork 的 iframe sandbox 带 `allow-same-origin`，但它的源是 **Gateway**
 
 VectorCraft 没有 host 模式，改用它的 `window.vectorcraft` page API（打开用 `openFile(name, bytes)`，保存走已保存文件列表）。
 
+### 7.2 应用弹不出自己的文件框：交给宿主（`openRequest`）
+
+Craft 系 web 壳开文件走 `<input type="file">.click()`，而调用点在 egui 的下一帧里。Chromium（WebView2）宽容，照弹；**WebKit 只在窗口仍持有当次用户激活时承认这个调用**，于是 macOS 上 File ▸ Open 什么都不发生 —— 没有报错、没有框、没有日志。这跟 iframe / `sandbox` 无关：同一个页面放到 Safari 顶层标签页里一样弹不出。
+
+解法是宿主代弹：原生对话框不吃用户激活。契约见 ADR-116 §3.4，adapter 侧的规则只有三条：
+
+1. **先看 `caps`再改行为**。宿主在 `hello` 之后下发 `{"type":"caps","features":["openRequest"]}`；能力不在列时（旧版 Desktop）保持浏览器自己的 click —— 那条路在 Windows 上是好的，劫持它只会把能用的选择器弄坏。
+2. **无论结果如何都要让应用的 pick 收口**。宿主回答 `{"type":"openCancelled","id":"host-1"}`（或注入没被接受）后，注入脚本对那个 input 派发 `cancel`；不收口，应用自己的 pick 会永远悬着，之后的每一次 Open 都被它挡住。宿主同时在 `openRequest` 被自己的对话框占用挡下时立刻回 `openCancelled` —— 沉默等于让应用等自己的超时。
+3. **字节回到发起点击的那个 input，不要替应用决定这个框是干什么的**。一个应用可能有不止一个 file input：FigCraft 的 File ▸ Open 和颜色面板的 Choose image 走的是同一个 `pick_open_contents`，区别只在 accept 和回调 —— 而 accept 之外宿主什么都不知道。把字节用 `DataTransfer` 写回那个 input 并派发 `change`，引擎自己的读取路径会把文件交给正在等它的那个回调；改成固定调某个入口（`window.figcraft.openFile`）就是把「选一张图填色」变成「打开一个文档」。`input.files = dt.files` 在真 WKWebView 与 Chromium 里都已验证被接受，且那个 input 由引擎持有、写它时仍在 DOM 上（`change` 之后才由引擎自己摘掉）；万一某个构建不接受赋值，脚本回 `openFailed` 并补一个 `cancel` —— 失败可见，不会静默。
+
 ---
 
 ## 8. 交接与共编

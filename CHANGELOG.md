@@ -87,3 +87,34 @@ Gallery row is.
 An online install got its own state as well. Downloading a package and waiting
 on one that had already been fed to the supervisor shared a single "Installing…"
 string, so a slow mirror read exactly like a hung process.
+
+### A hosted app that cannot raise its own file dialog gets one from the host (ADR-116)
+
+FigCraft's File ▸ Open did nothing on macOS. The app clicks a hidden
+`<input type="file">` from an animation frame, and WKWebView honours a chooser only
+while the window still holds the user activation that asked for one; Chromium (and
+therefore WebView2) is lenient, so the same package worked on Windows and silently
+did nothing here — no dialog, no error, no log line. The host raises the dialog
+instead, which needs no activation: the app posts `openRequest{id,accept}`, the
+Desktop asks the OS, and `read_host_file_bytes` returns the picked bytes as a raw
+IPC payload under that id. The path comes only from that dialog's own result (a
+frame has no IPC surface with which to assert one) and `dialog:allow-open` was
+already a capability of the main webview, so the channel widens no permission.
+
+The bytes go back **through the input that clicked**, not to a fixed app entry: an
+app can own more than one file picker — FigCraft's Open and the colour panel's
+Choose image share a single `pick_open_contents` — and only the engine knows which
+callback is waiting, so answering every dialog through one entry would turn "pick an
+image to fill" into "open a document". The hand-over is negotiated (`hello{bridge:2}`
+up, `caps{features}` down), which leaves an older Desktop holding the browser's own
+click, and a request the host cannot serve is answered with `openCancelled` at once
+rather than left pending.
+
+One more thing had to break for the fix to be visible. An app weaves its bridge into
+the HTML it serves, so that page belongs to the running binary rather than to its
+URL — and a response carrying only `Last-Modified` is heuristically fresh for hours,
+during which a WebView replays its cache without asking. Keying the entry on the
+version alone meant a **reinstall under the same version** looked exactly like a
+change that had done nothing: the URL is unchanged and the old page is in charge. The
+woven page now answers `Cache-Control: no-cache` (hashed assets stay cacheable — their
+name is their bytes) and the entry URL carries the install stamp, `v={version}-{installed_at}`.

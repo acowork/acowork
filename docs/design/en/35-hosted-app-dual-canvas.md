@@ -229,6 +229,16 @@ The ACowork iframe sandbox **includes** `allow-same-origin`, but its origin is t
 
 VectorCraft has no host mode; its `window.vectorcraft` page API is used instead (`openFile(name, bytes)` for the open, the saved-file list for the save).
 
+### 7.2 When the app cannot raise its own file dialog: hand it to the host (`openRequest`)
+
+The Craft web shells open a file through `<input type="file">.click()` called from egui's next animation frame. Chromium (WebView2) is lenient and shows the dialog; **WebKit honours that call only while the window still holds its current user activation**, so on macOS File ▸ Open does nothing — no dialog, no error, no log. It is not an iframe or `sandbox` effect: the same page in a top-level Safari tab fails identically.
+
+The fix is a host-raised dialog, because a native dialog needs no user activation. The contract is ADR-116 §3.4; the adapter rules are three:
+
+1. **Read `caps` before changing behaviour.** After `hello` the host posts `{"type":"caps","features":["openRequest"]}`. When the feature is absent (an older Desktop) the browser's own click stays in charge — that path works on Windows, and hijacking it would only break a picker that functions.
+2. **Always settle the app's pick, whatever the outcome.** When the host answers `{"type":"openCancelled","id":"host-1"}` (or the injection was not accepted), the injected script dispatches `cancel` on that input. Left pending, the app's own pick blocks every later Open. The host answers `openCancelled` immediately too, when a request arrives while its own dialog is already up — silence would make the app wait for its own timeout.
+3. **Put the bytes back into the input that clicked; do not decide for the app what its dialog was for.** An app can have more than one file input: FigCraft's File ▸ Open and the colour panel's Choose image both go through the same `pick_open_contents`, differing only in `accept` and in the callback that awaits them — and beyond `accept` the host knows nothing. Writing the bytes into that input with a `DataTransfer` and dispatching `change` lets the engine's own reader hand the file to whichever callback is waiting for it; routing to a fixed entry (`window.figcraft.openFile`) turns "pick an image to fill" into "open a document". `input.files = dt.files` is verified accepted in both a real WKWebView and in Chromium, and the input is engine-held and still attached when it is written (the engine removes it after `change`). A build that refuses the assignment gets an `openFailed` plus a `cancel` — a visible failure, never a silent one.
+
 ---
 
 ## 8. Handoff and co-edit
