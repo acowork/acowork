@@ -26,6 +26,11 @@ import {
 } from "../lib/appGallery";
 import { sameCatalog } from "../lib/catalogCache";
 import {
+    formatPlatformTokens,
+    isPackageCompatible,
+    loadCurrentPlatformToken,
+} from "../lib/appPlatform";
+import {
     installAppFromUrl,
     installAppPackage,
     installErrorMessage,
@@ -39,6 +44,7 @@ import {
     type AppVersionInfo,
 } from "../lib/apps-api";
 import { useLayoutStore } from "../stores/layoutStore";
+import { useSettingsStore } from "../stores/settingsStore";
 import { cn } from "../lib/utils";
 import { useTranslation } from "../i18n/useTranslation";
 
@@ -51,6 +57,8 @@ function badgeClass(badge: InstallBadge): string {
             return "bg-warning-solid/15 text-warning-text";
         case "available":
             return "bg-accent-strong/15 text-accent-text";
+        case "unsupported":
+            return "bg-warning-solid/15 text-warning-text";
         default:
             return "bg-nav-surface text-text-tertiary border border-border-divider";
     }
@@ -97,6 +105,14 @@ export function ExtensionsView() {
     const [confirmUninstall, setConfirmUninstall] = useState(false);
     const [purgeData, setPurgeData] = useState(false);
     const [installPct, setInstallPct] = useState<number | null>(null);
+    const [onlineInstalling, setOnlineInstalling] = useState(false);
+    const [platformToken, setPlatformToken] = useState<string | null>(null);
+    const gatewayMode = useSettingsStore((s) => s.gatewayMode);
+    // The initial catalog request can outlive the platform lookup. Keep its
+    // completion path on the latest connection verdict instead of the null
+    // token captured by the mount-time closure.
+    const connectionRef = useRef({ gatewayMode, platformToken });
+    connectionRef.current = { gatewayMode, platformToken };
 
     const reloadLocal = async () => {
         if (typeof fetch !== "function") return [];
@@ -116,7 +132,12 @@ export function ExtensionsView() {
         try {
             const index = await fetchGalleryIndex();
             setGalleryError(null);
-            const merged = mergeGalleryCards(index.apps, local);
+            const connection = connectionRef.current;
+            const merged = mergeGalleryCards(
+                index.apps,
+                local,
+                connection.gatewayMode === "local" ? connection.platformToken : null,
+            );
             setCards((prev) => (sameCatalog(prev, merged) ? prev : merged));
         } catch (e) {
             setGalleryError(e instanceof Error ? e.message : String(e));
@@ -136,6 +157,20 @@ export function ExtensionsView() {
     }, []);
 
     useEffect(() => {
+        let active = true;
+        if (gatewayMode !== "local") {
+            setPlatformToken(null);
+            return;
+        }
+        void loadCurrentPlatformToken().then((token) => {
+            if (active) setPlatformToken(token);
+        });
+        return () => {
+            active = false;
+        };
+    }, [gatewayMode]);
+
+    useEffect(() => {
         setCards((prev) => {
             // Re-merge when local apps change but gallery entries are already loaded.
             const galleryApps = prev.map((c) => c.gallery).filter(Boolean) as NonNullable<
@@ -143,9 +178,13 @@ export function ExtensionsView() {
             >[];
             // Dedupe by id (prev may already be local-only cards).
             const unique = new Map(galleryApps.map((g) => [g.id, g]));
-            return mergeGalleryCards([...unique.values()], apps);
+            return mergeGalleryCards(
+                [...unique.values()],
+                apps,
+                gatewayMode === "local" ? platformToken : null,
+            );
         });
-    }, [apps]);
+    }, [apps, gatewayMode, platformToken]);
 
     useEffect(() => {
         if (!selectedId) {
@@ -230,8 +269,18 @@ export function ExtensionsView() {
         const pkg = card.gallery?.package;
         if (!pkg?.url || !pkg.sha256) return;
         setBusy(true);
+        setOnlineInstalling(true);
         setActionError(null);
         try {
+            const hostToken = gatewayMode === "local" ? await loadCurrentPlatformToken() : null;
+            if (!isPackageCompatible(pkg.platforms, hostToken)) {
+                setActionError(
+                    t("extensions.platformUnsupported", {
+                        platforms: formatPlatformTokens(pkg.platforms),
+                    }),
+                );
+                return;
+            }
             const result = await installAppFromUrl(pkg.url, pkg.sha256);
             await reloadAll();
             bumpHostedAppsEpoch();
@@ -241,6 +290,7 @@ export function ExtensionsView() {
             setActionError(installErrorMessage(e));
         } finally {
             setBusy(false);
+            setOnlineInstalling(false);
         }
     };
 
@@ -294,6 +344,8 @@ export function ExtensionsView() {
                 return t("extensions.badgeUpdate");
             case "available":
                 return t("extensions.badgeAvailable");
+            case "unsupported":
+                return t("extensions.badgeUnsupported");
             case "builtin":
                 return t("extensions.badgeBuiltin");
             default:
@@ -489,6 +541,19 @@ export function ExtensionsView() {
                                     {t("extensions.installing")} {installPct}%
                                 </div>
                             )}
+                            {onlineInstalling && (
+                                <div className="mt-3 flex items-center gap-2 text-xs text-text-tertiary">
+                                    <Loader2 className="h-3.5 w-3.5 animate-spin" aria-hidden />
+                                    {t("extensions.installingOnline")}
+                                </div>
+                            )}
+                            {selected.badge === "unsupported" && selected.gallery?.package && (
+                                <div className="mt-3 text-xs text-warning-text">
+                                    {t("extensions.platformUnsupported", {
+                                        platforms: formatPlatformTokens(selected.gallery.package.platforms),
+                                    })}
+                                </div>
+                            )}
                             {actionError && (
                                 <div className="mt-3 text-xs text-danger-text">{actionError}</div>
                             )}
@@ -501,9 +566,16 @@ export function ExtensionsView() {
                                         onClick={() => void onInstallUrl(selected)}
                                         className="rounded-md btn-accent px-3 py-1.5 text-xs text-white disabled:opacity-50"
                                     >
-                                        {selected.badge === "update"
-                                            ? t("extensions.update")
-                                            : t("extensions.install")}
+                                        <span className="inline-flex items-center gap-1.5">
+                                            {onlineInstalling && (
+                                                <Loader2 className="h-3.5 w-3.5 animate-spin" aria-hidden />
+                                            )}
+                                            {onlineInstalling
+                                                ? t("extensions.installingOnline")
+                                                : selected.badge === "update"
+                                                  ? t("extensions.update")
+                                                  : t("extensions.install")}
+                                        </span>
                                     </button>
                                 ) : null}
 

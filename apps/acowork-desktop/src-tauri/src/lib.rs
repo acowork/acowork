@@ -757,6 +757,7 @@ pub fn run() {
             // virtual adapters that sort first in enumeration).
             commands::netinfo::get_local_ipv4_addresses,
             commands::netinfo::get_default_route_ipv4,
+            commands::platform::get_current_platform_token,
             // In-app browser host (ADR-118): external URL previews render in
             // their own child webview, because sites that send
             // `X-Frame-Options: deny` cannot be framed. See src/browser/.

@@ -12,6 +12,7 @@ pub mod effects;
 pub mod gateway;
 pub mod hub;
 pub mod netinfo;
+pub mod platform;
 pub mod publish;
 pub mod reveal;
 pub mod save_attachment;

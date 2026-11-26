@@ -70,6 +70,83 @@ describe("mergeGalleryCards", () => {
         expect(cards[0].badge).toBe("available");
     });
 
+    it("marks a matching macOS package available", () => {
+        const cards = mergeGalleryCards(
+            [
+                gallery({
+                    id: "figcraft",
+                    name: "FigCraft",
+                    package: {
+                        url: "https://example.com/figcraft-macos.app.zip",
+                        sha256: "a".repeat(64),
+                        platforms: ["macos-aarch64"],
+                    },
+                }),
+            ],
+            [],
+            "macos-aarch64",
+        );
+        expect(cards[0].badge).toBe("available");
+    });
+
+    it("marks a Windows-only package unsupported on macOS", () => {
+        const cards = mergeGalleryCards(
+            [
+                gallery({
+                    id: "figcraft",
+                    name: "FigCraft",
+                    package: {
+                        url: "https://example.com/figcraft-windows.app.zip",
+                        sha256: "a".repeat(64),
+                        platforms: ["windows-x86_64"],
+                    },
+                }),
+            ],
+            [],
+            "macos-aarch64",
+        );
+        expect(cards[0].badge).toBe("unsupported");
+    });
+
+    it("keeps packages without platform metadata available", () => {
+        const cards = mergeGalleryCards(
+            [
+                gallery({
+                    id: "figcraft",
+                    name: "FigCraft",
+                    package: {
+                        url: "https://example.com/figcraft.app.zip",
+                        sha256: "a".repeat(64),
+                    },
+                }),
+            ],
+            [],
+            "macos-aarch64",
+        );
+        expect(cards[0].badge).toBe("available");
+    });
+
+    it("does not offer an incompatible update but keeps the installed app", () => {
+        const cards = mergeGalleryCards(
+            [
+                gallery({
+                    id: "figcraft",
+                    name: "FigCraft",
+                    latest_version: "0.18.2",
+                    package: {
+                        url: "https://example.com/figcraft-windows.app.zip",
+                        sha256: "a".repeat(64),
+                        platforms: ["windows-x86_64"],
+                    },
+                }),
+            ],
+            [installed({ id: "figcraft", name: "FigCraft", installed_version: "0.18.1" })],
+            "macos-aarch64",
+        );
+        expect(cards[0].badge).toBe("unsupported");
+        expect(cards[0].installed?.id).toBe("figcraft");
+    });
+
     it("appends local-only builtins", () => {
         const cards = mergeGalleryCards(
             [gallery({ id: "figcraft", name: "FigCraft" })],

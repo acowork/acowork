@@ -7,6 +7,7 @@
  */
 
 import type { AppDto } from "./apps-api";
+import { isPackageCompatible } from "./appPlatform";
 import { readCatalog, writeCatalog } from "./catalogCache";
 import pmAppIcon from "../assets/nav-icons/projects.png";
 import docAppIcon from "../assets/nav-icons/docs.png";
@@ -66,7 +67,13 @@ export interface GalleryIndex {
     base_url: string;
 }
 
-export type InstallBadge = "installed" | "update" | "available" | "catalog_only" | "builtin";
+export type InstallBadge =
+    | "installed"
+    | "update"
+    | "available"
+    | "unsupported"
+    | "catalog_only"
+    | "builtin";
 
 export type GalleryAttributionKind = "repository" | "homepage" | "upstream";
 
@@ -213,6 +220,7 @@ export function catalogVersionIsNewer(
 export function mergeGalleryCards(
     gallery: GalleryApp[],
     installed: AppDto[],
+    platformToken: string | null = null,
 ): GalleryCard[] {
     const byId = new Map(installed.map((a) => [a.id, a]));
     const cards: GalleryCard[] = [];
@@ -221,17 +229,19 @@ export function mergeGalleryCards(
     for (const g of gallery) {
         seen.add(g.id);
         const local = byId.get(g.id) ?? null;
+        const hasPackage = !!g.package?.url && !!g.package.sha256;
+        const canInstall =
+            !hasPackage || isPackageCompatible(g.package?.platforms, platformToken);
         let badge: InstallBadge = "catalog_only";
         if (local?.builtin) badge = "builtin";
         else if (local?.installed_version || (local && !local.builtin)) {
-            badge = catalogVersionIsNewer(
+            const updateAvailable = catalogVersionIsNewer(
                 g.latest_version,
                 local.installed_version || local.version,
-            )
-                ? "update"
-                : "installed";
+            );
+            badge = updateAvailable ? (canInstall ? "update" : "unsupported") : "installed";
         } else if (g.package?.url && g.package?.sha256) {
-            badge = "available";
+            badge = canInstall ? "available" : "unsupported";
         }
         cards.push({
             id: g.id,

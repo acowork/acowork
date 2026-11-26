@@ -71,3 +71,19 @@ opens the existing editor image viewer. Images from the built-in `image_read` to
 visible to the model but never to the user, now appear there too.
 
 Known gap in v1: a file written by `bash` is not visible (only `file_write` declares).
+
+### A package built for another system is no longer installable (ADR-116)
+
+An app package declares the platforms it runs on and the Gateway validates that
+list, but the gallery never consulted it: a Windows-only package on macOS
+installed, started and stayed blank, and nothing said why. The Extensions view
+now asks the host for the same platform token `acowork_core` validates against
+(`get_current_platform_token`) instead of trusting a UA string a frame can
+rewrite. An incompatible entry is badged *unsupported on this system*, its
+install action refuses with the platforms the package does name, and an entry
+carrying no platform metadata stays installable — which is what every older
+Gallery row is.
+
+An online install got its own state as well. Downloading a package and waiting
+on one that had already been fed to the supervisor shared a single "Installing…"
+string, so a slow mirror read exactly like a hung process.
