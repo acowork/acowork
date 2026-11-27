@@ -10,6 +10,7 @@ import ReactMarkdown from "react-markdown";
 import remarkGfm from "remark-gfm";
 import { ExternalLink, Loader2, Search } from "lucide-react";
 import { CAPSULE_PANE_CN } from "../components/common/capsule";
+import { OverlayScrollbar } from "../components/common/OverlayScrollbar";
 import { RemoteArtwork } from "../components/common/RemoteArtwork";
 import { SplitHandle } from "../components/common/SplitHandle";
 import { StyledInput } from "../components/common/StyledInput";
@@ -20,6 +21,8 @@ import {
     galleryAttributionLinks,
     mergeGalleryCards,
     readCachedGalleryIndex,
+    recommendedCards,
+    RECOMMENDED_APP_IDS,
     type GalleryAttributionKind,
     type GalleryCard,
     type InstallBadge,
@@ -31,22 +34,109 @@ import {
     loadCurrentPlatformToken,
 } from "../lib/appPlatform";
 import {
-    installAppFromUrl,
-    installAppPackage,
+    installErrorText,
     installErrorMessage,
+    installJobActive,
+    installJobPct,
     listAppVersions,
     listApps,
+    listInstallJobs,
     readCachedInstalledApps,
     rollbackApp,
     setAppEnabled,
+    startAppInstallFromPackage,
+    startAppInstallFromUrl,
     uninstallApp,
     type AppDto,
     type AppVersionInfo,
+    type InstallJobDto,
 } from "../lib/apps-api";
 import { useLayoutStore } from "../stores/layoutStore";
 import { useSettingsStore } from "../stores/settingsStore";
 import { cn } from "../lib/utils";
 import { useTranslation } from "../i18n/useTranslation";
+
+/** Sentinel id for an uploaded `.app`: the gateway assigns the real app id
+ *  only after it unpacks the package, but the upload has an in-flight state
+ *  to show exactly like a gallery install does. */
+const LOCAL_INSTALL = "\0local";
+
+/** How often the panel polls the Gateway while an install is running. */
+const INSTALL_POLL_MS = 600;
+
+/**
+ * A just-installed app reports `starting` until its own process answers. Poll
+ * the local list until it flips, bounded — an app that never comes up must not
+ * be polled forever (it then keeps the amber dot, which is the truth).
+ */
+const LAUNCH_POLL_MS = 1500;
+const LAUNCH_POLL_MAX = 20;
+
+/**
+ * Identity-preserving compare (repo convention): a poll that returns what is
+ * already on screen must not produce a new array, or every card re-renders
+ * twice a second for nothing.
+ */
+function sameJobs(a: InstallJobDto[], b: InstallJobDto[]): boolean {
+    if (a.length !== b.length) return false;
+    return a.every((job, i) => {
+        const other = b[i];
+        return (
+            job.job_id === other.job_id &&
+            job.phase === other.phase &&
+            job.received_bytes === other.received_bytes &&
+            job.total_bytes === other.total_bytes &&
+            job.error === other.error &&
+            job.app_id === other.app_id
+        );
+    });
+}
+
+/** Insert-or-replace one job by id, keeping the list newest-first. */
+function upsertJob(jobs: InstallJobDto[], job: InstallJobDto): InstallJobDto[] {
+    return [job, ...jobs.filter((j) => j.job_id !== job.job_id)];
+}
+
+/**
+ * One row's progress: a real byte bar while the package downloads, an
+ * indeterminate one for the steps behind it (unpack / verify / spawn take
+ * however long the package and the disk need, and no honest percentage
+ * exists for them).
+ */
+function InstallProgress({ job }: { job: InstallJobDto }) {
+    const { t } = useTranslation();
+    const pct = installJobPct(job);
+    const label =
+        job.phase === "download"
+            ? t("extensions.downloading")
+            : job.phase === "verify"
+              ? t("extensions.verifying")
+              : t("extensions.installing");
+    return (
+        <div role="status" aria-live="polite" className="w-full">
+            <div className="flex items-center justify-between gap-2 text-[11px] text-text-tertiary">
+                <span className="inline-flex items-center gap-1">
+                    <Loader2 className="h-3 w-3 animate-spin" aria-hidden="true" />
+                    {label}
+                </span>
+                {pct !== null && <span className="tabular-nums">{pct}%</span>}
+            </div>
+            {/* Unknown size (no Content-Length yet) is 0 %, not "full": an
+                empty track pulsing is honest, a full bar reads as finished. */}
+            <div
+                className={cn(
+                    "mt-1 h-1 w-full overflow-hidden rounded-full bg-nav-surface",
+                    pct === null && "animate-pulse",
+                )}
+            >
+                <div
+                    className="h-full rounded-full bg-accent-strong transition-[width] duration-500 ease-out"
+                    style={{ width: `${pct ?? 0}%` }}
+                />
+            </div>
+        </div>
+    );
+}
 
 function badgeClass(badge: InstallBadge): string {
     switch (badge) {
@@ -77,6 +167,14 @@ function statusDot(app: AppDto | null): string {
     return "bg-warning-solid";
 }
 
+/** `app_status` in the Gateway is exactly these three plus "not installed". */
+function statusLabelKey(app: AppDto | null): string {
+    if (!app) return "extensions.statusNotInstalled";
+    if (app.status === "ready") return "extensions.statusReady";
+    if (app.status === "disabled") return "extensions.statusDisabled";
+    return "extensions.statusStarting";
+}
+
 export function ExtensionsView() {
     const { t } = useTranslation();
     const fileRef = useRef<HTMLInputElement>(null);
@@ -104,8 +202,15 @@ export function ExtensionsView() {
     const [currentVersion, setCurrentVersion] = useState<string | null>(null);
     const [confirmUninstall, setConfirmUninstall] = useState(false);
     const [purgeData, setPurgeData] = useState(false);
-    const [installPct, setInstallPct] = useState<number | null>(null);
-    const [onlineInstalling, setOnlineInstalling] = useState(false);
+    // Install jobs live on the Gateway (`/api/apps/install-jobs`), so this
+    // panel is only a view of them: it refetches on mount — that is what makes
+    // a running install survive switching panels — and polls while one is
+    // active. The Gateway is also what refuses a duplicate submit for the same
+    // card, so a re-click cannot start a second 17–77 MB download.
+    const [jobs, setJobs] = useState<InstallJobDto[]>([]);
+    // A package the host cannot run is not an install waiting to fail: the
+    // catalog only ever carries the platforms its publisher built, so this is
+    // the one thing that can be decided before a byte is downloaded.
     const [platformToken, setPlatformToken] = useState<string | null>(null);
     const gatewayMode = useSettingsStore((s) => s.gatewayMode);
     // The initial catalog request can outlive the platform lookup. Keep its
@@ -114,12 +219,14 @@ export function ExtensionsView() {
     const connectionRef = useRef({ gatewayMode, platformToken });
     connectionRef.current = { gatewayMode, platformToken };
 
-    const reloadLocal = async () => {
+    // `quiet` for the launch poll below: it must not wipe an install error the
+    // user is still reading.
+    const reloadLocal = async (quiet = false) => {
         if (typeof fetch !== "function") return [];
         try {
             const next = await listApps();
             setApps((prev) => (sameCatalog(prev, next) ? prev : next));
-            setActionError(null);
+            if (!quiet) setActionError(null);
             return next;
         } catch {
             return [] as AppDto[];
@@ -145,7 +252,15 @@ export function ExtensionsView() {
             // last known truth, and the banner above says so). Only a cold
             // machine with nothing cached falls back to local-only cards.
             setCards((prev) =>
-                prev.length > 0 ? prev : mergeGalleryCards([], local),
+                prev.length > 0
+                    ? prev
+                    : mergeGalleryCards(
+                          [],
+                          local,
+                          connectionRef.current.gatewayMode === "local"
+                              ? connectionRef.current.platformToken
+                              : null,
+                      ),
             );
         } finally {
             setSyncing(false);
@@ -156,6 +271,26 @@ export function ExtensionsView() {
         void reloadAll();
     }, []);
 
+    // The install job's single `reloadAll()` lands before the spawned process
+    // answers, so its dot used to stay amber until the panel was remounted.
+    // While anything is mid-launch, ask again.
+    const launching = apps.some((a) => a.status === "starting");
+    useEffect(() => {
+        if (!launching) return;
+        let ticks = 0;
+        const timer = setInterval(() => {
+            if (++ticks > LAUNCH_POLL_MAX) {
+                clearInterval(timer);
+                return;
+            }
+            void reloadLocal(true);
+        }, LAUNCH_POLL_MS);
+        return () => clearInterval(timer);
+    }, [launching]);
+
+    // Which platform this host is. Only a local Gateway can answer: a remote
+    // one describes the machine the Gateway sits on, not the screen the app
+    // would open on, so a remote catalog is shown without a verdict at all.
     useEffect(() => {
         let active = true;
         if (gatewayMode !== "local") {
@@ -222,6 +357,82 @@ export function ExtensionsView() {
     );
     const selected = visible.find((c) => c.id === selectedId) ?? cards.find((c) => c.id === selectedId) ?? null;
 
+    // Home state (nothing selected): the recommended document apps. Derived
+    // from `cards`, so icon / version / install state come from the same merge
+    // the list uses — no second lookup, and no second truth.
+    const recommended = useMemo(() => recommendedCards(cards), [cards]);
+    /** Recommended but not installed AND actually downloadable. */
+    const installable = recommended.filter(
+        (c) =>
+            !c.installed &&
+            c.badge !== "unsupported" &&
+            c.gallery?.package?.url &&
+            c.gallery?.package?.sha256,
+    );
+    const missingAny = recommended.some((c) => !c.installed);
+    const allRecommendedInstalled =
+        recommended.length === RECOMMENDED_APP_IDS.length && !missingAny;
+
+    // Running jobs by card id. A finished job drops out immediately: the card
+    // then shows its real badge again ( Installed / Update ), because the
+    // install either landed or errored — see the completion effect below.
+    const jobsByCard = useMemo(() => {
+        const map = new Map<string, InstallJobDto>();
+        for (const job of jobs) {
+            if (job.hint_id && installJobActive(job)) map.set(job.hint_id, job);
+        }
+        return map;
+    }, [jobs]);
+    const selectedJob = selected ? jobsByCard.get(selected.id) : undefined;
+    /** One of the recommended-missing apps already has a job running here. */
+    const batchActive = installable.some((c) => jobsByCard.has(c.id));
+    const polling = useMemo(() => jobs.some(installJobActive), [jobs]);
+
+    // Reattach on entry: the Gateway, not this component, knows what is
+    // running. Without this the panel came back showing a fresh Install
+    // button while the download was still going.
+    useEffect(() => {
+        void listInstallJobs()
+            .then((next) => setJobs((prev) => (sameJobs(prev, next) ? prev : next)))
+            .catch(() => {});
+    }, []);
+
+    // Poll only while something is actually moving.
+    useEffect(() => {
+        if (!polling) return;
+        const timer = setInterval(() => {
+            void listInstallJobs()
+                .then((next) => setJobs((prev) => (sameJobs(prev, next) ? prev : next)))
+                .catch(() => {});
+        }, INSTALL_POLL_MS);
+        return () => clearInterval(timer);
+    }, [polling]);
+
+    // One place where a job's terminal state becomes a UI effect, however the
+    // job got here (started in this panel, or reattached on entry).
+    const settledRef = useRef<ReadonlySet<string>>(new Set());
+    useEffect(() => {
+        const settled = jobs.filter((job) => !installJobActive(job));
+        const fresh = settled.filter((job) => !settledRef.current.has(job.job_id));
+        if (fresh.length === 0) return;
+        settledRef.current = new Set([...settledRef.current, ...fresh.map((j) => j.job_id)]);
+        const done = fresh.filter((job) => job.phase === "done");
+        const failed = fresh.filter((job) => job.phase === "failed");
+        if (done.length > 0) {
+            void reloadAll();
+            bumpHostedAppsEpoch();
+            const last = done[done.length - 1];
+            if (last.app_id) setSelectedId(last.app_id);
+        }
+        if (failed.length > 0) {
+            const last = failed[failed.length - 1];
+            setActionError(installErrorText(last.error_code, last.error));
+            // The error line lives in the detail pane, so bring the failing
+            // card into view — otherwise the click just left a dead button.
+            if (last.hint_id && last.hint_id !== LOCAL_INSTALL) setSelectedId(last.hint_id);
+        }
+    }, [jobs]);
+
     const moveSelection = (key: string) => {
         if (visible.length === 0) return;
         const at = visible.findIndex((e) => e.id === selectedId);
@@ -245,33 +456,31 @@ export function ExtensionsView() {
         }
     };
 
+    // Both starters only ACCEPT the work: the Gateway answers with the job it
+    // now owns, and the polling effect above carries it from there.
     const onInstallFile = async (file: File | undefined) => {
         if (!file) return;
-        setBusy(true);
         setActionError(null);
-        setInstallPct(0);
         try {
-            const result = await installAppPackage(file, setInstallPct);
-            await reloadAll();
-            bumpHostedAppsEpoch();
-            if (result.app?.id) setSelectedId(result.app.id);
-            else if (result.app_id) setSelectedId(result.app_id);
+            const job = await startAppInstallFromPackage(file, LOCAL_INSTALL);
+            setJobs((prev) => upsertJob(prev, job));
         } catch (e) {
             setActionError(installErrorMessage(e));
         } finally {
-            setBusy(false);
-            setInstallPct(null);
             if (fileRef.current) fileRef.current.value = "";
         }
     };
 
     const onInstallUrl = async (card: GalleryCard) => {
         const pkg = card.gallery?.package;
+        // Unreachable from the UI (the button requires a package), kept so the
+        // handler cannot fire an install POST with a half-read catalog entry.
         if (!pkg?.url || !pkg.sha256) return;
-        setBusy(true);
-        setOnlineInstalling(true);
         setActionError(null);
         try {
+            // Refuse before the download, not after: a 17-77 MB fetch that ends
+            // in "this package is not built for this machine" is the worst shape
+            // this can take.
             const hostToken = gatewayMode === "local" ? await loadCurrentPlatformToken() : null;
             if (!isPackageCompatible(pkg.platforms, hostToken)) {
                 setActionError(
@@ -281,16 +490,32 @@ export function ExtensionsView() {
                 );
                 return;
             }
-            const result = await installAppFromUrl(pkg.url, pkg.sha256);
-            await reloadAll();
-            bumpHostedAppsEpoch();
-            if (result.app?.id) setSelectedId(result.app.id);
-            else setSelectedId(card.id);
+            const job = await startAppInstallFromUrl(pkg.url, pkg.sha256, card.id);
+            setJobs((prev) => upsertJob(prev, job));
         } catch (e) {
             setActionError(installErrorMessage(e));
-        } finally {
-            setBusy(false);
-            setOnlineInstalling(false);
+        }
+    };
+
+    /**
+     * One click installs every recommended app that is missing — never the ones
+     * already there. Each POST only ACCEPTS the work, so the Gateway ends up
+     * with N jobs running side by side and the tiles show their own progress.
+     * The Gateway already refuses a duplicate job per card, so a double click
+     * cannot start a second download; `ponytail:` the downloads do run
+     * concurrently (17–77 MB each) — serialise them here if bandwidth ever
+     * matters.
+     */
+    const onInstallRecommended = async () => {
+        setActionError(null);
+        for (const card of installable) {
+            const pkg = card.gallery!.package!;
+            try {
+                const job = await startAppInstallFromUrl(pkg.url, pkg.sha256, card.id);
+                setJobs((prev) => upsertJob(prev, job));
+            } catch (e) {
+                setActionError(installErrorMessage(e));
+            }
         }
     };
 
@@ -316,7 +541,10 @@ export function ExtensionsView() {
             await uninstallApp(selected.installed.id, purgeData);
             setConfirmUninstall(false);
             setPurgeData(false);
-            setSelectedId(null);
+            // Stay on the card: after the reload it is a plain catalog entry,
+            // so the pane flips to its Install page instead of going blank
+            // (the card itself may be gone for a local-only upload, and then
+            // the pane falls back to the select-a-card hint on its own).
             await reloadAll();
             bumpHostedAppsEpoch();
         } catch (e) {
@@ -378,9 +606,12 @@ export function ExtensionsView() {
                         type="button"
                         disabled={busy}
                         onClick={() => fileRef.current?.click()}
-                        className="shrink-0 rounded-md border border-border-divider px-2 py-1 text-[11px] text-text-secondary disabled:opacity-50"
+                        className="inline-flex shrink-0 items-center gap-1 rounded-md border border-border-divider px-2 py-1 text-[11px] text-text-secondary disabled:opacity-50"
                         title={t("extensions.installLocal")}
                     >
+                        {jobsByCard.has(LOCAL_INSTALL) && (
+                            <Loader2 className="h-3 w-3 animate-spin" aria-hidden="true" />
+                        )}
                         {t("extensions.installLocal")}
                     </button>
                     <input
@@ -427,6 +658,7 @@ export function ExtensionsView() {
                 >
                     {visible.map((card) => {
                         const active = card.id === selectedId;
+                        const job = jobsByCard.get(card.id);
                         return (
                             <button
                                 key={card.id}
@@ -466,7 +698,12 @@ export function ExtensionsView() {
                                         <span className="truncate text-[12px] font-medium text-text-primary">
                                             {card.name}
                                         </span>
-                                        <span className={cn("h-1.5 w-1.5 shrink-0 rounded-full", statusDot(card.installed))} />
+                                        <span
+                                            role="img"
+                                            title={t(statusLabelKey(card.installed))}
+                                            aria-label={t(statusLabelKey(card.installed))}
+                                            className={cn("h-1.5 w-1.5 shrink-0 rounded-full", statusDot(card.installed))}
+                                        />
                                     </div>
                                     <div className="mt-0.5 truncate text-[11px] text-text-tertiary">
                                         {card.publisherLabel}
@@ -477,14 +714,20 @@ export function ExtensionsView() {
                                     <div className="mt-1 line-clamp-2 text-[11px] leading-snug text-text-secondary">
                                         {card.summary}
                                     </div>
-                                    <span
-                                        className={cn(
-                                            "mt-1.5 inline-block rounded px-1.5 py-0.5 text-[10px]",
-                                            badgeClass(card.badge),
-                                        )}
-                                    >
-                                        {badgeLabel(card.badge)}
-                                    </span>
+                                    {job ? (
+                                        <div className="mt-1.5">
+                                            <InstallProgress job={job} />
+                                        </div>
+                                    ) : (
+                                        <span
+                                            className={cn(
+                                                "mt-1.5 inline-block rounded px-1.5 py-0.5 text-[10px]",
+                                                badgeClass(card.badge),
+                                            )}
+                                        >
+                                            {badgeLabel(card.badge)}
+                                        </span>
+                                    )}
                                 </div>
                             </button>
                         );
@@ -536,46 +779,62 @@ export function ExtensionsView() {
                                 </div>
                             </div>
 
-                            {installPct !== null && (
-                                <div className="mt-3 text-xs text-text-tertiary">
-                                    {t("extensions.installing")} {installPct}%
+                            {selectedJob && (
+                                <div className="mt-3">
+                                    <InstallProgress job={selectedJob} />
                                 </div>
                             )}
-                            {onlineInstalling && (
-                                <div className="mt-3 flex items-center gap-2 text-xs text-text-tertiary">
-                                    <Loader2 className="h-3.5 w-3.5 animate-spin" aria-hidden />
-                                    {t("extensions.installingOnline")}
-                                </div>
-                            )}
-                            {selected.badge === "unsupported" && selected.gallery?.package && (
-                                <div className="mt-3 text-xs text-warning-text">
-                                    {t("extensions.platformUnsupported", {
-                                        platforms: formatPlatformTokens(selected.gallery.package.platforms),
-                                    })}
+                            {jobsByCard.has(LOCAL_INSTALL) && !selectedJob && (
+                                <div className="mt-3">
+                                    <InstallProgress job={jobsByCard.get(LOCAL_INSTALL)!} />
                                 </div>
                             )}
                             {actionError && (
                                 <div className="mt-3 text-xs text-danger-text">{actionError}</div>
                             )}
 
+                            {selected.badge === "unsupported" && selected.gallery?.package && (
+                                <div className="mt-3 text-xs text-warning-text">
+                                    {t("extensions.platformUnsupported", {
+                                        platforms: formatPlatformTokens(
+                                            selected.gallery.package.platforms,
+                                        ),
+                                    })}
+                                </div>
+                            )}
+
                             <div className="mt-4 flex flex-wrap items-center gap-2">
-                                {selected.badge === "available" || selected.badge === "update" ? (
+                                {/* A catalog entry with no downloadable package
+                                    cannot be installed: showing a button for it
+                                    was a dead click (badge `update` does not
+                                    imply a `package`). */}
+                                {(selected.badge === "available" || selected.badge === "update") &&
+                                selected.gallery?.package?.url ? (
                                     <button
                                         type="button"
-                                        disabled={busy}
+                                        disabled={busy || !!selectedJob}
+                                        aria-busy={!!selectedJob}
                                         onClick={() => void onInstallUrl(selected)}
-                                        className="rounded-md btn-accent px-3 py-1.5 text-xs text-white disabled:opacity-50"
+                                        className={cn(
+                                            "inline-flex items-center gap-1.5 rounded-md btn-accent px-3 py-1.5 text-xs text-white",
+                                            busy && !selectedJob && "opacity-50",
+                                        )}
                                     >
-                                        <span className="inline-flex items-center gap-1.5">
-                                            {onlineInstalling && (
-                                                <Loader2 className="h-3.5 w-3.5 animate-spin" aria-hidden />
-                                            )}
-                                            {onlineInstalling
-                                                ? t("extensions.installingOnline")
-                                                : selected.badge === "update"
-                                                  ? t("extensions.update")
-                                                  : t("extensions.install")}
-                                        </span>
+                                        {selectedJob ? (
+                                            <>
+                                                <Loader2
+                                                    className="h-3.5 w-3.5 animate-spin"
+                                                    aria-hidden="true"
+                                                />
+                                                {selectedJob.phase === "download"
+                                                    ? t("extensions.downloading")
+                                                    : t("extensions.installing")}
+                                            </>
+                                        ) : selected.badge === "update" ? (
+                                            t("extensions.update")
+                                        ) : (
+                                            t("extensions.install")
+                                        )}
                                     </button>
                                 ) : null}
 
@@ -660,7 +919,7 @@ export function ExtensionsView() {
                                         />
                                         {t("extensions.purgeData")}
                                     </label>
-                                    <div className="ml-auto flex gap-2">
+                                    <div className="flex gap-2">
                                         <button
                                             type="button"
                                             onClick={() => setConfirmUninstall(false)}
@@ -692,8 +951,13 @@ export function ExtensionsView() {
                                 <dl className="grid grid-cols-[120px_1fr] gap-y-2 text-xs text-text-secondary">
                                     <dt className="text-text-tertiary">{t("extensions.status")}</dt>
                                     <dd className="flex items-center gap-2">
-                                        <span className={cn("h-1.5 w-1.5 rounded-full", statusDot(selected.installed))} />
-                                        {selected.installed.status}
+                                        <span
+                                            role="img"
+                                            title={t(statusLabelKey(selected.installed))}
+                                            aria-label={t(statusLabelKey(selected.installed))}
+                                            className={cn("h-1.5 w-1.5 rounded-full", statusDot(selected.installed))}
+                                        />
+                                        {t(statusLabelKey(selected.installed))}
                                         {selected.installed.port ? ` · port ${selected.installed.port}` : ""}
                                     </dd>
                                     <dt className="text-text-tertiary">{t("extensions.version")}</dt>
@@ -744,8 +1008,150 @@ export function ExtensionsView() {
                         </div>
                     </div>
                 ) : (
-                    <div className="flex h-full items-center justify-center text-xs text-text-tertiary">
-                        {t("extensions.selectHint")}
+                    /* Home state. It used to be a one-line "select an app"
+                       placeholder, which read as a blank panel on entry —
+                       what a first-time user needs here is the four document
+                       apps and one button that installs whichever are
+                       missing, not an instruction to pick something. */
+                    <div className="flex h-full min-h-0 flex-col">
+                        <div className="shrink-0 border-b border-border-divider px-5 py-4">
+                            <div className="text-base font-medium text-text-primary">
+                                {t("extensions.recommendedTitle")}
+                            </div>
+                            <div className="mt-0.5 text-xs text-text-tertiary">
+                                {t("extensions.recommendedSubtitle")}
+                            </div>
+                        </div>
+
+                        <OverlayScrollbar fill="flex" className="px-5 py-4">
+                            <div className="grid grid-cols-1 gap-2 xl:grid-cols-2">
+                                {recommended.map((card) => {
+                                    const job = jobsByCard.get(card.id);
+                                    const installed = card.installed;
+                                    const downloadable =
+                                        !!card.gallery?.package?.url &&
+                                        !!card.gallery?.package?.sha256;
+                                    return (
+                                        <div
+                                            key={card.id}
+                                            className="rounded-lg border border-border-divider bg-page-bg/40 p-3"
+                                        >
+                                            <div className="flex gap-3">
+                                                <div className="flex h-10 w-10 shrink-0 items-center justify-center overflow-hidden rounded-md border border-border-divider bg-nav-surface">
+                                                    {card.icon ? (
+                                                        <RemoteArtwork
+                                                            src={card.icon}
+                                                            className="h-full w-full object-cover"
+                                                            fallback={null}
+                                                        />
+                                                    ) : (
+                                                        <span className="text-sm font-medium text-text-tertiary">
+                                                            {card.name.slice(0, 1).toUpperCase()}
+                                                        </span>
+                                                    )}
+                                                </div>
+                                                <div className="min-w-0 flex-1">
+                                                    <div className="flex items-center gap-2">
+                                                        <span className="truncate text-[12px] font-medium text-text-primary">
+                                                            {card.name}
+                                                        </span>
+                                                        <span
+                                                            role="img"
+                                                            title={t(statusLabelKey(installed))}
+                                                            aria-label={t(statusLabelKey(installed))}
+                                                            className={cn(
+                                                                "h-1.5 w-1.5 shrink-0 rounded-full",
+                                                                statusDot(installed),
+                                                            )}
+                                                        />
+                                                    </div>
+                                                    <div className="mt-0.5 line-clamp-2 text-[11px] text-text-tertiary">
+                                                        {card.summary}
+                                                    </div>
+                                                </div>
+                                            </div>
+
+                                            <div className="mt-2">
+                                                {job ? (
+                                                    <InstallProgress job={job} />
+                                                ) : installed ? (
+                                                    <div className="flex items-center gap-2">
+                                                        <span
+                                                            className={cn(
+                                                                "rounded px-1.5 py-0.5 text-[10px]",
+                                                                badgeClass(card.badge),
+                                                            )}
+                                                        >
+                                                            {badgeLabel(card.badge)}
+                                                        </span>
+                                                        <button
+                                                            type="button"
+                                                            disabled={
+                                                                !installed.enabled ||
+                                                                installed.status !== "ready"
+                                                            }
+                                                            onClick={() => openInstalled(installed)}
+                                                            className="rounded-md btn-accent px-2.5 py-1 text-[11px] text-white disabled:opacity-50"
+                                                        >
+                                                            {t("extensions.open")}
+                                                        </button>
+                                                    </div>
+                                                ) : (
+                                                    <span
+                                                        className={cn(
+                                                            "rounded px-1.5 py-0.5 text-[10px]",
+                                                            badgeClass(
+                                                                downloadable
+                                                                    ? "available"
+                                                                    : "catalog_only",
+                                                            ),
+                                                        )}
+                                                    >
+                                                        {downloadable
+                                                            ? t("extensions.statusNotInstalled")
+                                                            : t("extensions.recommendedNoPackage")}
+                                                    </span>
+                                                )}
+                                            </div>
+                                        </div>
+                                    );
+                                })}
+                            </div>
+                        </OverlayScrollbar>
+
+                        <div className="shrink-0 px-5 pb-5">
+                            {installable.length > 0 ? (
+                                <button
+                                    type="button"
+                                    disabled={busy || batchActive}
+                                    onClick={() => void onInstallRecommended()}
+                                    className="rounded-md btn-accent px-3 py-1.5 text-xs text-white disabled:opacity-50"
+                                >
+                                    {batchActive
+                                        ? t("extensions.installing")
+                                        : t("extensions.recommendedInstallAll", {
+                                              count: installable.length,
+                                          })}
+                                </button>
+                            ) : allRecommendedInstalled ? (
+                                <div className="text-xs text-text-tertiary">
+                                    {t("extensions.recommendedAllInstalled")}
+                                </div>
+                            ) : recommended.length < RECOMMENDED_APP_IDS.length ? (
+                                /* Part of the catalog is missing (offline, or an
+                                   id was retired): say so instead of leaving the
+                                   panel with no action and no reason. */
+                                <div className="text-xs text-text-tertiary">
+                                    {t("extensions.galleryUnavailable")}
+                                </div>
+                            ) : null}
+                            {/* The detail pane's error line only renders once a
+                                card is selected; a batch started from here has
+                                no selection, so it needs its own. */}
+                            {actionError && (
+                                <div className="mt-2 text-xs text-danger-text">{actionError}</div>
+                            )}
+                        </div>
                     </div>
                 )}
             </div>

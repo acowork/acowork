@@ -26,6 +26,7 @@ use acowork_core::mqtt_proto::{
 
 use crate::http::routes::SharedHttpState;
 use crate::mqtt::client::{GatewayMqttClient, MqttQoS};
+use crate::mqtt::connection_driver::{ConnectionDriver, Drive};
 use crate::mqtt::global_resources_builders::{
     build_available_embedding_models, build_available_mcps, build_available_providers,
     build_available_users,
@@ -201,16 +202,52 @@ impl MqttGlobalResourcesPublisher {
             }
             tracing::info!("Publisher: ready signal received, performing initial publish");
 
-            helper.publish_all().await;
-
-            // ── Trigger-driven republish loop — no periodic polling ─────
-            // Every resource-mutating HTTP handler (add/remove/update provider,
-            // MCP catalog entry, embedding model, global config)
-            // calls `trigger()` which wakes this loop via `Notify`.
+            // ── Trigger- AND connection-driven publish ──────────────
+            // Two wake sources, no polling:
+            //  * every resource-mutating HTTP handler calls `trigger()`;
+            //  * every (re)connect, including the one already in effect.
+            //    rumqttd holds retained messages in memory, so a broker
+            //    restart wipes them; an acknowledged publish is no
+            //    longer pending, so rumqttc will not replay it and
+            //    subscribers would never see providers/models again.
+            //
+            // The driver is built BEFORE the first publish. Building it
+            // afterwards leaves a window where a reconnect that happened
+            // during the publish is already marked seen, so the replay
+            // that reconnect owed is skipped.
+            let driver = ConnectionDriver::new(&helper.client);
+            // A trigger that arrives while disconnected is held rather
+            // than queued into the transport: the next `Connected` edge
+            // publishes freshly built payloads, which is both what the
+            // trigger asked for and immune to a soft-restart dropping
+            // the transport's pending list.
+            let mut pending = true;
             loop {
-                notify_for_loop.notified().await;
-                tracing::debug!("MQTT publisher: triggered republish");
-                helper.publish_all().await;
+                tokio::select! {
+                    () = notify_for_loop.notified() => {
+                        tracing::debug!("MQTT publisher: triggered republish");
+                        pending = true;
+                    }
+                    drive = driver.next_connected() => {
+                        match drive {
+                            Drive::Connected => {
+                                tracing::debug!("MQTT publisher: connected, publishing retained snapshot");
+                            }
+                            Drive::Terminal(state) => {
+                                tracing::warn!(%state, "MQTT publisher: session terminal; loop exiting");
+                                return;
+                            }
+                            Drive::SourceGone => {
+                                tracing::warn!("MQTT publisher: state source gone; loop exiting");
+                                return;
+                            }
+                        }
+                    }
+                }
+                if pending && driver.is_connected() {
+                    helper.publish_all().await;
+                    pending = false;
+                }
             }
         });
 

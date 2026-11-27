@@ -31,12 +31,16 @@
 //! - `POST   /refs/validate`  batch doc-reference validation (G4)
 //! - `GET    /permissions/{kind}/{id}` node ACL view (design §9)
 //! - `PUT    /permissions/{kind}/{id}` replace node ACL (creator/admin)
+//! - `GET    /libraries`      list top-level libraries
+//! - `POST   /libraries`      create a library (root-level node)
+//! - `PATCH  /libraries/{id}` edit a library (name/icon/description/owner)
 
 use axum::routing::{delete, get, patch, post, put};
 use axum::Router;
 
 use crate::api::dirs as d;
 use crate::api::docs as c;
+use crate::api::libraries as lb;
 use crate::api::permissions as p;
 use crate::api::refs as rf;
 use crate::api::requests as r;
@@ -49,18 +53,33 @@ pub fn doc_router(state: DocState) -> Router {
         // ── docs ────────────────────────────────────────────────────
         .route("/docs", post(c::create_doc))
         .route("/docs", get(c::list_docs))
+        // Upload route: its body IS the file, so it carries its own (larger)
+        // wire ceiling instead of the document-content one. The route-level
+        // layer sits inside the router-wide `DefaultBodyLimit` and therefore
+        // wins for this method only.
+        .route(
+            "/docs/import",
+            post(c::import_doc).layer(axum::extract::DefaultBodyLimit::max(
+                crate::limit::UPLOAD_CEILING,
+            )),
+        )
         .route("/docs/{doc_id}", get(c::read_doc))
         .route("/docs/{doc_id}", put(c::update_doc))
         .route("/docs/{doc_id}", delete(c::delete_doc))
         .route("/docs/{doc_id}/title", patch(c::rename_doc))
         .route("/docs/{doc_id}/move", post(c::move_doc))
         .route("/docs/{doc_id}/path", get(c::doc_path))
+        .route("/docs/{doc_id}/file", get(c::doc_file))
         .route("/docs/{doc_id}/requests", get(r::list_doc_requests))
         // ── dirs ────────────────────────────────────────────────────
         .route("/dirs", post(d::create_dir))
         .route("/dirs/{dir_id}", get(d::read_dir))
         .route("/dirs/{dir_id}", delete(d::delete_dir))
         .route("/dirs/{dir_id}/name", patch(d::rename_dir))
+        // ── libraries (top-level nodes) ─────────────────────────────
+        .route("/libraries", get(lb::list_libraries))
+        .route("/libraries", post(lb::create_library))
+        .route("/libraries/{dir_id}", patch(lb::update_library))
         // ── tree ────────────────────────────────────────────────────
         .route("/tree", get(d::list_tree))
         // ── update requests (design §5) ─────────────────────────────

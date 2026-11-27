@@ -1,6 +1,6 @@
 ﻿# acowork-gateway — Gateway
 
-**定位**：常驻系统级进程，管理 Agent 生命周期、Intent 路由、密钥分发、预算协调。**不代理 Agent 业务逻辑**。
+**定位**：常驻系统级进程，管理 Bot 生命周期、Intent 路由、密钥分发、预算协调。**不代理 Bot 业务逻辑**。
 
 ```
 crates/acowork-gateway/
@@ -30,7 +30,7 @@ crates/acowork-gateway/
     ├── budget/
     │   ├── mod.rs
     │   ├── tracker.rs             # 用量统计 + 超限信号
-    │   └── config.rs              # 预算配置（per-agent 日/月限额）
+    │   └── config.rs              # 预算配置（per-bot 日/月限额）
     ├── rate/
     │   ├── mod.rs
     │   └── limiter.rs             # 速率令牌分配（per-provider RPM/TPM）

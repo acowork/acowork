@@ -21,6 +21,7 @@ import { Check, Columns2, Eye, FileText, Loader2, Pencil, RefreshCw, Save, Spark
 import Editor, { type OnMount } from "@monaco-editor/react";
 import type { editor } from "monaco-editor";
 import { useTranslation } from "../../i18n/useTranslation";
+import { LibraryLanding } from "./LibraryLanding";
 import { useDocEditorStore } from "../../stores/doc/editorStore";
 import { useDocHealthStore } from "../../stores/doc/healthStore";
 import { useAgentStore } from "../../stores/agentStore";
@@ -33,6 +34,7 @@ import { MarkdownToolbar } from "../../components/markdown/MarkdownToolbar";
 import { registerMarkdownTableNavigation } from "../../components/markdown/editorAid";
 import { cn } from "../../lib/utils";
 import { DocMarkdownView } from "./DocMarkdownView";
+import { DocFilePreview } from "./DocFilePreview";
 // 仅类型引用（懒加载边界：DocRichEditor 运行时经动态 import() 进入）。
 import type { DocRichEditor } from "../../components/doc/editor/DocRichEditor";
 
@@ -199,14 +201,10 @@ export function DocEditor() {
 
   const [savedTick, setSavedTick] = useState(0);
 
-  // 空状态
+  // 空状态：根层语义是「文档库」之后，落地页改成库卡片网格
+  // （LibraryLanding），而不是一句「请选择文档」。
   if (!doc && !loading) {
-    return (
-      <div className="flex h-full flex-col items-center justify-center gap-2 text-text-tertiary">
-        <FileText className="h-8 w-8 opacity-40" aria-hidden />
-        <p className="text-xs">{t("doc.editorEmpty")}</p>
-      </div>
-    );
+    return <LibraryLanding />;
   }
 
   if (loading && !doc) {
@@ -218,6 +216,16 @@ export function DocEditor() {
   }
 
   if (!doc) return null;
+
+  // 导入的文件条目（pdf / docx / 图片…）没有 Markdown 正文可编辑：整块让给
+  // 预览面板，用的就是右侧工作区那套 viewer（见 DocFilePreview）。
+  if (doc.meta.ext) {
+    return (
+      <div className="h-full min-h-0">
+        <DocFilePreview doc={doc.meta} />
+      </div>
+    );
+  }
 
   const handleSave = async () => {
     const ok = await save();

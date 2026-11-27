@@ -1,5 +1,5 @@
 import { useState, useCallback, useRef, useEffect } from "react";
-import { Search, RefreshCw, FolderOpen, FilePlus, FolderPlus, X, MessageSquarePlus } from "lucide-react";
+import { Search, RefreshCw, FolderOpen, FilePlus, FolderPlus, X, MessageSquarePlus, FileSearch, TextSearch, CaseSensitive, WholeWord } from "lucide-react";
 import { useAgentStore } from "../../stores/agentStore";
 import { useWorkspaceStore } from "../../stores/workspaceStore";
 import { useFileTreeStore, treeKey, isReadyNode, type TreeEntry, getCachedWorkspaceRoot } from "../../stores/fileTree";
@@ -23,6 +23,119 @@ import { isWorkspacePreviewable } from "../editor/filePreview";
 import { GitStatusBar } from "./git/GitStatusBar";
 import { GitStatusPanel } from "./git/GitStatusPanel";
 import { useGitStore } from "../../stores/gitStore";
+import { getGatewayUrl } from "../../lib/config";
+import { fileContentSearchUrl } from "../search/GlobalSearchDialog";
+
+/** Search box mode — the two halves of the box are mutually exclusive
+ *  (a radio pair, not two filters): `files` answers "where is this file",
+ *  `content` answers "where is this text". */
+export type SearchMode = "files" | "content";
+
+/** One dropdown row. Content mode adds the match location (`line`) and the
+ *  matched source line (`text`); file mode has neither and shows name+dir. */
+export interface SearchRow {
+    name: string;
+    relPath: string;
+    dir: string;
+    line?: number;
+    text?: string;
+}
+
+const AGENT_HOME_WORKSPACE = "__agent_home__";
+
+/** The search box's radio pair: file name vs content. Icons only — the row
+ *  already carries a placeholder and a mode-dependent tooltip. */
+const SEARCH_MODES: Array<{
+    mode: SearchMode;
+    Icon: typeof FileSearch;
+    labelKey: string;
+}> = [
+    { mode: "files", Icon: FileSearch, labelKey: "workspace.explorer.searchFilesMode" },
+    { mode: "content", Icon: TextSearch, labelKey: "workspace.explorer.searchContentMode" },
+];
+
+/** The search row's icon buttons — the mode radio pair and the two ripgrep
+ *  flags. All four share ONE box (`h-6 w-6`) and ONE gap, because a row of
+ *  icons in different boxes / different gaps reads as "big icon, small
+ *  icon, big icon" no matter how carefully each glyph is chosen.
+ *
+ *  The selected state differs by the background chip alone. A darker text
+ *  color on top of it made the active glyph read as "bold", which is a
+ *  second, louder signal than the chip already gives — same weight as its
+ *  neighbours, background does the work.
+ *
+ *  `disabled` (the flags in file mode) greys the glyph AND drops the chip:
+ *  a switch that is ON but not applicable must not keep its accent. */
+function searchToggleClass(active: boolean, disabled = false): string {
+    return cn(
+        "flex h-6 w-6 shrink-0 items-center justify-center rounded transition-colors",
+        disabled
+            ? "text-text-disabled hover:text-text-disabled"
+            : active
+              ? "bg-[var(--color-accent)]/15 text-text-secondary"
+              : "text-text-tertiary hover:text-text-secondary",
+    );
+}
+
+function splitRelPath(relPath: string): Pick<SearchRow, "name" | "relPath" | "dir"> {
+    const slash = relPath.lastIndexOf("/");
+    return {
+        name: slash >= 0 ? relPath.slice(slash + 1) : relPath,
+        relPath,
+        dir: slash >= 0 ? relPath.slice(0, slash) : "",
+    };
+}
+
+/**
+ * Rows for the search dropdown, one endpoint per mode.
+ *
+ *  - `files`   → `/workspaces/find` (fuzzy file **name**, what the box has
+ *                always done).
+ *  - `content` → `/workspaces/search` with `match_file_names=false`: the
+ *                same ripgrep backend the global search dialog's 文件 tab
+ *                uses, but content-only, so "content" mode cannot quietly
+ *                answer with file-name hits.
+ *
+ * Exported for its own test; abort/network failures read as "no rows" here —
+ * the caller drops the result anyway once the signal is aborted.
+ */
+export async function searchRows(
+    mode: SearchMode,
+    agentId: string,
+    workspaceId: string,
+    query: string,
+    signal: AbortSignal,
+    opts: { caseSensitive?: boolean; wholeWord?: boolean } = {},
+): Promise<SearchRow[]> {
+    if (mode === "files") {
+        const resp = await useWorkspaceStore
+            .getState()
+            .findFiles(agentId, workspaceId, query, 50, signal);
+        return (resp?.matches ?? []).map((m) => ({ ...splitRelPath(m.relPath), name: m.name }));
+    }
+    try {
+        const resp = await fetch(
+            fileContentSearchUrl(getGatewayUrl(), agentId, query, {
+                workspaceId: workspaceId === AGENT_HOME_WORKSPACE ? undefined : workspaceId,
+                caseSensitive: opts.caseSensitive,
+                wholeWord: opts.wholeWord,
+                maxResults: 50,
+            }),
+            { signal },
+        );
+        if (!resp.ok) return [];
+        const data = (await resp.json()) as {
+            matches?: Array<{ file: string; line?: number; text: string }>;
+        };
+        return (data.matches ?? []).map((m) => ({
+            ...splitRelPath(m.file),
+            line: m.line,
+            text: m.text,
+        }));
+    } catch {
+        return [];
+    }
+}
 
 /** Abbreviate a file path from the left: "…parent/filename.ext" */
 function abbreviatePath(path: string): string {
@@ -489,17 +602,22 @@ export function WorkspaceExplorer() {
 
     /* ── Search box state (Ctrl+P-style file search above the file tree) ── */
     const [searchQuery, setSearchQuery] = useState("");
+    const [searchMode, setSearchMode] = useState<SearchMode>("files");
+    /** Content-mode only: case-sensitive and whole-word matching. The file
+     *  mode has no use for them — a fuzzy name search is case-insensitive by
+     *  definition — so they are hidden, not merely ignored, there. */
+    const [caseSensitive, setCaseSensitive] = useState(false);
+    const [wholeWord, setWholeWord] = useState(false);
     const [searchFocused, setSearchFocused] = useState(false);
     const [focusedIdx, setFocusedIdx] = useState(0);
     const [searchLoading, setSearchLoading] = useState(false);
-    const [searchResults, setSearchResults] = useState<
-        Array<{ name: string; relPath: string; dir: string; score: number }>
-    >([]);
+    const [searchResults, setSearchResults] = useState<SearchRow[]>([]);
     const searchInputRef = useRef<HTMLInputElement>(null);
 
-    // Server-side filename search — one request per debounced query.
-    // Previous in-flight requests are cancelled via AbortController so
-    // the latest keystroke always wins, even on a slow network.
+    // Server-side search — one request per debounced query, endpoint picked
+    // by `searchMode` (see `searchRows`). Previous in-flight requests are
+    // cancelled via AbortController so the latest keystroke always wins,
+    // even on a slow network.
     useEffect(() => {
         if (!searchQuery.trim() || !selectedAgentId) {
             setSearchResults([]);
@@ -509,47 +627,31 @@ export function WorkspaceExplorer() {
         const controller = new AbortController();
         setSearchLoading(true);
         const timer = setTimeout(() => {
-            void useWorkspaceStore
-                .getState()
-                .findFiles(
-                    selectedAgentId,
-                    currentWorkspaceId,
-                    searchQuery,
-                    50,
-                    controller.signal,
-                )
-                .then((resp) => {
-                    if (controller.signal.aborted) return;
-                    if (!resp) {
-                        setSearchResults([]);
-                        setSearchLoading(false);
-                        return;
-                    }
-                    const rows = resp.matches.map((m) => {
-                        const slash = m.relPath.lastIndexOf("/");
-                        return {
-                            name: m.name,
-                            relPath: m.relPath,
-                            dir: slash >= 0 ? m.relPath.slice(0, slash) : "",
-                            score: m.score,
-                        };
-                    });
-                    setSearchResults(rows);
-                    setSearchLoading(false);
-                });
+            void searchRows(
+                searchMode,
+                selectedAgentId,
+                currentWorkspaceId,
+                searchQuery,
+                controller.signal,
+                { caseSensitive, wholeWord },
+            ).then((rows) => {
+                if (controller.signal.aborted) return;
+                setSearchResults(rows);
+                setSearchLoading(false);
+            });
         }, 150);
         return () => {
             clearTimeout(timer);
             controller.abort();
         };
-    }, [searchQuery, selectedAgentId, currentWorkspaceId]);
+    }, [searchQuery, searchMode, caseSensitive, wholeWord, selectedAgentId, currentWorkspaceId]);
 
-    const matchingFiles = searchQuery ? searchResults : [];
+    const matchingRows = searchQuery ? searchResults : [];
 
     // Clamp focused index when the result list changes
     useEffect(() => {
-        setFocusedIdx((i) => (i >= matchingFiles.length ? 0 : i));
-    }, [searchQuery, matchingFiles.length]);
+        setFocusedIdx((i) => (i >= matchingRows.length ? 0 : i));
+    }, [searchQuery, matchingRows.length]);
 
     // Ctrl+F (no file-tab focus) — AppLayout requests that the workspace
     // search input take focus. Consume each new seq once so a repeat press
@@ -620,13 +722,13 @@ export function WorkspaceExplorer() {
             searchInputRef.current?.blur();
         } else if (e.key === "ArrowDown") {
             e.preventDefault();
-            setFocusedIdx((i) => Math.min(i + 1, matchingFiles.length - 1));
+            setFocusedIdx((i) => Math.min(i + 1, matchingRows.length - 1));
         } else if (e.key === "ArrowUp") {
             e.preventDefault();
             setFocusedIdx((i) => Math.max(i - 1, 0));
         } else if (e.key === "Enter") {
             e.preventDefault();
-            const item = matchingFiles[focusedIdx];
+            const item = matchingRows[focusedIdx];
             if (!item) return;
             // Ctrl/Cmd+Enter attaches to chat; bare Enter opens the file —
             // splits the two actions so a keyboard-only flow can either
@@ -638,9 +740,11 @@ export function WorkspaceExplorer() {
                 handleSearchSelect(item.relPath);
             }
         }
-    }, [matchingFiles, focusedIdx, handleSearchSelect, handleSearchAddToChat]);
+    }, [matchingRows, focusedIdx, handleSearchSelect, handleSearchAddToChat]);
 
     const showDropdown = searchFocused && searchQuery.trim().length > 0;
+    const noResultsLabel =
+        searchMode === "content" ? "No matching content" : "No matching files";
 
     const handleRefresh = useCallback(() => {
         if (!selectedAgentId) return;
@@ -1002,7 +1106,7 @@ export function WorkspaceExplorer() {
                 selector row visually dwarfs the search row (~40px vs ~28px). */}
             <div className="relative border-b border-border-divider">
                 <div className="flex items-center gap-1.5 px-3 py-1.5 min-h-[2.5rem]">
-                    <Search className="h-3 w-3 shrink-0 text-text-tertiary" />
+                    <Search className="h-4 w-4 shrink-0 text-text-tertiary" strokeWidth={1.5} />
                     <input
                         ref={searchInputRef}
                         type="text"
@@ -1011,9 +1115,108 @@ export function WorkspaceExplorer() {
                         onFocus={() => setSearchFocused(true)}
                         onBlur={() => setTimeout(() => setSearchFocused(false), 150)}
                         onKeyDown={handleSearchKeyDown}
-                        placeholder={t("workspace.explorer.searchPlaceholder")}
-                        className="flex-1 bg-transparent text-xs text-text-secondary outline-none placeholder:text-text-tertiary  dark:placeholder:text-text-tertiary"
+                        placeholder={
+                            searchMode === "content"
+                                ? t("workspace.explorer.searchContentPlaceholder")
+                                : t("workspace.explorer.searchPlaceholder")
+                        }
+                        className="min-w-0 flex-1 bg-transparent text-xs text-text-secondary outline-none placeholder:text-text-tertiary  dark:placeholder:text-text-tertiary"
                     />
+                    {/* The row's four icon controls — the mode radio pair
+                        and the two ripgrep flags — live in ONE cluster, one
+                        pixel apart.
+
+                        They were two groups before (a radiogroup and a
+                        flag pair), and the seam between them showed up as
+                        an uneven gap: the icons inside each group were
+                        tight, the gap across the seam was the row's own
+                        `gap-1.5`. Four boxes of the same size at the same
+                        distance is the whole fix — the glyphs differ in
+                        ink (a file outline is lighter than three text
+                        lines), but the boxes they sit in do not.
+
+                        `gap-px`, not `gap-1`: at 6px apart four separate
+                        buttons read as four separate buttons. Touching, they
+                        read as ONE control that happens to be split — which
+                        is what they are: a mode and two modifiers on the
+                        same search. The selected chip then reads as a
+                        segment of that control.
+
+                        The mode pair is a radio pair, not two filters —
+                        "where is this file" and "where is this text" are
+                        different questions with different endpoints.
+                        `onMouseDown` preventDefault keeps focus in the box
+                        so switching mode does not blur the row and close
+                        the dropdown. */}
+                    <div className="flex shrink-0 items-center gap-px">
+                        <div
+                            role="radiogroup"
+                            aria-label={t("workspace.explorer.searchMode")}
+                            className="flex items-center gap-px"
+                        >
+                            {SEARCH_MODES.map(({ mode, Icon, labelKey }) => (
+                                <button
+                                    key={mode}
+                                    type="button"
+                                    role="radio"
+                                    aria-checked={searchMode === mode}
+                                    aria-label={t(labelKey)}
+                                    title={t(labelKey)}
+                                    onMouseDown={(e) => e.preventDefault()}
+                                    onClick={() => {
+                                        setSearchMode(mode);
+                                        searchInputRef.current?.focus();
+                                    }}
+                                    className={searchToggleClass(searchMode === mode)}
+                                >
+                                    {/* `strokeWidth={1.5}` — one size and one
+                                        weight for every icon in this row.
+                                        Lucide's default 2 on a 16px glyph
+                                        lands at ~1.3px of stroke and reads
+                                        heavier than its neighbours; a
+                                        thinner stroke on a smaller glyph
+                                        made the pair shout instead. 16px
+                                        at 1.5 is ~1px — legible, quiet. */}
+                                    <Icon className="h-4 w-4 shrink-0" strokeWidth={1.5} />
+                                </button>
+                            ))}
+                        </div>
+                        {/* Ripgrep flags (`/workspaces/search`'s case /
+                            whole-word switches). They are DISABLED in file
+                            mode, not hidden: a fuzzy file-name search has
+                            no case/word boundary to toggle, so a
+                            live-looking switch would be lying. Greyed out
+                            says "not applicable here" without the row
+                            changing shape when the mode flips. */}
+                        {[
+                            {
+                                Icon: CaseSensitive,
+                                labelKey: "workspace.explorer.matchCase",
+                                on: caseSensitive,
+                                set: setCaseSensitive,
+                            },
+                            {
+                                Icon: WholeWord,
+                                labelKey: "workspace.explorer.matchWholeWord",
+                                on: wholeWord,
+                                set: setWholeWord,
+                            },
+                        ].map(({ Icon, labelKey, on, set }) => (
+                            <button
+                                key={labelKey}
+                                type="button"
+                                aria-pressed={on}
+                                aria-label={t(labelKey)}
+                                title={t(labelKey)}
+                                disabled={searchMode !== "content"}
+                                onMouseDown={(e) => e.preventDefault()}
+                                onClick={() => set(!on)}
+                                className={searchToggleClass(on, searchMode !== "content")}
+                            >
+                                <Icon className="h-4 w-4 shrink-0" strokeWidth={1.5} />
+                            </button>
+                        ))}
+                    </div>
                     {searchQuery && (
                         <button
                             onClick={() => {
@@ -1023,7 +1226,7 @@ export function WorkspaceExplorer() {
                             className="text-10 text-text-tertiary hover:text-text-tertiary"
                             title={t("workspace.ariaLabelClearSearch")}
                         >
-                            <X className="h-3 w-3" />
+                            <X className="h-4 w-4" strokeWidth={1.5} />
                         </button>
                     )}
                 </div>
@@ -1035,26 +1238,31 @@ export function WorkspaceExplorer() {
                         <div className="flex items-center justify-between border-b border-border-divider px-3 py-1.5 text-11 text-text-tertiary">
                             {searchLoading ? (
                                 <span>Searching…</span>
-                            ) : matchingFiles.length > 0 ? (
-                                <span>{matchingFiles.length} matching file{matchingFiles.length === 1 ? "" : "s"}</span>
+                            ) : matchingRows.length > 0 ? (
+                                <span>
+                                    {matchingRows.length}{" "}
+                                    {searchMode === "content"
+                                        ? `match${matchingRows.length === 1 ? "" : "es"}`
+                                        : `matching file${matchingRows.length === 1 ? "" : "s"}`}
+                                </span>
                             ) : (
-                                <span>No matching files</span>
+                                <span>{noResultsLabel}</span>
                             )}
                         </div>
 
                         {/* Items */}
                         <div className="max-h-80 overflow-y-auto py-1">
-                            {matchingFiles.length === 0 ? (
+                            {matchingRows.length === 0 ? (
                                 <div className="px-3 py-4 text-center text-xs text-text-tertiary ">
-                                    {searchLoading ? "Searching workspace…" : "No matching files"}
+                                    {searchLoading ? "Searching workspace…" : noResultsLabel}
                                 </div>
                             ) : (
-                                matchingFiles.map((f, idx) => {
+                                matchingRows.map((f, idx) => {
                                     const focused = idx === focusedIdx;
                                     const addDisabled = searchAddToChatDisabledReason !== null;
                                     return (
                                         <div
-                                            key={f.relPath}
+                                            key={`${f.relPath}:${f.line ?? 0}`}
                                             onMouseDown={(e) => e.preventDefault()}
                                             onMouseEnter={() => setFocusedIdx(idx)}
                                             onClick={() => handleSearchSelect(f.relPath)}
@@ -1101,13 +1309,30 @@ export function WorkspaceExplorer() {
                                             <div className="h-3.5 w-3.5 shrink-0 flex items-center justify-center">
                                                 <SetiIcon {...getFileIcon(f.name)} size={14} />
                                             </div>
-                                            <div className="flex items-center min-w-0 overflow-hidden">
-                                                <span className="shrink-0 whitespace-nowrap text-xs text-text-secondary ">
-                                                    {f.name}
-                                                </span>
-                                                <span className="ml-3 min-w-0 truncate text-10 text-text-tertiary ">
-                                                    {abbreviatePath(f.dir)}
-                                                </span>
+                                            <div className="flex min-w-0 flex-col overflow-hidden">
+                                                <div className="flex items-center min-w-0 overflow-hidden">
+                                                    <span className="shrink-0 whitespace-nowrap text-xs text-text-secondary ">
+                                                        {f.name}
+                                                    </span>
+                                                    {/* Content hits carry their location:
+                                                        the same file can match on many
+                                                        lines, so without the number two
+                                                        rows for one file read as duplicates. */}
+                                                    {f.line !== undefined && (
+                                                        <span className="ml-1 shrink-0 text-10 text-text-tertiary">
+                                                            :{f.line}
+                                                        </span>
+                                                    )}
+                                                    <span className="ml-3 min-w-0 truncate text-10 text-text-tertiary ">
+                                                        {abbreviatePath(f.dir)}
+                                                    </span>
+                                                </div>
+                                                {/* Content mode: the matched source line. */}
+                                                {f.text !== undefined && (
+                                                    <span className="truncate text-10 text-text-tertiary">
+                                                        {f.text.trim()}
+                                                    </span>
+                                                )}
                                             </div>
                                             {/* Hover/focus-reveal "add to chat" button.
                                                 Mirrors the floating button on the editor

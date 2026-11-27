@@ -969,9 +969,9 @@ impl Gateway {
         // may redirect the broker to loopback and enable a TCP
         // pre-filter that enforces the list on non-loopback binds.
         let mqtt_allowlist = self.config.security.to_allowlist();
-        let mqtt_filter = if mqtt_config.enabled
-            && crate::mqtt::tcp_filter::needs_mqtt_tcp_filter(&mqtt_config.host, &mqtt_allowlist)
-        {
+        let mqtt_filter_needed = mqtt_config.enabled
+            && crate::mqtt::tcp_filter::needs_mqtt_tcp_filter(&mqtt_config.host, &mqtt_allowlist);
+        let mqtt_filter = if mqtt_filter_needed {
             // Broker binds loopback; the pre-filter owns the configured
             // external address and gates peers by IP before splicing.
             let target_port = mqtt_config.port;
@@ -986,7 +986,13 @@ impl Gateway {
             {
                 Ok(handle) => Some(handle),
                 Err(e) => {
-                    tracing::error!(%e, "MQTT TCP pre-filter failed to start");
+                    tracing::error!(
+                        %e,
+                        host = %mqtt_config.host,
+                        port = mqtt_config.port,
+                        "MQTT TCP pre-filter failed to start; MQTT stays loopback-only \
+                         (fail closed — the IP allowlist has no other enforcement point)"
+                    );
                     None
                 }
             }
@@ -1017,14 +1023,11 @@ impl Gateway {
                     gateway_state: shared_state.clone(),
                 },
             };
-            // When the pre-filter is active the broker must bind loopback
-            // (the pre-filter already owns the external address). Only the
-            // pre-filter's absence lets the broker bind the configured host.
-            let broker_host = if mqtt_filter.is_some() {
-                "127.0.0.1"
-            } else {
-                &mqtt_config.host
-            };
+            // Ingress invariant (single decision point): an allowlist
+            // forces loopback whether or not the pre-filter came up, so a
+            // filter bind failure can never expose an unfiltered broker.
+            let broker_host =
+                crate::mqtt::tcp_filter::broker_bind_host(&mqtt_config.host, &mqtt_allowlist);
             match crate::mqtt::start_broker_with_auth(
                 broker_host,
                 mqtt_config.port,
@@ -1102,10 +1105,12 @@ impl Gateway {
             });
         }
 
-        // Track whether the broker actually started — used to gate the
-        // Gateway-side publisher without needing to re-check the broker
-        // handle (which has been moved into the debug control slot above).
-        let mqtt_broker_started = {
+        // Whether a broker supervisor exists. NOT "the listener is up":
+        // the supervisor retries a failed bind on its own, and every
+        // consumer below is connection-driven, so construction must not
+        // wait for the listener. Liveness is `BrokerState`, consumed via
+        // the handle's watch channel.
+        let mqtt_broker_present = {
             let ctrl = shared_state.read().await;
             let guard = ctrl.mqtt_broker_control.lock().await;
             guard.is_some()
@@ -1134,7 +1139,13 @@ impl Gateway {
             tokio::sync::Mutex<Option<crate::mqtt::InventoryNotifierTrigger>>,
         > = std::sync::Arc::new(tokio::sync::Mutex::new(None));
 
-        let mqtt_gw_client: Option<Arc<crate::mqtt::GatewayMqttClient>> = if mqtt_broker_started {
+        // ADR-059: the `mqtt` readiness record is a projection of the
+        // session state, so the task that writes it must live as long
+        // as the session. Bound here rather than dropped inside the
+        // match arm below.
+        let mut _mqtt_readiness_projection: Option<tokio::task::JoinHandle<()>> = None;
+
+        let mqtt_gw_client: Option<Arc<crate::mqtt::GatewayMqttClient>> = if mqtt_broker_present {
             let reg_for_dispatch = runtime_http_registry.clone();
             let agent_reg_for_dispatch = agent_registry.clone();
             let node_reg_for_dispatch = node_registry.clone();
@@ -1246,27 +1257,32 @@ impl Gateway {
             // rejects credential-less connections — the publisher
             // presents the internal startup token (client_id as the
             // username; the CONNECT check keys on client_id + password).
-            let publisher_result = if mqtt_config.auth_enabled {
-                crate::mqtt::GatewayMqttClient::new_publisher_with_callback_and_credentials(
-                    &mqtt_config.host,
-                    mqtt_config.port,
-                    callback,
+            //
+            // `spawn`, not `connect`: the embedded broker thread was
+            // only just started, so "not accepting connections yet" is
+            // the normal case here, not an error. Waiting for the first
+            // ConnAck and dropping the client on expiry used to abort
+            // the poll task and strand the Gateway in BOOTING forever.
+            let credentials = if mqtt_config.auth_enabled {
+                Some((
                     acowork_core::defaults::GATEWAY_MQTT_PUBLISHER_CLIENT_ID,
-                    &publisher_token,
-                )
-                .await
+                    publisher_token.as_str(),
+                ))
             } else {
-                crate::mqtt::GatewayMqttClient::new_publisher_with_callback(
-                    &mqtt_config.host,
-                    mqtt_config.port,
-                    callback,
-                )
-                .await
+                None
             };
-            match publisher_result {
+            let session_result = crate::mqtt::GatewayMqttClient::spawn(
+                &mqtt_config.host,
+                mqtt_config.port,
+                acowork_core::defaults::GATEWAY_MQTT_PUBLISHER_CLIENT_ID,
+                credentials,
+                Some(callback),
+            )
+            .await;
+            match session_result {
                 Ok(c) => {
                     tracing::info!(
-                        "MQTT Gateway client connected (persistent subscriptions handled by ConnAck handler)"
+                        "MQTT Gateway session started (persistent subscriptions handled by ConnAck handler)"
                     );
                     let client = Arc::new(c.clone());
                     // ADR-059 §7.2: attach the replay guard so the poll
@@ -1286,19 +1302,44 @@ impl Gateway {
                     *node_control_slot.lock().await = Some(
                         crate::mqtt::node_control::NodeControlClient::new(client.clone()),
                     );
-                    // ADR-059 Phase 1.2: the MQTT broker + Gateway client
-                    // are required subsystems; mark them ready as soon as
-                    // the client connected. Phase transitions are
-                    // idempotent, so re-entry is safe.
-                    mqtt_handle.mark_ready(Some("client connected".to_string()));
+                    // ADR-059: readiness is a connection fact, not a
+                    // construction fact. The record follows the session
+                    // state stream for the rest of the process:
+                    // Connected -> Ready, retrying -> Booting (with the
+                    // attempt counter, so a stuck boot names its
+                    // blocker), non-recoverable -> Failed.
+                    _mqtt_readiness_projection = Some(crate::mqtt::readiness::spawn_projection(
+                        c.state_rx(),
+                        mqtt_handle.clone(),
+                    ));
                     Some(client)
                 }
                 Err(e) => {
-                    tracing::warn!(%e, "MQTT Gateway client failed");
+                    // Construction failed — there is no session to
+                    // project, so record the failure explicitly instead
+                    // of leaving a required subsystem in Booting.
+                    tracing::error!(%e, "MQTT Gateway session could not be constructed");
+                    mqtt_handle.mark_failed(Some(format!("mqtt session construction failed: {e}")));
+                    publisher_handle
+                        .mark_failed(Some("mqtt session unavailable".to_string()));
                     None
                 }
             }
+        } else if mqtt_config.enabled {
+            // MQTT is wanted but the broker did not start. This is a
+            // failure, NOT a skip: advertising READY here would tell
+            // every consumer the platform is usable while no message
+            // can flow at all.
+            mqtt_handle.mark_failed(Some("mqtt broker failed to start".to_string()));
+            publisher_handle.mark_failed(Some("mqtt broker failed to start".to_string()));
+            None
         } else {
+            // MQTT is disabled by configuration: the subsystems are
+            // intentionally not started. Leaving them in Booting would
+            // keep a required record unsatisfied and the phase would
+            // never reach READY.
+            mqtt_handle.mark_skipped(Some("mqtt disabled by configuration".to_string()));
+            publisher_handle.mark_skipped(Some("mqtt disabled by configuration".to_string()));
             None
         };
 
@@ -1606,7 +1647,7 @@ impl Gateway {
         };
         let local_node_supervisor: Option<
             std::sync::Arc<crate::gateway::node_manager::LocalNodeSupervisor>,
-        > = if mqtt_broker_started && self.config.local_node.enabled {
+        > = if mqtt_broker_present && self.config.local_node.enabled {
             match crate::gateway::node_manager::ensure_local_node(
                 mqtt_config.port,
                 &self.config.packages_dir,
@@ -1624,7 +1665,7 @@ impl Gateway {
                     None
                 }
             }
-        } else if mqtt_broker_started && !self.config.local_node.enabled {
+        } else if mqtt_broker_present && !self.config.local_node.enabled {
             tracing::info!(
                 "Local node agent disabled by [local_node] enabled=false \
                      (or --no-spawn-local-node); relying on externally-started nodes"

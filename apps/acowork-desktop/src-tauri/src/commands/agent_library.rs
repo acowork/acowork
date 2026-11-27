@@ -5,7 +5,7 @@
 //!
 //! The library is a **user-owned directory**, not the shipped resource folder:
 //! `app_local_data_dir()/agent-library`. The bundled `resource_dir/
-//! agent-packages/*.agent` are copied in once (D10) because the resource tree
+//! agent-packages/*.bot` are copied in once (D10) because the resource tree
 //! is read-only in per-machine installs, is replaced wholesale on upgrade, and
 //! is `target/debug` in dev builds — none of which may hold user data.
 //!
@@ -49,11 +49,11 @@ const BUNDLED_DIR: &str = "agent-packages";
 const LIBRARY_DIR: &str = "agent-library";
 
 /// Only files with this extension are listed (REQ-023).
-const PACKAGE_EXT: &str = "agent";
+const PACKAGE_EXT: &str = "bot";
 
 // ── Data model ─────────────────────────────────────────────────────────────
 
-/// The avatar declared by one `.agent` file, as the card can draw it.
+/// The avatar declared by one `.bot` file, as the card can draw it.
 ///
 /// The manifest has two mutually exclusive ways to name an avatar
 /// (`AgentManifest::avatar` and `builtin_avatar`, the same pair the Runtime's
@@ -92,7 +92,7 @@ pub enum LocalAvatar {
 /// `file_name` / `path` are always known; everything else comes from
 /// `manifest.toml` inside the ZIP, so a broken package leaves it `None` and
 /// explains itself in `error`. Identity is **never** guessed from the filename
-/// (REQ-024): `com.acowork.senior-engineer.agent` happens to match its
+/// (REQ-024): `com.acowork.senior-engineer.bot` happens to match its
 /// `agent_id` today, but a renamed or re-versioned artifact must not break the
 /// row.
 #[derive(Debug, Clone, PartialEq, Serialize)]
@@ -158,6 +158,21 @@ pub struct LocalEnsureResult {
     pub agent_id: String,
     pub instance_id: String,
     pub already_present: bool,
+}
+
+/// Result of [`upgrade_local_agent`] and `commands::hub::upgrade_from_hub` —
+/// one instance replaced in place, the version transition it went through, and
+/// whether it was restarted afterwards.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct UpgradeResult {
+    pub instance_id: String,
+    /// Version the instance carried before the upgrade.
+    pub from_version: String,
+    /// Version it carries now.
+    pub to_version: String,
+    /// `true` when the instance was running, so it was stopped for the swap
+    /// and started again afterwards (an upgrade must not leave it offline).
+    pub restarted: bool,
 }
 
 // ── Paths ──────────────────────────────────────────────────────────────────
@@ -251,11 +266,11 @@ pub(crate) fn seed_if_missing(app: &AppHandle) -> Result<usize, String> {
     Ok(copied)
 }
 
-/// Copy one `.agent` into the library, **overwriting** a same-named file, and
+/// Copy one `.bot` into the library, **overwriting** a same-named file, and
 /// return the destination path.
 ///
 /// The publish wizard reuses this (plan §3 T2): a rebuild of
-/// `{agent_id}-{version}.agent` is the same artifact and must replace the old
+/// `{agent_id}-{version}.bot` is the same artifact and must replace the old
 /// one — unlike seeding, "overwrite" is correct here because the caller is
 /// producing the file, not restoring a default.
 ///
@@ -287,7 +302,7 @@ pub(crate) fn copy_into(library: &Path, src: &Path) -> Result<PathBuf, String> {
 
 // ── Enumeration (F12 / F15) ────────────────────────────────────────────────
 
-/// The `.agent` files of one directory entry iterator, sorted by file name.
+/// The `.bot` files of one directory entry iterator, sorted by file name.
 ///
 /// F12: this is the only place that decides "which packages exist" — the
 /// directory listing, never a hard-coded match like
@@ -307,7 +322,7 @@ fn package_paths(
         if !has_package_extension(&path) {
             continue;
         }
-        // A directory named `foo.agent` is not a package.
+        // A directory named `foo.bot` is not a package.
         match entry.file_type() {
             Ok(ft) if ft.is_dir() => continue,
             Ok(_) => {}
@@ -321,7 +336,7 @@ fn package_paths(
     Ok(paths)
 }
 
-/// Is this a `.agent` package by file name (case-insensitive)?
+/// Is this a `.bot` package by file name (case-insensitive)?
 ///
 /// Shared with the publish write-back: the wizard copies a file the node just
 /// built, so the same one-definition-of-"a package" applies on both paths.
@@ -396,7 +411,7 @@ fn read_row(path: &Path) -> LocalAgentRow {
     row
 }
 
-/// Everything the card needs from one `.agent` file, read in **one** archive
+/// Everything the card needs from one `.bot` file, read in **one** archive
 /// pass: the manifest, the packaged avatar, the skill names.
 ///
 /// One pass keeps the three derived fields impossible to disagree with each
@@ -417,13 +432,13 @@ const MAX_AVATAR_BYTES: u64 = 256 * 1024;
 
 type Archive = zip::ZipArchive<std::io::Cursor<Vec<u8>>>;
 
-/// Read one `.agent` archive into the fields a row shows.
+/// Read one `.bot` archive into the fields a row shows.
 pub(crate) fn read_package(path: &Path) -> Result<PackageFacts, String> {
     let bytes =
         std::fs::read(path).map_err(|e| format!("Failed to read {}: {e}", path.display()))?;
     let reader = std::io::Cursor::new(bytes);
     let mut archive = Archive::new(reader)
-        .map_err(|e| format!("Not a valid .agent package (ZIP): {e}"))?;
+        .map_err(|e| format!("Not a valid .bot package (ZIP): {e}"))?;
 
     let manifest = read_manifest_from(&mut archive)?;
     let avatar = resolve_avatar(&mut archive, &manifest);
@@ -568,7 +583,7 @@ pub(crate) fn list_rows(library: &Path) -> LocalAgentList {
 
 // ── Commands ───────────────────────────────────────────────────────────────
 
-/// List every `*.agent` in the library, seeding it from the bundled packages
+/// List every `*.bot` in the library, seeding it from the bundled packages
 /// first.
 ///
 /// One command for N files (F13): reading N ZIP manifests in the webview would
@@ -622,7 +637,7 @@ pub async fn ensure_local_agent(
 
     let path = PathBuf::from(&package_path);
     if !has_package_extension(&path) {
-        return Err(format!("Not an .agent package: {package_path}"));
+        return Err(format!("Not an .bot package: {package_path}"));
     }
     // The webview only ever passes a path it received from the list. Confining
     // it to the library keeps this IPC endpoint from becoming a second
@@ -673,6 +688,160 @@ pub async fn ensure_local_agent(
     })
 }
 
+/// Upgrade a library file onto ONE existing instance — the Local tab's
+/// "upgrade" action. `/ensure` cannot do this: it answers presence by package
+/// id and never looks at the version, so a newer file would be a no-op.
+///
+/// Same library confinement as [`ensure_local_agent`]: the webview may only
+/// hand back a path the list gave it.
+#[tauri::command]
+pub async fn upgrade_local_agent(
+    state: State<'_, AppState>,
+    app: AppHandle,
+    package_path: String,
+    instance_id: String,
+) -> Result<UpgradeResult, String> {
+    const LABEL: &str = "LOCAL_UPGRADE";
+    let started = std::time::Instant::now();
+
+    let path = PathBuf::from(&package_path);
+    if !has_package_extension(&path) {
+        return Err(format!("Not an .bot package: {package_path}"));
+    }
+    let library = library_dir(&app)?;
+    if !is_inside(&path, &library) {
+        return Err(format!(
+            "{package_path} is not inside the local agent library ({})",
+            library.display()
+        ));
+    }
+    let bytes = std::fs::read(&path).map_err(|e| format!("Failed to read {package_path}: {e}"))?;
+
+    let result = upgrade_instance(&state, LABEL, &instance_id, &bytes).await?;
+    tracing::info!(
+        "[{LABEL}] {package_path} -> instance {} in {:.1}s",
+        result.instance_id,
+        started.elapsed().as_secs_f64()
+    );
+    Ok(result)
+}
+
+/// Replace ONE existing instance with `bytes` — shared by the Local tab and
+/// the Hub card, because the node side is identical for both.
+///
+/// Three steps in this order, and none of them is optional:
+///
+/// 1. **Stop it if it is running.** The node refuses to swap a live instance
+///    (`upgrade_package` → `AgentAlreadyRunning`). The verdict comes from the
+///    Gateway's own `alive` (a fresh read), never from a UI snapshot.
+/// 2. **Dispatch the upgrade** with the whole package; the Gateway spools it,
+///    checks the manifest's `agent_id` against the target and tells the node.
+/// 3. **Wait for the inventory to report a different version**, then start it
+///    again when it was running. Upgrading replaces package content and keeps
+///    `workspace/` — sessions and settings survive, but a stopped instance
+///    would not come back on its own.
+///
+/// There is no batch form: instances are upgraded one call at a time and a
+/// failure names the one that failed (PRD agent-hub-install-dialog §11).
+pub(crate) async fn upgrade_instance(
+    state: &AppState,
+    label: &str,
+    instance_id: &str,
+    bytes: &[u8],
+) -> Result<UpgradeResult, String> {
+    let before = {
+        let client = state.gateway.read().await;
+        client
+            .get_agent_detail(instance_id)
+            .await
+            .map_err(|e| format!("[{label}] cannot read instance {instance_id}: {e}"))?
+    };
+    let node_id = before
+        .node_id
+        .clone()
+        .filter(|n| !n.is_empty())
+        .ok_or_else(|| {
+            format!("[{label}] instance {instance_id} has no node in the Gateway inventory")
+        })?;
+    let was_running = running_for_upgrade(before.alive, &before.lifecycle);
+    // ADR-048: dev mode is a startup intent, so a restart after the swap has
+    // to carry the same one the agent is in right now.
+    let dev_mode = before.debug_state.as_deref() == Some("enabled");
+
+    if was_running {
+        let client = state.gateway.read().await;
+        client
+            .stop_agent(instance_id)
+            .await
+            .map_err(|e| format!("[{label}] stop before upgrade failed: {e}"))?;
+    }
+
+    let state_for_op = state;
+    let bytes_owned = bytes.to_vec();
+    let instance_for_op = instance_id.to_string();
+    let node_for_op = node_id.clone();
+    submit_with_retry(state, label, move || {
+        let state = state_for_op;
+        let bytes = bytes_owned.clone();
+        let instance_id = instance_for_op.clone();
+        let node_id = node_for_op.clone();
+        async move {
+            let client = state.gateway.read().await;
+            client.upgrade_agent(&instance_id, &bytes, &node_id).await
+        }
+    })
+    .await
+    .map_err(|e| format!("[{label}] upgrade dispatch failed: {e}"))?;
+
+    let after = {
+        let client = state.gateway.read().await;
+        client
+            .wait_for_agent_version_change(
+                instance_id,
+                &before.version,
+                std::time::Duration::from_secs(INSTALL_WAIT_SECS),
+            )
+            .await
+            .map_err(|e| {
+                format!(
+                    "[{label}] upgrade dispatched but instance {instance_id} did not settle: {e}"
+                )
+            })?
+    };
+
+    if was_running {
+        let client = state.gateway.read().await;
+        client.start_agent(instance_id, dev_mode).await.map_err(|e| {
+            format!(
+                "[{label}] upgraded v{} -> v{} but restarting it failed: {e}",
+                before.version, after.version
+            )
+        })?;
+    }
+
+    tracing::info!(
+        "[{label}] {instance_id} v{} -> v{} (restarted={was_running})",
+        before.version,
+        after.version
+    );
+    Ok(UpgradeResult {
+        instance_id: instance_id.to_string(),
+        from_version: before.version,
+        to_version: after.version,
+        restarted: was_running,
+    })
+}
+
+/// Whether the node will refuse the swap until this instance is stopped.
+///
+/// `alive` alone is not enough: a `starting` instance already has a process
+/// the node's `is_running` sees, so skipping the stop would fail the upgrade
+/// with `AgentAlreadyRunning`. `failed` / `offline` / `unspecified` mean no
+/// process is left to stop (and `/stop` would reject them as "not running").
+pub(crate) fn running_for_upgrade(alive: bool, lifecycle: &str) -> bool {
+    alive || matches!(lifecycle, "starting" | "http_ready" | "sessions_ready")
+}
+
 /// True when `path` is a file strictly below `root`.
 ///
 /// No `canonicalize`: the library path and the row path are both produced by
@@ -680,7 +849,7 @@ pub async fn ensure_local_agent(
 /// different spelling (`\\?\`) than the one the list handed out.
 ///
 /// `starts_with` alone is not enough — it compares components, so
-/// `/lib/../../etc/passwd.agent` *does* start with `/lib`. Any `..` component
+/// `/lib/../../etc/passwd.bot` *does* start with `/lib`. Any `..` component
 /// therefore rejects the path outright (a lexically clean path cannot escape
 /// without one), and `root` itself is not a package file.
 fn is_inside(path: &Path, root: &Path) -> bool {
@@ -771,7 +940,7 @@ type = "Network"
 type = "FilesystemRead"
 "#;
 
-    /// Write a minimal but real `.agent` (ZIP + manifest.toml).
+    /// Write a minimal but real `.bot` (ZIP + manifest.toml).
     fn write_package(path: &Path, manifest: &str) {
         use std::io::Write as _;
         let file = std::fs::File::create(path).unwrap();
@@ -782,17 +951,30 @@ type = "FilesystemRead"
         zip.finish().unwrap();
     }
 
+    /// The upgrade's stop decision. Getting it wrong is visible to the user
+    /// either way: a skipped stop aborts the upgrade (`AgentAlreadyRunning`),
+    /// an over-eager one tries to stop an instance that is not running.
+    #[test]
+    fn upgrade_stops_exactly_the_instances_that_hold_a_process() {
+        assert!(running_for_upgrade(true, "sessions_ready"));
+        assert!(running_for_upgrade(false, "starting"));
+        assert!(running_for_upgrade(false, "http_ready"));
+        assert!(!running_for_upgrade(false, "offline"));
+        assert!(!running_for_upgrade(false, "failed"));
+        assert!(!running_for_upgrade(false, "unspecified"));
+    }
+
     #[test]
     fn seeding_copies_each_bundled_package_once() {
         let bundled = Scratch::new("seed-src");
         let scratch = Scratch::new("seed-dst");
         let library = scratch.path().join("agent-library");
-        write_package(&bundled.child("a.agent"), MANIFEST);
-        write_package(&bundled.child("b.agent"), MANIFEST);
+        write_package(&bundled.child("a.bot"), MANIFEST);
+        write_package(&bundled.child("b.bot"), MANIFEST);
 
         assert_eq!(seed_from(bundled.path(), &library).unwrap(), 2);
-        assert!(library.join("a.agent").exists());
-        assert!(library.join("b.agent").exists());
+        assert!(library.join("a.bot").exists());
+        assert!(library.join("b.bot").exists());
         // Second call: the directory exists, so seeding does not run at all.
         assert_eq!(seed_from(bundled.path(), &library).unwrap(), 0);
     }
@@ -804,10 +986,10 @@ type = "FilesystemRead"
         let bundled = Scratch::new("empty-src");
         let scratch = Scratch::new("empty-dst");
         let library = scratch.path().join("agent-library");
-        write_package(&bundled.child("a.agent"), MANIFEST);
+        write_package(&bundled.child("a.bot"), MANIFEST);
 
         seed_from(bundled.path(), &library).unwrap();
-        std::fs::remove_file(library.join("a.agent")).unwrap();
+        std::fs::remove_file(library.join("a.bot")).unwrap();
 
         assert_eq!(seed_from(bundled.path(), &library).unwrap(), 0);
         let list = list_rows(&library);
@@ -821,14 +1003,14 @@ type = "FilesystemRead"
         let bundled = Scratch::new("revive-src");
         let scratch = Scratch::new("revive-dst");
         let library = scratch.path().join("agent-library");
-        write_package(&bundled.child("a.agent"), MANIFEST);
-        write_package(&bundled.child("b.agent"), MANIFEST);
+        write_package(&bundled.child("a.bot"), MANIFEST);
+        write_package(&bundled.child("b.bot"), MANIFEST);
 
         assert_eq!(seed_from(bundled.path(), &library).unwrap(), 2);
-        std::fs::remove_file(library.join("a.agent")).unwrap();
+        std::fs::remove_file(library.join("a.bot")).unwrap();
 
         assert_eq!(seed_from(bundled.path(), &library).unwrap(), 0);
-        assert!(!library.join("a.agent").exists());
+        assert!(!library.join("a.bot").exists());
         assert_eq!(list_rows(&library).rows.len(), 1);
     }
 
@@ -837,12 +1019,12 @@ type = "FilesystemRead"
     fn seeding_never_overwrites_an_existing_file() {
         let bundled = Scratch::new("keep-src");
         let library = Scratch::new("keep-dst");
-        write_package(&bundled.child("a.agent"), MANIFEST);
-        std::fs::write(library.child("a.agent"), b"user edited this").unwrap();
+        write_package(&bundled.child("a.bot"), MANIFEST);
+        std::fs::write(library.child("a.bot"), b"user edited this").unwrap();
 
         assert_eq!(seed_from(bundled.path(), library.path()).unwrap(), 0);
         assert_eq!(
-            std::fs::read(library.child("a.agent")).unwrap(),
+            std::fs::read(library.child("a.bot")).unwrap(),
             b"user edited this"
         );
     }
@@ -858,26 +1040,26 @@ type = "FilesystemRead"
     #[test]
     fn rows_are_sorted_by_file_name_and_ignore_other_files() {
         let library = Scratch::new("sort");
-        write_package(&library.child("z.agent"), MANIFEST);
-        write_package(&library.child("a.agent"), MANIFEST);
+        write_package(&library.child("z.bot"), MANIFEST);
+        write_package(&library.child("a.bot"), MANIFEST);
         std::fs::write(library.child("notes.txt"), b"ignore me").unwrap();
-        std::fs::create_dir_all(library.child("dir.agent")).unwrap();
+        std::fs::create_dir_all(library.child("dir.bot")).unwrap();
 
         let list = list_rows(library.path());
         assert!(list.warning.is_none());
         let names: Vec<_> = list.rows.iter().map(|r| r.file_name.as_str()).collect();
-        assert_eq!(names, vec!["a.agent", "z.agent"]);
+        assert_eq!(names, vec!["a.bot", "z.bot"]);
     }
 
     /// REQ-024: the row is built from `manifest.toml`, not from the filename.
     #[test]
     fn row_identity_comes_from_the_manifest() {
         let library = Scratch::new("identity");
-        write_package(&library.child("renamed.agent"), MANIFEST);
+        write_package(&library.child("renamed.bot"), MANIFEST);
 
         let list = list_rows(library.path());
         let row = &list.rows[0];
-        assert_eq!(row.file_name, "renamed.agent");
+        assert_eq!(row.file_name, "renamed.bot");
         assert_eq!(row.agent_id.as_deref(), Some("com.example.demo"));
         assert_eq!(row.name.as_deref(), Some("Demo"));
         assert_eq!(row.version.as_deref(), Some("1.0.0"));
@@ -891,8 +1073,8 @@ type = "FilesystemRead"
     #[test]
     fn a_broken_file_reports_its_own_error_only() {
         let library = Scratch::new("broken");
-        write_package(&library.child("good.agent"), MANIFEST);
-        std::fs::write(library.child("bad.agent"), b"not a zip").unwrap();
+        write_package(&library.child("good.bot"), MANIFEST);
+        std::fs::write(library.child("bad.bot"), b"not a zip").unwrap();
 
         let list = list_rows(library.path());
         assert!(list.warning.is_none());
@@ -901,7 +1083,7 @@ type = "FilesystemRead"
         let bad = list
             .rows
             .iter()
-            .find(|r| r.file_name == "bad.agent")
+            .find(|r| r.file_name == "bad.bot")
             .unwrap();
         assert!(bad.agent_id.is_none());
         assert!(bad.error.as_deref().unwrap().contains("ZIP"));
@@ -912,7 +1094,7 @@ type = "FilesystemRead"
         let good = list
             .rows
             .iter()
-            .find(|r| r.file_name == "good.agent")
+            .find(|r| r.file_name == "good.bot")
             .unwrap();
         assert!(good.error.is_none());
     }
@@ -921,9 +1103,9 @@ type = "FilesystemRead"
     #[test]
     fn two_versions_of_one_agent_stay_separate() {
         let library = Scratch::new("versions");
-        write_package(&library.child("com.example.demo-1.0.0.agent"), MANIFEST);
+        write_package(&library.child("com.example.demo-1.0.0.bot"), MANIFEST);
         write_package(
-            &library.child("com.example.demo-1.1.0.agent"),
+            &library.child("com.example.demo-1.1.0.bot"),
             &MANIFEST.replace("1.0.0", "1.1.0"),
         );
 
@@ -950,7 +1132,7 @@ type = "FilesystemRead"
     fn copy_into_the_library_replaces_a_same_named_file() {
         let scratch = Scratch::new("copy");
         let library = scratch.path().join("agent-library");
-        let src = scratch.child("incoming.agent");
+        let src = scratch.child("incoming.bot");
         std::fs::write(&src, b"first").unwrap();
 
         let target = copy_into(&library, &src).unwrap();
@@ -969,16 +1151,16 @@ type = "FilesystemRead"
     #[test]
     fn the_ensure_command_only_accepts_library_paths() {
         let root = Path::new("/tmp/agent-library");
-        assert!(is_inside(Path::new("/tmp/agent-library/a.agent"), root));
-        assert!(!is_inside(Path::new("/tmp/elsewhere/a.agent"), root));
+        assert!(is_inside(Path::new("/tmp/agent-library/a.bot"), root));
+        assert!(!is_inside(Path::new("/tmp/elsewhere/a.bot"), root));
         assert!(!is_inside(
-            Path::new("/tmp/agent-library/../../etc/passwd.agent"),
+            Path::new("/tmp/agent-library/../../etc/passwd.bot"),
             root
         ));
     }
 
     /// A1 / REQ-023 / REQ-024 against the REAL shipped packages: every bundled
-    /// `.agent` must produce a healthy row carrying a manifest identity.
+    /// `.bot` must produce a healthy row carrying a manifest identity.
     ///
     /// This is the test that catches manifest-schema drift — the packaged
     /// manifests are written by a different tool, and a field `AgentManifest`
@@ -1113,7 +1295,7 @@ description = "Audits debt"
         let scratch = Scratch::new("rich");
         let library = scratch.path();
         write_package_with(
-            &library.join("rich.agent"),
+            &library.join("rich.bot"),
             RICH_MANIFEST,
             &[
                 ("assets/avatar.png", PNG),
@@ -1152,7 +1334,7 @@ description = "Audits debt"
 builtin_avatar = \"icon-15\"",
         );
         assert!(manifest.contains("builtin_avatar"), "fixture edit missed");
-        write_package(&scratch.child("builtin.agent"), &manifest);
+        write_package(&scratch.child("builtin.bot"), &manifest);
 
         let row = &list_rows(scratch.path()).rows[0];
         assert_eq!(row.error, None);
@@ -1175,7 +1357,7 @@ builtin_avatar = \"icon-15\"",
 builtin_avatar = \"icon-15\"",
         );
         write_package_with(
-            &scratch.child("both.agent"),
+            &scratch.child("both.bot"),
             &manifest,
             &[("assets/avatar.png", PNG)],
         );
@@ -1202,7 +1384,7 @@ builtin_avatar = \"icon-15\"",
 builtin_avatar = \"icon-15\"",
             );
         write_package_with(
-            &scratch.child("broken.agent"),
+            &scratch.child("broken.bot"),
             &manifest,
             &[("assets/avatar.txt", b"i am not a picture")],
         );
@@ -1216,7 +1398,7 @@ builtin_avatar = \"icon-15\"",
     #[test]
     fn a_package_without_an_avatar_has_none() {
         let scratch = Scratch::new("no-avatar");
-        write_package(&scratch.child("plain.agent"), MANIFEST);
+        write_package(&scratch.child("plain.bot"), MANIFEST);
         let row = &list_rows(scratch.path()).rows[0];
         assert_eq!(row.avatar, None);
         assert_eq!(row.error, None, "a missing avatar is not a broken package");
@@ -1231,7 +1413,7 @@ builtin_avatar = \"icon-15\"",
         let scratch = Scratch::new("txt-avatar");
         let manifest = RICH_MANIFEST.replace("assets/avatar.png", "assets/avatar.txt");
         write_package_with(
-            &scratch.child("txt.agent"),
+            &scratch.child("txt.bot"),
             &manifest,
             &[("assets/avatar.txt", b"i am not a picture")],
         );
@@ -1248,7 +1430,7 @@ builtin_avatar = \"icon-15\"",
         let scratch = Scratch::new("traversal-avatar");
         let manifest = RICH_MANIFEST.replace("assets/avatar.png", "../../evil.png");
         write_package_with(
-            &scratch.child("evil.agent"),
+            &scratch.child("evil.bot"),
             &manifest,
             &[("../../evil.png", PNG), ("assets/avatar.png", PNG)],
         );
@@ -1262,7 +1444,7 @@ builtin_avatar = \"icon-15\"",
     #[test]
     fn a_declared_avatar_missing_from_the_archive_is_not_a_row_error() {
         let scratch = Scratch::new("ghost-avatar");
-        write_package_with(&scratch.child("ghost.agent"), RICH_MANIFEST, &[]);
+        write_package_with(&scratch.child("ghost.bot"), RICH_MANIFEST, &[]);
         let row = &list_rows(scratch.path()).rows[0];
         assert_eq!(row.error, None);
         assert_eq!(row.avatar, None);
@@ -1296,10 +1478,10 @@ builtin_avatar = \"icon-15\"",
     }
 
     #[test]
-    fn extension_match_is_case_insensitive_and_requires_agent() {
-        assert!(has_package_extension(Path::new("a.agent")));
-        assert!(has_package_extension(Path::new("a.AGENT")));
-        assert!(!has_package_extension(Path::new("a.agent.zip")));
-        assert!(!has_package_extension(Path::new("agent")));
+    fn extension_match_is_case_insensitive_and_requires_bot() {
+        assert!(has_package_extension(Path::new("a.bot")));
+        assert!(has_package_extension(Path::new("a.BOT")));
+        assert!(!has_package_extension(Path::new("a.bot.zip")));
+        assert!(!has_package_extension(Path::new("bot")));
     }
 }

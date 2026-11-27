@@ -642,9 +642,11 @@ pub fn run() {
             // Local tab: the user's own agent files (PRD §14, REQ-021–032).
             commands::agent_library::list_local_agent_packages,
             commands::agent_library::ensure_local_agent,
+            commands::agent_library::upgrade_local_agent,
             commands::hub::fetch_hub_index,
             commands::hub::inspect_local_package,
             commands::hub::install_from_hub,
+            commands::hub::upgrade_from_hub,
             commands::agent::wait_agent_installed,
             commands::agent::uninstall_agent,
             commands::agent::start_agent,
@@ -665,7 +667,7 @@ pub fn run() {
             commands::publish::prepare_publish,
             commands::publish::build_publish,
             commands::publish::export_package,
-            // REQ-029 / D12: copy the built .agent from the node's packages
+            // REQ-029 / D12: copy the built .bot from the node's packages
             // dir into the Local library (local single-machine deployment
             // only — remote/relay answers `remote_skipped`, never an error).
             commands::publish::save_publish_to_library,

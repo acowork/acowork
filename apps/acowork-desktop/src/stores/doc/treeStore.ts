@@ -15,7 +15,13 @@ import { create } from "zustand";
 import * as docApi from "../../lib/doc-api";
 import { log } from "../../lib/logger";
 import { DOC_ROOT_DIR_ID } from "../../lib/doc-types";
-import type { DirMeta, DocMeta, DocTreeNode } from "../../lib/doc-types";
+import type {
+  CreateLibraryInput,
+  DirMeta,
+  DocMeta,
+  DocTreeNode,
+  UpdateLibraryInput,
+} from "../../lib/doc-types";
 import { useDocEditorStore } from "./editorStore";
 
 /** 树中选中的节点（权限卡片的作用对象，设计 §9） */
@@ -63,10 +69,26 @@ interface DocTreeState {
   refreshVisible: () => Promise<void>;
 
   createDir: (parentDirId: string, name: string) => Promise<DirMeta | null>;
+
+  /**
+   * 新建文档库 = 在 root 下建一个带库元数据的节点。成功后刷新根层，让
+   * 侧栏/库列表立刻出现新库；失败只记 error，不建半成品状态。
+   */
+  createLibrary: (input: CreateLibraryInput) => Promise<DirMeta | null>;
+  /** 改文档库元数据（名称 / 图标 / 描述 / 群主）。成功后刷新根层。 */
+  updateLibrary: (dirId: string, input: UpdateLibraryInput) => Promise<boolean>;
   renameDir: (dirId: string, parentDirId: string, newName: string) => Promise<boolean>;
   deleteDir: (dirId: string, parentDirId: string) => Promise<boolean>;
 
   createDoc: (parentDirId: string, title: string) => Promise<DocMeta | null>;
+  /**
+   * 上传文件到 `dirId`（本机选择 / 工作区导入共用）。
+   *
+   * 逐个提交，单个失败不影响其余（`error` 记第一条失败原因 → sidebar toast）
+   * —— 用户一次选 5 个文件时，不该有 4 个成功却因为 1 个重名整批回滚。
+   * `files` 已是 `File`/`Blob`（工作区来源由调用方先取字节再包成 File）。
+   */
+  importFiles: (dirId: string, files: File[]) => Promise<DocMeta[]>;
   renameDoc: (docId: string, parentDirId: string, baseVersion: number, newTitle: string) => Promise<boolean>;
   deleteDoc: (docId: string, parentDirId: string) => Promise<boolean>;
 
@@ -158,6 +180,36 @@ export const useDocTreeStore = create<DocTreeState>((set, get) => ({
     }
   },
 
+  createLibrary: async (input) => {
+    try {
+      const lib = await docApi.createLibrary(input);
+      // root 必须展开，否则新库在树里看不见；再强制重拉根层（服务端是真相）。
+      set((s) => ({ expanded: { ...s.expanded, [DOC_ROOT_DIR_ID]: true } }));
+      await get().refreshDir(DOC_ROOT_DIR_ID);
+      return lib;
+    } catch (e) {
+      log.warn("[doc:tree] createLibrary failed:", e);
+      set({ error: e instanceof Error ? e.message : String(e) });
+      return null;
+    }
+  },
+
+  updateLibrary: async (dirId, input) => {
+    try {
+      const meta = await docApi.updateLibrary(dirId, input);
+      const sel = get().selectedNode;
+      if (sel?.kind === "dir" && sel.id === dirId) {
+        set({ selectedNode: { ...sel, name: meta.name } });
+      }
+      await get().refreshDir(DOC_ROOT_DIR_ID);
+      return true;
+    } catch (e) {
+      log.warn("[doc:tree] updateLibrary failed:", e);
+      set({ error: e instanceof Error ? e.message : String(e) });
+      return false;
+    }
+  },
+
   renameDir: async (dirId, parentDirId, newName) => {
     try {
       await docApi.renameDir(dirId, { new_name: newName });
@@ -228,6 +280,26 @@ export const useDocTreeStore = create<DocTreeState>((set, get) => ({
       set({ error: e instanceof Error ? e.message : String(e) });
       return null;
     }
+  },
+
+  importFiles: async (dirId, files) => {
+    const created: DocMeta[] = [];
+    let firstError: string | null = null;
+    for (const file of files) {
+      try {
+        created.push(await docApi.importDoc(dirId, file));
+      } catch (e) {
+        log.warn(`[doc:tree] importFiles ${file.name} failed:`, e);
+        firstError ??= `${file.name}: ${e instanceof Error ? e.message : String(e)}`;
+      }
+    }
+    if (created.length > 0) {
+      // 目标目录必须展开，否则用户看不到刚上传完的东西。
+      set((s) => ({ expanded: { ...s.expanded, [dirId]: true } }));
+      await get().refreshDir(dirId);
+    }
+    if (firstError) set({ error: firstError });
+    return created;
   },
 
   renameDoc: async (docId, parentDirId, baseVersion, newTitle) => {
