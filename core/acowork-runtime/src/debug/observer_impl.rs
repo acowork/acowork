@@ -383,7 +383,7 @@ impl super::observer::DebugObserver for DebugObserverImpl {
         // ADR-067: MCP tools come from `req.mcp_tools` (the exact set
         // injected into `ChatRequest.tools`) — NOT `req.all_tools` filtered
         // by the `mcp_` prefix, which would over-count by including the
-        // built-in `mcp_install` / `mcp_uninstall` tools.
+        // built-in `self_evolve` tool.
         let mut mcp_tools: Vec<serde_json::Value> = Vec::new();
         for tool in req.mcp_tools {
             let spec = tool.spec();

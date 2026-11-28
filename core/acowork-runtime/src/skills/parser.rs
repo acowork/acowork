@@ -103,11 +103,29 @@ pub enum SkillParseError {
     #[error("Missing required field '{0}' in SKILL.md frontmatter")]
     MissingField(String),
 
+    #[error(
+        "Skill name '{0}' is not a plain name: it is also the directory name in both layers, \
+         so it must not be '.', '..', nor contain '/', '\\', ':' or control characters"
+    )]
+    InvalidName(String),
+
     #[error("Empty instructions body in SKILL.md")]
     EmptyInstructions,
 
     #[error("IO error reading SKILL.md: {0}")]
     Io(#[from] std::io::Error),
+}
+
+/// A skill name is used verbatim as the directory name in both layers
+/// (`skills/<name>/SKILL.md`), so it must be a single plain path component:
+/// never `.`/`..`, never a separator, never an absolute-path or drive prefix.
+fn is_plain_name(name: &str) -> bool {
+    !name.is_empty()
+        && name != "."
+        && name != ".."
+        && !name
+            .chars()
+            .any(|c| c == '/' || c == '\\' || c == ':' || c.is_control())
 }
 
 /// Parse a SKILL.md content string into a SkillDefinition
@@ -164,6 +182,14 @@ pub fn parse_skill_md(content: &str) -> Result<SkillDefinition, SkillParseError>
     // skill won't surface via natural-language trigger matching.
     if frontmatter.name.is_empty() {
         return Err(SkillParseError::MissingField("name".to_string()));
+    }
+    // The name is also the directory name in both layers
+    // (`skills/<name>/SKILL.md`), so it must be one plain path component.
+    // Without this, a `../x` or absolute name in a crafted SKILL.md would let
+    // an instance-layer *write* land outside its layer — including in the
+    // signed package dir, which the runtime must never write (ADR-124 D4).
+    if !is_plain_name(&frontmatter.name) {
+        return Err(SkillParseError::InvalidName(frontmatter.name));
     }
     if frontmatter.description.is_empty() {
         return Err(SkillParseError::MissingField("description".to_string()));
@@ -503,6 +529,28 @@ Body
 "#;
         let result = parse_skill_md(content);
         assert!(matches!(result, Err(SkillParseError::YamlParse(_))));
+    }
+
+    #[test]
+    fn test_parse_skill_md_rejects_a_name_that_is_not_a_plain_component() {
+        // The name is also the directory name, so a crafted one must not be
+        // able to steer an instance-layer write out of its layer (ADR-124 D4).
+        for name in ["../evil", "a/b", "..", ".", "C:/pkg/skills/x", "a\\b"] {
+            let content = format!(
+                "---\nname: \"{name}\"\ndescription: d\ntriggers:\n  - t\n---\n\nBody\n"
+            );
+            let result = parse_skill_md(&content);
+            assert!(
+                matches!(result, Err(SkillParseError::InvalidName(_))),
+                "name {name:?} must be refused, got {result:?}"
+            );
+        }
+        // A control character is refused too, though YAML rejects it first.
+        let control = "---\nname: \"a\u{7}b\"\ndescription: d\ntriggers:\n  - t\n---\n\nBody\n";
+        assert!(parse_skill_md(control).is_err());
+        // ...while an ordinary name still parses.
+        let ok = "---\nname: weekly-report\ndescription: d\ntriggers:\n  - t\n---\n\nBody\n";
+        assert_eq!(parse_skill_md(ok).unwrap().name, "weekly-report");
     }
 
     #[test]

@@ -66,7 +66,6 @@ use axum::{
     routing::{get, head, post, put},
 };
 use serde::{Deserialize, Serialize};
-use tokio::sync::mpsc;
 
 use crate::agent::inbound::{InboundMessage, UserOp};
 use crate::agent::session::session_manager::RuntimeConfigOverrides;
@@ -110,13 +109,12 @@ pub enum RuntimeHttpServerError {
 /// instead of at the extractor with an opaque one.
 const GLOBAL_BODY_LIMIT: usize = 64 * 1024 * 1024;
 
-/// Shared dispatch sender for Runtime HTTP → agent loop.
-///
-/// Cloned from the main MQTT dispatch channel. Runtime HTTP handlers
-/// use this to send (session_id, InboundMessage) tuples that are
-/// forwarded to the right session's AgentLoop via `send_inbound()`.
-pub type SharedDispatchSender =
-    Arc<tokio::sync::Mutex<Option<mpsc::UnboundedSender<(String, InboundMessage)>>>>;
+// The two agent-level slots — the dispatch sender and the live `AgentCore` —
+// live in `crate::agent::level_config` (ADR-124 D9), because their callers are
+// not all HTTP: the `self_evolve` tool hot-reloads skills through the same
+// channel the panel uses. Re-exported here so every existing
+// `http::server::` / `http::` path keeps working unchanged.
+pub use crate::agent::level_config::{SharedAgentCore, SharedDispatchSender};
 
 /// Shared slot for the conversation vector index (ADR-081 §4.2, P1-2).
 ///
@@ -133,19 +131,6 @@ pub type SharedConversationIndex =
 /// Used by `GET /agents/{id}/rag/status` and `POST /agents/{id}/rag/query`.
 pub type SharedRagProvider =
     Arc<std::sync::RwLock<Option<Arc<dyn acowork_core::rag::RagProvider>>>>;
-
-/// Shared handle to the Runtime's `AgentCore`.
-///
-/// `None` until Phase B creates the `AgentCore`; HTTP handlers that
-/// need agent-level token totals (`list_sessions`) gracefully degrade
-/// (return 0) when it is still empty.
-///
-/// ADR-028: the `list_sessions` handler still merges disk-scanned
-/// totals into the live atomic counters (cold-start recovery) so the
-/// first post-restart `context_usage` push reflects historical totals.
-/// Since t-83afab47 the merged value is no longer echoed back in the
-/// HTTP response — agent totals live on the live push path only.
-pub type SharedAgentCore = Arc<std::sync::RwLock<Option<Arc<crate::agent::agent_core::AgentCore>>>>;
 
 // `SharedEmbedDimension` — a u64 slot holding the model's width — is retired.
 // It was written once, when the provider was built, and never again. After a model
@@ -268,7 +253,11 @@ pub(crate) struct HttpState {
     latest_session: SharedLatestSession,
     /// Dispatch sender for write operations (approval, question, continue, title).
     /// Set after the session manager starts. None = agent not ready yet.
-    dispatch_tx: SharedDispatchSender,
+    ///
+    /// `pub(super)`: the agent-level hot-reload helpers take the sender and the
+    /// agent id as plain values ([`crate::agent::level_config`]), so their HTTP
+    /// wrappers in this module tree hand them over instead of the whole state.
+    pub(super) dispatch_tx: SharedDispatchSender,
     /// Active embedding provider dimension. Set once at Phase A
     /// and read by the usecase service (via the memory_query slot).
     /// Startup degradation reasons surfaced via `/health`.
@@ -356,7 +345,7 @@ pub(crate) struct HttpState {
     /// ADR-069 follow-up: MCP config change notifier. Created inside
     /// `start_with_bind_port` (so the same Arc lives on this state AND
     /// the returned handle) and cloned out by `agent_init` so the
-    /// builtin `mcp_install`/`mcp_uninstall` tools and the gateway loop
+    /// builtin `self_evolve` tool and the gateway loop
     /// subscribe to the **same** notifier.
     ///
     /// `PUT /agents/{id}/mcp-servers` and `PUT /agents/{id}/mcp-tools`
@@ -3172,27 +3161,13 @@ pub(crate) async fn dispatch_agent_level_config(
     label: &str,
     msg: InboundMessage,
 ) {
-    let tx_opt = state.dispatch_tx.lock().await.clone();
-    let Some(tx) = tx_opt else {
-        tracing::warn!(
-            agent_id = %state.agent_id,
-            label,
-            "agent-level config dispatch skipped: dispatch channel not ready (on-disk file is authoritative)"
-        );
-        return;
-    };
-    match tx.send((String::new(), msg)) {
-        Ok(()) => tracing::info!(
-            agent_id = %state.agent_id,
-            label,
-            "agent-level config update dispatched to SessionManager pipeline (system-level)"
-        ),
-        Err(_) => tracing::warn!(
-            agent_id = %state.agent_id,
-            label,
-            "agent-level config dispatch failed: dispatch channel closed (on-disk file is authoritative)"
-        ),
-    }
+    crate::agent::level_config::dispatch_agent_level(
+        &state.dispatch_tx,
+        &state.agent_id,
+        label,
+        msg,
+    )
+    .await
 }
 
 /// Push a session-scoped inbound message onto the Runtime's dispatch

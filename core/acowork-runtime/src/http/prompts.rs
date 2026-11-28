@@ -139,29 +139,12 @@ async fn post_reload_prompts(State(state): State<HttpState>, Path(id): Path<Stri
 /// `true` = dispatched; `false` = skipped (manifest or prompt build
 /// failed, on-disk file remains authoritative for next boot).
 pub(crate) async fn rebuild_and_dispatch_skill_instructions(state: &HttpState) -> bool {
-    match crate::package::prompt_builder::compute_skill_instructions_payload(
+    crate::agent::level_config::rebuild_and_dispatch_skill_instructions(
         &crate::skills::SkillLayers::new(&state.package_dir, &state.work_dir),
-    ) {
-        Ok(summary) => {
-            crate::http::server::dispatch_agent_level_config(
-                state,
-                "skill_instructions_reload",
-                crate::agent::inbound::InboundMessage::UpdateSkillInstructions {
-                    instructions: summary,
-                },
-            )
-            .await;
-            true
-        }
-        Err(e) => {
-            tracing::warn!(
-                agent_id = %state.agent_id,
-                error = %e,
-                "skill instructions hot-reload skipped (on-disk file is authoritative for next boot)"
-            );
-            false
-        }
-    }
+        &state.dispatch_tx,
+        &state.agent_id,
+    )
+    .await
 }
 
 /// Rebuild the main-dialog system prompt from `prompts/*.md` (including

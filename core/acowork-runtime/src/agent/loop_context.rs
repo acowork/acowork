@@ -1689,7 +1689,7 @@ impl AgentLoop {
         //
         // We iterate `self.core.mcp_tools` directly — NOT `self.core.all_tools`
         // filtered by name prefix — because `all_tools` mixes built-in tools
-        // (mcp_install, mcp_uninstall) with MCP server tools, and filtering by
+        // (self_evolve) with MCP server tools, and filtering by
         // "mcp_" prefix would re-inject built-in tools and cause
         // "Tool names must be unique" 400 errors.
         if let Some(ref mut tools) = chat_request.tools
@@ -2038,7 +2038,7 @@ impl AgentLoop {
                 // MCP tools come from `self.core.mcp_tools` (the exact set
                 // injected into `ChatRequest.tools`) — NOT `all_tools`
                 // filtered by the `mcp_` prefix, which would over-count by
-                // including the built-in `mcp_install` / `mcp_uninstall`
+                // including the built-in `self_evolve`
                 // tools (see `build_chat_request` for the same distinction).
                 let mcp_tools: Vec<serde_json::Value> = self
                     .core

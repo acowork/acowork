@@ -18,6 +18,7 @@ pub mod image_context;
 pub mod inbound;
 pub mod intent_accept;
 pub mod intent_turn;
+pub mod level_config;
 pub mod llm_availability;
 pub mod loop_;
 pub mod loop_fallback;

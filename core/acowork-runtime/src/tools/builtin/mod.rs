@@ -21,6 +21,9 @@
 //! | rag_query | rag:query + network:<rag_url> (registered in agent_init.rs) |
 //! | context_abandon | context:write - RETIRED (dead code, not registered) |
 //! | ask_user_question | (no permission — LLM-initiated, always allowed) |
+//! | self_evolve | (no permission table entry) — writes this agent's **instance layer**
+//!   only (`config/agent_mcp.json`, `config/agent_config.json`, `skills/`); every
+//!   write action asks a human through the approval chain first (ADR-124 §5) |
 //! | codebase | (no permission table entry) - TEMPORARILY UNREGISTERED |
 //!
 //! ponytail: the `codebase` tool is temporarily out of the builtin
@@ -48,9 +51,8 @@ pub mod http_request;
 pub mod image_read;
 pub mod intent_send;
 pub mod load_skill;
-pub mod mcp_install;
-pub mod mcp_uninstall;
 pub mod rag_query;
+pub mod self_evolve;
 pub mod shell;
 pub mod todo_write;
 pub mod web_fetch;
@@ -102,7 +104,6 @@ use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::Duration;
 
-use crate::mcp_notify::McpNotifyRef;
 use crate::tools::workspace_resolver::SharedResolver;
 
 /// Create the standard built-in tools (without RAG).
@@ -114,27 +115,27 @@ use crate::tools::workspace_resolver::SharedResolver;
 /// # Arguments
 /// * `resolver` - Workspace directory resolver (single source of truth)
 /// * `tool_http_timeout_ms` - Default HTTP timeout in milliseconds for built-in tools
-/// * `mcp_notifier` - Optional McpConfigNotifier for mcp_install/mcp_uninstall event notification.
-/// * `agent_home` - Agent home directory (from `config().work_dir`). Required by mcp_install/mcp_uninstall
-///   for config persistence — MCP configs are per-agent, stored in `{agent_home}/config/agent_mcp.json`,
-///   not per-project. No fallback: must always be set explicitly.
-///
-/// `#[allow(clippy::too_many_arguments)]` follows the project convention
-/// for thin pass-through facades (cf. `AgentCore::new_with_observer`): the
-/// arguments are independent assembly dependencies for the tool registry.
+/// * `agent_home` - Agent home directory (from `config().work_dir`). Required by
+///   `self_evolve` for instance-layer persistence — MCP configs and self-installed
+///   skills are per-agent, stored under `{agent_home}/config|skills`, not
+///   per-project. No fallback: must always be set explicitly.
+/// * `self_evolve` - what the one self-change tool needs beyond paths: the
+///   notifier (MCP reconnect), the agent-level dispatch channel (skill summary)
+///   and the live-core slot (rename), so a change takes effect without a
+///   restart (ADR-124 D9). Grouped in one struct so this facade does not grow a
+///   parameter per dependency — the existing `IntentSendConfig` precedent.
 ///
 /// ADR-094 / ADR-124 D5: `package_dir` is the agent's `.bot` package root and
 /// `agent_home` is the same instance's `work_dir`. The `load_skill` tool needs
 /// **both** — skills resolve across `<package_dir>/skills` (shipped layer) and
 /// `<agent_home>/skills` (the instance's own writable layer).
-#[allow(clippy::too_many_arguments)]
 pub fn all_builtin_tools(
     resolver: &SharedResolver,
     tool_http_timeout_ms: u64,
-    mcp_notifier: McpNotifyRef,
     agent_home: String,
     intent_send_config: crate::tools::builtin::intent_send::IntentSendConfig,
     package_dir: PathBuf,
+    self_evolve: self_evolve::SelfEvolveDeps,
 ) -> Vec<Arc<dyn Tool>> {
     // Register shell tools based on platform detection
     let shell_tools: Vec<Arc<dyn Tool>> = crate::platform::detected_shells()
@@ -167,16 +168,13 @@ pub fn all_builtin_tools(
         Arc::new(ask_user_question::AskUserQuestionTool::new()),
         Arc::new(todo_write::TodoWriteTool::new()),
         Arc::new(load_skill::LoadSkillTool::new(
-            package_dir,
+            package_dir.clone(),
             PathBuf::from(&agent_home),
         )),
-        Arc::new(mcp_install::McpInstallTool::new(
-            mcp_notifier.clone(),
-            agent_home.clone(),
-        )),
-        Arc::new(mcp_uninstall::McpUninstallTool::new(
-            mcp_notifier.clone(),
-            agent_home.clone(),
+        Arc::new(self_evolve::SelfEvolveTool::new(
+            agent_home,
+            package_dir,
+            self_evolve,
         )),
     ];
 
@@ -188,45 +186,40 @@ pub fn all_builtin_tools(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::mcp_notify::McpConfigNotifier;
     use crate::tools::workspace_resolver::WorkspaceResolver;
 
     /// Build a minimal set of dependencies for `all_builtin_tools` testing.
     /// Most dependencies are empty/default so the test focuses on the
     /// builtin tool registration surface.
     ///
-    /// `#[allow(clippy::type_complexity)]`: the returned tuple mirrors
-    /// `all_builtin_tools`'s assembly dependencies one-to-one; naming a
-    /// struct for a single test helper would add indirection without value.
-    #[allow(clippy::type_complexity)]
-    fn make_test_deps() -> (
-        SharedResolver,
-        u64,    // tool_http_timeout_ms
-        McpNotifyRef,
-        String, // agent_home
-        crate::tools::builtin::intent_send::IntentSendConfig,
-        PathBuf, // package_dir (ADR-094: `load_skill` reads from here)
-    ) {
+    /// The full builtin registry, assembled with default dependencies.
+    fn test_tools() -> Vec<Arc<dyn Tool>> {
         let dir = tempfile::tempdir().unwrap();
         let resolver = Arc::new(std::sync::RwLock::new(WorkspaceResolver::new(
             dir.path().to_str().unwrap(),
         )));
-        let mcp_notifier: McpNotifyRef = Some(Arc::new(McpConfigNotifier::default()));
-        let intent_cfg = crate::tools::builtin::intent_send::IntentSendConfig {
-            instance_id: "3f8c2a1b-4d5e-6f7a-8b9c-0d1e2f3a4b5c".to_string(),
-            gateway_host: "127.0.0.1".to_string(),
-            node_token: String::new(),
-        };
-        (
-            resolver,
+        all_builtin_tools(
+            &resolver,
             30_000,
-            mcp_notifier,
             "/tmp/test-agent".to_string(),
-            intent_cfg,
-            // ADR-094: the `load_skill` tool is constructed with a
-            // package dir; in tests we point it at an empty tempdir
-            // (no skills/ subdir) so it returns an empty registry.
+            crate::tools::builtin::intent_send::IntentSendConfig {
+                instance_id: "3f8c2a1b-4d5e-6f7a-8b9c-0d1e2f3a4b5c".to_string(),
+                gateway_host: "127.0.0.1".to_string(),
+                node_token: String::new(),
+            },
+            // ADR-094: the `load_skill` tool is constructed with a package
+            // dir; in tests we point it at an empty tempdir (no skills/
+            // subdir) so it returns an empty registry.
             dir.path().to_path_buf(),
+            // ADR-124 D9: no live dispatch channel / core in a unit test —
+            // `self_evolve` degrades to "on-disk file is authoritative",
+            // which is exactly the path a rejected dispatch takes.
+            self_evolve::SelfEvolveDeps {
+                agent_id: "3f8c2a1b-4d5e-6f7a-8b9c-0d1e2f3a4b5c".to_string(),
+                notifier: None,
+                dispatch: std::sync::Arc::new(tokio::sync::Mutex::new(None)),
+                core_slot: std::sync::Arc::new(std::sync::RwLock::new(None)),
+            },
         )
     }
 
@@ -244,11 +237,7 @@ mod tests {
         // fails if someone re-adds the registration without also restoring
         // the `codebase` branch in `handle_lsp_relay_update` and the
         // `BUILTIN_TOOLS` catalog entry.
-        let (resolver, timeout, mcp, agent_home, intent_cfg, package_dir) = make_test_deps();
-
-        let tools = all_builtin_tools(
-            &resolver, timeout, mcp, agent_home, intent_cfg, package_dir,
-        );
+        let tools = test_tools();
 
         let names = tool_names(&tools);
         assert!(
@@ -264,11 +253,7 @@ mod tests {
         // tool surface (ADR-061 §10). `context_retrieve` was deleted
         // outright once it turned out to scan every session file instead of
         // the current one; `context_abandon` survives as dead code.
-        let (resolver, timeout, mcp, agent_home, intent_cfg, package_dir) = make_test_deps();
-
-        let tools = all_builtin_tools(
-            &resolver, timeout, mcp, agent_home, intent_cfg, package_dir,
-        );
+        let tools = test_tools();
 
         let names = tool_names(&tools);
         assert!(
@@ -282,11 +267,7 @@ mod tests {
     fn test_all_builtin_tools_default_includes_core_tools() {
         // Regression: platform-tool changes only affect the compression
         // tools; all other core tools are always present.
-        let (resolver, timeout, mcp, agent_home, intent_cfg, package_dir) = make_test_deps();
-
-        let tools = all_builtin_tools(
-            &resolver, timeout, mcp, agent_home, intent_cfg, package_dir,
-        );
+        let tools = test_tools();
 
         let names = tool_names(&tools);
         // Core tools that must always be present (sanity check)
@@ -303,8 +284,9 @@ mod tests {
             "intent_send",
             "ask_user_question",
             "todo_write",
-            "mcp_install",
-            "mcp_uninstall",
+            // ADR-124 §9 S4: one self-evolve tool replaces `mcp_install` +
+            // `mcp_uninstall`; those two must not come back.
+            "self_evolve",
             // ADR-094: load_skill is unconditionally registered
             // (it's a builtin tool, not a conditionally-registered
             // one like `rag_query` which needs a manifest RAG entry).
@@ -316,6 +298,48 @@ mod tests {
                 names
             );
         }
+    }
+
+    /// ADR-124 §9 S4 — the registry and the wizard catalog swap together.
+    ///
+    /// Two halves in one test because either one alone can be "fixed" while
+    /// the other still lists a tool that no longer exists (or hides one that
+    /// does): the registry is what the model can call, `BUILTIN_TOOLS` is what
+    /// the panel renders.
+    #[test]
+    fn test_self_evolve_swap_is_complete_in_registry_and_catalog() {
+        let tools = test_tools();
+        let names = tool_names(&tools);
+
+        assert!(
+            names.contains(&"self_evolve".to_string()),
+            "self_evolve must be registered; got: {:?}",
+            names
+        );
+
+        for gone in ["mcp_install", "mcp_uninstall"] {
+            assert!(
+                !names.contains(&gone.to_string()),
+                "{gone} was replaced by self_evolve and must not be registered; got: {:?}",
+                names
+            );
+            assert!(
+                !acowork_core::tools::BUILTIN_TOOLS
+                    .iter()
+                    .any(|t| t.name == gone),
+                "{gone} must be gone from BUILTIN_TOOLS too"
+            );
+        }
+
+        let entry = acowork_core::tools::BUILTIN_TOOLS
+            .iter()
+            .find(|t| t.name == "self_evolve")
+            .expect("self_evolve must be a catalog entry (the panel reads this)");
+        assert_eq!(entry.group, Some("Self"));
+        assert!(
+            !entry.default_enabled,
+            "self_evolve is opt-in: who wants it enables it"
+        );
     }
 
     // ── Cross-constraint invariants ────────────────────────────────

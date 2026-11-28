@@ -1,6 +1,6 @@
 //! MCP config change notifier — shared state between agent loop and MCP tools.
 //!
-//! `mcp_install` / `mcp_uninstall` tools write to agent_mcp.json and then
+//! `self_evolve` (install_mcp / uninstall_mcp) writes agent_mcp.json and then
 //! call [`McpConfigNotifier::notify`] to signal the main loop that a reload
 //! is needed. The main loop subscribes via [`McpConfigNotifier::subscribe`]
 //! and includes the returned [`tokio::sync::watch::Receiver`] in its `select!`.

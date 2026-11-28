@@ -150,7 +150,7 @@ pub struct ContextSnapshotRequest<'a> {
     pub all_tools: &'a [Arc<dyn Tool>],
     /// ADR-067: the real MCP server tools (from `AgentCore::mcp_tools`).
     ///
-    /// `all_tools` mixes built-in tools (`mcp_install` / `mcp_uninstall`)
+    /// `all_tools` mixes built-in tools (`self_evolve`)
     /// with MCP server tools, so filtering `all_tools` by the `mcp_`
     /// name prefix would over-count the `tool_definitions` byte size.
     /// This field carries the exact set that `build_chat_request` injects

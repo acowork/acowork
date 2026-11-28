@@ -8,4 +8,5 @@ pub mod audit_log;
 pub mod file_provenance;
 pub mod fs_watcher;
 pub mod git_mutate;
+pub mod self_change;
 pub mod shell_risk;

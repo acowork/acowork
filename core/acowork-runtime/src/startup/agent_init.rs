@@ -269,7 +269,7 @@ pub(crate) async fn phase_a_init_agent(config: &RuntimeConfig) -> Result<AgentBo
             config.instance_id().to_string(),
             session_snapshots.clone(),
             latest_session.clone(),
-            http_dispatch_shared,
+            http_dispatch_shared.clone(),
             degraded_reasons.clone(),
             mqtt_client_slot.clone(),
             session_metadata_slot.clone(),
@@ -957,7 +957,6 @@ pub(crate) async fn phase_a_init_agent(config: &RuntimeConfig) -> Result<AgentBo
     for tool in builtin::all_builtin_tools(
         &workspace_resolver,
         config.timeouts.tool_http_timeout_ms,
-        Some(mcp_notifier.clone()),
         config.work_dir.clone(),
         intent_send_config,
         // ADR-094 + ADR-124 D5: `load_skill` needs both skill roots —
@@ -966,6 +965,14 @@ pub(crate) async fn phase_a_init_agent(config: &RuntimeConfig) -> Result<AgentBo
         // function hands `SkillLayers` for the boot registry, so the tool, the
         // HTTP routes and the Progressive summary all resolve one skill set.
         loaded.package_dir.clone(),
+        // ADR-124 D9: `self_evolve` takes effect without a restart — the same
+        // dispatch channel HTTP uses, and the live-core slot a rename updates.
+        builtin::self_evolve::SelfEvolveDeps {
+            agent_id: config.agent_instance_id.clone(),
+            notifier: Some(mcp_notifier.clone()),
+            dispatch: http_dispatch_shared.clone(),
+            core_slot: agent_core_shared.clone(),
+        },
     ) {
         registry.register(tool);
     }
