@@ -249,6 +249,14 @@ pub(crate) async fn phase_a_init_agent(config: &RuntimeConfig) -> Result<AgentBo
     let mut mcp_notifier: Arc<crate::mcp_notify::McpConfigNotifier> =
         Arc::new(crate::mcp_notify::McpConfigNotifier::default());
 
+    // ADR-124 §6: `self_evolve` writes the instance layer, and the Desktop has
+    // to see it without a remount. No HTTP route needs this signal — a skill is
+    // installed by the agent, not by a panel PUT — so unlike `mcp_notifier`
+    // there is nothing to adopt from the HTTP handle: this Arc is created here
+    // and handed to both the tool and the main loop.
+    let instance_changes: Arc<crate::instance_change::InstanceChangeNotifier> =
+        Arc::new(crate::instance_change::InstanceChangeNotifier::default());
+
     if let Some(bind_port) = config.http_port {
         // ADR-055 §6.4: bind the Node-allocated loopback port so the
         // Node reverse proxy has a stable `{agent_id} → port` mapping.
@@ -970,6 +978,7 @@ pub(crate) async fn phase_a_init_agent(config: &RuntimeConfig) -> Result<AgentBo
         builtin::self_evolve::SelfEvolveDeps {
             agent_id: config.agent_instance_id.clone(),
             notifier: Some(mcp_notifier.clone()),
+            changes: Some(instance_changes.clone()),
             dispatch: http_dispatch_shared.clone(),
             core_slot: agent_core_shared.clone(),
         },
@@ -1382,6 +1391,7 @@ pub(crate) async fn phase_a_init_agent(config: &RuntimeConfig) -> Result<AgentBo
         abstention_prompt,
         chat_persona,
         mcp_notifier,
+        instance_changes,
         workspace_resolver,
         rag_provider,
         context_builder: Some(context_builder),

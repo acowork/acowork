@@ -43,6 +43,7 @@ use serde_json::{json, Value};
 
 use crate::agent::level_config::{SharedAgentCore, SharedDispatchSender};
 use crate::agent_config::{self, FindKind, FIND_MATCH_LIMIT};
+use crate::instance_change::InstanceChangeRef;
 use crate::mcp_notify::McpNotifyRef;
 use crate::security::self_change;
 use crate::skills::{
@@ -136,6 +137,10 @@ pub struct SelfEvolveTool {
     package_dir: PathBuf,
     /// MCP config-change signal; wakes the main loop's reconnect.
     mcp_notifier: McpNotifyRef,
+    /// Instance-state change signal; wakes the main loop's retained-config
+    /// re-publish, which is how the Desktop panel learns a skill was installed
+    /// without a remount (ADR-124 §6).
+    instance_changes: InstanceChangeRef,
     /// Agent-level dispatch channel (the one `dispatch_agent_level_config`
     /// uses), so a skill install takes effect this turn.
     dispatch: SharedDispatchSender,
@@ -145,15 +150,20 @@ pub struct SelfEvolveTool {
 }
 
 /// Everything `self_evolve` needs from the runtime that is not a plain path:
-/// the two hot-reload endpoints and the MCP reconnect signal (ADR-124 D9).
+/// the three hot-reload endpoints — the MCP reconnect signal, the instance-state
+/// signal (retained config re-publish, so the Desktop panel refreshes) — and the
+/// agent-level dispatch channel (ADR-124 D9).
 ///
-/// One struct rather than four more parameters on `all_builtin_tools`, so the
+/// One struct rather than five more parameters on `all_builtin_tools`, so the
 /// registry facade stays readable — the same shape as `IntentSendConfig`.
 pub struct SelfEvolveDeps {
     /// Instance id, for the agent-level dispatch log lines.
     pub agent_id: String,
     /// MCP config-change signal; wakes the main loop's reconnect.
     pub notifier: McpNotifyRef,
+    /// Instance-state change signal; wakes the main loop's re-publish of the
+    /// retained config snapshot the Desktop panels subscribe to.
+    pub changes: InstanceChangeRef,
     /// Agent-level dispatch channel (the one `dispatch_agent_level_config`
     /// uses), so a skill install takes effect this turn.
     pub dispatch: SharedDispatchSender,
@@ -173,6 +183,7 @@ impl SelfEvolveTool {
             agent_home: agent_home.into(),
             package_dir: package_dir.into(),
             mcp_notifier: deps.notifier,
+            instance_changes: deps.changes,
             dispatch: deps.dispatch,
             core_slot: deps.core_slot,
         }
@@ -921,6 +932,22 @@ impl Tool for SelfEvolveTool {
             }
         }
 
+        // ADR-124 §6: a successful write has to reach the panels, not just the
+        // disk. The Desktop learns "this agent changed" from the retained
+        // `acowork/agents/{id}/config` snapshot it already subscribes to, and
+        // this signal is what makes the runtime re-publish it — the same
+        // mechanism the MCP-reconnect path uses for `/tools`, and the reason a
+        // skill installed mid-conversation shows up without a remount.
+        //
+        // One place, keyed on `write_action` rather than on the action name, so
+        // a write added later cannot forget to ring it. `find` and an unknown
+        // action ring nothing; a failed write rings nothing either — nothing
+        // changed on disk, and a re-publish would only confirm the old state.
+        if let (true, Some(changes)) = (audited.is_some() && outcome.is_ok(), &self.instance_changes)
+        {
+            changes.notify();
+        }
+
         Ok(match outcome {
             Ok(body) => ok_result(body),
             Err(err) => error_result(&err),
@@ -951,11 +978,45 @@ mod tests {
                 SelfEvolveDeps {
                     agent_id: format!("instance-{tag}"),
                     notifier: None,
+                    changes: None,
                     dispatch,
                     core_slot,
                 },
             ),
             dir,
+        )
+    }
+
+    /// The same tool, with the instance-change channel a live runtime wires in
+    /// — plus the receiver the runtime's main loop would hold, so a test can
+    /// assert *whether* the panel was told to re-read (ADR-124 §6).
+    fn tool_with_changes(
+        tag: &str,
+    ) -> (
+        SelfEvolveTool,
+        tempfile::TempDir,
+        tokio::sync::watch::Receiver<()>,
+    ) {
+        let dir = tempfile::tempdir().unwrap();
+        let home = dir.path().join("home");
+        let package = dir.path().join("package");
+        std::fs::create_dir_all(&home).unwrap();
+        std::fs::create_dir_all(&package).unwrap();
+        let (changes, rx) = crate::instance_change::InstanceChangeNotifier::new();
+        (
+            SelfEvolveTool::new(
+                &home,
+                &package,
+                SelfEvolveDeps {
+                    agent_id: format!("instance-{tag}"),
+                    notifier: None,
+                    changes: Some(Arc::new(changes)),
+                    dispatch: Arc::new(tokio::sync::Mutex::new(None)),
+                    core_slot: Arc::new(RwLock::new(None)),
+                },
+            ),
+            dir,
+            rx,
         )
     }
 
@@ -1205,6 +1266,64 @@ mod tests {
         assert!(
             error["hint"].as_str().unwrap_or("").contains("find"),
             "the refusal must point at the discovery action: {error}"
+        );
+    }
+
+    /// ADR-124 §6: the panel refresh has exactly one trigger — a write that
+    /// actually landed. Three negative cases matter as much as the positive
+    /// one: `find` writes nothing, a refused write writes nothing, and a
+    /// re-publish on either would tell the Desktop to redraw a panel that is
+    /// already correct (and, worse, teach a reader that the signal is noise).
+    #[tokio::test]
+    async fn a_successful_write_rings_the_instance_change_bell_and_nothing_else_does() {
+        let (tool, _dir, mut rx) = tool_with_changes("changes");
+        let _ = rx.borrow_and_update();
+
+        // Read action — no disk change, so no re-publish.
+        let found = tool
+            .execute(json!({ "action": "find", "query": "docling" }), None)
+            .await
+            .unwrap();
+        assert!(found.ok, "{:?}", found.error);
+        assert!(
+            !rx.has_changed().unwrap_or(false),
+            "`find` must not re-publish the config snapshot"
+        );
+
+        // Refused write — the target does not exist, so nothing was written.
+        let refused = tool
+            .execute(json!({ "action": "uninstall_mcp", "name": "not-installed" }), None)
+            .await
+            .unwrap();
+        assert!(!refused.ok);
+        assert!(
+            !rx.has_changed().unwrap_or(false),
+            "a refused write must not re-publish the config snapshot"
+        );
+
+        // Real write — seed a local server, remove it.
+        agent_config::save_agent_mcp_config(
+            tool.agent_home.as_path(),
+            &agent_config::AgentMcpConfig {
+                local: vec![acowork_core::protocol::McpServerConfigDef {
+                    name: "mine".into(),
+                    command: "uvx".into(),
+                    ..Default::default()
+                }],
+                active_names: Some(vec!["mine".into()]),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+
+        let removed = tool
+            .execute(json!({ "action": "uninstall_mcp", "name": "mine" }), None)
+            .await
+            .unwrap();
+        assert!(removed.ok, "{:?}", removed.error);
+        assert!(
+            rx.has_changed().unwrap_or(false),
+            "a successful write must re-publish, or the skill/tool panels stay stale"
         );
     }
 

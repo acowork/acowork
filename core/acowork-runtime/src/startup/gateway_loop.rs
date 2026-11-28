@@ -157,6 +157,7 @@ pub(crate) async fn phase_d_run(
         mcp_runtime_tx,
         mcp_runtime_rx,
         ctx.mcp_notifier.subscribe(),
+        ctx.instance_changes.subscribe(),
         ctx.identity_update_rx.take(),
         ctx.provider_update_rx.take(),
         ctx.embedding_update_rx.take(),
@@ -267,6 +268,10 @@ async fn mqtt_only_loop(
     mcp_runtime_tx: tokio::sync::mpsc::Sender<crate::tools::mcp_manager::McpConnectResult>,
     mut mcp_runtime_rx: tokio::sync::mpsc::Receiver<crate::tools::mcp_manager::McpConnectResult>,
     mut mcp_config_rx: tokio::sync::watch::Receiver<()>,
+    // ADR-124 §6: forwarded from `self_evolve` after every successful write.
+    // Answering it is a retained re-publish, *not* an MCP reconnect — a skill
+    // install must not tear down live MCP connections.
+    mut instance_change_rx: tokio::sync::watch::Receiver<()>,
     // ADR-042: forwards `acowork/global/user_profile` retained updates from
     // the MQTT event loop to SessionManager. None when running in tests or
     // when MQTT is unavailable (Standalone mode).
@@ -406,6 +411,34 @@ async fn mqtt_only_loop(
                         .await;
                     let _ = tx.send((registry, wrappers, specs, failures)).await;
                 });
+            }
+
+            // ADR-124 §6: the agent wrote its own instance layer (name, MCP,
+            // skill). Re-publish the retained `acowork/agents/{id}/config`
+            // snapshot so every Desktop surface watching it re-reads: the
+            // Tools panel via `/tools` + `/mcp-tools`, the skill panel via
+            // `/skills`. Without this branch a skill installed mid-conversation
+            // is invisible until the panel remounts — which defeats the point of
+            // making the write a built-in tool: it runs inside this process, so
+            // it knows the instant the file lands.
+            //
+            // Same best-effort contract as the MCP path above: the on-disk file
+            // is authoritative, a publish failure is logged and swallowed.
+            _ = instance_change_rx.changed() => {
+                match crate::agent_config::load_agent_config(std::path::Path::new(&work_dir)) {
+                    Ok(Some(cfg)) => {
+                        let config_json =
+                            serde_json::to_string(&cfg).unwrap_or_else(|_| "{}".to_string());
+                        config_publisher.publish(config_json).await;
+                    }
+                    Ok(None) => tracing::warn!(
+                        "instance change: agent_config.json unreadable — nothing to re-publish"
+                    ),
+                    Err(e) => tracing::warn!(
+                        error = %e,
+                        "instance change: could not load agent_config.json for the re-publish"
+                    ),
+                }
             }
 
             // ADR-042: `acowork/global/user_profile` retained update →

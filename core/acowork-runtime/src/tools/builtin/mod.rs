@@ -217,6 +217,7 @@ mod tests {
             self_evolve::SelfEvolveDeps {
                 agent_id: "3f8c2a1b-4d5e-6f7a-8b9c-0d1e2f3a4b5c".to_string(),
                 notifier: None,
+                changes: None,
                 dispatch: std::sync::Arc::new(tokio::sync::Mutex::new(None)),
                 core_slot: std::sync::Arc::new(std::sync::RwLock::new(None)),
             },
