@@ -400,13 +400,26 @@ pub async fn health_check_with_output(
     sink: Option<crate::transport::ServerOutputSink>,
     recv_timeout: Option<Duration>,
 ) -> Result<usize, String> {
+    Ok(probe_tools(spawn, sink, recv_timeout).await?.len())
+}
+
+/// Same handshake, but handing back the tool **names** it enumerated.
+///
+/// The count is enough to say "usable"; the names are what a caller must show
+/// to prove it — an install that reports "3 tools" tells the user nothing about
+/// whether the right server answered. One implementation, so the two answers
+/// can never disagree.
+pub async fn probe_tools(
+    spawn: &McpServerConfigDef,
+    sink: Option<crate::transport::ServerOutputSink>,
+    recv_timeout: Option<Duration>,
+) -> Result<Vec<String>, String> {
     let client = crate::client::McpClient::connect_with_timeout(spawn.clone(), sink, recv_timeout)
         .await
         .map_err(|e| format!("{:#}", e))?;
-    let tools = client.tools();
-    let count = tools.len();
+    let tools = client.tools().iter().map(|t| t.name.clone()).collect();
     client.disconnect().await;
-    Ok(count)
+    Ok(tools)
 }
 #[cfg(test)]
 mod tests {
