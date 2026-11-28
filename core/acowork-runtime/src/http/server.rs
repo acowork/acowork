@@ -1019,9 +1019,10 @@ impl RuntimeHttpServer {
             // primary router; a `.merge()` after `.with_state()` is a
             // type error.
             .merge(crate::http::prompts::prompts_routes())
-            // ADR-009 §V-A: the Runtime owns `{package_dir}/skills/`. The
-            // Gateway reverse-proxies `/api/agents/{id}/skills*` here so a
-            // single SKILL.md parser survives (no Gateway-side second copy).
+            // ADR-009 §V-A + ADR-124 D5: the Runtime owns both skill layers
+            // (`{package_dir}/skills` and `{work_dir}/skills`). The Gateway
+            // reverse-proxies `/api/agents/{id}/skills*` here so a single
+            // SKILL.md parser survives (no Gateway-side second copy).
             .merge(crate::http::skills::skills_routes())
             // ADR-009 §V-B: avatar reads resolve against the agent package
             // ({package_dir}/assets + manifest.avatar), which lives next to
@@ -3305,8 +3306,7 @@ async fn broadcast_builtin_tools_update(
     // persisted the new flags, so the on-disk file this reads is the
     // post-PUT state.
     match crate::package::prompt_builder::compute_skill_instructions_payload(
-        &state.package_dir,
-        &state.work_dir,
+        &crate::skills::SkillLayers::new(&state.package_dir, &state.work_dir),
     ) {
         Ok(summary) => {
             dispatch_agent_level_config(

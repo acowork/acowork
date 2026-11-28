@@ -123,10 +123,10 @@ use crate::tools::workspace_resolver::SharedResolver;
 /// for thin pass-through facades (cf. `AgentCore::new_with_observer`): the
 /// arguments are independent assembly dependencies for the tool registry.
 ///
-/// ADR-094: `package_dir` is the agent's `.bot` package root —
-/// required by the `load_skill` tool to read
-/// `<package_dir>/skills/<name>/SKILL.md`. Distinct from `agent_home`
-/// (which is the `work_dir` runtime state root).
+/// ADR-094 / ADR-124 D5: `package_dir` is the agent's `.bot` package root and
+/// `agent_home` is the same instance's `work_dir`. The `load_skill` tool needs
+/// **both** — skills resolve across `<package_dir>/skills` (shipped layer) and
+/// `<agent_home>/skills` (the instance's own writable layer).
 #[allow(clippy::too_many_arguments)]
 pub fn all_builtin_tools(
     resolver: &SharedResolver,
@@ -166,7 +166,10 @@ pub fn all_builtin_tools(
         Arc::new(chat_history_read::ChatHistoryReadTool::new(intent_send_config)),
         Arc::new(ask_user_question::AskUserQuestionTool::new()),
         Arc::new(todo_write::TodoWriteTool::new()),
-        Arc::new(load_skill::LoadSkillTool::new(package_dir)),
+        Arc::new(load_skill::LoadSkillTool::new(
+            package_dir,
+            PathBuf::from(&agent_home),
+        )),
         Arc::new(mcp_install::McpInstallTool::new(
             mcp_notifier.clone(),
             agent_home.clone(),

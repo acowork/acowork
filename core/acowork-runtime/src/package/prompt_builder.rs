@@ -8,7 +8,9 @@
 //!    file a deployment replaces to land the same role in another scenario
 //!    (ADR-120).
 //! 3. prompts/*.md — Additional prompt sections, by filename
-//! 4. skills/*/SKILL.md — Skill instructions
+//! 4. skills/*/SKILL.md — Skill instructions, resolved across **both**
+//!    layers (package + instance, ADR-124 D5) via
+//!    [`crate::skills::load_merged`]; never the package directory alone
 //!
 //! Section order is fixed by [`PROMPT_SECTION_ORDER`], not by the
 //! filesystem: a plain filename sort would put `rules.md` *before*
@@ -45,7 +47,6 @@ use std::path::Path;
 use std::sync::Arc;
 
 use crate::error::{Result, RuntimeError};
-use crate::skills::parser::SkillRegistry;
 
 /// Filename of the agent-specific compaction prompt inside `prompts/`.
 ///
@@ -337,16 +338,15 @@ pub fn reload_prompts_into_core(
     Ok(())
 }
 
-/// Build system prompt from package files (default: Manual skill mode).
+/// Build the dialog `base` from package files (skills not involved).
 ///
-/// Backward-compatible wrapper that defaults to `SkillMode::Manual`,
-/// meaning no skill content is injected into the system prompt.
-/// For explicit mode control, use [`build_system_prompt_with_mode`].
-///
-/// Manual mode = no skills summary; this wrapper only returns the dialog
-/// `base` so existing callers keep their `Result<String>` shape.
+/// The `prompts/*.md` sections are assembled identically in both skill modes —
+/// Progressive only *adds* a separate [`SystemPromptParts::skills_summary`] —
+/// so this stays a package-only function that needs no work dir. Callers that
+/// need the summary (and therefore both skill layers) use
+/// [`build_system_prompt_with_mode`].
 pub fn build_system_prompt(package_dir: &Path) -> Result<String> {
-    Ok(build_system_prompt_with_mode(package_dir, acowork_core::SkillMode::Manual)?.base)
+    assemble_dialog_base(package_dir)
 }
 
 /// System-prompt parts assembled by [`build_system_prompt_with_mode`].
@@ -376,21 +376,68 @@ pub struct SystemPromptParts {
 ///
 /// Reads prompt files in the order fixed by [`PROMPT_SECTION_ORDER`]
 /// (`system.md`, then `rules.md`), then alphabetically for the rest, and
-/// concatenates them into `SystemPromptParts.base`. Skill injection is
+/// concatenates them into [`SystemPromptParts::base`]. Skill injection is
 /// returned separately (`skills_summary`) so the caller can place it on a
 /// distinct `ContextBuilder` section — see [`SystemPromptParts`] docs.
+///
+/// `layers` carries both skill roots (ADR-124 D5): the `.bot` package
+/// ([`crate::skills::SkillLayers::package_dir`], which also supplies the
+/// `prompts/*.md` identity sections) and the instance's Runtime work dir. The
+/// Progressive summary resolves **both** through
+/// [`crate::skills::load_merged`] so a self-installed skill is advertised to
+/// the agent exactly like a shipped one. Reporting only the package layer here
+/// would make `load_skill` unreachable for every instance-layer skill.
 ///
 /// `skill_mode` controls skills behavior:
 /// - `Manual`: `skills_summary = None`.
 /// - `Progressive`: `skills_summary = Some(compact name+description list)`
-///   when the package has a `skills/` dir with at least one SKILL.md.
+///   when either `{package_dir}/skills` or `{work_dir}/skills` holds at least
+///   one SKILL.md.
 ///
 /// [`COMPACTION_PROMPT_FILE`] is excluded — it is the compaction directive,
 /// not a dialog section.
 pub fn build_system_prompt_with_mode(
-    package_dir: &Path,
+    layers: &crate::skills::SkillLayers,
     skill_mode: acowork_core::SkillMode,
 ) -> Result<SystemPromptParts> {
+    let package_dir = layers.package_dir();
+    let base = assemble_dialog_base(package_dir)?;
+
+    // ADR-094: load skills as a SEPARATE return field, not embedded into
+    // `base`. Embedding would defeat `compute_section_sizes` (it would
+    // not see a `skill_instructions` section) and hide the skills usage
+    // from the popover and Debug snapshot. ADR-124 D5: the skill set is
+    // the two-layer merge, not the package directory alone, so the summary
+    // is built from the same `SkillLayers` every other reader uses.
+    let skills_summary = match skill_mode {
+        acowork_core::SkillMode::Manual => {
+            tracing::debug!(
+                package_dir = %package_dir.display(),
+                "Skill mode is Manual — skipping skill injection"
+            );
+            None
+        }
+        acowork_core::SkillMode::Progressive => {
+            // A broken skills directory degrades to "no summary" (logged by
+            // `SkillLayers`) rather than failing the whole prompt rebuild —
+            // the identity sections are still usable without a skill list.
+            let summary = layers.load_or_default().build_skill_summary();
+            (!summary.is_empty()).then_some(summary)
+        }
+    };
+
+    Ok(SystemPromptParts {
+        base,
+        skills_summary,
+    })
+}
+
+/// Assemble the `prompts/*.md` dialog sections into the system-prompt base.
+///
+/// Mode-independent and package-only by construction: only `{package_dir}`
+/// is read, so no caller can accidentally pull instance data into the identity
+/// block. `[]` (fallback prompt) when the package ships no prompt files.
+fn assemble_dialog_base(package_dir: &Path) -> Result<String> {
     let mut sections = Vec::new();
 
     // Load prompt files
@@ -447,46 +494,6 @@ pub fn build_system_prompt_with_mode(
         }
     }
 
-    // ADR-094: load skills as a SEPARATE return field, not embedded into
-    // `base`. Embedding would defeat `compute_section_sizes` (it would
-    // not see a `skill_instructions` section) and hide the skills usage
-    // from the popover and Debug snapshot. `base` therefore only carries
-    // `prompts/*.md` content.
-    let skills_dir = package_dir.join("skills");
-    let skills_summary = if skills_dir.exists() {
-        match skill_mode {
-            acowork_core::SkillMode::Manual => {
-                tracing::debug!(
-                    skills_dir = %skills_dir.display(),
-                    "Skill mode is Manual — skipping skill injection"
-                );
-                None
-            }
-            acowork_core::SkillMode::Progressive => {
-                match SkillRegistry::load_from_dir(&skills_dir) {
-                    Ok(registry) => {
-                        let summary = registry.build_skill_summary();
-                        if summary.is_empty() {
-                            None
-                        } else {
-                            Some(summary)
-                        }
-                    }
-                    Err(e) => {
-                        tracing::warn!(
-                            skills_dir = %skills_dir.display(),
-                            error = %e,
-                            "Failed to load skills for summary injection"
-                        );
-                        None
-                    }
-                }
-            }
-        }
-    } else {
-        None
-    };
-
     let base = if sections.is_empty() {
         // Default system prompt if no files found
         crate::prompt::PROMPT_BUILDER_FALLBACK.to_string()
@@ -494,10 +501,7 @@ pub fn build_system_prompt_with_mode(
         sections.join("\n\n---\n\n")
     };
 
-    Ok(SystemPromptParts {
-        base,
-        skills_summary,
-    })
+    Ok(base)
 }
 
 /// Compute the Progressive-mode skills summary payload from the
@@ -527,13 +531,13 @@ pub fn build_system_prompt_with_mode(
 /// - `Err(msg)` on manifest load or prompt build failure — caller logs
 ///   and skips the dispatch (on-disk file is authoritative for next boot)
 pub fn compute_skill_instructions_payload(
-    package_dir: &Path,
-    work_dir: &Path,
+    layers: &crate::skills::SkillLayers,
 ) -> std::result::Result<Option<String>, String> {
-    let manifest = crate::package::loader::load_manifest(package_dir)
+    let manifest = crate::package::loader::load_manifest(layers.package_dir())
         .map_err(|e| format!("manifest load failed: {e}"))?;
-    let skill_mode = crate::cli::resolve_skill_mode(&manifest, &work_dir.to_string_lossy());
-    let prompt_parts = build_system_prompt_with_mode(package_dir, skill_mode)
+    let skill_mode =
+        crate::cli::resolve_skill_mode(&manifest, &layers.work_dir().to_string_lossy());
+    let prompt_parts = build_system_prompt_with_mode(layers, skill_mode)
         .map_err(|e| format!("prompt build failed: {e}"))?;
     Ok(prompt_parts.skills_summary)
 }
@@ -605,7 +609,12 @@ mod tests {
     #[test]
     fn test_build_system_prompt_manual_mode() {
         let dir = create_test_package("manual");
-        let parts = build_system_prompt_with_mode(&dir, acowork_core::SkillMode::Manual).unwrap();
+        // No instance layer in this test — the merge contributes nothing.
+        let parts = build_system_prompt_with_mode(
+            &crate::skills::SkillLayers::new(&dir, dir.join("workspace")),
+            acowork_core::SkillMode::Manual,
+        )
+        .unwrap();
         assert!(parts.base.contains("weather assistant"));
         assert!(parts.skills_summary.is_none());
         // Skills content must NEVER leak into the dialog base.
@@ -643,8 +652,11 @@ Be friendly and welcoming.
         )
         .unwrap();
 
-        let parts =
-            build_system_prompt_with_mode(&dir, acowork_core::SkillMode::Progressive).unwrap();
+        let parts = build_system_prompt_with_mode(
+            &crate::skills::SkillLayers::new(&dir, dir.join("workspace")),
+            acowork_core::SkillMode::Progressive,
+        )
+        .unwrap();
         // Dialog base: only the prompts/ content, no skills summary mixed in.
         assert!(parts.base.contains("You are a test assistant."));
         assert!(!parts.base.contains("## Available Skills"));
@@ -661,6 +673,59 @@ Be friendly and welcoming.
         assert!(!skills.contains("Be friendly and welcoming."));
     }
 
+    /// ADR-124 D5: the Progressive summary describes BOTH skill layers.
+    ///
+    /// A summary built from `{package_dir}/skills` alone would hide every
+    /// self-installed skill from the agent — `load_skill` could not reach
+    /// them because the LLM would never learn their names.
+    #[test]
+    fn test_build_system_prompt_progressive_merges_instance_layer() {
+        let dir = std::env::temp_dir().join("acowork-test-prompt-progressive-merged");
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(dir.join("prompts")).unwrap();
+
+        // Package layer: shipped "greeting" skill.
+        fs::create_dir_all(dir.join("skills").join("greeting")).unwrap();
+        fs::write(
+            dir.join("skills").join("greeting").join("SKILL.md"),
+            "---\nname: greeting\ndescription: Shipped greeting\n---\n\nShipped body.\n",
+        )
+        .unwrap();
+
+        // Instance layer: an override of "greeting" plus a self-made skill.
+        let instance_skills = dir.join("workspace").join("skills");
+        fs::create_dir_all(instance_skills.join("greeting")).unwrap();
+        fs::create_dir_all(instance_skills.join("self-made")).unwrap();
+        fs::write(
+            instance_skills.join("greeting").join("SKILL.md"),
+            "---\nname: greeting\ndescription: Self-iterated greeting\n---\n\nOwn body.\n",
+        )
+        .unwrap();
+        fs::write(
+            instance_skills.join("self-made").join("SKILL.md"),
+            "---\nname: self-made\ndescription: Installed by the agent\n---\n\nOwn body.\n",
+        )
+        .unwrap();
+
+        let parts = build_system_prompt_with_mode(
+            &crate::skills::SkillLayers::new(&dir, dir.join("workspace")),
+            acowork_core::SkillMode::Progressive,
+        )
+        .unwrap();
+        let summary = parts.skills_summary.expect("Progressive summary");
+
+        assert!(
+            summary.contains("self-made") && summary.contains("Installed by the agent"),
+            "an instance-layer skill must be advertised to the agent, got: {summary}"
+        );
+        assert!(
+            summary.contains("Self-iterated greeting") && !summary.contains("Shipped greeting"),
+            "the instance layer must win on a name collision, got: {summary}"
+        );
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
     #[test]
     fn test_build_system_prompt_progressive_mode_no_skills_dir() {
         // Package with prompts/ only, no skills/. Progressive mode
@@ -673,8 +738,11 @@ Be friendly and welcoming.
             "You are a test assistant.",
         )
         .unwrap();
-        let parts =
-            build_system_prompt_with_mode(&dir, acowork_core::SkillMode::Progressive).unwrap();
+        let parts = build_system_prompt_with_mode(
+            &crate::skills::SkillLayers::new(&dir, dir.join("workspace")),
+            acowork_core::SkillMode::Progressive,
+        )
+        .unwrap();
         assert!(parts.base.contains("You are a test assistant."));
         assert!(parts.skills_summary.is_none());
     }

@@ -439,6 +439,16 @@ mod tests {
         )
         .unwrap();
         std::fs::write(skills_dir.join("search.md"), "# Search skill").unwrap();
+        // ADR-124 D5: the instance's OWN writable skill layer. It lives under
+        // `workspace/`, so it is instance data — a Full clone carries it, a
+        // Skeleton clone (fresh instance) must not.
+        let instance_skills_dir = workspace.join("skills").join("self-made");
+        std::fs::create_dir_all(&instance_skills_dir).unwrap();
+        std::fs::write(
+            instance_skills_dir.join("SKILL.md"),
+            "---\nname: self-made\ndescription: instance layer\n---\n\nBody.\n",
+        )
+        .unwrap();
         std::fs::write(assets_dir.join("avatar.txt"), "fake-png").unwrap();
         std::fs::write(
             conversations_dir.join("session.jsonl"),
@@ -536,6 +546,14 @@ mod tests {
         assert!(
             target.join("skills").join("search.md").exists(),
             "skills are package content and must be copied in skeleton mode"
+        );
+        // …but the instance layer is not package content: a Skeleton clone is a
+        // fresh instance, so it starts with no self-installed skills.
+        assert!(
+            !acowork_core::workspace::workspace_dir(&target)
+                .join("skills")
+                .exists(),
+            "the instance skill layer must NOT be cloned in Skeleton mode"
         );
         assert!(
             target.join("assets").join("avatar.txt").exists(),
@@ -652,6 +670,17 @@ mod tests {
         // assertions below are the regression guard for the flat-layout
         // bug: they fail if the copy reads the install dir directly.
         let target_workspace = acowork_core::workspace::workspace_dir(&target);
+        // ADR-124 D5: the instance skill layer is instance data, not package
+        // content, so it must travel with a Full clone — otherwise a cloned
+        // agent silently loses every skill it installed for itself.
+        assert!(
+            target_workspace
+                .join("skills")
+                .join("self-made")
+                .join("SKILL.md")
+                .exists(),
+            "the instance skill layer must be cloned in Full mode"
+        );
         // A full clone starts a fresh dialogue — the source's past
         // exchanges must not come along. `conversations/` lives in
         // WORKSPACE_LOCAL_DIRS and is skipped; assert both sides of that.

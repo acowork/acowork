@@ -186,34 +186,6 @@ pub fn list_prompt_files(package_dir: &Path) -> Result<Vec<PathBuf>> {
     Ok(files)
 }
 
-/// List skill files in package directory
-pub fn list_skill_files(package_dir: &Path) -> Result<Vec<PathBuf>> {
-    let skills_dir = package_dir.join("skills");
-    if !skills_dir.exists() {
-        return Ok(Vec::new());
-    }
-
-    let mut files = Vec::new();
-    let entries = fs::read_dir(&skills_dir)
-        .map_err(|e| RuntimeError::Package(format!("Failed to read skills dir: {e}")))?;
-
-    for entry in entries {
-        let entry =
-            entry.map_err(|e| RuntimeError::Package(format!("Failed to read dir entry: {e}")))?;
-
-        let path = entry.path();
-        if path.is_dir() {
-            let skill_md = path.join("SKILL.md");
-            if skill_md.exists() {
-                files.push(skill_md);
-            }
-        }
-    }
-
-    files.sort();
-    Ok(files)
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -305,13 +277,6 @@ name = "calculator"
         let dir = create_test_package_dir();
         let files = list_prompt_files(&dir).unwrap();
         assert_eq!(files.len(), 2);
-    }
-
-    #[test]
-    fn test_list_skill_files() {
-        let dir = create_test_package_dir();
-        let files = list_skill_files(&dir).unwrap();
-        assert_eq!(files.len(), 1);
     }
 
     #[test]

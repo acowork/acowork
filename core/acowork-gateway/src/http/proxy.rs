@@ -272,10 +272,12 @@ pub fn proxy_routes() -> Router<AppState> {
             "/api/agents/{id}/shell-risk-rules",
             get(proxy_get_shell_risk_rules).put(proxy_put_shell_risk_rules),
         )
-        // ADR-009 §V-A: skill inspection. The Runtime owns `{package_dir}/skills/`
-        // and the only SKILL.md parser; the Gateway forwards verbatim instead of
+        // ADR-009 §V-A: skill inspection. The Runtime owns the skill layers
+        // (`{package_dir}/skills` + `{work_dir}/skills`, ADR-124 D5) and the
+        // only SKILL.md parser; the Gateway forwards verbatim instead of
         // re-parsing (the old Gateway copy drifted from the Runtime's and broke
-        // cross-machine, where `install_path` is node-local).
+        // cross-machine, where `install_path` is node-local). Forwarding
+        // verbatim is also what carries the `origin` field to the panel.
         //
         // `POST .../skills/import` deliberately stays on the Gateway: it
         // delegates extraction to the local Node control plane and never reads
