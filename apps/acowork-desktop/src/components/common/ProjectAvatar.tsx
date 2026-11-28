@@ -26,8 +26,19 @@ export interface ProjectAvatarProps {
   className?: string;
 }
 
+/**
+ * A project's identity is a **rounded square, never a circle** — a circle is
+ * the bot/user portrait grammar (`AgentAvatar` / `UserAvatar`), and a project
+ * that reads as a face in the same list is the confusion this avoids.
+ *
+ * The radius is a percentage, not a fixed `rounded-md` step: the same icon is
+ * rendered at 18px (board rows), 22px (header) and 40px (sidebar row), and a
+ * fixed 6px reads as "nearly round" at 18px but as "nearly square" at 40px.
+ * A percentage keeps ONE corner ratio at every size, which is what makes the
+ * rounded square legible as a shape rather than as an accident of scale.
+ */
 const BASE_RING =
-  "rounded-md object-cover ring-1 ring-border-strong/60";
+  "rounded-[22%] object-cover ring-1 ring-border-strong/60";
 
 export function ProjectAvatar({ project, size = 20, className }: ProjectAvatarProps) {
   const icon = parseProjectIcon(project.metadata);

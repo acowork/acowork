@@ -1,16 +1,21 @@
 /**
- * Agent rows and user rows share one vertical padding.
+ * Every sidebar list of *entities* renders ONE row geometry.
  *
  * Why this file exists:
- *   The agent sidebar and the user list are the same list language — same
- *   `listRowHover`, same `px-3`. They each
- *   spelled their own `py-*`, so the two groups sat at different densities
- *   and moving between them felt like a different app. Both bind the same
- *   padding here; one drifting back reintroduces that split.
+ *   The bots list (`AgentList`) is the reference: 40px avatar left, name over
+ *   meta right, `px-3 py-2`. The PM project list and the doc library rows are
+ *   the same kind of thing (a container the user picks and works inside), and
+ *   they used to spell their own near-miss — an 18px icon at `py-2.5` with a
+ *   hairline divider, which made the three capsules read as three apps.
  *
- * Why source scanning: jsdom computes no layout, so padding is only
- * observable as the class string. Same approach as capsule.test.tsx and
- * listHeaderHeight.test.ts.
+ *   The numbers now live in `lib/ui-styles.ts` (`sidebarRow*`) and rows render
+ *   through `components/common/SidebarEntityRow`. This test pins that: the
+ *   token file owns the geometry, the four row files consume it, and nobody
+ *   hand-copies `py-2.5` back in.
+ *
+ * Why source scanning: jsdom computes no layout, so padding/avatar size are
+ * only observable as class strings. Same approach as `capsule.test.tsx` and
+ * `SectionPane.test.tsx`.
  */
 import { readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
@@ -21,18 +26,36 @@ const __dirname = dirname(fileURLToPath(import.meta.url));
 const read = (rel: string) =>
   readFileSync(resolve(__dirname, "..", "..", rel), "utf8");
 
-const ROWS = ["components/agent-list/AgentList.tsx", "components/user-list/UserList.tsx"];
+/** The four sidebars that list entities — bots, users, projects, doc libraries. */
+const ROW_FILES = [
+  "components/agent-list/AgentList.tsx",
+  "components/user-list/UserList.tsx",
+  "views/pm/ProjectSidebar.tsx",
+  "views/doc/DocTreeSidebar.tsx",
+];
 
-/** The padding the sidebar rows currently carry. Loosen both together, never one. */
-const ROW_PADDING = "px-3 py-2";
+const STYLES = "lib/ui-styles.ts";
 
-describe("sidebar row density", () => {
-  it.each(ROWS)("%s pads its rows the same way", (rel) => {
-    expect(read(rel)).toContain(ROW_PADDING);
+describe("sidebar entity row geometry", () => {
+  it("is declared once, in ui-styles", () => {
+    const styles = read(STYLES);
+    // Row box, avatar edge and the two text lines.
+    expect(styles).toContain("px-3 py-2");
+    expect(styles).toContain("gap-3");
+    expect(styles).toContain("SIDEBAR_ROW_AVATAR_PX = 40");
+    expect(styles).toContain("SIDEBAR_ROW_META_MIN_HEIGHT");
   });
 
-  it.each(ROWS)("%s has no competing row padding left behind", (rel) => {
-    // A leftover `py-1.5` row (or `py-1` / `py-3`) is the drift this pins.
-    expect(read(rel)).not.toMatch(/items-center rounded-md px-3 py-(1|1\.5|3|3\.5)\b/);
+  it.each(ROW_FILES)("%s consumes the shared tokens", (rel) => {
+    // Either it renders the shared row component, or it composes the tokens
+    // itself (AgentList / UserList have their own event plumbing). A literal
+    // `px-3 py-2` with no token reference is the drift this catches.
+    expect(read(rel)).toMatch(/SidebarEntityRow|sidebarRowCn/);
+  });
+
+  it.each(ROW_FILES)("%s keeps no hand-copied row chrome", (rel) => {
+    // The old single-line project/library row: `py-2.5`. A leftover one means
+    // the file grew a second, near-miss row instead of using the tokens.
+    expect(read(rel)).not.toMatch(/rounded-md px-3 py-2\.5/);
   });
 });

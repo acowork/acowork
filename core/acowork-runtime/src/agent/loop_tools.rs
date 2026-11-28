@@ -105,6 +105,10 @@ impl AgentLoop {
         let approval_gate = self.core.approval_gate.clone();
         let shell_threshold = *self.core.shell_approval_threshold();
         let use_gateway_approval = self.session_core.approval_handle.is_some();
+        // ADR-124 §5: one tool-call round = one turn for the self_evolve write
+        // budget. Reset here, before any call of this batch is spawned.
+        self.session_core.self_change_budget.begin_turn();
+        let self_change_budget = self.session_core.self_change_budget.clone();
         tracing::info!(
             use_gateway_approval,
             has_approval_gate = approval_gate.is_some(),
@@ -135,6 +139,7 @@ impl AgentLoop {
                 // available for the chunk-event path.
                 let chunk_tx = chunk_tx.clone();
                 let shell_risk_rules = self.core.shell_risk_rules.clone();
+                let self_change_budget = self_change_budget.clone();
                 // ADR-078 git-refresh nudge. Cloned into the spawned task
                 // so the publish can happen inside `execute_single_tool`
                 // (where the arguments are already parsed) without
@@ -186,44 +191,37 @@ impl AgentLoop {
                 self.pending_tool_cancels.insert(tc.id.clone(), cancel_tx);
 
                 tokio::spawn(async move {
-                    // Shell risk check: if this is a shell command and risk >= threshold,
-                    // request user approval before execution.
-                    let is_shell_tool = is_shell_tool(&tc.function.name);
-                    if is_shell_tool {
-                        let rules_snapshot = shell_risk_rules.clone();
-                        // Gateway mode: use ApprovalHandle -> main loop routes
-                        // the ApprovalDecision via route_inbound.
-                        if use_gateway_approval {
-                            if let Some(rejection) = check_shell_approval_handle(
-                                &approval_handle,
-                                &mut cancel_rx,
-                                &tc.function.name,
-                                &tc.function.arguments,
-                                &shell_threshold,
-                                &tc.id,
-                                &rules_snapshot,
-                            )
-                            .await
-                            {
-                                let _ = tx.send((idx, ToolOutput::from((rejection, false)))).await;
-                                return;
-                            }
-                        } else if let Some(ref gate) = approval_gate {
-                            // CLI / test mode: use ApprovalGate trait directly
-                            if let Some(rejection) = check_shell_approval(
-                                gate.as_ref(),
-                                &mut cancel_rx,
-                                &tc.function.name,
-                                &tc.function.arguments,
-                                &shell_threshold,
-                                &tc.id,
-                                &rules_snapshot,
-                            )
-                            .await
-                            {
-                                let _ = tx.send((idx, ToolOutput::from((rejection, false)))).await;
-                                return;
-                            }
+                    // ADR-124 §5 / card S5: one policy decides whether this
+                    // call needs a human. Shell risk assessment is unchanged;
+                    // every `self_evolve` write asks unconditionally and
+                    // `find` never does.
+                    let params: serde_json::Value = serde_json::from_str(&tc.function.arguments)
+                        .unwrap_or(serde_json::Value::Null);
+                    if let Some(mut req) = approval_policy(
+                        &tc.function.name,
+                        &params,
+                        &shell_threshold,
+                        &shell_risk_rules,
+                    ) {
+                        req.tool_call_id = tc.id.clone();
+                        let rejection = request_call_approval(
+                            req,
+                            &mut cancel_rx,
+                            // Gateway mode: ApprovalHandle -> main loop routes
+                            // the ApprovalDecision via route_inbound. CLI /
+                            // test mode: the ApprovalGate trait directly.
+                            use_gateway_approval.then_some(&approval_handle),
+                            if use_gateway_approval {
+                                None
+                            } else {
+                                approval_gate.as_deref()
+                            },
+                            &self_change_budget,
+                        )
+                        .await;
+                        if let Some(rejection) = rejection {
+                            let _ = tx.send((idx, ToolOutput::from((rejection, false)))).await;
+                            return;
                         }
                     }
 
@@ -951,119 +949,6 @@ pub(crate) async fn execute_single_tool_output(
     }
 }
 
-///
-/// Returns `Some(error_message)` if the command was rejected by the user,
-/// or `None` if the command can proceed (approved or below threshold).
-async fn check_shell_approval(
-    gate: &dyn ApprovalGate,
-    cancel_rx: &mut tokio::sync::watch::Receiver<bool>,
-    tool_name: &str,
-    params_json: &str,
-    threshold: &ShellApprovalThreshold,
-    tool_call_id: &str,
-    rules: &crate::security::shell_risk::ShellRiskRules,
-) -> Option<String> {
-    // Parse the command from shell tool params
-    let params: serde_json::Value = match serde_json::from_str(params_json) {
-        Ok(p) => p,
-        Err(e) => {
-            tracing::warn!("check_shell_approval: failed to parse shell params: {}", e);
-            return None; // Can't parse params, let the tool handle the error
-        }
-    };
-
-    let command = params.get("command").and_then(|v| v.as_str()).unwrap_or("");
-    if command.is_empty() {
-        return None;
-    }
-
-    // Assess risk (with no provenance lookup in the spawned task context)
-    let assessment = shell_risk::assess_shell_risk(command, |_path| None, rules);
-
-    // Blocked commands are rejected unconditionally — this is a hard safety
-    // floor that even "Auto-approve" cannot bypass (e.g. `rm -rf /`).
-    if assessment.risk == ShellRisk::Blocked {
-        return Some(format!(
-            "Error: Shell command was blocked for safety reasons. Command: {}\nReason: {}",
-            command, assessment.reason
-        ));
-    }
-
-    // "Auto-approve" threshold: skip approval entirely (Blocked handled above).
-    if *threshold == ShellApprovalThreshold::AutoApprove {
-        return None;
-    }
-
-    // Convert ShellApprovalThreshold to ShellRisk for comparison
-    let threshold_risk = match threshold {
-        ShellApprovalThreshold::Low => ShellRisk::Low,
-        ShellApprovalThreshold::Medium => ShellRisk::Medium,
-        ShellApprovalThreshold::High => ShellRisk::High,
-        ShellApprovalThreshold::AutoApprove => unreachable!(), // handled above
-    };
-
-    // Check if risk meets/exceeds threshold
-    if !risk_meets_threshold(assessment.risk, threshold_risk) {
-        return None; // Risk below threshold, proceed normally
-    }
-
-    // Build approval request
-    let approval_req = ApprovalRequest {
-        tool_name: tool_name.to_string(),
-        action: command.to_string(),
-        risk_level: assessment.risk,
-        reason: assessment.reason.clone(),
-        executable_paths: assessment.executable_paths.clone(),
-        provenance_elevated: assessment.provenance_elevated,
-        tool_call_id: tool_call_id.to_string(),
-    };
-
-    tracing::info!(
-        risk = %assessment.risk.label(),
-        command = %command,
-        reason = %assessment.reason,
-        "Requesting user approval for shell command"
-    );
-
-    // Request approval. ADR-045: also listen on cancel_rx so a CancelTool
-    // signal interrupts the approval wait.
-    let response = tokio::select! {
-        r = gate.request_approval(&approval_req) => r,
-        _ = cancel_rx.wait_for(|cancelled| *cancelled) => {
-            tracing::info!(
-                tool_call_id = %tool_call_id,
-                command = %command,
-                "Tool cancelled while waiting for approval (CLI mode)"
-            );
-            return Some(format!(
-                "Error: Cancelled by user while waiting for approval of '{}'",
-                command
-            ));
-        }
-    };
-
-    match response {
-        crate::security::approval_gate::ApprovalResponse::Approved => {
-            tracing::info!(command = %command, "Shell command approved by user");
-            None
-        }
-        crate::security::approval_gate::ApprovalResponse::Rejected => {
-            tracing::info!(command = %command, "Shell command rejected by user");
-            Some(format!(
-                "Error: Shell command was rejected by the user based on risk assessment.\n\
-                 Command: {}\nRisk level: {}\nReason: {}",
-                command,
-                assessment.risk.label(),
-                assessment.reason
-            ))
-        }
-        crate::security::approval_gate::ApprovalResponse::AlwaysAllow { .. } => {
-            tracing::info!(command = %command, "Shell command approved (always allow)");
-            None
-        }
-    }
-}
-
 /// Check if a given risk level meets or exceeds the threshold.
 /// Risk ordering: Low < Medium < High < Blocked.
 fn risk_meets_threshold(risk: ShellRisk, threshold: ShellRisk) -> bool {
@@ -1080,7 +965,7 @@ fn risk_meets_threshold(risk: ShellRisk, threshold: ShellRisk) -> bool {
 
 /// True for the shell tool names registered by the Runtime.
 ///
-/// Single source for two call sites that must agree: the approval gate
+/// Single source for two call sites that must agree: the approval policy
 /// (which decides whether to ask the user) and the ADR-078 git-refresh
 /// nudge (which decides whether to look at git state again). A shell
 /// reached by one and missed by the other would be a security gap or a
@@ -1090,119 +975,195 @@ fn is_shell_tool(name: &str) -> bool {
     matches!(name, "bash" | "powershell" | "pwsh" | "shell")
 }
 
-/// Check if a shell command requires user approval via ApprovalHandle (Gateway mode).
+/// Decide whether one tool call needs a human before it runs.
 ///
-/// Same risk assessment as `check_shell_approval`, but uses the unified pause
-/// architecture: sends request to AgentLoop main loop via ApprovalHandle mpsc,
-/// which emits ChunkEvent::ToolApprovalNeeded to Gateway and blocks on inbound_rx
-/// until the user's ApprovalDecision arrives (no timeout).
-async fn check_shell_approval_handle(
-    handle: &ApprovalHandle,
-    cancel_rx: &mut tokio::sync::watch::Receiver<bool>,
-    tool_name: &str,
-    params_json: &str,
+/// Three branches, in this order:
+/// 1. the 4 shell tools — the pre-existing risk assessment, expressed as a
+///    policy (a Blocked command yields a request so the caller keeps the hard
+///    floor: never asked, never bypassed by "Auto-approve");
+/// 2. `self_evolve` — every call except `find` asks, unconditionally: no
+///    threshold, no switch, no risk downgrade (design §5, card S5 ②);
+/// 3. everything else — `find` included — no prompt.
+///
+/// `tool_call_id` is stamped by the caller: the policy has no call identity.
+fn approval_policy(
+    name: &str,
+    params: &serde_json::Value,
     threshold: &ShellApprovalThreshold,
-    tool_call_id: &str,
     rules: &crate::security::shell_risk::ShellRiskRules,
-) -> Option<String> {
-    // Parse the command from shell tool params
-    let params: serde_json::Value = match serde_json::from_str(params_json) {
-        Ok(p) => p,
-        Err(e) => {
-            tracing::warn!(
-                "check_shell_approval_handle: failed to parse shell params: {}",
-                e
-            );
+) -> Option<ApprovalRequest> {
+    // ── self_evolve: unconditional ───────────────────────────────────────
+    if name == crate::security::self_change::SELF_EVOLVE_TOOL {
+        // `find` is the only read action. Anything else asks — including an
+        // unknown or missing action that the tool will reject anyway — so a
+        // write action added later cannot ship without a gate.
+        let action = params.get("action").and_then(|v| v.as_str()).unwrap_or("");
+        if action == "find" {
             return None;
         }
-    };
-
-    let command = params.get("command").and_then(|v| v.as_str()).unwrap_or("");
-    if command.is_empty() {
-        return None;
+        return Some(ApprovalRequest {
+            tool_name: name.to_string(),
+            action: action.to_string(),
+            // High, not a computed risk: the operation persists a change to
+            // this agent's own identity/config.
+            risk_level: ShellRisk::High,
+            reason: format!("self_evolve `{action}` writes this agent's instance state"),
+            executable_paths: Vec::new(),
+            provenance_elevated: false,
+            tool_call_id: String::new(),
+        });
     }
 
+    // ── shell: assessment unchanged ──────────────────────────────────────
+    if !is_shell_tool(name) {
+        return None;
+    }
+    let command = params
+        .get("command")
+        .and_then(|v| v.as_str())
+        .unwrap_or("");
+    if command.is_empty() {
+        return None; // Unparsable / empty params: let the tool report it.
+    }
     // Assess risk (with no provenance lookup in the spawned task context)
     let assessment = shell_risk::assess_shell_risk(command, |_path| None, rules);
 
-    // Blocked commands are rejected unconditionally — this is a hard safety
-    // floor that even "Auto-approve" cannot bypass (e.g. `rm -rf /`).
-    if assessment.risk == ShellRisk::Blocked {
-        return Some(format!(
-            "Error: Shell command was blocked for safety reasons. Command: {}\nReason: {}",
-            command, assessment.reason
-        ));
+    // Blocked commands are rejected unconditionally — a hard safety floor
+    // that even "Auto-approve" cannot bypass (e.g. `rm -rf /`).
+    if assessment.risk != ShellRisk::Blocked {
+        // "Auto-approve" threshold: skip the prompt (Blocked handled above).
+        if *threshold == ShellApprovalThreshold::AutoApprove {
+            return None;
+        }
+        let threshold_risk = match threshold {
+            ShellApprovalThreshold::Low => ShellRisk::Low,
+            ShellApprovalThreshold::Medium => ShellRisk::Medium,
+            ShellApprovalThreshold::High => ShellRisk::High,
+            ShellApprovalThreshold::AutoApprove => unreachable!(), // handled above
+        };
+        if !risk_meets_threshold(assessment.risk, threshold_risk) {
+            return None;
+        }
     }
 
-    // "Auto-approve" threshold: skip approval entirely (Blocked handled above).
-    if *threshold == ShellApprovalThreshold::AutoApprove {
-        return None;
-    }
-
-    // Convert ShellApprovalThreshold to ShellRisk for comparison
-    let threshold_risk = match threshold {
-        ShellApprovalThreshold::Low => ShellRisk::Low,
-        ShellApprovalThreshold::Medium => ShellRisk::Medium,
-        ShellApprovalThreshold::High => ShellRisk::High,
-        ShellApprovalThreshold::AutoApprove => unreachable!(),
-    };
-
-    // Check if risk meets/exceeds threshold
-    if !risk_meets_threshold(assessment.risk, threshold_risk) {
-        return None;
-    }
-
-    // Build approval request
-    let approval_req = ApprovalRequest {
-        tool_name: tool_name.to_string(),
+    Some(ApprovalRequest {
+        tool_name: name.to_string(),
         action: command.to_string(),
         risk_level: assessment.risk,
         reason: assessment.reason.clone(),
         executable_paths: assessment.executable_paths.clone(),
         provenance_elevated: assessment.provenance_elevated,
-        tool_call_id: tool_call_id.to_string(),
+        tool_call_id: String::new(),
+    })
+}
+
+/// Ask the human (or refuse) for a call `approval_policy` flagged.
+///
+/// One function for both delivery paths — the Gateway `ApprovalHandle` and the
+/// CLI `ApprovalGate` — so the rate budget, the fail-closed rule and the
+/// `allow_all_session` exemption cannot drift between them.
+///
+/// Returns `Some(error_message)` when the call must NOT run.
+async fn request_call_approval(
+    req: ApprovalRequest,
+    cancel_rx: &mut tokio::sync::watch::Receiver<bool>,
+    handle: Option<&ApprovalHandle>,
+    gate: Option<&dyn ApprovalGate>,
+    budget: &crate::security::self_change::SelfChangeBudget,
+) -> Option<String> {
+    let tool_name = req.tool_name.clone();
+    let action = req.action.clone();
+    let risk = req.risk_level;
+    let is_self_change = tool_name == crate::security::self_change::SELF_EVOLVE_TOOL;
+
+    // Hard floor (shell): rejected without asking.
+    if risk == ShellRisk::Blocked {
+        return Some(format!(
+            "Error: Shell command was blocked for safety reasons. Command: {}\nReason: {}",
+            action, req.reason
+        ));
+    }
+
+    if is_self_change {
+        // Card S5 ④: at most 2 attempts per turn, 10 per session. Charged
+        // BEFORE the prompt, so a denied attempt still counts — otherwise an
+        // injection loop could keep a human clicking Deny indefinitely.
+        if let Err(refusal) = budget.charge() {
+            tracing::warn!(action = %action, "self_evolve write refused by rate limit");
+            return Some(refusal);
+        }
+    }
+
+    let Some(handle) = handle else {
+        let Some(gate) = gate else {
+            // No human channel at all. Shell keeps its historical behaviour
+            // (no prompt; the hard floor above still applies). A self_evolve
+            // write must not run unapproved — fail closed.
+            return is_self_change.then(|| {
+                "Error: self_evolve was refused — this session has no approval channel \
+                 (no Desktop, no interactive terminal). Nothing was changed."
+                    .to_string()
+            });
+        };
+        // CLI / test mode. The non-interactive implementation fails closed for
+        // self_evolve on its own (see `approval_gate.rs`).
+        let response = tokio::select! {
+            r = gate.request_approval(&req) => r,
+            _ = cancel_rx.wait_for(|cancelled| *cancelled) => {
+                return Some(format!(
+                    "Error: Cancelled by user while waiting for approval of '{action}'"
+                ));
+            }
+        };
+        return match response {
+            crate::security::approval_gate::ApprovalResponse::Approved
+            | crate::security::approval_gate::ApprovalResponse::AlwaysAllow { .. } => None,
+            crate::security::approval_gate::ApprovalResponse::Rejected => {
+                Some(rejected_message(&tool_name, &action, risk, "rejected by the approver"))
+            }
+        };
     };
 
-    tracing::info!(
-        risk = %assessment.risk.label(),
-        command = %command,
-        reason = %assessment.reason,
-        "Requesting user approval for shell command (Gateway mode)"
-    );
-
-    // Request approval via ApprovalHandle. ADR-045: also listen on cancel_rx
-    // so a CancelTool signal interrupts the approval wait - without this,
-    // a cancelled tool would still execute if the user later approved the
-    // stale dialog.
+    // Gateway mode: the main loop registers the request and routes the user's
+    // decision via `route_inbound` (or auto-rejects on Stop / 5-min timeout).
     let decision = tokio::select! {
-        d = handle.request_approval(approval_req) => d,
+        d = handle.request_approval(req) => d,
         _ = cancel_rx.wait_for(|cancelled| *cancelled) => {
-            tracing::info!(
-                tool_call_id = %tool_call_id,
-                command = %command,
-                "Tool cancelled while waiting for approval"
-            );
+            tracing::info!(tool = %tool_name, action = %action, "Tool cancelled while waiting for approval");
             return Some(format!(
-                "Error: Cancelled by user while waiting for approval of '{}'",
-                command
+                "Error: Cancelled by user while waiting for approval of '{action}'"
             ));
         }
     };
 
+    // ADR-124 §5: `allow_all_session` is deliberately NOT honoured. Every
+    // gated call is approved on its own — a self_evolve write persists a
+    // change to this agent, so a client sending `true` (the Desktop hardcodes
+    // `false`) gains nothing. Shell has no session-wide bypass either; if one
+    // is ever added there, this exemption must stay.
+    if decision.allow_all_session {
+        tracing::info!(
+            tool = %tool_name,
+            "allow_all_session ignored: each gated call is approved on its own"
+        );
+    }
+
     if decision.approved {
-        tracing::info!(command = %command, "Shell command approved by user");
+        tracing::info!(tool = %tool_name, action = %action, "Call approved by user");
         None
     } else {
-        let reject_reason = decision.reason.as_deref().unwrap_or("rejected by user");
-        tracing::info!(command = %command, reason = %reject_reason, "Shell command rejected");
-        Some(format!(
-            "Error: Shell command was rejected based on risk assessment.\n\
-             Command: {}\nRisk level: {}\nReason: {}",
-            command,
-            assessment.risk.label(),
-            reject_reason
-        ))
+        let reason = decision.reason.as_deref().unwrap_or("rejected by user");
+        Some(rejected_message(&tool_name, &action, risk, reason))
     }
+}
+
+/// The tool-facing rejection text for a denied (or timed-out) call.
+fn rejected_message(tool_name: &str, action: &str, risk: ShellRisk, reason: &str) -> String {
+    format!(
+        "Error: {tool_name} was rejected based on the risk assessment.\n\
+         Action: {action}\nRisk level: {}\nReason: {reason}",
+        risk.label()
+    )
 }
 
 impl AgentLoop {
@@ -1796,23 +1757,349 @@ mod tests {
         assert_eq!(output.parts.len(), 1);
     }
 
-    // ── Shell approval threshold semantics ──────────────────────────────
+// ── Approval policy ─────────────────────────────────────────────────
+
+    /// The request `approval_policy` produces for one call, stamped the way
+    /// the tool-loop caller stamps it.
+    fn policy_request(
+        name: &str,
+        params: serde_json::Value,
+        threshold: &ShellApprovalThreshold,
+    ) -> Option<ApprovalRequest> {
+        approval_policy(
+            name,
+            &params,
+            threshold,
+            &crate::security::shell_risk::ShellRiskRules::default(),
+        )
+        .map(|mut req| {
+            req.tool_call_id = "tc-test".to_string();
+            req
+        })
+    }
+
+    fn self_evolve_request(action: &str) -> ApprovalRequest {
+        policy_request(
+            crate::security::self_change::SELF_EVOLVE_TOOL,
+            serde_json::json!({ "action": action }),
+            &ShellApprovalThreshold::AutoApprove,
+        )
+        .expect("a self_evolve write always produces an approval request")
+    }
+
+    fn test_agent_loop() -> (AgentLoop, tokio::sync::mpsc::Sender<InboundMessage>) {
+        let manifest = acowork_core::AgentManifest::from_toml(
+            r#"
+            agent_id = "com.test.self_evolve"
+            version = "1.0.0"
+            name = "Test Agent"
+            description = "Test"
+            author = "test"
+            runtime_version = "0.1.0"
+
+            [llm]
+            provider = "mock"
+            model = "mock-model"
+            "#,
+        )
+        .unwrap();
+        let provider: Arc<dyn acowork_core::providers::traits::Provider> =
+            Arc::new(acowork_core::providers::mock::MockProvider::single_text("ok"));
+        let budget = acowork_core::Budget {
+            daily_tokens: Some(100000),
+            monthly_tokens: None,
+            daily_cost_usd: Some(10.0),
+            monthly_cost_usd: None,
+            exceeded_action: "warn".to_string(),
+        };
+        AgentLoop::new(
+            crate::config::RuntimeConfig::default(),
+            manifest,
+            provider,
+            vec![],
+            budget,
+            None,
+            None,
+        )
+    }
+
+    /// Mirrors the loop body: the tool's side effect (the instance-layer write
+    /// plus its audit line) runs ONLY when the approval gate returned `None`.
+    /// A regression that lets a refused call through shows up as a file.
+    async fn attempt_write(
+        req: ApprovalRequest,
+        handle: Option<ApprovalHandle>,
+        gate: Option<&dyn ApprovalGate>,
+        work_dir: std::path::PathBuf,
+        params: serde_json::Value,
+    ) -> Option<String> {
+        let rejection = request_call_approval(
+            req,
+            &mut tokio::sync::watch::channel(false).1,
+            handle.as_ref(),
+            gate,
+            &crate::security::self_change::SelfChangeBudget::new(),
+        )
+        .await;
+        if rejection.is_none() {
+            let action = params["action"].as_str().unwrap_or("").to_string();
+            std::fs::write(work_dir.join("agent_config.json"), b"{}").unwrap();
+            crate::security::self_change::log(&work_dir, &action, &params, "ok", None).unwrap();
+        }
+        rejection
+    }
+
+    fn temp_work_dir(tag: &str) -> std::path::PathBuf {
+        let dir = std::env::temp_dir().join(format!("acowork-test-{tag}"));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        dir
+    }
+
+    /// S5 gate ①: all 5 write actions ask — even under the Auto-approve shell
+    /// threshold — and `find` never does.
+    #[test]
+    fn test_self_evolve_write_actions_always_ask_find_never() {
+        for action in crate::security::self_change::WRITE_ACTIONS {
+            let req = policy_request(
+                crate::security::self_change::SELF_EVOLVE_TOOL,
+                serde_json::json!({ "action": action }),
+                &ShellApprovalThreshold::AutoApprove,
+            );
+            let req = req.unwrap_or_else(|| panic!("{action} must ask for approval"));
+            assert_eq!(req.tool_name, crate::security::self_change::SELF_EVOLVE_TOOL);
+            assert_eq!(req.action, action);
+        }
+
+        assert!(
+            policy_request(
+                crate::security::self_change::SELF_EVOLVE_TOOL,
+                serde_json::json!({ "action": "find", "query": "docling" }),
+                &ShellApprovalThreshold::Low,
+            )
+            .is_none(),
+            "find is a read action and must not prompt"
+        );
+
+        // Fail-closed on the unknown: an action added to the tool later
+        // without touching the policy still asks.
+        assert!(
+            policy_request(
+                crate::security::self_change::SELF_EVOLVE_TOOL,
+                serde_json::json!({ "action": "rebuild_everything" }),
+                &ShellApprovalThreshold::Low,
+            )
+            .is_some(),
+            "unknown action must default to asking, not to running"
+        );
+    }
+
+    /// S5 gate ①: a client sending `allow_all_session: true` buys nothing —
+    /// the next write still asks.
+    #[tokio::test]
+    async fn test_allow_all_session_true_still_asks_every_time() {
+        let (mut agent_loop, _inbound_tx) = test_agent_loop();
+        let session_id = agent_loop
+            .session_core
+            .session_id
+            .clone()
+            .unwrap_or_default();
+        let budget = Arc::new(crate::security::self_change::SelfChangeBudget::new());
+        let handle = agent_loop.approval_handle.clone();
+
+        for action in ["rename", "install_mcp"] {
+            let req = self_evolve_request(action);
+            let h = handle.clone();
+            let b = budget.clone();
+            let task = tokio::spawn(async move {
+                request_call_approval(
+                    req,
+                    &mut tokio::sync::watch::channel(false).1,
+                    Some(&h),
+                    None,
+                    &b,
+                )
+                .await
+            });
+
+            // A regression to a session-wide bypass shows up here as a test
+            // that never sees its request, not as a hung CI job.
+            let (seen, decision_tx) = tokio::time::timeout(
+                Duration::from_secs(5),
+                agent_loop.approval_rx.recv(),
+            )
+            .await
+            .expect("each write must reach the human")
+            .expect("approval channel must be open");
+            assert_eq!(seen.tool_name, "self_evolve");
+            let request_id = uuid::Uuid::new_v4().to_string();
+            agent_loop
+                .pending_approvals
+                .insert(request_id.clone(), decision_tx);
+            agent_loop
+                .route_inbound(InboundMessage::ApprovalDecision {
+                    session_id: session_id.clone(),
+                    request_id,
+                    approved: true,
+                    // What the client asks for and must not get.
+                    allow_all_session: true,
+                    reason: None,
+                })
+                .await;
+            let rejection = task.await.expect("approval task must not panic");
+            assert!(
+                rejection.is_none(),
+                "an approved call proceeds; got {rejection:?}"
+            );
+        }
+    }
+
+    /// S5 gate ②: with no human in the loop the write is refused and nothing
+    /// lands on disk.
+    #[tokio::test]
+    async fn test_self_evolve_fails_closed_without_human() {
+        let dir = temp_work_dir("self-evolve-fail-closed");
+        let params = serde_json::json!({
+            "action": "install_skill",
+            "path": "/tmp/some-skill/SKILL.md",
+            "name": "some-skill",
+        });
+
+        // (a) no approval channel at all: neither Desktop nor a CLI gate.
+        let rejection = attempt_write(
+            policy_request(
+                crate::security::self_change::SELF_EVOLVE_TOOL,
+                params.clone(),
+                &ShellApprovalThreshold::Medium,
+            )
+            .unwrap(),
+            None,
+            None,
+            dir.clone(),
+            params.clone(),
+        )
+        .await;
+        let rejection = rejection.expect("no approval channel must refuse the write");
+        assert!(
+            rejection.contains("no approval channel"),
+            "unexpected refusal: {rejection}"
+        );
+
+        // (b) the default non-interactive CLI gate (auto-approves Medium/High
+        // for shell commands) must still refuse a self_evolve write.
+        #[cfg(not(feature = "interactive-cli"))]
+        {
+            let gate: &dyn ApprovalGate = &crate::security::approval_gate::CliApprovalGate::new();
+            let rejection = attempt_write(
+                policy_request(
+                    crate::security::self_change::SELF_EVOLVE_TOOL,
+                    params.clone(),
+                    &ShellApprovalThreshold::Medium,
+                )
+                .unwrap(),
+                None,
+                Some(gate),
+                dir.clone(),
+                params.clone(),
+            )
+            .await;
+            let rejection = rejection.expect("non-interactive gate must refuse the write");
+            assert!(
+                rejection.contains("rejected"),
+                "unexpected refusal: {rejection}"
+            );
+        }
+
+        assert!(
+            !dir.join("agent_config.json").exists(),
+            "a refused write must not touch instance state"
+        );
+        assert!(
+            !dir.join("config/self_change_log.jsonl").exists(),
+            "a refused write must not be audited as performed"
+        );
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    /// S5 gate ③: the 5-minute deadline resolves pending approvals as
+    /// `approved: false` + a "timed out" reason. That decision must be a plain
+    /// refusal: no execution, no instance-layer file, no audit line.
+    #[tokio::test]
+    async fn test_approval_timeout_rejects_and_writes_nothing() {
+        assert_eq!(
+            APPROVAL_TIMEOUT_SECS, 300,
+            "the deadline the desktop is told about stays 5 minutes"
+        );
+        let dir = temp_work_dir("self-evolve-timeout");
+        let params = serde_json::json!({ "action": "uninstall_mcp", "name": "docling" });
+        let (mut agent_loop, _inbound_tx) = test_agent_loop();
+        let handle = agent_loop.approval_handle.clone();
+
+        let req = self_evolve_request("uninstall_mcp");
+        let task_dir = dir.clone();
+        let task_params = params.clone();
+        let task =
+            tokio::spawn(
+                async move { attempt_write(req, Some(handle), None, task_dir, task_params).await },
+            );
+
+        let (_seen, decision_tx) = tokio::time::timeout(
+            Duration::from_secs(5),
+            agent_loop.approval_rx.recv(),
+        )
+        .await
+        .expect("the write must be waiting for approval")
+        .expect("approval channel must be open");
+        // Exactly what `execute_tools_parallel`'s deadline branch sends.
+        decision_tx
+            .send(ApprovalDecision {
+                approved: false,
+                allow_all_session: false,
+                reason: Some(format!(
+                    "tool approval timed out after {APPROVAL_TIMEOUT_SECS}s"
+                )),
+            })
+            .expect("the waiting task must still be listening");
+
+        let rejection = task
+            .await
+            .expect("task must not panic")
+            .expect("a timed-out approval must reject the write");
+        assert!(
+            rejection.contains("timed out"),
+            "the model must be told why; got: {rejection}"
+        );
+        assert!(
+            !dir.join("agent_config.json").exists(),
+            "a timed-out write must not touch instance state"
+        );
+        assert!(
+            !dir.join("config/self_change_log.jsonl").exists(),
+            "a timed-out write must not be audited as performed"
+        );
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    // ── Shell approval threshold semantics (behaviour unchanged) ─────────
 
     /// Blocked commands are a hard safety floor: rejected even under the
     /// AutoApprove threshold. "Auto-approve" skips the *prompt*, it must
-    /// never bypass the blocklist (e.g. `rm -rf /`).
+    /// never bypass the blocklist.
     #[tokio::test]
     async fn test_auto_approve_still_blocks_blocked_commands() {
-        let gate = crate::security::approval_gate::AutoApproveGate;
-        let rules = crate::security::shell_risk::ShellRiskRules::default();
-        let result = check_shell_approval(
-            &gate,
-            &mut tokio::sync::watch::channel(false).1,
+        let req = policy_request(
             "shell",
-            r#"{"command": "rm -rf /"}"#,
+            serde_json::json!({ "command": "crontab -r" }),
             &ShellApprovalThreshold::AutoApprove,
-            "tc-blocked",
-            &rules,
+        )
+        .expect("a Blocked command must still produce a request");
+        let gate: &dyn ApprovalGate = &crate::security::approval_gate::AutoApproveGate;
+        let result = request_call_approval(
+            req,
+            &mut tokio::sync::watch::channel(false).1,
+            None,
+            Some(gate),
+            &crate::security::self_change::SelfChangeBudget::new(),
         )
         .await;
         assert!(
@@ -1829,35 +2116,34 @@ mod tests {
     /// Safe commands pass through untouched under AutoApprove.
     #[tokio::test]
     async fn test_auto_approve_allows_safe_commands() {
-        let gate = crate::security::approval_gate::AutoApproveGate;
-        let rules = crate::security::shell_risk::ShellRiskRules::default();
-        let result = check_shell_approval(
-            &gate,
-            &mut tokio::sync::watch::channel(false).1,
-            "shell",
-            r#"{"command": "echo hello"}"#,
-            &ShellApprovalThreshold::AutoApprove,
-            "tc-safe",
-            &rules,
-        )
-        .await;
-        assert!(result.is_none(), "safe command must pass under AutoApprove");
+        assert!(
+            policy_request(
+                "shell",
+                serde_json::json!({ "command": "echo hello" }),
+                &ShellApprovalThreshold::AutoApprove,
+            )
+            .is_none(),
+            "safe command must pass under AutoApprove"
+        );
     }
 
     /// Low threshold prompts for Low-risk commands as well; a rejecting
     /// gate surfaces the rejection as an error.
     #[tokio::test]
     async fn test_low_threshold_prompts_for_low_risk() {
-        let gate = crate::security::approval_gate::AutoRejectGate;
-        let rules = crate::security::shell_risk::ShellRiskRules::default();
-        let result = check_shell_approval(
-            &gate,
-            &mut tokio::sync::watch::channel(false).1,
+        let req = policy_request(
             "shell",
-            r#"{"command": "echo hello"}"#,
+            serde_json::json!({ "command": "echo hello" }),
             &ShellApprovalThreshold::Low,
-            "tc-low",
-            &rules,
+        )
+        .expect("Low threshold must ask before Low-risk commands");
+        let gate: &dyn ApprovalGate = &crate::security::approval_gate::AutoRejectGate;
+        let result = request_call_approval(
+            req,
+            &mut tokio::sync::watch::channel(false).1,
+            None,
+            Some(gate),
+            &crate::security::self_change::SelfChangeBudget::new(),
         )
         .await;
         assert!(

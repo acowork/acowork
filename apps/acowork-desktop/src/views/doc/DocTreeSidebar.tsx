@@ -36,6 +36,8 @@ import { CAPSULE_PANE_CN } from "../../components/common/capsule";
 import { DOC_ROOT_DIR_ID } from "../../lib/doc-types";
 import type { DirMeta, DocMeta, LibraryMeta } from "../../lib/doc-types";
 import { LibraryIcon } from "./LibraryIcon";
+import { LibraryAvatar } from "./LibraryAvatar";
+import { SidebarEntityRow } from "../../components/common/SidebarEntityRow";
 import { getFileIcon } from "../../components/workspace/FileTree/fileIcons";
 import { SetiIcon } from "../../components/common/SetiIcon";
 import { DocLibraryDialog } from "./DocLibraryDialog";
@@ -368,7 +370,6 @@ function DirContents({
           <LibraryRow
             key={dir.dir_id}
             library={dir}
-            isLast={dir === node.dirs[node.dirs.length - 1]}
             nodes={nodes}
             expanded={expanded}
             loadingDirs={loadingDirs}
@@ -430,20 +431,22 @@ function DirContents({
 /**
  * 文档库行（root 的直接子节点）。
  *
- * 视觉对齐 `ProjectSidebar` 的项目行，而不是树里的目录行：库是「像项目
- * 一样的容器」，两者在侧栏里就该长得一样 —— 同 `px-3 py-2.5`、同 18px
- * 图标位、同 `font-medium` 名称、同 `bg-accent-strong` 选中态、同
- * `row-divider-b` 分隔线。库**下面**才是目录树，所以这一行同时保留了树的
- * 展开/折叠箭头（目录行没有的 18px 图标位正好由库自己的图标占据）。
+ * 布局与 `ProjectSidebar` 的项目行**同构**，两者都由
+ * `components/common/SidebarEntityRow` 渲染：左侧 40px 圆角方块图标位，
+ * 右侧两行（名称 / 描述），几何尺寸由 `lib/ui-styles.ts` 的
+ * `sidebarRow*` 令牌唯一持有 —— 这正是 bots list（`AgentList`）的
+ * 行语法。库是「像项目一样的容器」，所以它们在侧栏里长得一样。
  *
- * 与目录行的行为差异都来自同一个数据事实 —— 库的元数据（名称/图标/描述/
- * 所有者）在 `DocLibraryDialog` 里一次收齐，所以这里没有 inline 重命名，
- * 「编辑」打开的是库对话框；描述不进行内（行高必须和项目行一致），挂在
- * `title` 上做悬浮提示。
+ * 与项目行的差异只有两处数据事实带来的：
+ * - 库下面还有目录树 → 行尾留一个展开箭头（旋转 90° = 已展开）；
+ * - 行内操作（新建子目录/文档、编辑库、删除）比项目多 → 交给
+ *   `actions` 槽，hover / 键盘聚焦时出现，不挤占名称与描述。
+ *
+ * 描述现在直接占用第二行（原先挂在 `title` 悬浮提示上，因为单行行的
+ * 行高必须和项目行一致）；超长时仍保留 native tooltip。
  */
 function LibraryRow({
   library,
-  isLast,
   nodes,
   expanded,
   loadingDirs,
@@ -457,7 +460,6 @@ function LibraryRow({
   onEditLibrary,
 }: {
   library: DirMeta;
-  isLast: boolean;
   nodes: Record<string, import("../../lib/doc-types").DocTreeNode>;
   expanded: Record<string, boolean>;
   loadingDirs: Record<string, boolean>;
@@ -484,80 +486,66 @@ function LibraryRow({
 
   return (
     <div role="treeitem" aria-expanded={isOpen} aria-selected={selected}>
-      <div
-        className={cn(
-          "group relative flex w-full items-center gap-1 rounded-md pr-1 transition-colors duration-150",
-          selected ? listRowSelected : cn("text-text-secondary", listRowHover),
-          !isLast && !isOpen && "row-divider-b",
-        )}
-        title={library.description ?? undefined}
-      >
-        <button
-          type="button"
-          onClick={toggle}
-          aria-current={selected ? "page" : undefined}
-          className="flex min-w-0 flex-1 items-center gap-2 rounded-md px-2 py-2.5 text-left focus:outline-none focus-visible:ring-1 focus-visible:ring-current"
-        >
-          <ChevronRight
-            className={cn(
-              "h-3 w-3 shrink-0 transition-transform",
-              isOpen && "rotate-90",
-              selected ? "text-white/80" : "text-text-tertiary",
+      <SidebarEntityRow
+        selected={selected}
+        onClick={toggle}
+        ariaCurrent={selected ? "page" : undefined}
+        titleAttr={library.description ?? undefined}
+        testId={`doc-library-row-${library.dir_id}`}
+        avatar={<LibraryAvatar icon={library.icon} selected={selected} />}
+        title={library.name}
+        meta={library.description}
+        // 行尾（名称行右侧）：库内文档数 + 展开箭头。两者在 hover 时让位给
+        // 行内操作按钮 —— 单行行宽固定，四个图标按钮 + 名称不能共存。
+        trailing={
+          <span className="flex shrink-0 items-center gap-1 group-hover:opacity-0">
+            {childCount > 0 && (
+              <span
+                className={cn(
+                  "rounded-full px-1.5 text-[length:var(--ui-text-meta)]",
+                  selected
+                    ? "bg-white/20 text-white"
+                    : "bg-surface text-text-tertiary",
+                )}
+              >
+                {childCount}
+              </span>
             )}
-            aria-hidden
-          />
-          {/* 字形吃 `currentColor`：选中行刷白时图标跟着白（默认的 docs
-              产品图标是位图，不受影响，本身就是深色描边）。 */}
-          <LibraryIcon
-            icon={library.icon}
-            size={18}
-            className={selected ? "text-white" : undefined}
-          />
-          <span
-            className={cn(
-              "min-w-0 flex-1 truncate font-medium",
-              selected ? "text-white" : "",
-            )}
-          >
-            {library.name}
-          </span>
-          {/* 库内文档数：与项目行的计数徽章同位置同语法 */}
-          {childCount > 0 && (
-            <span
+            <ChevronRight
               className={cn(
-                "shrink-0 rounded-full px-1.5 text-10 group-hover:opacity-0",
-                selected
-                  ? "bg-white/20 text-white"
-                  : "bg-surface text-text-tertiary",
+                "h-3 w-3 shrink-0 transition-transform",
+                isOpen && "rotate-90",
+                selected ? "text-white/80" : "text-text-tertiary",
               )}
+              aria-hidden
+            />
+          </span>
+        }
+        actions={
+          <>
+            <IconBtn label={t("doc.newDoc")} onClick={() => onCreate("doc", library.dir_id)}>
+              <FilePlus2 className="h-3 w-3" />
+            </IconBtn>
+            <IconBtn label={t("doc.newDir")} onClick={() => onCreate("dir", library.dir_id)}>
+              <FolderPlus className="h-3 w-3" />
+            </IconBtn>
+            <IconBtn
+              label={t("doc.library.editTitle")}
+              onClick={() => onEditLibrary(library)}
             >
-              {childCount}
-            </span>
-          )}
-        </button>
-        <span className="hidden shrink-0 items-center gap-0 group-hover:flex group-focus-within:flex">
-          <IconBtn label={t("doc.newDoc")} onClick={() => onCreate("doc", library.dir_id)}>
-            <FilePlus2 className="h-3 w-3" />
-          </IconBtn>
-          <IconBtn label={t("doc.newDir")} onClick={() => onCreate("dir", library.dir_id)}>
-            <FolderPlus className="h-3 w-3" />
-          </IconBtn>
-          <IconBtn
-            label={t("doc.library.editTitle")}
-            onClick={() => onEditLibrary(library)}
-          >
-            <Pencil className="h-3 w-3" />
-          </IconBtn>
-          <IconBtn
-            label={t("doc.delete")}
-            onClick={() =>
-              onRequestDelete({ kind: "dir", dir: library, parentDirId: DOC_ROOT_DIR_ID })
-            }
-          >
-            <Trash2 className="h-3 w-3" />
-          </IconBtn>
-        </span>
-      </div>
+              <Pencil className="h-3 w-3" />
+            </IconBtn>
+            <IconBtn
+              label={t("doc.delete")}
+              onClick={() =>
+                onRequestDelete({ kind: "dir", dir: library, parentDirId: DOC_ROOT_DIR_ID })
+              }
+            >
+              <Trash2 className="h-3 w-3" />
+            </IconBtn>
+          </>
+        }
+      />
 
       {isOpen && (
         <DirContents

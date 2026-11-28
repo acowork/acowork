@@ -32,6 +32,7 @@ import { fileURLToPath } from "node:url";
 import { dirname, resolve } from "node:path";
 import { describe, expect, it } from "vitest";
 import { SIDEBAR_GROUP_BANNER_CN } from "./sidebarGroupBanner";
+import { sidebarRowCn } from "../../lib/ui-styles";
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
 const read = (rel: string) => readFileSync(resolve(__dirname, rel), "utf8");
@@ -74,10 +75,13 @@ describe("sidebar group banners are capsules", () => {
     // No horizontal PADDING of its own — the inner button owns the text
     // inset (`px-3`), exactly as the rows below it do.
     expect(SIDEBAR_GROUP_BANNER_CN).not.toMatch(/\bpx-/);
-    // The rows themselves carry no horizontal margin either — asserted
-    // on the source so the two cannot drift apart again.
-    expect(AGENT_LIST).toMatch(/items-center rounded-md px-3 py-2/);
-    expect(USER_LIST).toMatch(/items-center rounded-md px-3 py-2/);
+    // The rows themselves carry no horizontal margin either. They render
+    // from the shared entity-row token (`lib/ui-styles.ts`), so the token —
+    // not a literal in either file — is what the band must line up with.
+    expect(sidebarRowCn).toContain("px-3 py-2");
+    expect(sidebarRowCn).not.toMatch(/mx-/);
+    expect(AGENT_LIST).toContain("sidebarRowCn");
+    expect(USER_LIST).toContain("sidebarRowCn");
   });
 
   it("shares its corner radius with the agent rows below it", () => {
@@ -85,8 +89,7 @@ describe("sidebar group banners are capsules", () => {
     // ever drifts from theirs, the banner reads as a chip of a different
     // kind again — the exact mismatch that made `rounded-full` wrong.
     const ROW_RADIUS = "rounded-md";
-    expect(AGENT_LIST).toContain(ROW_RADIUS);
-    expect(USER_LIST).toContain(ROW_RADIUS);
+    expect(sidebarRowCn).toContain(ROW_RADIUS);
   });
 
   it("the node band wears the shared band", () => {

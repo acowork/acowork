@@ -221,6 +221,11 @@ pub(crate) struct SessionCore {
     /// None in CLI mode.
     pub(crate) approval_handle: Option<ApprovalHandle>,
 
+    /// ADR-124 §5 / card S5: self_evolve write-attempt budget (2 per turn,
+    /// 10 per session). Per session by construction — the turn counter inside
+    /// is reset by `execute_tools_parallel` at the start of every round.
+    pub(crate) self_change_budget: std::sync::Arc<crate::security::self_change::SelfChangeBudget>,
+
     /// A generated title waiting to be persisted — a **one-shot mailbox**, not
     /// a mirror of the session's current title.
     ///
@@ -294,6 +299,9 @@ impl SessionCore {
             retry_wait_handle: Some(RetryWaitHandle::new()),
             current_work_dir,
             approval_handle: None,
+            self_change_budget: Arc::new(
+                crate::security::self_change::SelfChangeBudget::new(),
+            ),
             pending_title: Arc::new(RwLock::new(None)),
             title_task_in_flight: Arc::new(AtomicBool::new(false)),
         }

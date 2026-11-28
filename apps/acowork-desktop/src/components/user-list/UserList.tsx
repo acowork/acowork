@@ -43,7 +43,12 @@ import {
 } from "../../lib/auth-api";
 import type { DirectoryUser, UserAccount } from "../../lib/types";
 import { cn } from "../../lib/utils";
-import { listRowHover } from "../../lib/ui-styles";
+import {
+  listRowHover,
+  sidebarRowCn,
+  sidebarRowSelectedCn,
+  sidebarRowTitleCn,
+} from "../../lib/ui-styles";
 import { COUNT_BADGE_NEUTRAL_CN } from "../common/sidebarCountBadge";
 import { SIDEBAR_GROUP_BANNER_CN } from "../common/sidebarGroupBanner";
 import { UserAvatar } from "../common/UserAvatar";
@@ -498,10 +503,11 @@ function UserRow({
       data-testid={`user-row-${account.user_id}`}
       title={account.display_name}
       className={cn(
-        "relative flex items-center rounded-md px-3 py-2 transition-colors duration-150",
-        "gap-3",
+        // Same entity-row geometry as the agent rows beside it — one list
+        // language, pinned by `sidebarRowDensity.test.ts`.
+        sidebarRowCn,
         !isSelf && `cursor-pointer ${listRowHover}`,
-        active && "bg-accent-strong/90 text-white hover:bg-[var(--color-accent)]",
+        active && cn(sidebarRowSelectedCn, "hover:bg-[var(--color-accent)]"),
       )}
     >
       {/* Unread lives on the avatar's top-right corner, in red — the position
@@ -542,7 +548,7 @@ function UserRow({
               inherit `text-xs` from the pane container. */}
           <span
             className={cn(
-              "truncate font-medium text-xs",
+              sidebarRowTitleCn,
               active ? "text-white" : "text-text",
             )}
           >

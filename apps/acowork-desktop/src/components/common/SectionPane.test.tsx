@@ -109,16 +109,19 @@ describe("SectionPane", () => {
   });
 
   it("matches the pm row chrome so list capsules read as one system", () => {
-    // The row specs live in projectStore-land (pm's ProjectSidebar) and
-    // were hand-copied; doc is the deliberate exception (a tree, so it
-    // keeps denser py-1 rows). Pin the three shared traits so this
-    // section list cannot drift back to its own accent/10 wash.
+    // These section lists (extensions / harness / settings) have no avatar
+    // and no second line, so they keep the compact single-line row that pm's
+    // project list used to wear. pm and doc's library rows have since moved
+    // to the large-avatar two-line row shared with the bots list
+    // (`components/common/SidebarEntityRow`) — that is a different row shape
+    // by design, so what is pinned here is that these lists stay internally
+    // consistent: one height, the solid accent selection, one hairline.
     const { container } = renderPane("b");
     const rows = screen.getAllByRole("button");
     const selected = rows[1];
     const unselected = rows[0];
 
-    // 1. Height — py-2.5, same as pm's project row.
+    // 1. Height — py-2.5, one height for every row in this list.
     for (const row of [selected, unselected]) {
       expect(row.className).toContain("py-2.5");
     }

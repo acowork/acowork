@@ -399,6 +399,21 @@
      source of truth; `--ui-font-size` stays the knob that scales it. */
   --ui-text-size: calc(var(--ui-font-size, 0.875rem) * 0.857);
 
+  /* The meta line's step — 10px at the default base, i.e. `--text-10`'s px
+     value, but ABSOLUTE for the same reason `--ui-text-size` is.
+
+     Why it must exist: the `--text-*` tokens are `em` ratios, so they
+     resolve against the PARENT's size. A sidebar pane that declares
+     `text-xs` (12px) and then puts `text-10` inside it gets 0.714 × 12 =
+     8.6px, not 10px — and a `text-xs` name inside that same pane gets
+     0.857 × 12 = 10.3px, not 12px. That is exactly how the pm project list
+     and the doc library rows ended up with smaller names and smaller meta
+     lines than the bots list they are supposed to match, while every pane
+     looked "correct" on its own. Any row that must render identically in
+     differently-sized containers has to size itself from an absolute step;
+     `--ui-font-size` stays the knob that scales it. */
+  --ui-text-meta: calc(var(--ui-font-size, 0.875rem) * 0.714);
+
   /* Colors */
   --color-primary: hsl(222.2 47.4% 11.2%);
   --color-primary-foreground: hsl(210 40% 96.1%);

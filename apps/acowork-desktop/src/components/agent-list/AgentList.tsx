@@ -17,7 +17,13 @@ import { AgentAvatar } from "../common/AgentAvatar";
 import { Tooltip } from "../common/Tooltip";
 import { useTranslation } from "../../i18n/useTranslation";
 import { cn } from "../../lib/utils";
-import { listRowHover } from "../../lib/ui-styles";
+import {
+  SIDEBAR_ROW_META_MIN_HEIGHT,
+  listRowHover,
+  sidebarRowCn,
+  sidebarRowSelectedCn,
+  sidebarRowTitleCn,
+} from "../../lib/ui-styles";
 import { COUNT_BADGE_NEUTRAL_CN } from "../common/sidebarCountBadge";
 import { SIDEBAR_GROUP_BANNER_CN } from "../common/sidebarGroupBanner";
 import { Play, Square, Trash2, Info, Copy, Plus, Search, Package, Sparkles, Bug, ChevronRight, UserCog, Settings, Server, Monitor, MessagesSquare, Smartphone, Eye, EyeOff } from "lucide-react";
@@ -631,11 +637,15 @@ export function AgentList({ width }: AgentListProps) {
       <div
         key={id}
         className={cn(
-          "relative flex cursor-pointer items-center rounded-md px-3 py-2 transition-colors duration-150",
-          isCollapsed ? "gap-0" : "gap-3",
-          selectedAgentId === id
-            ? "bg-accent-strong/90 text-white"
-            : listRowHover,
+          // Geometry comes from the shared entity-row tokens
+          // (`lib/ui-styles.ts`): the bots list IS the reference row that pm's
+          // project rows and doc's library rows render through
+          // `SidebarEntityRow`. Collapsed keeps a zero gap so the avatar can
+          // centre in the rail.
+          sidebarRowCn,
+          "cursor-pointer",
+          isCollapsed && "gap-0",
+          selectedAgentId === id ? sidebarRowSelectedCn : listRowHover,
         )}
         onClick={() => selectAgent(id)}
         onDoubleClick={() => {
@@ -692,7 +702,7 @@ export function AgentList({ width }: AgentListProps) {
                     renders its row name at `text-xs`, and the agent name was
                     the lone 14px outlier, so the chat column read as a
                     different scale from the rest of the nav. */}
-                <span className={cn("truncate font-medium text-xs", selectedAgentId === id ? "text-white" : agent.alive ? "text-text " : "text-text-secondary ")}>{agent.name}</span>
+                <span className={cn(sidebarRowTitleCn, selectedAgentId === id ? "text-white" : agent.alive ? "text-text " : "text-text-secondary ")}>{agent.name}</span>
                 <span
                   title={busyAgentIds.has(id) && agent.alive ? t("agentList.dotBusy") : agent.alive ? t("agentList.dotOnline") : t("agentList.dotOffline")}
                   aria-label={busyAgentIds.has(id) && agent.alive ? t("agentList.dotBusy") : agent.alive ? t("agentList.dotOnline") : t("agentList.dotOffline")}
@@ -714,10 +724,8 @@ export function AgentList({ width }: AgentListProps) {
                 * title loads. The min-height stays a calc() so it keeps
                 * tracking --ui-font-size through the em-based token. */}
             <div
-              className="mt-0.5 flex items-center text-10"
-              style={{
-                minHeight: "calc(var(--ui-font-size, 0.875rem) * 0.85 * 1.5)",
-              }}
+              className="mt-0.5 flex items-center text-[length:var(--ui-text-meta)]"
+              style={{ minHeight: SIDEBAR_ROW_META_MIN_HEIGHT }}
             >
               {agent.alive ? (
                 accessDenied ? (
@@ -1008,7 +1016,7 @@ export function AgentList({ width }: AgentListProps) {
                         has no messages yet, so an empty meta line does not
                         make the row shorter than its neighbours. */}
                     <div
-                      className="mt-0.5 flex items-center text-10"
+                      className="mt-0.5 flex items-center text-[length:var(--ui-text-meta)]"
                       style={{
                         minHeight: "calc(var(--ui-font-size, 0.875rem) * 0.85 * 1.5)",
                       }}
