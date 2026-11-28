@@ -1422,6 +1422,8 @@
   },
   "skillsPanel": {
     "selectSkill": "기술 선택",
+    "originPackage": "패키지 내장",
+    "originInstance": "자체 설치",
     "title": "스킬",
     "skillsLabel_one": "{{count}}개 스킬",
     "skillsLabel_other": "{{count}}개 스킬",
@@ -1532,13 +1534,9 @@
       "running": "할 일 업데이트 중",
       "done": "할 일 업데이트됨"
     },
-    "mcp_install": {
-      "running": "MCP 설치 중",
-      "done": "MCP 설치됨"
-    },
-    "mcp_uninstall": {
-      "running": "MCP 제거 중",
-      "done": "MCP 제거됨"
+    "self_evolve": {
+      "running": "자기 진화 중",
+      "done": "자기 진화됨"
     },
     "rag_query": {
       "running": "지식 베이스 조회 중",

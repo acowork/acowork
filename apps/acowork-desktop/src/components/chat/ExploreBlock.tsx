@@ -135,14 +135,13 @@ function formatDuration(ms: number): string {
  *  - intent_send        : target → action
  *  - ask_user_question  : <question, truncated>
  *  - todo_write         : N items (M done)
- *  - mcp_install        : name (transport)
- *  - mcp_uninstall      : name
+ *  - self_evolve        : action + that action's own target (ADR-124)
  *  - codebase           : action [language] [file:Lline]
  *  - other (MCP/external): no special handling — falls through to first field
  *    (exception: the hosted memory MCP, ADR-101 — its two tools keep their
  *    cards via the explicit `mcp_memory__*` cases below)
  */
-function summarizeToolCall(
+export function summarizeToolCall(
   toolName: string,
   params: Record<string, unknown>,
   result?: ChatMessage,
@@ -256,13 +255,42 @@ function summarizeToolCall(
       }
       return "";
     }
-    case "mcp_install": {
-      const name = asString(params.name);
-      const transport = asString(params.transport) || "stdio";
-      return `${name} (${transport})`;
+    case "self_evolve": {
+      // ADR-124: one tool, six actions — the row names the action and the one
+      // fact that identifies it (a name, a query, or a spec's name), never the
+      // raw arguments. Writes and `find` alike; the label above already says
+      // whether the call is still running.
+      const action = asString(params.action);
+      const name = clipSummary(asString(params.name));
+      const specName = clipSummary(
+        asString((params.spec as { name?: unknown } | undefined)?.name),
+      );
+      switch (action) {
+        case "rename":
+          return name ? `Rename → ${name}` : "Rename";
+        case "find": {
+          const query = clipSummary(asString(params.query));
+          const kind = asString(params.kind);
+          const scope = kind === "mcp" ? " MCP" : kind === "skill" ? " skill" : "";
+          return query ? `Find${scope}: ${query}` : "Find";
+        }
+        case "install_mcp": {
+          const target = name || specName;
+          return target ? `Install MCP ${target}` : "Install MCP";
+        }
+        case "uninstall_mcp":
+          return name ? `Uninstall MCP ${name}` : "Uninstall MCP";
+        case "install_skill": {
+          const target = name || clipSummary(asString(params.path));
+          return target ? `Install skill ${target}` : "Install skill";
+        }
+        case "uninstall_skill":
+          return name ? `Uninstall skill ${name}` : "Uninstall skill";
+        default:
+          // An action this build does not know — show it rather than nothing.
+          return action;
+      }
     }
-    case "mcp_uninstall":
-      return asString(params.name);
     case "codebase": {
       const action = asString(params.action) || "?";
       const file = asString(params.file);

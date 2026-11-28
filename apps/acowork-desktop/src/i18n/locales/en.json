@@ -1074,6 +1074,8 @@
   },
   "skillsPanel": {
     "selectSkill": "Select skill",
+    "originPackage": "Bundled",
+    "originInstance": "Self-installed",
     "title": "Skills",
     "skillsLabel_one": "{{count}} Skill",
     "skillsLabel_other": "{{count}} Skills",
@@ -2094,13 +2096,9 @@
       "running": "Updating todos",
       "done": "Updated todos"
     },
-    "mcp_install": {
-      "running": "Installing MCP",
-      "done": "Installed MCP"
-    },
-    "mcp_uninstall": {
-      "running": "Uninstalling MCP",
-      "done": "Uninstalled MCP"
+    "self_evolve": {
+      "running": "Self-evolving",
+      "done": "Self-evolved"
     },
     "rag_query": {
       "running": "Querying RAG",

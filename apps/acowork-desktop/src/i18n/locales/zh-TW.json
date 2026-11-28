@@ -1412,6 +1412,8 @@
   },
   "skillsPanel": {
     "selectSkill": "選擇技能",
+    "originPackage": "包內",
+    "originInstance": "自裝",
     "title": "技能",
     "skillsLabel_one": "{{count}} 個技能",
     "skillsLabel_other": "{{count}} 個技能",
@@ -1522,13 +1524,9 @@
       "running": "更新待辦",
       "done": "已更新待辦"
     },
-    "mcp_install": {
-      "running": "安裝MCP",
-      "done": "已安裝MCP"
-    },
-    "mcp_uninstall": {
-      "running": "解除安裝MCP",
-      "done": "已解除安裝MCP"
+    "self_evolve": {
+      "running": "自我迭代中",
+      "done": "已自我迭代"
     },
     "rag_query": {
       "running": "檢索知識庫",

@@ -1421,6 +1421,8 @@
   },
   "skillsPanel": {
     "selectSkill": "スキルを選択",
+    "originPackage": "パッケージ内",
+    "originInstance": "自己インストール",
     "title": "スキル",
     "skillsLabel_one": "{{count}} スキル",
     "skillsLabel_other": "{{count}} スキル",
@@ -1531,13 +1533,9 @@
       "running": "TODO 更新中",
       "done": "TODO 更新済み"
     },
-    "mcp_install": {
-      "running": "MCP インストール中",
-      "done": "MCP インストール済み"
-    },
-    "mcp_uninstall": {
-      "running": "MCP アンインストール中",
-      "done": "MCP アンインストール済み"
+    "self_evolve": {
+      "running": "自己進化中",
+      "done": "自己進化済み"
     },
     "rag_query": {
       "running": "知識庫検索中",

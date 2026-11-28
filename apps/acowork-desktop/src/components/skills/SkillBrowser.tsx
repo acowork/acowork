@@ -2,6 +2,7 @@ import { useState, useEffect, useMemo, useRef, useCallback } from "react";
 import { useSkillStore } from "../../stores/skillStore";
 import { useAgentStore } from "../../stores/agentStore";
 import { SkillDetail } from "./SkillDetail";
+import { SkillOriginBadge } from "./SkillOriginBadge";
 import { RefreshCw, Wrench, FolderPlus, X, Loader2 } from "lucide-react";
 import { useToast } from "../common/ToastProvider";
 import { cn } from "../../lib/utils";
@@ -209,8 +210,11 @@ export function SkillBrowser() {
                           : "hover:bg-[var(--color-accent)]/10 dark:hover:bg-[var(--color-accent)]/15",
                       )}
                     >
-                      <span className="text-sm font-medium text-text ">
-                        {skill.name}
+                      <span className="flex min-w-0 items-center gap-1.5">
+                        <span className="truncate text-sm font-medium text-text ">
+                          {skill.name}
+                        </span>
+                        <SkillOriginBadge origin={skill.origin} />
                       </span>
                       <p className="text-xs text-text-tertiary ">
                         {skill.description}
