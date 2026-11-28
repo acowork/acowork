@@ -654,18 +654,17 @@ pub(crate) async fn phase_a_init_agent(config: &RuntimeConfig) -> Result<AgentBo
     // ── Step 3.5: Load skill registry ───────────────────────────────
     // Kept alive on the boot context (not discarded) so Phase B injects it
     // into AgentCore — the runtime resolves per-turn chat `command` (skill
-    // name) against it, and skills are the agent's own package content, not
-    // something the frontend should supply.
-    let skills_dir = loaded.package_dir.join("skills");
+    // name) against it, and skills are the agent's own content, not something
+    // the frontend should supply.
+    //
+    // ADR-124 D5: both layers, instance last. The execution registry carries
+    // no origin bookkeeping, so the merge is unwrapped here; the degradation
+    // policy (warn + no skills) belongs to `SkillLayers`, same as every other
+    // reader.
     let skill_registry = Arc::new(
-        crate::skills::parser::SkillRegistry::load_from_dir(&skills_dir).unwrap_or_else(|e| {
-            tracing::warn!(
-                skills_dir = %skills_dir.display(),
-                error = %e,
-                "Failed to load skills registry, proceeding without skills"
-            );
-            crate::skills::parser::SkillRegistry::new()
-        }),
+        crate::skills::SkillLayers::new(&loaded.package_dir, &config.work_dir)
+            .load_or_default()
+            .into_registry(),
     );
 
     // ── Step 3: Initialize LLM Provider ─────────────────────────────
@@ -961,11 +960,11 @@ pub(crate) async fn phase_a_init_agent(config: &RuntimeConfig) -> Result<AgentBo
         Some(mcp_notifier.clone()),
         config.work_dir.clone(),
         intent_send_config,
-        // ADR-094: `load_skill` needs the package dir to read
-        // `<package_dir>/skills/<name>/SKILL.md`. `loaded.package_dir`
-        // is the resolved `.bot` package root — distinct from the
-        // session `work_dir` (which holds runtime state, not the
-        // agent's read-only package files).
+        // ADR-094 + ADR-124 D5: `load_skill` needs both skill roots —
+        // `loaded.package_dir` (the resolved `.bot` package, read-only) and
+        // `agent_home`, which above is `config.work_dir`: the same value this
+        // function hands `SkillLayers` for the boot registry, so the tool, the
+        // HTTP routes and the Progressive summary all resolve one skill set.
         loaded.package_dir.clone(),
     ) {
         registry.register(tool);
@@ -1165,7 +1164,10 @@ pub(crate) async fn phase_a_init_agent(config: &RuntimeConfig) -> Result<AgentBo
         skill_mode = ?skill_mode,
         "Skill mode resolved from the persisted agent_tools.json"
     );
-    let prompt_parts = build_system_prompt_with_mode(&loaded.package_dir, skill_mode)?;
+    let prompt_parts = build_system_prompt_with_mode(
+        &crate::skills::SkillLayers::new(&loaded.package_dir, &config.work_dir),
+        skill_mode,
+    )?;
     tracing::debug!(
         base_len = prompt_parts.base.len(),
         has_skills = prompt_parts.skills_summary.is_some(),

@@ -12,19 +12,24 @@
 //!
 //! ## Implementation reuse
 //!
-//! The tool shares the parser with the public `GET /agents/{id}/skills/{name}`
+//! The tool shares the reader with the public `GET /agents/{id}/skills/{name}`
 //! HTTP endpoint (see [`crate::http::skills`]). Both call
-//! `SkillRegistry::load_from_dir()` on every invocation so a newly
-//! imported or hand-edited SKILL.md shows up without a Runtime restart.
-//! The single parser is the ADR-009 §V-A invariant: only the Runtime
-//! reads `{package_dir}/skills/`, no Gateway-side second copy.
+//! [`crate::skills::load_merged`] on every invocation so a newly imported,
+//! hand-edited or self-installed SKILL.md shows up without a Runtime restart.
+//! The single parser is the ADR-009 §V-A invariant: only the Runtime reads
+//! skill directories, no Gateway-side second copy.
+//!
+//! ADR-124 D5: skills live in two layers — `{package_dir}/skills` (shipped,
+//! replaced on upgrade) and `{work_dir}/skills` (the instance's own writable
+//! layer). Both are read, instance layer first, so a skill the agent installed
+//! itself is loadable by name exactly like a shipped one.
 //!
 //! ## No HTTP hop
 //!
 //! Although the user-visible `GET /agents/{id}/skills/{name}` is the
 //! canonical external surface, the LLM-invoked `load_skill` tool
-//! calls `SkillRegistry::load_from_dir()` directly inside the Runtime
-//! process. The two paths share the same parser (single source of
+//! calls the merged reader directly inside the Runtime
+//! process. The two paths share the same reader (single source of
 //! truth) but skip the HTTP overhead — no need to serialize into
 //! `SkillDetailResponse` and deserialize out again for an in-process
 //! call.
@@ -41,7 +46,7 @@ use acowork_core::tools::traits::{Tool, ToolResult, ToolSpec};
 use async_trait::async_trait;
 use serde_json::Value;
 
-use crate::skills::parser::SkillRegistry;
+use crate::skills::{MergedSkillRegistry, SkillLayers};
 
 /// Canonical tool name. Single source of truth: the spec below, the
 /// `name` stamped on the resulting Tool message in history, and the
@@ -56,21 +61,26 @@ pub const TOOL_NAME: &str = "load_skill";
 /// Loads the full Markdown body of a single skill by name, on LLM
 /// demand. See module-level docs for the ADR-094 rationale.
 pub struct LoadSkillTool {
-    /// Agent's `.bot` package directory (where `skills/<name>/SKILL.md`
-    /// lives). Distinct from the session `work_dir` — package files are
-    /// read-only, runtime state is not.
-    package_dir: PathBuf,
+    /// Both skill roots — the `.bot` package (shipped, read-only) and the
+    /// instance's own work dir (ADR-124 D5: writable, preserved across a
+    /// package upgrade). Held as one value so this tool cannot resolve half
+    /// the model; resolving the package root alone would make every
+    /// self-installed skill unloadable by name.
+    layers: SkillLayers,
 }
 
 impl LoadSkillTool {
-    /// Construct a `LoadSkillTool` for a given agent package.
+    /// Construct a `LoadSkillTool` for a given agent instance.
     ///
-    /// `package_dir` is the directory the manifest was loaded from; the
-    /// tool reads `{package_dir}/skills/` lazily on every invocation so
-    /// freshly-edited SKILL.md files are picked up immediately (the
+    /// `package_dir` is the directory the manifest was loaded from and
+    /// `work_dir` is the same instance's Runtime work dir; the tool reads both
+    /// skill layers lazily on every invocation so freshly-edited or
+    /// freshly-installed SKILL.md files are picked up immediately (the
     /// pre-existing `http::skills::load_registry()` contract).
-    pub fn new(package_dir: PathBuf) -> Self {
-        Self { package_dir }
+    pub fn new(package_dir: PathBuf, work_dir: PathBuf) -> Self {
+        Self {
+            layers: SkillLayers::new(package_dir, work_dir),
+        }
     }
 
     pub fn spec_value() -> ToolSpec {
@@ -100,22 +110,12 @@ impl LoadSkillTool {
         }
     }
 
-    /// Build a `SkillRegistry` from disk. Mirrors the existing helper
-    /// in `http::skills::load_registry` (single parser — see ADR-009 §V-A);
-    /// we re-implement the two lines inline here because (a) the HTTP
-    /// helper takes a `&HttpState` which is not relevant to a builtin
-    /// tool, and (b) the shared behaviour is small enough that an
-    /// additional indirection would obscure more than it deduplicates.
-    fn load_registry(&self) -> SkillRegistry {
-        let skills_dir = self.package_dir.join("skills");
-        SkillRegistry::load_from_dir(&skills_dir).unwrap_or_else(|e| {
-            tracing::warn!(
-                dir = %skills_dir.display(),
-                error = %e,
-                "load_skill: failed to load skill registry"
-            );
-            SkillRegistry::new()
-        })
+    /// Build the merged two-layer registry from disk (single reader — see
+    /// ADR-009 §V-A, ADR-124 D5). The read and its degradation policy are
+    /// [`SkillLayers`]'s, shared verbatim with the HTTP routes, so the tool and
+    /// `GET /agents/{id}/skills` cannot disagree about which skills exist.
+    fn load_registry(&self) -> MergedSkillRegistry {
+        self.layers.load_or_default()
     }
 }
 
@@ -130,9 +130,9 @@ impl Tool for LoadSkillTool {
         params: Value,
         _work_dir: Option<&str>,
     ) -> acowork_core::error::Result<ToolResult> {
-        // skills are in the package dir, not the workspace — _work_dir
-        // is intentionally ignored (the file_read/mcp_install split is
-        // workspace-vs-agent-home; skills are package-level).
+        // The session work dir in `_work_dir` is not the skill root: the
+        // instance layer is the agent's own `work_dir` (constructor arg), a
+        // different value; sessions may run in sub-workspaces.
         let name = match params.get("name").and_then(|v| v.as_str()) {
             Some(s) if !s.trim().is_empty() => s.trim().to_string(),
             _ => {
@@ -147,8 +147,8 @@ impl Tool for LoadSkillTool {
         };
 
         let registry = self.load_registry();
-        let skill = match registry.get(&name) {
-            Some(s) => s,
+        let (skill, origin) = match registry.resolve(&name) {
+            Some(found) => found,
             None => {
                 return Ok(ToolResult {
                     content_parts: None,
@@ -174,6 +174,11 @@ impl Tool for LoadSkillTool {
             "author": skill.author,
             "triggers": skill.triggers,
             "tool_deps": skill.tool_deps,
+            // ADR-124 D5: which layer this skill resolved from. The agent
+            // needs it to answer "can I change/uninstall this?" — `package`
+            // means shipped (override it, do not delete), `instance` means its
+            // own writable layer.
+            "origin": origin,
             "instructions": skill.instructions,
         });
 
@@ -232,7 +237,7 @@ mod tests {
         std::fs::create_dir_all(&tmp).unwrap();
         write_skill(&tmp, "greet", "Say hello warmly. Use 2-3 sentences.");
 
-        let tool = LoadSkillTool::new(tmp.clone());
+        let tool = LoadSkillTool::new(tmp.clone(), tmp.join("workspace"));
         let result = tool
             .execute(
                 serde_json::json!({ "name": "greet" }),
@@ -251,9 +256,59 @@ mod tests {
         let _ = std::fs::remove_dir_all(&tmp);
     }
 
+    /// ADR-124 D5: a skill the agent installed into its own layer
+    /// (`{work_dir}/skills`) is loadable by name, and the payload says so —
+    /// the agent needs the origin to know whether it may overwrite/uninstall
+    /// it or only override a shipped one.
+    #[tokio::test]
+    async fn load_skill_reads_the_instance_layer() {
+        let tmp =
+            std::env::temp_dir().join(format!("acowork-load-skill-inst-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&tmp);
+        std::fs::create_dir_all(&tmp).unwrap();
+        // Package layer: a shipped skill.
+        write_skill(&tmp, "shipped", "Shipped instructions.");
+        // Instance layer: the same name (override) plus a self-installed one.
+        write_skill(
+            &tmp.join("workspace"),
+            "shipped",
+            "Self-iterated instructions.",
+        );
+        write_skill(&tmp.join("workspace"), "self-made", "Own instructions.");
+
+        let tool = LoadSkillTool::new(tmp.clone(), tmp.join("workspace"));
+
+        let result = tool
+            .execute(serde_json::json!({ "name": "self-made" }), None)
+            .await
+            .expect("execute ok");
+        assert!(result.ok, "instance-layer skill must load: {:?}", result.error);
+        assert!(result.content.contains("Own instructions."));
+        assert!(
+            result.content.contains("\"origin\": \"instance\""),
+            "payload must report the layer, got: {}",
+            result.content
+        );
+
+        let result = tool
+            .execute(serde_json::json!({ "name": "shipped" }), None)
+            .await
+            .expect("execute ok");
+        assert!(
+            result.content.contains("Self-iterated instructions."),
+            "the instance layer must win on a name collision, got: {}",
+            result.content
+        );
+
+        let _ = std::fs::remove_dir_all(&tmp);
+    }
+
     #[tokio::test]
     async fn load_skill_missing_name_param() {
-        let tool = LoadSkillTool::new(PathBuf::from("/nonexistent"));
+        let tool = LoadSkillTool::new(
+            PathBuf::from("/nonexistent"),
+            PathBuf::from("/nonexistent-workspace"),
+        );
         let result = tool
             .execute(serde_json::json!({}), None)
             .await
@@ -269,7 +324,7 @@ mod tests {
         std::fs::create_dir_all(&tmp).unwrap();
         // No skills/ subdir — registry is empty.
 
-        let tool = LoadSkillTool::new(tmp.clone());
+        let tool = LoadSkillTool::new(tmp.clone(), tmp.join("workspace"));
         let result = tool
             .execute(
                 serde_json::json!({ "name": "ghost" }),

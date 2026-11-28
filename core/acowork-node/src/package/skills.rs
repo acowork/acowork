@@ -2,10 +2,12 @@
 //! `http/skills_api.rs` file operations).
 //!
 //! Contains the node-local file operations for skills: import a skill
-//! ZIP into an installed agent's `skills/` directory, parse SKILL.md
-//! frontmatter, and enumerate skills on disk. The HTTP handlers stay in
-//! the Gateway and drive these via the node control plane
-//! (`skills_import` command) / Runtime HTTP (list).
+//! ZIP into an installed agent's **instance layer**
+//! (`{install_path}/workspace/skills`, ADR-124 D5 — see
+//! [`agent_skills_dir`]), parse SKILL.md frontmatter, and enumerate
+//! skills on disk. The HTTP handlers stay in the Gateway and drive these
+//! via the node control plane (`skills_import` command) / Runtime HTTP
+//! (list).
 
 use std::collections::HashMap;
 use std::io::Read;
@@ -98,16 +100,36 @@ pub fn load_skills_from_dir(skills_dir: &Path) -> HashMap<String, ParsedSkill> {
     skills
 }
 
-/// Resolve the skills directory for an installed agent's install path.
+/// Resolve the **instance layer** skills directory of an installed agent.
+///
+/// `{install_path}/workspace/skills` — NOT `{install_path}/skills`. The
+/// distinction is the whole reason this function exists (ADR-124 D5):
+///
+/// - `{install_path}/skills` is *package content*. An upgrade replaces it
+///   wholesale (see [`crate::package::upgrade`]), so anything written there is
+///   silently gone at the next upgrade, and it is signed material besides.
+/// - `{install_path}/workspace/skills` is *instance data*. It is the one
+///   directory an upgrade preserves, and it travels with the instance when it
+///   is cloned.
+///
+/// This is the single landing-point definition: `POST /skills/import`
+/// (Gateway) → `skills_import` (Node control plane) → `install_skill_package`
+/// all resolve the target through here, so a skill a user imports survives a
+/// package upgrade. The Runtime resolves the same directory from its
+/// `--work-dir` as `{work_dir}/skills` when it merges the two layers
+/// (`acowork_runtime::skills::load_merged`).
 pub fn agent_skills_dir(install_path: &str) -> PathBuf {
-    PathBuf::from(install_path).join("skills")
+    acowork_core::workspace::workspace_dir(install_path)
+        .join(acowork_core::workspace::SKILLS_DIR)
 }
 
-/// Extract a skill ZIP package to the agent's skills directory.
+/// Extract a skill ZIP package into a skills directory.
 ///
+/// `skills_dir` is the caller's choice of layer; the zip-import path passes
+/// [`agent_skills_dir`] (the instance layer, which survives an upgrade).
 /// Validates the ZIP contains a SKILL.md at its root (or in a single
 /// top-level directory), parses the frontmatter to get the skill name,
-/// then extracts all files to `{install_path}/skills/{skill_name}/`.
+/// then extracts all files to `{skills_dir}/{skill_name}/`.
 ///
 /// Security: uses `enclosed_name()` to prevent Zip Slip path traversal.
 pub fn install_skill_package(package_path: &Path, skills_dir: &Path) -> Result<String> {
@@ -315,8 +337,18 @@ tool_deps:
 
     #[test]
     fn test_agent_skills_dir() {
+        // The instance layer, not the replaceable package layer: a skill
+        // imported by a user must survive a package upgrade (ADR-124 D5).
         let dir = agent_skills_dir("/tmp/weather-agent-1.0.0");
-        assert_eq!(dir, PathBuf::from("/tmp/weather-agent-1.0.0/skills"));
+        assert_eq!(
+            dir,
+            PathBuf::from("/tmp/weather-agent-1.0.0/workspace/skills")
+        );
+        assert_ne!(
+            dir,
+            PathBuf::from("/tmp/weather-agent-1.0.0/skills"),
+            "writing imports into the package directory loses them at the next upgrade"
+        );
     }
 
     #[test]

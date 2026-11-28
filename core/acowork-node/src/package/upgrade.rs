@@ -285,6 +285,245 @@ mod tests {
         let _ = std::fs::remove_dir_all(&temp_dir);
     }
 
+    /// Build a package zip that ships one skill with a recognisable body, so a
+    /// test can tell the shipped revision from the instance-layer copy.
+    fn create_test_zip_with_shipped_skill(
+        dir: &Path,
+        agent_id: &str,
+        version: &str,
+        skill: &str,
+        body: &str,
+    ) -> PathBuf {
+        let zip_path = dir.join(format!(
+            "{}-{}-skill.zip",
+            agent_id.replace('.', "-"),
+            version
+        ));
+        let zip_file = std::fs::File::create(&zip_path).unwrap();
+        let mut zip = zip::ZipWriter::new(zip_file);
+        let options = zip::write::SimpleFileOptions::default();
+
+        let manifest = format!(
+            r#"
+            agent_id = "{agent_id}"
+            version = "{version}"
+            name = "Test Agent"
+            description = "Test"
+            author = "test"
+            runtime_version = "0.1.0"
+            [llm]
+            provider = "openai"
+            model = "gpt-4"
+        "#
+        );
+        zip.start_file("manifest.toml", options).unwrap();
+        zip.write_all(manifest.as_bytes()).unwrap();
+        zip.start_file(format!("skills/{skill}/SKILL.md"), options)
+            .unwrap();
+        zip.write_all(
+            format!("---\nname: {skill}\ndescription: shipped\n---\n\n{body}\n").as_bytes(),
+        )
+        .unwrap();
+        zip.finish().unwrap();
+        zip_path
+    }
+
+    /// A packaged skill keeps following the package: the upgrade delivers the
+    /// new shipped revision, and the instance layer — an override of the *same
+    /// name* — is neither touched nor merged into the package copy.
+    #[test]
+    fn upgrade_updates_the_packaged_skill_without_touching_the_instance_override() {
+        use crate::package::skills::{agent_skills_dir, install_skill_package};
+
+        let temp_dir = std::env::temp_dir().join(format!(
+            "acowork-test-upgrade-both-layers-{}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&temp_dir);
+        std::fs::create_dir_all(&temp_dir).unwrap();
+        let install_dir = temp_dir.join("installed");
+
+        let v1 = create_test_zip_with_shipped_skill(
+            &temp_dir,
+            "com.test.weather",
+            "1.0.0",
+            "shared-skill",
+            "SHIPPED-V1",
+        );
+        let mut state = NodeState::new(16);
+        // Test-unique instance id — see the note in
+        // `upgrade_keeps_imported_instance_skill`.
+        let instance_id = "inst-weather-both-layers";
+        let installed = install_package(&v1, &install_dir, &mut state, true, instance_id)
+            .expect("install should succeed");
+
+        // The agent overrides that same skill in its own layer.
+        let skills_dir = agent_skills_dir(&installed.install_path);
+        install_skill_package(
+            &create_skill_zip(&temp_dir, "shared-skill"),
+            &skills_dir,
+        )
+        .expect("skill import should succeed");
+
+        let v2 = create_test_zip_with_shipped_skill(
+            &temp_dir,
+            "com.test.weather",
+            "2.0.0",
+            "shared-skill",
+            "SHIPPED-V2",
+        );
+        upgrade_package(
+            instance_id,
+            "com.test.weather",
+            &v2,
+            &install_dir,
+            &mut state,
+            true,
+        )
+        .expect("upgrade should succeed");
+
+        let upgraded = state
+            .installed_agents
+            .get(instance_id)
+            .expect("instance is installed after the upgrade")
+            .clone();
+        let upgraded_dir = PathBuf::from(&upgraded.install_path);
+
+        // Package layer: the new shipped revision landed.
+        let packaged = std::fs::read_to_string(
+            upgraded_dir.join("skills").join("shared-skill").join("SKILL.md"),
+        )
+        .expect("the package layer still ships the skill");
+        assert!(
+            packaged.contains("SHIPPED-V2") && !packaged.contains("SHIPPED-V1"),
+            "a packaged skill must follow the package across an upgrade, got: {packaged}"
+        );
+
+        // Instance layer: untouched — the override is read-time precedence, not
+        // a copy, so nothing about the merge needs to migrate.
+        let instance_copy = std::fs::read_to_string(
+            agent_skills_dir(&upgraded.install_path)
+                .join("shared-skill")
+                .join("SKILL.md"),
+        )
+        .expect("the instance override survives the upgrade");
+        assert!(
+            !instance_copy.contains("SHIPPED-V2"),
+            "the upgrade must not overwrite the instance layer, got: {instance_copy}"
+        );
+
+        let _ = std::fs::remove_dir_all(&temp_dir);
+    }
+
+    /// Build a one-skill zip the way a user's `POST /skills/import` body looks:
+    /// `SKILL.md` at the archive root plus one asset file.
+    fn create_skill_zip(dir: &Path, name: &str) -> PathBuf {
+        let zip_path = dir.join(format!("{name}.zip"));
+        let zip_file = std::fs::File::create(&zip_path).unwrap();
+        let mut zip = zip::ZipWriter::new(zip_file);
+        let options = zip::write::SimpleFileOptions::default();
+
+        zip.start_file("SKILL.md", options).unwrap();
+        zip.write_all(
+            format!(
+                "---\nname: {name}\ndescription: imported by the user\nauthor: agent\n---\n\nStep one.\n"
+            )
+            .as_bytes(),
+        )
+        .unwrap();
+        zip.start_file("assets/note.md", options).unwrap();
+        zip.write_all(b"asset").unwrap();
+        zip.finish().unwrap();
+        zip_path
+    }
+
+    /// ADR-124 D5 — the regression this whole slice exists for: a skill
+    /// imported through the zip-import path must still be there after a
+    /// package upgrade.
+    ///
+    /// Reproduces the real chain: Gateway `POST /skills/import` → Node
+    /// `skills_import` → [`install_skill_package`] with the directory from
+    /// [`agent_skills_dir`], i.e. the instance layer. Before the landing-point
+    /// change that directory was `{install_path}/skills` — package content —
+    /// which the upgrade branch below deletes wholesale.
+    #[test]
+    fn upgrade_keeps_imported_instance_skill() {
+        use crate::package::skills::{agent_skills_dir, install_skill_package, load_skills_from_dir};
+
+        let temp_dir = std::env::temp_dir().join(format!(
+            "acowork-test-upgrade-skill-{}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&temp_dir);
+        std::fs::create_dir_all(&temp_dir).unwrap();
+        let install_dir = temp_dir.join("installed");
+
+        // 1. Install the shipped package (v1).
+        let v1_zip = create_test_zip(&temp_dir, "com.test.weather", "1.0.0");
+        let mut state = NodeState::new(16);
+        // A test-unique instance id: `upgrade_package` stages the preserved
+        // workspace in `temp_dir()/acowork-upgrade-{instance_id}`, so parallel
+        // tests sharing an id would race on that directory.
+        let instance_id = "inst-weather-skill-import";
+        let installed = install_package(&v1_zip, &install_dir, &mut state, true, instance_id)
+            .expect("install should succeed");
+        let instance_dir = PathBuf::from(&installed.install_path);
+        assert_eq!(instance_dir, install_dir.join("com.test.weather").join(instance_id));
+
+        // 2. Import a skill exactly where the node control plane puts it
+        //    (`agent_skills_dir` is the single landing-point definition).
+        let skills_dir = agent_skills_dir(&installed.install_path);
+        let skill_name = install_skill_package(&create_skill_zip(&temp_dir, "imported-skill"), &skills_dir)
+            .expect("skill import should succeed");
+        assert_eq!(skill_name, "imported-skill");
+        assert!(load_skills_from_dir(&skills_dir).contains_key("imported-skill"));
+
+        // 3. Upgrade to v2 — package content is replaced, instance data kept.
+        let v2_zip = create_test_zip(&temp_dir, "com.test.weather", "2.0.0");
+        upgrade_package(
+            instance_id,
+            "com.test.weather",
+            &v2_zip,
+            &install_dir,
+            &mut state,
+            true,
+        )
+        .expect("upgrade should succeed");
+
+        // 4. The imported skill is still there, read back through the same
+        //    landing-point definition the import used.
+        let upgraded = state
+            .installed_agents
+            .get(instance_id)
+            .expect("instance is installed after the upgrade")
+            .clone();
+        let upgraded_dir = PathBuf::from(&upgraded.install_path);
+        let upgraded_skills_dir = agent_skills_dir(&upgraded.install_path);
+        let skills = load_skills_from_dir(&upgraded_skills_dir);
+        assert!(
+            skills.contains_key("imported-skill"),
+            "a user-imported skill must survive a package upgrade (looked in {})",
+            upgraded_skills_dir.display()
+        );
+        assert!(
+            upgraded_skills_dir
+                .join("imported-skill")
+                .join("assets")
+                .join("note.md")
+                .exists(),
+            "the skill's whole directory, not just SKILL.md, must survive"
+        );
+
+        // 5. And it did not land in the package layer, where the upgrade
+        //    would have deleted it.
+        assert!(
+            !upgraded_dir.join("skills").join("imported-skill").exists(),
+            "imports must never be written into the package's read-only skills/"
+        );
+
+        let _ = std::fs::remove_dir_all(&temp_dir);
+    }
+
     #[test]
     fn test_upgrade_not_installed() {
         let mut state = NodeState::new(16);

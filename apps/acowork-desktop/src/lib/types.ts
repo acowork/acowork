@@ -1499,6 +1499,13 @@ export interface ConsolidationStatusResponse {
 
 // ── Skill types ───────────────────────────────────────────────────────
 
+/**
+ * Which layer a skill resolved from (ADR-124 D5): `package` = shipped in the
+ * `.bot` (read-only, replaced on upgrade), `instance` = installed by the agent
+ * into its own writable layer (survives an upgrade, uninstallable).
+ */
+export type SkillOrigin = 'package' | 'instance';
+
 /** A single skill entry in the list response */
 export interface SkillListEntry {
   name: string;
@@ -1507,6 +1514,8 @@ export interface SkillListEntry {
   author: string | null;
   triggers: string[];
   tool_deps: string[];
+  /** Optional for older runtimes that predate the two-layer merge. */
+  origin?: SkillOrigin;
 }
 
 /** Paginated list of skills */
@@ -1526,6 +1535,8 @@ export interface SkillDetailResponse {
   triggers: string[];
   tool_deps: string[];
   instructions: string;
+  /** Same value as the list entry for this skill (one merged read). */
+  origin?: SkillOrigin;
 }
 
 /** Skill execution history */

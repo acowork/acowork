@@ -418,6 +418,48 @@ Body.
         let _ = std::fs::remove_dir_all(&temp_dir);
     }
 
+    /// ADR-124 D5: the instance layer is unsigned, agent-authored content — it
+    /// must NOT be able to satisfy a package's `capabilities.*.skills`
+    /// declaration. The gate validates the package's own `skills/` directory,
+    /// so a skill sitting in the instance's writable layer leaves the declared
+    /// capability broken and the install is refused.
+    #[test]
+    fn test_instance_layer_skill_does_not_satisfy_a_package_capability() {
+        let temp_dir = std::env::temp_dir()
+            .join(format!("acowork-test-install-graph-inst-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&temp_dir);
+        std::fs::create_dir_all(&temp_dir).unwrap();
+
+        // The instance already holds an instance-layer skill of that name —
+        // e.g. left behind by a previous install of the same instance id.
+        let instance_skills = acowork_core::workspace::workspace_dir(
+            temp_dir.join("installed").join("com.test.graph.inst").join("inst-graph-inst"),
+        )
+        .join(acowork_core::workspace::SKILLS_DIR)
+        .join("declared-skill");
+        std::fs::create_dir_all(&instance_skills).unwrap();
+        std::fs::write(
+            instance_skills.join("SKILL.md"),
+            "---\nname: declared-skill\ndescription: instance only\n---\n\nBody.\n",
+        )
+        .unwrap();
+
+        // The package declares that capability but ships no skills/.
+        let manifest_toml = graph_manifest("com.test.graph.inst", "declared-skill");
+        let zip_path = create_test_zip_with_skills(&temp_dir, &manifest_toml, &[]);
+        let install_dir = temp_dir.join("installed");
+        let mut state = NodeState::new(16);
+
+        let result = install_package(&zip_path, &install_dir, &mut state, true, "inst-graph-inst");
+        let err = result.expect_err("the instance layer must not satisfy a package capability");
+        assert!(
+            err.to_string().contains("declared-skill"),
+            "message was: {err}"
+        );
+
+        let _ = std::fs::remove_dir_all(&temp_dir);
+    }
+
     #[test]
     fn test_install_accepts_capability_referencing_shipped_skill() {
         let temp_dir = std::env::temp_dir()
