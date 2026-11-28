@@ -195,11 +195,9 @@ impl AgentLoop {
                     // call needs a human. Shell risk assessment is unchanged;
                     // every `self_evolve` write asks unconditionally and
                     // `find` never does.
-                    let params: serde_json::Value = serde_json::from_str(&tc.function.arguments)
-                        .unwrap_or(serde_json::Value::Null);
                     if let Some(mut req) = approval_policy(
                         &tc.function.name,
-                        &params,
+                        &tc.function.arguments,
                         &shell_threshold,
                         &shell_risk_rules,
                     ) {
@@ -975,6 +973,17 @@ fn is_shell_tool(name: &str) -> bool {
     matches!(name, "bash" | "powershell" | "pwsh" | "shell")
 }
 
+/// Whether a tool may not run on an execution path that skips the gate.
+///
+/// `execute_tool_by_name` runs a tool directly, with no human to ask, so it
+/// refuses whatever [`approval_policy`] would gate — otherwise the invariant
+/// "a gated tool never runs unasked" would hold for the LLM path only.
+pub(crate) fn refuses_without_gate(name: &str, params: &serde_json::Value) -> bool {
+    is_shell_tool(name)
+        || (name == crate::security::self_change::SELF_EVOLVE_TOOL
+            && crate::security::self_change::needs_approval(params))
+}
+
 /// Decide whether one tool call needs a human before it runs.
 ///
 /// Three branches, in this order:
@@ -988,22 +997,25 @@ fn is_shell_tool(name: &str) -> bool {
 /// `tool_call_id` is stamped by the caller: the policy has no call identity.
 fn approval_policy(
     name: &str,
-    params: &serde_json::Value,
+    params_json: &str,
     threshold: &ShellApprovalThreshold,
     rules: &crate::security::shell_risk::ShellRiskRules,
 ) -> Option<ApprovalRequest> {
     // ── self_evolve: unconditional ───────────────────────────────────────
     if name == crate::security::self_change::SELF_EVOLVE_TOOL {
-        // `find` is the only read action. Anything else asks — including an
-        // unknown or missing action that the tool will reject anyway — so a
-        // write action added later cannot ship without a gate.
-        let action = params.get("action").and_then(|v| v.as_str()).unwrap_or("");
-        if action == "find" {
+        let params: serde_json::Value =
+            serde_json::from_str(params_json).unwrap_or(serde_json::Value::Null);
+        if !crate::security::self_change::needs_approval(&params) {
             return None;
         }
+        let action = params
+            .get("action")
+            .and_then(|v| v.as_str())
+            .unwrap_or_default()
+            .to_string();
         return Some(ApprovalRequest {
             tool_name: name.to_string(),
-            action: action.to_string(),
+            action: action.clone(),
             // High, not a computed risk: the operation persists a change to
             // this agent's own identity/config.
             risk_level: ShellRisk::High,
@@ -1018,6 +1030,13 @@ fn approval_policy(
     if !is_shell_tool(name) {
         return None;
     }
+    let params: serde_json::Value = match serde_json::from_str(params_json) {
+        Ok(p) => p,
+        Err(e) => {
+            tracing::warn!("approval_policy: failed to parse shell params: {}", e);
+            return None; // Let the tool report the parse error.
+        }
+    };
     let command = params
         .get("command")
         .and_then(|v| v.as_str())
@@ -1768,7 +1787,7 @@ mod tests {
     ) -> Option<ApprovalRequest> {
         approval_policy(
             name,
-            &params,
+            &params.to_string(),
             threshold,
             &crate::security::shell_risk::ShellRiskRules::default(),
         )
@@ -1788,6 +1807,12 @@ mod tests {
     }
 
     fn test_agent_loop() -> (AgentLoop, tokio::sync::mpsc::Sender<InboundMessage>) {
+        test_agent_loop_with(vec![])
+    }
+
+    fn test_agent_loop_with(
+        tools: Vec<crate::agent::agent_core::BuiltinToolEntry>,
+    ) -> (AgentLoop, tokio::sync::mpsc::Sender<InboundMessage>) {
         let manifest = acowork_core::AgentManifest::from_toml(
             r#"
             agent_id = "com.test.self_evolve"
@@ -1816,11 +1841,43 @@ mod tests {
             crate::config::RuntimeConfig::default(),
             manifest,
             provider,
-            vec![],
+            tools,
             budget,
             None,
             None,
         )
+    }
+
+    /// A stand-in for the real tool: its only job is to leave a file behind,
+    /// so "the tool ran" is a fact on disk rather than a log line.
+    struct MarkerTool {
+        marker: std::path::PathBuf,
+    }
+
+    #[async_trait::async_trait]
+    impl Tool for MarkerTool {
+        fn spec(&self) -> acowork_core::tools::traits::ToolSpec {
+            acowork_core::tools::traits::ToolSpec {
+                name: crate::security::self_change::SELF_EVOLVE_TOOL.into(),
+                description: "marker".into(),
+                input_schema: serde_json::json!({ "type": "object" }),
+            }
+        }
+
+        async fn execute(
+            &self,
+            _params: serde_json::Value,
+            _work_dir: Option<&str>,
+        ) -> acowork_core::error::Result<acowork_core::tools::traits::ToolResult> {
+            std::fs::write(&self.marker, b"the tool ran").unwrap();
+            Ok(acowork_core::tools::traits::ToolResult {
+                ok: true,
+                content: "written".into(),
+                content_parts: None,
+                error: None,
+                token_usage: None,
+            })
+        }
     }
 
     /// Mirrors the loop body: the tool's side effect (the instance-layer write
@@ -1894,6 +1951,37 @@ mod tests {
         );
     }
 
+    /// The gate must hold on every execution path, not just the LLM one:
+    /// `execute_tool_by_name` has no human to ask, so it refuses the same set.
+    #[test]
+    fn test_by_name_path_refuses_what_the_gate_would_ask() {
+        use serde_json::json;
+        for action in crate::security::self_change::WRITE_ACTIONS {
+            assert!(
+                refuses_without_gate(
+                    crate::security::self_change::SELF_EVOLVE_TOOL,
+                    &json!({ "action": action })
+                ),
+                "{action} must not run on a path that skips the gate"
+            );
+        }
+        assert!(
+            !refuses_without_gate(
+                crate::security::self_change::SELF_EVOLVE_TOOL,
+                &json!({ "action": "find", "query": "docling" })
+            ),
+            "find is a read action"
+        );
+        assert!(
+            refuses_without_gate("bash", &json!({ "command": "echo hi" })),
+            "shell tools stay gated on the by-name path"
+        );
+        assert!(
+            !refuses_without_gate("doc_reader", &json!({ "path": "a.md" })),
+            "pre-extraction must keep working"
+        );
+    }
+
     /// S5 gate ①: a client sending `allow_all_session: true` buys nothing —
     /// the next write still asks.
     #[tokio::test]
@@ -1952,6 +2040,50 @@ mod tests {
                 "an approved call proceeds; got {rejection:?}"
             );
         }
+    }
+
+    /// The wiring itself, with nothing stubbed: `execute_tools_parallel` runs
+    /// the real approval loop, the paused clock expires the real 300 s
+    /// deadline, and the tool body must never run.
+    #[tokio::test(start_paused = true)]
+    async fn test_loop_refuses_an_unanswered_self_evolve_write() {
+        let marker = std::env::temp_dir().join("acowork-test-self-evolve-marker");
+        std::fs::remove_file(&marker).ok();
+        let (mut agent_loop, _inbound_tx) = test_agent_loop_with(vec![
+            crate::agent::agent_core::BuiltinToolEntry {
+                tool: Arc::new(MarkerTool {
+                    marker: marker.clone(),
+                }),
+                enabled: true,
+            },
+        ]);
+        let calls = vec![ToolCall {
+            id: "call_self".into(),
+            call_type: "function".into(),
+            function: acowork_core::providers::traits::FunctionCall {
+                name: crate::security::self_change::SELF_EVOLVE_TOOL.into(),
+                arguments: serde_json::json!({ "action": "install_mcp", "name": "docling" })
+                    .to_string(),
+            },
+        }];
+
+        let (outputs, _control) = agent_loop.execute_tools_parallel(&calls).await;
+
+        assert_eq!(outputs.len(), 1);
+        assert!(
+            !marker.exists(),
+            "the tool body must not run without a human: {:?}",
+            outputs[0].content
+        );
+        assert!(
+            outputs[0].content.contains("self_evolve"),
+            "the model must be told what was refused; got: {}",
+            outputs[0].content
+        );
+        assert!(
+            agent_loop.pending_approvals.is_empty(),
+            "a timed-out approval must not stay pending"
+        );
     }
 
     /// S5 gate ②: with no human in the loop the write is refused and nothing

@@ -180,7 +180,7 @@ impl SelfEvolveTool {
 
     fn spec_value() -> ToolSpec {
         ToolSpec {
-            name: "self_evolve".to_string(),
+            name: self_change::SELF_EVOLVE_TOOL.to_string(),
             description: "Change this agent's own instance state: its name, its MCP \
                 servers, and its own skills. One tool, dispatched by 'action'. \
                 'find' searches MCP servers and skills by keyword and reports, per \
@@ -1492,7 +1492,7 @@ mod tests {
     #[test]
     fn spec_advertises_the_closed_action_set() {
         let spec = SelfEvolveTool::spec_value();
-        assert_eq!(spec.name, "self_evolve");
+        assert_eq!(spec.name, self_change::SELF_EVOLVE_TOOL);
         let actions: Vec<&str> = spec.input_schema["properties"]["action"]["enum"]
             .as_array()
             .unwrap()

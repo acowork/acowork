@@ -18,6 +18,9 @@ use std::sync::atomic::{AtomicU32, Ordering};
 /// Name of the built-in tool this policy gates.
 pub const SELF_EVOLVE_TOOL: &str = "self_evolve";
 
+/// The one read-only action: it neither needs a human nor writes the ledger.
+pub const READ_ACTION: &str = "find";
+
 /// The actions that change instance state — every one of them asks a human.
 /// `find` is the only read action and is deliberately absent.
 pub const WRITE_ACTIONS: [&str; 5] = [
@@ -37,6 +40,15 @@ pub const PER_SESSION_LIMIT: u32 = 10;
 pub fn write_action(params: &Value) -> Option<&'static str> {
     let action = params.get("action")?.as_str()?;
     WRITE_ACTIONS.iter().copied().find(|a| *a == action)
+}
+
+/// Whether a `self_evolve` call must ask a human before it runs.
+///
+/// Only [`READ_ACTION`] is exempt. A write action, an unknown one, a missing
+/// `action` and unparsable params all ask — so an action added to the tool
+/// later cannot ship ungated by forgetting to list it here.
+pub fn needs_approval(params: &Value) -> bool {
+    params.get("action").and_then(Value::as_str) != Some(READ_ACTION)
 }
 
 /// Per-session write-attempt counter.
