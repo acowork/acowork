@@ -2017,6 +2017,8 @@
       "dependencyGateApproved": "人の検収後に着手",
       "dependencyGateSubmittedShort": "提出で解除",
       "dependencyGateApprovedShort": "検収待ち",
+      "dependencyGateForced": "結論系タスク（checkpoint / bug）は人が検収するまで解除されません",
+      "dependencyGateHint": "既定では上流が提出されれば着手し、人の検収は後回しになります。スイッチを入れた辺は検収まで待ちます。",
       "created": "作成",
       "updated": "更新",
       "status": "ステータス",

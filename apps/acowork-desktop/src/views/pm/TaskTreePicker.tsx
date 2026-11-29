@@ -21,12 +21,18 @@ import { Check as CheckIcon, Lock as LockIcon, X as XIcon } from "lucide-react";
 import { cn } from "../../lib/utils";
 import { listRowHover } from "../../lib/ui-styles";
 import { useTranslation } from "../../i18n/useTranslation";
-import type { PmDependencyGate, PmTaskResponse } from "../../lib/pm-types";
+import { Switch } from "../../components/common/Switch";
+import {
+  taskStatusI18nKey,
+  type PmDependencyGate,
+  type PmTaskResponse,
+} from "../../lib/pm-types";
 import {
   buildTaskTree,
   dependencySatisfied,
   dependentClosureIds,
   expandedForSelection,
+  forcedApprovedGate,
   subtreeIds,
   type TaskTreeIndex,
 } from "../../lib/taskTree";
@@ -231,10 +237,16 @@ export function ParentTaskPicker({
 }
 
 /**
- * 依赖字段：已选 chips 常驻 + "添加依赖"点开树。
+ * 依赖字段：已选**行**常驻 + "添加依赖"点开树。
  *
- * chips 不随树的折叠消失 —— 已选项是**引用**，不是候选。候选可以收起来，
+ * 已选项不随树的折叠消失 —— 已选项是**引用**，不是候选。候选可以收起来，
  * 引用的东西必须一直看得见，否则用户会以为它被删掉了。
+ *
+ * 为什么是行不是 chip（ADR-125 交互改版）：解锁条件是**每条边**的一个开关，
+ * chip 里塞得下的只有一枚 9px 的纯文字按钮 —— 无边框、无尺寸、默认态用最弱
+ * 的灰色，看起来像装饰，和旁边的 × 只差 6px。行的每一段都有名字：上游状态
+ * （为什么现在拦着）、开关（这条边等不等验收）、× （移除）。开关用全局
+ * `Switch`：命中区够大、开/关一眼可读，并且能置灰（D7 的强制边）。
  */
 export function DependencyPicker({
   tasks,
@@ -272,76 +284,93 @@ export function DependencyPicker({
   return (
     <div className="space-y-1.5">
       {selected.length > 0 && (
-        <ul data-testid="dependency-chips" className="flex flex-wrap gap-1">
-          {selected.map((id) => {
-            const dep = tree.byId.get(id);
-            const title = dep?.title ?? id;
-            // 依赖的唯一语义是"阻塞"，所以 chip 上的状态只有两种：还在挡路 /
-            // 已经放行。规则来自 `dependencySatisfied`（与服务端同一条），
-            // 这里只负责画 —— 用户不用点开每一项去猜它到底还拦不拦。
-            //
-            // ADR-125：放行时机是按**边**配的，所以 chip 也按边画 ——
-            // 同一条上游对两个下游可以有两种要求，把开关画在卡上是错的。
-            const gate: PmDependencyGate = gates[id] ?? "submitted";
-            const satisfied = dependencySatisfied(dep?.status, gate);
-            const stateLabel = satisfied
-              ? t("pm.task.dependencySatisfied")
-              : t("pm.task.dependencyUnsatisfied");
-            return (
-              <li
-                key={id}
-                data-dependency-state={satisfied ? "satisfied" : "blocking"}
-                data-dependency-gate={gate}
-                className="inline-flex items-center gap-1 rounded bg-surface-hover px-1.5 py-0.5 text-10 font-medium text-text-secondary"
-              >
-                {satisfied ? (
-                  <CheckIcon
-                    aria-label={stateLabel}
-                    className="h-2.5 w-2.5 shrink-0 text-ok"
-                  />
-                ) : (
-                  <LockIcon
-                    aria-label={stateLabel}
-                    className="h-2.5 w-2.5 shrink-0 text-warning"
-                  />
-                )}
-                <span className="max-w-40 truncate">{title}</span>
-                {/* 等验收 = 显式收紧：人类点过才出现，缺省一个字都不多占。 */}
-                <button
-                  type="button"
-                  aria-pressed={gate === "approved"}
-                  title={
-                    gate === "approved"
-                      ? t("pm.task.dependencyGateApproved")
-                      : t("pm.task.dependencyGateSubmitted")
-                  }
-                  onClick={() =>
-                    onToggleGate(id, gate === "approved" ? "submitted" : "approved")
-                  }
-                  className={`shrink-0 rounded px-1 text-9 font-semibold ${
-                    gate === "approved"
-                      ? "bg-warning/20 text-warning"
-                      : "text-text-tertiary hover:text-text"
-                  }`}
+        <>
+          {/* 一次性的说明，不逐行重复：默认值是可以"什么都不做"的那个。 */}
+          <p className="text-10 text-text-tertiary">
+            {t("pm.task.dependencyGateHint")}
+          </p>
+          <ul data-testid="dependency-rows" className="space-y-1">
+            {selected.map((id) => {
+              const dep = tree.byId.get(id);
+              const title = dep?.title ?? id;
+              // 依赖的唯一语义是"阻塞"，所以行上的状态只有两种：还在挡路 /
+              // 已经放行。规则来自 `dependencySatisfied`（与服务端同一条），
+              // 这里只负责画 —— 用户不用点开每一项去猜它到底还拦不拦。
+              const gate: PmDependencyGate = gates[id] ?? "submitted";
+              const satisfied = dependencySatisfied(dep?.status, gate);
+              const stateLabel = satisfied
+                ? t("pm.task.dependencySatisfied")
+                : t("pm.task.dependencyUnsatisfied");
+              // D7：结论类上游的边只能是"等验收"。服务端会 400，界面先在
+              // 控件上把"必须"画出来，而不是等保存失败再解释。
+              const forced = forcedApprovedGate(dep?.type);
+              const gateLabel =
+                gate === "approved"
+                  ? t("pm.task.dependencyGateApprovedShort")
+                  : t("pm.task.dependencyGateSubmittedShort");
+              const gateHint = forced
+                ? t("pm.task.dependencyGateForced")
+                : gate === "approved"
+                  ? t("pm.task.dependencyGateApproved")
+                  : t("pm.task.dependencyGateSubmitted");
+              return (
+                <li
+                  key={id}
+                  data-dependency-state={satisfied ? "satisfied" : "blocking"}
+                  data-dependency-gate={gate}
+                  className="flex items-center gap-2 rounded border border-border-outer/60 bg-surface-hover px-2 py-1"
                 >
-                  {gate === "approved"
-                    ? t("pm.task.dependencyGateApprovedShort")
-                    : t("pm.task.dependencyGateSubmittedShort")}
-                </button>
-                <button
-                  type="button"
-                  onClick={() => onToggle(id)}
-                  // 无障碍名带上标题：多个 chip 的删除按钮不能都叫"移除"
-                  aria-label={`${t("common.remove")} ${title}`}
-                  className="shrink-0 text-text-tertiary hover:text-text"
-                >
-                  <XIcon className="h-2.5 w-2.5" />
-                </button>
-              </li>
-            );
-          })}
-        </ul>
+                  {satisfied ? (
+                    <CheckIcon
+                      aria-label={stateLabel}
+                      className="h-3 w-3 shrink-0 text-ok"
+                    />
+                  ) : (
+                    <LockIcon
+                      aria-label={stateLabel}
+                      className="h-3 w-3 shrink-0 text-warning"
+                    />
+                  )}
+                  <span
+                    className="min-w-0 flex-1 truncate text-11 font-medium text-text"
+                    title={title}
+                  >
+                    {title}
+                  </span>
+                  {dep && (
+                    <span className="shrink-0 text-10 text-text-tertiary">
+                      {t(taskStatusI18nKey(dep.status))}
+                    </span>
+                  )}
+                  {/* 开关的标签就是当前状态，不是设置项的名字：一行里同时能看到
+                      "这条边等什么"和"现在拦不拦"，不必再悬停。 */}
+                  <span className="shrink-0" title={gateHint}>
+                    <Switch
+                      size="sm"
+                      checked={gate === "approved"}
+                      disabled={forced}
+                      onChange={(v) => onToggleGate(id, v ? "approved" : "submitted")}
+                      label={<span className="text-10">{gateLabel}</span>}
+                      labelPosition="right"
+                      aria-label={`${title} · ${gateLabel}`}
+                    />
+                  </span>
+                  <button
+                    type="button"
+                    onClick={() => onToggle(id)}
+                    // 无障碍名带上标题：多个移除按钮不能都叫"移除"
+                    aria-label={`${t("common.remove")} ${title}`}
+                    className="shrink-0 rounded p-0.5 text-text-tertiary hover:bg-surface hover:text-text"
+                  >
+                    <XIcon className="h-3 w-3" />
+                  </button>
+                </li>
+              );
+            })}
+          </ul>
+        </>
       )}
+
       <button
         type="button"
         onClick={() => setOpen((v) => !v)}

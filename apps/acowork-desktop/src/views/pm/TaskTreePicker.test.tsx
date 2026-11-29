@@ -168,34 +168,83 @@ describe("依赖：会成环的候选画出来但点不动", () => {
     render(
       <DependencyPicker tasks={fixture()} selfId="c" selected={["a"]} onToggle={onToggle} gates={{}} onToggleGate={() => {}} />,
     );
-    // chips 是引用，不是候选：候选可以收起来，已选必须一直看得见
-    const chips = screen.getByTestId("dependency-chips");
-    expect(chips.textContent).toContain("登录模块");
+    // 已选行是引用，不是候选：候选可以收起来，已选必须一直看得见
+    const rows = screen.getByTestId("dependency-rows");
+    expect(rows.textContent).toContain("登录模块");
     expect(screen.queryByTestId("task-tree")).toBeNull();
     fireEvent.click(screen.getByLabelText("common.remove 登录模块"));
     expect(onToggle).toHaveBeenCalledWith("a");
   });
 
-  // 按钮不走手写样式：动作按钮用全局词表（btn-solid），chip 用 TagInput 那一套
-  // 语法。理由见 styles/buttonVariants.test.ts —— 第三种色调只要在调用点悄悄长
+  // 按钮不走手写样式：动作按钮用全局词表（btn-solid），行用容器语法。
+  // 理由见 styles/buttonVariants.test.ts —— 第三种色调只要在调用点悄悄长
   // 出来，肉眼看不出错，只有下一次并排摆放时才显得脏。
-  it("wears the global button and chip grammar instead of hand-rolled styles", () => {
+  it("wears the global button grammar and a bordered row shell", () => {
     render(<DependencyPicker tasks={fixture()} selfId="e" selected={["a"]} onToggle={() => {}} gates={{}} onToggleGate={() => {}} />);
     const add = screen.getByText("+ pm.task.addDependency");
     expect(add.className.split(/\s+/)).toContain("btn-solid");
-    const chip = screen.getByTestId("dependency-chips").firstElementChild as HTMLElement;
-    const chipTokens = (chip.className ?? "").split(/\s+/);
-    expect(chipTokens).toContain("rounded");
-    expect(chipTokens).toContain("bg-surface-hover");
-    expect(chipTokens).toContain("text-10");
-    // 删除控件不再是手写红字 ×，而是和 TagInput 一样的图标按钮
+    const row = screen.getByTestId("dependency-rows").firstElementChild as HTMLElement;
+    const rowTokens = (row.className ?? "").split(/\s+/);
+    // 边框是这次改版的核心：之前那枚 9px 纯文字按钮没有边框也没有尺寸，
+    // 看起来像装饰。行有自己的边界，开关是行里唯一能按的东西之一。
+    expect(rowTokens).toContain("rounded");
+    expect(rowTokens).toContain("border");
+    expect(rowTokens).toContain("bg-surface-hover");
     expect(screen.getByLabelText("common.remove 登录模块")).toBeTruthy();
+  });
+
+  // ADR-125 交互改版：开关必须是**标准控件**（role=switch，命中区够大），
+  // 不是一枚要靠用户猜"这个小字是不是能点"的按钮。
+  it("exposes the per-edge gate as a real switch, labelled by its current state", () => {
+    render(
+      <DependencyPicker tasks={fixture()} selfId="e" selected={["a"]} gates={{ a: "approved" }} onToggle={() => {}} onToggleGate={() => {}} />,
+    );
+    const sw = screen.getByRole("switch", {
+      name: /pm\.task\.dependencyGateApprovedShort/,
+    }) as HTMLInputElement;
+    expect(sw.checked).toBe(true);
+    expect(screen.getByText("pm.task.dependencyGateHint")).toBeTruthy();
+  });
+
+  // 默认边也必须是**看得见的一个控件**：改版前默认态只有一枚最弱灰的 9px
+  // 小字，用户根本不知道那里能按。
+  it("shows the default edge as an off switch carrying its own label", () => {
+    render(
+      <DependencyPicker tasks={fixture()} selfId="e" selected={["a"]} gates={{}} onToggle={() => {}} onToggleGate={() => {}} />,
+    );
+    const off = screen.getByRole("switch", {
+      name: /pm\.task\.dependencyGateSubmittedShort/,
+    }) as HTMLInputElement;
+    expect(off.checked).toBe(false);
+    expect(off.disabled).toBe(false);
+  });
+
+  // D7：结论类上游（checkpoint / bug）的边只能是"等验收"，服务端会 400。
+  // 界面必须先把"必须"画出来，并给出理由 —— 置灰不给原因等于没解释。
+  it("locks the gate on edges whose upstream is a conclusion task", () => {
+    const tasks = [
+      ...fixture(),
+      task({ id: "cp", title: "阶段验收", type: "checkpoint" }),
+      task({ id: "bg", title: "缺陷单", type: "bug" }),
+    ];
+    render(
+      <DependencyPicker tasks={tasks} selfId="e" selected={["cp", "bg"]} gates={{ cp: "approved", bg: "approved" }} onToggle={() => {}} onToggleGate={() => {}} />,
+    );
+    const switches = screen.getAllByRole("switch") as HTMLInputElement[];
+    expect(switches).toHaveLength(2);
+    for (const sw of switches) {
+      expect(sw.checked).toBe(true);
+      expect(sw.disabled).toBe(true);
+    }
+    expect(screen.getAllByTitle("pm.task.dependencyGateForced")).toHaveLength(2);
   });
 
   // 依赖只有一种语义（阻塞）。chip 上必须直接看出"这一条现在还拦不拦"：
   // 之前的 chip 只有一个标题，用户无法判断依赖到底生效了没有 —— 而依赖被
   // 降级成 relates 时同样看不出来，这个 bug 就是这样藏了一整天。
-  it("states on every chip whether that dependency still blocks dispatch", () => {
+  // 状态写在行上，不藏进图标：图标只是"拦/放行"的快写，文字状态才是理由
+  // （上游还在跑 vs 上游已提交但这条边在等验收）。
+  it("states on every row whether that dependency still blocks dispatch", () => {
     const tasks = [
       ...fixture(),
       task({ id: "done-dep", title: "已完成的前置", status: "done" }),
@@ -204,10 +253,10 @@ describe("依赖：会成环的候选画出来但点不动", () => {
     render(
       <DependencyPicker tasks={tasks} selfId="c" selected={["done-dep", "open-dep"]} onToggle={() => {}} gates={{}} onToggleGate={() => {}} />,
     );
-    const chips = Array.from(screen.getByTestId("dependency-chips").children) as HTMLElement[];
+    const rows = Array.from(screen.getByTestId("dependency-rows").children) as HTMLElement[];
     const stateOf = (title: string) =>
-      chips
-        .find((chip) => chip.textContent?.includes(title))
+      rows
+        .find((row) => row.textContent?.includes(title))
         ?.getAttribute("data-dependency-state");
     // 与服务端 dispatch_blocked 同一条规则：done / cancelled 才是满足
     expect(stateOf("已完成的前置")).toBe("satisfied");
@@ -234,13 +283,14 @@ describe("依赖：会成环的候选画出来但点不动", () => {
         onToggleGate={onToggleGate}
       />,
     );
-    const chip = screen.getByTestId("dependency-chips").firstElementChild as HTMLElement;
+    const row = screen.getByTestId("dependency-rows").firstElementChild as HTMLElement;
     // 同一张上游卡：默认闸门下已放行，`approved` 闸门下仍在挡路。
-    expect(chip.getAttribute("data-dependency-state")).toBe("blocking");
-    expect(chip.getAttribute("data-dependency-gate")).toBe("approved");
-    const gateButton = screen.getByText("pm.task.dependencyGateApprovedShort");
-    expect(gateButton.getAttribute("aria-pressed")).toBe("true");
-    fireEvent.click(gateButton);
+    expect(row.getAttribute("data-dependency-state")).toBe("blocking");
+    expect(row.getAttribute("data-dependency-gate")).toBe("approved");
+    const sw = screen.getByRole("switch") as HTMLInputElement;
+    expect(sw.checked).toBe(true);
+    // 关掉开关 = 这条边回到"提交即放行"，边本身不动
+    fireEvent.click(sw);
     expect(onToggleGate).toHaveBeenCalledWith("submitted-dep", "submitted");
   });
 
@@ -259,8 +309,8 @@ describe("依赖：会成环的候选画出来但点不动", () => {
         onToggleGate={() => {}}
       />,
     );
-    const chip = screen.getByTestId("dependency-chips").firstElementChild as HTMLElement;
-    expect(chip.getAttribute("data-dependency-state")).toBe("satisfied");
+    const row = screen.getByTestId("dependency-rows").firstElementChild as HTMLElement;
+    expect(row.getAttribute("data-dependency-state")).toBe("satisfied");
   });
 
   it("toggles a bare task on and off from the tree", () => {

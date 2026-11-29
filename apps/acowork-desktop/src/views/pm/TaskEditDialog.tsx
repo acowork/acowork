@@ -167,10 +167,18 @@ function TaskDialogPane({
   const hasRow = !isCreate && !!detail;
 
   const projectId = frame.projectId ?? detail?.project_id ?? null;
+  // ADR-125 D7: 依赖边的上游类型决定这条边能不能"提交即放行"。表单只需要这一个
+  // 事实，读一次看板数组、按 id 查即可 —— 不把整棵任务列表塞进表单。
+  const boardTasks = usePmBoardStore((s) => s.tasks);
+  const upstreamTypeFor = useCallback(
+    (id: string) => boardTasks.find((task) => task.id === id)?.type,
+    [boardTasks],
+  );
   const form = useTaskForm({
     projectId: projectId ?? "",
     initial: isCreate ? null : detail,
     defaultParentId: isCreate ? frame.createParentId : null,
+    upstreamTypeFor,
   });
   // `form` is a fresh object every render (the hook returns a literal). Pull out
   // the one stable member the exit path needs, so `leave` / `requestLeave` do

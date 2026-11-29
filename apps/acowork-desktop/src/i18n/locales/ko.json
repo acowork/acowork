@@ -2018,6 +2018,8 @@
       "dependencyGateApproved": "사람 검수 후 착수",
       "dependencyGateSubmittedShort": "제출 시 해제",
       "dependencyGateApprovedShort": "검수 대기",
+      "dependencyGateForced": "결론성 작업(checkpoint / bug)은 사람이 검수해야 해제됩니다",
+      "dependencyGateHint": "기본값은 상위 작업이 제출되면 착수하고 사람의 검수는 나중에 받습니다. 스위치를 켠 간선은 검수까지 기다립니다.",
       "created": "생성일",
       "updated": "수정일",
       "status": "상태",

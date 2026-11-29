@@ -238,7 +238,7 @@ pub fn dependency_satisfied(upstream: Option<&Task>, gate: DependencyGate) -> bo
 | D9 驳回级联（四档） | ✅ 落地 | `propagate_rejection`（inherent）；影响面**回写到被驳回那张卡**的活动流 |
 | D10 重驱动 | ✅ 落地 | `rearm_invalidated_consumers`（inherent），由 `submit_task` 触发，唤醒仍归扫描器 |
 | D11 配额 + 会话刹车 | ✅ 落地 | `PmConfig.max_agent_tasks_per_day`（默认 200，只数 Agent，`0` 关闭）→ **429** `task_quota_exceeded`；`close_task_context_if_terminal` 为既有能力 |
-| D12 可见性 | ⚠️ 部分（影响面在**看板层**算一次，不在卡片里） | 依赖 chip 显示/切换每条边的闸门、看板验收卡显示**驳回影响面**、活动流记级联摘要 —— 均已落地；`basis_invalid` 的卡片徽标**未做**（当前只在活动流与 `pm_get_task` 里可见）。留作独立小切 |
+| D12 可见性 | ⚠️ 部分（影响面在**看板层**算一次，不在卡片里） | 依赖行显示上游状态 + 用 `Switch` 切换每条边的闸门（默认态也是一枚可见的开关，D7 的强制边置灰并给出理由）、看板验收卡显示**驳回影响面**、活动流记级联摘要 —— 均已落地；`basis_invalid` 的卡片徽标**未做**（当前只在活动流与 `pm_get_task` 里可见）。留作独立小切 |
 | D13 契约文本修正 | ✅ 落地 | `pm_submit_task` / `pm_create_task` / `pm_claim_task` / `pm_list_tasks` 描述与实现对齐；派发 brief 换成"前置提交即可用、产出可能需重做" |
 | §7 红线 | ✅ 落地 | `dev/ci.sh:run_pm_dependency_gate_redline`（判据实现数 ≤ 1、创建闸门不得复活），已并入 `run_all_redlines` |
 

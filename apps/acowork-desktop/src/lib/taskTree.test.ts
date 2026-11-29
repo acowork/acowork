@@ -11,6 +11,7 @@ import {
   dependentClosureIds,
   dependencySatisfied,
   expandedForSelection,
+  forcedApprovedGate,
   rejectionBlastRadius,
   subtreeIds,
 } from "./taskTree";
@@ -214,5 +215,18 @@ describe("ancestors / expansion", () => {
     expect(expandedForSelection(tree, []).size).toBe(0);
     // 已选项自己不需要展开（展开的是它的祖先）
     expect(expandedForSelection(tree, ["a"]).has("a")).toBe(false);
+  });
+});
+
+describe("forcedApprovedGate — conclusion upstreams cannot unblock on submit (D7)", () => {
+  it("forces checkpoint and bug edges to wait for acceptance", () => {
+    expect(forcedApprovedGate("checkpoint")).toBe(true);
+    expect(forcedApprovedGate("bug")).toBe(true);
+  });
+
+  it("leaves ordinary work on the default gate", () => {
+    for (const type of ["task", "feature", "chore", undefined] as const) {
+      expect(forcedApprovedGate(type)).toBe(false);
+    }
   });
 });

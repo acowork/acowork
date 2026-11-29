@@ -20,7 +20,12 @@
  * 语义，存量 `relates` / `duplicates` 由迁移改写成 `blocks`），客户端多算一类
  * 边只是更保守，不会放进来一个服务端会拒的候选。
  */
-import type { PmDependencyGate, PmTaskResponse, TaskStatus } from "./pm-types";
+import type {
+  PmDependencyGate,
+  PmTaskResponse,
+  TaskStatus,
+  TaskType,
+} from "./pm-types";
 
 export interface TaskTreeIndex {
   byId: Map<string, PmTaskResponse>;
@@ -130,6 +135,18 @@ export function dependencySatisfied(
 ): boolean {
   if (status === "done" || status === "cancelled") return true;
   return status === "submitted" && gate === "submitted";
+}
+
+/**
+ * D7（ADR-125）：指向上游 `checkpoint` / `bug` 的边**必须**等人类验收。
+ *
+ * 这两类任务的产物是一份"结论"，下游据它继续干活等于把结论当成事实；人类驳回
+ * 一条结论和驳回一段实现不是同一种代价。服务端 `normalize_dependencies` 直接
+ * 拒收 `submitted`（400），这里让界面提前把"必须"画出来 —— 否则用户要知道这条
+ * 规矩的唯一途径是保存失败。
+ */
+export function forcedApprovedGate(type: TaskType | undefined): boolean {
+  return type === "checkpoint" || type === "bug";
 }
 
 /**

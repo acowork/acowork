@@ -28,6 +28,7 @@ import { usePmProjectStore } from "../../stores/pm/projectStore";
 import { useUserProfileStore } from "../../stores/userProfileStore";
 import { memberOptions, usePmDirectoryUsers, useSelfAccount } from "./pmMembers";
 import type { PmDependencyGate, PmTaskResponse, Priority, TaskType } from "../../lib/pm-types";
+import { forcedApprovedGate } from "../../lib/taskTree";
 
 // ── Date fields ───────────────────────────────────────────────────────
 
@@ -96,6 +97,13 @@ export interface UseTaskFormArgs {
   initial?: PmTaskResponse | null;
   /** Create mode only: pre-selected parent (the "add subtask" entry). */
   defaultParentId?: string | null;
+  /**
+   * 上游任务类型查询（ADR-125 D7）。指向上游 `checkpoint` / `bug` 的边只能
+   * "等验收"，服务端会拒收 `submitted`。表单在**建边**和**保存**两处都要用
+   * 同一条规则，所以这里注入一个查询函数而不是把整个 `tasks` 数组塞进来：
+   * 表单只需要"这条边的上游是什么类型"这一个事实。
+   */
+  upstreamTypeFor?: (id: string) => TaskType | undefined;
 }
 
 export interface TaskForm {
@@ -134,6 +142,7 @@ export function useTaskForm({
   projectId,
   initial = null,
   defaultParentId = null,
+  upstreamTypeFor,
 }: UseTaskFormArgs): TaskForm {
   const isEdit = !!initial;
 
@@ -253,7 +262,12 @@ export function useTaskForm({
       const dependsOn = values.dependsOn.map((d) => ({
         task_id: d.id,
         kind: "blocks" as const,
-        unblocks_on: d.gate,
+        // D7 兜底：表单里两条路径都已经不让强制边放宽，这里再按同一规则算一遍，
+        // 因为 `dependsOn` 也可以来自 `initial`（历史数据 / 上游类型后来才可见）。
+        // 一条 400 的依赖边没有任何用户能理解的解释，不如提交前就对齐。
+        unblocks_on: forcedApprovedGate(upstreamTypeFor?.(d.id))
+          ? ("approved" as const)
+          : d.gate,
       }));
       const dueIso = values.dueAt ? localDateTimeToIso(values.dueAt) : null;
       const startIso = values.startAt ? localDateTimeToIso(values.startAt) : null;
@@ -332,13 +346,34 @@ export function useTaskForm({
         dependsOn: prev.dependsOn.some((d) => d.id === id)
           ? prev.dependsOn.filter((d) => d.id !== id)
           // 新边默认 `submitted`：ADR-125 的默认值是"提交即解锁"，收紧必须是
-          // 一次显式点击，而不是加一条依赖就自动等验收。
-          : [...prev.dependsOn, { id, gate: "submitted" as const }],
+          // 一次显式点击，而不是加一条依赖就自动等验收。D7 的结论类上游是唯一
+          // 例外 —— 那条边在服务端不可能成立为 `submitted`，边一建就得是收紧态。
+          : [
+              ...prev.dependsOn,
+              {
+                id,
+                gate: forcedApprovedGate(upstreamTypeFor?.(id))
+                  ? ("approved" as const)
+                  : ("submitted" as const),
+              },
+            ],
       })),
     setDependencyGate: (id, gate) =>
       setValues((prev) => ({
         ...prev,
-        dependsOn: prev.dependsOn.map((d) => (d.id === id ? { ...d, gate } : d)),
+        dependsOn: prev.dependsOn.map((d) =>
+          d.id === id
+            ? {
+                ...d,
+                // 强制边收下收紧、拒收放宽：服务端 400 之前先在表单里把方向
+                // 挡掉，用户拿到的是"按不动"，不是保存后的报错。
+                gate:
+                  gate === "submitted" && forcedApprovedGate(upstreamTypeFor?.(id))
+                    ? ("approved" as const)
+                    : gate,
+              }
+            : d,
+        ),
       })),
     assigneeOptions,
     hasMembers: (project?.members.length ?? 0) > 0,

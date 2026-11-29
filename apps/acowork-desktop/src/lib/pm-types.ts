@@ -343,3 +343,21 @@ export const BOARD_COLUMNS: {
   { status: "submitted", key: "submitted", i18nKey: "pm.board.submitted" },
   { status: "done", key: "done", i18nKey: "pm.board.done" },
 ];
+
+/**
+ * 六个状态 → 看板文案 key。`BOARD_COLUMNS` 只有四列（驳回/取消不在看板上），
+ * 但凡是"把这个状态写给人看"的地方（依赖行的上游状态、卡片角标）都得覆盖全部
+ * 六个 —— 回退到原样输出 `rejected` 那种写法，就是在界面上漏出协议字段。
+ */
+const STATUS_I18N_KEY: Record<TaskStatus, string> = {
+  pending: "pm.board.pending",
+  in_progress: "pm.board.inProgress",
+  submitted: "pm.board.submitted",
+  done: "pm.board.done",
+  rejected: "pm.board.rejected",
+  cancelled: "pm.board.cancelled",
+};
+
+export function taskStatusI18nKey(status: TaskStatus): string {
+  return STATUS_I18N_KEY[status];
+}
