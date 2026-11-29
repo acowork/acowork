@@ -726,9 +726,32 @@
  * because `TaskDetailScreen` reuses the bare `.composer-input` as a form
  * field on a card, where an invisible transparent box would disappear. */
 .composer > .composer-input {
+  /* Vertical centring, stated as numbers rather than left to inheritance:
+   * the line box is exactly as tall as the content box (`38 - 8 - 8 = 22`), so
+   * the glyph cannot be pushed down by a fractional `line-height: 1.4` of a
+   * 16px font (22.4px in a 22px box — which is what made the draft sit low),
+   * and `block` drops the inline-baseline descender gap a textarea otherwise
+   * keeps below its last line. */
+  display: block;
   padding: 8px 6px;
+  line-height: 22px;
+  border: none;
   border-radius: 999px;
   background: transparent;
+  /* The focused field must NOT grow a second frame inside the capsule. The
+   * bright edge the draft used to get was the WebView's own focus ring
+   * (`outline: -webkit-focus-ring-color auto`), painted a hair inside the pill
+   * so the whole row read as double-bordered. The pill is the input surface
+   * and the caret marks focus — desktop's textarea is `outline-none` for the
+   * same reason. */
+  outline: none;
+  box-shadow: none;
+}
+.composer > .composer-input:focus,
+.composer > .composer-input:focus-visible {
+  outline: none;
+  border: none;
+  box-shadow: none;
 }
 
 /* The two ends of the capsule are the SAME control: one 38px circle, and the
@@ -750,6 +773,14 @@
   justify-content: center;
   width: 38px;
   height: 38px;
+  /* The global touch-target floor — `--touch-min` (44px) forced onto every
+   * `button` — would otherwise make the VISUAL circle 44 and, as the tallest
+   * child of a `flex-end` row, leave the 38px field bottom-aligned beside it:
+   * measured on device as the draft sitting 3px low. The 44px target is
+   * `::after`'s job (above); the box stays 38, and the pill stays 48 tall
+   * instead of 54. */
+  min-width: 38px;
+  min-height: 38px;
   border-radius: 50%;
   border: none;
   cursor: pointer;

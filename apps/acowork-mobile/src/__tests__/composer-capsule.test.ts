@@ -45,6 +45,40 @@ describe('composer capsule', () => {
     expect(rule('.composer-input')).toContain('background: var(--color-bg-elevated)')
   })
 
+  it('keeps the visual circle at 38 so the field beside it is not off-centre', () => {
+    // `button { min-width/min-height: var(--touch-min) }` (44px) makes the
+    // circles the tallest children of a `flex-end` row, which bottom-aligns the
+    // 38px field next to them — measured on device as the draft sitting 3px
+    // low and the pill standing 6px too tall.
+    const circles = APP_CSS.match(
+      /\.composer-send,\s*\.composer-address,\s*\.composer-settings\s*\{[^}]*\}/,
+    )
+    expect(circles, 'the shared circle rule exists').not.toBeNull()
+    expect(circles![0]).toContain('min-height: 38px')
+    expect(circles![0]).toContain('min-width: 38px')
+    // 38 visual + 5px pill padding on both sides: the row is 48, not 54.
+    expect(rule('.composer')).toContain('padding: 5px')
+  })
+
+  it('centres the draft instead of leaving it to a fractional line height', () => {
+    const field = rule('.composer > .composer-input')
+    // 8 + 22 + 8 = the 38px circle beside it: the line box IS the content box,
+    // so no fractional `line-height: 1.4` can push the glyph down.
+    expect(field).toContain('line-height: 22px')
+    expect(field).toContain('padding: 8px 6px')
+    expect(field).toContain('display: block')
+  })
+
+  it('paints no second frame when the field is focused', () => {
+    // The WebView's own focus ring (`-webkit-focus-ring-color`) landed a hair
+    // inside the pill, so the row read as double-bordered while typing.
+    expect(rule('.composer > .composer-input')).toContain('outline: none')
+    const focus = APP_CSS.match(/\.composer > \.composer-input:focus[^{]*\{[^}]*\}/)
+    expect(focus, 'the focus state is stated explicitly').not.toBeNull()
+    expect(focus![0]).toContain('outline: none')
+    expect(focus![0]).toContain('box-shadow: none')
+  })
+
   it('gives both ends the same 38px circle and keeps the 44px touch target', () => {
     const circle = APP_CSS.match(
       /\.composer-send,\s*\n\.composer-address,\s*\n\.composer-settings\s*\{[^}]*\}/,
