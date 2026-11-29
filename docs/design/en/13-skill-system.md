@@ -44,14 +44,20 @@ SKILL.md uses YAML frontmatter + Markdown body, compatible with the Bot Skills o
 ### 2.1 File Location
 
 ```
-<agent_id>.bot
+<agent_id>.bot                # Package layer: signed with the package, replaced wholesale on upgrade
 └── skills/
     └── <skill_name>/
         ├── SKILL.md           # Required, Skill definition
         └── references/        # Optional, supplementary docs, template data
             ├── template.md
             └── examples.json
+
+{workspace}/skills/           # Instance layer: writable, survives an upgrade (ADR-124)
+└── <skill_name>/
+    └── SKILL.md               # Same parser as the package layer; overrides it on a name clash
 ```
+
+`skills/` inside the package is the **package layer**: read-only, signed with the package, replaced wholesale on upgrade. The Runtime reads the merge of both layers — the instance layer `{workspace}/skills/` wins, the package layer is the fallback, and on a name clash the instance copy overrides without touching the packaged file; every list marks the source as `origin: package|instance`. See [ADR-124](../../adr/en/ADR-124-instance-writable-layer-and-self-evolve.md).
 
 ### 2.2 Complete Format
 

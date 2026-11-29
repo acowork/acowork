@@ -19,7 +19,7 @@
 ├── config/                # 默认配置文件（用户可覆盖）
 │   └── settings.toml
 ├── data/                  # 初始数据（如空 SQLite 记忆层 快照）
-├── skills/                # Skill 定义（兼容 Agent Skills 开放标准）
+├── skills/                # 包层 Skill（兼容 Agent Skills 开放标准；随包签名、升级替换，运行时与实例层合并读取，ADR-124）
 │   └── weather-query/
 │       ├── SKILL.md       # YAML frontmatter（---）+ Markdown body
 │       └── references/    # 可选：补充文档、模板数据
@@ -32,6 +32,7 @@
 
 - 包大小上限 **50 MB**（安装时校验，超出拒绝安装）。
 - `skills/*/references/` 仅允许不可执行的数据文件（JSON 模板、Markdown 文档等）。如需动态执行逻辑，应通过 `tools/` 下的 WASM 工具实现。
+- 包内 `skills/` 是**包层**：随包签名、升级时整体替换，运行时不得写入。Agent 自撰与用户导入的 skill 落在实例层 `{workspace}/skills/`，读取为两层合并（实例层优先、同名覆盖包层），见 [ADR-124](../../adr/zh/ADR-124-instance-writable-layer-and-self-evolve.md)。
 
 ### 1.1 `prompts/` 的两段式拆分（ADR-120）
 

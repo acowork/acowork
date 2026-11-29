@@ -19,7 +19,7 @@ The `.bot` file is essentially a ZIP archive. Bot packages **contain no executab
 ├── config/                # Default config files (user-overridable)
 │   └── settings.toml
 ├── data/                  # Initial data (e.g. empty SQLite memory layer snapshot)
-├── skills/                # Skill definitions (compatible with Agent Skills open standard)
+├── skills/                # Package-layer skills (compatible with Agent Skills open standard; signed with the package, replaced on upgrade, read merged with the instance layer — ADR-124)
 │   └── weather-query/
 │       ├── SKILL.md       # YAML frontmatter (---) + Markdown body
 │       └── references/    # Optional: supplementary docs, template data
@@ -32,6 +32,7 @@ The `.bot` file is essentially a ZIP archive. Bot packages **contain no executab
 
 - Package size limit **50 MB** (validated at install time; oversized packages are rejected).
 - `skills/*/references/` only allows non-executable data files (JSON templates, Markdown docs, etc.). Dynamic execution logic must be implemented via WASM tools under `tools/`.
+- `skills/` inside the package is the **package layer**: signed with the package, replaced wholesale on upgrade, never written at runtime. Agent-authored and user-imported skills live in the instance layer `{workspace}/skills/`, and reads merge both layers (instance first, a same-name instance skill overrides the packaged one) — see [ADR-124](../../adr/en/ADR-124-instance-writable-layer-and-self-evolve.md).
 
 ### 1.1 The two-part split of `prompts/` (ADR-120)
 
