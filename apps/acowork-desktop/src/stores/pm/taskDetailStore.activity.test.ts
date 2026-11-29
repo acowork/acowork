@@ -137,3 +137,23 @@ describe("taskDetailStore activity", () => {
     expect(topRow()?.activity.map((a) => a.id)).toEqual(["act-2"]);
   });
 });
+
+// ── Identity-preserving patches ──────────────────────────────────────────
+//
+// `refresh()` re-reads the top frame and patches its row. A refresh that learned
+// nothing new must hand back the row it already holds — a new row identity
+// re-mounts the dialog body the user is reading (AGENTS.md
+//「Identity-preserving store updates」).
+
+describe("taskDetailStore row patch identity", () => {
+  it("refreshing an unchanged task keeps the row identity", async () => {
+    await usePmTaskDetailStore.getState().openTask("t-1");
+    const frame = usePmTaskDetailStore.getState().frames.at(-1)!;
+    const before = usePmTaskDetailStore.getState().rows[frame.key];
+    expect(before?.detail).toEqual(row);
+
+    await usePmTaskDetailStore.getState().refresh();
+
+    expect(usePmTaskDetailStore.getState().rows[frame.key]).toBe(before);
+  });
+});

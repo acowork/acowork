@@ -14,6 +14,7 @@ import { useProjectGroupStore } from "./projectGroupStore";
 import { useChatSessionStore } from "./chatSessionStore";
 import { log } from "../lib/logger";
 import { with503Retry } from "../lib/httpRetry";
+import { changedFields, patchEntry } from "../lib/identityPatch";
 import * as sessionControl from "../lib/session-control";
 
 // ── One-shot "agent came online" waiters (event-driven, no polling) ──────
@@ -369,24 +370,34 @@ function storageKeyFor(state: AgentStoreState, agentId: string): string | null {
 function markAccessDenied(agentId: string) {
   useAgentStore.setState((state) => {
     const key = storageKeyFor(state, agentId);
-    return key ? patchAgent(state, key, { accessDenied: true }) : { agents: state.agents };
+    return key ? patchAgent(state, key, { accessDenied: true }) : state;
   });
 }
 
-/** Helper: patch a specific agent's storage fields inside agents map */
+
+
+/**
+ * Helper: patch a specific agent's storage fields inside agents map.
+ *
+ * Identity-preserving (AGENTS.md "Identity-preserving store updates"): when the
+ * patch describes what the storage already holds, the reducer hands back the
+ * state it was given, so zustand skips the notification entirely and no
+ * subscriber re-renders. This path is fed by *realtime* signals — one
+ * `agent_status` heartbeat per running agent, several times a second — so a
+ * write that always rebuilt the map and the per-agent storage object
+ * re-rendered the whole shell (sidebar rows, chat surface, avatars, tooltips)
+ * on every heartbeat. Those renders are what grew the renderer into its OOM
+ * kill (see src/lib/perfMeasureGc.ts), and they are pure waste: a heartbeat
+ * that repeats the current verdict changes nothing.
+ */
 function patchAgent<S extends Partial<AgentStorage>>(
   state: { agents: Record<string, AgentStorage> },
   agentId: string,
   patch: S,
 ): { agents: Record<string, AgentStorage> } {
-  const existing = state.agents[agentId];
-  if (!existing) return { agents: state.agents };
-  return {
-    agents: {
-      ...state.agents,
-      [agentId]: { ...existing, ...patch },
-    },
-  };
+  if (!state.agents[agentId]) return state;
+  const agents = patchEntry(state.agents, agentId, patch as Partial<AgentStorage>);
+  return agents === state.agents ? state : { agents };
 }
 
 // ══════════════════════════════════════════════════════════════════════════
@@ -1398,12 +1409,16 @@ export const useAgentStore = create<AgentStoreState>((set, get) => ({
     chatListReqId.set(key, requestId);
     const size = CHAT_LIST_PAGE_SIZE;
     const patch = (next: Partial<ChatSessionList>) =>
-      set((state) => ({
-        chatSessionLists: {
-          ...state.chatSessionLists,
-          [key]: { ...EMPTY_CHAT_LIST, ...state.chatSessionLists[key], ...next },
-        },
-      }));
+      set((state) => {
+        const existing = state.chatSessionLists[key] ?? EMPTY_CHAT_LIST;
+        if (!changedFields(existing, next)) return state;
+        return {
+          chatSessionLists: {
+            ...state.chatSessionLists,
+            [key]: { ...EMPTY_CHAT_LIST, ...existing, ...next },
+          },
+        };
+      });
     patch({ isLoading: true, error: false });
     try {
       // ADR-076 §决策 5: an admin inspecting another user rides `?as_user=`,

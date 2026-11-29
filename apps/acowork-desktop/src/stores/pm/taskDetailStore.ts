@@ -26,6 +26,7 @@
 
 import { create } from "zustand";
 import * as pmApi from "../../lib/pm-api";
+import { mergeIfChanged } from "../../lib/identityPatch";
 import { log } from "../../lib/logger";
 import type { PmAttachmentMeta, PmTaskActivity, PmTaskResponse } from "../../lib/pm-types";
 
@@ -130,7 +131,8 @@ export const usePmTaskDetailStore = create<PmTaskDetailState>((set, get) => {
       const row = s.rows[key];
       if (!row) return s;
       const p = typeof patch === "function" ? patch(row) : patch;
-      return { rows: { ...s.rows, [key]: { ...row, ...p } } };
+      const next = mergeIfChanged(row, p);
+      return next === row ? s : { rows: { ...s.rows, [key]: next } };
     });
 
   /** Load one row into its frame. */
