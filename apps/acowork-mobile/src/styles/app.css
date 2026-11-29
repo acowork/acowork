@@ -875,15 +875,25 @@
   cursor: pointer;
 }
 
-/* ── Unified button style — the SAME closed vocabulary as Desktop ──
- * Desktop retired every bordered button (`btn-outline` was deleted with
- * zero callers; the contract is pinned in its buttonVariants.test.ts).
- * Two solid tones exist and no third may creep in at a call site:
+/* ── Unified button style — ONE visual, the composer's ────────────────
+ * Every button-shaped control in this app is the chat composer's shape:
+ * fully round ends (`--radius-pill`), a FILL instead of a frame, and a
+ * centred label. That is what the capsule and its two circles established,
+ * and a bordered rounded-rectangle next to it reads as a control from a
+ * different kit.
+ *
+ * The closed vocabulary (no third tone may creep in at a call site):
  *   .btn-solid  — neutral fill, secondary actions
  *   .btn-accent — accent fill, the one primary/confirm action
- * Both are borderless; the fill IS the affordance. (The old default here
- * was an accent-tinted OUTLINE whose comment claimed desktop parity — the
- * parity had drifted the other way; this rewrite is the correction.) */
+ * The sheet's decisions (`.chat-sheet-option`), the parked-round actions
+ * (`.chat-block-*`), the board filters (`.board-chip`), the review pair
+ * (`.review-btn`), the stepper and the chips all wear the same shape; their
+ * rules below only pick a tone. `button-vocabulary.test.ts` fails the build
+ * when one of them grows a border or a small radius back — the shape is a
+ * contract, not a per-call-site judgement.
+ *
+ * Desktop reached the same place from the other side (`btn-outline` was
+ * deleted with zero callers; pinned in its buttonVariants.test.ts). */
 .btn {
   display: inline-flex;
   align-items: center;
@@ -892,7 +902,7 @@
   min-height: var(--touch-min);
   padding: 0 16px;
   border: none;
-  border-radius: var(--radius-sm);
+  border-radius: var(--radius-pill);
   background: transparent;
   color: var(--color-label);
   font: inherit;
@@ -1225,8 +1235,9 @@
 .stepper {
   display: flex;
   align-items: center;
-  border: 0.5px solid var(--color-separator);
-  border-radius: var(--radius-sm);
+  border: none;
+  border-radius: var(--radius-pill);
+  background: rgba(120, 120, 128, 0.16);
   overflow: hidden;
   flex: none;
 }
@@ -1408,9 +1419,10 @@
   gap: var(--space-2);
 }
 .question-option {
-  border: 1px solid var(--color-border);
-  border-radius: var(--radius-pill, 999px);
-  background: none;
+  border: none;
+  border-radius: var(--radius-pill);
+  background: rgba(120, 120, 128, 0.16);
+  color: var(--color-label);
   font-size: 13px;
   padding: 6px 12px;
   cursor: pointer;
@@ -2242,7 +2254,8 @@
 .logout-btn {
   width: 100%;
   min-height: var(--touch-min);
-  border-radius: var(--radius-md);
+  border: none;
+  border-radius: var(--radius-pill);
   background: var(--color-bg-elevated);
   color: var(--color-destructive);
   font-size: var(--font-md);
@@ -2262,10 +2275,10 @@
   align-items: center;
   gap: 4px;
   max-width: 220px;
-  padding: 3px 9px;
-  border: 1px solid var(--color-border);
-  border-radius: 10px;
-  background: rgba(0, 0, 0, 0.04);
+  padding: 4px 12px;
+  border: none;
+  border-radius: var(--radius-pill);
+  background: rgba(120, 120, 128, 0.16);
   color: var(--color-label);
   font-size: 12px;
   text-align: left;
@@ -2694,9 +2707,9 @@
 .chat-block-hole-action {
   flex: none;
   padding: 4px 10px;
-  border: 1px solid var(--color-separator, rgba(128, 128, 128, 0.3));
-  border-radius: 999px;
-  background: transparent;
+  border: none;
+  border-radius: var(--radius-pill);
+  background: rgba(120, 120, 128, 0.16);
   color: var(--color-accent, #0ea5e9);
   font-size: 12px;
   cursor: pointer;
@@ -2717,9 +2730,9 @@
   align-items: center;
   gap: 8px;
   width: 100%;
-  padding: 10px 12px;
-  border: 1px solid var(--color-border, rgba(128, 128, 128, 0.25));
-  border-radius: 12px;
+  padding: 10px 14px;
+  border: none;
+  border-radius: var(--radius-pill);
   background: var(--color-surface, rgba(128, 128, 128, 0.06));
   color: inherit;
   font-size: 13px;
@@ -2762,11 +2775,11 @@
    of this round (D6 level 1) — so this addresses the composer, it sends nothing. */
 .chat-block-continue {
   align-self: flex-start;
-  padding: 8px 14px;
-  border: 1px solid var(--color-accent, #0ea5e9);
-  border-radius: 10px;
-  background: transparent;
-  color: var(--color-accent, #0ea5e9);
+  padding: 8px 16px;
+  border: none;
+  border-radius: var(--radius-pill);
+  background: var(--color-tint);
+  color: #ffffff;
   font-size: 13px;
   cursor: pointer;
 }
@@ -2940,9 +2953,9 @@
   width: 44px;
   height: 44px;
   padding: 0;
-  border: 1px solid var(--color-separator, rgba(128, 128, 128, 0.3));
-  border-radius: 22px;
-  background: var(--color-bg-elevated);
+  border: none;
+  border-radius: 50%;
+  background: rgba(120, 120, 128, 0.2);
   color: var(--color-label-secondary, #888);
   font-size: var(--font-sm);
   line-height: 1.3;
@@ -2964,10 +2977,10 @@
   gap: 8px;
   width: 100%;
   margin-bottom: 8px;
-  padding: 12px 14px;
-  border: 1px solid rgba(245, 158, 11, 0.35);
-  border-radius: 12px;
-  background: transparent;
+  padding: 12px 16px;
+  border: none;
+  border-radius: var(--radius-pill);
+  background: rgba(120, 120, 128, 0.16);
   color: inherit;
   font-size: 15px;
   text-align: left;
@@ -3006,12 +3019,11 @@
   background: #ef4444;
 }
 .chat-sheet-option:active {
-  background: rgba(245, 158, 11, 0.12);
+  background: rgba(120, 120, 128, 0.26);
 }
 /* The sheet's primary decision (approve / "开新任务") fills, so the safe
    default reads as the default — a mis-tap here delivers a turn. */
 .chat-sheet-option.is-primary {
-  border-color: transparent;
   background: var(--color-tint-strong);
   color: #ffffff;
   font-weight: 600;
