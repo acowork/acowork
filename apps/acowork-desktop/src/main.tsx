@@ -7,12 +7,18 @@ import { initThemePacks } from "./styles/themePacks";
 import { initMonaco } from "./lib/monacoBootstrap";
 import { installClipboardPatches } from "./lib/clipboard";
 import { installMainThreadProbe, installLongTaskObserver } from "./lib/mainThreadProbe";
+import { installPerfMeasureGc } from "./lib/perfMeasureGc";
 import { installAuthFetchInterceptor } from "./lib/authFetch";
 import { installGatewayAuthBridge } from "./lib/gatewayAuthBridge";
 import { installTokenTransport } from "./lib/session/wiring";
 // ponytail: diagnostic — remove once the slow-start report is root-caused.
 installMainThreadProbe();
 installLongTaskObserver();
+
+// React's dev build emits one `performance.measure` per component render and
+// never clears them; unbounded, that is what grew the renderer into an OOM kill
+// (lib/perfMeasureGc.ts). Release builds emit none — the call is compiled out.
+if (import.meta.env.DEV) installPerfMeasureGc();
 
 // ADR-076 §决策 3: give the session module its rotation transport BEFORE any
 // consumer is installed. Both the interceptor and the bridge rotate through it;
