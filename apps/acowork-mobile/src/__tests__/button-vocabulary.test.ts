@@ -49,14 +49,23 @@ const BUTTONS = [
   '.btn-accent',
   '.review-btn',
   '.logout-btn',
+  '.boot-primary',
+  '.boot-secondary',
+  '.segmented-item',
+  '.drawer-tab',
   '.board-chip',
   '.question-option',
   '.chat-sheet-option',
+  '.chat-sheet-send',
   '.chat-block-continue',
   '.chat-block-hole-action',
   '.chat-attachment-chip',
   '.chat-scroll-pill',
 ]
+
+/** Text fields wear the same pill: the composer set that shape, and a search
+ *  box with 8px corners next to it is the same drift in a different control. */
+const FIELDS = ['.searchbar-input', '.search-input', '.boot-input', '.chat-sheet-input']
 
 describe('button vocabulary', () => {
   it('shapes every button as the composer’s pill', () => {
@@ -93,10 +102,23 @@ describe('button vocabulary', () => {
     for (const selector of BUTTONS) {
       // `.btn` is the shape; its tones carry the fill, and every other control
       // states its own.
-      if (selector === '.btn') continue
+      if (['.btn', '.segmented-item', '.drawer-tab'].includes(selector)) continue
       const background = value(decls(selector), 'background')
       expect(background, `${selector} states a background`).toBeTruthy()
       expect(background, `${selector} is filled`).not.toMatch(/^(?:none|transparent)$/)
+    }
+  })
+
+  it('shapes the search and form fields as the same pill', () => {
+    for (const selector of FIELDS) {
+      const declarations = decls(selector)
+      expect(value(declarations, 'border-radius'), `${selector} is round`).toBe(
+        'var(--radius-pill)',
+      )
+      // The fill is the affordance here too; a frame would be a second shape.
+      expect(value(declarations, 'border'), `${selector} has no frame`).toMatch(
+        /^(?:none|0(?:px)?)$/,
+      )
     }
   })
 

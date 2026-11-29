@@ -1215,14 +1215,15 @@
 .segmented {
   display: flex;
   background: var(--color-bg-grouped);
-  border-radius: var(--radius-sm);
+  border-radius: var(--radius-pill);
   padding: 2px;
   gap: 2px;
 }
 .segmented-item {
   flex: 1;
   min-height: 32px;
-  border-radius: 6px;
+  border: none;
+  border-radius: var(--radius-pill);
   font-size: 13px;
   color: var(--color-label);
 }
@@ -1296,20 +1297,22 @@
 }
 .boot-input {
   height: 46px;
-  border-radius: var(--radius-sm);
-  border: 0.5px solid var(--color-separator);
+  border-radius: var(--radius-pill);
+  border: none;
   background: var(--color-bg-elevated);
   color: var(--color-label);
   font-size: 16px;
-  padding: 0 var(--space-3);
+  padding: 0 var(--space-4);
   outline: none;
   width: 100%;
 }
+/* No border to tint, so focus is a ring OUTSIDE the pill: the field keeps one
+   shape in every state and the ring never reads as a second frame. */
 .boot-input:focus {
-  border-color: var(--color-tint);
+  box-shadow: 0 0 0 2px var(--color-tint);
 }
 .boot-input.is-error {
-  border-color: var(--color-destructive);
+  box-shadow: 0 0 0 2px var(--color-destructive);
 }
 .boot-error {
   font-size: 13px;
@@ -1317,7 +1320,7 @@
 }
 .boot-primary {
   height: 48px;
-  border-radius: var(--radius-sm);
+  border-radius: var(--radius-pill);
   border: 0;
   /* Also a tint-strong surface: white text on the raw accent was ~2:1 for the
    * green/orange themes, the same legibility bug the user bubble had. */
@@ -1331,8 +1334,8 @@
 }
 .boot-secondary {
   height: 44px;
-  border-radius: var(--radius-sm);
-  border: 0.5px solid var(--color-separator);
+  border-radius: var(--radius-pill);
+  border: none;
   background: var(--color-bg-elevated);
   color: var(--color-tint);
   font-size: 15px;
@@ -1434,11 +1437,11 @@
 }
 .question-answer .input-field {
   flex: 1;
-  border: 1px solid var(--color-border);
-  border-radius: var(--radius-sm, 8px);
+  border: none;
+  border-radius: var(--radius-pill);
   font-size: 13px;
-  padding: 6px 10px;
-  background: none;
+  padding: 8px 14px;
+  background: rgba(120, 120, 128, 0.16);
   color: inherit;
 }
 
@@ -1454,7 +1457,7 @@
   width: 100%;
   border: none;
   outline: none;
-  border-radius: var(--radius-sm);
+  border-radius: var(--radius-pill);
   background: var(--color-bubble-peer);
   color: var(--color-label);
   font: inherit;
@@ -1479,7 +1482,7 @@
   width: 100%;
   border: none;
   outline: none;
-  border-radius: var(--radius-sm);
+  border-radius: var(--radius-pill);
   background: var(--color-bubble-peer);
   color: var(--color-label);
   font: inherit;
@@ -2118,7 +2121,7 @@
 .drawer-tab {
   flex: 0 0 auto;
   border: none;
-  border-radius: var(--radius-sm);
+  border-radius: var(--radius-pill);
   background: none;
   color: var(--color-label-secondary);
   font: inherit;
@@ -3099,18 +3102,18 @@
 }
 .chat-sheet-input {
   flex: 1;
-  padding: 10px 12px;
-  border: 1px solid var(--color-border, rgba(128, 128, 128, 0.25));
-  border-radius: 10px;
+  padding: 10px 16px;
+  border: none;
+  border-radius: var(--radius-pill);
   background: var(--color-bg-elevated, rgba(128, 128, 128, 0.08));
   color: inherit;
   font-size: 15px;
 }
 .chat-sheet-send {
   flex: none;
-  padding: 10px 16px;
+  padding: 10px 18px;
   border: none;
-  border-radius: 10px;
+  border-radius: var(--radius-pill);
   background: var(--color-accent, #0ea5e9);
   color: #fff;
   font-size: 15px;
