@@ -212,7 +212,17 @@ describe('attachment viewer', () => {
     expect(container.textContent).toContain('shot.png')
     expect(container.textContent).toContain('340KB')
 
-    act(() => container.querySelector<HTMLButtonElement>('.attachment-lightbox-surface')!.click())
+    // The stage is the dismiss target now that the picture intercepts pointers
+    // for pan/pinch: a tap that lands on the picture must NOT close, only a tap
+    // on the backdrop around it. The old single button could not tell the two
+    // apart, which is why the surface was split.
+    act(() => {
+      container.querySelector<HTMLImageElement>('.attachment-lightbox-img')!.click()
+    })
+    expect(closed).toBe(0)
+    act(() => {
+      container.querySelector<HTMLDivElement>('.attachment-lightbox-stage')!.click()
+    })
     expect(closed).toBe(1)
   })
 
