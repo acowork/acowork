@@ -482,6 +482,23 @@
   height: 100%;
   object-fit: cover;
 }
+/* Container identity — a project or a document library instead of a person
+ * or a bot. The slot, size and radius stay the list's (`--avatar-size` /
+ * `--avatar-radius`): on mobile ONE avatar shape serves the whole list, so
+ * the tile is separated by the frame, not by being a different geometry.
+ * The hairline is the same one `.project-icon` wears — without it a light
+ * project icon on a light tile dissolves into the row. */
+.list-row-avatar--entity {
+  box-shadow: 0 0 0 1px var(--color-separator);
+}
+/* A library has no picture, only a glyph — and `.list-row-avatar` paints its
+ * fallback initials white, which a 22px line-art glyph cannot be. The tint
+ * is the app's own icon colour, so a glyph tile reads as an icon and not as
+ * a washed-out portrait. */
+.list-row-avatar--glyph {
+  color: var(--color-tint);
+}
+
 /* Colored avatar initials (deterministic by name) */
 .list-row-avatar--c0 { background: #5b8def; }
 .list-row-avatar--c1 { background: #43b87c; }
@@ -2061,16 +2078,12 @@
   white-space: nowrap;
 }
 
-/* Project list row label — icon tile + name, mirroring Desktop's
- * <ProjectAvatar/> + `min-w-0 flex-1 truncate` span. The name needs its own
- * truncating box: `text-overflow` on `.list-row-label` cannot reach text that
- * lives inside the flex `.row-title`, so without this the title hard-clips at
- * the row edge instead of ellipsizing (same reason `.doc-tree-name` exists).
- * 22px matches mobile's own leading-icon slot (`--settings-icon-size`) rather
- * than Desktop's 18px, which is sized for a 14px sidebar font. */
-.project-row-label {
-  gap: 6px;
-}
+/* Project row name. The icon used to sit inline here (`.project-row-label`,
+ * a 22px tile in the label); it now fills the row's 48px avatar slot instead,
+ * so the only thing left to solve is truncation — `text-overflow` on
+ * `.list-row-label` cannot reach text that lives inside the flex
+ * `.row-title`, so without this the title hard-clips at the row edge instead
+ * of ellipsizing (same reason `.doc-tree-name` exists). */
 .project-row-name {
   min-width: 0;
   overflow: hidden;

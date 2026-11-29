@@ -14,7 +14,7 @@
 
 import { t as tr } from '../../i18n'
 import { useEffect, useState } from 'react'
-import { Folder, FolderOpen, FileText } from 'lucide-react'
+import { BookOpen, Folder, FolderOpen, FileText } from 'lucide-react'
 import { useNavStore } from '../../stores/navStore'
 import { flatten, useDocStore } from '../../stores/docStore'
 import { ListRow, Banner } from '../../components/ui'
@@ -133,20 +133,46 @@ export function DocListScreen() {
         ) : (
           rows.map((r) =>
             r.kind === 'dir' ? (
-              <ListRow
-                key={r.key}
-                onClick={() => void toggle(r.dir_id)}
-                label={
-                  <span className="row-title doc-tree-label" style={{ paddingLeft: r.depth * INDENT }}>
-                    {r.open
-                      ? <FolderOpen size={15} className="doc-tree-icon doc-tree-icon-dir" aria-hidden />
-                      : <Folder size={15} className="doc-tree-icon doc-tree-icon-dir" aria-hidden />}
-                    <span className="doc-tree-name">{r.name}</span>
-                  </span>
-                }
-                hint={r.loading ? tr('载入中…') : undefined}
-                value={r.count === null ? undefined : String(r.count)}
-              />
+              r.depth === 0 ? (
+                /* A top-level directory IS a document library — the same unit
+                 * Desktop's `LibraryRow` renders. It therefore wears the
+                 * bots-list row shape (48px identity tile, name over a meta
+                 * line, expansion chevron in the trail), while the tree
+                 * underneath keeps its compact indented rows: a library is a
+                 * container you pick, a sub-directory is a line in a tree.
+                 *
+                 * The tile is a glyph, not a picture (`list-row-avatar--glyph`
+                 * tints it), and the meta line carries what a phone can use:
+                 * how many entries are inside. */
+                <ListRow
+                  key={r.key}
+                  onClick={() => void toggle(r.dir_id)}
+                  expand={r.open}
+                  avatarClass="list-row-avatar--entity list-row-avatar--glyph"
+                  avatar={<BookOpen size={22} aria-hidden />}
+                  label={
+                    <span className="row-title">
+                      <span className="doc-tree-name">{r.name}</span>
+                    </span>
+                  }
+                  hint={r.loading ? tr('载入中…') : r.count === null ? tr('文档库') : tr('{{n}} 项', { n: r.count })}
+                />
+              ) : (
+                <ListRow
+                  key={r.key}
+                  onClick={() => void toggle(r.dir_id)}
+                  label={
+                    <span className="row-title doc-tree-label" style={{ paddingLeft: r.depth * INDENT }}>
+                      {r.open
+                        ? <FolderOpen size={15} className="doc-tree-icon doc-tree-icon-dir" aria-hidden />
+                        : <Folder size={15} className="doc-tree-icon doc-tree-icon-dir" aria-hidden />}
+                      <span className="doc-tree-name">{r.name}</span>
+                    </span>
+                  }
+                  hint={r.loading ? tr('载入中…') : undefined}
+                  value={r.count === null ? undefined : String(r.count)}
+                />
+              )
             ) : (
               <ListRow
                 key={r.key}

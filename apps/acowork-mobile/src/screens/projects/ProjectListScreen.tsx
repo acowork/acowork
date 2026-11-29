@@ -1,6 +1,20 @@
 /**
  * Projects tab root: the project list (§9).
  *
+ * Rows mirror the Chat tab's bot rows, which is the reference list on this
+ * platform: a 48px identity tile on the left, the name with a status line
+ * under it, secondary text on the right. The project icon therefore lives in
+ * the `avatar` slot (`ProjectIcon` at `LIST_AVATAR_SIZE`), not inline in the
+ * label — that is what lines the names and descriptions up with the bots
+ * one tab over instead of starting them 22px + 6px further right.
+ *
+ * The tile is the same rounded square the bots wear (`--avatar-radius`):
+ * unlike Desktop, mobile's list grammar has ONE avatar shape, so the
+ * circle-vs-square split that separates bots from project containers there
+ * does not exist here. Identity instead differs by content — an illustrated
+ * portrait versus a framed project icon — which is the difference a phone
+ * list reads at a glance.
+ *
  * Progress is `open/total` because that is the one number a glance at a
  * phone is worth — the board itself is one tap away. Creating and archiving
  * projects stay on Desktop.
@@ -11,7 +25,7 @@ import { useEffect } from 'react'
 import { useAuthStore } from '../../stores/authStore'
 import { useNavStore } from '../../stores/navStore'
 import { usePmStore } from '../../stores/pmStore'
-import { ListRow, Banner } from '../../components/ui'
+import { ListRow, Banner, LIST_AVATAR_SIZE } from '../../components/ui'
 import { ProjectIcon } from '../../components/ProjectIcon'
 
 export function ProjectListScreen() {
@@ -47,9 +61,13 @@ export function ProjectListScreen() {
           <ListRow
             key={p.id}
             onClick={() => open(p.id)}
+            // `--entity` = the framed-tile treatment (`app.css`): a project is
+            // a container, and its icon is a picture inside a frame rather
+            // than a portrait, so the tile carries a hairline ring.
+            avatarClass="list-row-avatar--entity"
+            avatar={<ProjectIcon project={p} baseUrl={baseUrl} size={LIST_AVATAR_SIZE} />}
             label={
-              <span className="row-title project-row-label">
-                <ProjectIcon project={p} baseUrl={baseUrl} size={22} />
+              <span className="row-title">
                 <span className="project-row-name">{p.title}</span>
               </span>
             }
