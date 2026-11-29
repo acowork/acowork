@@ -611,8 +611,18 @@ pagination; the raw coordinate is its address.**
   has to stitch back together.
 - `count` is the record count; it differs from `limit` (a span) by design.
 
+**A page is the transcript, not the log.** Every projection (`groups=stub`, the
+default raw read, and the lazy detail read) first drops the rows the reader never
+sees — internal runtime artifacts (`metadata.internal`, e.g. the output-budget
+nudge and the `<tool_image>` feedback row `image_read` appends mid-run) and the
+retired `metadata.rotation_handoff` notices. Filtering happens **before** runs are
+segmented, and it is the server's job: a projection that ships such a row and
+leaves the client to delete it has already cut the run at a boundary the reader
+cannot see, which renders one run as two chips (the first stuck on "exploring…",
+because a chip only reads "explored" when a non-explore block follows it).
+
 Projection: a contiguous run of
-`thought` / `tool_call` / `tool_result` rows (never an internal row) collapses
+`thought` / `tool_call` / `tool_result` rows collapses
 into **one** `kind="explore_stub"` record with empty `content` and metadata
 `{ "start": 1, "end": 4, "raw_count": 3, "steps": 2, "tools": ["bash"], "tools_truncated": false,
    "facts": [{ "doc": { "doc_id": "doc-abc", "path": "研发/纪要.md", "name": "纪要", "version": 2 } },
@@ -625,7 +635,9 @@ per `thought`, one per tool invocation — a `tool_result` draws inside its
 sizes and locates, `steps` is the "n steps" on the collapsed chip. Printing
 `raw_count` there made a tool-heavy run read about twice its expanded size.
 When the frontend fuses the segments a page boundary cut out of one run,
-`steps` / `raw_count` / `tools` add up across them. The stub's `id` is the run's first row id, so the
+`steps` / `raw_count` / `tools` add up across them. An invisible row inside the
+run's span (§5.2.1) widens `raw_count` but never `steps`: the chip counts what
+the reader sees. The stub's `id` is the run's first row id, so the
 frontend explore-block cache key (`block-${items[0].id}`) is the same value
 across the stub / raw / live paths. The response carries `grouped: true`; the
 default (`groups` omitted or not `stub`) returns stored rows verbatim with no
@@ -671,11 +683,13 @@ the first time it is read, and nothing needs migrating. A Runtime that predates
 the key sends no `facts` — that means "not known", never "nothing produced", and
 a client should degrade to showing nothing.
 
-`GET /sessions/{sid}/messages/detail?start=&end=`: reads the raw rows behind one
+`GET /sessions/{sid}/messages/detail?start=&end=`: reads the rows behind one
 stub by its advertised coordinates. `tool_result` content is **not** truncated
 to 5 lines here — expanding a block is exactly when the reader wants the full
 row. Each row carries its true `data_index`; a corrupt line is an explicit
-hole, not a coordinate shift. Validation: `end > start` and
+hole, not a coordinate shift. Rows the reader cannot see are filtered here too
+(§5.2.1), so the span the stub advertises may cover coordinates this response
+does not return. Validation: `end > start` and
 `end - start ≤ 500`, else 400; authorization follows the same hidden-404 rule
 as `/messages`.
 

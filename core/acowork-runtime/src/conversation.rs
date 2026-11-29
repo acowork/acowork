@@ -64,6 +64,12 @@ pub const ENTRY_KIND_EXPLORE_STUB: &str = "explore_stub";
 /// reader contract.
 pub const META_KEY_INTERNAL: &str = "internal";
 
+/// Metadata key of the retired intent-rotation handoff notice. Rows carrying it
+/// were written as context for the model, never for the reader — the same
+/// invisibility as [`META_KEY_INTERNAL`], kept as a second key only because the
+/// sessions already on disk spell it that way.
+pub const META_KEY_ROTATION_HANDOFF: &str = "rotation_handoff";
+
 /// A single line in the conversation JSONL file.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ConversationEntry {
@@ -107,6 +113,86 @@ impl ConversationEntry {
             .and_then(|v| v.as_bool())
             == Some(true)
     }
+
+    /// Whether this entry is INVISIBLE to the transcript.
+    ///
+    /// Invisible means "written for the model or for replay fidelity, never
+    /// rendered": internal runtime artifacts ([`Self::is_internal`]) and the
+    /// retired intent-rotation handoff notices. The Desktop deletes exactly
+    /// these rows when it builds the transcript (`convertConversationEntry`),
+    /// and the page projection deletes them before it segments runs — see
+    /// [`TranscriptRow`] for why that order is load-bearing.
+    pub fn is_hidden(&self) -> bool {
+        self.is_internal() || metadata_flag(self.metadata.as_ref(), META_KEY_ROTATION_HANDOFF)
+    }
+}
+
+/// Is `key` set to boolean `true` in this metadata object?
+fn metadata_flag(metadata: Option<&serde_json::Value>, key: &str) -> bool {
+    metadata
+        .and_then(|m| m.get(key))
+        .and_then(|v| v.as_bool())
+        == Some(true)
+}
+
+/// How one log row participates in the reader's transcript.
+///
+/// This is the ONE definition of the transcript's row taxonomy. Four consumers
+/// share it, and they must not diverge:
+///
+/// - the log index's per-row record map ([`LogIndex::record_continues`]), which
+///   lets a page boundary be moved onto a record boundary;
+/// - [`snap_to_record_boundaries`], which walks that map;
+/// - [`collapse_explore_runs`], which decides what a stub stands for;
+/// - the page / detail projections, which decide what the wire carries.
+///
+/// Why three classes and not two: a run is a property of the TRANSCRIPT, not of
+/// the log. A row the transcript does not have cannot open, extend or close
+/// anything — but the run's coordinates are raw log coordinates, so the
+/// projection still has to know the row is there. Two classes cannot express
+/// "present in the file, absent from the conversation": with two, an invisible
+/// row had to be either a member or a boundary, and both are wrong. As a
+/// boundary it split one run into two chips (the reported "two consecutive
+/// explore blocks, the first stuck on 'exploring'" — the invisible
+/// `<tool_image>` row `image_read` writes mid-run did exactly that); as a member
+/// it would claim the reader can see it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum TranscriptRow {
+    /// A row the reader sees as part of an explore run (`thought` /
+    /// `tool_call` / `tool_result`).
+    Member,
+    /// A row the reader never sees. It neither joins a run nor breaks one: an
+    /// open run swallows it (extending the run's span, contributing no step),
+    /// and outside a run it is dropped from the page entirely.
+    Hidden,
+    /// A row the reader sees as its own record (a bubble, an attachment part, a
+    /// compaction card…). Always ends a run.
+    Barrier,
+}
+
+/// Classify one row — the taxonomy's only implementation.
+pub fn transcript_row(role: &str, hidden: bool) -> TranscriptRow {
+    if hidden {
+        return TranscriptRow::Hidden;
+    }
+    match role {
+        "thought" | "tool_call" | "tool_result" => TranscriptRow::Member,
+        _ => TranscriptRow::Barrier,
+    }
+}
+
+/// [`transcript_row`] for a parsed entry.
+pub fn transcript_row_of(entry: &ConversationEntry) -> TranscriptRow {
+    transcript_row(&entry.role, entry.is_hidden())
+}
+
+/// Does this entry continue the record next to it instead of starting one?
+///
+/// Members and hidden rows do (a hidden row is not a record the reader can
+/// address); a barrier does not. This is what the record-boundary bitmap stores,
+/// so a page edge can never land where the reader would see a cut.
+pub fn continues_record(entry: &ConversationEntry) -> bool {
+    transcript_row_of(entry) != TranscriptRow::Barrier
 }
 
 /// Structured metadata payload for `kind="compaction"` entries.
@@ -452,7 +538,12 @@ impl ConversationWriter {
     /// Returns the line's ADR-050 **data index** (its position among `Data`
     /// lines), or `None` when the line is blank / a legacy header — the coordinate
     /// ADR-106 D4 records in the round side table.
-    fn commit_appended_line(&self, offset: u64, len: u64, is_explore: bool) -> Option<u64> {
+    fn commit_appended_line(
+        &self,
+        offset: u64,
+        len: u64,
+        record_continues: bool,
+    ) -> Option<u64> {
         let mut idx = match self.log.lock() {
             Ok(g) => g,
             Err(_) => return None,
@@ -473,9 +564,9 @@ impl ConversationWriter {
             // advances `total_data` without it desyncs the map from the
             // coordinates, and `snap_to_record_boundaries` then reads past its
             // end (the record page returns 500 and the chat surface renders
-            // empty). `explore_rows.len()` is therefore an invariant of the
-            // index, not a hint.
-            idx.explore_rows.push(is_explore);
+            // empty). `record_continues.len()` is therefore an invariant of
+            // the index, not a hint.
+            idx.record_continues.push(record_continues);
             idx.end = offset + len;
             Some(data_index)
         } else {
@@ -601,7 +692,7 @@ impl ConversationWriter {
                             // ahead of the actual file contents, and the index always
                             // backs a count a reader resolves against it.
                             let data_index = self
-                                .commit_appended_line(start, len, is_explore_entry(&entry));
+                                .commit_appended_line(start, len, continues_record(&entry));
                             self.committed_lines.fetch_add(1, Ordering::Relaxed);
                             // ADR-106 D4: record the round coordinate of the line we
                             // just committed while its position is exactly known.
@@ -638,7 +729,7 @@ impl ConversationWriter {
                             // A compaction marker is never part of a round (D4: the
                             // projection reads user / assistant rows only), so the
                             // returned coordinate is deliberately not folded.
-                            let _ = self.commit_appended_line(start, len, is_explore_entry(&entry));
+                            let _ = self.commit_appended_line(start, len, continues_record(&entry));
                             self.committed_lines.fetch_add(1, Ordering::Relaxed);
                             if let Some(abs) = abs_offset {
                                 if let Ok(mut guard) = self.last_compaction_offset.lock() {
@@ -855,13 +946,14 @@ struct LogIndex {
     spans: Vec<LogSpan>,
     /// Number of `Data` lines: the pagination `total`.
     total_data: u64,
-    /// `explore_rows[i]` — is the data row at coordinate `i` part of an explore
-    /// run (`thought` / `tool_call` / `tool_result`, never an internal row)?
-    /// Built and reconciled alongside `spans`, so a page boundary can be moved
-    /// onto a RECORD boundary without touching the file: the record stream is a
-    /// property of the log, not of the window a caller happened to ask for.
-    /// One bool per row, appended incrementally like `spans`.
-    explore_rows: Vec<bool>,
+    /// `record_continues[i]` — does the data row at coordinate `i` continue the
+    /// record next to it instead of starting one ([`continues_record`]: an
+    /// explore-run member or an invisible row)? Built and reconciled alongside
+    /// `spans`, so a page boundary can be moved onto a RECORD boundary without
+    /// touching the file: the record stream is a property of the log, not of the
+    /// window a caller happened to ask for. One bool per row, appended
+    /// incrementally like `spans`.
+    record_continues: Vec<bool>,
     /// Byte length of the file at the last scan; equal to the file size when
     /// the index is up to date.
     end: u64,
@@ -940,7 +1032,7 @@ fn reconcile_log(path: &Path, idx: &mut LogIndex) -> std::io::Result<()> {
         idx.spans.pop();
         if last.kind == LogLineKind::Data {
             idx.total_data -= 1;
-            idx.explore_rows.pop();
+            idx.record_continues.pop();
         }
         scan_from = last.offset;
     }
@@ -977,7 +1069,7 @@ fn reconcile_log(path: &Path, idx: &mut LogIndex) -> std::io::Result<()> {
             // assigns the coordinate: the record stream and the pagination
             // coordinates are two views of one pass, so they cannot disagree
             // about where a run begins.
-            idx.explore_rows.push(is_explore_log_row(body));
+            idx.record_continues.push(continues_record_log_row(body));
             Some(i)
         } else {
             None
@@ -1069,7 +1161,7 @@ fn calibrate_open(path: &Path) -> std::io::Result<usize> {
         idx.spans.pop();
         if last.kind == LogLineKind::Data {
             idx.total_data -= 1;
-            idx.explore_rows.pop();
+            idx.record_continues.pop();
         }
         idx.end = last.offset;
         tracing::warn!(
@@ -4298,27 +4390,31 @@ fn window_for(total: u64, offset: u64, limit: u32, from_tail: bool) -> (u64, u64
 /// the source means the projection never has to guess: the window it receives
 /// always contains whole runs.
 ///
-/// Cost is O(run length) over the in-memory `explore_rows` bitmap — no file
+/// Cost is O(run length) over the in-memory `record_continues` bitmap — no file
 /// reads, no per-request rescan. A single run that swallows the whole window
 /// collapses the page to that one record, which is small on the wire (one stub)
 /// and therefore self-limiting.
-fn snap_to_record_boundaries(explore: &[bool], start: u64, end: u64) -> (u64, u64) {
-    // `explore` is an index over a file another process can rewrite, so a
+///
+/// The bitmap answers "does this row continue its neighbour's record?", not "is
+/// this row a run member" — the two differ for an INVISIBLE row, which the reader
+/// never sees and therefore must not cut at either (see [`TranscriptRow`]).
+fn snap_to_record_boundaries(continues: &[bool], start: u64, end: u64) -> (u64, u64) {
+    // `continues` is an index over a file another process can rewrite, so a
     // disagreement about the row count is treated as "no such row" — the page
     // then keeps its requested edges instead of failing the whole read. The
     // length is still an invariant of a freshly reconciled index (see
-    // `LogIndex::explore_rows`), which is where a desync must be fixed.
-    let is_explore = |i: u64| explore.get(i as usize).copied().unwrap_or(false);
-    let total = explore.len() as u64;
+    // `LogIndex::record_continues`), which is where a desync must be fixed.
+    let pending = |i: u64| continues.get(i as usize).copied().unwrap_or(false);
+    let total = continues.len() as u64;
     let mut s = start.min(total);
     let mut e = end.min(total);
     if s >= e {
         return (s, e);
     }
-    while s > 0 && is_explore(s) && is_explore(s - 1) {
+    while s > 0 && pending(s) && pending(s - 1) {
         s -= 1;
     }
-    while e < total && is_explore(e - 1) && is_explore(e) {
+    while e < total && pending(e - 1) && pending(e) {
         e += 1;
     }
     (s, e)
@@ -4406,18 +4502,18 @@ pub fn read_messages_paginated_indexed(
     let (start_idx, end_idx, effective_offset) = match unit {
         PageUnit::Rows => (start_idx, end_idx, requested_offset),
         PageUnit::Records => {
-            if idx.explore_rows.len() as u64 != total {
+            if idx.record_continues.len() as u64 != total {
                 // Should be impossible: every site that assigns a coordinate
                 // appends the row's classification in the same breath. Say so
                 // loudly, because the consequence (a page that cuts runs) is
                 // otherwise indistinguishable from a normal one.
                 tracing::warn!(
                     total,
-                    explore_rows = idx.explore_rows.len(),
+                    record_continues = idx.record_continues.len(),
                     "log index: record map out of sync with coordinates; page not snapped"
                 );
             }
-            let (s, e) = snap_to_record_boundaries(&idx.explore_rows, start_idx, end_idx);
+            let (s, e) = snap_to_record_boundaries(&idx.record_continues, start_idx, end_idx);
             (s, e, s)
         }
     };
@@ -4458,14 +4554,15 @@ pub fn read_messages_paginated_indexed(
     })
 }
 
-/// Record classification for one log line: does it belong to an explore run?
+/// [`continues_record`] for one log LINE, read off its raw bytes.
 ///
-/// Same predicate as [`is_explore_entry`], applied to the raw bytes during the
-/// index scan so the boundary can be known without a page read. The probe
-/// struct keeps the cost to "walk the object once, keep two fields": the scan
-/// must not materialise a whole `ConversationEntry` (content, metadata,
-/// display…) merely to learn a role.
-fn is_explore_log_row(body: &[u8]) -> bool {
+/// The index scan classifies a row as it assigns its coordinate, and it must not
+/// materialise a whole `ConversationEntry` (content, metadata, display…) to do
+/// it: the probe keeps exactly the three fields the taxonomy reads and goes
+/// through the same [`transcript_row`] the entry-level path uses. Two copies of
+/// the rule would let the record boundary and the collapse disagree about where
+/// a run begins.
+fn continues_record_log_row(body: &[u8]) -> bool {
     #[derive(serde::Deserialize)]
     struct RowProbe {
         #[serde(default)]
@@ -4475,41 +4572,14 @@ fn is_explore_log_row(body: &[u8]) -> bool {
     }
     let Ok(probe) = serde_json::from_slice::<RowProbe>(body) else {
         // A line that does not parse is not a record anyone can project; the
-        // page reader skips it too. Treating it as "not explore" keeps the
-        // boundary walk honest — it can only ever stop at a broken line.
+        // page reader skips it too. Treating it as "a record of its own" keeps
+        // the boundary walk honest — it can only ever stop at a broken line.
         return false;
     };
-    let internal = probe
-        .metadata
-        .as_ref()
-        .and_then(|m| m.get(META_KEY_INTERNAL))
-        .and_then(|v| v.as_bool())
-        == Some(true);
-    is_explore_role(&probe.role, internal)
-}
-
-/// Whether an entry belongs to an explore run (the rows the frontend folds
-/// into one `explore_group` chip).
-///
-/// Mirrors the frontend predicate in `messageFolder.foldMessages` (t-01412679
-/// design §9.1): exactly `thought` / `tool_call` / `tool_result`, and never an
-/// internal runtime artifact. Every other role — including system part rows
-/// (attachments / context_ref) — *breaks* a run, which is what the frontend
-/// does too. If either side changes, both must change together.
-pub fn is_explore_entry(entry: &ConversationEntry) -> bool {
-    is_explore_role(&entry.role, entry.is_internal())
-}
-
-/// The ONE definition of "this row belongs to an explore run": the role set plus
-/// the internal-row exclusion.
-///
-/// Both the byte-level probe the index scan uses ([`is_explore_log_row`]) and
-/// the entry-level predicate the projection uses ([`is_explore_entry`]) go
-/// through here. Two copies would let the record boundary and the collapse
-/// disagree about what a run is — the page would then be widened for a run the
-/// collapse does not fold, or fold half of one the boundary drew too short.
-fn is_explore_role(role: &str, internal: bool) -> bool {
-    !internal && matches!(role, "thought" | "tool_call" | "tool_result")
+    let meta = probe.metadata.as_ref();
+    let hidden = metadata_flag(meta, META_KEY_INTERNAL)
+        || metadata_flag(meta, META_KEY_ROTATION_HANDOFF);
+    transcript_row(&probe.role, hidden) != TranscriptRow::Barrier
 }
 
 /// Collapse contiguous explore runs in a page into lightweight stub rows
@@ -4605,6 +4675,12 @@ pub fn collapse_explore_runs(
         // one stable number (t-01412679 field report 1).
         let mut steps: u32 = 0;
         for (_, e) in run.iter() {
+            // Only what the reader can see is a step: the run's span may also
+            // cover INVISIBLE rows (a hidden row between two members), and those
+            // render nothing (see [`TranscriptRow`]).
+            if transcript_row_of(e) != TranscriptRow::Member {
+                continue;
+            }
             match e.role.as_str() {
                 "thought" => steps += 1,
                 "tool_call" => {
@@ -4664,19 +4740,33 @@ pub fn collapse_explore_runs(
     };
 
     for (di, entry) in entries {
-        let explore = is_explore_entry(&entry);
         // `entries` is ascending by construction, so a run is contiguous in
         // coordinates UNLESS a corrupt line was skipped between two rows. A
         // gap means the stub would advertise rows the reader never saw and
         // the detail fetch would silently include an unknown line — end the
         // run instead.
-        if explore && run.last().is_none_or(|(prev, _)| di == prev + 1) {
-            run.push((di, entry));
-        } else {
-            flush(&mut run, &mut out, true);
-            if explore {
+        let contiguous = run.last().is_none_or(|(prev, _)| di == prev + 1);
+        match transcript_row_of(&entry) {
+            // A run member opens the run, or continues it while the coordinates
+            // stay contiguous.
+            TranscriptRow::Member if contiguous => run.push((di, entry)),
+            TranscriptRow::Member => {
+                flush(&mut run, &mut out, true);
                 run.push((di, entry));
-            } else {
+            }
+            // An invisible row is not a record: it cannot open, extend or close
+            // a run as far as the READER is concerned. Inside a run it is
+            // swallowed — the span has to cover it anyway, because `start` /
+            // `end` are raw coordinates and the detail read addresses them —
+            // and outside one it is simply not part of the page.
+            TranscriptRow::Hidden => {
+                if !run.is_empty() && contiguous {
+                    run.push((di, entry));
+                }
+            }
+            // Anything the reader sees as its own record ends the run.
+            TranscriptRow::Barrier => {
+                flush(&mut run, &mut out, true);
                 out.push(entry);
             }
         }
@@ -10241,20 +10331,69 @@ mod tests {
     }
 
     #[test]
-    fn collapse_explore_runs_internal_row_breaks_run() {
-        let mut internal = stub_entry("thought", "hidden nudge", None);
+    fn collapse_explore_runs_hidden_row_does_not_split_a_run() {
+        // The reported bug: `image_read` appends a `metadata.internal = true`
+        // user row mid-run (its `<tool_image>` feedback), and a run split at
+        // that row reached the client as two adjacent chips — the first of
+        // which reads "exploring…" forever, because a chip only says "explored"
+        // when a non-explore block follows it.
+        //
+        // A hidden row is not a record: it is swallowed by the run it sits in
+        // (the span must cover it — `start` / `end` are raw coordinates), it
+        // contributes no step, and it never reaches the page.
+        let mut internal = stub_entry("user", "<tool_image path=\"x\"/>", None);
         internal.metadata = Some(serde_json::json!({ META_KEY_INTERNAL: true }));
         let entries = indexed(vec![
-            stub_entry("tool_call", "{}", Some(serde_json::json!({"tool_name": "x"}))),
-            internal.clone(),
-            stub_entry("tool_result", "r", Some(serde_json::json!({"tool_name": "x"}))),
+            stub_entry("tool_call", "{}", Some(serde_json::json!({"tool_name": "image_read"}))),
+            stub_entry("tool_result", "r", Some(serde_json::json!({"tool_name": "image_read"}))),
+            internal,
+            stub_entry("thought", "looks good", None),
+            stub_entry("tool_call", "{}", Some(serde_json::json!({"tool_name": "bash"}))),
         ]);
         let out = collapse_explore_runs(entries, false);
-        assert_eq!(out.len(), 3, "stub, internal row verbatim, stub");
-        assert_eq!(out[0].kind.as_deref(), Some(ENTRY_KIND_EXPLORE_STUB));
-        assert!(out[1].is_internal(), "internal rows pass through uncollapsed");
-        assert_eq!(out[2].kind.as_deref(), Some(ENTRY_KIND_EXPLORE_STUB));
-        assert_eq!(out[2].metadata.as_ref().unwrap()["start"], serde_json::json!(2));
+        assert_eq!(out.len(), 1, "one run, one stub — never two halves");
+        let meta = out[0].metadata.as_ref().unwrap();
+        assert_eq!(meta["start"], serde_json::json!(0));
+        assert_eq!(meta["end"], serde_json::json!(5), "the span still covers the hidden row");
+        assert_eq!(meta["raw_count"], serde_json::json!(5));
+        assert_eq!(meta["steps"], serde_json::json!(3), "1 call + 1 thought + 1 call");
+        assert_eq!(meta["tools"], serde_json::json!(["image_read", "bash"]));
+    }
+
+    #[test]
+    fn collapse_explore_runs_drops_a_hidden_row_outside_a_run() {
+        // A page is the reader's transcript: a hidden row between two bubbles is
+        // nobody's record, so it does not survive as one.
+        let mut internal = stub_entry("user", "<tool_image/>", None);
+        internal.metadata = Some(serde_json::json!({ META_KEY_INTERNAL: true }));
+        let entries = indexed(vec![
+            stub_entry("assistant", "before", None),
+            internal,
+            stub_entry("assistant", "after", None),
+        ]);
+        let out = collapse_explore_runs(entries, false);
+        let contents: Vec<&str> = out.iter().map(|e| e.content.as_str()).collect();
+        assert_eq!(contents, vec!["before", "after"]);
+    }
+
+    #[test]
+    fn a_hidden_row_is_never_a_record_boundary() {
+        // The record map decides where a page may start; a row the reader cannot
+        // see must be passable, or the page is cut exactly where the reader sees
+        // no cut (the two-chips shape again, this time from paging).
+        let row = |role: &str, meta: Option<serde_json::Value>| {
+            serde_json::to_vec(&stub_entry(role, "x", meta)).unwrap()
+        };
+        assert!(!continues_record_log_row(&row("user", None)));
+        assert!(continues_record_log_row(&row("thought", None)));
+        assert!(continues_record_log_row(&row(
+            "user",
+            Some(serde_json::json!({ META_KEY_INTERNAL: true }))
+        )));
+        assert!(continues_record_log_row(&row(
+            "system",
+            Some(serde_json::json!({ META_KEY_ROTATION_HANDOFF: true }))
+        )));
     }
 
     #[test]
@@ -10296,6 +10435,20 @@ mod tests {
     }
 
     #[test]
+    fn snap_to_record_boundaries_treats_a_hidden_row_as_passable() {
+        // 0 user | 1..2 run | 3 HIDDEN | 4..5 run | 6 assistant. The bitmap marks
+        // rows that CONTINUE a record, so the hidden row is `true`; a window edge
+        // landing on it must walk outward exactly as it does inside a run, or the
+        // page cuts a run the reader sees as one.
+        let continues = [false, true, true, true, true, true, false];
+        assert_eq!(snap_to_record_boundaries(&continues, 3, 4), (1, 6));
+        assert_eq!(snap_to_record_boundaries(&continues, 1, 2), (1, 6));
+        // A window that already sits on record edges is untouched.
+        assert_eq!(snap_to_record_boundaries(&continues, 0, 1), (0, 1));
+        assert_eq!(snap_to_record_boundaries(&continues, 6, 7), (6, 7));
+    }
+
+    #[test]
     fn paging_through_the_log_never_splits_a_run() {
         // The property the whole record-page design exists for: walk the log one
         // page at a time and every run must arrive as exactly ONE stub whose span
@@ -10309,16 +10462,22 @@ mod tests {
                 r#"{{"id":"{id}","ts":"2026-01-01T12:00:{i:02}.000Z","role":"{role}","content":"x"}}"#
             )
         };
+        let hidden = |id: &str, i: usize| {
+            format!(
+                r#"{{"id":"{id}","ts":"2026-01-01T12:00:{i:02}.000Z","role":"user","content":"<tool_image/>","metadata":{{"internal":true}}}}"#
+            )
+        };
         let lines = vec![
             row("r0", 0, "user"),
             row("r1", 1, "thought"),     // run A = [1,4)
             row("r2", 2, "tool_call"),
             row("r3", 3, "tool_result"),
             row("r4", 4, "assistant"),
-            row("r5", 5, "thought"),     // run B = [5,8)
-            row("r6", 6, "tool_call"),
-            row("r7", 7, "tool_result"),
-            row("r8", 8, "assistant"),
+            row("r5", 5, "thought"),     // run B = [5,9): its 7th row is a
+            row("r6", 6, "tool_call"),   // HIDDEN row (the `image_read`
+            row("r7", 7, "tool_result"), // `<tool_image>` feedback), which the
+            hidden("r8", 8),             // reader must not see as a cut
+            row("r9", 9, "assistant"),
         ];
         std::fs::write(&path, lines.join("
 ") + "
@@ -10327,7 +10486,8 @@ mod tests {
         let mut offset = 0u64;
         let mut seen: Vec<(u64, u64)> = Vec::new();
         let mut stubs: Vec<(u64, u64)> = Vec::new();
-        while offset < 9 {
+        let mut hidden_rows_shipped = 0;
+        while offset < 10 {
             let page = read_messages_paginated_indexed(&path, offset, 2, false, PageUnit::Records)
                 .unwrap();
             assert!(page.limit > 0, "paging must make progress at offset {offset}");
@@ -10338,6 +10498,9 @@ mod tests {
             let reaches_tail = page.reaches_log_tail();
             let records = collapse_explore_runs(page.messages, reaches_tail);
             for e in &records {
+                if e.is_hidden() {
+                    hidden_rows_shipped += 1;
+                }
                 if e.kind.as_deref() != Some(ENTRY_KIND_EXPLORE_STUB) {
                     continue;
                 }
@@ -10349,12 +10512,16 @@ mod tests {
             }
             offset = page.offset + span;
         }
-        assert_eq!(offset, 9, "the walk covers the whole log");
-        assert_eq!(seen, vec![(0, 4), (4, 8), (8, 9)], "no gap, no overlap");
+        assert_eq!(offset, 10, "the walk covers the whole log");
+        assert_eq!(seen, vec![(0, 4), (4, 9), (9, 10)], "no gap, no overlap");
         assert_eq!(
             stubs,
-            vec![(1, 4), (5, 8)],
-            "each run arrives once, as a whole"
+            vec![(1, 4), (5, 9)],
+            "each run arrives once, as a whole — the hidden row does not split run B"
+        );
+        assert_eq!(
+            hidden_rows_shipped, 0,
+            "an invisible row is not a record: it never reaches the page"
         );
     }
 

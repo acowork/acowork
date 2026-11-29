@@ -841,8 +841,16 @@ Gateway 会校验并把它当作 scope 注入（等同于以该用户身份读�
   不一致」这类问题的根被拔掉，不需要消费端去拼。
 - `count` 是记录数，与 `limit`（跨度）在 stub 模式下天然不相等。
 
+**一页是 transcript，不是日志。** 三种投影（`groups=stub`、默认 raw 读、懒读
+detail）都先丢掉"读者看不见的行" —— internal 运行时产物（`metadata.internal`：
+预算 nudge、`image_read` 在 run 中途追加的 `<tool_image>` 回灌行）以及历史遗留的
+`metadata.rotation_handoff` 通知。**过滤发生在切 run 之前，而且这是服务端的事**：
+把这种行发给客户端、让客户端自己删，等于在读者看不见的地方把一条 run 切开了 ——
+那正是"一个 run 两条 chip"的形态（且前一条永远显示"正在探索…"，因为只有后面
+跟了非 explore 块，chip 才会显示"已探索"）。
+
 投影：
-连续的 `thought` / `tool_call` / `tool_result` run（且非 internal 行）折叠为**一条**
+连续的 `thought` / `tool_call` / `tool_result` run 折叠为**一条**
 `kind="explore_stub"` 记录，`content` 为空，`metadata` 携带
 
 ```json
@@ -871,7 +879,8 @@ Gateway 会校验并把它当作 scope 注入（等同于以该用户身份读�
 画在它的 `tool_call` 里不单独计）。两个字段用途不同：`raw_count` 用于估算与
 坐标换算，`steps` 是折叠态标题上那个"n steps"；用 `raw_count` 当步数会让
 工具密集的 run 显示约两倍，展开后又回落到实际条目数。前端把同一 run 被分页
-切开的多个段融合成一个块时，`steps` / `raw_count` / `tools` 按段累加。
+切开的多个段融合成一个块时，`steps` / `raw_count` / `tools` 按段累加。run 的跨度
+内若夹着不可见行，它计入 `raw_count`、**不计入 `steps`** —— chip 数的是读者看得见的东西。
 stub 的 `id` = run 首行 id，前端 explore 块的缓存键（`block-${items[0].id}`）
 在 stub / raw / live 三条路径下同一坐标。响应带 `grouped: true`；默认
 （`groups` 省略或非 `stub`）返回原始行、无 `grouped` 字段，旧消费者形状不变。
@@ -891,8 +900,9 @@ stub 的 `id` = run 首行 id，前端 explore 块的缓存键（`block-${items[
 run 结束后（其后跟了气泡行）就不再是尾部 run，下一次读即正常折叠 —— 代价被限制在最新页的一段 run 上。
 
 `GET /sessions/{sid}/messages/detail?start=&end=`：按 stub 广告的坐标懒读该 run
-的原始行，**tool_result 不做 5 行截断**（展开即全文）；每行附 `data_index`，
-损坏行是显式空洞而非位移。校验：`end > start` 且 `end - start ≤ 500`，否则 400；
+的行，**tool_result 不做 5 行截断**（展开即全文）；每行附 `data_index`，
+损坏行是显式空洞而非位移。不可见行同样在这里被过滤（见上），因此 stub 广告的
+跨度可能覆盖到本响应并不返回的坐标。校验：`end > start` 且 `end - start ≤ 500`，否则 400；
 授权与 `/messages` 同规则（不可读 = hidden 404）。
 
 设计动机：explore 块展开是小概率事件，历史分页只需气泡 + 块元数据；

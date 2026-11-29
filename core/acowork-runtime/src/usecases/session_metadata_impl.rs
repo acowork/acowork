@@ -338,12 +338,19 @@ impl SessionMetadataService for RuntimeSessionMetadataService {
         let (messages, offset_echo, limit_echo, total, grouped) = match groups {
             MessageGroups::Raw => {
                 let page = conversation::read_messages_paginated(&file_path, off, lim, from_tail)?;
+                // Every mode filters through `visible` for one reason: a page IS
+                // the reader's transcript. A row the reader never sees must not
+                // reach the wire, or the client has to delete it after the runs
+                // were already segmented — the order that painted one run as two
+                // chips (see `TranscriptRow`).
+                let rows: Vec<&ConversationEntry> =
+                    page.messages.iter().filter(|e| visible(e)).collect();
                 // ADR-035 D9.2: truncate tool_result content to first 5 lines
                 // for display in ALL page reads. Full content stays in JSONL
                 // for LLM context; the lazy detail read is the one intentional
                 // exception (expanding a block = wanting the full row).
                 let messages: Vec<serde_json::Value> =
-                    page.messages.iter().map(page_entry_view).collect();
+                    rows.iter().map(|e| page_entry_view(e)).collect();
                 (messages, page.offset, page.limit, page.total, false)
             }
             MessageGroups::Stub => {
@@ -361,8 +368,12 @@ impl SessionMetadataService for RuntimeSessionMetadataService {
                 // open run keeps growing (see `collapse_explore_runs`).
                 let reaches_tail = page.reaches_log_tail();
                 let stubs = conversation::collapse_explore_runs(page.messages, reaches_tail);
+                // A collapsed run swallows the hidden rows inside its span, but
+                // the TRAILING run is handed back raw (see `collapse_explore_runs`)
+                // — so the filter is the projection's, not the collapse's.
+                let rows: Vec<&ConversationEntry> = stubs.iter().filter(|e| visible(e)).collect();
                 let messages: Vec<serde_json::Value> =
-                    stubs.iter().map(page_entry_view).collect();
+                    rows.iter().map(|e| page_entry_view(e)).collect();
                 (messages, page.offset, page.limit, page.total, true)
             }
         };
@@ -399,6 +410,7 @@ impl SessionMetadataService for RuntimeSessionMetadataService {
         let entries = conversation::read_entries_indexed(&file_path, start, end)?;
         let messages: Vec<serde_json::Value> = entries
             .iter()
+            .filter(|(_, entry)| visible(entry))
             .map(|(di, entry)| {
                 let mut view = entry_view(entry);
                 if let Some(obj) = view.as_object_mut() {
@@ -444,6 +456,20 @@ fn entry_view(entry: &ConversationEntry) -> serde_json::Value {
 /// cloning the row — a page carries megabyte-class rows and must not be deep
 /// copied on the read path. The lazy `get_message_detail` deliberately does NOT
 /// come through here: expanding a block is the request for the full row.
+/// Is this row part of the reader's transcript?
+///
+/// The projection's own boundary: "the log" becomes "the conversation" here.
+/// Invisible rows (internal runtime artifacts, retired handoff notices) are
+/// dropped BEFORE anything segments runs, so the server's idea of a run and the
+/// client's idea of a block are computed over the same rows — the order that was
+/// missing when a hidden `<tool_image>` row mid-run shipped two chips for one
+/// run. The client keeps its own drop as a version-skew backstop
+/// (`convertConversationEntry`), never as the thing that makes a transcript
+/// correct.
+fn visible(entry: &ConversationEntry) -> bool {
+    !entry.is_hidden()
+}
+
 fn page_entry_view(entry: &ConversationEntry) -> serde_json::Value {
     let mut view = entry_view(entry);
     let display_content = (entry.role == "tool_result")
