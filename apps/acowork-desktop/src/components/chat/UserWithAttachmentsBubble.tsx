@@ -31,6 +31,7 @@ import { BubbleMetaActions } from "./BubbleMetaActions";
 import { bubbleMetaAnchor } from "./bubbleMetaAnchor";
 import { MessageRefBlock } from "./MessageRefBlock";
 import { isAttachmentPart, isMessageRefPart } from "./messageFolder";
+import { bubbleShapeClass } from "./bubbleShape";
 
 export interface UserWithAttachmentsBubbleProps {
   /** The user text message (items[0] of the block). */
@@ -269,7 +270,7 @@ export const UserWithAttachmentsBubble = memo(function UserWithAttachmentsBubble
           >
             {userMessage.content && (
               <div
-                className={`w-fit max-w-full rounded-md rounded-br-sm ${speakerBubbleClass(speaker)} px-4 py-2.5 select-text break-words`}
+                className={`w-fit max-w-full ${bubbleShapeClass("own")} ${speakerBubbleClass(speaker)} px-4 py-2.5 select-text break-words`}
                 style={fontSizeStyle}
               >
                 {/* Uncapped — see MessageBubble's user branch. The renderer

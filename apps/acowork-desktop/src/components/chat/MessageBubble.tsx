@@ -38,6 +38,7 @@ import {
 import { isPmDispatchTurn } from "./pmDispatch";
 import { SpeakerBadge } from "./speakerNames";
 import { PeerAgentBubble } from "./PeerAgentBubble";
+import { bubbleShapeClass } from "./bubbleShape";
 
 // ── Utilities ─────────────────────────────────────────────────────────
 
@@ -389,7 +390,7 @@ const MessageBubble = React.memo(function MessageBubble({
                     corner do NOT change: this is still the session's
                     initiator. */}
                 <div
-                  className={`w-full rounded-md rounded-br-sm ${speakerBubbleClass(speaker)} px-4 py-2.5 select-text break-words`}
+                  className={`w-full ${bubbleShapeClass("own")} ${speakerBubbleClass(speaker)} px-4 py-2.5 select-text break-words`}
                   style={fontSizeStyle}
                 >
                   {/* Human text renders in full — no height cap, no inner
@@ -494,7 +495,7 @@ const MessageBubble = React.memo(function MessageBubble({
              own right edge (right edge faces screen center for a
              left-aligned bubble). */}
           <div
-            className="relative group max-w-[var(--content-max-width)] rounded-md rounded-bl-sm bg-chat-bubble px-4 py-2.5  select-text break-words"
+            className={`relative group max-w-[var(--content-max-width)] ${bubbleShapeClass("peer")} bg-chat-bubble px-4 py-2.5  select-text break-words`}
             style={fontSizeStyle}
           >
             {message.timestamp && (
@@ -524,7 +525,7 @@ const MessageBubble = React.memo(function MessageBubble({
     return (
       <>
         <div className="min-w-0 flex flex-col ml-12" onContextMenu={onContextMenu}>
-          <div className="max-w-[var(--content-max-width)] rounded-md rounded-bl-sm bg-chat-bubble px-4 py-2.5  select-text break-words" style={fontSizeStyle}>
+          <div className={`max-w-[var(--content-max-width)] ${bubbleShapeClass("peer")} bg-chat-bubble px-4 py-2.5  select-text break-words`} style={fontSizeStyle}>
             <ThinkBlock
               content={message.content}
               startTime={message.startTime}
@@ -549,7 +550,7 @@ const MessageBubble = React.memo(function MessageBubble({
     return (
       <>
         <div className="min-w-0 flex flex-col ml-12" onContextMenu={onContextMenu}>
-          <div className="max-w-[var(--content-max-width)] rounded-md rounded-bl-sm bg-chat-bubble px-4 py-2.5  select-text break-words overflow-hidden" style={fontSizeStyle}>
+          <div className={`max-w-[var(--content-max-width)] ${bubbleShapeClass("peer")} bg-chat-bubble px-4 py-2.5  select-text break-words overflow-hidden`} style={fontSizeStyle}>
             <div className="flex items-start gap-2 min-w-0">
               <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0 text-warning" />
               <div className="min-w-0 flex-1">

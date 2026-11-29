@@ -71,6 +71,7 @@ import { ChatUsageIcon } from "./ChatUsageIcon";
 import { openChatAttachment } from "../../lib/openChatAttachment";
 import { ExecAttachmentLabels } from "./ExecAttachmentLabels";
 import { bubbleMetaAnchor } from "./bubbleMetaAnchor";
+import { bubbleShapeClass } from "./bubbleShape";
 import { ChatNoticeEventRow } from "./ChatNoticeEventRow";
 import { DeliveryAlertLine } from "./DeliveryAlertLine";
 import {
@@ -556,7 +557,8 @@ const GroupRowView = memo(function GroupRowView({
             )) && (
             <div
               className={cn(
-                "max-w-full rounded-md px-4 py-2.5 leading-relaxed break-words select-text",
+                "max-w-full px-4 py-2.5 leading-relaxed break-words select-text",
+                own ? bubbleShapeClass("own") : bubbleShapeClass("peer"),
                 own
                   ? pmDispatch
                     // Markdown wears the NEUTRAL bubble: the prose palette is
@@ -565,9 +567,9 @@ const GroupRowView = memo(function GroupRowView({
                     // paints near-black on a blue field — the "user bubble text
                     // turned black" defect, one level up. The side (right, own
                     // avatar) still says "this is mine".
-                    ? "rounded-br-sm bg-chat-bubble text-text-primary"
-                    : "rounded-br-sm bg-chat-user text-chat-user-text"
-                  : "rounded-bl-sm bg-chat-bubble text-text-primary",
+                    ? "bg-chat-bubble text-text-primary"
+                    : "bg-chat-user text-chat-user-text"
+                  : "bg-chat-bubble text-text-primary",
               )}
             >
               {/* Human input is literal text, markdown is agent speech — the

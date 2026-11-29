@@ -111,7 +111,7 @@ describe("an agent-origin intent turn in the execution transcript", () => {
     // initiator's side where it read as the initiator's own message.
     expect(
       container.querySelector<HTMLElement>(".bg-chat-bubble")!.className,
-    ).toContain("rounded-bl-sm");
+    ).toContain("rounded-tl-none");
   });
 
   it("says so when the producer cut the body", () => {

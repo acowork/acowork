@@ -78,6 +78,7 @@ import { bubbleMetaAnchor } from "./bubbleMetaAnchor";
 import { detectPaste } from "./pasteDetect";
 import { useChatComposerBridge } from "../../hooks/useChatComposerBridge";
 import { useAutoGrowTextarea } from "../../hooks/useAutoGrowTextarea";
+import { bubbleShapeClass } from "./bubbleShape";
 import { ChatMarkdown } from "./ChatMarkdown";
 import { CollapsibleChatContent } from "./CollapsibleChatContent";
 import {
@@ -305,7 +306,7 @@ const RowView = memo(function RowView({
                 `.prose-table-scroll`) do their job inside it, which is also
                 the contract Mobile's `.bubble` has always had. */}
               {(row.body || !row.attachments?.length) && (
-                <div className="inline-block max-w-full rounded-md rounded-bl-sm bg-chat-bubble px-4 py-2.5  select-text break-words">
+                <div className={`inline-block max-w-full ${bubbleShapeClass("peer")} bg-chat-bubble px-4 py-2.5  select-text break-words`}>
                   {/* Agent speech is folded: an agent's answer is usually
                     LONG, and an unclamped bubble turns the transcript into a
                     wall of text — the shape of the conversation is what the
@@ -396,7 +397,7 @@ const RowView = memo(function RowView({
               agentId={agentId}
           />
             {row.body && (
-              <div className="max-w-full rounded-md rounded-br-sm bg-chat-user text-chat-user-text select-text">
+              <div className={`max-w-full ${bubbleShapeClass("own")} bg-chat-user text-chat-user-text select-text`}>
                 <div className="px-4 py-2.5 whitespace-pre-wrap break-words">
                   {row.body}
                 </div>

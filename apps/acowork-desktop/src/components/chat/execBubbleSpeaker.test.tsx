@@ -115,7 +115,7 @@ describe.each([
     expect(bubble).not.toBeNull();
     expect(container.querySelector(".bg-chat-user")).toBeNull();
     // Still the initiator's side: right-aligned column with the `br` tail.
-    expect(bubble!.className).toContain("rounded-br-sm");
+    expect(bubble!.className).toContain("rounded-tr-none");
   });
 
   it("renders a human initiator's words literally, in the accent skin", () => {
