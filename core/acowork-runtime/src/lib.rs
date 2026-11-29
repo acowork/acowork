@@ -24,6 +24,7 @@ pub mod platform;
 pub mod prompt;
 pub mod providers;
 pub mod rounds;
+pub mod runtime_signal;
 pub mod search;
 pub mod security;
 pub mod skills;

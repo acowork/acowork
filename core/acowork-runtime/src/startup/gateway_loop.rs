@@ -147,25 +147,25 @@ pub(crate) async fn phase_d_run(
         config.mqtt_password.clone().unwrap_or_default(),
     );
 
-    let result = mqtt_only_loop(
-        &session_manager,
-        &chat_sessions,
-        &lifecycle_publisher,
-        &config_publisher,
+    let result = mqtt_only_loop(LoopDeps {
+        session_manager: &session_manager,
+        chat_sessions: &chat_sessions,
+        lifecycle_publisher: &lifecycle_publisher,
+        config_publisher: &config_publisher,
         mqtt_dispatch_rx,
         mcp_startup_rx,
         mcp_runtime_tx,
         mcp_runtime_rx,
-        ctx.mcp_notifier.subscribe(),
-        ctx.instance_changes.subscribe(),
-        ctx.identity_update_rx.take(),
-        ctx.provider_update_rx.take(),
-        ctx.embedding_update_rx.take(),
-        ctx.lsps_update_rx.take(),
-        &config.work_dir,
-        config.mqtt_password.as_deref(),
-        &acceptance_reporter,
-    )
+        mcp_config_rx: ctx.mcp_notifier.subscribe(),
+        instance_change_rx: ctx.instance_changes.subscribe(),
+        identity_update_rx: ctx.identity_update_rx.take(),
+        provider_update_rx: ctx.provider_update_rx.take(),
+        embedding_update_rx: ctx.embedding_update_rx.take(),
+        lsps_update_rx: ctx.lsps_update_rx.take(),
+        work_dir: &config.work_dir,
+        node_token: config.mqtt_password.as_deref(),
+        acceptance: &acceptance_reporter,
+    })
     .await;
 
     if let Some(handle) = chunk_relay {
@@ -253,58 +253,127 @@ fn control_action_to_inbound(
 /// Listens for MQTT control dispatch and MCP events. The actual
 /// chat loop runs in session tasks; this loop just routes messages.
 #[allow(clippy::too_many_arguments)]
-async fn mqtt_only_loop(
-    session_manager: &Arc<tokio::sync::Mutex<crate::agent::session::SessionManager>>,
-    chat_sessions: &Arc<crate::agent::chat_router::ChatSessionManager>,
-    lifecycle_publisher: &crate::mqtt::MqttChunkPublisher,
+/// Re-publish the retained `acowork/agents/{id}/config` snapshot.
+///
+/// The retained message is how the Runtime says "this agent's per-agent view is
+/// stale, re-read it": the Desktop answers by re-fetching `/tools`,
+/// `/mcp-tools`, `/skills` and the setup panel. Three things in this loop need
+/// to say it — a config PUT elsewhere in the process, an MCP reconcile, and an
+/// `self_evolve` write (ADR-124 §6) — and they must all say it the same way, so
+/// the load/serialize/publish sequence lives here once.
+///
+/// Best-effort by contract: the on-disk file is authoritative for any reader
+/// that re-fetches, so a read or publish failure is logged and swallowed rather
+/// than propagated — a failed announcement must not take the loop down.
+///
+/// `what` names the caller in the log line, because "config unreadable" from an
+/// MCP reconcile and from a skill install are different investigations.
+async fn republish_retained_config(
     config_publisher: &crate::mqtt::MqttAgentConfigPublisher,
-    mut mqtt_dispatch_rx: tokio::sync::mpsc::UnboundedReceiver<(
+    work_dir: &std::path::Path,
+    what: &str,
+) {
+    match crate::agent_config::load_agent_config(work_dir) {
+        Ok(Some(cfg)) => {
+            let config_json = serde_json::to_string(&cfg).unwrap_or_else(|_| "{}".to_string());
+            config_publisher.publish(config_json).await;
+        }
+        // Reachable only if no config was ever persisted: the first boot
+        // materializes `name` + defaults into the file (session_init's
+        // dirty-write), so a live instance always has one. Nothing to publish
+        // means nothing to announce — the panels' own reads stay correct.
+        Ok(None) => tracing::warn!(
+            trigger = what,
+            "agent_config.json absent — nothing to re-publish"
+        ),
+        Err(e) => tracing::warn!(
+            trigger = what,
+            error = %e,
+            "could not load agent_config.json for the re-publish"
+        ),
+    }
+}
+
+/// Everything the MQTT-only loop runs on, bundled.
+///
+/// One argument instead of seventeen: the loop gains a parameter per new
+/// outside signal (MCP config, instance change, identity, provider, embedding,
+/// LSP, intent acceptance …), and a positional call site of that length stops
+/// documenting itself — one `None` in the wrong slot type-checks into the
+/// wrong branch and nothing names the field that was meant. Named fields also
+/// make "this runtime has no such publisher" a statement at the call site
+/// instead of a bare `None` at position eleven.
+struct LoopDeps<'a> {
+    session_manager: &'a Arc<tokio::sync::Mutex<crate::agent::session::SessionManager>>,
+    chat_sessions: &'a Arc<crate::agent::chat_router::ChatSessionManager>,
+    lifecycle_publisher: &'a crate::mqtt::MqttChunkPublisher,
+    /// Re-publishes the retained `acowork/agents/{id}/config` snapshot — the
+    /// "your per-agent view is stale" signal the Desktop answers by re-fetching
+    /// `/tools`, `/mcp-tools` and `/skills`.
+    config_publisher: &'a crate::mqtt::MqttAgentConfigPublisher,
+    mqtt_dispatch_rx: tokio::sync::mpsc::UnboundedReceiver<(
         String,
         crate::agent::inbound::InboundMessage,
     )>,
-    mut mcp_startup_rx: Option<
+    mcp_startup_rx: Option<
         tokio::sync::mpsc::Receiver<crate::tools::mcp_manager::McpConnectResult>,
     >,
     mcp_runtime_tx: tokio::sync::mpsc::Sender<crate::tools::mcp_manager::McpConnectResult>,
-    mut mcp_runtime_rx: tokio::sync::mpsc::Receiver<crate::tools::mcp_manager::McpConnectResult>,
-    mut mcp_config_rx: tokio::sync::watch::Receiver<()>,
-    // ADR-124 §6: forwarded from `self_evolve` after every successful write.
-    // Answering it is a retained re-publish, *not* an MCP reconnect — a skill
-    // install must not tear down live MCP connections.
-    mut instance_change_rx: tokio::sync::watch::Receiver<()>,
-    // ADR-042: forwards `acowork/global/user_profile` retained updates from
-    // the MQTT event loop to SessionManager. None when running in tests or
-    // when MQTT is unavailable (Standalone mode).
-    mut identity_update_rx: Option<
+    mcp_runtime_rx: tokio::sync::mpsc::Receiver<crate::tools::mcp_manager::McpConnectResult>,
+    /// ADR-069: rung by `self_evolve`'s MCP actions — answer is a reconnect.
+    mcp_config_rx: tokio::sync::watch::Receiver<()>,
+    /// ADR-124 §6: rung by any successful `self_evolve` write. Answering it is
+    /// a retained re-publish, *not* an MCP reconnect — a skill install must not
+    /// tear down live MCP connections.
+    instance_change_rx: tokio::sync::watch::Receiver<()>,
+    /// ADR-042: `acowork/global/user_profile` retained updates.
+    identity_update_rx: Option<
         tokio::sync::mpsc::UnboundedReceiver<acowork_core::protocol::UserProfile>,
     >,
-    mut provider_update_rx: Option<
-        tokio::sync::mpsc::UnboundedReceiver<crate::mqtt::client::ProviderUpdate>,
-    >,
-    // ADR-033: forwards `acowork/global/embedding_models` retained
-    // updates to SessionManager::handle_embedding_config_update so
-    // sessions rebuild their embedding provider in-place.
-    mut embedding_update_rx: Option<
+    /// ADR-033: `acowork/global/embedding_models` retained updates, so sessions
+    /// rebuild their embedding provider in place.
+    provider_update_rx: Option<tokio::sync::mpsc::UnboundedReceiver<crate::mqtt::client::ProviderUpdate>>,
+    embedding_update_rx: Option<
         tokio::sync::mpsc::UnboundedReceiver<crate::mqtt::client::EmbeddingUpdate>,
     >,
-    // ADR-055 §6.7 (Phase 4): forwards the node's LSP relay state
-    // changes to SessionManager. None when running without `--node-id`
-    // (standalone / Gateway-spawned) or when MQTT is unavailable.
-    mut lsps_update_rx: Option<
+    /// ADR-055 §6.7 (Phase 4): the Node's LSP relay state. `None` without
+    /// `--node-id` (standalone / Gateway-spawned) or without MQTT.
+    lsps_update_rx: Option<
         tokio::sync::mpsc::UnboundedReceiver<crate::mqtt::client::LspRelayUpdate>,
     >,
-    work_dir: &str,
-    // ADR-076: the node_token the Node injected at spawn (carried on
-    // `--mqtt-password`). Threaded in only so the MCP hot-reload branch
-    // below can authenticate to Gateway-hosted MCP (pm / doc) the same
-    // way the startup connect does. `None` standalone.
-    node_token: Option<&str>,
-    // Design 27 §4.5 / plan D3: tells the Gateway whether each inbound
-    // Intent could be routed (`POST /api/intents/{id}/accept`). Without it a
-    // routing failure is visible only in this process's own log, while the
-    // sender's mailbox says `delivered`.
-    acceptance: &crate::agent::intent_accept::AcceptanceReporter,
-) -> Result<()> {
+    work_dir: &'a str,
+    /// ADR-076: the node_token the Node injected at spawn (carried on
+    /// `--mqtt-password`). Threaded in only so the MCP hot-reload branch can
+    /// authenticate to Gateway-hosted MCP (pm / doc) like the startup connect
+    /// does. `None` standalone.
+    node_token: Option<&'a str>,
+    /// Design 27 §4.5 / plan D3: tells the Gateway whether each inbound Intent
+    /// could be routed (`POST /api/intents/{id}/accept`). Without it a routing
+    /// failure is visible only in this process's own log, while the sender's
+    /// mailbox says `delivered`.
+    acceptance: &'a crate::agent::intent_accept::AcceptanceReporter,
+}
+
+async fn mqtt_only_loop(deps: LoopDeps<'_>) -> Result<()> {
+    let LoopDeps {
+        session_manager,
+        chat_sessions,
+        lifecycle_publisher,
+        config_publisher,
+        mut mqtt_dispatch_rx,
+        mut mcp_startup_rx,
+        mcp_runtime_tx,
+        mut mcp_runtime_rx,
+        mut mcp_config_rx,
+        mut instance_change_rx,
+        mut identity_update_rx,
+        mut provider_update_rx,
+        mut embedding_update_rx,
+        mut lsps_update_rx,
+        work_dir,
+        node_token,
+        acceptance,
+    } = deps;
     tracing::info!("MQTT-only gateway loop started");
     let work_dir = std::path::PathBuf::from(work_dir);
 
@@ -369,21 +438,10 @@ async fn mqtt_only_loop(
                         registry, wrappers, specs, failures,
                     );
                     // MCP reconcile+filter (ADR-069) is now persisted
-                    // into `agent_mcp_tools.json` — re-publish the
-                    // retained `acowork/agents/{id}/config` so the
-                    // Desktop Tools panel refreshes `/mcp-tools` and
-                    // shows the chevron + per-tool list without a tab
-                    // remount. Source of truth is the on-disk file
-                    // (use case result for the patch path, freshly
-                    // serialized here for the MCP path — equivalent on
-                    // the receiver).
-                    if let Ok(Some(cfg)) =
-                        crate::agent_config::load_agent_config(std::path::Path::new(&work_dir))
-                    {
-                        let config_json =
-                            serde_json::to_string(&cfg).unwrap_or_else(|_| "{}".to_string());
-                        config_publisher.publish(config_json).await;
-                    }
+                    // into `agent_mcp_tools.json` — say "re-read", so the
+                    // Desktop Tools panel refreshes `/mcp-tools` and shows
+                    // the chevron + per-tool list without a tab remount.
+                    republish_retained_config(config_publisher, &work_dir, "mcp-reconcile").await;
                 }
             }
 
@@ -425,20 +483,7 @@ async fn mqtt_only_loop(
             // Same best-effort contract as the MCP path above: the on-disk file
             // is authoritative, a publish failure is logged and swallowed.
             _ = instance_change_rx.changed() => {
-                match crate::agent_config::load_agent_config(std::path::Path::new(&work_dir)) {
-                    Ok(Some(cfg)) => {
-                        let config_json =
-                            serde_json::to_string(&cfg).unwrap_or_else(|_| "{}".to_string());
-                        config_publisher.publish(config_json).await;
-                    }
-                    Ok(None) => tracing::warn!(
-                        "instance change: agent_config.json unreadable — nothing to re-publish"
-                    ),
-                    Err(e) => tracing::warn!(
-                        error = %e,
-                        "instance change: could not load agent_config.json for the re-publish"
-                    ),
-                }
+                republish_retained_config(config_publisher, &work_dir, "self-evolve-write").await;
             }
 
             // ADR-042: `acowork/global/user_profile` retained update →

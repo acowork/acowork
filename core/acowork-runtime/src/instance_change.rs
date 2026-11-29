@@ -22,60 +22,47 @@
 //! to announce a skill file. This one means "re-publish the snapshot": cheap,
 //! and true for all five write actions (ADR-124 D2).
 //!
-//! # Semantics
+//! # Mechanism
 //!
-//! `tokio::sync::watch<()>`, exactly like `mcp_notify`: concurrent writes are
-//! coalesced (one changed() answers "something moved", which is all the
-//! subscriber needs), and `notify()` is idempotent. Losing a duplicate signal
-//! is correct — the subscriber re-reads the file, so it always lands on the
-//! latest state.
+//! The watch channel and its coalescing semantics are
+//! [`crate::runtime_signal::Signal`]; this type only names the meaning.
 
 use std::sync::Arc;
 use tokio::sync::watch;
 
+use crate::runtime_signal::Signal;
+
 /// Lightweight shared notifier for instance-state changes.
-#[derive(Clone)]
-pub struct InstanceChangeNotifier {
-    tx: watch::Sender<()>,
-}
+#[derive(Clone, Default)]
+pub struct InstanceChangeNotifier(Signal);
 
 impl InstanceChangeNotifier {
     /// Create a notifier and the receiver its owner should hold.
     pub fn new() -> (Self, watch::Receiver<()>) {
-        let (tx, rx) = watch::channel(());
-        (Self { tx }, rx)
+        let (signal, rx) = Signal::new();
+        (Self(signal), rx)
     }
 
     /// Signal that the instance layer changed on disk.
-    ///
-    /// Idempotent — a receiver that has not consumed the previous signal just
-    /// sees the newer one (watch semantics), which is the right answer for a
-    /// "re-read the file" subscriber.
     pub fn notify(&self) {
-        self.tx.send_modify(|v| *v = ());
+        self.0.notify();
     }
 
     /// A new receiver. The Runtime takes one for its main loop; a test takes
     /// its own and never steals the loop's.
     pub fn subscribe(&self) -> watch::Receiver<()> {
-        self.tx.subscribe()
+        self.0.subscribe()
     }
 }
 
 impl std::fmt::Debug for InstanceChangeNotifier {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("InstanceChangeNotifier")
-            .field("receiver_count", &self.tx.receiver_count())
+            .field("receiver_count", &self.0.receiver_count())
             .finish()
     }
 }
 
-impl Default for InstanceChangeNotifier {
-    fn default() -> Self {
-        let (this, _rx) = Self::new();
-        this
-    }
-}
 
 /// Type-erased shared reference, so tool construction takes one parameter
 /// instead of one per consequence (mirrors [`crate::mcp_notify::McpNotifyRef`]).
@@ -96,33 +83,6 @@ mod tests {
 
         notifier.notify();
         assert!(rx.has_changed().unwrap_or(false));
-    }
-
-    #[test]
-    fn notify_is_idempotent_and_coalesced() {
-        let (notifier, mut rx) = InstanceChangeNotifier::new();
-        let _ = rx.borrow_and_update();
-
-        // Five writes in one turn (the S5 budget allows 2, but the channel
-        // must not depend on that) are one "re-read the file" for the loop.
-        for _ in 0..5 {
-            notifier.notify();
-        }
-        assert!(rx.has_changed().unwrap_or(false));
-        let _ = rx.borrow_and_update();
-        assert!(!rx.has_changed().unwrap_or(false));
-    }
-
-    #[test]
-    fn every_subscriber_sees_the_same_signal() {
-        let (notifier, mut loop_rx) = InstanceChangeNotifier::new();
-        let mut test_rx = notifier.subscribe();
-        let _ = loop_rx.borrow_and_update();
-        let _ = test_rx.borrow_and_update();
-
-        notifier.notify();
-        assert!(loop_rx.has_changed().unwrap_or(false));
-        assert!(test_rx.has_changed().unwrap_or(false));
     }
 
     #[test]

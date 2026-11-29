@@ -3059,7 +3059,7 @@ impl SessionManager {
     /// re-add the `all_builtin_tools` branch, and put `"codebase"` back
     /// in `CONDITIONALLY_REGISTERED_TOOL_NAMES`. Deleting the whole
     /// channel would touch `context.rs`, `agent_init.rs`, `cli.rs` and
-    /// `mqtt_only_loop`'s 9-argument signature for zero user-visible gain.
+    /// `mqtt_only_loop`'s `LoopDeps` wiring for zero user-visible gain.
     pub fn handle_lsp_relay_update(&mut self, endpoint: Option<String>) {
         tracing::debug!(
             endpoint = endpoint.as_deref().unwrap_or("<none>"),
