@@ -16,7 +16,7 @@
 
 import { create } from 'zustand'
 import { useAgentStore } from './agentStore'
-import type { ChatMessage, LiveStatus, MessagesWindow, SessionInfo, SessionSnapshot } from '../lib/types'
+import type { ChatMessage, ExploreStubMeta, LiveStatus, MessagesWindow, SessionInfo, SessionSnapshot } from '../lib/types'
 import {
   startWatching, stopWatching, setRealtimeDeps, pollNetworkState, POLL_INTERVAL_MS,
 } from '../lib/realtime'
@@ -59,6 +59,16 @@ export interface AgentViewState {
   question: { requestId: string; question: string; options: string[] } | null
   /** Tool details for the approval card (WS-channel enrichment). */
   approvalDetail: { requestId: string; toolName: string; action: string; riskLevel: string } | null
+  /** Lazy explore-run detail (t-01412679), keyed by stub id (= the run's first
+   *  raw row id). Absent = not requested yet; `rows` = the run read back;
+   *  `error` = the last read failed (tapping again retries). */
+  exploreDetails: Record<string, ExploreDetailState>
+}
+
+/** One lazy explore-run detail read (t-01412679). */
+export interface ExploreDetailState {
+  rows?: ChatMessage[]
+  error?: boolean
 }
 
 /** Statuses where the agent is doing work — the poll loop keeps running
@@ -111,6 +121,19 @@ interface ChatStore {
    */
   loadEarlier: (agentId: string) => Promise<void>
 
+  /**
+   * Lazy detail read for one explore stub (t-01412679): the run's raw rows
+   * from `.../messages/detail`, cached under the stub's id. Idempotent and
+   * in-flight deduped; a failed read is retryable (the block keeps its
+   * metadata header until then).
+   */
+  fetchExploreDetail: (
+    agentId: string,
+    sessionId: string,
+    stubId: string,
+    stub: ExploreStubMeta,
+  ) => Promise<ChatMessage[] | null>
+
   /** Approve/deny the tool the session is waiting on (generic v1 card). */
   decideApproval: (agentId: string, sessionId: string, requestId: string, approved: boolean) => Promise<void>
 
@@ -145,10 +168,22 @@ export const emptyView = (): AgentViewState => ({
   channel: null,
   question: null,
   approvalDetail: null,
+  exploreDetails: {},
 })
 
 /** Page size for the scroll-up window fetches (matches the initial tail load). */
 const WINDOW_LIMIT = 100
+
+/** Rows per `.../messages/detail` request — the Runtime's span ceiling
+ *  (`MESSAGE_DETAIL_MAX_SPAN`, a hard 400, never a silent truncation). A stub
+ *  wider than this (pages are cut by RECORD, so one long run can be a page) is
+ *  read in slices. */
+const DETAIL_SLICE = 500
+
+/** One in-flight detail read per (agent, session, stub id): a double tap on a
+ *  header issues ONE request. Dropped in `finally`, so a failed read is
+ *  retryable on the next expand. */
+const detailInflight = new Map<string, Promise<ChatMessage[] | null>>()
 
 /** Injected by `lib/api.ts`; kept out of the store so tests stay pure. */
 export interface ChatTransport {
@@ -156,6 +191,10 @@ export interface ChatTransport {
   /** ADR-050: no `opts.offset` = tail window (`tail=true`); with it = the
    *  forward page [offset, offset+limit). Returns the server-echoed cursor. */
   fetchMessages(agentId: string, sessionId: string, opts?: { offset?: number; limit?: number }): Promise<MessagesWindow>
+  /** The raw rows behind one explore stub (t-01412679), read on first expand.
+   *  Optional so a test transport that never expands a block needs no stub —
+   *  the store's own action is the only caller. */
+  fetchMessageDetail?(agentId: string, sessionId: string, start: number, end: number): Promise<ChatMessage[]>
   fetchSessions(agentId: string, page: number): Promise<{ items: SessionInfo[]; hasMore: boolean }>
   createSession(agentId: string, title?: string): Promise<SessionInfo>
   deleteSession(agentId: string, sessionId: string): Promise<void>
@@ -218,6 +257,9 @@ export const useChatStore = create<ChatStore>((set, get) => ({
           ...prev, activeSessionId: sessionId, loading: true,
           status: null, loadedCount: null, pendingSend: null,
           question: null, approvalDetail: null,
+          // Stub ids address THIS session's log; the previous session's read
+          // runs are not this view's cache.
+          exploreDetails: {},
         },
       },
     }))
@@ -445,6 +487,57 @@ export const useChatStore = create<ChatStore>((set, get) => ({
       }))
     }
   },
+
+  /** t-01412679: lazy detail read for one explore stub, cached by stub id. */
+  fetchExploreDetail: async (agentId, sessionId, stubId, stub) => {
+    if (!transport?.fetchMessageDetail) return null
+    if (stub.end <= stub.start) return null
+    const view = get().agentStates[agentId]
+    if (!view || view.activeSessionId !== sessionId) return null
+
+    const cached = view.exploreDetails[stubId]
+    // A successful read is final. A FAILED one is not: expanding again is the
+    // reader asking again, so an error entry must not short-circuit the retry.
+    if (cached?.rows) return cached.rows
+
+    const key = `${agentId}/${sessionId}/${stubId}`
+    const inflight = detailInflight.get(key)
+    if (inflight) return inflight
+
+    const write = (entry: ExploreDetailState) =>
+      set((s) => {
+        const cur = s.agentStates[agentId]
+        if (!cur || cur.activeSessionId !== sessionId) return {}
+        return {
+          agentStates: {
+            ...s.agentStates,
+            [agentId]: { ...cur, exploreDetails: { ...cur.exploreDetails, [stubId]: entry } },
+          },
+        }
+      })
+
+    const promise = (async (): Promise<ChatMessage[] | null> => {
+      try {
+        const rows: ChatMessage[] = []
+        // Sequential, not parallel: these are adjacent slices of one file, so
+        // a failure on the first one means the rest is not worth reading.
+        for (let start = stub.start; start < stub.end; start += DETAIL_SLICE) {
+          const end = Math.min(stub.end, start + DETAIL_SLICE)
+          rows.push(...(await transport!.fetchMessageDetail!(agentId, sessionId, start, end)))
+        }
+        write({ rows })
+        return rows
+      } catch {
+        write({ error: true })
+        return null
+      } finally {
+        detailInflight.delete(key)
+      }
+    })()
+
+    detailInflight.set(key, promise)
+    return promise
+  },
 }))
 
 /* ---------------- realtime handler internals (v1.2 §8) ---------------- */
@@ -468,6 +561,50 @@ function sameStatus(a: LiveStatus | null, b: LiveStatus | null): boolean {
   const db = (b as { detail?: unknown }).detail
   if (da === db) return true
   return JSON.stringify(da ?? null) === JSON.stringify(db ?? null)
+}
+
+/**
+ * Drop cached RAW explore rows that the server's window now folds into an
+ * explore stub (t-01412679).
+ *
+ * The stub carries the run's FIRST row id, so the merge keeps a cached copy of
+ * rows 2..N — the reader then sees the run twice, once as the stub and once as
+ * the leftovers. Reachable on the ordinary path: the newest page leaves its
+ * trailing run raw (a pending approval must stay renderable, and an open run
+ * keeps growing), so the raw rows sit in the cache; once a bubble follows the
+ * run, the next reload returns it as a stub.
+ *
+ * Rows are addressed by COORDINATE, never by array index: one stub row stands
+ * for `end - start` raw entries, so `base + i` addresses the wrong entry for
+ * every row after the first stub.
+ */
+export function dropRowsCoveredByStubs(
+  cache: ChatMessage[],
+  base: number,
+  server: ChatMessage[],
+): ChatMessage[] {
+  const spans = server.flatMap((m) => (m.exploreStub ? [m.exploreStub] : []))
+  if (spans.length === 0) return cache
+  const serverIds = new Set(server.map((m) => m.id))
+  const out: ChatMessage[] = []
+  let coord = base
+  for (const m of cache) {
+    const width = m.exploreStub ? Math.max(1, m.exploreStub.end - m.exploreStub.start) : 1
+    const covered =
+      !m.exploreStub &&
+      !serverIds.has(m.id) &&
+      isExploreRunRow(m) &&
+      spans.some((s) => coord >= s.start && coord < s.end)
+    coord += width
+    if (!covered) out.push(m)
+  }
+  return out
+}
+
+/** True for a raw row an explore run is made of (the rows a stub replaces). */
+function isExploreRunRow(m: ChatMessage): boolean {
+  const t = ((m.payload ?? {}) as { type?: string }).type
+  return t === 'tool_call' || t === 'tool_result' || t === 'thought'
 }
 
 /**
@@ -510,7 +647,7 @@ export function applyWindow(
   const offset = Math.min(prevStart, w.offset)
   const end = Math.max(prevEnd, w.offset + w.limit)
   return {
-    messages: mergeMessageWindow(view.messages, w.messages),
+    messages: mergeMessageWindow(dropRowsCoveredByStubs(view.messages, prevStart, w.messages), w.messages),
     messageOffset: offset,
     messageLimit: end - offset,
     // The count only ever grows (append-only JSONL); a page response may

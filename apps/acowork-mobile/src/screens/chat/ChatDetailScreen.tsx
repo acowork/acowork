@@ -40,7 +40,7 @@ import { BUILTIN_ICONS, BUILTIN_ICON_IDS } from '../../lib/builtinIcons'
 import { daySeparator, timeGapSeparator } from '../../lib/time'
 import { AgentDrawer } from './AgentDrawer'
 import { EdgeSwipe } from '../../components/EdgeSwipe'
-import type { ChatMessage, LiveStatus } from '../../lib/types'
+import type { ChatMessage, ExploreStubMeta, LiveStatus } from '../../lib/types'
 
 /** Deterministic builtin icon picker (same algorithm as ChatListScreen). */
 function pickIconId(seed: string): string | null {
@@ -50,9 +50,19 @@ function pickIconId(seed: string): string | null {
   return BUILTIN_ICON_IDS[Math.abs(h) % BUILTIN_ICON_IDS.length] ?? null
 }
 
-/** Fold consecutive tool_call / tool_result / thought messages into groups. */
-type RenderItem = { type: 'msg'; msg: ChatMessage } | { type: 'explore'; items: ChatMessage[] }
-function foldToolCalls(messages: ChatMessage[]): RenderItem[] {
+/**
+ * Fold consecutive tool_call / tool_result / thought messages into groups.
+ *
+ * An `explore_stub` row (t-01412679) is already a whole run — the Runtime
+ * folded it — so it becomes its own explore item carrying its metadata, and
+ * its rows are read on first expand. Stub and raw rows never describe the same
+ * run: the newest page leaves its trailing run raw, and everything before it
+ * arrives stubbed.
+ */
+type RenderItem =
+  | { type: 'msg'; msg: ChatMessage }
+  | { type: 'explore'; items: ChatMessage[]; stub?: ExploreStubMeta; stubId?: string }
+export function foldToolCalls(messages: ChatMessage[]): RenderItem[] {
   const out: RenderItem[] = []
   let toolBuffer: ChatMessage[] = []
   const isProcess = (t: string | undefined) =>
@@ -65,7 +75,13 @@ function foldToolCalls(messages: ChatMessage[]): RenderItem[] {
   }
   for (const m of messages) {
     const payload = (m.payload ?? {}) as { type?: string }
-    if (isProcess(payload.type)) {
+    if (m.exploreStub) {
+      flush()
+      // The stub ROW itself stays in `items` as the block's one entry: it is
+      // the block's identity (key, timestamp, ordering) and it renders nothing
+      // of its own — the header comes from `stub`, the rows from `details`.
+      out.push({ type: 'explore', items: [m], stub: m.exploreStub, stubId: m.id })
+    } else if (isProcess(payload.type)) {
       toolBuffer.push(m)
     } else {
       flush()
@@ -107,6 +123,7 @@ export function ChatDetailScreen() {
   const stopWatching = useChatStore((s) => s.stopWatching)
   const sendMessage = useChatStore((s) => s.sendMessage)
   const loadEarlier = useChatStore((s) => s.loadEarlier)
+  const fetchExploreDetail = useChatStore((s) => s.fetchExploreDetail)
   const decideApproval = useChatStore((s) => s.decideApproval)
   const answerQuestion = useChatStore((s) => s.answerQuestion)
   const pop = useNavStore((s) => s.pop)
@@ -384,7 +401,16 @@ export function ChatDetailScreen() {
                     <div className="msg-stack">
                       {turn.items.map((item) =>
                         item.type === 'explore'
-                          ? <ExploreBlock key={`explore-${item.items[0]!.id}`} items={item.items} />
+                          ? <ExploreBlock
+                              key={`explore-${item.items[0]!.id}`}
+                              items={item.items}
+                              stub={item.stub}
+                              details={item.stubId ? state?.exploreDetails[item.stubId]?.rows : undefined}
+                              detailError={item.stubId ? state?.exploreDetails[item.stubId]?.error : undefined}
+                              onFetchDetail={agentId && activeId && item.stubId && item.stub
+                                ? () => { void fetchExploreDetail(agentId, activeId, item.stubId!, item.stub!) }
+                                : undefined}
+                            />
                           : <Bubble key={item.msg.id} msg={item.msg} literal={turn.isUser} />,
                       )}
                     </div>

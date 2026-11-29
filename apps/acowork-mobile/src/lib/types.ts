@@ -98,6 +98,31 @@ export interface ChatMessage {
   /** Only assistant messages can ask a question or request an approval. */
   kind?: 'text' | 'ask_question' | 'approval'
   payload?: unknown
+  /** Set when this row is an `explore_stub` (the `groups=stub` history
+   *  projection): one whole thought / tool run collapsed into its scalars.
+   *  The rows behind it are fetched on first expand. */
+  exploreStub?: ExploreStubMeta
+}
+
+/**
+ * The Runtime's `explore_stub` metadata (t-01412679). A history page asked for
+ * with `groups=stub` folds every contiguous thought / tool_call / tool_result
+ * run into ONE row carrying only these scalars, so a page ships bubbles plus
+ * explore metadata instead of every thought's full text.
+ */
+export interface ExploreStubMeta {
+  /** Raw-entry coordinates of the run: `[start, end)` in the same dimension
+   *  the page's `offset` / `limit` / `total` use. */
+  start: number
+  end: number
+  /** `end - start` — a coordinate width, not a rendered-row count. */
+  rawCount: number
+  /** Rendered rows: one per thought, one per tool invocation. */
+  steps: number
+  /** tool_call names in log order, duplicates kept (UI dedupes). */
+  tools: string[]
+  /** `tools` was clipped by the Runtime's inline cap; the detail read is not. */
+  toolsTruncated: boolean
 }
 
 /** The result of `chatStore.openSession` — kept for the screens' error UX. */

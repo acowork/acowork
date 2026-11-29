@@ -96,14 +96,45 @@ function timeoutSignal(ms: number): AbortSignal | undefined {
     : undefined
 }
 
+/**
+ * One line per probe attempt, in logcat as `chromium: [NET] …`.
+ *
+ * This probe is what decides "disconnected", and its failures are intermittent
+ * (a phone's Wi-Fi power save drops the LAN link for a few seconds), so the log
+ * has to be enough on its own — nobody can reproduce it on demand. Three facts
+ * separate the causes: ELAPSED (a timeout at `PROBE_TIMEOUT_MS` means the
+ * request left the phone and nothing answered; a same-tick failure means the
+ * WebView refused to send at all), `onLine` (whether the OS told the WebView it
+ * has a network), and the resolved URL (a stale host looks exactly like a dead
+ * route).
+ */
+function netLog(label: string, url: string, ms: number, err?: unknown): void {
+  const onLine = typeof navigator !== 'undefined' ? navigator.onLine : '?'
+  if (!err) {
+    console.log(`[NET] ${label} ok ${ms}ms onLine=${onLine} url=${url}`)
+    return
+  }
+  const name = (err as { name?: string })?.name ?? typeof err
+  const msg = (err as { message?: string })?.message ?? String(err)
+  console.log(`[NET] ${label} FAILED ${ms}ms name=${name} msg=${msg} onLine=${onLine} url=${url}`)
+}
+
 /** Public for the onboarding screens (they probe before any bridge exists). */
 export async function probeStatus(baseUrl: string): Promise<GatewayStatus> {
-  const res = await fetch(`${trim(baseUrl)}/api/status`, {
-    headers: { Accept: 'application/json' },
-    signal: timeoutSignal(PROBE_TIMEOUT_MS),
-  })
-  if (!res.ok) throw new GatewayError(res.status, await res.text().catch(() => ''))
-  return (await res.json()) as GatewayStatus
+  const url = `${trim(baseUrl)}/api/status`
+  const t0 = Date.now()
+  try {
+    const res = await fetch(url, {
+      headers: { Accept: 'application/json' },
+      signal: timeoutSignal(PROBE_TIMEOUT_MS),
+    })
+    netLog('probe', url, Date.now() - t0, res.ok ? undefined : new GatewayError(res.status, ''))
+    if (!res.ok) throw new GatewayError(res.status, await res.text().catch(() => ''))
+    return (await res.json()) as GatewayStatus
+  } catch (e) {
+    if (!(e instanceof GatewayError)) netLog('probe', url, Date.now() - t0, e)
+    throw e
+  }
 }
 
 export async function loginRequest(baseUrl: string, username: string, password: string): Promise<TokenPair> {
@@ -355,6 +386,33 @@ export function mapConversationEntries(entries: ConversationEntry[]): ChatMessag
     if (e.kind === 'compaction') continue
     const internal = (e.metadata as { internal?: boolean } | undefined)?.internal === true
     if (internal) continue
+    // Explore stubs are detected BEFORE role mapping: the row's role is
+    // deliberately "assistant" (legacy-safe), `kind` is the discriminator.
+    if (e.kind === 'explore_stub') {
+      const md = (e.metadata ?? {}) as {
+        start?: number; end?: number; raw_count?: number; steps?: number
+        tools?: string[]; tools_truncated?: boolean
+      }
+      out.push({
+        id: e.id,
+        role: 'assistant',
+        content: '',
+        created_at: isoToMs(e.ts),
+        kind: 'text',
+        payload: { type: 'explore_stub' },
+        exploreStub: {
+          start: md.start ?? 0,
+          end: md.end ?? 0,
+          rawCount: md.raw_count ?? 0,
+          // Version skew: a Runtime without `steps` still described the run —
+          // fall back to the coordinate width so the chip keeps a number.
+          steps: md.steps ?? md.raw_count ?? 0,
+          tools: Array.isArray(md.tools) ? md.tools : [],
+          toolsTruncated: md.tools_truncated === true,
+        },
+      })
+      continue
+    }
     switch (e.role) {
       case 'user':
       case 'assistant':
@@ -426,6 +484,12 @@ export async function fetchMessages(
   // passes an explicit forward offset instead: entries [offset, offset+limit).
   const params = new URLSearchParams()
   params.set('limit', String(opts?.limit ?? 100))
+  // t-01412679: ask for the explore-stub projection. Bubbles arrive with
+  // their full text; every contiguous thought / tool run arrives as ONE row
+  // carrying only its metadata, so a page no longer ships every tool result
+  // and thought in full. The rows are read on first expand
+  // (`fetchMessageDetail`).
+  params.set('groups', 'stub')
   if (opts?.offset === undefined) params.set('tail', 'true')
   else params.set('offset', String(opts.offset))
   const r = await req<MessagesPage>('GET', `/api/agents/${agentId}/sessions/${sessionId}/messages?${params}`)
@@ -435,6 +499,28 @@ export async function fetchMessages(
     limit: r.limit ?? 0,
     total: r.total ?? 0,
   }
+}
+
+/**
+ * The raw rows behind one explore stub (t-01412679):
+ * `GET .../messages/detail?start&end`, the stub's own coordinates. The
+ * Runtime caps the span per request (`MESSAGE_DETAIL_MAX_SPAN`, a hard 400),
+ * so the caller slices.
+ */
+export async function fetchMessageDetail(
+  agentId: string,
+  sessionId: string,
+  start: number,
+  end: number,
+): Promise<ChatMessage[]> {
+  const params = new URLSearchParams({ start: String(start), end: String(end) })
+  const r = await req<{ messages: ConversationEntry[] }>(
+    'GET',
+    `/api/agents/${agentId}/sessions/${sessionId}/messages/detail?${params}`,
+  )
+  // Stub rows never come back here (the range addresses raw rows only); the
+  // filter is a guard, not a rule.
+  return mapConversationEntries(r.messages ?? []).filter((m) => !m.exploreStub)
 }
 
 export async function fetchSessionDetail(agentId: string, sessionId: string): Promise<SessionDetail> {
@@ -1019,6 +1105,10 @@ export const httpChatTransport: ChatTransport = {
 
   async fetchMessages(agentId, sessionId, opts) {
     return fetchMessages(agentId, sessionId, opts)
+  },
+
+  async fetchMessageDetail(agentId, sessionId, start, end) {
+    return fetchMessageDetail(agentId, sessionId, start, end)
   },
 
   async fetchSessions(agentId, page) {

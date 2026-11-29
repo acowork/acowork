@@ -1767,6 +1767,15 @@
   font-size: 12px;
   opacity: 0.8;
 }
+/* An explore block's header carries its STEP COUNT and then a list of tool
+ * names that can be arbitrarily long (`bash ×10, powershell, …`). The count is
+ * the one thing that must stay readable, so within an explore block the label
+ * never shrinks and the summary is the item that ellipsizes. Scoped to
+ * `.explore-wrap`: an execution block's label is its round's NAME — that one
+ * has to shrink, or a long name pushes the badge off the card. */
+.explore-wrap .explore-toggle-label {
+  flex: none;
+}
 /* The working capsule: the round count + the live state word, filled with the
  * accent and wearing white text — the desktop card's rule, copied. The one
  * accent usage the design language sanctions on a card is a STATUS fill, and
@@ -1870,6 +1879,24 @@
   white-space: nowrap;
   font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
   font-size: 11px;
+}
+/* A lazy explore stub (t-01412679) whose rows are still being read, or whose
+ * read failed and a tap retries. The header already said what the run is, so
+ * this is one quiet line, not a spinner. */
+.explore-pending,
+.explore-retry {
+  display: block;
+  padding: 4px 0;
+  background: none;
+  border: 0;
+  font: inherit;
+  font-size: 12px;
+  text-align: left;
+  color: var(--color-label-secondary);
+}
+.explore-retry {
+  cursor: pointer;
+  text-decoration: underline;
 }
 
 /* --- agent settings drawer (§4.2) ----------------------------------- */

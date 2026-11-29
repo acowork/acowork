@@ -345,6 +345,7 @@ const baseView = {
   channel: null,
   question: null,
   approvalDetail: null,
+  exploreDetails: {},
 }
 
 const windowOf = (messages: ChatMessage[], over: Partial<MessagesWindow> = {}): MessagesWindow => ({
