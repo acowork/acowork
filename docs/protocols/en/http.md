@@ -612,14 +612,17 @@ pagination; the raw coordinate is its address.**
 - `count` is the record count; it differs from `limit` (a span) by design.
 
 **A page is the transcript, not the log.** Every projection (`groups=stub`, the
-default raw read, and the lazy detail read) first drops the rows the reader never
+default raw read, and the lazy detail read) drops the rows the reader never
 sees — internal runtime artifacts (`metadata.internal`, e.g. the output-budget
 nudge and the `<tool_image>` feedback row `image_read` appends mid-run) and the
-retired `metadata.rotation_handoff` notices. Filtering happens **before** runs are
-segmented, and it is the server's job: a projection that ships such a row and
-leaves the client to delete it has already cut the run at a boundary the reader
-cannot see, which renders one run as two chips (the first stuck on "exploring…",
-because a chip only reads "explored" when a non-explore block follows it).
+retired `metadata.rotation_handoff` notices. Two duties, both the server's: such a
+row **cannot cut a run** (it is passable — counted in `raw_count`, never in
+`steps`) and it **never reaches the wire** (in stub mode that drop happens after
+the fold, which still needs the row to get the run's span and coordinate
+contiguity right). A projection that ships such a row and leaves the client to
+delete it has already cut the run at a boundary the reader cannot see, which
+renders one run as two chips (the first stuck on "exploring…", because a chip only
+reads "explored" when a non-explore block follows it).
 
 Projection: a contiguous run of
 `thought` / `tool_call` / `tool_result` rows collapses

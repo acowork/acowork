@@ -123,8 +123,21 @@ impl ConversationEntry {
     /// and the page projection deletes them before it segments runs — see
     /// [`TranscriptRow`] for why that order is load-bearing.
     pub fn is_hidden(&self) -> bool {
-        self.is_internal() || metadata_flag(self.metadata.as_ref(), META_KEY_ROTATION_HANDOFF)
+        hidden_flag(self.metadata.as_ref())
     }
+}
+
+/// The complete set of metadata keys that make a row invisible to the
+/// transcript — the ONLY place that list is spelled.
+///
+/// [`ConversationEntry::is_hidden`] asks it of a parsed entry and
+/// [`continues_record_log_row`] asks it of a raw line's metadata (the index scan
+/// cannot afford to materialise an entry per row). Two copies of the list would
+/// let the record map and the collapse disagree about whether a row is
+/// passable, which is a page boundary drawn through the middle of a run.
+fn hidden_flag(metadata: Option<&serde_json::Value>) -> bool {
+    metadata_flag(metadata, META_KEY_INTERNAL)
+        || metadata_flag(metadata, META_KEY_ROTATION_HANDOFF)
 }
 
 /// Is `key` set to boolean `true` in this metadata object?
@@ -4576,10 +4589,7 @@ fn continues_record_log_row(body: &[u8]) -> bool {
         // the boundary walk honest — it can only ever stop at a broken line.
         return false;
     };
-    let meta = probe.metadata.as_ref();
-    let hidden = metadata_flag(meta, META_KEY_INTERNAL)
-        || metadata_flag(meta, META_KEY_ROTATION_HANDOFF);
-    transcript_row(&probe.role, hidden) != TranscriptRow::Barrier
+    transcript_row(&probe.role, hidden_flag(probe.metadata.as_ref())) != TranscriptRow::Barrier
 }
 
 /// Collapse contiguous explore runs in a page into lightweight stub rows

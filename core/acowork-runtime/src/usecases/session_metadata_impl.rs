@@ -339,10 +339,12 @@ impl SessionMetadataService for RuntimeSessionMetadataService {
             MessageGroups::Raw => {
                 let page = conversation::read_messages_paginated(&file_path, off, lim, from_tail)?;
                 // Every mode filters through `visible` for one reason: a page IS
-                // the reader's transcript. A row the reader never sees must not
-                // reach the wire, or the client has to delete it after the runs
-                // were already segmented — the order that painted one run as two
-                // chips (see `TranscriptRow`).
+                // the reader's transcript, so an invisible row never reaches the
+                // wire. (Placement differs by mode and does not matter here —
+                // raw mode does not segment anything.) In stub mode the filter
+                // runs *after* the collapse, because the collapse still needs
+                // those rows to keep a run's span and coordinate contiguity
+                // honest; see `TranscriptRow`.
                 let rows: Vec<&ConversationEntry> =
                     page.messages.iter().filter(|e| visible(e)).collect();
                 // ADR-035 D9.2: truncate tool_result content to first 5 lines
@@ -368,9 +370,12 @@ impl SessionMetadataService for RuntimeSessionMetadataService {
                 // open run keeps growing (see `collapse_explore_runs`).
                 let reaches_tail = page.reaches_log_tail();
                 let stubs = conversation::collapse_explore_runs(page.messages, reaches_tail);
-                // A collapsed run swallows the hidden rows inside its span, but
-                // the TRAILING run is handed back raw (see `collapse_explore_runs`)
-                // — so the filter is the projection's, not the collapse's.
+                // The collapse cannot be the filter: it must still SEE the
+                // hidden rows it swallows (they are inside the run's `[start,
+                // end)` and they decide whether two members are contiguous), and
+                // it hands the newest page's trailing run back raw. So the
+                // splice drops them here, after segmentation, and the two
+                // remainders — a collapsed run's span and the wire — agree.
                 let rows: Vec<&ConversationEntry> = stubs.iter().filter(|e| visible(e)).collect();
                 let messages: Vec<serde_json::Value> =
                     rows.iter().map(|e| page_entry_view(e)).collect();

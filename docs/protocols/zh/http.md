@@ -844,7 +844,9 @@ Gateway 会校验并把它当作 scope 注入（等同于以该用户身份读�
 **一页是 transcript，不是日志。** 三种投影（`groups=stub`、默认 raw 读、懒读
 detail）都先丢掉"读者看不见的行" —— internal 运行时产物（`metadata.internal`：
 预算 nudge、`image_read` 在 run 中途追加的 `<tool_image>` 回灌行）以及历史遗留的
-`metadata.rotation_handoff` 通知。**过滤发生在切 run 之前，而且这是服务端的事**：
+`metadata.rotation_handoff` 通知。**不可见行既切不开 run，也不会出现在响应里，而且这是服务端的事**：
+一是切 run 时它可穿过（计入 `raw_count`、不计入 `steps`），二是投影最后把它丢掉
+（stub 模式下发生在折叠之后 —— 折叠仍需看见它才能算对 run 的跨度与坐标连续性）。
 把这种行发给客户端、让客户端自己删，等于在读者看不见的地方把一条 run 切开了 ——
 那正是"一个 run 两条 chip"的形态（且前一条永远显示"正在探索…"，因为只有后面
 跟了非 explore 块，chip 才会显示"已探索"）。
