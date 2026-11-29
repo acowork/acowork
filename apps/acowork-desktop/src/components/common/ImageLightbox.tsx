@@ -26,7 +26,7 @@
  * `imageViewerGeometry` helpers the workspace preview uses, so a window resize
  * while zoomed re-derives instead of keeping a stale pixel base.
  */
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import type {
   KeyboardEvent as ReactKeyboardEvent,
   PointerEvent as ReactPointerEvent,
@@ -37,9 +37,11 @@ import {
   MIN_ZOOM,
   clampZoom,
   fitScale,
-  wheelZoomFactor,
+  zoomAnchorDrift,
   zoomStepFactor,
+  type ImagePoint,
 } from "../editor/imageViewerGeometry";
+import { usePinchZoom } from "./usePinchZoom";
 import { copyImageUrl } from "../../lib/clipboard";
 import { showToast } from "./ToastProvider";
 import {
@@ -84,6 +86,7 @@ interface Size {
   height: number;
 }
 
+
 /** The scroller's content box — `clientWidth` includes the `p-4` padding, and
  *  the image is fitted to the content box, not to the padding edge. */
 function contentBox(el: HTMLElement): Size {
@@ -104,8 +107,14 @@ export function ImageLightboxHost() {
   /** The scrolling viewport around the image; wheel zoom needs it as a DOM
    *  node (React's `onWheel` is passive, so `preventDefault` is a no-op). */
   const scrollerRef = useRef<HTMLDivElement | null>(null);
+  /** The `<img>`: cursor-anchored zoom measures its box before and after the
+   *  re-layout. */
+  const imgRef = useRef<HTMLImageElement | null>(null);
   /** 1 = fit to the viewport. Zoom multiplies from the fitted size. */
   const [zoom, setZoom] = useState(1);
+  /** The zoom the imperative paths read and write; state cannot be read from
+   *  a native listener without a stale closure. */
+  const zoomRef = useRef(1);
   /** The loaded image's intrinsic size. */
   const [natural, setNatural] = useState<Size | null>(null);
   /** The scrolling viewport's content box (kept current by a ResizeObserver). */
@@ -114,6 +123,10 @@ export function ImageLightboxHost() {
   const pan = useRef<{ pointerId: number; x: number; y: number; left: number; top: number } | null>(
     null,
   );
+  /** The zoom anchor captured before the re-layout, applied after it. */
+  const pendingAnchor = useRef<
+    { pointer: ImagePoint; origin: ImagePoint; prevZoom: number } | null
+  >(null);
   /** Where focus was when the overlay opened — a modal that does not give it
    *  back strands the keyboard at the top of the document. */
   const restoreFocus = useRef<HTMLElement | null>(null);
@@ -162,6 +175,7 @@ export function ImageLightboxHost() {
   // A new image starts at fit size: the previous zoom means nothing here.
   useEffect(() => {
     setZoom(1);
+    zoomRef.current = 1;
     setNatural(null);
   }, [request]);
 
@@ -186,24 +200,71 @@ export function ImageLightboxHost() {
     return { width: natural.width * scale, height: natural.height * scale };
   }, [natural, viewport]);
 
-  // Wheel = zoom. The base above is derived, so this only scales.
-  useEffect(() => {
-    const el = scrollerRef.current;
-    if (!request || !el) return;
-    const onWheel = (e: WheelEvent) => {
-      e.preventDefault();
-      setZoom((z) => clampZoom(z * wheelZoomFactor(e.deltaY)));
-    };
-    el.addEventListener("wheel", onWheel, { passive: false });
-    return () => el.removeEventListener("wheel", onWheel);
-  }, [request]);
+  /** Zoom to `next`, keeping the image pixel under `anchor` (a client-space
+   *  point) put. `anchor` omitted = centre on the viewport, which is what the
+   *  +/- buttons do. */
+  const zoomTo = useCallback((next: number, anchor?: ImagePoint) => {
+    const prev = zoomRef.current;
+    const clamped = clampZoom(next);
+    zoomRef.current = clamped;
+    const img = imgRef.current;
+    if (anchor && img) {
+      const rect = img.getBoundingClientRect();
+      pendingAnchor.current = {
+        pointer: anchor,
+        origin: { x: rect.left, y: rect.top },
+        prevZoom: prev,
+      };
+    } else {
+      pendingAnchor.current = null;
+    }
+    setZoom(clamped);
+  }, []);
 
-  // Keep what grew in the middle of the viewport instead of the top-left
-  // corner. `ponytail:` centre-anchored only — cursor-anchored zoom needs the
-  // pointer→pixel math in `imageViewerGeometry.ts`; add it if users complain.
-  useEffect(() => {
+  // Every zoom gesture — mouse wheel, trackpad pinch, two-finger pinch —
+  // arrives through `usePinchZoom`. The overlay has nothing to scroll at fit
+  // size, so the wheel belongs to zoom here (the workspace viewer is the one
+  // that must leave a plain wheel to the viewport).
+  //
+  // A live pinch drops the drag-to-pan: one finger panning while two fingers
+  // zoom would make the picture jump by both.
+  const pinching = useRef(false);
+  usePinchZoom(scrollerRef, {
+    enabled: !!request,
+    onZoom: (factor, anchor) => zoomTo(zoomRef.current * factor, anchor),
+    onGestureChange: (active) => {
+      pinching.current = active;
+      if (active) pan.current = null;
+    },
+  });
+
+  // Apply the anchor correction AFTER the browser re-laid the image out: the
+  // correction is a delta in screen pixels, and those pixels only exist once
+  // the resized image has a new box.
+  //
+  // With no anchor (the +/- buttons, or a re-fit after a resize) the image
+  // is centred in the viewport instead.
+  useLayoutEffect(() => {
+    const anchor = pendingAnchor.current;
     const el = scrollerRef.current;
+    const img = imgRef.current;
     if (!el) return;
+    if (anchor && img) {
+      pendingAnchor.current = null;
+      const rect = img.getBoundingClientRect();
+      const drift = zoomAnchorDrift({
+        pointer: anchor.pointer,
+        originBefore: anchor.origin,
+        originAfter: { x: rect.left, y: rect.top },
+        prevScale: anchor.prevZoom,
+        nextScale: zoom,
+      });
+      el.scrollLeft += drift.x;
+      el.scrollTop += drift.y;
+      return;
+    }
+    // No anchor (the +/- buttons, or a re-fit after a resize): the image is
+    // centred in the viewport instead.
     el.scrollLeft = (el.scrollWidth - el.clientWidth) / 2;
     el.scrollTop = (el.scrollHeight - el.clientHeight) / 2;
   }, [zoom, base]);
@@ -212,7 +273,7 @@ export function ImageLightboxHost() {
    *  the wheel is taken by zoom and the overlay thumb is a 6 px target. */
   const startPan = (e: ReactPointerEvent<HTMLDivElement>) => {
     const el = scrollerRef.current;
-    if (!el || zoom <= 1 || e.button !== 0) return;
+    if (!el || zoomRef.current <= 1 || e.button !== 0 || pinching.current) return;
     pan.current = {
       pointerId: e.pointerId,
       x: e.clientX,
@@ -299,7 +360,7 @@ export function ImageLightboxHost() {
           title="缩小"
           disabled={zoom <= MIN_ZOOM}
           className={TOOL_BUTTON}
-          onClick={() => setZoom((z) => clampZoom(z * zoomStepFactor(-1)))}
+          onClick={() => zoomTo(zoomRef.current * zoomStepFactor(-1))}
         >
           <ZoomOut className="h-4 w-4" />
         </button>
@@ -309,7 +370,7 @@ export function ImageLightboxHost() {
           title="放大"
           disabled={zoom >= MAX_ZOOM}
           className={TOOL_BUTTON}
-          onClick={() => setZoom((z) => clampZoom(z * zoomStepFactor(1)))}
+          onClick={() => zoomTo(zoomRef.current * zoomStepFactor(1))}
         >
           <ZoomIn className="h-4 w-4" />
         </button>
@@ -360,16 +421,19 @@ export function ImageLightboxHost() {
           onPointerCancel={endPan}
         >
           <img
+            ref={imgRef}
             src={request.src}
             alt={request.filename}
             // Native image dragging would fight the pan gesture.
             draggable={false}
+            // The browser must not claim the pinch: its own pinch-to-zoom
+            // would scale the page instead of the picture.
             className={
               rendered
                 ? "m-auto max-w-none shrink-0 select-none object-contain"
                 : "m-auto max-h-full max-w-full shrink-0 object-contain"
             }
-            style={rendered ?? undefined}
+            style={{ touchAction: "none", ...(rendered ?? {}) }}
             onLoad={(e) => {
               const img = e.currentTarget;
               // A not-yet-decoded image reports 0×0; keeping the CSS-fit
