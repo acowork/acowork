@@ -169,36 +169,49 @@ SIGNING_ASSIGN = """
 
 
 def apply_signing(src: str) -> tuple[str, bool, str]:
-    """Add the signingConfigs block and the release signingConfig assignment."""
+    """Add the signingConfigs block and the release signingConfig assignment.
+
+    The two parts are handled INDEPENDENTLY. An earlier revision returned
+    early when the block marker was already present - which skipped the
+    assignment, so a `gen/` tree that carried the block but not the
+    assignment stayed unsigned while the script reported "signing block
+    already present". The two halves are separate patches with separate
+    markers, so each one has to be checked on its own.
+    """
+    changed = False
+    notes: list[str] = []
+
     if SIGNING_MARKER in src:
-        return src, False, "signing block already present"
-
-    android = _android_block(src)
-    if android is None:
-        return src, False, "no android { } block found; signing block not applied"
-    _, android_end = android
-
-    # 1. the signingConfigs block, as a direct child of `android { }`.
-    #    Inserted before buildTypes so the config exists when the build type
-    #    references it.
-    build_types = re.search(r'(?m)^([ \t]*)buildTypes\s*\{', src[:android_end])
-    if build_types:
-        insert_at = build_types.start()
-        indent = build_types.group(1)
+        notes.append("signing block already present")
     else:
-        insert_at = android_end
-        indent = "    "
-    block = "\n".join(
-        indent + line if line.strip() else line
-        for line in SIGNING_BLOCK.strip("\n").split("\n")
-    )
-    out = src[:insert_at] + block + "\n\n" + src[insert_at:]
+        android = _android_block(src)
+        if android is None:
+            return src, False, "no android { } block found; signing block not applied"
+        _, android_end = android
 
-    # 2. the assignment, inside the release build type.
-    out, ok, note = apply_signing_assignment(out)
-    if not ok:
-        return out, True, f"signingConfigs block added; {note}"
-    return out, True, "signing block + release signingConfig applied"
+        # The signingConfigs block, as a direct child of `android { }`.
+        # Inserted before buildTypes so the config exists when the build type
+        # references it.
+        build_types = re.search(r'(?m)^([ \t]*)buildTypes\s*\{', src[:android_end])
+        if build_types:
+            insert_at = build_types.start()
+            indent = build_types.group(1)
+        else:
+            insert_at = android_end
+            indent = "    "
+        block = "\n".join(
+            indent + line if line.strip() else line
+            for line in SIGNING_BLOCK.strip("\n").split("\n")
+        )
+        src = src[:insert_at] + block + "\n\n" + src[insert_at:]
+        changed = True
+        notes.append("signingConfigs block added")
+
+    # The assignment, inside the release build type.
+    src, assigned, note = apply_signing_assignment(src)
+    notes.append(note)
+    changed = changed or assigned
+    return src, changed, "; ".join(notes)
 
 
 def apply_signing_assignment(src: str) -> tuple[str, bool, str]:
