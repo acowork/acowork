@@ -223,66 +223,12 @@ describe("ImageLightboxHost", () => {
     el: Element,
     type: "pointerdown" | "pointermove" | "pointerup",
     pointerId: number,
-    init: { button?: number; clientX: number; clientY: number; pointerType?: string },
+    init: { button?: number; clientX: number; clientY: number },
   ) {
     const event = new MouseEvent(type, { bubbles: true, cancelable: true, ...init });
     Object.defineProperty(event, "pointerId", { value: pointerId });
-    Object.defineProperty(event, "pointerType", { value: init.pointerType ?? "mouse" });
     fireEvent(el, event);
   }
-
-  // ── gestures: the ones a touchpad and a touchscreen produce ──────────
-  //
-  // The +/- buttons were never the complaint; these are. A trackpad pinch is
-  // NOT a wheel notch (Chromium reports it as `ctrl`+wheel with a small
-  // delta), and a touchscreen pinch is not a wheel at all — it is two
-  // pointers. Both must move the picture, and both must anchor on the
-  // gesture rather than on the viewport centre.
-
-  it("zooms on a trackpad pinch (ctrl+wheel), not one notch per event", () => {
-    const { img, scroller } = openWithGeometry();
-    const width = () => parseFloat(img.style.width);
-
-    // One pinch event of `deltaY: -20` — a trackpad's own scale change. The
-    // wheel rule (`ZOOM_STEP^(delta/100)`) would give 1.0451 here and read as
-    // a dead surface; the pinch rule gives the exponential response instead.
-    fireEvent.wheel(scroller, { deltaY: -20, ctrlKey: true });
-    expect(width()).toBeCloseTo(432 * Math.exp(20 / 100), 3);
-
-    // A second, opposite event returns it.
-    fireEvent.wheel(scroller, { deltaY: 20, ctrlKey: true });
-    expect(width()).toBeCloseTo(432, 3);
-  });
-
-  it("zooms on a two-finger touch pinch", () => {
-    const { img, scroller } = openWithGeometry();
-    const width = () => parseFloat(img.style.width);
-
-    // Fingers 100px apart, then 150px apart: the picture grows 1.5×.
-    pointer(scroller, "pointerdown", 11, { clientX: 200, clientY: 100, pointerType: "touch" });
-    pointer(scroller, "pointerdown", 12, { clientX: 300, clientY: 100, pointerType: "touch" });
-    pointer(scroller, "pointermove", 12, { clientX: 350, clientY: 100, pointerType: "touch" });
-    expect(width()).toBeCloseTo(432 * 1.5, 3);
-
-    // Back together again: the ratio is relative to the gesture's start, so
-    // re-closing the fingers returns the picture to fit, not to half.
-    pointer(scroller, "pointermove", 12, { clientX: 300, clientY: 100, pointerType: "touch" });
-    expect(width()).toBeCloseTo(432, 3);
-
-    pointer(scroller, "pointerup", 11, { clientX: 200, clientY: 100, pointerType: "touch" });
-    pointer(scroller, "pointerup", 12, { clientX: 300, clientY: 100, pointerType: "touch" });
-  });
-
-  it("does not let a mouse drag masquerade as a pinch", () => {
-    const { img, scroller } = openWithGeometry();
-
-    // Two MOUSE pointers are not a pinch: the overlay's drag-to-pan must not
-    // be hijacked, and the zoom must not move.
-    pointer(scroller, "pointerdown", 21, { clientX: 200, clientY: 100, button: 0 });
-    pointer(scroller, "pointerdown", 22, { clientX: 300, clientY: 100, button: 0 });
-    pointer(scroller, "pointermove", 22, { clientX: 400, clientY: 100 });
-    expect(parseFloat(img.style.width)).toBeCloseTo(432, 3);
-  });
 
   it("copies the bytes to the clipboard as PNG", async () => {
     const { write, items } = stubClipboard({});

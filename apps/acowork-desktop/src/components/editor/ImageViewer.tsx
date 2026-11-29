@@ -36,7 +36,6 @@ import { useTranslation } from "../../i18n/useTranslation";
 import { cn } from "../../lib/utils";
 import { log } from "../../lib/logger";
 import { showToast } from "../common/ToastProvider";
-import { usePinchZoom } from "../common/usePinchZoom";
 import { ContextMenu, useContextMenu, type ContextMenuItem } from "../common/ContextMenu";
 import { cropImageRegion, regionFileName } from "./imageCrop";
 import {
@@ -48,6 +47,7 @@ import {
     fitScale,
     normalizeDragRect,
     screenToImagePoint,
+    wheelZoomFactor,
     zoomPercent,
     zoomAnchorDrift,
     zoomStepFactor,
@@ -227,22 +227,22 @@ export function ImageViewer({
         viewport.scrollTop += drift.y;
     }, [scale]);
 
-    // Every zoom gesture — mouse wheel, trackpad pinch, two-finger pinch —
-    // comes through `usePinchZoom`. It owns the non-passive wheel binding
-    // React's synthetic `onWheel` cannot provide, and the multi-pointer
-    // tracking that would otherwise collide with the crop-selection drag
-    // below: a pinch cancels an in-flight selection instead of extending it.
-    /** A two-finger pinch owns the surface: the crop-selection drag stands
-     *  down, or the picture would both zoom and grow a selection box. */
-    const pinching = useRef(false);
-    usePinchZoom(viewportRef, {
-        enabled: !!natural,
-        onZoom: (factor, anchor) => zoomTo(scaleRef.current * factor, anchor),
-        onGestureChange: (active) => {
-            pinching.current = active;
-            if (active) setDrag(null);
-        },
-    });
+    // Wheel zoom. A native non-passive listener: React's synthetic `onWheel`
+    // is registered passively, so `preventDefault()` there is ignored and the
+    // panel scrolls while the image zooms.
+    useEffect(() => {
+        const viewport = viewportRef.current;
+        if (!viewport) return;
+        const onWheel = (e: WheelEvent) => {
+            if (!naturalRef.current) return;
+            const factor = wheelZoomFactor(e.deltaY);
+            if (factor === 1) return;
+            e.preventDefault();
+            zoomTo(scaleRef.current * factor, { x: e.clientX, y: e.clientY });
+        };
+        viewport.addEventListener("wheel", onWheel, { passive: false });
+        return () => viewport.removeEventListener("wheel", onWheel);
+    }, [zoomTo]);
 
     // Keep "fit" actually fitting while the panel is resized.
     useEffect(() => {
@@ -303,8 +303,6 @@ export function ImageViewer({
         (e: ReactPointerEvent<HTMLImageElement>) => {
             // Right / middle button: leave it to the context menu.
             if (e.button !== 0) return;
-            // A finger already in a pinch does not also start a selection.
-            if (pinching.current) return;
             const size = naturalRef.current;
             const raw = pointOf(e);
             if (!size || !raw) return;

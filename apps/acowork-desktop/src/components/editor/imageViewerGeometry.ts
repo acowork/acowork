@@ -243,25 +243,3 @@ export function wheelZoomFactor(deltaY: number): number {
 export function zoomStepFactor(direction: 1 | -1): number {
     return direction > 0 ? ZOOM_STEP : 1 / ZOOM_STEP;
 }
-
-/**
- * Multiplier for ONE event of a trackpad pinch.
- *
- * A pinch is not a wheel notch: Chromium reports it as a `ctrl`+wheel event
- * whose `deltaY` is the gesture's own scale change (small, signed, and already
- * proportional to the finger spread), and WebKit reports it through the
- * `gesturechange` DOM event instead of a wheel event at all. Neither can be
- * treated as "one notch", and the wheel rule above would make a pinch crawl.
- *
- * So the response is exponential — `deltaY` is a log-scale change — and one
- * event is clamped to at most a 1.5× step, so a violent flick cannot jump the
- * whole range in a single frame.
- *
- * Direction follows the wheel convention: a negative `deltaY` (fingers
- * spreading) zooms in.
- */
-export function pinchZoomFactor(deltaY: number): number {
-    if (!Number.isFinite(deltaY) || deltaY === 0) return 1;
-    const factor = Math.exp(-deltaY / 100);
-    return Math.min(1.5, Math.max(1 / 1.5, factor));
-}

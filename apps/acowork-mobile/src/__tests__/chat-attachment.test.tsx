@@ -38,17 +38,6 @@ const PNG: ChatAttachment = { id: 'att-1', filename: 'shot.png', mime: 'image/pn
 const LOG: ChatAttachment = { id: 'att-2', filename: 'build.log', mime: 'text/plain', size: 2_048 }
 const PDF: ChatAttachment = { id: 'att-3', filename: 'report.pdf', mime: 'application/pdf', size: 12_288 }
 
-/**
- * Dispatch a pointer/mouse event by hand. This app has no testing-library, and
- * a gesture needs real `pointerId` / `clientX` fields on the native event for
- * React's synthetic layer to carry them through.
- */
-function fire(el: Element, type: string, init: Record<string, unknown> = {}) {
-  const ev = new Event(type, { bubbles: true, cancelable: true })
-  Object.assign(ev, init)
-  el.dispatchEvent(ev)
-}
-
 describe('attachment classification', () => {
   it('classifies by mime, never by filename', () => {
     expect(attachmentKind('image/png')).toBe('image')
@@ -223,62 +212,8 @@ describe('attachment viewer', () => {
     expect(container.textContent).toContain('shot.png')
     expect(container.textContent).toContain('340KB')
 
-    // The overlay has no close button, so a tap has to dismiss it from
-    // anywhere — the picture included. The stage carries the handler and the
-    // click bubbles to it from the image.
-    act(() => {
-      container.querySelector<HTMLImageElement>('.attachment-lightbox-img')!.click()
-    })
+    act(() => container.querySelector<HTMLButtonElement>('.attachment-lightbox-surface')!.click())
     expect(closed).toBe(1)
-  })
-
-  it('a pan or a pinch ends without dismissing the viewer', async () => {
-    vi.mocked(api.fetchChatAttachmentBlob).mockResolvedValue(new Blob(['png']))
-    const onClose = vi.fn()
-    await act(async () => {
-      root.render(<AttachmentViewer chatSessionId="cs-1" attachment={PNG} onClose={onClose} />)
-    })
-    const stage = container.querySelector<HTMLDivElement>('.attachment-lightbox-stage')!
-    const img = container.querySelector<HTMLImageElement>('.attachment-lightbox-img')!
-    // jsdom never decodes a picture, so the intrinsic size has to be handed to
-    // the load handler the component reads it from.
-    Object.defineProperty(img, 'naturalWidth', { value: 1200, configurable: true })
-    Object.defineProperty(img, 'naturalHeight', { value: 800, configurable: true })
-    await act(async () => { fire(img, 'load') })
-
-    // Two fingers spread apart: the picture zooms and the viewer stays open.
-    act(() => {
-      fire(stage, 'pointerdown', { pointerId: 1, clientX: 100, clientY: 100, isPrimary: true, button: 0, pointerType: 'touch' })
-      fire(stage, 'pointerdown', { pointerId: 2, clientX: 100, clientY: 300, isPrimary: true, button: 0, pointerType: 'touch' })
-      fire(stage, 'pointermove', { pointerId: 1, clientX: 100, clientY: 100, pointerType: 'touch' })
-      fire(stage, 'pointermove', { pointerId: 2, clientX: 100, clientY: 500, pointerType: 'touch' })
-      fire(stage, 'pointerup', { pointerId: 1, clientX: 100, clientY: 100, button: 0, pointerType: 'touch' })
-      fire(stage, 'pointerup', { pointerId: 2, clientX: 100, clientY: 500, button: 0, pointerType: 'touch' })
-      // The browser fires a click when a gesture ends. Dismissing on it would
-      // throw the viewer away the moment the user stopped zooming.
-      stage.dispatchEvent(new MouseEvent('click', { bubbles: true }))
-    })
-    // jsdom measures nothing, so the fit is 1:1 with the intrinsic size and a
-    // 200px→400px spread shows up as exactly double (fit is 1:1 in jsdom).
-    expect(img.style.width).toBe('2400px')
-    expect(onClose).not.toHaveBeenCalled()
-
-    // And a swipe is a pan, not a tap.
-    act(() => {
-      fire(stage, 'pointerdown', { pointerId: 3, clientX: 300, clientY: 300, isPrimary: true, button: 0, pointerType: 'touch' })
-      fire(stage, 'pointermove', { pointerId: 3, clientX: 120, clientY: 300, pointerType: 'touch' })
-      fire(stage, 'pointerup', { pointerId: 3, clientX: 120, clientY: 300, button: 0, pointerType: 'touch' })
-      stage.dispatchEvent(new MouseEvent('click', { bubbles: true }))
-    })
-    expect(onClose).not.toHaveBeenCalled()
-
-    // A clean tap still closes.
-    act(() => {
-      fire(stage, 'pointerdown', { pointerId: 4, clientX: 120, clientY: 120, isPrimary: true, button: 0, pointerType: 'touch' })
-      fire(stage, 'pointerup', { pointerId: 4, clientX: 120, clientY: 120, button: 0, pointerType: 'touch' })
-      stage.dispatchEvent(new MouseEvent('click', { bubbles: true }))
-    })
-    expect(onClose).toHaveBeenCalledTimes(1)
   })
 
   it('says so when the blob is gone instead of showing a broken image', async () => {

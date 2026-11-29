@@ -2351,37 +2351,10 @@
   background: transparent;
   padding: 0;
 }
-/* The zoomable stage: the picture is centred in it until it outgrows the
-   screen, then the stage scrolls. `touch-action: none` is what keeps the
-   browser from claiming the two-finger pinch for itself — without it the
-   page zooms instead of the picture. */
-.attachment-lightbox-stage {
-  flex: 1;
-  min-height: 0;
-  overflow: auto;
-  display: flex;
-  padding: var(--space-2);
-  touch-action: none;
-  overscroll-behavior: contain;
-}
-/* `margin: auto` (not flex centring) is what centres the picture AND keeps
-   the overflowing part reachable: a flex-centred item that is wider than
-   its container clips on the left, and the user cannot scroll to it. */
 .attachment-lightbox-img {
-  display: block;
-  margin: auto;
   max-width: 100%;
   max-height: 100%;
   object-fit: contain;
-  user-select: none;
-  -webkit-user-drag: none;
-}
-/* Once the picture is zoomed, its size is set explicitly: the fit caps must
-   not clamp it back to the screen, and it must not shrink. */
-.attachment-lightbox-img-zoomed {
-  max-width: none;
-  max-height: none;
-  flex: none;
 }
 .attachment-lightbox-status {
   color: rgba(255, 255, 255, 0.7);
