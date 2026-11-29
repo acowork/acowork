@@ -15,8 +15,14 @@
 //! ```text
 //! cp tools/interop-test/main_repo_interop.rs \
 //!    core/acowork-core/tests/hub_interop.rs
-//! cargo test -p acowork-core --test hub_interop
+//! cargo test -p acowork-core --test hub_interop -- --ignored
 //! ```
+//!
+//! The tests are `#[ignore]`d on purpose. The default `cargo test` run has no
+//! hub checkout next to the main repo, and the tests FAIL rather than skip
+//! when they cannot find their subject — a drift alarm that never rings is
+//! worse than none. CI checks the hub out and opts in explicitly with
+//! `--ignored`, pointing `ACOWORK_HUB_AGENTS` at the hub's `bots/` directory.
 
 use std::path::{Path, PathBuf};
 
@@ -25,22 +31,26 @@ use acowork_core::manifest::{AgentManifest, SkillDecl};
 /// The hub repository's `bots/` directory.
 ///
 /// Resolution order:
-///   1. `ACOWORK_HUB_DIR` — an explicit path to the hub's `bots/` directory.
-///   2. `../ACoworkBotHub/bots` relative to the main repo checkout.
+///   1. `ACOWORK_HUB_AGENTS` — the name CI sets (`.github/workflows/ci.yml`
+///      checks the hub out to `.ci/hub` and exports this).
+///   2. `ACOWORK_HUB_DIR` — an alias for the same thing.
+///   3. `../ACoworkBotHub/bots` relative to the main repo checkout.
 ///
 /// If neither exists the tests FAIL rather than skip. A guard that silently
 /// passes when it cannot find its subject is worse than no guard at all: it
 /// reports "the hub's packages are fine" while checking nothing.
 fn hub_bots_dir() -> PathBuf {
-    if let Ok(explicit) = std::env::var("ACOWORK_HUB_DIR") {
-        let path = PathBuf::from(explicit);
-        if path.is_dir() {
-            return path;
+    for var in ["ACOWORK_HUB_AGENTS", "ACOWORK_HUB_DIR"] {
+        if let Ok(explicit) = std::env::var(var) {
+            let path = PathBuf::from(explicit);
+            if path.is_dir() {
+                return path;
+            }
+            panic!(
+                "{var} points at `{}`, which is not a directory",
+                path.display()
+            );
         }
-        panic!(
-            "ACOWORK_HUB_DIR points at `{}`, which is not a directory",
-            path.display()
-        );
     }
 
     // CARGO_MANIFEST_DIR = <main repo>/core/acowork-core
@@ -53,8 +63,9 @@ fn hub_bots_dir() -> PathBuf {
     }
 
     panic!(
-        "cannot find the hub's bots/ directory — set ACOWORK_HUB_DIR, or check \
-         out ACoworkBotHub next to the main repo (looked in `{}`)",
+        "cannot find the hub's bots/ directory — set ACOWORK_HUB_AGENTS (or \
+         ACOWORK_HUB_DIR), or check out ACoworkBotHub next to the main repo \
+         (looked in `{}`)",
         sibling.display()
     );
 }
@@ -137,6 +148,7 @@ fn shipped_skills(package_dir: &Path) -> Vec<SkillDecl> {
 }
 
 #[test]
+#[ignore = "needs the hub's bots/ checkout: set ACOWORK_HUB_AGENTS and run --ignored"]
 fn every_hub_manifest_parses_and_validates_in_the_main_repo() {
     let paths = manifest_paths();
     assert!(
@@ -155,6 +167,7 @@ fn every_hub_manifest_parses_and_validates_in_the_main_repo() {
 }
 
 #[test]
+#[ignore = "needs the hub's bots/ checkout: set ACOWORK_HUB_AGENTS and run --ignored"]
 fn every_hub_capability_points_at_a_shipped_skill() {
     let paths = manifest_paths();
     assert!(
@@ -177,6 +190,7 @@ fn every_hub_capability_points_at_a_shipped_skill() {
 }
 
 #[test]
+#[ignore = "needs the hub's bots/ checkout: set ACOWORK_HUB_AGENTS and run --ignored"]
 fn every_hub_manifest_declares_no_hub_only_fields() {
     // The main repo re-serialises the parsed manifest on clone/upgrade, so a
     // hub-only field written into manifest.toml would be silently dropped.
