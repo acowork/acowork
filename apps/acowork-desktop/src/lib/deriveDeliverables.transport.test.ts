@@ -17,6 +17,8 @@ import { describe, it, expect } from "vitest";
 import type { ChatMessage } from "./types";
 import { withDerivedDeliverables } from "./deriveDeliverables";
 import { DELIVERABLES_META_TYPE } from "./deliverableFiles";
+import { convertConversationEntry } from "../stores/chatStore";
+import type { ConversationEntry } from "./types";
 
 let seq = 0;
 const ts = () => seq * 10;
@@ -90,8 +92,8 @@ describe("deliverables derivation across the two transcript shapes", () => {
   it("synthesizes the banner from a projected (history) page", () => {
     const banner = bannerOf(stubTurn());
     expect(banner, "a reloaded turn must keep its deliverables row").toBeTruthy();
-    const files = banner?.metadata?.files as unknown[];
-    const docs = banner?.metadata?.docs as unknown[];
+    const files = banner?.deliverables?.files as unknown[];
+    const docs = banner?.deliverables?.docs as unknown[];
     expect(files).toHaveLength(2);
     expect(docs).toHaveLength(1);
     expect((docs[0] as { docId: string }).docId).toBe("doc-abc");
@@ -104,8 +106,8 @@ describe("deliverables derivation across the two transcript shapes", () => {
     expect(projected).toBeTruthy();
     // Identity, order and coordinates — the whole content, minus the row's own
     // id/timestamp (which address the row, not the deliverables).
-    expect(projected?.metadata?.files).toEqual(live?.metadata?.files);
-    expect(projected?.metadata?.docs).toEqual(live?.metadata?.docs);
+    expect(projected?.deliverables?.files).toEqual(live?.deliverables?.files);
+    expect(projected?.deliverables?.docs).toEqual(live?.deliverables?.docs);
   });
 
   it("applies one display policy across both shapes (created-only, dedupe, caps)", () => {
@@ -121,8 +123,8 @@ describe("deliverables derivation across the two transcript shapes", () => {
     };
     const liveBanner = bannerOf([user(), liveResult(docFact), liveResult(dup), liveResult(rewrite), assistant()]);
     const stubBanner = bannerOf([user(), stub([docFact, dup, rewrite]), assistant()]);
-    expect(stubBanner?.metadata?.files).toEqual(liveBanner?.metadata?.files);
-    expect((stubBanner?.metadata?.files as unknown[])).toHaveLength(1);
+    expect(stubBanner?.deliverables?.files).toEqual(liveBanner?.deliverables?.files);
+    expect((stubBanner?.deliverables?.files as unknown[])).toHaveLength(1);
   });
 
   it("merges a raw trailing run with a collapsed run of the same turn", () => {
@@ -134,8 +136,8 @@ describe("deliverables derivation across the two transcript shapes", () => {
     const dupDoc = { ...docFact, tool_call_id: "c9" };
     const out = withDerivedDeliverables([user(), stub([fileFact]), raw, liveResult(dupDoc), assistant()]);
     const banner = out.find((m) => m.metadata?.type === DELIVERABLES_META_TYPE);
-    expect((banner?.metadata?.docs as unknown[])).toHaveLength(1);
-    expect((banner?.metadata?.files as unknown[])).toHaveLength(2);
+    expect((banner?.deliverables?.docs as unknown[])).toHaveLength(1);
+    expect((banner?.deliverables?.files as unknown[])).toHaveLength(2);
   });
 
   it("keeps the banner when the page splits one run into two stub parts", () => {
@@ -143,8 +145,42 @@ describe("deliverables derivation across the two transcript shapes", () => {
     // facts. Dedupe is by coordinates, so the banner is the same as unsplit.
     const out = withDerivedDeliverables([user(), stub([docFact]), stub([fileFact]), assistant()]);
     const banner = out.find((m) => m.metadata?.type === DELIVERABLES_META_TYPE);
-    expect((banner?.metadata?.files as unknown[])).toHaveLength(2);
-    expect((banner?.metadata?.docs as unknown[])).toHaveLength(1);
+    expect((banner?.deliverables?.files as unknown[])).toHaveLength(2);
+    expect((banner?.deliverables?.docs as unknown[])).toHaveLength(1);
+  });
+
+  it("reconstructs a persisted deliverables row from its stored shape", () => {
+    // The other author of this row is the Runtime: a `system` row whose files
+    // live in snake_case under `metadata`. It must land in the same typed
+    // payload a derived row carries, or the banner reads zero files and draws
+    // nothing at all (the bug: the derivation wrote `workspaceId`, the renderer
+    // parsed `workspace_id`).
+    const ingested = convertConversationEntry(
+      {
+        id: "legacy-row",
+        ts: "2026-01-01T12:00:00.000Z",
+        role: "system",
+        content: "",
+        metadata: {
+          type: DELIVERABLES_META_TYPE,
+          files: [
+            { workspace_id: "ws", rel_path: "out/shot.png", mime: "image/png", bytes: 10 },
+          ],
+          docs: [{ docId: "doc-1", path: "p/x.md", name: "x", version: 2 }],
+        },
+      } as unknown as ConversationEntry,
+      "com.test.Agent",
+    );
+    expect(ingested?.deliverables?.files).toHaveLength(1);
+    expect(ingested?.deliverables?.files[0].workspaceId).toBe("ws");
+    expect(ingested?.deliverables?.docs).toHaveLength(1);
+
+    // And the derived row carries the same shape, so one reader serves both.
+    const banner = bannerOf([user(), liveResult(fileFact), assistant()]);
+    expect(banner?.deliverables?.files[0]).toMatchObject({
+      workspaceId: "ws",
+      relPath: "shot.png",
+    });
   });
 
   it("degrades to no banner when a stub carries no facts (older Runtime)", () => {

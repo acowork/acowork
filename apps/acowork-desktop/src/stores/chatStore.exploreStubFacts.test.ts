@@ -105,7 +105,9 @@ describe("explore_stub conversion — artifact facts", () => {
       (m) => m.metadata?.type === DELIVERABLES_META_TYPE,
     );
     expect(banner, "a reloaded turn must keep its deliverables row").toBeTruthy();
-    expect((banner?.metadata?.files as unknown[])).toHaveLength(1);
-    expect((banner?.metadata?.docs as unknown[])).toHaveLength(1);
+    // Typed payload, not the stored shape: the same field a persisted row is
+    // rehydrated into at ingest, so the renderer reads one shape only.
+    expect(banner?.deliverables?.files).toHaveLength(1);
+    expect(banner?.deliverables?.docs).toHaveLength(1);
   });
 });

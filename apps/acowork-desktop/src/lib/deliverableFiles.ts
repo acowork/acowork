@@ -1,3 +1,6 @@
+import type { DeliverableDoc } from "./deliverableDocs";
+import { parseDeliverableDocs } from "./deliverableDocs";
+
 /**
  * A turn's deliverables — the files a turn **produced**, as one transcript row.
  *
@@ -105,6 +108,37 @@ export function parseDeliverableFiles(
     out.push({ workspaceId, relPath, mime, bytes });
   }
   return out;
+}
+
+/**
+ * What a deliverables row carries, in the ONE shape every layer above ingest
+ * uses.
+ *
+ * A deliverables row has two possible authors — the Runtime (a persisted
+ * `system` row, snake_case wire keys) and the frontend's own derivation
+ * (`deriveDeliverables.ts`, typed values) — and one reader (the transcript's
+ * banner). Holding that as "whatever `metadata` happens to contain" is what let
+ * the two author shapes drift: the derivation wrote `workspaceId`, the renderer
+ * parsed `workspace_id`, and every derived banner silently rendered nothing
+ * (a row with zero files draws no row at all). So the wire shape is read ONCE,
+ * at the transcript's ingest boundary ([`deliverablesFromRow`], called from
+ * `convertConversationEntry`), and everything downstream reads this.
+ */
+export interface DeliverablesPayload {
+  files: DeliverableFile[];
+  docs: DeliverableDoc[];
+}
+
+/**
+ * Wire → typed for a persisted deliverables row, or `undefined` when the row is
+ * not one. This is the ONLY caller of [`parseDeliverableFiles`]; a second one
+ * would reintroduce the two-shape hazard the payload type exists to remove.
+ */
+export function deliverablesFromRow(
+  metadata: Record<string, unknown> | undefined | null,
+): DeliverablesPayload | undefined {
+  if (!metadata || metadata.type !== DELIVERABLES_META_TYPE) return undefined;
+  return { files: parseDeliverableFiles(metadata), docs: parseDeliverableDocs(metadata) };
 }
 
 /** True when a chat message is a deliverables row. */

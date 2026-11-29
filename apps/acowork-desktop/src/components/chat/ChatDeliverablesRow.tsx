@@ -38,7 +38,7 @@
  * hook the editor preview uses, and cached by the same LRU; nothing about a
  * deliverable travels over the message channel.
  */
-import { useCallback, useMemo, useState } from "react";
+import { useCallback, useState } from "react";
 import { Loader2, PackageOpen } from "lucide-react";
 import { CopyButton } from "../common/CopyButton";
 import type { ChatMessage } from "../../lib/types";
@@ -46,7 +46,6 @@ import {
   deliverableFileName,
   formatDeliverableSize,
   isImageDeliverable,
-  parseDeliverableFiles,
   type DeliverableFile,
 } from "../../lib/deliverableFiles";
 import {
@@ -63,38 +62,28 @@ import { SetiIcon } from "../common/SetiIcon";
 import { useTranslation } from "../../i18n/useTranslation";
 import { cn } from "../../lib/utils";
 
+/** Shared empties: a row with no payload must not allocate a new array on every
+ *  render (the transcript keeps rows `React.memo`-stable). */
+const EMPTY_FILES: DeliverableFile[] = [];
+const EMPTY_DOCS: DeliverableDoc[] = [];
+
 export interface ChatDeliverablesRowProps {
-  /** The row as loaded / derived (`metadata.type === "deliverables"`). */
+  /** The row as loaded / derived (`metadata.type === "deliverables"`), with its
+   *  payload already typed (`message.deliverables`). */
   message: ChatMessage;
   /** Agent whose node holds the workspace bytes. Without it workspace files are
    *  not fetchable; online documents still open through the Gateway doc proxy. */
   agentId?: string;
 }
 
-/** Parse the derived / legacy document cards off the row metadata. */
-function parseDocs(metadata: Record<string, unknown> | undefined): DeliverableDoc[] {
-  const raw = metadata?.docs;
-  if (!Array.isArray(raw)) return [];
-  const out: DeliverableDoc[] = [];
-  const seen = new Set<string>();
-  for (const entry of raw) {
-    if (!entry || typeof entry !== "object") continue;
-    const r = entry as Record<string, unknown>;
-    const docId = typeof r.docId === "string" ? r.docId : "";
-    const path = typeof r.path === "string" ? r.path : "";
-    if (!docId || !path || seen.has(docId)) continue;
-    seen.add(docId);
-    const name = typeof r.name === "string" && r.name ? r.name : path;
-    const version = typeof r.version === "number" && Number.isFinite(r.version) ? r.version : 0;
-    out.push({ docId, path, name, version });
-  }
-  return out;
-}
-
 export function ChatDeliverablesRow({ message, agentId }: ChatDeliverablesRowProps) {
   const { t } = useTranslation();
-  const files = useMemo(() => parseDeliverableFiles(message.metadata), [message.metadata]);
-  const docs = useMemo(() => parseDocs(message.metadata), [message.metadata]);
+  // One shape to read: the typed payload, filled at ingest for a persisted row
+  // and by the derivation for a synthesized one. A renderer that parsed the
+  // stored shape instead would silently drop every derived banner — the
+  // derivation writes typed values, the wire writes snake_case keys.
+  const files = message.deliverables?.files ?? EMPTY_FILES;
+  const docs = message.deliverables?.docs ?? EMPTY_DOCS;
 
   /** Open one workspace deliverable the way every other chat-side file
    *  reference opens: viewer for a previewable format, Monaco for the rest. */

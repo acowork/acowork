@@ -1,4 +1,5 @@
 import type { ContextUsageSection } from "./contextUsageBreakdown";
+import type { DeliverablesPayload } from "./deliverableFiles";
 import type { ProtocolProbe } from "./modelProtocol";
 /**
  * Gateway deployment mode (design doc 24 §8.0 — three-topology model):
@@ -1012,6 +1013,12 @@ export interface ChatMessage {
   /** Set when `type === "explore_stub"` (t-01412679): the collapsed explore
    *  run's coordinates and cheap scalars. See {@link ExploreStubMeta}. */
   exploreStub?: ExploreStubMeta;
+  /** Set on a `type === "system"` deliverables row (ADR-119): what the turn
+   *  produced, already in the typed shape. Filled at ingest
+   *  (`deliverablesFromRow`) for a persisted row and directly by the
+   *  derivation for a synthesized one — nobody reads the row's stored
+   *  `metadata.files` / `metadata.docs` shape. */
+  deliverables?: DeliverablesPayload;
   /** Internal flag: this entry is an optimistic (unconfirmed) insert from
    *  the frontend. Set by `sendMessage` on attachment system entries and
    *  cleared when the HTTP window lands (same id → server copy wins).

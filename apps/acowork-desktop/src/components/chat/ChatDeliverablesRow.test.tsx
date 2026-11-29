@@ -45,39 +45,46 @@ vi.mock("../../i18n/useTranslation", () => ({
 
 import { ChatDeliverablesRow } from "./ChatDeliverablesRow";
 import type { ChatMessage } from "../../lib/types";
+import { DELIVERABLES_META_TYPE, deliverablesFromRow } from "../../lib/deliverableFiles";
+import type { DeliverableDoc, DeliverableFile } from "../../lib/deliverableFiles";
 
+/** A row as it reaches the renderer: `metadata.type` identifies it and the
+ *  payload is already typed (ingest normalizes a persisted row's stored shape
+ *  into this; the derivation writes it directly). */
 function row(files: unknown[]): ChatMessage {
   return {
     id: "row-1",
     type: "system",
     content: "",
     timestamp: 0,
-    metadata: { type: "deliverables", files },
+    metadata: { type: "deliverables" },
+    deliverables: { files: files as DeliverableFile[], docs: [] },
   } as ChatMessage;
 }
 
 /** An image artifact as the Runtime names them: readable stem, content tag. */
 const shot = {
-  workspace_id: "__agent_home__",
-  rel_path: "artifacts/s-1/logo-1a2b3c4d.png",
+  workspaceId: "__agent_home__",
+  relPath: "artifacts/s-1/logo-1a2b3c4d.png",
   mime: "image/png",
   bytes: 2048,
 };
 const report = {
-  workspace_id: "ws-1",
-  rel_path: "docs/report.md",
+  workspaceId: "ws-1",
+  relPath: "docs/report.md",
   mime: "text/markdown",
   bytes: 512,
 };
 
-/** A row carrying an online-document deliverable (`metadata.docs`). */
+/** A row carrying an online-document deliverable. */
 function docRow(docs: unknown[]): ChatMessage {
   return {
     id: "row-2",
     type: "system",
     content: "",
     timestamp: 0,
-    metadata: { type: "deliverables", files: [], docs },
+    metadata: { type: "deliverables" },
+    deliverables: { files: [], docs: docs as DeliverableDoc[] },
   } as ChatMessage;
 }
 
@@ -197,10 +204,21 @@ describe("ChatDeliverablesRow", () => {
     expect(screen.getByText("logo-1a2b3c4d.png")).toBeTruthy();
   });
 
-  it("collapses a duplicated file into one entry", async () => {
-    render(<ChatDeliverablesRow message={row([shot, { ...shot }])} agentId="a1" />);
-    await waitFor(() => expect(screen.getByRole("img")).toBeTruthy());
-    expect(screen.getAllByRole("img")).toHaveLength(1);
+  /**
+   * De-duplication is a payload invariant, not a renderer one: both authors of
+   * the row (ingest, and the derivation's `applyFilePolicy`) collapse by
+   * coordinates, so the banner draws what it is handed. Pinned at ingest,
+   * which is where a duplicate in a stored row actually dies.
+   */
+  it("collapses a file listed twice in a stored row at ingest", () => {
+    const deduped = deliverablesFromRow({
+      type: DELIVERABLES_META_TYPE,
+      files: [
+        { ...shot, workspace_id: shot.workspaceId, rel_path: shot.relPath },
+        { ...shot, workspace_id: shot.workspaceId, rel_path: shot.relPath },
+      ],
+    });
+    expect(deduped?.files).toHaveLength(1);
   });
 
   /**
@@ -246,7 +264,7 @@ describe("ChatDeliverablesRow", () => {
 
     fireEvent.click(screen.getByTestId("deliverable-copy-link"));
 
-    await waitFor(() => expect(writeText).toHaveBeenCalledWith(report.rel_path));
+    await waitFor(() => expect(writeText).toHaveBeenCalledWith(report.relPath));
     // The copy is a sibling of the card: it must not also open the file.
     expect(openFile).not.toHaveBeenCalled();
     expect(openPreview).not.toHaveBeenCalled();

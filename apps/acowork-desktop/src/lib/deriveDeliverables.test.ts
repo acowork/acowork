@@ -34,13 +34,24 @@ function docResult(docId: string, path: string, version = 1): ChatMessage {
     toolStatus: "success",
   };
 }
-function legacyRow(files: unknown[]): ChatMessage {
+/** A persisted deliverables row as it reaches the derivation: `metadata` is the
+ *  row's identity and `deliverables` the typed payload ingest filled in. */
+function persistedRow(files: unknown[]): ChatMessage {
   return {
     id: `legacy-${seq++}`,
     type: "system",
     content: "",
     timestamp: seq * 10,
-    metadata: { type: DELIVERABLES_META_TYPE, files },
+    metadata: { type: DELIVERABLES_META_TYPE },
+    deliverables: {
+      files: (files as Array<Record<string, unknown>>).map((f) => ({
+        workspaceId: String(f.workspace_id),
+        relPath: String(f.rel_path),
+        mime: String(f.mime),
+        bytes: Number(f.bytes ?? 0),
+      })),
+      docs: [],
+    },
   };
 }
 const png = { workspace_id: "ws", rel_path: "shot.png", mime: "image/png", bytes: 10, created: true };
@@ -53,8 +64,7 @@ describe("withDerivedDeliverables", () => {
     const row = out[out.length - 1];
     expect(row.type).toBe("system");
     expect(row.metadata?.type).toBe(DELIVERABLES_META_TYPE);
-    expect((row.metadata?.files as unknown[])).toHaveLength(2);
-    expect(row.metadata?.derived).toBe(true);
+    expect(row.deliverables?.files).toHaveLength(2);
   });
 
   it("excludes rewrites (created === false)", () => {
@@ -68,18 +78,18 @@ describe("withDerivedDeliverables", () => {
   it("derives a doc-only banner (no workspace files)", () => {
     const out = withDerivedDeliverables([user(), docResult("doc-1", "p/方案.md"), assistant()]);
     const row = out[out.length - 1];
-    expect((row.metadata?.files as unknown[])).toHaveLength(0);
-    expect((row.metadata?.docs as unknown[])).toHaveLength(1);
+    expect(row.deliverables?.files).toHaveLength(0);
+    expect(row.deliverables?.docs).toHaveLength(1);
   });
 
   it("preserves a legacy row and attaches derived docs", () => {
-    const legacy = legacyRow([{ workspace_id: "ws", rel_path: "old.png", mime: "image/png", bytes: 1 }]);
+    const legacy = persistedRow([{ workspace_id: "ws", rel_path: "old.png", mime: "image/png", bytes: 1 }]);
     const out = withDerivedDeliverables([user(), legacy, docResult("doc-1", "p/x.md"), assistant()]);
     const rows = out.filter((m) => m.metadata?.type === DELIVERABLES_META_TYPE);
     expect(rows).toHaveLength(1); // not duplicated
     expect(rows[0].id).toBe(legacy.id); // legacy kept
-    expect((rows[0].metadata?.files as unknown[])).toHaveLength(1);
-    expect((rows[0].metadata?.docs as unknown[])).toHaveLength(1);
+    expect(rows[0].deliverables?.files).toHaveLength(1);
+    expect(rows[0].deliverables?.docs).toHaveLength(1);
   });
 
   it("preserves array identity when nothing is produced", () => {
@@ -91,7 +101,7 @@ describe("withDerivedDeliverables", () => {
     const many = Array.from({ length: 12 }, (_, i) => ({ ...png, rel_path: `s${i}.png` }));
     const out = withDerivedDeliverables([user(), fileResult(many), assistant()]);
     const row = out[out.length - 1];
-    expect((row.metadata?.files as unknown[])).toHaveLength(8);
+    expect(row.deliverables?.files).toHaveLength(8);
   });
 
   it("gives each turn its own banner", () => {
@@ -101,14 +111,14 @@ describe("withDerivedDeliverables", () => {
     ]);
     const rows = out.filter((m) => m.metadata?.type === DELIVERABLES_META_TYPE);
     expect(rows).toHaveLength(2);
-    expect((rows[0].metadata?.files as unknown[])).toHaveLength(1);
-    expect((rows[1].metadata?.docs as unknown[])).toHaveLength(1);
+    expect(rows[0].deliverables?.files).toHaveLength(1);
+    expect(rows[1].deliverables?.docs).toHaveLength(1);
   });
 
   it("dedupes files by coordinates", () => {
     const out = withDerivedDeliverables([user(), fileResult([png, png]), assistant()]);
     const row = out[out.length - 1];
-    expect((row.metadata?.files as unknown[])).toHaveLength(1);
+    expect(row.deliverables?.files).toHaveLength(1);
   });
 });
 describe("DeliverablesMemo identity stability", () => {

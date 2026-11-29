@@ -108,13 +108,11 @@ function makeDerivedRow(
     content: "",
     // Sort just after the turn's last row so the banner sits under the answer.
     timestamp: (last?.timestamp ?? anchor.timestamp) + 1,
-    metadata: {
-      type: DELIVERABLES_META_TYPE,
-      files,
-      docs,
-      // Marks the row as frontend-derived (not a persisted Runtime projection).
-      derived: true,
-    },
+    // `metadata.type` is the row's identity (it replaces the Runtime's
+    // persisted row, ADR-119); the deliverable itself travels typed — the same
+    // field an ingested row fills, so the banner has one shape to read.
+    metadata: { type: DELIVERABLES_META_TYPE },
+    deliverables: { files, docs },
   };
 }
 
@@ -148,7 +146,9 @@ function resolveTurnBanner(turn: readonly ChatMessage[]): TurnBanner {
     }
     const row: ChatMessage = {
       ...legacy,
-      metadata: { ...(legacy.metadata ?? {}), docs },
+      // Docs are derived (that row never tracked them); files come from the
+      // row itself, already rehydrated at ingest.
+      deliverables: { files: legacy.deliverables?.files ?? [], docs },
     };
     return { row, legacyIdx, sig: `legacy:${legacy.id}:${JSON.stringify(docs)}` };
   }

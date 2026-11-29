@@ -24,6 +24,7 @@ import { showToast } from "../components/common/ToastProvider";
 import { log } from "../lib/logger";
 import { blockRefOf } from "../lib/chatBlocks";
 import { isExploreRunRow, isTurnPartMeta } from "../components/chat/messageParts";
+import { deliverablesFromRow } from "../lib/deliverableFiles";
 import { rowCoordinates } from "../components/chat/messageFolder";
 import { noteRoundState } from "./chatBlockStore";
 import type { LlmAvailability } from "../lib/llmAvailability";
@@ -4248,6 +4249,12 @@ export function convertConversationEntry(
   // new part kind cannot be half-wired: one definition, both consumers.
   if (isTurnPartMeta(entry.role, meta as Record<string, unknown>)) {
     base.metadata = meta as Record<string, unknown>;
+    // ADR-119: a deliverables row's stored shape stops here. The row's files /
+    // documents are rehydrated into the typed payload the derivation and the
+    // renderer read, so no layer above ingest has to know the wire keys — the
+    // derivation writing typed values while the renderer parsed wire keys is
+    // what made every derived banner render as nothing.
+    base.deliverables = deliverablesFromRow(base.metadata);
     return base;
   }
 

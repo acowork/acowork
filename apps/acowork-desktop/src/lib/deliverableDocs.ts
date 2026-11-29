@@ -42,6 +42,37 @@ export interface DeliverableDoc {
   version: number;
 }
 
+/**
+ * Wire → typed, ONCE, at ingest: the online documents a persisted
+ * `deliverables` row carries on `metadata.docs`.
+ *
+ * Same rule as [`parseDeliverableFiles`](deliverableFiles.ts): a row's stored
+ * shape is read at the transcript's boundary and nowhere else, so every layer
+ * above it — the derivation, the renderer — holds one typed shape and cannot
+ * disagree about keys. Tolerant by construction: a malformed element is
+ * dropped, never thrown.
+ */
+export function parseDeliverableDocs(
+  metadata: Record<string, unknown> | undefined | null,
+): DeliverableDoc[] {
+  const raw = metadata?.docs;
+  if (!Array.isArray(raw)) return [];
+  const out: DeliverableDoc[] = [];
+  const seen = new Set<string>();
+  for (const entry of raw) {
+    if (!entry || typeof entry !== "object") continue;
+    const r = entry as Record<string, unknown>;
+    const docId = typeof r.docId === "string" ? r.docId : "";
+    const path = typeof r.path === "string" ? r.path : "";
+    if (!docId || !path || seen.has(docId)) continue;
+    seen.add(docId);
+    const name = typeof r.name === "string" && r.name ? r.name : path;
+    const version = typeof r.version === "number" && Number.isFinite(r.version) ? r.version : 0;
+    out.push({ docId, path, name, version });
+  }
+  return out;
+}
+
 /** The file name a person reads: the path's last segment. */
 export function deliverableDocFileName(doc: DeliverableDoc): string {
   const segments = doc.path.split("/");

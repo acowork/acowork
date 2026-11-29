@@ -150,7 +150,7 @@ export function ConnectionStatusPill(): React.ReactElement | null {
           disabled={busy}
           aria-label={action.label}
           className={cn(
-            "shrink-0 rounded border px-1.5 text-[11px] font-medium transition-colors",
+            "shrink-0 rounded border px-1.5 text-xs font-medium transition-colors",
             "border-warning-border/70 text-warning-quiet hover:bg-warning-surface",
             "dark:border-amber-600/70 dark:text-amber-200 dark:hover:bg-amber-900/40",
             busy && "opacity-60",
