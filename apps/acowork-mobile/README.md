@@ -115,9 +115,15 @@ npx tauri android build --apk --target aarch64
 > 自动定位 `keytool`、创建/复用 keystore、写入 `gradle.properties`（默认地址即上面两个）
 > 并直接打 release 包；全程交互，回车即用默认值。
 
-> **`gen/android` 是 gitignore 的**：`build.gradle.kts` 里那段 `signingConfigs` +
-> release 内的 `signingConfig = ...` 赋行，换机器 / 删 `gen/` 重跑 `tauri android init`
-> 后要**重新贴一次**（这是项目对手改 gen 的既有约定，与下方符号链接绕法同源）。
+> **`gen/android` 是 gitignore 的**，所以签名块和 release 的明文 HTTP 开关都由
+> [`dev/android/apply_release_overlays.py`](../../dev/android/apply_release_overlays.py)
+> 在每次构建时重新贴上（`build_mobile.ps1` / `build_mobile.sh` 会自动调用，
+> 幂等）。**不需要手改 `gen/`。**
+>
+> - `signingConfigs` + release 的 `signingConfig = ...` 赋行——读上面那四个
+>   `acowork.release.*` 属性；属性缺失时 release 依然能打出包（未签名）。
+> - release 块里的 `manifestPlaceholders["usesCleartextTraffic"] = "true"`——
+>   生成的工程默认 release 是 `false`，不清文手机就连不上局域网 `http://` 网关。
 
 ### Windows 前置：开启开发者模式（符号链接权限）
 
@@ -161,8 +167,8 @@ Start-Process pwsh -Verb RunAs -Wait -ArgumentList '-NoProfile','-Command',
    策略约束能连通，别被"curl 通、App 不通"误导去查防火墙/AP 隔离。修法：在
    `src-tauri/gen/android/app/build.gradle.kts` 的 `getByName("release")` 块加
    `manifestPlaceholders["usesCleartextTraffic"] = "true"`（relay/远程路径本就显式
-   走 `https://`，不受影响）。⚠️ `gen/` 被 gitignore，重跑 `tauri android init`
-   会冲掉这行——与下方签名块同样，属每次 init 后需重打的手动补丁。
+   走 `https://`，不受影响）——`build_mobile.ps1` / `build_mobile.sh` 现在自动
+   贴这行（`apply_release_overlays.py`，幂等），不用手改 `gen/`。
    WebView 的 origin 是 `http://tauri.localhost`（Tauri 在 Android 上默认 http），
    所以访问 `http://<局域网IP>:19876` 不属于混合内容。
 2. **Windows 防火墙默认拦公网入站**：`Get-NetConnectionProfile` 显示 WLAN 是

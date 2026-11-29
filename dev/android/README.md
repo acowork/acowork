@@ -11,6 +11,7 @@ this folder adds the automations on top of it:
 | [`build_mobile.ps1`](build_mobile.ps1) | **Windows — start here.** Toolchain discovery → `tauri android init` (if needed) → icon / permission / release overlays → verification → `tauri android build`. Debug or release, optional device install. |
 | [`manifest-permissions.xml`](manifest-permissions.xml) | The committed `<uses-permission>` block (CAMERA for the QR scanner). Source of truth; the build script splices it into the generated manifest. |
 | [`check_android_icon.py`](check_android_icon.py) | Asserts the generated `gen/` tree has a correct adaptive icon and the required permissions. Runs as step 4.5 of the build; also runnable standalone. Platform-agnostic, so it gates both build scripts identically. |
+| [`apply_release_overlays.py`](apply_release_overlays.py) | Applies the two release-only settings to the generated `build.gradle.kts`: plaintext HTTP in the release build type, and the `signingConfigs` block that reads the four `acowork.release.*` properties from `~/.gradle/gradle.properties`. Runs as step 4 of a release build; idempotent; both build scripts call it. |
 | [`sign_release.ps1`](sign_release.ps1) | Interactive release signing (keystore + `gradle.properties`) for a signed APK. Windows only. |
 
 ### Why the overlays exist
