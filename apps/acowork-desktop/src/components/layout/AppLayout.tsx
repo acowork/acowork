@@ -7,13 +7,14 @@ import { AgentList } from "../agent-list/AgentList";
 import { GroupMembersPanel } from "../chat/GroupMembersPanel";
 import { GroupTasksPanel } from "../chat/GroupTasksPanel";
 import { MiddleChatPane } from "./MiddleChatPane";
-import { useProjectGroupStore } from "../../stores/projectGroupStore";
+import { useActiveGroupProjectId, useProjectGroupStore } from "../../stores/projectGroupStore";
 import { RightPanel } from "../right-panel/RightPanel";
 import { RightNavBar } from "./RightNavBar";
 import { GroupRightNavBar, type GroupPanelTab } from "./GroupRightNavBar";
 import { ViewSettingsRail } from "./ViewSettingsRail";
 import { RightPanelDrawer } from "./RightPanelDrawer";
 import { useRightPanelDrawer } from "./useRightPanelDrawer";
+import { useTaskReviewBadge } from "./useTaskReviewBadge";
 import { isPanelTabKey, type DrawerKey } from "./rightPanelDrawerState";
 // FileEditorPanel is lazy-loaded: its module graph pulls in monaco-editor
 // (~170 kB) plus monaco-languageclient's vscode-api stack (~1 MB) via
@@ -187,6 +188,15 @@ export function AppLayout() {
   // !activeIsDm))`) — counting it while it is not mounted would clamp the
   // file pane against ~340px that nothing is using.
   const rightSlotOccupied = !!selectedAgentId || (!!activeGroupId && !activeIsDm);
+  const groupProjectId = useActiveGroupProjectId();
+  // 任务 tile 上的审批红点。`null` 身份 = 现在不该算：不在 chat 视图时
+  // 一份任务列表都不该被这个 hook 装进 `usePmBoardStore`（PM 视图用的是同一个
+  // store，会把它的作用域挤掉 —— 见 hook 文件头）。群 → 项目的解析复用面板那
+  // 一处（`useActiveGroupProjectId`）。
+  const reviewBadge = useTaskReviewBadge({
+    agentId: currentView === "chat" ? selectedAgentId : null,
+    projectId: currentView === "chat" ? groupProjectId : null,
+  });
   const rightPaneWidth = !rightPanelCollapsed && rightSlotOccupied ? rightWidth : 0;
 
   // ── Live window width ────────────────────────────────────────────────
@@ -1454,6 +1464,7 @@ export function AppLayout() {
               agentRunning={selectedAgent?.alive ?? false}
               memoryServiceReady={memoryServiceReady}
               collapsed={rightPanelCollapsed}
+              reviewBadge={reviewBadge}
               drawerTab={rightDrawer.open ? isPanelTabKey(rightDrawer.key) : null}
               onTabHover={(tab) => rightDrawer.enter(tab)}
               onHoverEnd={rightDrawer.railLeave}
@@ -1474,6 +1485,7 @@ export function AppLayout() {
                 }
               }}
               drawerTab={groupDrawerTab}
+              reviewBadge={reviewBadge}
               onHoverStart={(tab) => rightDrawer.enter(tab === "tasks" ? "group_tasks" : "group_members")}
               onHoverEnd={rightDrawer.railLeave}
             />

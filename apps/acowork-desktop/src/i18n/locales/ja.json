@@ -139,7 +139,8 @@
     "harness": "Harness",
     "settings": "Settings",
     "ariaLabelMainNavigation": "メインナビゲーション",
-    "unreadMessages": "未読のメッセージ"
+    "unreadMessages": "未読のメッセージ",
+    "pendingReview": "承認待ちのタスクがあります"
   },
   "account": {
     "loginTitle": "ログイン",

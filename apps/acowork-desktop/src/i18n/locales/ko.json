@@ -139,7 +139,8 @@
     "harness": "Harness",
     "settings": "Settings",
     "ariaLabelMainNavigation": "기본 탐색",
-    "unreadMessages": "읽지 않은 메시지"
+    "unreadMessages": "읽지 않은 메시지",
+    "pendingReview": "승인 대기 중인 작업이 있습니다"
   },
   "account": {
     "loginTitle": "로그인",

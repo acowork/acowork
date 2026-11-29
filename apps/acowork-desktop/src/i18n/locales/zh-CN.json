@@ -140,7 +140,8 @@
     "harness": "Harness",
     "settings": "设置",
     "ariaLabelMainNavigation": "主导航",
-    "unreadMessages": "有未读消息"
+    "unreadMessages": "有未读消息",
+    "pendingReview": "有任务待你审批"
   },
   "account": {
     "loginTitle": "登录",

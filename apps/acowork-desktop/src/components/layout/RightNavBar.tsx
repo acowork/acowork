@@ -29,6 +29,13 @@ interface RightNavBarProps {
   onTabHover?: (tab: PanelTab) => void;
   /** Pointer left the rail as a whole. */
   onHoverEnd?: () => void;
+  /**
+   * Tasks in this session's list that are waiting for the human to review
+   * them (`useTaskReviewBadge`). The tasks tile wears it as a dot — except
+   * while that panel is the one on screen, because then the approval buttons
+   * are already in front of you.
+   */
+  reviewBadge?: number;
 }
 
 interface NavItem {
@@ -44,7 +51,7 @@ interface NavItem {
 // fill-only lucide glyph cannot express the active state consistently with
 // the rest of the rail.
 
-export function RightNavBar({ activeTab, onTabChange, agentRunning, collapsed, memoryServiceReady, drawerTab = null, onTabHover, onHoverEnd }: RightNavBarProps) {
+export function RightNavBar({ activeTab, onTabChange, agentRunning, collapsed, memoryServiceReady, drawerTab = null, onTabHover, onHoverEnd, reviewBadge = 0 }: RightNavBarProps) {
   const { t } = useTranslation();
 
   const items: NavItem[] = [
@@ -113,10 +120,16 @@ export function RightNavBar({ activeTab, onTabChange, agentRunning, collapsed, m
           // peeked tile half-lit: accent colour with an outline glyph, so the
           // rail disagreed with the drawer about which panel is on screen.
           const isActive = (!collapsed && activeTab === tab) || isDrawer;
+          // The dot is a stand-in for the panel, so it exists only while the
+          // panel does not: `isActive` already covers "pinned to the slot" and
+          // "floating as the hover drawer".
+          const needsReview = tab === "tasks" && !isActive && reviewBadge > 0;
           return (
             <NavButton
               key={tab}
               active={isActive}
+              badge={needsReview ? reviewBadge : undefined}
+              badgeLabel={t("navBar.pendingReview")}
               onClick={() => onTabChange(tab)}
               // The drawer covers the space to the left of this rail where the
               // tooltip bubble lives, so it is dropped while the drawer is up.

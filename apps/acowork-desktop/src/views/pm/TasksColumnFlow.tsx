@@ -7,8 +7,11 @@
  *
  * 两个宿主只差「数据从哪来」，卡片外观 / 数量徽章 / 分页 / 展开收起全部在
  * 这里，所以两处界面是同一份代码，不是照着画的第二套：
- * - 默认全部折叠（只留列头），点列头展开；展开后各列按内容高度排、各自内部
+ * - 默认折叠（只留列头），点列头展开；展开后各列按内容高度排、各自内部
  *   滚动（虚拟化 + 分页逻辑照旧，单页数量由宿主给 `pageSize`）；
+ * - 例外：列里有等人类裁决的卡片（`needsHumanReview`：submitted 交活待验收 /
+ *   pending 待批准开工）时该列默认展开 —— 审批项是面板里唯一需要人动手的东西，
+ *   藏在折叠的列头后面等于没提示。用户点过列头就以他的选择为准（`pinned`）；
  * - 拖拽在这里没有意义（窄面板里纵向拖不出去），所以 `DndContext` 不带传感器
  *   —— 卡片只读，点击打开唯一的任务弹框 `TaskEditDialog`。
  *
@@ -21,7 +24,7 @@ import { DndContext } from "@dnd-kit/core";
 import { OverlayScrollbar } from "../../components/common/OverlayScrollbar";
 import { usePmBoardStore } from "../../stores/pm/boardStore";
 import { usePmTaskDetailStore } from "../../stores/pm/taskDetailStore";
-import { BOARD_COLUMNS } from "../../lib/pm-types";
+import { BOARD_COLUMNS, needsHumanReview } from "../../lib/pm-types";
 import { KanbanColumn } from "./KanbanColumn";
 import { TaskEditDialog } from "./TaskEditDialog";
 import type { PmTaskResponse, TaskStatus } from "../../lib/pm-types";
@@ -35,16 +38,11 @@ interface TasksColumnFlowProps {
   scopeKey: string;
 }
 
-/** 默认全折叠：面板的常规形态是四个列头一行一个，点开才占篇幅。 */
-const ALL_COLLAPSED: Partial<Record<TaskStatus, boolean>> = {
-  pending: true,
-  in_progress: true,
-  submitted: true,
-  done: true,
-};
-
 /** 页码表为空时的稳定引用（selector 契约 / memo 依赖都吃这一套）。 */
 const EMPTY_PAGES: Partial<Record<TaskStatus, number>> = {};
+
+/** 空折叠表：稳定引用，别让 `useState({})` 每帧产生新对象。 */
+const NO_PINS: Partial<Record<TaskStatus, boolean>> = {};
 
 /** 空任务列：稳定引用，别让 `?? []` 每帧产生新数组。 */
 const EMPTY_TASKS: PmTaskResponse[] = [];
@@ -60,11 +58,32 @@ export function TasksColumnFlow({ ready, pageSize, scopeKey }: TasksColumnFlowPr
   const dialogOpen = usePmTaskDetailStore((s) => s.frames.length > 0);
   const clearDetail = usePmTaskDetailStore((s) => s.clear);
 
-  // 折叠状态按列各记一份：点哪张卡片就展开哪张。
-  const [collapsed, setCollapsed] = useState<Partial<Record<TaskStatus, boolean>>>(ALL_COLLAPSED);
-  const toggle = useCallback((status: TaskStatus) => {
-    setCollapsed((prev) => ({ ...prev, [status]: !prev[status] }));
-  }, []);
+  // 有审批项的列 —— 默认展开的那几列。只认本作用域的数据（`ready`），
+  // 否则换项目 / 换 agent 的那一帧会按上一份数据展开。
+  const reviewStatuses = useMemo(() => {
+    const set = new Set<TaskStatus>();
+    if (ready) for (const t of tasks) if (needsHumanReview(t)) set.add(t.status);
+    return set;
+  }, [ready, tasks]);
+
+  // 用户点过的列：只记"他按下去之后要什么"，没点过的列跟着 `reviewStatuses`
+  // 走（审批项处理完，那张卡自己收回去；点过的列不再被抢）。折叠意图带
+  // `scopeKey` —— 换项目 / 换 agent 后，上一批卡片上点的那几下不算数（与
+  // 下面的页码同一条约定）。
+  const [pinState, setPinState] = useState<{
+    scopeKey: string;
+    pins: Partial<Record<TaskStatus, boolean>>;
+  }>(() => ({ scopeKey, pins: NO_PINS }));
+  const pinned = pinState.scopeKey === scopeKey ? pinState.pins : NO_PINS;
+
+  const isCollapsed = (status: TaskStatus) => pinned[status] ?? !reviewStatuses.has(status);
+  const toggle = (status: TaskStatus) => {
+    setPinState((prev) => {
+      const pins = prev.scopeKey === scopeKey ? prev.pins : NO_PINS;
+      const collapsed = pins[status] ?? !reviewStatuses.has(status);
+      return { scopeKey, pins: { ...pins, [status]: !collapsed } };
+    });
+  };
 
   // 页码归流程持有（列内部重置会在数据变化后丢掉"翻到某页"的能力），
   // 换作用域时归零。
@@ -119,7 +138,7 @@ export function TasksColumnFlow({ ready, pageSize, scopeKey }: TasksColumnFlowPr
               pageSize={pageSize}
               page={pages[col.status] ?? 1}
               onPageChange={(next) => handlePageChange(col.status, next)}
-              collapsed={collapsed[col.status] ?? false}
+              collapsed={isCollapsed(col.status)}
               onToggleCollapsed={() => toggle(col.status)}
             />
           ))}

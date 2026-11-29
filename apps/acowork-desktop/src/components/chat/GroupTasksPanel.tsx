@@ -11,7 +11,7 @@ import { useEffect } from "react";
 import { useTranslation } from "../../i18n/useTranslation";
 import { cn } from "../../lib/utils";
 import { CAPSULE_PANE_CN } from "../common/capsule";
-import { useProjectGroupStore } from "../../stores/projectGroupStore";
+import { useActiveGroupProjectId } from "../../stores/projectGroupStore";
 import { usePmProjectStore } from "../../stores/pm/projectStore";
 import { projectScope, sameScope, usePmBoardStore } from "../../stores/pm/boardStore";
 import { TasksColumnFlow } from "../../views/pm/TasksColumnFlow";
@@ -27,9 +27,7 @@ interface GroupTasksPanelProps {
 
 export function GroupTasksPanel({ width, onResizeStart, overlay = false }: GroupTasksPanelProps) {
   const { t } = useTranslation();
-  const projectId = useProjectGroupStore(
-    (s) => s.groups.find((g) => g.session_id === s.activeGroupId)?.project_id,
-  );
+  const projectId = useActiveGroupProjectId();
   const pageSize = usePmProjectStore(
     (s) => parseBoardPageSize(s.projects.find((p) => p.id === projectId)?.metadata),
   );

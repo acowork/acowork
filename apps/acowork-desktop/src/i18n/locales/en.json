@@ -45,7 +45,8 @@
     "harness": "Harness",
     "settings": "Settings",
     "ariaLabelMainNavigation": "Main navigation",
-    "unreadMessages": "Unread messages"
+    "unreadMessages": "Unread messages",
+    "pendingReview": "Tasks waiting for your review"
   },
   "account": {
     "loginTitle": "Sign in",
