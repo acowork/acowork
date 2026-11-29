@@ -17,6 +17,17 @@ use crate::token::counter::TokenCounter;
 pub struct ContextBuilder {
     /// System prompt from package
     system_prompt: String,
+    /// Framework-owned `## Self` section — the agent's own name and role,
+    /// rendered by [`crate::agent::self_identity::SelfIdentity::render_section`].
+    ///
+    /// A rendered `String` rather than the data model, because the builder only
+    /// composes text and must not become a second reader of instance config.
+    /// Refreshed once per turn from the live core in
+    /// [`crate::agent::loop_context`]'s `build_chat_request`, so a rename
+    /// (`self_evolve` or the avatar panel) reaches the next turn instead of the
+    /// next restart. Prepended in [`Self::build`] so the model reads who it is
+    /// before the role prose that assumes it.
+    self_identity: Option<String>,
     /// Identity context (from Gateway injection)
     identity_context: Option<String>,
     /// Workspace context (self-formatted from agent_workspaces.json)
@@ -108,6 +119,7 @@ impl ContextBuilder {
     pub fn new(system_prompt: String) -> Self {
         Self {
             system_prompt,
+            self_identity: None,
             identity_context: None,
             workspace_context: None,
             workspace_prompt_file: None,
@@ -274,6 +286,30 @@ impl ContextBuilder {
             "ContextBuilder system prompt updated via debug patch"
         );
         self.system_prompt = prompt;
+    }
+
+    /// Set the framework-owned `## Self` section (see [`Self::self_identity`]).
+    ///
+    /// Identity-preserving: a write whose content equals what the builder
+    /// already holds is a no-op, so the per-turn refresh cannot churn the
+    /// cached prefix (project convention: equal content must not produce a new
+    /// object identity). Returns whether anything changed.
+    pub fn set_self_identity(&mut self, section: String) -> bool {
+        if self.self_identity.as_deref() == Some(section.as_str()) {
+            return false;
+        }
+        tracing::info!(
+            old_len = self.self_identity.as_ref().map(|s| s.len()).unwrap_or(0),
+            new_len = section.len(),
+            "ContextBuilder self identity section updated"
+        );
+        self.self_identity = Some(section);
+        true
+    }
+
+    /// The rendered `## Self` section, if one has been set.
+    pub fn self_identity(&self) -> Option<&str> {
+        self.self_identity.as_deref()
     }
 
     /// Set tool definitions (for debug patching).
@@ -591,7 +627,26 @@ impl ContextBuilder {
         // abstention_prompt) is embedded here. Todo state lives in Block B's
         // history (real `todo_write` tool results); ambiguous_confirmation_hint
         // is intentionally not injected this round.
-        let mut system_content = self.system_prompt.clone();
+        // 1. `## Self` — who the agent is (name + role), from
+        // `SelfIdentity::render_section`. First, because it is the anchor the
+        // package prose below speaks in second person to, and because it is the
+        // most byte-stable part of the prompt (it changes on a rename and never
+        // otherwise). Framework data: a package may add to it, never delete it.
+        //
+        // Without this section the model's only self-information is its own
+        // model card — measured: an agent that had a name answered "I have no
+        // display nickname", and the chat surface answered with its vendor's
+        // model name.
+        let mut system_content = String::with_capacity(
+            self.system_prompt.len()
+                + self.self_identity.as_ref().map(String::len).unwrap_or(0)
+                + 2,
+        );
+        if let Some(ref identity) = self.self_identity {
+            system_content.push_str(identity);
+            system_content.push_str("\n\n");
+        }
+        system_content.push_str(&self.system_prompt);
 
         // 2. Identity context (if available)
         if let Some(ref identity) = self.identity_context {
@@ -1134,6 +1189,52 @@ mod tests {
             request.messages[0].cache_control,
             Some(acowork_core::providers::traits::CacheControl::Ephemeral)
         );
+    }
+
+    /// The agent's own identity is the head of Block A: without it the model's
+    /// only self-information is its model card (the measured defect — see
+    /// `crate::agent::self_identity`), and the role prose that follows speaks in
+    /// second person to something it was never introduced to.
+    #[test]
+    fn self_identity_leads_block_a_and_is_identity_preserving() {
+        let mut history = HistoryManager::new(10000);
+        history.append(ChatMessage::user("Who are you?"));
+
+        let identity = crate::agent::self_identity::SelfIdentity::new(
+            "FE.Rel",
+            Some("Frontend Application Engineer"),
+            "Builds UI.",
+        );
+        let mut builder = ContextBuilder::new("## system\n\nPackage prose.".to_string());
+        assert!(builder.set_self_identity(identity.render_section()));
+
+        let request = builder.build(&history, None, 32_768);
+        let system = &request.messages[0].content;
+        assert!(system.starts_with("## Self\n"), "identity leads: {system}");
+        assert!(system.contains("- Your name: FE.Rel\n"));
+        // The package prose still follows the identity section, unchanged.
+        assert!(system.contains("## system\n\nPackage prose."));
+        assert!(
+            system.find("## Self").unwrap() < system.find("## system").unwrap(),
+            "identity precedes the package prose"
+        );
+
+        // A same-content write is a no-op, so the per-turn refresh cannot churn
+        // the cached prefix.
+        assert!(!builder.set_self_identity(identity.render_section()));
+
+        // A rename is the one write that changes it.
+        let renamed = crate::agent::self_identity::SelfIdentity::new(
+            "FE.Next",
+            Some("Frontend Application Engineer"),
+            "Builds UI.",
+        );
+        assert!(builder.set_self_identity(renamed.render_section()));
+        let request = builder.build(&history, None, 32_768);
+        assert!(request.messages[0]
+            .content
+            .contains("- Your name: FE.Next\n"));
+        assert!(!request.messages[0].content.contains("FE.Rel"));
     }
 
     /// Plan D3/D6: the operator-presence note is a Block A section — set once
@@ -2388,9 +2489,14 @@ pub fn compute_section_sizes(
     let mut out: Vec<ContextUsageSection> = Vec::with_capacity(11);
 
     // 1. Base system prompt — always present (required by `ContextBuilder::new`).
+    // The `## Self` section is counted here, not as a row of its own: it is the
+    // head of the same system message (see `build`), and a separate key would
+    // render as an unknown group in the usage popover for one constant ~200
+    // bytes.
     out.push(ContextUsageSection {
         key: "system_prompt".to_string(),
-        size_bytes: builder.system_prompt().len() as u64,
+        size_bytes: (builder.system_prompt().len()
+            + builder.self_identity().map(str::len).unwrap_or(0)) as u64,
     });
 
     // 2. Identity context

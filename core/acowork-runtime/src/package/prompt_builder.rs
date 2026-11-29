@@ -257,13 +257,9 @@ pub fn seed_chat_prompt(package_dir: &Path, role: Option<&str>, description: &st
         return;
     }
     let persona = crate::agent::chat_router::prompt::default_persona(
-        &crate::agent::chat_router::prompt::PersonaSource {
-            // Substituted per turn by `build_block_a` — see this function's
-            // docs for why the name is not written literally.
-            name: "{{agent_name}}",
-            role,
-            description,
-        },
+        // Substituted per turn by `build_block_a` — see this function's docs
+        // for why the name is not written literally.
+        &crate::agent::self_identity::SelfIdentity::placeholder(role, description),
     );
     let text = acowork_core::chat_prompt::default_chat_prompt(false, &persona);
     if let Err(e) = fs::write(&path, text) {

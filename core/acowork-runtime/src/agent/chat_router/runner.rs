@@ -44,7 +44,7 @@ use super::context::{
     TurnContext, WindowBudget,
 };
 use super::decision::{append_decision, DecisionRecord};
-use super::prompt::{build_block_a, build_capability_section, surface_label, PersonaSource};
+use super::prompt::{build_block_a, build_capability_section, surface_label, SelfIdentity};
 use super::tool::{
     memory_recall_tool_name, parse_exec_session_create, parse_exec_session_route_confirm,
     parse_exec_session_read_round, router_tools, Act, ActError, AliasTable,
@@ -641,9 +641,11 @@ async fn run_turn(
             .map(str::trim)
             .filter(|s| !s.is_empty());
         let package_persona = core.chat_persona();
-        // The instance's name, not the package's: the agent must call itself
-        // what the human calling it sees, or the two drift apart mid-dialogue.
-        let instance_name = core.instance_name();
+        // The instance's identity, not the package's: the agent must call itself
+        // what the human calling it sees, or the two drift apart mid-dialogue —
+        // and it must know a name at all (see `self_identity`'s module docs for
+        // the measured failure this replaces).
+        let self_identity = SelfIdentity::from_core(&core);
         let capabilities = {
             // Chat turns are the one surface where the agent must state its own
             // capability face without being able to act on it: this router's
@@ -674,11 +676,7 @@ async fn run_turn(
             build_capability_section(&declared_mcp, &tool_names, &skills)
         };
         let block_a = build_block_a(
-            &PersonaSource {
-                name: &instance_name,
-                role: core.manifest.role.as_deref(),
-                description: &core.manifest.description,
-            },
+            &self_identity,
             session_prompt.or(package_persona.as_deref()),
             &chat_kind,
             capabilities.as_deref(),

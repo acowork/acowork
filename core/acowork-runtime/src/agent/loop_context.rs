@@ -1600,6 +1600,15 @@ impl AgentLoop {
     ) -> acowork_core::providers::traits::ChatRequest {
         // ADR-060 v2: `set_todo_context` removed — todo state is carried by the
         // most recent real `todo_write` tool result in Block B history.
+        // Framework identity, before anything else this turn: name + role come
+        // from the live core (`agent_config.json` → `name`), so a rename — the
+        // `self_evolve` action or the avatar panel, both through
+        // `instance_identity::apply_name` — is visible on the very next turn.
+        // `set_self_identity` is a no-op when the bytes did not change, so the
+        // cached prefix stays stable across ordinary turns and pays exactly one
+        // miss per rename.
+        let self_identity = crate::agent::self_identity::SelfIdentity::from_core(&self.core);
+        context_builder.set_self_identity(self_identity.render_section());
         let caps = self.model_caps(current_model);
         let max_output_limit = self.max_output_tokens_limit(current_model);
 

@@ -3,6 +3,11 @@
 //!
 //! Two layers are concatenated in a fixed order:
 //!
+//! 0. A framework-owned `## Self` section — the agent's name and role, rendered
+//!    from [`crate::agent::self_identity::SelfIdentity`]. It is placed first, is
+//!    never part of a replaceable prompt, and is the reason a `chat.md` that
+//!    omits `{{agent_name}}` (or one seeded before the placeholder existed) can
+//!    no longer leave the agent ignorant of its own name.
 //! 1. The prompt body. When a `chat.md` override is present and non-blank it
 //!    replaces the built-in body **verbatim** (only `{{agent_name}}` is
 //!    substituted) — the whole prompt is replaceable, not just the persona
@@ -42,37 +47,24 @@ pub use acowork_core::chat_prompt::{
 /// manifest `description` dominating the cached prefix.
 pub const PERSONA_MAX_BYTES: usize = 4 * 1024;
 
-/// The agent's self-description, as the prompt sees it.
+/// Retired in favour of the shared data model [`SelfIdentity`] — this alias
+/// keeps no second definition of "the agent's self-description" alive.
 ///
-/// `name` is **the instance's one name** (`agent_config.json` `name`) — the
-/// same string a human sees in the UI. There is deliberately no
-/// `display_name` slot: a second name here is what let an agent call itself
-/// "SSE" while the people it talked to called it "SSE.Kevin".
-pub struct PersonaSource<'a> {
-    pub name: &'a str,
-    pub role: Option<&'a str>,
-    pub description: &'a str,
-}
-
-impl PersonaSource<'_> {
-    /// The name shown in Block A. Falls back to a neutral placeholder so a
-    /// missing name can never structurally break the prompt.
-    pub fn effective_name(&self) -> &str {
-        Some(self.name.trim())
-            .filter(|s| !s.is_empty())
-            .unwrap_or("this agent")
-    }
-}
+/// The chat layer used to own a `PersonaSource`, the execution layer owned
+/// nothing, and that asymmetry is exactly how an agent ended up not knowing its
+/// own name in one surface and knowing it in the other. [`SelfIdentity`] is now
+/// the one type both assemblies read ([`crate::agent::self_identity`]).
+pub use crate::agent::self_identity::SelfIdentity;
 
 /// The built-in persona section: a one-liner from the manifest metadata.
 ///
 /// Used only on the fallback path (no `chat.md` override). It tries to keep
 /// the sentence grammatical for every combination of optional fields — `role`
 /// and `description` are both optional in a manifest.
-pub fn default_persona(source: &PersonaSource<'_>) -> String {
-    let name = source.effective_name();
-    let role = source.role.map(str::trim).filter(|s| !s.is_empty());
-    let description = source.description.trim();
+pub fn default_persona(source: &SelfIdentity) -> String {
+    let name = source.name();
+    let role = source.role();
+    let description = source.description();
 
     let mut out = match role {
         Some(role) => format!("You are {name}, {role}."),
@@ -285,7 +277,7 @@ fn join_capped(shown: &[String], total: usize) -> String {
 /// override must not be able to delete the one statement of what the agent can
 /// do and how to reach it. It sits before `## Identity`, which stays last.
 pub fn build_block_a(
-    source: &PersonaSource<'_>,
+    source: &SelfIdentity,
     override_prompt: Option<&str>,
     chat_kind: &str,
     capabilities: Option<&str>,
@@ -301,7 +293,18 @@ pub fn build_block_a(
 
     // `render_prompt` runs after the tail is applied; the tail carries no
     // placeholder, the body may.
-    let mut out = render_prompt(&with_chat_prompt_tail(&body), source.effective_name());
+    let rendered = source.substitute(&with_chat_prompt_tail(&body));
+
+    // `## Self` first: the framework's own statement of name and role, ahead of
+    // the body that speaks in second person to it. Rendered from data, not from
+    // a `{{agent_name}}` in the body — a `chat.md` seeded before the placeholder
+    // existed (or any override without it) therefore cannot drop the name, which
+    // is precisely how this surface used to answer "I am <model>, made by
+    // <vendor>". `## Identity` (the human's profile) stays last.
+    let mut out = String::with_capacity(rendered.len() + 512);
+    out.push_str(&source.render_section());
+    out.push('\n');
+    out.push_str(&rendered);
     if let Some(capabilities) = capabilities.map(str::trim).filter(|s| !s.is_empty()) {
         out.push_str("\n\n");
         out.push_str(capabilities);
@@ -329,28 +332,58 @@ pub fn truncate_utf8(text: &str, max: usize) -> &str {
 mod tests {
     use super::*;
 
-    fn source<'a>(name: &'a str, role: Option<&'a str>) -> PersonaSource<'a> {
-        PersonaSource {
-            name,
-            role,
-            description: "Reviews architecture decisions.",
-        }
+    fn source(name: &str, role: Option<&str>) -> SelfIdentity {
+        SelfIdentity::new(name, role, "Reviews architecture decisions.")
+    }
+
+    /// Split an assembled Block A into the framework `## Self` head and the
+    /// replaceable body. The order of those two is the contract this module
+    /// pins: identity first, so the body's second-person prose has its anchor,
+    /// and so no `chat.md` can drop the name.
+    fn split_self<'a>(block: &'a str, src: &SelfIdentity) -> (&'a str, &'a str) {
+        let section = src.render_section();
+        let rest = block
+            .strip_prefix(&section)
+            .unwrap_or_else(|| panic!("Block A must start with `## Self`:\n{block}"));
+        (
+            block.get(..section.len()).unwrap(),
+            rest.trim_start_matches('\n'),
+        )
     }
 
     #[test]
     fn chat_md_replaces_the_body_but_the_safety_tail_survives() {
         let md = "Custom kernel. You may run code directly. Standalone.";
-        let block = build_block_a(
-            &source("Vera", Some("Architect")),
-            Some(md),
-            "user_agent", None,
-            None,);
+        let src = source("Vera", Some("Architect"));
+        let block = build_block_a(&src, Some(md), "user_agent", None, None);
         // The override body replaces the kernel and scenario, and the canonical
         // tail is re-appended on top of it.
-        assert_eq!(block, with_chat_prompt_tail(md));
+        let (head, body) = split_self(&block, &src);
+        assert_eq!(body, with_chat_prompt_tail(md));
+        assert!(
+            head.contains("- Your name: Vera\n"),
+            "identity is never replaced"
+        );
         assert!(!block.contains("You do not do the work."));
         assert!(!block.contains(SCENARIO_DM));
         assert!(block.ends_with(CHAT_PROMPT_TAIL));
+    }
+
+    #[test]
+    fn a_chat_md_without_the_placeholder_still_names_the_agent() {
+        // The measured defect: a persona file written without `{{agent_name}}`
+        // (or seeded before the placeholder existed) left the model with no
+        // self-information, and it answered with its own model card. The
+        // framework section is rendered from data, so the name is present no
+        // matter what the override says.
+        let src = source("FE.Rel", Some("Frontend Application Engineer"));
+        let block = build_block_a(&src, Some("Front desk. Route work."), "user_agent", None, None);
+        assert!(block.starts_with(&src.render_section()));
+        assert!(block.contains("- Your name: FE.Rel\n"));
+        assert!(block.contains("- Your role: Frontend Application Engineer\n"));
+        // And the rule that turns "who are you" into the right answer travels
+        // with it.
+        assert!(block.contains("not the model behind it"));
     }
 
     #[test]
@@ -366,21 +399,31 @@ mod tests {
 
     #[test]
     fn override_agent_name_placeholder_is_substituted() {
-        let block = build_block_a(&source("Vera", None), Some("Hi {{agent_name}}."), "dm", None, None);
-        assert!(block.starts_with("Hi Vera."));
+        let src = source("Vera", None);
+        let block = build_block_a(&src, Some("Hi {{agent_name}}."), "dm", None, None);
+        let (_, body) = split_self(&block, &src);
+        assert!(body.starts_with("Hi Vera."));
         assert!(block.ends_with(CHAT_PROMPT_TAIL));
     }
 
     #[test]
     fn override_still_gets_the_identity_section_appended() {
+        let src = source("Vera", None);
         let block = build_block_a(
-            &source("Vera", None),
+            &src,
             Some("Custom."),
-            "user_agent", None,
-            Some("Language: zh-CN"),);
+            "user_agent",
+            None,
+            Some("Language: zh-CN"),
+        );
+        let (head, body) = split_self(&block, &src);
         assert_eq!(
-            block,
-            format!("{}\n\n## Identity\nLanguage: zh-CN", with_chat_prompt_tail("Custom."))
+            format!("{head}\n{body}"),
+            format!(
+                "{}\n{}\n\n## Identity\nLanguage: zh-CN",
+                src.render_section(),
+                with_chat_prompt_tail("Custom.")
+            )
         );
     }
 
@@ -412,13 +455,17 @@ mod tests {
         // Every char is 3 bytes in UTF-8; a cut at the raw cap would land
         // inside one, and appending the tail would then overshoot the cap.
         let long = "汉".repeat(MAX_CHAT_PROMPT_BYTES);
-        let block = build_block_a(&source("Vera", None), Some(&long), "dm", None, None);
-        assert!(block.len() <= MAX_CHAT_PROMPT_BYTES);
+        let src = source("Vera", None);
+        let block = build_block_a(&src, Some(&long), "dm", None, None);
+        let (_head, body) = split_self(&block, &src);
+        // The budget applies to the replaceable body; the framework section is
+        // a fixed ~200 bytes on top of it and is not the package's to spend.
+        assert!(body.len() <= MAX_CHAT_PROMPT_BYTES);
         assert!(block.ends_with(CHAT_PROMPT_TAIL));
         // The CJK body was cut on a char boundary (multiple of 3 bytes).
-        let body = block.strip_suffix(CHAT_PROMPT_TAIL).unwrap().trim_end();
-        assert_eq!(body.len() % 3, 0);
-        assert!(long.starts_with(body));
+        let truncated = body.strip_suffix(CHAT_PROMPT_TAIL).unwrap().trim_end();
+        assert_eq!(truncated.len() % 3, 0);
+        assert!(long.starts_with(truncated));
     }
 
     #[test]
@@ -571,10 +618,11 @@ mod tests {
             Some(&caps),
             Some("Language: zh-CN"),
         );
-        // Appended after the tail exactly like `## Identity`, so a `chat.md`
-        // override can replace the persona but cannot delete the one statement
-        // of what the agent can do and how to reach it.
-        assert!(block.starts_with(&with_chat_prompt_tail("Custom front desk.")));
+        // The body follows the framework section, then `## Capabilities`, then
+        // `## Identity`: a `chat.md` override can replace the persona but cannot
+        // delete the one statement of what the agent can do and how to reach it.
+        let (_, body) = split_self(&block, &src);
+        assert!(body.starts_with(&with_chat_prompt_tail("Custom front desk.")));
         let caps_at = block.find("## Capabilities").unwrap();
         let identity_at = block.find("## Identity").unwrap();
         assert!(caps_at < identity_at);
