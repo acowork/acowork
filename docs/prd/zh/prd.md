@@ -147,7 +147,7 @@ ACowork 是一个"**Bot as APP**"平台。核心隐喻借鉴 Android：Bot 如 A
 | 13 | `intent_send` | core | `intent:send:<target>` | 跨 Bot Intent（MQTT 通道） |
 | 14 | `ask_user_question` | core | （无） | LLM 主动询问用户（不受权限校验） |
 | 15 | `todo_write` | core | （无） | 结构化 TODO 列表维护 |
-| 16 | `mcp_install` / `mcp_uninstall` | core | （受 manifest 声明） | MCP Server 动态挂载（ADR-029） |
+| 16 | `self_evolve` | core | （受 manifest 声明；写操作另需人类授权） | 改自己的名字 / 装卸 MCP / 装卸 skill（6 个 action，`find` 只读）（ADR-124，取代 ADR-029 的 `mcp_install` / `mcp_uninstall`） |
 | 17 | `rag_query` | conditional | `rag:query + network:<rag_url>` | 企业 RAG 接入，仅当 manifest 声明 `[[tools]] type = "rag"` 时注册（ADR-051 / Phase 4） |
 | 18 | `context_abandon` | — | `context:write` | **不再注册**（deprecated，源文件作为死代码保留；ADR-061 §10.1） |
 | 19 | `codebase` | conditional | `filesystem:read:<path>` | LSP 索引查询，仅当 LSP Relay 可达时注册 |

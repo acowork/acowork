@@ -147,7 +147,7 @@ The developer toolchain is complete: `acowork-sign` (with `keygen / sign / verif
 | 13 | `intent_send` | core | `intent:send:<target>` | Cross‑Bot Intent (MQTT channel) |
 | 14 | `ask_user_question` | core | (none) | LLM proactively asks user (not subject to permission checks) |
 | 15 | `todo_write` | core | (none) | Structured TODO list maintenance |
-| 16 | `mcp_install` / `mcp_uninstall` | core | (subject to manifest declarations) | Dynamic MCP Server mounting (ADR‑029) |
+| 16 | `self_evolve` | core | (subject to manifest declarations; writes additionally need human authorization) | Rename itself / install & uninstall MCP servers & skills (6 actions, `find` is the only read) (ADR‑124, supersedes ADR‑029's `mcp_install` / `mcp_uninstall`) |
 | 17 | `rag_query` | conditional | `rag:query + network:<rag_url>` | Enterprise RAG access, registered only when manifest declares `[[tools]] type = "rag"` (ADR‑051 / Phase 4) |
 | 18 | `context_abandon` | — | `context:write` | **No longer registered** (deprecated; source kept as dead code — ADR-061 §10.1) |
 | 19 | `codebase` | conditional | `filesystem:read:<path>` | LSP index query, registered only when LSP Relay is reachable |
