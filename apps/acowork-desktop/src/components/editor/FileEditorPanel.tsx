@@ -381,7 +381,18 @@ export function FileEditorPanel({ width }: { width: number }) {
         if (!activeFile) return "no-file";
         if (activeFile.kind === "url") return "url-preview";
         if (activeFile.agentId !== selectedAgentId) return "wrong-agent";
-        if (currentWorkspaceId !== null && activeFile.workspaceId !== currentWorkspaceId) return "wrong-workspace";
+        // `__agent_home__` is this agent's own root, readable from EVERY
+        // session of it (the workspace file route drops `workspace_id` for
+        // it), so it is never the cross-workspace case this guard exists for.
+        // Without the exemption every `artifacts/…` image a turn produces —
+        // i.e. every image thumbnail in the deliverables row, which the
+        // runtime writes to the agent home — greyed out the chat hand-off on
+        // a session whose workspace is a project.
+        if (
+            currentWorkspaceId !== null &&
+            activeFile.workspaceId !== currentWorkspaceId &&
+            activeFile.workspaceId !== "__agent_home__"
+        ) return "wrong-workspace";
         // ADR-076 + design 27 Wave 5: a reference has to land in a composer
         // that can actually send it. A read-only execution session cannot, but
         // the Chat surface beside one still can — so the target resolver
