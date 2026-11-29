@@ -181,11 +181,14 @@ function ZoomableImage({
   /** A one-finger drag in flight. */
   const drag = useRef<{ x: number; y: number; left: number; top: number } | null>(null)
   /**
-   * A single finger that has not travelled yet — the only gesture allowed to
-   * dismiss. Cleared on the first move past the tap slop and the moment a
-   * second finger lands, so a pan or a pinch never ends in a close.
+   * Set while a gesture that is not a tap is in flight (a pan past the slop,
+   * or a second finger). The browser still fires `click` when such a gesture
+   * ends, and dismissing on it would throw the viewer away the instant the
+   * user finished zooming — so the click handler consults this first.
    */
-  const tap = useRef<Pt | null>(null)
+  const notATap = useRef(false)
+  /** Where the current single finger landed, for the tap slop check. */
+  const press = useRef<Pt | null>(null)
   /** The zoom anchor captured before the re-layout, applied after it. */
   const pendingAnchor = useRef<{ pointer: Pt; origin: Pt; prevZoom: number } | null>(null)
 
@@ -282,12 +285,13 @@ function ZoomableImage({
         pinch.current = { spread: distance(a, b), zoom: zoomRef.current }
         drag.current = null
         // Two fingers is never a tap.
-        tap.current = null
+        notATap.current = true
         return
       }
     }
     if (pointers.current.size !== 1) return
-    tap.current = { x: e.clientX, y: e.clientY }
+    notATap.current = false
+    press.current = { x: e.clientX, y: e.clientY }
     const el = stageRef.current
     // At fit size there is nothing to pan: a one-finger drag must not move
     // the picture, or it would fight the browser's own page scroll.
@@ -310,10 +314,10 @@ function ZoomableImage({
       return
     }
 
-    const tap = tap.current
-    if (tap && Math.hypot(e.clientX - tap.x, e.clientY - tap.y) > 10) {
+    const start = press.current
+    if (start && Math.hypot(e.clientX - start.x, e.clientY - start.y) > 10) {
       // It was a swipe, not a tap — the click that follows must not dismiss.
-      tap.current = null
+      notATap.current = true
     }
 
     const pan = drag.current
@@ -341,6 +345,9 @@ function ZoomableImage({
       <div
         ref={stageRef}
         className="attachment-lightbox-stage"
+        role="button"
+        tabIndex={0}
+        aria-label={`Close ${filename}`}
         onPointerDown={onPointerDown}
         onPointerMove={onPointerMove}
         onPointerUp={onPointerUp}
@@ -350,15 +357,18 @@ function ZoomableImage({
           // page from scrolling behind the overlay.
           e.preventDefault()
         }}
-        onClick={(e) => {
+        onClick={() => {
           // A tap dismisses — on a phone this overlay has no close button, so
-          // it must stay reachable from anywhere, picture included. What must
-          // NOT dismiss is the end of a gesture: a pan, a pinch, a swipe.
-          // `tap` is cleared the moment a pointer travels or a second finger
-          // lands, so a clean single-finger tap is all that is left here.
-          if (!tap.current) return
-          tap.current = null
+          // it has to stay reachable from anywhere, picture included. What
+          // must NOT dismiss is the end of a pan or a pinch, and the browser
+          // fires a click for those too: `notATap` is what tells them apart.
+          if (notATap.current) return
           onClose()
+        }}
+        onKeyDown={(e) => {
+          // The surface this replaced was a <button>, so Enter and Space
+          // dismissed it; keep that for keyboard users.
+          if (e.key === 'Enter' || e.key === ' ') onClose()
         }}
       >
         <img
