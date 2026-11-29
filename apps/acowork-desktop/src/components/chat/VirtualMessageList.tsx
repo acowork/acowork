@@ -13,6 +13,7 @@ import { shouldShowAgentAvatar, shouldShowTrailingAgentHeader } from "./avatarAn
 import type { ChatListAdapterV2 } from "./chatListAdapter";
 import type { ExploreDetailState } from "../../stores/chatStore";
 import { estimateBlockHeight, recordMeasuredHeight } from "./blockHeightEstimator";
+import { zeroSizedItems } from "./virtualItemSizes";
 import { StreamingSourceBlock } from "./StreamingSourceBlock";
 import { EmptyState } from "./EmptyState";
 import { decideBottomPin } from "../common/bottomAnchor";
@@ -328,6 +329,25 @@ export const VirtualMessageList = React.forwardRef<
     // keyed by index and all measurements shift when items are prepended,
     // making getTotalSize() inaccurate and breaking the scrollHeight delta.
     getItemKey: (index: number) => messageBlocksRef.current[index]?.blockId ?? index,
+    // measureElement: read the element, never the cache.
+    //
+    // virtual-core's DEFAULT measurement (3.17.1, `index.js` measureElement)
+    // answers an imperative call with `itemSizeCache.get(key)` whenever a
+    // cached size exists, and only falls back to `element.offsetHeight`
+    // when there is none.  That makes a WRONG cached size permanent: the
+    // cache is consulted instead of the DOM, so `measureElement(el)` hands
+    // `resizeItem` the same stale number it already holds, `delta === 0`,
+    // and nothing is written.  A single 0 measured at mount (the pane is
+    // laid out after the ref fires, or the session is being switched) froze
+    // that row at 0px forever: everything below it moved up by the row's
+    // real height and the deliverables row landed ON TOP of the answer
+    // bubble.  Re-mounting could not repair it either — the mount-path
+    // measurement read the poisoned cache back.
+    //
+    // Reading the DOM here makes every measurement self-correcting: the
+    // number passed to `resizeItem` is always the element's own height, so
+    // the cache can only ever be overwritten with the truth.
+    measureElement: (el: HTMLElement) => el.offsetHeight,
     // Shared clamped scrollToFn. The forced +1/back toggle MUST only fire
     // when the virtualizer's offset is actually stale: at steady state it
     // manufactured two scroll events per call, each committing a re-render
@@ -380,6 +400,24 @@ export const VirtualMessageList = React.forwardRef<
     }
   }, []);
 
+  /**
+   * Measure an element only when it currently has a height.
+   *
+   * A row that mounts inside a pane which is not laid out yet (session
+   * switch, `display:none` tab, first frame after a tab open) reports
+   * `offsetHeight === 0`.  Reporting that to the virtualizer is worse than
+   * reporting nothing: `resizeItem(index, 0)` writes 0 into `itemSizeCache`,
+   * where it outlives the layout because the element's own size never
+   * *changes* afterwards — the ResizeObserver has no transition to report,
+   * so the row stays 0px tall and every row below moves up on top of it.
+   * Nothing to report is safe: the observer below fires as soon as the
+   * element does get a height.
+   */
+  const measureIfSized = useCallback((el: HTMLElement | null) => {
+    if (!el || el.offsetHeight <= 0) return;
+    safeMeasureElement(el);
+  }, [safeMeasureElement]);
+
   const measureRef = useCallback((el: HTMLElement | null) => {
     // measureElement on mount: writes whatever height the item has at the
     // moment of mount into the virtualizer cache.  ResizeObserver below
@@ -393,7 +431,11 @@ export const VirtualMessageList = React.forwardRef<
     // list recycling) and across re-opens of the same session — fixing
     // the "scroll back to top, scroll bar shrinks, can't reach bottom"
     // cycle that happens when measurement-driven cache writes are lost.
-    safeMeasureElement(el);
+    // A zero-height element is NOT measured: the ref fires before the row
+    // has content (and while a session pane is being switched), and writing
+    // that 0 into the virtualizer is what froze rows at 0px.  The
+    // ResizeObserver reports the real height the moment there is one.
+    measureIfSized(el);
     if (!el) return;
     const idxAttr = el.dataset.index;
     if (idxAttr !== undefined) {
@@ -405,7 +447,7 @@ export const VirtualMessageList = React.forwardRef<
     }
     if (resizeObservers.has(el)) return;
     const ro = new ResizeObserver(() => {
-      safeMeasureElement(el);
+      measureIfSized(el);
       // Re-record on every async-render-driven size change.  recordMeasuredHeight
       // no-ops on <2px drift and overwrites on larger drift (e.g. Mermaid SVG
       // finishing its render, growing from ~140px → ~500px).
@@ -421,6 +463,29 @@ export const VirtualMessageList = React.forwardRef<
     ro.observe(el);
     resizeObservers.set(el, ro);
   }, []);
+
+  // ── Zero-height repair (the poisoned-cache exit) ──────────────────
+  // Runs on every commit but costs nothing in the normal case: it scans the
+  // already-computed virtual items and only touches the DOM when the
+  // virtualizer still holds a 0 for a row it is rendering.  See
+  // ./virtualItemSizes.ts for why a 0 cannot repair itself.
+  //
+  // The row is found through `[data-index]` on purpose: `elementsCache` is
+  // keyed by the measurements that ALREADY happened, so the one row whose
+  // measurement is missing (the broken one) is exactly the row it does not
+  // list.  A row this returns is a row the virtualizer says it is drawing,
+  // so a miss here only means "not mounted yet" and is skipped.
+  useLayoutEffect(() => {
+    const zero = zeroSizedItems(virtualizer.getVirtualItems());
+    if (zero.length === 0) return;
+    const scroller = scrollContainerRef.current;
+    if (!scroller) return;
+    for (const item of zero) {
+      const el = scroller.querySelector<HTMLElement>(`[data-index="${item.index}"]`);
+      if (!el || el.offsetHeight <= 0) continue;
+      virtualizer.resizeItem(item.index, el.offsetHeight);
+    }
+  });
 
   // ── Bottom anchor (event-driven scroll-to-bottom convergence) ─────
   // While armed, re-pin scrollTop to the (still growing) bottom on every

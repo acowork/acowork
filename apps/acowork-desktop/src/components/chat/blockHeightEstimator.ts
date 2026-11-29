@@ -62,6 +62,7 @@
  */
 
 import type { MessageBlock } from "./messageFolder";
+import { isImageDeliverable } from "../../lib/deliverableFiles";
 import {
   BUBBLE_PADDING_Y,
   LINE_HEIGHT_PX,
@@ -78,6 +79,7 @@ import {
   DOCUMENT_CHIP_HEIGHT,
   EXPLORE_HEADER_HEIGHT,
   SYSTEM_BUBBLE_HEIGHT,
+  deliverablesRowHeight,
   SAFE_FALLBACK_HEIGHT,
   CODE_BLOCK_MIN_HEIGHT_PX,
   MERMAID_BLOCK_MIN_HEIGHT_PX,
@@ -391,6 +393,22 @@ export function estimateBlockHeight(
       // heights. Check the message metadata to dispatch.
       const msg = block.items[0];
       const metaType = msg?.metadata?.type;
+      // ADR-119 deliverables row: a `system` entry that is nobody's part.
+      // It draws a title line plus a WRAPPING chip line, so its height is
+      // content-driven — `deliverablesRowHeight` reproduces the wrap from
+      // the container width.  Without this branch every deliverables row
+      // was estimated as a 26px notice (the "generic system notification"
+      // fallthrough below) while it rendered 90–250px, and the rows below
+      // were laid out on top of its chips.
+      if (metaType === "deliverables") {
+        const payload = msg?.deliverables;
+        const files = payload?.files ?? [];
+        const images = files.filter((f) => isImageDeliverable(f)).length;
+        return deliverablesRowHeight(
+          { images, others: files.length - images + (payload?.docs?.length ?? 0) },
+          containerWidth,
+        );
+      }
       if (metaType === "file_upload") return DOCUMENT_CHIP_HEIGHT;
       if (metaType === "image_upload") return ATTACHMENT_THUMB_HEIGHT_PX;
       if (metaType === "attached_file"

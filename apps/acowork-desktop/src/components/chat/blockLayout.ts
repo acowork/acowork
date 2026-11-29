@@ -104,6 +104,94 @@ export const SYSTEM_BUBBLE_HEIGHT = 26;
 /** Compacting indicator virtual item (`ml-12 py-1.5 + dot + label`). */
 export const COMPACTING_INDICATOR_HEIGHT = 26;
 
+// ── Deliverables row (ADR-119) ──────────────────────────────────────
+//
+// `ChatDeliverablesRow`: `mb-2 ml-12 mt-1` wrapper, a title line, then one
+// `flex-wrap` line of 56×56 thumbnails / 30px file chips / doc cards with
+// `gap-2`.  The row's height is CONTENT-driven (it is as tall as the chip
+// wrap makes it), so the estimator has to reproduce the wrap — a fixed
+// height here was the original defect: every row estimated as a 26px
+// system notice while the real row was 90–250px, and the rows below were
+// laid out on top of the chips.
+/** `mt-1` above the row + `mb-2` below it — 4 + 8. */
+export const DELIVERABLES_ROW_SPACING = 12;
+/** Title line: `text-xs` (16px line) with a 14px `PackageOpen` glyph. */
+export const DELIVERABLES_TITLE_HEIGHT = 18;
+/** `mt-1.5` between the title line and the chip line. */
+export const DELIVERABLES_TITLE_TO_CHIPS_GAP = 6;
+/** `DeliverableThumbnail` — `h-14 w-14`. */
+export const DELIVERABLES_THUMB_SIZE = 56;
+/** `DeliverableChip` / `DeliverableDocCard` — `py-1.5 text-xs` + 1px border
+ *  on each side: 6 + 16 + 6 + 2. */
+export const DELIVERABLES_CHIP_HEIGHT = 30;
+/** `gap-2` between chips, horizontally and between wrapped lines. */
+export const DELIVERABLES_CHIP_GAP = 8;
+/** `max-w-[16rem]` on a chip / doc card — the widest one that can appear,
+ *  therefore the conservative width when filling a line. */
+export const DELIVERABLES_CHIP_MAX_WIDTH = 256;
+
+/** What a deliverables row holds, as far as its height is concerned:
+ *  image deliverables are a fixed 56×56 tile, any other chip or doc card is
+ *  text that may be as wide as `max-w-[16rem]`. */
+export interface DeliverablesRowChips {
+  images: number;
+  others: number;
+}
+
+/** Height of the deliverables line at a given container width.
+ *
+ *  The row is `flex-wrap`, so its height is decided by how many chips fit on
+ *  a line — which is why a fixed height here (26px, the generic system
+ *  notice) reserved a fraction of the real row and put the rows below on top
+ *  of its chips.
+ *
+ *  The fill is deliberately CONSERVATIVE, and only in the directions that
+ *  cannot make the row too short: image tiles are counted at their exact
+ *  56px, while every text chip is counted at its maximum 256px, and a line
+ *  that mixes both is measured at the thumbnail height.  An over-estimate
+ *  costs a few pixels of scroll height until `measureElement` lands; an
+ *  under-estimate is an overlap.
+ */
+export function deliverablesRowHeight(
+  chips: DeliverablesRowChips,
+  containerWidth: number,
+): number {
+  const chrome = DELIVERABLES_ROW_SPACING + DELIVERABLES_TITLE_HEIGHT
+    + DELIVERABLES_TITLE_TO_CHIPS_GAP;
+  const total = chips.images + chips.others;
+  if (total <= 0) return chrome;
+  const lines = deliverablesLines(chips, containerWidth);
+  // A mixed line is as tall as its tallest chip.
+  const lineBox = chips.images > 0
+    ? DELIVERABLES_THUMB_SIZE
+    : DELIVERABLES_CHIP_HEIGHT;
+  return chrome + lines * lineBox + (lines - 1) * DELIVERABLES_CHIP_GAP;
+}
+
+/** Greedy `flex-wrap` fill: narrow (exact) tiles first, then the widest
+ *  possible text chips.  Filling with the narrow ones first is the packing
+ *  that yields the MOST lines, which is the safe direction. */
+function deliverablesLines(chips: DeliverablesRowChips, containerWidth: number): number {
+  if (!(containerWidth > 0)) return 1; // width not measured yet — one line
+  let lines = 1;
+  let used = 0;
+  const place = (width: number) => {
+    if (used === 0) {
+      used = width;
+      return;
+    }
+    if (used + DELIVERABLES_CHIP_GAP + width <= containerWidth) {
+      used += DELIVERABLES_CHIP_GAP + width;
+      return;
+    }
+    lines += 1;
+    used = width;
+  };
+  for (let i = 0; i < chips.images; i++) place(DELIVERABLES_THUMB_SIZE);
+  for (let i = 0; i < chips.others; i++) place(DELIVERABLES_CHIP_MAX_WIDTH);
+  return lines;
+}
+
 /**
  * Replying indicator virtual item — renders a `StreamingSourceBlock`
  * variant="assistant" (header row with sparkles icon + "Replying" label
