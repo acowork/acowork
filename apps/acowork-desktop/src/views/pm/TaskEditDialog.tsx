@@ -54,7 +54,7 @@
  * `needsHumanReview` reports carries them; 拒绝 goes through `RejectDialog` so
  * the reason reaches the server as `_comment`, exactly as on a task card.
  */
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Trash2, Play } from "lucide-react";
 import { usePmTaskDetailStore, type TaskFrame } from "../../stores/pm/taskDetailStore";
 import { usePmBoardStore } from "../../stores/pm/boardStore";
@@ -83,7 +83,7 @@ import {
   visibleTaskTabs,
   type TaskEditTab,
 } from "./taskEditTabs";
-import type { PmAttachmentMeta, PmTaskResponse } from "../../lib/pm-types";
+import type { PmAttachmentMeta, PmDependencyGate, PmTaskResponse } from "../../lib/pm-types";
 
 const TASK_TYPES = ["task", "feature", "bug", "chore", "checkpoint", "milestone"] as const;
 const PRIORITIES = ["low", "normal", "high", "urgent"] as const;
@@ -941,6 +941,16 @@ function RelatedTasksTab({
   // SubtaskTree 同源，不额外发请求），排除规则在 `lib/taskTree` 里。
   const tasks = usePmBoardStore((s) => s.tasks);
   const selfId = row?.id ?? null;
+  // ADR-125: the unlock condition is a per-edge property. The picker draws one
+  // chip per edge and needs the gate by id, so flatten it here instead of
+  // teaching the picker about the form's array shape.
+  const gates = useMemo(
+    () =>
+      Object.fromEntries(
+        form.values.dependsOn.map((d) => [d.id, d.gate]),
+      ) as Record<string, PmDependencyGate>,
+    [form.values.dependsOn],
+  );
   return (
     <>
       <Field label={t("pm.task.parentTask")}>
@@ -956,8 +966,10 @@ function RelatedTasksTab({
         <DependencyPicker
           tasks={tasks}
           selfId={selfId}
-          selected={form.values.dependsOn}
+          selected={form.values.dependsOn.map((d) => d.id)}
+          gates={gates}
           onToggle={form.toggleDependency}
+          onToggleGate={form.setDependencyGate}
         />
       </Field>
 

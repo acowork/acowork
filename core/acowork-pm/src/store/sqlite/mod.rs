@@ -33,11 +33,13 @@ use crate::types::{
 };
 
 use crate::store::contract::PmMaintenance;
-use crate::store::rules::{parse_task_id, priority_rank};
+use crate::store::rules::{dependency_satisfied, edge_gate_allowed, parse_task_id, priority_rank};
 
 /// `meta` 里的一次性标记键：依赖种类改写完成后置为 `done`（见
 /// `PmMaintenance::migrate_dependency_kinds`）。
 const DEPENDENCY_KIND_MIGRATION_KEY: &str = "migrate_dependency_kinds";
+/// ADR-125 D6 marker for [`PmStore::migrate_submission_only_review_status`].
+const SUBMISSION_ONLY_REVIEW_KEY: &str = "migrate_submission_only_review_status";
 
 /// Convert a `rusqlite` failure into the PM error envelope without adding a
 /// new `PmError` variant (which would ripple through `http_status` and
@@ -374,11 +376,14 @@ fn validate_dependency_graph(
     deps: &[crate::types::Dependency],
 ) -> Result<()> {
     for dep in deps {
-        if load_task_from(conn, &dep.task_id)?.is_none() {
+        let Some(upstream) = load_task_from(conn, &dep.task_id)? else {
             return Err(PmError::DependencyTargetNotFound(
                 dep.task_id.to_string(),
             ));
-        }
+        };
+        // ADR-125 D7: `checkpoint` / `bug` exist because a human must look at
+        // them, so no edge may release a consumer on their raw submission.
+        edge_gate_allowed(&upstream, dep.unblocks_on)?;
         // 环：新边 dep → 我，而 dep 已经（传递地）依赖我。
         if dependency_reaches(conn, &dep.task_id, task_id)? {
             return Err(PmError::DependencyCycle(task_id.to_string()));
@@ -534,11 +539,8 @@ fn icon_content_type(name: &str) -> Option<&'static str> {
 /// critical section instead of re-entering the connection `Mutex`.
 fn dispatch_blocked(conn: &Connection, task: &Task) -> Result<bool> {
     for dep in &task.depends_on {
-        let blocker = load_task_from(conn, &dep.task_id)?;
-        if !matches!(
-            blocker.map(|b| b.status),
-            Some(TaskStatus::Done) | Some(TaskStatus::Cancelled)
-        ) {
+        let upstream = load_task_from(conn, &dep.task_id)?;
+        if !dependency_satisfied(upstream.as_ref(), dep.unblocks_on) {
             return Ok(true);
         }
     }
@@ -649,6 +651,65 @@ impl PmMaintenance for SqlitePmStore {
         })
     }
 
+    /// See [`PmStore::migrate_submission_only_review_status`] (ADR-125 D6).
+    ///
+    /// Marker-guarded for the same reason as the dependency-kind rewrite: the
+    /// check is a full `props` scan (`review_status` *is* projected, but the
+    /// authoritative record is the JSON), and it can only be needed once.
+    async fn migrate_submission_only_review_status(&self) -> Result<usize> {
+        self.with_conn_mut(|conn| {
+            let tx = conn.transaction().map_err(db_err)?;
+            let done: Option<String> = tx
+                .query_row(
+                    "SELECT value FROM meta WHERE key = ?1",
+                    params![SUBMISSION_ONLY_REVIEW_KEY],
+                    |row| row.get(0),
+                )
+                .optional()
+                .map_err(db_err)?;
+            if done.as_deref() == Some("done") {
+                return Ok(0);
+            }
+            let mut stmt = tx
+                .prepare("SELECT id, props FROM tasks WHERE status <> 'submitted'")
+                .map_err(db_err)?;
+            let rows = stmt
+                .query_map([], |row| {
+                    Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
+                })
+                .map_err(db_err)?
+                .collect::<std::result::Result<Vec<_>, _>>()
+                .map_err(db_err)?;
+            drop(stmt);
+            let mut fixed = 0usize;
+            for (id, json) in &rows {
+                let mut task: Task = serde_json::from_str(json)?;
+                if task.review_status != ReviewStatus::Pending {
+                    continue;
+                }
+                task.review_status = ReviewStatus::NotRequired;
+                tx.execute(
+                    "UPDATE tasks SET review_status = ?2, props = ?3 WHERE id = ?1",
+                    params![
+                        id,
+                        enum_text(&task.review_status)?,
+                        serde_json::to_string(&task)?
+                    ],
+                )
+                .map_err(db_err)?;
+                fixed += 1;
+            }
+            tx.execute(
+                "INSERT INTO meta (key, value) VALUES (?1, 'done')
+                 ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+                params![SUBMISSION_ONLY_REVIEW_KEY],
+            )
+            .map_err(db_err)?;
+            tx.commit().map_err(db_err)?;
+            Ok(fixed)
+        })
+    }
+
     async fn shutdown(&self) -> Result<()> {
         self.with_conn(|conn| {
             conn.execute_batch("PRAGMA wal_checkpoint(TRUNCATE);")
@@ -682,8 +743,11 @@ impl PmMaintenance for SqlitePmStore {
                     .collect::<Result<Vec<_>>>()?
             };
             due.retain(|task| {
-                task.review_status != ReviewStatus::Pending
-                    && task.dispatch_attempts < crate::dispatch::MAX_DISPATCH_ATTEMPTS
+                // ADR-125 D5: `review_status` is no longer an execution gate.
+                // It means "submitted, awaiting acceptance", a state that never
+                // coexists with `status = pending`, so filtering on it here
+                // would only be a second place for the semantics to drift.
+                task.dispatch_attempts < crate::dispatch::MAX_DISPATCH_ATTEMPTS
                     && !dispatch_blocked(conn, task).unwrap_or(true)
             });
             due.sort_by_key(|t| {

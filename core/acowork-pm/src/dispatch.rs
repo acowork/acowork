@@ -79,10 +79,12 @@ pub fn build_assignment_brief(task: &Task) -> String {
             No `doc_path` (task outside a project, or project without a document directory)? Say \"no doc_path\" in the text.\n\
             Never fall back to writing local files.\n\
             A chat reply alone is NOT a delivery; the human approves the submitted result to close the task.\n\
+            Your prerequisites count as met once they are *submitted*, not once they are accepted:\n\
+            build on what they published, and expect your output to be reworked if a human\n\
+            rejects theirs later.\n\
          \n\
          If `pm_claim_task` fails:\n\
-         - 409 review_not_approved → the task still awaits human approval; say so in this chat and stop.\n\
-         - 409 dependency_not_satisfied → a blocking task is unfinished; say so in this chat and stop.\n\
+         - 409 dependency_not_satisfied → a blocking task has not produced anything yet; say so in this chat and stop.\n\
          Do not retry the claim in a loop."
     )
 }
@@ -433,8 +435,8 @@ mod tests {
         assert!(brief.contains("pm_claim_task"), "claim step must appear");
         assert!(brief.contains("pm_submit_task"), "submit step must appear");
         assert!(
-            brief.contains("review_not_approved"),
-            "review gate branch must appear"
+            brief.contains("dependency_not_satisfied"),
+            "dependency gate branch must appear"
         );
         assert!(
             brief.contains("409 dependency_not_satisfied"),

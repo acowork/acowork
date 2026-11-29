@@ -2002,8 +2002,12 @@
       "change": "更換",
       "addDependency": "新增依賴",
       "dependencyCycle": "它依賴此任務",
-      "dependencySatisfied": "依賴已完成",
-      "dependencyUnsatisfied": "依賴未完成，派發被攔",
+      "dependencySatisfied": "依賴已放行",
+      "dependencyUnsatisfied": "依賴未放行，派發被攔",
+      "dependencyGateSubmitted": "提交即放行（預設）：上游交了活就開工，人類之後驗收，打回再重做",
+      "dependencyGateApproved": "等人類驗收後才開工",
+      "dependencyGateSubmittedShort": "提交即放行",
+      "dependencyGateApprovedShort": "等驗收",
       "created": "建立於",
       "updated": "更新於",
       "status": "狀態",
@@ -2069,6 +2073,7 @@
       "urgent": "緊急"
     },
     "review": {
+      "blastRadius": "駁回將連帶撤回 {{count}} 個基於本次提交的下游任務（已提交的自動打回，進行/已完成只標記）",
       "createdByLabel": "建立者",
       "approve": "核准",
       "reject": "拒絕",

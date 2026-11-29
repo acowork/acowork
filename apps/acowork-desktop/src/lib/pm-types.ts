@@ -174,9 +174,20 @@ export interface PmTaskResponse extends PmTask {
 }
 
 /** 依赖声明 */
+/**
+ * 依赖的解锁条件（ADR-125）。
+ *
+ * `submitted`（缺省）：上游**提交**即解锁 —— 产物已经在，人类隔天验收，之后
+ * 若被打回再重做；`approved`：上游被人类验收通过（或取消）才解锁。缺字段
+ * 一律读作 `submitted`：ADR-125 的默认值就是"提交即解锁"，漏写不该让一条
+ * 流水线静默停摆。
+ */
+export type PmDependencyGate = "submitted" | "approved";
+
 export interface PmDependency {
   task_id: string;
   kind: DependencyKind;
+  unblocks_on?: PmDependencyGate;
 }
 
 /** Agent 提交结果（= 最后一次提交；历史全量见 `PmTaskActivity`） */
@@ -309,13 +320,16 @@ export interface SubmitInput {
  *  - `pending` + `review_status=pending`：Agent 新建等批准开工 → 批准只翻
  *    review_status，状态留给 Agent 自己 claim
  */
-export function needsHumanReview(
-  task: Pick<PmTaskResponse, "status" | "review_status">,
-): boolean {
-  return (
-    task.status === "submitted" ||
-    (task.status === "pending" && task.review_status === "pending")
-  );
+/**
+ * Does this card show the acceptance strip?
+ *
+ * ADR-125 D5/D6: exactly one thing waits for a human — a **submission**. The
+ * old second case (`pending` + `review_status=pending`, the creation approval)
+ * is gone with the gate it served; keeping it would draw an approve button whose
+ * `pending → done` transition the server now rejects.
+ */
+export function needsHumanReview(task: Pick<PmTaskResponse, "status">): boolean {
+  return task.status === "submitted";
 }
 
 /** 看板列定义（对齐服务端 board_column + 审核语义） */

@@ -21,7 +21,7 @@ import { Check as CheckIcon, Lock as LockIcon, X as XIcon } from "lucide-react";
 import { cn } from "../../lib/utils";
 import { listRowHover } from "../../lib/ui-styles";
 import { useTranslation } from "../../i18n/useTranslation";
-import type { PmTaskResponse } from "../../lib/pm-types";
+import type { PmDependencyGate, PmTaskResponse } from "../../lib/pm-types";
 import {
   buildTaskTree,
   dependencySatisfied,
@@ -240,12 +240,18 @@ export function DependencyPicker({
   tasks,
   selfId,
   selected,
+  gates,
   onToggle,
+  onToggleGate,
 }: {
   tasks: PmTaskResponse[];
   selfId: string | null;
+  /** Selected upstream ids, in the order the creator picked them. */
   selected: string[];
+  /** Unlock condition per edge (ADR-125). Absent = `submitted`. */
+  gates: Record<string, PmDependencyGate>;
   onToggle: (id: string) => void;
+  onToggleGate: (id: string, gate: PmDependencyGate) => void;
 }) {
   const { t } = useTranslation();
   const [open, setOpen] = useState(false);
@@ -271,9 +277,13 @@ export function DependencyPicker({
             const dep = tree.byId.get(id);
             const title = dep?.title ?? id;
             // 依赖的唯一语义是"阻塞"，所以 chip 上的状态只有两种：还在挡路 /
-            // 已经满足。规则来自 `dependencySatisfied`（与服务端同一条），
+            // 已经放行。规则来自 `dependencySatisfied`（与服务端同一条），
             // 这里只负责画 —— 用户不用点开每一项去猜它到底还拦不拦。
-            const satisfied = dependencySatisfied(dep?.status);
+            //
+            // ADR-125：放行时机是按**边**配的，所以 chip 也按边画 ——
+            // 同一条上游对两个下游可以有两种要求，把开关画在卡上是错的。
+            const gate: PmDependencyGate = gates[id] ?? "submitted";
+            const satisfied = dependencySatisfied(dep?.status, gate);
             const stateLabel = satisfied
               ? t("pm.task.dependencySatisfied")
               : t("pm.task.dependencyUnsatisfied");
@@ -281,6 +291,7 @@ export function DependencyPicker({
               <li
                 key={id}
                 data-dependency-state={satisfied ? "satisfied" : "blocking"}
+                data-dependency-gate={gate}
                 className="inline-flex items-center gap-1 rounded bg-surface-hover px-1.5 py-0.5 text-10 font-medium text-text-secondary"
               >
                 {satisfied ? (
@@ -295,6 +306,28 @@ export function DependencyPicker({
                   />
                 )}
                 <span className="max-w-40 truncate">{title}</span>
+                {/* 等验收 = 显式收紧：人类点过才出现，缺省一个字都不多占。 */}
+                <button
+                  type="button"
+                  aria-pressed={gate === "approved"}
+                  title={
+                    gate === "approved"
+                      ? t("pm.task.dependencyGateApproved")
+                      : t("pm.task.dependencyGateSubmitted")
+                  }
+                  onClick={() =>
+                    onToggleGate(id, gate === "approved" ? "submitted" : "approved")
+                  }
+                  className={`shrink-0 rounded px-1 text-9 font-semibold ${
+                    gate === "approved"
+                      ? "bg-warning/20 text-warning"
+                      : "text-text-tertiary hover:text-text"
+                  }`}
+                >
+                  {gate === "approved"
+                    ? t("pm.task.dependencyGateApprovedShort")
+                    : t("pm.task.dependencyGateSubmittedShort")}
+                </button>
                 <button
                   type="button"
                   onClick={() => onToggle(id)}

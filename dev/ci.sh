@@ -1435,6 +1435,44 @@ run_output_budget_redline() {
     echo "output-budget rule presence: OK"
 }
 
+# ADR-125 §1.4 invariant 9: "has this upstream released the consumer?" has
+# exactly one implementation — `store::rules::dependency_satisfied`. The two
+# copies that predated it (`compute_blocked_by`, `dispatch_blocked`) are how a
+# dependency can be declared in the UI, obeyed by the claim gate, and silently
+# ignored by the dispatch scanner. Two assertions, both structural:
+#   1. the `Done | Cancelled => satisfied` match arm exists at most once;
+#   2. the creation gate that ADR-125 D5 deleted never comes back.
+run_pm_dependency_gate_redline() {
+    echo "Checking ADR-125 PM dependency-gate red line..."
+    local root="$SCRIPT_DIR/../core/acowork-pm/src"
+    local failed=0
+
+    local arms
+    arms=$(grep -rnE 'TaskStatus::Done *\| *TaskStatus::Cancelled *=>' --include='*.rs' "$root"         | grep -vE ':[0-9]+:[[:space:]]*//' || true)
+    local arm_count
+    arm_count=$(printf '%s' "$arms" | grep -c . || true)
+    if [ "$arm_count" -gt 1 ]; then
+        echo "ERROR: ${arm_count} implementations of \"the upstream is satisfied\" (ADR-125 §1.4 inv. 9) — there must be exactly one, in store/rules.rs:"
+        echo "$arms"
+        failed=1
+    fi
+
+    local gate
+    gate=$(grep -rn 'ensure_creation_approved' --include='*.rs' "$root"         | grep -vE ':[0-9]+:[[:space:]]*//' || true)
+    if [ -n "$gate" ]; then
+        echo "ERROR: the creation approval gate is back (ADR-125 D5 removed it — work must not wait for a human before it starts):"
+        echo "$gate"
+        failed=1
+    fi
+
+    if [ "$failed" -ne 0 ]; then
+        echo ""
+        echo "The dependency gate is one predicate: core/acowork-pm/src/store/rules.rs:88 dependency_satisfied."
+        exit 1
+    fi
+    echo "PM dependency-gate red line: OK"
+}
+
 run_all_redlines() {
     run_node_redline
     run_mqtt_redline
@@ -1464,6 +1502,7 @@ run_all_redlines() {
     run_site_bot_term_redline
     run_package_ext_redline
     run_desktop_agent_literal_redline
+    run_pm_dependency_gate_redline
     run_output_budget_redline
     # doc 域地址收敛（技术方案 P-1）：命名唯一 + 边界唯一。
     run_doc_addressing_redline

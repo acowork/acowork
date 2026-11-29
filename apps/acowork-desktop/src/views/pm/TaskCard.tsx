@@ -48,9 +48,22 @@ interface TaskCardProps {
   className?: string;
   /** 嵌套层级（用于缩进，0 = 列内根任务） */
   depth?: number;
+  /**
+   * ADR-125 D12：驳回这张卡会连带撤回多少个下游任务。
+   *
+   * 由看板算好传入（一份 `tasks` 只算一次），卡片不读全局数组 —— 见
+   * `views/pm/rejectionBlastRadius.ts`。缺省 0 = 不显示提示条。
+   */
+  blastRadius?: number;
 }
 
-export function TaskCard({ task, onOpenTask, className, depth = 0 }: TaskCardProps) {
+export function TaskCard({
+  task,
+  onOpenTask,
+  className,
+  depth = 0,
+  blastRadius = 0,
+}: TaskCardProps) {
   const { t } = useTranslation();
   const healthy = usePmHealthStore((s) => s.healthy);
   const childCount = usePmBoardStore((s) => s.childrenOf(task.id).length);
@@ -80,8 +93,16 @@ export function TaskCard({ task, onOpenTask, className, depth = 0 }: TaskCardPro
   const assigneeName = useActorLabel(task.assignee);
   const creatorName = useActorLabel(task.created_by);
 
-  /** 待人类审核：Agent 交活待验收（submitted），或 Agent 新建待批准开工（pending + review_status=pending） */
+  /** 待人类验收：ADR-125 D5/D6 之后只有一种 —— 已提交、等验收。 */
   const needsReview = needsHumanReview(task);
+
+  // ADR-125 D9/D12: 驳回会连带撤掉"基于这次提交"的下游产出，所以数字必须在
+  // **点之前**就在卡片上。
+  //
+  // 数字由**看板**算好传下来，不在卡片里算：这是一张卡的事实，但是全局数组的
+  // 派生量 —— 每张卡自己去扫一遍整块看板，等于把 O(N·E) 的活乘以卡片数，还让
+  // 卡片无法被 memo（任何一次 store 写入都会让所有卡重算）。层级上，派生属于
+  // 拥有那份数组的地方。
 
   // 截止日期格式化：MM-DD（跨年带年份），逾期红色
   const dueLabel = task.due_at ? formatDue(task.due_at) : null;
@@ -231,6 +252,14 @@ export function TaskCard({ task, onOpenTask, className, depth = 0 }: TaskCardPro
             由 Agent 自己 pm_claim_task 推进）。第三段同样是发丝线分隔。 */}
         {needsReview && (
           <div className="border-t border-warning-border/70 bg-panel-inset px-2.5 py-1.5">
+            {blastRadius > 0 && (
+              <p
+                data-testid="rejection-blast-radius"
+                className="mb-1 rounded bg-warning-surface/60 px-1.5 py-0.5 text-10 text-warning-quiet"
+              >
+                {t("pm.review.blastRadius", { count: blastRadius })}
+              </p>
+            )}
             {creatorName && (
               <p className="mb-1.5 text-10 text-text-tertiary ">
                 {t("pm.review.createdByLabel")}{" "}

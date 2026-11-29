@@ -32,6 +32,19 @@ pub trait PmMaintenance: Send + Sync {
     /// `types::DependencyKind`.
     async fn migrate_dependency_kinds(&self) -> Result<usize>;
 
+    /// One-shot realignment of `review_status` to its one remaining meaning
+    /// (ADR-125 D6): "a submission is waiting for acceptance".
+    ///
+    /// Before ADR-125 the field carried two unrelated questions — "was this
+    /// creation approved by a human?" on `pending`/`in_progress` cards and "is
+    /// this submission reviewed?" on `submitted` ones. The creation gate is
+    /// gone (D5), so the first meaning is dead: any non-`submitted` card still
+    /// carrying `pending` would show up in the acceptance backlog
+    /// (`review_status=pending`) while having nothing to accept. Returns the
+    /// number of cards corrected. Idempotent, marker-guarded like
+    /// [`Self::migrate_dependency_kinds`].
+    async fn migrate_submission_only_review_status(&self) -> Result<usize>;
+
     /// Flush pending writes before the process exits.
     async fn shutdown(&self) -> Result<()>;
 

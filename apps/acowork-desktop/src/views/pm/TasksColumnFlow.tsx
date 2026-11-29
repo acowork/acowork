@@ -9,9 +9,10 @@
  * 这里，所以两处界面是同一份代码，不是照着画的第二套：
  * - 默认折叠（只留列头），点列头展开；展开后各列按内容高度排、各自内部
  *   滚动（虚拟化 + 分页逻辑照旧，单页数量由宿主给 `pageSize`）；
- * - 例外：列里有等人类裁决的卡片（`needsHumanReview`：submitted 交活待验收 /
- *   pending 待批准开工）时该列默认展开 —— 审批项是面板里唯一需要人动手的东西，
- *   藏在折叠的列头后面等于没提示。用户点过列头就以他的选择为准（`pinned`）；
+ * - 例外：列里有等人类裁决的卡片（`needsHumanReview`：submitted 交活待验收 ——
+ *   ADR-125 D5/D6 之后这是唯一一种"等人"的形态）时该列默认展开 —— 验收项是面板
+ *   里唯一需要人动手的东西，藏在折叠的列头后面等于没提示。用户点过列头就以他的
+ *   选择为准（`pinned`）；
  * - 拖拽在这里没有意义（窄面板里纵向拖不出去），所以 `DndContext` 不带传感器
  *   —— 卡片只读，点击打开唯一的任务弹框 `TaskEditDialog`。
  *
@@ -26,6 +27,7 @@ import { usePmBoardStore } from "../../stores/pm/boardStore";
 import { usePmTaskDetailStore } from "../../stores/pm/taskDetailStore";
 import { BOARD_COLUMNS, needsHumanReview } from "../../lib/pm-types";
 import { KanbanColumn } from "./KanbanColumn";
+import { useRejectionBlastRadius } from "./useRejectionBlastRadius";
 import { TaskEditDialog } from "./TaskEditDialog";
 import type { PmTaskResponse, TaskStatus } from "../../lib/pm-types";
 
@@ -52,6 +54,8 @@ const NO_SENSORS: [] = [];
 
 export function TasksColumnFlow({ ready, pageSize, scopeKey }: TasksColumnFlowProps) {
   const tasks = usePmBoardStore((s) => s.tasks);
+  // ADR-125 D12：与看板同一条规则 —— 影响面在拥有整份数组的这一层算一次。
+  const blastRadiusById = useRejectionBlastRadius(tasks);
   const columnRoots = usePmBoardStore((s) => s.columnRoots);
 
   const openTask = usePmTaskDetailStore((s) => s.openTask);
@@ -138,6 +142,7 @@ export function TasksColumnFlow({ ready, pageSize, scopeKey }: TasksColumnFlowPr
               pageSize={pageSize}
               page={pages[col.status] ?? 1}
               onPageChange={(next) => handlePageChange(col.status, next)}
+              blastRadiusById={blastRadiusById}
               collapsed={isCollapsed(col.status)}
               onToggleCollapsed={() => toggle(col.status)}
             />

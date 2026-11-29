@@ -6,7 +6,7 @@
  * 「提交记录」页）必须能就地裁决，否则审批要退回列表去点卡片。
  *
  * 这里钉三件事：
- *  1. 待审核的行（submitted，或 pending + review_status=pending）在**任意**标签
+ *  1. 待审核的行（`submitted` —— ADR-125 D6 之后唯一的待验形态）在**任意**标签
  *     下都有这两颗按钮；批准/拒绝调的是 `boardStore.reviewTask`，与卡片同一入口。
  *  2. 拒绝走 RejectDialog，填的理由作为 `_comment` 一起传下去。
  *  3. 不在审核态（in_progress / 已批准过的 pending / 新建表单）就没有条带。
@@ -168,10 +168,13 @@ describe("审核条带", () => {
     );
   });
 
-  it("pending + review_status=pending 也算待审（Agent 新建等批准开工）", () => {
+  // ADR-125 D5/D6：创建审批闸门取消后，"等人类"只有一种形态 —— 已提交待验收。
+  // `pending + review_status=pending` 是那个死掉语义的残留形状，它既不该有裁决
+  // 入口（服务端 `pending → done` 已是非法转移），也不该出现在验收积压里。
+  it("pending + 残留 review_status=pending 不再算待审（创建闸门已取消）", () => {
     mocks.detail = row({ status: "pending", review_status: "pending" });
     render(<TaskEditDialog onClose={() => {}} />);
-    expect(approveButton()).toBeTruthy();
+    expect(screen.queryByRole("button", { name: /pm\.review\.approve/ })).toBeNull();
   });
 
   it("裁决入口只在「基本信息」—— 元信息条的右端，读完这一页的字段再决定", () => {

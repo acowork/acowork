@@ -3,7 +3,7 @@
 //! Every mutation is load → mutate → save on the verbatim `props` JSON, with
 //! the projected columns refreshed in the same statement. Validation and
 //! state-machine helpers come from `store::rules` — `validate_transition`,
-//! `ensure_creation_approved`, `parse_task_id`, `priority_rank` and
+//! `dependency_satisfied`, `parse_task_id`, `priority_rank` and
 //! `seeded_activity` — so there is exactly one definition of each rule.
 //!
 //! Two places where the DB is deliberately *not* a mechanical translation of
@@ -24,9 +24,10 @@ use rusqlite::{Connection, OptionalExtension, params};
 
 use crate::error::{PmError, Result};
 use crate::types::{
-    ActivityKind, AttachmentId, AttachmentMeta, CreateProject, CreateTask, MemberKind, Project,
-    ProjectId, ProjectMember, ProjectStatus, ReparentTask, ReviewStatus, Task, TaskActivity,
-    TaskFilter, TaskId, TaskResult, TaskSort, TaskStatus, UpdateProject, UpdateTask,
+    ActivityKind, AttachmentId, AttachmentMeta, BasisInvalid, CreateProject, CreateTask,
+    DependencyGate, InputSnapshot, MemberKind, Project, ProjectId, ProjectMember, ProjectStatus,
+    ReparentTask, ReviewStatus, SYSTEM_ACTOR, Task, TaskActivity, TaskFilter, TaskId, TaskResult,
+    TaskSort, TaskStatus, UpdateProject, UpdateTask,
 };
 
 use super::{
@@ -34,8 +35,8 @@ use super::{
 };
 use crate::store::contract::PmStore;
 use crate::store::rules::{
-    ensure_creation_approved, normalize_dependencies, parse_task_id, priority_rank,
-    seeded_activity, validate_transition,
+    CascadeAction, cascade_action, dependency_satisfied, normalize_dependencies, parse_task_id,
+    priority_rank, seeded_activity, validate_transition,
 };
 
 // ── Activity helpers ────────────────────────────────────────────────
@@ -466,6 +467,41 @@ impl PmStore for SqlitePmStore {
                 project_id: project_id.to_string(),
             });
         }
+        // ADR-125 D11 — the brake that replaces the removed creation gate (D5).
+        // Only Agent-authored tasks count: a 7x24 loop is what needs a ceiling,
+        // a human typing cards is not. `0` disables the check.
+        if created_by_kind == MemberKind::Agent && self.config.max_agent_tasks_per_day > 0 {
+            let limit = self.config.max_agent_tasks_per_day;
+            let since = Utc::now() - chrono::Duration::hours(24);
+            let count: usize = self.with_conn(|conn| {
+                let mut stmt = conn
+                    .prepare("SELECT props FROM tasks WHERE project_id = ?1 AND created_at >= ?2")
+                    .map_err(db_err)?;
+                let rows = stmt
+                    .query_map(params![project_id.as_str(), since.to_rfc3339()], |row| {
+                        row.get::<_, String>(0)
+                    })
+                    .map_err(db_err)?
+                    .collect::<std::result::Result<Vec<_>, _>>()
+                    .map_err(db_err)?;
+                drop(stmt);
+                let mut n = 0usize;
+                for json in rows {
+                    let t: Task = serde_json::from_str(&json)?;
+                    if MemberKind::from_actor(&t.created_by) == MemberKind::Agent {
+                        n += 1;
+                    }
+                }
+                Ok(n)
+            })?;
+            if count >= limit {
+                return Err(PmError::TaskQuotaExceeded {
+                    project_id: project_id.to_string(),
+                    count,
+                    limit,
+                });
+            }
+        }
         crate::store::rules::ensure_text_len(
             "description",
             &input.description,
@@ -515,11 +551,11 @@ impl PmStore for SqlitePmStore {
         let depends_on = normalize_dependencies(&task_id, std::mem::take(&mut input.depends_on))?;
         self.with_conn(|conn| validate_dependency_graph(conn, &task_id, &depends_on))?;
 
-        let review_status = if created_by_kind == MemberKind::User {
-            ReviewStatus::NotRequired
-        } else {
-            ReviewStatus::Pending
-        };
+        // ADR-125 D5/D6: creation is never a human gate any more. An Agent's
+        // task is dispatchable and claimable the moment it exists; `review_status`
+        // carries exactly one meaning now — the *result* review state, written by
+        // `submit_task` and cleared by `review_task`.
+        let review_status = ReviewStatus::NotRequired;
         let task = Task {
             id: task_id.clone(),
             project_id: project_id.clone(),
@@ -537,6 +573,8 @@ impl PmStore for SqlitePmStore {
             dispatch_attempts: 0,
             dispatch_error: None,
             depends_on,
+            consumed_inputs: vec![],
+            basis_invalid: None,
             attachments: vec![],
             result: None,
             created_by: created_by.to_string(),
@@ -654,7 +692,17 @@ impl PmStore for SqlitePmStore {
         if let Some(s) = input.status {
             validate_transition(task.status, s, id)?;
             if s == TaskStatus::InProgress {
-                ensure_creation_approved(&task)?;
+                // ADR-125 invariant 1: entering `in_progress` has exactly one
+                // precondition — the dependencies are released — and it holds
+                // on *every* write path. This branch used to carry the creation
+                // gate; leaving it empty would let `pm_update_task` walk around
+                // the dependency gate that `claim` enforces.
+                if let Some(b) = self.compute_blocked_by(id).await?.first() {
+                    return Err(PmError::DependencyNotSatisfied {
+                        task_id: id.to_string(),
+                        blocker: b.to_string(),
+                    });
+                }
             }
             if s != task.status {
                 task.clear_dispatch_generation();
@@ -852,7 +900,6 @@ impl PmStore for SqlitePmStore {
             )));
         }
         validate_transition(task.status, TaskStatus::InProgress, id)?;
-        ensure_creation_approved(&task)?;
         let blocked = self.compute_blocked_by(id).await?;
         if let Some(b) = blocked.first() {
             return Err(PmError::DependencyNotSatisfied {
@@ -872,6 +919,30 @@ impl PmStore for SqlitePmStore {
         if task.assignee.is_none() {
             task.assignee = Some(actor.to_string());
         }
+        // ADR-125 D8: record which upstream *version* this task starts from.
+        // `submitted_at` is refreshed on every submit, so it identifies the
+        // submission generation; without it a later rework leaves "did this
+        // consumer read v1 or v2?" unanswerable. Evidence only — the gates read
+        // live statuses.
+        let mut consumed = Vec::new();
+        for dep in task
+            .depends_on
+            .iter()
+            .filter(|d| d.unblocks_on == DependencyGate::Submitted)
+        {
+            if let Some(up) = self.load_task(&dep.task_id)?
+                && let Some(at) = up.submitted_at
+            {
+                consumed.push(InputSnapshot {
+                    task_id: dep.task_id.clone(),
+                    submitted_at: at,
+                });
+            }
+        }
+        task.consumed_inputs = consumed;
+        // Re-claiming means the consumer now works from the current versions;
+        // the stale-basis mark belonged to the previous attempt.
+        task.basis_invalid = None;
         task.status = TaskStatus::InProgress;
         task.claimed_at = Some(Utc::now());
         task.clear_dispatch_generation();
@@ -902,11 +973,22 @@ impl PmStore for SqlitePmStore {
             submitted_at: now,
         };
         task.status = TaskStatus::Submitted;
+        // ADR-125 D6: one meaning for this field. A submission is now the only
+        // thing that puts a task into the human's acceptance backlog, whatever
+        // its type, so the query `review_status=pending` answers exactly
+        // "what is waiting for acceptance".
+        task.review_status = ReviewStatus::Pending;
         task.submitted_at = Some(now);
         task.updated_at = now;
         let activity = TaskActivity::submitted(&result);
         task.result = Some(result);
         self.commit_task_activity(id, &task, &before, activity)?;
+        // ADR-125 D10: a new submission is a new basis, so the consumers this
+        // task invalidated earlier go back into the queue without a human
+        // having to notice. Best effort for the same reason as D9.
+        if let Err(e) = self.rearm_invalidated_consumers(id).await {
+            tracing::warn!(task = %id, error = %e, "ADR-125 consumer rearm failed");
+        }
         Ok(task)
     }
 
@@ -921,47 +1003,27 @@ impl PmStore for SqlitePmStore {
             .load_task(id)?
             .ok_or_else(|| PmError::TaskNotFound(id.to_string()))?;
         let before = task.clone();
+        // ADR-125 D6: a review has exactly one subject now — a submission.
+        // `submitted → done` (approve) / `submitted → rejected` (reject). The
+        // old creation-approval branch (approve while still `pending`, status
+        // untouched) is gone together with the gate it served (D5): no state
+        // waits for a human before work may start.
         let to = if approved {
-            if task.status == TaskStatus::Pending {
-                None
-            } else {
-                Some(TaskStatus::Done)
-            }
+            TaskStatus::Done
         } else {
-            Some(TaskStatus::Rejected)
+            TaskStatus::Rejected
         };
-        // Set only by the creation-approval branch below: a repeat approval
-        // that actually re-armed the dispatch is a write, everything else keeps
-        // the historical no-op idempotency of a second review call.
-        let mut rearmed = false;
-        if let Some(to) = to {
-            validate_transition(task.status, to, id)?;
-            if to != task.status {
-                task.clear_dispatch_generation();
-            }
-            task.status = to;
-        } else if approved && task.dispatched_at.is_none() {
-            // Creation approval is the green light for the *dispatch*, and it
-            // changes no status (the task stays `pending` for the scanner), so
-            // nothing else would end the generation — and the scanner skips a
-            // task whose review is pending, so approval is the only moment it
-            // could ever be dispatched. Clearing the generation here is what
-            // makes approval a real recovery action instead of a no-op: a task
-            // that already burned its attempts (a failure since fixed, e.g. the
-            // self-dispatch 422) is back in the candidate set on the next tick.
-            // `dispatched_at` guard: a task the scanner already delivered keeps
-            // its generation, or a repeat approval would dispatch it twice.
-            rearmed = before.dispatch_message_id.is_some()
-                || before.dispatch_attempts > 0
-                || before.dispatch_error.is_some();
+        validate_transition(task.status, to, id)?;
+        if to != task.status {
             task.clear_dispatch_generation();
         }
+        task.status = to;
         let new_review = if approved {
             ReviewStatus::Approved
         } else {
             ReviewStatus::Rejected
         };
-        if before.status == task.status && before.review_status == new_review && !rearmed {
+        if before.status == task.status && before.review_status == new_review {
             return Ok(task);
         }
         task.review_status = new_review;
@@ -979,9 +1041,43 @@ impl PmStore for SqlitePmStore {
                 .unwrap_or_default(),
         );
         self.commit_task_activity(id, &task, &before, activity)?;
+        // ADR-125 D9: a rejection withdraws the basis of everyone who was
+        // released by that submission. Best effort after the review is
+        // committed — the human's decision stands either way, and the mark is
+        // re-derivable, so a cascade failure is logged, never surfaced as a
+        // failed review.
+        if !approved {
+            match self.propagate_rejection(id).await {
+                // ADR-125 D12: the blast radius belongs on the card the human
+                // just acted on — the next person to look here must be able to
+                // see what that click withdrew without opening every consumer.
+                Ok(touched) if !touched.is_empty() => {
+                    let names: Vec<String> = touched.iter().map(|t| t.to_string()).collect();
+                    let summary = if names.len() > 5 {
+                        format!("{}, … ({} total)", names[..5].join(", "), names.len())
+                    } else {
+                        names.join(", ")
+                    };
+                    let note = TaskActivity::new(
+                        ActivityKind::Comment,
+                        SYSTEM_ACTOR,
+                        format!(
+                            "rejection cascade: {} downstream task(s) consumed this submission and were affected — {summary}",
+                            touched.len()
+                        ),
+                    );
+                    if let Err(e) = self.append_activity(id, note) {
+                        tracing::warn!(task = %id, error = %e, "ADR-125 cascade summary failed");
+                    }
+                }
+                Ok(_) => {}
+                Err(e) => {
+                    tracing::warn!(task = %id, error = %e, "ADR-125 rejection cascade failed");
+                }
+            }
+        }
         Ok(task)
     }
-
     // ── Activity ────────────────────────────────────────────────────
 
     async fn list_activity(&self, task_id: &TaskId) -> Result<Vec<TaskActivity>> {
@@ -1027,11 +1123,8 @@ impl PmStore for SqlitePmStore {
         // 不是"作者管这条边叫什么"。按标签过滤正是 `relates` 边能拦住却不拦
         // 的原因（见 `dispatch_blocked`）。
         for dep in &task.depends_on {
-            let satisfied = matches!(
-                self.load_task(&dep.task_id)?.map(|t| t.status),
-                Some(TaskStatus::Done) | Some(TaskStatus::Cancelled)
-            );
-            if !satisfied {
+            let upstream = self.load_task(&dep.task_id)?;
+            if !dependency_satisfied(upstream.as_ref(), dep.unblocks_on) {
                 blocked.push(dep.task_id.clone());
             }
         }
@@ -1198,6 +1291,173 @@ impl PmStore for SqlitePmStore {
             ..Default::default()
         })
         .await
+    }
+}
+
+/// ADR-125 D9/D10 — the two halves of "a basis can be withdrawn and restored".
+///
+/// Inherent rather than `PmStore` methods: they are internal consequences of a
+/// review or a submission on this backend, never entry points a caller invokes.
+/// Keeping them off the trait keeps the contract at "what the service offers".
+impl SqlitePmStore {
+    /// ADR-125 D9 — mark every consumer that was released by `root`'s
+    /// submission as built on a withdrawn basis, transitively.
+    ///
+    /// Only `unblocks_on == Submitted` edges are followed: an `approved` edge's
+    /// consumer was never released by the submission, so a rejection is just a
+    /// normal not-yet-satisfied upstream for it.
+    ///
+    /// Per-status action (D9): `submitted` consumers go back to `rejected`
+    /// (their output is built on something a human has just ruled out);
+    /// `in_progress` / `done` consumers are only *marked* — killing a running
+    /// session or reopening finished work is a human's call, not a side effect
+    /// of a click; `pending` consumers are untouched, the gate already holds
+    /// them.
+    async fn propagate_rejection(&self, root: &TaskId) -> Result<Vec<TaskId>> {
+        // One read, one reverse index. The first draft re-scanned the whole
+        // table for every node it visited — O(V·N) on a path a human drives, and
+        // the shape gets worse exactly where it matters (a long chain). The edge
+        // list does not change during the cascade, so it is indexed once:
+        // `upstream -> the edges that point at it`, which makes the walk
+        // O(N·E + visited·out-degree).
+        //
+        // The read itself is unavoidable: `depends_on` lives in the `props`
+        // JSON and has no projected column (ADR-117), so "who consumed me?" can
+        // only be answered by reading the rows. Acceptable because a rejection
+        // is human-paced, and stated here rather than hidden.
+        let all = self.find_tasks(&TaskFilter::default()).await?;
+        let mut consumers: HashMap<&TaskId, Vec<usize>> = HashMap::new();
+        for (idx, task) in all.iter().enumerate() {
+            for dep in &task.depends_on {
+                if dep.unblocks_on == DependencyGate::Submitted {
+                    consumers.entry(&dep.task_id).or_default().push(idx);
+                }
+            }
+        }
+        let mut seen: Vec<TaskId> = vec![root.clone()];
+        let mut work: Vec<TaskId> = vec![root.clone()];
+        let mut touched = Vec::new();
+        while let Some(upstream) = work.pop() {
+            for &idx in consumers.get(&upstream).map(Vec::as_slice).unwrap_or_default() {
+                let candidate = &all[idx];
+                if seen.contains(&candidate.id) {
+                    continue;
+                }
+                seen.push(candidate.id.clone());
+                // Re-marking under a different root is meaningful (the card
+                // consumed two upstreams, both now withdrawn); re-marking under
+                // the same one is not.
+                if candidate
+                    .basis_invalid
+                    .as_ref()
+                    .is_some_and(|b| &b.upstream == root)
+                {
+                    continue;
+                }
+                let mut task = candidate.clone();
+                let before = task.clone();
+                let now = Utc::now();
+                task.basis_invalid = Some(BasisInvalid {
+                    upstream: root.clone(),
+                    consumed_submitted_at: task
+                        .consumed_inputs
+                        .iter()
+                        .find(|s| s.task_id == upstream)
+                        .map(|s| s.submitted_at),
+                    at: now,
+                });
+                match cascade_action(task.status) {
+                    CascadeAction::Withdraw => {
+                        task.status = TaskStatus::Rejected;
+                        task.review_status = ReviewStatus::Rejected;
+                        task.clear_dispatch_generation();
+                        task.updated_at = now;
+                        let activity = TaskActivity::new(
+                            ActivityKind::Rejected,
+                            SYSTEM_ACTOR,
+                            format!(
+                                "upstream {root} was rejected; this submission was built on it and is withdrawn"
+                            ),
+                        );
+                        self.commit_task_activity(&task.id, &task, &before, activity)?;
+                        // Its own submission is withdrawn too, so its consumers
+                        // inherited a basis that no longer holds.
+                        work.push(task.id.clone());
+                    }
+                    CascadeAction::MarkOnly => {
+                        task.updated_at = now;
+                        let activity = TaskActivity::new(
+                            ActivityKind::Comment,
+                            SYSTEM_ACTOR,
+                            format!(
+                                "upstream {root} was rejected after this task consumed its submission; rework is likely"
+                            ),
+                        );
+                        self.commit_task_activity(&task.id, &task, &before, activity)?;
+                    }
+                    // `pending` needs nothing: it is still held by the gate, and
+                    // the mark would only repeat what the card already shows.
+                    CascadeAction::None => {}
+                }
+                touched.push(task.id);
+            }
+        }
+        Ok(touched)
+    }
+
+    /// ADR-125 D10 — the other half of D9: when an upstream submits again, the
+    /// consumers it invalidated go back into the queue by themselves, instead of
+    /// waiting for a human to notice a card that reads "withdrawn".
+    ///
+    /// Only cards *marked by this upstream* are rearmed, and only from
+    /// `rejected`: a card a human rejected on its own merits carries no mark and
+    /// stays rejected. Idempotent — an unmarked `rejected` card is never touched.
+    async fn rearm_invalidated_consumers(&self, upstream: &TaskId) -> Result<Vec<TaskId>> {
+        // Narrowed to `rejected` rows on the *projected* column before any JSON
+        // is parsed: this runs on every submit — the hottest path in the
+        // service — and the only thing it can possibly rearm is a card the
+        // cascade withdrew. A full-table read here would tax every agent
+        // deliverable for a case that is usually empty.
+        let all = self
+            .find_tasks(&TaskFilter {
+                status: Some(TaskStatus::Rejected),
+                ..Default::default()
+            })
+            .await?;
+        let mut rearmed = Vec::new();
+        for candidate in &all {
+            if candidate.status != TaskStatus::Rejected {
+                continue;
+            }
+            if !candidate
+                .basis_invalid
+                .as_ref()
+                .is_some_and(|b| &b.upstream == upstream)
+            {
+                continue;
+            }
+            if !candidate.depends_on.iter().any(|d| {
+                &d.task_id == upstream && d.unblocks_on == DependencyGate::Submitted
+            }) {
+                continue;
+            }
+            let mut task = candidate.clone();
+            let before = task.clone();
+            let now = Utc::now();
+            task.status = TaskStatus::Pending;
+            task.review_status = ReviewStatus::NotRequired;
+            task.basis_invalid = None;
+            task.clear_dispatch_generation();
+            task.updated_at = now;
+            let activity = TaskActivity::new(
+                ActivityKind::Comment,
+                SYSTEM_ACTOR,
+                format!("upstream {upstream} submitted again; this task is back in the queue"),
+            );
+            self.commit_task_activity(&task.id, &task, &before, activity)?;
+            rearmed.push(task.id);
+        }
+        Ok(rearmed)
     }
 }
 
@@ -1553,8 +1813,11 @@ mod tests {
         assert_eq!(err.error_code(), "project_not_found");
     }
 
+    /// ADR-125 D5/D6: an Agent-created task is dispatchable the moment it
+    /// exists (no creation approval), and `retry_dispatch` is the *only*
+    /// re-arm — re-approving a `pending` task is no longer a legal review.
     #[tokio::test]
-    async fn an_abandoned_dispatch_is_rearmed_by_retry_or_a_repeat_approval() {
+    async fn an_agent_created_task_dispatches_at_once_and_retry_rearms_it() {
         let tmp = tempfile::tempdir().unwrap();
         let db = new_store(tmp.path());
         let project = db
@@ -1581,10 +1844,8 @@ mod tests {
             .unwrap();
         assert_eq!(task.created_by, "agent-1");
 
-        // A creation review keeps it out of the candidate set until a human
-        // approves; the approval is the first moment it can be dispatched.
-        assert!(db.dispatch_due_ids(Utc::now(), 10).is_empty());
-        db.review_task(&task.id, true, "human", None).await.unwrap();
+        // No human approval stands between creation and dispatch any more.
+        assert_eq!(task.review_status, ReviewStatus::NotRequired);
         assert_eq!(db.dispatch_due_ids(Utc::now(), 10), vec![task.id.clone()]);
 
         // Five failures abandon it — the scanner drops it entirely.
@@ -1595,33 +1856,15 @@ mod tests {
         }
         assert!(db.dispatch_due_ids(Utc::now(), 10).is_empty(), "abandoned");
 
-        // Recovery 1: approving again re-arms it (the human's obvious action,
-        // and it used to be a silent no-op because the status never changed).
-        db.review_task(&task.id, true, "human", None).await.unwrap();
-        assert_eq!(db.dispatch_due_ids(Utc::now(), 10), vec![task.id.clone()]);
-        let fresh = db.get_task(&task.id).await.unwrap().unwrap();
-        assert_eq!(fresh.dispatch_attempts, 0);
-        assert!(fresh.dispatch_error.is_none());
-        assert!(fresh.dispatch_message_id.is_none(), "a new generation gets a new identity");
-        assert!(fresh.dispatched_at.is_none());
-
-        // Recovery 2: the explicit retry entry, without touching the status.
-        for _ in 0..crate::dispatch::MAX_DISPATCH_ATTEMPTS {
-            db.record_dispatch_failure(&task.id, "still broken").await.unwrap();
-        }
-        assert!(db.dispatch_due_ids(Utc::now(), 10).is_empty());
+        // The explicit retry entry re-arms it, without touching the status.
         let retried = db.retry_dispatch(&task.id, "human").await.unwrap();
         assert_eq!(retried.dispatch_attempts, 0);
         assert!(retried.dispatch_error.is_none());
         assert_eq!(retried.status, TaskStatus::Pending);
         assert_eq!(db.dispatch_due_ids(Utc::now(), 10), vec![task.id.clone()]);
 
-        // A delivered task keeps its generation: approving it again must not
-        // send a second dispatch row for work already handed over.
+        // A delivered task leaves the candidate set and keeps its generation.
         db.mark_dispatched(&task.id).await.unwrap();
-        db.review_task(&task.id, true, "human", None).await.unwrap();
-        let delivered = db.get_task(&task.id).await.unwrap().unwrap();
-        assert!(delivered.dispatched_at.is_some(), "repeat approval is not a re-dispatch");
         assert!(db.dispatch_due_ids(Utc::now(), 10).is_empty());
 
         // Only a task the scanner still owns has a dispatch to re-arm: a
@@ -1664,8 +1907,10 @@ mod tests {
         input.depends_on = vec![crate::types::Dependency {
             task_id: blocker.id.clone(),
             kind: DependencyKind::Blocks,
+            unblocks_on: DependencyGate::Submitted,
         }];
-        db.create_task_as(&project.id, input, "human", MemberKind::User)
+        let dependent = db
+            .create_task_as(&project.id, input, "human", MemberKind::User)
             .await
             .unwrap();
 
@@ -1673,11 +1918,17 @@ mod tests {
         // `dispatch_due_ids` and hung here; it now returns an empty tick.
         let due = db.dispatch_due_ids(Utc::now(), 10);
         assert!(due.is_empty());
-        db.review_task(&blocker.id, true, "human", None)
+        // The blocker is an unassigned human task, so only its *submission*
+        // can release the consumer (ADR-125 D2's default gate).
+        db.claim_task(&blocker.id, "human").await.unwrap();
+        db.submit_task(&blocker.id, "done", vec![], vec![], "human")
             .await
             .unwrap();
-        // Still blocked: the prerequisite is Done only after a submit+approve.
-        assert!(db.dispatch_due_ids(Utc::now(), 10).is_empty());
+        assert_eq!(
+            db.dispatch_due_ids(Utc::now(), 10),
+            vec![dependent.id.clone()],
+            "a submitted prerequisite releases the consumer"
+        );
     }
 
     // ── 依赖契约：`depends_on` 只有一种语义（阻塞）────────────────────
@@ -1708,6 +1959,7 @@ mod tests {
         Dependency {
             task_id: task.id.clone(),
             kind,
+            unblocks_on: DependencyGate::Submitted,
         }
     }
 
@@ -1766,6 +2018,53 @@ mod tests {
 
     /// 旧实现只拦"依赖自己"这一条（最短的环）。A→B→C→A 三条边过去能写进去，
     /// 结果是三张卡互相拦死、谁都派不出去，而服务端认为校验通过。
+    /// ADR-125 D7：`checkpoint` / `bug` 存在的意义就是"人类必须看一眼"，
+    /// 所以没有一条边可以在它**只是提交**的时候解锁下游。这不是建议，是写入
+    /// 侧的 400 —— 让调用方自己选 `approved` 才是把闸门交回去。
+    #[tokio::test]
+    async fn a_checkpoint_upstream_cannot_be_released_on_submission() {
+        let tmp = tempfile::tempdir().unwrap();
+        let db = new_store(tmp.path());
+        let pid = project_with_members(&db, "checkpoint gate").await;
+        let mut checkpoint = task_input("human checkpoint", None);
+        checkpoint.task_type = TaskType::Checkpoint;
+        let checkpoint = db.create_task(&pid, checkpoint, "human").await.unwrap();
+        let plain = db
+            .create_task(&pid, task_input("plain", None), "human")
+            .await
+            .unwrap();
+
+        let mut strict = task_input("waits for the human", None);
+        strict.depends_on = vec![Dependency {
+            task_id: checkpoint.id.clone(),
+            kind: DependencyKind::Blocks,
+            unblocks_on: DependencyGate::Submitted,
+        }];
+        let err = db
+            .create_task(&pid, strict, "human")
+            .await
+            .unwrap_err();
+        assert_eq!(err.error_code(), "dependency_gate_not_allowed");
+
+        // 同一形状指向普通任务 → 允许（D2 的缺省闸门）。
+        let mut soft = task_input("starts on submission", None);
+        soft.depends_on = vec![Dependency {
+            task_id: plain.id.clone(),
+            kind: DependencyKind::Blocks,
+            unblocks_on: DependencyGate::Submitted,
+        }];
+        db.create_task(&pid, soft, "human").await.unwrap();
+
+        // 显式 `approved` → 允许，闸门交给人类。
+        let mut explicit = task_input("waits for acceptance", None);
+        explicit.depends_on = vec![Dependency {
+            task_id: checkpoint.id.clone(),
+            kind: DependencyKind::Blocks,
+            unblocks_on: DependencyGate::Approved,
+        }];
+        db.create_task(&pid, explicit, "human").await.unwrap();
+    }
+
     #[tokio::test]
     async fn a_transitive_dependency_cycle_is_refused() {
         let tmp = tempfile::tempdir().unwrap();
@@ -1820,6 +2119,7 @@ mod tests {
         input.depends_on = vec![Dependency {
             task_id: ghost,
             kind: DependencyKind::Blocks,
+            unblocks_on: DependencyGate::Submitted,
         }];
         let err = db
             .create_task_as(&pid, input, "human", MemberKind::User)
@@ -1859,6 +2159,7 @@ mod tests {
         legacy.depends_on = vec![Dependency {
             task_id: blocker.id.clone(),
             kind: DependencyKind::Relates,
+            unblocks_on: DependencyGate::Submitted,
         }];
         db.save_task(&legacy).unwrap();
 
@@ -1901,6 +2202,7 @@ mod tests {
         legacy.depends_on = vec![Dependency {
             task_id: blocker.id.clone(),
             kind: DependencyKind::Duplicates,
+            unblocks_on: DependencyGate::Submitted,
         }];
         db.save_task(&legacy).unwrap();
 
@@ -1915,6 +2217,7 @@ mod tests {
         dirty_again.depends_on = vec![Dependency {
             task_id: blocker.id.clone(),
             kind: DependencyKind::Relates,
+            unblocks_on: DependencyGate::Submitted,
         }];
         db.save_task(&dirty_again).unwrap();
         assert_eq!(db.migrate_dependency_kinds().await.unwrap(), 0);
@@ -2026,5 +2329,251 @@ mod tests {
             .await
             .unwrap_err();
         assert_eq!(err.error_code(), "text_too_long");
+    }
+
+    // ── ADR-125: the submission, not the acceptance, releases the chain ──
+
+    #[tokio::test]
+    async fn a_submitted_upstream_releases_the_chain_without_acceptance() {
+        let tmp = tempfile::tempdir().unwrap();
+        let db = new_store(tmp.path());
+        let pid = project_with_members(&db, "chain").await;
+        let up = db
+            .create_task(&pid, task_input("upstream", None), "human")
+            .await
+            .unwrap();
+        let mut input = task_input("downstream", None);
+        input.assignee = Some("agent-1".into());
+        input.depends_on = vec![dep(&up, DependencyKind::Blocks)];
+        let down = db
+            .create_task_as(&pid, input, "human", MemberKind::User)
+            .await
+            .unwrap();
+
+        // 未提交 → 拦。
+        assert_eq!(
+            db.claim_task(&down.id, "agent-1")
+                .await
+                .unwrap_err()
+                .error_code(),
+            "dependency_not_satisfied"
+        );
+        db.claim_task(&up.id, "agent-1").await.unwrap();
+        db.submit_task(&up.id, "v1", vec![], vec![], "agent-1")
+            .await
+            .unwrap();
+
+        // 提交但**未验收** → 放行。这就是 ADR-125 唯一要买到的东西。
+        //
+        // ADR-125 §7「派发腿」：同一次判据改动必须同时打开 claim 与**派发扫描**。
+        // 只验 claim 会漏掉 `dispatch_blocked` 那份重复实现 —— 那正是这条 ADR 的
+        // 头号陷阱（依赖进得去、闸门放行、扫描器却永远不派）。
+        assert!(
+            db.dispatch_due_ids(Utc::now(), 10).contains(&down.id),
+            "the dispatch scanner must see the released consumer in the same tick"
+        );
+        let claimed = db.claim_task(&down.id, "agent-1").await.unwrap();
+        assert_eq!(claimed.status, TaskStatus::InProgress);
+        assert_eq!(
+            claimed.consumed_inputs.first().map(|s| s.task_id.clone()),
+            Some(up.id.clone()),
+            "D8: the consumer records which submission version it started from"
+        );
+        // 上游仍停在 submitted 等人类 —— 下游的执行没有替它做决定。
+        let upstream = db.get_task(&up.id).await.unwrap().unwrap();
+        assert_eq!(upstream.status, TaskStatus::Submitted);
+        assert_eq!(upstream.review_status, ReviewStatus::Pending);
+
+        // `approved` 边是显式收紧：同样的上游提交，这条边仍然拦。
+        let strict = db
+            .create_task_as(
+                &pid,
+                CreateTask {
+                    assignee: Some("agent-1".into()),
+                    depends_on: vec![Dependency {
+                        task_id: up.id.clone(),
+                        kind: DependencyKind::Blocks,
+                        unblocks_on: DependencyGate::Approved,
+                    }],
+                    ..task_input("strict", None)
+                },
+                "human",
+                MemberKind::User,
+            )
+            .await
+            .unwrap();
+        assert_eq!(
+            db.claim_task(&strict.id, "agent-1")
+                .await
+                .unwrap_err()
+                .error_code(),
+            "dependency_not_satisfied"
+        );
+    }
+
+    #[tokio::test]
+    async fn rejecting_an_upstream_withdraws_what_it_released_and_rearm_restores_it() {
+        let tmp = tempfile::tempdir().unwrap();
+        let db = new_store(tmp.path());
+        let pid = project_with_members(&db, "cascade").await;
+        let up = db
+            .create_task(&pid, task_input("upstream", None), "human")
+            .await
+            .unwrap();
+        let mut input = task_input("downstream", None);
+        input.assignee = Some("agent-1".into());
+        input.depends_on = vec![dep(&up, DependencyKind::Blocks)];
+        let down = db
+            .create_task_as(&pid, input, "human", MemberKind::User)
+            .await
+            .unwrap();
+
+        db.claim_task(&up.id, "agent-1").await.unwrap();
+        db.submit_task(&up.id, "v1", vec![], vec![], "agent-1")
+            .await
+            .unwrap();
+        db.claim_task(&down.id, "agent-1").await.unwrap();
+        db.submit_task(&down.id, "built on v1", vec![], vec![], "agent-1")
+            .await
+            .unwrap();
+
+        // D9: 人类驳回上游 → 下游那份"建在 v1 上"的提交自动退回 rejected。
+        db.review_task(&up.id, false, "human", Some("v1 is wrong"))
+            .await
+            .unwrap();
+        let withdrawn = db.get_task(&down.id).await.unwrap().unwrap();
+        assert_eq!(withdrawn.status, TaskStatus::Rejected);
+        assert_eq!(withdrawn.review_status, ReviewStatus::Rejected);
+        let mark = withdrawn
+            .basis_invalid
+            .as_ref()
+            .expect("basis must be marked");
+        assert_eq!(mark.upstream, up.id);
+        assert!(mark.consumed_submitted_at.is_some(), "D8 evidence is kept");
+        // D12：影响面写在人刚点过的那张卡上，下一个人不必逐张点开。
+        let root_activity = db.list_activity(&up.id).await.unwrap();
+        assert!(
+            root_activity
+                .iter()
+                .any(|a| a.text.contains("downstream task(s) consumed this submission")),
+            "the blast radius must be visible on the rejected card: {root_activity:?}"
+        );
+
+        // D10: 上游重新提交 → 下游自己回到队列，不需要人类去点它。
+        db.claim_task(&up.id, "agent-1").await.unwrap();
+        db.submit_task(&up.id, "v2", vec![], vec![], "agent-1")
+            .await
+            .unwrap();
+        let rearmed = db.get_task(&down.id).await.unwrap().unwrap();
+        assert_eq!(rearmed.status, TaskStatus::Pending);
+        assert!(rearmed.basis_invalid.is_none());
+        assert_eq!(rearmed.review_status, ReviewStatus::NotRequired);
+    }
+
+    #[tokio::test]
+    async fn a_rejection_marks_a_running_consumer_but_never_interrupts_it() {
+        let tmp = tempfile::tempdir().unwrap();
+        let db = new_store(tmp.path());
+        let pid = project_with_members(&db, "no interrupt").await;
+        let up = db
+            .create_task(&pid, task_input("upstream", None), "human")
+            .await
+            .unwrap();
+        let mut input = task_input("downstream", None);
+        input.assignee = Some("agent-1".into());
+        input.depends_on = vec![dep(&up, DependencyKind::Blocks)];
+        let down = db
+            .create_task_as(&pid, input, "human", MemberKind::User)
+            .await
+            .unwrap();
+        db.claim_task(&up.id, "agent-1").await.unwrap();
+        db.submit_task(&up.id, "v1", vec![], vec![], "agent-1")
+            .await
+            .unwrap();
+        db.claim_task(&down.id, "agent-1").await.unwrap();
+
+        db.review_task(&up.id, false, "human", Some("no"))
+            .await
+            .unwrap();
+        let running = db.get_task(&down.id).await.unwrap().unwrap();
+        // D9: 只标记，不改状态 —— 打断正在跑的会话是人的决定，不是一次点击的副作用。
+        assert_eq!(running.status, TaskStatus::InProgress);
+        assert!(running.basis_invalid.is_some());
+        let activity = db.list_activity(&down.id).await.unwrap();
+        assert!(
+            activity.iter().any(|a| a.text.contains("was rejected after")),
+            "the mark must be visible in the activity stream: {activity:?}"
+        );
+    }
+
+    #[tokio::test]
+    async fn agent_creation_quota_stops_a_runaway_loop_but_never_a_human() {
+        let tmp = tempfile::tempdir().unwrap();
+        let db = SqlitePmStore::open(PmConfig {
+            data_dir: tmp.path().to_path_buf(),
+            max_agent_tasks_per_day: 2,
+            ..Default::default()
+        })
+        .unwrap();
+        let project = db
+            .create_project_as(
+                CreateProject {
+                    title: "quota".into(),
+                    description: String::new(),
+                    metadata: Default::default(),
+                },
+                "human",
+                MemberKind::User,
+            )
+            .await
+            .unwrap();
+        let pid = project.id;
+        db.add_project_member(&pid, "agent-1", MemberKind::Agent)
+            .await
+            .unwrap();
+        for title in ["a", "b"] {
+            db.create_task_as(&pid, task_input(title, None), "agent-1", MemberKind::Agent)
+                .await
+                .unwrap();
+        }
+        let err = db
+            .create_task_as(&pid, task_input("c", None), "agent-1", MemberKind::Agent)
+            .await
+            .unwrap_err();
+        assert_eq!(err.error_code(), "task_quota_exceeded");
+        // 人不受配额约束：它是给 7x24 循环设的天花板，不是给人的锁。
+        db.create_task_as(&pid, task_input("d", None), "human", MemberKind::User)
+            .await
+            .unwrap();
+    }
+
+    #[tokio::test]
+    async fn legacy_creation_review_status_is_realigned_to_submissions() {
+        let tmp = tempfile::tempdir().unwrap();
+        let db = new_store(tmp.path());
+        let pid = project_with_members(&db, "legacy review").await;
+        let task = db
+            .create_task(&pid, task_input("legacy", None), "human")
+            .await
+            .unwrap();
+        // 存量形状：创建审批时代留下的 `pending`，且不在 submitted。
+        let mut legacy = task.clone();
+        legacy.review_status = ReviewStatus::Pending;
+        let id = legacy.id.clone();
+        db.with_conn(|conn| {
+            conn.execute(
+                "UPDATE tasks SET review_status = 'pending', props = ?2 WHERE id = ?1",
+                rusqlite::params![id.as_str(), serde_json::to_string(&legacy)?],
+            )
+            .map_err(db_err)?;
+            Ok(())
+        })
+        .unwrap();
+
+        assert_eq!(db.migrate_submission_only_review_status().await.unwrap(), 1);
+        let fixed = db.get_task(&task.id).await.unwrap().unwrap();
+        assert_eq!(fixed.review_status, ReviewStatus::NotRequired);
+        // 幂等：第二次无事可做。
+        assert_eq!(db.migrate_submission_only_review_status().await.unwrap(), 0);
     }
 }

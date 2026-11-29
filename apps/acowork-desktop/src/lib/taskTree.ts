@@ -20,7 +20,7 @@
  * 语义，存量 `relates` / `duplicates` 由迁移改写成 `blocks`），客户端多算一类
  * 边只是更保守，不会放进来一个服务端会拒的候选。
  */
-import type { PmTaskResponse, TaskStatus } from "./pm-types";
+import type { PmDependencyGate, PmTaskResponse, TaskStatus } from "./pm-types";
 
 export interface TaskTreeIndex {
   byId: Map<string, PmTaskResponse>;
@@ -116,15 +116,59 @@ export function ancestorIds(tree: TaskTreeIndex, id: string): string[] {
 }
 
 /**
- * 依赖是否已满足 —— 与服务端 `dispatch_blocked`（`store/sqlite/mod.rs`）**同一条
- * 规则**：只有 `done` / `cancelled` 算满足，`submitted`（等人类验收）仍然挡路。
+ * 依赖是否已放行 —— 与服务端 `store::rules::dependency_satisfied` **同一条规则**
+ * （ADR-125）：`done` / `cancelled` 对任何闸门都算放行；`submitted` 只在
+ * `submitted` 闸门下算放行（缺省闸门），`approved` 闸门仍要等人类验收。
  *
- * 只有一种语义（阻塞），所以没有 `kind` 参数：`blocks` / `relates` 不再是选择，
- * `kind` 只是历史字段（存量 `relates` 由服务端一次性迁移改写为 `blocks`）。
- * 前端若开始按 `kind` 分支，就等于把这个漏洞重新装回来。
+ * 没有 `kind` 参数：`blocks` / `relates` 不再是选择，`kind` 只是历史字段（存量
+ * `relates` 由服务端一次性迁移改写为 `blocks`）。前端若开始按 `kind` 分支，就
+ * 等于把那个漏洞重新装回来。缺 `gate` 读作缺省闸门，与服务端的 serde 缺省一致。
  */
-export function dependencySatisfied(status: TaskStatus | undefined): boolean {
-  return status === "done" || status === "cancelled";
+export function dependencySatisfied(
+  status: TaskStatus | undefined,
+  gate: PmDependencyGate = "submitted",
+): boolean {
+  if (status === "done" || status === "cancelled") return true;
+  return status === "submitted" && gate === "submitted";
+}
+
+/**
+ * 驳回 `upstreamId` 会牵连哪些下游（ADR-125 D9 的**预览**版，纯函数）。
+ *
+ * 只算 `submitted` 闸门的边：`approved` 边的下游还没开工，不基于这份产出。
+ * 状态只取 `submitted` / `in_progress` / `done` —— 与服务端的四档处理同一张
+ * 表，`pending` 的下游不受影响（它本来就被闸门拦着）。
+ *
+ * 存在理由：驳回是一个会**连带撤掉别人产出**的动作，人点之前必须看得见这个
+ * 数字；点完再从活动流里发现就晚了。
+ */
+export function rejectionBlastRadius(
+  tasks: PmTaskResponse[],
+  upstreamId: string,
+): string[] {
+  const affected = new Set<string>();
+  const queue = [upstreamId];
+  const seen = new Set([upstreamId]);
+  while (queue.length > 0) {
+    const current = queue.shift() as string;
+    for (const task of tasks) {
+      if (seen.has(task.id)) continue;
+      const edge = task.depends_on.find(
+        (d) => d.task_id === current && (d.unblocks_on ?? "submitted") === "submitted",
+      );
+      if (!edge) continue;
+      seen.add(task.id);
+      if (
+        task.status === "submitted" ||
+        task.status === "in_progress" ||
+        task.status === "done"
+      ) {
+        affected.add(task.id);
+        queue.push(task.id);
+      }
+    }
+  }
+  return [...affected];
 }
 
 /** 已选项 + 它们各自的祖先 —— 选择面板打开时应当展开的节点集合。 */

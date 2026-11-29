@@ -7,7 +7,7 @@ use std::path::{Component, Path};
 
 use crate::error::{PmError, Result};
 use crate::types::{
-    Dependency, DependencyKind, Priority, ReviewStatus, Task, TaskActivity, TaskId, TaskStatus,
+    Dependency, DependencyGate, DependencyKind, Priority, Task, TaskActivity, TaskId, TaskStatus,
 };
 
 /// 校验 ID 格式：`{prefix}{suffix}`，suffix 字符集 `[a-zA-Z0-9-]`，长度 3-64。
@@ -71,15 +71,75 @@ pub fn validate_transition(from: TaskStatus, to: TaskStatus, task_id: &TaskId) -
     })
 }
 
-/// **创建审批闸门**：Agent 创建的任务（`review_status=pending`）未经人类
-/// 批准前，不得进入 `in_progress`。挂在所有进入该状态的写路径上。
-pub fn ensure_creation_approved(task: &Task) -> Result<()> {
-    if task.review_status == ReviewStatus::Pending && task.status == TaskStatus::Pending {
-        return Err(PmError::ReviewNotApproved {
-            task_id: task.id.to_string(),
-        });
+/// **The** dependency-release predicate (ADR-125 D3).
+///
+/// One definition, three consumers — `claim_task`, `compute_blocked_by` (which
+/// also feeds `is_blocked` / `only_blocked`) and `dispatch_blocked` (the
+/// scanner). A second copy of the status literals is a regression: the copies
+/// this replaced drifted out of sight of each other, and a gate only the claim
+/// path honours looks unblocked while nobody wakes the consumer.
+///
+/// `None` = the upstream is gone. **Blocked** (fail-closed), which is what both
+/// copies did before they were merged and what `a_dependency_on_a_missing_task_
+/// is_refused` documents: a gate that silently opens when its evidence vanishes
+/// is how "the prerequisite was deleted" turns into work built on nothing.
+/// Known residual, unchanged here: `delete_task` does not clean inbound edges,
+/// so deleting a prerequisite does brick its consumers (ADR-125 §4.5).
+pub fn dependency_satisfied(upstream: Option<&Task>, gate: DependencyGate) -> bool {
+    let Some(upstream) = upstream else {
+        return false;
+    };
+    match upstream.status {
+        TaskStatus::Done | TaskStatus::Cancelled => true,
+        // The artifact exists; the human's acceptance happens in parallel.
+        TaskStatus::Submitted => gate == DependencyGate::Submitted,
+        TaskStatus::Pending | TaskStatus::InProgress | TaskStatus::Rejected => false,
     }
-    Ok(())
+}
+
+/// ADR-125 D7: an edge MUST NOT release a consumer on the raw submission of an
+/// upstream whose type exists *because* a human has to look at it.
+///
+/// The pure half of the rule; the IO half (reading the upstream) belongs to
+/// `store::sqlite::validate_dependency_graph`, the same split
+/// [`normalize_dependencies`] already has.
+pub fn edge_gate_allowed(upstream: &Task, gate: DependencyGate) -> Result<()> {
+    if gate == DependencyGate::Approved || !upstream.task_type.requires_review() {
+        return Ok(());
+    }
+    Err(PmError::DependencyGateNotAllowed {
+        upstream: upstream.id.to_string(),
+        task_type: upstream.task_type.wire_name().to_string(),
+    })
+}
+
+/// ADR-125 D9: what a rejection does to a consumer that was released by the
+/// rejected submission. **Policy, not IO** — this is the four-bucket table, and
+/// it lives here so it can be read and tested without a database.
+///
+/// Why each bucket is what it is:
+/// - [`CascadeAction::Withdraw`] — a `submitted` consumer's output was built on
+///   something a human has just ruled out; leaving it in the acceptance queue
+///   would ask the same human to accept work on a basis they rejected.
+/// - [`CascadeAction::MarkOnly`] — `in_progress` / `done`. Killing a running
+///   session or reopening finished work is a human decision, not a side effect
+///   of clicking reject on a different card.
+/// - [`CascadeAction::None`] — `pending` is still held by the gate and
+///   `rejected` / `cancelled` are already terminal; marking them would only
+///   repeat what the dependency list shows.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CascadeAction {
+    Withdraw,
+    MarkOnly,
+    None,
+}
+
+pub fn cascade_action(status: TaskStatus) -> CascadeAction {
+    match status {
+        TaskStatus::Submitted => CascadeAction::Withdraw,
+        TaskStatus::InProgress | TaskStatus::Done => CascadeAction::MarkOnly,
+        TaskStatus::Pending | TaskStatus::Rejected | TaskStatus::Cancelled => CascadeAction::None,
+    }
 }
 
 /// 文本字段上限，按 **字符**（码点）计，与 MCP schema 的 `maxLength` 同义
@@ -185,6 +245,7 @@ mod tests {
             vec![Dependency {
                 task_id: parse_task_id("t-a").unwrap(),
                 kind: DependencyKind::Blocks,
+                unblocks_on: DependencyGate::Submitted,
             }],
         )
         .unwrap();
@@ -196,6 +257,7 @@ mod tests {
                 vec![Dependency {
                     task_id: parse_task_id("t-a").unwrap(),
                     kind,
+                    unblocks_on: DependencyGate::Submitted,
                 }],
             )
             .unwrap_err();
@@ -215,6 +277,7 @@ mod tests {
                 vec![Dependency {
                     task_id: me.clone(),
                     kind: DependencyKind::Blocks,
+                    unblocks_on: DependencyGate::Submitted,
                 }]
             ),
             Err(PmError::DependencyCycle(_))
@@ -227,15 +290,30 @@ mod tests {
                 Dependency {
                     task_id: a.clone(),
                     kind: DependencyKind::Blocks,
+                    unblocks_on: DependencyGate::Submitted,
                 },
                 Dependency {
                     task_id: a.clone(),
                     kind: DependencyKind::Blocks,
+                    unblocks_on: DependencyGate::Submitted,
                 },
             ],
         )
         .unwrap();
         assert_eq!(deduped.len(), 1, "the same edge twice is still one edge");
+    }
+
+    /// ADR-125 D9 的四档表：这是**策略**，所以它在没有数据库的地方也能被钉住。
+    /// 之前它写在 `store/sqlite` 的 match 里，只能靠"真的驳回一次"来验证 ——
+    /// 一条策略的边界要靠 IO 才看得见，就是分层没站对。
+    #[test]
+    fn cascade_action_is_the_four_bucket_table() {
+        assert_eq!(cascade_action(TaskStatus::Submitted), CascadeAction::Withdraw);
+        assert_eq!(cascade_action(TaskStatus::InProgress), CascadeAction::MarkOnly);
+        assert_eq!(cascade_action(TaskStatus::Done), CascadeAction::MarkOnly);
+        assert_eq!(cascade_action(TaskStatus::Pending), CascadeAction::None);
+        assert_eq!(cascade_action(TaskStatus::Rejected), CascadeAction::None);
+        assert_eq!(cascade_action(TaskStatus::Cancelled), CascadeAction::None);
     }
 
     #[test]

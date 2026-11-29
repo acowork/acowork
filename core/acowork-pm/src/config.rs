@@ -65,6 +65,14 @@ pub struct PmConfig {
     #[serde(default = "default_max_attachments_per_task")]
     pub max_attachments_per_task: usize,
 
+    /// 每个项目每 24 小时允许 **Agent** 创建的任务数上限。
+    ///
+    /// 默认 `200`。ADR-125 D11：创建审批闸门取消后（D5），"开工前人类看一
+    /// 眼"这道刹车换成了建任务配额 —— 失控的 Agent 循环最直接的症状就是疯
+    /// 狂建卡。人类创建的任务不计数，配额不拦人。`0` = 关闭配额检查。
+    #[serde(default = "default_max_agent_tasks_per_day")]
+    pub max_agent_tasks_per_day: usize,
+
     /// 启用图片附件缩略图生成（需 `image-thumb` feature）。
     ///
     /// 默认 `true`。关闭可加速上传但前端预览需直接拉原图。
@@ -144,6 +152,10 @@ fn default_max_attachments_per_task() -> usize {
     20
 }
 
+fn default_max_agent_tasks_per_day() -> usize {
+    200
+}
+
 fn default_thumbnail_max_edge() -> u32 {
     256
 }
@@ -158,6 +170,7 @@ impl Default for PmConfig {
             max_task_depth: default_max_task_depth(),
             max_attachment_size: default_max_attachment_size(),
             max_attachments_per_task: default_max_attachments_per_task(),
+            max_agent_tasks_per_day: default_max_agent_tasks_per_day(),
             generate_thumbnails: default_true(),
             thumbnail_max_edge: default_thumbnail_max_edge(),
             auto_inject_mcp: default_true(),

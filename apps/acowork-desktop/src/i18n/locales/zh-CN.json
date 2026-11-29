@@ -2470,8 +2470,12 @@
       "change": "更换",
       "addDependency": "添加依赖",
       "dependencyCycle": "它依赖此任务",
-      "dependencySatisfied": "依赖已完成",
-      "dependencyUnsatisfied": "依赖未完成，派发被拦",
+      "dependencySatisfied": "依赖已放行",
+      "dependencyUnsatisfied": "依赖未放行，派发被拦",
+      "dependencyGateSubmitted": "提交即放行（默认）：上游交了活就开工，人类之后验收，打回再重做",
+      "dependencyGateApproved": "等人类验收后才开工",
+      "dependencyGateSubmittedShort": "提交即放行",
+      "dependencyGateApprovedShort": "等验收",
       "created": "创建于",
       "updated": "更新于",
       "status": "状态",
@@ -2537,6 +2541,7 @@
       "urgent": "紧急"
     },
     "review": {
+      "blastRadius": "驳回将连带撤回 {{count}} 个基于本次提交的下游任务（已提交的自动打回，进行/已完成只标记）",
       "createdByLabel": "创建者",
       "approve": "批准",
       "reject": "拒绝",

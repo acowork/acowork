@@ -61,6 +61,9 @@ describe("useTaskReviewBadge", () => {
   it("loads the session's list once, counts review items, and schedules nothing", () => {
     h.state.tasks = [
       { status: "submitted", review_status: "pending" },
+      // ADR-125 D5/D6：创建审批闸门取消后，`pending` 卡不再等人 —— 它们不进红点。
+      // 旧断言数的是 2（含这张 `pending + review_status=pending`），那个形状已经
+      // 不存在了；留着它会让红点永久显示一个点不到东西的数字。
       { status: "pending", review_status: "pending" },
       { status: "pending", review_status: "approved" },
     ];
@@ -68,7 +71,7 @@ describe("useTaskReviewBadge", () => {
 
     expect(h.state.loadTasks).toHaveBeenCalledTimes(1);
     expect(h.state.loadTasks).toHaveBeenCalledWith("p-1", { silent: true });
-    expect(result.current).toBe(2);
+    expect(result.current).toBe(1);
     // 没有 setInterval / 没有延迟定时器：红点不会自己转起来。
     expect(vi.getTimerCount()).toBe(0);
   });

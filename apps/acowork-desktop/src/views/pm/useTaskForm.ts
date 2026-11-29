@@ -27,7 +27,7 @@ import { usePmBoardStore } from "../../stores/pm/boardStore";
 import { usePmProjectStore } from "../../stores/pm/projectStore";
 import { useUserProfileStore } from "../../stores/userProfileStore";
 import { memberOptions, usePmDirectoryUsers, useSelfAccount } from "./pmMembers";
-import type { PmTaskResponse, Priority, TaskType } from "../../lib/pm-types";
+import type { PmDependencyGate, PmTaskResponse, Priority, TaskType } from "../../lib/pm-types";
 
 // ── Date fields ───────────────────────────────────────────────────────
 
@@ -70,7 +70,18 @@ export interface TaskFormValues {
   startAt: string;
   /** `""` = top level. */
   parentId: string;
-  dependsOn: string[];
+  /**
+   * 依赖边：id + 解锁条件（ADR-125）。**一个数组装两件事**是刻意的 ——
+   * 并行数组（ids + 另一份闸门表）会各自走样，而这正是"保存时把某个依赖
+   * 字段悄悄抹平"那类 bug 的温床。
+   */
+  dependsOn: TaskFormDependency[];
+}
+
+/** 表单里的一条依赖边。`gate` 缺省 = `submitted`（提交即解锁）。 */
+export interface TaskFormDependency {
+  id: string;
+  gate: PmDependencyGate;
 }
 
 export type TaskSaveOutcome =
@@ -98,6 +109,13 @@ export interface TaskForm {
   setStartAt: (v: string) => void;
   setParentId: (v: string) => void;
   toggleDependency: (id: string) => void;
+  /**
+   * Switch one edge's unlock condition (ADR-125): `submitted` = the upstream's
+   * submission releases this task (default), `approved` = wait for the human.
+   * A separate setter, not a flag on `toggleDependency`: adding an edge and
+   * changing what it waits for are two different intentions.
+   */
+  setDependencyGate: (id: string, gate: PmDependencyGate) => void;
   /** Assignee candidates = project members (server enforces the membership). */
   assigneeOptions: Array<{ value: string; label: string }>;
   /** False when the project has no members at all — the assignee row says why. */
@@ -142,9 +160,15 @@ export function useTaskForm({
       // 一致——不再是一片空白，让人以为"没排期 = 不会派发"。
       startAt: initial ? isoToLocalDateTime(initial.start_at) : nowDateTimeField(),
       parentId: initial?.parent_id ?? defaultParentId ?? "",
-      // 只留 id：`kind` 不是这一层的维度（依赖 = 阻塞），保存时统一写 `blocks`。
-      // 曾经的写法连 `kind` 一起丢、保存时补 `relates`，把服务端数据改坏了。
-      dependsOn: initial?.depends_on?.map((d) => d.task_id) ?? [],
+      // 只留 id + 闸门：`kind` 不是这一层的维度（依赖 = 阻塞），保存时统一写
+      // `blocks`。曾经的写法连 `kind` 一起丢、保存时补 `relates`，把服务端数据
+      // 改坏了；同一个坑对 `unblocks_on` 也成立，所以它必须原样读回来 —— 缺字段
+      // 读作 `submitted`，与服务端 serde 缺省一致。
+      dependsOn:
+        initial?.depends_on?.map((d) => ({
+          id: d.task_id,
+          gate: d.unblocks_on ?? "submitted",
+        })) ?? [],
     }),
     [initial, defaultParentId],
   );
@@ -226,7 +250,11 @@ export function useTaskForm({
       // 全量提交（不是只提交增删的边）是刻意的：语义单一之后全量写是幂等的，
       // 顺带把历史遗留的 `relates` 边修回 `blocks`（服务端也有一条一次性迁移
       // 做同一件事，两条路径指向同一个终态）。
-      const dependsOn = values.dependsOn.map((id) => ({ task_id: id, kind: "blocks" as const }));
+      const dependsOn = values.dependsOn.map((d) => ({
+        task_id: d.id,
+        kind: "blocks" as const,
+        unblocks_on: d.gate,
+      }));
       const dueIso = values.dueAt ? localDateTimeToIso(values.dueAt) : null;
       const startIso = values.startAt ? localDateTimeToIso(values.startAt) : null;
 
@@ -301,9 +329,16 @@ export function useTaskForm({
     toggleDependency: (id) =>
       setValues((prev) => ({
         ...prev,
-        dependsOn: prev.dependsOn.includes(id)
-          ? prev.dependsOn.filter((x) => x !== id)
-          : [...prev.dependsOn, id],
+        dependsOn: prev.dependsOn.some((d) => d.id === id)
+          ? prev.dependsOn.filter((d) => d.id !== id)
+          // 新边默认 `submitted`：ADR-125 的默认值是"提交即解锁"，收紧必须是
+          // 一次显式点击，而不是加一条依赖就自动等验收。
+          : [...prev.dependsOn, { id, gate: "submitted" as const }],
+      })),
+    setDependencyGate: (id, gate) =>
+      setValues((prev) => ({
+        ...prev,
+        dependsOn: prev.dependsOn.map((d) => (d.id === id ? { ...d, gate } : d)),
       })),
     assigneeOptions,
     hasMembers: (project?.members.length ?? 0) > 0,

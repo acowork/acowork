@@ -630,15 +630,6 @@ mod tests {
         (router, state.store)
     }
 
-    /// 人类批准一个 Agent 创建的任务（`review_status: pending → approved`）。
-    /// Agent 侧任何"建完就 claim / 改状态"的测试都必须先过这一关，否则撞审批闸门。
-    async fn approve_creation(store: &Arc<dyn PmStore>, tid: &str) {
-        store
-            .review_task(&TaskId(tid.to_string()), true, "human", None)
-            .await
-            .unwrap();
-    }
-
     /// 白名单 Agent 目录（测试桩）：仅当 agent_id 在白名单内才返回 true。
     /// 用于验证 `pm_create_task` 的 assignee 存在性校验（设计 §9.1）。
     struct WhitelistAgentDirectory {
@@ -746,7 +737,7 @@ mod tests {
     /// 人类批准前不可 claim）。
     #[tokio::test]
     async fn e2e_full_lifecycle_claim_submit_check() {
-        let (router, store) = test_router_and_store().await;
+        let (router, _store) = test_router_and_store().await;
         let agent = "agent-alpha";
 
         // 1. 创建项目
@@ -781,10 +772,12 @@ mod tests {
         let task = tool_text(&v);
         let tid = task["id"].as_str().unwrap().to_string();
         assert_eq!(task["status"], "pending");
-        assert_eq!(task["review_status"], "pending"); // agent 创建 → pending 待人类审核
+        // ADR-125 D5/D6: creation is not a human gate any more, and
+        // `review_status` only ever means "submitted, awaiting acceptance".
+        assert_eq!(task["review_status"], "not_required");
         assert_eq!(task["assignee"], agent);
 
-        // 3. 人类尚未批准 → claim 409 review_not_approved
+        // 3. No approval stands between creation and the claim any more.
         let v = call_tool(
             &router,
             Some(agent),
@@ -793,40 +786,11 @@ mod tests {
             json!({ "task_id": tid }),
         )
         .await;
-        let (code, prefix, msg) = assert_rpc_error(&v);
-        assert_eq!(prefix, "review_not_approved", "unapproved claim msg: {msg}");
-        assert_eq!(code, INTERNAL_ERROR, "unapproved claim code: {msg}");
+        assert!(v["error"].is_null(), "claim failed: {v}");
+        assert_eq!(tool_text(&v)["status"], "in_progress");
 
-        // 人类批准创建 → review_status=approved，status 仍为 pending
-        approve_creation(&store, &tid).await;
-        let v = call_tool(
-            &router,
-            Some(agent),
-            13,
-            "pm_get_task",
-            json!({ "task_id": tid }),
-        )
-        .await;
-        let chk = tool_text(&v);
-        // Approval is read from `review_status` — there is no separate flag.
-        assert_eq!(
-            chk["review_status"], "approved",
-            "approved after review: {chk}"
-        );
-        assert_eq!(
-            chk["status"], "pending",
-            "creation approval keeps status: {chk}"
-        );
-
-        // 4. claim（assignee 本人，批准后放行）
-        let v = call_tool(
-            &router,
-            Some(agent),
-            14,
-            "pm_claim_task",
-            json!({ "task_id": tid }),
-        )
-        .await;
+        // 4. claim（assignee 本人）already asserted above — the chain's next
+        // legal step is the submission.
         assert!(v["error"].is_null(), "claim failed: {v}");
         assert_eq!(tool_text(&v)["status"], "in_progress");
 
@@ -842,7 +806,8 @@ mod tests {
         assert!(v["error"].is_null(), "submit failed: {v}");
         assert_eq!(tool_text(&v)["status"], "submitted");
 
-        // 6. check（创建者可查；结果审核尚未发生，review_status 仍为已批准）
+        // 6. check：the submission is what puts a task in the acceptance
+        // backlog, so `review_status` flips to `pending` exactly here (D6).
         let v = call_tool(
             &router,
             Some(agent),
@@ -854,7 +819,7 @@ mod tests {
         assert!(v["error"].is_null(), "check failed: {v}");
         let chk = tool_text(&v);
         assert_eq!(chk["status"], "submitted");
-        assert_eq!(chk["review_status"], "approved");
+        assert_eq!(chk["review_status"], "pending");
     }
 
     /// 鉴权 403：非 assignee 调用 claim/submit/update 一律拒绝。
@@ -959,11 +924,12 @@ mod tests {
     }
 
     /// G1-b / A1 + A3: a project member may claim an unassigned task, and the
-    /// claim atomically writes `assignee = actor`; the approval gate still fires
-    /// first for an unapproved agent-created task (409, not a silent success).
+    /// claim atomically writes `assignee = actor`. ADR-125 D5 removed the
+    /// creation gate this test used to pin (409 `review_not_approved`), so the
+    /// claim now succeeds on the first attempt.
     #[tokio::test]
     async fn e2e_member_claims_unassigned_task() {
-        let (router, store) = test_router_and_store().await;
+        let (router, _store) = test_router_and_store().await;
         let owner = "agent-owner";
 
         let v = call_tool(
@@ -989,24 +955,7 @@ mod tests {
             "fresh task has no assignee: {v}"
         );
 
-        // A3: still awaiting human approval → the approval gate wins over the
-        // new self-claim path.
-        let v = call_tool(
-            &router,
-            Some(owner),
-            42,
-            "pm_claim_task",
-            json!({ "task_id": tid }),
-        )
-        .await;
-        let (_, prefix, _) = assert_rpc_error(&v);
-        assert_eq!(
-            prefix, "review_not_approved",
-            "unapproved member claim: {v}"
-        );
-
-        // A1: after approval, the member claims it and becomes the assignee.
-        approve_creation(&store, &tid).await;
+        // A1: the member claims it and becomes the assignee — no approval step.
         let v = call_tool(
             &router,
             Some(owner),
@@ -1035,7 +984,7 @@ mod tests {
     /// the task is left untouched.
     #[tokio::test]
     async fn e2e_non_member_cannot_claim_unassigned() {
-        let (router, store) = test_router_and_store().await;
+        let (router, _store) = test_router_and_store().await;
         let owner = "agent-owner";
         let stranger = "agent-stranger";
 
@@ -1058,7 +1007,6 @@ mod tests {
         .await;
         let tid = tool_text(&v)["id"].as_str().unwrap().to_string();
         // Approve so the ONLY thing that can reject the stranger is membership.
-        approve_creation(&store, &tid).await;
 
         let v = call_tool(
             &router,
@@ -1094,7 +1042,7 @@ mod tests {
     /// approved, unassigned task that is blocked by an open task.
     #[tokio::test]
     async fn e2e_claim_dependency_gate_preserved() {
-        let (router, store) = test_router_and_store().await;
+        let (router, _store) = test_router_and_store().await;
         let owner = "agent-owner";
 
         let v = call_tool(
@@ -1125,8 +1073,6 @@ mod tests {
         )
         .await;
         let blocked = tool_text(&v)["id"].as_str().unwrap().to_string();
-        approve_creation(&store, &blocker).await;
-        approve_creation(&store, &blocked).await;
 
         let v = call_tool(
             &router,
@@ -1174,7 +1120,6 @@ mod tests {
         )
         .await;
         let tid = tool_text(&v)["id"].as_str().unwrap().to_string();
-        approve_creation(&store, &tid).await;
 
         // owner is a member but not the assignee → still forbidden, "assigned to".
         let v = call_tool(
@@ -1587,7 +1532,6 @@ mod tests {
         assert!(v["error"].is_null(), "owner field update: {v}");
 
         // The assignee path is untouched: approved + claimed → status moves.
-        approve_creation(&store, &tid).await;
         call_tool(
             &router,
             Some(worker),
@@ -1761,7 +1705,7 @@ mod tests {
     /// e2e：pm_update_task happy path —— 改 title/status/priority/assignee。
     #[tokio::test]
     async fn e2e_update_task_happy_path() {
-        let (router, store) = test_router_and_store().await;
+        let (router, _store) = test_router_and_store().await;
         let agent = "agent-updater";
 
         let v = call_tool(
@@ -1783,18 +1727,34 @@ mod tests {
         .await;
         let tid = tool_text(&v)["id"].as_str().unwrap().to_string();
 
-        // 审批闸门：Agent 不得用 pm_update_task 绕过 claim 直接进 in_progress
+        // ADR-125 invariant 1: the one precondition for `in_progress` is a
+        // released dependency, and it holds on this write path too — a blocked
+        // task may not be pushed in by `pm_update_task`. (The creation gate this
+        // test used to pin is gone with D5.)
         let v = call_tool(
             &router,
             Some(agent),
             42,
+            "pm_create_task",
+            json!({
+                "project_id": pid,
+                "title": "waits for T",
+                "assignee": agent,
+                "depends_on": [{ "task_id": tid }],
+            }),
+        )
+        .await;
+        let blocked_tid = tool_text(&v)["id"].as_str().unwrap().to_string();
+        let v = call_tool(
+            &router,
+            Some(agent),
+            43,
             "pm_update_task",
-            json!({ "task_id": tid, "status": "in_progress" }),
+            json!({ "task_id": blocked_tid, "status": "in_progress" }),
         )
         .await;
         let (_, prefix, msg) = assert_rpc_error(&v);
-        assert_eq!(prefix, "review_not_approved", "update bypass msg: {msg}");
-        approve_creation(&store, &tid).await;
+        assert_eq!(prefix, "dependency_not_satisfied", "update bypass msg: {msg}");
 
         // 改 title + priority + status（pending → in_progress 合法）
         let v = call_tool(
@@ -2019,7 +1979,6 @@ mod tests {
 
         // status 过滤：把第一个 claim 后，pending 只剩 1 个
         let my_tid = mine["tasks"][0]["id"].as_str().unwrap().to_string();
-        approve_creation(&store, &my_tid).await;
         let v = call_tool(
             &router,
             Some(agent),
@@ -2789,8 +2748,6 @@ mod tests {
         assert_eq!(b["blocked_by"][0], tid_a);
 
         // 人类批准 A / B 的创建（否则先撞审批闸门，看不到依赖错误）
-        approve_creation(&store, &tid_a).await;
-        approve_creation(&store, &tid_b).await;
 
         // claim B → 409 dependency_not_satisfied
         let v = call_tool(
@@ -3588,8 +3545,8 @@ mod tests {
         .await;
         assert!(v["error"].is_null(), "dispatch after invite: {v}");
         let task = tool_text(&v);
-        // M1: an agent-created task waits for human approval before it can run.
-        assert_eq!(task["review_status"], "pending", "{task}");
+        // ADR-125 D5: creating as an agent is no longer an approval state.
+        assert_eq!(task["review_status"], "not_required", "{task}");
     }
 
     /// The core value of `pm_add_activity`: the party that dispatched the work
@@ -3602,7 +3559,7 @@ mod tests {
             ("pm-inst", "com.pm", "PM"),
             ("eng-inst", "com.acowork.engineer", "Engineer"),
         ]));
-        let (router, store) = test_router_store_with_dir(dir).await;
+        let (router, _store) = test_router_store_with_dir(dir).await;
         let pid = project_with_owner(&router, "pm-inst", "Context").await;
         call_tool(
             &router,
@@ -3636,7 +3593,6 @@ mod tests {
         assert!(v["error"].is_null(), "creator comment: {v}");
 
         // The assignee can too.
-        approve_creation(&store, &tid).await;
         call_tool(
             &router,
             Some("eng-inst"),
@@ -3965,13 +3921,13 @@ mod tests {
         )
         .await;
         let task = tool_text(&v);
-        assert_eq!(task["review_status"], "pending", "{task}");
+        assert_eq!(task["review_status"], "not_required", "{task}");
         assert_eq!(task["assignee"], "eng-inst", "{task}");
         assert_eq!(task["start_at"], "2027-01-04T09:00:00Z", "{task}");
         assert_eq!(
             task["dispatched_at"],
             Value::Null,
-            "an unapproved task must not be marked dispatched: {task}"
+            "a future start_at must not be marked dispatched: {task}"
         );
 
         let v = call_tool(
@@ -4146,7 +4102,7 @@ mod tests {
     /// 并标记截断，全文仍在 `pm_get_task().result.text`。
     #[tokio::test]
     async fn list_activity_snippets_long_text() {
-        let (router, store) = test_router_and_store().await;
+        let (router, _store) = test_router_and_store().await;
         let actor = "activity-eng";
         let pid = project_with_owner(&router, actor, "Activity").await;
         let tid = create_task(
@@ -4156,7 +4112,6 @@ mod tests {
             json!({ "project_id": pid, "title": "t", "assignee": actor }),
         )
         .await;
-        approve_task(&store, &tid).await;
         call_tool(
             &router,
             Some(actor),
@@ -4203,7 +4158,7 @@ mod tests {
     /// 要证明的仍然是"列表不回正文"，与那个数字本身无关。
     #[tokio::test]
     async fn list_tasks_returns_summaries_not_full_records() {
-        let (router, store) = test_router_and_store().await;
+        let (router, _store) = test_router_and_store().await;
         let actor = "summary-eng";
         let pid = project_with_owner(&router, actor, "Summary").await;
         let tid = create_task(
@@ -4218,7 +4173,6 @@ mod tests {
             }),
         )
         .await;
-        approve_task(&store, &tid).await;
         let v = call_tool(
             &router,
             Some(actor),
@@ -4521,12 +4475,14 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn list_tasks_type_and_review_status_answer_the_approval_backlog() {
+    async fn list_tasks_type_and_review_status_answer_the_acceptance_backlog() {
         let router = test_router().await;
         let actor = "pm-types";
         let pid = project_with_owner(&router, actor, "Types").await;
-        // An agent-submitted checkpoint waits for a human; a feature does not.
-        create_task(
+        // ADR-125 D6: `review_status=pending` means "submitted, awaiting
+        // acceptance" — a submission is what enters the backlog, not creation
+        // and not the task type.
+        let gate_tid = create_task(
             &router,
             actor,
             2,
@@ -4561,19 +4517,51 @@ mod tests {
             json!({ "project_id": pid, "review_status": "pending" }),
         )
         .await;
-        // Both rows: an agent-created task awaits human approval whatever its
-        // type is (ADR-102), so `review_status=pending` is the backlog query,
-        // not a checkpoint-only query. `approved` must therefore be empty.
-        assert_eq!(tool_text(&v)["total"], 2, "approval backlog: {v}");
+        assert_eq!(
+            tool_text(&v)["total"],
+            0,
+            "creation no longer fills the acceptance backlog: {v}"
+        );
+
+        // Submit one of them: now — and only now — it is in the backlog.
         let v = call_tool(
             &router,
             Some(actor),
-            7,
+            8,
+            "pm_claim_task",
+            json!({ "task_id": gate_tid }),
+        )
+        .await;
+        assert!(v["error"].is_null(), "claim failed: {v}");
+        let v = call_tool(
+            &router,
+            Some(actor),
+            9,
+            "pm_submit_task",
+            json!({ "task_id": gate_tid, "text": "done" }),
+        )
+        .await;
+        assert!(v["error"].is_null(), "submit failed: {v}");
+
+        let v = call_tool(
+            &router,
+            Some(actor),
+            10,
+            "pm_list_tasks",
+            json!({ "project_id": pid, "review_status": "pending" }),
+        )
+        .await;
+        assert_eq!(tool_text(&v)["total"], 1, "acceptance backlog: {v}");
+
+        let v = call_tool(
+            &router,
+            Some(actor),
+            11,
             "pm_list_tasks",
             json!({ "project_id": pid, "review_status": "approved" }),
         )
         .await;
-        assert_eq!(tool_text(&v)["total"], 0, "nothing is approved yet");
+        assert_eq!(tool_text(&v)["total"], 0, "nothing is accepted yet");
 
         let v = call_tool(
             &router,
@@ -5049,7 +5037,7 @@ mod tests {
 
     #[tokio::test]
     async fn invalid_transition_error_lists_the_legal_moves() {
-        let (router, store) = test_router_and_store().await;
+        let (router, _store) = test_router_and_store().await;
         let agent = "pm-fsm";
         let v = call_tool(
             &router,
@@ -5069,7 +5057,6 @@ mod tests {
         )
         .await;
         let tid = tool_text(&v)["id"].as_str().unwrap().to_string();
-        approve_creation(&store, &tid).await;
         call_tool(
             &router,
             Some(agent),
@@ -5193,14 +5180,9 @@ mod tests {
         .await;
         let task = tool_text(&v);
         let tid = task["id"].as_str().unwrap().to_string();
-        assert_eq!(task["review_status"], "pending", "{task}");
-
-        // Human approval is the one step no agent can perform — do what the
-        // REST review endpoint does, then let the scanner run.
-        store
-            .review_task(&TaskId::parse(&tid).unwrap(), true, "human", Some("go"))
-            .await
-            .unwrap();
+        // ADR-125 D5: an Agent-created task is dispatched without any human
+        // click, so the scanner is the very next thing that runs.
+        assert_eq!(task["review_status"], "not_required", "{task}");
 
         let (base, seen) = stub_gateway().await;
         let shutdown = acowork_core::shutdown::Shutdown::new();
@@ -5256,8 +5238,10 @@ mod tests {
             tid.as_str(),
             "pm_claim_task",
             "pm_submit_task",
-            "409 review_not_approved",
             "409 dependency_not_satisfied",
+            // ADR-125 D5: the creation gate is gone, so the brief must NOT
+            // warn about a 409 that can no longer happen.
+            "count as met once they are *submitted*",
             "pm_get_project",
             "`doc_path`",
             "no doc_path",
@@ -5271,6 +5255,10 @@ mod tests {
         assert!(
             !brief.contains("repository attached to this conversation"),
             "the repo-as-delivery-venue instruction must be gone: {brief}"
+        );
+        assert!(
+            !brief.contains("review_not_approved"),
+            "the creation gate is gone (ADR-125 D5); the brief must not name its 409: {brief}"
         );
 
         // 4. Delivery is stamped, so the same generation cannot be pushed
@@ -5356,16 +5344,6 @@ mod tests {
     }
 
     // ── G4: `pm_submit_task` doc_refs (plan §7) ──────────────────────────
-
-    /// Agent-created tasks need human approval before claim, and there is
-    /// no approve tool on the MCP surface — a test that needs a claimable
-    /// task drives the store directly, exactly like [`approve_creation`].
-    async fn approve_task(store: &Arc<dyn PmStore>, tid: &str) {
-        store
-            .review_task(&TaskId(tid.to_string()), true, "human", None)
-            .await
-            .unwrap();
-    }
 
     /// Stub doc service for `GatewayClient::validate_doc_refs`: each entry
     /// is `(ref, canonical_doc_id)` — refs not listed come back
@@ -5464,23 +5442,22 @@ mod tests {
         (router, store)
     }
 
-    /// Claimable task for `actor`: created, assigned to self, human-approved.
+    /// Claimable task for `actor`: created and assigned to self. Since
+    /// ADR-125 D5 there is no approval step to perform first.
     async fn claimable_task(
         router: &Router,
-        store: &Arc<dyn PmStore>,
+        _store: &Arc<dyn PmStore>,
         actor: &str,
         id: u64,
     ) -> String {
         let pid = project_with_owner(router, actor, "G4").await;
-        let tid = create_task(
+        create_task(
             router,
             actor,
             id,
             json!({ "project_id": pid, "title": "t", "assignee": actor }),
         )
-        .await;
-        approve_task(store, &tid).await;
-        tid
+        .await
     }
 
     /// G4 happy path: validated refs are recorded **as the canonical doc

@@ -2459,8 +2459,12 @@
       "change": "Change",
       "addDependency": "Add dependency",
       "dependencyCycle": "waits for this task",
-      "dependencySatisfied": "Dependency done",
-      "dependencyUnsatisfied": "Dependency unfinished — blocks dispatch",
+      "dependencySatisfied": "Dependency resolved",
+      "dependencyUnsatisfied": "Dependency not resolved — dispatch blocked",
+      "dependencyGateSubmitted": "Unblocks on submit (default): start once the upstream hands in, the human accepts later and may send it back",
+      "dependencyGateApproved": "Waits for human acceptance",
+      "dependencyGateSubmittedShort": "on submit",
+      "dependencyGateApprovedShort": "on accept",
       "created": "Created",
       "updated": "Updated",
       "status": "Status",
@@ -2526,6 +2530,7 @@
       "urgent": "Urgent"
     },
     "review": {
+      "blastRadius": "Rejecting withdraws {{count}} downstream task(s) built on this submission (submitted ones go back, running/done are only flagged)",
       "createdByLabel": "Created by",
       "approve": "Approve",
       "reject": "Reject",

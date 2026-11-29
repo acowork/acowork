@@ -103,6 +103,19 @@ impl PmService {
             Err(e) => tracing::warn!(error = %e, "PM dependency-kind migration failed"),
         }
 
+        // ADR-125 D6: after the creation gate is gone (D5), `review_status`
+        // answers exactly one question — "is a submission waiting for
+        // acceptance". Cards that still carry the dead creation-review value
+        // would otherwise appear in the acceptance backlog with nothing to
+        // accept. Idempotent, marker-guarded.
+        match store.migrate_submission_only_review_status().await {
+            Ok(n) if n > 0 => {
+                tracing::info!(count = n, "PM realigned legacy review_status to submissions")
+            }
+            Ok(_) => {}
+            Err(e) => tracing::warn!(error = %e, "PM review_status realignment failed"),
+        }
+
         Ok(Self {
             config,
             store,

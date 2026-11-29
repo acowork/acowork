@@ -30,6 +30,11 @@ use uuid::Uuid;
 /// can fold the REST and MCP authorization faces into one rule.
 pub const LOCAL_ACTOR: &str = "human";
 
+/// Actor recorded on activities the service writes itself (ADR-125 D9/D10:
+/// rejection cascade and rearm). Distinct from [`LOCAL_ACTOR`] so "who changed
+/// this" never reads as a human decision that nobody made.
+pub const SYSTEM_ACTOR: &str = "system";
+
 // ────────────────────────────────────────────────────────────────────────────
 // 强类型 ID（newtype + 格式校验）
 // ────────────────────────────────────────────────────────────────────────────
@@ -206,6 +211,18 @@ impl TaskType {
     pub fn requires_review(&self) -> bool {
         matches!(self, TaskType::Checkpoint | TaskType::Bug)
     }
+
+    /// The wire spelling, for messages a caller has to read (ADR-125 D7).
+    pub fn wire_name(self) -> &'static str {
+        match self {
+            TaskType::Task => "task",
+            TaskType::Bug => "bug",
+            TaskType::Feature => "feature",
+            TaskType::Chore => "chore",
+            TaskType::Checkpoint => "checkpoint",
+            TaskType::Milestone => "milestone",
+        }
+    }
 }
 
 /// 审核状态（仅 [`TaskType::Checkpoint`] / [`TaskType::Bug`] 等需要 review 的任务使用）。
@@ -259,6 +276,41 @@ pub enum DependencyKind {
     /// **遗留值，只读**：早期"被依赖任务为本任务的副本"。同样不参与任何闸门，
     /// 处理方式与 [`DependencyKind::Relates`] 相同。
     Duplicates,
+}
+
+/// **When a `blocks` dependency releases its consumer** (ADR-125 D1/D2).
+///
+/// An edge carries two axes: `kind` says *whether* it blocks (one live value,
+/// [`DependencyKind::Blocks`]), `unblocks_on` says *at which point of the
+/// upstream's life* it stops blocking. Keeping the second axis on the edge —
+/// not on the task — is what lets one upstream serve a consumer that only
+/// needs the artifact and another that needs the human's signature.
+///
+/// Both values are read by **every** gate site through
+/// `store::rules::dependency_satisfied`; a gate that reads the upstream
+/// status directly is a regression (ADR-125 §1.4 invariant 9). This is the
+/// same failure the `DependencyKind::Relates` incident produced: a field the
+/// gate silently ignores.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum DependencyGate {
+    /// **Default.** The upstream has been submitted (`submitted`) — the
+    /// artifact exists; the human's acceptance happens later, in parallel.
+    /// Fail-open on *starting* work.
+    #[default]
+    Submitted,
+    /// The upstream has been accepted by a human (`done`) or cancelled.
+    /// The explicit tightening, e.g. behind a `checkpoint` upstream.
+    Approved,
+}
+
+impl DependencyGate {
+    pub fn wire_name(&self) -> &'static str {
+        match self {
+            DependencyGate::Submitted => "submitted",
+            DependencyGate::Approved => "approved",
+        }
+    }
 }
 
 // ────────────────────────────────────────────────────────────────────────────
@@ -497,6 +549,16 @@ pub struct Task {
     /// **派生字段** `is_blocked` / `blocked_by` 在 API 响应层计算，**不**写入此结构。
     #[serde(default)]
     pub depends_on: Vec<Dependency>,
+    /// The upstream versions this task started from (ADR-125 D8), written at
+    /// claim. `serde(default)`: tasks claimed before ADR-125 stay readable and
+    /// simply carry no evidence.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub consumed_inputs: Vec<InputSnapshot>,
+    /// Set by the rejection cascade when an upstream this task rests on was
+    /// rejected (ADR-125 D9). Visible on every surface — a silent staleness is
+    /// the failure mode this field exists to prevent.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub basis_invalid: Option<BasisInvalid>,
     /// 附件元数据列表（**二进制不入此结构**，实际文件在 `attachments/{att_id}/` 下）。
     #[serde(default)]
     pub attachments: Vec<AttachmentMeta>,
@@ -566,6 +628,44 @@ pub struct Dependency {
     /// 但 Rust 侧没有缺省值，省略 kind 其实会反序列化失败。两边现在说同一句话。
     #[serde(default)]
     pub kind: DependencyKind,
+    /// When this edge stops blocking (ADR-125 D1/D2).
+    ///
+    /// `#[serde(default)]` = [`DependencyGate::Submitted`]: rows written before
+    /// ADR-125 (no field) are read as "unblock on submit", which is the
+    /// decision itself, not a compatibility gap (ADR-125 D2).
+    #[serde(default)]
+    pub unblocks_on: DependencyGate,
+}
+
+/// The upstream version a consumer actually started from (ADR-125 D8).
+///
+/// Written at **claim** time for every `unblocks_on = submitted` upstream.
+/// `submitted_at` is refreshed on each submit and therefore acts as the
+/// submission generation: without it, "did this consumer read upstream v1 or
+/// v2?" is unanswerable after a rework, and the only remedy is re-reviewing
+/// the whole chain. It is evidence, not a gate: the gate reads live statuses.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct InputSnapshot {
+    pub task_id: TaskId,
+    pub submitted_at: DateTime<Utc>,
+}
+
+/// Why a task's output is known to rest on an invalidated upstream (ADR-125 D9).
+///
+/// Set by the rejection cascade, never by an agent: an agent that could write
+/// this field could exempt itself from the rework. Cleared when the task is
+/// re-driven by the upstream's resubmission (D10) or when it is re-claimed.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct BasisInvalid {
+    /// The upstream whose rejection invalidated this task's basis.
+    pub upstream: TaskId,
+    /// The upstream's `submitted_at` value the consumer had consumed; `None`
+    /// when the consumer never claimed it (marked from `submitted`/`done`,
+    /// where no snapshot exists). Reported so the reviewer can tell which
+    /// version was thrown away.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub consumed_submitted_at: Option<DateTime<Utc>>,
+    pub at: DateTime<Utc>,
 }
 
 /// Agent 提交结果。
@@ -1063,6 +1163,8 @@ mod tests {
             dispatch_attempts: 0,
             dispatch_error: None,
             depends_on: vec![],
+            consumed_inputs: vec![],
+            basis_invalid: None,
             attachments: vec![],
             result: None,
             created_by: "human".to_string(),

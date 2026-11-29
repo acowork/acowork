@@ -2012,8 +2012,12 @@
       "change": "변경",
       "addDependency": "의존성 추가",
       "dependencyCycle": "이 작업에 의존함",
-      "dependencySatisfied": "선행 작업 완료",
-      "dependencyUnsatisfied": "선행 작업 미완료 — 배포 차단",
+      "dependencySatisfied": "의존 해제됨",
+      "dependencyUnsatisfied": "의존 미해제 — 배차 차단",
+      "dependencyGateSubmitted": "제출 시 해제(기본): 상위 작업이 제출되면 착수, 검수는 나중에",
+      "dependencyGateApproved": "사람 검수 후 착수",
+      "dependencyGateSubmittedShort": "제출 시 해제",
+      "dependencyGateApprovedShort": "검수 대기",
       "created": "생성일",
       "updated": "수정일",
       "status": "상태",
@@ -2079,6 +2083,7 @@
       "urgent": "긴급"
     },
     "review": {
+      "blastRadius": "반려하면 이 제출에 기반한 하위 작업 {{count}}건이 영향을 받습니다(제출됨은 되돌림, 진행/완료는 표시만)",
       "createdByLabel": "작성자",
       "approve": "승인",
       "reject": "거부",

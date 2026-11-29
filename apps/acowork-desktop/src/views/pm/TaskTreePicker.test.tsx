@@ -146,7 +146,7 @@ describe("父任务：自己的整棵子树不是候选", () => {
 describe("依赖：会成环的候选画出来但点不动", () => {
   it("disables the tasks that transitively depend on this one, with the reason on the row", () => {
     render(
-      <DependencyPicker tasks={fixture()} selfId="c" selected={[]} onToggle={() => {}} />,
+      <DependencyPicker tasks={fixture()} selfId="c" selected={[]} onToggle={() => {}} gates={{}} onToggleGate={() => {}} />,
     );
     fireEvent.click(screen.getByText("+ pm.task.addDependency"));
     const cycleRow = screen.getByRole("checkbox", { name: /端到端测试/ }) as HTMLInputElement;
@@ -157,7 +157,7 @@ describe("依赖：会成环的候选画出来但点不动", () => {
 
   it("the task itself is not a candidate for itself", () => {
     render(
-      <DependencyPicker tasks={fixture()} selfId="c" selected={[]} onToggle={() => {}} />,
+      <DependencyPicker tasks={fixture()} selfId="c" selected={[]} onToggle={() => {}} gates={{}} onToggleGate={() => {}} />,
     );
     fireEvent.click(screen.getByText("+ pm.task.addDependency"));
     expect(screen.queryByRole("checkbox", { name: "回调" })).toBeNull();
@@ -166,7 +166,7 @@ describe("依赖：会成环的候选画出来但点不动", () => {
   it("keeps the picked dependencies visible while the tree is closed", () => {
     const onToggle = vi.fn();
     render(
-      <DependencyPicker tasks={fixture()} selfId="c" selected={["a"]} onToggle={onToggle} />,
+      <DependencyPicker tasks={fixture()} selfId="c" selected={["a"]} onToggle={onToggle} gates={{}} onToggleGate={() => {}} />,
     );
     // chips 是引用，不是候选：候选可以收起来，已选必须一直看得见
     const chips = screen.getByTestId("dependency-chips");
@@ -180,7 +180,7 @@ describe("依赖：会成环的候选画出来但点不动", () => {
   // 语法。理由见 styles/buttonVariants.test.ts —— 第三种色调只要在调用点悄悄长
   // 出来，肉眼看不出错，只有下一次并排摆放时才显得脏。
   it("wears the global button and chip grammar instead of hand-rolled styles", () => {
-    render(<DependencyPicker tasks={fixture()} selfId="e" selected={["a"]} onToggle={() => {}} />);
+    render(<DependencyPicker tasks={fixture()} selfId="e" selected={["a"]} onToggle={() => {}} gates={{}} onToggleGate={() => {}} />);
     const add = screen.getByText("+ pm.task.addDependency");
     expect(add.className.split(/\s+/)).toContain("btn-solid");
     const chip = screen.getByTestId("dependency-chips").firstElementChild as HTMLElement;
@@ -202,7 +202,7 @@ describe("依赖：会成环的候选画出来但点不动", () => {
       task({ id: "open-dep", title: "在跑的前置", status: "in_progress" }),
     ];
     render(
-      <DependencyPicker tasks={tasks} selfId="c" selected={["done-dep", "open-dep"]} onToggle={() => {}} />,
+      <DependencyPicker tasks={tasks} selfId="c" selected={["done-dep", "open-dep"]} onToggle={() => {}} gates={{}} onToggleGate={() => {}} />,
     );
     const chips = Array.from(screen.getByTestId("dependency-chips").children) as HTMLElement[];
     const stateOf = (title: string) =>
@@ -216,10 +216,57 @@ describe("依赖：会成环的候选画出来但点不动", () => {
     expect(screen.getByLabelText("pm.task.dependencyUnsatisfied")).toBeTruthy();
   });
 
+  // ADR-125: 解锁时机是**边**的属性，所以它必须画在 chip 上而不是卡片上，
+  // 而且默认值不能自己收紧 —— 新加的一条依赖默认"提交即放行"。
+  it("shows and flips the per-edge unlock condition without touching the edge set", () => {
+    const tasks = [
+      ...fixture(),
+      task({ id: "submitted-dep", title: "已提交的前置", status: "submitted" }),
+    ];
+    const onToggleGate = vi.fn();
+    render(
+      <DependencyPicker
+        tasks={tasks}
+        selfId="c"
+        selected={["submitted-dep"]}
+        gates={{ "submitted-dep": "approved" }}
+        onToggle={() => {}}
+        onToggleGate={onToggleGate}
+      />,
+    );
+    const chip = screen.getByTestId("dependency-chips").firstElementChild as HTMLElement;
+    // 同一张上游卡：默认闸门下已放行，`approved` 闸门下仍在挡路。
+    expect(chip.getAttribute("data-dependency-state")).toBe("blocking");
+    expect(chip.getAttribute("data-dependency-gate")).toBe("approved");
+    const gateButton = screen.getByText("pm.task.dependencyGateApprovedShort");
+    expect(gateButton.getAttribute("aria-pressed")).toBe("true");
+    fireEvent.click(gateButton);
+    expect(onToggleGate).toHaveBeenCalledWith("submitted-dep", "submitted");
+  });
+
+  it("releases a submitted upstream under the default gate", () => {
+    const tasks = [
+      ...fixture(),
+      task({ id: "submitted-dep", title: "已提交的前置", status: "submitted" }),
+    ];
+    render(
+      <DependencyPicker
+        tasks={tasks}
+        selfId="c"
+        selected={["submitted-dep"]}
+        gates={{}}
+        onToggle={() => {}}
+        onToggleGate={() => {}}
+      />,
+    );
+    const chip = screen.getByTestId("dependency-chips").firstElementChild as HTMLElement;
+    expect(chip.getAttribute("data-dependency-state")).toBe("satisfied");
+  });
+
   it("toggles a bare task on and off from the tree", () => {
     const onToggle = vi.fn();
     render(
-      <DependencyPicker tasks={fixture()} selfId="e" selected={[]} onToggle={onToggle} />,
+      <DependencyPicker tasks={fixture()} selfId="e" selected={[]} onToggle={onToggle} gates={{}} onToggleGate={() => {}} />,
     );
     fireEvent.click(screen.getByText("+ pm.task.addDependency"));
     fireEvent.click(screen.getByRole("checkbox", { name: "支付模块" }));

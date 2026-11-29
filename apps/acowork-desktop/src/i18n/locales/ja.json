@@ -2011,8 +2011,12 @@
       "change": "変更",
       "addDependency": "依存関係を追加",
       "dependencyCycle": "このタスクに依存しています",
-      "dependencySatisfied": "依存先は完了済み",
-      "dependencyUnsatisfied": "依存先が未完了のため配送されません",
+      "dependencySatisfied": "依存は解除済み",
+      "dependencyUnsatisfied": "依存未解除のため派発されません",
+      "dependencyGateSubmitted": "提出で解除（既定）：上流が提出したら着手、検収は後日",
+      "dependencyGateApproved": "人の検収後に着手",
+      "dependencyGateSubmittedShort": "提出で解除",
+      "dependencyGateApprovedShort": "検収待ち",
       "created": "作成",
       "updated": "更新",
       "status": "ステータス",
@@ -2078,6 +2082,7 @@
       "urgent": "緊急"
     },
     "review": {
+      "blastRadius": "差し戻すと、この提出に基づく下流タスク {{count}} 件が影響を受けます（提出済みは差し戻し、進行中/完了は印のみ）",
       "createdByLabel": "作成者",
       "approve": "承認",
       "reject": "却下",

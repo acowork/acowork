@@ -30,7 +30,8 @@ vi.mock("../../stores/pm/healthStore", () => ({
 
 vi.mock("../../stores/pm/boardStore", () => ({
   usePmBoardStore: Object.assign(
-    (selector: (s: Record<string, unknown>) => unknown) => selector({ childrenOf: () => [] }),
+    (selector: (s: Record<string, unknown>) => unknown) =>
+      selector({ childrenOf: () => [], tasks: [] }),
     { getState: () => ({ childrenOf: () => [] }) },
   ),
 }));
@@ -72,10 +73,13 @@ function task(over: Partial<PmTaskResponse> = {}): PmTaskResponse {
   };
 }
 
-function renderCard(over: Partial<PmTaskResponse> = {}) {
+function renderCard(
+  over: Partial<PmTaskResponse> = {},
+  props: { blastRadius?: number } = {},
+) {
   return render(
     <DndContext>
-      <TaskCard task={task(over)} onOpenTask={() => {}} />
+      <TaskCard task={task(over)} onOpenTask={() => {}} {...props} />
     </DndContext>,
   );
 }
@@ -103,6 +107,25 @@ describe("TaskCard card grammar", () => {
     const review = card.children[2] as HTMLElement;
     expect(review.className).toContain("border-t");
     expect(review.className).toContain("bg-panel-inset");
+  });
+});
+
+describe("TaskCard 驳回影响面（ADR-125 D12）", () => {
+  // 驳回会连带撤回基于这次提交的下游产出。数字必须在**点之前**出现在卡上：
+  // 点完再从活动流里发现就晚了，而人类并不知道自己刚撤掉了什么。
+  //
+  // 数字由看板算好传入（跨列关系卡片自己看不到），所以这里给的是**入参**，
+  // 不是全局数组 —— 卡片不再订阅 `tasks`，这是分层修正的一部分。
+  it("shows the blast radius the board handed down", () => {
+    renderCard({ status: "submitted" }, { blastRadius: 2 });
+    expect(screen.getByTestId("rejection-blast-radius").textContent).toBe(
+      "pm.review.blastRadius",
+    );
+  });
+
+  it("stays silent when nothing was built on this submission", () => {
+    renderCard({ status: "submitted" }, { blastRadius: 0 });
+    expect(screen.queryByTestId("rejection-blast-radius")).toBeNull();
   });
 });
 

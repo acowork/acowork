@@ -173,6 +173,10 @@ describe("useTaskForm save path", () => {
       depends_on: [
         { task_id: "t-blocks", kind: "blocks" },
         { task_id: "t-legacy", kind: "relates" },
+        // ADR-125: 一条显式收紧的边。第二次被这条 dialog 保存时它必须还是
+        // approved —— 保存路径把 `unblocks_on` 抹回缺省，等于把一个"等人验收"
+        // 的闸门悄悄打开，和当年 relates 那个坑是同一个形状。
+        { task_id: "t-strict", kind: "blocks", unblocks_on: "approved" },
       ],
     });
     const { result } = renderHook(() => useTaskForm({ projectId: "p-1", initial }));
@@ -186,8 +190,9 @@ describe("useTaskForm save path", () => {
       "t-1",
       expect.objectContaining({
         depends_on: [
-          { task_id: "t-blocks", kind: "blocks" },
-          { task_id: "t-legacy", kind: "blocks" },
+          { task_id: "t-blocks", kind: "blocks", unblocks_on: "submitted" },
+          { task_id: "t-legacy", kind: "blocks", unblocks_on: "submitted" },
+          { task_id: "t-strict", kind: "blocks", unblocks_on: "approved" },
         ],
       }),
     );

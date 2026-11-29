@@ -111,6 +111,16 @@ pub enum PmError {
     #[error("dependency not satisfied: task {task_id} is blocked by {blocker}")]
     DependencyNotSatisfied { task_id: String, blocker: String },
 
+    /// ADR-125 D11 — the brake that replaces the creation gate (D5). A 409 with
+    /// its own code, not a silent truncation: the agent must be able to tell
+    /// "you are looping" from "the server is unhappy".
+    #[error("task quota exceeded: project {project_id} already has {count} agent-created tasks in the last 24h (max {limit})")]
+    TaskQuotaExceeded {
+        project_id: String,
+        count: usize,
+        limit: usize,
+    },
+
     // ── 附件 ──────────────────────────────────────────────────────────
     #[error("attachment too large: {size} bytes (max {max})")]
     AttachmentTooLarge { size: u64, max: u64 },
@@ -152,16 +162,16 @@ pub enum PmError {
         allowed: String,
     },
 
-    /// Agent 创建的任务尚未经人类审批（`review_status=pending`），
-    /// 试图 `claim` / 改状态进入 `in_progress`。
+    /// A dependency edge asked for [`crate::types::DependencyGate::Submitted`]
+    /// on an upstream that must be human-accepted first (ADR-125 D7).
     ///
-    /// 与 [`Self::InvalidStateTransition`] 的区别：状态机本身允许该流转
-    /// （`pending → in_progress` 合法），拦住它的是**审批闸门**——语义上
-    /// 是"要重试"（先请人类点批准），故映射 409 而非 400。
+    /// `checkpoint` / `bug` exist because a human has to look at them, so an
+    /// edge that would let a consumer start on their raw submission is a
+    /// request-shape error: fix the edge, no retry can succeed unchanged.
     #[error(
-        "task {task_id} is awaiting human approval (review_status=pending); a human must approve it before it can be claimed or moved to in_progress"
+        "dependency on task {upstream} cannot set `unblocks_on: submitted`: its type ({task_type}) requires human acceptance first; use `unblocks_on: approved`"
     )]
-    ReviewNotApproved { task_id: String },
+    DependencyGateNotAllowed { upstream: String, task_type: String },
 
     // ── MCP 鉴权（设计 §9.2 / §9.3）──────────────────────────────────
     /// 调用者不是任务 assignee，或匿名调用被禁止的工具。
@@ -251,11 +261,12 @@ impl PmError {
             | PmError::Conflict(_) => 409,
 
             PmError::DependencyNotSatisfied { .. } => 409,
-            PmError::ReviewNotApproved { .. } => 409,
+            PmError::TaskQuotaExceeded { .. } => 429,
 
             // 依赖的种类与目标都是**请求形状**：调用方改参数就能过，不是权限
             // 也不是冲突，所以 400 / 404，不是 409。
             PmError::UnsupportedDependencyKind { .. } => 400,
+            PmError::DependencyGateNotAllowed { .. } => 400,
             PmError::DependencyTargetNotFound(_) => 404,
 
             PmError::Unauthenticated(_) => 401,
@@ -294,14 +305,15 @@ impl PmError {
             PmError::Conflict(_) => "conflict",
             PmError::DependencyCycle(_) => "dependency_cycle",
             PmError::DependencyNotSatisfied { .. } => "dependency_not_satisfied",
+            PmError::TaskQuotaExceeded { .. } => "task_quota_exceeded",
             PmError::UnsupportedDependencyKind { .. } => "unsupported_dependency_kind",
+            PmError::DependencyGateNotAllowed { .. } => "dependency_gate_not_allowed",
             PmError::DependencyTargetNotFound(_) => "dependency_target_not_found",
             PmError::AttachmentTooLarge { .. } => "attachment_too_large",
             PmError::AttachmentMimeRejected(_) => "attachment_mime_rejected",
             PmError::TooManyAttachments(_) => "too_many_attachments",
             PmError::TextTooLong { .. } => "text_too_long",
             PmError::InvalidStateTransition { .. } => "invalid_state_transition",
-            PmError::ReviewNotApproved { .. } => "review_not_approved",
             PmError::Unauthenticated(_) => "unauthenticated",
             PmError::DirectoryUnavailable(_) => "directory_unavailable",
             PmError::DocServiceUnavailable(_) => "doc_service_unavailable",
@@ -448,11 +460,12 @@ mod tests {
             ),
             // ── 409 conflicts ─────────────────────────────────────────
             (
-                PmError::ReviewNotApproved {
-                    task_id: "t-z".into(),
+                PmError::DependencyGateNotAllowed {
+                    upstream: "t-z".into(),
+                    task_type: "checkpoint".into(),
                 },
-                409,
-                "review_not_approved",
+                400,
+                "dependency_gate_not_allowed",
             ),
             (
                 PmError::CycleDetected {
@@ -627,8 +640,9 @@ mod tests {
                 to: "b".into(),
                 allowed: "c".into(),
             },
-            PmError::ReviewNotApproved {
-                task_id: "t".into(),
+            PmError::DependencyGateNotAllowed {
+                upstream: "t".into(),
+                task_type: "checkpoint".into(),
             },
             PmError::Io(io::Error::other("x")),
             PmError::Multipart("x".into()),
