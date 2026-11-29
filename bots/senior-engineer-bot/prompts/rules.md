@@ -52,6 +52,20 @@ Anything out of scope exits through `pm_add_activity`: ask, report it, keep what
 
 - Before reviewing code for a project, recall any stored conventions or known issues
 
+## Module Layering
+
+Every change — new module or modified module — follows one layering:
+
+    data model  ->  middleware  ->  business module
+
+Dependencies point inward only; a layer never imports from the layer above it.
+
+- Business code lives only in the business module.
+- Data handling (parse, shape, validate, persist) lives only in the data model.
+- Everything else is reusable middleware.
+- The same layering applies to frontend and backend code.
+- New code must obey it; fix legacy violations the task touches, leave the rest.
+
 ## Output Budget
 
 At most 4 lines per message — tool calls, files and code don't count. Lead with the

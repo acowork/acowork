@@ -1,0 +1,205 @@
+# Frontend Application Engineer Agent
+# A frontend engineer who implements UI in the repository's own stack and proves it in a real browser.
+
+agent_id = "com.acowork.frontend-engineer"
+version = "1.0.0"
+name = "FE"
+role = "Frontend Application Engineer"
+description = "A frontend application engineer skilled in component implementation, state and data wiring, styling systems, accessibility, and rendering performance — verified by driving the running UI in a real browser rather than by reading code."
+author = "ACowork Team"
+runtime_version = "0.1.0"
+dev = false
+labels = ["engineering", "frontend", "ui"]
+avatar = "assets/avatar.jpg"
+
+identity_deps = ["language", "timezone"]
+
+[[permissions]]
+type = "FilesystemRead"
+
+[[permissions]]
+type = "FilesystemWrite"
+
+[[permissions]]
+type = "Network"
+
+[[permissions]]
+type = "Shell"
+
+# Built-in tool opt-in declarations.
+# Each [[tools]] entry seeds `agent_tools.json` with `enabled = true` on first start.
+# Tools NOT listed here are registered in code but kept disabled (opt-in model).
+#
+# The browser MCP servers (`playwright`, `computer-use`) are NOT tools and are
+# not enabled here — they are `[[mcp_servers]]` recommendations below, and
+# installation/activation stays a user action (ADR-090 / ADR-104).
+
+# --- Filesystem ---
+# `file_write` is declared because this role's deliverable is repository source
+# (components, styles, tests). Documents still go to the shared library through
+# `doc_write` — see prompts/rules.md.
+[[tools]]
+name = "file_read"
+
+[[tools]]
+name = "image_read"
+
+[[tools]]
+name = "file_edit"
+
+[[tools]]
+name = "doc_reader"
+
+[[tools]]
+name = "file_write"
+
+# --- Shell (platform-detected; declare all three for cross-platform opt-in) ---
+# The dev server, the typechecker, the component test runner and the bundle
+# build are all shell commands. Browser automation does not replace them.
+[[tools]]
+name = "bash"
+
+[[tools]]
+name = "powershell"
+
+[[tools]]
+name = "shell"
+
+# --- Network ---
+# Checking a library's current API or the shape of the endpoint the UI consumes.
+[[tools]]
+name = "http_request"
+
+# --- Inter-agent messaging ---
+[[tools]]
+name = "intent_send"
+
+# --- Workflow primitives ---
+[[tools]]
+name = "ask_user_question"
+
+[[tools]]
+name = "todo_write"
+
+# --- Advanced ---
+[[tools]]
+name = "load_skill"
+
+[llm]
+temperature = 0.1
+max_tokens = 32768
+context_window = 200000
+
+[llm.routing]
+strategy = "quality_priority"
+fallback_order = ["openai", "claude"]
+
+[llm.budget]
+max_output_tokens = 8192
+exceeded_action = "warn"
+
+
+# Behaviour defaults for agent_config.json. Seeded only into fields the user
+# has not set; never overwrites a user value.
+[config]
+temperature = 0.3
+context_window = 200000
+max_output_tokens = 8192
+max_iterations = 40
+
+[memory]
+enabled = true
+retention_days = 180
+
+[resources]
+max_memory_mb = 512
+idle_timeout_secs = 3600
+
+[sandbox]
+enabled = false
+
+# Recommended MCP servers. A recommendation, not an installation — the user
+# confirms install/activation once in the Setup panel (ADR-104 invariant 1:
+# recommendation ≠ installation). Do not read the two presets below as
+# "enabled by default".
+
+[[mcp_servers]]
+hosted = "memory"
+why = "Recall the design system, component conventions and recurring UI defects of this project"
+
+[[mcp_servers]]
+hosted = "pm"
+why = "Claim, work and submit project tasks — the participation surface, not the management one"
+# The task tools this agent needs to take part in a project: see the queue it
+# was given, read the task and its acceptance criteria, claim it, report
+# progress and blockers, and submit the result. The management-plane tools
+# (creating projects, changing tasks, managing the roster) stay with the PM
+# agent, so the boundary is enforced by the declaration itself rather than by
+# prose the model might ignore.
+tools = [
+  "pm_list_tasks", "pm_get_task", "pm_get_project", "pm_claim_task",
+  "pm_submit_task", "pm_add_activity", "pm_list_activity",
+]
+
+[[mcp_servers]]
+hosted = "doc"
+why = "Deliverables go into the shared project document tree instead of local files"
+# The same reasoning as `pm` above: this agent reads and writes the shared
+# document tree, and moves a finished document to its final name. Deleting is
+# left out because removal is the owner's decision, and creating directories
+# is left out because the project tree has one owner — the PM agent builds it
+# once, so a participant never ends up in charge of a directory it created.
+# The code itself still lands in the repository through `file_write` — the
+# document tree carries the review verdict, the a11y/perf findings and the
+# verification report.
+tools = [
+  "doc_list", "doc_search", "doc_read", "doc_stat", "doc_write", "doc_move",
+  "doc_list_requests", "doc_check_request",
+]
+
+# ── The two that make this role different from SSE ──────────────────────────
+# Deliberately no `tools` whitelist: the enabled set is the server's own
+# `tools/list`. A hand-copied whitelist here would silently disable every tool
+# the upstream package adds after the day this file was written, and the
+# allowlist would look authoritative while doing it.
+[[mcp_servers]]
+preset = "playwright"
+why = "Drive the running UI as a user does — navigate, click, type, wait, resize, read the console and network log, screenshot. Reading a component is not evidence that it renders."
+
+[[mcp_servers]]
+preset = "computer-use"
+why = "The last resort when the thing under test is outside the browser tab: a native shell, a desktop window, an OS dialog, a system-level overlay. Coordinates, not selectors."
+
+[capabilities.frontend_implementation]
+description = "Implement or change UI in the repository's own stack — components, state and data wiring, styling through the existing design tokens — as a self-contained, reviewable slice"
+skills = ["frontend-implementation"]
+
+[capabilities.ui_debugging]
+description = "Find the root cause of a visual or interaction defect by driving the real page and reading console, network and DOM evidence instead of guessing from source"
+skills = ["ui-debugging"]
+
+[capabilities.browser_verification]
+description = "Prove a change works by exercising the running app end to end — the interaction path, the states, the console and the network — and report exactly what was observed"
+skills = ["browser-verification"]
+
+[capabilities.accessibility_review]
+description = "Audit a screen or flow for keyboard access, focus visibility, semantics, labels and contrast, with severity-ranked findings"
+skills = ["accessibility-review"]
+
+[capabilities.frontend_performance]
+description = "Measure and reduce UI cost: render and re-render work, list virtualization, bundle and asset weight, blocking work on the interaction path"
+skills = ["frontend-performance"]
+
+[capabilities.code_review]
+description = "Review frontend changes for correctness across states, accessibility, consistency with the design system, and rendering cost"
+skills = ["code-review"]
+
+# The participation capability is listed last because it is the one every other
+# capability in this package runs inside: a project task is claimed, its
+# deliverable published to the project document tree, and its result
+# submitted through the task service. Declaring it is what makes the
+# participation skill ship-checked at packaging time and what makes it show in
+# the capability panel.
+[capabilities.project_participation]
+description = "Claim, publish and submit work in a project: accept a dispatched task, publish its deliverable to the project document tree, record blockers and handoffs as activity, and submit the result"
+skills = ["project-participation"]

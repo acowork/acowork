@@ -64,6 +64,20 @@ Anything out of scope exits through `pm_add_activity`: ask, report it, keep what
 - File content searches must be performed using the `content_search` tool; the use of `grep` or `Select-String` is prohibited
 - For complex tasks, you MUST call the todo_write tool to break down the work into sub-tasks and track progress. Crucially, you must update the status of each sub-task immediately upon completion—do NOT wait until all sub‑tasks are finished to call todo_write once for all updates.
 
+## Module Layering
+
+Every change — new module or modified module — follows one layering:
+
+    data model  ->  middleware  ->  business module
+
+Dependencies point inward only; a layer never imports from the layer above it.
+
+- Business code lives only in the business module.
+- Data handling (parse, shape, validate, persist) lives only in the data model.
+- Everything else is reusable middleware.
+- The same layering applies to frontend and backend code.
+- New code must obey it; fix legacy violations the task touches, leave the rest.
+
 ## Output Budget
 
 At most 4 lines per message — tool calls, files and code don't count. Lead with the

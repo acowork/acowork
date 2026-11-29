@@ -41,7 +41,7 @@ const COMPARED_DIRS: &[&str] = &["prompts", "skills"];
 /// agent ships one" must not degenerate into "this test compared nothing".
 /// Adding a ninth shipping agent is a one-line edit here — the point is that
 /// silently losing a package cannot pass.
-const EXPECTED_SHIPPED_PACKAGES: usize = 8;
+const EXPECTED_SHIPPED_PACKAGES: usize = 9;
 
 /// `agent_id` from a manifest, read the same way the build script reads it.
 fn agent_id(manifest: &str) -> Option<String> {
