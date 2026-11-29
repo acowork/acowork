@@ -5,6 +5,24 @@
  * 与 Desktop 现有 store（agentStore 等）保持一致，避免映射层漂移。
  */
 
+// ── 字段上限（服务端强制，前端同值）─────────────────────────────────
+
+/**
+ * 任务 `description` 的字符上限（码点，不是字节）。
+ *
+ * 服务端在**每一个写入口**上强制同一个数（`store/rules.rs::BRIEF_MAX_CHARS`，
+ * REST 与 MCP 同一道闸，超长回 `text_too_long`），因为这段文本会被派发扫描器
+ * 原样当作执行者收到的消息——它是简报不是文档。表单把同一个数放在 `maxLength`
+ * 上，是为了让"写不完"停在输入框，而不是停在保存失败上。
+ * 两个数字的相等由 `apps/acowork-desktop/src/views/pm/TaskEditDialog.test.tsx`
+ * 的断言之外的 Rust 侧 `manifest_text_caps_match_the_enforced_limits` 守着；
+ * 改这里必须同时改 `store/rules.rs`。
+ */
+export const TASK_BRIEF_MAX_CHARS = 4000;
+
+/** 任务活动备注（`pm_add_activity`）的字符上限，同上（`NOTE_MAX_CHARS`）。 */
+export const ACTIVITY_NOTE_MAX_CHARS = 2000;
+
 // ── 枚举 ──────────────────────────────────────────────────────────────
 
 /** 项目状态 */

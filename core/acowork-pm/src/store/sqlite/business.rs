@@ -466,6 +466,11 @@ impl PmStore for SqlitePmStore {
                 project_id: project_id.to_string(),
             });
         }
+        crate::store::rules::ensure_text_len(
+            "description",
+            &input.description,
+            crate::store::rules::BRIEF_MAX_CHARS,
+        )?;
 
         let task_id = TaskId::generate();
         let now = Utc::now();
@@ -636,6 +641,11 @@ impl PmStore for SqlitePmStore {
             task.title = t;
         }
         if let Some(d) = input.description {
+            crate::store::rules::ensure_text_len(
+                "description",
+                &d,
+                crate::store::rules::BRIEF_MAX_CHARS,
+            )?;
             task.description = d;
         }
         if let Some(t) = input.task_type {
@@ -993,6 +1003,11 @@ impl PmStore for SqlitePmStore {
                 "comment text must not be empty".to_string(),
             ));
         }
+        crate::store::rules::ensure_text_len(
+            "text",
+            trimmed,
+            crate::store::rules::NOTE_MAX_CHARS,
+        )?;
         if self.load_task(task_id)?.is_none() {
             return Err(PmError::TaskNotFound(task_id.to_string()));
         }
@@ -1954,5 +1969,62 @@ mod tests {
         db.delete_project(&project.id, true).await.unwrap();
         assert!(db.get_project(&project.id).await.unwrap().is_none());
         assert!(db.get_task(&root.id).await.unwrap().is_none());
+    }
+
+    /// The cap is characters, not bytes: a brief at the ceiling in CJK must
+    /// pass, one character over it must fail on **create, update and comment**
+    /// alike — otherwise a long description is only a habit, not a rule.
+    #[tokio::test]
+    async fn brief_and_note_caps_are_enforced_in_characters() {
+        let tmp = tempfile::tempdir().unwrap();
+        let db = new_store(tmp.path());
+        let project = db
+            .create_project_as(
+                CreateProject {
+                    title: "brief cap".into(),
+                    description: String::new(),
+                    metadata: Default::default(),
+                },
+                "human",
+                MemberKind::User,
+            )
+            .await
+            .unwrap();
+
+        let brief = "简".repeat(crate::store::rules::BRIEF_MAX_CHARS);
+        let mut at_cap = task_input("at cap", None);
+        at_cap.description = brief.clone();
+        let task = db
+            .create_task_as(&project.id, at_cap, "human", MemberKind::User)
+            .await
+            .expect("the cap itself is legal, and counts characters");
+
+        let mut over = task_input("over cap", None);
+        over.description = format!("{brief}简");
+        let err = db
+            .create_task_as(&project.id, over, "human", MemberKind::User)
+            .await
+            .unwrap_err();
+        assert_eq!(err.error_code(), "text_too_long");
+
+        let err = db
+            .update_task(
+                &task.id,
+                UpdateTask {
+                    description: Some(format!("{brief}简")),
+                    ..Default::default()
+                },
+            )
+            .await
+            .unwrap_err();
+        assert_eq!(err.error_code(), "text_too_long");
+
+        let note = "注".repeat(crate::store::rules::NOTE_MAX_CHARS);
+        db.add_task_comment(&task.id, &note, "human").await.unwrap();
+        let err = db
+            .add_task_comment(&task.id, &format!("{note}注"), "human")
+            .await
+            .unwrap_err();
+        assert_eq!(err.error_code(), "text_too_long");
     }
 }

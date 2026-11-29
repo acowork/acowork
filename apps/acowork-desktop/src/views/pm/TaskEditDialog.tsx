@@ -76,7 +76,7 @@ import { TaskActivitySection } from "./TaskActivity";
 import { RejectDialog } from "./RejectDialog";
 import { formatBytes, formatDateTime } from "./taskFormatters";
 import { useTaskForm, type TaskForm } from "./useTaskForm";
-import { needsHumanReview } from "../../lib/pm-types";
+import { needsHumanReview, TASK_BRIEF_MAX_CHARS } from "../../lib/pm-types";
 import {
   resolveTaskTab,
   TASK_EDIT_TAB_I18N,
@@ -899,10 +899,19 @@ function BasicInfoTab({
           value={form.values.description}
           onChange={(e) => form.setDescription(e.target.value)}
           rows={5}
+          /** 上限与服务端同一道闸（`store/rules.rs` BRIEF_MAX_CHARS）：这段文本会
+           *  被派发扫描器原样变成执行者收到的消息，写不完的东西该停在输入框，
+           *  而不是停在保存失败的 400 上。计数器按 UTF-16 码元计（与 HTML
+           *  `maxLength` 同一把尺），服务端按码点计——所以前端永远不会放行一个
+           *  服务端会拒的长度。 */
+          maxLength={TASK_BRIEF_MAX_CHARS}
           placeholder={t("pm.task.descriptionPlaceholder")}
           // 撑满这一列剩下的高度：死空间变成书写区，5 行作保底。
           className="min-h-[7.5rem] flex-1 resize-none"
         />
+        <span className="mt-1 self-end text-11 tabular-nums text-text-tertiary">
+          {form.values.description.length}/{TASK_BRIEF_MAX_CHARS}
+        </span>
       </Field>
     </div>
   );

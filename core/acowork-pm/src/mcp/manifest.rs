@@ -147,7 +147,11 @@ pub const PM_TOOL_MANIFEST: &str = r#"{
         "properties": {
           "project_id": { "type": "string", "pattern": "^p-[a-zA-Z0-9-]{1,62}$" },
           "title": { "type": "string", "minLength": 1, "maxLength": 200 },
-          "description": { "type": "string", "maxLength": 20000 },
+          "description": {
+            "type": "string",
+            "maxLength": 4000,
+            "description": "The brief, and only the brief. The dispatch scanner sends this verbatim as the message the assignee wakes up to, with `title` above it — write it for an executor who will open the spec, not as a document: what to do / how it is accepted / what must not be touched, ~10 lines. Specs, tables, file lists, line numbers and commands belong in the document the task names: cite its path, do not copy it (a copy is the version that rots). The claim → work → submit playbook reaches the assignee separately as `assignment_brief`, so never restate tool names or submission requirements here."
+          },
           "type": {
             "type": "string",
             "enum": ["task", "bug", "feature", "chore", "checkpoint", "milestone"],
@@ -198,7 +202,11 @@ pub const PM_TOOL_MANIFEST: &str = r#"{
         "properties": {
           "task_id": { "type": "string", "pattern": "^t-[a-zA-Z0-9-]{1,62}$" },
           "title": { "type": "string", "minLength": 1, "maxLength": 200 },
-          "description": { "type": "string", "maxLength": 20000 },
+          "description": {
+            "type": "string",
+            "maxLength": 4000,
+            "description": "Same brief contract as pm_create_task: the assignee reads it verbatim as its dispatch message, so ~10 lines of what to do / how it is accepted / what must not be touched, with detail cited by document path. Editing it replaces the acceptance criteria — log progress with pm_add_activity instead."
+          },
           "type": {
             "type": "string",
             "enum": ["task", "bug", "feature", "chore", "checkpoint", "milestone"],
@@ -330,7 +338,12 @@ pub const PM_TOOL_MANIFEST: &str = r#"{
         "required": ["task_id", "text"],
         "properties": {
           "task_id": { "type": "string", "pattern": "^t-[a-zA-Z0-9-]{1,62}$" },
-          "text": { "type": "string", "minLength": 1, "maxLength": 20000 }
+          "text": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 2000,
+            "description": "A note, not a document: where the spec lives, what was already decided, what a blocked run means — a few lines, anything longer belongs in the doc library with a link. It must not restate or overwrite the acceptance criteria (that is the task description)."
+          }
         }
       }
     },
@@ -482,6 +495,41 @@ mod tests {
             assert!(t["name"].is_string());
             assert!(t["inputSchema"].is_object());
         }
+    }
+
+    /// The advertised caps and the enforced caps are the same number.
+    ///
+    /// A schema limit nobody enforces is a permission slip, not a limit: the
+    /// old `maxLength: 20000` told the PM "20k is fine" while nothing checked
+    /// it, and the resulting walls of text were shipped verbatim as the
+    /// assignee's wake-up message. Both sides now point at the same const.
+    #[test]
+    fn manifest_text_caps_match_the_enforced_limits() {
+        use crate::store::rules::{BRIEF_MAX_CHARS, NOTE_MAX_CHARS};
+
+        let v: serde_json::Value = serde_json::from_str(super::PM_TOOL_MANIFEST).unwrap();
+        let tool = |name: &str| {
+            v["tools"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .find(|t| t["name"] == name)
+                .unwrap_or_else(|| panic!("tool {name} missing"))
+                .clone()
+        };
+
+        for name in ["pm_create_task", "pm_update_task"] {
+            assert_eq!(
+                tool(name)["inputSchema"]["properties"]["description"]["maxLength"],
+                BRIEF_MAX_CHARS,
+                "{name}.description"
+            );
+        }
+        assert_eq!(
+            tool("pm_add_activity")["inputSchema"]["properties"]["text"]["maxLength"],
+            NOTE_MAX_CHARS,
+            "pm_add_activity.text"
+        );
     }
 
     /// Regression lock for defect D2: **the field set the manifest declares

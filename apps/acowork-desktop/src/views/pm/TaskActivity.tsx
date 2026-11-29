@@ -22,7 +22,12 @@ import { attachmentUrl } from "../../lib/pm-api";
 import { useTranslation } from "../../i18n/useTranslation";
 import { useActorLabel } from "./pmMembers";
 import { formatBytes, formatDateTime } from "./taskFormatters";
-import type { PmActivityKind, PmAttachmentMeta, PmTaskActivity } from "../../lib/pm-types";
+import {
+  ACTIVITY_NOTE_MAX_CHARS,
+  type PmActivityKind,
+  type PmAttachmentMeta,
+  type PmTaskActivity,
+} from "../../lib/pm-types";
 
 const KIND_I18N: Record<PmActivityKind, string> = {
   submitted: "pm.activity.submitted",
@@ -89,6 +94,9 @@ export function TaskActivitySection({
           value={draft}
           onChange={(e) => setDraft(e.target.value)}
           rows={2}
+          /** 备注不是第二个正文位（服务端 `NOTE_MAX_CHARS`）：超长在输入框就截断，
+           *  而不是保存后吃一个 `text_too_long`。 */
+          maxLength={ACTIVITY_NOTE_MAX_CHARS}
           placeholder={t("pm.activity.replyPlaceholder")}
           aria-label={t("pm.activity.reply")}
         />

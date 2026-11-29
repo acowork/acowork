@@ -1,7 +1,7 @@
 ---
 name: task-dispatch
 description: Hand work to another agent through the PM service — roster, assignment, start time, approval gate, and what to do when dispatch does not land
-version: "1.0.0"
+version: "1.1.0"
 author: developer
 triggers:
   - dispatch
@@ -61,8 +61,8 @@ either.
 
 2. **Create one task per unit of work**
    - `pm_create_task` with `project_id`, `title` (imperative, concrete),
-     `description` (acceptance criteria — this is the whole brief the assignee
-     will get), `assignee`, `priority`, `type`.
+     `description` (the brief it wakes up to — *The brief*, below), `assignee`,
+     `priority`, `type`.
    - **Name the document, or say "none".** The brief decides whether a task ends in
      a document: `技术方案/{slug}.md`, `评审/{date}-{slug}.md`, or nothing at all for
      a fix or a test run. Whatever the assignee must hand back, the brief already
@@ -91,6 +91,26 @@ either.
      Saying "dispatched" here is false — approval has not happened.
    - Do not poll in a loop waiting for approval. Nothing changes until a human
      acts, and the scanner is what wakes the assignee, not your polling.
+
+## The brief
+
+`description` is not a document field: the dispatch scanner sends it **verbatim
+as the message the assignee wakes up to**, with `title` as the line above it.
+Write it for an executor who has the spec open, not for a reader of a plan.
+
+- Three parts, in this order, and nothing else: what to do / how it is accepted /
+  what must not be touched. A task that is already unambiguous can be three
+  lines — length on a simple task buries the one instruction that matters.
+- **Cite, do not restate.** Specs, tables, file lists, line numbers and commands
+  already live in the document the task names (`技术方案/{slug}.md`, the 派工计划,
+  an ADR) — link it by path. Copying its content into the brief leaves the
+  assignee with two sources that will drift, and the copy is the one that rots.
+- The workflow is not yours to explain: claim → work → submit reaches the
+  assignee as the platform's own `assignment_brief`. Do not repeat tool names,
+  doc-path rules or submission requirements in the brief.
+- Budget: ~10 lines. Past that you are writing a document — put it in `doc_path`
+  and cite it. The store caps this field, so an over-long brief is a rejected
+  task, not a longer one.
 
 ## Reading dispatch state
 

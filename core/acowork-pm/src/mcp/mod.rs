@@ -4199,6 +4199,8 @@ mod tests {
     /// 回归：一次 `limit=50` 的 `pm_list_tasks` 曾把每条任务的 `description`
     /// 和上一次 submit 的 `result.text`（各 ≤20000 字符）一起回给调用方，
     /// 直接把 agent 的上下文压爆。列表只回摘要，全量只走 `pm_get_task`。
+    /// 简报已收紧到 4000 字符（`store::rules::BRIEF_MAX_CHARS`），夹具用满上限——
+    /// 要证明的仍然是"列表不回正文"，与那个数字本身无关。
     #[tokio::test]
     async fn list_tasks_returns_summaries_not_full_records() {
         let (router, store) = test_router_and_store().await;
@@ -4212,7 +4214,7 @@ mod tests {
                 "project_id": pid,
                 "title": "long",
                 "assignee": actor,
-                "description": "D".repeat(20_000),
+                "description": "D".repeat(crate::store::rules::BRIEF_MAX_CHARS),
             }),
         )
         .await;
@@ -4275,7 +4277,10 @@ mod tests {
         )
         .await;
         let full = tool_text(&v);
-        assert_eq!(full["description"].as_str().unwrap().len(), 20_000);
+        assert_eq!(
+            full["description"].as_str().unwrap().len(),
+            crate::store::rules::BRIEF_MAX_CHARS
+        );
         assert_eq!(full["result"]["text"].as_str().unwrap().len(), 20_000);
     }
 

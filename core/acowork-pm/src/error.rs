@@ -121,6 +121,23 @@ pub enum PmError {
     #[error("too many attachments for task {0}")]
     TooManyAttachments(String),
 
+    /// 一段**会被原样投递给另一个 agent Reader** 的文本超长
+    /// （`store::rules::BRIEF_MAX_CHARS` / `NOTE_MAX_CHARS`）。
+    ///
+    /// 独立变体而不是 `BadRequest(format!(...))`：上限是内容契约，
+    /// 调用方（PM agent）要能从错误码认出"去缩短"，而不是从英文句子里猜；
+    /// 与本文件其余上限（`AttachmentTooLarge` / `MaxDepthExceeded`）
+    /// 保持同一形状：字段名 + 实际长度 + 上限，全部结构化。
+    #[error("{field} is {len} characters, over the {max} cap")]
+    TextTooLong {
+        /// 请求字段名（`description` / `text`），与 MCP schema 同名。
+        field: &'static str,
+        /// 实际长度，按 **字符**（码点）计——与 JSON Schema `maxLength` 同义，
+        /// 一段中文不能按 UTF-8 的 3 倍算。
+        len: usize,
+        max: usize,
+    },
+
     // ── 状态机 ────────────────────────────────────────────────────────
     #[error(
         "invalid state transition for task {task_id}: {from} → {to}; from {from} you may go to: {allowed}"
@@ -214,6 +231,7 @@ impl PmError {
             | PmError::MaxDepthExceeded { .. }
             | PmError::TooManyChildren(_)
             | PmError::TooManyAttachments(_)
+            | PmError::TextTooLong { .. }
             | PmError::AttachmentTooLarge { .. }
             | PmError::AttachmentMimeRejected(_)
             | PmError::InvalidStateTransition { .. }
@@ -281,6 +299,7 @@ impl PmError {
             PmError::AttachmentTooLarge { .. } => "attachment_too_large",
             PmError::AttachmentMimeRejected(_) => "attachment_mime_rejected",
             PmError::TooManyAttachments(_) => "too_many_attachments",
+            PmError::TextTooLong { .. } => "text_too_long",
             PmError::InvalidStateTransition { .. } => "invalid_state_transition",
             PmError::ReviewNotApproved { .. } => "review_not_approved",
             PmError::Unauthenticated(_) => "unauthenticated",
@@ -373,6 +392,15 @@ mod tests {
                 PmError::TooManyAttachments("t-x".into()),
                 400,
                 "too_many_attachments",
+            ),
+            (
+                PmError::TextTooLong {
+                    field: "description",
+                    len: 4001,
+                    max: 4000,
+                },
+                400,
+                "text_too_long",
             ),
             (
                 PmError::AttachmentTooLarge { size: 1, max: 0 },
@@ -524,12 +552,12 @@ mod tests {
                 expected_code
             );
         }
-        // 31 个错误码（成员与作者身份 6 个：member_not_found /
+        // 34 个错误码（成员与作者身份 6 个：member_not_found /
         // assignee_not_project_member / assignee_not_found /
         // author_not_project_member /
         // member_already_exists / member_has_open_tasks；加 cascade 冲突的
-        // conflict）
-        assert_eq!(seen_codes.len(), 33);
+        // conflict，加文本上限的 text_too_long）
+        assert_eq!(seen_codes.len(), 34);
     }
 
     /// `IntoResponse` 生成的 JSON body 包含 code 与 message。

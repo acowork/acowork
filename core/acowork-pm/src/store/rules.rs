@@ -82,6 +82,26 @@ pub fn ensure_creation_approved(task: &Task) -> Result<()> {
     Ok(())
 }
 
+/// 文本字段上限，按 **字符**（码点）计，与 MCP schema 的 `maxLength` 同义
+/// （JSON Schema 数码点，不是字节，一段中文不能按 3 倍算）。
+///
+/// `BRIEF_MAX_CHARS` 管 `Task.description`：这段文本会被派发扫描器**原样**
+/// 变成执行者收到的消息（`build_dispatch_message`），所以它是简报不是文档。
+/// 上限存在的意义是让"写长了"当场失败，而不是写进库以后才发现没人读。
+pub const BRIEF_MAX_CHARS: usize = 4000;
+/// `BRIEF_MAX_CHARS` 的兄弟：`pm_add_activity` 的备注（`add_task_comment`）。
+pub const NOTE_MAX_CHARS: usize = 2000;
+
+/// 超长即拒：这段文本的落点不是存储，是**另一个人读的一屏**。
+/// `field` 用 MCP schema 的字段名，调用方从错误码 + 字段名就知道该改哪个参数。
+pub fn ensure_text_len(field: &'static str, text: &str, max: usize) -> Result<()> {
+    let len = text.chars().count();
+    if len > max {
+        return Err(PmError::TextTooLong { field, len, max });
+    }
+    Ok(())
+}
+
 pub fn priority_rank(p: Priority) -> u8 {
     match p {
         Priority::Urgent => 0,
