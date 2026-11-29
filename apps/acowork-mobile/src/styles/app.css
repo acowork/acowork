@@ -1749,9 +1749,12 @@
    * so the explore block hugs the surrounding bubbles (desktop cohesion). */
   margin: 0;
 }
-/* The card's header row. The card is ONE surface (`--color-bg-elevated`,
- * radius-md, no border — the fill separates it from the gray page); the
- * toggle is not a second object painted on top of it. */
+/* The header row of an explore block. TRANSPARENT, like the desktop's
+ * (`bg-transparent` + a hover wash): an explore run is not a card, it is a
+ * line of the transcript, and a filled row made one tool run read as a
+ * separate message. Only the touch feedback paints (`:active`), which is this
+ * platform's stand-in for the desktop's `hover`. Geometry (radius, padding)
+ * stays so the whole row is the tap target. */
 .explore-toggle {
   /* A flex row, not a grid: a flex item without `min-width: 0` shrinks to
    * its MIN-content width, so a long run name wrapped onto several lines and
@@ -1765,12 +1768,17 @@
   padding: 10px var(--space-3);
   border: none;
   border-radius: var(--radius-md);
-  background: var(--color-bg-elevated);
+  background: transparent;
   color: var(--color-label-secondary);
   font: inherit;
   font-size: 13px;
   text-align: left;
   cursor: pointer;
+}
+/* Touch feedback where the desktop has hover: the row is transparent at rest,
+ * so without a press state nothing would say it is tappable. */
+.explore-toggle:active {
+  background: #78788029;
 }
 .explore-toggle-icon {
   flex: none;
@@ -1864,9 +1872,10 @@
  * object instead of a block plus a bubble floating under it (the desktop
  * card's shape, copied).
  *
- * The banner is a shade off the card's face — grayer in light, lighter in
- * dark, which is the direction the desktop card's title takes. The shell
- * clips its children, so the toggle and the body drop their own radius. */
+ * The header paints nothing of its own: desktop's card has a flat header on
+ * the card's face, and the banner shade this row used to wear made the top of
+ * the card look like a second object stacked on the answer. The shell clips
+ * its children, so the toggle and the body drop their own radius. */
 .chat-run .chat-run-card {
   overflow: hidden;
   border: 0.5px solid var(--color-separator);
@@ -1875,16 +1884,19 @@
 }
 .chat-run .chat-run-card > .explore-toggle {
   border-radius: 0;
-  background: var(--color-chat-title);
+  background: transparent;
 }
 .explore-body {
-  /* The card's content half — the same face as the header row above. */
+  /* The expanded detail panel — transparent for the same reason the header is
+ * (desktop's panel is `bg-transparent`); inside a run card it simply shows
+ * the card's face, and on a bare explore block it shows the page. The top
+ * hairline is the header/panel divider, not a fill. */
   margin-top: 0;
   padding: 8px var(--space-3) 10px;
   border: none;
   border-top: 0.5px solid var(--color-separator);
   border-radius: 0 0 var(--radius-md) var(--radius-md);
-  background: var(--color-bg-elevated);
+  background: transparent;
 }
 .explore-item {
   display: flex;
