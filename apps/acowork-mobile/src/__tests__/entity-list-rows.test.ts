@@ -16,11 +16,13 @@
  *   2. Project rows hand the icon to `avatar=`, never to `label=` (that is the
  *      inline-icon shape this change removed).
  *   3. A top-level directory (= a document library) renders as an entity row
- *      with a glyph tile and a disclosure chevron; sub-directories and files
+ *      with a picture tile and a disclosure chevron; sub-directories and files
  *      keep the compact indented tree rows, because there the indentation —
  *      not an avatar — carries the structure.
- *   4. The container tile does NOT invent a second avatar geometry: it reuses
- *      the list's radius and only adds the hairline frame + glyph tint.
+ *   4. The container tile does NOT invent a second avatar geometry: project
+ *      and library marks share ONE CSS rule (the list's radius + the hairline
+ *      frame), and neither is a line-art glyph — in a 48px slot a glyph reads
+ *      as a different species of row next to the pictured bot avatars.
  *
  * jsdom applies no stylesheet, so the source IS the spec here (same approach
  * as `chat-block-row-metrics.test.ts` and `button-vocabulary.test.ts`).
@@ -61,19 +63,33 @@ describe('entity list rows share the bot row geometry', () => {
   })
 
   it('gives a document library the entity row and leaves the tree compact', () => {
-    expect(DOCS).toContain('avatarClass="list-row-avatar--entity list-row-avatar--glyph"')
+    expect(DOCS).toContain('avatarClass="list-row-avatar--entity"')
+    expect(DOCS).toContain('avatar={<LibraryAvatar icon={r.icon} size={LIST_AVATAR_SIZE} />}')
     expect(DOCS).toContain('expand={r.open}')
     // The nested rows still indent and still carry their own small glyph.
     expect(DOCS).toContain('doc-tree-label')
     expect(DOCS).toContain('INDENT')
   })
 
-  it('adds a frame and a glyph tint without inventing a second avatar shape', () => {
+  it('adds a frame without inventing a second avatar shape', () => {
     const entity = rule(APP_CSS, '.list-row-avatar--entity')
     expect(entity).toContain('box-shadow: 0 0 0 1px var(--color-separator)')
     // One avatar geometry for the whole list: the tile must not restate the
     // radius (that is what would make projects a different shape from bots).
     expect(entity).not.toContain('border-radius')
-    expect(rule(APP_CSS, '.list-row-avatar--glyph')).toContain('color: var(--color-tint)')
+  })
+
+  it('draws a project and a library mark with one rule', () => {
+    const shared = APP_CSS.match(/\.project-icon,\s*\n\.library-icon\s*\{[^}]*\}/)
+    expect(shared, '.project-icon and .library-icon share one rule').not.toBeNull()
+    expect(shared![0]).toContain('border-radius: var(--avatar-radius)')
+    expect(shared![0]).toContain('box-shadow: 0 0 0 1px var(--color-separator)')
+    // No second species of row: the old tint-on-the-list-avatar glyph class
+    // is gone, and a glyph (when a library has its own icon) gets a tile of
+    // the same shape as a project picture.
+    expect(APP_CSS).not.toContain('.list-row-avatar--glyph')
+    const tile = rule(APP_CSS, '.library-tile')
+    expect(tile).toContain('border-radius: var(--avatar-radius)')
+    expect(tile).toContain('box-shadow: 0 0 0 1px var(--color-separator)')
   })
 })

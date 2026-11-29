@@ -491,11 +491,19 @@
 .list-row-avatar--entity {
   box-shadow: 0 0 0 1px var(--color-separator);
 }
-/* A library has no picture, only a glyph — and `.list-row-avatar` paints its
- * fallback initials white, which a 22px line-art glyph cannot be. The tint
- * is the app's own icon colour, so a glyph tile reads as an icon and not as
- * a washed-out portrait. */
-.list-row-avatar--glyph {
+/* A library with its own icon shows a line glyph, and a glyph needs a tile to
+ * sit on: same edge, same radius and same hairline as a project picture
+ * (`.project-icon`), so the two branches of a library avatar — glyph and
+ * artwork — are one shape, not two. The glyph is tinted like the app's icons
+ * (`--color-tint`) because `.list-row-avatar` would otherwise paint it white. */
+.library-tile {
+  flex: none;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  border-radius: var(--avatar-radius);
+  background: var(--color-surface);
+  box-shadow: 0 0 0 1px var(--color-separator);
   color: var(--color-tint);
 }
 
@@ -526,12 +534,18 @@
   left: calc(var(--list-row-pad-x) + var(--settings-icon-size) + var(--list-row-gap));
 }
 
-/* Project icon — the leading tile in the project list. Same shape language
- * as desktop's `ProjectAvatar` (rounded square + hairline ring), sized in
- * px by the caller. `object-fit: cover` so a custom upload that is not
- * square still fills the tile instead of letterboxing. The ring is
- * `--color-separator`, not a fixed black alpha, so it survives dark mode. */
-.project-icon {
+/* Container identity mark — the leading tile in the project and document
+ * lists. Same shape language as desktop's `ProjectAvatar` / `LibraryAvatar`
+ * (rounded square + hairline ring), sized in px by the caller.
+ * `object-fit: cover` so a custom upload that is not square still fills the
+ * tile instead of letterboxing. The ring is `--color-separator`, not a fixed
+ * black alpha, so it survives dark mode.
+ *
+ * One rule for both marks on purpose: a project and a library are the same
+ * kind of thing in a list (a container you enter), so they must not drift
+ * into two shapes. */
+.project-icon,
+.library-icon {
   flex: none;
   border-radius: var(--avatar-radius);
   object-fit: cover;

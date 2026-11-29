@@ -1362,6 +1362,12 @@ export interface DirMeta {
   name: string
   updated_at: string
   deleted: boolean
+  /** Library icon key (see `lib/libraryIcons.ts`). Only a top-level entry —
+   *  a *library* — carries one; the service treats it as an opaque string, so
+   *  an unknown key must fall back, never throw. */
+  icon?: string | null
+  /** Library description (display cache, same scope as `icon`). */
+  description?: string | null
 }
 
 export interface DocContent {

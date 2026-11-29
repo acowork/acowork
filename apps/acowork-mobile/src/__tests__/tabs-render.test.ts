@@ -66,6 +66,15 @@ describe('doc tree flatten', () => {
     expect(dirRow(fetched, '设计').count).toBe(0)
   })
 
+  it('carries a library own icon through the flatten', () => {
+    // The service sends `icon` only on a top-level, parent-side entry; the row
+    // is where it has to come out again, or the phone can never show a
+    // library's own face (it would fall back to the docs artwork forever).
+    const levels = { [ROOT_ID]: { files: [], dirs: [{ ...dir('d1', '设计'), icon: 'book-open' }] } }
+    expect(dirRow(flatten(levels, new Set()), '设计').icon).toBe('book-open')
+    expect(dirRow(flatten({ [ROOT_ID]: root }, new Set()), '未缓存').icon).toBeNull()
+  })
+
   it('marks the row loading so the caret is not the only feedback', () => {
     const rows = flatten({ [ROOT_ID]: root }, new Set(['d2']), new Set(['d2']))
     expect(dirRow(rows, '未缓存').loading).toBe(true)

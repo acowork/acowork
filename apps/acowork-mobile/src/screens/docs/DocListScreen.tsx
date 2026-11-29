@@ -14,10 +14,11 @@
 
 import { t as tr } from '../../i18n'
 import { useEffect, useState } from 'react'
-import { BookOpen, Folder, FolderOpen, FileText } from 'lucide-react'
+import { Folder, FolderOpen, FileText } from 'lucide-react'
 import { useNavStore } from '../../stores/navStore'
 import { flatten, useDocStore } from '../../stores/docStore'
-import { ListRow, Banner } from '../../components/ui'
+import { ListRow, Banner, LIST_AVATAR_SIZE } from '../../components/ui'
+import { LibraryAvatar } from '../../components/LibraryAvatar'
 import { formatListTime } from '../../lib/time'
 
 /** 16pt per level: enough to read the indent at 390pt wide without the
@@ -141,15 +142,16 @@ export function DocListScreen() {
                  * underneath keeps its compact indented rows: a library is a
                  * container you pick, a sub-directory is a line in a tree.
                  *
-                 * The tile is a glyph, not a picture (`list-row-avatar--glyph`
-                 * tints it), and the meta line carries what a phone can use:
-                 * how many entries are inside. */
+                 * The tile is a picture, not a glyph (`LibraryAvatar` wears
+                 * the same class as a project icon), and the meta line
+                 * carries what a phone can use: how many entries are
+                 * inside. */
                 <ListRow
                   key={r.key}
                   onClick={() => void toggle(r.dir_id)}
                   expand={r.open}
-                  avatarClass="list-row-avatar--entity list-row-avatar--glyph"
-                  avatar={<BookOpen size={22} aria-hidden />}
+                  avatarClass="list-row-avatar--entity"
+                  avatar={<LibraryAvatar icon={r.icon} size={LIST_AVATAR_SIZE} />}
                   label={
                     <span className="row-title">
                       <span className="doc-tree-name">{r.name}</span>
