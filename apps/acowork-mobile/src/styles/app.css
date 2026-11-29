@@ -632,7 +632,11 @@
    * two halves of one screen. Short messages still shrink-wrap. */
   max-width: 100%;
   padding: 10px 14px;
-  border-radius: 6px;
+  /* Three corners at `--radius-md` (12px, the same number desktop's
+   * `rounded-xl` resolves to); the corner facing the speaker's avatar is
+   * squared off by `.bubble-self` / `.bubble-peer` below. See the comment
+   * there — a bubble points at its speaker with ONE corner. */
+  border-radius: var(--radius-md);
   font-size: 16px;
   line-height: 1.5;
   white-space: normal;
@@ -647,12 +651,18 @@
    * themes, matching desktop. */
   background: var(--color-tint-strong);
   color: #ffffff;
-  border-top-right-radius: 2px;
+  /* The corner next to MY avatar (`.msg-header` is `row-reverse` on this
+   * side, so the avatar is at the bubble's top-right) is square, not merely
+   * less round: a 2px tail under a 12px body read as a rendering glitch
+   * rather than as a direction. */
+  border-top-right-radius: 0;
 }
 .bubble-peer {
   background: var(--color-bubble-peer);
   color: var(--color-label);
-  border-top-left-radius: 2px;
+  /* Mirror of `.bubble-self`: the peer's avatar sits at the bubble's
+   * top-left. Same rule as desktop's `bubbleShapeClass("peer")`. */
+  border-top-left-radius: 0;
 }
 /* A row with nothing to say (ADR-106 D12's bodyless Router answer): the
    placeholder keeps it from collapsing into an empty bubble. Opacity rather
