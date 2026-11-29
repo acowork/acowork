@@ -141,6 +141,32 @@ pub async fn process_image_name(pid: u32) -> Option<String> {
         return (!name.is_empty()).then_some(name);
     }
     if cfg!(target_os = "linux") {
+        // /proc/<pid>/comm is capped at 15 characters (TASK_COMM_LEN), so a
+        // longer binary name comes back truncated - "acowork_gateway" for
+        // "acowork_gateway-4a14817b1023a898". Comparing that truncated name
+        // against the expected one can match a DIFFERENT process, which is
+        // the one thing this function exists to prevent: the stale-PID reap
+        // kills what it finds, so a false match kills an innocent process.
+        //
+        // /proc/<pid>/exe is the symlink to the running executable and carries
+        // the full name, so it is the accurate source. comm stays as the
+        // fallback for a process whose exe link we may not read (a different
+        // user's process).
+        if let Ok(target) = tokio::fs::read_link(format!("/proc/{}/exe", pid)).await {
+            if let Some(name) = target.file_name() {
+                let mut name = name.to_string_lossy().to_string();
+                // A replaced binary leaves the old inode deleted, and the link
+                // then reads "<name> (deleted)". That is exactly the stale-PID
+                // case this function is called for, so the suffix must not
+                // defeat the comparison.
+                if let Some(stripped) = name.strip_suffix(" (deleted)") {
+                    name = stripped.to_string();
+                }
+                if !name.is_empty() {
+                    return Some(name);
+                }
+            }
+        }
         let name = tokio::fs::read_to_string(format!("/proc/{}/comm", pid))
             .await
             .ok()?;
