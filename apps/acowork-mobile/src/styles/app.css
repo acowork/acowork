@@ -466,7 +466,13 @@
 .list-row-avatar {
   width: var(--avatar-size);
   height: var(--avatar-size);
-  border-radius: var(--avatar-radius);
+  /* A person or a bot wears a CIRCLE — desktop's `AgentAvatar` / `UserAvatar`
+   * are `rounded-full`, and the ring below is the same hairline they carry.
+   * The container tile (a project, a document library) takes the rounded
+   * square in `.list-row-avatar--entity`: one geometry per KIND of identity,
+   * which is the distinction the entity class exists for. */
+  border-radius: 50%;
+  box-shadow: 0 0 0 1px var(--color-separator);
   flex: none;
   background: var(--color-surface);
   display: flex;
@@ -489,7 +495,9 @@
  * The hairline is the same one `.project-icon` wears — without it a light
  * project icon on a light tile dissolves into the row. */
 .list-row-avatar--entity {
-  box-shadow: 0 0 0 1px var(--color-separator);
+  /* The one place the list leaves the circle: a container's identity is a
+   * rounded square (see `SidebarEntityRow` on desktop). */
+  border-radius: var(--avatar-radius);
 }
 /* A library with its own icon shows a line glyph, and a glyph needs a tile to
  * sit on: same edge, same radius and same hairline as a project picture
@@ -675,23 +683,34 @@
 
 /* --- Composer --- */
 
+/* The composer is ONE capsule, exactly like desktop's: the whole input row is
+ * a single pill (fully round ends), and both action buttons are circles INSIDE
+ * its two ends — `address`/`settings` on the left, send on the right. It used
+ * to be three separate objects (an outlined circle, a rounded rectangle, a
+ * filled circle) with page-coloured gaps between them, so the row read as a
+ * toolbar next to a text box rather than as one input.
+ *
+ * `margin` (not `padding`) insets the capsule from the screen edges and keeps
+ * the safe-area clearance: the pill is the surface, so the gap around it must
+ * be page background. */
 .composer {
   flex: none;
   display: flex;
-  /* The textarea was 40px and the send button 44px, bottom-aligned: their
-   * TOPS sat 4px apart, so the two did not read as one row. */
-  align-items: center;
-  gap: var(--space-2);
-  padding: 8px 12px;
-  padding-bottom: calc(8px + var(--safe-bottom));
-  background: var(--color-bg);
+  /* `flex-end` so a multi-line draft grows UPWARD from the buttons' baseline
+   * instead of pushing the circles down. */
+  align-items: flex-end;
+  gap: 4px;
+  margin: 8px 12px calc(8px + var(--safe-bottom));
+  padding: 5px;
+  border-radius: 999px;
+  background: var(--color-bubble-peer);
 }
 
 .composer-input {
   flex: 1;
   min-width: 0;
-  /* Same height as the send button beside it — one row, one line. */
-  min-height: 44px;
+  /* Same height as the 38px circles beside it — one row, one line. */
+  min-height: 38px;
   max-height: 120px;
   padding: 8px 14px;
   border-radius: 6px;
@@ -701,33 +720,59 @@
   font-size: 16px;
   color: var(--color-label);
 }
+/* Inside the capsule the field has no surface of its own (the pill is the
+ * surface) and wears the pill's own radius, so a single-line draft and a
+ * six-line one both sit in the same shape. Scoped to the composer's own child
+ * because `TaskDetailScreen` reuses the bare `.composer-input` as a form
+ * field on a card, where an invisible transparent box would disappear. */
+.composer > .composer-input {
+  padding: 8px 6px;
+  border-radius: 999px;
+  background: transparent;
+}
 
-/* Send button. Was a flat 16px "发送" text with no border — read as a
- * raw word, not a control. Desktop uses a 28x28 icon button in the
- * toolbar cluster; on touch the tap target needs to be 44x44 (Apple HIG)
- * so the visual 18px icon sits inside a padded box. Filled accent when
- * active, dim outline when there's nothing to send. */
-.composer-send {
+/* The two ends of the capsule are the SAME control: one 38px circle, and the
+ * only difference is the fill — the secondary end is a translucent lift off
+ * the pill, the primary end is the ink circle (desktop's `composerSendButton`:
+ * `bg-text` + `text-bg`). They used to be sized by different rules (44px
+ * accent-filled here, 44px outlined there) with borders on one and not the
+ * other, which is what made the row look assembled from two kits.
+ *
+ * 38px is the visual circle; `::after` carries the touch target back to 44px
+ * (Apple HIG) without painting anything. */
+.composer-send,
+.composer-address,
+.composer-settings {
+  position: relative;
   flex: none;
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  width: 44px;
-  height: 44px;
-  border-radius: 22px;
-  border: 1px solid var(--color-accent);
-  background: var(--color-accent);
-  color: var(--color-on-accent);
+  width: 38px;
+  height: 38px;
+  border-radius: 50%;
+  border: none;
   cursor: pointer;
-  transition: opacity 0.12s, transform 0.08s;
+  transition: background 0.12s, color 0.12s, transform 0.08s;
+}
+.composer-send::after,
+.composer-address::after,
+.composer-settings::after {
+  content: '';
+  position: absolute;
+  inset: -3px;
+  border-radius: 50%;
+}
+.composer-send {
+  background: var(--color-label);
+  color: var(--color-bg);
 }
 .composer-send:active:not(:disabled) {
   transform: scale(0.94);
 }
 .composer-send:disabled {
-  background: transparent;
+  background: #78788033;
   color: var(--color-label-secondary);
-  border-color: var(--color-separator);
   cursor: not-allowed;
 }
 .composer-send-icon {
@@ -737,28 +782,19 @@
 
 /* Settings cog in the composer (mobile-only — opens the 4-item submenu), and
    the addressing control beside it (ADR-106 D7's second level of the `@`).
-   Same 44x44 hit box as send, ghost variant so they sit next to the filled
-   send without competing. */
+   Geometry comes from the shared circle rule above; this is only the
+   secondary FILL: a translucent lift off the pill, no border — the ink circle
+   on the other end is what carries emphasis. */
 .composer-settings,
 .composer-address {
-  flex: none;
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  width: 44px;
-  height: 44px;
-  border-radius: 22px;
-  border: 1px solid var(--color-separator);
-  background: transparent;
+  background: #78788033;
   color: var(--color-label-secondary);
-  cursor: pointer;
-  transition: background 0.12s;
 }
 .composer-settings:hover,
 .composer-settings:active,
 .composer-address:hover,
 .composer-address:active {
-  background: var(--color-bubble-peer);
+  background: #7878804d;
   color: var(--color-label);
 }
 .composer-address:disabled {
@@ -1518,7 +1554,9 @@
   flex: none;
   width: var(--chat-avatar-size);
   height: var(--chat-avatar-size);
-  border-radius: 4px;
+  /* Circle, like the list rows and like desktop's `AgentAvatar` — the same
+   * speaker must not change shape between the inbox and the transcript. */
+  border-radius: 50%;
   overflow: hidden;
   background: var(--color-bubble-peer);
   display: flex;

@@ -19,10 +19,12 @@
  *      with a picture tile and a disclosure chevron; sub-directories and files
  *      keep the compact indented tree rows, because there the indentation —
  *      not an avatar — carries the structure.
- *   4. The container tile does NOT invent a second avatar geometry: project
- *      and library marks share ONE CSS rule (the list's radius + the hairline
- *      frame), and neither is a line-art glyph — in a 48px slot a glyph reads
- *      as a different species of row next to the pictured bot avatars.
+ *   4. The list has exactly TWO identity shapes, and each kind owns one: a
+ *      person or a bot is a CIRCLE (desktop's `AgentAvatar` / `UserAvatar` are
+ *      `rounded-full` + a hairline ring), a container — project or library —
+ *      is the rounded square of `.list-row-avatar--entity`. Project and
+ *      library marks share one CSS rule for their picture; neither is a
+ *      line-art glyph.
  *
  * jsdom applies no stylesheet, so the source IS the spec here (same approach
  * as `chat-block-row-metrics.test.ts` and `button-vocabulary.test.ts`).
@@ -71,12 +73,14 @@ describe('entity list rows share the bot row geometry', () => {
     expect(DOCS).toContain('INDENT')
   })
 
-  it('adds a frame without inventing a second avatar shape', () => {
+  it('keeps exactly two identity shapes: circle for people, tile for containers', () => {
+    // The bot/user row wears a circle with the same hairline desktop draws.
+    const person = rule(APP_CSS, '.list-row-avatar')
+    expect(person).toContain('border-radius: 50%')
+    expect(person).toContain('box-shadow: 0 0 0 1px var(--color-separator)')
+    // The container row is the only one that overrides that radius.
     const entity = rule(APP_CSS, '.list-row-avatar--entity')
-    expect(entity).toContain('box-shadow: 0 0 0 1px var(--color-separator)')
-    // One avatar geometry for the whole list: the tile must not restate the
-    // radius (that is what would make projects a different shape from bots).
-    expect(entity).not.toContain('border-radius')
+    expect(entity).toContain('border-radius: var(--avatar-radius)')
   })
 
   it('draws a project and a library mark with one rule', () => {
