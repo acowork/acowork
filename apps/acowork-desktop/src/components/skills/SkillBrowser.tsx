@@ -61,15 +61,6 @@ export function SkillBrowser() {
     return () => window.removeEventListener("acowork:refresh-agent-config", handler);
   }, [selectedAgentId, fetchSkills]);
 
-  // An uninstall can land while its detail page is open: the list no longer
-  // has the name, so the page would keep showing a skill the agent deleted.
-  // Fall back to the list rather than an empty shell.
-  useEffect(() => {
-    if (loading || selectedSkillName === null) return;
-    if (skills.some((s) => s.name === selectedSkillName)) return;
-    useSkillStore.getState().deselectSkill();
-  }, [skills, loading, selectedSkillName]);
-
   const handleRefresh = () => {
     if (!selectedAgentId) return;
     void fetchSkills(selectedAgentId);
