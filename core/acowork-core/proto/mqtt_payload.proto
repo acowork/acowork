@@ -964,6 +964,23 @@ message RecordCompletePayload {
   // deliverables banner from these facts without an extra HTTP fetch. Empty
   // when the record has no metadata. Additive wire field — old peers ignore it.
   optional string metadata_json = 9;
+  // The record (block) this row belongs to: the id of the record's FIRST row.
+  // A thought / tool_call / tool_result row reports the id of the first row of
+  // its explore run; any other row reports its own id. The page projection
+  // (`GET /sessions/{sid}/messages`) stamps the same value on the same rows, so
+  // a surface groups rows into blocks by identity instead of inferring blocks
+  // from array positions, coordinate arithmetic or wall-clock timestamps.
+  //
+  // This is what closes the "two consecutive explore blocks, the running one on
+  // top" class: live rows and page rows now say which block they are, so half a
+  // run can no longer end up rendered beside the stub that already speaks for
+  // it. Additive wire field — old peers ignore it.
+  optional string block_id = 10;
+  // True while this row's block has no closing row after it (an explore run
+  // that is still growing). Derived from the log, never from a clock. ABSENT
+  // means "a Runtime that predates this field" — a closed block is sent as an
+  // explicit `false`, so a receiver can tell "finished" from "not stamped".
+  optional bool block_open = 11;
 }
 
 // ── Workspace FS events (ADR-058, Runtime → Desktop, QoS 1, non-retained) ──

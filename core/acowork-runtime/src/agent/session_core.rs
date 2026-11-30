@@ -568,7 +568,8 @@ impl SessionCore {
             // ADR-035 M2: persist with the same message_id assigned at
             // streaming line creation so JSONL, stream_delta, and
             // record_complete all share one stable id.
-            conv.append_message_with_id(&role, &content, metadata, Some(message_id.clone()));
+            let record =
+                conv.append_message_with_id(&role, &content, metadata, Some(message_id.clone()));
             self.streaming_flush_count.fetch_add(1, Ordering::Relaxed);
             // LOG-001: same rationale as the "flushing line" log above —
             // fires per flush, value carried by RecordComplete. DEBUG.
@@ -601,6 +602,7 @@ impl SessionCore {
                 is_error: false,
                 seq: self.next_seq(),
                 metadata: None,
+                record,
             });
         } else if content.trim().is_empty() {
             tracing::warn!(

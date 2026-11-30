@@ -620,9 +620,9 @@ export interface ExploreStubMeta {
   start: number;
   end: number;
   /** RAW span of the part this row covers (`end - start`) — a COORDINATE
-   *  width, not a rendered-entry count. A page boundary that cuts a run in two
-   *  yields two parts whose `rawCount`s add up; the frontend fuses them into
-   *  one block (see `foldMessages`). */
+   *  width, not a rendered-entry count. The Runtime pages by RECORD
+   *  (docs/protocols/zh/http.md §5.2.1), so a stub always covers a WHOLE run
+   *  and there is never a second part to fuse. */
   rawCount: number;
   /** Rendered-entry count of the covered part: one per thought, one per tool
    *  invocation (a `tool_result` renders inside its call, adding no entry).
@@ -1013,6 +1013,21 @@ export interface ChatMessage {
   /** Set when `type === "explore_stub"` (t-01412679): the collapsed explore
    *  run's coordinates and cheap scalars. See {@link ExploreStubMeta}. */
   exploreStub?: ExploreStubMeta;
+  /** The record (block) this message belongs to — the id of the record's FIRST
+   *  row. Set on every row the Runtime stamped (`block_id` on the wire) and on
+   *  every live `record_complete`; for a stub it equals `id`.
+   *
+   *  This is the ONLY block key. `mergeMessageWindow` and `foldMessages` group
+   *  by it, which is why neither of them has to reconstruct block structure
+   *  from coordinates or timestamps. Absent only for rows from a Runtime that
+   *  predates the field. */
+  blockId?: string;
+  /** `true` while this message's block has no closing row after it — an explore
+   *  run still growing. Comes from the Runtime's log-derived truth, so the chip
+   *  never says "exploring" about a finished run (the old rule — "no explore
+   *  block follows" — could not tell "closed" from "not loaded yet").
+   *  `undefined` = the Runtime did not stamp it (version skew). */
+  blockOpen?: boolean;
   /** Set on a `type === "system"` deliverables row (ADR-119): what the turn
    *  produced, already in the typed shape. Filled at ingest
    *  (`deliverablesFromRow`) for a persisted row and directly by the
@@ -2019,6 +2034,22 @@ export interface ConversationEntry {
    *  projected into messages[] by the Gateway. Content is the FULL
    *  accumulated text (not a delta) — the frontend replaces by id each poll. */
   is_streaming?: boolean;
+  /** The record (block) this row belongs to: the id of the record's FIRST row.
+   *  A thought / tool_call / tool_result row reports the first row of its
+   *  explore run; every other row reports its own id — the SAME value an
+   *  `explore_stub` carries as its `id`.
+   *
+   *  Stamped by the Runtime, never derived here: the block structure has one
+   *  author (the transcript's row taxonomy), so a surface groups rows by this
+   *  value instead of inferring blocks from array positions, coordinate
+   *  arithmetic or timestamps. Absent only on a Runtime that predates it. */
+  block_id?: string;
+  /** `true` while this row's block has no closing row after it (an explore run
+   *  that is still growing). Derived from the log server-side, never from a
+   *  clock. A closed block is sent as an explicit `false`, so ABSENT means only
+   *  one thing: the Runtime predates the field (version skew), and the surface
+   *  may fall back to its old guess. */
+  block_open?: boolean;
 }
 
 /**

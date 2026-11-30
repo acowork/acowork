@@ -1310,7 +1310,7 @@ impl AgentLoop {
                 // ADR-035 M2: pre-assign a stable message_id so the JSONL
                 // entry and the record_complete event share the same id.
                 let message_id = uuid::Uuid::new_v4().to_string();
-                conversation.append_message_with_id(
+                let record = conversation.append_message_with_id(
                     "tool_call",
                     &tc.function.arguments,
                     Some(metadata),
@@ -1337,6 +1337,7 @@ impl AgentLoop {
                         is_error: false,
                         seq: self.session_core.next_seq(),
                         metadata: None,
+                        record,
                     },
                 );
             }
@@ -1584,7 +1585,7 @@ impl AgentLoop {
                 // (truncated to 5 lines at publish time, D9.2) share the
                 // same id.
                 let message_id = uuid::Uuid::new_v4().to_string();
-                conversation.append_message_with_id(
+                let record = conversation.append_message_with_id(
                     "tool_result",
                     result_content,
                     Some(metadata.clone()),
@@ -1613,6 +1614,7 @@ impl AgentLoop {
                         // Same facts the JSONL row carries, so the live banner
                         // derivation matches the restored one (no extra fetch).
                         metadata: Some(metadata),
+                        record,
                     },
                 );
             }

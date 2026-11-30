@@ -299,6 +299,11 @@ pub enum ChunkEvent {
         /// deliverable facts), carried live so the frontend's projection equals
         /// the JSONL-restored one. `None` for records without metadata.
         metadata: Option<serde_json::Value>,
+        /// The record (block) this row belongs to, as the data model decided it
+        /// at append time (`ConversationSession::append_message_with_id`).
+        /// Published verbatim so a surface groups live rows into blocks by
+        /// identity rather than inferring blocks from timestamps or offsets.
+        record: crate::conversation::RecordIdentity,
     },
     /// ADR-043: config fields changed (title, model, provider, workspace,
     /// reasoning_effort, temperature). Published Retained to sessions/{sid}/config.

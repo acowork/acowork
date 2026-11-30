@@ -15,7 +15,7 @@
 import { fireEvent, render, screen } from "@testing-library/react";
 import { describe, expect, it, vi } from "vitest";
 import { convertConversationEntry } from "../../stores/chatStore";
-import { blockIndexOfRawMessage, foldMessages, rowCoordinates } from "./messageFolder";
+import { blockIndexOfRawMessage, foldMessages } from "./messageFolder";
 import { ExploreBlock } from "./ExploreBlock";
 import type { ChatMessage, ConversationEntry, ExploreStubMeta } from "../../lib/types";
 
@@ -101,18 +101,75 @@ describe("foldMessages — lazy explore blocks", () => {
     expect(blocks.map((b) => b.type)).toEqual(["user", "explore_group", "explore_group", "assistant"]);
     expect(blocks[1].stub?.steps).toBe(2);
     expect(blocks[2].stub?.steps).toBe(3);
-    // Each closed by the next block, exactly like two raw runs.
-    expect(blocks[1].hasFollowUpReply).toBe(false);
-    expect(blocks[2].hasFollowUpReply).toBe(true);
+    // Each a folded run: a stub is complete by construction, so neither is
+    // running — the chip label reads `open`, and there is no second field.
+    expect(blocks[1].open).toBe(false);
+    expect(blocks[2].open).toBe(false);
   });
 });
 
-describe("rowCoordinates — array index is not a coordinate", () => {
-  it("advances a stub row by the span it advertises", () => {
-    const user: ChatMessage = { id: "u1", type: "user", content: "go", timestamp: 900 };
-    // Window base 10: user=10, stub covers [11,15), answer=15.
-    const coords = rowCoordinates([user, stubRow(11, 15), { id: "a1", type: "assistant", content: "ok", timestamp: 1100 }], 10);
-    expect(coords).toEqual([10, 11, 15]);
+describe("one block per block identity — the reported double-chip shape", () => {
+  const run = (blockId: string, open = false): ChatMessage[] => [
+    { id: `t-${blockId}`, type: "thought", content: "thinking", timestamp: 1000, blockId, blockOpen: open },
+    { id: `c-${blockId}`, type: "tool_call", content: "{}", timestamp: 1001, blockId, blockOpen: open, toolName: "bash" },
+    { id: `r-${blockId}`, type: "tool_result", content: "ok", timestamp: 1002, blockId, blockOpen: open, toolName: "bash" },
+  ];
+
+  it("starts a new block exactly where the block identity changes", () => {
+    // Contiguity stays a hard constraint (a block is a contiguous span of the
+    // array — `blockIndexOfRawMessage` relies on it), so the folder's job is
+    // only this: rows of ONE identity are one block, rows of DIFFERENT
+    // identities are not. Getting the second half wrong is the other face of
+    // the reported bug: two runs fused into one chip.
+    const blocks = foldMessages([...run("b1"), ...run("b2")]);
+    const explores = blocks.filter((b) => b.type === "explore_group");
+    expect(explores).toHaveLength(2);
+    expect(explores[0].items.map((m) => m.id)).toEqual(["t-b1", "c-b1", "r-b1"]);
+    expect(explores[1].items.map((m) => m.id)).toEqual(["t-b2", "c-b2", "r-b2"]);
+  });
+
+  it("renders the stub when both the stub and its raw rows arrive", () => {
+    const stub: ChatMessage = {
+      ...stubRow(11, 14, ["bash"], 2),
+      id: "b1",
+      blockId: "b1",
+    };
+    // Stub first, then the rows of the same block that the merge layer failed
+    // to drop (a stale page, a race): the stub wins and the rows are absorbed,
+    // because one record gets one representation.
+    const blocks = foldMessages([stub, ...run("b1")]);
+    const explores = blocks.filter((b) => b.type === "explore_group");
+    expect(explores).toHaveLength(1);
+    expect(explores[0].lazy).toBe(true);
+    expect(explores[0].stub?.steps).toBe(2);
+  });
+
+  it("reports a trailing run as open only when the Runtime says so", () => {
+    // `blockOpen` is the Runtime's log-derived fact. A finished run whose reply
+    // sits past the window edge arrives with blockOpen=false and must render as
+    // explored — the old rule ("no explore block follows") could not tell that
+    // apart from a run that is genuinely still working.
+    const growing = foldMessages(run("b1", true));
+    expect(growing[0].open).toBe(true);
+
+    const closedButLast = foldMessages(run("b1", false));
+    expect(closedButLast[0].open).toBe(false);
+    // Nothing follows it either — the reply is simply not loaded. That is
+    // exactly the case the old rule could not represent, which is why the chip
+    // now reads `open` and not "does anything follow me in this window".
+  });
+
+  it("closes a run as soon as a reply follows it, even if its rows said open", () => {
+    const blocks = foldMessages([
+      ...run("b1", true),
+      { id: "a1", type: "assistant", content: "done", timestamp: 1100 },
+    ]);
+    expect(blocks[0].open).toBe(false);
+  });
+
+  it("never reports a lazy stub as open", () => {
+    const blocks = foldMessages([{ ...stubRow(11, 14), id: "b1", blockId: "b1" }]);
+    expect(blocks[0].open).toBe(false);
   });
 });
 
