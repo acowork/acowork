@@ -37,6 +37,10 @@ Archiving is a move with a rule, not a delete with a hope.
   what replaced it.
 - Only genuinely valueless content goes to `doc_remove` (trash). `doc_list_trash`
   and `doc_restore` are the undo; there is no purge, so do not promise permanence.
+- The archive directory lives *inside* a library. You cannot create a top-level one: a
+  `doc_mkdir` path with no `/` is refused, because every root directory is a library and
+  libraries are the human client's — and `doc_rmdir` on one is refused for the same
+  reason.
 - Directory pruning after an archive sweep: `doc_rmdir` empties bottom-up, refuses a
   non-empty directory, and never cascades.
 - Retention follow-up is a task with a due date, not a note — but filing it is the PM's call: report it with `pm_add_activity` and let the PM raise the card.

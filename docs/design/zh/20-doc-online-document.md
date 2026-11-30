@@ -272,13 +272,36 @@ sequenceDiagram
 | `doc_write` | `>` / `O_EXCL` / `>>` | `ref`（`doc_id` 或 `path`）`content` `mode?`=`overwrite`\|`create`\|`append` `if_version?` `source_workspace?` `source_path?` | `status=applied` + `doc_id` + `version`；或 `status=pending_review` + `request_id` | 唯一的写入动词。`create`=同名冲突即失败（O_EXCL）；`append`=追加（短写契约见 §6.2）；`if_version`=乐观并发 |
 | `doc_move` | `mv` | `from` `to` `overwrite?` | 移动后元数据 | 改名/跨目录移动；**temp+rename 原子发布**（§6.2）。需源文档所有权 |
 | `doc_remove` | `unlink` | `doc_id` 或 `path` | `removed: true` | 进回收站（可恢复，非物理删除）。需文档所有权 |
-| `doc_mkdir` | `mkdir` | `path` | 新目录 | 父目录须已存在 |
+| `doc_mkdir` | `mkdir` | `path` | 新目录 | 父目录须已存在；根层不接受 agent 新建，见下节「库外」 |
 | `doc_search` | `grep -r` | `keyword` `limit?` | 命中文档列表（含路径） | 跨目录检索 |
 | `doc_check_request` | — | `request_id` | 审核状态（pending/approved/rejected/expired） | 轮询 `pending_review` 的结果 |
 
 > 旧动词 `doc_add`（→ `doc_write(mode=create)`）、`doc_submit_update`（→
 > `doc_write(mode=overwrite, if_version)`）、`doc_pull`（→ `doc_stat`）已删除，
 > 不留兼容层。
+
+**库外（根层）不接受 agent 的新条目。** 根下的每个目录都是一个**文档库**
+（`is_library = parent == ROOT_DIR_ID`），因此：
+
+- `doc_mkdir` 的 `path` 里没有 `/` → 父目录是根 → 拒绝（`RootLibraryForbidden`，
+  403 / MCP `-32002`）。
+- `doc_rmdir` 的 `path` 里没有 `/` → 目标是根上的一个文档库 → 同样拒绝。这条**不看
+  creator**：删掉自己早先建的库也不行，根层不是所有权的管辖范围。
+- `doc_write` 的 `ref` 里没有 `/` → 文档会落在库外的架子上 → 新建被拒
+  （`RootDocumentForbidden`）。
+- `doc_move` 的 `to` 不允许在根上新增一个名字（改名/归档到根都算）。
+
+**没有例外，编译期常量也不例外。** `项目管理`（`acowork_core::doc_layout::
+PROJECT_DOC_ROOT`，见 [32 §5.5](32-pm-doc-mcp-tool-surface-for-agents.md)）曾经是
+`doc_mkdir` 唯一的放行名，理由是不放行会让全新装机上的 PM 文档约定跑不起来。按名字
+放行的问题在于：谁先说出来谁就是 owner，规则退化成散文自律；而真正要解决的只是
+「人类建一次库」。所以放行取消，改由人类（桌面端侧栏底部 `+`）创建一次，PM 侧改为
+先 `doc_list` 探测、缺库就报告而不是重试。
+
+以上都在 ACL 与所有权闸门之前判定：即便某个 bot 拿到了根的 `Edit`，它也不该在库外造
+结构 —— 否则会产出没有图标/描述/成员、creator 还是它自己的库。已有根层文档仍可读、
+可改、可移进库（这是清理路径），库本身只能由人类 REST `POST /api/doc/libraries` 创建
+或删除。
 
 ### 6.2 大文档写入：为什么 `doc_write` 必须支持 `append`
 
