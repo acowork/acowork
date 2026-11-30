@@ -135,8 +135,8 @@ export function foldMessages(messages: ChatMessage[]): MessageBlock[] {
     items: ChatMessage[];
     stub?: ExploreStubMeta;
     stubId?: string;
-    /** The Runtime's block identity for this run; `undefined` on rows from a
-     *  Runtime that predates it. */
+    /** The Runtime's block identity for this run — a LABEL, never the cut. See
+     *  the note at the run-row branch. `undefined` until a row carries one. */
     blockKey?: string;
   } | null = null;
   /** Block ids already rendered as a lazy stub in this pass. */
@@ -172,10 +172,10 @@ export function foldMessages(messages: ChatMessage[]): MessageBlock[] {
     exploreEndMsgIdx = -1;
   };
 
-  const startExplore = (i: number, blockKey?: string) => {
+  const startExplore = (i: number) => {
     if (!explore) {
       exploreStartMsgIdx = i;
-      explore = { items: [], blockKey };
+      explore = { items: [] };
     }
     exploreEndMsgIdx = i;
     return explore;
@@ -272,14 +272,22 @@ export function foldMessages(messages: ChatMessage[]): MessageBlock[] {
     if (isExploreRunRow(msg.type)) {
       // Already expressed by a stub above: one record, one representation.
       if (msg.blockId && collapsedBlocks.has(msg.blockId)) continue;
-      // ONE block per block identity. Rows of one run carry the same `blockId`
-      // (the Runtime stamps the run's first row id on every row of it), so a
-      // new block starts exactly when the identity changes — never because the
-      // array happened to order two rows of one run apart. Without the field
-      // (older Runtime) the accumulator keeps the old "contiguous rows are one
-      // run" behaviour.
-      if (explore && msg.blockId && explore.blockKey !== msg.blockId) flushExplore();
-      startExplore(i, msg.blockId).items.push(msg);
+      // Where a run ends: at a BARRIER (a row that is not an explore row), and
+      // at a run whose identity is KNOWN and differs. An unknown identity
+      // (`undefined` — a live row that arrived before its persisted twin, or a
+      // Runtime that predates the field) is not evidence of a new run: treating
+      // it as one flushed the accumulator in the middle of a run, and the
+      // reader saw a 1-step chip beside the rest of the same run (the reported
+      // "explore block split in two"). The identity LABELS the block; only two
+      // contradicting labels cut it.
+      const run = startExplore(i);
+      if (run.blockKey === undefined) {
+        run.blockKey = msg.blockId;
+      } else if (msg.blockId !== undefined && run.blockKey !== msg.blockId) {
+        flushExplore();
+        startExplore(i).blockKey = msg.blockId;
+      }
+      explore!.items.push(msg);
     } else {
       flushExplore();
 

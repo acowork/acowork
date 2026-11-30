@@ -108,24 +108,41 @@ describe("foldMessages — lazy explore blocks", () => {
   });
 });
 
-describe("one block per block identity — the reported double-chip shape", () => {
+describe("one block per run — the reported double-chip shape", () => {
   const run = (blockId: string, open = false): ChatMessage[] => [
     { id: `t-${blockId}`, type: "thought", content: "thinking", timestamp: 1000, blockId, blockOpen: open },
     { id: `c-${blockId}`, type: "tool_call", content: "{}", timestamp: 1001, blockId, blockOpen: open, toolName: "bash" },
     { id: `r-${blockId}`, type: "tool_result", content: "ok", timestamp: 1002, blockId, blockOpen: open, toolName: "bash" },
   ];
+  const anonymised = (rows: ChatMessage[], tag: string): ChatMessage[] =>
+    rows.map((m) => ({ ...m, id: `${m.id}-${tag}`, blockId: undefined }));
 
-  it("starts a new block exactly where the block identity changes", () => {
+  it("cuts only where two KNOWN block identities contradict", () => {
     // Contiguity stays a hard constraint (a block is a contiguous span of the
-    // array — `blockIndexOfRawMessage` relies on it), so the folder's job is
-    // only this: rows of ONE identity are one block, rows of DIFFERENT
-    // identities are not. Getting the second half wrong is the other face of
-    // the reported bug: two runs fused into one chip.
+    // array — `blockIndexOfRawMessage` relies on it). A label that is present
+    // on both sides and disagrees with itself is the one thing that cuts a run;
+    // getting this half wrong is the other face of the bug: two runs fused into
+    // one chip.
     const blocks = foldMessages([...run("b1"), ...run("b2")]);
     const explores = blocks.filter((b) => b.type === "explore_group");
     expect(explores).toHaveLength(2);
     expect(explores[0].items.map((m) => m.id)).toEqual(["t-b1", "c-b1", "r-b1"]);
     expect(explores[1].items.map((m) => m.id)).toEqual(["t-b2", "c-b2", "r-b2"]);
+  });
+
+  it("does not cut a run because one of its rows lost the identity", () => {
+    // The reported shape: a run arrives as rows that carry a `blockId` plus a
+    // row that does not (a live row before its persisted twin, a Runtime
+    // predating the field). An ABSENT identity is not evidence of a new run —
+    // the old `!==` comparison read it as one and flushed mid-run, leaving a
+    // one-step chip beside the rest of the same run.
+    const unknownFirst = foldMessages([...anonymised(run("b1"), "u"), ...run("b1")]);
+    expect(unknownFirst.filter((b) => b.type === "explore_group")).toHaveLength(1);
+    expect(unknownFirst[0].items).toHaveLength(6);
+
+    const unknownLast = foldMessages([...run("b1"), ...anonymised(run("b1"), "u")]);
+    expect(unknownLast.filter((b) => b.type === "explore_group")).toHaveLength(1);
+    expect(unknownLast[0].items).toHaveLength(6);
   });
 
   it("renders the stub when both the stub and its raw rows arrive", () => {
