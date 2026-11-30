@@ -1607,8 +1607,14 @@ impl AgentLoop {
         // `set_self_identity` is a no-op when the bytes did not change, so the
         // cached prefix stays stable across ordinary turns and pays exactly one
         // miss per rename.
+        //
+        // `include_name` is false when the package prose already names the agent
+        // (a `system.md` that does): the section then carries only the rule, so
+        // the prompt never states the same identity twice.
         let self_identity = crate::agent::self_identity::SelfIdentity::from_core(&self.core);
-        context_builder.set_self_identity(self_identity.render_section());
+        context_builder.set_self_identity(
+            self_identity.render_section(!self_identity.is_named_in(context_builder.system_prompt())),
+        );
         let caps = self.model_caps(current_model);
         let max_output_limit = self.max_output_tokens_limit(current_model);
 
