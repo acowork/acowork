@@ -255,6 +255,7 @@ export function DocInfoCard() {
             <LibraryIconPicker
               value={target.dir.icon ?? null}
               onChange={onIconChange}
+              libraryId={target.dir.dir_id}
               size={40}
               disabled={!canManage}
             />

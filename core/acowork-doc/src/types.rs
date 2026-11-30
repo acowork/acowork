@@ -90,8 +90,9 @@ pub struct LibraryIndex {
     pub acl: Option<Vec<Ace>>,
     /// Library icon reference. Only meaningful on top-level nodes (a
     /// *library*, see [`DirMeta::icon`]); nested directories leave it
-    /// `None`. The value is an opaque UI key — the builtin icon id
-    /// (`icon-07`) today, a custom asset path once uploads land.
+    /// `None`. Opaque UI key: a builtin glyph id (`book-open`) **or** a
+    /// custom asset path (`{dir_id}/icon/icon-01.png`) from the library
+    /// icon upload endpoints.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub icon: Option<String>,
     /// Free-text library description. Same top-level-only scope as `icon`.

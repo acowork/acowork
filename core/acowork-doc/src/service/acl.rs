@@ -75,6 +75,13 @@ pub struct Effective {
     pub effective: Option<Vec<Ace>>,
     /// Creator recorded on this node itself (not inherited).
     pub creator: Option<String>,
+    /// Creator of the node that contributed [`Self::effective`] (this node
+    /// or the ancestor whose ACL was inherited). Creatorless descendants
+    /// that inherit a library's Custom/Private ACL must still be visible
+    /// to that library's owner — otherwise setting Custom to share with
+    /// one guest hides the whole subtree from the owner (legacy folders
+    /// and imports often have no `creator` stamp).
+    pub acl_source_creator: Option<String>,
 }
 
 /// GET `/api/permissions/*` response payload.
@@ -110,6 +117,11 @@ impl AclService {
             explicit: idx.acl.clone(),
             effective: idx.acl.clone(),
             creator: idx.creator.clone(),
+            acl_source_creator: if idx.acl.is_some() {
+                idx.creator.clone()
+            } else {
+                None
+            },
         };
         let mut cursor = idx.parent.clone();
         let mut depth = 0usize;
@@ -118,6 +130,7 @@ impl AclService {
             let parent_idx = self.store.load(&parent_id).await?;
             if parent_idx.acl.is_some() {
                 eff.effective = parent_idx.acl.clone();
+                eff.acl_source_creator = parent_idx.creator.clone();
             }
             cursor = parent_idx.parent.clone();
             depth += 1;
@@ -143,9 +156,16 @@ impl AclService {
             explicit: entry.acl.clone(),
             effective: entry.acl.clone(),
             creator: entry.creator.clone(),
+            acl_source_creator: if entry.acl.is_some() {
+                entry.creator.clone()
+            } else {
+                None
+            },
         };
         if eff.effective.is_none() {
-            eff.effective = self.dir_effective(&parent_dir_id).await?.effective;
+            let dir_eff = self.dir_effective(&parent_dir_id).await?;
+            eff.effective = dir_eff.effective;
+            eff.acl_source_creator = dir_eff.acl_source_creator;
         }
         Ok(eff)
     }
@@ -169,7 +189,9 @@ impl AclService {
     }
 
     /// Public (no effective ACL anywhere on the chain) or explicitly
-    /// granted — also passes when the actor is the node's creator.
+    /// granted — also passes when the actor is the node's creator, or the
+    /// creator of the ancestor that set the effective ACL (so a library
+    /// owner setting Custom/Private never loses the creatorless subtree).
     fn allows(eff: &Effective, actor: Option<&str>, need: AclRole) -> bool {
         let Some(actor) = actor else {
             return false;
@@ -179,6 +201,9 @@ impl AclService {
         }
         if eff.creator.as_deref() == Some(actor) {
             return true; // creators never lock themselves out of their node
+        }
+        if eff.acl_source_creator.as_deref() == Some(actor) {
+            return true; // owner of the ACL source keeps the inherited subtree
         }
         Self::grants(eff.effective.as_ref(), actor, need)
     }
@@ -243,12 +268,14 @@ impl AclService {
             };
             let visible = match &own_acl {
                 None => {
-                    // Inherits the parent's effective ACL, but the child's
-                    // own creator still passes (mirrors `dir_effective`).
+                    // Inherits the parent's effective ACL; the child's own
+                    // creator *and* the ACL-source owner still pass
+                    // (mirrors `dir_effective` + `allows`).
                     let eff = Effective {
                         explicit: None,
                         effective: dir_eff.effective.clone(),
                         creator: own_creator,
+                        acl_source_creator: dir_eff.acl_source_creator.clone(),
                     };
                     Self::allows(&eff, actor.id.as_deref(), AclRole::View)
                 }
@@ -258,7 +285,8 @@ impl AclService {
                         effective: Some(acl.clone()),
                         // The child dir's own creator still passes —
                         // same rule as everywhere else.
-                        creator: own_creator,
+                        creator: own_creator.clone(),
+                        acl_source_creator: own_creator,
                     };
                     Self::allows(&eff, actor.id.as_deref(), AclRole::View)
                 }
@@ -319,11 +347,13 @@ impl AclService {
                 explicit: Some(acl.clone()),
                 effective: Some(acl.clone()),
                 creator: e.creator.clone(),
+                acl_source_creator: e.creator.clone(),
             },
             None => self.dir_effective(&e.original_dir_id).await.map(|dir_eff| Effective {
                 explicit: None,
                 effective: dir_eff.effective,
                 creator: e.creator.clone(),
+                acl_source_creator: dir_eff.acl_source_creator,
             })?,
         };
         if Self::allows(&eff, actor.id.as_deref(), need) {
@@ -421,16 +451,19 @@ fn file_visible(f: &DocMeta, dir_eff: &Effective, actor: &ActorCtx) -> bool {
                 explicit: f.acl.clone(),
                 effective: f.acl.clone(),
                 creator: f.creator.clone(),
+                acl_source_creator: f.creator.clone(),
             };
             AclService::allows(&eff, actor.id.as_deref(), AclRole::View)
         }
         None => {
             // Inherits the dir's effective ACL; the file's own creator
-            // still passes (mirrors `doc_effective` + `check`).
+            // and the ACL-source owner still pass (mirrors `doc_effective`
+            // + `allows`).
             let eff = Effective {
                 explicit: None,
                 effective: dir_eff.effective.clone(),
                 creator: f.creator.clone(),
+                acl_source_creator: dir_eff.acl_source_creator.clone(),
             };
             AclService::allows(&eff, actor.id.as_deref(), AclRole::View)
         }
@@ -756,6 +789,75 @@ mod tests {
             assert_eq!(t2.files.len(), 1, "{who} should see secret-doc");
             assert_eq!(t2.dirs.len(), 2, "{who} should see both dirs");
         }
+    }
+
+    /// Regression: library owner sets Custom to one guest; a creatorless
+    /// child folder (legacy / import) must stay visible to the owner.
+    /// Pre-fix: only the child's own `creator` bypassed, so `None`
+    /// + inherited ACL hid the whole subtree from the library owner.
+    #[tokio::test]
+    async fn library_owner_keeps_creatorless_children_under_custom_acl() {
+        let h = setup().await;
+        let lib = mk_dir(&h, ROOT_DIR_ID, "研发", Some("u-owner")).await;
+        let child = mk_dir(&h, &lib, "算法", None).await;
+        let doc = mk_doc(&h, &lib, "notes", None).await;
+        h.acl
+            .set(
+                &actor(Some("u-owner"), false),
+                AclTarget::Dir(&lib),
+                Some(aces(&[("u-guest", AclRole::View)])),
+            )
+            .await
+            .unwrap();
+
+        let mut tree = TreeNode {
+            dir_id: lib.clone(),
+            name: "研发".into(),
+            path: "研发".into(),
+            files: h.docs.list(&lib).await.unwrap(),
+            dirs: h.dirs.list_tree(&lib).await.unwrap().dirs,
+        };
+        h.acl
+            .filter_tree(&actor(Some("u-owner"), false), &mut tree)
+            .await
+            .unwrap();
+        assert!(
+            tree.dirs.iter().any(|d| d.dir_id == child),
+            "owner must still see creatorless child dir"
+        );
+        assert!(
+            tree.files.iter().any(|f| f.doc_id == doc),
+            "owner must still see creatorless child doc"
+        );
+
+        // Guest sees them via the grant; a stranger does not.
+        let mut guest_tree = TreeNode {
+            dir_id: lib.clone(),
+            name: "研发".into(),
+            path: "研发".into(),
+            files: h.docs.list(&lib).await.unwrap(),
+            dirs: h.dirs.list_tree(&lib).await.unwrap().dirs,
+        };
+        h.acl
+            .filter_tree(&actor(Some("u-guest"), false), &mut guest_tree)
+            .await
+            .unwrap();
+        assert_eq!(guest_tree.dirs.len(), 1);
+        assert_eq!(guest_tree.files.len(), 1);
+
+        let mut stranger = TreeNode {
+            dir_id: lib.clone(),
+            name: "研发".into(),
+            path: "研发".into(),
+            files: h.docs.list(&lib).await.unwrap(),
+            dirs: h.dirs.list_tree(&lib).await.unwrap().dirs,
+        };
+        h.acl
+            .filter_tree(&actor(Some("u-stranger"), false), &mut stranger)
+            .await
+            .unwrap();
+        assert!(stranger.dirs.is_empty());
+        assert!(stranger.files.is_empty());
     }
 
     #[tokio::test]

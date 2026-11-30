@@ -2142,6 +2142,8 @@
       "ownerUnset": "未設定",
       "defaultIcon": "預設圖示",
       "iconPickerTitle": "選擇文件庫圖示",
+      "uploadIcon": "上傳圖片",
+      "iconUploadFailed": "文件庫已建立，但圖示上傳失敗",
       "nameRequired": "請填寫文件庫名稱",
       "created": "文件庫已建立",
       "saved": "文件庫已儲存",
@@ -2150,7 +2152,23 @@
       "emptyHint": "新增一個文件庫，像專案一樣整理你的文件。",
       "noDescription": "暫無描述",
       "unknownOwner": "未知",
-      "memberCount": "{{count}} 位成員"
+      "memberCount": "{{count}} 位成員",
+      "overviewMissing": "此文件庫已不可用。",
+      "overviewEmptyTitle": "尚無文件",
+      "overviewEmptyHint": "建立一份文件，開始在此庫中寫作。",
+      "recentDocs": "最近文件",
+      "folderDocs": "文件",
+      "contents": "內容",
+      "recentDocsEmpty": "庫中尚無文件——可在左側開啟資料夾，或新建一份。",
+      "folders": "資料夾",
+      "pageShowing": "第 {{start}}–{{end}} 項，共 {{total}} 項",
+      "pageOf": "{{current}} / {{total}}",
+      "prevPage": "上一頁",
+      "nextPage": "下一頁"
+    },
+    "nav": {
+      "breadcrumb": "文件位置",
+      "backHome": "返回全部文件庫"
     },
     "title": "文件庫",
     "emptyLibrary": "空文件庫",
@@ -2174,6 +2192,8 @@
       "confirm": "加入",
       "noLibrary": "還沒有文件庫，請先在文件檢視裡新建一個。"
     },
+    "untitled": "未命名",
+    "createDocFailed": "無法建立文件",
     "newDir": "新增資料夾",
     "newDoc": "新增文件",
     "rowActions": "更多操作",

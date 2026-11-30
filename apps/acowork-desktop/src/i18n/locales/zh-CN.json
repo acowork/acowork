@@ -2632,6 +2632,8 @@
       "ownerUnset": "未设置",
       "defaultIcon": "默认图标",
       "iconPickerTitle": "选择文档库图标",
+      "uploadIcon": "上传图片",
+      "iconUploadFailed": "文档库已创建，但图标上传失败",
       "nameRequired": "请填写文档库名称",
       "created": "文档库已创建",
       "saved": "文档库已保存",
@@ -2640,7 +2642,23 @@
       "emptyHint": "新建一个文档库，像项目一样组织你的文档。",
       "noDescription": "暂无描述",
       "unknownOwner": "未知",
-      "memberCount": "{{count}} 位成员"
+      "memberCount": "{{count}} 位成员",
+      "overviewMissing": "该文档库已不可用。",
+      "overviewEmptyTitle": "还没有文档",
+      "overviewEmptyHint": "新建一篇文档，开始在这个库里写作。",
+      "recentDocs": "最近文档",
+      "folderDocs": "文档",
+      "contents": "内容",
+      "recentDocsEmpty": "库里还没有文档——可在左侧打开文件夹，或新建一篇。",
+      "folders": "文件夹",
+      "pageShowing": "第 {{start}}–{{end}} 项，共 {{total}} 项",
+      "pageOf": "{{current}} / {{total}}",
+      "prevPage": "上一页",
+      "nextPage": "下一页"
+    },
+    "nav": {
+      "breadcrumb": "文档位置",
+      "backHome": "返回全部文档库"
     },
     "settingsPanel": {
       "title": "文档设置",
@@ -2718,6 +2736,8 @@
       "confirm": "添加",
       "noLibrary": "还没有文档库，请先在文档视图里新建一个。"
     },
+    "untitled": "未命名",
+    "createDocFailed": "无法创建文档",
     "newDir": "新建目录",
     "newDoc": "新建文档",
     "rowActions": "更多操作",

@@ -2151,6 +2151,8 @@
       "ownerUnset": "未設定",
       "defaultIcon": "既定のアイコン",
       "iconPickerTitle": "ライブラリのアイコンを選択",
+      "uploadIcon": "画像をアップロード",
+      "iconUploadFailed": "ライブラリは作成されましたが、アイコンのアップロードに失敗しました",
       "nameRequired": "ライブラリ名を入力してください",
       "created": "ライブラリを作成しました",
       "saved": "ライブラリを保存しました",
@@ -2159,7 +2161,23 @@
       "emptyHint": "ライブラリを作成して、プロジェクトのようにドキュメントを整理しましょう。",
       "noDescription": "説明なし",
       "unknownOwner": "不明",
-      "memberCount": "メンバー {{count}} 人"
+      "memberCount": "メンバー {{count}} 人",
+      "overviewMissing": "このライブラリは利用できません。",
+      "overviewEmptyTitle": "ドキュメントがありません",
+      "overviewEmptyHint": "ドキュメントを作成して、このライブラリで書き始めましょう。",
+      "recentDocs": "最近のドキュメント",
+      "folderDocs": "ドキュメント",
+      "contents": "内容",
+      "recentDocsEmpty": "まだドキュメントがありません。左のフォルダを開くか、新規作成してください。",
+      "folders": "フォルダ",
+      "pageShowing": "{{start}}–{{end}} / {{total}} 件",
+      "pageOf": "{{current}} / {{total}}",
+      "prevPage": "前のページ",
+      "nextPage": "次のページ"
+    },
+    "nav": {
+      "breadcrumb": "ドキュメントの場所",
+      "backHome": "すべてのライブラリに戻る"
     },
     "title": "ドキュメントライブラリ",
     "emptyLibrary": "空のライブラリ",
@@ -2183,6 +2201,8 @@
       "confirm": "追加",
       "noLibrary": "ドキュメントライブラリがありません。先に Doc ビューで作成してください。"
     },
+    "untitled": "無題",
+    "createDocFailed": "ドキュメントを作成できませんでした",
     "newDir": "新規フォルダ",
     "newDoc": "新規ドキュメント",
     "rowActions": "その他の操作",

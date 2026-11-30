@@ -31,6 +31,11 @@ export interface ProjectCreateDraft {
   description?: string;
   /** 自定义图标：上传端点按项目寻址，只能在项目存在之后落盘。 */
   iconFile?: File | null;
+  /**
+   * Builtin 字形 id（`LIBRARY_ICONS` key）。与 `iconFile` 互斥 —— 有文件时
+   * 走上传；只有 id 时直接把 `{ kind: "builtin", id }` 写进 metadata。
+   */
+  iconBuiltinId?: string | null;
   /** 建群即邀请的成员（Agent 实例 / 人类账号，ADR-076 §决策 11）。 */
   members?: Array<{ instance_id: string; kind: PmMemberKind }>;
   /**
@@ -186,8 +191,9 @@ export const usePmProjectStore = create<PmProjectState>((set, get) => ({
       if (!warnings.includes(w)) warnings.push(w);
     };
 
-    // 图标：先上传落盘（服务端命名 `icon-NN.{ext}`），再把 ref 合并进
-    // metadata 回写。PATCH 对 metadata 是**整体替换**，所以必须带旧字段。
+    // 图标：Custom 先上传落盘（服务端命名 `icon-NN.{ext}`）再回写 ref；
+    // Builtin 无需上传，直接把字形 id 写进 metadata。PATCH 对 metadata 是
+    // **整体替换**，所以必须带旧字段。
     if (draft.iconFile) {
       try {
         const asset = await pmApi.uploadProjectIcon(project.id, draft.iconFile);
@@ -202,6 +208,14 @@ export const usePmProjectStore = create<PmProjectState>((set, get) => ({
         log.warn("[pm:project] createProject: icon upload failed:", e);
         warn("icon");
       }
+    } else if (draft.iconBuiltinId) {
+      const ok = await get().updateProjectMeta(project.id, {
+        metadata: withProjectIcon(project.metadata, {
+          kind: "builtin",
+          id: draft.iconBuiltinId,
+        }),
+      });
+      if (!ok) warn("icon");
     }
 
     // 成员：邀请失败（实例已卸载 / 目录不可用）不阻塞其余成员。

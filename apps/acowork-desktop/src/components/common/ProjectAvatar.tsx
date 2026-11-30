@@ -3,7 +3,8 @@
  *
  * 与 `MemberAvatar`/`AgentAvatar` 同一圆角/描边语法，渲染优先级：
  * 1. custom（`metadata.icon.path`）—— 走 PM `icon-file` 端点，需 bearer → `AuthedImage`
- * 2. builtin（`metadata.icon.id`）—— `BUILTIN_ICONS[id]` 本地渲染
+ * 2. builtin（`metadata.icon.id`）—— 优先 `LIBRARY_ICONS`（doc 同源字形），
+ *    其次兼容旧的 agent 立绘 `BUILTIN_ICONS`
  * 3. 默认容器图标资源（项目 → `DEFAULT_PROJECT_ICON`，工作流 → `DEFAULT_WORKFLOW_ICON`）
  *    —— 未设置 / 非法时兜底
  *
@@ -11,13 +12,16 @@
  */
 
 import { BUILTIN_ICONS } from "../../lib/builtinIcons";
+import { LIBRARY_ICONS } from "../../lib/libraryIcons";
 import {
   defaultIconForScope,
   parseProjectIcon,
   resolveContainerIconUrl,
 } from "../../lib/projectIcon";
 import { AuthedImage } from "./AuthedImage";
+import { LibraryIcon } from "./LibraryIcon";
 import type { PmProject } from "../../lib/pm-types";
+import { cn } from "../../lib/utils";
 
 export interface ProjectAvatarProps {
   project: Pick<PmProject, "id" | "title" | "metadata">;
@@ -62,6 +66,23 @@ export function ProjectAvatar({
         style={style}
         fallback={<DefaultIcon scope={scope} size={size} className={className} />}
       />
+    );
+  }
+
+  if (icon?.kind === "builtin" && LIBRARY_ICONS[icon.id]) {
+    return (
+      <span
+        className={cn(
+          "inline-flex items-center justify-center bg-surface text-text ring-1 ring-border-strong/60",
+          "rounded-[22%]",
+          className,
+        )}
+        style={style}
+        role="img"
+        aria-label={project.title}
+      >
+        <LibraryIcon icon={icon.id} size={Math.max(12, Math.round(size * 0.55))} />
+      </span>
     );
   }
 

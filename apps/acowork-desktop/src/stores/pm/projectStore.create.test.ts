@@ -141,6 +141,18 @@ describe("projectStore.createProject — one-shot orchestration", () => {
     });
   });
 
+  it("writes a builtin glyph id into metadata without uploading", async () => {
+    await usePmProjectStore.getState().createProject({
+      title: "acowork",
+      iconBuiltinId: "palette",
+    });
+
+    expect(mocks.uploadProjectIcon).not.toHaveBeenCalled();
+    expect(mocks.updateProject.mock.calls[0][1]).toEqual({
+      metadata: { icon: { kind: "builtin", id: "palette" } },
+    });
+  });
+
   it("keeps the project and reports the step that failed", async () => {
     mocks.uploadProjectIcon.mockRejectedValue(new Error("offline"));
     mocks.addProjectMember.mockRejectedValue(new Error("agent_not_found"));

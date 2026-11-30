@@ -2621,6 +2621,8 @@
       "ownerUnset": "Not set",
       "defaultIcon": "Default icon",
       "iconPickerTitle": "Choose a library icon",
+      "uploadIcon": "Upload an image",
+      "iconUploadFailed": "Library created, but the icon upload failed",
       "nameRequired": "Enter a library name",
       "created": "Library created",
       "saved": "Library saved",
@@ -2629,7 +2631,23 @@
       "emptyHint": "Create a library to organize documents like a project.",
       "noDescription": "No description",
       "unknownOwner": "Unknown",
-      "memberCount": "{{count}} members"
+      "memberCount": "{{count}} members",
+      "overviewMissing": "This library is no longer available.",
+      "overviewEmptyTitle": "No documents yet",
+      "overviewEmptyHint": "Create a document to start writing in this library.",
+      "recentDocs": "Recent documents",
+      "folderDocs": "Documents",
+      "contents": "Contents",
+      "recentDocsEmpty": "No documents in this library yet — open a folder on the left or create one.",
+      "folders": "Folders",
+      "pageShowing": "{{start}}–{{end}} of {{total}}",
+      "pageOf": "{{current}} / {{total}}",
+      "prevPage": "Previous page",
+      "nextPage": "Next page"
+    },
+    "nav": {
+      "breadcrumb": "Document location",
+      "backHome": "Back to all libraries"
     },
     "settingsPanel": {
       "title": "Doc Settings",
@@ -2707,6 +2725,8 @@
       "confirm": "Add",
       "noLibrary": "No document library yet — create one in the Doc view first."
     },
+    "untitled": "Untitled",
+    "createDocFailed": "Could not create the document",
     "newDir": "New folder",
     "newDoc": "New document",
     "rowActions": "More actions",

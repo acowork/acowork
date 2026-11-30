@@ -2,7 +2,9 @@
  * 项目图标（project icon）引用解析与 URL 构造。
  *
  * 图标引用零迁移地存进 `PmProject.metadata.icon`，shape 见 [`ProjectIconRef`]：
- * - `{ kind: "builtin", id: "icon-07" }` —— 前端用 `BUILTIN_ICONS[id]` 本地渲染
+ * - `{ kind: "builtin", id: "book-open" }` —— 文档库字形集 `LIBRARY_ICONS`
+ *   （与 doc 图标选择器同源）；历史上曾写过 agent 立绘 `BUILTIN_ICONS` id，
+ *   读侧仍兼容。
  * - `{ kind: "custom", path: "projects/{pid}/icon/icon-01.png" }` —— 经
  *   `GET /api/pm/projects/{pid}/icon-file?path=…` 服务端渲染（[`resolveProjectIconUrl`]）
  * - 缺失 / 非法 → `null`，UI 兜底为默认项目图标资源
@@ -16,6 +18,7 @@
  */
 
 import { BUILTIN_ICONS } from "./builtinIcons";
+import { LIBRARY_ICONS } from "./libraryIcons";
 import { getGatewayUrl } from "./config";
 import projectDefaultIconUrl from "../assets/nav-icons/projects.png";
 import workflowDefaultIconUrl from "../assets/nav-icons/workflow.png";
@@ -75,8 +78,12 @@ export function parseProjectIcon(
   const raw = metadata?.icon;
   if (!raw || typeof raw !== "object") return null;
   const icon = raw as Record<string, unknown>;
-  if (icon.kind === "builtin" && typeof icon.id === "string" && BUILTIN_ICONS[icon.id]) {
-    return { kind: "builtin", id: icon.id };
+  if (icon.kind === "builtin" && typeof icon.id === "string") {
+    // Prefer the shared doc/pm/workflow glyph catalogue; keep agent portraits
+    // as a read-side fallback for any older metadata that already stored them.
+    if (LIBRARY_ICONS[icon.id] || BUILTIN_ICONS[icon.id]) {
+      return { kind: "builtin", id: icon.id };
+    }
   }
   if (icon.kind === "custom" && typeof icon.path === "string" && icon.path) {
     return { kind: "custom", path: icon.path };

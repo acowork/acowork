@@ -10,6 +10,9 @@ vi.mock("./config", () => ({ getGatewayUrl: () => "http://gw.test" }));
 vi.mock("./builtinIcons", () => ({
   BUILTIN_ICONS: { "icon-01": "a.jpg", "icon-02": "b.jpg" },
 }));
+vi.mock("./libraryIcons", () => ({
+  LIBRARY_ICONS: { "book-open": {}, palette: {} },
+}));
 
 import {
   parseProjectIcon,
@@ -19,7 +22,14 @@ import {
 } from "./projectIcon";
 
 describe("parseProjectIcon", () => {
-  it("returns a builtin ref when the id is bundled", () => {
+  it("returns a builtin ref when the id is a library glyph", () => {
+    expect(parseProjectIcon({ icon: { kind: "builtin", id: "book-open" } })).toEqual({
+      kind: "builtin",
+      id: "book-open",
+    });
+  });
+
+  it("still accepts legacy agent-portrait builtin ids", () => {
     expect(parseProjectIcon({ icon: { kind: "builtin", id: "icon-01" } })).toEqual({
       kind: "builtin",
       id: "icon-01",

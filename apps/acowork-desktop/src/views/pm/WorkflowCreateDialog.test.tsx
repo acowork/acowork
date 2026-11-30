@@ -12,6 +12,7 @@
  */
 import { describe, it, expect, vi, beforeAll, beforeEach } from "vitest";
 import { act, fireEvent, render, screen } from "@testing-library/react";
+import { DEFAULT_PROJECT_ICON, DEFAULT_WORKFLOW_ICON } from "../../lib/projectIcon";
 
 const SELF = "21a727ee-d2ac-4d7a-9bb1-a846cb34cf3c";
 const PEER = "9b3d44cc-1f2e-4a5b-8c9d-0e7f6a5b4c3d";
@@ -193,5 +194,15 @@ describe("WorkflowCreateDialog — one-shot draft", () => {
     renderDialog();
     expect(screen.getByRole("button", { name: "pm.iconPicker.title" })).toBeTruthy();
     expect(screen.queryByRole("button", { name: "pm.iconPicker.upload" })).toBeNull();
+  });
+
+  it("defaults the icon to the workflow artwork, not the project one", () => {
+    // A draft has no id or metadata, so the picker cannot infer the container
+    // from `mode` alone; it must be told. Getting this wrong shows the project
+    // icon while the workflow is being created and the right one right after.
+    const { container } = render(<WorkflowCreateDialog onClose={vi.fn()} />);
+    const preview = container.querySelector("img");
+    expect(preview?.getAttribute("src")).toBe(DEFAULT_WORKFLOW_ICON);
+    expect(preview?.getAttribute("src")).not.toBe(DEFAULT_PROJECT_ICON);
   });
 });

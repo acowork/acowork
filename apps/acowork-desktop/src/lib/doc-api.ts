@@ -143,6 +143,37 @@ export function updateLibrary(
   });
 }
 
+/** 文档库自定义图标资产条目（上传返回、`icon-assets` 列表项）。 */
+export interface DocIconAsset {
+  relative_path: string;
+}
+
+/**
+ * 上传文档库图标（multipart，字段 `file`）→ 服务端存 `icon-NN.{ext}` 并返回
+ * 相对路径。**不**自动选中——调用方拿到 `relative_path` 后 PATCH `icon`。
+ */
+export function uploadLibraryIcon(dirId: string, file: File) {
+  const form = new FormData();
+  form.append("file", file);
+  return request<DocIconAsset>(`/libraries/${encodeURIComponent(dirId)}/icon`, {
+    method: "POST",
+    body: form,
+  });
+}
+
+/** 列出某文档库已上传的自定义图标（供选择器 Custom tab 网格）。 */
+export function fetchLibraryIconAssets(dirId: string): Promise<DocIconAsset[]> {
+  return request<{ assets: DocIconAsset[] }>(
+    `/libraries/${encodeURIComponent(dirId)}/icon-assets`,
+  ).then((r) => r.assets);
+}
+
+/** 构造文档库自定义图标字节 URL（需 bearer → `AuthedImage`）。 */
+export function resolveLibraryIconUrl(dirId: string, relativePath: string): string {
+  const q = new URLSearchParams({ path: relativePath });
+  return `${getGatewayUrl()}/api/doc/libraries/${encodeURIComponent(dirId)}/icon-file?${q}`;
+}
+
 // ── 目录树 ────────────────────────────────────────────────────────────
 
 /** `GET /api/tree?dir_id=` — 取某目录直接子项（dir_id 缺省 = root） */

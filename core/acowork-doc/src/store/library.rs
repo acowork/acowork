@@ -125,6 +125,95 @@ impl LibraryStore {
         }
         Err(DocError::DocNotFound(doc_id.into()))
     }
+
+    // ── Library custom icons ──────────────────────────────────────────
+    //
+    // Bytes live at `{root}/{dir_id}/.icon/icon-NN.{ext}` — a hidden
+    // sibling of `library.json`, so deleting the library removes them.
+    // The public relative path used in `DirMeta.icon` / `?path=` is
+    // `{dir_id}/icon/icon-NN.{ext}` (no leading dot; the serve gate
+    // strips the logical prefix and maps onto `.icon/`).
+
+    /// On-disk icon directory for a library (`…/{dir_id}/.icon/`).
+    pub fn icon_dir(&self, dir_id: &str) -> Result<PathBuf> {
+        Ok(self.dir_path(dir_id)?.join(".icon"))
+    }
+
+    /// List `icon-NN.{ext}` filenames under a library's `.icon/` folder.
+    pub async fn list_library_icons(&self, dir_id: &str) -> Result<Vec<String>> {
+        let dir = self.icon_dir(dir_id)?;
+        let mut out = std::collections::BTreeSet::new();
+        let mut entries = match fs::read_dir(&dir).await {
+            Ok(e) => e,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
+            Err(e) => return Err(e.into()),
+        };
+        while let Some(entry) = entries.next_entry().await? {
+            let name = entry.file_name().to_string_lossy().into_owned();
+            if name.starts_with("icon-") && icon_content_type(&name).is_some() {
+                out.insert(name);
+            }
+        }
+        Ok(out.into_iter().collect())
+    }
+
+    /// Write an icon file (caller supplies a safe `icon-NN.{ext}` name).
+    pub async fn write_library_icon(
+        &self,
+        dir_id: &str,
+        name: &str,
+        bytes: &[u8],
+    ) -> Result<()> {
+        reject_icon_name(name)?;
+        let dir = self.icon_dir(dir_id)?;
+        fs::create_dir_all(&dir).await?;
+        fs::write(dir.join(name), bytes).await?;
+        Ok(())
+    }
+
+    /// Read an icon file → `(content_type, bytes)`, or `None` if missing.
+    pub async fn read_library_icon(
+        &self,
+        dir_id: &str,
+        name: &str,
+    ) -> Result<Option<(String, Vec<u8>)>> {
+        reject_icon_name(name)?;
+        let path = self.icon_dir(dir_id)?.join(name);
+        match fs::read(&path).await {
+            Ok(bytes) => Ok(icon_content_type(name).map(|ct| (ct.to_string(), bytes))),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
+            Err(e) => Err(e.into()),
+        }
+    }
+}
+
+fn reject_icon_name(name: &str) -> Result<()> {
+    if name.is_empty()
+        || name.contains('/')
+        || name.contains('\\')
+        || name.contains("..")
+        || !name.starts_with("icon-")
+        || icon_content_type(name).is_none()
+    {
+        return Err(DocError::PathTraversal(name.to_string()));
+    }
+    Ok(())
+}
+
+fn icon_content_type(name: &str) -> Option<&'static str> {
+    match std::path::Path::new(name)
+        .extension()
+        .and_then(|e| e.to_str())
+        .map(|e| e.to_ascii_lowercase())
+        .as_deref()
+    {
+        Some("png") => Some("image/png"),
+        Some("jpg") | Some("jpeg") => Some("image/jpeg"),
+        Some("gif") => Some("image/gif"),
+        Some("webp") => Some("image/webp"),
+        Some("svg") => Some("image/svg+xml"),
+        _ => None,
+    }
 }
 
 // ── Tests ──────────────────────────────────────────────────────────────

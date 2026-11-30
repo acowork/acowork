@@ -25,10 +25,16 @@
  *   reads as a subject, not as somebody's avatar.
  *
  * Storage contract: `DirMeta.icon` holds one of these keys (`"book-open"`),
- * or `None` for the default. The doc service treats the value as an opaque
- * string (see `validate_library_icon`), so the key set can grow without a
- * migration — an unknown key simply renders as the default.
+ * a custom upload path (`"{dir_id}/icon/icon-01.png"`), or `None` for the
+ * default. The doc service treats the value as an opaque string (see
+ * `validate_library_icon`), so the key set can grow without a migration —
+ * an unknown glyph key simply renders as the default.
  */
+
+/** Custom upload path: contains `/` (builtin keys are single kebab tokens). */
+export function isLibraryCustomIcon(icon?: string | null): boolean {
+  return !!icon && icon.includes("/");
+}
 
 import type { LucideIcon } from "lucide-react";
 import {

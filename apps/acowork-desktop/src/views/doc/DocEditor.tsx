@@ -22,8 +22,16 @@ import Editor, { type OnMount } from "@monaco-editor/react";
 import type { editor } from "monaco-editor";
 import { useTranslation } from "../../i18n/useTranslation";
 import { LibraryLanding } from "./LibraryLanding";
+import { LibraryOverview } from "./LibraryOverview";
+import { DocBreadcrumb } from "./DocBreadcrumb";
+import {
+  confirmPendingNav,
+  dirBreadcrumbPath,
+  rememberLibraryForDoc,
+} from "./docNav";
 import { useDocEditorStore } from "../../stores/doc/editorStore";
 import { useDocHealthStore } from "../../stores/doc/healthStore";
+import { useDocTreeStore } from "../../stores/doc/treeStore";
 import { useAgentStore } from "../../stores/agentStore";
 import { useSettingsStore } from "../../stores/settingsStore";
 import { initMonaco } from "../../lib/monacoBootstrap";
@@ -150,6 +158,7 @@ export function DocEditor() {
   const conflict = useDocEditorStore((s) => s.conflict);
   const saveError = useDocEditorStore((s) => s.saveError);
   const pendingOpenDocId = useDocEditorStore((s) => s.pendingOpenDocId);
+  const pendingNav = useDocEditorStore((s) => s.pendingNav);
   const openingDocId = useDocEditorStore((s) => s.openingDocId);
   /** 正在换文档：旧内容还在屏幕上（`openDoc` 不清 `doc`），所以这一位是
    *  这一屏上唯一的「正在加载」信号。 */
@@ -161,11 +170,25 @@ export function DocEditor() {
   const reload = useDocEditorStore((s) => s.reload);
   const confirmPendingOpen = useDocEditorStore((s) => s.confirmPendingOpen);
   const cancelPendingOpen = useDocEditorStore((s) => s.cancelPendingOpen);
+  const clearPendingNav = useDocEditorStore((s) => s.clearPendingNav);
+  const focusedLibraryId = useDocTreeStore((s) => s.focusedLibraryId);
+  const focusedDirId = useDocTreeStore((s) => s.focusedDirId);
+  const treeNodes = useDocTreeStore((s) => s.nodes);
+  const breadcrumbPath = useMemo(() => {
+    const anchor = focusedDirId ?? focusedLibraryId;
+    if (!anchor) return [];
+    return dirBreadcrumbPath(anchor, treeNodes);
+  }, [focusedDirId, focusedLibraryId, treeNodes]);
   // ADR-073: agentStore.agents 是按 **instance_id** 索引的（UUID）；
   // `doc.meta.import.instance_id` 正好是同一 key，可直接查表解析为
   // 人类可读的 display name（> name > 原始 UUID）。Store 未加载时
   // fallback 到 instance_id 本身（badge 不至于显示空字符串）。
   const agents = useAgentStore((s) => s.agents);
+
+  // Keep breadcrumb "up" aimed at the owning library after any open.
+  useEffect(() => {
+    if (doc?.meta.doc_id) rememberLibraryForDoc(doc.meta.doc_id);
+  }, [doc?.meta.doc_id]);
 
   // ── Monaco 生命周期（与 FileEditorPanel 一致：后台加载 + gate）────
   const [monacoReady, setMonacoReady] = useState(false);
@@ -226,9 +249,9 @@ export function DocEditor() {
 
   const [savedTick, setSavedTick] = useState(0);
 
-  // 空状态：根层语义是「文档库」之后，落地页改成库卡片网格
-  // （LibraryLanding），而不是一句「请选择文档」。
+  // 空状态三层：全部库首页 / 单库概览 /（有 doc 时走编辑器）。
   if (!doc && !loading) {
+    if (focusedLibraryId) return <LibraryOverview libraryId={focusedLibraryId} />;
     return <LibraryLanding />;
   }
 
@@ -246,20 +269,41 @@ export function DocEditor() {
   // 导入的文件条目（pdf / docx / 图片…）没有 Markdown 正文可编辑：整块让给
   // 预览面板，用的就是右侧工作区那套 viewer（见 DocFilePreview）。
   if (doc.meta.ext) {
-    // 文件条目（pdf / docx / 图片…）没有顶栏，进度条直接压在这一屏的顶边。
-    // 旧条目留在屏幕上等新条目（零空白），inert 保证这段时间点不到旧内容。
+    // 文件条目（pdf / docx / 图片…）仍要面包屑回首页；进度条压在顶栏下边。
     return (
-      <div className="relative h-full min-h-0" aria-busy={opening || undefined}>
-        <OpeningBar active={opening} />
+      <div className="flex h-full min-h-0 flex-col" aria-busy={opening || undefined}>
+        <div className="relative flex min-h-[var(--ui-list-header-h)] shrink-0 items-center border-b border-border-divider px-3">
+          <DocBreadcrumb
+            path={breadcrumbPath}
+            docName={doc.meta.name}
+            className="min-w-0 flex-1"
+          />
+          <OpeningBar active={opening} />
+        </div>
         <div
           className={cn(
-            "h-full min-h-0 transition-opacity duration-150",
+            "min-h-0 flex-1 transition-opacity duration-150",
             opening && "opacity-60",
           )}
           inert={opening}
         >
           <DocFilePreview entry={docEntryFromRead(doc)} />
         </div>
+        <ConfirmDialog
+          open={pendingOpenDocId !== null || pendingNav !== null}
+          title={t("doc.discardTitle")}
+          message={t("doc.discardSwitchMsg")}
+          confirmLabel={t("doc.discard")}
+          destructive
+          onCancel={() => {
+            cancelPendingOpen();
+            clearPendingNav();
+          }}
+          onConfirm={() => {
+            if (pendingNav) confirmPendingNav();
+            else void confirmPendingOpen();
+          }}
+        />
       </div>
     );
   }
@@ -322,9 +366,11 @@ export function DocEditor() {
         <FileText className="h-4 w-4 shrink-0 text-text-tertiary" aria-hidden />
         <div className="min-w-0 flex-1">
           <div className="flex items-center gap-2">
-            <span className="truncate text-xs font-medium text-text-secondary ">
-              {doc.meta.name}
-            </span>
+            <DocBreadcrumb
+              path={breadcrumbPath}
+              docName={doc.meta.name}
+              className="min-w-0 flex-1"
+            />
             {doc.meta.import && (() => {
               // ADR-073: resolve the runtime instance_id to its human
               // display name. Tooltip keeps the raw UUID for forensic
@@ -545,15 +591,21 @@ export function DocEditor() {
         </div>
       )}
 
-      {/* ── 切文档确认（丢弃未保存修改；由 editorStore.pendingOpenDocId 驱动） */}
+      {/* ── 切文档 / 回首页 / 进库概览：共用丢弃确认 */}
       <ConfirmDialog
-        open={pendingOpenDocId !== null}
+        open={pendingOpenDocId !== null || pendingNav !== null}
         title={t("doc.discardTitle")}
         message={t("doc.discardSwitchMsg")}
         confirmLabel={t("doc.discard")}
         destructive
-        onCancel={() => cancelPendingOpen()}
-        onConfirm={() => void confirmPendingOpen()}
+        onCancel={() => {
+          cancelPendingOpen();
+          clearPendingNav();
+        }}
+        onConfirm={() => {
+          if (pendingNav) confirmPendingNav();
+          else void confirmPendingOpen();
+        }}
       />
     </div>
   );

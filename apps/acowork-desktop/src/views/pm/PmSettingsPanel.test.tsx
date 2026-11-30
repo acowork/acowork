@@ -166,7 +166,8 @@ describe("PmSettingsPanel", () => {
     expect(screen.getByText("pm.settingsPanel.display")).toBeTruthy();
     expect(screen.getByText("pm.settingsPanel.members")).toBeTruthy();
     expect(screen.getByText("pm.settingsPanel.actions")).toBeTruthy();
-    expect(screen.getByText("pm.settingsPanel.service")).toBeTruthy();
+    // 服务状态是标题栏色点，不是一张卡片。
+    expect(screen.queryByRole("button", { name: "pm.settingsPanel.service" })).toBeNull();
 
     // 项目信息区：图标触发器 + 图标旁名字/ID 展示 + 可编辑名字输入框；
     // 成员区 hint 来自内嵌的 MemberManagerSection；服务状态 healthy=true → online。
@@ -175,7 +176,9 @@ describe("PmSettingsPanel", () => {
     expect(screen.getByDisplayValue("ACowork")).toBeTruthy(); // 可编辑名字输入框
     expect(screen.getByText("ID: p-panel")).toBeTruthy();
     expect(screen.getByText("pm.memberManagerHint")).toBeTruthy();
-    expect(screen.getByText("pm.settingsPanel.serviceOnline")).toBeTruthy();
+    expect(
+      screen.getByRole("button", { name: "pm.settingsPanel.service: pm.settingsPanel.serviceOnline" }),
+    ).toBeTruthy();
   });
 
   it("saves the project name on blur via updateProjectMeta (title only, not metadata)", () => {

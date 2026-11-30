@@ -50,6 +50,7 @@ export function WorkflowCreateDialog({ onClose }: { onClose: () => void }) {
   const [description, setDescription] = useState("");
   const [iconFile, setIconFile] = useState<File | null>(null);
   const [iconPreviewUrl, setIconPreviewUrl] = useState<string | null>(null);
+  const [iconBuiltinId, setIconBuiltinId] = useState<string | null>(null);
   const [selected, setSelected] = useState<Record<string, PmMemberKind>>({});
   // null = 还没选 → 落到创建者本人（后端 `Workflow::owner()` 的默认值）。
   const [ownerChoice, setOwnerChoice] = useState<string | null>(null);
@@ -129,6 +130,7 @@ export function WorkflowCreateDialog({ onClose }: { onClose: () => void }) {
       title: trimmed,
       description: description.trim(),
       iconFile,
+      iconBuiltinId: iconFile ? null : iconBuiltinId,
       members: Object.entries(selected).map(([instance_id, kind]) => ({
         instance_id,
         kind,
@@ -150,6 +152,7 @@ export function WorkflowCreateDialog({ onClose }: { onClose: () => void }) {
     title,
     description,
     iconFile,
+    iconBuiltinId,
     selected,
     ownerId,
     self?.user_id,
@@ -220,7 +223,19 @@ export function WorkflowCreateDialog({ onClose }: { onClose: () => void }) {
             <div className="flex items-center gap-3">
               <ProjectIconPicker
                 mode="draft"
-                draft={{ previewUrl: iconPreviewUrl, onPickFile: setIconFile }}
+                draft={{
+                  scope: "workflow",
+                  previewUrl: iconPreviewUrl,
+                  onPickFile: (file) => {
+                    setIconFile(file);
+                    if (file) setIconBuiltinId(null);
+                  },
+                  builtinId: iconBuiltinId,
+                  onPickBuiltin: (id) => {
+                    setIconBuiltinId(id);
+                    if (id) setIconFile(null);
+                  },
+                }}
                 size={48}
                 disabled={saving}
               />

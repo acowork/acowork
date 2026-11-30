@@ -48,8 +48,23 @@ interface DocTreeState {
   refreshingVisible: boolean;
   /** 树中最后点击的节点（目录或文档）；权限卡片作用对象 */
   selectedNode: DocSelectedNode | null;
+  /**
+   * Center pane focus when no document is open:
+   * `null` = All-libraries home; otherwise the library overview for that id.
+   * Opening a document keeps the owning library here so breadcrumb "up"
+   * returns to the overview instead of a blank home.
+   */
+  focusedLibraryId: string | null;
+  /**
+   * Optional folder inside `focusedLibraryId` shown as the center overview.
+   * `null` = library root overview; set when the user opens a folder from
+   * the overview or the tree (without opening a document).
+   */
+  focusedDirId: string | null;
 
   selectNode: (node: DocSelectedNode | null) => void;
+  setFocusedLibrary: (libraryId: string | null) => void;
+  setFocusedDir: (dirId: string | null) => void;
 
   loadDir: (dirId: string, opts?: { force?: boolean }) => Promise<boolean>;
   toggleDir: (dirId: string) => Promise<void>;
@@ -104,8 +119,12 @@ export const useDocTreeStore = create<DocTreeState>((set, get) => ({
   rootReady: false,
   refreshingVisible: false,
   selectedNode: null,
+  focusedLibraryId: null,
+  focusedDirId: null,
 
   selectNode: (node) => set({ selectedNode: node }),
+  setFocusedLibrary: (libraryId) => set({ focusedLibraryId: libraryId }),
+  setFocusedDir: (dirId) => set({ focusedDirId: dirId }),
 
   loadDir: async (dirId, { force = false } = {}): Promise<boolean> => {
     const cached = get().nodes[dirId];
@@ -254,7 +273,15 @@ export const useDocTreeStore = create<DocTreeState>((set, get) => ({
         delete expanded[dirId];
         const nodes = { ...s.nodes };
         delete nodes[dirId];
-        return { expanded, nodes };
+        const focusedLibraryId =
+          s.focusedLibraryId === dirId ? null : s.focusedLibraryId;
+        const focusedDirId =
+          s.focusedDirId === dirId
+            ? null
+            : s.focusedLibraryId === dirId
+              ? null
+              : s.focusedDirId;
+        return { expanded, nodes, focusedLibraryId, focusedDirId };
       });
       await get().refreshDir(parentDirId);
       return true;
@@ -352,5 +379,7 @@ export const useDocTreeStore = create<DocTreeState>((set, get) => ({
       rootReady: false,
       refreshingVisible: false,
       selectedNode: null,
+      focusedLibraryId: null,
+      focusedDirId: null,
     }),
 }));

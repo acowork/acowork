@@ -10,8 +10,8 @@
  * - **成员只在新建时收集**。文档库的成员就是节点 ACL，编辑期已有
  *   `DocPermissionsCard`（继承 / 私有 / 自定义三态）；在对话框里再做一份
  *   简化版会变成第二套语义、两个写法。编辑态给一行指引即可。
- * - **图标是内置图标 key**，不是上传图片：文档库图标没有字节端点，
- *   `LibraryIconPicker` 的网格就是完整值域。
+ * - **图标**走 `LibraryIconPicker`（Custom 上传 + Builtin 字形）；新建时
+ *   自定义图先本地预览，库落地后再上传并 PATCH `icon`。
  */
 
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
@@ -22,8 +22,10 @@ import { StyledInput, StyledTextarea } from "../../components/common/StyledInput
 import { showToast } from "../../components/common/ToastProvider";
 import { useTranslation } from "../../i18n/useTranslation";
 import { useDocTreeStore } from "../../stores/doc/treeStore";
+import * as docApi from "../../lib/doc-api";
 import type { LibraryMeta } from "../../lib/doc-types";
 import { cn } from "../../lib/utils";
+import { log } from "../../lib/logger";
 import {
   MemberAvatar,
   useInviteCandidates,
@@ -48,6 +50,9 @@ export function DocLibraryDialog(props: Props) {
   const [name, setName] = useState(editing?.name ?? "");
   const [description, setDescription] = useState(editing?.description ?? "");
   const [icon, setIcon] = useState<string | null>(editing?.icon ?? null);
+  /** 新建草稿期选中的自定义图；库落地后上传并回写 `icon`。 */
+  const [iconFile, setIconFile] = useState<File | null>(null);
+  const [iconPreviewUrl, setIconPreviewUrl] = useState<string | null>(null);
   const [members, setMembers] = useState<Record<string, true>>({});
   const [ownerChoice, setOwnerChoice] = useState<string | null>(
     editing?.creator ?? null,
@@ -69,6 +74,16 @@ export function DocLibraryDialog(props: Props) {
   useEffect(() => {
     nameRef.current?.focus();
   }, []);
+
+  useEffect(() => {
+    if (!iconFile) {
+      setIconPreviewUrl(null);
+      return;
+    }
+    const url = URL.createObjectURL(iconFile);
+    setIconPreviewUrl(url);
+    return () => URL.revokeObjectURL(url);
+  }, [iconFile]);
 
   useEffect(() => {
     const handler = (e: KeyboardEvent) => {
@@ -147,23 +162,38 @@ export function DocLibraryDialog(props: Props) {
 
     const created = await createLibrary({
       name: trimmed,
-      icon,
+      // 自定义文件要等库有 id 才能上传；草稿期只带 builtin / 已有路径。
+      icon: iconFile ? null : icon,
       description: description.trim(),
       members: selectedMembers.map((c) => c.instance_id),
       // 没选 / 选的就是自己 = 不转让（后端回落创建者）。
       owner: ownerId && ownerId !== self?.user_id ? ownerId : null,
     });
-    setSaving(false);
     if (!created) {
+      setSaving(false);
       showToast({ type: "error", message: t("doc.library.saveFailed") });
       return;
     }
+    if (iconFile) {
+      try {
+        const asset = await docApi.uploadLibraryIcon(created.dir_id, iconFile);
+        const ok = await updateLibrary(created.dir_id, { icon: asset.relative_path });
+        if (!ok) {
+          showToast({ type: "warning", message: t("doc.library.iconUploadFailed") });
+        }
+      } catch (e) {
+        log.warn("[DocLibraryDialog] icon upload failed:", e);
+        showToast({ type: "warning", message: t("doc.library.iconUploadFailed") });
+      }
+    }
+    setSaving(false);
     onClose();
     showToast({ type: "success", message: t("doc.library.created") });
   }, [
     name,
     description,
     icon,
+    iconFile,
     editing,
     updateLibrary,
     createLibrary,
@@ -210,7 +240,20 @@ export function DocLibraryDialog(props: Props) {
             <div className="flex items-center gap-3">
               <LibraryIconPicker
                 value={icon}
-                onChange={setIcon}
+                onChange={(next) => {
+                  setIcon(next);
+                  if (next) setIconFile(null);
+                }}
+                libraryId={editing?.dir_id ?? null}
+                draftPreviewUrl={editing ? null : iconPreviewUrl}
+                onPickFile={
+                  editing
+                    ? undefined
+                    : (file) => {
+                        setIconFile(file);
+                        if (file) setIcon(null);
+                      }
+                }
                 size={48}
                 disabled={saving}
               />

@@ -45,6 +45,52 @@ impl LibraryDirectoryService {
     fn now(&self) -> DateTime<Utc> {
         (self.clock)()
     }
+
+    /// List custom icon filenames for a top-level library (`icon-NN.{ext}`).
+    pub async fn list_library_icons(&self, dir_id: &str) -> Result<Vec<String>> {
+        self.ensure_top_level_library(dir_id).await?;
+        self.store.list_library_icons(dir_id).await
+    }
+
+    /// Persist a custom icon under a top-level library's `.icon/` folder.
+    pub async fn write_library_icon(
+        &self,
+        dir_id: &str,
+        name: &str,
+        bytes: &[u8],
+    ) -> Result<()> {
+        self.ensure_top_level_library(dir_id).await?;
+        self.store.write_library_icon(dir_id, name, bytes).await
+    }
+
+    /// Read a custom icon's bytes (and content-type), or `None` if missing.
+    pub async fn read_library_icon(
+        &self,
+        dir_id: &str,
+        name: &str,
+    ) -> Result<Option<(String, Vec<u8>)>> {
+        self.ensure_top_level_library(dir_id).await?;
+        self.store.read_library_icon(dir_id, name).await
+    }
+
+    /// Icons / description / owner are library-only fields — nested dirs
+    /// must not grow an `.icon/` namespace (mirrors `update_meta`).
+    async fn ensure_top_level_library(&self, dir_id: &str) -> Result<()> {
+        validate_dir_id(dir_id)?;
+        if dir_id == ROOT_DIR_ID {
+            return Err(DocError::BadRequest(String::from(
+                "the root is not a library",
+            )));
+        }
+        let idx = self.store.load(dir_id).await?;
+        let parent = idx.parent.as_deref().unwrap_or(ROOT_DIR_ID);
+        if parent != ROOT_DIR_ID {
+            return Err(DocError::BadRequest(String::from(
+                "icons are only valid on top-level libraries",
+            )));
+        }
+        Ok(())
+    }
 }
 
 #[async_trait]

@@ -192,8 +192,11 @@ pub fn parse_import_file_name(file_name: &str) -> Result<(String, String), DocEr
 
 /// Validate a library icon reference (`library.json` / `DirMeta` `icon`).
 ///
-/// The value is a short opaque UI key, not a path and not bytes; we only
-/// reject control characters so the tree/JSON round-trip stays clean.
+/// Opaque UI string: either a builtin glyph key (`book-open`) or a custom
+/// upload relative path (`{dir_id}/icon/icon-01.png`). We do not parse the
+/// shape here — callers that write bytes enforce the path namespace — we
+/// only reject empties, overlong values, and control characters so the
+/// tree/JSON round-trip stays clean.
 pub fn validate_library_icon(icon: &str) -> Result<(), DocError> {
     if icon.is_empty() {
         return Err(DocError::BadRequest(String::from("icon is empty")));

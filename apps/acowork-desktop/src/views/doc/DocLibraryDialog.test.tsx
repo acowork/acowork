@@ -27,6 +27,8 @@ const mocks = vi.hoisted(() => ({
   createLibrary: vi.fn(),
   updateLibrary: vi.fn(),
   showToast: vi.fn(),
+  fetchLibraryIconAssets: vi.fn(async () => []),
+  uploadLibraryIcon: vi.fn(),
 }));
 
 vi.mock("../../stores/doc/treeStore", () => ({
@@ -36,6 +38,15 @@ vi.mock("../../stores/doc/treeStore", () => ({
       updateLibrary: mocks.updateLibrary,
     }),
 }));
+
+vi.mock("../../lib/doc-api", async () => {
+  const actual = await vi.importActual<typeof import("../../lib/doc-api")>("../../lib/doc-api");
+  return {
+    ...actual,
+    fetchLibraryIconAssets: mocks.fetchLibraryIconAssets,
+    uploadLibraryIcon: mocks.uploadLibraryIcon,
+  };
+});
 
 vi.mock("../../components/common/ToastProvider", () => ({
   showToast: mocks.showToast,
@@ -90,8 +101,10 @@ describe("DocLibraryDialog — create", () => {
     fireEvent.change(screen.getByLabelText("doc.library.description"), {
       target: { value: "internal specs" },
     });
-    // 图标走共享的 LibraryIconPicker：预览即触发器，点开在网格里选一枚
+    // 图标走共享的 LibraryIconPicker：预览即触发器 → Custom|Builtin 两页，
+    // 默认落 Custom；Builtin 里选一枚文档字形。
     fireEvent.click(screen.getByRole("button", { name: "doc.library.iconPickerTitle" }));
+    fireEvent.click(screen.getByText("Builtin"));
     fireEvent.click(screen.getByRole("button", { name: "notebook" }));
     fireEvent.click(screen.getByRole("button", { name: /Bob/ }));
     fireEvent.change(screen.getByLabelText("doc.library.owner"), {
@@ -132,11 +145,14 @@ describe("DocLibraryDialog — create", () => {
   it("does not offer the avatar set as library icons", () => {
     // `BUILTIN_ICONS` (`icon-NN`) is the agent/user portrait set — faces and
     // illustrations. Offering them here made a library look like a bot
-    // profile; the grid is document glyphs only, plus the default.
+    // profile; Custom holds upload + default docs artwork, Builtin is
+    // document glyphs only.
     render(<DocLibraryDialog mode="create" onClose={vi.fn()} />);
     fireEvent.click(screen.getByRole("button", { name: "doc.library.iconPickerTitle" }));
-    expect(screen.queryAllByRole("button", { name: /^icon-\d+$/ })).toHaveLength(0);
+    expect(screen.getByRole("button", { name: "doc.library.uploadIcon" })).toBeTruthy();
     expect(screen.getByRole("button", { name: "doc.library.defaultIcon" })).toBeTruthy();
+    fireEvent.click(screen.getByText("Builtin"));
+    expect(screen.queryAllByRole("button", { name: /^icon-\d+$/ })).toHaveLength(0);
     expect(screen.getByRole("button", { name: "book-open" })).toBeTruthy();
   });
 
@@ -145,6 +161,7 @@ describe("DocLibraryDialog — create", () => {
     // make. This is what makes "add more icons" a one-file change.
     render(<DocLibraryDialog mode="create" onClose={vi.fn()} />);
     fireEvent.click(screen.getByRole("button", { name: "doc.library.iconPickerTitle" }));
+    fireEvent.click(screen.getByText("Builtin"));
     for (const id of LIBRARY_ICON_IDS) {
       expect(screen.getByRole("button", { name: id }), `missing tile: ${id}`).toBeTruthy();
     }
@@ -194,7 +211,9 @@ describe("DocLibraryDialog — edit", () => {
     mocks.updateLibrary.mockResolvedValue(true);
     render(<DocLibraryDialog mode="edit" library={LIBRARY} onClose={vi.fn()} />);
 
+    // Existing builtin opens the Builtin tab; default lives under Custom.
     fireEvent.click(screen.getByRole("button", { name: "doc.library.iconPickerTitle" }));
+    fireEvent.click(screen.getByText("Custom"));
     fireEvent.click(screen.getByRole("button", { name: "doc.library.defaultIcon" }));
 
     await act(async () => {

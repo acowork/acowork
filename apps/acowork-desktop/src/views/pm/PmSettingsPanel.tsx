@@ -7,8 +7,11 @@
  * 滚动条统一 `OverlayScrollbar`。全局设置仍走 SettingsPage nav 视图。
  *
  * `usePmWorkflowStore.activePane` 决定面板面向：
- * - `projects`：项目信息 / 显示设置 / 成员 / 删除 / 服务状态
- * - `workflows`：工作流信息（含图标）/ 周期与状态 / 成员 / 删除 / 服务状态
+ * - `projects`：项目信息 / 显示设置 / 成员 / 删除
+ * - `workflows`：工作流信息（含图标）/ 周期与状态 / 成员 / 删除
+ *
+ * 服务状态是一个全局动作，放在标题栏右上角的色点上（颜色是健康，点击重试），
+ * 不跟每张设置卡片重复。
  *
  * 离线（healthy === false）时禁用全部写操作，与视图其余部分一致。
  */
@@ -94,20 +97,23 @@ export function PmSettingsPanel({ width, onResizeStart, onClose, overlay = false
           <span>
             {isWorkflow ? t("pm.settingsPanel.workflowTitle") : t("pm.settingsPanel.title")}
           </span>
-          {/* The close affordance belongs to a pinned panel. In the hover
-              drawer the dismissal contract is "move the pointer away", and a
-              × that dismissed on click would immediately re-open under the
-              still-inside pointer — so there is no × to offer. */}
-          {!overlay && (
-            <button
-              type="button"
-              onClick={onClose}
-              aria-label={t("common.close")}
-              className="rounded px-1.5 text-sm text-text-tertiary hover:bg-[var(--color-accent)]/10 hover:text-text-secondary dark:hover:bg-[var(--color-accent)]/15"
-            >
-              ×
-            </button>
-          )}
+          <div className="flex items-center gap-0.5">
+            <ServiceStatusButton />
+            {/* The close affordance belongs to a pinned panel. In the hover
+                drawer the dismissal contract is "move the pointer away", and a
+                × that dismissed on click would immediately re-open under the
+                still-inside pointer — so there is no × to offer. */}
+            {!overlay && (
+              <button
+                type="button"
+                onClick={onClose}
+                aria-label={t("common.close")}
+                className="rounded px-1.5 text-sm text-text-tertiary hover:bg-[var(--color-accent)]/10 hover:text-text-secondary dark:hover:bg-[var(--color-accent)]/15"
+              >
+                ×
+              </button>
+            )}
+          </div>
         </div>
 
         {!container ? (
@@ -154,9 +160,6 @@ export function PmSettingsPanel({ width, onResizeStart, onClose, overlay = false
                   )}
                 </>
               ) : null}
-              <SettingsCard title={t("pm.settingsPanel.service")}>
-                <ServiceStatusSection />
-              </SettingsCard>
             </div>
           </OverlayScrollbar>
         )}
@@ -667,8 +670,8 @@ function WorkflowActionsSection({ workflow }: { workflow: PmWorkflow }) {
   );
 }
 
-/** 服务状态 — pm 健康指示 + 手动重试（ProjectsView 已有 30s 轮询）。 */
-function ServiceStatusSection() {
+/** 服务状态 — 标题栏上的色点：颜色是健康，点击重试。 */
+function ServiceStatusButton() {
   const { t } = useTranslation();
   const healthy = usePmHealthStore((s) => s.healthy);
   const checking = usePmHealthStore((s) => s.checking);
@@ -676,22 +679,24 @@ function ServiceStatusSection() {
 
   const state =
     healthy === true
-      ? { label: t("pm.settingsPanel.serviceOnline"), cls: "text-ok" }
+      ? { label: t("pm.settingsPanel.serviceOnline"), dot: "bg-ok-solid" }
       : healthy === false
-        ? { label: t("pm.settingsPanel.serviceOffline"), cls: "text-danger-text" }
-        : { label: t("pm.settingsPanel.serviceUnknown"), cls: "text-text-tertiary" };
+        ? { label: t("pm.settingsPanel.serviceOffline"), dot: "bg-danger-solid" }
+        : { label: t("pm.settingsPanel.serviceUnknown"), dot: "bg-loading" };
 
   return (
-    <div className="flex items-center justify-between gap-2">
-      <span className={cn("text-xs font-medium", state.cls)}>{state.label}</span>
-      <button
-        type="button"
-        disabled={checking}
-        onClick={() => void check()}
-        className="rounded-md px-2 py-1 text-11 font-medium text-text-secondary hover:bg-[var(--color-accent)]/10 disabled:opacity-40 dark:hover:bg-[var(--color-accent)]/15"
-      >
-        {t("common.retry")}
-      </button>
-    </div>
+    <button
+      type="button"
+      disabled={checking}
+      onClick={() => void check()}
+      title={state.label}
+      aria-label={`${t("pm.settingsPanel.service")}: ${state.label}`}
+      className="flex h-6 w-6 items-center justify-center rounded hover:bg-[var(--color-accent)]/10 disabled:opacity-40 dark:hover:bg-[var(--color-accent)]/15"
+    >
+      <span
+        className={cn("h-2 w-2 rounded-full", state.dot, checking && "animate-pulse")}
+        aria-hidden
+      />
+    </button>
   );
 }

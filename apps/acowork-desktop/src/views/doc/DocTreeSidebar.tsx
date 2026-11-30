@@ -43,6 +43,12 @@ import { getFileIcon } from "../../components/workspace/FileTree/fileIcons";
 import { SetiIcon } from "../../components/common/SetiIcon";
 import { DocLibraryDialog } from "./DocLibraryDialog";
 import { DOC_IMPORT_ACCEPT } from "../../lib/doc-api";
+import {
+  enterFolder,
+  enterLibrary,
+  goDocHome,
+  rememberLibraryForDoc,
+} from "./docNav";
 
 /**
  * 树的行缩进几何 —— 只有这两个数字，一处定义。
@@ -184,9 +190,14 @@ export function DocTreeSidebar({ width }: { width?: number }) {
           顶部的 + 是它的重复入口，已删。 */}
       <div className="flex min-h-[var(--ui-list-header-h)] items-center gap-1 border-b border-border-divider px-3">
         <BookOpen className="mr-1 h-3.5 w-3.5 text-text-tertiary" aria-hidden />
-        <span className="flex-1 truncate font-medium text-text-secondary ">
+        <button
+          type="button"
+          onClick={() => goDocHome()}
+          className="flex-1 truncate text-left font-medium text-text-secondary transition-colors hover:text-text"
+          title={t("doc.nav.backHome")}
+        >
           {t("doc.title")}
-        </span>
+        </button>
         {/* 隐藏的 picker：库行 / 目录行的 `⋯` →「上传文件」经由它弹选择框，
             目标目录由 `uploadTargetRef` 记住（没有全局上传入口了）。 */}
         <input
@@ -531,7 +542,11 @@ function LibraryRow({
   const selectedDirId = useDocTreeStore((s) =>
     s.selectedNode?.kind === "dir" ? s.selectedNode.id : null,
   );
-  const selected = selectedDirId === library.dir_id;
+  const focusedLibraryId = useDocTreeStore((s) => s.focusedLibraryId);
+  // Highlight when this library is the center-pane focus (overview or a doc
+  // inside it), not only when selectedNode happens to be the library row.
+  const selected =
+    selectedDirId === library.dir_id || focusedLibraryId === library.dir_id;
   const childCreating =
     editing?.mode === "create" && editing.parentDirId === library.dir_id;
 
@@ -539,7 +554,11 @@ function LibraryRow({
     <div role="treeitem" aria-expanded={isOpen} aria-selected={selected}>
       <SidebarEntityRow
         selected={selected}
-        onClick={toggle}
+        onClick={() => {
+          // Row body = enter library overview (same as home cards). Expand
+          // if collapsed so the tree matches the center pane.
+          enterLibrary(library.dir_id, library.name);
+        }}
         ariaCurrent={selected ? "page" : undefined}
         titleAttr={library.description ?? undefined}
         testId={`doc-library-row-${library.dir_id}`}
@@ -562,17 +581,27 @@ function LibraryRow({
           </span>
         }
         meta={library.description}
-        // 行的最后一个元素：hover 时 `⋯` 从它左边长出来，箭头既不会被顶得
-        // 左移，也不用为它预留宽度（那会在行尾留下一个洞）。
+        // Chevron only expands/collapses — does not steal "enter library".
         tail={
-          <ChevronRight
+          <button
+            type="button"
+            aria-label={isOpen ? t("doc.collapse") : t("doc.expand")}
+            onClick={(e) => {
+              e.stopPropagation();
+              toggleExpandOnly();
+            }}
             className={cn(
-              "h-3 w-3 shrink-0 transition-transform",
-              isOpen && "rotate-90",
-              selected ? "text-white/80" : "text-text-tertiary",
+              "rounded p-0.5 transition-colors",
+              selected
+                ? "text-white/80 hover:bg-white/10"
+                : "text-text-tertiary hover:bg-[var(--color-accent)]/10",
             )}
-            aria-hidden
-          />
+          >
+            <ChevronRight
+              className={cn("h-3 w-3 shrink-0 transition-transform", isOpen && "rotate-90")}
+              aria-hidden
+            />
+          </button>
         }
         actions={
           <RowActionsMenu
@@ -667,10 +696,7 @@ function LibraryRow({
     </div>
   );
 
-  function toggle() {
-    useDocTreeStore
-      .getState()
-      .selectNode({ kind: "dir", id: library.dir_id, name: library.name });
+  function toggleExpandOnly() {
     if (isOpen) useDocTreeStore.getState().collapseDir(library.dir_id);
     else void useDocTreeStore.getState().expandDir(library.dir_id);
   }
@@ -855,13 +881,15 @@ function DirRow({
   );
 
   async function toggle() {
-    // 点击即选中（右侧权限卡片作用对象，设计 §9），展开/折叠照旧。
-    useDocTreeStore.getState().selectNode({ kind: "dir", id: dir.dir_id, name: dir.name });
+    // Expand ↔ collapse again. `enterFolder` always expands ancestors, so
+    // calling it on an open row made collapse impossible (the reported bug).
     if (isOpen) {
-      useDocTreeStore.getState().collapseDir(dir.dir_id);
-    } else {
-      await useDocTreeStore.getState().expandDir(dir.dir_id);
+      const store = useDocTreeStore.getState();
+      store.selectNode({ kind: "dir", id: dir.dir_id, name: dir.name });
+      store.collapseDir(dir.dir_id);
+      return;
     }
+    enterFolder(dir.dir_id, dir.name);
   }
 }
 
@@ -936,6 +964,7 @@ function DocRow({
             useDocTreeStore
               .getState()
               .selectNode({ kind: "doc", id: doc.doc_id, name: doc.name });
+            rememberLibraryForDoc(doc.doc_id);
             void requestOpen(doc.doc_id);
           }}
           className="flex min-w-0 flex-1 items-center gap-1.5 py-0.5 text-left select-none"

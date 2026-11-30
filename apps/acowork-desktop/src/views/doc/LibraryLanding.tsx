@@ -1,10 +1,8 @@
 /**
- * LibraryLanding — 文档视图的「未打开文档」落地页：文档库卡片网格。
+ * LibraryLanding — 文档视图「全部文档库」首页：卡片网格。
  *
- * 为什么要有它：根层语义从「一组目录」变成「一组文档库」之后，空态还只
- * 显示一句「请从左侧选择文档」就把新语义藏起来了。这里像项目列表一样把
- * 库摆出来 —— 图标、名称、描述、所有者、成员数、文档数，一眼能认出
- * 「这就是一个像项目一样的容器」。
+ * 卡片点击进入库概览（`enterLibrary` → `LibraryOverview`），不再碰运气
+ * 打开 `files[0]`。回首页走面包屑 / 侧栏 Docs 标题（`goDocHome`）。
  *
  * 数据源是已加载的根树（`nodes[root].dirs`），不额外发请求：根树本来
  * 就在进入视图时加载，库的图标/描述/creator/ACL 都在 DirMeta 上（服务端
@@ -17,18 +15,18 @@ import { OverlayScrollbar } from "../../components/common/OverlayScrollbar";
 import { useTranslation } from "../../i18n/useTranslation";
 import { useDocTreeStore } from "../../stores/doc/treeStore";
 import { useDocHealthStore } from "../../stores/doc/healthStore";
-import { useDocEditorStore } from "../../stores/doc/editorStore";
 import { DOC_ROOT_DIR_ID } from "../../lib/doc-types";
 import type { LibraryMeta } from "../../lib/doc-types";
 import { useResolvedMembers } from "../pm/pmMembers";
+import { DocBreadcrumb } from "./DocBreadcrumb";
 import { LibraryIcon } from "./LibraryIcon";
 import { DocLibraryDialog } from "./DocLibraryDialog";
+import { enterLibrary } from "./docNav";
 
 export function LibraryLanding() {
   const { t } = useTranslation();
   const root = useDocTreeStore((s) => s.nodes[DOC_ROOT_DIR_ID]);
   const loadDir = useDocTreeStore((s) => s.loadDir);
-  const expanded = useDocTreeStore((s) => s.expanded);
   const health = useDocHealthStore((s) => s.healthy);
   const [creating, setCreating] = useState(false);
 
@@ -56,19 +54,14 @@ export function LibraryLanding() {
     return hit?.displayName ?? id;
   };
 
-  const openLibrary = (lib: LibraryMeta) => {
-    useDocTreeStore.getState().selectNode({ kind: "dir", id: lib.dir_id, name: lib.name });
-    if (!expanded[lib.dir_id]) void useDocTreeStore.getState().expandDir(lib.dir_id);
-    const firstDoc = useDocTreeStore.getState().nodes[lib.dir_id]?.files[0];
-    if (firstDoc) void useDocEditorStore.getState().requestOpen(firstDoc.doc_id);
-  };
-
   return (
     <div className="flex h-full flex-col overflow-hidden">
       <div className="flex min-h-[var(--ui-list-header-h)] shrink-0 items-center justify-between border-b border-border-divider px-4">
-        <span className="text-xs font-medium text-text-secondary">
-          {t("doc.library.allLibraries")}
-          {libraries.length > 0 ? ` · ${libraries.length}` : ""}
+        <span className="flex min-w-0 items-center gap-2 text-xs font-medium text-text-secondary">
+          <DocBreadcrumb />
+          {libraries.length > 0 ? (
+            <span className="shrink-0 text-text-tertiary">· {libraries.length}</span>
+          ) : null}
         </span>
         <button
           type="button"
@@ -101,7 +94,7 @@ export function LibraryLanding() {
               <button
                 key={lib.dir_id}
                 type="button"
-                onClick={() => openLibrary(lib)}
+                onClick={() => enterLibrary(lib.dir_id, lib.name)}
                 className="group flex min-h-[104px] flex-col gap-2 rounded-md border border-border-outer bg-modal-surface p-3 text-left transition-colors hover:border-border-strong hover:bg-surface-hover"
               >
                 <span className="flex items-center gap-2">

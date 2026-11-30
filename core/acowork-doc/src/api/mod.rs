@@ -22,6 +22,7 @@ pub mod dirs;
 pub mod docs;
 pub mod dto;
 pub mod libraries;
+pub mod library_icon;
 pub mod permissions;
 pub mod refs;
 pub mod requests;

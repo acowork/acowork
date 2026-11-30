@@ -40,6 +40,15 @@ interface DocEditorState {
   /** dirty 时请求打开的文档（等待用户确认丢弃本地修改） */
   pendingOpenDocId: string | null;
   /**
+   * dirty 时请求回首页 / 进库概览（与 pendingOpenDocId 互斥；确认对话框共用）。
+   * 形状由 `docNav.DocPendingNav` 定义，这里用宽松对象避免 store↔view 循环依赖。
+   */
+  pendingNav:
+    | { kind: "home" }
+    | { kind: "library"; libraryId: string; name: string }
+    | { kind: "folder"; dirId: string; name: string }
+    | null;
+  /**
    * 正在打开的文档 id：发起请求即写入，成功 / 失败 / 关闭都清空。
    *
    * 为什么不能只靠 `loading`：`openDoc` **不清空** `doc`（旧内容留在屏幕上，
@@ -54,6 +63,14 @@ interface DocEditorState {
   openDoc: (docId: string) => Promise<boolean>;
   confirmPendingOpen: () => Promise<void>;
   cancelPendingOpen: () => void;
+  setPendingNav: (
+    nav:
+      | { kind: "home" }
+      | { kind: "library"; libraryId: string; name: string }
+      | { kind: "folder"; dirId: string; name: string }
+      | null,
+  ) => void;
+  clearPendingNav: () => void;
   /** 关闭当前文档 */
   closeDoc: () => void;
   setMode: (mode: EditorMode) => void;
@@ -81,6 +98,7 @@ export const useDocEditorStore = create<DocEditorState>((set, get) => ({
   saveError: null,
   lastSavedAt: null,
   pendingOpenDocId: null,
+  pendingNav: null,
   openingDocId: null,
 
   requestOpen: async (docId) => {
@@ -90,7 +108,7 @@ export const useDocEditorStore = create<DocEditorState>((set, get) => ({
       return "opened";
     }
     if (dirty) {
-      set({ pendingOpenDocId: docId });
+      set({ pendingOpenDocId: docId, pendingNav: null });
       return "blocked";
     }
     return (await get().openDoc(docId)) ? "opened" : "failed";
@@ -105,6 +123,7 @@ export const useDocEditorStore = create<DocEditorState>((set, get) => ({
       saveError: null,
       conflict: false,
       pendingOpenDocId: null,
+      pendingNav: null,
     });
     try {
       const read = await docApi.getDoc(docId);
@@ -122,6 +141,7 @@ export const useDocEditorStore = create<DocEditorState>((set, get) => ({
         saveError: null,
         lastSavedAt: null,
         pendingOpenDocId: null,
+        pendingNav: null,
       });
       return true;
     } catch (e) {
@@ -144,6 +164,9 @@ export const useDocEditorStore = create<DocEditorState>((set, get) => ({
 
   cancelPendingOpen: () => set({ pendingOpenDocId: null }),
 
+  setPendingNav: (nav) => set({ pendingNav: nav, pendingOpenDocId: null }),
+  clearPendingNav: () => set({ pendingNav: null }),
+
   closeDoc: () =>
     set({
       doc: null,
@@ -155,6 +178,7 @@ export const useDocEditorStore = create<DocEditorState>((set, get) => ({
       conflict: false,
       saveError: null,
       pendingOpenDocId: null,
+      pendingNav: null,
     }),
 
   setMode: (mode) => set({ mode }),

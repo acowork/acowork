@@ -20,6 +20,8 @@ export interface WorkflowCreateDraft {
   description?: string;
   /** 自定义图标：上传端点按工作流寻址，只能在工作流存在之后落盘。 */
   iconFile?: File | null;
+  /** Builtin 字形 id（`LIBRARY_ICONS` key）；与 `iconFile` 互斥。 */
+  iconBuiltinId?: string | null;
   members?: Array<{ instance_id: string; kind: PmMemberKind }>;
   ownerId?: string | null;
 }
@@ -163,6 +165,14 @@ export const usePmWorkflowStore = create<PmWorkflowState>((set, get) => ({
         log.warn("[pm:workflow] createWorkflow: icon upload failed:", e);
         warn("icon");
       }
+    } else if (draft.iconBuiltinId) {
+      const ok = await get().updateWorkflowMeta(workflow.id, {
+        metadata: withProjectIcon(workflow.metadata, {
+          kind: "builtin",
+          id: draft.iconBuiltinId,
+        }),
+      });
+      if (!ok) warn("icon");
     }
 
     for (const m of draft.members ?? []) {

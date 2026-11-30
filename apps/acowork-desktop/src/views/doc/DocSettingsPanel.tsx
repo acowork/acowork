@@ -9,8 +9,8 @@
  *   名称可改（`DocInfoCard`）
  * - 权限：左侧树选中节点（目录/文档）的访问权限编辑（设计 §9，仅
  *   选中节点且已登录时挂载，ADR-114）
- * - 回收站：打开现有居中 `TrashDialog`
- * - 服务状态：doc 健康指示 + 重试（视图其余部分已有 30s 轮询）
+ * - 回收站、服务状态：各是一个动作，放在标题栏右上角的图标上
+ *   （回收站打开 `TrashDialog`；状态点颜色表示健康，点击重试）
  */
 
 import { useState } from "react";
@@ -61,19 +61,32 @@ export function DocSettingsPanel({ width, onResizeStart, onClose, overlay = fals
             与中间内容列的头部横线对齐。 */}
         <div className="flex min-h-[var(--ui-list-header-h)] shrink-0 items-center justify-between border-b border-border-divider px-[var(--tab-px)] text-[length:var(--tab-font-size)] font-medium leading-[var(--tab-line-height)] text-text-tertiary">
           <span>{t("doc.settingsPanel.title")}</span>
-          {/* No × in a peek: the hover drawer dismisses on pointer-out, and a
-              close button that re-opened under the still-inside pointer is
-              worse than no button (see PmSettingsPanel). */}
-          {!overlay && (
+          <div className="flex items-center gap-0.5">
             <button
               type="button"
-              onClick={onClose}
-              aria-label={t("common.close")}
-              className="rounded px-1.5 text-sm text-text-tertiary hover:bg-[var(--color-accent)]/10 hover:text-text-secondary dark:hover:bg-[var(--color-accent)]/15"
+              disabled={healthy === false}
+              onClick={() => setTrashOpen(true)}
+              title={t("doc.trash")}
+              aria-label={t("doc.settingsPanel.openTrash")}
+              className="flex h-6 w-6 items-center justify-center rounded text-text-tertiary hover:bg-[var(--color-accent)]/10 hover:text-text-secondary disabled:cursor-not-allowed disabled:opacity-40 dark:hover:bg-[var(--color-accent)]/15"
             >
-              ×
+              <Trash2 className="h-3.5 w-3.5" aria-hidden />
             </button>
-          )}
+            <ServiceStatusButton />
+            {/* No × in a peek: the hover drawer dismisses on pointer-out, and a
+                close button that re-opened under the still-inside pointer is
+                worse than no button (see PmSettingsPanel). */}
+            {!overlay && (
+              <button
+                type="button"
+                onClick={onClose}
+                aria-label={t("common.close")}
+                className="rounded px-1.5 text-sm text-text-tertiary hover:bg-[var(--color-accent)]/10 hover:text-text-secondary dark:hover:bg-[var(--color-accent)]/15"
+              >
+                ×
+              </button>
+            )}
+          </div>
         </div>
 
         <OverlayScrollbar fill="flex" className="p-3">
@@ -97,27 +110,6 @@ export function DocSettingsPanel({ width, onResizeStart, onClose, overlay = fals
               </SettingsCard>
             )}
 
-            <SettingsCard
-              title={t("doc.trash")}
-              bodyClassName="rounded-b-md border-t border-border-divider bg-panel-inset px-3 py-3"
-            >
-              <button
-                type="button"
-                disabled={healthy === false}
-                onClick={() => setTrashOpen(true)}
-                className="flex w-full items-center gap-2 rounded-md border border-border-outer px-3 py-1.5 text-xs font-medium text-text-secondary transition-colors hover:bg-[var(--color-accent)]/10 disabled:cursor-not-allowed disabled:opacity-40 dark:hover:bg-[var(--color-accent)]/15"
-              >
-                <Trash2 className="h-3.5 w-3.5" aria-hidden />
-                {t("doc.settingsPanel.openTrash")}
-              </button>
-            </SettingsCard>
-
-            <SettingsCard
-              title={t("doc.settingsPanel.service")}
-              bodyClassName="rounded-b-md border-t border-border-divider bg-panel-inset px-3 py-3"
-            >
-              <ServiceStatusSection />
-            </SettingsCard>
           </div>
         </OverlayScrollbar>
       </div>
@@ -127,8 +119,8 @@ export function DocSettingsPanel({ width, onResizeStart, onClose, overlay = fals
   );
 }
 
-/** 服务状态 — doc 健康指示 + 手动重试。 */
-function ServiceStatusSection() {
+/** 服务状态 — 标题栏上的色点：颜色是健康，点击重试。 */
+function ServiceStatusButton() {
   const { t } = useTranslation();
   const healthy = useDocHealthStore((s) => s.healthy);
   const checking = useDocHealthStore((s) => s.checking);
@@ -136,22 +128,24 @@ function ServiceStatusSection() {
 
   const state =
     healthy === true
-      ? { label: t("doc.settingsPanel.serviceOnline"), cls: "text-ok" }
+      ? { label: t("doc.settingsPanel.serviceOnline"), dot: "bg-ok-solid" }
       : healthy === false
-        ? { label: t("doc.settingsPanel.serviceOffline"), cls: "text-danger-text" }
-        : { label: t("doc.settingsPanel.serviceUnknown"), cls: "text-text-tertiary" };
+        ? { label: t("doc.settingsPanel.serviceOffline"), dot: "bg-danger-solid" }
+        : { label: t("doc.settingsPanel.serviceUnknown"), dot: "bg-loading" };
 
   return (
-    <div className="flex items-center justify-between gap-2">
-      <span className={cn("text-xs font-medium", state.cls)}>{state.label}</span>
-      <button
-        type="button"
-        disabled={checking}
-        onClick={() => void check()}
-        className="rounded-md px-2 py-1 text-11 font-medium text-text-secondary hover:bg-[var(--color-accent)]/10 disabled:opacity-40 dark:hover:bg-[var(--color-accent)]/15"
-      >
-        {t("common.retry")}
-      </button>
-    </div>
+    <button
+      type="button"
+      disabled={checking}
+      onClick={() => void check()}
+      title={state.label}
+      aria-label={`${t("doc.settingsPanel.service")}: ${state.label}`}
+      className="flex h-6 w-6 items-center justify-center rounded hover:bg-[var(--color-accent)]/10 disabled:opacity-40 dark:hover:bg-[var(--color-accent)]/15"
+    >
+      <span
+        className={cn("h-2 w-2 rounded-full", state.dot, checking && "animate-pulse")}
+        aria-hidden
+      />
+    </button>
   );
 }

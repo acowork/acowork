@@ -37,6 +37,9 @@
 //! - `GET    /libraries`      list top-level libraries
 //! - `POST   /libraries`      create a library (root-level node)
 //! - `PATCH  /libraries/{id}` edit a library (name/icon/description/owner)
+//! - `POST   /libraries/{id}/icon`        upload a custom icon image
+//! - `GET    /libraries/{id}/icon-assets` list uploaded custom icons
+//! - `GET    /libraries/{id}/icon-file`   serve a custom icon's bytes
 
 use axum::routing::{delete, get, patch, post, put};
 use axum::Router;
@@ -44,6 +47,7 @@ use axum::Router;
 use crate::api::dirs as d;
 use crate::api::docs as c;
 use crate::api::libraries as lb;
+use crate::api::library_icon as li;
 use crate::api::permissions as p;
 use crate::api::refs as rf;
 use crate::api::requests as r;
@@ -84,6 +88,14 @@ pub fn doc_router(state: DocState) -> Router {
         .route("/libraries", get(lb::list_libraries))
         .route("/libraries", post(lb::create_library))
         .route("/libraries/{dir_id}", patch(lb::update_library))
+        .route(
+            "/libraries/{dir_id}/icon",
+            post(li::upload).layer(axum::extract::DefaultBodyLimit::max(
+                crate::limit::UPLOAD_CEILING,
+            )),
+        )
+        .route("/libraries/{dir_id}/icon-assets", get(li::list_assets))
+        .route("/libraries/{dir_id}/icon-file", get(li::serve))
         // ── tree ────────────────────────────────────────────────────
         .route("/tree", get(d::list_tree))
         // ── update requests (design §5) ─────────────────────────────
