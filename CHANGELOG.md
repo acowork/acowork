@@ -17,8 +17,87 @@ Commit subjects are English, `<type>(<scope>): <summary>` — see
 
 ## [Unreleased]
 
-No GitHub Release has been published yet. The current tree declares `0.1.0`;
-the first released tag will be `v0.1.0`.
+## [0.1.1]
+
+The first published release. `v0.1.0` was never cut — the tag and the release
+did not exist, so this release carries everything since the tree's first
+`VERSION` declaration.
+
+### The mobile app (Android) ships as a signed APK
+
+The mobile app is the release driver for this version: the Android shell is
+what a phone can actually install, and the release path had never completed a
+build. Three defects stood between `build_mobile.ps1 -ReleaseApk` and a
+shippable APK, and none of them had been exercised before, because the build
+failed before it produced anything:
+
+- `tauri android build` has **no `--release` flag** — release is the default
+  and the only profile switch is `--debug`. The script passed `--release`, so
+  the CLI exited 2 with "unexpected argument '--release' found".
+- The release build type was **never given plaintext-HTTP support**. The
+  generated project defaults release to `cleartext=false`, so a release APK
+  could not reach a Gateway over `http://<LAN-IP>:19876` — the OS network
+  security policy rejects the request before the app sees it. The overlay
+  meant to fix this matched its marker against the whole file, where
+  `defaultConfig` and the debug build type already declare the same line, so
+  it always matched and the release block was never patched.
+- The `signingConfigs` block the README documents **did not exist** in the
+  generated project, so the four `acowork.release.*` properties had nothing
+  reading them and the release APK came out unsigned.
+
+Both release-only settings now live in one committed overlay script
+(`dev/android/apply_release_overlays.py`) that both build scripts call. It is
+idempotent, and the signing block is empty-safe: with no properties present
+the release build still produces an APK (unsigned), with them present it is
+signed.
+
+### The mobile app gets a project search, and the image viewer gets zoom
+
+- `feat(mobile): search the project list, the same bar the chat and docs
+  lists have` — the project list takes a search field, matching the bar the
+  chat and document lists already have.
+- `feat(mobile): pinch, drag and wheel zoom in the image viewer` — with the
+  desktop's `feat(desktop): pinch and wheel zoom in both image entry points`
+  alongside it, so the two shells zoom the same way.
+- The chat geometry catches up with the desktop: the composer's capsule
+  (filled, never framed), rounded bot avatars, the bubble corner squared where
+  it meets the avatar, the explore block painted transparent, the desktop
+  default project mark, and the document library taking the project icon's
+  shape language — project and library rows now share the bot row geometry.
+
+### Two CI gates that had been red on master are green again
+
+Master's CI had been failing for two weeks — the desktop job and the Rust
+workspace job both exited 1 on every push — so no tag could be cut from a
+green commit. Both failures are fixed here:
+
+- **The Rust one** was a rename that changed the contract on one side only.
+  The hub interop guard used to read `ACOWORK_HUB_AGENTS` and was `#[ignore]`d,
+  so the default `cargo test` run skipped it; a later commit renamed the
+  variable to `ACOWORK_HUB_DIR` and dropped the `#[ignore]` — but `ci.yml`
+  still exported `ACOWORK_HUB_AGENTS`, and the default run has no hub
+  checkout next to the main repo. The test now reads both names and is
+  `#[ignore]`d again, so the default run is quiet and the packages job checks
+  the real hub.
+- **The desktop one** was a missing test stub. jsdom is not a Tauri webview,
+  so `window.__TAURI_INTERNALS__` does not exist and every
+  `@tauri-apps/api` call throws. `FileEditorPanel` mounts `usePreviewBridge`,
+  which subscribes to the native preview events; its test mocked
+  `UrlPreviewView` but not `lib/previewHost`, so the real `listen()` ran. The
+  throw happened in a React effect, so it did not fail a test directly — it
+  surfaced as an unhandled rejection after the test had already passed, and
+  Vitest counted the file as failed: "453 test files passed" in the log,
+  exit code 1. The global test setup now provides the internals the API
+  needs.
+
+### A Linux-only safety bug in the stale-PID reap
+
+`process_image_name` read `/proc/<pid>/comm`, which the kernel caps at 15
+characters. A binary with a longer name came back truncated, and the caller
+compares that against the expected name before **killing** the process — so a
+truncated name that matches the wrong process kills an innocent one, exactly
+what the reap exists to prevent. It now reads `/proc/<pid>/exe`, which carries
+the full name.
 
 ### The in-app page preview is now a real browser view (ADR-118)
 

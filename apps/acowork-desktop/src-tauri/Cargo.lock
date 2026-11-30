@@ -4,7 +4,7 @@ version = 4
 
 [[package]]
 name = "acowork-core"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "anyhow",
  "async-trait",
@@ -40,7 +40,7 @@ dependencies = [
 
 [[package]]
 name = "acowork-desktop"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "acowork-core",
  "acowork-mqtt-session",
@@ -78,7 +78,7 @@ dependencies = [
 
 [[package]]
 name = "acowork-mqtt-session"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "async-trait",
  "libc",
