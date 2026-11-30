@@ -143,9 +143,18 @@ MCP **刻意不放在 `/api/apps/{id}/` 通配下**：Agent 侧继续走已验�
 | host → app | `theme` / `locale` / `openFile{id,name,bytes}` / `saved` / `saveFailed` | 主题同步与文档投递；`openFile` 一名两用 —— id 等于某个 `openRequest` 时是回答应用的 chooser，否则是宿主主动投递一份文档（工作区文件） |
 | host → app | `openCancelled{id}` | 用户关掉了宿主的对话框；应用必须让自己的 picker 收口，否则后续 Open 一直被占住 |
 
-`openRequest` 是为 WebKit 加的：WKWebView 只承认「窗口仍持有当次用户激活」时弹出的 file chooser，而 egui/wasm 应用从下一帧 RAF 里 `input.click()`，点击被静默丢弃 —— 同一个包在 WebView2（Chromium）里正常、在 macOS 上永远弹不出框，且没有任何报错。宿主改弹原生对话框：它不吃用户激活。安全形状是 —— 路径只来自宿主自己那次对话框的结果，绝不接受 iframe 传进来的路径；`read_host_file_bytes` 以 `tauri::ipc::Response` 原样回字节（不过 base64），上限 64 MiB。`dialog:allow-open` 本来就是主 webview 的 capability，iframe 没有 IPC 面，因此这条通道不扩大任何权限面。回答 `openRequest` 的字节必须**回到发起点击的那个 input**（`DataTransfer` 写 `input.files` 再派发 `change`），由引擎自己的读取路径把文件交给正在等它的那个回调：一个应用可能有不止一个 file input（FigCraft 的 File ▸ Open 与颜色面板的 Choose image 共用 `pick_open_contents`），固定送到某个应用入口就是把一个对话框答成另一个。accept 随 `openRequest` 上行，宿主对话框因此只给应用真正接受的那类文件；宿主侧一次只能开一个系统对话框，被它挡下的请求立刻回 `openCancelled`，不让应用等自己的超时。
+`openRequest` 是为 WebKit 加的，但「点 Open 却没有系统框」有两条成因，注入侧必须两条都接住，只按其中一条写补丁会在另一类应用上完全失效：
 
-入口页不可被启发式缓存。应用服务出去的 `/ui/` HTML 不是包里那个文件 —— 桥脚本是 serve 时织进去的，所以这份响应的身份属于**正在运行的二进制**，不属于 URL。只有 `Last-Modified`、没有 `Cache-Control` 的响应会被引擎按启发式判鲜（约取「距今修改时间」的 10%），WebKit 因此在数小时内直接回放缓存、根本不发请求；**同版本重装**（测试包、热修）URL 一字不变，旧桥面就一直占着页面。规则两侧各一条：应用侧对注入后的 HTML 发 `Cache-Control: no-cache`（哈希命名的 js/wasm 保持可缓存，名字即内容），宿主侧入口 URL 以 `v={version}-{installed_at}` 定 key —— 安装时间戳每次重装都变，这正是版本号给不了的信号。
+- **引擎不保证受理这次点击**。WKWebView 只在「窗口仍持有当次用户激活」时承认 JS 弹出的 file chooser，FigCraft 的 egui 从下一帧 RAF 里 `input.click()`，就落在不保证的那一侧（实测 macOS 26 上无激活的 `click()` 仍会回调 `runOpenPanel` —— 所以这是「不能依赖」，不是「一定丢弃」）。同一个包在 WebView2（Chromium）里正常，且没有任何报错。
+- **库自己根本没点**。Craft 系用的 rfd 在 `show()` 里先读 `navigator.userActivation.isActive`，无激活时**不调 `input.click()`**，改为把 `#rfd-overlay` 卡片挂到页面上等用户点那张裸 `<input type=file>` + Ok/Cancel —— 于是只劫持 `HTMLInputElement.prototype.click` 的适配永远不会触发。注入脚本必须再守卡片本身：`#rfd-overlay` 可见、其 `#rfd-input` 是单选 file，就把它置 `hidden` 收走并代弹。
+
+宿主改弹原生对话框：它不吃用户激活。安全形状是 —— 路径只来自宿主自己那次对话框的结果，绝不接受 iframe 传进来的路径；`read_host_file_bytes` 以 `tauri::ipc::Response` 原样回字节（不过 base64），上限 64 MiB。`dialog:allow-open` 本来就是主 webview 的 capability，iframe 没有 IPC 面，因此这条通道不扩大任何权限面。回答 `openRequest` 的字节必须**回到发起点击的那个 input**（`DataTransfer` 写 `input.files` 再派发 `change`），由引擎自己的读取路径把文件交给正在等它的那个回调：一个应用可能有不止一个 file input（FigCraft 的 File ▸ Open 与颜色面板的 Choose image 共用 `pick_open_contents`），固定送到某个应用入口就是把一个对话框答成另一个。accept 随 `openRequest` 上行，宿主对话框因此只给应用真正接受的那类文件；宿主侧一次只能开一个系统对话框，被它挡下的请求立刻回 `openCancelled`，不让应用等自己的超时。`input.multiple` 的选择器**不接管** —— 宿主代弹只回答单文件，替它答会把多选变成单选。
+
+Craft 六家的适配脚本不是各写一份：`craft-bridge/build/hosted-bridge.js`（与 ACowork 同级、**不在本仓库内**的独立仓库）是唯一真源，`craft-bridge/build/apply-bridge.py` 只回填每应用的差异（`themeCommand`、`langCommand`、`captureDownloads`）后重写各自 `<app>-app/apps/<app>-acowork/src/ui.rs` 里的 `BRIDGE_SCRIPT`；六家不能漂移，新增通道一律先进模板。模板刻意不放进 ACowork：它只服务同一台机器上同级的六个 app 检出，ACowork 的 CI 既无法运行它也无法校验它，留在本仓库里就是一份没有任何调用方的死代码。
+
+回填是**整块**替换，所以槽位函数体必须自包含 —— 它要用的语言码表就写在函数里。原先写在块外的 `var LANG_CODES` 不会跟着搬回来，引用它的 `langCommand` 于是每轮询一次抛一次错；模板现在把调用放进 `try`，一个抛错的槽位被当成「应用对自己的语言无话可说」并停止轮询，而不是让桥带着一个构建期缺陷每 200ms 敲一次宿主。
+
+入口页不可被启发式缓存。应用服务出去的 `/ui/` HTML 不是包里那个文件 —— 桥脚本是 serve 时织进去的，所以这份响应的身份属于**正在运行的二进制**，不属于 URL。只有 `Last-Modified`、没有 `Cache-Control` 的响应会被引擎按启发式判鲜（约取「距今修改时间」的 10%），WebKit 因此在数小时内直接回放缓存、根本不发请求；**同版本重装**（测试包、热修）URL 一字不变，旧桥面就一直占着页面。规则两侧各一条：应用侧对注入后的 HTML 发 `Cache-Control: no-store`（哈希命名的 js/wasm 保持可缓存，名字即内容），宿主侧入口 URL 以 `v={version}-{installed_at}` 定 key —— 安装时间戳每次重装都变，这正是版本号给不了的信号。
 
 ---
 
