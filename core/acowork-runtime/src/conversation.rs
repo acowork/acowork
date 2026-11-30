@@ -317,8 +317,34 @@ pub fn annotate_record_identities<'a>(
     rows: impl IntoIterator<Item = &'a ConversationEntry>,
     window_reaches_log_end: bool,
 ) -> Vec<RecordIdentity> {
+    annotate_record_identities_from(None, rows, window_reaches_log_end)
+}
+
+/// [`annotate_record_identities`] for a window that may start INSIDE a record.
+///
+/// Identity is a property of the log, not of the window a reader happens to
+/// request. A raw page edge can fall in the middle of an explore run, and a
+/// tracker started at that edge names the run after its first row *in the
+/// window* — so the same run reports two `block_id`s depending on which page a
+/// row lands in. Measured on a live session log: a `tool_call` and its own
+/// `tool_result` came back with different block ids because the page boundary
+/// sat between them, which is one run described as two, i.e. exactly the shape
+/// a reader folds into two chips.
+///
+/// `seed` is that run's first row id, read from the log by
+/// [`record_seed_before`]. A `None` seed means "the window opens a record",
+/// which is the truth for every snapped window (`PageUnit::Records`) and for
+/// every window that starts at coordinate 0.
+pub fn annotate_record_identities_from<'a>(
+    seed: Option<String>,
+    rows: impl IntoIterator<Item = &'a ConversationEntry>,
+    window_reaches_log_end: bool,
+) -> Vec<RecordIdentity> {
     let rows: Vec<&ConversationEntry> = rows.into_iter().collect();
-    let mut tracker = RecordTracker::new();
+    let mut tracker = RecordTracker {
+        run_start: seed,
+        ..RecordTracker::default()
+    };
     let mut ids: Vec<RecordIdentity> = rows.iter().map(|entry| tracker.observe(entry)).collect();
     // `observe` answers "is this row a member of a run" — it walks forward, so
     // it cannot see the barrier that closes that run later in the same window.
@@ -345,21 +371,29 @@ pub fn annotate_record_identities<'a>(
 /// [`collapse_explore_runs`] names in a stub's `id`. A hidden row cannot be that
 /// row: outside a run the page drops it, so it can never open one.
 pub fn seed_record_tracker(path: &Path) -> RecordTracker {
-    let mut tracker = RecordTracker::new();
-    let index = log_index_for(path);
-    let mut guard = match index.lock() {
-        Ok(g) => g,
-        Err(_) => return tracker,
-    };
-    if reconcile_log(path, &mut guard).is_err() {
-        return tracker;
+    RecordTracker {
+        run_start: record_seed_before(path, None),
+        ..RecordTracker::default()
     }
-    let mut file = match std::fs::File::open(path) {
-        Ok(f) => f,
-        Err(_) => return tracker,
-    };
+}
+
+/// First row id of the record still in progress just before coordinate
+/// `start` — the log's own answer, read the same way for every reader.
+///
+/// Walks backwards from `start` (or from the log's end when `start` is `None`)
+/// and stops at the first barrier; within that trailing run the EARLIEST member
+/// is the record's first row, which is the row [`collapse_explore_runs`] names
+/// in a stub's `id`. A hidden row can never be that row: outside a run the page
+/// drops it, so it cannot open one.
+fn record_seed_before(path: &Path, start: Option<u64>) -> Option<String> {
+    let index = log_index_for(path);
+    let mut guard = index.lock().ok()?;
+    reconcile_log(path, &mut guard).ok()?;
+    let mut file = std::fs::File::open(path).ok()?;
+    let mut seed: Option<String> = None;
     for span in guard.spans.iter().rev() {
-        if span.data_index.is_none() {
+        let Some(di) = span.data_index else { continue };
+        if start.is_some_and(|s| di >= s) {
             continue;
         }
         let Some(text) = read_log_span_text(&mut file, span).ok().flatten() else {
@@ -369,13 +403,23 @@ pub fn seed_record_tracker(path: &Path) -> RecordTracker {
             continue;
         };
         match transcript_row_of(&entry) {
-            TranscriptRow::Barrier => break,
-            TranscriptRow::Member => tracker.run_start = Some(entry.id),
+            TranscriptRow::Barrier => return seed,
+            TranscriptRow::Member => seed = Some(entry.id),
             // Belongs to the run if there is one; never opens it.
             TranscriptRow::Hidden => {}
         }
     }
-    tracker
+    seed
+}
+
+/// [`record_seed_before`] for a page window that starts at `start`: the identity
+/// the first member row in that window would have had if the window had not cut
+/// the log.
+pub fn record_seed_at(path: &Path, start: u64) -> Option<String> {
+    if start == 0 {
+        return None;
+    }
+    record_seed_before(path, Some(start))
 }
 
 /// Structured metadata payload for `kind="compaction"` entries.
@@ -5549,6 +5593,112 @@ mod tests {
             }
         }
         panic!("writer never published 5 rows of index");
+    }
+
+    /// A user message that lands MID-RUN must not leave the run with two block
+    /// identities.
+    ///
+    /// Two derivations exist for "which record does this row belong to": the
+    /// writer's rolling tracker (`record_complete`) and the page's window
+    /// annotation. They are only equal if the page's window starts on a record
+    /// boundary — the insertion row is a barrier, so it is one, but the rows
+    /// written AFTER it must still all name the same record on both paths.
+    /// When they disagree the client holds one run twice (a chip beside its own
+    /// rows) — the reported "explore block split in two after a mid-run
+    /// message".
+    #[test]
+    fn mid_run_user_insertion_leaves_one_block_identity_for_the_run() {
+        let temp_dir = TempDir::new().unwrap();
+        let work_dir = temp_dir.path();
+        let session_id = generate_session_id();
+        let (session, _cfg, _state) = ConversationSession::new(
+            work_dir,
+            &session_id,
+            SessionConfig {
+                agent_id: "com.test.agent".to_string(),
+                workspace_id: None,
+                model: None,
+                provider: None,
+            },
+            0,
+            Arc::new(AtomicUsize::new(0)),
+        )
+        .unwrap();
+
+        let mut written: Vec<(String, RecordIdentity)> = Vec::new();
+        let mut push = |role: &str, content: &str, meta: Option<serde_json::Value>| {
+            let id = uuid::Uuid::new_v4().to_string();
+            let identity =
+                session.append_message_with_id(role, content, meta, Some(id.clone()));
+            written.push((id, identity));
+        };
+        let call = |n: &str| {
+            Some(serde_json::json!({"tool_name": "bash", "tool_call_id": n}))
+        };
+
+        push("user", "first ask", None);
+        push("thought", "looking", None);
+        push("tool_call", "{}", call("c1"));
+        push("tool_result", "ok", Some(serde_json::json!({"tool_call_id": "c1"})));
+        // The human types again while the turn is still running.
+        push("user", "stop, do it this way", None);
+        push("thought", "understood", None);
+        push("tool_call", "{}", call("c2"));
+        push("tool_result", "ok", Some(serde_json::json!({"tool_call_id": "c2"})));
+        push("thought", "wrapping up", None);
+
+        let file_path = work_dir
+            .join("conversations")
+            .join(format!("{}.jsonl", session_id));
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+        let mut last_err = String::new();
+        while std::time::Instant::now() < deadline {
+            std::thread::sleep(std::time::Duration::from_millis(20));
+            let Ok(page) =
+                read_messages_paginated_indexed(&file_path, 0, 50, false, PageUnit::Records)
+            else {
+                last_err = "page read failed".into();
+                continue;
+            };
+            let rows = std::mem::take(&mut { page.messages });
+            if rows.len() < written.len() {
+                last_err = format!("{}/{} rows indexed", rows.len(), written.len());
+                continue;
+            }
+            // Path 1: what the live stream told the client when each row landed.
+            let mut live: std::collections::HashMap<String, String> = Default::default();
+            for (id, identity) in written.iter() {
+                live.insert(id.clone(), identity.block_id.clone());
+            }
+            // Path 2: what the page annotates the same rows with.
+            let ids = annotate_record_identities(rows.iter().map(|(_, e)| e), true);
+            for ((_, entry), page_id) in rows.iter().zip(ids.iter()) {
+                if transcript_row_of(entry) != TranscriptRow::Member {
+                    continue;
+                }
+                assert_eq!(
+                    live.get(&entry.id).cloned().unwrap_or_default(),
+                    page_id.block_id,
+                    "row {} ({}) names a different record on the live path than on the page",
+                    entry.id,
+                    entry.role
+                );
+            }
+            // And the post-insertion run is ONE record: the rows after the
+            // second user row all carry the same block id.
+            let after_insert = written[5..].iter().map(|(_, i)| i.block_id.clone());
+            let distinct: std::collections::BTreeSet<String> = after_insert.collect();
+            assert_eq!(
+                distinct.len(),
+                1,
+                "the run after the insertion reported {} block ids: {distinct:?}",
+                distinct.len()
+            );
+            let rt = tokio::runtime::Runtime::new().unwrap();
+            rt.block_on(async { session.close().await.unwrap() });
+            return;
+        }
+        panic!("writer never published the rows: {last_err}");
     }
 
     #[test]
@@ -10966,6 +11116,64 @@ mod tests {
             hidden_rows_shipped, 0,
             "an invisible row is not a record: it never reaches the page"
         );
+    }
+
+    #[test]
+    fn a_raw_window_opening_inside_a_run_keeps_the_runs_first_row_identity() {
+        // Raw windows are not snapped to record boundaries, so one may open in
+        // the middle of a run. The block id must still be the run's FIRST row:
+        // identity is a property of the log, not of the window. Measured on a
+        // live session log before the seed existed — a `tool_call` and its own
+        // `tool_result` came back with different block ids because a page edge
+        // sat between them, and one run reached the reader as two blocks.
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("sess.jsonl");
+        let row = |id: &str, i: usize, role: &str| {
+            format!(
+                r#"{{"id":"{id}","ts":"2026-01-01T12:00:{i:02}.000Z","role":"{role}","content":"x"}}"#
+            )
+        };
+        let lines = vec![
+            row("r0", 0, "user"),
+            row("r1", 1, "thought"), // run = [1,4)
+            row("r2", 2, "tool_call"),
+            row("r3", 3, "tool_result"),
+            row("r4", 4, "assistant"),
+        ];
+        std::fs::write(&path, lines.join("
+") + "
+").unwrap();
+
+        // The whole log in one window: the run's first row opens it.
+        let whole = read_messages_paginated_indexed(&path, 0, 10, false, PageUnit::Rows).unwrap();
+        let whole_ids = annotate_record_identities_from(
+            record_seed_at(&path, whole.offset),
+            whole.messages.iter().map(|(_, e)| e),
+            true,
+        );
+        assert_eq!(whole_ids[1].block_id, "r1");
+
+        // A window whose first row is the run's THIRD row names the same block.
+        let edge = read_messages_paginated_indexed(&path, 2, 2, false, PageUnit::Rows).unwrap();
+        let edge_ids = annotate_record_identities_from(
+            record_seed_at(&path, edge.offset),
+            edge.messages.iter().map(|(_, e)| e),
+            false,
+        );
+        assert_eq!(
+            edge_ids.iter().map(|i| i.block_id.as_str()).collect::<Vec<_>>(),
+            vec!["r1", "r1"],
+            "a window edge is not a record boundary"
+        );
+
+        // And a window that really does open a record still opens one.
+        let next = read_messages_paginated_indexed(&path, 4, 1, false, PageUnit::Rows).unwrap();
+        let next_ids = annotate_record_identities_from(
+            record_seed_at(&path, next.offset),
+            next.messages.iter().map(|(_, e)| e),
+            true,
+        );
+        assert_eq!(next_ids[0].block_id, "r4");
     }
 
     #[test]

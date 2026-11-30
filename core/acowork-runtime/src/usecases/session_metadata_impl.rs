@@ -348,10 +348,17 @@ impl SessionMetadataService for RuntimeSessionMetadataService {
                 let rows: Vec<&ConversationEntry> =
                     page.messages.iter().filter(|e| visible(e)).collect();
                 // One block identity per row, from the same taxonomy the live
-                // stream uses (`annotate_record_identities`). The page is the
-                // authority for block structure; a surface must never rebuild
-                // it from array positions or clocks.
-                let ids = conversation::annotate_record_identities(
+                // stream uses (`annotate_record_identities_from`). The page is
+                // the authority for block structure; a surface must never
+                // rebuild it from array positions or clocks.
+                //
+                // Raw windows are NOT snapped to record boundaries (their
+                // contract is "`limit` rows, no more"), so this window may open
+                // in the middle of a run: the seed is that run's first row, read
+                // from the log, so a run keeps ONE block id whichever page its
+                // rows land in.
+                let ids = conversation::annotate_record_identities_from(
+                    conversation::record_seed_at(&file_path, page.offset),
                     rows.iter().copied(),
                     page.offset + u64::from(page.limit) >= page.total,
                 );
