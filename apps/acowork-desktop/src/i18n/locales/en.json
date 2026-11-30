@@ -2579,7 +2579,12 @@
     "reload": "Reload prompts & skills",
     "loadError": "Failed to load prompts & skills",
     "empty": "No prompts/ or skills/ in this package",
-    "emptyDir": "Empty folder"
+    "emptyDir": "Empty folder",
+    "reset": "Reset prompt files to the built-in default",
+    "resetTitle": "Reset to built-in default",
+    "resetMessage": "This overwrites the prompt files the framework ships a default for (chat.md). Your edits to them are lost; files the package authors are left untouched.",
+    "resetConfirm": "Reset",
+    "resetFailed": "Reset failed"
   },
   "doc": {
     "library": {

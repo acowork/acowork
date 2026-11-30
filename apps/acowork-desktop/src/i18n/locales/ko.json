@@ -2107,7 +2107,12 @@
     "reload": "프롬프트 및 스킬 다시 불러오기",
     "loadError": "프롬프트 및 스킬 로드 실패",
     "empty": "이 패키지에 prompts/ 또는 skills/가 없습니다",
-    "emptyDir": "빈 폴더"
+    "emptyDir": "빈 폴더",
+    "reset": "프롬프트를 내장 기본값으로 되돌리기",
+    "resetTitle": "내장 기본값으로 되돌리기",
+    "resetMessage": "프레임워크가 기본값을 제공하는 프롬프트 파일(chat.md)을 덮어니다. 편집한 내용은 사라지며, 패키지가 제공한 파일은 그대로 둡니다.",
+    "resetConfirm": "되돌리기",
+    "resetFailed": "되돌리기 실패"
   },
   "doc": {
     "library": {

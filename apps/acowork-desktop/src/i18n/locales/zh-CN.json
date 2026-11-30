@@ -2590,7 +2590,12 @@
     "reload": "重载提示词与技能",
     "loadError": "加载提示词与技能失败",
     "empty": "该包没有 prompts/ 或 skills/",
-    "emptyDir": "空文件夹"
+    "emptyDir": "空文件夹",
+    "reset": "将提示词恢复为内置默认",
+    "resetTitle": "恢复内置默认",
+    "resetMessage": "这会覆盖框架自带默认值的提示词文件（chat.md），你对它们的修改将丢失；包自带的文件不受影响。",
+    "resetConfirm": "恢复",
+    "resetFailed": "恢复失败"
   },
   "doc": {
     "library": {

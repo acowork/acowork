@@ -2106,7 +2106,12 @@
     "reload": "プロンプトとスキルを再読込",
     "loadError": "プロンプトとスキルの読み込みに失敗",
     "empty": "このパッケージに prompts/ または skills/ がありません",
-    "emptyDir": "空のフォルダー"
+    "emptyDir": "空のフォルダー",
+    "reset": "プロンプトを組み込みの既定値に戻す",
+    "resetTitle": "組み込みの既定値に戻す",
+    "resetMessage": "フレームワークが既定値を持つプロンプト（chat.md）を上書きします。加えた編集は失われます。パッケージ側のファイルは変更しません。",
+    "resetConfirm": "戻す",
+    "resetFailed": "復元に失敗しました"
   },
   "doc": {
     "library": {

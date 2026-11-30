@@ -2097,7 +2097,12 @@
     "reload": "重新載入提示詞與技能",
     "loadError": "載入提示詞與技能失敗",
     "empty": "此套件沒有 prompts/ 或 skills/",
-    "emptyDir": "空資料夾"
+    "emptyDir": "空資料夾",
+    "reset": "將提示詞還原為內建預設",
+    "resetTitle": "還原內建預設",
+    "resetMessage": "這會覆寫框架自帶預設值的提示詞檔案（chat.md），你對它們的修改將會遺失；套件自帶的檔案不受影響。",
+    "resetConfirm": "還原",
+    "resetFailed": "還原失敗"
   },
   "doc": {
     "library": {
