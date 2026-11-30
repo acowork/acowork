@@ -290,16 +290,18 @@ export function PromptsSkillsCard({
       invalidateTree(agentId);
       await refresh();
     } catch (cause) {
-      setError(cause instanceof Error ? cause.message : String(cause));
+      const detail = cause instanceof Error ? cause.message : String(cause);
+      setError(`${t("debugFiles.resetFailed")} (${detail})`);
     } finally {
       setResetting(false);
       setConfirmReset(false);
     }
-  }, [agentId, invalidateTree, refresh]);
+  }, [agentId, invalidateTree, refresh, t]);
 
   const busy = reloading || resetting;
 
   return (
+    <>
     <ListBox dividers={false}>
       <ExpandableRow
         open={open}
@@ -378,5 +380,6 @@ export function PromptsSkillsCard({
         onCancel={() => setConfirmReset(false)}
       />
     </ListBox>
+    </>
   );
 }
