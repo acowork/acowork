@@ -104,6 +104,14 @@ impl TestServer {
         resp.json::<Value>().await.unwrap()
     }
 
+    /// Human-side library creation (`POST /libraries`) — the only way to make
+    /// a library now that the MCP face refuses root-level creation.
+    async fn library(&self, name: &str) -> String {
+        let (status, body) = self.rest_post("/libraries", json!({ "name": name })).await;
+        assert_eq!(status, StatusCode::CREATED, "{body}");
+        body["dir_id"].as_str().unwrap().to_string()
+    }
+
     async fn rest_post(&self, path: &str, body: Value) -> (StatusCode, Value) {
         let resp = self
             .client
@@ -125,9 +133,23 @@ impl TestServer {
 async fn mcp_full_review_loop_agent_human() {
     let srv = spawn().await;
 
-    // ── Agent 建目录 + 建档（O_EXCL 语义，直接生效，带 import 来源）────
-    let v = srv.ok(Some(AGENT), "doc_mkdir", json!({ "path": "研发" })).await;
-    assert_eq!(v["name"], "研发");
+    // ── 人类建库（根层是人类的），agent 在库里建档 ────────────────────
+    // The root shelf is human-only: `POST /libraries` is the one way to make a
+    // library. MCP gets a structural refusal for the same name, not a second
+    // half-built library owned by the agent.
+    let (status, lib) = srv.rest_post("/libraries", json!({ "name": "研发" })).await;
+    assert_eq!(status, StatusCode::CREATED, "{lib}");
+    let (code, msg) = srv
+        .tool_err(Some(AGENT), "doc_mkdir", json!({ "path": "研发" }))
+        .await;
+    assert_eq!(code, -32002, "root library creation must be a permission code: {msg}");
+    assert!(
+        msg.contains("human client"),
+        "the refusal must name who can create a library: {msg}"
+    );
+
+    let v = srv.ok(Some(AGENT), "doc_mkdir", json!({ "path": "研发/需求" })).await;
+    assert_eq!(v["name"], "需求");
 
     let v = srv
         .ok(
@@ -275,11 +297,12 @@ async fn mcp_anonymous_read_only_writes_forbidden() {
 #[tokio::test(flavor = "multi_thread")]
 async fn mcp_submit_stale_base_reports_version_conflict() {
     let srv = spawn().await;
+    srv.library("库").await;
     let v = srv
         .ok(
             Some(AGENT),
             "doc_write",
-            json!({ "ref": "周报.md", "mode": "create", "content": "v1" }),
+            json!({ "ref": "库/周报.md", "mode": "create", "content": "v1" }),
         )
         .await;
     let doc_id = v["doc_id"].as_str().unwrap().to_string();
@@ -313,13 +336,14 @@ async fn mcp_submit_stale_base_reports_version_conflict() {
 #[tokio::test(flavor = "multi_thread")]
 async fn mcp_doc_write_records_instance_id_under_instance_id_field() {
     let srv = spawn().await;
+    srv.library("库").await;
     // act
     let v = srv
         .ok(
             Some(AGENT),
             "doc_write",
             json!({
-                "ref": "ADR-073 回归文档.md",
+                "ref": "库/ADR-073 回归文档.md",
                 "mode": "create",
                 "content": "记录 instance_id 语义",
                 "source_workspace": "ws-main",
@@ -369,12 +393,13 @@ async fn mcp_doc_write_rejects_anonymous_with_forbidden() {
 #[tokio::test(flavor = "multi_thread")]
 async fn mcp_wire_contract_no_legacy_agent_id_key() {
     let srv = spawn().await;
+    srv.library("库").await;
     let v = srv
         .ok(
             Some(AGENT),
             "doc_write",
             json!({
-                "ref": "wire 契约锁定.md",
+                "ref": "库/wire 契约锁定.md",
                 "mode": "create",
                 "content": "x",
                 "source_workspace": "ws-main",
@@ -442,13 +467,14 @@ async fn spawn_with_limit(max_doc_size_bytes: usize) -> TestServer {
 async fn wire_body_over_the_transport_ceiling_answers_a_json_envelope() {
     let limit = 1024usize;
     let srv = spawn_with_limit(limit).await;
+    srv.library("库").await;
     let ceiling = acowork_doc::limit::transport_ceiling(limit);
     let payload = json!({
         "jsonrpc": "2.0", "id": 1, "method": "tools/call",
         "params": {
             "name": "doc_write",
             "arguments": {
-                "ref": "huge.md", "mode": "create",
+                "ref": "库/huge.md", "mode": "create",
                 "content": "x".repeat(ceiling + 1),
             }
         }
@@ -474,13 +500,14 @@ async fn wire_body_over_the_transport_ceiling_answers_a_json_envelope() {
 async fn tool_content_over_the_document_limit_is_refused() {
     let limit = 1024usize;
     let srv = spawn_with_limit(limit).await;
+    srv.library("库").await;
     // The envelope fits comfortably under the wire ceiling; only the decoded
     // document is too big — the limit that `max_doc_size_bytes` promises.
     let (code, msg) = srv
         .tool_err(
             Some(AGENT),
             "doc_write",
-            json!({ "ref": "big.md", "mode": "create", "content": "x".repeat(limit + 1) }),
+            json!({ "ref": "库/big.md", "mode": "create", "content": "x".repeat(limit + 1) }),
         )
         .await;
     assert_eq!(code, -32603, "{msg}");
@@ -491,7 +518,7 @@ async fn tool_content_over_the_document_limit_is_refused() {
         .ok(
             Some(AGENT),
             "doc_write",
-            json!({ "ref": "at-limit.md", "mode": "create", "content": "y".repeat(limit) }),
+            json!({ "ref": "库/at-limit.md", "mode": "create", "content": "y".repeat(limit) }),
         )
         .await;
     assert_eq!(v["status"], "applied");
@@ -501,10 +528,11 @@ async fn tool_content_over_the_document_limit_is_refused() {
 async fn append_cannot_grow_a_document_past_the_limit() {
     let limit = 1024usize;
     let srv = spawn_with_limit(limit).await;
+    srv.library("库").await;
     srv.ok(
         Some(AGENT),
         "doc_write",
-        json!({ "ref": "grow.md", "mode": "create", "content": "a".repeat(limit - 10) }),
+        json!({ "ref": "库/grow.md", "mode": "create", "content": "a".repeat(limit - 10) }),
     )
     .await;
 
@@ -515,7 +543,7 @@ async fn append_cannot_grow_a_document_past_the_limit() {
         .tool_err(
             Some(AGENT),
             "doc_write",
-            json!({ "ref": "grow.md", "mode": "append", "content": "b".repeat(20) }),
+            json!({ "ref": "库/grow.md", "mode": "append", "content": "b".repeat(20) }),
         )
         .await;
     assert_eq!(code, -32603, "{msg}");
@@ -526,12 +554,12 @@ async fn append_cannot_grow_a_document_past_the_limit() {
         .ok(
             Some(AGENT),
             "doc_write",
-            json!({ "ref": "grow.md", "mode": "append", "content": "c".repeat(5) }),
+            json!({ "ref": "库/grow.md", "mode": "append", "content": "c".repeat(5) }),
         )
         .await;
     assert_eq!(v["status"], "applied");
     let read = srv
-        .ok(None, "doc_read", json!({ "ref": "grow.md" }))
+        .ok(None, "doc_read", json!({ "ref": "库/grow.md" }))
         .await;
     assert_eq!(read["content"].as_str().unwrap().len(), limit - 5);
 }
@@ -540,11 +568,12 @@ async fn append_cannot_grow_a_document_past_the_limit() {
 async fn update_request_over_the_limit_is_refused_on_submit() {
     let limit = 1024usize;
     let srv = spawn_with_limit(limit).await;
+    srv.library("库").await;
     let v = srv
         .ok(
             Some(AGENT),
             "doc_write",
-            json!({ "ref": "PRD.md", "mode": "create", "content": "small" }),
+            json!({ "ref": "库/PRD.md", "mode": "create", "content": "small" }),
         )
         .await;
     let doc_id = v["doc_id"].as_str().unwrap().to_string();

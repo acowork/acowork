@@ -30,6 +30,54 @@ import { parseDeliverableDocs } from "./deliverableDocs";
 /** `metadata.type` of a deliverables row (mirrors `META_TYPE` in the Runtime). */
 export const DELIVERABLES_META_TYPE = "deliverables";
 
+/** `metadata.type` of the turn-end revocation row (ADR-119 survivorship). */
+export const REVOCATIONS_META_TYPE = "artifact_revocations";
+
+/** One revoked coordinate — produced earlier in the turn, gone at turn end. */
+export interface RevokedCoordinate {
+  workspaceId: string;
+  relPath: string;
+}
+
+/** Stable key shared with deliverable file identity. */
+export function revokedKey(coord: { workspaceId: string; relPath: string }): string {
+  return `${coord.workspaceId}:${coord.relPath}`;
+}
+
+/**
+ * Parse an `artifact_revocations` system row's `metadata.revoked` list.
+ * Tolerant: malformed entries are dropped.
+ */
+export function parseRevokedCoordinates(
+  metadata: Record<string, unknown> | undefined | null,
+): RevokedCoordinate[] {
+  if (!metadata || metadata.type !== REVOCATIONS_META_TYPE) return [];
+  const raw = metadata.revoked;
+  if (!Array.isArray(raw)) return [];
+  const out: RevokedCoordinate[] = [];
+  const seen = new Set<string>();
+  for (const entry of raw) {
+    if (!entry || typeof entry !== "object") continue;
+    const record = entry as Record<string, unknown>;
+    const workspaceId = typeof record.workspace_id === "string" ? record.workspace_id : "";
+    const relPath = typeof record.rel_path === "string" ? record.rel_path : "";
+    if (!workspaceId || !relPath) continue;
+    const key = `${workspaceId}:${relPath}`;
+    if (seen.has(key)) continue;
+    seen.add(key);
+    out.push({ workspaceId, relPath });
+  }
+  return out;
+}
+
+/** True when a chat message is an artifact-revocations system row. */
+export function isRevocationsRow(message: {
+  type?: string;
+  metadata?: Record<string, unknown>;
+}): boolean {
+  return message.type === "system" && message.metadata?.type === REVOCATIONS_META_TYPE;
+}
+
 /** One file a turn produced, as the Runtime describes it. */
 export interface DeliverableFile {
   /** Workspace the file belongs to (`__agent_home__` for the agent home). */

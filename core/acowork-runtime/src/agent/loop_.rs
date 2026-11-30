@@ -299,6 +299,11 @@ pub enum ChunkEvent {
         /// deliverable facts), carried live so the frontend's projection equals
         /// the JSONL-restored one. `None` for records without metadata.
         metadata: Option<serde_json::Value>,
+        /// The record (block) this row belongs to, as the data model decided it
+        /// at append time (`ConversationSession::append_message_with_id`).
+        /// Published verbatim so a surface groups live rows into blocks by
+        /// identity rather than inferring blocks from timestamps or offsets.
+        record: crate::conversation::RecordIdentity,
     },
     /// ADR-043: config fields changed (title, model, provider, workspace,
     /// reasoning_effort, temperature). Published Retained to sessions/{sid}/config.
@@ -574,6 +579,13 @@ pub struct AgentLoop {
     /// the Bug B fix, which these fields replace verbatim).
     pub(crate) last_config_version: u64,
     pub(crate) last_config_snapshot: crate::agent::session_config::SessionConfigSnapshot,
+
+    /// ADR-119: `(workspace_id, rel_path)` coordinates this turn stamped onto
+    /// `tool_result` `metadata.produced`. Cleared at each turn entry; swept at
+    /// `close_turn_round` for files that no longer exist (write-then-delete).
+    /// Interior mutability so the turn-end path can stay `&self`.
+    pub(crate) turn_produced_coords:
+        std::sync::Mutex<std::collections::HashSet<(String, String)>>,
 }
 
 impl AgentLoop {
@@ -653,6 +665,7 @@ impl AgentLoop {
             last_config_version: 0,
             last_config_snapshot: crate::agent::session_config::SessionConfigSnapshot::default(),
             turn_outcome: crate::agent::intent_turn::TurnOutcome::Completed,
+            turn_produced_coords: std::sync::Mutex::new(std::collections::HashSet::new()),
         };
         // Inject approval_handle into SessionCore so execute_tools_parallel can detect Gateway mode
         loop_.session_core.approval_handle = Some(approval_handle.clone());
@@ -733,6 +746,7 @@ impl AgentLoop {
             last_config_version: 0,
             last_config_snapshot: crate::agent::session_config::SessionConfigSnapshot::default(),
             turn_outcome: crate::agent::intent_turn::TurnOutcome::Completed,
+            turn_produced_coords: std::sync::Mutex::new(std::collections::HashSet::new()),
         };
         // Inject approval_handle into SessionCore so execute_tools_parallel can detect Gateway mode
         session_loop.session_core.approval_handle = Some(approval_handle);
@@ -1119,11 +1133,71 @@ impl AgentLoop {
     /// Runs on every exit path, errors included: a turn that returned `Err` ended, and
     /// a round left open is what made the old mirror show a run that had already died
     /// as one still in progress.
+    /// ADR-119: stamp an `artifact_revocations` system row for produced
+    /// coordinates that vanished before the turn closed (write-then-delete).
+    ///
+    /// Failure is never a turn failure: a missing resolver, an empty set, or
+    /// a persist miss only costs a stale banner entry the frontend can still
+    /// hide on blob 404. Clears the per-turn accumulator either way.
+    fn emit_artifact_revocations(&self) {
+        let coords: Vec<(String, String)> = {
+            let mut set = match self.turn_produced_coords.lock() {
+                Ok(guard) => guard,
+                Err(poisoned) => poisoned.into_inner(),
+            };
+            set.drain().collect()
+        };
+        if coords.is_empty() {
+            return;
+        }
+        let Some(resolver) = self.core.workspace_resolver() else {
+            return;
+        };
+        let roots = {
+            let guard = match resolver.read() {
+                Ok(guard) => guard,
+                Err(poisoned) => poisoned.into_inner(),
+            };
+            crate::agent::turn_deliverables::roots_from_resolver(&guard)
+        };
+        let revoked = crate::agent::turn_deliverables::missing_produced(&coords, &roots);
+        if revoked.is_empty() {
+            return;
+        }
+        let Some(conv) = &self.session.conversation else {
+            return;
+        };
+        let metadata = crate::agent::turn_deliverables::revocations_meta_json(&revoked);
+        let message_id = uuid::Uuid::new_v4().to_string();
+        let record = conv.append_message_with_id(
+            "system",
+            "",
+            Some(metadata.clone()),
+            Some(message_id.clone()),
+        );
+        let _ = self.session_core.try_send_chunk(ChunkEvent::RecordComplete {
+            session_id: self.session_core.session_id.clone().unwrap_or_default(),
+            role: "system".to_string(),
+            message_id,
+            content: String::new(),
+            tool_name: String::new(),
+            tool_call_id: String::new(),
+            is_error: false,
+            seq: self.session_core.next_seq(),
+            metadata: Some(metadata),
+            record,
+        });
+    }
+
     fn close_turn_round(&self, outcome: Result<String>) -> Result<String> {
         // ADR-106 revision (2026-11-03): the round id is read *before* the
         // closure, because closing a round clears the writer's active round —
         // asking afterwards would return the next turn's id, or none at all.
         let round_id = self.current_round_id();
+        // ADR-119: before the round closes, revoke produced coordinates that
+        // no longer exist (write-then-delete). Must land under this round id
+        // and flush before the doorbell, so live + history both see it.
+        self.emit_artifact_revocations();
         if let Some(conv) = &self.session.conversation {
             match &outcome {
                 Err(_) => conv.end_round("failed", None),
@@ -1295,6 +1369,15 @@ impl AgentLoop {
         // ADR-100 revision: a new request starts with a clean outcome — an
         // abort from the previous turn must not leak into this one.
         self.turn_outcome = crate::agent::intent_turn::TurnOutcome::Completed;
+        // ADR-119: last turn's produced coordinates must not leak into this
+        // turn's survivorship sweep.
+        {
+            let mut coords = match self.turn_produced_coords.lock() {
+                Ok(guard) => guard,
+                Err(poisoned) => poisoned.into_inner(),
+            };
+            coords.clear();
+        }
 
         // ADR-107: this turn's reference parts, consumed exactly once. Taken
         // here (not in the `!replay` branch) so a replay turn also drops them —

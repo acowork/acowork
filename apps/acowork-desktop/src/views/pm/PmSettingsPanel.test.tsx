@@ -24,7 +24,7 @@ const mocks = vi.hoisted(() => ({
   addMember: vi.fn(async () => {}),
   removeMember: vi.fn(async () => {}),
   transferOwner: vi.fn(async () => {}),
-  segment: "projects" as "projects" | "workflows",
+  activePane: "projects" as "projects" | "workflows",
   workflowSelected: null as unknown,
   updateWorkflowMeta: vi.fn(async () => true),
   deleteWorkflow: vi.fn(async () => true),
@@ -52,7 +52,7 @@ vi.mock("../../stores/pm/projectStore", () => ({
 vi.mock("../../stores/pm/workflowStore", () => ({
   usePmWorkflowStore: (selector: (state: Record<string, unknown>) => unknown) =>
     selector({
-      segment: mocks.segment,
+      activePane: mocks.activePane,
       selected: mocks.workflowSelected,
       updateWorkflowMeta: mocks.updateWorkflowMeta,
       deleteWorkflow: mocks.deleteWorkflow,
@@ -147,7 +147,7 @@ function projectFixture(overrides?: Partial<PmProject>): PmProject {
 beforeEach(() => {
   vi.clearAllMocks();
   mocks.selected = projectFixture();
-  mocks.segment = "projects";
+  mocks.activePane = "projects";
   mocks.workflowSelected = null;
   mocks.healthy = true;
 });

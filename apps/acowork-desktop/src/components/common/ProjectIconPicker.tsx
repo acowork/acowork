@@ -26,7 +26,7 @@ import { createPortal } from "react-dom";
 import { AuthedImage } from "./AuthedImage";
 import { ProjectAvatar } from "./ProjectAvatar";
 import {
-  DEFAULT_PROJECT_ICON,
+  defaultIconForScope,
   resolveContainerIconUrl,
   type ProjectIconRef,
 } from "../../lib/projectIcon";
@@ -210,7 +210,7 @@ export function ProjectIconPicker(props: ProjectIconPickerProps) {
       >
         {draft ? (
           <img
-            src={draft.previewUrl ?? DEFAULT_PROJECT_ICON}
+            src={draft.previewUrl ?? defaultIconForScope(iconScope)}
             alt=""
             draggable={false}
             style={{ width: size, height: size }}

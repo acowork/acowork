@@ -32,7 +32,7 @@ const read = (rel: string) =>
 
 /** Every nav-surface list column, and what its header band holds. */
 const LIST_COLUMNS = [
-  ["views/pm/ProjectSidebar.tsx", "search box"],
+  ["views/pm/PmSidebar.tsx", "search box"],
   ["views/doc/DocTreeSidebar.tsx", "title + action buttons"],
   ["views/ExtensionsView.tsx", "search box"],
   ["components/common/SectionPane.tsx", "section title (harness / settings)"],

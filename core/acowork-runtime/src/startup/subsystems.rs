@@ -493,6 +493,7 @@ async fn relay_chunk_event_mqtt(
             is_error,
             seq,
             metadata,
+            record,
         } => {
             publisher
                 .publish_record_complete(
@@ -505,6 +506,7 @@ async fn relay_chunk_event_mqtt(
                     is_error,
                     seq,
                     metadata,
+                    record,
                 )
                 .await;
         }

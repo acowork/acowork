@@ -488,6 +488,7 @@
     "plusMcp": "MCP 服务",
     "plusBuiltinTools": "内置工具",
     "plusAttachments": "附件",
+    "plusNewSession": "新建会话",
     "followAgentDefault": "跟随 Bot 默认",
     "plusLoading": "加载中...",
     "plusLoadFailed": "工具列表加载失败",
@@ -2255,6 +2256,7 @@
       "serviceUnknown": "正在检查服务状态…"
     },
     "projects": "项目",
+    "workflows": "工作流",
     "emptyTitle": "还没有项目",
     "emptyDesc": "创建你的第一个项目，开始使用看板。",
     "loadingProjects": "正在加载项目…",
@@ -2289,6 +2291,7 @@
     "workflowStatus_draft": "草稿",
     "workflowStatus_active": "启用",
     "workflowStatus_paused": "暂停",
+    "workflowStatus_archived": "归档",
     "workflowPeriodLabel": "周期",
     "workflowPeriod_once": "一次",
     "workflowPeriod_hourly": "每小时",
@@ -2582,14 +2585,34 @@
       "reasonPlaceholder": "拒绝理由（可选）...",
       "confirm": "拒绝"
     },
-    "offlineHint": "PM 服务离线，看板当前为只读。"
+    "offlineHint": "PM 服务离线，看板当前为只读。",
+    "newWorkflow": "新建工作流",
+    "newWorkflowTitleRequired": "工作流名称不能为空",
+    "newWorkflowPlaceholder": "工作流名称",
+    "newWorkflowDescPlaceholder": "这个工作流是做什么的（可选）",
+    "newWorkflowOwnerHint": "默认是你（创建者）。只有人类成员可以担任群主。",
+    "workflowCreateFailed": "创建工作流失败",
+    "workflowCreated": "工作流已创建",
+    "workflowName": "名称",
+    "searchPlaceholderAll": "搜索项目和工作流…",
+    "noProjectsYet": "还没有项目",
+    "noWorkflowsYet": "还没有工作流",
+    "noMatchingWorkflows": "没有匹配的工作流",
+    "workflowsLoadFailed": "工作流加载失败",
+    "focusedPaneHint": "右侧面板显示此列表",
+    "addMenuAria": "创建项目或工作流"
   },
   "debugFiles": {
     "title": "提示词与技能",
     "reload": "重载提示词与技能",
     "loadError": "加载提示词与技能失败",
     "empty": "该包没有 prompts/ 或 skills/",
-    "emptyDir": "空文件夹"
+    "emptyDir": "空文件夹",
+    "reset": "将提示词恢复为内置默认",
+    "resetTitle": "恢复内置默认",
+    "resetMessage": "这会覆盖框架自带默认值的提示词文件（chat.md），你对它们的修改将丢失；包自带的文件不受影响。",
+    "resetConfirm": "恢复",
+    "resetFailed": "恢复失败"
   },
   "doc": {
     "library": {
@@ -2628,6 +2651,28 @@
       "serviceOffline": "文档服务离线",
       "serviceUnknown": "正在检查服务状态…"
     },
+    "info": {
+      "title": "信息",
+      "pickHint": "在左侧选中一个文档库、目录或文件，这里显示它的详细信息。",
+      "notLoaded": "这一项还没加载。请在左侧展开它所在的目录。",
+      "notLoadedShort": "—",
+      "editName": "重命名",
+      "editDescription": "修改描述",
+      "noDescription": "暂无描述",
+      "owner": "所有者",
+      "shared": "共享",
+      "contents": "内容",
+      "contentsValue": "{{docs}} 篇文档，{{dirs}} 个目录",
+      "updatedAt": "更新时间",
+      "size": "大小",
+      "type": "类型",
+      "version": "版本",
+      "path": "路径",
+      "unknown": "未知",
+      "markdown": "Markdown 文档",
+      "readOnly": "只读：只有创建者或管理员可以修改这一项。",
+      "saveFailed": "保存失败。"
+    },
     "permissions": {
       "title": "访问权限",
       "kind_doc": "文档",
@@ -2652,12 +2697,14 @@
       "loadFailed": "权限加载失败"
     },
     "title": "文档库",
+    "emptyLibrary": "空文档库",
+    "emptyDir": "空文件夹",
     "sidebarLabel": "文档库",
     "treeLabel": "文档目录树",
     "expandDir": "展开目录",
     "collapseDir": "折叠目录",
     "upload": {
-      "label": "上传文件到当前目录",
+      "label": "上传文件",
       "uploaded": "已上传 {{count}} 个文件"
     },
     "filePreview": {
@@ -2921,6 +2968,8 @@
     "enable": "启用",
     "disable": "禁用",
     "open": "打开应用",
+    "dock": "添加到侧边栏",
+    "undock": "从侧边栏移除",
     "uninstall": "卸载",
     "uninstallConfirm": "确认卸载此应用？包会进入回收站保留 7 天。",
     "purgeData": "同时删除应用数据",

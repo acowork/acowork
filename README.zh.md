@@ -178,6 +178,20 @@ npm run tauri build           # beforeBuildCommand 自动执行 core:build:relea
 
 ---
 
+## 🗂️ 相关仓库
+
+ACowork 不是一个仓库。平台本体在这里，所有扩展都在各自的仓库里，各自独立发布。
+
+| 仓库 | 内容 | 开发状态 |
+|---|---|---|
+| [**ACowork**](https://github.com/acowork/acowork)（本仓） | 平台本体：Rust workspace（`core/`）下的 Gateway · Node · Runtime 与 user / pm / doc / memory 服务，Tauri 桌面端与移动端，`bots/` 下的一方 Agent 源，以及 `docs/` 下的设计文档 | **活跃开发，Alpha。** 版本 `0.1.1`；`dev/ci.sh` 是 CI 契约，发布以 `v*` tag 触发 Tauri 安装包 |
+| [**ACoworkBotHub**](https://github.com/acowork/ACoworkBotHub) | [hub.acowork.ai](https://hub.acowork.ai) 背后的社区 Agent 注册中心：`bots/<owner>/<name>` 一个 Agent 一个目录，`registry/` 存放信任锚点。CI 负责构建、签名并发布 `.bot` 包与 `index.json`，仓库内不提交任何二进制。`bots/official/**` 是主仓 `bots/` 的生成镜像 | **已上线。** 合并到 `main` 即发布；官方 Agent 因 id 与真源仍在主仓而可原地升级 |
+| [**ACoworkAppGallery**](https://github.com/acowork/ACoworkAppGallery) | [gallery.acowork.ai](https://gallery.acowork.ai) 背后的托管应用注册中心：只做登记（每个应用一份 `gallery.json` + README + 图标），指向外部仓库及其 Release 产物与 `sha256`。Desktop 应用面板读取 `https://gallery.acowork.ai/data/index.json` | **已上线。** 已发布 6 个官方条目；在 Release 产物落地前条目仅停留在目录页——Gateway 会拒绝空摘要 |
+| [**ACoworkRuntimeAndroid**](https://github.com/acowork/ACoworkRuntimeAndroid) | `acowork-runtime` 与 `acowork-node` 的 Android / Termux 移植：平台无关的 `acowork-platform-contract` 层、`acowork-android` 宿主层、`acowork-android` CLI 与 APK 构建 | **早期开发。** 636 个测试通过，整链已在真机（华为 BLA-AL00，adb）跑通；CLI 可用（`probe` / `exec` / `settings` / `evidence` / `serve` / `runtime`），APK 交付仍未闭环。尚未生产加固，文档仅中文 |
+| [**deepseek-harness-runtime**](https://github.com/acowork/deepseek-harness-runtime) | ACowork 对 [DeepSeek Harness](https://github.com/deepseek-ai/deepseek-harness)（`dsh`，基于 Cordis 的「一切皆插件」Agent harness）的镜像——可插拔 Runtime 协议的第三方引擎参照 | **镜像同步中，接入未开始。** 对齐上游 `dsh 0.2.3-alpha.2`（开发者预览，预计有破坏性变更）；尚无 ACowork 定制提交落地 |
+
+---
+
 ## 🧪 参考与致谢
 
 ACowork 的设计深受以下开源项目启发：

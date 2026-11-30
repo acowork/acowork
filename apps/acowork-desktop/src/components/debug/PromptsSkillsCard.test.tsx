@@ -239,6 +239,59 @@ describe("PromptsSkillsCard", () => {
     expect(h.invalidate).toHaveBeenCalledWith("com.test.agent");
   });
 
+  // Two directions, two controls: `reload` reads disk into the live agent,
+  // `reset` writes the framework's built-in bytes onto disk. Sharing one icon
+  // is what made the panel look inert to an operator who wanted the built-in
+  // chat prompt back after a Runtime upgrade.
+  it("offers reset beside reload, and both are separate controls", async () => {
+    render(<PromptsSkillsCard />);
+    await screen.findByText("prompts");
+
+    expect(screen.getByRole("button", { name: "Reload prompts & skills" })).toBeTruthy();
+    expect(
+      screen.getByRole("button", { name: "Reset prompt files to the built-in default" }),
+    ).toBeTruthy();
+  });
+
+  it("posts to the reset endpoint only after the overwrite is confirmed", async () => {
+    render(<PromptsSkillsCard />);
+    await screen.findByText("prompts");
+    const fetchMock = globalThis.fetch as unknown as ReturnType<typeof vi.fn>;
+
+    fireEvent.click(
+      screen.getByRole("button", { name: "Reset prompt files to the built-in default" }),
+    );
+    // Opening the confirm must not have written anything yet: the bytes on disk
+    // are the operator's.
+    expect(fetchMock).not.toHaveBeenCalled();
+    expect(await screen.findByText("Reset to built-in default")).toBeTruthy();
+
+    fireEvent.click(screen.getByRole("button", { name: "Reset" }));
+
+    await waitFor(() => {
+      const call = fetchMock.mock.calls[0];
+      expect(call[0]).toBe("http://127.0.0.1:19876/api/agents/com.test.agent/prompts/reset");
+      expect(call[1]).toMatchObject({ method: "POST" });
+    });
+    // Reset is a write followed by the same reload the other button performs, so
+    // the tree cache must be dropped either way.
+    expect(h.invalidate).toHaveBeenCalledWith("com.test.agent");
+  });
+
+  it("cancelling the confirm leaves the prompt files alone", async () => {
+    render(<PromptsSkillsCard />);
+    await screen.findByText("prompts");
+    const fetchMock = globalThis.fetch as unknown as ReturnType<typeof vi.fn>;
+
+    fireEvent.click(
+      screen.getByRole("button", { name: "Reset prompt files to the built-in default" }),
+    );
+    fireEvent.click(await screen.findByRole("button", { name: "Cancel" }));
+
+    expect(fetchMock).not.toHaveBeenCalled();
+    expect(screen.queryByText("Reset to built-in default")).toBeNull();
+  });
+
   it("shows the empty-package state instead of a blank body", async () => {
     h.fetchTreeNode.mockResolvedValue({ kind: "ready" as const, root: "C:/pkg", fetchedAt: Date.now(), entries: [] });
     render(<PromptsSkillsCard />);

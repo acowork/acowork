@@ -113,14 +113,14 @@ pub const DOC_TOOL_MANIFEST: &str = r#"{
     },
     {
       "name": "doc_write",
-      "description": "Write a document's content. One tool for create / overwrite / append; whether the write takes effect immediately or becomes a human review request is decided by policy, not by this tool's name. Returns status \"applied\" with the new version, or status \"pending_review\" with a request_id to poll via doc_check_request. For content larger than one call: write chunk 1 with mode=\"create\" to a temporary name, append the rest with mode=\"append\", then publish atomically with doc_move.",
+      "description": "Write a document's content. One tool for create / overwrite / append; whether the write takes effect immediately or becomes a human review request is decided by policy, not by this tool's name. Returns status \"applied\" with the new version, or status \"pending_review\" with a request_id to poll via doc_check_request. For content larger than one call: write chunk 1 with mode=\"create\" to a temporary name, append the rest with mode=\"append\", then publish atomically with doc_move. Every document lives INSIDE a library: a `ref` with no `/` sits on the library shelf (the root), which takes no new documents from an agent — such a create is rejected; write inside a library, e.g. \"研发/纪要.md\". Existing root-level documents can still be edited by path.",
       "inputSchema": {
         "type": "object",
         "required": ["ref", "content"],
         "properties": {
           "ref": {
             "type": "string",
-            "description": "Target document: doc_id (doc-xxxx) or relative path ending in .md. For mode=\"create\" a path is required (it supplies the directory and the file name)."
+            "description": "Target document: doc_id (doc-xxxx) or relative path ending in .md, and that path always starts with a library name, e.g. \"研发/纪要.md\". For mode=\"create\" a path is required (it supplies the directory and the file name); a path with no `/` is a root-level document and is refused."
           },
           "content": {
             "type": "string",
@@ -150,7 +150,7 @@ pub const DOC_TOOL_MANIFEST: &str = r#"{
     },
     {
       "name": "doc_move",
-      "description": "Move and/or rename a document. Atomic publish: write to a temporary name in the same directory, then doc_move it onto the final name with overwrite=true. Requires ownership of the source document (and of the target document when overwrite=true replaces an existing one); a document with no recorded creator is shared and only the node ACL applies. A replaced document is moved to the recycle bin, never unlinked.",
+      "description": "Move and/or rename a document. Atomic publish: write to a temporary name in the same directory, then doc_move it onto the final name with overwrite=true. Requires ownership of the source document (and of the target document when overwrite=true replaces an existing one); a document with no recorded creator is shared and only the node ACL applies. A replaced document is moved to the recycle bin, never unlinked. The destination must be inside a library: no new name may appear on the root shelf (the human client files and renames there), while moving a document OUT of the root into a library is allowed.",
       "inputSchema": {
         "type": "object",
         "required": ["from", "to"],
@@ -161,7 +161,7 @@ pub const DOC_TOOL_MANIFEST: &str = r#"{
           },
           "to": {
             "type": "string",
-            "description": "Destination path ending in .md, e.g. \"研发/纪要.md\". Its directory must already exist."
+            "description": "Destination path ending in .md, e.g. \"研发/纪要.md\". Its directory must already exist; a path with no `/` targets the root shelf and is refused."
           },
           "overwrite": {
             "type": "boolean",
@@ -187,14 +187,14 @@ pub const DOC_TOOL_MANIFEST: &str = r#"{
     },
     {
       "name": "doc_mkdir",
-      "description": "Create a sub-directory. The parent must already exist; create levels one at a time.",
+      "description": "Create a sub-directory INSIDE an existing library. The parent must already exist; create levels one at a time. A path with no `/` names a root-level directory, and every directory on the root IS a library — libraries belong to the human client (icon, description and members have no MCP path at all), so such a call is always rejected, including `项目管理`. Do not attempt any top-level name; ask the user to create the library, then work below it.",
       "inputSchema": {
         "type": "object",
         "required": ["path"],
         "properties": {
           "path": {
             "type": "string",
-            "description": "Full relative path of the new directory, e.g. \"研发/文档库\"."
+            "description": "Full relative path of the new directory, e.g. \"研发/文档库\". Must sit inside an existing library, so it always contains at least one `/`."
           }
         }
       }
@@ -276,14 +276,14 @@ pub const DOC_TOOL_MANIFEST: &str = r#"{
     },
     {
       "name": "doc_rmdir",
-      "description": "Remove an EMPTY directory. Refuses when the directory still holds documents or sub-directories, and never cascades: deleting a whole subtree by naming one path is how an information architecture disappears by accident. Empty it first, bottom-up.",
+      "description": "Remove an EMPTY directory. Refuses when the directory still holds documents or sub-directories, and never cascades: deleting a whole subtree by naming one path is how an information architecture disappears by accident. Empty it first, bottom-up. A path with no `/` names a library on the root shelf, which only the human client can change — that call is always rejected, even for a directory you created yourself.",
       "inputSchema": {
         "type": "object",
         "required": ["path"],
         "properties": {
           "path": {
             "type": "string",
-            "description": "Relative directory path, e.g. \"engineering/scratch\". The library root cannot be removed."
+            "description": "Relative directory path inside a library, e.g. \"研发/草稿\". Always contains a `/`: the library root and the libraries on it cannot be removed."
           }
         }
       }

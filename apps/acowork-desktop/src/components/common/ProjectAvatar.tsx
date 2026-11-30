@@ -4,14 +4,15 @@
  * 与 `MemberAvatar`/`AgentAvatar` 同一圆角/描边语法，渲染优先级：
  * 1. custom（`metadata.icon.path`）—— 走 PM `icon-file` 端点，需 bearer → `AuthedImage`
  * 2. builtin（`metadata.icon.id`）—— `BUILTIN_ICONS[id]` 本地渲染
- * 3. 默认项目图标资源（`DEFAULT_PROJECT_ICON`）—— 未设置 / 非法时兜底
+ * 3. 默认容器图标资源（项目 → `DEFAULT_PROJECT_ICON`，工作流 → `DEFAULT_WORKFLOW_ICON`）
+ *    —— 未设置 / 非法时兜底
  *
  * custom 字节加载失败（离线 / 401）时同样落默认图标（`AuthedImage` fallback）。
  */
 
 import { BUILTIN_ICONS } from "../../lib/builtinIcons";
 import {
-  DEFAULT_PROJECT_ICON,
+  defaultIconForScope,
   parseProjectIcon,
   resolveContainerIconUrl,
 } from "../../lib/projectIcon";
@@ -59,7 +60,7 @@ export function ProjectAvatar({
         alt={project.title}
         className={cls}
         style={style}
-        fallback={<DefaultIcon size={size} className={className} />}
+        fallback={<DefaultIcon scope={scope} size={size} className={className} />}
       />
     );
   }
@@ -76,13 +77,21 @@ export function ProjectAvatar({
     );
   }
 
-  return <DefaultIcon size={size} className={className} />;
+  return <DefaultIcon scope={scope} size={size} className={className} />;
 }
 
-function DefaultIcon({ size, className }: { size: number; className?: string }) {
+function DefaultIcon({
+  scope,
+  size,
+  className,
+}: {
+  scope: "project" | "workflow";
+  size: number;
+  className?: string;
+}) {
   return (
     <img
-      src={DEFAULT_PROJECT_ICON}
+      src={defaultIconForScope(scope)}
       alt=""
       draggable={false}
       className={className ? `${BASE_RING} ${className}` : BASE_RING}

@@ -49,10 +49,11 @@ use acowork_core::chat_prompt::render_prompt;
 
 /// Placeholder a package file may carry; substituted from the live name.
 ///
-/// Single source: the chat kernel and persona constants in
-/// [`acowork_core::chat_prompt`] use the same token, and
-/// [`SelfIdentity::substitute`] is the only writer of its replacement.
-pub const AGENT_NAME_PLACEHOLDER: &str = "{{agent_name}}";
+/// Re-exported from [`acowork_core::chat_prompt`], which owns the token: the
+/// kernel, the persona sentence and the framework-default table all resolve the
+/// same string, and a second literal here is how one path substitutes while
+/// another leaves it un-substituted.
+pub use acowork_core::chat_prompt::AGENT_NAME_PLACEHOLDER;
 
 /// Neutral stand-in for a missing name, so a structural section never reads
 /// "Your name: " with nothing after it.

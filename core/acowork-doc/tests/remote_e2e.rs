@@ -206,15 +206,9 @@ async fn remote_agent_full_review_loop_over_public_mcp() {
 async fn remote_doc_write_persists_actor_as_instance_id_through_public_mcp() {
     let (base, _tmp) = spawn_public().await;
 
-    // 人类 REST 建目录（Agent 不可见 dir id 的设计是另一码事；这里
-    // 复用 `dir_id=root` 走 add-to-doc 的快照路径）。
-    let _ = ok(
-        &base,
-        Some(REMOTE_AGENT),
-        "doc_mkdir",
-        json!({ "path": "wire-contract" }),
-    )
-    .await;
+    // 人类 REST 建库（根层是人类的，MCP 不再允许）。
+    let (s, lib) = rest_post(&base, "/libraries", json!({ "name": "wire-contract" })).await;
+    assert_eq!(s, StatusCode::CREATED, "{lib}");
 
     // 远程 Agent：建档走全链路 MCP HTTP（`doc_write(mode=create)`）
     let v = ok(
@@ -288,11 +282,15 @@ async fn remote_anonymous_read_only_writes_forbidden() {
     assert_eq!(code, -32002, "{msg}");
     assert!(msg.contains("forbidden"), "{msg}");
 
-    // 受信 actor 写 → 允许（目录创建成功）
-    let v = ok(&base, Some(REMOTE_AGENT), "doc_mkdir", json!({ "path": "远程资料" })).await;
-    assert_eq!(v["name"], "远程资料");
+    // 受信 actor 写 → 允许。根层是人类的：库由人类 REST 建，agent 只在库里建目录。
+    let (s, lib) = rest_post(&base, "/libraries", json!({ "name": "远程资料" })).await;
+    assert_eq!(s, StatusCode::CREATED, "{lib}");
+    let v = ok(&base, Some(REMOTE_AGENT), "doc_mkdir", json!({ "path": "远程资料/子目录" })).await;
+    assert_eq!(v["name"], "子目录");
 
     // 人类 REST 可见远程 Agent 建的目录（跨侧一致性）
     let tree = rest_get(&base, "/tree?dir_id=root").await;
     assert!(tree["dirs"].as_array().unwrap().iter().any(|d| d["name"] == "远程资料"));
+    let inner = rest_get(&base, &format!("/tree?dir_id={}", lib["dir_id"].as_str().unwrap())).await;
+    assert!(inner["dirs"].as_array().unwrap().iter().any(|d| d["name"] == "子目录"));
 }

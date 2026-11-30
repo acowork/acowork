@@ -45,6 +45,12 @@ export interface DocMeta {
    * 字节走 `GET /api/doc/docs/{doc_id}/file`，预览复用工作区文档预览组件。
    */
   ext?: string | null;
+  /**
+   * 磁盘字节数 —— 服务端列举/读取时从文件元数据投影出来的，`library.json`
+   * 里不存（见 acowork-doc `types::DocMeta::file_size_bytes`）。缺省 =
+   * 拿不到（文件被外部删掉、索引与磁盘不一致），UI 渲染「未知」。
+   */
+  file_size_bytes?: number | null;
 }
 
 export interface DirMeta {

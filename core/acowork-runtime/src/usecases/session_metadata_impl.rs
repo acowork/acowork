@@ -347,12 +347,30 @@ impl SessionMetadataService for RuntimeSessionMetadataService {
                 // honest; see `TranscriptRow`.
                 let rows: Vec<&ConversationEntry> =
                     page.messages.iter().filter(|e| visible(e)).collect();
+                // One block identity per row, from the same taxonomy the live
+                // stream uses (`annotate_record_identities_from`). The page is
+                // the authority for block structure; a surface must never
+                // rebuild it from array positions or clocks.
+                //
+                // Raw windows are NOT snapped to record boundaries (their
+                // contract is "`limit` rows, no more"), so this window may open
+                // in the middle of a run: the seed is that run's first row, read
+                // from the log, so a run keeps ONE block id whichever page its
+                // rows land in.
+                let ids = conversation::annotate_record_identities_from(
+                    conversation::record_seed_at(&file_path, page.offset),
+                    rows.iter().copied(),
+                    page.offset + u64::from(page.limit) >= page.total,
+                );
                 // ADR-035 D9.2: truncate tool_result content to first 5 lines
                 // for display in ALL page reads. Full content stays in JSONL
                 // for LLM context; the lazy detail read is the one intentional
                 // exception (expanding a block = wanting the full row).
-                let messages: Vec<serde_json::Value> =
-                    rows.iter().map(|e| page_entry_view(e)).collect();
+                let messages: Vec<serde_json::Value> = rows
+                    .iter()
+                    .zip(ids.iter())
+                    .map(|(e, id)| page_entry_view(e, id))
+                    .collect();
                 (messages, page.offset, page.limit, page.total, false)
             }
             MessageGroups::Stub => {
@@ -377,8 +395,16 @@ impl SessionMetadataService for RuntimeSessionMetadataService {
                 // splice drops them here, after segmentation, and the two
                 // remainders — a collapsed run's span and the wire — agree.
                 let rows: Vec<&ConversationEntry> = stubs.iter().filter(|e| visible(e)).collect();
-                let messages: Vec<serde_json::Value> =
-                    rows.iter().map(|e| page_entry_view(e)).collect();
+                // A stub is its run's record, so its identity is its own id and
+                // its `open` is `false`: a collapsed run is complete by
+                // construction (the projection only folds closed runs).
+                let ids =
+                    conversation::annotate_record_identities(rows.iter().copied(), reaches_tail);
+                let messages: Vec<serde_json::Value> = rows
+                    .iter()
+                    .zip(ids.iter())
+                    .map(|(e, id)| page_entry_view(e, id))
+                    .collect();
                 (messages, page.offset, page.limit, page.total, true)
             }
         };
@@ -475,12 +501,52 @@ fn visible(entry: &ConversationEntry) -> bool {
     !entry.is_hidden()
 }
 
-fn page_entry_view(entry: &ConversationEntry) -> serde_json::Value {
+/// `identity` is the row's [`conversation::RecordIdentity`] — the block it
+/// belongs to and whether that block is still open. It rides on the wire beside
+/// the stored row (never inside its `metadata`, which is the log's own data) so
+/// a surface groups rows by block id instead of inferring blocks from
+/// coordinates: the reported "two consecutive explore blocks" was exactly an
+/// inference that disagreed with the server.
+fn page_entry_view(
+    entry: &ConversationEntry,
+    identity: &conversation::RecordIdentity,
+) -> serde_json::Value {
     let mut view = entry_view(entry);
-    let display_content = (entry.role == "tool_result")
-        .then(|| truncate_tool_result(&entry.content));
-    if let (Some(content), Some(obj)) = (display_content, view.as_object_mut()) {
-        obj.insert("content".to_string(), serde_json::Value::String(content));
+    if let Some(obj) = view.as_object_mut() {
+        // An explore STUB needs neither field on the wire, and the stub page is
+        // the payload the lazy-loading refactor (t-01412679) exists to keep
+        // small — a stub is one record per run, so a byte saved there is saved
+        // on the hot path.
+        //
+        //   - `block_id == stub.id` by construction (a run's first row names
+        //     the record, and the stub is emitted with exactly that id), so the
+        //     client's `entry.block_id ?? entry.id` already lands on it.
+        //   - `block_open == false` by construction: the projection only folds
+        //     a run that a barrier has closed.
+        //
+        // This is the one place the "always present" rule below does not apply,
+        // and it is safe because a stub is not a plain row: its identity and its
+        // liveness are properties of its own shape, not facts about a log tail.
+        if entry.kind.as_deref() != Some(conversation::ENTRY_KIND_EXPLORE_STUB) {
+            obj.insert(
+                "block_id".to_string(),
+                serde_json::Value::String(identity.block_id.clone()),
+            );
+            // Always present, even when `false`: ABSENCE must mean exactly one
+            // thing — "a Runtime that predates the field" — because that is the
+            // only case a surface has to fall back on its own guess for. An
+            // omitted `false` would make a closed block indistinguishable from an
+            // old Runtime's silence. One boolean per row is not a payload.
+            obj.insert(
+                "block_open".to_string(),
+                serde_json::Value::Bool(identity.open),
+            );
+        }
+        let display_content = (entry.role == "tool_result")
+            .then(|| truncate_tool_result(&entry.content));
+        if let Some(content) = display_content {
+            obj.insert("content".to_string(), serde_json::Value::String(content));
+        }
     }
     view
 }
@@ -513,6 +579,86 @@ mod tests {
 
     /// A resident session snapshot carrying `status_json` verbatim, exactly as
     /// `emit_session_state` stores it.
+    #[test]
+    fn a_page_row_carries_the_block_it_belongs_to() {
+        // The wire's block contract: every page row names its record, and only
+        // an open run says so. This is what a surface groups by — no client
+        // infers blocks from coordinates or timestamps.
+        let entry = ConversationEntry {
+            id: "r1".to_string(),
+            ts: "2026-11-09T08:00:00.000Z".to_string(),
+            role: "tool_call".to_string(),
+            content: "{}".to_string(),
+            metadata: Some(serde_json::json!({"tool_name": "bash"})),
+            kind: None,
+        };
+        let open = conversation::RecordIdentity {
+            block_id: "r1".to_string(),
+            open: true,
+        };
+        let view = page_entry_view(&entry, &open);
+        assert_eq!(view["block_id"], serde_json::json!("r1"));
+        assert_eq!(view["block_open"], serde_json::json!(true));
+        // A closed record says so explicitly. ABSENCE has to mean one thing
+        // only — "a Runtime that predates the field" — otherwise a surface
+        // cannot tell a finished run from an un-stamped one.
+        let closed = conversation::RecordIdentity {
+            block_id: "r1".to_string(),
+            open: false,
+        };
+        assert_eq!(
+            page_entry_view(&entry, &closed)["block_open"],
+            serde_json::json!(false)
+        );
+    }
+
+    #[test]
+    fn a_stub_row_spends_nothing_on_the_identity_it_already_is() {
+        // The stub page is the payload the lazy-loading refactor exists to keep
+        // small, so a stub carries neither field: its `id` IS its block id and a
+        // folded run is closed by construction. The client reads both from the
+        // row's shape (`entry.block_id ?? entry.id`, `blockOpen: false` for a
+        // stub), so nothing is lost and the hot path stays byte-for-byte what it
+        // was before block identity existed.
+        let stub = ConversationEntry {
+            id: "t1".to_string(),
+            ts: "2026-11-09T08:00:00.000Z".to_string(),
+            role: "assistant".to_string(),
+            content: String::new(),
+            metadata: Some(serde_json::json!({"start": 1, "end": 4, "raw_count": 3, "steps": 2})),
+            kind: Some(conversation::ENTRY_KIND_EXPLORE_STUB.to_string()),
+        };
+        let identity = conversation::RecordIdentity {
+            block_id: "t1".to_string(),
+            open: false,
+        };
+        let view = page_entry_view(&stub, &identity);
+        assert!(view.get("block_id").is_none());
+        assert!(view.get("block_open").is_none());
+    }
+
+    #[test]
+    fn a_page_row_keeps_the_tool_result_truncation_beside_its_block() {
+        let entry = ConversationEntry {
+            id: "tr1".to_string(),
+            ts: "2026-11-09T08:00:00.000Z".to_string(),
+            role: "tool_result".to_string(),
+            content: (1..=9).map(|i| format!("line{i}")).collect::<Vec<_>>().join("
+"),
+            metadata: None,
+            kind: None,
+        };
+        let id = conversation::RecordIdentity {
+            block_id: "r1".to_string(),
+            open: false,
+        };
+        let view = page_entry_view(&entry, &id);
+        assert_eq!(view["block_id"], serde_json::json!("r1"));
+        let content = view["content"].as_str().unwrap();
+        assert!(content.ends_with("...(truncated)"), "D9.2 truncation survived");
+        assert_eq!(content.lines().count(), 6, "5 lines + the marker");
+    }
+
     fn resident(
         session_id: &str,
         status_json: &str,

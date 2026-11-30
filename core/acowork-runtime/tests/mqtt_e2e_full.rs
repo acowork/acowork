@@ -1189,6 +1189,8 @@ fn record_complete_metadata_json_round_trips() {
                     is_error: false,
                     seq: Some(7),
                     metadata_json: Some(metadata_json.clone()),
+                    block_id: Some("tc-1".into()),
+                    block_open: Some(true),
                 })),
             })),
         };
@@ -1254,9 +1256,15 @@ fn record_complete_without_metadata_json_decodes_none() {
         is_error: false,
         seq: Some(1),
         metadata_json: None,
+        block_id: None,
+        block_open: None,
     };
     let bytes = prost::Message::encode_to_vec(&payload);
     let decoded: RecordCompletePayload = prost::Message::decode(bytes.as_slice()).unwrap();
     assert!(decoded.metadata_json.is_none());
     assert_eq!(decoded.message_id, "m");
+    // The block fields are additive the same way: absent means "not stamped"
+    // (an older Runtime), never an error and never a false block id.
+    assert!(decoded.block_id.is_none());
+    assert!(decoded.block_open.is_none());
 }

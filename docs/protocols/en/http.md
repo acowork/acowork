@@ -637,10 +637,8 @@ per `thought`, one per tool invocation — a `tool_result` draws inside its
 `tool_call` and adds none). The two answer different questions: `raw_count`
 sizes and locates, `steps` is the "n steps" on the collapsed chip. Printing
 `raw_count` there made a tool-heavy run read about twice its expanded size.
-When the frontend fuses the segments a page boundary cut out of one run,
-`steps` / `raw_count` / `tools` add up across them. An invisible row inside the
-run's span (§5.2.1) widens `raw_count` but never `steps`: the chip counts what
-the reader sees. The stub's `id` is the run's first row id, so the
+An invisible row inside the run's span (§5.2.1) widens `raw_count` but never
+`steps`: the chip counts what the reader sees. The stub's `id` is the run's first row id, so the
 frontend explore-block cache key (`block-${items[0].id}`) is the same value
 across the stub / raw / live paths. The response carries `grouped: true`; the
 default (`groups` omitted or not `stub`) returns stored rows verbatim with no
@@ -648,6 +646,42 @@ default (`groups` omitted or not `stub`) returns stored rows verbatim with no
 
 Snapping is self-limiting for an oversized run: when the whole window falls
 inside one run, the page IS that one record (one stub on the wire — small).
+
+**Every row says which block it belongs to: `block_id` and `block_open` (the
+server is the only author).** `block_id` is the id of the row that opened the
+row's **record**: every `thought` / `tool_call` / `tool_result` of one explore
+run reports that run's first row id — the same value the run's stub carries as
+its `id` — and every other row reports its own id. `block_open` is always
+present (absence means only "a Runtime that predates the field") and is `true`
+only while **no closing row follows that record** (a run still growing): a
+closing row anywhere in the window settles the record to `false`. A window that
+does not reach the end of the log reports `false` throughout — the row that
+closes the run may sit just past the edge, and assuming "open" from the last row
+a window happens to hold is what left finished runs spinning as "exploring…".
+Both values come from
+`core/acowork-runtime/src/conversation.rs::RecordTracker`, which is the
+`transcript_row` taxonomy applied in log order; the page projection and the MQTT
+`record_complete` event share that one decision, so live rows carry the same
+`block_id`.
+
+**The one exception is the stub row itself: it carries neither field.** A stub's
+`id` IS its run's `block_id` (folding names the stub with the run's first row id),
+and folding only happens to a run a barrier already closed, so `block_open` is
+always `false` — both are properties of the row's shape, not facts about a log
+tail. The lazy-loading hot path (one stub per run) therefore stays byte-for-byte
+what it was before block identity existed, and a surface loses nothing by reading
+`block_id ?? id` and "a stub is settled".
+
+Why it exists: one run reaches a surface along two paths (a page's stub or raw
+rows, and the live `record_complete` stream), and only the page used to say
+anything about runs. A client holding both had to rebuild block structure from
+array positions, coordinate arithmetic and its own clock — and when the order or
+the base was slightly off, a stub covered half a run, the leftover rows rendered
+as a second block beside it, and the first block read as "exploring…" because
+another explore block followed it (the reported "two consecutive explore blocks,
+the running one on top"). Now the block structure has exactly one source: the
+client groups by `block_id` and reads liveness from `block_open`, and infers
+nothing.
 
 **Exception: the page's trailing run is not collapsed.** When the window touches
 the end of the log (`offset + limit >= total`), the last run on that page is

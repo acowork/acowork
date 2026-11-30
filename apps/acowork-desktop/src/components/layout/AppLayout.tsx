@@ -58,6 +58,7 @@ import { listApps, type AppDto } from "../../lib/apps-api";
 import { useChatStore } from "../../stores/chatStore";
 import { useLayoutStore, type SettingsTabId } from "../../stores/layoutStore";
 import { useWorkspaceStore } from "../../stores/workspaceStore";
+import { useDocTreeStore } from "../../stores/doc/treeStore";
 import { useSearchStore, isGlobalSearchShortcut } from "../../stores/searchStore";
 import { GlobalSearchDialog } from "../search/GlobalSearchDialog";
 import { useTranslation } from "../../i18n/useTranslation";
@@ -154,6 +155,17 @@ export function AppLayout() {
   const setPmPanelOpen = useLayoutStore((s) => s.setPmPanelOpen);
   const docPanelOpen = useLayoutStore((s) => s.docPanelOpen);
   const setDocPanelOpen = useLayoutStore((s) => s.setDocPanelOpen);
+  // docs 视图里选中「文档库 / 目录」= 在问「这是什么」：那一类点击此前在右侧
+  // 毫无反馈（只有文件会打开编辑器），所以承载信息卡片的面板自动展开。
+  // 点开**文件** 不动面板 —— 那时的意图是读文档。依赖是选中 id 而不是面板
+  // 状态：手动关掉之后，下一次选目录仍然会展开。
+  const selectedDirId = useDocTreeStore((s) =>
+    s.selectedNode?.kind === "dir" ? s.selectedNode.id : null,
+  );
+  useEffect(() => {
+    if (currentView !== "docs" || !selectedDirId) return;
+    setDocPanelOpen(true);
+  }, [currentView, selectedDirId, setDocPanelOpen]);
   const [sidebarWidth, setSidebarWidth] = useState(() => {
     const stored = localStorage.getItem(SIDEBAR_WIDTH_KEY);
     if (stored) {

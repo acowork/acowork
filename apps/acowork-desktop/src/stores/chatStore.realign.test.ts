@@ -14,6 +14,7 @@
  */
 import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
 import { useChatStore, handleMessageEvent } from "./chatStore";
+import { useAgentStore } from "./agentStore";
 import { releaseAdapterSession, useChatAdapterStore } from "../components/chat/chatAdapterStore";
 import type { ChatMessage } from "../lib/types";
 
@@ -220,5 +221,47 @@ describe("ADR-050 §16.3: session_state count divergence realigns the transcript
       status: 200,
       json: () => Promise.resolve({ messages: [], offset: 0, limit: 0, total: 2 }),
     });
+  });
+});
+
+describe("session_state write-through to the sessions[] row", () => {
+  // The dropdown prints `message_count` off the row; with the push landing
+  // only in the live overlay, a row that lagged the run printed "0 msg" for
+  // a session with hundreds.
+  it("projects the pushed count onto the row the history list reads", () => {
+    useAgentStore.setState(
+      (s) => ({
+        agents: {
+          ...s.agents,
+          [AGENT]: {
+            meta: null,
+            profile: {},
+            sessions: [
+              { session_id: SESSION, created_at: "2026-11-30T08:02:57Z", message_count: 0, title: "已命名" },
+            ],
+            sessionTitle: "已命名",
+            pagination: { currentPage: 1, totalPages: 1, totalCount: 1, pageSize: 20 },
+            isLoading: false,
+          },
+        },
+      }) as never,
+    );
+
+    // The push also realigns the transcript (ADR-050 §16.3) — answer its tail
+    // fetch so the diverging count does not log a load failure.
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(() =>
+        Promise.resolve({
+          ok: true,
+          status: 200,
+          json: () => Promise.resolve({ messages: [], offset: 0, limit: 0, total: 10 }),
+        }),
+      ),
+    );
+
+    pushSessionState(10);
+
+    expect(useAgentStore.getState().agents[AGENT]?.sessions[0]?.message_count).toBe(10);
   });
 });

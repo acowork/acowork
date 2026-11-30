@@ -39,6 +39,15 @@ interface DocEditorState {
   lastSavedAt: string | null;
   /** dirty 时请求打开的文档（等待用户确认丢弃本地修改） */
   pendingOpenDocId: string | null;
+  /**
+   * 正在打开的文档 id：发起请求即写入，成功 / 失败 / 关闭都清空。
+   *
+   * 为什么不能只靠 `loading`：`openDoc` **不清空** `doc`（旧内容留在屏幕上，
+   * 切换才不闪），所以「切到另一篇」和「重载当前这篇」在 `loading` 上长得
+   * 一模一样。界面需要知道「是哪一篇正在打开」才能给出即时反馈 —— 左树把
+   * 高亮搬到这一行、编辑器顶栏出进度条。没有这一位，切档全程零反馈。
+   */
+  openingDocId: string | null;
 
   /** 统一打开入口：同文档切回编辑；dirty 且不同文档 → 挂起待确认 */
   requestOpen: (docId: string) => Promise<"opened" | "blocked" | "failed">;
@@ -72,6 +81,7 @@ export const useDocEditorStore = create<DocEditorState>((set, get) => ({
   saveError: null,
   lastSavedAt: null,
   pendingOpenDocId: null,
+  openingDocId: null,
 
   requestOpen: async (docId) => {
     const { doc, dirty } = get();
@@ -87,14 +97,26 @@ export const useDocEditorStore = create<DocEditorState>((set, get) => ({
   },
 
   openDoc: async (docId) => {
-    set({ loading: true, saveError: null, conflict: false, pendingOpenDocId: null });
+    // `doc` 故意不动：旧内容留在屏幕上，切档没有空白闪烁。代价是屏幕上没有
+    // 任何「正在换」的信号，所以 `openingDocId` 必须和请求同时落下。
+    set({
+      loading: true,
+      openingDocId: docId,
+      saveError: null,
+      conflict: false,
+      pendingOpenDocId: null,
+    });
     try {
       const read = await docApi.getDoc(docId);
+      // 快速连点 A→B：B 已经接管 `openingDocId`，A 的响应即便后到也已过期，
+      // 丢弃 —— 否则迟到的 A 会把屏幕顶回 A，还顺手熄灭 B 的进度条。
+      if (get().openingDocId !== docId) return false;
       set({
         doc: read,
         content: read.content,
         dirty: false,
         loading: false,
+        openingDocId: null,
         mode: "edit",
         conflict: false,
         saveError: null,
@@ -103,8 +125,13 @@ export const useDocEditorStore = create<DocEditorState>((set, get) => ({
       });
       return true;
     } catch (e) {
+      if (get().openingDocId !== docId) return false;
       log.warn(`[doc:editor] openDoc ${docId} failed:`, e);
-      set({ loading: false, saveError: e instanceof Error ? e.message : String(e) });
+      set({
+        loading: false,
+        openingDocId: null,
+        saveError: e instanceof Error ? e.message : String(e),
+      });
       return false;
     }
   },
@@ -118,7 +145,17 @@ export const useDocEditorStore = create<DocEditorState>((set, get) => ({
   cancelPendingOpen: () => set({ pendingOpenDocId: null }),
 
   closeDoc: () =>
-    set({ doc: null, content: "", dirty: false, loading: false, mode: "edit", conflict: false, saveError: null, pendingOpenDocId: null }),
+    set({
+      doc: null,
+      content: "",
+      dirty: false,
+      loading: false,
+      openingDocId: null,
+      mode: "edit",
+      conflict: false,
+      saveError: null,
+      pendingOpenDocId: null,
+    }),
 
   setMode: (mode) => set({ mode }),
   setEngine: (engine) => set({ engine }),

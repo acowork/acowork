@@ -7,7 +7,7 @@ import { ExploreBlock } from "./ExploreBlock";
 import { MessageBubble } from "./MessageBubble";
 import { UserWithAttachmentsBubble } from "./UserWithAttachmentsBubble";
 import { ChatDeliverablesRow } from "./ChatDeliverablesRow";
-import { isDeliverablesRow } from "../../lib/deliverableFiles";
+import { isDeliverablesRow, isRevocationsRow } from "../../lib/deliverableFiles";
 import type { MessageBlock } from "./messageFolder";
 import { shouldShowAgentAvatar, shouldShowTrailingAgentHeader } from "./avatarAnchor";
 import type { ChatListAdapterV2 } from "./chatListAdapter";
@@ -724,8 +724,11 @@ export const VirtualMessageList = React.forwardRef<
 
                 {/* Explore group - aggregated think + tool calls/results */}
                 {item.type === "explore_group" && (() => {
-                  const nextItem = messageBlocks[virtualRow.index + 1];
-                  const hasFollowUpReply = nextItem !== undefined && nextItem.type !== "explore_group";
+                  // Liveness comes from the Runtime, not from "what follows in
+                  // this window" — a run whose closing reply sits past the page
+                  // edge used to read as still exploring (see `MessageBlock.open`).
+                  // A lazy stub is a folded run, so it is settled by construction.
+                  const settled = item.lazy === true ? true : !item.open;
                   const isLastGroup = virtualRow.index === messageBlocks.length - 1;
                   // ADR-035 convergent model: no placeholder messages with
                   // isStreaming=true exist in messages[] anymore.  The
@@ -752,7 +755,7 @@ export const VirtualMessageList = React.forwardRef<
                         onApprove={onApprove}
                         onCancelTool={onCancelTool}
                         toolProgress={toolProgress}
-                        hasFollowUpReply={hasFollowUpReply}
+                        settled={settled}
                         isThinking={liveThoughtAttaches}
                         thinkingContent={liveThoughtAttaches ? thinkingContent : ""}
                         thinkingStartTime={liveThoughtAttaches ? thinkingStartTime : null}
@@ -785,6 +788,12 @@ export const VirtualMessageList = React.forwardRef<
                         agentId={selectedAgentId as string | undefined}
                       />
                     );
+                  }
+                  // ADR-119 survivorship: revocation facts are consumed by
+                  // deriveDeliverables; if one still reaches the renderer, draw
+                  // nothing rather than an empty system bubble.
+                  if (isRevocationsRow(msg)) {
+                    return null;
                   }
                   // ADR-050 post-C5 fix: isLive assistant block -> streaming preview
                   if (item.isLive && msg.type === "assistant") {

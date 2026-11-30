@@ -244,7 +244,8 @@ PM 的规划产出落文档库，固定形态：
 - `pm_create_project` / `pm_get_project` / `pm_list_projects` / `pm_update_project` 的响应都带 `doc_path = "项目管理/{project_id}"`，字符串由 `acowork_core::doc_layout` 提供（PM 渲染、Doc 侧测试引用，两侧同一常量）。
 - 理由：写进 prompt 的约定会被上下文压缩吃掉，且覆盖不到未改造的 bot 与用户自建 bot；工具响应字段则被压缩后仍可重读，并且天然进入模板。
 - **不隐式建目录**：`doc_write` 遇到不存在的父目录报 `DirNotFound`（逐级），所以约定要配一个建树序列（`doc_mkdir` 根 → `doc_mkdir` `doc_path`）。这是刻意的——自动建父目录会让拼错的路径静默长出一棵平行树。
-- **谁建谁治理**：`doc_mkdir` 把调用方记为创建人，结构操作（改名/删除）只对创建人放行。所以 `项目管理/**` 必须由 PM bot 自己建，代建等于把治理权交给别人。
+- **谁建谁治理**：`doc_mkdir` 把调用方记为创建人，结构操作（改名/删除）只对创建人放行。所以 `{doc_path}/**` 必须由 PM bot 自己建，代建等于把治理权交给别人（根层的 `项目管理` 不在此列 —— 它是人类的）。
+- **根层是人类的，没有例外**：`doc_mkdir` 的 `path` 里没有 `/` 时父目录就是根，落下来的目录天然是一个文档库，因此这类调用在 ACL 之前就被拒（`RootLibraryForbidden`）；`doc_rmdir` 指向根上一个库时同样被拒，且不看 creator。库只能由人类 REST `POST /api/doc/libraries` 建/删 —— 否则 agent 会造出没有图标/描述/成员、creator 还是自己的库。`acowork_core::doc_layout::PROJECT_DOC_ROOT`（本节的工程树根 `项目管理`）**不再是例外**：按名字放行等于谁先说谁当 owner，所以它由人类建一次，`project-setup` 改为先 `doc_list` 探测、缺库就报告，只在库内建 `{project_id}/**`。
 
 ---
 

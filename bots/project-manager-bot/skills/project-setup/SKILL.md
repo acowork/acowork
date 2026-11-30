@@ -53,26 +53,32 @@ directory inside the document library (design §5.5, shape
      in one or two sentences (the description is what other agents read first).
    - Keep `id` and `doc_path` from the response.
 
-2. **Create the whole directory tree — in one pass, root first**
+2. **Verify the project library exists, then build the tree — in one pass**
+   - `项目管理` is a **root-level library**, and root-level libraries belong to
+     the human client: `doc_mkdir` on it — or on any other top-level name — is
+     refused with `root-level libraries … belong to the human client`. On a
+     fresh install the human creates it once (desktop document library view,
+     the `+` at the bottom of the tree). Start by listing it: `doc_list` on
+     `项目管理`. If it is missing, **stop and report** — you cannot create it,
+     and retrying spends a turn on a refusal. Everything below it is yours.
    - Parents are **not** created implicitly: `doc_write` into a path whose
      parent is missing fails with `DirNotFound` naming the segment that does
      not exist. That is deliberate — a typo becomes an error instead of a
      silent parallel tree — so the full chain goes in before the first write.
-   - The tree is **seven directories under `doc_path`**, plus the two above it.
+   - The tree is **seven directories under `doc_path`**, plus `doc_path` itself.
      Build all of them now, not on demand: a participant has no `doc_mkdir`, so
      an area you did not create is a gap it can only report back to you.
 
      | # | `doc_mkdir` path | owner of what lands here |
      |---|---|---|
-     | 1 | `项目管理` | PM (shared root for every project) |
-     | 2 | `{doc_path}` | PM (`README.md`, `PRD.md`, `风险登记册.md`, `冲刺计划.md`, `复盘.md`) |
-     | 3 | `{doc_path}/周报` | PM |
-     | 4 | `{doc_path}/会议纪要` | PM |
-     | 5 | `{doc_path}/技术方案` | Architect, SSE |
-     | 6 | `{doc_path}/评审` | Architect, SSE |
-     | 7 | `{doc_path}/测试` | QA |
-     | 8 | `{doc_path}/验收` | Product |
-     | 9 | `{doc_path}/调研` | Product |
+     | 1 | `{doc_path}` | PM (`README.md`, `PRD.md`, `风险登记册.md`, `冲刺计划.md`, `复盘.md`) |
+     | 2 | `{doc_path}/周报` | PM |
+     | 3 | `{doc_path}/会议纪要` | PM |
+     | 4 | `{doc_path}/技术方案` | Architect, SSE |
+     | 5 | `{doc_path}/评审` | Architect, SSE |
+     | 6 | `{doc_path}/测试` | QA |
+     | 7 | `{doc_path}/验收` | Product |
+     | 8 | `{doc_path}/调研` | Product |
 
    - **Idempotent: check before you create.** `doc_list` tells you what already
      exists, but only of a directory that does — listing a missing one fails
@@ -146,8 +152,11 @@ These are enforced in code, not conventions:
 
 - **Whoever creates a directory governs it.** `doc_mkdir` stamps the caller as
   the directory's creator, and the structural gate reads that stamp later when
-  anyone tries to rename or prune it. So *you* create `项目管理/**` — if a
-  helper agent creates it, you cannot reorganize it afterwards.
+  anyone tries to rename or prune it. So *you* create everything under
+  `doc_path` — if a helper agent creates it, you cannot reorganize it
+  afterwards. The exception is the shelf itself: `项目管理` and every other
+  root-level library is the human's, sealed in code against agent create,
+  rename and removal.
 - **Creating into a restricted directory is refused** (`AclDenied`). Library
   ACLs are public by default, so this only happens when a human tightened one.
   Report it and stop; do not look for another path to the same content — an
@@ -160,7 +169,7 @@ These are enforced in code, not conventions:
 
 | Symptom | Meaning | What to do |
 |---|---|---|
-| `DirNotFound: directory path segment: 项目管理` | the chain was never created | `doc_mkdir` each segment, root first |
+| `DirNotFound: directory path segment: 项目管理` | the human has not created the project library yet | list it, report the gap, stop — a root-level library cannot be created by an agent |
 | `NameConflict` on `doc_mkdir` | directory exists already | use it; do not suffix |
 | `assignee_not_project_member` | agent not on the roster | `pm_add_project_member` (you must own the project) |
 | `assignee_not_found` | id is not an installed instance | `pm_list_agents` and use its `instance_id` |

@@ -31,11 +31,16 @@ Organize documents around how readers find and use information, not around how f
 
 The library structure is the file system of the doc service — restructure it there.
 
-- `doc_mkdir` creates a directory (one level at a time; the parent must exist).
+- `doc_mkdir` creates a directory inside a library — one level at a time, the parent must
+  exist. A path with no `/` would land on the root, and every root directory is a
+  *library*, which only the human client creates: that call is refused (`forbidden`).
+- `doc_write` has the same shelf rule — a document with no library in its path is
+  refused, so an index or a plan is always published inside a library.
 - `doc_move` moves and renames **documents** (paths must end in `.md`) and can publish
   atomically by writing to a temp name first. It does not move directories: to
   restructure one, move its documents out, `doc_rmdir` it, and `doc_mkdir` the
-  replacement.
+  replacement *inside the same library*. A replacement at the root would be a new
+  library — that is the human's call, so propose it instead of attempting it.
 - `doc_rmdir` removes an **empty** directory only and never cascades — if it refuses,
   the directory still holds documents or sub-directories; empty it deliberately.
 - Do not "reorganize" by rewriting bodies: a moved document keeps its id and history,
@@ -63,6 +68,13 @@ The library structure is the file system of the doc service — restructure it t
 - **The deliverable vocabulary under `项目管理/**` is closed** — the platform design
   lists the file names. A new kind of deliverable is a design change, not a naming
   decision taken while writing a file.
+- **The root shelf is the human's.** You cannot create a library, remove one (not even
+  a library you created before this rule existed), file a document at the root, or
+  rename one there (`forbidden`: "belongs to the human client" / "takes no new documents
+  from an agent"). Existing root documents stay readable and
+  editable, and moving them *into* a library is the cleanup path — but an
+  organization plan that depends on a brand-new top-level library is a proposal for the
+  human, not an action.
 
 ## Execution Steps
 
@@ -129,6 +141,7 @@ See `rules.md` → *Document output*.
 
 Stop and revise if you see:
 
+- A top-level library invented as the fix for a messy tree — the shelf is the human's
 - New taxonomy not aligned to reader tasks
 - Multiple canonical docs for same topic
 - Renames or moves without link preservation plan

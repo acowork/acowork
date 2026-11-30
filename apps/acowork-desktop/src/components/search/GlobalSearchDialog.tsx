@@ -44,6 +44,7 @@ import { useSearchStore } from "../../stores/searchStore";
 import { useGitStore, type GitCommitDto } from "../../stores/gitStore";
 import { useSettingsStore } from "../../stores/settingsStore";
 import { usePmProjectStore } from "../../stores/pm/projectStore";
+import { usePmWorkflowStore } from "../../stores/pm/workflowStore";
 import { usePmTaskDetailStore } from "../../stores/pm/taskDetailStore";
 import { useDocEditorStore } from "../../stores/doc/editorStore";
 import { useMemoryStore } from "../../stores/memoryStore";
@@ -1178,6 +1179,12 @@ export function GlobalSearchDialog({ onNavigate }: GlobalSearchDialogProps) {
     const openProjectHit = useCallback(
         (h: ProjectHit) => {
             const pst = usePmProjectStore.getState();
+            // The PM sidebar shows both groups at once, but only one may hold
+            // the focus (the pane the right side follows). A search hit lands
+            // in the project group, so the focus has to move with it —
+            // otherwise the project row stays unhighlighted and the right pane
+            // keeps showing workflows.
+            usePmWorkflowStore.getState().setActivePane("projects");
             const ensure = () => {
                 if (!pst.projects.some((p) => p.id === h.projectId)) {
                     return pst.loadProjects({ silent: false }).then(() => {

@@ -328,17 +328,22 @@ describe("mergeMessageWindow: backend-authoritative ts ordering", () => {
     expect(u1.timestamp).toBe(150);
   });
 
-  it("t-01412679: a server stub replaces the cache's raw rows for the same run", () => {
+  it("a server stub replaces the cache's raw rows for the SAME block", () => {
     // A run loaded while it was the trailing (hence un-collapsed) run sits in
     // the cache as raw rows. By the time the page is re-fetched a bubble
-    // follows it, so the server now describes it as ONE stub row covering the
-    // same coordinates. One record, one representation: the stub stands for
-    // those rows, so the cached copies go — keeping them would paint the run
-    // twice (chip + its own rows) and double the count.
+    // follows it, so the server now describes it as ONE stub row. One record,
+    // one representation: the stub stands for those rows, so the cached copies
+    // go — keeping them paints the run twice (chip + its own rows) and doubles
+    // the count.
+    //
+    // The test drives the rule the way the wire does: every row of the run
+    // carries the run's first-row id as `blockId`, and the stub's `id` IS that
+    // value. No coordinates, no offset — nothing that an array reorder can
+    // invalidate.
     const cache: ChatMessage[] = [
-      msg("r1", ts(100), "thought"),
-      msg("r2", ts(110), "tool_call"),
-      msg("r3", ts(120), "tool_result"),
+      { ...msg("r1", ts(100), "thought"), blockId: "r1" },
+      { ...msg("r2", ts(110), "tool_call"), blockId: "r1" },
+      { ...msg("r3", ts(120), "tool_result"), blockId: "r1" },
     ];
     const server: ChatMessage[] = [
       {
@@ -346,6 +351,7 @@ describe("mergeMessageWindow: backend-authoritative ts ordering", () => {
         type: "explore_stub",
         content: "",
         timestamp: ts(100),
+        blockId: "r1",
         exploreStub: {
           start: 0,
           end: 3,
@@ -357,29 +363,34 @@ describe("mergeMessageWindow: backend-authoritative ts ordering", () => {
       },
       msg("a1", ts(200), "assistant"),
     ];
-    // cache[0] sits at raw coordinate 0, so the stub's [0,3) covers all three.
-    const result = mergeMessageWindow(cache, server, 0);
+    const result = mergeMessageWindow(cache, server);
     expect(result.messages.map((m) => m.id)).toEqual(["r1", "a1"]);
     expect(result.messages[0].type).toBe("explore_stub");
   });
 
-  it("t-01412679: step 4 addresses cache rows by coordinate, not array index", () => {
-    // The cache already holds a stub for coordinate [0,3), so its later rows are
-    // NOT at `base + index`: array index 1 is coordinate 3, index 2 is 4. A
-    // second run's stub covers [3,5); the live row that arrived after it (at
-    // coordinate 5) must survive, and the two cached rows the stub covers must
-    // go. Off-by-one here would delete live rows or leave duplicates behind.
+  it("drops only the rows of the block the stub speaks for", () => {
+    // The cache holds an OLDER stub (a different block), the raw rows of the
+    // block the server just collapsed, and a live row that belongs to yet
+    // another block. Identity keeps them apart: block "r2" goes, "s1" and
+    // "live" stay — even though the live row sits BETWEEN them in the array.
+    //
+    // The previous version of this test pinned coordinate arithmetic
+    // (`rowCoordinates`) instead; that arithmetic assumed the array order and
+    // the offset base were both right, and when they were not (the reported
+    // bug) a run was dropped only half-way and the leftovers rendered as a
+    // second explore chip.
     const cache: ChatMessage[] = [
       {
         id: "s1",
         type: "explore_stub",
         content: "",
         timestamp: ts(100),
+        blockId: "s1",
         exploreStub: { start: 0, end: 3, rawCount: 3, steps: 2, tools: ["bash"], toolsTruncated: false },
       },
-      msg("r2", ts(110), "thought"),
-      msg("r3", ts(120), "tool_call"),
-      msg("live", ts(200), "thought"),
+      { ...msg("r2", ts(110), "thought"), blockId: "r2" },
+      { ...msg("live", ts(120), "thought"), blockId: "live" },
+      { ...msg("r3", ts(130), "tool_call"), blockId: "r2" },
     ];
     const server: ChatMessage[] = [
       {
@@ -387,11 +398,30 @@ describe("mergeMessageWindow: backend-authoritative ts ordering", () => {
         type: "explore_stub",
         content: "",
         timestamp: ts(110),
+        blockId: "r2",
         exploreStub: { start: 3, end: 5, rawCount: 2, steps: 2, tools: ["bash"], toolsTruncated: false },
       },
     ];
-    const result = mergeMessageWindow(cache, server, 0);
+    const result = mergeMessageWindow(cache, server);
     expect(result.messages.map((m) => m.id)).toEqual(["s1", "r2", "live"]);
+  });
+
+  it("keeps rows it cannot attribute (a Runtime that predates block ids)", () => {
+    // Version skew must never delete content: with no `blockId` on a cached row
+    // there is nothing to test it against, so the row survives the stub.
+    const cache: ChatMessage[] = [msg("r1", ts(100), "thought")];
+    const server: ChatMessage[] = [
+      {
+        id: "r1",
+        type: "explore_stub",
+        content: "",
+        timestamp: ts(100),
+        blockId: "r1",
+        exploreStub: { start: 0, end: 3, rawCount: 3, steps: 2, tools: ["bash"], toolsTruncated: false },
+      },
+    ];
+    const result = mergeMessageWindow(cache, server);
+    expect(result.messages.map((m) => m.id)).toEqual(["r1"]);
   });
 
   it("t-01412679: the server's raw rows still replace a cached stub (same rule, other direction)", () => {

@@ -91,7 +91,9 @@ impl DocError {
     /// - 其余 `DocError` → -32603（内部错误）
     pub fn mcp_error_code(&self) -> i32 {
         match self {
-            DocError::Forbidden(_) => CODE_FORBIDDEN,
+            DocError::Forbidden(_)
+            | DocError::RootLibraryForbidden
+            | DocError::RootDocumentForbidden => CODE_FORBIDDEN,
             _ => INTERNAL_ERROR,
         }
     }
@@ -348,13 +350,43 @@ mod tests {
 
     /// A router over one durable temporary library, for multi-step tests.
     async fn shared_router() -> (axum::Router, tempfile::TempDir) {
+        let (router, tmp, _state) = shared_router_with_state().await;
+        (router, tmp)
+    }
+
+    /// Same, plus the state handle — for tests that must seed a library the
+    /// MCP face refuses to create (see [`seed_library`]).
+    async fn shared_router_with_state() -> (axum::Router, tempfile::TempDir, DocState) {
         let tmp = tempfile::TempDir::new().unwrap();
         let cfg = crate::config::DocConfig {
             data_dir: tmp.path().to_path_buf(),
             ..Default::default()
         };
         let state = DocState::new(cfg).await.unwrap();
-        (mcp_router(state), tmp)
+        (mcp_router(state.clone()), tmp, state)
+    }
+
+    /// Seed a top-level library the way the human client does it
+    /// (`POST /api/doc/libraries`), bypassing MCP.
+    ///
+    /// The MCP face now refuses root-level creation outright
+    /// (`RootLibraryForbidden`), so a multi-step test that needs a library has
+    /// to build it here. `creator` is the ownership stamp the structural gates
+    /// read — pass the actor that has to manage the library.
+    async fn seed_library(state: &DocState, name: &str, creator: Option<&str>) -> String {
+        use crate::service::directory::{CreateDirectoryInput, DirectoryService};
+        state
+            .dirs
+            .create(CreateDirectoryInput {
+                parent_dir_id: crate::types::ROOT_DIR_ID.to_string(),
+                name: name.to_string(),
+                creator: creator.map(str::to_string),
+                icon: None,
+                description: None,
+            })
+            .await
+            .unwrap_or_else(|e| panic!("seed library {name}: {e:?}"))
+            .dir_id
     }
 
     async fn call_shared(router: &axum::Router, name: &str, args: Value, actor: Option<&str>) -> Value {
@@ -387,17 +419,18 @@ mod tests {
     /// 正文按 `MAX_TEXT_CHUNK` 字符分块，截断时明说下一个 offset。
     #[tokio::test]
     async fn doc_read_windows_long_content() {
-        let (router, _tmp) = shared_router().await;
+        let (router, _tmp, state) = shared_router_with_state().await;
+        seed_library(&state, "库", Some(TEST_ACTOR)).await;
         let v = call_shared(
             &router,
             "doc_write",
-            json!({ "ref": "big.md", "mode": "create", "content": "字".repeat(30_000) }),
+            json!({ "ref": "库/big.md", "mode": "create", "content": "字".repeat(30_000) }),
             Some(TEST_ACTOR),
         )
         .await;
         assert!(v["error"].is_null(), "write: {v}");
 
-        let v = call_shared(&router, "doc_read", json!({ "ref": "big.md" }), None).await;
+        let v = call_shared(&router, "doc_read", json!({ "ref": "库/big.md" }), None).await;
         let first = content(&v);
         assert_eq!(
             first["content"].as_str().unwrap().chars().count(),
@@ -413,7 +446,7 @@ mod tests {
         let v = call_shared(
             &router,
             "doc_read",
-            json!({ "ref": "big.md", "offset": 20_000 }),
+            json!({ "ref": "库/big.md", "offset": 20_000 }),
             None,
         )
         .await;
@@ -425,19 +458,20 @@ mod tests {
     /// 目录列表同样受统一页大小约束：要 500 条也只给 20 条，并说明下一页。
     #[tokio::test]
     async fn doc_list_pages_at_twenty_and_says_so() {
-        let (router, _tmp) = shared_router().await;
+        let (router, _tmp, state) = shared_router_with_state().await;
+        seed_library(&state, "库", Some(TEST_ACTOR)).await;
         for i in 0..25 {
             let v = call_shared(
                 &router,
                 "doc_write",
-                json!({ "ref": format!("n{i:02}.md"), "mode": "create", "content": "x" }),
+                json!({ "ref": format!("库/n{i:02}.md"), "mode": "create", "content": "x" }),
                 Some(TEST_ACTOR),
             )
             .await;
             assert!(v["error"].is_null(), "write {i}: {v}");
         }
 
-        let v = call_shared(&router, "doc_list", json!({ "limit": 500 }), None).await;
+        let v = call_shared(&router, "doc_list", json!({ "path": "库", "limit": 500 }), None).await;
         let first = content(&v);
         assert_eq!(first["limit"], 20, "{first}");
         assert_eq!(first["returned"], 20);
@@ -448,7 +482,7 @@ mod tests {
             "{first}"
         );
 
-        let v = call_shared(&router, "doc_list", json!({ "offset": 20 }), None).await;
+        let v = call_shared(&router, "doc_list", json!({ "path": "库", "offset": 20 }), None).await;
         let second = content(&v);
         assert_eq!(second["returned"], 5);
         assert_eq!(second["has_more"], false);
@@ -534,6 +568,33 @@ mod tests {
         );
     }
 
+    /// The root layer is human-only: a `doc_mkdir` path with no `/` would
+    /// create a library. The refusal carries the permission code (not an
+    /// internal error), so a model classifies it as `[permission]` and does
+    /// not spend another tool call retrying it.
+    #[tokio::test]
+    async fn mkdir_at_the_root_is_refused_as_forbidden() {
+        let (router, _tmp) = shared_router().await;
+        let v = call_shared(
+            &router,
+            "doc_mkdir",
+            json!({ "path": "研发" }),
+            Some("3f8c2a91-7e4b-4d2a-b6f1-1a91b07e4c2d"),
+        )
+        .await;
+        assert_eq!(v["error"]["code"], CODE_FORBIDDEN, "{v}");
+        assert!(
+            v["error"]["message"]
+                .as_str()
+                .unwrap_or_default()
+                .contains("human client"),
+            "the message must say who creates a library: {v}"
+        );
+        // Nothing was planted at the root.
+        let v = call_shared(&router, "doc_list", json!({}), None).await;
+        assert_eq!(content(&v)["total"], 0, "{v}");
+    }
+
     #[tokio::test]
     async fn anonymous_read_tool_is_allowed() {
         let value = call("doc_list", json!({}), None).await;
@@ -549,12 +610,12 @@ mod tests {
 
     #[tokio::test]
     async fn rmdir_refuses_a_non_empty_directory_and_never_cascades() {
-        let (router, _tmp) = shared_router().await;
+        let (router, _tmp, state) = shared_router_with_state().await;
         let actor = P2_ACTOR;
 
-        // One level at a time: the parent must exist first.
-        let v = call_shared(&router, "doc_mkdir", json!({ "path": "p2-rmdir" }), actor).await;
-        assert!(v["error"].is_null(), "mkdir parent: {v}");
+        // One level at a time: the parent must exist first. The library itself
+        // is human-only (MCP refuses root-level creation), so seed it.
+        seed_library(&state, "p2-rmdir", actor).await;
         let v = call_shared(&router, "doc_mkdir", json!({ "path": "p2-rmdir/empty" }), actor).await;
         assert!(v["error"].is_null(), "mkdir child: {v}");
 
@@ -609,11 +670,10 @@ mod tests {
     /// reported success again.
     #[tokio::test]
     async fn rmdir_really_removes_the_directory_from_the_tree() {
-        let (router, _tmp) = shared_router().await;
+        let (router, _tmp, state) = shared_router_with_state().await;
         let actor = P2_ACTOR;
 
-        let v = call_shared(&router, "doc_mkdir", json!({ "path": "p3-gone" }), actor).await;
-        assert!(v["error"].is_null(), "mkdir parent: {v}");
+        seed_library(&state, "p3-gone", actor).await;
         let v = call_shared(&router, "doc_mkdir", json!({ "path": "p3-gone/leaf" }), actor).await;
         assert!(v["error"].is_null(), "mkdir leaf: {v}");
         let v = call_shared(&router, "doc_rmdir", json!({ "path": "p3-gone/leaf" }), actor).await;
@@ -646,19 +706,50 @@ mod tests {
     /// Regression: pruning a directory is a structural op, so it carries the
     /// same ownership gate as `doc_move` / `doc_remove` — and the same one the
     /// REST face (`DELETE /api/dirs/:id` → `AclTarget::Dir` + `Edit`) applies.
+    /// The gate governs directories *inside* a library; a root-level directory
+    /// is a library, and the shelf is not ownership's to decide (see the last
+    /// block).
     #[tokio::test]
     async fn rmdir_is_ownership_gated() {
-        let (router, _tmp) = shared_router().await;
+        let (router, _tmp, state) = shared_router_with_state().await;
         const OWNER: Option<&str> = Some("11111111-2222-4333-8444-555555555555");
         const OTHER: Option<&str> = Some("99999999-8888-4777-8666-555555555555");
 
-        let v = call_shared(&router, "doc_mkdir", json!({ "path": "p3-mine" }), OWNER).await;
-        assert!(v["error"].is_null(), "mkdir: {v}");
+        seed_library(&state, "p3-mine", OWNER).await;
+        let v = call_shared(&router, "doc_mkdir", json!({ "path": "p3-mine/bucket" }), OWNER).await;
+        assert!(v["error"].is_null(), "mkdir bucket: {v}");
 
         // Someone else cannot remove it …
-        let v = call_shared(&router, "doc_rmdir", json!({ "path": "p3-mine" }), OTHER).await;
+        let v = call_shared(&router, "doc_rmdir", json!({ "path": "p3-mine/bucket" }), OTHER).await;
         assert_eq!(v["error"]["code"], CODE_FORBIDDEN, "{v}");
         // … and it is still there afterwards.
+        let v = call_shared(&router, "doc_list", json!({ "path": "p3-mine" }), OWNER).await;
+        let names: Vec<String> = content(&v)["items"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|i| i["name"].as_str().unwrap_or_default().to_string())
+            .collect();
+        assert!(
+            names.contains(&"bucket".to_string()),
+            "dir must survive: {names:?}"
+        );
+
+        // The owner can.
+        let v = call_shared(&router, "doc_rmdir", json!({ "path": "p3-mine/bucket" }), OWNER).await;
+        assert!(v["error"].is_null(), "owner rmdir: {v}");
+
+        // The shelf outranks ownership: the agent that created the library
+        // cannot prune it, and is told so by the rule rather than by an ACL.
+        let v = call_shared(&router, "doc_rmdir", json!({ "path": "p3-mine" }), OWNER).await;
+        assert_eq!(v["error"]["code"], CODE_FORBIDDEN, "{v}");
+        assert!(
+            v["error"]["message"]
+                .as_str()
+                .unwrap_or_default()
+                .contains("human"),
+            "the refusal must name the rule: {v}"
+        );
         let v = call_shared(&router, "doc_list", json!({}), OWNER).await;
         let names: Vec<String> = content(&v)["items"]
             .as_array()
@@ -668,12 +759,8 @@ mod tests {
             .collect();
         assert!(
             names.contains(&"p3-mine".to_string()),
-            "dir must survive: {names:?}"
+            "a library must survive any agent rmdir: {names:?}"
         );
-
-        // The owner can.
-        let v = call_shared(&router, "doc_rmdir", json!({ "path": "p3-mine" }), OWNER).await;
-        assert!(v["error"].is_null(), "owner rmdir: {v}");
     }
 
     /// Regression: "empty" counts the recycle bin. Otherwise pruning strands
@@ -681,24 +768,25 @@ mod tests {
     /// no listing can show.
     #[tokio::test]
     async fn rmdir_refuses_while_the_recycle_bin_still_targets_it() {
-        let (router, _tmp) = shared_router().await;
+        let (router, _tmp, state) = shared_router_with_state().await;
         let actor = P2_ACTOR;
 
-        let v = call_shared(&router, "doc_mkdir", json!({ "path": "p3-bin" }), actor).await;
-        assert!(v["error"].is_null(), "mkdir: {v}");
+        seed_library(&state, "p3-bin", actor).await;
+        let v = call_shared(&router, "doc_mkdir", json!({ "path": "p3-bin/inner" }), actor).await;
+        assert!(v["error"].is_null(), "mkdir inner: {v}");
         let v = call_shared(
             &router,
             "doc_write",
-            json!({ "ref": "p3-bin/x.md", "mode": "create", "content": "body" }),
+            json!({ "ref": "p3-bin/inner/x.md", "mode": "create", "content": "body" }),
             actor,
         )
         .await;
         assert!(v["error"].is_null(), "write: {v}");
-        let v = call_shared(&router, "doc_remove", json!({ "ref": "p3-bin/x.md" }), actor).await;
+        let v = call_shared(&router, "doc_remove", json!({ "ref": "p3-bin/inner/x.md" }), actor).await;
         assert!(v["error"].is_null(), "remove: {v}");
 
         // The directory looks empty to `doc_list`, but the slot still owns it.
-        let v = call_shared(&router, "doc_rmdir", json!({ "path": "p3-bin" }), actor).await;
+        let v = call_shared(&router, "doc_rmdir", json!({ "path": "p3-bin/inner" }), actor).await;
         let msg = v["error"]["message"].as_str().unwrap_or_default();
         assert!(
             msg.contains("recycle bin"),
@@ -716,18 +804,17 @@ mod tests {
         assert!(v["error"].is_null(), "restore: {v}");
         let payload = content(&v);
         assert_eq!(
-            payload["path"], "p3-bin/x.md",
+            payload["path"], "p3-bin/inner/x.md",
             "restore must report the real path: {v}"
         );
     }
 
     #[tokio::test]
     async fn trash_is_listable_and_restorable() {
-        let (router, _tmp) = shared_router().await;
+        let (router, _tmp, state) = shared_router_with_state().await;
         let actor = P2_ACTOR;
 
-        let v = call_shared(&router, "doc_mkdir", json!({ "path": "p2-trash" }), actor).await;
-        assert!(v["error"].is_null(), "mkdir: {v}");
+        seed_library(&state, "p2-trash", actor).await;
         let v = call_shared(
             &router,
             "doc_write",
@@ -781,7 +868,7 @@ mod tests {
 
     #[tokio::test]
     async fn list_requests_answers_the_pending_queue() {
-        let (router, _tmp) = shared_router().await;
+        let (router, _tmp, state) = shared_router_with_state().await;
         let actor = P2_ACTOR;
 
         // Whatever the policy decided, the tool must answer with an envelope —
@@ -822,8 +909,7 @@ mod tests {
         );
 
         // Filtered by document: the reference is resolved, not passed through.
-        let v = call_shared(&router, "doc_mkdir", json!({ "path": "p2-req" }), actor).await;
-        assert!(v["error"].is_null(), "mkdir: {v}");
+        seed_library(&state, "p2-req", actor).await;
         let v = call_shared(
             &router,
             "doc_write",

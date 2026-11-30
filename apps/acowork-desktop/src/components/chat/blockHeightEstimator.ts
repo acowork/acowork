@@ -393,6 +393,11 @@ export function estimateBlockHeight(
       // heights. Check the message metadata to dispatch.
       const msg = block.items[0];
       const metaType = msg?.metadata?.type;
+      // ADR-119: revocation rows are consumed by derivation; if one leaks
+      // into the layout it must cost zero height (never a notice estimate).
+      if (metaType === "artifact_revocations") {
+        return 0;
+      }
       // ADR-119 deliverables row: a `system` entry that is nobody's part.
       // It draws a title line plus a WRAPPING chip line, so its height is
       // content-driven — `deliverablesRowHeight` reproduces the wrap from

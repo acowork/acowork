@@ -117,6 +117,26 @@ function MonacoPane({
   );
 }
 
+/**
+ * 打开/切换文档时压在顶栏下边框上的 2px 不确定进度条。
+ *
+ * 绝对定位，不占布局：出现和消失都不会把下面的内容推一格（一条会推挤 2px 的
+ * 进度条比没有更刺眼）。扫光样式在 globals.css 的 `.doc-open-bar` —— 那里用
+ * `background-position` 而不是位移子元素，reduced-motion 冻结时它停在一条
+ * 静止的浅色实线上，不会消失。
+ */
+function OpeningBar({ active }: { active: boolean }) {
+  if (!active) return null;
+  return (
+    <div
+      className="pointer-events-none absolute inset-x-0 -bottom-px z-10 h-[2px] overflow-hidden"
+      role="presentation"
+    >
+      <div className="doc-open-bar h-full w-full" />
+    </div>
+  );
+}
+
 export function DocEditor() {
   const { t } = useTranslation();
   const healthy = useDocHealthStore((s) => s.healthy);
@@ -130,6 +150,10 @@ export function DocEditor() {
   const conflict = useDocEditorStore((s) => s.conflict);
   const saveError = useDocEditorStore((s) => s.saveError);
   const pendingOpenDocId = useDocEditorStore((s) => s.pendingOpenDocId);
+  const openingDocId = useDocEditorStore((s) => s.openingDocId);
+  /** 正在换文档：旧内容还在屏幕上（`openDoc` 不清 `doc`），所以这一位是
+   *  这一屏上唯一的「正在加载」信号。 */
+  const opening = Boolean(openingDocId);
   const setMode = useDocEditorStore((s) => s.setMode);
   const setEngine = useDocEditorStore((s) => s.setEngine);
   const setContent = useDocEditorStore((s) => s.setContent);
@@ -210,8 +234,9 @@ export function DocEditor() {
 
   if (loading && !doc) {
     return (
-      <div className="flex h-full items-center justify-center gap-2 text-xs text-text-tertiary">
+      <div className="flex h-full items-center justify-center gap-2 text-xs text-text-tertiary" role="status">
         <Loader2 className="h-4 w-4 animate-spin" aria-hidden />
+        {t("common.loading")}
       </div>
     );
   }
@@ -221,9 +246,20 @@ export function DocEditor() {
   // 导入的文件条目（pdf / docx / 图片…）没有 Markdown 正文可编辑：整块让给
   // 预览面板，用的就是右侧工作区那套 viewer（见 DocFilePreview）。
   if (doc.meta.ext) {
+    // 文件条目（pdf / docx / 图片…）没有顶栏，进度条直接压在这一屏的顶边。
+    // 旧条目留在屏幕上等新条目（零空白），inert 保证这段时间点不到旧内容。
     return (
-      <div className="h-full min-h-0">
-        <DocFilePreview entry={docEntryFromRead(doc)} />
+      <div className="relative h-full min-h-0" aria-busy={opening || undefined}>
+        <OpeningBar active={opening} />
+        <div
+          className={cn(
+            "h-full min-h-0 transition-opacity duration-150",
+            opening && "opacity-60",
+          )}
+          inert={opening}
+        >
+          <DocFilePreview entry={docEntryFromRead(doc)} />
+        </div>
       </div>
     );
   }
@@ -279,8 +315,10 @@ export function DocEditor() {
 
   return (
     <div className="flex h-full min-w-0 flex-1 flex-col bg-editor-canvas">
-      {/* ── 顶栏：标题 + 元信息 + 模式/保存 ─────────────────── */}
-      <div className="flex shrink-0 items-center gap-2 border-b border-border-divider px-3 py-1.5">
+      {/* ── 顶栏：标题 + 元信息 + 模式/保存 ───────────────────
+          `relative` 是 `OpeningBar` 的定位框：进度条压在下边框上，出现/消失
+          都不推挤高度。 */}
+      <div className="relative flex shrink-0 items-center gap-2 border-b border-border-divider px-3 py-1.5">
         <FileText className="h-4 w-4 shrink-0 text-text-tertiary" aria-hidden />
         <div className="min-w-0 flex-1">
           <div className="flex items-center gap-2">
@@ -308,6 +346,14 @@ export function DocEditor() {
           <div className="flex items-center gap-2 text-10 text-text-tertiary">
             <span className="truncate">{doc.path}</span>
             <span aria-label={t("doc.versionLabel")}>v{doc.meta.version}</span>
+            {opening && (
+              // 进度条只说「有东西在动」，这句说出「在装载哪一篇」的语义，
+              // 也是读屏器唯一会念出来的加载信号（`aria-busy` 不发音）。
+              <span className="inline-flex shrink-0 items-center gap-1 text-[var(--color-accent)]" role="status">
+                <Loader2 className="h-2.5 w-2.5 animate-spin" aria-hidden />
+                {t("common.loading")}
+              </span>
+            )}
             {dirty && <span className="text-warning">{t("doc.unsaved")}</span>}
             {savedTick % 2 === 1 && !dirty && (
               <span className="inline-flex items-center gap-0.5 text-ok">
@@ -385,6 +431,7 @@ export function DocEditor() {
           {saving ? <Loader2 className="h-3 w-3 animate-spin" aria-hidden /> : <Save className="h-3 w-3" aria-hidden />}
           {t("doc.save")}
         </button>
+        <OpeningBar active={opening} />
       </div>
 
       {/* ── 409 版本冲突 / 错误 banner ─────────────────────── */}
@@ -421,10 +468,21 @@ export function DocEditor() {
       )}
 
       {/* ── 编辑 / 分栏 / 预览 ─────────────────────────────── */}
+      {/* 打开/切换期间：旧正文降不透明度并 inert —— 保留旧内容是零空白闪烁的
+          代价，但它此刻不能「可操作」（点链接 / 打字都会落到即将消失的那一篇
+          上）。进度条和顶栏文案才是这一屏的加载信号。 */}
       {mode === "preview" ? (
-        <DocMarkdownView content={content} basePath={doc.path} />
+        <div
+          className={cn("h-full min-h-0 transition-opacity duration-150", opening && "opacity-60")}
+          inert={opening}
+        >
+          <DocMarkdownView content={content} basePath={doc.path} />
+        </div>
       ) : (
-        <div className="flex h-full min-h-0 flex-1">
+        <div
+          className={cn("flex h-full min-h-0 flex-1 transition-opacity duration-150", opening && "opacity-60")}
+          inert={opening}
+        >
           {/* 左：编辑引擎（rich=Tiptap 懒加载 / source=Monaco） */}
           <div className="min-h-0 min-w-0 flex-1">
             {engine === "rich" ? (

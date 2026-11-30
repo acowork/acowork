@@ -393,6 +393,7 @@
     "plusMcp": "MCP servers",
     "plusBuiltinTools": "Builtin tools",
     "plusAttachments": "Attachments",
+    "plusNewSession": "New session",
     "followAgentDefault": "Follow Bot defaults",
     "plusLoading": "Loading...",
     "plusLoadFailed": "Could not load the tool list",
@@ -2244,6 +2245,7 @@
       "serviceUnknown": "Checking service status…"
     },
     "projects": "Projects",
+    "workflows": "Workflows",
     "emptyTitle": "No projects yet",
     "emptyDesc": "Create your first project to get started.",
     "loadingProjects": "Loading projects…",
@@ -2278,6 +2280,7 @@
     "workflowStatus_draft": "Draft",
     "workflowStatus_active": "Active",
     "workflowStatus_paused": "Paused",
+    "workflowStatus_archived": "Archived",
     "workflowPeriodLabel": "Period",
     "workflowPeriod_once": "Once",
     "workflowPeriod_hourly": "Hourly",
@@ -2571,14 +2574,34 @@
       "reasonPlaceholder": "Optional reason for rejection...",
       "confirm": "Reject"
     },
-    "offlineHint": "PM service offline — board is read-only"
+    "offlineHint": "PM service offline — board is read-only",
+    "newWorkflow": "New Workflow",
+    "newWorkflowTitleRequired": "Workflow title is required",
+    "newWorkflowPlaceholder": "Workflow title",
+    "newWorkflowDescPlaceholder": "What this workflow does (optional)",
+    "newWorkflowOwnerHint": "Defaults to you, the creator. Only a human member can own a workflow.",
+    "workflowCreateFailed": "Failed to create the workflow",
+    "workflowCreated": "Workflow created",
+    "workflowName": "Name",
+    "searchPlaceholderAll": "Search projects and workflows...",
+    "noProjectsYet": "No projects yet",
+    "noWorkflowsYet": "No workflows yet",
+    "noMatchingWorkflows": "No matching workflows",
+    "workflowsLoadFailed": "Failed to load workflows",
+    "focusedPaneHint": "The panel on the right shows this list",
+    "addMenuAria": "Create project or workflow"
   },
   "debugFiles": {
     "title": "Prompts & Skills",
     "reload": "Reload prompts & skills",
     "loadError": "Failed to load prompts & skills",
     "empty": "No prompts/ or skills/ in this package",
-    "emptyDir": "Empty folder"
+    "emptyDir": "Empty folder",
+    "reset": "Reset prompt files to the built-in default",
+    "resetTitle": "Reset to built-in default",
+    "resetMessage": "This overwrites the prompt files the framework ships a default for (chat.md). Your edits to them are lost; files the package authors are left untouched.",
+    "resetConfirm": "Reset",
+    "resetFailed": "Reset failed"
   },
   "doc": {
     "library": {
@@ -2617,6 +2640,28 @@
       "serviceOffline": "Doc service offline",
       "serviceUnknown": "Checking service status…"
     },
+    "info": {
+      "title": "Details",
+      "pickHint": "Select a library, folder or file on the left to see its details here.",
+      "notLoaded": "This item is not loaded yet. Expand its parent folder in the tree.",
+      "notLoadedShort": "—",
+      "editName": "Rename",
+      "editDescription": "Edit description",
+      "noDescription": "No description",
+      "owner": "Owner",
+      "shared": "Shared",
+      "contents": "Contents",
+      "contentsValue": "{{docs}} document(s), {{dirs}} folder(s)",
+      "updatedAt": "Updated",
+      "size": "Size",
+      "type": "Type",
+      "version": "Version",
+      "path": "Path",
+      "unknown": "Unknown",
+      "markdown": "Markdown",
+      "readOnly": "Read-only: only the creator or an admin can rename this item.",
+      "saveFailed": "Could not save the change."
+    },
     "permissions": {
       "title": "Access permissions",
       "kind_doc": "Document",
@@ -2641,12 +2686,14 @@
       "loadFailed": "Could not load permissions"
     },
     "title": "Docs",
+    "emptyLibrary": "Empty library",
+    "emptyDir": "Empty folder",
     "sidebarLabel": "Docs",
     "treeLabel": "Document tree",
     "expandDir": "Expand directory",
     "collapseDir": "Collapse directory",
     "upload": {
-      "label": "Upload a file to the current directory",
+      "label": "Upload files",
       "uploaded": "Uploaded {{count}} file(s)"
     },
     "filePreview": {
@@ -2910,6 +2957,8 @@
     "enable": "Enable",
     "disable": "Disable",
     "open": "Open app",
+    "dock": "Add to sidebar",
+    "undock": "Remove from sidebar",
     "uninstall": "Uninstall",
     "uninstallConfirm": "Uninstall this app? The package moves to trash for 7 days.",
     "purgeData": "Also delete app data",

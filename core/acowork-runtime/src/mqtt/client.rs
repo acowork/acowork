@@ -2534,6 +2534,7 @@ impl MqttChunkPublisher {
         is_error: bool,
         seq: u64,
         metadata: Option<serde_json::Value>,
+        record: crate::conversation::RecordIdentity,
     ) {
         // ADR-035 D9.2: truncate tool_result to first 5 lines for display.
         // Full content stays in JSONL for LLM context. No exception.
@@ -2566,6 +2567,8 @@ impl MqttChunkPublisher {
                     is_error,
                     seq: Some(seq),
                     metadata_json,
+                    block_id: Some(record.block_id.clone()),
+                    block_open: Some(record.open),
                 },
             )),
         };

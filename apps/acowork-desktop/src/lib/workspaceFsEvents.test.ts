@@ -125,12 +125,15 @@ beforeEach(() => {
  * an fs change).
  */
 function seedTreeNode(agentId: string, workspaceId: string, relPath: string, root: string) {
-    __seedTreeNode(treeKey(agentId, workspaceId, relPath), {
-        kind: "ready",
-        entries: [],
-        root,
-        fetchedAt: 0,
-    });
+    const key = treeKey(agentId, workspaceId, relPath);
+    const node = { kind: "ready", entries: [], root, fetchedAt: 0 } as const;
+    __seedTreeNode(key, node);
+    // The cache suppresses its notification when a write leaves the *visible*
+    // listing unchanged (treeCache.setNode), so a seed that lands on top of an
+    // identically-shaped cache entry from an earlier test would not reach the
+    // mirror `beforeEach` just reset. Seeding is the one place that writes both
+    // layers on purpose.
+    useFileTreeStore.setState((s) => ({ nodes: { ...s.nodes, [key]: node } }));
 }
 
 describe("ADR-058: per-parent-path incremental tree refresh", () => {
@@ -186,6 +189,28 @@ describe("ADR-058: per-parent-path incremental tree refresh", () => {
         const subFetches = fetchUrls.filter((u) => u.includes("/workspaces/tree") && u.includes("path=sub"));
         // Exactly ONE refresh for sub despite three events.
         expect(subFetches.length).toBe(1);
+    });
+
+    it("does NOT refresh the tree for a pure content modification", async () => {
+        // THE reported bug: an agent rewriting a file in the workspace root
+        // emits `modified`, whose parent is the root — always visible and
+        // always cached. Re-pulling it cleared and rebuilt the whole tree
+        // for a listing that had not changed. A `modified` cannot alter a
+        // listing (the tree renders name + type only), so it must not even
+        // make a request.
+        seedTreeNode("agent-1", "ws-1", "", "/tmp/ws");
+        seedTreeNode("agent-1", "ws-1", "sub", "/tmp/ws");
+
+        await handleFsChanged(
+            fsEvent([
+                { kind: "modified", path: "README.md" },
+                { kind: "modified", path: "sub/index.ts" },
+            ]),
+        );
+        await flushRefreshDebounce();
+
+        const treeFetches = fetchUrls.filter((u) => u.includes("/workspaces/tree"));
+        expect(treeFetches.length).toBe(0);
     });
 
     it("refreshes different parents independently within a burst", async () => {

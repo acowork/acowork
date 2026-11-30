@@ -23,6 +23,12 @@
 /// Root directory of every project's deliverables inside the document
 /// library. The vocabulary of file names under it is closed and specified in
 /// design 32 §5.5; agents must not invent new names.
+///
+/// This is a **root-level library**, so it is created by the human client, not
+/// by an agent: the doc service refuses `doc_mkdir` / `doc_rmdir` on any name
+/// whose parent is the root, this one included (design 20 §6.1). Only the
+/// directories below it — [`project_doc_dir`] and its children — are an
+/// agent's to create.
 pub const PROJECT_DOC_ROOT: &str = "项目管理";
 
 /// The doc service's **internal** route for batch doc-reference validation

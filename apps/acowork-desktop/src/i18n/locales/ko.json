@@ -390,6 +390,7 @@
     "plusMcp": "MCP 서버",
     "plusBuiltinTools": "내장 도구",
     "plusAttachments": "첨부 파일",
+    "plusNewSession": "새 세션",
     "followAgentDefault": "Bot 기본값 따르기",
     "plusLoading": "불러오는 중...",
     "plusLoadFailed": "도구 목록을 불러오지 못했습니다",
@@ -1941,6 +1942,7 @@
   },
   "pm": {
     "projects": "프로젝트",
+    "workflows": "워크플로",
     "emptyTitle": "아직 프로젝트가 없습니다",
     "emptyDesc": "첫 번째 프로젝트를 만들어 시작하세요.",
     "newProject": "새 프로젝트",
@@ -2099,14 +2101,38 @@
       "reasonPlaceholder": "거부 사유(선택)...",
       "confirm": "거부"
     },
-    "offlineHint": "PM service offline — board is read-only"
+    "offlineHint": "PM service offline — board is read-only",
+    "newWorkflow": "새 워크플로",
+    "newWorkflowTitleRequired": "워크플로 이름은 필수입니다",
+    "newWorkflowPlaceholder": "워크플로 이름",
+    "newWorkflowDescPlaceholder": "이 워크플로가 하는 일 (선택)",
+    "newWorkflowOwnerHint": "기본값은 생성자(본인)입니다. 사람 멤버만 워크플로의 소유자가 될 수 있습니다.",
+    "workflowCreateFailed": "워크플로 생성에 실패했습니다",
+    "workflowCreated": "워크플로가 생성되었습니다",
+    "workflowName": "이름",
+    "searchPlaceholderAll": "프로젝트 및 워크플로 검색…",
+    "noProjectsYet": "아직 프로젝트가 없습니다",
+    "noWorkflowsYet": "아직 워크플로가 없습니다",
+    "noMatchingWorkflows": "일치하는 워크플로가 없습니다",
+    "workflowStatus_draft": "초안",
+    "workflowStatus_active": "사용 중",
+    "workflowStatus_paused": "일시중지",
+    "workflowStatus_archived": "보관",
+    "workflowsLoadFailed": "워크플로를 불러오지 못했습니다",
+    "focusedPaneHint": "오른쪽 패널에 이 목록이 표시됩니다",
+    "addMenuAria": "프로젝트 또는 워크플로 만들기"
   },
   "debugFiles": {
     "title": "프롬프트 및 스킬",
     "reload": "프롬프트 및 스킬 다시 불러오기",
     "loadError": "프롬프트 및 스킬 로드 실패",
     "empty": "이 패키지에 prompts/ 또는 skills/가 없습니다",
-    "emptyDir": "빈 폴더"
+    "emptyDir": "빈 폴더",
+    "reset": "프롬프트를 내장 기본값으로 되돌리기",
+    "resetTitle": "내장 기본값으로 되돌리기",
+    "resetMessage": "프레임워크가 기본값을 제공하는 프롬프트 파일(chat.md)을 덮어니다. 편집한 내용은 사라지며, 패키지가 제공한 파일은 그대로 둡니다.",
+    "resetConfirm": "되돌리기",
+    "resetFailed": "되돌리기 실패"
   },
   "doc": {
     "library": {
@@ -2137,12 +2163,14 @@
       "memberCount": "멤버 {{count}}명"
     },
     "title": "문서 라이브러리",
+    "emptyLibrary": "빈 라이브러리",
+    "emptyDir": "빈 폴더",
     "sidebarLabel": "문서",
     "treeLabel": "문서 트리",
     "expandDir": "디렉터리 펼치기",
     "collapseDir": "디렉터리 접기",
     "upload": {
-      "label": "현재 디렉터리에 파일 업로드",
+      "label": "파일 업로드",
       "uploaded": "파일 {{count}}개를 업로드했습니다"
     },
     "filePreview": {
@@ -2395,6 +2423,8 @@
     "enable": "사용",
     "disable": "사용 안 함",
     "open": "앱 열기",
+    "dock": "사이드바에 추가",
+    "undock": "사이드바에서 제거",
     "uninstall": "제거",
     "uninstallConfirm": "이 앱을 제거할까요? 패키지는 휴지통에 7일간 보관됩니다.",
     "purgeData": "앱 데이터도 삭제",

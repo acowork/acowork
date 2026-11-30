@@ -159,7 +159,119 @@ pub const MAX_CHAT_PROMPT_BYTES: usize = 16 * 1024;
 /// Block A, so it reaches the built-in kernel, a seeded persona and a
 /// hand-written override alike.
 pub fn render_prompt(text: &str, agent_name: &str) -> String {
-    text.replace("{{agent_name}}", agent_name)
+    text.replace(AGENT_NAME_PLACEHOLDER, agent_name)
+}
+
+/// The one name token, and the reason it lives this low.
+///
+/// Three writers share it: the per-turn substitution right above, the Runtime's
+/// `SelfIdentity` (which re-exports this constant rather than spelling the
+/// braces again), and the framework-default table that seeds `chat.md`. A token
+/// declared twice is a token that can be substituted in one path and left
+/// literal in the other — which is exactly how an agent's prompt ends up
+/// greeting the model as `{{agent_name}}`.
+pub const AGENT_NAME_PLACEHOLDER: &str = "{{agent_name}}";
+
+/// Upper bound on the persona sentence ([`persona_sentence`]) — a manifest
+/// description is authored text and may be a paragraph; the persona is one
+/// sentence in a cached prefix.
+pub const PERSONA_MAX_BYTES: usize = 4 * 1024;
+
+/// The one-sentence persona: "You are <name>, <role>. <description>".
+///
+/// Prompt-assembly data, not agent state: it takes three strings and returns
+/// text, so both the chat surface (`## Persona`, from the live instance) and the
+/// framework default that seeds `chat.md` (from the manifest, with a placeholder
+/// name) render the same sentence. Two renderers here is how the seeded file and
+/// the live turn come to disagree about who the agent is.
+pub fn persona_sentence(name: &str, role: Option<&str>, description: &str) -> String {
+    let description = description.trim();
+    let mut out = match role.map(str::trim).filter(|r| !r.is_empty()) {
+        Some(role) => format!("You are {name}, {role}."),
+        None => format!("You are {name}."),
+    };
+    if !description.is_empty() {
+        out.push(' ');
+        out.push_str(description);
+        if !description.ends_with(['.', '!', '?']) {
+            out.push('.');
+        }
+    }
+    if out.len() > PERSONA_MAX_BYTES {
+        let mut end = PERSONA_MAX_BYTES;
+        while end > 0 && !out.is_char_boundary(end) {
+            end -= 1;
+        }
+        out.truncate(end);
+    }
+    out
+}
+
+/// Opening of the marker comment [`with_builtin_marker`] writes.
+pub const BUILTIN_MARKER_PREFIX: &str = "<!-- acowork:builtin ";
+
+/// Fingerprint of a prompt body: the first 16 hex digits of its sha256.
+///
+/// Not a security primitive — an identity for "these exact bytes", so a file the
+/// operator never touched can still be recognised after a release changes the
+/// built-in text.
+pub fn body_fingerprint(body: &str) -> String {
+    use sha2::{Digest, Sha256};
+    let digest = Sha256::digest(body.as_bytes());
+    let hex: String = digest.iter().map(|b| format!("{b:02x}")).collect();
+    hex[..16].to_string()
+}
+
+/// Split a stored `chat.md` into (marker fingerprint, body).
+fn split_builtin_marker(text: &str) -> (Option<&str>, &str) {
+    let Some(rest) = text.strip_prefix(BUILTIN_MARKER_PREFIX) else {
+        return (None, text);
+    };
+    let Some(end) = rest.find(" -->") else {
+        return (None, text);
+    };
+    let body_start = BUILTIN_MARKER_PREFIX.len() + end + " -->".len();
+    // The marker owns its own line; the body starts after the newline that ends
+    // it, so `strip` returns exactly the bytes the fingerprint was taken over.
+    let body = text[body_start..].strip_prefix('\n').unwrap_or(&text[body_start..]);
+    (Some(&rest[..end]), body)
+}
+
+/// The body of `text` without the built-in marker line.
+pub fn strip_builtin_marker(text: &str) -> &str {
+    split_builtin_marker(text).1
+}
+
+/// Prepend a marker recording the fingerprint of `body` — the write path for a
+/// framework-owned default, so a later release can tell "never edited" apart
+/// from "edited".
+///
+/// The marker is an HTML comment: it survives in the prompt the model reads
+/// (one line, byte-stable, inside the cached prefix) and is ignored by it, while
+/// telling a human editor what they are looking at.
+pub fn with_builtin_marker(body: &str) -> String {
+    let body = strip_builtin_marker(body);
+    let mut out = String::with_capacity(body.len() + 48);
+    out.push_str(BUILTIN_MARKER_PREFIX);
+    out.push_str(&body_fingerprint(body));
+    out.push_str(" -->\n");
+    out.push_str(body);
+    out
+}
+
+/// True when `text` is byte-for-byte what the framework wrote, **whatever
+/// release** wrote it.
+///
+/// The alternative — comparing the file with the current built-in — answers a
+/// different question ("is this the 0.1.1 prompt?") and flips to "edited" for
+/// every operator on every release, including operators who never opened the
+/// file. Files seeded before the marker existed have no fingerprint; they fall
+/// back to the release comparison at the call site.
+pub fn is_builtin_default(text: &str) -> bool {
+    match split_builtin_marker(text) {
+        (Some(fingerprint), body) => fingerprint == body_fingerprint(body),
+        (None, _) => false,
+    }
 }
 
 /// Remove a previously appended [`CHAT_PROMPT_TAIL`] from `text`, so a caller

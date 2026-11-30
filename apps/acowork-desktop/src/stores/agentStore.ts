@@ -623,6 +623,17 @@ interface AgentStoreState {
    * creations (first open, closing the last exec tab) stay unbound.
    */
   createSession: (agentId: string, opts?: { bindToChat?: boolean }) => Promise<void>;
+  /**
+   * The `+` the user can press, in one place: a session bound to this agent's
+   * Chat conversation (ADR-099) and the flip to the exec surface, which is
+   * where the new session's tab lives.
+   *
+   * Called by all three surfaces that offer the gesture (session tab bar,
+   * exec composer, Chat composer). It exists because they had drifted: two
+   * guarded the flip on a resolved Chat conversation and one did not, so the
+   * same "+" landed on different surfaces depending on which one was clicked.
+   */
+  createChatBoundSession: (agentId: string) => void;
   deleteSession: (agentId: string, sessionId: string) => Promise<void>;
   /**
    * Clear every conversation of this agent the caller owns: the Runtime
@@ -643,6 +654,33 @@ interface AgentStoreState {
    * it is what made a rejected rename look like a successful one.
    */
   renameSession: (agentId: string, sessionId: string, title: string) => Promise<void>;
+  /**
+   * Project a fact the Runtime just pushed (MQTT) onto the session-list row.
+   *
+   * `agents[agentId].sessions[]` is the ONLY row shape list readers see — the
+   * history dropdown and its search filter read `title` / `message_count`
+   * straight off it. Those two fields also arrive live, on `session_config`
+   * (title) and `session_state` (message_count), but the push used to land
+   * only in the `chatStore` overlay; the row kept whatever the last
+   * `fetchSessions` response held. Whenever the persisted row lagged the push
+   * (a turn in flight, a refresh dropped as stale), the tab — which reads the
+   * overlay first — showed the session's name while the dropdown showed
+   * "Untitled session · 0 msg" for the same session. One fact, two owners,
+   * and every surface picking its own precedence.
+   *
+   * So the live push writes through to the projection it belongs to, and the
+   * precedence stays in ONE place (`useSessionTitle`: overlay, then row).
+   *
+   * Identity-preserving: a push that repeats what the row already holds
+   * leaves the state object untouched (`sameRecordMap` rule), and a session
+   * whose row is not in the current page is a no-op — the overlay is then its
+   * only copy, which is what the rowless case always was.
+   */
+  applyLiveSessionFacts: (
+    agentId: string,
+    sessionId: string,
+    facts: { title?: string; messageCount?: number },
+  ) => void;
   /**
    * ADR-076 §决策 4: flip a session's read visibility (owner only).
    *
@@ -1664,6 +1702,17 @@ export const useAgentStore = create<AgentStoreState>((set, get) => ({
     }
   },
 
+  createChatBoundSession: (agentId: string) => {
+    // Not awaited: the surface flip must not wait on the POST (and a failed
+    // POST is already logged + access-marked inside `createSession`).
+    void get().createSession(agentId, { bindToChat: true });
+    // No resolved Chat conversation → nothing to flip to, and `setMode` would
+    // write a placeholder for a surface that does not exist.
+    const chatSessionId =
+      useChatSessionStore.getState().byAgent[agentId]?.chatSessionId;
+    if (chatSessionId) useChatSessionStore.getState().setMode(agentId, "exec");
+  },
+
   closeSession: async (agentId: string, sessionId: string) => {
     try {
       // Close session list entry first; the `close_session` call is made
@@ -1808,6 +1857,43 @@ export const useAgentStore = create<AgentStoreState>((set, get) => ({
       log.error("[AgentStore] Failed to clear all sessions:", e);
       throw e;
     }
+  },
+
+  applyLiveSessionFacts: (agentId, sessionId, facts) => {
+    set((state) => {
+      const storage = state.agents[agentId];
+      if (!storage) return state;
+      const idx = storage.sessions.findIndex((s) => s.session_id === sessionId);
+      // Not on the page this snapshot holds (another page, or a session the
+      // list has not seen yet): nothing to project, and creating a row here
+      // would invent fields only the Runtime knows. The live overlay already
+      // carries the fact for the surfaces that read it.
+      if (idx === -1) return state;
+
+      const row = storage.sessions[idx];
+      const patch: Partial<SessionInfo> = {};
+      // A blank title is "not generated yet", never "the name is now empty"
+      // — same guard the overlay write uses, so a retained `title=` publish
+      // cannot blank a name that already exists.
+      const title = facts.title?.trim();
+      if (title && title !== row.title) patch.title = title;
+      if (typeof facts.messageCount === "number" && facts.messageCount !== row.message_count) {
+        patch.message_count = facts.messageCount;
+      }
+      // Nothing the row does not already hold → return the state object
+      // itself, so a push that repeats the snapshot notifies nobody.
+      if (Object.keys(patch).length === 0) return state;
+
+      const sessions = [...storage.sessions];
+      sessions[idx] = { ...row, ...patch };
+      return patchAgent(state, agentId, {
+        sessions,
+        // The sidebar's derived "latest session title" mirrors
+        // `sessions[0]` (same heuristic as `fetchSessions`) — keep the two
+        // in step here exactly like `renameSession` does.
+        ...(idx === 0 && patch.title ? { sessionTitle: patch.title } : {}),
+      });
+    });
   },
 
   renameSession: async (agentId: string, sessionId: string, title: string) => {

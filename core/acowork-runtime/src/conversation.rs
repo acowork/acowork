@@ -208,6 +208,220 @@ pub fn continues_record(entry: &ConversationEntry) -> bool {
     transcript_row_of(entry) != TranscriptRow::Barrier
 }
 
+/// Which record (block) a row belongs to — the transcript's answer, not a
+/// reader's guess.
+///
+/// One row reaches a chat surface along two paths that must agree: the page
+/// (`GET /sessions/{sid}/messages`, collapsed or raw) and the live stream
+/// (`record_complete`). Until now only the page said anything about runs, so a
+/// surface holding both had to reconstruct the block structure itself — from
+/// array positions, coordinate arithmetic and wall-clock timestamps. That
+/// reconstruction is what produced the reported "two consecutive explore
+/// blocks, the still-running one on top": half a run stayed as raw rows beside
+/// the stub that already spoke for those same rows.
+///
+/// So the block structure gets a single author: [`RecordTracker`], which is
+/// nothing but the [`transcript_row`] taxonomy applied in log order plus the
+/// identity of the row that opened the current record. Both paths consume it —
+/// the page annotates its rows with it, `record_complete` carries it — and no
+/// surface has to infer anything.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RecordIdentity {
+    /// Id of the record's FIRST row.
+    ///
+    /// A member row (thought / tool_call / tool_result) inherits the run's first
+    /// row id, so every row of one explore run reports the same value; a barrier
+    /// row is its own record, so its id is its own. This is the same value an
+    /// explore stub carries as its `id` ([`collapse_explore_runs`]), which makes
+    /// "the stub for my block" an identity test instead of a range test.
+    pub block_id: String,
+    /// True while the record has no closing barrier after it — an explore run
+    /// that is still growing. Derived from the log, never from a clock.
+    ///
+    /// A page whose window ends before the log's end reports `false` for every
+    /// row: the run it ends on may be closed by a row the window cannot see.
+    pub open: bool,
+}
+
+/// Stateful application of [`transcript_row`] in log order — the ONE place that
+/// decides where a record begins.
+///
+/// Used by both paths over the same rows in the same order: the writer side
+/// ([`ConversationSession::append_message_with_id`], so `record_complete` can
+/// carry the identity), the page projection
+/// ([`annotate_record_identities`]), and [`seed_record_tracker`] when a session
+/// resumes mid-run.
+#[derive(Debug, Default)]
+pub struct RecordTracker {
+    /// Id of the first row of the run currently open, if any.
+    run_start: Option<String>,
+}
+
+impl RecordTracker {
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// Fold one row in and report the record it belongs to.
+    pub fn observe(&mut self, entry: &ConversationEntry) -> RecordIdentity {
+        match transcript_row_of(entry) {
+            // A barrier is a record of its own and closes whatever run preceded
+            // it.
+            TranscriptRow::Barrier => {
+                self.run_start = None;
+                RecordIdentity {
+                    block_id: entry.id.clone(),
+                    open: false,
+                }
+            }
+            // A member opens the run if none is open, else continues it.
+            TranscriptRow::Member => {
+                let block_id = self
+                    .run_start
+                    .get_or_insert_with(|| entry.id.clone())
+                    .clone();
+                RecordIdentity {
+                    block_id,
+                    open: true,
+                }
+            }
+            // Invisible to the reader: inside a run it belongs to that run and
+            // starts nothing; outside one it is not a record at all (the page
+            // drops it), and reporting its own id keeps the value well-formed
+            // without letting it open a run.
+            TranscriptRow::Hidden => match &self.run_start {
+                Some(start) => RecordIdentity {
+                    block_id: start.clone(),
+                    open: true,
+                },
+                None => RecordIdentity {
+                    block_id: entry.id.clone(),
+                    open: false,
+                },
+            },
+        }
+    }
+}
+
+/// The record identity of every row, in row order.
+///
+/// `window_reaches_log_end` is the page's own fact
+/// ([`IndexedMessagesPage::reaches_log_tail`]): only a window that ends at the
+/// log's end can see that a run is still open. Every other window reports
+/// `open = false`, because the barrier that closes the run may sit one row past
+/// the edge — a surface that assumed "open" from the last row it happens to hold
+/// would keep a finished run spinning as "exploring". Inside a full window the
+/// same rule applies per run: a barrier after it settles it, so only the
+/// window's LAST record can be open.
+pub fn annotate_record_identities<'a>(
+    rows: impl IntoIterator<Item = &'a ConversationEntry>,
+    window_reaches_log_end: bool,
+) -> Vec<RecordIdentity> {
+    annotate_record_identities_from(None, rows, window_reaches_log_end)
+}
+
+/// [`annotate_record_identities`] for a window that may start INSIDE a record.
+///
+/// Identity is a property of the log, not of the window a reader happens to
+/// request. A raw page edge can fall in the middle of an explore run, and a
+/// tracker started at that edge names the run after its first row *in the
+/// window* — so the same run reports two `block_id`s depending on which page a
+/// row lands in. Measured on a live session log: a `tool_call` and its own
+/// `tool_result` came back with different block ids because the page boundary
+/// sat between them, which is one run described as two, i.e. exactly the shape
+/// a reader folds into two chips.
+///
+/// `seed` is that run's first row id, read from the log by
+/// [`record_seed_before`]. A `None` seed means "the window opens a record",
+/// which is the truth for every snapped window (`PageUnit::Records`) and for
+/// every window that starts at coordinate 0.
+pub fn annotate_record_identities_from<'a>(
+    seed: Option<String>,
+    rows: impl IntoIterator<Item = &'a ConversationEntry>,
+    window_reaches_log_end: bool,
+) -> Vec<RecordIdentity> {
+    let rows: Vec<&ConversationEntry> = rows.into_iter().collect();
+    let mut tracker = RecordTracker {
+        run_start: seed,
+        ..RecordTracker::default()
+    };
+    let mut ids: Vec<RecordIdentity> = rows.iter().map(|entry| tracker.observe(entry)).collect();
+    // `observe` answers "is this row a member of a run" — it walks forward, so
+    // it cannot see the barrier that closes that run later in the same window.
+    // A run is OPEN only when nothing in the window follows it and the window
+    // itself ends the log; everything before the last barrier is settled.
+    let mut barrier_after = false;
+    for (entry, id) in rows.iter().zip(ids.iter_mut()).rev() {
+        if transcript_row_of(entry) == TranscriptRow::Barrier {
+            id.open = false;
+            barrier_after = true;
+        } else if barrier_after || !window_reaches_log_end {
+            id.open = false;
+        }
+    }
+    ids
+}
+
+/// Rebuild a [`RecordTracker`] from the tail of an existing log, so a session
+/// that resumes mid-run keeps that run's identity instead of opening a second
+/// block for it.
+///
+/// Walks backwards from the last row and stops at the first barrier; within that
+/// trailing run the EARLIEST member is the record's first row — the same row
+/// [`collapse_explore_runs`] names in a stub's `id`. A hidden row cannot be that
+/// row: outside a run the page drops it, so it can never open one.
+pub fn seed_record_tracker(path: &Path) -> RecordTracker {
+    RecordTracker {
+        run_start: record_seed_before(path, None),
+        ..RecordTracker::default()
+    }
+}
+
+/// First row id of the record still in progress just before coordinate
+/// `start` — the log's own answer, read the same way for every reader.
+///
+/// Walks backwards from `start` (or from the log's end when `start` is `None`)
+/// and stops at the first barrier; within that trailing run the EARLIEST member
+/// is the record's first row, which is the row [`collapse_explore_runs`] names
+/// in a stub's `id`. A hidden row can never be that row: outside a run the page
+/// drops it, so it cannot open one.
+fn record_seed_before(path: &Path, start: Option<u64>) -> Option<String> {
+    let index = log_index_for(path);
+    let mut guard = index.lock().ok()?;
+    reconcile_log(path, &mut guard).ok()?;
+    let mut file = std::fs::File::open(path).ok()?;
+    let mut seed: Option<String> = None;
+    for span in guard.spans.iter().rev() {
+        let Some(di) = span.data_index else { continue };
+        if start.is_some_and(|s| di >= s) {
+            continue;
+        }
+        let Some(text) = read_log_span_text(&mut file, span).ok().flatten() else {
+            continue;
+        };
+        let Ok(entry) = serde_json::from_str::<ConversationEntry>(&text) else {
+            continue;
+        };
+        match transcript_row_of(&entry) {
+            TranscriptRow::Barrier => return seed,
+            TranscriptRow::Member => seed = Some(entry.id),
+            // Belongs to the run if there is one; never opens it.
+            TranscriptRow::Hidden => {}
+        }
+    }
+    seed
+}
+
+/// [`record_seed_before`] for a page window that starts at `start`: the identity
+/// the first member row in that window would have had if the window had not cut
+/// the log.
+pub fn record_seed_at(path: &Path, start: u64) -> Option<String> {
+    if start == 0 {
+        return None;
+    }
+    record_seed_before(path, Some(start))
+}
+
 /// Structured metadata payload for `kind="compaction"` entries.
 ///
 /// Stored in `ConversationEntry.metadata` as a JSON object so legacy
@@ -1348,6 +1562,21 @@ pub struct ConversationSession {
     model_ratio: std::sync::Mutex<Option<f64>>,
     /// Running message count, incremented on every `append_message`.
     message_count: AtomicU64,
+    /// The record (block) each appended row belongs to, folded in append order
+    /// — the live half of [`RecordIdentity`].
+    ///
+    /// Append order IS log order: the writer is the log's only appender and
+    /// consumes this session's channel FIFO (ADR-092), so a row's identity is
+    /// decided here, synchronously, and the row reaches the file in the same
+    /// sequence. Seeded from the log tail on `resume` so a run interrupted by a
+    /// restart keeps its identity.
+    ///
+    /// `Arc`-shared across clones, like `active_round`: two clones that append
+    /// must fold their rows into ONE tracker, or each would decide separately
+    /// where a block begins. (A per-clone snapshot would be worse than useless
+    /// here — it would silently hand out the id of a run the other clone
+    /// closed.)
+    records: Arc<Mutex<RecordTracker>>,
     /// Last time the meta file was written from `append_message`.
     /// Guards against excessive I/O from rapid `append_message` calls.
     last_meta_write: std::sync::Mutex<Instant>,
@@ -1896,6 +2125,7 @@ impl ConversationSession {
             perf: std::sync::Mutex::new(None),
             model_ratio: std::sync::Mutex::new(None),
             message_count: AtomicU64::new(0),
+            records: Arc::new(Mutex::new(RecordTracker::new())),
             last_meta_write: std::sync::Mutex::new(Instant::now()),
             sender: tx,
             session_file_path: file_path,
@@ -2009,6 +2239,12 @@ impl ConversationSession {
         let (config_tx, config_rx) = mpsc::unbounded_channel::<ConfigChange>();
         let (state_tx, state_rx) = mpsc::unbounded_channel::<StateChange>();
 
+        // Seed the live record tracker from the log's tail: a session that
+        // resumes with an explore run still open must report THAT run's
+        // identity for the rows it appends next, or the surface would open a
+        // second block for a run it already has.
+        let records = seed_record_tracker(&file_path);
+
         Ok((
             Self {
                 session_id: session_id.to_string(),
@@ -2039,6 +2275,7 @@ impl ConversationSession {
                 perf: std::sync::Mutex::new(meta.perf.clone()),
                 model_ratio: std::sync::Mutex::new(meta.model_ratio),
                 message_count: AtomicU64::new(meta.message_count),
+                records: Arc::new(Mutex::new(records)),
                 last_meta_write: std::sync::Mutex::new(Instant::now()),
                 sender: tx,
                 session_file_path: file_path,
@@ -2081,6 +2318,30 @@ impl ConversationSession {
         self.append_message(role, content, Some(serde_json::Value::Object(meta)));
     }
 
+    /// Fold one row into the live record tracker and report its block identity.
+    ///
+    /// **The rule this function exists to keep:** every row that reaches the log
+    /// goes through here, in append order, BEFORE it is handed to the writer.
+    /// The tracker is an in-memory copy of a fact the log owns, and it stays
+    /// honest only because both appending paths — [`Self::append_message_with_id`]
+    /// and [`Self::append_compaction`] — call this, and because `WriterCommand`
+    /// has no truncate/rewrite variant (the log is append-only). A new append
+    /// path that skips this call would let the live stream disagree with the
+    /// page projection about where a block ends, which is the defect class this
+    /// whole mechanism removes. Route it through here instead.
+    fn observe_record(&self, entry: &ConversationEntry) -> RecordIdentity {
+        match self.records.lock() {
+            Ok(mut t) => t.observe(entry),
+            // A poisoned tracker must not fail an append (the row is still
+            // going to the log): degrade to "this row is its own closed record",
+            // which is the page projection's value for a barrier row.
+            Err(_) => RecordIdentity {
+                block_id: entry.id.clone(),
+                open: false,
+            },
+        }
+    }
+
     /// Append a message with an explicit ID.
     ///
     /// When `id` is `Some`, the entry is stored with that ID instead of
@@ -2088,13 +2349,19 @@ impl ConversationSession {
     /// frontend generates a deterministic ID (`msg-{uuid}`) and sends it
     /// via `message_id` — the backend stores it as-is so the frontend
     /// can deduplicate by ID when polling session messages.
+    ///
+    /// Returns the row's [`RecordIdentity`]: the source of truth for which
+    /// block the row belongs to, so a live `record_complete` can carry it and a
+    /// surface never has to reconstruct block structure from array positions or
+    /// clocks. Callers that do not publish live (internal rows, user rows) may
+    /// ignore it.
     pub fn append_message_with_id(
         &self,
         role: &str,
         content: &str,
         metadata: Option<serde_json::Value>,
         id: Option<String>,
-    ) {
+    ) -> RecordIdentity {
         let metadata = self.stamp_active_round(metadata);
         let entry = ConversationEntry {
             id: id.unwrap_or_else(|| uuid::Uuid::new_v4().to_string()),
@@ -2104,6 +2371,7 @@ impl ConversationSession {
             metadata,
             kind: None,
         };
+        let identity = self.observe_record(&entry);
         if let Err(e) = self.sender.send(WriterCommand::AppendEntry(entry)) {
             tracing::error!("Failed to send message to conversation writer: {}", e);
         }
@@ -2125,13 +2393,14 @@ impl ConversationSession {
             // Meta file write skipped (cooldown active), but still notify
             // the relay with the latest in-memory snapshot.
             self.notify_state_change();
-            return;
+            return identity;
         }
         self.write_meta();
         // Hot field — the relay task coalesces these behind a 3 s cooldown
         // (same cadence as the meta write itself, so we never publish more
         // often than we persist).
         self.notify_state_change();
+        identity
     }
 
     // ── ADR-106 D2/D4: round boundaries ─────────────────────────────────────
@@ -2369,6 +2638,11 @@ impl ConversationSession {
             metadata: metadata_value,
             kind: Some(ENTRY_KIND_COMPACTION.to_string()),
         };
+        // A compaction row is a Barrier in the reader's transcript, so it must
+        // close the open run in the live tracker too — this row reaches the log
+        // through its own writer command, not `append_message_with_id`, and the
+        // live stream and the page must agree about where a block ends.
+        self.observe_record(&entry);
         let (done_tx, done_rx) = std::sync::mpsc::sync_channel::<()>(0);
         if let Err(e) = self.sender.send(WriterCommand::AppendCompactionEntry {
             entry,
@@ -3527,6 +3801,8 @@ impl Clone for ConversationSession {
                 self.round_stamp.lock().ok().and_then(|s| s.clone()),
             ),
             active_round: Arc::clone(&self.active_round),
+            // Shared, not snapshotted — see the field's note.
+            records: Arc::clone(&self.records),
             config_change_tx: self.config_change_tx.clone(),
             state_change_tx: self.state_change_tx.clone(),
             config_version: AtomicU64::new(self.config_version.load(Ordering::Relaxed)),
@@ -4676,13 +4952,33 @@ pub fn collapse_explore_runs(
         let mut tools: Vec<&str> = Vec::new();
         let mut tools_truncated = false;
         // Rendered-entry count for this part of the run: one per thought, one
-        // per tool invocation. A `tool_result` adds nothing — it renders inside
-        // its call (that is how the frontend's `buildPairedItems` pairs them),
-        // so counting raw rows here made the chip read ~2× the truth for a
-        // tool-heavy run and drop by half the moment the reader expanded it.
-        // The definition is ADDITIVE across the parts a page boundary splits a
-        // run into, which is what lets the frontend fuse those parts and keep
+        // per tool invocation. A `tool_result` normally adds nothing — it
+        // renders inside its call (that is how the frontend's
+        // `buildPairedItems` pairs them), so counting raw rows here made the
+        // chip read ~2× the truth for a tool-heavy run and drop by half the
+        // moment the reader expanded it.
+        //
+        // The exception is an ORPHAN result: a `tool_result` whose call is not
+        // visible in this run (the call row was hidden — `image_read` writes one
+        // — or the call never landed here). The reader's pairing has nothing to
+        // attach it to, so it renders as a row of its own (ExploreBlock's
+        // "standalone" branch) — and a chip reading "(0 步)" over a block that
+        // expands into rows is the count disagreeing with the block, which is
+        // the one thing `steps` must never do.
+        //
+        // The definition stays ADDITIVE across the parts a page boundary splits
+        // a run into, which is what lets the frontend fuse those parts and keep
         // one stable number (t-01412679 field report 1).
+        let visible_calls: std::collections::HashSet<&str> = run
+            .iter()
+            .filter(|(_, e)| transcript_row_of(e) == TranscriptRow::Member && e.role == "tool_call")
+            .filter_map(|(_, e)| {
+                e.metadata
+                    .as_ref()
+                    .and_then(|m| m.get("tool_call_id"))
+                    .and_then(|v| v.as_str())
+            })
+            .collect();
         let mut steps: u32 = 0;
         for (_, e) in run.iter() {
             // Only what the reader can see is a step: the run's span may also
@@ -4693,6 +4989,16 @@ pub fn collapse_explore_runs(
             }
             match e.role.as_str() {
                 "thought" => steps += 1,
+                "tool_result" => {
+                    let call_id = e
+                        .metadata
+                        .as_ref()
+                        .and_then(|m| m.get("tool_call_id"))
+                        .and_then(|v| v.as_str());
+                    if !call_id.is_some_and(|id| visible_calls.contains(id)) {
+                        steps += 1;
+                    }
+                }
                 "tool_call" => {
                     steps += 1;
                     if tools.len() >= EXPLORE_STUB_TOOLS_CAP {
@@ -5287,6 +5593,112 @@ mod tests {
             }
         }
         panic!("writer never published 5 rows of index");
+    }
+
+    /// A user message that lands MID-RUN must not leave the run with two block
+    /// identities.
+    ///
+    /// Two derivations exist for "which record does this row belong to": the
+    /// writer's rolling tracker (`record_complete`) and the page's window
+    /// annotation. They are only equal if the page's window starts on a record
+    /// boundary — the insertion row is a barrier, so it is one, but the rows
+    /// written AFTER it must still all name the same record on both paths.
+    /// When they disagree the client holds one run twice (a chip beside its own
+    /// rows) — the reported "explore block split in two after a mid-run
+    /// message".
+    #[test]
+    fn mid_run_user_insertion_leaves_one_block_identity_for_the_run() {
+        let temp_dir = TempDir::new().unwrap();
+        let work_dir = temp_dir.path();
+        let session_id = generate_session_id();
+        let (session, _cfg, _state) = ConversationSession::new(
+            work_dir,
+            &session_id,
+            SessionConfig {
+                agent_id: "com.test.agent".to_string(),
+                workspace_id: None,
+                model: None,
+                provider: None,
+            },
+            0,
+            Arc::new(AtomicUsize::new(0)),
+        )
+        .unwrap();
+
+        let mut written: Vec<(String, RecordIdentity)> = Vec::new();
+        let mut push = |role: &str, content: &str, meta: Option<serde_json::Value>| {
+            let id = uuid::Uuid::new_v4().to_string();
+            let identity =
+                session.append_message_with_id(role, content, meta, Some(id.clone()));
+            written.push((id, identity));
+        };
+        let call = |n: &str| {
+            Some(serde_json::json!({"tool_name": "bash", "tool_call_id": n}))
+        };
+
+        push("user", "first ask", None);
+        push("thought", "looking", None);
+        push("tool_call", "{}", call("c1"));
+        push("tool_result", "ok", Some(serde_json::json!({"tool_call_id": "c1"})));
+        // The human types again while the turn is still running.
+        push("user", "stop, do it this way", None);
+        push("thought", "understood", None);
+        push("tool_call", "{}", call("c2"));
+        push("tool_result", "ok", Some(serde_json::json!({"tool_call_id": "c2"})));
+        push("thought", "wrapping up", None);
+
+        let file_path = work_dir
+            .join("conversations")
+            .join(format!("{}.jsonl", session_id));
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+        let mut last_err = String::new();
+        while std::time::Instant::now() < deadline {
+            std::thread::sleep(std::time::Duration::from_millis(20));
+            let Ok(page) =
+                read_messages_paginated_indexed(&file_path, 0, 50, false, PageUnit::Records)
+            else {
+                last_err = "page read failed".into();
+                continue;
+            };
+            let rows = std::mem::take(&mut { page.messages });
+            if rows.len() < written.len() {
+                last_err = format!("{}/{} rows indexed", rows.len(), written.len());
+                continue;
+            }
+            // Path 1: what the live stream told the client when each row landed.
+            let mut live: std::collections::HashMap<String, String> = Default::default();
+            for (id, identity) in written.iter() {
+                live.insert(id.clone(), identity.block_id.clone());
+            }
+            // Path 2: what the page annotates the same rows with.
+            let ids = annotate_record_identities(rows.iter().map(|(_, e)| e), true);
+            for ((_, entry), page_id) in rows.iter().zip(ids.iter()) {
+                if transcript_row_of(entry) != TranscriptRow::Member {
+                    continue;
+                }
+                assert_eq!(
+                    live.get(&entry.id).cloned().unwrap_or_default(),
+                    page_id.block_id,
+                    "row {} ({}) names a different record on the live path than on the page",
+                    entry.id,
+                    entry.role
+                );
+            }
+            // And the post-insertion run is ONE record: the rows after the
+            // second user row all carry the same block id.
+            let after_insert = written[5..].iter().map(|(_, i)| i.block_id.clone());
+            let distinct: std::collections::BTreeSet<String> = after_insert.collect();
+            assert_eq!(
+                distinct.len(),
+                1,
+                "the run after the insertion reported {} block ids: {distinct:?}",
+                distinct.len()
+            );
+            let rt = tokio::runtime::Runtime::new().unwrap();
+            rt.block_on(async { session.close().await.unwrap() });
+            return;
+        }
+        panic!("writer never published the rows: {last_err}");
     }
 
     #[test]
@@ -10129,6 +10541,138 @@ mod tests {
         entries.into_iter().enumerate().map(|(i, e)| (i as u64, e)).collect()
     }
 
+    // ── RecordIdentity: one author for the block structure ──────────────
+
+    #[test]
+    fn record_tracker_groups_a_run_under_its_first_row() {
+        let user = stub_entry("user", "go", None);
+        let user_id = user.id.clone();
+        let thought = stub_entry("thought", "reasoning", None);
+        let run_id = thought.id.clone();
+        let mut tracker = RecordTracker::new();
+        let ids: Vec<RecordIdentity> = vec![
+            user,
+            thought,
+            stub_entry("tool_call", "{}", Some(serde_json::json!({"tool_name": "bash"}))),
+            stub_entry("tool_result", "ok", Some(serde_json::json!({"tool_name": "bash"}))),
+        ]
+        .into_iter()
+        .map(|e| tracker.observe(&e))
+        .collect();
+
+        // A bubble is a record of its own — named after itself, and settled.
+        assert_eq!(ids[0].block_id, user_id);
+        assert!(!ids[0].open);
+        // Every row of the run reports the run's FIRST row id — that is the
+        // value an explore stub carries as its `id`, so "the stub for my row" is
+        // an identity test, not a range test.
+        assert_eq!(ids[1].block_id, run_id);
+        assert_eq!(ids[2].block_id, run_id);
+        assert_eq!(ids[3].block_id, run_id);
+        assert!(ids[1].open && ids[2].open && ids[3].open);
+    }
+
+    #[test]
+    fn record_tracker_closes_a_run_at_a_barrier_and_opens_a_new_one() {
+        let mut tracker = RecordTracker::new();
+        let first = stub_entry("tool_call", "{}", None);
+        let first_id = first.id.clone();
+        let answer = stub_entry("assistant", "answer", None);
+        let second = stub_entry("thought", "again", None);
+        let second_id = second.id.clone();
+
+        assert_eq!(tracker.observe(&first).block_id, first_id);
+        let barrier = tracker.observe(&answer);
+        assert_eq!(barrier.block_id, answer.id);
+        assert!(!barrier.open, "a bubble is a complete record");
+        assert_eq!(
+            tracker.observe(&second).block_id,
+            second_id,
+            "the row after a barrier opens a NEW block"
+        );
+    }
+
+    #[test]
+    fn record_tracker_never_opens_a_run_on_a_hidden_row() {
+        // A hidden row outside a run is not a record at all (the page drops it),
+        // so it must not become the id of the run that follows it — that id is
+        // the stub's `id`, and the stub would then name a row no reader has.
+        let mut tracker = RecordTracker::new();
+        let hidden = stub_entry(
+            "tool_result",
+            "<tool_image>",
+            Some(serde_json::json!({"internal": true})),
+        );
+        let member = stub_entry("tool_call", "{}", None);
+        let member_id = member.id.clone();
+        assert_eq!(tracker.observe(&hidden).block_id, hidden.id);
+        assert_eq!(tracker.observe(&member).block_id, member_id);
+    }
+
+    #[test]
+    fn annotate_record_identities_reports_open_only_at_the_log_end() {
+        let rows = [
+            stub_entry("user", "go", None),
+            stub_entry("thought", "reasoning", None),
+            stub_entry("tool_call", "{}", None),
+        ];
+        // The window ends with the log: the trailing run is genuinely open.
+        let open = annotate_record_identities(rows.iter(), true);
+        assert!(open.last().unwrap().open);
+        // A window that ends before the log cannot know: the barrier that closes
+        // the run may sit one row past the edge, so it must not claim "open"
+        // (that claim is what kept finished runs spinning as "exploring").
+        let closed = annotate_record_identities(rows.iter(), false);
+        assert!(closed.iter().all(|id| !id.open));
+        assert_eq!(open[1].block_id, closed[1].block_id);
+    }
+
+    #[test]
+    fn annotate_record_identities_closes_a_run_a_later_barrier_followed() {
+        // Only the window's LAST record can be open. A run the reader has
+        // already seen answered is settled, even though the window reaches the
+        // log's end — `observe` alone cannot know that, so the identity pass
+        // looks ahead for the closing barrier.
+        let rows = [
+            stub_entry("thought", "reasoning", None),
+            stub_entry("tool_call", "{}", None),
+            stub_entry("assistant", "answer", None),
+            stub_entry("thought", "more", None),
+        ];
+        let ids = annotate_record_identities(rows.iter(), true);
+        assert!(!ids[0].open, "the assistant bubble closes the first run");
+        assert!(!ids[1].open);
+        assert!(!ids[2].open, "a barrier is its own settled record");
+        assert!(ids[3].open, "nothing follows the last run");
+        assert_eq!(ids[0].block_id, ids[1].block_id);
+        assert_ne!(ids[2].block_id, ids[0].block_id);
+    }
+
+    #[test]
+    fn annotate_record_identities_matches_the_stub_id_over_a_collapsed_run() {
+        // The page's two projections must agree: a stub's `id` IS the block id
+        // the same run's raw rows report. That equality is what lets the client
+        // drop raw rows a stub already speaks for without any coordinate math.
+        let entries = indexed(vec![
+            stub_entry("user", "go", None),
+            stub_entry("thought", "reasoning", None),
+            stub_entry("tool_call", "{}", Some(serde_json::json!({"tool_name": "bash"}))),
+            stub_entry("tool_result", "ok", Some(serde_json::json!({"tool_name": "bash"}))),
+            stub_entry("assistant", "answer", None),
+        ]);
+        let raw_ids = annotate_record_identities(entries.iter().map(|(_, e)| e), false);
+        let stubs = collapse_explore_runs(entries, false);
+        let stub = stubs
+            .iter()
+            .find(|e| e.kind.as_deref() == Some(ENTRY_KIND_EXPLORE_STUB))
+            .expect("the run collapses");
+        assert_eq!(raw_ids[1].block_id, stub.id);
+        assert_eq!(raw_ids[2].block_id, stub.id);
+        assert_eq!(raw_ids[3].block_id, stub.id);
+        assert_ne!(raw_ids[0].block_id, stub.id);
+        assert_ne!(raw_ids[4].block_id, stub.id);
+    }
+
     #[test]
     fn collapse_explore_runs_folds_contiguous_run() {
         let first = stub_entry("user", "go", None);
@@ -10139,8 +10683,8 @@ mod tests {
             thought,
             stub_entry("tool_call", r#"{"path":"a.rs"}"#, Some(serde_json::json!({"tool_name": "file_read", "tool_call_id": "c1"}))),
             stub_entry("tool_result", "ok", Some(serde_json::json!({"tool_name": "file_read", "tool_call_id": "c1"}))),
-            stub_entry("tool_call", "{}", Some(serde_json::json!({"tool_name": "bash"}))),
-            stub_entry("tool_result", "done", Some(serde_json::json!({"tool_name": "bash"}))),
+            stub_entry("tool_call", "{}", Some(serde_json::json!({"tool_name": "bash", "tool_call_id": "c2"}))),
+            stub_entry("tool_result", "done", Some(serde_json::json!({"tool_name": "bash", "tool_call_id": "c2"}))),
             stub_entry("assistant", "answer", None),
         ]);
 
@@ -10172,6 +10716,45 @@ mod tests {
         );
         assert!(meta.get("tools_truncated").is_none());
         assert_eq!(stub.id, run_first_id, "stub carries the run's first row id");
+    }
+
+    #[test]
+    fn collapse_explore_runs_counts_a_result_whose_call_the_reader_cannot_see() {
+        // The chip's number must equal what expanding the block shows. A
+        // `tool_result` renders inside its call ONLY when that call is visible;
+        // with the call row hidden (`image_read` writes one) the reader's
+        // pairing finds nothing to attach it to and renders it standalone — so
+        // it is a step, and a "(0 步)" chip over a block full of rows is the
+        // count disagreeing with the block, not a cosmetic detail.
+        let entries = indexed(vec![
+            stub_entry("thought", "let me look", None),
+            stub_entry(
+                "tool_call",
+                "{}",
+                Some(serde_json::json!({
+                    "tool_name": "image_read",
+                    "tool_call_id": "h1",
+                    "internal": true
+                })),
+            ),
+            stub_entry(
+                "tool_result",
+                "image",
+                Some(serde_json::json!({"tool_name": "image_read", "tool_call_id": "h1"})),
+            ),
+            stub_entry("assistant", "answer", None),
+        ]);
+        let out = collapse_explore_runs(entries, false);
+        let stub = out
+            .iter()
+            .find(|e| e.kind.as_deref() == Some(ENTRY_KIND_EXPLORE_STUB))
+            .expect("the run collapses");
+        let meta = stub.metadata.as_ref().unwrap();
+        assert_eq!(
+            meta["steps"],
+            serde_json::json!(2),
+            "1 thought + 1 standalone result: the hidden call owns nothing visible"
+        );
     }
 
     #[test]
@@ -10354,8 +10937,8 @@ mod tests {
         let mut internal = stub_entry("user", "<tool_image path=\"x\"/>", None);
         internal.metadata = Some(serde_json::json!({ META_KEY_INTERNAL: true }));
         let entries = indexed(vec![
-            stub_entry("tool_call", "{}", Some(serde_json::json!({"tool_name": "image_read"}))),
-            stub_entry("tool_result", "r", Some(serde_json::json!({"tool_name": "image_read"}))),
+            stub_entry("tool_call", "{}", Some(serde_json::json!({"tool_name": "image_read", "tool_call_id": "i1"}))),
+            stub_entry("tool_result", "r", Some(serde_json::json!({"tool_name": "image_read", "tool_call_id": "i1"}))),
             internal,
             stub_entry("thought", "looks good", None),
             stub_entry("tool_call", "{}", Some(serde_json::json!({"tool_name": "bash"}))),
@@ -10533,6 +11116,64 @@ mod tests {
             hidden_rows_shipped, 0,
             "an invisible row is not a record: it never reaches the page"
         );
+    }
+
+    #[test]
+    fn a_raw_window_opening_inside_a_run_keeps_the_runs_first_row_identity() {
+        // Raw windows are not snapped to record boundaries, so one may open in
+        // the middle of a run. The block id must still be the run's FIRST row:
+        // identity is a property of the log, not of the window. Measured on a
+        // live session log before the seed existed — a `tool_call` and its own
+        // `tool_result` came back with different block ids because a page edge
+        // sat between them, and one run reached the reader as two blocks.
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("sess.jsonl");
+        let row = |id: &str, i: usize, role: &str| {
+            format!(
+                r#"{{"id":"{id}","ts":"2026-01-01T12:00:{i:02}.000Z","role":"{role}","content":"x"}}"#
+            )
+        };
+        let lines = vec![
+            row("r0", 0, "user"),
+            row("r1", 1, "thought"), // run = [1,4)
+            row("r2", 2, "tool_call"),
+            row("r3", 3, "tool_result"),
+            row("r4", 4, "assistant"),
+        ];
+        std::fs::write(&path, lines.join("
+") + "
+").unwrap();
+
+        // The whole log in one window: the run's first row opens it.
+        let whole = read_messages_paginated_indexed(&path, 0, 10, false, PageUnit::Rows).unwrap();
+        let whole_ids = annotate_record_identities_from(
+            record_seed_at(&path, whole.offset),
+            whole.messages.iter().map(|(_, e)| e),
+            true,
+        );
+        assert_eq!(whole_ids[1].block_id, "r1");
+
+        // A window whose first row is the run's THIRD row names the same block.
+        let edge = read_messages_paginated_indexed(&path, 2, 2, false, PageUnit::Rows).unwrap();
+        let edge_ids = annotate_record_identities_from(
+            record_seed_at(&path, edge.offset),
+            edge.messages.iter().map(|(_, e)| e),
+            false,
+        );
+        assert_eq!(
+            edge_ids.iter().map(|i| i.block_id.as_str()).collect::<Vec<_>>(),
+            vec!["r1", "r1"],
+            "a window edge is not a record boundary"
+        );
+
+        // And a window that really does open a record still opens one.
+        let next = read_messages_paginated_indexed(&path, 4, 1, false, PageUnit::Rows).unwrap();
+        let next_ids = annotate_record_identities_from(
+            record_seed_at(&path, next.offset),
+            next.messages.iter().map(|(_, e)| e),
+            true,
+        );
+        assert_eq!(next_ids[0].block_id, "r4");
     }
 
     #[test]

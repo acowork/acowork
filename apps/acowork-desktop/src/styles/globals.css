@@ -1968,6 +1968,40 @@ input[type="radio"]:checked {
   animation: dot-breathe 1.8s ease-in-out infinite;
 }
 
+/* ── Indeterminate progress line — while a document opens ─────────────
+ * The 2px line the doc editor pins to its header's bottom edge
+ * (views/doc/DocEditor.tsx, `OpeningBar`). The pane deliberately keeps the
+ * previous document on screen while the next one loads — zero blank frames —
+ * so the *only* moving thing during that wait is this line.
+ *
+ * The sweep is painted with `background-position` on a full-size box instead
+ * of translating a narrow child: the global prefers-reduced-motion rule
+ * zeroes the duration, freezing the band wherever it happens to be, and the
+ * layer carries a faint full-width base colour on top of it — so a frozen bar
+ * still reads as "working". A translated child would freeze off-screen and
+ * vanish, which is worse than the static spinner it replaces. */
+@keyframes doc-open-sweep {
+  from {
+    background-position: 170% 0;
+  }
+
+  to {
+    background-position: -70% 0;
+  }
+}
+
+.doc-open-bar {
+  background-color: color-mix(in srgb, var(--color-accent) 35%, transparent);
+  background-image: linear-gradient(90deg,
+      transparent 0%,
+      var(--color-accent) 50%,
+      transparent 100%);
+  background-size: 40% 100%;
+  background-repeat: no-repeat;
+  background-position: 170% 0;
+  animation: doc-open-sweep 1.1s ease-in-out infinite;
+}
+
 /* ── Right-panel hover drawer ─────────────────────────────────────────
    The right rail previews a collapsed panel by sliding it over the chat /
    file panes instead of re-flowing them (components/layout/

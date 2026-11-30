@@ -2,9 +2,16 @@
  * Which installed apps earn a left-nav slot (ADR-116).
  *
  * Built-in PM/DOC keep their dedicated `projects` / `docs` views; only
- * non-builtin webview apps (e.g. FigCraft (ACowork)) appear as dynamic nav icons.
+ * non-builtin webview apps (e.g. FigCraft (ACowork)) can become dynamic nav
+ * icons — and only once the user docks them from the app detail page
+ * (`dockedAppIds`, persisted per device). Installing an app no longer takes a
+ * slot on its own: the rail is user-owned.
  *
- * Order is install time (oldest first) so a freshly installed app is appended
+ * `openAppId` is the app currently on screen in the main shell. It keeps its
+ * slot while it is open even when it is not docked, so opening an app from the
+ * gallery never leaves the rail with no active item and no way back.
+ *
+ * Order is install time (oldest first) so a freshly docked app is appended
  * at the bottom of the list and never reshuffles the existing icons. Apps
  * without an install stamp (legacy ledgers) fall back to the manifest
  * `nav_order`, then id, to stay deterministic.
@@ -17,14 +24,19 @@ function installStamp(app: AppDto): number {
     return Number.isFinite(secs) && secs > 0 ? secs : 0;
 }
 
-export function hostedNavApps(apps: AppDto[]): AppDto[] {
+export function hostedNavApps(
+    apps: AppDto[],
+    dockedAppIds: readonly string[],
+    openAppId: string | null = null,
+): AppDto[] {
     return apps
         .filter(
             (a) =>
                 a.enabled &&
                 !a.builtin &&
                 a.ui_mode === "webview" &&
-                a.status !== "disabled",
+                a.status !== "disabled" &&
+                (a.id === openAppId || dockedAppIds.includes(a.id)),
         )
         .slice()
         .sort((a, b) => {

@@ -390,6 +390,7 @@
     "plusMcp": "MCP 服務",
     "plusBuiltinTools": "內建工具",
     "plusAttachments": "附件",
+    "plusNewSession": "新增工作階段",
     "followAgentDefault": "跟隨 Bot 預設",
     "plusLoading": "載入中...",
     "plusLoadFailed": "工具清單載入失敗",
@@ -1931,6 +1932,7 @@
   },
   "pm": {
     "projects": "專案",
+    "workflows": "工作流程",
     "emptyTitle": "還沒有專案",
     "emptyDesc": "建立你的第一個專案，開始使用看板。",
     "newProject": "新增專案",
@@ -2089,14 +2091,38 @@
       "reasonPlaceholder": "拒絕理由（可選）...",
       "confirm": "拒絕"
     },
-    "offlineHint": "PM service offline — board is read-only"
+    "offlineHint": "PM service offline — board is read-only",
+    "newWorkflow": "新增工作流",
+    "newWorkflowTitleRequired": "工作流名稱不能為空",
+    "newWorkflowPlaceholder": "工作流名稱",
+    "newWorkflowDescPlaceholder": "這個工作流是做什麼的（選填）",
+    "newWorkflowOwnerHint": "預設是你（建立者）。只有人類成員可以擔任群主。",
+    "workflowCreateFailed": "建立工作流失敗",
+    "workflowCreated": "工作流已建立",
+    "workflowName": "名稱",
+    "searchPlaceholderAll": "搜尋專案和工作流…",
+    "noProjectsYet": "還沒有專案",
+    "noWorkflowsYet": "還沒有工作流",
+    "noMatchingWorkflows": "沒有符合的工作流",
+    "workflowStatus_draft": "草稿",
+    "workflowStatus_active": "啟用",
+    "workflowStatus_paused": "暫停",
+    "workflowStatus_archived": "封存",
+    "workflowsLoadFailed": "工作流載入失敗",
+    "focusedPaneHint": "右側面板顯示此清單",
+    "addMenuAria": "建立專案或工作流"
   },
   "debugFiles": {
     "title": "提示詞與技能",
     "reload": "重新載入提示詞與技能",
     "loadError": "載入提示詞與技能失敗",
     "empty": "此套件沒有 prompts/ 或 skills/",
-    "emptyDir": "空資料夾"
+    "emptyDir": "空資料夾",
+    "reset": "將提示詞還原為內建預設",
+    "resetTitle": "還原內建預設",
+    "resetMessage": "這會覆寫框架自帶預設值的提示詞檔案（chat.md），你對它們的修改將會遺失；套件自帶的檔案不受影響。",
+    "resetConfirm": "還原",
+    "resetFailed": "還原失敗"
   },
   "doc": {
     "library": {
@@ -2127,12 +2153,14 @@
       "memberCount": "{{count}} 位成員"
     },
     "title": "文件庫",
+    "emptyLibrary": "空文件庫",
+    "emptyDir": "空資料夾",
     "sidebarLabel": "文件庫",
     "treeLabel": "文件目錄樹",
     "expandDir": "展開目錄",
     "collapseDir": "摺疊目錄",
     "upload": {
-      "label": "上傳檔案到目前目錄",
+      "label": "上傳檔案",
       "uploaded": "已上傳 {{count}} 個檔案"
     },
     "filePreview": {
@@ -2385,6 +2413,8 @@
     "enable": "啟用",
     "disable": "停用",
     "open": "開啟應用",
+    "dock": "新增到側邊欄",
+    "undock": "從側邊欄移除",
     "uninstall": "解除安裝",
     "uninstallConfirm": "確認解除安裝此應用？套件會進入回收筒保留 7 天。",
     "purgeData": "同時刪除應用資料",

@@ -43,7 +43,25 @@ import { getFileIcon } from "../../components/workspace/FileTree/fileIcons";
 import { SetiIcon } from "../../components/common/SetiIcon";
 import { DocLibraryDialog } from "./DocLibraryDialog";
 import { DOC_IMPORT_ACCEPT } from "../../lib/doc-api";
-import { focusedDocDirId } from "./docFocusDir";
+
+/**
+ * 树的行缩进几何 —— 只有这两个数字，一处定义。
+ *
+ * 每级步长 = 一个行内图标的宽（14px，与 `SetiIcon size={14}` / 目录图标的
+ * `h-3.5` 同宽）。再宽下去，「库 → 目录 → 文档」三层之后的文档名就只剩几个
+ * 字了。
+ *
+ * `BASE` 必须是**所有**行的共同起点：原本目录行是 `depth*14 + 4`、文档行与
+ * 两个 inline 编辑行是 `depth*14 + 20`，于是同一个父目录下的子目录和子文档
+ * 差 16px —— 看起来像隔了一层，而且每多一层就多浪费 16px 宽度。
+ */
+const TREE_INDENT_STEP = 14;
+const TREE_INDENT_BASE = 4;
+
+/** 一行在 depth 层的左内边距（目录行 / 文档行 / inline 编辑行共用）。 */
+const rowIndent = (depth: number) => ({
+  paddingLeft: depth * TREE_INDENT_STEP + TREE_INDENT_BASE,
+});
 
 /** inline 编辑态：新建或重命名 */
 type InlineEdit =
@@ -75,6 +93,9 @@ export function DocTreeSidebar({ width }: { width?: number }) {
   const [uploading, setUploading] = useState(false);
   // 本机上传：隐藏的 file input 只负责弹选择框，落盘走 store.importFiles。
   const uploadInputRef = useRef<HTMLInputElement>(null);
+  /** 这一次选择框是替哪一行弹的 —— 库行 / 目录行的 `⋯`「上传文件」在开框前
+   *  写这里，`onChange` 读它。没有全局上传入口，目标永远是某一行的容器。 */
+  const uploadTargetRef = useRef<string | null>(null);
   const [deleteTarget, setDeleteTarget] = useState<DeleteTarget>(null);
   // 文档库对话框：新建 / 编辑（名称、图标、描述、所有者）。
   const [libraryDialog, setLibraryDialog] = useState<
@@ -98,13 +119,17 @@ export function DocTreeSidebar({ width }: { width?: number }) {
     clearTreeError();
   }, [treeError, toast, clearTreeError]);
 
-  /** 上传到「当前焦点目录」：选中的目录 / 选中文档所在目录 / 根。 */
+  /**
+   * 上传到**点开这一行**的容器（库行 / 目录行的 `⋯` →「上传文件」）。
+   *
+   * 之前这里按「当前焦点目录」（`focusedDocDirId`）猜目标，那只是没有入口时的
+   * 权宜之计：竞态不说（焦点可能已经换），文件会落到用户没指的那个目录里。
+   * 现在目标由点击的那一行显式给出。
+   */
   const handleUploadFiles = async (files: FileList | null) => {
-    if (!files || files.length === 0) return;
-    const targetDirId = focusedDocDirId(
-      useDocTreeStore.getState().nodes,
-      useDocTreeStore.getState().selectedNode,
-    );
+    const targetDirId = uploadTargetRef.current;
+    uploadTargetRef.current = null;
+    if (!files || files.length === 0 || !targetDirId) return;
     setUploading(true);
     try {
       const created = await useDocTreeStore.getState().importFiles(targetDirId, Array.from(files));
@@ -120,6 +145,13 @@ export function DocTreeSidebar({ width }: { width?: number }) {
       // 允许重复选同一个文件（否则 change 不再触发）
       if (uploadInputRef.current) uploadInputRef.current.value = "";
     }
+  };
+
+  /** 库行 / 目录行的「上传文件」：记住目标 → 弹系统选择框。 */
+  const requestUpload = (dirId: string) => {
+    if (!healthy || uploading) return;
+    uploadTargetRef.current = dirId;
+    uploadInputRef.current?.click();
   };
 
   const handleCreate = (kind: "dir" | "doc", parentDirId: string) => {
@@ -141,36 +173,22 @@ export function DocTreeSidebar({ width }: { width?: number }) {
       style={{ width: width ?? 240 }}
       aria-label={t("doc.sidebarLabel")}
     >
-      {/* ── 头部：标题 + 新建按钮 ─────────────────────────────
+      {/* ── 头部：标题 + 刷新 ─────────────────────────────
           高度绑 --ui-list-header-h，与 pm 搜索栏 / harness、settings
-          标题栏同一高度，四个列表胶囊顶边才能横向对齐。 */}
+          标题栏同一高度，四个列表胶囊顶边才能横向对齐。
+
+          上传和「新建文档库」都**不在这里**：根层只能是文档库，一个游离在
+          所有库之外的全局上传按钮没有落点（文件属于某个库/目录，不属于
+          「文档树」这种东西）。上传收进库行 / 目录行的 `⋯` 菜单，落到那一行
+          所指的容器里；新建库保留底部的整宽按钮（与 ProjectSidebar 同一语法），
+          顶部的 + 是它的重复入口，已删。 */}
       <div className="flex min-h-[var(--ui-list-header-h)] items-center gap-1 border-b border-border-divider px-3">
         <BookOpen className="mr-1 h-3.5 w-3.5 text-text-tertiary" aria-hidden />
         <span className="flex-1 truncate font-medium text-text-secondary ">
           {t("doc.title")}
         </span>
-        {/* 根层只能是文档库：这里不再提供「根目录新建目录/文档」——
-            新建文档库走下面这个 + 或底部的整宽按钮，对话框收齐图标/描述/成员/所有者。 */}
-        <IconBtn
-          label={t("doc.library.newLibrary")}
-          disabled={healthy === false}
-          onClick={() => setLibraryDialog({ mode: "create" })}
-          title={t("doc.library.newLibrary")}
-        >
-          <Plus className="h-3.5 w-3.5" />
-        </IconBtn>
-        <IconBtn
-          label={t("doc.upload.label")}
-          title={t("doc.upload.label")}
-          disabled={healthy === false || uploading}
-          onClick={() => uploadInputRef.current?.click()}
-        >
-          {uploading ? (
-            <Loader2 className="h-3.5 w-3.5 animate-spin" aria-hidden />
-          ) : (
-            <Upload className="h-3.5 w-3.5" aria-hidden />
-          )}
-        </IconBtn>
+        {/* 隐藏的 picker：库行 / 目录行的 `⋯` →「上传文件」经由它弹选择框，
+            目标目录由 `uploadTargetRef` 记住（没有全局上传入口了）。 */}
         <input
           ref={uploadInputRef}
           type="file"
@@ -208,23 +226,26 @@ export function DocTreeSidebar({ width }: { width?: number }) {
           onRequestDelete={requestDelete}
           onCreate={handleCreate}
           onRename={handleRename}
+          onRequestUpload={requestUpload}
           onLoadDir={loadDir}
           onEditLibrary={(library) => setLibraryDialog({ mode: "edit", library })}
         />
       </div>
 
-      {/* ── 底部：新建文档库（与 ProjectSidebar 的底部 + 同一位置/同一语法） ── */}
+      {/* ── 底部：新建文档库 ──────────────────────────────────
+          chat（AgentList）和 pm（ProjectSidebar）的底部都只有一个 + ：宽按钮
+          在这里既重复又不属于「列表行」的语汇，三栏并排时还会读成三个不同的
+          控件。文字退到 aria-label / title 上，视觉只留图标。 */}
       <div className="p-1.5">
         <button
           type="button"
           onClick={() => setLibraryDialog({ mode: "create" })}
           disabled={healthy === false}
-          className="flex w-full items-center justify-center gap-1 rounded-md px-0 py-[var(--ui-btn-py)] text-xs font-medium text-text-secondary transition-colors hover:bg-[var(--color-accent)]/10 focus-visible:bg-nav-control disabled:cursor-not-allowed disabled:opacity-40 disabled:hover:bg-transparent"
+          className="flex w-full items-center justify-center rounded-md px-0 py-[var(--ui-btn-py)] text-xs font-medium text-text-secondary transition-colors hover:bg-[var(--color-accent)]/10 focus-visible:bg-nav-control disabled:cursor-not-allowed disabled:opacity-40 disabled:hover:bg-transparent"
           aria-label={t("doc.library.newLibrary")}
           title={t("doc.library.newLibrary")}
         >
           <Plus className="h-3.5 w-3.5" />
-          <span className="truncate">{t("doc.library.newLibrary")}</span>
         </button>
       </div>
 
@@ -327,6 +348,7 @@ function DirContents({
   onRequestDelete,
   onCreate,
   onRename,
+  onRequestUpload,
   onLoadDir,
   onEditLibrary,
 }: {
@@ -341,16 +363,19 @@ function DirContents({
   onRequestDelete: (t: DeleteTarget) => void;
   onCreate: (kind: "dir" | "doc", parentDirId: string) => void;
   onRename: (kind: "dir" | "doc", id: string, parentDirId: string, value: string) => void;
+  /** 库行 / 目录行的 `⋯`「上传文件」：落到这一行所指的容器里。 */
+  onRequestUpload: (dirId: string) => void;
   onLoadDir: (dirId: string, opts?: { force?: boolean }) => Promise<boolean>;
   onEditLibrary: (library: LibraryMeta) => void;
 }) {
+  const { t } = useTranslation();
   const node = nodes[dirId];
   const loading = loadingDirs[dirId];
 
   if (!node) {
     if (loading) {
       return (
-        <div className="flex items-center gap-1 px-2 py-1 text-text-tertiary" style={{ paddingLeft: depth * 14 + 8 }}>
+        <div className="flex items-center gap-1 px-2 py-1 text-text-tertiary" style={rowIndent(depth)}>
           <Loader2 className="h-3 w-3 animate-spin" aria-hidden />
           <span className="text-11">…</span>
         </div>
@@ -380,6 +405,7 @@ function DirContents({
             onRequestDelete={onRequestDelete}
             onCreate={onCreate}
             onRename={onRename}
+            onRequestUpload={onRequestUpload}
             onLoadDir={onLoadDir}
             onEditLibrary={onEditLibrary}
           />
@@ -398,6 +424,7 @@ function DirContents({
             onRequestDelete={onRequestDelete}
             onCreate={onCreate}
             onRename={onRename}
+            onRequestUpload={onRequestUpload}
             onLoadDir={onLoadDir}
             onEditLibrary={onEditLibrary}
           />
@@ -417,6 +444,23 @@ function DirContents({
         />
       ))}
       {isEmpty && dirId === DOC_ROOT_DIR_ID && <div className="h-2" />}
+      {/* 空容器展开后必须有东西落下来：原来只有一个箭头转 90°，行本身不变长，
+          「展开了一个空库」和「点了没反应」在屏幕上长得一模一样。
+          缩进对齐兄弟行的**文字**（图标 14 + 间隙 6），而不是对齐它们的图标 ——
+          它是一句说明，不是一行可以点开的节点。
+          正在这一层 inline 新建时（`creatingHere`）不显示：那时输入框本身就是
+          「这里还是空的」，两行叠在一起只是噪音。 */}
+      {isEmpty && !creatingHere && dirId !== DOC_ROOT_DIR_ID && (
+        <div
+          className="select-none py-1 pr-1 text-11 italic text-text-tertiary"
+          style={{
+            paddingLeft: TREE_INDENT_STEP * depth + TREE_INDENT_BASE + TREE_INDENT_STEP + 6,
+          }}
+          role="note"
+        >
+          {depth <= 1 ? t("doc.emptyLibrary") : t("doc.emptyDir")}
+        </div>
+      )}
       {creatingHere && (
         <CreateRow
           kind={editing.kind}
@@ -457,6 +501,7 @@ function LibraryRow({
   onRequestDelete,
   onCreate,
   onRename,
+  onRequestUpload,
   onLoadDir,
   onEditLibrary,
 }: {
@@ -470,6 +515,8 @@ function LibraryRow({
   onRequestDelete: (t: DeleteTarget) => void;
   onCreate: (kind: "dir" | "doc", parentDirId: string) => void;
   onRename: (kind: "dir" | "doc", id: string, parentDirId: string, value: string) => void;
+  /** 库行 / 目录行的 `⋯`「上传文件」：落到这一行所指的容器里。 */
+  onRequestUpload: (dirId: string) => void;
   onLoadDir: (dirId: string, opts?: { force?: boolean }) => Promise<boolean>;
   onEditLibrary: (library: LibraryMeta) => void;
 }) {
@@ -544,6 +591,14 @@ function LibraryRow({
                 onSelect: () => onCreate("dir", library.dir_id),
               },
               {
+                // 上传落到**这一行**的容器里：文件属于某个库 / 目录，
+                // 不属于「所有库的外面」，所以没有全局上传入口了。
+                key: "upload",
+                icon: <Upload className="h-3.5 w-3.5" />,
+                label: t("doc.upload.label"),
+                onSelect: () => onRequestUpload(library.dir_id),
+              },
+              {
                 key: "edit",
                 icon: <Pencil className="h-3.5 w-3.5" />,
                 label: t("doc.library.editTitle"),
@@ -567,12 +622,19 @@ function LibraryRow({
           线用绝对定位画，不参与布局 —— 子树的 `depth*14` 缩进基准一个
           像素都不动，240px 面板里名称不会提前截断。
           `left-3`：树容器 `px-1` + 行 `px-3`，线的 x 正好落在库行头像的
-          左边缘上，读起来是「这一列都在这一个库里面」。 */}
+          左边缘上，读起来是「这一列都在这一个库里面」。
+          颜色跟库行的选中态走：库在焦点上时这条线就是它自己的高亮色（与
+          行底同一个 `accent-strong`），否则维持中性灰。灰线在满屏树里是
+          「结构」，高亮线是「你正在这里」—— 同一根线承担两个意思，靠颜色
+          区分，而不是再加第二个装饰件。 */}
       {(isOpen || childCreating) && (
         <div className="relative" role="group" aria-label={library.name}>
           <span
             aria-hidden
-            className="pointer-events-none absolute bottom-1 left-3 top-1 w-0.5 rounded-full bg-border-strong"
+            className={cn(
+              "pointer-events-none absolute bottom-1 left-3 top-1 w-0.5 rounded-full",
+              selected ? "bg-accent-strong" : "bg-border-strong",
+            )}
           />
           {isOpen && (
             <DirContents
@@ -587,6 +649,7 @@ function LibraryRow({
               onRequestDelete={onRequestDelete}
               onCreate={onCreate}
               onRename={onRename}
+              onRequestUpload={onRequestUpload}
               onLoadDir={onLoadDir}
               onEditLibrary={onEditLibrary}
             />
@@ -627,6 +690,7 @@ function DirRow({
   onRequestDelete,
   onCreate,
   onRename,
+  onRequestUpload,
   onLoadDir,
   onEditLibrary,
 }: {
@@ -642,6 +706,8 @@ function DirRow({
   onRequestDelete: (t: DeleteTarget) => void;
   onCreate: (kind: "dir" | "doc", parentDirId: string) => void;
   onRename: (kind: "dir" | "doc", id: string, parentDirId: string, value: string) => void;
+  /** 库行 / 目录行的 `⋯`「上传文件」：落到这一行所指的容器里。 */
+  onRequestUpload: (dirId: string) => void;
   onLoadDir: (dirId: string, opts?: { force?: boolean }) => Promise<boolean>;
   onEditLibrary: (library: LibraryMeta) => void;
 }) {
@@ -677,7 +743,7 @@ function DirRow({
         className={cn(
           cn("group flex cursor-pointer items-center gap-0.5 rounded-md py-1 pr-1 text-text-secondary", listRowHover),
         )}
-        style={{ paddingLeft: depth * 14 + 4 }}
+        style={rowIndent(depth)}
       >
         <span
           role="button"
@@ -731,6 +797,14 @@ function DirRow({
                 onSelect: () => onCreate("dir", dir.dir_id),
               },
               {
+                // 上传落到**这一行**的容器里：文件属于某个库 / 目录，
+                // 不属于「所有库的外面」，所以没有全局上传入口了。
+                key: "upload",
+                icon: <Upload className="h-3.5 w-3.5" />,
+                label: t("doc.upload.label"),
+                onSelect: () => onRequestUpload(dir.dir_id),
+              },
+              {
                 key: "edit",
                 icon: <Pencil className="h-3.5 w-3.5" />,
                 label: isLibrary ? t("doc.library.editTitle") : t("doc.rename"),
@@ -764,6 +838,7 @@ function DirRow({
           onRequestDelete={onRequestDelete}
           onCreate={onCreate}
           onRename={onRename}
+          onRequestUpload={onRequestUpload}
           onLoadDir={onLoadDir}
           onEditLibrary={onEditLibrary}
         />
@@ -812,7 +887,14 @@ function DocRow({
 }) {
   const { t } = useTranslation();
   const requestOpen = useDocEditorStore((s) => s.requestOpen);
-  const selected = selectedDocId === doc.doc_id;
+  // 按行订阅而不是逐层透传：两个选择器都只返回布尔值，`openingDocId` 只在
+  // 开档 / 结束各翻转一次，一行最多跟着重渲染两次；透传则要改
+  // DirContents / LibraryRow / DirRow / DocRow 四层签名（树是递归的）。
+  const openingThis = useDocEditorStore((s) => s.openingDocId === doc.doc_id);
+  const openingOther = useDocEditorStore((s) => Boolean(s.openingDocId));
+  // 选中态跟着「点击」走，而不是跟着「已加载」走：点下去高亮立刻搬到这一行、
+  // 原来那行让位。否则请求这段时间里整棵树一动不动 —— 那正是「卡住」的观感。
+  const selected = openingThis || (!openingOther && selectedDocId === doc.doc_id);
 
   if (editing?.mode === "rename" && editing.kind === "doc" && editing.id === doc.doc_id) {
     return (
@@ -836,7 +918,7 @@ function DocRow({
   }
 
   return (
-    <div role="treeitem" aria-selected={selected}>
+    <div role="treeitem" aria-selected={selected} aria-busy={openingThis || undefined}>
       <div
         className={cn(
           cn("group flex items-center gap-1 rounded-md py-1 pr-1 text-text-secondary", listRowHover),
@@ -845,7 +927,7 @@ function DocRow({
             // （`listRowSelected` 的约定：只染底色，label 保留自身前景色）。
             listRowSelected,
         )}
-        style={{ paddingLeft: depth * 14 + 20 }}
+        style={rowIndent(depth)}
       >
         <button
           type="button"
@@ -877,25 +959,33 @@ function DocRow({
             </span>
           ) : null}
         </button>
-        {/* 与库行 / 目录行同一套：操作收成一枚 `⋯`，hover 时才出现。 */}
-        <span className="hidden shrink-0 items-center group-hover:flex group-focus-within:flex has-[.row-menu-open]:flex">
-          <RowActionsMenu
-            actions={[
-              {
-                key: "rename",
-                icon: <Pencil className="h-3.5 w-3.5" />,
-                label: t("doc.rename"),
-                onSelect: () => onRename("doc", doc.doc_id, parentDirId, doc.name),
-              },
-              {
-                key: "delete",
-                icon: <Trash2 className="h-3.5 w-3.5" />,
-                label: t("doc.delete"),
-                danger: true,
-                onSelect: () => onRequestDelete({ kind: "doc", doc, parentDirId }),
-              },
-            ]}
-          />
+        {/* 与库行 / 目录行同一套：操作收成一枚 `⋯`，hover 时才出现。
+            打开中这一行的 spinner 挂在同一簇的末尾（zero gap），不做它的兄弟
+            节点 —— 行容器的 `gap-1` 会在两者之间开一个 4px 的洞，而且 hover
+            才出现的 `⋯` 会把 indicator 顶得左右横跳（SidebarEntityRow 的约定）。 */}
+        <span className="flex shrink-0 items-center gap-0">
+          <span className="hidden items-center group-hover:flex group-focus-within:flex has-[.row-menu-open]:flex">
+            <RowActionsMenu
+              actions={[
+                {
+                  key: "rename",
+                  icon: <Pencil className="h-3.5 w-3.5" />,
+                  label: t("doc.rename"),
+                  onSelect: () => onRename("doc", doc.doc_id, parentDirId, doc.name),
+                },
+                {
+                  key: "delete",
+                  icon: <Trash2 className="h-3.5 w-3.5" />,
+                  label: t("doc.delete"),
+                  danger: true,
+                  onSelect: () => onRequestDelete({ kind: "doc", doc, parentDirId }),
+                },
+              ]}
+            />
+          </span>
+          {openingThis && (
+            <Loader2 className="h-3.5 w-3.5 animate-spin text-[var(--color-accent)]" aria-hidden />
+          )}
         </span>
       </div>
     </div>
@@ -932,7 +1022,7 @@ function CreateRow({
   };
 
   return (
-    <div style={{ paddingLeft: depth * 14 + 20 }} className="py-0.5 pr-1">
+    <div style={rowIndent(depth)} className="py-0.5 pr-1">
       <input
         autoFocus
         value={value}
@@ -983,7 +1073,7 @@ function RenameRow({
   };
 
   return (
-    <div style={{ paddingLeft: depth * 14 + 20 }} className="py-0.5 pr-1">
+    <div style={rowIndent(depth)} className="py-0.5 pr-1">
       <input
         ref={inputRef}
         value={value}

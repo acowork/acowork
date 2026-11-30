@@ -169,6 +169,15 @@ export interface AgentToolInventory {
   agentId: string;
   builtin: InventoryBuiltinTool[];
   mcpServers: InventoryMcpServer[];
+  /**
+   * The per-server tool map exactly as `GET .../mcp-tools` returned it.
+   *
+   * The agent-layer switches PUT that whole map back verbatim (ADR-069: no
+   * server-side merge), so a flip has to be applied to THIS shape: the folded
+   * `agentEnabled` below cannot rebuild a row's own `enabled` for a server that
+   * is currently switched off (it folds the server switch into every row).
+   */
+  mcpTools: McpToolsServers;
 }
 
 /** Shape of `GET /api/agents/{id}/tools` (only the fields used here). */
@@ -236,7 +245,7 @@ export function buildToolInventory(
     },
   );
 
-  return { agentId, builtin, mcpServers };
+  return { agentId, builtin, mcpServers, mcpTools: mcpTools ?? {} };
 }
 
 // ── Policy application ────────────────────────────────────────────────
@@ -462,6 +471,92 @@ export async function saveSessionToolPolicy(
       policy ? toWirePolicy(policy) : null,
     ),
   );
+}
+
+// ── Agent-layer writes ────────────────────────────────────────────────
+//
+// The other layer, the other direction: the settings panel's switches and the
+// Chat surface's `+` menu change what the agent exposes, which is an
+// **unconditional** write (no deny list, no "never widen" rule — that
+// asymmetry only exists below the agent layer). Same endpoints the panel uses.
+
+/**
+ * The three agent-layer endpoints are whole-value replacements, so flipping one
+ * row means rebuilding the whole value from the rows the Runtime just reported.
+ * That shaping lives here, next to the writes, not in the component that shows
+ * the switch: a payload assembled at the call site is how a narrower one gets
+ * sent and silently deletes the rest.
+ */
+export function nextBuiltinNames(
+  builtin: InventoryBuiltinTool[],
+  name: string,
+  on: boolean,
+): string[] {
+  return builtin
+    .filter((row) => (row.name === name ? on : row.agentEnabled))
+    .map((row) => row.name);
+}
+
+/** `agent-mcp.json`: the full enabled server set, one row flipped. */
+export function nextServerNames(
+  servers: InventoryMcpServer[],
+  name: string,
+  on: boolean,
+): string[] {
+  return servers
+    .filter((row) => (row.name === name ? on : row.agentEnabled))
+    .map((row) => row.name);
+}
+
+/** `agent_mcp_tools.json`: the map verbatim, one row's `enabled` flipped.
+ *  It has to be the raw map — the folded `agentEnabled` above fuses the server
+ *  switch into every row, so it cannot rebuild a switched-off server's own
+ *  flags. */
+export function nextMcpTools(
+  mcpTools: McpToolsServers,
+  server: string,
+  tool: string,
+  on: boolean,
+): McpToolsServers {
+  return {
+    ...mcpTools,
+    [server]: (mcpTools[server] ?? []).map((row) =>
+      row.name === tool ? { ...row, enabled: on } : row,
+    ),
+  };
+}
+
+/** Replace the agent's enabled builtin-tool set (`agent-tools.json`). */
+export async function setAgentBuiltinTools(
+  agentId: string,
+  enabledNames: string[],
+): Promise<void> {
+  const resp = await fetch(
+    `${getGatewayUrl()}/api/agents/${agentId}/builtin-tools`,
+    {
+      method: "PUT",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ builtin_tools: enabledNames }),
+    },
+  );
+  if (!resp.ok) {
+    throw new Error(`PUT /agents/${agentId}/builtin-tools -> ${resp.status}`);
+  }
+}
+
+/** Replace the agent's per-tool MCP opt-in map (`agent_mcp_tools.json`). */
+export async function setAgentMcpTools(
+  agentId: string,
+  servers: McpToolsServers,
+): Promise<void> {
+  const resp = await fetch(`${getGatewayUrl()}/api/agents/${agentId}/mcp-tools`, {
+    method: "PUT",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ servers }),
+  });
+  if (!resp.ok) {
+    throw new Error(`PUT /agents/${agentId}/mcp-tools -> ${resp.status}`);
+  }
 }
 
 /** A policy that denies nothing is indistinguishable from inheriting. */

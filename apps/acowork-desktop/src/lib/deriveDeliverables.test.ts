@@ -120,6 +120,92 @@ describe("withDerivedDeliverables", () => {
     const row = out[out.length - 1];
     expect(row.deliverables?.files).toHaveLength(1);
   });
+
+  it("subtracts coordinates revoked at turn end and strips the revocation row", () => {
+    const revocation: ChatMessage = {
+      id: `rev-${seq++}`,
+      type: "system",
+      content: "",
+      timestamp: seq * 10,
+      metadata: {
+        type: "artifact_revocations",
+        revoked: [{ workspace_id: "ws", rel_path: "shot.png" }],
+      },
+    };
+    const out = withDerivedDeliverables([
+      user(),
+      fileResult([png, md]),
+      revocation,
+      assistant(),
+    ]);
+    // Revocation row itself must not survive into the rendered turn.
+    expect(out.some((m) => m.metadata?.type === "artifact_revocations")).toBe(false);
+    const row = out[out.length - 1];
+    expect(row.metadata?.type).toBe(DELIVERABLES_META_TYPE);
+    expect(row.deliverables?.files).toEqual([
+      expect.objectContaining({ relPath: "report.md" }),
+    ]);
+  });
+
+  it("synthesizes no banner when every produced file was revoked", () => {
+    const revocation: ChatMessage = {
+      id: `rev-${seq++}`,
+      type: "system",
+      content: "",
+      timestamp: seq * 10,
+      metadata: {
+        type: "artifact_revocations",
+        revoked: [{ workspace_id: "ws", rel_path: "shot.png" }],
+      },
+    };
+    const msgs = [user(), fileResult([png]), revocation, assistant()];
+    const out = withDerivedDeliverables(msgs);
+    expect(out.some((m) => m.metadata?.type === DELIVERABLES_META_TYPE)).toBe(false);
+    expect(out.some((m) => m.metadata?.type === "artifact_revocations")).toBe(false);
+  });
+
+  it("subtracts revocations from a legacy deliverables row", () => {
+    const legacy = persistedRow([
+      { workspace_id: "ws", rel_path: "shot.png", mime: "image/png", bytes: 10 },
+      { workspace_id: "ws", rel_path: "report.md", mime: "text/markdown", bytes: 20 },
+    ]);
+    const revocation: ChatMessage = {
+      id: `rev-${seq++}`,
+      type: "system",
+      content: "",
+      timestamp: seq * 10,
+      metadata: {
+        type: "artifact_revocations",
+        revoked: [{ workspace_id: "ws", rel_path: "shot.png" }],
+      },
+    };
+    const out = withDerivedDeliverables([user(), legacy, revocation, assistant()]);
+    expect(out.some((m) => m.metadata?.type === "artifact_revocations")).toBe(false);
+    const row = out.find((m) => m.metadata?.type === DELIVERABLES_META_TYPE);
+    expect(row?.id).toBe(legacy.id);
+    expect(row?.deliverables?.files).toEqual([
+      expect.objectContaining({ relPath: "report.md" }),
+    ]);
+  });
+
+  it("removes a legacy row when every file was revoked", () => {
+    const legacy = persistedRow([
+      { workspace_id: "ws", rel_path: "shot.png", mime: "image/png", bytes: 10 },
+    ]);
+    const revocation: ChatMessage = {
+      id: `rev-${seq++}`,
+      type: "system",
+      content: "",
+      timestamp: seq * 10,
+      metadata: {
+        type: "artifact_revocations",
+        revoked: [{ workspace_id: "ws", rel_path: "shot.png" }],
+      },
+    };
+    const out = withDerivedDeliverables([user(), legacy, revocation, assistant()]);
+    expect(out.some((m) => m.metadata?.type === DELIVERABLES_META_TYPE)).toBe(false);
+    expect(out.some((m) => m.id === legacy.id)).toBe(false);
+  });
 });
 describe("DeliverablesMemo identity stability", () => {
   const png = { workspace_id: "w", rel_path: "a.png", mime: "image/png", bytes: 10, created: true };

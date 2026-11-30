@@ -26,7 +26,7 @@
  * a `ChatMessage`.
  */
 import type { ChatMessage } from "../../lib/types";
-import { DELIVERABLES_META_TYPE } from "../../lib/deliverableFiles";
+import { DELIVERABLES_META_TYPE, REVOCATIONS_META_TYPE } from "../../lib/deliverableFiles";
 
 /** `metadata.type` of an attachment entry (ADR-046 §2.5) — the backend
  *  `AttachmentMeta` serde tag. */
@@ -54,7 +54,12 @@ export const MESSAGE_REF_META_TYPES: ReadonlySet<string> = new Set(["context_ref
  * different questions, and this is the first row that answers them
  * differently.
  */
-export const STANDALONE_META_TYPES: ReadonlySet<string> = new Set([DELIVERABLES_META_TYPE]);
+export const STANDALONE_META_TYPES: ReadonlySet<string> = new Set([
+  DELIVERABLES_META_TYPE,
+  // Keep metadata so deriveDeliverables can subtract revoked coordinates;
+  // the row itself is consumed (not rendered) by that derivation.
+  REVOCATIONS_META_TYPE,
+]);
 
 /** Loader-side predicate: does this entry's metadata mark it as a turn part?
  *

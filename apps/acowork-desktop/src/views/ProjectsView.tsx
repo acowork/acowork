@@ -20,9 +20,8 @@ import { usePmProjectStore } from "../stores/pm/projectStore";
 import { projectScope, sameScope, usePmBoardStore } from "../stores/pm/boardStore";
 import { usePmTaskDetailStore } from "../stores/pm/taskDetailStore";
 import { usePmHealthStore } from "../stores/pm/healthStore";
-import { ProjectSidebar } from "./pm/ProjectSidebar";
+import { PmSidebar } from "./pm/PmSidebar";
 import { ProjectBoard } from "./pm/ProjectBoard";
-import { WorkflowSidebar } from "./pm/WorkflowSidebar";
 import { WorkflowView } from "./pm/WorkflowView";
 import { TaskEditDialog } from "./pm/TaskEditDialog";
 import { ServiceOfflineBanner } from "./pm/ServiceOfflineBanner";
@@ -38,8 +37,7 @@ export function ProjectsView() {
     minWidth: 160,
     maxWidth: 400,
   });
-  const segment = usePmWorkflowStore((s) => s.segment);
-  const loadWorkflows = usePmWorkflowStore((s) => s.loadWorkflows);
+  const activePane = usePmWorkflowStore((s) => s.activePane);
   const projects = usePmProjectStore((s) => s.projects);
   const selected = usePmProjectStore((s) => s.selected);
   const loadingProjects = usePmProjectStore((s) => s.loading);
@@ -90,11 +88,6 @@ export function ProjectsView() {
     checkHealth();
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
-
-  // Workflow segment: load when first switched (or keep warm if already visited).
-  useEffect(() => {
-    if (segment === "workflows") void loadWorkflows();
-  }, [segment, loadWorkflows]);
 
   // 冷启动时 Gateway 会先接受 `/api/pm/*`、PM 进程还在重建索引，于是首屏
   // 的第一次加载合法地拿到 503。这个状态以前直接落到空状态（「你有 0 个
@@ -208,17 +201,12 @@ export function ProjectsView() {
     );
   }
 
-  // 左侧胶囊内嵌「项目 | 工作流」分段（搜索框与列表之间）；顶栏不再占一整行，
-  // 外壳始终是「左列表 + 右内容」，只换数据源。
-  const leftSidebar =
-    segment === "workflows" ? (
-      <WorkflowSidebar width={sidebar.width} />
-    ) : (
-      <ProjectSidebar width={sidebar.width} />
-    );
+  // 左侧胶囊内嵌「项目 / 工作流」两条 banner（同一滚动区，默认都展开）；
+  // 顶栏不占整行，外壳始终是「左列表 + 右内容」，只换右 pane 的数据源。
+  const leftSidebar = <PmSidebar width={sidebar.width} />;
 
   const rightPane =
-    segment === "workflows" ? (
+    activePane === "workflows" ? (
       <WorkflowView />
     ) : projects.length === 0 && !loadingProjects ? (
       // 空状态：还没有项目 → 鼓励创建。左侧 Sidebar 仍渲染，让 "+" 可见可点。

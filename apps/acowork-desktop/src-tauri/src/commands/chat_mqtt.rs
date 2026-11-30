@@ -1691,6 +1691,17 @@ fn session_message_to_flat(
             {
                 m.insert("metadata".into(), meta);
             }
+            // The record (block) this row belongs to, decided by the Runtime at
+            // append time. Forwarded so the live row joins the block the page
+            // already describes instead of starting a second chip beside it;
+            // `block_open` is forwarded even when `false` (absent = an older
+            // Runtime, which is the only case the frontend may guess at).
+            if let Some(ref block_id) = p.block_id {
+                m.insert("block_id".into(), serde_json::Value::String(block_id.clone()));
+            }
+            if let Some(open) = p.block_open {
+                m.insert("block_open".into(), serde_json::Value::Bool(open));
+            }
             Some(serde_json::Value::Object(m))
         }
         session_message::Event::ToolProgress(p) => {

@@ -40,7 +40,7 @@ vi.mock("../lib/profileStore", () => ({
   },
 }));
 
-import { useChatStore } from "./chatStore";
+import { useChatStore, handleMessageEvent } from "./chatStore";
 import { useAgentStore } from "./agentStore";
 
 const AGENT = "com.test.Agent";
@@ -92,6 +92,81 @@ describe("seedOptimisticTitle", () => {
 
     useChatStore.getState().seedOptimisticTitle(AGENT, SESSION, "随便一条新消息");
     expect(readTitle()).toBeNull();
+  });
+});
+
+describe("session_config write-through", () => {
+  /** The reported bug: the tab reads the overlay, the history dropdown reads
+   *  the row. With the push landing only in the overlay, the dropdown showed
+   *  "Untitled session" for a session the tab had already named. */
+  it("projects the pushed title onto the `sessions[]` row the list reads", () => {
+    useAgentStore.setState(
+      (s) => ({
+        agents: {
+          ...s.agents,
+          [AGENT]: {
+            meta: null,
+            profile: {},
+            sessions: [
+              {
+                session_id: SESSION,
+                created_at: "2026-11-30T08:02:57Z",
+                message_count: 0,
+                title: null,
+              },
+            ],
+            sessionTitle: null,
+            pagination: { currentPage: 1, totalPages: 1, totalCount: 1, pageSize: 20 },
+            isLoading: false,
+          },
+        },
+      }) as never,
+    );
+
+    handleMessageEvent(
+      { type: "session_config", session_id: SESSION, title: "已安装的app自动会dock到左侧导航栏" },
+      useChatStore.setState,
+      useChatStore.getState,
+      AGENT,
+    );
+
+    // Both readers now agree: overlay (tab) and row (dropdown/search).
+    expect(readTitle()).toBe("已安装的app自动会dock到左侧导航栏");
+    expect(
+      useAgentStore.getState().agents[AGENT]?.sessions[0]?.title,
+    ).toBe("已安装的app自动会dock到左侧导航栏");
+    expect(useAgentStore.getState().agents[AGENT]?.sessionTitle).toBe(
+      "已安装的app自动会dock到左侧导航栏",
+    );
+  });
+
+  it("leaves the row alone when the publish carries no title", () => {
+    useAgentStore.setState(
+      (s) => ({
+        agents: {
+          ...s.agents,
+          [AGENT]: {
+            meta: null,
+            profile: {},
+            sessions: [
+              { session_id: SESSION, created_at: "2026-11-30T08:02:57Z", message_count: 3, title: "已有标题" },
+            ],
+            sessionTitle: "已有标题",
+            pagination: { currentPage: 1, totalPages: 1, totalCount: 1, pageSize: 20 },
+            isLoading: false,
+          },
+        },
+      }) as never,
+    );
+
+    handleMessageEvent(
+      { type: "session_config", session_id: SESSION, title: "" },
+      useChatStore.setState,
+      useChatStore.getState,
+      AGENT,
+    );
+
+    expect(useAgentStore.getState().agents[AGENT]?.sessions[0]?.title).toBe("已有标题");
   });
 });
 

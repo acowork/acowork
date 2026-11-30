@@ -42,10 +42,9 @@ pub use acowork_core::chat_prompt::{
     SCENARIO_GROUP, default_chat_prompt, render_prompt, with_chat_prompt_tail,
 };
 
-/// Upper bound on the generated persona section of the *built-in* prompt. The
-/// built-in persona is one sentence; this cap only guards against a runaway
-/// manifest `description` dominating the cached prefix.
-pub const PERSONA_MAX_BYTES: usize = 4 * 1024;
+/// Upper bound on the generated persona section of the *built-in* prompt — see
+/// [`acowork_core::chat_prompt::PERSONA_MAX_BYTES`], which enforces it.
+pub use acowork_core::chat_prompt::PERSONA_MAX_BYTES;
 
 /// Retired in favour of the shared data model [`SelfIdentity`] — this alias
 /// keeps no second definition of "the agent's self-description" alive.
@@ -58,26 +57,16 @@ pub use crate::agent::self_identity::{SelfIdentity, SELF_SECTION_HEADING};
 
 /// The built-in persona section: a one-liner from the manifest metadata.
 ///
-/// Used only on the fallback path (no `chat.md` override). It tries to keep
-/// the sentence grammatical for every combination of optional fields — `role`
-/// and `description` are both optional in a manifest.
+/// Used only on the fallback path (no `chat.md` override), and a thin adapter:
+/// the sentence itself lives in [`acowork_core::chat_prompt::persona_sentence`]
+/// so the framework default that seeds `chat.md` renders the same bytes from a
+/// placeholder name.
 pub fn default_persona(source: &SelfIdentity) -> String {
-    let name = source.name();
-    let role = source.role();
-    let description = source.description();
-
-    let mut out = match role {
-        Some(role) => format!("You are {name}, {role}."),
-        None => format!("You are {name}."),
-    };
-    if !description.is_empty() {
-        out.push(' ');
-        out.push_str(description);
-        if !description.ends_with(['.', '!', '?']) {
-            out.push('.');
-        }
-    }
-    truncate_utf8(&out, PERSONA_MAX_BYTES).to_string()
+    acowork_core::chat_prompt::persona_sentence(
+        source.name(),
+        source.role(),
+        source.description(),
+    )
 }
 
 /// True when the surface is a group (`user_group`, `project_group`, or an

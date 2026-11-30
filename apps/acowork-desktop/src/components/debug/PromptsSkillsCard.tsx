@@ -34,7 +34,7 @@
 // first three cards and this one sits fourth-from-last — so the default is
 // injected via `defaultOpen` (`agentSetupCards.ts`) instead of hardcoded here.
 import { useCallback, useEffect, useState } from "react";
-import { FileText, Folder, FolderOpen, Loader2, RefreshCw } from "lucide-react";
+import { FileText, Folder, FolderOpen, Loader2, RefreshCw, RotateCcw } from "lucide-react";
 import { useTranslation } from "../../i18n/useTranslation";
 import { useAgentStore } from "../../stores/agentStore";
 import { useDebugStore } from "../../stores/debugStore";
@@ -44,6 +44,7 @@ import type { TreeEntry } from "../../stores/fileTree/types";
 import { getGatewayUrl } from "../../lib/config";
 import { cn } from "../../lib/utils";
 import { ListBox, ExpandableRow, ListRow, EmptyState } from "../common/list";
+import { ConfirmDialog } from "../common/ConfirmDialog";
 
 const PACKAGE_WORKSPACE = "__agent_package__";
 
@@ -53,6 +54,13 @@ const PACKAGE_WORKSPACE = "__agent_package__";
 // the same 14px-per-level + icon-column offset the Doc sidebar tree uses.
 const DEPTH_INDENT = ["pl-3", "pl-6", "pl-9"] as const;
 const FILE_INDENT_BUMP = "pl-7";
+
+/** Header icon-button fill, shared by the card's two trailing actions (`reset`
+ *  and `reload`) so the pair reads as one control group: same hit area, same
+ *  hover, same disabled state. Duplicating this string is how one of the two
+ *  drifts and the buttons stop lining up. */
+const ICON_BUTTON_CLASS =
+  "rounded p-1 text-text-tertiary transition-colors hover:bg-[var(--color-accent)]/10 hover:text-text-secondary disabled:opacity-50 disabled:hover:bg-transparent dark:hover:bg-[var(--color-accent)]/15 dark:disabled:hover:bg-transparent";
 
 /** Translator passed down explicitly: FileNode recurses, so it has to stay a
  *  module-level component (a closure defined inside PromptsSkillsCard would remount
@@ -197,6 +205,8 @@ export function PromptsSkillsCard({
   const [entries, setEntries] = useState<TreeEntry[]>([]);
   const [loading, setLoading] = useState(false);
   const [reloading, setReloading] = useState(false);
+  const [resetting, setResetting] = useState(false);
+  const [confirmReset, setConfirmReset] = useState(false);
   const [error, setError] = useState<string | null>(null);
   // Single-click selection target (Explorer file-tree grammar: click selects,
   // double click opens). Card-local: the workspace Explorer keeps its own in
@@ -259,7 +269,39 @@ export function PromptsSkillsCard({
     }
   }, [agentId, invalidateTree, refresh]);
 
+  // The mirror of `reload`: the framework's built-in bytes are written over the
+  // prompt files it owns (today `prompts/chat.md`), then pushed into the live
+  // agent. It is the only way a Runtime upgrade's improved default reaches an
+  // installed package — `chat.md` is seeded once and never overwritten, so the
+  // file otherwise keeps the kernel it was installed with.
+  //
+  // Confirm first: the bytes on disk are the operator's, and this deletes them.
+  const reset = useCallback(async () => {
+    if (!agentId) return;
+    setResetting(true);
+    setError(null);
+    try {
+      const response = await fetch(`${getGatewayUrl()}/api/agents/${agentId}/prompts/reset`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: "{}",
+      });
+      if (!response.ok) throw new Error(`${response.status} ${response.statusText}`);
+      invalidateTree(agentId);
+      await refresh();
+    } catch (cause) {
+      const detail = cause instanceof Error ? cause.message : String(cause);
+      setError(`${t("debugFiles.resetFailed")} (${detail})`);
+    } finally {
+      setResetting(false);
+      setConfirmReset(false);
+    }
+  }, [agentId, invalidateTree, refresh, t]);
+
+  const busy = reloading || resetting;
+
   return (
+    <>
     <ListBox dividers={false}>
       <ExpandableRow
         open={open}
@@ -268,19 +310,38 @@ export function PromptsSkillsCard({
         ariaLabel={t("debugFiles.title")}
         bodyClassName="rounded-b-md border-t border-border-divider bg-panel-inset"
         trailing={
-          <button
-            type="button"
-            disabled={!agentId || reloading}
-            onClick={(e) => {
-              e.stopPropagation();
-              void reload();
-            }}
-            aria-label={t("debugFiles.reload")}
-            title={t("debugFiles.reload")}
-            className="rounded p-1 text-text-tertiary transition-colors hover:bg-[var(--color-accent)]/10 hover:text-text-secondary disabled:opacity-50 disabled:hover:bg-transparent dark:hover:bg-[var(--color-accent)]/15 dark:disabled:hover:bg-transparent"
-          >
-            <RefreshCw className={`h-3.5 w-3.5 ${reloading ? "animate-spin" : ""}`} />
-          </button>
+          <>
+            {/* Two directions, two buttons: reset writes the framework default
+                onto disk, reload reads disk into the live agent. A single
+                "refresh" icon for both is what let the panel appear to do
+                nothing when the operator wanted the built-in prompt back. */}
+            <button
+              type="button"
+              disabled={!agentId || busy}
+              onClick={(e) => {
+                e.stopPropagation();
+                setConfirmReset(true);
+              }}
+              aria-label={t("debugFiles.reset")}
+              title={t("debugFiles.reset")}
+              className={ICON_BUTTON_CLASS}
+            >
+              <RotateCcw className={`h-3.5 w-3.5 ${resetting ? "animate-spin" : ""}`} />
+            </button>
+            <button
+              type="button"
+              disabled={!agentId || busy}
+              onClick={(e) => {
+                e.stopPropagation();
+                void reload();
+              }}
+              aria-label={t("debugFiles.reload")}
+              title={t("debugFiles.reload")}
+              className={ICON_BUTTON_CLASS}
+            >
+              <RefreshCw className={`h-3.5 w-3.5 ${reloading ? "animate-spin" : ""}`} />
+            </button>
+          </>
         }
       >
         <div className="max-h-60 overflow-y-auto py-1">
@@ -309,6 +370,16 @@ export function PromptsSkillsCard({
           )}
         </div>
       </ExpandableRow>
+      <ConfirmDialog
+        open={confirmReset}
+        title={t("debugFiles.resetTitle")}
+        message={t("debugFiles.resetMessage")}
+        confirmLabel={t("debugFiles.resetConfirm")}
+        destructive
+        onConfirm={() => void reset()}
+        onCancel={() => setConfirmReset(false)}
+      />
     </ListBox>
+    </>
   );
 }

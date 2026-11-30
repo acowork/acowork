@@ -1,6 +1,6 @@
 # ADR-119 Turn Deliverables Row: Files and Images a Turn Produced, Summarised as One Transcript Row
 
-- **Status**: Accepted (Runtime + Desktop implemented, verified on Windows; Decisions 4 and 7 amended 2026-11 — see those sections; **2026-11 mechanism rework: the turn-end system row is retired, produced facts ride on each tool_result, display policy moves to the frontend** — see the revision section below)
+- **Status**: Accepted (Runtime + Desktop implemented, verified on Windows; Decisions 4 and 7 amended 2026-11 — see those sections; **2026-11 mechanism rework: the turn-end system row is retired, produced facts ride on each tool_result, display policy moves to the frontend**; **2026-11 follow-up: survivorship + temp-name noise + UI 404 hide** — see the revision sections below)
 - **Date**: 2026-11-05
 - **Decider**: 大鱼
 - **Related**: ADR-046 (attachments as parts of the user turn), ADR-107 (message-ref parts), ADR-118 (desktop child-webview in-app browser), ADR-024 (merge metadata into the session index)
@@ -22,6 +22,17 @@ The turn-end `deliverables` system row is **retired**. This revision supersedes 
 **Compatibility**: `deliverables` rows already persisted in old sessions are still read by `parseDeliverableFiles`; new sessions no longer write the row.
 
 **The falsifiability criterion still holds**: the file-deliverable path (`turn_deliverables.rs` / `deliverableFiles.ts` / `ChatDeliverablesRow.tsx`) does not branch on tool names; doc recognition is isolated inside the `deliverableDocs.ts` adapter.
+
+## Revision (2026-11): a deliverable is what still exists at the turn boundary
+
+Write-time `produced` facts were putting write-then-delete intermediates (e.g. `.tmp-section-5-4.md`) into the banner, where a click 404'd. The deliverable semantics tighten to: **created this turn, and still openable at the turn boundary**.
+
+- **Temp-filename noise (node-side addressability filter).** `to_coordinates` / `map_one` additionally drops paths whose filename starts with `.tmp-` / `.tmp_`, whose extension is `.tmp` / `.temp` / `.swp` / `.bak`, or that end with `~`. Still no tool names; directory segments named `temp` are deliberately **not** blanket-excluded (too easy to kill a real project folder).
+- **Turn-end survivorship + `revoked` negative facts.** The Runtime accumulates stamped `(workspace_id, rel_path)` for the turn; before `end_round` in `close_turn_round` it `fs::metadata`-checks each coordinate and, for any missing path, writes a lightweight `system` row: `metadata.type = "artifact_revocations"`, `revoked: [{workspace_id, rel_path}]` (JSONL + `record_complete`). This is not a second deliverables list — only a negative lifecycle fact; display policy stays on the frontend.
+- **Frontend subtraction.** [artifactFacts.ts](../../../apps/acowork-desktop/src/lib/artifactFacts.ts) collects the turn's `revoked` set; [deriveDeliverables.ts](../../../apps/acowork-desktop/src/lib/deriveDeliverables.ts) drops those coordinates before created / dedupe / caps, and consumes the revocation row itself (no empty bubble). Mid-turn behaviour without that row matches the prior revision.
+- **UI fallback.** [ChatDeliverablesRow.tsx](../../../apps/acowork-desktop/src/components/chat/ChatDeliverablesRow.tsx) hides an entry on a confirmed missing blob (404) instead of degrading to a clickable chip; if every file is hidden and there are no docs, the whole row is omitted. Covers "deleted after the turn" history without rewriting the transcript.
+
+Shell/`rm` argument parsing is not used for revocation (fragile and tool-name-aware — would fail the falsifiability criterion). Files created only by `shell`/`cp` remain a known hole and are out of this change.
 
 ## Background
 
@@ -114,6 +125,7 @@ One route, one cache and one set of coordinates also impose a requirement on the
 | Files over 50 MB | dropped | the row has to stay usable on a remote node; previewing huge files is a different problem |
 | Intermediate images | recorded, then deduped / capped within the turn | the row's value is "what this turn produced", not "how many pictures it drew" |
 | Per-kind caps | 8 images, 8 other files | the full set is still on disk; the row only has to be scannable |
+| Directory segments named `temp`/`tmp` | not excluded | too easy to kill a real project folder; rely on temp **filename** rules + turn-end survivorship |
 
 ## Failure modes
 
@@ -124,6 +136,7 @@ One route, one cache and one set of coordinates also impose a requirement on the
 | Image part is not valid base64 | skip that part, log `warn`, the rest of the parts and the turn are unaffected |
 | Writing the artifact fails (disk full, permissions) | log `warn`, that file is not recorded, the turn ends normally |
 | Metadata read fails | treated as "file does not exist", not recorded, not an error |
+| Turn-end survivorship check / writing `artifact_revocations` fails | log `warn`, the turn still ends; the frontend can still hide entries on blob 404 |
 
 A deliverables row is never a reason for a turn to fail: every failure path costs a thumbnail, not the turn.
 
