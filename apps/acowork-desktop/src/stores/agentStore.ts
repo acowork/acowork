@@ -623,6 +623,17 @@ interface AgentStoreState {
    * creations (first open, closing the last exec tab) stay unbound.
    */
   createSession: (agentId: string, opts?: { bindToChat?: boolean }) => Promise<void>;
+  /**
+   * The `+` the user can press, in one place: a session bound to this agent's
+   * Chat conversation (ADR-099) and the flip to the exec surface, which is
+   * where the new session's tab lives.
+   *
+   * Called by all three surfaces that offer the gesture (session tab bar,
+   * exec composer, Chat composer). It exists because they had drifted: two
+   * guarded the flip on a resolved Chat conversation and one did not, so the
+   * same "+" landed on different surfaces depending on which one was clicked.
+   */
+  createChatBoundSession: (agentId: string) => void;
   deleteSession: (agentId: string, sessionId: string) => Promise<void>;
   /**
    * Clear every conversation of this agent the caller owns: the Runtime
@@ -1689,6 +1700,17 @@ export const useAgentStore = create<AgentStoreState>((set, get) => ({
       }
       log.error("[AgentStore] Failed to create session:", e);
     }
+  },
+
+  createChatBoundSession: (agentId: string) => {
+    // Not awaited: the surface flip must not wait on the POST (and a failed
+    // POST is already logged + access-marked inside `createSession`).
+    void get().createSession(agentId, { bindToChat: true });
+    // No resolved Chat conversation → nothing to flip to, and `setMode` would
+    // write a placeholder for a surface that does not exist.
+    const chatSessionId =
+      useChatSessionStore.getState().byAgent[agentId]?.chatSessionId;
+    if (chatSessionId) useChatSessionStore.getState().setMode(agentId, "exec");
   },
 
   closeSession: async (agentId: string, sessionId: string) => {

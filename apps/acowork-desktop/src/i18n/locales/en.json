@@ -393,6 +393,7 @@
     "plusMcp": "MCP servers",
     "plusBuiltinTools": "Builtin tools",
     "plusAttachments": "Attachments",
+    "plusNewSession": "New session",
     "followAgentDefault": "Follow Bot defaults",
     "plusLoading": "Loading...",
     "plusLoadFailed": "Could not load the tool list",

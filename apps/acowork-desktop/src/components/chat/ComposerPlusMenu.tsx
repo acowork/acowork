@@ -5,6 +5,7 @@ import {
   Plug,
   Wrench,
   Paperclip,
+  MessageSquarePlus,
   ChevronLeft,
   ChevronRight,
   RotateCcw,
@@ -23,9 +24,17 @@ import {
   deriveBuiltinState,
   deriveMcpServerState,
   deriveMcpToolState,
+  emptyToolPolicy,
+  nextBuiltinNames,
+  nextMcpTools,
+  nextServerNames,
+  setAgentBuiltinTools,
+  setAgentMcpTools,
   type AgentToolInventory,
   type SessionToolPolicy,
 } from "../../lib/toolInventory";
+import { emitAgentConfigRefresh } from "../../lib/refresh";
+import { useMcpStore } from "../../stores/mcpStore";
 import { useTranslation } from "../../i18n/useTranslation";
 import { SkillMenuList } from "../skills/SkillMenuList";
 
@@ -60,7 +69,20 @@ import { SkillMenuList } from "../skills/SkillMenuList";
  *
  * Every write goes through `useToolPolicyStore`, which persists only the
  * changed group and leaves a never-touched session at `null` (inheriting).
+ *
+ * # `scope="agent"` (a Chat surface, `AgentChatView`)
+ *
+ * A Chat session has no tool layer of its own, so the same menu there writes the
+ * **agent** layer instead — the switches are the right panel's own switches, and
+ * flipping one changes every session of that agent. Two consequences: skills
+ * drop out (`showSkills={false}`; a skill is picked per message, not configured)
+ * and there is no reset, because nothing sits above the agent layer to return to.
  */
+/** The agent-scope rows derive their state against an empty session policy —
+ *  that layer does not exist on a Chat surface, so a row's effective value IS
+ *  the agent's own. One frozen object, so the `counts` memo stays stable. */
+const EMPTY_POLICY_AGENT_SCOPE: SessionToolPolicy = emptyToolPolicy();
+
 type PlusView =
   | { kind: "root" }
   | { kind: "skills" }
@@ -119,10 +141,12 @@ function PlusGlyph() {
 export function ComposerPlusMenu({
   readOnly,
   onPickAttachments,
+  onCreateSession,
   disabled,
   agentId,
   sessionId,
   showSkills = true,
+  scope = "session",
   placement = "top",
   buttonClassName,
   openClassName,
@@ -134,6 +158,11 @@ export function ComposerPlusMenu({
   readOnly?: boolean;
   /** Open the OS file picker (the handler the removed paperclip used). */
   onPickAttachments: () => void;
+  /** Create a new execution session (the tab bar's `+` action). Opt-in:
+   *  a surface that owns a *specific* run (the block's reply drawer) must not
+   *  offer it — creating a session there would be a write nobody asked for.
+   *  When omitted the row is not rendered at all. */
+  onCreateSession?: () => void;
   /** No session / agent yet. */
   disabled?: boolean;
   /** Target agent (ADR-073 instance id). Absent = the surface's selected
@@ -144,8 +173,23 @@ export function ComposerPlusMenu({
   sessionId?: string | null;
   /** The Skills row rides the exec composer's pending-send state (`activeSkill`
    *  is that input's, not the session's), so a surface without that input —
-   *  the block's reply drawer — hides it instead of writing state nothing reads. */
+   *  the block's reply drawer — hides it instead of writing state nothing reads.
+   *  `scope="agent"` hides it unconditionally: skills have no agent-level
+   *  setting, so there is nothing that row could write. */
   showSkills?: boolean;
+  /** Which layer the switches edit.
+   *
+   *  `"session"` (default) is the exec composer: the rows are the session's
+   *  narrowing over the agent layer (deny lists, `toolPolicyStore`), and a row
+   *  the agent disabled is a locked, disabled switch.
+   *
+   *  `"agent"` is a Chat surface: there is no session tool layer there, so the
+   *  rows ARE the agent layer — the same unconditional writes the right-panel
+   *  settings cards make (`agent-tools.json` / `agent-mcp.json` /
+   *  `agent_mcp_tools.json`). Every switch is operable, no "follow the agent
+   *  default" reset exists (there is nothing above to reset to), and the Skills
+   *  row is off regardless of `showSkills` — skills have no agent-level setting. */
+  scope?: "session" | "agent";
   /** Which side the panel opens on. The composer strip opens upward ("top");
    *  the block's action row sits above its transcript, so it opens downward. */
   placement?: "top" | "bottom";
@@ -206,7 +250,45 @@ export function ComposerPlusMenu({
   const policyEntry = useToolPolicyStore((s) =>
     selectPolicyEntry(s, targetAgentId, targetSessionId),
   );
-  const policy: SessionToolPolicy = policyEntry.policy;
+  const agentScope = scope === "agent";
+  const policy: SessionToolPolicy = agentScope
+    ? EMPTY_POLICY_AGENT_SCOPE
+    : policyEntry.policy;
+  // Agent-scope write feedback (there is no policy entry to carry it).
+  const [agentSaving, setAgentSaving] = useState(false);
+  const [agentError, setAgentError] = useState<string | null>(null);
+
+  /** One agent-layer write: persist, then re-read the inventory so the menu and
+   *  the right panel show what the Runtime now holds. The panel reloads itself
+   *  off `acowork:refresh-agent-config` — the only way it learns about a write
+   *  made from here.
+   *
+   *  The MCP server switch calls `setActiveServers` with the list derived from
+   *  THIS menu's inventory, not `mcpStore.toggleServer`: that action's base is
+   *  `activeServers[agentId]`, a slice only the right panel ever loads, so from
+   *  this surface it reads `[]` and would PUT a one-element list — switching
+   *  every other server off. The price is that the panel's per-server reconcile
+   *  spinner (`perServerLoading`, set by `toggleServer`) does not start; the
+   *  write and the ADR-090 ensure-watch inside `setActiveServers` still do. */
+  const writeAgentLayer = useCallback(
+    async (write: (id: string) => Promise<void>) => {
+      if (!targetAgentId) return;
+      setAgentSaving(true);
+      setAgentError(null);
+      try {
+        await write(targetAgentId);
+        emitAgentConfigRefresh(targetAgentId);
+      } catch (e) {
+        setAgentError(e instanceof Error ? e.message : String(e));
+      } finally {
+        // Re-read either way: on success this shows what the Runtime now holds,
+        // on failure it snaps the switch back to the value that is still true.
+        await loadInventory(targetAgentId, { force: true });
+        setAgentSaving(false);
+      }
+    },
+    [targetAgentId, loadInventory],
+  );
 
   // Both layers are re-read on every open; flipping between levels costs no
   // further reads because the store caches them for the duration of the visit.
@@ -219,14 +301,22 @@ export function ComposerPlusMenu({
   // previous copy visible while the refresh is in flight, so this costs no
   // flicker.
   useEffect(() => {
-    if (!open || !targetAgentId || !targetSessionId) return;
+    if (!open || !targetAgentId) return;
     void loadInventory(targetAgentId, { force: true });
-    void loadPolicy(targetAgentId, targetSessionId, { force: true });
-  }, [open, targetAgentId, targetSessionId, loadInventory, loadPolicy]);
+    // No session layer on a Chat surface: there is no policy to read, and
+    // reading one for the Chat session id would be a request about nothing.
+    if (!agentScope && targetSessionId) {
+      void loadPolicy(targetAgentId, targetSessionId, { force: true });
+    }
+  }, [open, targetAgentId, targetSessionId, agentScope, loadInventory, loadPolicy]);
 
-  // Closing resets the depth, so reopening always starts at level 1.
+  // Closing resets the depth, so reopening always starts at level 1 — and drops
+  // the last write's error, which is about a row the user has stopped looking at.
   useEffect(() => {
-    if (!open) setView({ kind: "root" });
+    if (!open) {
+      setView({ kind: "root" });
+      setAgentError(null);
+    }
   }, [open]);
 
   // ── Portal-mode placement ─────────────────────────────────────────
@@ -319,8 +409,10 @@ export function ComposerPlusMenu({
   // the read that establishes the current value has landed — writing an empty
   // base would erase the denies set by another surface. `policyReady` is the
   // same condition the store enforces; the UI just refuses to lie about it.
-  const policyReady = policyEntry.loaded;
-  const rowBusy = policyEntry.saving || !policyReady;
+  const policyReady = agentScope || policyEntry.loaded;
+  const rowBusy = agentScope
+    ? agentSaving || inventory === undefined
+    : policyEntry.saving || !policyReady;
 
   const counts = useMemo(() => {
     const builtinOn = inventory
@@ -404,7 +496,10 @@ export function ComposerPlusMenu({
         >
           {view.kind === "root" ? (
             <div className="py-1">
-              {showSkills && (
+              {/* Emphatically not `showSkills` alone: the agent scope has no
+                  skill setting to write, so a caller that forgets to pass
+                  `showSkills={false}` must not get a row that writes nothing. */}
+              {showSkills && !agentScope && (
                 <RootRow
                   icon={<Sparkles className="h-3.5 w-3.5" />}
                   label={t("chatPanel.plusSkills")}
@@ -435,6 +530,16 @@ export function ComposerPlusMenu({
                   onPickAttachments();
                 }}
               />
+              {onCreateSession && (
+                <RootRow
+                  icon={<MessageSquarePlus className="h-3.5 w-3.5" />}
+                  label={t("chatPanel.plusNewSession")}
+                  onClick={() => {
+                    setOpen(false);
+                    onCreateSession();
+                  }}
+                />
+              )}
             </div>
           ) : (
             <>
@@ -450,7 +555,11 @@ export function ComposerPlusMenu({
                 }
                 onBack={() => setView({ kind: "root" })}
                 onReset={
-                  view.kind === "builtin"
+                  // Nothing sits above the agent layer: there is no "follow the
+                  // agent default" to go back to there.
+                  agentScope
+                    ? undefined
+                    : view.kind === "builtin"
                     ? () => targetAgentId && targetSessionId &&
                         void resetGroup(targetAgentId, targetSessionId, "builtin")
                     : view.kind === "mcp"
@@ -521,25 +630,35 @@ export function ComposerPlusMenu({
                             label={tool.name}
                             state={st}
                             saving={rowBusy}
+                            agentLayer={agentScope}
                             onChange={(on) =>
-                              targetAgentId &&
-                              targetSessionId &&
-                              void toggleBuiltin(
-                                targetAgentId,
-                                targetSessionId,
-                                tool.name,
-                                on,
-                              )
+                              agentScope
+                                ? void writeAgentLayer((id) =>
+                                    setAgentBuiltinTools(
+                                      id,
+                                      nextBuiltinNames(inventory.builtin, tool.name, on),
+                                    ),
+                                  )
+                                : targetAgentId &&
+                                  targetSessionId &&
+                                  void toggleBuiltin(
+                                    targetAgentId,
+                                    targetSessionId,
+                                    tool.name,
+                                    on,
+                                  )
                             }
                           />
                         );
                       })
                     )}
-                    <ResetNote
-                      agentDisabledCount={
-                        inventory.builtin.filter((x) => !x.agentEnabled).length
-                      }
-                    />
+                    {!agentScope && (
+                      <ResetNote
+                        agentDisabledCount={
+                          inventory.builtin.filter((x) => !x.agentEnabled).length
+                        }
+                      />
+                    )}
                   </>
                 )}
 
@@ -563,6 +682,9 @@ export function ComposerPlusMenu({
                             }
                             state={st}
                             saving={rowBusy}
+                            // At the agent layer nothing sits above to lock a
+                            // switch — the row IS the switch.
+                            agentLayer={agentScope}
                             // A server switched off by the agent has no tool
                             // list to drill into — the chevron would open an
                             // empty box.
@@ -576,14 +698,27 @@ export function ComposerPlusMenu({
                                 : undefined
                             }
                             onChange={(on) =>
-                              targetAgentId &&
-                              targetSessionId &&
-                              void toggleMcpServer(
-                                targetAgentId,
-                                targetSessionId,
-                                server.name,
-                                on,
-                              )
+                              agentScope
+                                ? void writeAgentLayer((id) =>
+                                    useMcpStore
+                                      .getState()
+                                      .setActiveServers(
+                                        id,
+                                        nextServerNames(
+                                          inventory.mcpServers,
+                                          server.name,
+                                          on,
+                                        ),
+                                      ),
+                                  )
+                                : targetAgentId &&
+                                  targetSessionId &&
+                                  void toggleMcpServer(
+                                    targetAgentId,
+                                    targetSessionId,
+                                    server.name,
+                                    on,
+                                  )
                             }
                           />
                         );
@@ -603,16 +738,29 @@ export function ComposerPlusMenu({
                           sub={tool.description ?? undefined}
                           state={st}
                           saving={rowBusy}
+                          agentLayer={agentScope}
                           onChange={(on) =>
-                            targetAgentId &&
-                            targetSessionId &&
-                            void toggleMcpTool(
-                              targetAgentId,
-                              targetSessionId,
-                              tool.server,
-                              tool.tool,
-                              on,
-                            )
+                            agentScope
+                              ? void writeAgentLayer((id) =>
+                                  setAgentMcpTools(
+                                    id,
+                                    nextMcpTools(
+                                      inventory?.mcpTools ?? {},
+                                      tool.server,
+                                      tool.tool,
+                                      on,
+                                    ),
+                                  ),
+                                )
+                              : targetAgentId &&
+                                targetSessionId &&
+                                void toggleMcpTool(
+                                  targetAgentId,
+                                  targetSessionId,
+                                  tool.server,
+                                  tool.tool,
+                                  on,
+                                )
                           }
                         />
                       );
@@ -621,8 +769,11 @@ export function ComposerPlusMenu({
                 )}
               </OverlayScrollbar>
 
-              {policyEntry.error && (
-                <HintLine text={policyEntry.error} tone="error" />
+              {(agentScope ? agentError : policyEntry.error) && (
+                <HintLine
+                  text={(agentScope ? agentError : policyEntry.error) as string}
+                  tone="error"
+                />
               )}
             </>
           )}
@@ -738,6 +889,7 @@ function SwitchRow({
   saving,
   onChange,
   drill,
+  agentLayer,
 }: {
   label: string;
   sub?: string;
@@ -745,9 +897,13 @@ function SwitchRow({
   saving?: boolean;
   onChange: (on: boolean) => void;
   drill?: () => void;
+  /** This row IS the agent layer (a Chat surface's `+` menu, `scope="agent"`):
+   *  `agentEnabled` is its own current value, not a ceiling someone above set,
+   *  so the switch stays operable when it reads off. */
+  agentLayer?: boolean;
 }) {
   const { t } = useTranslation();
-  const lockedByAgent = !state.agentEnabled;
+  const lockedByAgent = !state.agentEnabled && !agentLayer;
   const drillable = !!drill;
   return (
     <div

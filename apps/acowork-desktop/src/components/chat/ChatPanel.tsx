@@ -1145,6 +1145,13 @@ export function ChatPanel({ embedded = false }: { embedded?: boolean }) {
     continueExecution(selectedAgentId);
   }, [selectedAgentId, currentSessionId, continueExecution, scrollController]);
 
+  // Create a new execution session — the same action as the session tab
+  // bar's `+`: one store action for the bind + the surface flip.
+  const handleCreateSession = useCallback(() => {
+    if (!selectedAgentId) return;
+    useAgentStore.getState().createChatBoundSession(selectedAgentId);
+  }, [selectedAgentId]);
+
   // File upload handler: opens the dialog and dispatches to the shared
   // upload pipeline. The pipeline handles both documents and images and
   // emits a single `pendingAttachedItems` entry.
@@ -2523,6 +2530,7 @@ export function ChatPanel({ embedded = false }: { embedded?: boolean }) {
                 readOnly={readOnlySession}
                 disabled={!selectedAgentId || !currentSessionId}
                 onPickAttachments={() => void handleFileUpload()}
+                onCreateSession={handleCreateSession}
                 buttonClassName={cn(toolbarIconButton, composerPlusButton)}
               />
               <div className={cn(OVERLAY_SCROLL_HOST_CLASS, "min-w-0 flex-1")}>

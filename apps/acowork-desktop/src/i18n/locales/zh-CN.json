@@ -488,6 +488,7 @@
     "plusMcp": "MCP 服务",
     "plusBuiltinTools": "内置工具",
     "plusAttachments": "附件",
+    "plusNewSession": "新建会话",
     "followAgentDefault": "跟随 Bot 默认",
     "plusLoading": "加载中...",
     "plusLoadFailed": "工具列表加载失败",

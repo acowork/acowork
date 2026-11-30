@@ -405,7 +405,8 @@ export function SessionTabBar({ agentId, chatTab, onOpenChatHistory }: SessionTa
   const openSessionIds = agent?.openSessionIds ?? [];
   const activeSessionId = agent?.activeSessionId;
   const sessions = useAgentStore((s) => s.agents[agentId]?.sessions ?? EMPTY_ARRAY);
-  const { createSession, closeSession, renameSession } = useAgentStore();
+  const { createSession, createChatBoundSession, closeSession, renameSession } =
+    useAgentStore();
   // ADR-076: renaming a session shared with us is owner-only; the tab
   // itself still opens for reading.
   const readOnlyIds = useReadOnlySessionIds(agentId);
@@ -561,8 +562,7 @@ export function SessionTabBar({ agentId, chatTab, onOpenChatHistory }: SessionTa
   // the chat. Binding is mode-agnostic on purpose — the pinned chat tab is
   // the agent's conversation whether or not it is on screen.
   const handleNew = () => {
-    createSession(agentId, { bindToChat: true });
-    showExecSurface();
+    createChatBoundSession(agentId);
   };
 
   // ── Inline rename ──────────────────────────────────────────────────────
@@ -643,8 +643,7 @@ export function SessionTabBar({ agentId, chatTab, onOpenChatHistory }: SessionTa
   };
 
   const handleContextOpenNewSession = () => {
-    createSession(agentId, { bindToChat: true });
-    showExecSurface();
+    createChatBoundSession(agentId);
   };
 
   // Memoised menu items. Built only when the right-clicked session or

@@ -120,3 +120,28 @@ describe("agentStore.createSession chat binding", () => {
     expect("chat_session_id" in sessionPost().body).toBe(false);
   });
 });
+
+describe("agentStore.createChatBoundSession (the `+` itself)", () => {
+  // The three surfaces that offer it (tab bar, exec composer, Chat composer)
+  // share one action precisely so they cannot drift on the flip.
+  it("binds the new session AND flips the surface to exec", async () => {
+    resolveChat(CHAT);
+    useAgentStore.getState().createChatBoundSession(AGENT);
+
+    // The POST is fired and not awaited (the flip must not wait on it), so
+    // the call only lands on the next microtask.
+    await vi.waitFor(() =>
+      expect(sessionPost().body.chat_session_id).toBe(CHAT),
+    );
+    expect(useChatSessionStore.getState().byAgent[AGENT]?.mode).toBe("exec");
+  });
+
+  it("does not flip the surface without a resolved Chat session", () => {
+    resolveChat(null);
+    useAgentStore.getState().createChatBoundSession(AGENT);
+
+    // No Chat conversation → the flip has nowhere to land, and the placeholder
+    // `setMode` would write must not be invented here.
+    expect(useChatSessionStore.getState().byAgent[AGENT]?.mode).toBe("chat");
+  });
+});

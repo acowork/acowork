@@ -1077,6 +1077,20 @@ describe("AgentChatView `@` composer gesture", () => {
     expect(typed.closest('[data-toolbar-cluster="right"]')).toBeNull();
   });
 
+  it("the composer's left control is the `+` menu, and it has no Skills entry", () => {
+    // One menu, two surfaces: the Chat composer shows the exec composer's
+    // `+`, but every switch in it edits the AGENT layer (there is no session
+    // tool policy on a Chat surface), and skills have no agent-level setting
+    // at all — so that row must not be offered.
+    render(<AgentChatView agentId={AGENT} sessionId={SESSION} />);
+    fireEvent.click(screen.getByLabelText("chatPanel.plusMenu"));
+    expect(screen.queryByText("chatPanel.plusSkills")).toBeNull();
+    expect(screen.getByText("chatPanel.plusBuiltinTools")).toBeTruthy();
+    expect(screen.getByText("chatPanel.plusMcp")).toBeTruthy();
+    expect(screen.getByText("chatPanel.plusAttachments")).toBeTruthy();
+    expect(screen.getByText("chatPanel.plusNewSession")).toBeTruthy();
+  });
+
   it("the workspace-ref banner a turn carried opens its file (D12 Rev. 2026-11)", () => {
     // The reported defect: in the execution session the banner hanging off a
     // message opened the file, in the Chat session it only painted. Same chip

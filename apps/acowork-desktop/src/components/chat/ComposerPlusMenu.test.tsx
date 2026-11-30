@@ -119,6 +119,29 @@ describe("ComposerPlusMenu", () => {
     expect(screen.getByText("chatPanel.plusAttachments")).toBeTruthy();
   });
 
+  it("offers the new-session row only when the caller supplies it", () => {
+    stubFetch();
+    renderMenu();
+    // No `onCreateSession` → the row is not rendered at all.
+    expect(screen.queryByText("chatPanel.plusNewSession")).toBeNull();
+  });
+
+  it("creates a session from the new-session row and closes", () => {
+    stubFetch();
+    const onCreateSession = vi.fn();
+    render(
+      <ComposerPlusMenu
+        readOnly={false}
+        onPickAttachments={vi.fn()}
+        onCreateSession={onCreateSession}
+      />,
+    );
+    fireEvent.click(screen.getByLabelText("chatPanel.plusMenu"));
+    fireEvent.click(screen.getByText("chatPanel.plusNewSession"));
+    expect(onCreateSession).toHaveBeenCalledTimes(1);
+    expect(screen.queryByText("chatPanel.plusSkills")).toBeNull();
+  });
+
   it("hands attachments off to the picker and closes", () => {
     stubFetch();
     const onPick = renderMenu();
@@ -179,6 +202,95 @@ describe("ComposerPlusMenu", () => {
     // whole-policy PUT computed from a value that never arrived.
     expect(switches.every((s) => (s as HTMLInputElement).disabled)).toBe(true);
     expect(screen.getByText("chatPanel.plusLoading")).toBeTruthy();
+  });
+
+  it("writes the AGENT layer when the surface asks for it", async () => {
+    // A Chat surface has no session tool layer: its `+` menu is the settings
+    // panel's own switches. The write must therefore land on the agent
+    // endpoints, and a row the agent disabled must still be operable (it IS
+    // the agent switch, not a ceiling someone above set).
+    const agentPuts: { url: string; body: unknown }[] = [];
+    vi.stubGlobal(
+      "fetch",
+      vi.fn((url: string, init?: RequestInit) => {
+        const ok = (payload: unknown) =>
+          Promise.resolve({ ok: true, status: 200, json: () => Promise.resolve(payload) });
+        if (init?.method === "PUT") {
+          agentPuts.push({ url, body: JSON.parse(String(init.body)) });
+          return ok({});
+        }
+        if (url.endsWith("/agents/agent-1/tools")) return ok(TOOLS);
+        if (url.endsWith("/agents/agent-1/mcp-tools")) return ok(MCP_TOOLS);
+        return ok({});
+      }),
+    );
+    render(
+      <ComposerPlusMenu
+        scope="agent"
+        showSkills={false}
+        onPickAttachments={vi.fn()}
+      />,
+    );
+    fireEvent.click(screen.getByLabelText("chatPanel.plusMenu"));
+    // Skills have no agent-level setting, so the row is not offered here.
+    expect(screen.queryByText("chatPanel.plusSkills")).toBeNull();
+
+    fireEvent.click(screen.getByText("chatPanel.plusBuiltinTools"));
+    const switches = await screen.findAllByRole("switch");
+    expect(switches.every((s) => (s as HTMLInputElement).disabled)).toBe(false);
+
+    fireEvent.click(switches[0]); // read_file: on -> off
+    await waitFor(() => expect(agentPuts).toHaveLength(1));
+    expect(agentPuts[0].url).toMatch(/\/agents\/agent-1\/builtin-tools$/);
+    // The full enabled set, computed from the agent's own rows: `shell` is off
+    // already, `read_file` just went off, so nothing is left enabled.
+    expect(agentPuts[0].body).toEqual({ builtin_tools: [] });
+    // Not one session-policy write: that layer does not exist on this surface.
+    expect(agentPuts.some((p) => p.url.includes("/tool-policy"))).toBe(false);
+  });
+
+  it("writes the AGENT layer for MCP too — the FULL list and the whole map", async () => {
+    // Both MCP endpoints are whole-value replacements (ADR-069: no server-side
+    // merge), so a flip that is applied to a narrow payload silently deletes
+    // whatever it left out. This is the one assertion that stops that.
+    const agentPuts: { url: string; body: unknown }[] = [];
+    vi.stubGlobal(
+      "fetch",
+      vi.fn((url: string, init?: RequestInit) => {
+        const ok = (payload: unknown) =>
+          Promise.resolve({ ok: true, status: 200, json: () => Promise.resolve(payload) });
+        if (init?.method === "PUT") {
+          agentPuts.push({ url, body: JSON.parse(String(init.body)) });
+          return ok({});
+        }
+        if (url.endsWith("/agents/agent-1/tools")) return ok(TOOLS);
+        if (url.endsWith("/agents/agent-1/mcp-tools")) return ok(MCP_TOOLS);
+        return ok({});
+      }),
+    );
+    render(
+      // `showSkills` deliberately omitted: the agent scope drops the row on its
+      // own, so a caller cannot re-introduce one that writes nothing.
+      <ComposerPlusMenu scope="agent" onPickAttachments={vi.fn()} />,
+    );
+    fireEvent.click(screen.getByLabelText("chatPanel.plusMenu"));
+    expect(screen.queryByText("chatPanel.plusSkills")).toBeNull();
+
+    // Server level: switching the one server off still sends the whole set.
+    fireEvent.click(screen.getByText("chatPanel.plusMcp"));
+    fireEvent.click(await screen.findByRole("switch"));
+    await waitFor(() => expect(agentPuts).toHaveLength(1));
+    expect(agentPuts[0].url).toMatch(/\/agents\/agent-1\/mcp-servers$/);
+    expect(agentPuts[0].body).toEqual({ servers: [] });
+
+    // Tool level: the drill-down flips one row and PUTs the map verbatim.
+    fireEvent.click(screen.getByLabelText("chatPanel.plusShowTools"));
+    fireEvent.click(await screen.findByRole("switch"));
+    await waitFor(() => expect(agentPuts).toHaveLength(2));
+    expect(agentPuts[1].url).toMatch(/\/agents\/agent-1\/mcp-tools$/);
+    expect(agentPuts[1].body).toEqual({
+      servers: { playwright: [{ name: "navigate", enabled: false }] },
+    });
   });
 
   it("drills from a server into its tools", async () => {

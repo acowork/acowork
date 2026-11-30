@@ -391,6 +391,7 @@
     "plusMcp": "MCP サーバー",
     "plusBuiltinTools": "組み込みツール",
     "plusAttachments": "添付ファイル",
+    "plusNewSession": "新しいセッション",
     "followAgentDefault": "Bot の既定値に従う",
     "plusLoading": "読み込み中...",
     "plusLoadFailed": "ツール一覧を読み込めませんでした",
