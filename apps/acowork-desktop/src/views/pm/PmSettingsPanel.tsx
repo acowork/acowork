@@ -4,11 +4,11 @@
  * 布局镜像群聊的 `GroupMembersPanel`：capsule 外壳 + 左侧拖拽把手，
  * 宽度与 chat 右面板共享（AppLayout 的 rightWidth）。内容按功能分区
  * 卡片（`ListBox` + `ExpandableRow`，与 chat 右侧面板同一卡片语法），
- * 滚动条统一 `OverlayScrollbar`。全局设置仍走 SettingsPage nav 视图：
- * - 项目信息：常驻输入框（名字 / 备注，失焦自动保存）+ 项目图标选择器
- * - 成员管理：内嵌 `MemberManagerSection`（与群聊 dialog 同一份主体）
- * - 项目操作：删除项目（从 ProjectHeader 的 ⋮ 菜单迁入）
- * - 服务状态：pm 健康指示 + 重试（顶部 ServiceOfflineBanner 保留）
+ * 滚动条统一 `OverlayScrollbar`。全局设置仍走 SettingsPage nav 视图。
+ *
+ * `usePmWorkflowStore.segment` 决定面板面向：
+ * - `projects`：项目信息 / 显示设置 / 成员 / 删除 / 服务状态
+ * - `workflows`：工作流信息（含图标）/ 周期与状态 / 成员 / 删除 / 服务状态
  *
  * 离线（healthy === false）时禁用全部写操作，与视图其余部分一致。
  */
@@ -31,10 +31,19 @@ import {
 } from "../../lib/pm-board-settings";
 import { showToast } from "../../components/common/ToastProvider";
 import { usePmProjectStore } from "../../stores/pm/projectStore";
+import { usePmWorkflowStore } from "../../stores/pm/workflowStore";
 import { usePmHealthStore } from "../../stores/pm/healthStore";
 import { MemberManagerSection } from "./MemberManagerDialog";
-import { canGovernProject, useSelfAccount } from "./pmMembers";
-import type { PmProject } from "../../lib/pm-types";
+import { canGovernContainer, useSelfAccount } from "./pmMembers";
+import { isoToLocalDateTime, localDateTimeToIso } from "./useTaskForm";
+import { nowDateTimeField } from "../../components/common/calendarGrid";
+import type {
+  PmProject,
+  PmWorkflow,
+  PmWorkflowSchedule,
+  WorkflowPeriod,
+  WorkflowStatus,
+} from "../../lib/pm-types";
 
 interface PmSettingsPanelProps {
   width: number;
@@ -46,15 +55,23 @@ interface PmSettingsPanelProps {
   overlay?: boolean;
 }
 
+const WORKFLOW_PERIODS: WorkflowPeriod[] = ["once", "hourly", "daily", "weekly"];
+const WORKFLOW_STATUSES: WorkflowStatus[] = ["draft", "active", "paused"];
+
 export function PmSettingsPanel({ width, onResizeStart, onClose, overlay = false }: PmSettingsPanelProps) {
   const { t } = useTranslation();
+  const segment = usePmWorkflowStore((s) => s.segment);
   const project = usePmProjectStore((s) => s.selected);
-  // The backend gates every project mutation on owner-or-admin (PM's
+  const workflow = usePmWorkflowStore((s) => s.selected);
+  const self = useSelfAccount();
+
+  const isWorkflow = segment === "workflows";
+  const container = isWorkflow ? workflow : project;
+  // The backend gates every mutation on owner-or-admin (PM's
   // `require_governance`); mirror it so a plain member gets no affordance the
   // server would refuse. The roster half is gated inside `MemberManagerSection`
   // (shared with the group-chat dialog), so it is not repeated here.
-  const self = useSelfAccount();
-  const canGovern = canGovernProject(project, self);
+  const canGovern = canGovernContainer(container, self);
 
   return (
     <div
@@ -74,7 +91,9 @@ export function PmSettingsPanel({ width, onResizeStart, onClose, overlay = false
         {/* Header — 与 GroupMembersPanel 同一 line-box 高度契约，发丝线
             与中间内容列的头部横线对齐。 */}
         <div className="flex min-h-[var(--ui-list-header-h)] shrink-0 items-center justify-between border-b border-border-divider px-[var(--tab-px)] text-[length:var(--tab-font-size)] font-medium leading-[var(--tab-line-height)] text-text-tertiary">
-          <span>{t("pm.settingsPanel.title")}</span>
+          <span>
+            {isWorkflow ? t("pm.settingsPanel.workflowTitle") : t("pm.settingsPanel.title")}
+          </span>
           {/* The close affordance belongs to a pinned panel. In the hover
               drawer the dismissal contract is "move the pointer away", and a
               × that dismissed on click would immediately re-open under the
@@ -91,27 +110,50 @@ export function PmSettingsPanel({ width, onResizeStart, onClose, overlay = false
           )}
         </div>
 
-        {!project ? (
+        {!container ? (
           <div className="flex h-full flex-col items-center justify-center gap-2 p-6 text-center">
-            <p className="text-xs text-text-tertiary">{t("pm.settingsPanel.noProject")}</p>
+            <p className="text-xs text-text-tertiary">
+              {isWorkflow ? t("pm.settingsPanel.noWorkflow") : t("pm.settingsPanel.noProject")}
+            </p>
           </div>
         ) : (
           <OverlayScrollbar fill="flex" className="p-3">
             <div className="space-y-2">
-              <SettingsCard title={t("pm.settingsPanel.info")}>
-                <ProjectInfoSection project={project} canGovern={canGovern} />
-              </SettingsCard>
-              <SettingsCard title={t("pm.settingsPanel.display")}>
-                <DisplaySettingsSection project={project} canGovern={canGovern} />
-              </SettingsCard>
-              <SettingsCard title={t("pm.settingsPanel.members")}>
-                <MemberManagerSection project={project} />
-              </SettingsCard>
-              {canGovern && (
-                <SettingsCard title={t("pm.settingsPanel.actions")}>
-                  <ProjectActionsSection project={project} />
-                </SettingsCard>
-              )}
+              {isWorkflow && workflow ? (
+                <>
+                  <SettingsCard title={t("pm.settingsPanel.workflowInfo")}>
+                    <WorkflowInfoSection workflow={workflow} canGovern={canGovern} />
+                  </SettingsCard>
+                  <SettingsCard title={t("pm.settingsPanel.workflowSchedule")}>
+                    <WorkflowScheduleSection workflow={workflow} canGovern={canGovern} />
+                  </SettingsCard>
+                  <SettingsCard title={t("pm.settingsPanel.members")}>
+                    <MemberManagerSection kind="workflow" container={workflow} />
+                  </SettingsCard>
+                  {canGovern && (
+                    <SettingsCard title={t("pm.settingsPanel.workflowActions")}>
+                      <WorkflowActionsSection workflow={workflow} />
+                    </SettingsCard>
+                  )}
+                </>
+              ) : project ? (
+                <>
+                  <SettingsCard title={t("pm.settingsPanel.info")}>
+                    <ProjectInfoSection project={project} canGovern={canGovern} />
+                  </SettingsCard>
+                  <SettingsCard title={t("pm.settingsPanel.display")}>
+                    <DisplaySettingsSection project={project} canGovern={canGovern} />
+                  </SettingsCard>
+                  <SettingsCard title={t("pm.settingsPanel.members")}>
+                    <MemberManagerSection kind="project" container={project} />
+                  </SettingsCard>
+                  {canGovern && (
+                    <SettingsCard title={t("pm.settingsPanel.actions")}>
+                      <ProjectActionsSection project={project} />
+                    </SettingsCard>
+                  )}
+                </>
+              ) : null}
               <SettingsCard title={t("pm.settingsPanel.service")}>
                 <ServiceStatusSection />
               </SettingsCard>
@@ -252,6 +294,234 @@ function ProjectInfoSection({ project, canGovern }: { project: PmProject; canGov
   );
 }
 
+/** 工作流信息 — 名字 / 备注 / 图标（与项目信息同形，走 workflowStore）。 */
+function WorkflowInfoSection({
+  workflow,
+  canGovern,
+}: {
+  workflow: PmWorkflow;
+  canGovern: boolean;
+}) {
+  const { t } = useTranslation();
+  const updateWorkflowMeta = usePmWorkflowStore((s) => s.updateWorkflowMeta);
+  const healthy = usePmHealthStore((s) => s.healthy);
+  const blocked = healthy === false || !canGovern;
+
+  const [titleDraft, setTitleDraft] = useState(workflow.title);
+  const [descDraft, setDescDraft] = useState(workflow.description);
+  useEffect(() => {
+    setTitleDraft(workflow.title);
+    setDescDraft(workflow.description);
+  }, [workflow.id, workflow.title, workflow.description]);
+
+  const saveTitle = useCallback(async () => {
+    const trimmed = titleDraft.trim();
+    if (!trimmed || trimmed === workflow.title) {
+      setTitleDraft(workflow.title);
+      return;
+    }
+    const ok = await updateWorkflowMeta(workflow.id, { title: trimmed });
+    if (ok) showToast({ type: "success", message: t("pm.workflowUpdated") });
+    else setTitleDraft(workflow.title);
+  }, [titleDraft, workflow, updateWorkflowMeta, t]);
+
+  const saveDesc = useCallback(async () => {
+    if (descDraft === workflow.description) return;
+    const ok = await updateWorkflowMeta(workflow.id, { description: descDraft });
+    if (ok) showToast({ type: "success", message: t("pm.workflowUpdated") });
+    else setDescDraft(workflow.description);
+  }, [descDraft, workflow, updateWorkflowMeta, t]);
+
+  const currentIcon = parseProjectIcon(workflow.metadata);
+  const saveIcon = useCallback(
+    async (ref: ProjectIconRef | null) => {
+      const ok = await updateWorkflowMeta(workflow.id, {
+        metadata: withProjectIcon(workflow.metadata, ref),
+      });
+      if (ok) showToast({ type: "success", message: t("pm.workflowIconUpdated") });
+    },
+    [workflow, updateWorkflowMeta, t],
+  );
+
+  return (
+    <div className="space-y-2.5 text-xs">
+      <div className="flex items-center gap-4">
+        <ProjectIconPicker
+          mode="workflow"
+          workflow={workflow}
+          value={currentIcon}
+          disabled={blocked}
+          onChange={(ref) => void saveIcon(ref)}
+        />
+        <div className="min-w-0">
+          <p className="truncate text-sm font-medium text-text">{workflow.title}</p>
+          <p className="mt-0.5 truncate text-10 text-text-tertiary" title={workflow.id}>
+            ID: {workflow.id}
+          </p>
+        </div>
+      </div>
+
+      <div className="space-y-1">
+        <label className="block text-xs font-medium text-text-secondary">{t("pm.projectName")}</label>
+        <input
+          value={titleDraft}
+          disabled={blocked}
+          onChange={(e) => setTitleDraft(e.target.value)}
+          onBlur={saveTitle}
+          onKeyDown={(e) => {
+            if (e.key === "Enter") {
+              e.preventDefault();
+              (e.target as HTMLInputElement).blur();
+            }
+          }}
+          className="w-full rounded border border-input-border bg-input-bg px-2 py-1 text-sm font-semibold text-text outline-none focus:border-[var(--color-accent)] disabled:cursor-not-allowed disabled:opacity-50"
+          aria-label={t("pm.projectName")}
+        />
+      </div>
+
+      <div className="space-y-1">
+        <label className="block text-xs font-medium text-text-secondary">{t("pm.projectRemark")}</label>
+        <textarea
+          value={descDraft}
+          disabled={blocked}
+          onChange={(e) => setDescDraft(e.target.value)}
+          onBlur={saveDesc}
+          className="w-full resize-y rounded border border-input-border bg-input-bg px-2 py-1 text-xs text-text-tertiary outline-none focus:border-[var(--color-accent)] disabled:cursor-not-allowed disabled:opacity-50"
+          rows={3}
+          placeholder={t("pm.noDescription")}
+          aria-label={t("pm.projectRemark")}
+        />
+      </div>
+    </div>
+  );
+}
+
+/**
+ * 工作流周期 + 状态。保存走 `updateWorkflowMeta`；激活时服务端
+ * `ensure_next_run_at` 会补齐 `schedule.next_run_at`。
+ */
+function WorkflowScheduleSection({
+  workflow,
+  canGovern,
+}: {
+  workflow: PmWorkflow;
+  canGovern: boolean;
+}) {
+  const { t } = useTranslation();
+  const updateWorkflowMeta = usePmWorkflowStore((s) => s.updateWorkflowMeta);
+  const healthy = usePmHealthStore((s) => s.healthy);
+  const blocked = healthy === false || !canGovern;
+
+  const [period, setPeriod] = useState<WorkflowPeriod>(
+    workflow.schedule?.period ?? "daily",
+  );
+  const [startAt, setStartAt] = useState(
+    () => isoToLocalDateTime(workflow.schedule?.start_at) || nowDateTimeField(),
+  );
+  const [status, setStatus] = useState<WorkflowStatus>(workflow.status);
+  const [saving, setSaving] = useState(false);
+
+  useEffect(() => {
+    setPeriod(workflow.schedule?.period ?? "daily");
+    setStartAt(isoToLocalDateTime(workflow.schedule?.start_at) || nowDateTimeField());
+    setStatus(workflow.status);
+  }, [workflow.id, workflow.schedule?.period, workflow.schedule?.start_at, workflow.status]);
+
+  const handleSave = useCallback(async () => {
+    const startIso = startAt ? localDateTimeToIso(startAt) : "";
+    if (!startIso) {
+      showToast({ type: "error", message: t("pm.workflowScheduleStartRequired") });
+      return;
+    }
+    const schedule: PmWorkflowSchedule = {
+      period,
+      start_at: startIso,
+      next_run_at: workflow.schedule?.next_run_at ?? null,
+    };
+    setSaving(true);
+    const ok = await updateWorkflowMeta(workflow.id, { schedule, status });
+    setSaving(false);
+    if (ok) showToast({ type: "success", message: t("pm.workflowUpdated") });
+  }, [period, startAt, status, workflow, updateWorkflowMeta, t]);
+
+  return (
+    <div className="space-y-2.5 text-xs">
+      <div className="space-y-1">
+        <label
+          htmlFor="pm-workflow-status"
+          className="block text-xs font-medium text-text-secondary"
+        >
+          {t("pm.workflowStatusLabel")}
+        </label>
+        <Dropdown
+          id="pm-workflow-status"
+          value={status}
+          onChange={(v) => setStatus(v as WorkflowStatus)}
+          disabled={blocked || saving}
+          aria-label={t("pm.workflowStatusLabel")}
+          options={WORKFLOW_STATUSES.map((s) => ({
+            value: s,
+            label: t(`pm.workflowStatus_${s}`),
+          }))}
+        />
+      </div>
+
+      <div className="space-y-1">
+        <label
+          htmlFor="pm-workflow-period"
+          className="block text-xs font-medium text-text-secondary"
+        >
+          {t("pm.workflowPeriodLabel")}
+        </label>
+        <Dropdown
+          id="pm-workflow-period"
+          value={period}
+          onChange={(v) => setPeriod(v as WorkflowPeriod)}
+          disabled={blocked || saving}
+          aria-label={t("pm.workflowPeriodLabel")}
+          options={WORKFLOW_PERIODS.map((p) => ({
+            value: p,
+            label: t(`pm.workflowPeriod_${p}`),
+          }))}
+        />
+      </div>
+
+      <div className="space-y-1">
+        <label
+          htmlFor="pm-workflow-start-at"
+          className="block text-xs font-medium text-text-secondary"
+        >
+          {t("pm.workflowStartAt")}
+        </label>
+        <input
+          id="pm-workflow-start-at"
+          type="datetime-local"
+          value={startAt}
+          disabled={blocked || saving}
+          onChange={(e) => setStartAt(e.target.value)}
+          className="w-full rounded border border-input-border bg-input-bg px-2 py-1 text-xs text-text outline-none focus:border-[var(--color-accent)] disabled:cursor-not-allowed disabled:opacity-50"
+          aria-label={t("pm.workflowStartAt")}
+        />
+      </div>
+
+      {workflow.schedule?.next_run_at && (
+        <p className="text-10 text-text-tertiary">
+          {t("pm.workflowNextRun")}: {isoToLocalDateTime(workflow.schedule.next_run_at)}
+        </p>
+      )}
+
+      <button
+        type="button"
+        disabled={blocked || saving}
+        onClick={() => void handleSave()}
+        className="w-full rounded-md border border-border-divider px-3 py-1.5 text-xs font-medium text-text-secondary transition-colors hover:bg-[var(--color-accent)]/10 disabled:cursor-not-allowed disabled:opacity-40 dark:hover:bg-[var(--color-accent)]/15"
+      >
+        {t("pm.workflowScheduleSave")}
+      </button>
+    </div>
+  );
+}
+
 /**
  * 显示设置 — 看板每列的单页任务数。
  *
@@ -350,6 +620,44 @@ function ProjectActionsSection({ project }: { project: PmProject }) {
         open={confirmDelete}
         title={t("pm.deleteProjectTitle")}
         message={t("pm.deleteProjectCascadeDesc", { name: project.title })}
+        confirmLabel={t("common.delete")}
+        destructive
+        onConfirm={handleDelete}
+        onCancel={() => setConfirmDelete(false)}
+      />
+    </>
+  );
+}
+
+/** 工作流操作 — 删除工作流。 */
+function WorkflowActionsSection({ workflow }: { workflow: PmWorkflow }) {
+  const { t } = useTranslation();
+  const deleteWorkflow = usePmWorkflowStore((s) => s.deleteWorkflow);
+  const healthy = usePmHealthStore((s) => s.healthy);
+  const offline = healthy === false;
+  const [confirmDelete, setConfirmDelete] = useState(false);
+
+  const handleDelete = useCallback(async () => {
+    setConfirmDelete(false);
+    const ok = await deleteWorkflow(workflow.id);
+    if (ok) showToast({ type: "success", message: t("pm.workflowDeleted") });
+  }, [workflow.id, deleteWorkflow, t]);
+
+  return (
+    <>
+      <button
+        type="button"
+        disabled={offline}
+        onClick={() => setConfirmDelete(true)}
+        className="w-full rounded-md border border-danger-border/70 px-3 py-1.5 text-xs font-medium text-danger-text transition-colors hover:bg-danger-surface disabled:cursor-not-allowed disabled:opacity-40"
+      >
+        {t("pm.deleteWorkflow")}
+      </button>
+
+      <ConfirmDialog
+        open={confirmDelete}
+        title={t("pm.deleteWorkflowTitle")}
+        message={t("pm.deleteWorkflowDesc", { name: workflow.title })}
         confirmLabel={t("common.delete")}
         destructive
         onConfirm={handleDelete}

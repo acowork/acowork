@@ -6,7 +6,30 @@
 ```bash
 # Windows
 start docs/prototypes/pm-list-view.html
+start docs/prototypes/pm-workflow.html
 start docs/prototypes/mobile-im-v1.html
+```
+
+---
+
+## 0. PM 工作流（ComfyUI 式画布）— `pm-workflow.html`
+
+产品设计见 [`docs/prd/zh/prd-pm-workflow.md`](../prd/zh/prd-pm-workflow.md)。
+
+在现有「项目」导航内，用左侧 **项目 | 工作流** 分段切换；工作流主区是流程图画布（编辑 / 运行），不是看板。**节点库支持业务自定义**（「+ 新建」创建/编辑/删除模板），再拖入画布；节点 = 任务；任务抽屉复用项目任务编辑；可配人类/自动审批；桩点连线（一对多）与周期设置。
+
+| 原型区域 | 意图落点（尚未实现） |
+| --- | --- |
+| 列表分段 项目 / 工作流 | `ProjectSidebar` 扩展或并列 `WorkflowSidebar` |
+| 节点库 CRUD（业务模板） | **PM 级共享** `node_templates`（跨工作流）+ 画布实例节点 |
+| 工作流创建弹窗 / 设置面板 | 对齐 `ProjectCreateDialog` + `PmSettingsPanel`：`ProjectIconPicker`（铅笔角标上传）+ `MemberManagerSection`（头像/名称/ID/移除） |
+| 编辑 / 运行顶栏 | 工作流主壳（新视图） |
+| 画布节点 + 贝塞尔边 | 新 canvas 组件（类 ComfyUI） |
+| 节点任务对话框 | 复用 `TaskEditDialog`（基本信息 / 关联任务 / 文件上传 / 提交记录）；关联任务改为画布上下游只读 |
+| 周期设置 | 工作流实体字段（开始时间 / 周期） |
+
+```bash
+start docs/prototypes/pm-workflow.html
 ```
 
 ---

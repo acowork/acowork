@@ -4,7 +4,7 @@
  *
  * Why this exists:
  *   The original report was "新建项目后成员管理对话框里出现一个问号未识别
- *   agent，id 21a727 开头". The fix put a single `resolveMembers` call in
+ *   agent，id 21a727 开�?. The fix put a single `resolveMembers` call in
  *   place of the old `agents[instance_id]?.meta` join in five views. The
  *   pure-function tests in `pmMembers.test.ts` cover the resolver, but a
  *   earlier probe showed they do NOT cover the wiring: replacing the call
@@ -53,6 +53,15 @@ vi.mock("../../stores/pm/projectStore", () => ({
     }),
 }));
 
+vi.mock("../../stores/pm/workflowStore", () => ({
+  usePmWorkflowStore: (selector: (state: Record<string, unknown>) => unknown) =>
+    selector({
+      addMember: vi.fn(async () => {}),
+      removeMember: vi.fn(async () => {}),
+      transferOwner: vi.fn(async () => {}),
+    }),
+}));
+
 vi.mock("../../stores/authStore", () => {
   // Read the current account from a mutable module-scope holder. Tests
   // reassign it to flip between an admin and a signed-out (null) account
@@ -82,7 +91,7 @@ vi.mock("../../stores/userProfileStore", () => ({
 }));
 
 // The dialog reads the account directory straight from the store fields for
-// its user candidates (loading stays idempotent inside the real store — not
+// its user candidates (loading stays idempotent inside the real store �?not
 // exercised here, hence the no-op). `ownerUserId` must match the mocked
 // account or `usePmDirectoryUsers` withholds the cached list as another
 // account's data.
@@ -130,18 +139,18 @@ function rowFor(instanceId: string): HTMLElement {
   return screen.getByText(instanceId).closest("li")!;
 }
 
-describe("MemberManagerDialog — user-member wiring", () => {
+describe("MemberManagerDialog �?user-member wiring", () => {
   it("marks the creator as owner (no remove) and keeps a normal member removable", () => {
     // The creator is a permanent group member (the backend folds
     // `created_by` into the participant set), so the dialog lists them with
-    // an owner badge and no remove affordance — while a normal member row
+    // an owner badge and no remove affordance �?while a normal member row
     // stays fully actionable. Regression for "removing the owner left her
     // back in the panel": the dialog used to hide the owner entirely, so the
-    // panel (owner ∪ members) and the dialog (members only) disagreed on the
+    // panel (owner �?members) and the dialog (members only) disagreed on the
     // count.
     render(
       <MemberManagerDialog
-        project={projectWith([member(MOCK_USER_ID, "user"), member(MOCK_PEER_ID, "user")])}
+        container={projectWith([member(MOCK_USER_ID, "user"), member(MOCK_PEER_ID, "user")])}
         onClose={vi.fn()}
       />,
     );
@@ -166,7 +175,7 @@ describe("MemberManagerDialog — user-member wiring", () => {
 
   it("gives a caller who is neither owner nor admin no mutation affordance", () => {
     // The backend gates every project mutation (rename / delete / roster) on
-    // `x-actor == owner() || admin` — PM's `require_governance`. The dialog
+    // `x-actor == owner() || admin` �?PM's `require_governance`. The dialog
     // mirrors it: a plain member reads who is in the group and gets no button
     // for an action the server would refuse with a 403.
     (globalThis as unknown as { __authAccount: unknown }).__authAccount = {
@@ -183,13 +192,12 @@ describe("MemberManagerDialog — user-member wiring", () => {
     };
     render(
       <MemberManagerDialog
-        project={projectWith([member(MOCK_USER_ID, "user"), member(MOCK_PEER_ID, "user")])}
+        container={projectWith([member(MOCK_USER_ID, "user"), member(MOCK_PEER_ID, "user")])}
         onClose={vi.fn()}
       />,
     );
 
-    // The roster is still readable, owner badge included…
-    expect(within(rowFor(MOCK_USER_ID)).getByText("pm.owner")).toBeTruthy();
+    // The roster is still readable, owner badge included�?    expect(within(rowFor(MOCK_USER_ID)).getByText("pm.owner")).toBeTruthy();
     const peerRow = rowFor(MOCK_PEER_ID);
     // …but nothing that mutates: no remove, no make-owner, no invite list.
     expect(within(peerRow).queryByText("pm.removeMember")).toBeNull();
@@ -220,7 +228,7 @@ describe("MemberManagerDialog — user-member wiring", () => {
     };
     render(
       <MemberManagerDialog
-        project={projectWith([
+        container={projectWith([
           member(MOCK_USER_ID, "user"),
           member(MOCK_AGENT_ID, "agent"),
           member("ffffffff-0000-0000-0000-000000000000", "agent"),
@@ -244,7 +252,7 @@ describe("MemberManagerDialog — user-member wiring", () => {
     expect(within(unloadedRow).getByText("pm.memberNotFound")).toBeTruthy();
   });
 
-  it("local mode: account=null but userProfileStore available → still resolves", () => {
+  it("local mode: account=null but userProfileStore available �?still resolves", () => {
     // Mirror what `authStore` does under `mode === "local"`: account is
     // null, but Gateway still injects `X-Actor: "human"`, so the member is
     // { instance_id: "human", kind: "user" }. The previous wiring showed
@@ -258,7 +266,7 @@ describe("MemberManagerDialog — user-member wiring", () => {
     };
     render(
       <MemberManagerDialog
-        project={projectWith([member("human", "user")])}
+        container={projectWith([member("human", "user")])}
         onClose={vi.fn()}
       />,
     );
@@ -283,11 +291,11 @@ describe("MemberManagerDialog — user-member wiring", () => {
     mocks.directoryUsers = [
       { user_id: MOCK_PEER_ID, username: "alice", display_name: "Alice", avatar: null, builtin_avatar: null },
     ];
-    // The signed-in account is already a member (creator) → only Alice and
+    // The signed-in account is already a member (creator) �?only Alice and
     // the seeded peer remain candidates; agents list stays empty.
     render(
       <MemberManagerDialog
-        project={projectWith([member(MOCK_USER_ID, "user")])}
+        container={projectWith([member(MOCK_USER_ID, "user")])}
         onClose={vi.fn()}
       />,
     );

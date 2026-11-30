@@ -66,7 +66,7 @@ pub async fn list_all(
     query: axum::extract::Query<TaskFilter>,
 ) -> Result<Json<Vec<crate::types::TaskResponse>>, crate::error::PmError> {
     let filter = query.0;
-    if filter.project_id.is_none() && !filter.is_narrowed() {
+    if !filter.has_container_scope() && !filter.is_narrowed() {
         return Err(crate::error::PmError::BadRequest(
             TaskFilter::CROSS_PROJECT_NEEDS_NARROWING.to_string(),
         ));
@@ -445,7 +445,9 @@ async fn close_task_context_if_terminal(
         after.status,
         TaskStatus::Done | TaskStatus::Rejected | TaskStatus::Cancelled
     ) {
-        close_task_contexts(gateway, [(after.project_id.clone(), after.clone())]).await;
+        if let Some(pid) = after.project_id.clone() {
+            close_task_contexts(gateway, [(pid, after.clone())]).await;
+        }
     }
 }
 

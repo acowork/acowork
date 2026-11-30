@@ -453,8 +453,8 @@ function RecommendationRow({
           <button
             type="button"
             onClick={() => {
-              useLayoutStore.getState().requestHarnessTab("mcp");
-              useLayoutStore.getState().requestNavView("harness");
+              useLayoutStore.getState().requestSettingsTab("mcp");
+              useLayoutStore.getState().requestNavView("settings");
             }}
             className="underline underline-offset-2 hover:no-underline"
           >

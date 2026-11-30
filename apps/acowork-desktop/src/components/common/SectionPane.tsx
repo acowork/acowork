@@ -1,20 +1,20 @@
 /**
- * SectionPane — the two-column shell the settings / harness views wear,
- * matching the pm / docs / extensions master-detail layout.
+ * SectionPane — the two-column shell the settings view wears, matching the
+ * pm / docs / extensions master-detail layout.
  *
  * Why: both pages were a full-width `bg-nav-surface` wall of inline tabs.
  * The rest of the app navigates a *set of sections* by picking one from a
  * left list and reading it on the right (pm project → board, doc tree →
- * editor, chat agent → conversation). Settings' four tabs and harness' four
- * tabs are the same interaction wearing a different shape, so they now
- * borrow the same shape: left `bg-nav-surface` list capsule, draggable
+ * editor, chat agent → conversation). Settings' sections are the same
+ * interaction wearing a different shape, so they borrow the same shape:
+ * left `bg-nav-surface` list capsule, draggable
  * SplitHandle, right `bg-right-panel` detail capsule (card flow).
  *
  * The left header copies DocTreeSidebar's: icon + title on one line, a
  * hairline `border-b`, the list below it. That is the one place in the app
  * where "which section am I in" is named, so it is worth matching exactly.
  *
- * The detail column keeps the per-page header inside it (harness' provider
+ * The detail column keeps the per-page header inside it (the providers
  * card, settings' Gateway tab) — the page owns its content, the shell owns
  * the frame. The `w-fit`/`max-w-*` reading column of the old tab strip is
  * preserved by the caller passing those classes as `detailBodyClassName`.
@@ -39,7 +39,7 @@ export interface SectionItem {
 }
 
 export interface SectionPaneProps {
-  /** Left header title (e.g. i18n "settings" / "harness"). */
+  /** Left header title (e.g. i18n "settings"). */
   title: string;
   /** Leading icon for the left header. */
   icon: ReactNode;

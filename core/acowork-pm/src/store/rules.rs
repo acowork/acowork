@@ -8,6 +8,7 @@ use std::path::{Component, Path};
 use crate::error::{PmError, Result};
 use crate::types::{
     Dependency, DependencyGate, DependencyKind, Priority, Task, TaskActivity, TaskId, TaskStatus,
+    WorkflowDefinition,
 };
 
 /// 校验 ID 格式：`{prefix}{suffix}`，suffix 字符集 `[a-zA-Z0-9-]`，长度 3-64。
@@ -171,6 +172,89 @@ pub fn priority_rank(p: Priority) -> u8 {
     }
 }
 
+/// Validate a workflow canvas definition (design 36 §2.3).
+///
+/// Pure half: unique node ids, edge endpoints on this graph, no self-edges,
+/// DAG (Kahn). Member / template existence needs IO and belongs on the write
+/// path that calls this.
+pub fn validate_workflow_definition(def: &WorkflowDefinition) -> Result<()> {
+    let mut seen_nodes = std::collections::HashSet::new();
+    for node in &def.nodes {
+        validate_id_format(&node.id, "n-", "workflow node")?;
+        if !seen_nodes.insert(node.id.as_str()) {
+            return Err(PmError::BadRequest(format!(
+                "duplicate workflow node id: {}",
+                node.id
+            )));
+        }
+        if node.title.trim().is_empty() {
+            return Err(PmError::BadRequest(format!(
+                "workflow node {} has an empty title",
+                node.id
+            )));
+        }
+        ensure_text_len("description", &node.description, BRIEF_MAX_CHARS)?;
+    }
+
+    let mut seen_edges = std::collections::HashSet::new();
+    let mut outgoing: std::collections::HashMap<&str, Vec<&str>> =
+        std::collections::HashMap::new();
+    let mut indegree: std::collections::HashMap<&str, usize> =
+        seen_nodes.iter().map(|id| (*id, 0usize)).collect();
+
+    for edge in &def.edges {
+        validate_id_format(&edge.id, "e-", "workflow edge")?;
+        if !seen_edges.insert(edge.id.as_str()) {
+            return Err(PmError::BadRequest(format!(
+                "duplicate workflow edge id: {}",
+                edge.id
+            )));
+        }
+        if edge.from == edge.to {
+            return Err(PmError::DependencyCycle(edge.from.clone()));
+        }
+        if !seen_nodes.contains(edge.from.as_str()) {
+            return Err(PmError::BadRequest(format!(
+                "workflow edge {} from unknown node {}",
+                edge.id, edge.from
+            )));
+        }
+        if !seen_nodes.contains(edge.to.as_str()) {
+            return Err(PmError::BadRequest(format!(
+                "workflow edge {} to unknown node {}",
+                edge.id, edge.to
+            )));
+        }
+        outgoing.entry(edge.from.as_str()).or_default().push(edge.to.as_str());
+        *indegree.entry(edge.to.as_str()).or_default() += 1;
+    }
+
+    // Kahn: if we cannot drain every node, the graph has a cycle.
+    let mut queue: std::collections::VecDeque<&str> = indegree
+        .iter()
+        .filter_map(|(id, deg)| (*deg == 0).then_some(*id))
+        .collect();
+    let mut visited = 0usize;
+    while let Some(id) = queue.pop_front() {
+        visited += 1;
+        if let Some(nexts) = outgoing.get(id) {
+            for &n in nexts {
+                let deg = indegree.get_mut(n).expect("node in indegree");
+                *deg -= 1;
+                if *deg == 0 {
+                    queue.push_back(n);
+                }
+            }
+        }
+    }
+    if visited != def.nodes.len() {
+        return Err(PmError::DependencyCycle(
+            "workflow definition has a cycle".into(),
+        ));
+    }
+    Ok(())
+}
+
 /// 由 `task.result` 衍生出来的历史条目：提交历史能力上线前的存量任务，
 /// 读历史时把 `result` 补种成一条 `Submitted`（确定性 ID）。
 pub fn seeded_activity(record: &Task) -> Vec<TaskActivity> {
@@ -323,5 +407,66 @@ mod tests {
         assert!(!safe_rel("../pm.sqlite"));
         assert!(!safe_rel("a/../../b"));
         assert!(!safe_rel("/etc/passwd"));
+    }
+
+    fn sample_node(id: &str) -> crate::types::WorkflowInstanceNode {
+        crate::types::WorkflowInstanceNode {
+            id: id.into(),
+            template_id: None,
+            x: 0.0,
+            y: 0.0,
+            title: id.into(),
+            description: String::new(),
+            task_type: crate::types::TaskType::Task,
+            priority: Priority::Normal,
+            assignee: None,
+            approval: crate::types::NodeApproval::Auto,
+        }
+    }
+
+    #[test]
+    fn workflow_definition_rejects_cycles_and_dangling_edges() {
+        let ok = WorkflowDefinition {
+            nodes: vec![sample_node("n-aaaa1111"), sample_node("n-bbbb2222")],
+            edges: vec![crate::types::WorkflowEdge {
+                id: "e-edge0001".into(),
+                from: "n-aaaa1111".into(),
+                to: "n-bbbb2222".into(),
+            }],
+        };
+        validate_workflow_definition(&ok).unwrap();
+
+        let cycle = WorkflowDefinition {
+            nodes: vec![sample_node("n-aaaa1111"), sample_node("n-bbbb2222")],
+            edges: vec![
+                crate::types::WorkflowEdge {
+                    id: "e-edge0001".into(),
+                    from: "n-aaaa1111".into(),
+                    to: "n-bbbb2222".into(),
+                },
+                crate::types::WorkflowEdge {
+                    id: "e-edge0002".into(),
+                    from: "n-bbbb2222".into(),
+                    to: "n-aaaa1111".into(),
+                },
+            ],
+        };
+        assert!(matches!(
+            validate_workflow_definition(&cycle),
+            Err(PmError::DependencyCycle(_))
+        ));
+
+        let dangling = WorkflowDefinition {
+            nodes: vec![sample_node("n-aaaa1111")],
+            edges: vec![crate::types::WorkflowEdge {
+                id: "e-edge0001".into(),
+                from: "n-aaaa1111".into(),
+                to: "n-missing1".into(),
+            }],
+        };
+        assert!(matches!(
+            validate_workflow_definition(&dangling),
+            Err(PmError::BadRequest(_))
+        ));
     }
 }

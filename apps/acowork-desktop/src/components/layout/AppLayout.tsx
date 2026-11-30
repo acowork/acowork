@@ -46,7 +46,6 @@ import { cn } from "../../lib/utils";
 import { resolveAccentPreset } from "../../lib/accentPresets";
 import { SettingsPage } from "../settings/SettingsPage";
 import { useLocalNodeAutoStart } from "../../hooks/useLocalNodeAutoStart";
-import { HarnessPage } from "../harness/HarnessPage";
 import { ProjectsView } from "../../views/ProjectsView";
 import { PmSettingsPanel } from "../../views/pm/PmSettingsPanel";
 
@@ -57,7 +56,7 @@ import { AppFrame, type AppFrameSaveFile } from "../apps/AppFrame";
 import { CAPSULE_PANE_CN } from "../common/capsule";
 import { listApps, type AppDto } from "../../lib/apps-api";
 import { useChatStore } from "../../stores/chatStore";
-import { useLayoutStore } from "../../stores/layoutStore";
+import { useLayoutStore, type SettingsTabId } from "../../stores/layoutStore";
 import { useWorkspaceStore } from "../../stores/workspaceStore";
 import { useSearchStore, isGlobalSearchShortcut } from "../../stores/searchStore";
 import { GlobalSearchDialog } from "../search/GlobalSearchDialog";
@@ -73,8 +72,6 @@ import { saveHostedAppFile as saveAppFile } from "../../lib/workspaceFileSave";
 import { SaveAsDialog } from "../apps/SaveAsDialog";
 import { DiskAlarmDialog } from "../common/DiskAlarmDialog";
 
-/** Settings tab type — keep in sync with SettingsPage */
-type SettingsTab = "gateway" | "appearance" | "general" | "profile";
 const MIN_SIDEBAR_WIDTH = 100;
 const AVATAR_SIDEBAR_WIDTH = 64;
 const MAX_SIDEBAR_WIDTH = 400;
@@ -144,7 +141,7 @@ export function AppLayout() {
   }, []);
 
   const [currentView, setCurrentView] = useState<NavView>("chat");
-  const [settingsInitialTab, setSettingsInitialTab] = useState<SettingsTab>("gateway");
+  const [settingsInitialTab, setSettingsInitialTab] = useState<SettingsTabId>("gateway");
   const activeTab = useLayoutStore((s) => s.activePanelTab);
   const setActiveTab = useLayoutStore((s) => s.setActivePanelTab);
   const rightPanelCollapsed = useLayoutStore((s) => s.rightPanelCollapsed);
@@ -497,7 +494,7 @@ export function AppLayout() {
   //
   // `peekable` = the rail has a panel AND that panel is not pinned. A pinned
   // panel needs no preview, and a rail with nothing behind it (a DM, an
-  // agent-less chat, settings/harness views) must not open an empty overlay.
+  // agent-less chat, settings view) must not open an empty overlay.
   const peekable =
     (currentView === "chat" &&
       rightPanelCollapsed &&
@@ -1306,7 +1303,7 @@ export function AppLayout() {
           // The four capsule panels (AgentList / ChatPanel / FileEditorPanel
           // / RightPanel) carry their own borders, which is what now
           // outlines them as floating surfaces. The non-chat view branches
-          // below (settings/harness/pm/docs/extensions) keep their wrappers
+          // below (settings/pm/docs/extensions) keep their wrappers
           // transparent for the same reason.
           <div className="chat-pane-row flex flex-1 overflow-hidden rounded-xl">
             {/* Agent list — resizable */}
@@ -1505,21 +1502,16 @@ export function AppLayout() {
           </div>
         )}
 
-        {currentView === "harness" && (
-          <div className="flex flex-1 overflow-hidden rounded-xl">
-            <HarnessPage />
-          </div>
-        )}
-
         {/* Every non-chat view shares the chat view's capsule layout
             (rounded panes on the window's vibrancy, see the chat branch
             above), so the wrapper is transparent — each view paints its own
             panes via CAPSULE_PANE_CN. They used to carry `bg-page-bg` here,
             which walled the whole view off from the desktop and read as a
-            different app. settings / harness now join the same two-column
+            different app. settings now joins the same two-column
             master-detail shape (SectionPane: list capsule + detail capsule)
             as pm / docs / extensions, instead of a row of inline tabs on a
-            solid page. */}
+            solid page. (Harness was the other such page; its four sections
+            are settings tabs now, so that view no longer exists.) */}
         {currentView === "projects" && (
           <div className="flex flex-1 overflow-hidden rounded-xl">
             <ProjectsView />
@@ -1593,7 +1585,7 @@ export function AppLayout() {
         {/* Right rail placeholder for the remaining non-chat views — keeps the
             40px right column reserved so window chrome stays symmetric when
             switching between nav targets. projects / docs now own a real
-            ViewSettingsRail above; settings / harness / extensions keep the
+            ViewSettingsRail above; settings / extensions keep the
             empty placeholder. */}
         {currentView !== "chat" &&
           currentView !== "projects" &&

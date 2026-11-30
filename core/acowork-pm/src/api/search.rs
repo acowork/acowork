@@ -142,7 +142,11 @@ pub async fn search(
                 title: t.title.clone(),
                 snippet: snip,
                 score,
-                project_id: t.project_id.as_str().to_string(),
+                project_id: t
+                    .project_id
+                    .as_ref()
+                    .map(|p| p.as_str().to_string())
+                    .unwrap_or_default(),
                 task_id: Some(t.id.as_str().to_string()),
             });
         }

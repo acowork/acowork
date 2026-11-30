@@ -37,6 +37,7 @@ import { DOC_ROOT_DIR_ID } from "../../lib/doc-types";
 import type { DirMeta, DocMeta, LibraryMeta } from "../../lib/doc-types";
 import { LibraryIcon } from "./LibraryIcon";
 import { LibraryAvatar } from "./LibraryAvatar";
+import { RowActionsMenu } from "./RowActionsMenu";
 import { SidebarEntityRow } from "../../components/common/SidebarEntityRow";
 import { getFileIcon } from "../../components/workspace/FileTree/fileIcons";
 import { SetiIcon } from "../../components/common/SetiIcon";
@@ -473,6 +474,9 @@ function LibraryRow({
   onEditLibrary: (library: LibraryMeta) => void;
 }) {
   const { t } = useTranslation();
+  // The row's actions are offered but not performed when the doc service is
+  // offline — the trigger stays reachable (same rule as the sidebar header).
+  const healthy = useDocHealthStore((s) => s.healthy);
   const isOpen = !!expanded[library.dir_id];
   const childCount = nodes[library.dir_id]?.files.length ?? 0;
   // 选中态与项目行同语义：右侧面板此刻作用在这一个库上。取原始值，
@@ -493,84 +497,109 @@ function LibraryRow({
         titleAttr={library.description ?? undefined}
         testId={`doc-library-row-${library.dir_id}`}
         avatar={<LibraryAvatar icon={library.icon} selected={selected} />}
-        title={library.name}
-        meta={library.description}
-        // 行尾（名称行右侧）：库内文档数 + 展开箭头。两者在 hover 时让位给
-        // 行内操作按钮 —— 单行行宽固定，四个图标按钮 + 名称不能共存。
-        trailing={
-          <span className="flex shrink-0 items-center gap-1 group-hover:opacity-0">
+        // 名称 + 库内文档数同侧内联：数字是「这个库的信息」，跟名称走。
+        // 放进右侧簇的话，`⋯` 一出现它就被夹在两个图标中间。
+        title={
+          <span className="flex min-w-0 items-center gap-1.5">
+            <span className="min-w-0 truncate">{library.name}</span>
             {childCount > 0 && (
               <span
                 className={cn(
-                  "rounded-full px-1.5 text-[length:var(--ui-text-meta)]",
-                  selected
-                    ? "bg-white/20 text-white"
-                    : "bg-surface text-text-tertiary",
+                  "shrink-0 rounded-full px-1.5 text-[length:var(--ui-text-meta)]",
+                  selected ? "bg-white/20 text-white" : "bg-surface text-text-tertiary",
                 )}
               >
                 {childCount}
               </span>
             )}
-            <ChevronRight
-              className={cn(
-                "h-3 w-3 shrink-0 transition-transform",
-                isOpen && "rotate-90",
-                selected ? "text-white/80" : "text-text-tertiary",
-              )}
-              aria-hidden
-            />
           </span>
         }
+        meta={library.description}
+        // 行的最后一个元素：hover 时 `⋯` 从它左边长出来，箭头既不会被顶得
+        // 左移，也不用为它预留宽度（那会在行尾留下一个洞）。
+        tail={
+          <ChevronRight
+            className={cn(
+              "h-3 w-3 shrink-0 transition-transform",
+              isOpen && "rotate-90",
+              selected ? "text-white/80" : "text-text-tertiary",
+            )}
+            aria-hidden
+          />
+        }
         actions={
-          <>
-            <IconBtn label={t("doc.newDoc")} onClick={() => onCreate("doc", library.dir_id)}>
-              <FilePlus2 className="h-3 w-3" />
-            </IconBtn>
-            <IconBtn label={t("doc.newDir")} onClick={() => onCreate("dir", library.dir_id)}>
-              <FolderPlus className="h-3 w-3" />
-            </IconBtn>
-            <IconBtn
-              label={t("doc.library.editTitle")}
-              onClick={() => onEditLibrary(library)}
-            >
-              <Pencil className="h-3 w-3" />
-            </IconBtn>
-            <IconBtn
-              label={t("doc.delete")}
-              onClick={() =>
-                onRequestDelete({ kind: "dir", dir: library, parentDirId: DOC_ROOT_DIR_ID })
-              }
-            >
-              <Trash2 className="h-3 w-3" />
-            </IconBtn>
-          </>
+          <RowActionsMenu
+            disabled={healthy === false}
+            actions={[
+              {
+                key: "new-doc",
+                icon: <FilePlus2 className="h-3.5 w-3.5" />,
+                label: t("doc.newDoc"),
+                onSelect: () => onCreate("doc", library.dir_id),
+              },
+              {
+                key: "new-dir",
+                icon: <FolderPlus className="h-3.5 w-3.5" />,
+                label: t("doc.newDir"),
+                onSelect: () => onCreate("dir", library.dir_id),
+              },
+              {
+                key: "edit",
+                icon: <Pencil className="h-3.5 w-3.5" />,
+                label: t("doc.library.editTitle"),
+                onSelect: () => onEditLibrary(library),
+              },
+              {
+                key: "delete",
+                icon: <Trash2 className="h-3.5 w-3.5" />,
+                label: t("doc.delete"),
+                danger: true,
+                onSelect: () =>
+                  onRequestDelete({ kind: "dir", dir: library, parentDirId: DOC_ROOT_DIR_ID }),
+              },
+            ]}
+          />
         }
       />
 
-      {isOpen && (
-        <DirContents
-          dirId={library.dir_id}
-          depth={1}
-          nodes={nodes}
-          expanded={expanded}
-          loadingDirs={loadingDirs}
-          selectedDocId={selectedDocId}
-          editing={editing}
-          onEditChange={onEditChange}
-          onRequestDelete={onRequestDelete}
-          onCreate={onCreate}
-          onRename={onRename}
-          onLoadDir={onLoadDir}
-          onEditLibrary={onEditLibrary}
-        />
-      )}
-      {childCreating && (
-        <CreateRow
-          kind={editing.kind}
-          depth={1}
-          parentDirId={library.dir_id}
-          onDone={() => onEditChange(null)}
-        />
+      {/* 展开态的归属关系：子树左侧一条竖线，和聊天侧「已探索 / 已执行」
+          折叠块同一套语汇（`border-l-2 border-border-strong`，不填底色）。
+          线用绝对定位画，不参与布局 —— 子树的 `depth*14` 缩进基准一个
+          像素都不动，240px 面板里名称不会提前截断。
+          `left-3`：树容器 `px-1` + 行 `px-3`，线的 x 正好落在库行头像的
+          左边缘上，读起来是「这一列都在这一个库里面」。 */}
+      {(isOpen || childCreating) && (
+        <div className="relative" role="group" aria-label={library.name}>
+          <span
+            aria-hidden
+            className="pointer-events-none absolute bottom-1 left-3 top-1 w-0.5 rounded-full bg-border-strong"
+          />
+          {isOpen && (
+            <DirContents
+              dirId={library.dir_id}
+              depth={1}
+              nodes={nodes}
+              expanded={expanded}
+              loadingDirs={loadingDirs}
+              selectedDocId={selectedDocId}
+              editing={editing}
+              onEditChange={onEditChange}
+              onRequestDelete={onRequestDelete}
+              onCreate={onCreate}
+              onRename={onRename}
+              onLoadDir={onLoadDir}
+              onEditLibrary={onEditLibrary}
+            />
+          )}
+          {childCreating && (
+            <CreateRow
+              kind={editing.kind}
+              depth={1}
+              parentDirId={library.dir_id}
+              onDone={() => onEditChange(null)}
+            />
+          )}
+        </div>
       )}
     </div>
   );
@@ -681,33 +710,44 @@ function DirRow({
           {/* `font-medium` 与 chat 侧边栏的 agent 名一致（见 SectionPane）——
               行高比 pm/harness/settings 密一档，字重保持同档才不会显轻。 */}
           <span className="truncate font-medium">{dir.name}</span>
+          {/* 数字属于名称一侧：放进右侧簇的话，`⋯` 一出现就被夹到中间。 */}
           {isOpen && childCount > 0 && (
-            <span className="ml-0.5 text-10 text-text-secondary ">{childCount}</span>
+            <span className="shrink-0 text-10 text-text-secondary">{childCount}</span>
           )}
         </span>
-        <span className="hidden shrink-0 items-center gap-0 group-hover:flex group-focus-within:flex">
-          <IconBtn label={t("doc.newDoc")} onClick={() => onCreate("doc", dir.dir_id)}>
-            <FilePlus2 className="h-3 w-3" />
-          </IconBtn>
-          <IconBtn label={t("doc.newDir")} onClick={() => onCreate("dir", dir.dir_id)}>
-            <FolderPlus className="h-3 w-3" />
-          </IconBtn>
-          <IconBtn
-            label={isLibrary ? t("doc.library.editTitle") : t("doc.rename")}
-            onClick={() =>
-              isLibrary
-                ? onEditLibrary(dir)
-                : onRename("dir", dir.dir_id, parentDirId, dir.name)
-            }
-          >
-            <Pencil className="h-3 w-3" />
-          </IconBtn>
-          <IconBtn
-            label={t("doc.delete")}
-            onClick={() => onRequestDelete({ kind: "dir", dir, parentDirId })}
-          >
-            <Trash2 className="h-3 w-3" />
-          </IconBtn>
+        <span className="hidden shrink-0 items-center group-hover:flex group-focus-within:flex has-[.row-menu-open]:flex">
+          <RowActionsMenu
+            actions={[
+              {
+                key: "new-doc",
+                icon: <FilePlus2 className="h-3.5 w-3.5" />,
+                label: t("doc.newDoc"),
+                onSelect: () => onCreate("doc", dir.dir_id),
+              },
+              {
+                key: "new-dir",
+                icon: <FolderPlus className="h-3.5 w-3.5" />,
+                label: t("doc.newDir"),
+                onSelect: () => onCreate("dir", dir.dir_id),
+              },
+              {
+                key: "edit",
+                icon: <Pencil className="h-3.5 w-3.5" />,
+                label: isLibrary ? t("doc.library.editTitle") : t("doc.rename"),
+                onSelect: () =>
+                  isLibrary
+                    ? onEditLibrary(dir)
+                    : onRename("dir", dir.dir_id, parentDirId, dir.name),
+              },
+              {
+                key: "delete",
+                icon: <Trash2 className="h-3.5 w-3.5" />,
+                label: t("doc.delete"),
+                danger: true,
+                onSelect: () => onRequestDelete({ kind: "dir", dir, parentDirId }),
+              },
+            ]}
+          />
         </span>
       </div>
 
@@ -829,24 +869,33 @@ function DocRow({
               （accent/10 + accent 文字色）承担，见上方容器。 */}
           <span className="truncate font-medium">{doc.name}</span>
           {/* 导入的文件条目：标出格式，否则同名的 a.pdf / a.docx 长得一样，
-              用户也看不出它不能被当文本编辑。 */}
+              用户也看不出它不能被当文本编辑。与目录行的数字同理 —— 它是
+              名称一侧的信息，不进右侧簇。 */}
           {doc.ext ? (
-            <span className="shrink-0 text-[10px] uppercase text-text-tertiary">{doc.ext}</span>
+            <span className="shrink-0 text-[10px] uppercase text-text-tertiary">
+              {doc.ext}
+            </span>
           ) : null}
         </button>
-        <span className="hidden shrink-0 items-center group-hover:flex group-focus-within:flex">
-          <IconBtn
-            label={t("doc.rename")}
-            onClick={() => onRename("doc", doc.doc_id, parentDirId, doc.name)}
-          >
-            <Pencil className="h-3 w-3" />
-          </IconBtn>
-          <IconBtn
-            label={t("doc.delete")}
-            onClick={() => onRequestDelete({ kind: "doc", doc, parentDirId })}
-          >
-            <Trash2 className="h-3 w-3" />
-          </IconBtn>
+        {/* 与库行 / 目录行同一套：操作收成一枚 `⋯`，hover 时才出现。 */}
+        <span className="hidden shrink-0 items-center group-hover:flex group-focus-within:flex has-[.row-menu-open]:flex">
+          <RowActionsMenu
+            actions={[
+              {
+                key: "rename",
+                icon: <Pencil className="h-3.5 w-3.5" />,
+                label: t("doc.rename"),
+                onSelect: () => onRename("doc", doc.doc_id, parentDirId, doc.name),
+              },
+              {
+                key: "delete",
+                icon: <Trash2 className="h-3.5 w-3.5" />,
+                label: t("doc.delete"),
+                danger: true,
+                onSelect: () => onRequestDelete({ kind: "doc", doc, parentDirId }),
+              },
+            ]}
+          />
         </span>
       </div>
     </div>

@@ -50,9 +50,9 @@ import { OverlayScrollbar } from "../common/OverlayScrollbar";
  * Module-level cache of LSP install-status results, keyed by relay URL.
  *
  * Purpose: avoid re-fetching (and triggering the relay's full PROBE storm)
- * when the user switches Chat → Harness → Chat → Harness in quick
- * succession. Each Harness re-entry remounts `LspTab` (AppLayout
- * unmounts `HarnessPage` on view switch — see AppLayout.tsx), so the
+ * when the user switches Chat → Settings → Chat → Settings in quick
+ * succession. Each Settings re-entry remounts `LspTab` (AppLayout
+ * unmounts `SettingsPage` on view switch — see AppLayout.tsx), so the
  * `useState` inside the component is reset. The module-level cache
  * survives unmount, so the second mount can `loadAll` and skip both
  * the "checking" flash AND the network call for any language whose
@@ -347,7 +347,7 @@ export function LspTab() {
           return next;
         });
         // Mirror the result into the module-level cache so a remount
-        // (e.g. switching Chat → Harness → back to LSP) can skip the
+        // (e.g. switching Chat → Settings → back to LSP) can skip the
         // network call entirely.
         seedModuleHealthCache(effectiveRelayUrl, entries);
       } catch (statusErr) {

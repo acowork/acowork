@@ -70,4 +70,38 @@ describe("SidebarEntityRow", () => {
     expect(onDelete).toHaveBeenCalledTimes(1);
     expect(onSelect).not.toHaveBeenCalled();
   });
+
+  /**
+   * The two jumps this locks out. An indicator in `trailing` sits to the LEFT
+   * of the hover-revealed controls, so it slides left every time they appear;
+   * and two sibling slots each take the row's `gap-3`, so a 12px hole opens
+   * between the control and the indicator it is supposed to read with. One
+   * cluster, indicator last, zero gap between them.
+   */
+  it("keeps the indicator last inside one zero-gap cluster", () => {
+    render(
+      <SidebarEntityRow
+        avatar={<span />}
+        title="Library"
+        testId="doc-row"
+        actions={<button type="button">more</button>}
+        tail={<span data-testid="chevron" />}
+      />,
+    );
+    const chevron = screen.getByTestId("chevron");
+    const cluster = chevron.parentElement!;
+    const controls = screen.getByRole("button", { name: "more" }).parentElement!;
+
+    // the cluster is the row's last element, and the chevron is the cluster's
+    expect(cluster).toBe(screen.getByTestId("doc-row").lastElementChild);
+    expect(chevron).toBe(cluster.lastElementChild);
+    // the controls precede it, inside the SAME box — no row gap between them
+    expect(controls.parentElement).toBe(cluster);
+    expect(cluster.className).not.toMatch(/gap-/);
+  });
+
+  it("keeps a row with no tail content as a single button", () => {
+    render(<SidebarEntityRow avatar={<span />} title="Project" onClick={vi.fn()} />);
+    expect(screen.getAllByRole("button")).toHaveLength(1);
+  });
 });

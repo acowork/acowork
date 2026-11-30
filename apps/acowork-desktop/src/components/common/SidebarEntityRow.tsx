@@ -49,6 +49,19 @@ export interface SidebarEntityRowProps {
    * so the row only provides the `group` hook.
    */
   actions?: ReactNode;
+  /**
+   * Always-visible tail, rendered AFTER `actions` and flush to the row's right
+   * edge: a state indicator (the doc library's expand chevron, its child
+   * count) that must never move.
+   *
+   * Order is the whole point. An indicator parked in `trailing` sits to the
+   * LEFT of the hover-revealed controls, so it slides left every time they
+   * appear — the jump this replaces. In `tail` it is the last element of the
+   * row, so revealing controls to its left cannot shift it, and both slots are
+   * children of the same centered flex row, so the indicator and the controls
+   * share one vertical centre line.
+   */
+  tail?: ReactNode;
   selected?: boolean;
   onClick?: () => void;
   onDoubleClick?: () => void;
@@ -74,6 +87,7 @@ export function SidebarEntityRow({
   meta,
   trailing,
   actions,
+  tail,
   selected = false,
   onClick,
   onDoubleClick,
@@ -95,9 +109,9 @@ export function SidebarEntityRow({
     className,
   );
 
-  // A row without tail controls is one button: simplest and most accessible
-  // shape, and it keeps `aria-current` on the element the user clicks.
-  if (!actions) {
+  // A row with nothing in its tail is one button: simplest and most
+  // accessible shape, and it keeps `aria-current` on the element clicked.
+  if (!actions && !tail) {
     return (
       <button
         type="button"
@@ -137,12 +151,20 @@ export function SidebarEntityRow({
       >
         {identity(avatar, title, meta, trailing, selected, titleClassName)}
       </button>
-      {/* Tail controls own their reveal: they are the row's hover/park
-          affordances, so the row supplies the `group` hook (on `rowClass`)
-          and they stay out of the way until the cursor or focus lands. */}
-      <span className="hidden shrink-0 items-center gap-0.5 group-hover:flex group-focus-within:flex">
-        {actions}
-      </span>
+      {/* One right cluster, zero internal gap. Two sibling slots would each
+          take the row's `gap-3`, and a 12px hole opened between the `⋯` and
+          the indicator it belongs next to. Inside the cluster the indicator
+          comes LAST: revealing controls to its left cannot move it. */}
+      {(actions || tail) && (
+        <span className="flex shrink-0 items-center">
+          {actions && (
+            <span className="hidden items-center group-hover:flex group-focus-within:flex has-[.row-menu-open]:flex">
+              {actions}
+            </span>
+          )}
+          {tail}
+        </span>
+      )}
     </div>
   );
 }

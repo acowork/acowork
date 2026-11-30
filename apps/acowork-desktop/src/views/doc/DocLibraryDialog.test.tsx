@@ -61,6 +61,7 @@ vi.mock("../pm/pmMembers", () => ({
 }));
 
 import { DocLibraryDialog } from "./DocLibraryDialog";
+import { LIBRARY_ICON_IDS } from "../../lib/libraryIcons";
 
 beforeEach(() => {
   vi.clearAllMocks();
@@ -139,6 +140,16 @@ describe("DocLibraryDialog — create", () => {
     expect(screen.getByRole("button", { name: "book-open" })).toBeTruthy();
   });
 
+  it("renders every catalogue key as a pickable tile", () => {
+    // The catalogue is data; a tile not rendered is a choice the user cannot
+    // make. This is what makes "add more icons" a one-file change.
+    render(<DocLibraryDialog mode="create" onClose={vi.fn()} />);
+    fireEvent.click(screen.getByRole("button", { name: "doc.library.iconPickerTitle" }));
+    for (const id of LIBRARY_ICON_IDS) {
+      expect(screen.getByRole("button", { name: id }), `missing tile: ${id}`).toBeTruthy();
+    }
+  });
+
   it("does not offer the creator as a member candidate", () => {
     render(<DocLibraryDialog mode="create" onClose={vi.fn()} />);
     const rows = screen.getAllByRole("button", { pressed: false });
@@ -207,5 +218,49 @@ describe("DocLibraryDialog — edit", () => {
     expect(mocks.showToast).toHaveBeenCalledWith(
       expect.objectContaining({ message: "doc.library.saveFailed" }),
     );
+  });
+
+  /**
+   * 防回归：`creator` 是后端的可选字段，早期建的库在 `GET /libraries` 里
+   * 整个键都不存在（研发库实测 `creator: null`）。那时旧代码用
+   * `ownerId !== editing.creator` 判「有没有改过所有者」，结果恒为真 ——
+   * 每次保存都带 `owner`，撞上后端 `check_manage`（要 creator ∨ admin），
+   * 而 creator 恰恰不在，于是改个名字都 403。
+   */
+  describe("owner transfer is only claimed when the user changed it", () => {
+    const UNOWNED = { ...LIBRARY, creator: null };
+
+    it("never ships owner for a library that has no creator", async () => {
+      mocks.updateLibrary.mockResolvedValue(true);
+      render(<DocLibraryDialog mode="edit" library={UNOWNED} onClose={vi.fn()} />);
+      fireEvent.change(screen.getByLabelText("doc.library.name"), {
+        target: { value: "研发文档 v2" },
+      });
+      await act(async () => {
+        fireEvent.click(screen.getByRole("button", { name: "doc.save" }));
+      });
+      expect(mocks.updateLibrary).toHaveBeenCalledWith("dir-lib", {
+        name: "研发文档 v2",
+      });
+    });
+
+    it("does not show the signed-in user as the owner of an unowned library", () => {
+      render(<DocLibraryDialog mode="edit" library={UNOWNED} onClose={vi.fn()} />);
+      // 下拉框显示「未设置」，而不是把 self.user_id 当成已存的所有者。
+      // (label 同时出现在触发器与隐藏 <select> 的 option 里，故用 AllBy。)
+      expect(screen.getAllByText("doc.library.ownerUnset").length).toBeGreaterThan(0);
+    });
+
+    it("ships owner once the user picks someone else", async () => {
+      mocks.updateLibrary.mockResolvedValue(true);
+      render(<DocLibraryDialog mode="edit" library={LIBRARY} onClose={vi.fn()} />);
+      fireEvent.change(screen.getByLabelText("doc.library.owner"), {
+        target: { value: PEER },
+      });
+      await act(async () => {
+        fireEvent.click(screen.getByRole("button", { name: "doc.save" }));
+      });
+      expect(mocks.updateLibrary).toHaveBeenCalledWith("dir-lib", { owner: PEER });
+    });
   });
 });

@@ -1176,7 +1176,6 @@ export interface TokenStatsResponse {
 export type NavView =
     | "chat"
     | "extensions"
-    | "harness"
     | "docs"
     | "projects"
     | "settings"

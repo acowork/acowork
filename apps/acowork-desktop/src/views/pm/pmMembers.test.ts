@@ -19,7 +19,9 @@
 import { describe, it, expect } from "vitest";
 import {
   canGovern,
+  canGovernContainer,
   canGovernProject,
+  canGovernWorkflow,
   memberOptions,
   resolveActorLabel,
   resolveMember,
@@ -245,7 +247,7 @@ describe("local mode (X-Actor: 'human' sentinel, account=null)", () => {
 // predicate, which mirrors the backend gates (`chat_sessions::can_govern_group`
 // and PM's `require_governance`). A plain member must get neither the group
 // prompt nor a project mutation the server would refuse with a 403.
-describe("canGovern / canGovernProject (ADR-098 owner-or-admin)", () => {
+describe("canGovern / canGovernContainer (ADR-098 owner-or-admin)", () => {
   const account = (user_id: string, role: "user" | "admin" = "user") =>
     ({ user_id, role }) as unknown as UserAccount;
   const project = (created_by: string, owner_id?: string) =>
@@ -272,5 +274,7 @@ describe("canGovern / canGovernProject (ADR-098 owner-or-admin)", () => {
   it("follows owner_id over created_by (a transfer moved the governance)", () => {
     expect(canGovernProject(project("u-old", "u-new"), account("u-new"))).toBe(true);
     expect(canGovernProject(project("u-old", "u-new"), account("u-old"))).toBe(false);
+    expect(canGovernWorkflow(project("u-old", "u-new"), account("u-new"))).toBe(true);
+    expect(canGovernContainer(project("u-old", "u-new"), account("u-new"))).toBe(true);
   });
 });

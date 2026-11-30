@@ -19,8 +19,16 @@ import type { NavView } from "../lib/types";
  */
 export type PanelTab = "debug" | "status" | "setup" | "memory" | "workspace" | "tasks";
 
-/** Harness page tabs — keep in sync with HarnessPage's tab list. */
-export type HarnessTabId = "providers" | "mcp" | "embedding" | "lsp";
+/** Settings page tabs — keep in sync with SettingsPage's tab list. */
+export type SettingsTabId =
+    | "profile"
+    | "general"
+    | "appearance"
+    | "gateway"
+    | "providers"
+    | "mcp"
+    | "embedding"
+    | "lsp";
 
 interface LayoutState {
     /** Currently active tab in the right panel. */
@@ -112,15 +120,15 @@ interface LayoutState {
     bumpHostedAppsEpoch: () => void;
 
     /**
-     * Monotonically-increasing counter for "open the harness page on this
+     * Monotonically-increasing counter for "open the settings page on this
      * tab" requests (ADR-104: the MCP recommendation group sends the
-     * user to the MCP tab to enter an API key). `HarnessPage` owns its active
+     * user to the MCP tab to enter an API key). `SettingsPage` owns its active
      * tab, so the request travels through the same consume-once seq contract
      * as `navViewRequestSeq`; callers request the view *and* the tab.
      */
-    harnessTabRequestSeq: number;
-    harnessTabRequest: HarnessTabId | null;
-    requestHarnessTab: (tab: HarnessTabId) => void;
+    settingsTabRequestSeq: number;
+    settingsTabRequest: SettingsTabId | null;
+    requestSettingsTab: (tab: SettingsTabId) => void;
 }
 
 export const useLayoutStore = create<LayoutState>((set) => ({
@@ -191,11 +199,11 @@ export const useLayoutStore = create<LayoutState>((set) => ({
     bumpHostedAppsEpoch: () =>
         set((state) => ({ hostedAppsEpoch: state.hostedAppsEpoch + 1 })),
 
-    harnessTabRequestSeq: 0,
-    harnessTabRequest: null,
-    requestHarnessTab: (tab) =>
+    settingsTabRequestSeq: 0,
+    settingsTabRequest: null,
+    requestSettingsTab: (tab) =>
         set((state) => ({
-            harnessTabRequest: tab,
-            harnessTabRequestSeq: state.harnessTabRequestSeq + 1,
+            settingsTabRequest: tab,
+            settingsTabRequestSeq: state.settingsTabRequestSeq + 1,
         })),
 }));

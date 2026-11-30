@@ -12,7 +12,7 @@
 //!
 //! Used by:
 //!   - ChatPanel ModelMenu (input box)        — trigger icon + provider section header
-//!   - HarnessPage ProviderPicker             — row leading slot
+//!   - settings ProvidersTab / ProviderPicker — row leading slot
 
 import { cn } from "../../lib/utils";
 import { getGatewayUrl } from "../../lib/config";

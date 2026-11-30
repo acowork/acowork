@@ -466,7 +466,7 @@ export function ProfileTab() {
               The two buttons share the app's row-trailing-action grammar
               (`inline-flex … gap-1 rounded btn-solid px-2 py-1 text-11
               font-medium` — the same string as every Refresh / Check /
-              Add-Server button in settings + harness). They used to be
+              Add-Server button in settings). They used to be
               the app's only `btn-outline` users, which rendered them as
               bordered ghost buttons against every other secondary action's
               solid fill. `btn-solid` is also the neutral tone on purpose:

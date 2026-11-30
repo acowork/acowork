@@ -7,7 +7,12 @@
  * member search feel right, each cheap to regress without the store graph.
  */
 import { describe, it, expect } from "vitest";
-import { canDeleteProjectGroup, filterMembers, withOwner } from "./GroupMembersPanel";
+import {
+  canDeleteProjectGroup,
+  filterMembers,
+  isWorkflowGroupContainerId,
+  withOwner,
+} from "./GroupMembersPanel";
 import type { ResolvedMember } from "../../views/pm/pmMembers";
 import type { PmProjectMember } from "../../lib/pm-types";
 
@@ -125,5 +130,13 @@ describe("canDeleteProjectGroup (project channel delete gate)", () => {
 
   it("keeps a plain member out, even after the archive", () => {
     expect(canDeleteProjectGroup({ owner: "u-owner", project_deleted_at: 1 }, member)).toBe(false);
+  });
+});
+
+describe("isWorkflowGroupContainerId", () => {
+  it("recognises workflow ids (w-) so the member panel loads workflowStore", () => {
+    expect(isWorkflowGroupContainerId("w-abc12345")).toBe(true);
+    expect(isWorkflowGroupContainerId("p-abc12345")).toBe(false);
+    expect(isWorkflowGroupContainerId(undefined)).toBe(false);
   });
 });
