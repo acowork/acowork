@@ -1,7 +1,9 @@
-//! Runtime hot-reload endpoint for package prompts and skills.
+//! Runtime prompt endpoints: reload and reset.
 //!
 //! Prompt and skill files are accessed through the restricted package
-//! workspace. This module retains only the explicit reload operation.
+//! workspace. This module keeps the two operations that move bytes *out* of the
+//! workspace: reload (`file -> live agent`) and reset (`framework default ->
+//! file -> live agent`).
 
 use axum::{
     extract::{Path, State},
@@ -14,7 +16,7 @@ use serde::Serialize;
 
 use crate::http::server::HttpState;
 
-/// JSON error envelope for the reload handler.
+/// JSON error envelope for the prompt handlers (reload and reset).
 fn err_response(status: StatusCode, code: &str, message: String) -> Response {
     (
         status,
@@ -26,51 +28,85 @@ fn err_response(status: StatusCode, code: &str, message: String) -> Response {
         .into_response()
 }
 
-async fn post_reload_prompts(State(state): State<HttpState>, Path(id): Path<String>) -> Response {
-    if !state.instance_matches(&id) {
-        return err_response(
-            StatusCode::NOT_FOUND,
-            "instance_id_mismatch",
-            format!(
-                "path `{id}` is not this runtime's instance id `{}`",
-                state.instance_id
+/// Why a prompt operation could not run, as data rather than as an already-built
+/// [`Response`] — clippy is right that a 128-byte axum response has no business
+/// living in an `Err`. The handler boundary is the one place that turns this into
+/// HTTP.
+enum PromptOpError {
+    /// The path id is not this runtime's instance.
+    InstanceMismatch(String),
+    /// `AgentCore` is not bound yet (Phase B has not run).
+    NotReady,
+    /// The override dispatch itself failed.
+    Dispatch(String),
+}
+
+impl PromptOpError {
+    fn into_response(self) -> Response {
+        match self {
+            Self::InstanceMismatch(message) => {
+                err_response(StatusCode::NOT_FOUND, "instance_id_mismatch", message)
+            }
+            Self::NotReady => err_response(
+                StatusCode::SERVICE_UNAVAILABLE,
+                "agent_core_not_ready",
+                "AgentCore slot is empty — Phase B has not yet constructed the core".to_string(),
             ),
-        );
+            Self::Dispatch(message) => err_response(
+                StatusCode::UNPROCESSABLE_ENTITY,
+                "reload_dispatch_error",
+                message,
+            ),
+        }
+    }
+}
+
+/// Header gate both prompt endpoints share: the path id must be this runtime's
+/// instance, and the `AgentCore` slot must already be bound (Phase B).
+fn core_arc(
+    state: &HttpState,
+    id: &str,
+) -> Result<std::sync::Arc<crate::agent::agent_core::AgentCore>, PromptOpError> {
+    if !state.instance_matches(id) {
+        return Err(PromptOpError::InstanceMismatch(format!(
+            "path `{id}` is not this runtime's instance id `{}`",
+            state.instance_id
+        )));
     }
 
-    // Clone the canonical `Arc<AgentCore>` out of the late-bind slot.
-    // The handler holds the slot lock for at most a clone() — the
-    // per-field writes go through the inner `Arc<RwLock<Option<String>>>`
-    // handles inside AgentCore, so we never hold both locks at once.
-    let core_arc = {
-        let slot = state.agent_core.read().unwrap();
-        slot.clone()
-    };
-    let Some(core_arc) = core_arc else {
-        return err_response(
-            StatusCode::SERVICE_UNAVAILABLE,
-            "agent_core_not_ready",
-            "AgentCore slot is empty — Phase B has not yet constructed the core".to_string(),
-        );
-    };
+    // Clone the canonical `Arc<AgentCore>` out of the late-bind slot. The clone
+    // is held for at most a `clone()` — the per-field writes go through the inner
+    // `Arc<RwLock<Option<String>>>` handles inside AgentCore, so both locks are
+    // never held at once.
+    let slot = state.agent_core.read().unwrap();
+    slot.clone().ok_or(PromptOpError::NotReady)
+}
 
-    if let Err(msg) =
-        crate::package::prompt_builder::reload_prompts_into_core(&state.package_dir, &core_arc)
-    {
-        return err_response(
-            StatusCode::UNPROCESSABLE_ENTITY,
-            "reload_dispatch_error",
-            msg,
-        );
-    }
+/// Push the on-disk prompt files into the live agent: the overridable prompts,
+/// the skill registry, then the main-dialog system prompt.
+///
+/// Shared by reload (`file -> memory`) and reset (`default -> file -> memory`):
+/// after a reset the file on disk is a *different* file, so exactly the same
+/// work has to happen. Two copies of this wiring is how one of them rots while
+/// the other keeps passing.
+///
+/// `Ok(system_prompt_reloaded)` — the main-dialog rebuild is best-effort (see
+/// [`rebuild_and_dispatch_system_prompt`]), so only the override dispatch itself
+/// is fatal.
+async fn reload_live_prompts(
+    state: &HttpState,
+    core: &std::sync::Arc<crate::agent::agent_core::AgentCore>,
+) -> Result<bool, PromptOpError> {
+    crate::package::prompt_builder::reload_prompts_into_core(&state.package_dir, core)
+        .map_err(PromptOpError::Dispatch)?;
 
-    // Reload the executable skill definitions as an immutable snapshot.
-    // The SessionManager atomically swaps it so existing and future sessions
-    // resolve skill commands against the same current state.
+    // Reload the executable skill definitions as an immutable snapshot. The
+    // SessionManager atomically swaps it so existing and future sessions resolve
+    // skill commands against the same current state.
     //
     // ADR-124 D5: "current state" is the two-layer merge, not the package
-    // directory — otherwise a skill the agent installed into the instance
-    // layer would vanish from chat `command` resolution on the next reload.
+    // directory — otherwise a skill the agent installed into the instance layer
+    // would vanish from chat `command` resolution on the next reload.
     //
     // This is the one reader that must NOT use `SkillLayers::load_or_default`:
     // swapping in an empty registry on a transient read error would take every
@@ -79,7 +115,7 @@ async fn post_reload_prompts(State(state): State<HttpState>, Path(id): Path<Stri
     match crate::skills::SkillLayers::new(&state.package_dir, &state.work_dir).load() {
         Ok(merged) => {
             crate::http::server::dispatch_agent_level_config(
-                &state,
+                state,
                 "skill_registry_reload",
                 crate::agent::inbound::InboundMessage::UpdateSkillRegistry {
                     registry: merged.into_registry(),
@@ -92,22 +128,123 @@ async fn post_reload_prompts(State(state): State<HttpState>, Path(id): Path<Stri
         }
     }
 
-    // ADR-063 §3.7.6: after the 7 overrides, also rebuild the main-dialog
-    // system prompt (system.md + all prompt sections) and push it to live
-    // sessions — best-effort, see `rebuild_and_dispatch_system_prompt`.
-    let system_prompt_reloaded = rebuild_and_dispatch_system_prompt(&state).await;
-
-    (
-        StatusCode::OK,
-        Json(ReloadPromptsResponse {
-            agent_id: state.agent_id.clone(),
-            reloaded_count: crate::package::prompt_builder::OVERRIDABLE_PROMPTS.len(),
-            system_prompt_reloaded,
-        }),
-    )
-        .into_response()
+    // ADR-063 §3.7.6: after the 7 overrides, also rebuild the main-dialog system
+    // prompt (system.md + all prompt sections) and push it to live sessions —
+    // best-effort, see `rebuild_and_dispatch_system_prompt`.
+    Ok(rebuild_and_dispatch_system_prompt(state).await)
 }
 
+async fn post_reload_prompts(State(state): State<HttpState>, Path(id): Path<String>) -> Response {
+    let core_arc = match core_arc(&state, &id) {
+        Ok(core) => core,
+        Err(error) => return error.into_response(),
+    };
+    match reload_live_prompts(&state, &core_arc).await {
+        Ok(system_prompt_reloaded) => (
+            StatusCode::OK,
+            Json(ReloadPromptsResponse {
+                agent_id: state.agent_id.clone(),
+                reloaded_count: crate::package::prompt_builder::OVERRIDABLE_PROMPTS.len(),
+                system_prompt_reloaded,
+            }),
+        )
+            .into_response(),
+        Err(error) => error.into_response(),
+    }
+}
+
+/// `POST /agents/{id}/prompts/reset` body. An empty body means "every file the
+/// framework ships a default for".
+#[derive(Debug, Default, serde::Deserialize)]
+struct ResetPromptsRequest {
+    /// Files to put back. `None` = [`FRAMEWORK_DEFAULT_PROMPTS`] in full.
+    #[serde(default)]
+    files: Option<Vec<String>>,
+}
+
+/// Put framework-owned prompt files back to their built-in bytes, on disk, then
+/// push them into the live agent.
+///
+/// The write direction is the mirror of [`post_reload_prompts`]'s
+/// (`file -> memory`): here the *framework* is the source and the file is the
+/// destination, which is why it is the only endpoint that writes into the
+/// package directory. It exists because `prompts/chat.md` is seeded once and
+/// never overwritten (it is the operator's file after that), so a Runtime
+/// upgrade that improves the built-in kernel would otherwise never reach an
+/// installed instance.
+///
+/// Package-authored files (`system.md`, `rules.md`, ...) are **not** resettable:
+/// their original bytes live only inside the `.bot` archive, which installation
+/// does not keep. They come back as `unsupported` rather than as a silent no-op.
+async fn post_reset_prompts(
+    State(state): State<HttpState>,
+    Path(id): Path<String>,
+    Json(request): Json<ResetPromptsRequest>,
+) -> Response {
+    let core_arc = match core_arc(&state, &id) {
+        Ok(core) => core,
+        Err(error) => return error.into_response(),
+    };
+
+    // Placeholder identity, never the live name: the file is package content
+    // shared by every install of this package, and `build_block_a` substitutes
+    // the instance's name per turn.
+    let identity = crate::agent::self_identity::SelfIdentity::placeholder(
+        core_arc.manifest.role.as_deref(),
+        core_arc.manifest.description.clone(),
+    );
+    let requested = request.files.unwrap_or_else(|| {
+        crate::package::framework_defaults::FRAMEWORK_DEFAULT_PROMPTS
+            .iter()
+            .map(|entry| entry.filename.to_string())
+            .collect()
+    });
+
+    let mut reset = Vec::new();
+    let mut unsupported = Vec::new();
+    for filename in requested {
+        match crate::package::framework_defaults::write_default(
+            &state.package_dir,
+            &filename,
+            &identity,
+        ) {
+            Ok(bytes) => {
+                tracing::info!(
+                    agent_id = %state.agent_id,
+                    file = %filename,
+                    bytes,
+                    "prompt reset to the framework default"
+                );
+                reset.push(filename);
+            }
+            Err(crate::package::framework_defaults::WriteDefaultError::NoDefault { filename }) => {
+                unsupported.push(filename)
+            }
+            Err(error) => {
+                return err_response(
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                    "prompt_reset_failed",
+                    error.to_string(),
+                );
+            }
+        }
+    }
+
+    match reload_live_prompts(&state, &core_arc).await {
+        Ok(system_prompt_reloaded) => (
+            StatusCode::OK,
+            Json(ResetPromptsResponse {
+                agent_id: state.agent_id.clone(),
+                reset,
+                unsupported,
+                reloaded_count: crate::package::prompt_builder::OVERRIDABLE_PROMPTS.len(),
+                system_prompt_reloaded,
+            }),
+        )
+            .into_response(),
+        Err(error) => error.into_response(),
+    }
+}
 /// Rebuild the main-dialog system prompt from `prompts/*.md` (including
 /// the required `system.md`) and push it to every live session.
 ///
@@ -223,9 +360,28 @@ struct ReloadPromptsResponse {
     pub system_prompt_reloaded: bool,
 }
 
-/// File content is served by workspace routes; only reload remains here.
+/// `POST /agents/{id}/prompts/reset` response envelope.
+#[derive(Debug, Clone, Serialize)]
+struct ResetPromptsResponse {
+    pub agent_id: String,
+    /// Files actually rewritten from the framework default.
+    pub reset: Vec<String>,
+    /// Requested names with no framework default — package content the Runtime
+    /// cannot re-create. Listed rather than refused, so one bad name in a batch
+    /// does not block the reset of the rest.
+    pub unsupported: Vec<String>,
+    /// Number of prompt overrides reloaded into the live AgentCore afterwards.
+    pub reloaded_count: usize,
+    /// Same meaning as [`ReloadPromptsResponse::system_prompt_reloaded`].
+    pub system_prompt_reloaded: bool,
+}
+
+/// File content is served by workspace routes; reload (file -> memory) and reset
+/// (framework default -> file -> memory) remain here.
 pub(crate) fn prompts_routes() -> Router<HttpState> {
-    Router::new().route("/agents/{id}/prompts/reload", post(post_reload_prompts))
+    Router::new()
+        .route("/agents/{id}/prompts/reload", post(post_reload_prompts))
+        .route("/agents/{id}/prompts/reset", post(post_reset_prompts))
 }
 
 #[cfg(test)]
