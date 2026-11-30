@@ -366,7 +366,7 @@ function DeliverableChip({
         "hover:bg-surface-hover",
       )}
     >
-      <SetiIcon icon={icon} className="h-4 w-4 shrink-0" aria-hidden="true" />
+      <SetiIcon name={icon.name} className="h-4 w-4 shrink-0" aria-hidden="true" />
       <span className="truncate">{name}</span>
       <span className="shrink-0 text-text-tertiary">{formatDeliverableSize(file.bytes)}</span>
     </button>
@@ -394,7 +394,7 @@ function DeliverableDocCard({
         "hover:bg-surface-hover",
       )}
     >
-      <SetiIcon icon={icon} className="h-4 w-4 shrink-0" aria-hidden="true" />
+      <SetiIcon name={icon.name} className="h-4 w-4 shrink-0" aria-hidden="true" />
       <span className="truncate">{name}</span>
       <span className="shrink-0 text-text-tertiary">v{doc.version}</span>
     </button>
