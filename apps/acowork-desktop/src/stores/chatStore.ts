@@ -5046,6 +5046,17 @@ export function handleMessageEvent(
         log.debug("[ChatStore:DEBUG] session_config applying patch", { sid, patch });
         set((state) => updateSessionState(state, agentId, sid!, patch));
       }
+      // Write the pushed title through to the session-list row. The overlay
+      // above is read first by the tab / status card, but the history
+      // dropdown and its search filter read `agents[].sessions[].title`
+      // ONLY — so with the overlay alone, a row still holding its persisted
+      // pre-title state showed "Untitled session" for a session whose tab
+      // already displayed the generated name. One fact, one projection.
+      if (mqttConfig.title) {
+        useAgentStore
+          .getState()
+          .applyLiveSessionFacts(agentId, sid, { title: mqttConfig.title });
+      }
       // LLM availability is an agent-level (instance-level) signal, NOT
       // global: the Desktop subscribes to many agents on the same broker
       // and each Runtime publishes its own retained SessionConfig. A
@@ -5164,6 +5175,12 @@ export function handleMessageEvent(
           const serverTotal = data.message_count;
           if (typeof serverTotal === "number") {
             realignOnDivergence(agentId, sid, serverTotal);
+            // Same write-through as the title above: the dropdown prints
+            // `message_count` off the row, so a row that lagged the run
+            // printed "0 msg" for a session with hundreds.
+            useAgentStore
+              .getState()
+              .applyLiveSessionFacts(agentId, sid, { messageCount: serverTotal });
           }
         }
       }
