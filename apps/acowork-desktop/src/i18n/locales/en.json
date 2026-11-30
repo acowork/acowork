@@ -2637,6 +2637,7 @@
     },
     "newDir": "New folder",
     "newDoc": "New document",
+    "rowActions": "More actions",
     "rename": "Rename",
     "delete": "Delete",
     "dirNamePlaceholder": "Folder name",

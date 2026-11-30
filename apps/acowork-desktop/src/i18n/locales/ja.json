@@ -2157,6 +2157,7 @@
     },
     "newDir": "新規フォルダ",
     "newDoc": "新規ドキュメント",
+    "rowActions": "その他の操作",
     "rename": "名前変更",
     "delete": "削除",
     "dirNamePlaceholder": "フォルダ名",

@@ -2648,6 +2648,7 @@
     },
     "newDir": "新建目录",
     "newDoc": "新建文档",
+    "rowActions": "更多操作",
     "rename": "重命名",
     "delete": "删除",
     "dirNamePlaceholder": "目录名",

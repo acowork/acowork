@@ -2148,6 +2148,7 @@
     },
     "newDir": "新增資料夾",
     "newDoc": "新增文件",
+    "rowActions": "更多操作",
     "rename": "重新命名",
     "delete": "刪除",
     "dirNamePlaceholder": "資料夾名稱",
