@@ -19,6 +19,15 @@ pub enum PmError {
     #[error("project not found: {0}")]
     ProjectNotFound(String),
 
+    #[error("workflow not found: {0}")]
+    WorkflowNotFound(String),
+
+    #[error("node template not found: {0}")]
+    NodeTemplateNotFound(String),
+
+    #[error("workflow run not found: {0}")]
+    WorkflowRunNotFound(String),
+
     #[error("task not found: {0}")]
     TaskNotFound(String),
 
@@ -230,6 +239,9 @@ impl PmError {
     pub fn http_status(&self) -> u16 {
         match self {
             PmError::ProjectNotFound(_)
+            | PmError::WorkflowNotFound(_)
+            | PmError::NodeTemplateNotFound(_)
+            | PmError::WorkflowRunNotFound(_)
             | PmError::TaskNotFound(_)
             | PmError::AttachmentNotFound(_)
             | PmError::MemberNotFound(_) => 404,
@@ -287,6 +299,9 @@ impl PmError {
     pub fn error_code(&self) -> &'static str {
         match self {
             PmError::ProjectNotFound(_) => "project_not_found",
+            PmError::WorkflowNotFound(_) => "workflow_not_found",
+            PmError::NodeTemplateNotFound(_) => "node_template_not_found",
+            PmError::WorkflowRunNotFound(_) => "workflow_run_not_found",
             PmError::TaskNotFound(_) => "task_not_found",
             PmError::AttachmentNotFound(_) => "attachment_not_found",
             PmError::MemberNotFound(_) => "member_not_found",
@@ -365,6 +380,21 @@ mod tests {
                 PmError::ProjectNotFound("p-x".into()),
                 404,
                 "project_not_found",
+            ),
+            (
+                PmError::WorkflowNotFound("w-x".into()),
+                404,
+                "workflow_not_found",
+            ),
+            (
+                PmError::NodeTemplateNotFound("tpl-x".into()),
+                404,
+                "node_template_not_found",
+            ),
+            (
+                PmError::WorkflowRunNotFound("wr-x".into()),
+                404,
+                "workflow_run_not_found",
             ),
             (PmError::TaskNotFound("t-x".into()), 404, "task_not_found"),
             (
@@ -565,12 +595,9 @@ mod tests {
                 expected_code
             );
         }
-        // 34 个错误码（成员与作者身份 6 个：member_not_found /
-        // assignee_not_project_member / assignee_not_found /
-        // author_not_project_member /
-        // member_already_exists / member_has_open_tasks；加 cascade 冲突的
-        // conflict，加文本上限的 text_too_long）
-        assert_eq!(seen_codes.len(), 34);
+        // 37 error codes (prior 34 + workflow_not_found /
+        // node_template_not_found / workflow_run_not_found).
+        assert_eq!(seen_codes.len(), 37);
     }
 
     /// `IntoResponse` 生成的 JSON body 包含 code 与 message。
@@ -596,6 +623,9 @@ mod tests {
         use std::io;
         let all: Vec<PmError> = vec![
             PmError::ProjectNotFound("x".into()),
+            PmError::WorkflowNotFound("x".into()),
+            PmError::NodeTemplateNotFound("x".into()),
+            PmError::WorkflowRunNotFound("x".into()),
             PmError::TaskNotFound("x".into()),
             PmError::AttachmentNotFound("x".into()),
             PmError::MemberNotFound("x".into()),

@@ -13,13 +13,15 @@ import { BUILTIN_ICONS } from "../../lib/builtinIcons";
 import {
   DEFAULT_PROJECT_ICON,
   parseProjectIcon,
-  resolveProjectIconUrl,
+  resolveContainerIconUrl,
 } from "../../lib/projectIcon";
 import { AuthedImage } from "./AuthedImage";
 import type { PmProject } from "../../lib/pm-types";
 
 export interface ProjectAvatarProps {
-  project: PmProject;
+  project: Pick<PmProject, "id" | "title" | "metadata">;
+  /** Icon byte endpoint scope. Workflows share metadata.icon but hit `/workflows/…`. */
+  scope?: "project" | "workflow";
   /** 边长（px）。默认 20（列表行 / 头部小尺寸）。 */
   size?: number;
   /** 追加样式类（合并进根元素的 ring/圆角基础类之外）。 */
@@ -40,7 +42,12 @@ export interface ProjectAvatarProps {
 const BASE_RING =
   "rounded-[22%] object-cover ring-1 ring-border-strong/60";
 
-export function ProjectAvatar({ project, size = 20, className }: ProjectAvatarProps) {
+export function ProjectAvatar({
+  project,
+  scope = "project",
+  size = 20,
+  className,
+}: ProjectAvatarProps) {
   const icon = parseProjectIcon(project.metadata);
   const cls = className ? `${BASE_RING} ${className}` : BASE_RING;
   const style = { width: size, height: size };
@@ -48,7 +55,7 @@ export function ProjectAvatar({ project, size = 20, className }: ProjectAvatarPr
   if (icon?.kind === "custom") {
     return (
       <AuthedImage
-        src={resolveProjectIconUrl(project.id, icon.path)}
+        src={resolveContainerIconUrl(scope, project.id, icon.path)}
         alt={project.title}
         className={cls}
         style={style}

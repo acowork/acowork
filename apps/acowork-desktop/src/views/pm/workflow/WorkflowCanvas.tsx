@@ -1,0 +1,943 @@
+/**
+ * WorkflowCanvas — edit-mode definition canvas (design 36 §7.3).
+ *
+ * Left palette = shared node templates. Canvas holds instance nodes + edges.
+ * Saves via PUT /workflows/{wid}/definition (debounced).
+ */
+
+import {
+  useCallback,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+  type MouseEvent as ReactMouseEvent,
+  type PointerEvent as ReactPointerEvent,
+  type WheelEvent as ReactWheelEvent,
+} from "react";
+import { Pencil, Plus } from "lucide-react";
+import { OverlayScrollbar } from "../../../components/common/OverlayScrollbar";
+import { showToast } from "../../../components/common/ToastProvider";
+import { cn } from "../../../lib/utils";
+import { log } from "../../../lib/logger";
+import * as pmApi from "../../../lib/pm-api";
+import type {
+  PmNodeTemplate,
+  PmWorkflow,
+  PmWorkflowDefinition,
+  PmWorkflowEdge,
+  PmWorkflowInstanceNode,
+} from "../../../lib/pm-types";
+import { usePmWorkflowStore } from "../../../stores/pm/workflowStore";
+import {
+  MemberAvatar,
+  useResolvedMembers,
+  type ResolvedMember,
+} from "../pmMembers";
+import { TaskTypeIcon } from "../TaskTypeIcon";
+import {
+  WorkflowNodeEditor,
+  type WorkflowNodeDraft,
+  type WorkflowNodeEditorTarget,
+} from "./WorkflowNodeEditor";
+
+// ── Layout constants ─────────────────────────────────────────────────
+
+const NODE_W = 200;
+const NODE_H = 72;
+const PORT_R = 6;
+const SAVE_DEBOUNCE_MS = 600;
+const MIN_SCALE = 0.35;
+const MAX_SCALE = 2.5;
+/** Top accent strip / palette dot — follows the app highlight, not a fixed blue. */
+const NODE_ACCENT = "var(--color-accent)";
+
+// ── Id helpers ───────────────────────────────────────────────────────
+
+function hex8(): string {
+  const bytes = new Uint8Array(4);
+  crypto.getRandomValues(bytes);
+  return Array.from(bytes, (b) => b.toString(16).padStart(2, "0")).join("");
+}
+
+export function newNodeId(): string {
+  return `n-${hex8()}`;
+}
+
+export function newEdgeId(): string {
+  return `e-${hex8()}`;
+}
+
+function defEqual(a: PmWorkflowDefinition, b: PmWorkflowDefinition): boolean {
+  return JSON.stringify(a) === JSON.stringify(b);
+}
+
+function cloneDefinition(d: PmWorkflowDefinition): PmWorkflowDefinition {
+  return {
+    nodes: d.nodes.map((n) => ({ ...n })),
+    edges: d.edges.map((e) => ({ ...e })),
+  };
+}
+
+function templateToInstance(
+  tpl: PmNodeTemplate,
+  x: number,
+  y: number,
+): PmWorkflowInstanceNode {
+  return {
+    id: newNodeId(),
+    template_id: tpl.id,
+    x,
+    y,
+    title: tpl.title,
+    description: tpl.description,
+    type: tpl.type,
+    priority: tpl.priority,
+    assignee: tpl.default_assignee ?? null,
+    approval: tpl.approval,
+  };
+}
+
+// ── Geometry ─────────────────────────────────────────────────────────
+
+type Viewport = { x: number; y: number; scale: number };
+
+function screenToWorld(
+  clientX: number,
+  clientY: number,
+  rect: DOMRect,
+  vp: Viewport,
+): { x: number; y: number } {
+  return {
+    x: (clientX - rect.left - vp.x) / vp.scale,
+    y: (clientY - rect.top - vp.y) / vp.scale,
+  };
+}
+
+function portWorld(
+  node: PmWorkflowInstanceNode,
+  side: "in" | "out",
+): { x: number; y: number } {
+  return {
+    x: side === "in" ? node.x : node.x + NODE_W,
+    y: node.y + NODE_H / 2,
+  };
+}
+
+function bezierPath(
+  x1: number,
+  y1: number,
+  x2: number,
+  y2: number,
+): string {
+  const dx = Math.max(40, Math.abs(x2 - x1) * 0.45);
+  return `M ${x1} ${y1} C ${x1 + dx} ${y1}, ${x2 - dx} ${y2}, ${x2} ${y2}`;
+}
+
+// ── Component ────────────────────────────────────────────────────────
+
+type DragMode =
+  | { kind: "pan"; lastX: number; lastY: number }
+  | { kind: "node"; id: string; originX: number; originY: number; startNodeX: number; startNodeY: number }
+  | {
+      kind: "edge";
+      fromId: string;
+      x1: number;
+      y1: number;
+      curX: number;
+      curY: number;
+    }
+  /** Pointer drag from the shared template palette onto the canvas.
+   *  HTML5 DnD is unreliable in the Tauri WebView2 shell, so placement
+   *  uses the same window-level pointer pipeline as pan / node / edge. */
+  | {
+      kind: "palette";
+      template: PmNodeTemplate;
+      originX: number;
+      originY: number;
+      clientX: number;
+      clientY: number;
+      /** Becomes true after a few px so a click / scroll does not place. */
+      active: boolean;
+    };
+
+type Selection =
+  | { kind: "node"; id: string }
+  | { kind: "edge"; id: string }
+  | null;
+
+export function WorkflowCanvas({ workflow }: { workflow: PmWorkflow }) {
+  const [templates, setTemplates] = useState<PmNodeTemplate[]>([]);
+  const [templatesLoading, setTemplatesLoading] = useState(true);
+  const [nodes, setNodes] = useState<PmWorkflowInstanceNode[]>(() =>
+    cloneDefinition(workflow.definition).nodes,
+  );
+  const [edges, setEdges] = useState<PmWorkflowEdge[]>(() =>
+    cloneDefinition(workflow.definition).edges,
+  );
+  const [vp, setVp] = useState<Viewport>({ x: 40, y: 40, scale: 1 });
+  const [selection, setSelection] = useState<Selection>(null);
+  const [drag, setDrag] = useState<DragMode | null>(null);
+  const [editor, setEditor] = useState<WorkflowNodeEditorTarget | null>(null);
+  const [saveState, setSaveState] = useState<"idle" | "dirty" | "saving" | "saved" | "error">(
+    "idle",
+  );
+
+  const canvasRef = useRef<HTMLDivElement>(null);
+  const skipNextSave = useRef(true);
+  const saveTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
+  /** True when the current node pointer gesture moved enough to count as a drag. */
+  const nodeMovedRef = useRef(false);
+  const dragRef = useRef<DragMode | null>(null);
+  const vpRef = useRef(vp);
+  vpRef.current = vp;
+  dragRef.current = drag;
+
+  const resolvedMembers = useResolvedMembers(workflow.members);
+  const memberById = useMemo(() => {
+    const m = new Map<string, ResolvedMember>();
+    for (const r of resolvedMembers) m.set(r.instance_id, r);
+    return m;
+  }, [resolvedMembers]);
+
+  // Sync local graph when switching workflows (or external definition reload).
+  useEffect(() => {
+    const next = cloneDefinition(workflow.definition ?? { nodes: [], edges: [] });
+    skipNextSave.current = true;
+    setNodes(next.nodes);
+    setEdges(next.edges);
+    setSelection(null);
+    setEditor(null);
+    setSaveState("idle");
+    setVp({ x: 40, y: 40, scale: 1 });
+  }, [workflow.id]);
+
+  // Load shared templates once (and when remounting).
+  useEffect(() => {
+    let cancelled = false;
+    setTemplatesLoading(true);
+    void pmApi
+      .listNodeTemplates()
+      .then((list) => {
+        if (!cancelled) setTemplates(list);
+      })
+      .catch((e) => {
+        log.warn("[pm:workflow] listNodeTemplates failed:", e);
+        if (!cancelled) {
+          showToast({ type: "error", message: "加载节点库失败" });
+        }
+      })
+      .finally(() => {
+        if (!cancelled) setTemplatesLoading(false);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, []);
+
+  const persistDefinition = useCallback(
+    async (definition: PmWorkflowDefinition) => {
+      setSaveState("saving");
+      try {
+        const saved = await pmApi.putWorkflowDefinition(workflow.id, definition);
+        // Align local graph with the server echo so the debounce effect does
+        // not treat normalization diffs as a new dirty write.
+        skipNextSave.current = true;
+        setNodes(saved.nodes.map((n) => ({ ...n })));
+        setEdges(saved.edges.map((e) => ({ ...e })));
+        // Refresh selected workflow in the store without a second definition write.
+        usePmWorkflowStore.setState((s) => {
+          const patch = (w: PmWorkflow): PmWorkflow =>
+            w.id === workflow.id ? { ...w, definition: saved } : w;
+          return {
+            workflows: s.workflows.map(patch),
+            selected: s.selected ? patch(s.selected) : s.selected,
+          };
+        });
+        setSaveState("saved");
+        window.setTimeout(() => {
+          setSaveState((cur) => (cur === "saved" ? "idle" : cur));
+        }, 1200);
+      } catch (e) {
+        log.warn("[pm:workflow] putWorkflowDefinition failed:", e);
+        setSaveState("error");
+        showToast({
+          type: "error",
+          message: e instanceof Error ? e.message : "保存画布失败",
+        });
+      }
+    },
+    [workflow.id],
+  );
+
+  // Debounced save on graph changes.
+  useEffect(() => {
+    if (skipNextSave.current) {
+      skipNextSave.current = false;
+      return;
+    }
+    const next: PmWorkflowDefinition = { nodes, edges };
+    const baseline = workflow.definition ?? { nodes: [], edges: [] };
+    if (defEqual(next, baseline)) {
+      setSaveState("idle");
+      return;
+    }
+    setSaveState("dirty");
+    if (saveTimer.current) clearTimeout(saveTimer.current);
+    saveTimer.current = setTimeout(() => {
+      void persistDefinition(next);
+    }, SAVE_DEBOUNCE_MS);
+    return () => {
+      if (saveTimer.current) clearTimeout(saveTimer.current);
+    };
+  }, [nodes, edges, workflow.definition, persistDefinition]);
+
+  const addInstanceFromTemplate = useCallback(
+    (tpl: PmNodeTemplate, worldX?: number, worldY?: number) => {
+      const x =
+        worldX ??
+        (-vp.x + (canvasRef.current?.clientWidth ?? 600) / 2) / vp.scale -
+          NODE_W / 2;
+      const y =
+        worldY ??
+        (-vp.y + (canvasRef.current?.clientHeight ?? 400) / 2) / vp.scale -
+          NODE_H / 2;
+      const node = templateToInstance(tpl, Math.round(x), Math.round(y));
+      setNodes((prev) => [...prev, node]);
+      setSelection({ kind: "node", id: node.id });
+    },
+    [vp],
+  );
+
+  const createTemplate = useCallback(async () => {
+    try {
+      const created = await pmApi.createNodeTemplate({
+        title: "新节点",
+        type: "task",
+        priority: "normal",
+        approval: "auto",
+      });
+      setTemplates((prev) => [...prev, created]);
+      setEditor({ kind: "template", template: created });
+    } catch (e) {
+      log.warn("[pm:workflow] createNodeTemplate failed:", e);
+      showToast({
+        type: "error",
+        message: e instanceof Error ? e.message : "创建模板失败",
+      });
+    }
+  }, []);
+
+  const deleteSelection = useCallback(() => {
+    if (!selection) return;
+    if (selection.kind === "node") {
+      const id = selection.id;
+      setNodes((prev) => prev.filter((n) => n.id !== id));
+      setEdges((prev) => prev.filter((e) => e.from !== id && e.to !== id));
+      setSelection(null);
+      setEditor((cur) =>
+        cur?.kind === "instance" && cur.node.id === id ? null : cur,
+      );
+    } else {
+      const id = selection.id;
+      setEdges((prev) => prev.filter((e) => e.id !== id));
+      setSelection(null);
+    }
+  }, [selection]);
+
+  // Keyboard: Delete / Backspace removes selection (ignore when typing in inputs).
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key !== "Delete" && e.key !== "Backspace") return;
+      const tag = (e.target as HTMLElement | null)?.tagName;
+      if (tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT") return;
+      if ((e.target as HTMLElement | null)?.isContentEditable) return;
+      if (editor) return;
+      if (!selection) return;
+      e.preventDefault();
+      deleteSelection();
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [selection, editor, deleteSelection]);
+
+  // Window-level move/up so node/edge drags keep tracking after the pointer
+  // leaves the original hit target. dragRef avoids re-binding every frame.
+  useEffect(() => {
+    const onMove = (e: PointerEvent) => {
+      const d = dragRef.current;
+      if (!d) return;
+      const scale = vpRef.current.scale;
+      if (d.kind === "pan") {
+        const dx = e.clientX - d.lastX;
+        const dy = e.clientY - d.lastY;
+        setVp((v) => ({ ...v, x: v.x + dx, y: v.y + dy }));
+        const next: DragMode = { kind: "pan", lastX: e.clientX, lastY: e.clientY };
+        dragRef.current = next;
+        setDrag(next);
+        return;
+      }
+      if (d.kind === "node") {
+        const dx = (e.clientX - d.originX) / scale;
+        const dy = (e.clientY - d.originY) / scale;
+        if (Math.abs(dx) > 2 || Math.abs(dy) > 2) nodeMovedRef.current = true;
+        const nx = Math.round(d.startNodeX + dx);
+        const ny = Math.round(d.startNodeY + dy);
+        setNodes((prev) =>
+          prev.map((n) => (n.id === d.id ? { ...n, x: nx, y: ny } : n)),
+        );
+        return;
+      }
+      if (d.kind === "edge") {
+        const rect = canvasRef.current?.getBoundingClientRect();
+        if (!rect) return;
+        const world = screenToWorld(e.clientX, e.clientY, rect, vpRef.current);
+        const next: DragMode = { ...d, curX: world.x, curY: world.y };
+        dragRef.current = next;
+        setDrag(next);
+        return;
+      }
+      if (d.kind === "palette") {
+        const dx = e.clientX - d.originX;
+        const dy = e.clientY - d.originY;
+        const active = d.active || Math.hypot(dx, dy) > 6;
+        const next: DragMode = {
+          ...d,
+          clientX: e.clientX,
+          clientY: e.clientY,
+          active,
+        };
+        dragRef.current = next;
+        setDrag(next);
+      }
+    };
+
+    const onUp = (e: PointerEvent) => {
+      const d = dragRef.current;
+      if (!d) return;
+      if (d.kind === "edge") {
+        const el = document.elementFromPoint(
+          e.clientX,
+          e.clientY,
+        ) as HTMLElement | null;
+        const port = el?.closest(
+          "[data-wf-port='in']",
+        ) as HTMLElement | null;
+        const toId = port?.getAttribute("data-wf-node-id");
+        if (toId && toId !== d.fromId) {
+          setEdges((prev) => {
+            if (prev.some((ed) => ed.from === d.fromId && ed.to === toId)) {
+              return prev;
+            }
+            return [...prev, { id: newEdgeId(), from: d.fromId, to: toId }];
+          });
+        }
+      }
+      if (d.kind === "palette" && d.active) {
+        const rect = canvasRef.current?.getBoundingClientRect();
+        if (
+          rect &&
+          e.clientX >= rect.left &&
+          e.clientX <= rect.right &&
+          e.clientY >= rect.top &&
+          e.clientY <= rect.bottom
+        ) {
+          const world = screenToWorld(e.clientX, e.clientY, rect, vpRef.current);
+          const node = templateToInstance(
+            d.template,
+            Math.round(world.x - NODE_W / 2),
+            Math.round(world.y - NODE_H / 2),
+          );
+          setNodes((prev) => [...prev, node]);
+          setSelection({ kind: "node", id: node.id });
+        }
+      }
+      dragRef.current = null;
+      setDrag(null);
+    };
+
+    window.addEventListener("pointermove", onMove);
+    window.addEventListener("pointerup", onUp);
+    window.addEventListener("pointercancel", onUp);
+    return () => {
+      window.removeEventListener("pointermove", onMove);
+      window.removeEventListener("pointerup", onUp);
+      window.removeEventListener("pointercancel", onUp);
+    };
+  }, []);
+
+  // ── Pointer handlers ─────────────────────────────────────────────
+
+  const beginDrag = (mode: DragMode) => {
+    dragRef.current = mode;
+    setDrag(mode);
+  };
+
+  const onCanvasPointerDown = (e: ReactPointerEvent<HTMLDivElement>) => {
+    if (e.button !== 0) return;
+    // Blank area only — node/port handlers stopPropagation.
+    const target = e.target as HTMLElement;
+    if (target.closest("[data-wf-node]") || target.closest("[data-wf-port]")) {
+      return;
+    }
+    if (target.closest("[data-wf-edge]")) return;
+    setSelection(null);
+    beginDrag({ kind: "pan", lastX: e.clientX, lastY: e.clientY });
+  };
+
+  const onWheel = (e: ReactWheelEvent<HTMLDivElement>) => {
+    e.preventDefault();
+    const rect = canvasRef.current?.getBoundingClientRect();
+    if (!rect) return;
+    const factor = e.deltaY < 0 ? 1.08 : 1 / 1.08;
+    setVp((v) => {
+      const nextScale = Math.min(MAX_SCALE, Math.max(MIN_SCALE, v.scale * factor));
+      const wx = (e.clientX - rect.left - v.x) / v.scale;
+      const wy = (e.clientY - rect.top - v.y) / v.scale;
+      return {
+        scale: nextScale,
+        x: e.clientX - rect.left - wx * nextScale,
+        y: e.clientY - rect.top - wy * nextScale,
+      };
+    });
+  };
+
+  const onNodePointerDown = (
+    e: ReactPointerEvent,
+    node: PmWorkflowInstanceNode,
+  ) => {
+    if (e.button !== 0) return;
+    e.stopPropagation();
+    nodeMovedRef.current = false;
+    setSelection({ kind: "node", id: node.id });
+    beginDrag({
+      kind: "node",
+      id: node.id,
+      originX: e.clientX,
+      originY: e.clientY,
+      startNodeX: node.x,
+      startNodeY: node.y,
+    });
+  };
+
+  const onNodeClick = (
+    e: ReactMouseEvent,
+    node: PmWorkflowInstanceNode,
+  ) => {
+    e.stopPropagation();
+    // Ignore after a drag (moved more than a few px).
+    if (nodeMovedRef.current) return;
+    setSelection({ kind: "node", id: node.id });
+    setEditor({ kind: "instance", node });
+  };
+
+  const onOutPortDown = (
+    e: ReactPointerEvent,
+    node: PmWorkflowInstanceNode,
+  ) => {
+    if (e.button !== 0) return;
+    e.stopPropagation();
+    e.preventDefault();
+    const p = portWorld(node, "out");
+    beginDrag({
+      kind: "edge",
+      fromId: node.id,
+      x1: p.x,
+      y1: p.y,
+      curX: p.x,
+      curY: p.y,
+    });
+    setSelection({ kind: "node", id: node.id });
+  };
+
+  const onPalettePointerDown = (
+    e: ReactPointerEvent<HTMLDivElement>,
+    tpl: PmNodeTemplate,
+  ) => {
+    if (e.button !== 0) return;
+    // Pencil / other controls keep their own click; don't start a place gesture.
+    if ((e.target as HTMLElement).closest("button")) return;
+    e.preventDefault();
+    e.currentTarget.setPointerCapture(e.pointerId);
+    beginDrag({
+      kind: "palette",
+      template: tpl,
+      originX: e.clientX,
+      originY: e.clientY,
+      clientX: e.clientX,
+      clientY: e.clientY,
+      active: false,
+    });
+  };
+
+  // ── Editor callbacks ─────────────────────────────────────────────
+
+  const saveEditor = async (draft: WorkflowNodeDraft) => {
+    if (!editor) return;
+    if (editor.kind === "instance") {
+      const id = editor.node.id;
+      setNodes((prev) =>
+        prev.map((n) =>
+          n.id === id
+            ? {
+                ...n,
+                title: draft.title,
+                description: draft.description,
+                type: draft.type,
+                priority: draft.priority,
+                assignee: draft.assignee || null,
+                approval: draft.approval,
+              }
+            : n,
+        ),
+      );
+      return;
+    }
+    const id = editor.template.id;
+    const updated = await pmApi.updateNodeTemplate(id, {
+      title: draft.title,
+      description: draft.description,
+      type: draft.type,
+      priority: draft.priority,
+      default_assignee: draft.assignee || null,
+      approval: draft.approval,
+    });
+    setTemplates((prev) => prev.map((t) => (t.id === id ? updated : t)));
+  };
+
+  const deleteEditorTarget = async () => {
+    if (!editor) return;
+    if (editor.kind === "instance") {
+      const id = editor.node.id;
+      setNodes((prev) => prev.filter((n) => n.id !== id));
+      setEdges((prev) => prev.filter((e) => e.from !== id && e.to !== id));
+      setSelection(null);
+      return;
+    }
+    const id = editor.template.id;
+    await pmApi.deleteNodeTemplate(id);
+    setTemplates((prev) => prev.filter((t) => t.id !== id));
+  };
+
+  const nodesById = useMemo(() => {
+    const m = new Map<string, PmWorkflowInstanceNode>();
+    for (const n of nodes) m.set(n.id, n);
+    return m;
+  }, [nodes]);
+
+  const saveLabel =
+    saveState === "saving"
+      ? "保存中…"
+      : saveState === "dirty"
+        ? "未保存"
+        : saveState === "saved"
+          ? "已保存"
+          : saveState === "error"
+            ? "保存失败"
+            : "";
+
+  return (
+    <div className="absolute inset-0 flex bg-chat-body">
+      {/* ── Shared template palette ──────────────────────────────── */}
+      <aside className="flex h-full w-52 shrink-0 flex-col border-r border-border-divider bg-right-panel">
+        <div className="flex shrink-0 items-center gap-1 border-b border-border-divider px-2 py-2">
+          <span className="min-w-0 flex-1 truncate text-[11px] font-medium text-text-secondary">
+            节点库
+          </span>
+          <button
+            type="button"
+            className="flex h-6 items-center gap-0.5 rounded-md px-1.5 text-[11px] text-[var(--color-accent)] hover:bg-[var(--color-accent)]/10"
+            onClick={() => void createTemplate()}
+            title="新建共享节点模板"
+          >
+            <Plus className="h-3 w-3" />
+            新建
+          </button>
+        </div>
+        <OverlayScrollbar fill="flex" className="px-1.5 py-1.5" aria-label="节点模板">
+          {templatesLoading && (
+            <p className="px-2 py-4 text-center text-[11px] text-text-tertiary">加载中…</p>
+          )}
+          {!templatesLoading && templates.length === 0 && (
+            <p className="px-2 py-4 text-center text-[11px] text-text-tertiary">
+              暂无模板，点「+ 新建」
+            </p>
+          )}
+          {templates.map((tpl) => (
+            <div
+              key={tpl.id}
+              onPointerDown={(e) => onPalettePointerDown(e, tpl)}
+              onDoubleClick={() => addInstanceFromTemplate(tpl)}
+              className="group mb-1 flex cursor-grab items-start gap-1.5 overflow-hidden rounded-md border border-border-outer bg-panel-block px-1.5 py-1.5 active:cursor-grabbing hover:border-[var(--color-accent)]/40"
+              title="拖入画布或双击添加；点铅笔编辑模板"
+            >
+              <span
+                className="mt-1 h-2 w-2 shrink-0 rounded-sm"
+                style={{ background: NODE_ACCENT }}
+              />
+              <div className="min-w-0 flex-1">
+                <div className="flex items-center gap-1">
+                  <TaskTypeIcon type={tpl.type} className="text-[10px]" />
+                  <span className="truncate text-[11px] text-text">
+                    {tpl.title}
+                  </span>
+                </div>
+                <p className="mt-0.5 truncate text-[10px] text-text-tertiary">
+                  {tpl.approval === "human" ? "人工审批" : "自动审批"}
+                </p>
+              </div>
+              <button
+                type="button"
+                className="shrink-0 px-1 text-text-tertiary opacity-0 hover:text-text group-hover:opacity-100"
+                title="编辑模板"
+                onClick={(e) => {
+                  e.stopPropagation();
+                  setEditor({ kind: "template", template: tpl });
+                }}
+              >
+                <Pencil className="h-3 w-3" />
+              </button>
+            </div>
+          ))}
+        </OverlayScrollbar>
+      </aside>
+
+      {/* ── Canvas ───────────────────────────────────────────────── */}
+      <div className="relative min-w-0 flex-1">
+        <div
+          ref={canvasRef}
+          className={cn(
+            "absolute inset-0 overflow-hidden",
+            drag?.kind === "palette" && drag.active
+              ? "cursor-copy"
+              : "cursor-grab active:cursor-grabbing",
+          )}
+          style={{
+            backgroundImage:
+              "radial-gradient(circle at 1px 1px, color-mix(in srgb, var(--color-text) 12%, transparent) 1px, transparent 0)",
+            backgroundSize: `${20 * vp.scale}px ${20 * vp.scale}px`,
+            backgroundPosition: `${vp.x}px ${vp.y}px`,
+          }}
+          onPointerDown={onCanvasPointerDown}
+          onWheel={onWheel}
+        >
+          <div
+            className="absolute left-0 top-0 origin-top-left"
+            style={{
+              transform: `translate(${vp.x}px, ${vp.y}px) scale(${vp.scale})`,
+            }}
+          >
+            <svg
+              className="absolute left-0 top-0"
+              width={Math.max(
+                800,
+                ...nodes.map((n) => n.x + NODE_W + 80),
+                ...(drag?.kind === "edge" ? [drag.curX + 40] : []),
+              )}
+              height={Math.max(
+                600,
+                ...nodes.map((n) => n.y + NODE_H + 80),
+                ...(drag?.kind === "edge" ? [drag.curY + 40] : []),
+              )}
+            >
+              <defs>
+                <marker
+                  id="wf-arrow"
+                  viewBox="0 0 10 10"
+                  refX="9"
+                  refY="5"
+                  markerWidth="6"
+                  markerHeight="6"
+                  orient="auto-start-reverse"
+                >
+                  <path d="M 0 0 L 10 5 L 0 10 z" fill="var(--color-accent)" />
+                </marker>
+              </defs>
+              {edges.map((edge) => {
+                const from = nodesById.get(edge.from);
+                const to = nodesById.get(edge.to);
+                if (!from || !to) return null;
+                const a = portWorld(from, "out");
+                const b = portWorld(to, "in");
+                const selected = selection?.kind === "edge" && selection.id === edge.id;
+                return (
+                  <path
+                    key={edge.id}
+                    data-wf-edge={edge.id}
+                    d={bezierPath(a.x, a.y, b.x, b.y)}
+                    fill="none"
+                    stroke={selected ? "var(--color-text)" : "var(--color-accent)"}
+                    strokeWidth={selected ? 2.5 : 2}
+                    markerEnd="url(#wf-arrow)"
+                    className="pointer-events-stroke cursor-pointer"
+                    style={{ pointerEvents: "stroke" }}
+                    onPointerDown={(ev) => {
+                      ev.stopPropagation();
+                      setSelection({ kind: "edge", id: edge.id });
+                    }}
+                  />
+                );
+              })}
+              {drag?.kind === "edge" && (
+                <path
+                  d={bezierPath(drag.x1, drag.y1, drag.curX, drag.curY)}
+                  fill="none"
+                  stroke="var(--color-accent)"
+                  strokeWidth={2}
+                  strokeDasharray="6 4"
+                  opacity={0.8}
+                />
+              )}
+            </svg>
+
+            {nodes.map((node) => {
+              const selected =
+                selection?.kind === "node" && selection.id === node.id;
+              const assignee = node.assignee
+                ? memberById.get(node.assignee)
+                : null;
+              return (
+                <div
+                  key={node.id}
+                  data-wf-node={node.id}
+                  className={cn(
+                    // No overflow-hidden on the card: ports must sit half outside
+                    // as full rings (prototype `.port`). Clip only the inner face.
+                    "absolute flex flex-col select-none rounded-md border bg-panel-block shadow-md",
+                    selected
+                      ? "border-[var(--color-accent)] ring-1 ring-[var(--color-accent)]/50"
+                      : "border-border-outer hover:border-[var(--color-accent)]/40",
+                  )}
+                  style={{
+                    left: node.x,
+                    top: node.y,
+                    width: NODE_W,
+                    height: NODE_H,
+                  }}
+                  onPointerDown={(e) => onNodePointerDown(e, node)}
+                  onClick={(e) => onNodeClick(e, node)}
+                >
+                  <div className="flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden rounded-[5px]">
+                    {/* Type accent — top strip (design 36 / prototype `.node .bar`) */}
+                    <span
+                      className="h-1 w-full shrink-0"
+                      style={{ background: NODE_ACCENT }}
+                    />
+                    <div className="relative flex min-h-0 min-w-0 flex-1 flex-col justify-center px-2.5 py-1.5">
+                      <div className="flex items-center gap-1">
+                        <TaskTypeIcon type={node.type} className="text-[11px]" />
+                        <span className="truncate text-xs font-medium text-text">
+                          {node.title}
+                        </span>
+                      </div>
+                      <div className="mt-1 flex items-center gap-1.5 text-[10px] text-text-tertiary">
+                        {assignee ? (
+                          <>
+                            <MemberAvatar member={assignee} size={14} />
+                            <span className="truncate">
+                              {assignee.displayName ?? assignee.instance_id}
+                            </span>
+                          </>
+                        ) : (
+                          <span className="truncate">未指派</span>
+                        )}
+                        <span className="ml-auto shrink-0 rounded px-1 py-0.5 text-[9px] uppercase tracking-wide text-text-tertiary ring-1 ring-border-outer">
+                          {node.approval === "human" ? "审" : "自"}
+                        </span>
+                      </div>
+                    </div>
+                  </div>
+
+                  {/* Hollow ring ports (prototype `.port`) — fill matches card so
+                      only the border reads; hover fills accent. */}
+                  <button
+                    type="button"
+                    data-wf-port="in"
+                    data-wf-node-id={node.id}
+                    className="absolute left-0 top-1/2 z-10 -translate-x-1/2 -translate-y-1/2 rounded-full border-2 border-border-strong bg-panel-block hover:border-[var(--color-accent)] hover:bg-[var(--color-accent)]"
+                    style={{ width: PORT_R * 2, height: PORT_R * 2 }}
+                    title="输入桩"
+                    onPointerDown={(e) => e.stopPropagation()}
+                    onClick={(e) => e.stopPropagation()}
+                  />
+                  <button
+                    type="button"
+                    data-wf-port="out"
+                    data-wf-node-id={node.id}
+                    className="absolute right-0 top-1/2 z-10 -translate-y-1/2 translate-x-1/2 rounded-full border-2 border-border-strong bg-panel-block hover:border-[var(--color-accent)] hover:bg-[var(--color-accent)]"
+                    style={{ width: PORT_R * 2, height: PORT_R * 2 }}
+                    title="拖出连线"
+                    onPointerDown={(e) => onOutPortDown(e, node)}
+                    onClick={(e) => e.stopPropagation()}
+                  />
+                </div>
+              );
+            })}
+          </div>
+        </div>
+
+        {nodes.length === 0 && (
+          <div className="pointer-events-none absolute inset-0 flex items-center justify-center">
+            <p className="max-w-xs text-center text-[12px] leading-relaxed text-text-tertiary">
+              从左侧节点库拖入或双击添加实例节点；从右侧桩点拖到左侧桩点连线
+            </p>
+          </div>
+        )}
+
+        {saveLabel && (
+          <div
+            className={cn(
+              "pointer-events-none absolute bottom-3 right-3 rounded-md px-2 py-1 text-[10px]",
+              saveState === "error"
+                ? "bg-danger-icon/20 text-danger-icon"
+                : "bg-surface-strong/80 text-text-tertiary",
+            )}
+          >
+            {saveLabel}
+          </div>
+        )}
+      </div>
+
+      {drag?.kind === "palette" && drag.active && (
+        <div
+          className="pointer-events-none fixed z-50 w-[200px] overflow-hidden rounded-md border border-[var(--color-accent)] bg-panel-block shadow-lg opacity-90"
+          style={{ left: drag.clientX + 12, top: drag.clientY + 12 }}
+        >
+          <span
+            className="block h-1 w-full"
+            style={{ background: NODE_ACCENT }}
+          />
+          <div className="px-2.5 py-1.5">
+            <div className="truncate text-xs font-medium text-text">
+              {drag.template.title}
+            </div>
+            <div className="mt-0.5 text-[10px] text-text-tertiary">放到画布松手</div>
+          </div>
+        </div>
+      )}
+
+      {editor && (
+        <WorkflowNodeEditor
+          target={
+            editor.kind === "instance"
+              ? {
+                  kind: "instance",
+                  node: nodesById.get(editor.node.id) ?? editor.node,
+                }
+              : {
+                  kind: "template",
+                  template:
+                    templates.find((t) => t.id === editor.template.id) ??
+                    editor.template,
+                }
+          }
+          members={workflow.members}
+          graph={{ nodes, edges }}
+          onSave={saveEditor}
+          onDelete={deleteEditorTarget}
+          onClose={() => setEditor(null)}
+        />
+      )}
+    </div>
+  );
+}

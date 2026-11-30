@@ -261,6 +261,154 @@ export interface UpdateProjectInput {
   metadata?: Record<string, unknown>;
 }
 
+// ── Workflow (peer of Project — design 36) ───────────────────────────
+
+export type WorkflowStatus = "draft" | "active" | "paused" | "archived";
+export type WorkflowPeriod = "once" | "hourly" | "daily" | "weekly";
+export type NodeApproval = "auto" | "human";
+
+export interface PmWorkflowSchedule {
+  start_at: string;
+  period: WorkflowPeriod;
+  next_run_at?: string | null;
+}
+
+export interface PmWorkflowInstanceNode {
+  id: string;
+  template_id?: string | null;
+  x: number;
+  y: number;
+  title: string;
+  description?: string;
+  type: TaskType;
+  priority?: Priority;
+  assignee?: string | null;
+  approval?: NodeApproval;
+}
+
+export interface PmWorkflowEdge {
+  id: string;
+  from: string;
+  to: string;
+}
+
+/** Canvas definition: instance nodes + edges only (shared templates are separate). */
+export interface PmWorkflowDefinition {
+  nodes: PmWorkflowInstanceNode[];
+  edges: PmWorkflowEdge[];
+}
+
+export type PmWorkflowMember = PmProjectMember;
+
+export interface PmWorkflow {
+  id: string;
+  title: string;
+  description: string;
+  status: WorkflowStatus;
+  created_by: string;
+  owner_id?: string | null;
+  created_at: string;
+  updated_at: string;
+  metadata: Record<string, unknown>;
+  members: PmWorkflowMember[];
+  schedule?: PmWorkflowSchedule | null;
+  definition: PmWorkflowDefinition;
+  doc_path?: string | null;
+}
+
+export interface PmWorkflowCounts {
+  workflow_id: string;
+  total: number;
+  submitted: number;
+}
+
+export interface CreateWorkflowInput {
+  title: string;
+  description?: string;
+  metadata?: Record<string, unknown>;
+  schedule?: PmWorkflowSchedule;
+}
+
+export interface UpdateWorkflowInput {
+  title?: string;
+  description?: string;
+  status?: WorkflowStatus;
+  metadata?: Record<string, unknown>;
+  schedule?: PmWorkflowSchedule | null;
+  definition?: PmWorkflowDefinition;
+  doc_path?: string | null;
+}
+
+export type AddWorkflowMemberInput = AddProjectMemberInput;
+
+export interface PmNodeTemplate {
+  id: string;
+  title: string;
+  description: string;
+  type: TaskType;
+  priority: Priority;
+  default_assignee?: string | null;
+  approval: NodeApproval;
+  due_offset_sec?: number | null;
+  created_by: string;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface CreateNodeTemplateInput {
+  title: string;
+  description?: string;
+  type?: TaskType;
+  priority?: Priority;
+  default_assignee?: string | null;
+  approval?: NodeApproval;
+  due_offset_sec?: number | null;
+}
+
+export interface UpdateNodeTemplateInput {
+  title?: string;
+  description?: string;
+  type?: TaskType;
+  priority?: Priority;
+  default_assignee?: string | null;
+  approval?: NodeApproval;
+  due_offset_sec?: number | null;
+}
+
+export type WorkflowRunStatus =
+  | "running"
+  | "succeeded"
+  | "failed"
+  | "cancelled"
+  | "skipped";
+
+export interface PmWorkflowRun {
+  id: string;
+  workflow_id: string;
+  status: WorkflowRunStatus;
+  scheduled_for: string;
+  started_at?: string | null;
+  finished_at?: string | null;
+  definition_snapshot: PmWorkflowDefinition;
+  node_task_map: Record<string, string>;
+  /** Present when status=skipped (period overlap). */
+  skip_reason?: string | null;
+  created_at: string;
+}
+
+export interface PmWorkflowRunTaskSummary {
+  node_id: string;
+  task_id: string;
+  title: string;
+  status: TaskStatus;
+  assignee?: string | null;
+  start_at?: string | null;
+}
+
+export interface PmWorkflowRunDetail extends PmWorkflowRun {
+  tasks: PmWorkflowRunTaskSummary[];
+}
+
 export interface CreateTaskInput {
   title: string;
   description?: string;

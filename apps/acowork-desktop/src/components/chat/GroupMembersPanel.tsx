@@ -1,16 +1,15 @@
 /**
- * GroupMembersPanel — the right-hand surface for a project group chat,
- * mirroring the agent session's `RightPanel` shell (capsule + left resize
- * handle, toggled from a 40px nav rail on its right). The layout follows
- * the WeChat group-info screen: a member grid with a search filter on top
- * and a trailing "+" tile that opens the member manager.
+ * GroupMembersPanel — the right-hand surface for a project / workflow group
+ * chat, mirroring the agent session's `RightPanel` shell (capsule + left
+ * resize handle, toggled from a 40px nav rail on its right). The layout
+ * follows the WeChat group-info screen: a member grid with a search filter
+ * on top and a trailing "+" tile that opens the member manager.
  *
- * Members are the backing PM project's members — the group's chat-session
- * participant list is synced from them server-side (acowork-pm
- * `group_participants` → `sync_group`), so listing `project.members` here
- * is the same truth the chat fans out to. Adding / removing reuses the PM
- * view's `MemberManagerDialog` (agent + user candidates, remove) so the two
- * surfaces can never drift on who counts as a member.
+ * Members come from the backing PM container — project (`p-…`) or workflow
+ * (`w-…`). Both provision through the same Gateway `project-group` intent,
+ * so the session's `project_id` is the container id; the prefix picks which
+ * store owns the roster. Adding / removing reuses `MemberManagerDialog` so
+ * the chat surface and the PM settings panel never drift.
  */
 
 import { useEffect, useMemo, useState } from "react";
@@ -22,9 +21,10 @@ import { ListBox, ExpandableRow } from "../common/list";
 import {
   MemberAvatar,
   canGovern,
-  canGovernProject,
+  canGovernContainer,
   useResolvedMembers,
   withOwner,
+  type PmMemberContainer,
   type ResolvedMember,
 } from "../../views/pm/pmMembers";
 import { MemberManagerDialog } from "../../views/pm/MemberManagerDialog";
@@ -32,11 +32,17 @@ import { useProjectGroupStore } from "../../stores/projectGroupStore";
 import { GroupChatPromptCard } from "./GroupChatPromptCard";
 import { GroupResponderCard } from "./GroupResponderCard";
 import { usePmProjectStore } from "../../stores/pm/projectStore";
+import { usePmWorkflowStore } from "../../stores/pm/workflowStore";
 import { useAuthStore } from "../../stores/authStore";
 import { UserGroupMembersPanel } from "./UserGroupMembersPanel";
 import type { UserAccount } from "../../lib/types";
 import { ConfirmDialog } from "../common/ConfirmDialog";
 import { showToast } from "../common/ToastProvider";
+
+/** Workflow ids are `w-…`; everything else on this path is a project (`p-…`). */
+export function isWorkflowGroupContainerId(id: string | undefined | null): boolean {
+  return !!id && id.startsWith("w-");
+}
 
 // `withOwner` lives in `pmMembers` (shared with `MemberManagerDialog`, which
 // this panel imports — a direct import back would form a cycle). Re-exported
@@ -82,39 +88,46 @@ function ProjectGroupMembersPanel({ width, onResizeStart, overlay = false }: Gro
   );
   const projects = usePmProjectStore((s) => s.projects);
   const loadProjects = usePmProjectStore((s) => s.loadProjects);
+  const workflows = usePmWorkflowStore((s) => s.workflows);
+  const loadWorkflows = usePmWorkflowStore((s) => s.loadWorkflows);
   const self = useAuthStore((s) => s.account);
   const [query, setQuery] = useState("");
   const [managerOpen, setManagerOpen] = useState(false);
   const [membersOpen, setMembersOpen] = useState(true);
 
-  const projectId = group?.project_id;
-  // Re-derived from the store subscription, so an add / remove inside the
-  // dialog (which updates `projects`) flows straight back into the grid.
-  const project = useMemo(
-    () => (projectId ? projects.find((p) => p.id === projectId) ?? null : null),
-    [projects, projectId],
-  );
+  // Session `project_id` is the PM container id — `p-…` project or `w-…`
+  // workflow. Both share the Gateway project-group intent.
+  const containerId = group?.project_id;
+  const isWorkflow = isWorkflowGroupContainerId(containerId);
+  // Re-derived from the matching store, so an add / remove inside the dialog
+  // flows straight back into the grid.
+  const container: PmMemberContainer | null = useMemo(() => {
+    if (!containerId) return null;
+    if (isWorkflow) {
+      return workflows.find((w) => w.id === containerId) ?? null;
+    }
+    return projects.find((p) => p.id === containerId) ?? null;
+  }, [containerId, isWorkflow, projects, workflows]);
 
-  // The chat view doesn't load PM projects on its own — pull them in so the
-  // member list can be resolved by id. `loadProjects` caches for 30s and is a
-  // no-op while a fetch is in flight, so remounts don't thrash.
+  // The chat view doesn't load PM containers on its own — pull the right
+  // list so the roster resolves by id. Both loaders cache ~30s and no-op
+  // while a fetch is in flight.
   useEffect(() => {
-    if (projectId && !project) void loadProjects({ silent: true });
+    if (!containerId || container) return;
+    if (isWorkflow) void loadWorkflows({ silent: true });
+    else void loadProjects({ silent: true });
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [projectId]);
+  }, [containerId, isWorkflow]);
 
-  const members = useResolvedMembers(withOwner(project));
+  const members = useResolvedMembers(withOwner(container));
   const filtered = useMemo(() => filterMembers(members, query), [members, query]);
-  // The project channel's owner is the backing PM project's (`owner_id ??
-  // created_by`), which PM pushes onto the session row — the same judgement
-  // `MemberManagerDialog` uses to gate transfer and the settings panel uses to
-  // gate the project itself. Owner-or-admin only (ADR-098).
-  const canSeePrompt = canGovernProject(project, self);
-  // The channel is deletable only once its project is archived (design 27
-  // §4.4) — while the project lives, PM's `ensure_group` would just re-create
-  // it, so the backend refuses and this button stays away. `group.owner` is the
-  // gate, not `project`: after the archive the project is no longer in the PM
-  // list, so `project` is null exactly when the button is allowed to appear.
+  // Channel owner = container `owner_id ?? created_by` (PM pushes it onto the
+  // session). Owner-or-admin only for the prompt card (ADR-098).
+  const canSeePrompt = canGovernContainer(container, self);
+  // The channel is deletable only once its container is archived (design 27
+  // §4.4) — while it lives, PM's `ensure_group` would just re-create it.
+  // `group.owner` is the gate: after archive the container leaves the PM
+  // list, so `container` is null exactly when the button may appear.
   const deleteGroup = useProjectGroupStore((s) => s.deleteGroup);
   const [deleteOpen, setDeleteOpen] = useState(false);
   const canDelete = canDeleteProjectGroup(group, self);
@@ -162,7 +175,7 @@ function ProjectGroupMembersPanel({ width, onResizeStart, overlay = false }: Gro
               title={t("groupMembers.title")}
               ariaLabel={t("groupMembers.title")}
               meta={
-                project ? (
+                container ? (
                   <span className="shrink-0 rounded bg-panel-inset px-1.5 py-0.5 text-10 text-text-tertiary">
                     {members.length}
                   </span>
@@ -181,9 +194,9 @@ function ProjectGroupMembersPanel({ width, onResizeStart, overlay = false }: Gro
                 />
               </div>
               {/* Member grid — avatar over name, WeChat-style. The "+" tile
-                  trails the members (only once the project resolves, since
+                  trails the members (only once the container resolves, since
                   adding goes through PM). */}
-              {!project ? (
+              {!container ? (
                 <div className="py-6 text-center text-xs text-text-tertiary">
                   {t("groupMembers.loading")}
                 </div>
@@ -271,8 +284,12 @@ function ProjectGroupMembersPanel({ width, onResizeStart, overlay = false }: Gro
         />
       )}
 
-      {managerOpen && project && (
-        <MemberManagerDialog project={project} onClose={() => setManagerOpen(false)} />
+      {managerOpen && container && (
+        <MemberManagerDialog
+          kind={isWorkflow ? "workflow" : "project"}
+          container={container}
+          onClose={() => setManagerOpen(false)}
+        />
       )}
     </div>
   );

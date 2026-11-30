@@ -24,6 +24,13 @@ const mocks = vi.hoisted(() => ({
   addMember: vi.fn(async () => {}),
   removeMember: vi.fn(async () => {}),
   transferOwner: vi.fn(async () => {}),
+  segment: "projects" as "projects" | "workflows",
+  workflowSelected: null as unknown,
+  updateWorkflowMeta: vi.fn(async () => true),
+  deleteWorkflow: vi.fn(async () => true),
+  workflowAddMember: vi.fn(async () => {}),
+  workflowRemoveMember: vi.fn(async () => {}),
+  workflowTransferOwner: vi.fn(async () => {}),
   fetchAgents: vi.fn(async () => {}),
   healthy: true as boolean | null,
   checking: false,
@@ -39,6 +46,19 @@ vi.mock("../../stores/pm/projectStore", () => ({
       addMember: mocks.addMember,
       removeMember: mocks.removeMember,
       transferOwner: mocks.transferOwner,
+    }),
+}));
+
+vi.mock("../../stores/pm/workflowStore", () => ({
+  usePmWorkflowStore: (selector: (state: Record<string, unknown>) => unknown) =>
+    selector({
+      segment: mocks.segment,
+      selected: mocks.workflowSelected,
+      updateWorkflowMeta: mocks.updateWorkflowMeta,
+      deleteWorkflow: mocks.deleteWorkflow,
+      addMember: mocks.workflowAddMember,
+      removeMember: mocks.workflowRemoveMember,
+      transferOwner: mocks.workflowTransferOwner,
     }),
 }));
 
@@ -127,6 +147,8 @@ function projectFixture(overrides?: Partial<PmProject>): PmProject {
 beforeEach(() => {
   vi.clearAllMocks();
   mocks.selected = projectFixture();
+  mocks.segment = "projects";
+  mocks.workflowSelected = null;
   mocks.healthy = true;
 });
 

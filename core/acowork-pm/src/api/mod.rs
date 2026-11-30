@@ -27,10 +27,12 @@
 
 pub mod attachments;
 pub mod icon;
+pub mod node_templates;
 pub mod projects;
 pub mod routes;
 pub mod search;
 pub mod tasks;
+pub mod workflows;
 
 use std::sync::Arc;
 

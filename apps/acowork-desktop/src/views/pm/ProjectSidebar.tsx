@@ -32,6 +32,7 @@ import { SIDEBAR_ROW_AVATAR_PX } from "../../lib/ui-styles";
 import { CAPSULE_PANE_CN } from "../../components/common/capsule";
 import { useTranslation } from "../../i18n/useTranslation";
 import { ProjectCreateDialog } from "./ProjectCreateDialog";
+import { PmSegmentTabs } from "./PmSegmentTabs";
 import type { PmProject } from "../../lib/pm-types";
 
 export function ProjectSidebar({ width }: { width?: number }) {
@@ -92,6 +93,8 @@ export function ProjectSidebar({ width }: { width?: number }) {
           />
         </div>
       </div>
+
+      <PmSegmentTabs />
 
       {/* 项目列表 */}
       <OverlayScrollbar

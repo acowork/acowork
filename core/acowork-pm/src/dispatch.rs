@@ -59,9 +59,10 @@ pub fn build_dispatch_message(task: &Task) -> String {
 ///    echoing it inside a project group is noise);
 /// 2. the claim → work → submit playbook with exact tool names;
 /// 3. the doc leg: the deliverable goes into the `doc_path` that
-///    `pm_get_project` returns, never a path composed from the title —
-///    this is the most prominent instruction an agent gets, so it is also
-///    where "results belong in a local file" must not be implied;
+///    `pm_get_project` / `pm_get_workflow` returns, never a path composed
+///    from the title — this is the most prominent instruction an agent
+///    gets, so it is also where "results belong in a local file" must not
+///    be implied;
 /// 4. the 409 branch (review gate / dependency gate) so a rejected claim
 ///    degrades to "report and stop" instead of a retry loop;
 /// 5. delivery contract: results go through `pm_submit_task` with that
@@ -69,14 +70,21 @@ pub fn build_dispatch_message(task: &Task) -> String {
 ///    local files instead.
 pub fn build_assignment_brief(task: &Task) -> String {
     let tid = task.id.as_str();
+    // Workflow-run tasks have no project; point the agent at
+    // `pm_get_workflow` so it does not 404 on `pm_get_project` (design 36 §4.3).
+    let doc_tool = if task.workflow_id.is_some() {
+        "pm_get_workflow"
+    } else {
+        "pm_get_project"
+    };
     format!(
         "You are being woken to execute PM task \"{tid}\". Follow this workflow exactly:\n\
          1. Claim it first: call the MCP tool `pm_claim_task` with task_id=\"{tid}\".\n\
             Until the claim succeeds the task is NOT yours and you must not start work.\n\
-         2. Do the work; publish the deliverable into the `doc_path` that `pm_get_project` returns\n\
-            (read it from the tool; never compose it from the project title).\n\
+         2. Do the work; publish the deliverable into the `doc_path` that `{doc_tool}` returns\n\
+            (read it from the tool; never compose it from the title).\n\
          3. Deliver with the MCP tool `pm_submit_task` (task_id=\"{tid}\", text=<result summary that includes that doc_path>).\n\
-            No `doc_path` (task outside a project, or project without a document directory)? Say \"no doc_path\" in the text.\n\
+            No `doc_path` (container without a document directory)? Say \"no doc_path\" in the text.\n\
             Never fall back to writing local files.\n\
             A chat reply alone is NOT a delivery; the human approves the submitted result to close the task.\n\
             Your prerequisites count as met once they are *submitted*, not once they are accepted:\n\
@@ -189,6 +197,17 @@ pub fn spawn_scanner(
                 tracing::info!("PM dispatch scanner stopped (graceful shutdown)");
                 return;
             }
+            // Period scanner (design 36 §4.1): open due workflow runs (or
+            // insert skipped envelopes on overlap) before the edge advancer
+            // so newly materialised entry tasks can be scheduled this tick.
+            if let Err(e) = store.tick_workflow_schedules(Utc::now()).await {
+                tracing::warn!(error = %e, "workflow period scanner failed");
+            }
+            // Edge advancer (design 36 §4.2): schedule unlocked workflow
+            // downstreams and close finished runs before selecting due work.
+            if let Err(e) = store.advance_workflow_runs().await {
+                tracing::warn!(error = %e, "workflow edge advancer failed");
+            }
             let due = store.dispatch_due_ids(Utc::now(), per_tick.saturating_mul(2));
             // Prune backoff bookkeeping for tasks that left the candidate
             // set (claimed, cancelled, unassigned…) so the map cannot grow
@@ -265,29 +284,37 @@ pub fn spawn_scanner(
                 }
                 let message = build_dispatch_message(&task);
                 let brief = build_assignment_brief(&task);
-                // ADR-076 §决策 4 (rev.): resolve `Project::owner()` (a
-                // human) so the Gateway makes them the execution session's
-                // initiator and they can write into it. A project that
-                // vanished mid-tick falls back to the creator — the same
-                // identity PM has always sent — so dispatch never breaks on
-                // a missing row.
-                let project_owner = match project_owners.get(&task.project_id) {
-                    Some(o) => o.clone(),
-                    None => match store.get_project(&task.project_id).await {
-                        Ok(Some(p)) => p.owner().to_string(),
+                // Group key is the project id or the workflow id — both are
+                // provisioned as group chats at create time (design 36 D12).
+                let (group_id, container_owner) = if let Some(pid) = task.project_id.clone() {
+                    let owner = match project_owners.get(&pid) {
+                        Some(o) => o.clone(),
+                        None => match store.get_project(&pid).await {
+                            Ok(Some(p)) => p.owner().to_string(),
+                            _ => task.created_by.as_str().to_string(),
+                        },
+                    };
+                    project_owners
+                        .entry(pid.clone())
+                        .or_insert_with(|| owner.clone());
+                    (pid.to_string(), owner)
+                } else if let Some(wid) = task.workflow_id.clone() {
+                    let owner = match store.get_workflow(&wid).await {
+                        Ok(Some(w)) => w.owner().to_string(),
                         _ => task.created_by.as_str().to_string(),
-                    },
+                    };
+                    (wid.to_string(), owner)
+                } else {
+                    tracing::warn!(task = %tid, "dispatch skipped: task has no project or workflow");
+                    continue;
                 };
-                project_owners
-                    .entry(task.project_id.clone())
-                    .or_insert_with(|| project_owner.clone());
                 match client
                     .dispatch_task(
-                        task.project_id.as_str(),
+                        &group_id,
                         task.id.as_str(),
                         assignee,
                         &task.created_by,
-                        &project_owner,
+                        &container_owner,
                         &message,
                         &brief,
                         &identity,
@@ -303,7 +330,7 @@ pub fn spawn_scanner(
                         dispatched += 1;
                     }
                     Err(reason) => {
-                        // The project group chat is PM's to provision. The
+                        // The project/workflow group chat is PM's to provision. The
                         // Gateway reports its absence (`project_group_missing`)
                         // instead of inventing members — deriving them was the
                         // bug: `[creator, assignee]` made a self-assigned task
@@ -312,32 +339,62 @@ pub fn spawn_scanner(
                         // roster and do NOT charge a dispatch attempt: a missing
                         // channel is infrastructure, not this task's failure.
                         if is_missing_project_group(&reason) {
-                            match store.get_project(&task.project_id).await {
-                                Ok(Some(p)) => {
-                                    let participants =
-                                        crate::api::projects::group_participants(&p);
-                                    let healed = client
-                                        .ensure_group(
-                                            p.id.as_str(),
-                                            &p.title,
-                                            &participants,
-                                            p.owner(),
-                                        )
-                                        .await;
-                                    tracing::warn!(
+                            if let Some(pid) = &task.project_id {
+                                match store.get_project(pid).await {
+                                    Ok(Some(p)) => {
+                                        let participants =
+                                            crate::api::projects::group_participants(&p);
+                                        let healed = client
+                                            .ensure_group(
+                                                p.id.as_str(),
+                                                &p.title,
+                                                &participants,
+                                                p.owner(),
+                                            )
+                                            .await;
+                                        tracing::warn!(
+                                            task = %tid,
+                                            project = %pid,
+                                            healed = healed.is_some(),
+                                            "project group chat was missing; re-provisioned from \
+                                             the project roster instead of inventing members"
+                                        );
+                                    }
+                                    other => tracing::warn!(
                                         task = %tid,
-                                        project = %task.project_id,
-                                        healed = healed.is_some(),
-                                        "project group chat was missing; re-provisioned from \
-                                         the project roster instead of inventing members"
-                                    );
+                                        project = %pid,
+                                        error = ?other.err(),
+                                        "project group chat missing and the project unreadable"
+                                    ),
                                 }
-                                other => tracing::warn!(
-                                    task = %tid,
-                                    project = %task.project_id,
-                                    error = ?other.err(),
-                                    "project group chat missing and the project unreadable"
-                                ),
+                            } else if let Some(wid) = &task.workflow_id {
+                                match store.get_workflow(wid).await {
+                                    Ok(Some(w)) => {
+                                        let participants =
+                                            crate::api::workflows::group_participants(&w);
+                                        let healed = client
+                                            .ensure_group(
+                                                w.id.as_str(),
+                                                &w.title,
+                                                &participants,
+                                                w.owner(),
+                                            )
+                                            .await;
+                                        tracing::warn!(
+                                            task = %tid,
+                                            workflow = %wid,
+                                            healed = healed.is_some(),
+                                            "workflow group chat was missing; re-provisioned from \
+                                             the workflow roster"
+                                        );
+                                    }
+                                    other => tracing::warn!(
+                                        task = %tid,
+                                        workflow = %wid,
+                                        error = ?other.err(),
+                                        "workflow group chat missing and the workflow unreadable"
+                                    ),
+                                }
                             }
                             continue; // next tick retries against the healed group
                         }

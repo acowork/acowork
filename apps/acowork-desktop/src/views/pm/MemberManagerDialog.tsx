@@ -1,8 +1,8 @@
 /**
- * MemberManagerSection — 项目成员管理主体（无外壳）。
+ * MemberManagerSection — 项目 / 工作流成员管理主体（无外壳）。
  *
- * 需求：每个项目可添加 Agent 实例为项目成员。联动指派的前提：
- * 任务 assignee 必须是项目成员。两个宿主表面复用同一份主体：
+ * 需求：每个项目（或工作流）可添加 Agent 实例为成员。联动指派的前提：
+ * 任务 assignee 必须是容器成员。两个宿主表面复用同一份主体：
  * - `MemberManagerDialog`（群聊 GroupMembersPanel 的“+”入口）
  * - `PmSettingsPanel`（pm 视图右侧设置面板内嵌）
  *
@@ -16,32 +16,51 @@
  * - 已是成员但解析不出名字（Agent 已卸载）→ 占位行，仅允许移除。
  * - 添加失败按 PmApiError.code 映射本地化文案（409 member_already_exists /
  *   member_has_open_tasks / 404 member_not_found）。
+ *
+ * `kind` 选择 projectStore 或 workflowStore 的成员 mutation；UI 同一套。
  */
 
 import { useEffect, useMemo, useState } from "react";
 import { usePmProjectStore } from "../../stores/pm/projectStore";
+import { usePmWorkflowStore } from "../../stores/pm/workflowStore";
 import { showToast } from "../../components/common/ToastProvider";
 import { OverlayScrollbar } from "../../components/common/OverlayScrollbar";
 import { useTranslation } from "../../i18n/useTranslation";
 import { PmApiError } from "../../lib/pm-api";
-import type { PmMemberKind, PmProject } from "../../lib/pm-types";
+import type { PmMemberKind } from "../../lib/pm-types";
 import {
   MemberAvatar,
-  canGovernProject,
+  canGovernContainer,
   projectOwnerId,
   useInviteCandidates,
   useResolvedMembers,
   useSelfAccount,
   withOwner,
+  type PmMemberContainer,
   type ResolvedMember,
 } from "./pmMembers";
 
-export function MemberManagerSection({ project }: { project: PmProject }) {
+export type MemberContainerKind = "project" | "workflow";
+
+export function MemberManagerSection({
+  kind = "project",
+  container,
+}: {
+  kind?: MemberContainerKind;
+  container: PmMemberContainer;
+}) {
   const { t } = useTranslation();
-  const addMember = usePmProjectStore((s) => s.addMember);
-  const removeMember = usePmProjectStore((s) => s.removeMember);
-  const transferOwner = usePmProjectStore((s) => s.transferOwner);
+  const projectAdd = usePmProjectStore((s) => s.addMember);
+  const projectRemove = usePmProjectStore((s) => s.removeMember);
+  const projectTransfer = usePmProjectStore((s) => s.transferOwner);
+  const workflowAdd = usePmWorkflowStore((s) => s.addMember);
+  const workflowRemove = usePmWorkflowStore((s) => s.removeMember);
+  const workflowTransfer = usePmWorkflowStore((s) => s.transferOwner);
   const [busyId, setBusyId] = useState<string | null>(null);
+
+  const addMember = kind === "workflow" ? workflowAdd : projectAdd;
+  const removeMember = kind === "workflow" ? workflowRemove : projectRemove;
+  const transferOwner = kind === "workflow" ? workflowTransfer : projectTransfer;
 
   const self = useSelfAccount();
   // 候选全集与「新建项目」对话框同源（Agent 来自 agentStore，人类来自登录
@@ -52,21 +71,18 @@ export function MemberManagerSection({ project }: { project: PmProject }) {
   // dialog agrees with the members panel / chat header on who is in the
   // group. The owner (`owner_id ?? created_by`) is a permanent member: it is
   // listed but not removable, and never offered as a candidate.
-  const ownerId = projectOwnerId(project);
-  // The backend gates every project mutation — rename / description / status,
+  const ownerId = projectOwnerId(container);
+  // The backend gates every container mutation — rename / description / status,
   // delete, the member roster, and the ownership transfer — on
-  // `x-actor == Project::owner() || admin` (PM's `require_governance`). Mirror
+  // `x-actor == owner() || admin` (PM's `require_governance`). Mirror
   // it here: a plain member reads the roster but gets no invite list and no
   // remove / make-owner button for an action the server would refuse (403).
-  const canGovern = canGovernProject(project, self);
-  const displayMembers = useMemo(() => withOwner(project), [project]);
+  const canGovern = canGovernContainer(container, self);
+  const displayMembers = useMemo(() => withOwner(container), [container]);
   const memberIds = useMemo(
     () => new Set(displayMembers.map((m) => m.instance_id)),
     [displayMembers],
   );
-
-  // 候选数据源（agentStore + 账号目录）的加载由 `useInviteCandidates` 自己
-  // 负责，这里不再重复挂 effect。
 
   // ESC 不再由主体处理：主体可内嵌在面板里，关闭语义归宿主
   //（Dialog 自己挂 ESC，PmSettingsPanel 无此需求）。
@@ -85,10 +101,10 @@ export function MemberManagerSection({ project }: { project: PmProject }) {
     return e instanceof Error ? e.message : String(e);
   };
 
-  const handleAdd = async (instanceId: string, kind: PmMemberKind = "agent") => {
+  const handleAdd = async (instanceId: string, memberKind: PmMemberKind = "agent") => {
     setBusyId(instanceId);
     try {
-      await addMember(project.id, instanceId, kind);
+      await addMember(container.id, instanceId, memberKind);
       showToast({ type: "success", message: t("pm.memberAdded") });
     } catch (e) {
       showToast({ type: "error", message: memberError(e) });
@@ -100,7 +116,7 @@ export function MemberManagerSection({ project }: { project: PmProject }) {
   const handleRemove = async (instanceId: string) => {
     setBusyId(instanceId);
     try {
-      await removeMember(project.id, instanceId);
+      await removeMember(container.id, instanceId);
       showToast({ type: "success", message: t("pm.memberRemoved") });
     } catch (e) {
       showToast({ type: "error", message: memberError(e) });
@@ -112,7 +128,7 @@ export function MemberManagerSection({ project }: { project: PmProject }) {
   const handleTransfer = async (instanceId: string) => {
     setBusyId(instanceId);
     try {
-      await transferOwner(project.id, instanceId);
+      await transferOwner(container.id, instanceId);
       showToast({ type: "success", message: t("pm.ownerTransferred") });
     } catch (e) {
       const code = e instanceof PmApiError ? e.code : "";
@@ -166,7 +182,7 @@ export function MemberManagerSection({ project }: { project: PmProject }) {
   return (
     <>
       <p className="mb-2 text-11 text-text-tertiary">
-        {t("pm.memberManagerHint")}
+        {kind === "workflow" ? t("pm.workflowMemberManagerHint") : t("pm.memberManagerHint")}
       </p>
 
       {/* 当前成员 */}
@@ -262,12 +278,18 @@ export function MemberManagerSection({ project }: { project: PmProject }) {
 }
 
 interface MemberManagerDialogProps {
-  project: PmProject;
+  /** project | workflow — same roster UI; mutations route through the matching store. */
+  kind?: MemberContainerKind;
+  container: PmMemberContainer;
   onClose: () => void;
 }
 
 /** 居中对话框外壳 + `MemberManagerSection`（群聊面板入口）。 */
-export function MemberManagerDialog({ project, onClose }: MemberManagerDialogProps) {
+export function MemberManagerDialog({
+  kind = "project",
+  container,
+  onClose,
+}: MemberManagerDialogProps) {
   const { t } = useTranslation();
 
   // ESC 关闭
@@ -303,7 +325,7 @@ export function MemberManagerDialog({ project, onClose }: MemberManagerDialogPro
         </header>
 
         <OverlayScrollbar fill="flex" className="px-5 py-3">
-          <MemberManagerSection project={project} />
+          <MemberManagerSection kind={kind} container={container} />
         </OverlayScrollbar>
       </div>
     </div>

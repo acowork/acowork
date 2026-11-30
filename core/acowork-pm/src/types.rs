@@ -97,6 +97,9 @@ define_id!(ProjectId, "p-", "project");
 define_id!(TaskId, "t-", "task");
 define_id!(AttachmentId, "att-", "attachment");
 define_id!(ActivityId, "act-", "activity");
+define_id!(WorkflowId, "w-", "workflow");
+define_id!(WorkflowRunId, "wr-", "workflow_run");
+define_id!(NodeTemplateId, "tpl-", "node_template");
 
 // ────────────────────────────────────────────────────────────────────────────
 // 枚举
@@ -477,12 +480,321 @@ pub struct UpdateProject {
 }
 
 // ────────────────────────────────────────────────────────────────────────────
+// Entity: Workflow (peer of Project — design 36)
+// ────────────────────────────────────────────────────────────────────────────
+
+/// Workflow lifecycle status. Only [`WorkflowStatus::Active`] opens a new Run.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum WorkflowStatus {
+    Draft,
+    Active,
+    Paused,
+    Archived,
+}
+
+/// How often a workflow opens a new Run after `start_at`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum WorkflowPeriod {
+    Once,
+    Hourly,
+    Daily,
+    Weekly,
+}
+
+/// Schedule projection stored on the workflow (scanner writes `next_run_at`).
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct WorkflowSchedule {
+    pub start_at: DateTime<Utc>,
+    pub period: WorkflowPeriod,
+    #[serde(default)]
+    pub next_run_at: Option<DateTime<Utc>>,
+}
+
+impl WorkflowSchedule {
+    /// Fill `next_run_at` from `start_at` when the client omitted it (create/update).
+    pub fn ensure_next_run_at(&mut self) {
+        if self.next_run_at.is_none() {
+            self.next_run_at = Some(self.start_at);
+        }
+    }
+
+    /// Advance `next_run_at` by one period from the due instant (design 36 §4.1).
+    /// `Once` leaves the value alone — the scanner pauses the workflow instead.
+    pub fn advance_next_run_at(&mut self, due_at: DateTime<Utc>) {
+        self.next_run_at = Some(match self.period {
+            WorkflowPeriod::Once => due_at,
+            WorkflowPeriod::Hourly => due_at + chrono::Duration::hours(1),
+            WorkflowPeriod::Daily => due_at + chrono::Duration::days(1),
+            WorkflowPeriod::Weekly => due_at + chrono::Duration::weeks(1),
+        });
+    }
+}
+
+/// Whether a workflow instance node auto-accepts or waits for a human.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum NodeApproval {
+    #[default]
+    Auto,
+    Human,
+}
+
+/// One canvas node on a workflow (deep-copied from a template at drag time).
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct WorkflowInstanceNode {
+    pub id: String,
+    #[serde(default)]
+    pub template_id: Option<NodeTemplateId>,
+    pub x: f64,
+    pub y: f64,
+    pub title: String,
+    #[serde(default)]
+    pub description: String,
+    #[serde(rename = "type")]
+    pub task_type: TaskType,
+    #[serde(default = "default_priority")]
+    pub priority: Priority,
+    #[serde(default)]
+    pub assignee: Option<String>,
+    #[serde(default)]
+    pub approval: NodeApproval,
+}
+
+/// Directed edge between two instance nodes on the same workflow.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct WorkflowEdge {
+    pub id: String,
+    pub from: String,
+    pub to: String,
+}
+
+/// Workflow graph: instance nodes + edges only (no shared templates).
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct WorkflowDefinition {
+    #[serde(default)]
+    pub nodes: Vec<WorkflowInstanceNode>,
+    #[serde(default)]
+    pub edges: Vec<WorkflowEdge>,
+}
+
+/// Workflow member — same shape as a project member (design 36 §2.2).
+pub type WorkflowMember = ProjectMember;
+
+/// Workflow metadata (peer of [`Project`]).
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Workflow {
+    pub id: WorkflowId,
+    pub title: String,
+    #[serde(default)]
+    pub description: String,
+    pub status: WorkflowStatus,
+    pub created_by: String,
+    #[serde(default)]
+    pub owner_id: Option<String>,
+    pub created_at: DateTime<Utc>,
+    pub updated_at: DateTime<Utc>,
+    #[serde(default)]
+    pub metadata: IndexMap<String, serde_json::Value>,
+    #[serde(default)]
+    pub members: Vec<WorkflowMember>,
+    #[serde(default)]
+    pub schedule: Option<WorkflowSchedule>,
+    #[serde(default)]
+    pub definition: WorkflowDefinition,
+    /// Derived document-library path; rename does not move it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub doc_path: Option<String>,
+}
+
+impl Workflow {
+    pub fn owner(&self) -> &str {
+        self.owner_id.as_deref().unwrap_or(&self.created_by)
+    }
+
+    pub fn has_member(&self, instance_id: &str) -> bool {
+        self.members.iter().any(|m| m.instance_id == instance_id)
+    }
+
+    pub fn can_govern(&self, actor: &str, is_admin: bool) -> bool {
+        actor == LOCAL_ACTOR || is_admin || actor == self.owner()
+    }
+}
+
+/// `POST /api/pm/workflows/:wid/members` body.
+pub type AddWorkflowMember = AddProjectMember;
+
+/// `POST /api/pm/workflows` body.
+#[derive(Debug, Clone, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct CreateWorkflow {
+    pub title: String,
+    #[serde(default)]
+    pub description: String,
+    #[serde(default)]
+    pub metadata: IndexMap<String, serde_json::Value>,
+    #[serde(default)]
+    pub schedule: Option<WorkflowSchedule>,
+}
+
+/// `PATCH /api/pm/workflows/:wid` body.
+#[derive(Debug, Clone, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct UpdateWorkflow {
+    pub title: Option<String>,
+    pub description: Option<String>,
+    pub status: Option<WorkflowStatus>,
+    pub metadata: Option<IndexMap<String, serde_json::Value>>,
+    pub schedule: Option<WorkflowSchedule>,
+    pub definition: Option<WorkflowDefinition>,
+    pub doc_path: Option<String>,
+}
+
+/// Per-workflow tallies (M1 may return zeros until runs exist).
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct WorkflowCounts {
+    pub workflow_id: WorkflowId,
+    pub total: usize,
+    pub submitted: usize,
+}
+
+// ────────────────────────────────────────────────────────────────────────────
+// Entity: NodeTemplate (shared node library — design 36 §2.1)
+// ────────────────────────────────────────────────────────────────────────────
+
+/// Shared node-library blueprint (cross-workflow).
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct NodeTemplate {
+    pub id: NodeTemplateId,
+    pub title: String,
+    #[serde(default)]
+    pub description: String,
+    #[serde(rename = "type")]
+    pub task_type: TaskType,
+    #[serde(default = "default_priority")]
+    pub priority: Priority,
+    #[serde(default)]
+    pub default_assignee: Option<String>,
+    #[serde(default)]
+    pub approval: NodeApproval,
+    #[serde(default)]
+    pub due_offset_sec: Option<i64>,
+    pub created_by: String,
+    pub created_at: DateTime<Utc>,
+    pub updated_at: DateTime<Utc>,
+}
+
+/// `POST /api/pm/node-templates` body.
+#[derive(Debug, Clone, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct CreateNodeTemplate {
+    pub title: String,
+    #[serde(default)]
+    pub description: String,
+    #[serde(rename = "type", default = "default_task_type")]
+    pub task_type: TaskType,
+    #[serde(default = "default_priority")]
+    pub priority: Priority,
+    #[serde(default)]
+    pub default_assignee: Option<String>,
+    #[serde(default)]
+    pub approval: NodeApproval,
+    #[serde(default)]
+    pub due_offset_sec: Option<i64>,
+}
+
+/// `PATCH /api/pm/node-templates/:id` body.
+#[derive(Debug, Clone, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct UpdateNodeTemplate {
+    pub title: Option<String>,
+    pub description: Option<String>,
+    #[serde(rename = "type")]
+    pub task_type: Option<TaskType>,
+    pub priority: Option<Priority>,
+    #[serde(default, deserialize_with = "deserialize_clearable")]
+    pub default_assignee: Option<Option<String>>,
+    pub approval: Option<NodeApproval>,
+    #[serde(default, deserialize_with = "deserialize_clearable")]
+    pub due_offset_sec: Option<Option<i64>>,
+}
+
+// ────────────────────────────────────────────────────────────────────────────
+// Entity: WorkflowRun (run envelope — design 36 §2.4; CRUD later in M3)
+// ────────────────────────────────────────────────────────────────────────────
+
+/// Status of one scheduled or manual workflow run.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum WorkflowRunStatus {
+    Running,
+    Succeeded,
+    Failed,
+    Cancelled,
+    Skipped,
+}
+
+/// One execution of a workflow definition (envelope, not a node).
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct WorkflowRun {
+    pub id: WorkflowRunId,
+    pub workflow_id: WorkflowId,
+    pub status: WorkflowRunStatus,
+    pub scheduled_for: DateTime<Utc>,
+    #[serde(default)]
+    pub started_at: Option<DateTime<Utc>>,
+    #[serde(default)]
+    pub finished_at: Option<DateTime<Utc>>,
+    pub definition_snapshot: WorkflowDefinition,
+    /// Instance node id (`n-…`) → Task id for this run.
+    #[serde(default)]
+    pub node_task_map: IndexMap<String, TaskId>,
+    /// Why a period tick inserted `skipped` instead of materialising tasks.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub skip_reason: Option<String>,
+    pub created_at: DateTime<Utc>,
+}
+
+/// Per-task status chip for a run detail (design 36 §5.4).
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct WorkflowRunTaskSummary {
+    pub node_id: String,
+    pub task_id: TaskId,
+    pub title: String,
+    pub status: TaskStatus,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub assignee: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub start_at: Option<DateTime<Utc>>,
+}
+
+/// `GET /workflows/{wid}/runs/{rid}` body: envelope + live task summaries.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct WorkflowRunDetail {
+    #[serde(flatten)]
+    pub run: WorkflowRun,
+    pub tasks: Vec<WorkflowRunTaskSummary>,
+}
+
+// ────────────────────────────────────────────────────────────────────────────
 // 实体：Task
 // ────────────────────────────────────────────────────────────────────────────
 
 /// 任务实体（持久化在 `{project_dir}/tasks/.../{task_id}/task.json`）。
 ///
 /// **关键**：不含 `parent_id` / `subtask_ids` / `subtask_count`，因为物理嵌套即权威。
+///
+/// Ownership is mutually exclusive (design 36 §2.5): either `project_id` is
+/// set (classic project task) or both `workflow_id` and `run_id` are set
+/// (materialised workflow-run task). Legacy rows only carry `project_id`.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Task {
@@ -491,7 +803,14 @@ pub struct Task {
     // store's write path re-emits the field. The round-trip test in
     // `tests/g4_store.rs` is the gate that keeps this exemption honest.
     pub id: TaskId,
-    pub project_id: ProjectId,
+    #[serde(default)]
+    pub project_id: Option<ProjectId>,
+    #[serde(default)]
+    pub workflow_id: Option<WorkflowId>,
+    #[serde(default)]
+    pub run_id: Option<WorkflowRunId>,
+    #[serde(default)]
+    pub definition_node_id: Option<String>,
     pub title: String,
     #[serde(default)]
     pub description: String,
@@ -935,6 +1254,9 @@ pub struct AttachmentMeta {
 #[serde(deny_unknown_fields)]
 pub struct TaskFilter {
     pub project_id: Option<ProjectId>,
+    /// Scope to tasks materialised from one workflow (any run). Design 36 §6.
+    #[serde(default)]
+    pub workflow_id: Option<WorkflowId>,
     pub status: Option<TaskStatus>,
     pub assignee: Option<String>,
     /// 设为 `true` 仅返回被依赖阻塞的任务。
@@ -997,9 +1319,9 @@ impl TaskFilter {
     /// 拒绝"跨项目且不收窄"的那一句话。两个入口（MCP `pm_list_tasks` 与
     /// REST `GET /api/pm/tasks`）共用它 —— 同一个 store 查询，同一套契约，
     /// 不允许一个口子拦住、另一个口子放行。
-    pub const CROSS_PROJECT_NEEDS_NARROWING: &'static str = "cross-project task list needs at least one narrowing filter (project_id / status / assignee / review_status / type / query / parent_task_id / only_roots / only_blocked / updated_since)";
+    pub const CROSS_PROJECT_NEEDS_NARROWING: &'static str = "cross-project task list needs at least one narrowing filter (project_id / workflow_id / status / assignee / review_status / type / query / parent_task_id / only_roots / only_blocked / updated_since)";
 
-    /// 是否至少有一个"收窄"条件（`project_id` 不算：它本身就是作用域、
+    /// 是否至少有一个"收窄"条件（`project_id` / `workflow_id` 不算：它们本身就是作用域、
     /// 不是收窄）。没有收窄条件的跨项目查询 = 把整库任务扫一遍再全量返回，
     /// 对 agent 是上下文炸弹，对 Desktop 是一个几十 MB 的响应。
     pub fn is_narrowed(&self) -> bool {
@@ -1014,6 +1336,11 @@ impl TaskFilter {
             // G6：增量窗口自己就是一个收窄条件 —— "X 之后改动的所有任务"
             // 正是跨项目问的那个问题。
             || self.updated_since.is_some()
+    }
+
+    /// True when the filter already scopes to a project or workflow container.
+    pub fn has_container_scope(&self) -> bool {
+        self.project_id.is_some() || self.workflow_id.is_some()
     }
 }
 
@@ -1087,6 +1414,13 @@ mod tests {
 
         let aid = AttachmentId::generate();
         assert!(aid.as_str().starts_with("att-"));
+
+        let wid = WorkflowId::generate();
+        assert!(wid.as_str().starts_with("w-"));
+        let rid = WorkflowRunId::generate();
+        assert!(rid.as_str().starts_with("wr-"));
+        let tpl = NodeTemplateId::generate();
+        assert!(tpl.as_str().starts_with("tpl-"));
     }
 
     /// ADR-076 §决策 11：`POST /members` 请求体的 `kind` 字段——旧客户端
@@ -1148,7 +1482,10 @@ mod tests {
     fn task_roundtrip_json_excludes_derived_fields() {
         let task = Task {
             id: TaskId::generate(),
-            project_id: ProjectId::generate(),
+            project_id: Some(ProjectId::generate()),
+            workflow_id: None,
+            run_id: None,
+            definition_node_id: None,
             title: "test".to_string(),
             description: "".to_string(),
             task_type: TaskType::Task,
@@ -1176,10 +1513,32 @@ mod tests {
         let json = serde_json::to_string(&task).unwrap();
         let parsed: Task = serde_json::from_str(&json).unwrap();
         assert_eq!(task.id, parsed.id);
+        assert_eq!(task.project_id, parsed.project_id);
         // 确认关键字段不存在（冗余字段验证）
         assert!(!json.contains("parent_id"));
         assert!(!json.contains("subtask_ids"));
         assert!(!json.contains("subtask_count"));
+    }
+
+    /// Pre-workflow `task.json` (required `project_id`, no workflow fields)
+    /// must still deserialize with the new optional ownership columns.
+    #[test]
+    fn legacy_task_json_deserializes_with_optional_ownership() {
+        let legacy = r#"{
+            "id":"t-abc12345",
+            "project_id":"p-abc12345",
+            "title":"old",
+            "type":"task",
+            "status":"pending",
+            "created_by":"human",
+            "created_at":"2020-01-01T00:00:00Z",
+            "updated_at":"2020-01-01T00:00:00Z"
+        }"#;
+        let task: Task = serde_json::from_str(legacy).expect("legacy task json");
+        assert_eq!(task.project_id.as_ref().unwrap().as_str(), "p-abc12345");
+        assert!(task.workflow_id.is_none());
+        assert!(task.run_id.is_none());
+        assert!(task.definition_node_id.is_none());
     }
 
     #[test]

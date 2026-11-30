@@ -9,8 +9,10 @@ use serde_json::Value;
 
 use crate::error::Result;
 use crate::types::{
-    AttachmentId, AttachmentMeta, CreateProject, CreateTask, MemberKind, Project, ProjectId,
-    ReparentTask, Task, TaskActivity, TaskFilter, TaskId, UpdateProject, UpdateTask,
+    AttachmentId, AttachmentMeta, CreateNodeTemplate, CreateProject, CreateTask, CreateWorkflow,
+    MemberKind, NodeTemplate, NodeTemplateId, Project, ProjectId, ReparentTask, Task, TaskActivity,
+    TaskFilter, TaskId, UpdateNodeTemplate, UpdateProject, UpdateTask, UpdateWorkflow, Workflow,
+    WorkflowId, WorkflowRun, WorkflowRunDetail, WorkflowRunId,
 };
 
 /// 非业务 CRUD 的后端能力：启动 / 关闭、派发支持、派生读、图标资产与诊断。
@@ -80,6 +82,21 @@ pub trait PmMaintenance: Send + Sync {
         name: &str,
     ) -> Result<Option<(String, Vec<u8>)>>;
 
+    // ── Workflow assets (icons) ────────────────────────────────────
+
+    async fn list_workflow_icons(&self, workflow_id: &WorkflowId) -> Result<Vec<String>>;
+    async fn write_workflow_icon(
+        &self,
+        workflow_id: &WorkflowId,
+        name: &str,
+        bytes: &[u8],
+    ) -> Result<()>;
+    async fn read_workflow_icon(
+        &self,
+        workflow_id: &WorkflowId,
+        name: &str,
+    ) -> Result<Option<(String, Vec<u8>)>>;
+
     // ── Dispatch support ───────────────────────────────────────────
 
     fn is_dispatch_blocked(&self, task: &Task) -> bool;
@@ -141,6 +158,97 @@ pub trait PmStore: PmMaintenance + Send + Sync {
         instance_id: &str,
     ) -> Result<Project>;
     async fn transfer_owner(&self, project_id: &ProjectId, new_owner: &str) -> Result<Project>;
+
+    // ── Workflow operations (peer of Project — design 36 M1) ─────────
+
+    async fn create_workflow(&self, input: CreateWorkflow, created_by: &str) -> Result<Workflow> {
+        let kind = MemberKind::from_actor(created_by);
+        self.create_workflow_as(input, created_by, kind).await
+    }
+    async fn create_workflow_as(
+        &self,
+        input: CreateWorkflow,
+        created_by: &str,
+        created_by_kind: MemberKind,
+    ) -> Result<Workflow>;
+    async fn get_workflow(&self, id: &WorkflowId) -> Result<Option<Workflow>>;
+    async fn list_workflows(&self) -> Result<Vec<Workflow>>;
+    async fn update_workflow(&self, id: &WorkflowId, input: UpdateWorkflow) -> Result<Workflow>;
+    /// Replace the canvas definition (instance nodes + edges). Validates DAG,
+    /// member assignees, and clears dangling `template_id`s (design 36 §5.3).
+    async fn replace_workflow_definition(
+        &self,
+        id: &WorkflowId,
+        definition: crate::types::WorkflowDefinition,
+    ) -> Result<Workflow>;
+    async fn delete_workflow(&self, id: &WorkflowId, cascade: bool) -> Result<()>;
+    /// Per-workflow tallies; M1 may return empty/zero until runs exist.
+    async fn workflow_counts(&self) -> Result<Vec<crate::types::WorkflowCounts>>;
+
+    async fn add_workflow_member(
+        &self,
+        workflow_id: &WorkflowId,
+        instance_id: &str,
+        kind: MemberKind,
+    ) -> Result<Workflow>;
+    async fn remove_workflow_member(
+        &self,
+        workflow_id: &WorkflowId,
+        instance_id: &str,
+    ) -> Result<Workflow>;
+    async fn transfer_workflow_owner(
+        &self,
+        workflow_id: &WorkflowId,
+        new_owner: &str,
+    ) -> Result<Workflow>;
+
+    // ── Workflow runs (design 36 M3: spawn + advancer + cancel) ─────
+
+    /// Materialise one run from the workflow's current definition.
+    /// Manual POST returns [`crate::error::PmError::Conflict`] when another
+    /// run is already `running`. Only `active` workflows may be spawned.
+    async fn spawn_workflow_run(
+        &self,
+        workflow_id: &WorkflowId,
+        scheduled_for: DateTime<Utc>,
+    ) -> Result<WorkflowRun>;
+    async fn list_workflow_runs(&self, workflow_id: &WorkflowId) -> Result<Vec<WorkflowRun>>;
+    async fn get_workflow_run(
+        &self,
+        workflow_id: &WorkflowId,
+        run_id: &WorkflowRunId,
+    ) -> Result<Option<WorkflowRunDetail>>;
+    /// Cancel a running run: unfinished tasks → `cancelled`, run → `cancelled`.
+    async fn cancel_workflow_run(
+        &self,
+        workflow_id: &WorkflowId,
+        run_id: &WorkflowRunId,
+    ) -> Result<WorkflowRun>;
+    /// Edge advancer (design 36 §4.2): schedule unlocked downstream tasks and
+    /// close runs whose mapped tasks are all terminal. Returns how many tasks
+    /// gained a `start_at`.
+    async fn advance_workflow_runs(&self) -> Result<usize>;
+    /// Period scanner tick (design 36 §4.1): for each `active` workflow whose
+    /// `schedule.next_run_at <= now`, spawn a run or insert a `skipped` run
+    /// when one is already running, then advance `next_run_at` (pausing on
+    /// `once`). Returns how many workflows were processed this tick.
+    async fn tick_workflow_schedules(&self, now: DateTime<Utc>) -> Result<usize>;
+
+    // ── Node template operations (shared library) ───────────────────
+
+    async fn list_node_templates(&self) -> Result<Vec<NodeTemplate>>;
+    async fn create_node_template(
+        &self,
+        input: CreateNodeTemplate,
+        created_by: &str,
+    ) -> Result<NodeTemplate>;
+    async fn get_node_template(&self, id: &NodeTemplateId) -> Result<Option<NodeTemplate>>;
+    async fn update_node_template(
+        &self,
+        id: &NodeTemplateId,
+        input: UpdateNodeTemplate,
+    ) -> Result<NodeTemplate>;
+    async fn delete_node_template(&self, id: &NodeTemplateId) -> Result<()>;
 
     // ── Task operations ─────────────────────────────────────────────
 

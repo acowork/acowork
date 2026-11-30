@@ -6,6 +6,8 @@
 //! |------|------|-----------|
 //! | `pm_list_projects` | 列出项目 | `GET /api/pm/projects` |
 //! | `pm_get_project` | 项目详情 | `GET /api/pm/projects/:pid` |
+//! | `pm_list_workflows` | 列出工作流 | `GET /api/pm/workflows` |
+//! | `pm_get_workflow` | 工作流详情 | `GET /api/pm/workflows/:wid` |
 //! | `pm_create_project` | 创建项目 | `POST /api/pm/projects` |
 //! | `pm_list_tasks` | 列出任务 | `GET /api/pm/projects/:pid/tasks` |
 //! | `pm_get_task` | 任务详情 | `GET /api/pm/tasks/:tid` |
@@ -75,6 +77,36 @@ pub const PM_TOOL_MANIFEST: &str = r#"{
       }
     },
     {
+      "name": "pm_list_workflows",
+      "description": "List workflows (peer of projects — design 36). Returns summary rows: id, title, status, schedule, doc_path. Envelope: {total, offset, limit, returned, has_more, truncated?, notice?, workflows[]} — a page is at most 20 rows (10 by default). Read-only: there is no MCP tool to create or edit a workflow.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "include_archived": {
+            "type": "boolean",
+            "description": "Include archived workflows (default: false)",
+            "default": false
+          },
+          "offset": { "type": "integer", "minimum": 0, "default": 0 },
+          "limit": { "type": "integer", "minimum": 1, "maximum": 20, "default": 10 }
+        }
+      }
+    },
+    {
+      "name": "pm_get_workflow",
+      "description": "Get workflow details: members, schedule, doc_path, and a current_run summary (running run if any, else the newest run envelope; null when none). Use this instead of pm_get_project when a task carries workflow_id — the assignment brief points here for the deliverable doc_path. Read-only: Bot agents execute run tasks via pm_claim_task / pm_submit_task; they do not edit the canvas.",
+      "inputSchema": {
+        "type": "object",
+        "required": ["workflow_id"],
+        "properties": {
+          "workflow_id": {
+            "type": "string",
+            "pattern": "^w-[a-zA-Z0-9-]{1,62}$"
+          }
+        }
+      }
+    },
+    {
       "name": "pm_create_project",
       "description": "Create a new project. Returns the created project with generated id, and `doc_path` — the document-library directory reserved for its deliverables (design 32 §5.5). Run doc_mkdir on `doc_path` right after creating the project so the deliverables have somewhere to land; the path is derived from the id and survives retitles.",
       "inputSchema": {
@@ -88,11 +120,16 @@ pub const PM_TOOL_MANIFEST: &str = r#"{
     },
     {
       "name": "pm_list_tasks",
-      "description": "The one task query, returning SUMMARIES. `project_id` given = inside that project; omitted = across every project, which then REQUIRES at least one narrowing filter (status / assignee / review_status / type / query / parent_task_id / only_roots / only_blocked). A page is at most 20 rows (10 by default) in either mode. Each row carries id / project_id / title / type / status / review_status / priority / assignee(+assignee_name) / created_by(+created_by_name) / due_at / depth / parent_id / is_blocked / blocked_by / created_at / updated_at — deliberately NOT the description, the submission result, attachments or depends_on, so a 50-row page stays small; call pm_get_task for a task's full record. `assignee` also accepts the sentinel \"me\" (resolved from your own MCP identity — you never need to know your instance id). Rows carry the parent link as `parent_id` (the create/update input is named `parent_task_id`). Returns an envelope, not an array: {total, offset, limit, returned, has_more, truncated?, notice?, tasks[]} — `has_more` is how you know paging is left, and when the page was capped the response also carries `truncated: true` plus a `notice` naming the offset to resume from. A bare limit silently hides everything past it; this envelope does not. `review_status=pending` is exactly the acceptance backlog — cards whose submission is waiting for a human (ADR-125 D6), never a card that has not started; `order_by`: created_at (default, newest first) | updated_at | due_at (soonest first) | priority (highest first).",
+      "description": "The one task query, returning SUMMARIES. `project_id` given = inside that project; `workflow_id` given = tasks materialised from that workflow (any run); omitted = across every container, which then REQUIRES at least one narrowing filter (status / assignee / review_status / type / query / parent_task_id / only_roots / only_blocked). A page is at most 20 rows (10 by default) in either mode. Each row carries id / project_id / title / type / status / review_status / priority / assignee(+assignee_name) / created_by(+created_by_name) / due_at / depth / parent_id / is_blocked / blocked_by / created_at / updated_at — deliberately NOT the description, the submission result, attachments or depends_on, so a 50-row page stays small; call pm_get_task for a task's full record. `assignee` also accepts the sentinel \"me\" (resolved from your own MCP identity — you never need to know your instance id). Rows carry the parent link as `parent_id` (the create/update input is named `parent_task_id`). Returns an envelope, not an array: {total, offset, limit, returned, has_more, truncated?, notice?, tasks[]} — `has_more` is how you know paging is left, and when the page was capped the response also carries `truncated: true` plus a `notice` naming the offset to resume from. A bare limit silently hides everything past it; this envelope does not. `review_status=pending` is exactly the acceptance backlog — cards whose submission is waiting for a human (ADR-125 D6), never a card that has not started; `order_by`: created_at (default, newest first) | updated_at | due_at (soonest first) | priority (highest first).",
       "inputSchema": {
         "type": "object",
         "properties": {
           "project_id": { "type": "string", "pattern": "^p-[a-zA-Z0-9-]{1,62}$" },
+          "workflow_id": {
+            "type": "string",
+            "pattern": "^w-[a-zA-Z0-9-]{1,62}$",
+            "description": "Scope to tasks of one workflow (any run). Composes with other filters."
+          },
           "status": {
             "type": "string",
             "enum": ["pending", "in_progress", "submitted", "done", "rejected", "cancelled"]
@@ -502,7 +539,7 @@ mod tests {
     fn manifest_is_valid_json() {
         let v: serde_json::Value = serde_json::from_str(super::PM_TOOL_MANIFEST).unwrap();
         let tools = v["tools"].as_array().unwrap();
-        assert_eq!(tools.len(), 14);
+        assert_eq!(tools.len(), 16);
         for t in tools {
             assert!(t["name"].is_string());
             assert!(t["inputSchema"].is_object());

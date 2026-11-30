@@ -34,7 +34,7 @@ use crate::config::PmConfig;
 use crate::mcp::AgentDirectory;
 use crate::store::contract::PmStore;
 
-use super::{ApiState, attachments, icon, projects, search, tasks};
+use super::{ApiState, attachments, icon, node_templates, projects, search, tasks, workflows};
 
 /// 构建 PM API 路由树（内部路径**不带** `/api` 前缀）。
 ///
@@ -82,6 +82,55 @@ pub fn pm_router(
         .route("/projects/{pid}/icon", post(icon::upload))
         .route("/projects/{pid}/icon-assets", get(icon::list_assets))
         .route("/projects/{pid}/icon-file", get(icon::serve))
+        // ── Workflows (peer of Projects — design 36 M1) ───────────
+        .route("/workflows", get(workflows::list).post(workflows::create))
+        .route("/workflows/counts", get(workflows::counts))
+        .route(
+            "/workflows/{wid}",
+            get(workflows::get)
+                .patch(workflows::update)
+                .delete(workflows::delete),
+        )
+        .route("/workflows/{wid}/members", post(workflows::add_member))
+        .route(
+            "/workflows/{wid}/members/{instance_id}",
+            delete(workflows::remove_member),
+        )
+        .route(
+            "/workflows/{wid}/transfer-owner",
+            post(workflows::transfer_owner),
+        )
+        .route("/workflows/{wid}/icon", post(icon::upload_workflow))
+        .route(
+            "/workflows/{wid}/icon-assets",
+            get(icon::list_workflow_assets),
+        )
+        .route("/workflows/{wid}/icon-file", get(icon::serve_workflow))
+        .route(
+            "/workflows/{wid}/definition",
+            get(workflows::get_definition).put(workflows::put_definition),
+        )
+        .route("/workflows/{wid}/run", post(workflows::run_now))
+        .route("/workflows/{wid}/runs", get(workflows::list_runs))
+        .route(
+            "/workflows/{wid}/runs/{rid}",
+            get(workflows::get_run),
+        )
+        .route(
+            "/workflows/{wid}/runs/{rid}/cancel",
+            post(workflows::cancel_run),
+        )
+        // ── Shared node templates ────────────────────────────────
+        .route(
+            "/node-templates",
+            get(node_templates::list).post(node_templates::create),
+        )
+        .route(
+            "/node-templates/{id}",
+            get(node_templates::get)
+                .patch(node_templates::update)
+                .delete(node_templates::delete),
+        )
         // ── Tasks ────────────────────────────────────────────────
         .route(
             "/projects/{pid}/tasks",
