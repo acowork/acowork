@@ -57,21 +57,22 @@ interface FileTreeState {
    */
   fetch: (agentId: string, workspaceId: string, relPath?: string) => Promise<TreeNode>;
   /**
-   * Force a fresh fetch for one directory, **bypassing SWR**. Use this
-   * after a successful server-side mutation (create / rename / move /
-   * delete / paste) so the UI immediately reflects the new state.
+   * Authoritative refresh for one directory, **bypassing SWR**, with no UI
+   * blank. Use this after a successful server-side mutation (create /
+   * rename / move / delete / paste) so the UI immediately reflects the new
+   * state, and when a previously-collapsed directory is expanded.
    *
-   * The cache key for the target directory is dropped and the fetch is
-   * awaited to its terminal state. Errors are surfaced to the caller
-   * (same shape as `fetch`); the previous `ready` node is NOT restored
-   * on error — the caller should treat a failure as "tree is now
-   * unknown; the next read will start a background revalidation".
+   * Data update and UI update are deliberately decoupled: the cached entry
+   * is NOT dropped and `loading` is NOT entered, so the rows the user is
+   * looking at stay on screen (they used to be cleared and rebuilt — an
+   * empty → full flash for a listing that had not changed). Subscribers are
+   * notified only when the *visible* listing (name + type) actually changed;
+   * see `treeCache.setNode`.
    *
-   * Contract for mutation callers (WorkspaceExplorer / paste handler):
-   * check the returned `kind` — on `"error"` the directory was NOT
-   * re-fetched, so any `requestRenameFor(...)` targeting a node inside
-   * it will silently fail to render. Surface a toast and bail out
-   * instead of entering rename mode.
+   * Resolves with the terminal node. On `"error"` the cached entry is
+   * untouched (the UI keeps its data) — mutation callers should surface a
+   * toast and, for `requestRenameFor(...)`, bail out instead of entering
+   * rename mode on a node that may not exist yet.
    */
   refresh: (agentId: string, workspaceId: string, relPath?: string) => Promise<TreeNode>;
   /** Drop everything belonging to one agent. Aborts in-flight fetches. */
@@ -114,18 +115,13 @@ export const useFileTreeStore = create<FileTreeState>((set) => ({
 
   /**
    * Authoritative refresh for one directory after a successful server
-   mutation. Drops the SWR entry and re-fetches synchronously. See the
-   interface comment for the rationale and contract.
+   * mutation. Bypasses the SWR windows without dropping the cached entry,
+   * so the visible rows are never cleared. See the interface comment.
    */
   async refresh(agentId, workspaceId, relPath) {
     const path = relPath ?? "";
     const key = treeKey(agentId, workspaceId, path);
-    // Abort any in-flight fetch for this exact key (so the SWR fast-path
-    // can't race a mutation that's mid-flight on the server) and drop
-    // the cached entry. After this point `cache.fetch(key, ...)` will
-    // always go through `doFetch` regardless of TTL.
-    cache.invalidate((k) => k === key);
-    return cache.fetch(key, (signal) => fetchFor(agentId, workspaceId, path)(signal));
+    return cache.revalidate(key, (signal) => fetchFor(agentId, workspaceId, path)(signal));
   },
 
   invalidate(agentId) {

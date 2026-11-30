@@ -285,6 +285,7 @@ export function FileTree({
         }),
     );
     const fetchTree = useFileTreeStore((s) => s.fetch);
+    const refreshTree = useFileTreeStore((s) => s.refresh);
     const copiedEntry = useWorkspaceStore((s) => s.copiedEntry);
     const toggleTreeExpandedPath = useChatStore((s) => s.toggleTreeExpandedPath);
     const expandTreeToPath = useChatStore((s) => s.expandTreeToPath);
@@ -419,15 +420,35 @@ export function FileTree({
         (relPath: string) => {
             const isCurrentlyExpanded = expandedPaths.has(relPath);
             toggleTreeExpandedPath(agentId, sessionId ?? NO_SESSION_TREE_KEY, relPath);
-            // Lazy-load children when expanding
-            if (
-                !isCurrentlyExpanded &&
-                !isReadyNode(treeNodes[treeKey(agentId, workspaceId, relPath)])
-            ) {
-                fetchTree(agentId, workspaceId, relPath);
+            if (isCurrentlyExpanded) return;
+            // A collapsed directory is NOT watched by the Runtime (the watch
+            // set only contains the root, the expanded dirs and the open
+            // files — see lib/workspaceFsWatch), so anything that changed
+            // while it was collapsed never reached us. Expanding is the one
+            // moment we must reconcile:
+            //   - no cached data → a real foreground load (nothing on screen
+            //     to preserve, and "Loading…" is the honest state);
+            //   - cached data → authoritative background re-pull, which keeps
+            //     the rows on screen and patches the listing in place.
+            // Serving the cached listing without a re-pull was the bug: a
+            // directory opened 10 minutes after it was last seen showed a
+            // 10-minute-old tree.
+            if (isReadyNode(treeNodes[treeKey(agentId, workspaceId, relPath)])) {
+                void refreshTree(agentId, workspaceId, relPath);
+            } else {
+                void fetchTree(agentId, workspaceId, relPath);
             }
         },
-        [agentId, workspaceId, sessionId, expandedPaths, treeNodes, fetchTree, toggleTreeExpandedPath],
+        [
+            agentId,
+            workspaceId,
+            sessionId,
+            expandedPaths,
+            treeNodes,
+            fetchTree,
+            refreshTree,
+            toggleTreeExpandedPath,
+        ],
     );
 
     const handleSelect = useCallback(

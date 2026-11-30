@@ -592,3 +592,94 @@ describe("createTreeCache — SWR background revalidation (RFC 5861)", () => {
     expect(sf.calls.length).toBe(2);
   });
 });
+
+describe("createTreeCache — revalidate (data updates, UI only when visible)", () => {
+  it("never enters loading and keeps the old entries on screen", async () => {
+    const cache = createTreeCache();
+    const sf = scriptedFetcher();
+    const p0 = cache.fetch(k(), sf.fetcher);
+    sf.calls[0].resolve(fakeResp([{ name: "a.txt", type: "file" }]));
+    await p0;
+
+    const kinds: string[] = [];
+    cache.subscribe((_key, node) => kinds.push(node.kind));
+    const rp = cache.revalidate(k(), sf.fetcher);
+    // Mid-flight: the cache still serves the previous ready listing.
+    expect(cache.get(k()).kind).toBe("ready");
+    expect(kinds).not.toContain("loading");
+
+    sf.calls[1].resolve(fakeResp([{ name: "a.txt", type: "file" }]));
+    expect((await rp).kind).toBe("ready");
+    // Same listing came back → nothing for the UI to do, not even a
+    // `ready` re-notification.
+    expect(kinds).toEqual([]);
+  });
+
+  it("an unchanged listing keeps the entries identity and notifies nobody", async () => {
+    const cache = createTreeCache();
+    const fetcher = vi.fn().mockResolvedValue({
+      root: "/ws",
+      entries: [{ name: "a.txt", type: "file", size: 1 }],
+    });
+    await cache.fetch(k(), fetcher);
+    const before = cache.get(k());
+    if (!before || before.kind !== "ready") throw new Error("expected ready");
+    const entriesBefore = before.entries;
+
+    // Only metadata churned — every agent file write looks like this.
+    fetcher.mockResolvedValue({
+      root: "/ws",
+      entries: [{ name: "a.txt", type: "file", size: 999 }],
+    });
+    const notified = vi.fn();
+    cache.subscribe(notified);
+    await cache.revalidate(k(), fetcher);
+
+    const after = cache.get(k());
+    if (!after || after.kind !== "ready") throw new Error("expected ready");
+    expect(after.entries).toBe(entriesBefore); // identity preserved
+    expect(notified).not.toHaveBeenCalled();
+  });
+
+  it("a changed listing notifies once and swaps the entries", async () => {
+    const cache = createTreeCache();
+    const fetcher = vi.fn().mockResolvedValue({
+      root: "/ws",
+      entries: [{ name: "a.txt", type: "file" }],
+    });
+    await cache.fetch(k(), fetcher);
+
+    const notified = vi.fn();
+    cache.subscribe(notified);
+    fetcher.mockResolvedValue({
+      root: "/ws",
+      entries: [
+        { name: "a.txt", type: "file" },
+        { name: "b.txt", type: "file" },
+      ],
+    });
+    await cache.revalidate(k(), fetcher);
+
+    expect(notified).toHaveBeenCalledTimes(1);
+    const after = cache.get(k());
+    if (!after || after.kind !== "ready") throw new Error("expected ready");
+    expect(after.entries.map((e) => e.name)).toEqual(["a.txt", "b.txt"]);
+  });
+
+  it("a failed revalidate keeps the cached listing and reports the error", async () => {
+    const cache = createTreeCache();
+    const sf = scriptedFetcher();
+    const p0 = cache.fetch(k(), sf.fetcher);
+    sf.calls[0].resolve(fakeResp([{ name: "a.txt", type: "file" }]));
+    await p0;
+
+    const rp = cache.revalidate(k(), sf.fetcher);
+    sf.calls[1].reject(Object.assign(new Error("boom"), { status: 500 }));
+    const node = await rp;
+    expect(node.kind).toBe("error");
+    // The UI keeps its rows — a mutation caller only shows a toast.
+    const cached = cache.get(k());
+    if (!cached || cached.kind !== "ready") throw new Error("expected ready");
+    expect(cached.entries[0].name).toBe("a.txt");
+  });
+});
