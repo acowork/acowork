@@ -1931,6 +1931,7 @@
   },
   "pm": {
     "projects": "專案",
+    "workflows": "工作流程",
     "emptyTitle": "還沒有專案",
     "emptyDesc": "建立你的第一個專案，開始使用看板。",
     "newProject": "新增專案",

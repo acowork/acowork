@@ -2244,6 +2244,7 @@
       "serviceUnknown": "Checking service status…"
     },
     "projects": "Projects",
+    "workflows": "Workflows",
     "emptyTitle": "No projects yet",
     "emptyDesc": "Create your first project to get started.",
     "loadingProjects": "Loading projects…",

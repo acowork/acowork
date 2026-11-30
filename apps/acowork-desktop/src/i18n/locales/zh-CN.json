@@ -2255,6 +2255,7 @@
       "serviceUnknown": "正在检查服务状态…"
     },
     "projects": "项目",
+    "workflows": "工作流",
     "emptyTitle": "还没有项目",
     "emptyDesc": "创建你的第一个项目，开始使用看板。",
     "loadingProjects": "正在加载项目…",

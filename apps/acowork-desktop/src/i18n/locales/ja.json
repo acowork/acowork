@@ -1940,6 +1940,7 @@
   },
   "pm": {
     "projects": "プロジェクト",
+    "workflows": "ワークフロー",
     "emptyTitle": "プロジェクトがまだありません",
     "emptyDesc": "最初のプロジェクトを作成して始めましょう。",
     "newProject": "新規プロジェクト",
