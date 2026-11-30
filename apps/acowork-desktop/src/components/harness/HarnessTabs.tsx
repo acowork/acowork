@@ -1,4 +1,4 @@
-import { useState, useEffect, useCallback, useMemo, useRef, type ReactNode } from "react";
+import { useState, useEffect, useCallback, useMemo } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { open } from "@tauri-apps/plugin-shell";
 import type { VaultKeyEntry, ModelInfo, ModelCapabilitiesInfo, ProviderListEntry, McpServerConfigDef, McpCatalogEntryResponse, McpTransportDef } from "../../lib/types";
@@ -10,14 +10,11 @@ import { ProviderLogo } from "../common/ProviderLogo";
 import { isLocalProvider } from "../../lib/providers";
 import { fetchProviderModels } from "../../lib/gateway-api";
 import { getGatewayUrl } from "../../lib/config";
-import { Monitor, MousePointer, Package, Search, Globe, BookOpen, FileText, PenTool, Star, Plus, Minus, Check, Pencil, Cpu, Plug, Database, Braces, Puzzle } from "lucide-react";
+import { Monitor, MousePointer, Package, Search, Globe, BookOpen, FileText, PenTool, Star, Plus, Minus, Check, Pencil } from "lucide-react";
 import { useMcpStore } from "../../stores/mcpStore";
-import { useLayoutStore, type HarnessTabId } from "../../stores/layoutStore";
 import { fetchMcpPresets, materializeDeclaration, type McpPreset } from "../../lib/mcpPresets";
 import { emitAgentConfigRefresh } from "../../lib/refresh";
 import { normalizeMcpConfigInput } from "../../lib/mcpConfigNormalizer";
-import { EmbeddingModelTab } from "./EmbeddingModelTab";
-import { LspTab } from "./LspTab";
 import { ModelMultiSelect, defaultMakeCaps } from "./ModelMultiSelect";
 import { useModelProtocolState } from "./useModelProtocolState";
 import { ProviderPicker } from "./ProviderPicker";
@@ -27,7 +24,6 @@ import { useTranslation } from "../../i18n/useTranslation";
 import { Tooltip } from "../common/Tooltip";
 import { ErrorBox } from "../common/ErrorBox";
 import { ExpandableRow, ListBox, ListRow } from "../common/list";
-import { SectionPane } from "../common/SectionPane";
 import { OverlayScrollbar } from "../common/OverlayScrollbar";
 import { useToast } from "../common/ToastProvider";
 import {
@@ -35,49 +31,8 @@ import {
   type ProviderSaveResultLike,
 } from "../../lib/saveProbeFeedback";
 
-export function HarnessPage() {
-  const { t } = useTranslation();
-  const [activeTab, setActiveTab] = useState<HarnessTabId>("providers");
-
-  // ADR-104: another surface (the Setup panel's MCP recommendation group) may
-  // ask for a specific tab — "enter your BRAVE_API_KEY here". Consumed
-  // exactly once, same contract as layoutStore's other request seqs.
-  const harnessTabRequestSeq = useLayoutStore((s) => s.harnessTabRequestSeq);
-  const consumedHarnessTabRef = useRef(0);
-  useEffect(() => {
-    if (harnessTabRequestSeq <= consumedHarnessTabRef.current) return;
-    consumedHarnessTabRef.current = harnessTabRequestSeq;
-    const target = useLayoutStore.getState().harnessTabRequest;
-    if (target) setActiveTab(target);
-  }, [harnessTabRequestSeq]);
-
-  const tabs: { id: HarnessTabId; label: string; icon: ReactNode }[] = [
-    { id: "providers", label: t("harness.tabProviders"), icon: <Cpu className="h-3.5 w-3.5" /> },
-    { id: "mcp", label: t("harness.tabMcp"), icon: <Plug className="h-3.5 w-3.5" /> },
-    { id: "embedding", label: t("harness.tabEmbedding"), icon: <Database className="h-3.5 w-3.5" /> },
-    { id: "lsp", label: t("harnessLsp.tabLsp"), icon: <Braces className="h-3.5 w-3.5" /> },
-  ];
-
-  return (
-    <SectionPane
-      title={t("navBar.harness")}
-      icon={<Puzzle className="h-3.5 w-3.5" />}
-      items={tabs}
-      selected={activeTab}
-      onSelect={(id) => setActiveTab(id as HarnessTabId)}
-      storageKey="acowork-harness-list-width"
-    >
-      {/* Tab content — CSS visibility preserves component state across tab switches */}
-      <div style={{ display: activeTab === "providers" ? "block" : "none" }}><ProvidersTab /></div>
-      <div style={{ display: activeTab === "mcp" ? "block" : "none" }}><McpTab /></div>
-      <div style={{ display: activeTab === "embedding" ? "block" : "none" }}><EmbeddingModelTab /></div>
-      <div style={{ display: activeTab === "lsp" ? "block" : "none" }}><LspTab /></div>
-    </SectionPane>
-  );
-}
-
 /** Provider configuration */
-function ProvidersTab() {
+export function ProvidersTab() {
   const { t } = useTranslation();
   const { addToast } = useToast();
   const [keys, setKeys] = useState<VaultKeyEntry[]>([]);

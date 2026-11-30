@@ -698,7 +698,7 @@ export function AgentList({ width }: AgentListProps) {
             <div className="flex items-center justify-between gap-2">
               <div className="min-w-0 flex items-center gap-1.5">
                 {/* `text-xs`, not an inline `var(--ui-font-size)`: every other
-                    sidebar list (pm / doc / harness / settings / extensions)
+                    sidebar list (pm / doc / settings / extensions)
                     renders its row name at `text-xs`, and the agent name was
                     the lone 14px outlier, so the chat column read as a
                     different scale from the rest of the nav. */}

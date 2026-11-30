@@ -1,4 +1,4 @@
-import { useState, useEffect, useCallback, useSyncExternalStore, type ReactNode } from "react";
+import { useState, useEffect, useCallback, useRef, useSyncExternalStore, type ReactNode } from "react";
 import { useGatewayStore } from "../../stores/gatewayStore";
 import { useSettingsStore } from "../../stores/settingsStore";
 import { useChatStore } from "../../stores/chatStore";
@@ -13,7 +13,7 @@ import { RadioGroup } from "../common/RadioGroup";
 import { Switch } from "../common/Switch";
 import { getGatewayUrl, DEFAULT_THEME, DEFAULT_FONT_SIZE, DEFAULT_CONTENT_WIDTH, DEFAULT_OPACITY, DEFAULT_ACCENT_COLOR } from "../../lib/config";
 import { AccentSwatches } from "../common/AccentSwatches";
-import { Bug, HelpCircle, Monitor, User, SlidersHorizontal, Palette, Globe } from "lucide-react";
+import { Bug, HelpCircle, Monitor, User, SlidersHorizontal, Palette, Globe, Cpu, Plug, Database, Braces } from "lucide-react";
 import { ThemeModeIcon } from "../../lib/themeModeIcons";
 import { inputReadonly } from "../../lib/ui-styles";
 import { StyledInput } from "../common/StyledInput";
@@ -21,6 +21,10 @@ import { Dropdown } from "../common/Dropdown";
 import { GatewayAddressPicker } from "../connection/GatewayAddressPicker";
 import { isHttpsUrl } from "../../lib/gatewayUrl";
 import { ProfileTab } from "./ProfileTab";
+import { ProvidersTab, McpTab } from "../harness/HarnessTabs";
+import { EmbeddingModelTab } from "../harness/EmbeddingModelTab";
+import { LspTab } from "../harness/LspTab";
+import { useLayoutStore, type SettingsTabId } from "../../stores/layoutStore";
 import { ServicesPanel } from "./ServicesPanel";
 import { CacheStorageCard } from "./CacheStorageCard";
 import { SectionPane } from "../common/SectionPane";
@@ -37,17 +41,34 @@ import {
   subscribeThemePacks,
 } from "../../styles/themePacks";
 
-type SettingsTab = "gateway" | "appearance" | "general" | "profile";
-
-export function SettingsPage({ initialTab = "profile" }: { initialTab?: SettingsTab }) {
+export function SettingsPage({ initialTab = "profile" }: { initialTab?: SettingsTabId }) {
   const { t } = useTranslation();
-  const [activeTab, setActiveTab] = useState<SettingsTab>(initialTab);
+  const [activeTab, setActiveTab] = useState<SettingsTabId>(initialTab);
 
-  const tabs: { id: SettingsTab; label: string; icon: ReactNode }[] = [
+  // ADR-104: another surface (the Setup panel's MCP recommendation group) may
+  // ask for a specific tab — "enter your BRAVE_API_KEY here". Consumed
+  // exactly once, same contract as layoutStore's other request seqs.
+  const settingsTabRequestSeq = useLayoutStore((s) => s.settingsTabRequestSeq);
+  const consumedSettingsTabRef = useRef(0);
+  useEffect(() => {
+    if (settingsTabRequestSeq <= consumedSettingsTabRef.current) return;
+    consumedSettingsTabRef.current = settingsTabRequestSeq;
+    const target = useLayoutStore.getState().settingsTabRequest;
+    if (target) setActiveTab(target);
+  }, [settingsTabRequestSeq]);
+
+  const tabs: { id: SettingsTabId; label: string; icon: ReactNode }[] = [
     { id: "profile", label: t("settings.tabProfile"), icon: <User className="h-3.5 w-3.5" /> },
     { id: "general", label: t("settings.tabGeneral"), icon: <SlidersHorizontal className="h-3.5 w-3.5" /> },
     { id: "appearance", label: t("settings.tabAppearance"), icon: <Palette className="h-3.5 w-3.5" /> },
     { id: "gateway", label: t("settings.tabGateway"), icon: <Globe className="h-3.5 w-3.5" /> },
+    // The four model/tool configuration tabs, absorbed from the retired
+    // Harness page — same order it listed them in, appended after the
+    // settings' own four.
+    { id: "providers", label: t("harness.tabProviders"), icon: <Cpu className="h-3.5 w-3.5" /> },
+    { id: "mcp", label: t("harness.tabMcp"), icon: <Plug className="h-3.5 w-3.5" /> },
+    { id: "embedding", label: t("harness.tabEmbedding"), icon: <Database className="h-3.5 w-3.5" /> },
+    { id: "lsp", label: t("harnessLsp.tabLsp"), icon: <Braces className="h-3.5 w-3.5" /> },
   ];
 
   return (
@@ -56,7 +77,7 @@ export function SettingsPage({ initialTab = "profile" }: { initialTab?: Settings
       icon={<SettingsIcon className="h-3.5 w-3.5" />}
       items={tabs}
       selected={activeTab}
-      onSelect={(id) => setActiveTab(id as SettingsTab)}
+      onSelect={(id) => setActiveTab(id as SettingsTabId)}
       storageKey="acowork-settings-list-width"
     >
       {/* Tab content — CSS visibility preserves component state across tab switches */}
@@ -64,6 +85,10 @@ export function SettingsPage({ initialTab = "profile" }: { initialTab?: Settings
       <div style={{ display: activeTab === "appearance" ? "block" : "none" }}><AppearanceTab /></div>
       <div style={{ display: activeTab === "general" ? "block" : "none" }}><GeneralTab /></div>
       <div style={{ display: activeTab === "profile" ? "block" : "none" }}><ProfileTab /></div>
+      <div style={{ display: activeTab === "providers" ? "block" : "none" }}><ProvidersTab /></div>
+      <div style={{ display: activeTab === "mcp" ? "block" : "none" }}><McpTab /></div>
+      <div style={{ display: activeTab === "embedding" ? "block" : "none" }}><EmbeddingModelTab /></div>
+      <div style={{ display: activeTab === "lsp" ? "block" : "none" }}><LspTab /></div>
     </SectionPane>
   );
 }

@@ -176,23 +176,21 @@ describe("pm / docs / extensions join the capsule layout", () => {
 
   it("AppLayout keeps every view wrapper transparent", () => {
     const src = read("components/layout/AppLayout.tsx");
-    // settings + harness used to keep a solid `bg-page-bg` plane (a
+    // settings (and, until it was folded into it, harness) used to keep a
+    // solid `bg-page-bg` plane (a
     // deliberate second visual language). They now wear the same
     // two-column capsule layout as pm / docs / extensions, so no view
     // wrapper may paint a solid plane any more.
     expect(src).not.toMatch(/rounded-xl bg-page-bg/);
   });
 
-  it("settings / harness join the two-column capsule layout", () => {
-    for (const rel of [
-      "components/settings/SettingsPage.tsx",
-      "components/harness/HarnessPage.tsx",
-    ]) {
-      // The page delegates its frame to the shared shell — the four
-      // sections become list items instead of an inline tab strip.
-      expect(read(rel)).toContain("<SectionPane");
-      expect(read(rel)).not.toContain("<TabButton");
-    }
+  it("settings joins the two-column capsule layout", () => {
+    // The page delegates its frame to the shared shell — its sections become
+    // list items instead of an inline tab strip. Harness used to be the second
+    // such page; its four sections are settings tabs now.
+    const rel = "components/settings/SettingsPage.tsx";
+    expect(read(rel)).toContain("<SectionPane");
+    expect(read(rel)).not.toContain("<TabButton");
   });
 
   it("each view root fills its wrapper", () => {
