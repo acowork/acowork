@@ -2279,6 +2279,7 @@
     "workflowStatus_draft": "Draft",
     "workflowStatus_active": "Active",
     "workflowStatus_paused": "Paused",
+    "workflowStatus_archived": "Archived",
     "workflowPeriodLabel": "Period",
     "workflowPeriod_once": "Once",
     "workflowPeriod_hourly": "Hourly",
@@ -2572,7 +2573,22 @@
       "reasonPlaceholder": "Optional reason for rejection...",
       "confirm": "Reject"
     },
-    "offlineHint": "PM service offline — board is read-only"
+    "offlineHint": "PM service offline — board is read-only",
+    "newWorkflow": "New Workflow",
+    "newWorkflowTitleRequired": "Workflow title is required",
+    "newWorkflowPlaceholder": "Workflow title",
+    "newWorkflowDescPlaceholder": "What this workflow does (optional)",
+    "newWorkflowOwnerHint": "Defaults to you, the creator. Only a human member can own a workflow.",
+    "workflowCreateFailed": "Failed to create the workflow",
+    "workflowCreated": "Workflow created",
+    "workflowName": "Name",
+    "searchPlaceholderAll": "Search projects and workflows...",
+    "noProjectsYet": "No projects yet",
+    "noWorkflowsYet": "No workflows yet",
+    "noMatchingWorkflows": "No matching workflows",
+    "workflowsLoadFailed": "Failed to load workflows",
+    "focusedPaneHint": "The panel on the right shows this list",
+    "addMenuAria": "Create project or workflow"
   },
   "debugFiles": {
     "title": "Prompts & Skills",

@@ -2100,7 +2100,26 @@
       "reasonPlaceholder": "거부 사유(선택)...",
       "confirm": "거부"
     },
-    "offlineHint": "PM service offline — board is read-only"
+    "offlineHint": "PM service offline — board is read-only",
+    "newWorkflow": "새 워크플로",
+    "newWorkflowTitleRequired": "워크플로 이름은 필수입니다",
+    "newWorkflowPlaceholder": "워크플로 이름",
+    "newWorkflowDescPlaceholder": "이 워크플로가 하는 일 (선택)",
+    "newWorkflowOwnerHint": "기본값은 생성자(본인)입니다. 사람 멤버만 워크플로의 소유자가 될 수 있습니다.",
+    "workflowCreateFailed": "워크플로 생성에 실패했습니다",
+    "workflowCreated": "워크플로가 생성되었습니다",
+    "workflowName": "이름",
+    "searchPlaceholderAll": "프로젝트 및 워크플로 검색…",
+    "noProjectsYet": "아직 프로젝트가 없습니다",
+    "noWorkflowsYet": "아직 워크플로가 없습니다",
+    "noMatchingWorkflows": "일치하는 워크플로가 없습니다",
+    "workflowStatus_draft": "초안",
+    "workflowStatus_active": "사용 중",
+    "workflowStatus_paused": "일시중지",
+    "workflowStatus_archived": "보관",
+    "workflowsLoadFailed": "워크플로를 불러오지 못했습니다",
+    "focusedPaneHint": "오른쪽 패널에 이 목록이 표시됩니다",
+    "addMenuAria": "프로젝트 또는 워크플로 만들기"
   },
   "debugFiles": {
     "title": "프롬프트 및 스킬",

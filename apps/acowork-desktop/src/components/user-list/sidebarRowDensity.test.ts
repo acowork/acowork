@@ -30,7 +30,7 @@ const read = (rel: string) =>
 const ROW_FILES = [
   "components/agent-list/AgentList.tsx",
   "components/user-list/UserList.tsx",
-  "views/pm/ProjectSidebar.tsx",
+  "views/pm/PmSidebar.tsx",
   "views/doc/DocTreeSidebar.tsx",
 ];
 

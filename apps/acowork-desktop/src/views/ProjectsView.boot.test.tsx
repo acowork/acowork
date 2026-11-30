@@ -53,7 +53,7 @@ vi.mock("../i18n/useTranslation", () => ({
 }));
 
 // Heavy children: they own their own data loading and are out of scope here.
-vi.mock("./pm/ProjectSidebar", () => ({ ProjectSidebar: () => <div data-testid="sidebar" /> }));
+vi.mock("./pm/PmSidebar", () => ({ PmSidebar: () => <div data-testid="sidebar" /> }));
 vi.mock("./pm/ProjectBoard", () => ({
   ProjectBoard: ({ loading }: { loading?: boolean }) => (
     <div data-testid="board" data-loading={String(Boolean(loading))} />

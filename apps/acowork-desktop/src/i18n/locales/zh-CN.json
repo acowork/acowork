@@ -2290,6 +2290,7 @@
     "workflowStatus_draft": "草稿",
     "workflowStatus_active": "启用",
     "workflowStatus_paused": "暂停",
+    "workflowStatus_archived": "归档",
     "workflowPeriodLabel": "周期",
     "workflowPeriod_once": "一次",
     "workflowPeriod_hourly": "每小时",
@@ -2583,7 +2584,22 @@
       "reasonPlaceholder": "拒绝理由（可选）...",
       "confirm": "拒绝"
     },
-    "offlineHint": "PM 服务离线，看板当前为只读。"
+    "offlineHint": "PM 服务离线，看板当前为只读。",
+    "newWorkflow": "新建工作流",
+    "newWorkflowTitleRequired": "工作流名称不能为空",
+    "newWorkflowPlaceholder": "工作流名称",
+    "newWorkflowDescPlaceholder": "这个工作流是做什么的（可选）",
+    "newWorkflowOwnerHint": "默认是你（创建者）。只有人类成员可以担任群主。",
+    "workflowCreateFailed": "创建工作流失败",
+    "workflowCreated": "工作流已创建",
+    "workflowName": "名称",
+    "searchPlaceholderAll": "搜索项目和工作流…",
+    "noProjectsYet": "还没有项目",
+    "noWorkflowsYet": "还没有工作流",
+    "noMatchingWorkflows": "没有匹配的工作流",
+    "workflowsLoadFailed": "工作流加载失败",
+    "focusedPaneHint": "右侧面板显示此列表",
+    "addMenuAria": "创建项目或工作流"
   },
   "debugFiles": {
     "title": "提示词与技能",

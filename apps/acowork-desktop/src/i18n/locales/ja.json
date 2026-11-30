@@ -2099,7 +2099,26 @@
       "reasonPlaceholder": "却下理由（任意）...",
       "confirm": "却下"
     },
-    "offlineHint": "PM service offline — board is read-only"
+    "offlineHint": "PM service offline — board is read-only",
+    "newWorkflow": "新規ワークフロー",
+    "newWorkflowTitleRequired": "ワークフロー名は必須です",
+    "newWorkflowPlaceholder": "ワークフロー名",
+    "newWorkflowDescPlaceholder": "このワークフローの内容（任意）",
+    "newWorkflowOwnerHint": "既定は作成者（あなた）です。ワークフローの所有者は人間メンバーのみ指定できます。",
+    "workflowCreateFailed": "ワークフローの作成に失敗しました",
+    "workflowCreated": "ワークフローを作成しました",
+    "workflowName": "名前",
+    "searchPlaceholderAll": "プロジェクトとワークフローを検索…",
+    "noProjectsYet": "プロジェクトはまだありません",
+    "noWorkflowsYet": "ワークフローはまだありません",
+    "noMatchingWorkflows": "一致するワークフローがありません",
+    "workflowStatus_draft": "下書き",
+    "workflowStatus_active": "有効",
+    "workflowStatus_paused": "一時停止",
+    "workflowStatus_archived": "アーカイブ",
+    "workflowsLoadFailed": "ワークフローの読み込みに失敗しました",
+    "focusedPaneHint": "右側のパネルはこのリストを表示しています",
+    "addMenuAria": "プロジェクトまたはワークフローを作成"
   },
   "debugFiles": {
     "title": "プロンプトとスキル",
