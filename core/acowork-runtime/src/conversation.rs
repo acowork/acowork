@@ -1649,6 +1649,15 @@ pub struct ConversationSession {
     /// `meta.last_compaction_offset` so the next restore can use O(1)
     /// offset skip instead of falling back to the O(N) rposition scan.
     last_compaction_offset: Arc<std::sync::Mutex<Option<u64>>>,
+    /// `true` only on the instance that owns this session's meta row.
+    ///
+    /// [`Clone`] hands out read-only snapshots — the config/state relays keep
+    /// one alive purely so the notification channels do not close early. A
+    /// snapshot's state is frozen at clone time, so letting [`Drop`] persist
+    /// from it would overwrite the row with that stale snapshot (no title, no
+    /// message count, no tokens) the moment the relay exits, which is *after*
+    /// the owning instance's own drop write. Only the owner persists.
+    meta_owner: bool,
 }
 
 impl std::fmt::Debug for ConversationSession {
@@ -2142,6 +2151,7 @@ impl ConversationSession {
             pending_intents: std::sync::Mutex::new(Vec::new()),
             last_context_usage_sections: std::sync::Mutex::new(None),
             last_compaction_offset,
+            meta_owner: true,
         };
 
         // ADR-082 §4 step 3: write the initial meta row through the
@@ -2292,6 +2302,7 @@ impl ConversationSession {
                 pending_intents: std::sync::Mutex::new(Vec::new()),
                 last_context_usage_sections: std::sync::Mutex::new(None),
                 last_compaction_offset,
+                meta_owner: true,
             },
             config_rx,
             state_rx,
@@ -3841,12 +3852,22 @@ impl Clone for ConversationSession {
             // the parent does. This matches the comment above that the
             // sender is shared for the same reason.
             last_compaction_offset: self.last_compaction_offset.clone(),
+            // A clone is a read-only snapshot: it never persists (see the
+            // field's note and `Drop`).
+            meta_owner: false,
         }
     }
 }
 
 impl Drop for ConversationSession {
     fn drop(&mut self) {
+        // Only the owning instance persists. A clone is a snapshot taken at
+        // clone time (the relays keep one alive to hold their channels
+        // open), and it is dropped *after* the owner — persisting from it
+        // would overwrite the row with that stale snapshot.
+        if !self.meta_owner {
+            return;
+        }
         // Force-flush the final state to the meta file so the frontend sees
         // the correct message_count and last_active_at even if the last
         // `append_message` fell within the cooldown window.
@@ -5834,6 +5855,68 @@ mod tests {
         // Unset visibility leaves no key behind — the disk format stays
         // byte-identical to pre-ADR-076.
         assert!(!serde_json::to_string(&meta).unwrap().contains("visibility"));
+    }
+
+    /// Dropping a **clone** must not touch the meta row.
+    ///
+    /// The relays hold a clone taken at session creation (no title, no
+    /// message count) purely to keep their channels open, and they are
+    /// dropped *after* the owning instance. Persisting from that snapshot
+    /// wiped the row back to its creation state — the "a titled session
+    /// shows up as Untitled in the history list" defect.
+    #[test]
+    fn clone_drop_does_not_persist_stale_meta() {
+        let dir = std::env::temp_dir().join(format!(
+            "acowork-meta-clone-drop-{}",
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let (session, _cfg, _state) = ConversationSession::new(
+            &dir,
+            "clone-drop",
+            SessionConfig {
+                agent_id: "a".into(),
+                workspace_id: None,
+                model: None,
+                provider: None,
+            },
+            10,
+            Arc::new(AtomicUsize::new(0)),
+        )
+        .unwrap();
+
+        // Exactly what `create_frontend_session` hands the two relays.
+        let snapshot = session.clone();
+
+        assert!(session.set_generated_title("把workflow的默认图标换成这个"));
+        let conversations = dir.join("conversations");
+        let before = read_session_meta(&conversations, "clone-drop").unwrap();
+        assert_eq!(
+            before.title.as_deref(),
+            Some("把workflow的默认图标换成这个")
+        );
+
+        drop(snapshot);
+
+        let after = read_session_meta(&conversations, "clone-drop").unwrap();
+        assert_eq!(
+            after.title.as_deref(),
+            Some("把workflow的默认图标换成这个"),
+            "dropping a snapshot must not wipe the persisted title"
+        );
+        assert_eq!(after.message_count, before.message_count);
+
+        // The owner still persists on its own drop.
+        session.set_user_title("renamed");
+        drop(session);
+        let owned = read_session_meta(&conversations, "clone-drop").unwrap();
+        assert_eq!(owned.title.as_deref(), Some("renamed"));
+
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     /// `set_visibility` persists, is idempotent, and clearing it restores
