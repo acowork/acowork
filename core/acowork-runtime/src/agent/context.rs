@@ -1195,6 +1195,11 @@ mod tests {
     /// only self-information is its model card (the measured defect — see
     /// `crate::agent::self_identity`), and the role prose that follows speaks in
     /// second person to something it was never introduced to.
+    ///
+    /// A package `system.md` names a role and never a name, so the section
+    /// carries the name line here (`include_name = true`); a base that already
+    /// names the agent would get the rule only, which is what keeps one prompt
+    /// from stating the same identity twice.
     #[test]
     fn self_identity_leads_block_a_and_is_identity_preserving() {
         let mut history = HistoryManager::new(10000);
@@ -1206,7 +1211,9 @@ mod tests {
             "Builds UI.",
         );
         let mut builder = ContextBuilder::new("## system\n\nPackage prose.".to_string());
-        assert!(builder.set_self_identity(identity.render_section()));
+        let include_name = !identity.is_named_in(builder.system_prompt());
+        assert!(include_name, "a package base does not name the agent");
+        assert!(builder.set_self_identity(identity.render_section(include_name)));
 
         let request = builder.build(&history, None, 32_768);
         let system = &request.messages[0].content;
@@ -1221,7 +1228,7 @@ mod tests {
 
         // A same-content write is a no-op, so the per-turn refresh cannot churn
         // the cached prefix.
-        assert!(!builder.set_self_identity(identity.render_section()));
+        assert!(!builder.set_self_identity(identity.render_section(include_name)));
 
         // A rename is the one write that changes it.
         let renamed = crate::agent::self_identity::SelfIdentity::new(
@@ -1229,12 +1236,39 @@ mod tests {
             Some("Frontend Application Engineer"),
             "Builds UI.",
         );
-        assert!(builder.set_self_identity(renamed.render_section()));
+        assert!(builder.set_self_identity(renamed.render_section(true)));
         let request = builder.build(&history, None, 32_768);
         assert!(request.messages[0]
             .content
             .contains("- Your name: FE.Next\n"));
         assert!(!request.messages[0].content.contains("FE.Rel"));
+    }
+
+    /// A base that already names the agent gets the rule without a second name.
+    #[test]
+    fn self_identity_does_not_restate_a_name_the_base_already_has() {
+        let identity = crate::agent::self_identity::SelfIdentity::new(
+            "FE.Rel",
+            Some("Frontend Application Engineer"),
+            "Builds UI.",
+        );
+        let base = "## system\n\nYou are FE.Rel, a frontend engineer.";
+        let include_name = !identity.is_named_in(base);
+        assert!(!include_name);
+
+        let mut builder = ContextBuilder::new(base.to_string());
+        builder.set_self_identity(identity.render_section(include_name));
+        let mut history = HistoryManager::new(10000);
+        history.append(ChatMessage::user("Hi"));
+        let system = builder.build(&history, None, 32_768).messages[0]
+            .content
+            .clone();
+        assert_eq!(
+            system.matches("FE.Rel").count(),
+            1,
+            "the name appears exactly once: {system}"
+        );
+        assert!(system.contains("not the model behind it"));
     }
 
     /// Plan D3/D6: the operator-presence note is a Block A section — set once

@@ -54,7 +54,7 @@ pub const PERSONA_MAX_BYTES: usize = 4 * 1024;
 /// nothing, and that asymmetry is exactly how an agent ended up not knowing its
 /// own name in one surface and knowing it in the other. [`SelfIdentity`] is now
 /// the one type both assemblies read ([`crate::agent::self_identity`]).
-pub use crate::agent::self_identity::SelfIdentity;
+pub use crate::agent::self_identity::{SelfIdentity, SELF_SECTION_HEADING};
 
 /// The built-in persona section: a one-liner from the manifest metadata.
 ///
@@ -295,14 +295,18 @@ pub fn build_block_a(
     // placeholder, the body may.
     let rendered = source.substitute(&with_chat_prompt_tail(&body));
 
-    // `## Self` first: the framework's own statement of name and role, ahead of
-    // the body that speaks in second person to it. Rendered from data, not from
-    // a `{{agent_name}}` in the body — a `chat.md` seeded before the placeholder
-    // existed (or any override without it) therefore cannot drop the name, which
-    // is precisely how this surface used to answer "I am <model>, made by
-    // <vendor>". `## Identity` (the human's profile) stays last.
+    // `## Self` first: the framework's statement that this agent is not the
+    // model behind it, ahead of the body that speaks in second person to it.
+    //
+    // It carries the name only when the body does not: a `chat.md` (or the
+    // seeded default) opens with the kernel's `"{{agent_name}}"` and a
+    // `## Persona` that already reads "You are X, Role", so restating either
+    // here is the duplication this section must not create. What it always adds
+    // is the one rule the body cannot be trusted to carry — which is precisely
+    // how this surface used to answer "I am <model>, made by <vendor>".
+    // `## Identity` (the human's profile) stays last.
     let mut out = String::with_capacity(rendered.len() + 512);
-    out.push_str(&source.render_section());
+    out.push_str(&source.render_section(!source.is_named_in(&rendered)));
     out.push('\n');
     out.push_str(&rendered);
     if let Some(capabilities) = capabilities.map(str::trim).filter(|s| !s.is_empty()) {
@@ -336,19 +340,21 @@ mod tests {
         SelfIdentity::new(name, role, "Reviews architecture decisions.")
     }
 
-    /// Split an assembled Block A into the framework `## Self` head and the
+    /// Split an assembled Block A into the framework `## Self` section and the
     /// replaceable body. The order of those two is the contract this module
     /// pins: identity first, so the body's second-person prose has its anchor,
-    /// and so no `chat.md` can drop the name.
-    fn split_self<'a>(block: &'a str, src: &SelfIdentity) -> (&'a str, &'a str) {
-        let section = src.render_section();
-        let rest = block
-            .strip_prefix(&section)
-            .unwrap_or_else(|| panic!("Block A must start with `## Self`:\n{block}"));
-        (
-            block.get(..section.len()).unwrap(),
-            rest.trim_start_matches('\n'),
-        )
+    /// and so no `chat.md` can drop the identity. The section itself never
+    /// contains a blank line, so the first one marks the boundary.
+    fn split_self(block: &str) -> (&str, &str) {
+        let idx = block
+            .find("\n\n")
+            .unwrap_or_else(|| panic!("no `## Self` section in:\n{block}"));
+        let (head, rest) = block.split_at(idx);
+        assert!(
+            head.starts_with(SELF_SECTION_HEADING),
+            "Block A must start with `## Self`:\n{block}"
+        );
+        (head, rest.trim_start_matches('\n'))
     }
 
     #[test]
@@ -358,7 +364,7 @@ mod tests {
         let block = build_block_a(&src, Some(md), "user_agent", None, None);
         // The override body replaces the kernel and scenario, and the canonical
         // tail is re-appended on top of it.
-        let (head, body) = split_self(&block, &src);
+        let (head, body) = split_self(&block);
         assert_eq!(body, with_chat_prompt_tail(md));
         assert!(
             head.contains("- Your name: Vera\n"),
@@ -378,12 +384,29 @@ mod tests {
         // matter what the override says.
         let src = source("FE.Rel", Some("Frontend Application Engineer"));
         let block = build_block_a(&src, Some("Front desk. Route work."), "user_agent", None, None);
-        assert!(block.starts_with(&src.render_section()));
+        assert!(block.starts_with(SELF_SECTION_HEADING));
         assert!(block.contains("- Your name: FE.Rel\n"));
-        assert!(block.contains("- Your role: Frontend Application Engineer\n"));
         // And the rule that turns "who are you" into the right answer travels
         // with it.
         assert!(block.contains("not the model behind it"));
+    }
+
+    #[test]
+    fn a_body_that_already_names_the_agent_is_not_named_twice() {
+        // The seeded default (and every hand-written `chat.md` built from it)
+        // opens with the kernel's "{{agent_name}}" and a `## Persona` that reads
+        // "You are X, Role". Repeating the name in `## Self` gave one prompt two
+        // overlapping identity statements; the section must carry only the rule
+        // in that case.
+        let src = source("Vera", Some("Architect"));
+        let block = build_block_a(&src, None, "user_agent", None, None);
+        assert!(block.contains("front desk of 'Vera'") || block.contains("Vera"));
+        let (head, _body) = split_self(&block);
+        assert!(!head.contains("Your name:"), "no second name line: {head}");
+        assert!(head.contains("not the model behind it"));
+        // The role is never restated by the framework section either - it is the
+        // persona's job.
+        assert!(!head.contains("Architect"));
     }
 
     #[test]
@@ -401,7 +424,7 @@ mod tests {
     fn override_agent_name_placeholder_is_substituted() {
         let src = source("Vera", None);
         let block = build_block_a(&src, Some("Hi {{agent_name}}."), "dm", None, None);
-        let (_, body) = split_self(&block, &src);
+        let (_, body) = split_self(&block);
         assert!(body.starts_with("Hi Vera."));
         assert!(block.ends_with(CHAT_PROMPT_TAIL));
     }
@@ -416,12 +439,12 @@ mod tests {
             None,
             Some("Language: zh-CN"),
         );
-        let (head, body) = split_self(&block, &src);
+        let (head, body) = split_self(&block);
         assert_eq!(
-            format!("{head}\n{body}"),
+            format!("{head}\n\n{body}"),
             format!(
                 "{}\n{}\n\n## Identity\nLanguage: zh-CN",
-                src.render_section(),
+                src.render_section(true),
                 with_chat_prompt_tail("Custom.")
             )
         );
@@ -457,7 +480,7 @@ mod tests {
         let long = "汉".repeat(MAX_CHAT_PROMPT_BYTES);
         let src = source("Vera", None);
         let block = build_block_a(&src, Some(&long), "dm", None, None);
-        let (_head, body) = split_self(&block, &src);
+        let (_head, body) = split_self(&block);
         // The budget applies to the replaceable body; the framework section is
         // a fixed ~200 bytes on top of it and is not the package's to spend.
         assert!(body.len() <= MAX_CHAT_PROMPT_BYTES);
@@ -621,7 +644,7 @@ mod tests {
         // The body follows the framework section, then `## Capabilities`, then
         // `## Identity`: a `chat.md` override can replace the persona but cannot
         // delete the one statement of what the agent can do and how to reach it.
-        let (_, body) = split_self(&block, &src);
+        let (_, body) = split_self(&block);
         assert!(body.starts_with(&with_chat_prompt_tail("Custom front desk.")));
         let caps_at = block.find("## Capabilities").unwrap();
         let identity_at = block.find("## Identity").unwrap();
