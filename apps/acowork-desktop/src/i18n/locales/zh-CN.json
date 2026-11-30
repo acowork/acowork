@@ -2582,6 +2582,7 @@
       "membersEditHint": "成员与权限在右侧设置面板的「权限」卡片中管理。",
       "owner": "所有者",
       "ownerHint": "所有者可管理该文档库的权限；默认是创建者。",
+      "ownerUnset": "未设置",
       "defaultIcon": "默认图标",
       "iconPickerTitle": "选择文档库图标",
       "nameRequired": "请填写文档库名称",

@@ -52,6 +52,17 @@ export function DocLibraryDialog(props: Props) {
   const [ownerChoice, setOwnerChoice] = useState<string | null>(
     editing?.creator ?? null,
   );
+  /**
+   * 用户是否真的动过所有者下拉。
+   *
+   * 不能用「当前值和 `editing.creator` 比一比」代替它：`creator` 是后端的
+   * 可选字段，早期建的文档库根本没有（`GET /libraries` 里该键整个缺失）。
+   * 在那样的库上 `ownerId`（回落到自己）`!== undefined` 恒为真，于是每次
+   * 保存都带上 `owner`，撞上后端的 `check_manage`（creator ∨ admin）——
+   * 而 creator 恰恰不存在，结果连改个名字都 403。真正发生的改动只可能来自
+   * 用户在下拉里选了一次，所以用一个显式 flag 记它。
+   */
+  const [ownerTouched, setOwnerTouched] = useState(false);
   const [saving, setSaving] = useState(false);
   const nameRef = useRef<HTMLInputElement>(null);
 
@@ -79,7 +90,18 @@ export function DocLibraryDialog(props: Props) {
     [memberCandidates, members],
   );
 
-  const ownerId = ownerChoice ?? self?.user_id ?? "";
+  // 编辑态的「未设置」是真空值：`creator` 缺失的老库上不能回落到自己，
+  // 那会让下拉框把「库里没有所有者」显示成「所有者是我」（曾因此把每次
+  // 保存都变成一次 owner 转让，撞上后端的 manage 门）。
+  const ownerId = ownerChoice ?? (editing ? "" : (self?.user_id ?? ""));
+  const ownerPlaceholder = useMemo(
+    () => ({
+      value: "",
+      label: t("doc.library.ownerUnset"),
+      selectable: false,
+    }),
+    [t],
+  );
   const ownerOptions = useMemo(
     () =>
       humans.map((c) => ({
@@ -106,8 +128,10 @@ export function DocLibraryDialog(props: Props) {
           description.trim() === (editing.description ?? "")
             ? undefined
             : description.trim(),
+        // 所有者转让是治理动作（后端 `check_manage` 要 creator ∨ admin），
+        // 只在用户真的选了另一个人时才发。
         owner:
-          ownerId && ownerId !== (editing.creator ?? undefined)
+          ownerTouched && ownerId && ownerId !== (editing.creator ?? null)
             ? ownerId
             : undefined,
       });
@@ -145,6 +169,7 @@ export function DocLibraryDialog(props: Props) {
     createLibrary,
     selectedMembers,
     ownerId,
+    ownerTouched,
     self?.user_id,
     onClose,
     t,
@@ -316,9 +341,13 @@ export function DocLibraryDialog(props: Props) {
                 <Dropdown
                   id="doc-library-owner"
                   value={ownerId}
-                  onChange={setOwnerChoice}
                   disabled={saving}
                   options={ownerOptions}
+                  placeholder={ownerPlaceholder}
+                  onChange={(v) => {
+                    setOwnerChoice(v);
+                    setOwnerTouched(true);
+                  }}
                 />
                 <p className="mt-1 text-10 text-text-tertiary">
                   {t("doc.library.ownerHint")}

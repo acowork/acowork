@@ -2124,6 +2124,7 @@
       "membersEditHint": "멤버와 권한은 설정 패널의 '권한' 카드에서 관리합니다.",
       "owner": "소유자",
       "ownerHint": "소유자는 이 라이브러리의 권한을 관리합니다. 기본값은 생성자입니다.",
+      "ownerUnset": "설정 안 됨",
       "defaultIcon": "기본 아이콘",
       "iconPickerTitle": "라이브러리 아이콘 선택",
       "nameRequired": "라이브러리 이름을 입력하세요",

@@ -2123,6 +2123,7 @@
       "membersEditHint": "メンバーと権限は設定パネルの「権限」カードで管理します。",
       "owner": "オーナー",
       "ownerHint": "オーナーはこのライブラリの権限を管理できます。既定は作成者です。",
+      "ownerUnset": "未設定",
       "defaultIcon": "既定のアイコン",
       "iconPickerTitle": "ライブラリのアイコンを選択",
       "nameRequired": "ライブラリ名を入力してください",

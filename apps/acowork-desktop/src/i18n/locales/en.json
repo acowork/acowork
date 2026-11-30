@@ -2571,6 +2571,7 @@
       "membersEditHint": "Manage members and access in the Permissions card of the settings panel.",
       "owner": "Owner",
       "ownerHint": "The owner manages this library's permissions; defaults to the creator.",
+      "ownerUnset": "Not set",
       "defaultIcon": "Default icon",
       "iconPickerTitle": "Choose a library icon",
       "nameRequired": "Enter a library name",

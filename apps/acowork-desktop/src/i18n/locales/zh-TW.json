@@ -2114,6 +2114,7 @@
       "membersEditHint": "成員與權限在右側設定面板的「權限」卡片中管理。",
       "owner": "擁有者",
       "ownerHint": "擁有者可管理此文件庫的權限；預設為建立者。",
+      "ownerUnset": "未設定",
       "defaultIcon": "預設圖示",
       "iconPickerTitle": "選擇文件庫圖示",
       "nameRequired": "請填寫文件庫名稱",
