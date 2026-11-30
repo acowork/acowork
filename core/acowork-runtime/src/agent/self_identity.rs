@@ -49,10 +49,11 @@ use acowork_core::chat_prompt::render_prompt;
 
 /// Placeholder a package file may carry; substituted from the live name.
 ///
-/// Single source: the chat kernel and persona constants in
-/// [`acowork_core::chat_prompt`] use the same token, and
-/// [`SelfIdentity::substitute`] is the only writer of its replacement.
-pub const AGENT_NAME_PLACEHOLDER: &str = "{{agent_name}}";
+/// Re-exported from [`acowork_core::chat_prompt`], which owns the token: the
+/// kernel, the persona sentence and the framework-default table all resolve the
+/// same string, and a second literal here is how one path substitutes while
+/// another leaves it un-substituted.
+pub use acowork_core::chat_prompt::AGENT_NAME_PLACEHOLDER;
 
 /// Neutral stand-in for a missing name, so a structural section never reads
 /// "Your name: " with nothing after it.
@@ -141,25 +142,45 @@ impl SelfIdentity {
 
     /// The framework-owned `## Self` section.
     ///
-    /// Fixed shape: heading, the name, the role when declared, then the one
-    /// rule that turns a self-question into a correct answer. No turn state, no
-    /// timestamps, no environment — so the bytes change on a rename and never
-    /// otherwise.
-    pub fn render_section(&self) -> String {
+    /// Fixed shape, and deliberately **non-duplicating**: the one rule that
+    /// turns a self-question into a correct answer, plus the name — but the name
+    /// only when the surrounding prompt does not already state it
+    /// (`include_name`). A package `system.md` never names the agent, so the
+    /// execution path gets both lines; a `chat.md` (or the seeded default) opens
+    /// with the kernel's `"{{agent_name}}"` and a `## Persona` that already says
+    /// "You are X, Role", so that surface would otherwise carry the same
+    /// identity three times in two competing structures.
+    ///
+    /// The role and description are never restated here: they are the persona's
+    /// (§ `## Persona`) or the package prose's job, and a second copy is what
+    /// makes a prompt read as two overlapping documents.
+    ///
+    /// No turn state, no timestamps, no environment — the bytes change on a
+    /// rename and never otherwise.
+    pub fn render_section(&self, include_name: bool) -> String {
         let mut out = String::with_capacity(512);
         out.push_str(SELF_SECTION_HEADING);
         out.push('\n');
-        out.push_str(&format!("- Your name: {}\n", self.name()));
-        if let Some(role) = self.role() {
-            out.push_str(&format!("- Your role: {role}\n"));
+        if include_name {
+            out.push_str(&format!("- Your name: {}\n", self.name()));
         }
         out.push_str(
             "You are this agent, not the model behind it. Answer a question about your name, \
-             who you are or what you are called from these lines. Which LLM you run on is a \
+             who you are or what you are called from this prompt. Which LLM you run on is a \
              different, factual question: answer that one separately, and never let it replace \
              who you are.\n",
         );
         out
+    }
+
+    /// True when `text` already names this agent, i.e. a `## Self` name line
+    /// would be a second statement of the same fact.
+    ///
+    /// A false positive (a name that happens to appear as an ordinary word) only
+    /// drops a redundant line — the rule survives — so this stays a plain
+    /// containment test rather than word-boundary logic.
+    pub fn is_named_in(&self, text: &str) -> bool {
+        text.contains(self.name())
     }
 
     /// Substitute [`AGENT_NAME_PLACEHOLDER`] in package text.
@@ -184,37 +205,50 @@ mod tests {
     }
 
     #[test]
-    fn section_names_the_agent_and_its_role() {
-        let section = ida().render_section();
+    fn section_states_the_name_once_and_never_restates_the_role() {
+        let section = ida().render_section(true);
         assert!(section.starts_with(SELF_SECTION_HEADING));
         assert!(
             section.contains("- Your name: FE.Rel\n"),
             "trimmed name: {section}"
         );
-        assert!(section.contains("- Your role: Frontend Application Engineer\n"));
+        // Role and description belong to the persona / package prose; a second
+        // copy here is what made the prompt read as two overlapping documents.
+        assert!(!section.contains("- Your role:"));
+        assert!(!section.contains("Frontend Application Engineer"));
+        assert!(!section.contains("proves it in a browser"));
+    }
+
+    #[test]
+    fn the_name_line_is_dropped_when_the_surrounding_prompt_already_names_the_agent() {
+        // The chat surface's kernel and `## Persona` both name the agent, so a
+        // name line here would be a third statement of the same fact.
+        let identity = ida();
+        assert!(identity.is_named_in("You are FE.Rel, Frontend Application Engineer."));
+        let rule_only = identity.render_section(false);
+        assert!(rule_only.starts_with(SELF_SECTION_HEADING));
+        assert!(!rule_only.contains("Your name:"));
+        // The rule that turns a self-question into a correct answer survives
+        // either way — that is the half the model actually needs.
+        assert!(rule_only.contains("not the model behind it"));
+        assert!(identity.render_section(true).contains("not the model behind it"));
+        // A prompt that does not name the agent (a package `system.md`) gets the
+        // name line.
+        assert!(!identity.is_named_in("You are a frontend application engineer."));
     }
 
     #[test]
     fn section_carries_no_description_and_no_turn_state() {
-        // The role prose in `system.md` already holds the detail; a description
-        // here would be a standing per-request cost with no new information.
-        let first = ida().render_section();
-        let second = ida().render_section();
+        let first = ida().render_section(true);
+        let second = ida().render_section(true);
         assert_eq!(first, second, "byte-stable across renders");
         assert!(!first.contains("proves it in a browser"));
         assert!(!first.contains("20"), "no timestamp leaked: {first}");
     }
 
     #[test]
-    fn role_is_omitted_when_the_manifest_declares_none() {
-        let section = SelfIdentity::new("Vera", None::<String>, "").render_section();
-        assert!(section.contains("- Your name: Vera\n"));
-        assert!(!section.contains("- Your role:"));
-    }
-
-    #[test]
     fn a_blank_name_degrades_to_a_neutral_placeholder() {
-        let section = SelfIdentity::new("   ", None::<String>, "").render_section();
+        let section = SelfIdentity::new("   ", None::<String>, "").render_section(true);
         assert!(section.contains(&format!("- Your name: {FALLBACK_NAME}\n")));
     }
 
@@ -234,7 +268,7 @@ mod tests {
         let seeded = SelfIdentity::placeholder(Some("Architect"), "Reviews decisions.");
         assert_eq!(seeded.name(), AGENT_NAME_PLACEHOLDER);
         assert!(seeded
-            .render_section()
+            .render_section(true)
             .contains(&format!("- Your name: {AGENT_NAME_PLACEHOLDER}")));
     }
 

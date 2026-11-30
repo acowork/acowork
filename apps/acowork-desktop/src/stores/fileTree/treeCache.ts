@@ -25,15 +25,25 @@
 import type {
   TreeCacheKey,
   TreeCachePolicy,
+  TreeEntry,
   TreeError,
   TreeNode,
   TreeResponse,
 } from "./types";
-import { DEFAULT_TREE_POLICY } from "./types";
+import { DEFAULT_TREE_POLICY, isReadyNode } from "./types";
 
 export type TreeFetcher = (signal: AbortSignal) => Promise<TreeResponse>;
 
 export type Listener = (key: TreeCacheKey, node: TreeNode) => void;
+
+/**
+ * The only two fields the tree UI renders (`FileTreeNode` reads `name` and
+ * `type`; `size` / `mtime` are never displayed). Two listings with the same
+ * signature are indistinguishable to the user, however much their metadata
+ * churned.
+ */
+const visibleSignature = (entries: TreeEntry[]): string =>
+  entries.map((e) => `${e.name}\u0000${e.type}`).join("\u0001");
 
 export interface TreeCache {
   /** Synchronous read. Returns `kind:"idle"` if unknown. */
@@ -60,6 +70,25 @@ export interface TreeCache {
    * Promise resolves to `kind:"idle"` if the abort fires.
    */
   fetch(key: TreeCacheKey, fetcher: TreeFetcher): Promise<TreeNode>;
+
+  /**
+   * Authoritative refresh that never blanks the UI.
+   *
+   * Semantically "bypass SWR and re-pull this directory now", but the
+   * data update and the UI update are decoupled:
+   *   - the cached entry is NOT dropped and `loading` is NOT entered, so
+   *     whatever the user is looking at stays on screen;
+   *   - on success the cache is overwritten (and subscribers are notified
+   *     only if the visible listing — name + type — actually changed);
+   *   - on failure the cached entry survives and the caller gets
+   *     `kind:"error"` so a mutation handler can still toast.
+   *
+   * Use this for every "the server just changed, show me the truth" path
+   * (create / rename / move / delete / paste, fs-changed events, expanding
+   * a previously-collapsed directory). Use `fetch()` for first loads, where
+   * a `loading` transition is what the user expects to see.
+   */
+  revalidate(key: TreeCacheKey, fetcher: TreeFetcher): Promise<TreeNode>;
 
   /** Drop entries that match. Aborts any in-flight fetches for them. */
   invalidate(matcher: (key: TreeCacheKey) => boolean): void;
@@ -171,6 +200,24 @@ export function createTreeCache(opts?: {
   const listeners = new Set<Listener>();
 
   const setNode = (key: TreeCacheKey, node: TreeNode) => {
+    const prev = nodes.get(key);
+    // Identity-preserving write (AGENTS.md "Identity-preserving store
+    // updates"): a response whose *visible* listing is unchanged carries no
+    // user-visible information — `size`/`modified` are never rendered by the
+    // tree — so it must neither replace the `entries` array nor notify
+    // subscribers. Without this, every agent file write re-rendered (and
+    // therefore flickered) the whole tree.
+    //
+    // ponytail: the signature is order-sensitive (name + type in the order
+    // the server sent them). A server that one day shuffles its listing would
+    // cost one extra re-render, never a wrong tree. Sort first if that ever
+    // becomes real.
+    if (isReadyNode(prev) && isReadyNode(node)) {
+      if (visibleSignature(prev.entries) === visibleSignature(node.entries)) {
+        nodes.set(key, { ...node, entries: prev.entries });
+        return;
+      }
+    }
     nodes.set(key, node);
     for (const l of listeners) {
       try {
@@ -257,17 +304,21 @@ export function createTreeCache(opts?: {
    *     (`ready` or `stale`); users must not see "Loading..." flicker
    *     because some bookkeeping code thought it was time to refresh.
    *   - Success: overwrite with the fresh entry.
-   *   - Failure (including AbortError): silently drop. Stale data
-   *     continues to be served; the next explicit foreground `fetch`
-   *     will surface the error if the connection is still down.
+   *   - Failure (including AbortError): the cached entry is untouched.
+   *     Stale data continues to be served; the returned node is
+   *     `kind:"error"` so an authoritative caller (`revalidate`) can report
+   *     it, while SWR callers simply ignore the value.
    *
    * Dedup: if a foreground fetch is already in flight for the same
    * key, skip — the foreground fetch will write the cache on success.
    * Otherwise a second background revalidate is also skipped (it's
    * already running).
    */
-  const doBackgroundFetch = (key: TreeCacheKey, fetcher: TreeFetcher): void => {
-    if (inflight.has(key)) return;
+  const doBackgroundFetch = (
+    key: TreeCacheKey,
+    fetcher: TreeFetcher,
+  ): Promise<TreeNode> => {
+    if (inflight.has(key)) return Promise.resolve<TreeNode>({ kind: "idle" });
     const abort = new AbortController();
     const promise = (async (): Promise<TreeNode> => {
       try {
@@ -286,12 +337,12 @@ export function createTreeCache(opts?: {
           setNode(key, node);
         }
         return node;
-      } catch {
+      } catch (e) {
         // SWR invariant: background revalidation failure does NOT
-        // overwrite the cached entry. Stale data continues to be
-        // served. The next foreground fetch (e.g. after staleMs
-        // expires) will surface the underlying error to the UI.
-        return { kind: "idle" };
+        // overwrite the cached entry — the UI keeps its data. The error is
+        // only handed back to a caller that explicitly asked for an
+        // authoritative answer.
+        return { kind: "error", error: classifyError(e, abort.signal) };
       } finally {
         // Only delete if WE are still the in-flight entry — a
         // foreground fetch that pre-empted us would have replaced
@@ -301,6 +352,31 @@ export function createTreeCache(opts?: {
       }
     })();
     inflight.set(key, { promise, abort, background: true });
+    return promise;
+  };
+
+  /**
+   * Authoritative refresh with no UI blank: force a background-style pull
+   * (bypassing the SWR TTL windows) without dropping the cached entry or
+   * entering `loading`.
+   *
+   * Preemption mirrors `doFetch`: an in-flight *background* revalidation is
+   * aborted and replaced (it may have started before the mutation we are
+   * refreshing after), while an in-flight *foreground* fetch is joined — its
+   * result is already authoritative and aborting it would blank the tree.
+   */
+  const revalidate = async (
+    key: TreeCacheKey,
+    fetcher: TreeFetcher,
+  ): Promise<TreeNode> => {
+    const live = inflight.get(key);
+    if (live?.background) {
+      live.abort.abort();
+      inflight.delete(key);
+    } else if (live) {
+      return live.promise;
+    }
+    return doBackgroundFetch(key, fetcher);
   };
 
   /** Drop matching entries + abort their inflight fetches. */
@@ -349,13 +425,15 @@ export function createTreeCache(opts?: {
         //    The background fetch is silent on failure (preserves the
         //    stale entry) and on success overwrites with a fresh one.
         if (t - existing.fetchedAt < policy.staleMs) {
-          doBackgroundFetch(key, fetcher);
+          void doBackgroundFetch(key, fetcher);
           return { ...existing, kind: "stale" as const };
         }
       }
 
       return doFetch(key, fetcher);
     },
+
+    revalidate,
 
     invalidate,
 

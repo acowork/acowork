@@ -516,6 +516,10 @@ pub fn proxy_routes() -> Router<AppState> {
             "/api/agents/{id}/prompts/reload",
             post(proxy_reload_prompts),
         )
+        // Reset is the mirror direction (framework default -> file), and it is
+        // how a Runtime upgrade's improved built-in prompt reaches an instance
+        // whose `chat.md` was seeded before it.
+        .route("/api/agents/{id}/prompts/reset", post(proxy_reset_prompts))
         // ADR-048: Debug Protocol HTTP RPC reverse proxy. One wildcard
         // route forwards every method on `/debug/*` to the Runtime's
         // `/api/debug/*` (path suffix, querystring, body and headers
@@ -1687,28 +1691,60 @@ pub(crate) async fn forward_avatar_config_put(
 /// 503'd outside DevMode — the reload is a package-level operation,
 /// not a debug-session one, and now lives in the prompts namespace
 /// where the rest of the prompts family sits. See ADR-063 §3.7.7.
-async fn proxy_reload_prompts(
-    State(state): State<AppState>,
-    Path(id): Path<String>,
-    headers: HeaderMap,
+/// Reverse-proxy one prompt operation (`reload` / `reset`) to the Runtime.
+///
+/// The two differ only in the suffix and in what the Runtime does with them
+/// (reload: `file -> live agent`; reset: `framework default -> file -> live
+/// agent`), so they share one forwarder: the Runtime owns both contracts, and
+/// the Gateway must not grow a second copy of the "empty body means no payload"
+/// rule.
+async fn proxy_prompt_post(
+    state: &AppState,
+    id: &str,
+    suffix: &str,
+    headers: &HeaderMap,
     body: Bytes,
 ) -> Response {
-    let path = format!("/agents/{id}/prompts/reload");
+    let path = format!("/agents/{id}/prompts/{suffix}");
     let payload: Option<Vec<u8>> = if body.is_empty() {
         None
     } else {
         Some(body.to_vec())
     };
     proxy_to_runtime_with_method(
-        &state,
-        &id,
+        state,
+        id,
         &path,
         "",
         reqwest::Method::POST,
         payload,
-        &headers,
+        headers,
     )
     .await
+}
+
+async fn proxy_reload_prompts(
+    State(state): State<AppState>,
+    Path(id): Path<String>,
+    headers: HeaderMap,
+    body: Bytes,
+) -> Response {
+    proxy_prompt_post(&state, &id, "reload", &headers, body).await
+}
+
+/// `POST /api/agents/{id}/prompts/reset` — put the framework-owned prompt files
+/// (today `prompts/chat.md`) back to their built-in bytes and reload them.
+///
+/// Registered beside reload rather than under the `/debug/*` wildcard for the
+/// same reason (ADR-063 §3.7.7): the operator resets a prompt from the Setup
+/// panel, which must not require DevMode.
+async fn proxy_reset_prompts(
+    State(state): State<AppState>,
+    Path(id): Path<String>,
+    headers: HeaderMap,
+    body: Bytes,
+) -> Response {
+    proxy_prompt_post(&state, &id, "reset", &headers, body).await
 }
 
 // ── New Phase 4 proxy handlers ─────────────────────────────────────────

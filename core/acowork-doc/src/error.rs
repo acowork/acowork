@@ -77,6 +77,36 @@ pub enum DocError {
     #[error("forbidden: actor {actor:?} lacks `{required}` permission")]
     AclDenied { actor: String, required: &'static str },
 
+    /// The root layer (the library shelf) belongs to the human client. The
+    /// MCP surface has no "create library" verb, but `doc_mkdir("name")` is
+    /// its de-facto equivalent: `is_library = parent == ROOT_DIR_ID`, and
+    /// whoever creates a directory governs it — while a library's icon,
+    /// description and members can only be set through the human REST face
+    /// (`POST /api/doc/libraries`). The same layer is where `doc_rmdir("name")`
+    /// lands. So this rule runs *before* the ACL and before the ownership
+    /// gate: a bot that somehow holds `Edit` on the root, or that created the
+    /// directory itself, still does not get to create or prune a library.
+    #[error(
+        "the document root is the library shelf and belongs to the human client: an agent \
+         cannot create or remove a root-level library. Work inside a library — directories \
+         and documents below it — or ask the user to create or change one."
+    )]
+    RootLibraryForbidden,
+
+    /// The same shelf rule as [`DocError::RootLibraryForbidden`], for
+    /// documents: a `doc_write` `ref` with no `/` (or a `doc_move` whose
+    /// destination directory is the root) would put a *new* document outside
+    /// every library. Refused before the ACL and before the review queue —
+    /// rewriting an existing root-level document stays possible, so an agent
+    /// can still tidy up what it created earlier.
+    #[error(
+        "the document root is the library shelf and takes no new documents from an agent: \
+         address the document inside a library (e.g. \"研发/name.md\"). Existing root-level \
+         documents can still be edited by path; creating or filing one there is the human \
+         client's call."
+    )]
+    RootDocumentForbidden,
+
     // ── IO / storage ──────────────────────────────────────────────────
     #[error("io error: {0}")]
     Io(#[from] std::io::Error),
@@ -111,7 +141,9 @@ impl DocError {
             PayloadTooLarge { .. } => StatusCode::PAYLOAD_TOO_LARGE,
             NameConflict(_) | VersionConflict { .. } => StatusCode::CONFLICT,
             AlreadyReviewed(_) | RequestExpired(_) | TrashMissing(_) => StatusCode::NOT_FOUND,
-            Forbidden(_) | AclDenied { .. } => StatusCode::FORBIDDEN,
+            Forbidden(_) | AclDenied { .. } | RootLibraryForbidden | RootDocumentForbidden => {
+                StatusCode::FORBIDDEN
+            }
             Io(_) | CorruptIndex(_) | Serde(_) | Internal(_) => StatusCode::INTERNAL_SERVER_ERROR,
         }
     }
@@ -133,7 +165,9 @@ impl DocError {
             AlreadyReviewed(_) => "already_reviewed",
             RequestExpired(_) => "request_expired",
             TrashMissing(_) => "trash_missing",
-            Forbidden(_) | AclDenied { .. } => "not_authorized",
+            Forbidden(_) | AclDenied { .. } | RootLibraryForbidden | RootDocumentForbidden => {
+                "not_authorized"
+            }
             Io(_) | CorruptIndex(_) | Serde(_) | Internal(_) => "internal_error",
         }
     }

@@ -27,7 +27,7 @@
 //   chat-message channel carries no skill/command field — there is nothing
 //   this surface could write per-message, so the chip is hidden rather than
 //   shown disabled with a "can't use this" tooltip.
-// - Attachments: the composer's Paperclip uploads into the Chat session's
+// - Attachments: the composer's `+` menu (`附件` row) uploads into the Chat session's
 //   `files/` dir (§4.2.1) and the send carries the resolved ids on the intent
 //   `chat-message` request, so the durable row shows them and the Gateway
 //   forwards them to the execution turn.
@@ -54,7 +54,6 @@ import { convertFileSrc } from "@tauri-apps/api/core";
 import { useTranslation } from "../../i18n/useTranslation";
 import {
   Send,
-  Paperclip,
   Loader2,
   ChevronDown,
   ChevronsDown,
@@ -71,6 +70,7 @@ import { AgentAvatar } from "../common/AgentAvatar";
 import { OverlayScrollbar, OverlayScrollTarget } from "../common/OverlayScrollbar";
 import { OVERLAY_SCROLL_HOST_CLASS, OVERLAY_SCROLL_VIEWPORT_CLASS } from "../common/overlayScrollThumb";
 import { ChatAttachmentChip } from "./ChatAttachmentChip";
+import { ComposerPlusMenu } from "./ComposerPlusMenu";
 import { UploadingFileChips, useUploadingFiles } from "./uploadProgress";
 import { openChatAttachment } from "../../lib/openChatAttachment";
 import { ExecAttachmentLabels } from "./ExecAttachmentLabels";
@@ -1177,6 +1177,12 @@ export function AgentChatView({ agentId, sessionId }: AgentChatViewProps) {
     },
     [agentId, t, setMode],
   );
+  // The tab bar's `+`, reachable from this surface's composer menu — one
+  // action, so no second notion of "new" (agentStore.createChatBoundSession).
+  const handleCreateSession = useCallback(() => {
+    useAgentStore.getState().createChatBoundSession(agentId);
+  }, [agentId]);
+
   // The void-returning stable handler handed to memoized rows. An inline arrow
   // at the call site is a fresh identity every render and would defeat
   // `RowView`'s memo on every keystroke. The block names the instance hosting
@@ -1609,22 +1615,23 @@ export function AgentChatView({ agentId, sessionId }: AgentChatViewProps) {
               ))}
             </div>
           )}
-          {/* Text row: attach on the left, ledger read + send on the right, the
+          {/* Text row: `+` on the left, ledger read + send on the right, the
               field between them — one line tall until the draft wraps, then it
-              grows to six lines and scrolls (see `useAutoGrowTextarea`). There
-              is no `+` menu on this surface, so the paperclip IS the leftmost
-              compose action. */}
+              grows to six lines and scrolls (see `useAutoGrowTextarea`). The `+`
+              is the exec composer's own menu (`ComposerPlusMenu`) at
+              `scope="agent"`: the switches are the right panel's own (a Chat
+              session has no tool layer of its own), and the Skills row drops out
+              because skills have no agent-level setting. */}
           <div className="flex items-end gap-1.5 p-0">
-            <Tooltip content={t("chatPanel.attach")} variant="plain">
-              <button
-                className={cn(toolbarIconButton, composerPlusButton, uploading && "opacity-50")}
-                onClick={() => fileInputRef.current?.click()}
-                disabled={uploading}
-                aria-label={t("chatPanel.attach")}
-              >
-                <Paperclip size={16} />
-              </button>
-            </Tooltip>
+            <ComposerPlusMenu
+              scope="agent"
+              agentId={agentId}
+              onPickAttachments={() => {
+                if (!uploading) fileInputRef.current?.click();
+              }}
+              onCreateSession={handleCreateSession}
+              buttonClassName={cn(toolbarIconButton, composerPlusButton)}
+            />
             <div className={cn(OVERLAY_SCROLL_HOST_CLASS, "min-w-0 flex-1")}>
               <textarea
                 ref={textareaRef}

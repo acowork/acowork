@@ -9,11 +9,14 @@
 import { describe, expect, it } from "vitest";
 import {
   DELIVERABLES_META_TYPE,
+  REVOCATIONS_META_TYPE,
   deliverableFileName,
   formatDeliverableSize,
   isDeliverablesRow,
   isImageDeliverable,
+  isRevocationsRow,
   parseDeliverableFiles,
+  parseRevokedCoordinates,
 } from "./deliverableFiles";
 import { isTurnPartMeta, isStandalonePart, isUserTurnPart } from "../components/chat/messageParts";
 
@@ -102,6 +105,41 @@ describe("the row's place in the transcript", () => {
     expect(isDeliverablesRow({ type: "system", metadata: { type: "deliverables" } })).toBe(true);
     expect(isDeliverablesRow({ type: "assistant", metadata: { type: "deliverables" } })).toBe(false);
     expect(isDeliverablesRow({ type: "system" })).toBe(false);
+  });
+
+  it("keeps revocation-row metadata through the loader but not as a user-turn part", () => {
+    expect(isTurnPartMeta("system", { type: REVOCATIONS_META_TYPE })).toBe(true);
+    const msg = {
+      id: "r",
+      type: "system" as const,
+      content: "",
+      timestamp: 0,
+      metadata: { type: REVOCATIONS_META_TYPE },
+    };
+    expect(isStandalonePart(msg)).toBe(true);
+    expect(isUserTurnPart(msg)).toBe(false);
+    expect(isRevocationsRow(msg)).toBe(true);
+  });
+});
+
+describe("parseRevokedCoordinates", () => {
+  it("reads the Runtime's revoked list", () => {
+    expect(
+      parseRevokedCoordinates({
+        type: REVOCATIONS_META_TYPE,
+        revoked: [{ workspace_id: "ws", rel_path: "gone.md" }],
+      }),
+    ).toEqual([{ workspaceId: "ws", relPath: "gone.md" }]);
+  });
+
+  it("ignores non-revocation metadata and malformed entries", () => {
+    expect(parseRevokedCoordinates({ type: DELIVERABLES_META_TYPE, revoked: [] })).toEqual([]);
+    expect(
+      parseRevokedCoordinates({
+        type: REVOCATIONS_META_TYPE,
+        revoked: [null, { workspace_id: "ws" }, { rel_path: "a.md" }],
+      }),
+    ).toEqual([]);
   });
 });
 

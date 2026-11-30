@@ -28,35 +28,64 @@ function app(partial: Partial<AppDto> & Pick<AppDto, "id">): AppDto {
 }
 
 describe("hostedNavApps", () => {
+    /** Dock every id in the list — what the old implicit behaviour was. */
+    const dockAll = (apps: AppDto[]) => apps.map((a) => a.id);
+
     it("keeps enabled non-builtin webview apps and sorts by nav_order", () => {
-        const slots = hostedNavApps([
+        const apps = [
             app({ id: "zed", nav_order: 50 }),
             app({ id: "figcraft", nav_order: 40, nav_label: "FigCraft" }),
             app({ id: "pm", builtin: true, nav_order: 10 }),
             app({ id: "off", enabled: false, nav_order: 5 }),
             app({ id: "native", ui_mode: "native", nav_order: 1 }),
-        ]);
+        ];
+        const slots = hostedNavApps(apps, dockAll(apps));
         expect(slots.map((a) => a.id)).toEqual(["figcraft", "zed"]);
     });
 
     it("drops disabled status", () => {
-        expect(hostedNavApps([app({ id: "x", status: "disabled" })])).toEqual([]);
+        const apps = [app({ id: "x", status: "disabled" })];
+        expect(hostedNavApps(apps, dockAll(apps))).toEqual([]);
     });
 
     it("orders by install time so a new install is appended last", () => {
-        const slots = hostedNavApps([
+        const apps = [
             app({ id: "new", installed_at: "1700000002" }),
             app({ id: "old", installed_at: "1700000001" }),
-        ]);
+        ];
+        const slots = hostedNavApps(apps, dockAll(apps));
         expect(slots.map((a) => a.id)).toEqual(["old", "new"]);
     });
 
     it("keeps undated apps last and falls back to nav_order", () => {
-        const slots = hostedNavApps([
+        const apps = [
             app({ id: "undated", nav_order: 41 }),
             app({ id: "dated", installed_at: "1700000001" }),
-        ]);
+        ];
+        const slots = hostedNavApps(apps, dockAll(apps));
         expect(slots.map((a) => a.id)).toEqual(["dated", "undated"]);
+    });
+
+    it("gives an installed app no slot until the user docks it", () => {
+        const apps = [app({ id: "figcraft" })];
+        expect(hostedNavApps(apps, [])).toEqual([]);
+        expect(hostedNavApps(apps, ["figcraft"]).map((a) => a.id)).toEqual(["figcraft"]);
+    });
+
+    it("keeps the app on screen in the rail even when it is not docked", () => {
+        const apps = [
+            app({ id: "figcraft", installed_at: "1700000001" }),
+            app({ id: "deckcraft", installed_at: "1700000002" }),
+        ];
+        expect(hostedNavApps(apps, ["deckcraft"], "figcraft").map((a) => a.id)).toEqual([
+            "figcraft",
+            "deckcraft",
+        ]);
+    });
+
+    it("does not resurrect a docked-but-disabled app", () => {
+        const apps = [app({ id: "off", enabled: false })];
+        expect(hostedNavApps(apps, ["off"], "off")).toEqual([]);
     });
 });
 

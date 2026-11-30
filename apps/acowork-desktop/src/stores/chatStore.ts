@@ -25,7 +25,6 @@ import { log } from "../lib/logger";
 import { blockRefOf } from "../lib/chatBlocks";
 import { isExploreRunRow, isTurnPartMeta } from "../components/chat/messageParts";
 import { deliverablesFromRow } from "../lib/deliverableFiles";
-import { rowCoordinates } from "../components/chat/messageFolder";
 import { noteRoundState } from "./chatBlockStore";
 import type { LlmAvailability } from "../lib/llmAvailability";
 import { llmAvailabilityFromWire } from "../lib/llmAvailability";
@@ -140,9 +139,6 @@ export interface MergedMessageWindow {
 export function mergeMessageWindow(
   cache: ChatMessage[],
   server: ChatMessage[],
-  /** Raw coordinate of `cache[0]`. When given, cached rows a server stub
-   *  already covers are dropped (see step 4). */
-  cacheBaseOffset?: number,
 ): MergedMessageWindow {
   // Step 1: server is authoritative for its ids. Build a Map<id, msg>
   // starting from server entries so duplicates in `server` itself are
@@ -174,35 +170,58 @@ export function mergeMessageWindow(
     (a, b) => a.timestamp - b.timestamp,
   );
 
-  // Step 4: one record, one representation. A server stub stands for the whole
-  // coordinate range it advertises, so a cached row inside that range is the
-  // same row — the stub already speaks for it. This is the ordinary live path:
-  // `record_complete` writes a run's rows raw while it streams (it is the
-  // trailing run, so it is never collapsed), and a later page — the run now
-  // interior — projects those same coordinates as one stub. Without this the
-  // window would hold both and the reader would see the run twice.
+  // Step 4: one record, one representation — decided by BLOCK IDENTITY, which
+  // is a string the Runtime stamped on both sides (a stub's `id` IS the block
+  // id of the rows it folds).
+  //
+  // This is the ordinary live path: `record_complete` writes a run's rows raw
+  // while it streams (the trailing run is never collapsed), and a later page —
+  // the run now interior — projects those same rows as one stub. Without this
+  // step the window holds both and the reader sees the run twice.
+  //
+  // Why identity and not coordinates: the previous version walked the array
+  // with `rowCoordinates(cache, messageOffset)` and dropped cached rows whose
+  // computed coordinate fell inside a stub's `[start, end)`. That map is only
+  // correct while the array's order and the offset base are both right, and it
+  // is exactly what failed in the reported case — a run was covered only
+  // half-way, the leftover rows rendered as a SECOND explore chip beneath the
+  // stub, and the first chip (being followed by another explore block) read as
+  // "exploring…" forever. An identity test has no order assumption at all.
+  const stubBlocks = new Set(
+    server
+      .filter((m) => m.type === "explore_stub")
+      .map((m) => m.blockId ?? m.id),
+  );
   let merged = messages;
-  if (cacheBaseOffset !== undefined) {
-    const spans = server
-      .filter((m) => m.type === "explore_stub" && m.exploreStub)
-      .map((m) => m.exploreStub!);
-    if (spans.length > 0) {
-      const coveredIds = new Set<string>();
-      const serverIds = new Set(server.map((m) => m.id));
-      // Coordinates, not array indices: the cache can already hold stub rows,
-      // each standing for a whole run, so `cacheBaseOffset + i` would address
-      // the wrong coordinates for every row after the first stub.
-      const coords = rowCoordinates(cache, cacheBaseOffset);
-      cache.forEach((m, i) => {
-        if (m.type === "explore_stub" || !isExploreRunRow(m.type)) return;
-        // A cache row the server also carries is already resolved by id — the
-        // server's stub IS that row's representation, so dropping it here would
-        // delete the stub and leave the run with no block at all.
-        if (serverIds.has(m.id)) return;
-        const coord = coords[i];
-        if (spans.some((s) => coord >= s.start && coord < s.end)) coveredIds.add(m.id);
-      });
-      if (coveredIds.size > 0) merged = messages.filter((m) => !coveredIds.has(m.id));
+  if (stubBlocks.size > 0) {
+    const serverIds = new Set(server.map((m) => m.id));
+    merged = messages.filter((m) => {
+      // A row the server also carries is already resolved by id — the server's
+      // stub IS that row's representation, so dropping it here would delete the
+      // stub and leave the run with no block at all.
+      if (serverIds.has(m.id)) return true;
+      if (m.type === "explore_stub") return true;
+      if (!isExploreRunRow(m.type)) return true;
+      const block = m.blockId;
+      // No block id (a Runtime that predates the field) — nothing to test
+      // against, so keep the row. Version skew must never delete content.
+      if (!block) return true;
+      return !stubBlocks.has(block);
+    });
+    // Invariant, not a behaviour: after this step no explore row may survive
+    // beside the stub that speaks for its block. If one does, the shape the
+    // user reported ("two consecutive explore blocks, the running one on top")
+    // is back, and the only useful thing left to do is name the block, because
+    // the cause is then upstream (a page that split a run) — not here.
+    const leaked = merged.filter(
+      (m) => isExploreRunRow(m.type) && !!m.blockId && stubBlocks.has(m.blockId),
+    );
+    if (leaked.length > 0) {
+      log.warn(
+        `mergeMessageWindow: ${leaked.length} row(s) survived beside the stub of their own block ` +
+          `(${leaked.map((m) => `${m.type}:${m.blockId}`).join(", ")}) — ` +
+          "a run reached the client in two representations; the page projection split it",
+      );
     }
   }
 
@@ -3344,7 +3363,7 @@ export const useChatStore = create<ChatStore>((set, get) => ({
         // confirmed so it can drop them from its overlay.
         const merged = replaceCache
           ? { messages: converted }
-          : mergeMessageWindow(ss.messages, converted, ss.messageOffset);
+          : mergeMessageWindow(ss.messages, converted);
         const confirmedIds = new Set(
           converted.map((m) => m.id),
         );
@@ -4076,6 +4095,12 @@ function convertRecordCompleteToChatMessage(
     timestamp: Math.max(Date.now(), lastTimestamp + 1),
     senderDisplayName: agentInfo.senderDisplayName,
     senderRole: agentInfo.senderRole,
+    // The block this row belongs to, decided by the Runtime at append time.
+    // Carried (not inferred) so a live row joins the block it belongs to
+    // instead of starting a second chip beside the stub that owns it — the
+    // "two consecutive explore blocks, the running one on top" shape.
+    blockId: (data.block_id as string | undefined) ?? undefined,
+    blockOpen: typeof data.block_open === "boolean" ? data.block_open : undefined,
   };
   if (seq != null) msg.seq = seq;
 
@@ -4101,6 +4126,17 @@ function convertRecordCompleteToChatMessage(
     if (role === "tool_result") {
       msg.toolStatus = isError ? "error" : "success";
     }
+  }
+
+  // ADR-119: system fact rows (e.g. `artifact_revocations`) carry their
+  // identity entirely in metadata — same rule as convertConversationEntry's
+  // standalone-meta keep path.
+  if (role === "system") {
+    const meta =
+      data.metadata && typeof data.metadata === "object"
+        ? (data.metadata as Record<string, unknown>)
+        : undefined;
+    if (meta) msg.metadata = meta;
   }
 
   // ADR-050 post-C5 fix: stamp startTime/endTime on completed thoughts so
@@ -4158,6 +4194,12 @@ export function convertConversationEntry(
       type: "explore_stub",
       content: "",
       timestamp: new Date(entry.ts).getTime(),
+      // A stub IS its run's record, so its block id is its own id — the same
+      // value the run's raw rows report (`block_id`). That equality is what
+      // lets the merge drop raw rows a stub already speaks for without any
+      // coordinate arithmetic.
+      blockId: entry.block_id ?? entry.id,
+      blockOpen: false,
       senderDisplayName: agentInfo.senderDisplayName,
       senderRole: agentInfo.senderRole,
       exploreStub: {
@@ -4212,6 +4254,12 @@ export function convertConversationEntry(
     content: entry.content,
     timestamp: new Date(entry.ts).getTime(),
     isStreaming: entry.is_streaming,
+    // The Runtime's block identity, carried verbatim (never re-derived): the
+    // folder groups rows by it, so a run can only ever become ONE block.
+    // `undefined` (field absent) means the Runtime predates the field — the one
+    // case the folder may fall back on the old "is anything after me?" guess.
+    blockId: entry.block_id,
+    blockOpen: typeof entry.block_open === "boolean" ? entry.block_open : undefined,
     // Carried, not derived: the Runtime resolved this from the row's metadata,
     // so the client never has to know the key or the "is it usable" rule. The
     // bubble renders it in place of `content` (see `MessageBubble`).
@@ -4395,8 +4443,11 @@ export function handleMessageEvent(
         contentLen: typeof data.content === 'string' ? data.content.length : 0,
       });
       const rawRole = data.role as string;
-      const role = (rawRole === 'assistant' || rawRole === 'thought' || rawRole === 'tool_call' || rawRole === 'tool_result')
-        ? rawRole as 'assistant' | 'thought' | 'tool_call' | 'tool_result'
+      // `system` carries ADR-119 `artifact_revocations` (and similar fact-only
+      // rows). Coercing it to assistant would paint an empty bubble and lose
+      // the metadata the deliverables derivation needs to subtract gone files.
+      const role = (rawRole === 'assistant' || rawRole === 'thought' || rawRole === 'tool_call' || rawRole === 'tool_result' || rawRole === 'system')
+        ? rawRole as 'assistant' | 'thought' | 'tool_call' | 'tool_result' | 'system'
         : 'assistant';
       const msgId = data.message_id as string;
       const toolCallId = (data.tool_call_id as string | undefined) ?? '';
@@ -4995,6 +5046,17 @@ export function handleMessageEvent(
         log.debug("[ChatStore:DEBUG] session_config applying patch", { sid, patch });
         set((state) => updateSessionState(state, agentId, sid!, patch));
       }
+      // Write the pushed title through to the session-list row. The overlay
+      // above is read first by the tab / status card, but the history
+      // dropdown and its search filter read `agents[].sessions[].title`
+      // ONLY — so with the overlay alone, a row still holding its persisted
+      // pre-title state showed "Untitled session" for a session whose tab
+      // already displayed the generated name. One fact, one projection.
+      if (mqttConfig.title) {
+        useAgentStore
+          .getState()
+          .applyLiveSessionFacts(agentId, sid, { title: mqttConfig.title });
+      }
       // LLM availability is an agent-level (instance-level) signal, NOT
       // global: the Desktop subscribes to many agents on the same broker
       // and each Runtime publishes its own retained SessionConfig. A
@@ -5113,6 +5175,12 @@ export function handleMessageEvent(
           const serverTotal = data.message_count;
           if (typeof serverTotal === "number") {
             realignOnDivergence(agentId, sid, serverTotal);
+            // Same write-through as the title above: the dropdown prints
+            // `message_count` off the row, so a row that lagged the run
+            // printed "0 msg" for a session with hundreds.
+            useAgentStore
+              .getState()
+              .applyLiveSessionFacts(agentId, sid, { messageCount: serverTotal });
           }
         }
       }

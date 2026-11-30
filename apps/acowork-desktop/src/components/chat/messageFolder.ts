@@ -36,9 +36,11 @@ const ATTACHMENT_FOLD_WINDOW_MS = 100;
  * - `rawCount`       `items.length` cached for cheap arithmetic.
  * - `anchorToLatest` true iff this block contains the **last raw entry** in
  *                    the current messages array.
- * - `hasFollowUpReply` true iff an `assistant` (or other non-explore) message
- *                    follows this explore block in display order.
- *                    Only meaningful for `type === "explore_group"`.
+ * - `open`           true iff this explore block is a run the Runtime says is
+ *                    still growing. Only meaningful for `type ===
+ *                    "explore_group"`; it is the ONE liveness signal (there is
+ *                    deliberately no second "does a reply follow me?" field —
+ *                    that guess is what produced the reported double chip).
  *
  * ADR-050 C3 extension:
  *  - `isLive`        : true iff at least one `items` entry originated in
@@ -58,7 +60,16 @@ export interface MessageBlock {
   items: ChatMessage[];
   rawCount: number;
   anchorToLatest: boolean;
-  hasFollowUpReply: boolean;
+  /** True iff this explore block is an explore run that is STILL GROWING: the
+   *  Runtime said so (`blockOpen` on the run's rows, derived from the log) and
+   *  no block follows it.
+   *
+   *  This replaced "no explore block follows" as the liveness test. That rule
+   *  could not tell a CLOSED run from a run whose closing bubble simply had not
+   *  been loaded yet, so a finished run whose reply sat past the window edge
+   *  stayed on "正在探索…" — and, worse, a run split into two chips made the
+   *  first chip look live because the second chip was "another explore block". */
+  open: boolean;
   /**
    * ADR-050 C3: true iff at least one `items` entry originated in the
    * adapter's liveBuffer.  VML routes `isLive === true` blocks through
@@ -106,7 +117,7 @@ export interface MessageBlock {
  *  - All other message types become individual blocks.
  *  - `blockId` is derived from the first item's `id` (content-derived, stable).
  *  - `anchorToLatest` is set on the block containing the last raw entry.
- *  - `hasFollowUpReply` is computed in a second pass for explore_group blocks.
+ *  - `open` is computed in a second pass for explore_group blocks.
  */
 export function foldMessages(messages: ChatMessage[]): MessageBlock[] {
   const blocks: MessageBlock[] = [];
@@ -120,7 +131,16 @@ export function foldMessages(messages: ChatMessage[]): MessageBlock[] {
   // as its raw rows (the trailing run of a page at the log end) or as ONE stub
   // row that describes it entirely. Nothing has to be fused, and a block can
   // never be half of a run — that was the reported "one run, two chips".
-  let explore: { items: ChatMessage[]; stub?: ExploreStubMeta; stubId?: string } | null = null;
+  let explore: {
+    items: ChatMessage[];
+    stub?: ExploreStubMeta;
+    stubId?: string;
+    /** The Runtime's block identity for this run — a LABEL, never the cut. See
+     *  the note at the run-row branch. `undefined` until a row carries one. */
+    blockKey?: string;
+  } | null = null;
+  /** Block ids already rendered as a lazy stub in this pass. */
+  const collapsedBlocks = new Set<string>();
   let exploreStartMsgIdx = -1; // index into messages[] where the run starts
   let exploreEndMsgIdx = -1; // …and where the last row it consumed sits
 
@@ -137,7 +157,10 @@ export function foldMessages(messages: ChatMessage[]): MessageBlock[] {
       rawCount: stub ? stub.rawCount : items.length,
       anchorToLatest: exploreEndMsgIdx === lastIdx,
       // Backfilled in the second pass below.
-      hasFollowUpReply: false,
+      // A stub is a COMPLETE run by construction (the projection only folds
+      // closed runs), so it is never open; a raw block's liveness comes from the
+      // rows themselves, in the second pass.
+      open: false,
       // ADR-050 C3: set by the v2 adapter in a post-fold pass, never
       // by foldMessages itself.  Default to false here so the
       // legacy / pre-v2 callers keep working.
@@ -232,6 +255,13 @@ export function foldMessages(messages: ChatMessage[]): MessageBlock[] {
     // two stubs are two runs, never two halves of one.
     if (msg.type === "explore_stub" && msg.exploreStub) {
       flushExplore();
+      // A stub renders from metadata; any RAW row of the SAME block that also
+      // reaches this array is the same record expressed twice. The merge layer
+      // already removes those, so this set only decides what to do if one ever
+      // slips through: the stub wins, because it is the lighter representation
+      // and the reader can still expand it into the full run. Absorbing the
+      // rows instead would restore the reported "chip + its own rows" shape.
+      collapsedBlocks.add(msg.blockId ?? msg.id);
       exploreStartMsgIdx = i;
       exploreEndMsgIdx = i;
       explore = { items: [], stub: msg.exploreStub, stubId: msg.id };
@@ -240,7 +270,24 @@ export function foldMessages(messages: ChatMessage[]): MessageBlock[] {
     }
 
     if (isExploreRunRow(msg.type)) {
-      startExplore(i).items.push(msg);
+      // Already expressed by a stub above: one record, one representation.
+      if (msg.blockId && collapsedBlocks.has(msg.blockId)) continue;
+      // Where a run ends: at a BARRIER (a row that is not an explore row), and
+      // at a run whose identity is KNOWN and differs. An unknown identity
+      // (`undefined` — a live row that arrived before its persisted twin, or a
+      // Runtime that predates the field) is not evidence of a new run: treating
+      // it as one flushed the accumulator in the middle of a run, and the
+      // reader saw a 1-step chip beside the rest of the same run (the reported
+      // "explore block split in two"). The identity LABELS the block; only two
+      // contradicting labels cut it.
+      const run = startExplore(i);
+      if (run.blockKey === undefined) {
+        run.blockKey = msg.blockId;
+      } else if (msg.blockId !== undefined && run.blockKey !== msg.blockId) {
+        flushExplore();
+        startExplore(i).blockKey = msg.blockId;
+      }
+      explore!.items.push(msg);
     } else {
       flushExplore();
 
@@ -262,7 +309,7 @@ export function foldMessages(messages: ChatMessage[]): MessageBlock[] {
             // after the user row, so the user row's own index is not the
             // end of the block.
             anchorToLatest: Math.max(i, ...owned) === lastIdx,
-            hasFollowUpReply: false,
+            open: false,
             // ADR-050 C3: see note in the explore_group branch above.
             isLive: false,
           });
@@ -277,7 +324,7 @@ export function foldMessages(messages: ChatMessage[]): MessageBlock[] {
         items: [msg],
         rawCount: 1,
         anchorToLatest: i === lastIdx,
-        hasFollowUpReply: false,
+        open: false,
         // ADR-050 C3: see note in the explore_group branch above.
         isLive: false,
       });
@@ -285,46 +332,29 @@ export function foldMessages(messages: ChatMessage[]): MessageBlock[] {
   }
   flushExplore();
 
-  // Second pass: an explore_group has a follow-up reply iff the next block
-  // in display order is NOT itself an explore_group.
-  for (let i = 0; i < blocks.length - 1; i++) {
+  // Second pass: liveness of every explore_group.
+  //
+  // `open` is the Runtime's fact, taken from the block's LAST row (`block_open`
+  // = "no closing row after this one yet"), and only while nothing follows the
+  // block in this window — a following block IS the closing row.
+  for (let i = 0; i < blocks.length; i++) {
     const cur = blocks[i];
-    if (
-      cur.type === "explore_group" &&
-      blocks[i + 1].type !== "explore_group"
-    ) {
-      blocks[i] = { ...cur, hasFollowUpReply: true };
-    }
+    if (cur.type !== "explore_group") continue;
+    const isLast = i === blocks.length - 1;
+    // A lazy stub renders from metadata: it is a complete run, so it reports
+    // itself as closed no matter where it sits in the window.
+    const lastRow = cur.items[cur.items.length - 1];
+    // Did the Runtime stamp this block's liveness at all? Rows from a Runtime
+    // that predates `block_open` carry nothing, and then the old rule (a block
+    // with nothing after it is treated as live) is the honest fallback.
+    const known = cur.lazy !== true && cur.items.some((m) => m.blockOpen !== undefined);
+    const open = cur.lazy === true
+      ? false
+      : isLast && (known ? lastRow?.blockOpen === true : true);
+    blocks[i] = { ...cur, open };
   }
 
   return blocks;
-}
-
-/**
- * The RAW coordinate of every row in a window whose first row sits at
- * `baseOffset`.
- *
- * A row's position is NOT its array index: under `groups=stub` one row stands
- * for a whole explore run, so the array is shorter than the coordinate span it
- * covers. Walking the array with the stub spans is the only correct map — the
- * same arithmetic [`blockIndexOfRawMessage`] does per block, available to
- * callers that need a row's own coordinate (e.g. the store deciding which
- * cached rows a freshly projected stub already speaks for).
- */
-export function rowCoordinates(
-  messages: readonly ChatMessage[],
-  baseOffset: number,
-): number[] {
-  const coords: number[] = [];
-  let cursor = baseOffset;
-  for (const m of messages) {
-    coords.push(cursor);
-    cursor +=
-      m.type === "explore_stub" && m.exploreStub
-        ? m.exploreStub.end - m.exploreStub.start
-        : 1;
-  }
-  return coords;
 }
 
 /**

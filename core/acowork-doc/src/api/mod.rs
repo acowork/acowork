@@ -63,7 +63,10 @@ impl IntoResponse for ApiError {
             DocError::RequestExpired(_) => {
                 (StatusCode::UNPROCESSABLE_ENTITY, "request_expired")
             }
-            DocError::Forbidden(_) | DocError::AclDenied { .. } => {
+            DocError::Forbidden(_)
+            | DocError::AclDenied { .. }
+            | DocError::RootLibraryForbidden
+            | DocError::RootDocumentForbidden => {
                 (StatusCode::FORBIDDEN, "not_authorized")
             }
             DocError::Io(_) | DocError::Serde(_) | DocError::Internal(_) => {

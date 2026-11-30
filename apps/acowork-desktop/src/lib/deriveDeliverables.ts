@@ -59,7 +59,10 @@ import {
   DELIVERABLES_META_TYPE,
   isDeliverablesRow,
   isImageDeliverable,
+  isRevocationsRow,
+  revokedKey,
   type DeliverableFile,
+  type RevokedCoordinate,
 } from "./deliverableFiles";
 import { dedupeDocs, type DeliverableDoc } from "./deliverableDocs";
 import { turnArtifactFacts } from "./artifactFacts";
@@ -67,9 +70,14 @@ import { turnArtifactFacts } from "./artifactFacts";
 const MAX_IMAGES = 8;
 const MAX_OTHER_FILES = 8;
 
-/** Apply the frontend display policy to raw produced facts: created-only,
- *  deduped by coordinates, capped independently for images and other files. */
-function applyFilePolicy(files: readonly DeliverableFile[]): DeliverableFile[] {
+/** Apply the frontend display policy to raw produced facts: drop revoked,
+ *  created-only, deduped by coordinates, capped independently for images and
+ *  other files. */
+function applyFilePolicy(
+  files: readonly DeliverableFile[],
+  revoked: readonly RevokedCoordinate[] = [],
+): DeliverableFile[] {
+  const revokedSet = new Set(revoked.map(revokedKey));
   const out: DeliverableFile[] = [];
   const seen = new Set<string>();
   let images = 0;
@@ -79,7 +87,9 @@ function applyFilePolicy(files: readonly DeliverableFile[]): DeliverableFile[] {
     // existed — process, not output. Legacy facts without the flag are treated
     // as created (they predate the flag and already passed the old policy).
     if (file.created === false) continue;
-    const key = `${file.workspaceId}:${file.relPath}`;
+    const key = revokedKey(file);
+    // Gone by turn end (write-then-delete) — not a deliverable.
+    if (revokedSet.has(key)) continue;
     if (seen.has(key)) continue;
     seen.add(key);
     if (isImageDeliverable(file)) {
@@ -138,39 +148,68 @@ function resolveTurnBanner(turn: readonly ChatMessage[]): TurnBanner {
   const docs = dedupeDocs(facts.docs);
   const legacyIdx = turn.findIndex((m) => isDeliverablesRow(m));
   const last = turn[turn.length - 1];
+  const revokedSig = JSON.stringify(facts.revoked);
 
   if (legacyIdx >= 0) {
     const legacy = turn[legacyIdx];
-    if (docs.length === 0) {
+    // Legacy rows already passed the old created/cap policy at write time;
+    // only subtract turn-end revocations (and attach derived docs).
+    const revokedSet = new Set(facts.revoked.map(revokedKey));
+    const files = (legacy.deliverables?.files ?? []).filter(
+      (f) => !revokedSet.has(revokedKey(f)),
+    );
+    if (docs.length === 0 && facts.revoked.length === 0) {
       return { row: null, legacyIdx: -1, sig: "legacy-unchanged" };
+    }
+    if (files.length === 0 && docs.length === 0) {
+      // Every legacy file was revoked and there are no docs — drop the row.
+      return { row: null, legacyIdx, sig: `legacy-removed:${legacy.id}:${revokedSig}` };
     }
     const row: ChatMessage = {
       ...legacy,
-      // Docs are derived (that row never tracked them); files come from the
-      // row itself, already rehydrated at ingest.
-      deliverables: { files: legacy.deliverables?.files ?? [], docs },
+      deliverables: { files, docs },
     };
-    return { row, legacyIdx, sig: `legacy:${legacy.id}:${JSON.stringify(docs)}` };
+    return {
+      row,
+      legacyIdx,
+      sig: `legacy:${legacy.id}:${JSON.stringify(files)}:${JSON.stringify(docs)}:${revokedSig}`,
+    };
   }
 
-  const files = applyFilePolicy(facts.files);
+  const files = applyFilePolicy(facts.files, facts.revoked);
   if (files.length === 0 && docs.length === 0) {
-    return { row: null, legacyIdx: -1, sig: "none" };
+    return { row: null, legacyIdx: -1, sig: `none:${revokedSig}` };
   }
   const row = makeDerivedRow(turn, files, docs);
   // The signature covers everything that shapes the banner row: its facts and
   // its sort anchor (the turn's last row), so a growing active turn re-sorts.
-  const sig = `derived:${last?.id}:${last?.timestamp}:${JSON.stringify(files)}:${JSON.stringify(docs)}`;
+  // Revoked coords are included so a turn-end survivorship sweep rebuilds the
+  // banner object identity even when the surviving file list happens to match
+  // a prior mid-turn snapshot shape.
+  const sig = `derived:${last?.id}:${last?.timestamp}:${JSON.stringify(files)}:${JSON.stringify(docs)}:${revokedSig}`;
   return { row, legacyIdx: -1, sig };
 }
 
-/** Splice a resolved banner into a turn's rows. */
+/** Drop consumed revocation rows, then splice the resolved banner. */
 function emitTurn(turn: readonly ChatMessage[], banner: TurnBanner): readonly ChatMessage[] {
-  if (banner.row === null) return turn;
+  // Revocation rows are facts for the policy layer, not UI — strip them so
+  // they never render as empty system bubbles.
+  const withoutRevocations = turn.some(isRevocationsRow)
+    ? turn.filter((m) => !isRevocationsRow(m))
+    : turn;
   if (banner.legacyIdx >= 0) {
-    return turn.map((m, i) => (i === banner.legacyIdx ? (banner.row as ChatMessage) : m));
+    // legacyIdx was computed on the pre-filter turn; remap after stripping.
+    const legacyId = turn[banner.legacyIdx]?.id;
+    if (banner.row === null) {
+      // All legacy files revoked (and no docs) — remove the row entirely.
+      return withoutRevocations.filter((m) => m.id !== legacyId);
+    }
+    return withoutRevocations.map((m) =>
+      m.id === legacyId ? (banner.row as ChatMessage) : m,
+    );
   }
-  return [...turn, banner.row];
+  if (banner.row === null) return withoutRevocations;
+  return [...withoutRevocations, banner.row];
 }
 
 interface CachedTurn {

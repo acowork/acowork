@@ -7,6 +7,7 @@
 import { create } from "zustand";
 import * as pmApi from "../../lib/pm-api";
 import { log } from "../../lib/logger";
+import { withProjectIcon } from "../../lib/pm-icon-settings";
 import type {
   CreateWorkflowInput,
   PmMemberKind,
@@ -17,8 +18,16 @@ import type {
 export interface WorkflowCreateDraft {
   title: string;
   description?: string;
+  /** 自定义图标：上传端点按工作流寻址，只能在工作流存在之后落盘。 */
+  iconFile?: File | null;
   members?: Array<{ instance_id: string; kind: PmMemberKind }>;
   ownerId?: string | null;
+}
+
+/** 创建结果：本体必然成功，附加步骤逐项报告哪些没落地。 */
+export interface WorkflowCreateOutcome {
+  workflow: PmWorkflow;
+  warnings: Array<"icon" | "member" | "owner">;
 }
 
 interface PmWorkflowState {
@@ -30,15 +39,21 @@ interface PmWorkflowState {
   updatedAt: number | null;
   counts: Record<string, { total: number; submitted: number }>;
   creating: boolean;
-  /** Segment tab inside ProjectsView: projects | workflows */
-  segment: "projects" | "workflows";
+  /**
+   * 右侧面板看谁：`projects` = 项目看板，`workflows` = 工作流画布。
+   *
+   * 以前叫 `segment`（"分段 tab"）—— 左侧是「项目 | 工作流」二选一的
+   * 分段控件。现在左侧两组同屏（两条 banner），这条状态只剩一件事：
+   * **右 pane 跟谁**。点哪一组的行就切到哪一组。
+   */
+  activePane: "projects" | "workflows";
 
-  setSegment: (segment: "projects" | "workflows") => void;
+  setActivePane: (pane: "projects" | "workflows") => void;
   openCreate: () => void;
   closeCreate: () => void;
   loadWorkflows: (opts?: { silent?: boolean }) => Promise<void>;
   selectWorkflow: (wid: string | null) => void;
-  createWorkflow: (draft: WorkflowCreateDraft) => Promise<PmWorkflow | null>;
+  createWorkflow: (draft: WorkflowCreateDraft) => Promise<WorkflowCreateOutcome | null>;
   updateWorkflowMeta: (wid: string, patch: UpdateWorkflowInput) => Promise<boolean>;
   addMember: (wid: string, instanceId: string, kind?: PmMemberKind) => Promise<boolean>;
   removeMember: (wid: string, instanceId: string) => Promise<boolean>;
@@ -59,9 +74,9 @@ export const usePmWorkflowStore = create<PmWorkflowState>((set, get) => ({
   updatedAt: null,
   counts: {},
   creating: false,
-  segment: "projects",
+  activePane: "projects",
 
-  setSegment: (segment) => set({ segment }),
+  setActivePane: (pane) => set({ activePane: pane }),
   openCreate: () => set({ creating: true }),
   closeCreate: () => set({ creating: false }),
 
@@ -120,15 +135,42 @@ export const usePmWorkflowStore = create<PmWorkflowState>((set, get) => ({
       workflows: [...s.workflows, workflow],
       selected: workflow,
       updatedAt: Date.now(),
-      creating: false,
+      // `creating` is NOT cleared here: the create dialog is still running
+      // the icon upload / member invites, and it closes itself (via
+      // `closeCreate`) once it is done. Same contract as `projectStore` —
+      // the store owns the list, the dialog owns the box.
     }));
     void get().refreshCounts();
+
+    // 图标：上传端点按工作流寻址，工作流落地后才能落盘；PATCH 对
+    // metadata 是整体替换，所以必须带上旧字段（`withProjectIcon`）。
+    const warnings: WorkflowCreateOutcome["warnings"] = [];
+    const warn = (w: WorkflowCreateOutcome["warnings"][number]) => {
+      if (!warnings.includes(w)) warnings.push(w);
+    };
+
+    if (draft.iconFile) {
+      try {
+        const asset = await pmApi.uploadWorkflowIcon(workflow.id, draft.iconFile);
+        const ok = await get().updateWorkflowMeta(workflow.id, {
+          metadata: withProjectIcon(workflow.metadata, {
+            kind: "custom",
+            path: asset.relative_path,
+          }),
+        });
+        if (!ok) warn("icon");
+      } catch (e) {
+        log.warn("[pm:workflow] createWorkflow: icon upload failed:", e);
+        warn("icon");
+      }
+    }
 
     for (const m of draft.members ?? []) {
       try {
         await get().addMember(workflow.id, m.instance_id, m.kind);
       } catch (e) {
         log.warn("[pm:workflow] createWorkflow: addMember failed:", e);
+        warn("member");
       }
     }
     const ownerId = draft.ownerId;
@@ -141,9 +183,11 @@ export const usePmWorkflowStore = create<PmWorkflowState>((set, get) => ({
         await get().transferOwner(workflow.id, ownerId);
       } catch (e) {
         log.warn("[pm:workflow] createWorkflow: transferOwner failed:", e);
+        warn("owner");
       }
     }
-    return get().workflows.find((w) => w.id === workflow.id) ?? workflow;
+    const created = get().workflows.find((w) => w.id === workflow.id) ?? workflow;
+    return { workflow: created, warnings };
   },
 
   updateWorkflowMeta: async (wid, patch) => {

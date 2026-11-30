@@ -5,6 +5,8 @@
  * 宽度与 chat 右面板共享（AppLayout 的 rightWidth）。内容按功能分区
  * 卡片（`ListBox` + `ExpandableRow`，与 chat 右侧面板同一卡片语法），
  * 滚动条统一 `OverlayScrollbar`。全局设置仍走 SettingsPage nav 视图：
+ * - 信息：选中项（文档库 / 目录 / 文件）的名称、图标、描述与事实行，
+ *   名称可改（`DocInfoCard`）
  * - 权限：左侧树选中节点（目录/文档）的访问权限编辑（设计 §9，仅
  *   选中节点且已登录时挂载，ADR-114）
  * - 回收站：打开现有居中 `TrashDialog`
@@ -16,11 +18,12 @@ import { Trash2 } from "lucide-react";
 import { useTranslation } from "../../i18n/useTranslation";
 import { cn } from "../../lib/utils";
 import { CAPSULE_PANE_CN } from "../../components/common/capsule";
-import { ExpandableRow, ListBox } from "../../components/common/list";
 import { OverlayScrollbar } from "../../components/common/OverlayScrollbar";
 import { useDocHealthStore } from "../../stores/doc/healthStore";
 import { useDocTreeStore } from "../../stores/doc/treeStore";
+import { DocInfoCard } from "./DocInfoCard";
 import { DocPermissionsCard } from "./DocPermissionsCard";
+import { SettingsCard } from "./SettingsCard";
 import { TrashDialog } from "./TrashDialog";
 
 interface DocSettingsPanelProps {
@@ -75,6 +78,10 @@ export function DocSettingsPanel({ width, onResizeStart, onClose, overlay = fals
 
         <OverlayScrollbar fill="flex" className="p-3">
           <div className="space-y-2">
+            {/* 信息卡片 — 选中项是谁、能不能改，永远排第一张：
+                权限讲的是「谁能看」，使用者先要知道「这是什么」。 */}
+            <DocInfoCard />
+
             {/* 权限卡片 — 作用对象 = 树中选中的目录/文档（设计 §9）。
                 local 模式无账号体系，不展示（服务端也恒放行）。 */}
             {selectedNode && (
@@ -117,32 +124,6 @@ export function DocSettingsPanel({ width, onResizeStart, onClose, overlay = fals
 
       <TrashDialog open={trashOpen} onClose={() => setTrashOpen(false)} disabled={healthy === false} />
     </div>
-  );
-}
-
-/** 统一卡片外壳：ListBox + 默认展开的 ExpandableRow。 */
-function SettingsCard({
-  title,
-  bodyClassName,
-  children,
-}: {
-  title: string;
-  bodyClassName: string;
-  children: React.ReactNode;
-}) {
-  const [open, setOpen] = useState(true);
-  return (
-    <ListBox dividers={false}>
-      <ExpandableRow
-        open={open}
-        onToggle={() => setOpen((v) => !v)}
-        title={title}
-        ariaLabel={title}
-        bodyClassName={bodyClassName}
-      >
-        {children}
-      </ExpandableRow>
-    </ListBox>
   );
 }
 

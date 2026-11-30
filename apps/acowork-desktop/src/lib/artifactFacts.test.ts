@@ -92,6 +92,26 @@ describe("turnArtifactFacts", () => {
   });
 
   it("is empty for a turn that produced nothing", () => {
-    expect(turnArtifactFacts([stub(undefined), raw({})])).toEqual({ files: [], docs: [] });
+    expect(turnArtifactFacts([stub(undefined), raw({})])).toEqual({
+      files: [],
+      docs: [],
+      revoked: [],
+    });
+  });
+
+  it("reads an artifact_revocations system row", () => {
+    const row: ChatMessage = {
+      id: "rev",
+      type: "system",
+      content: "",
+      timestamp: 1,
+      metadata: {
+        type: "artifact_revocations",
+        revoked: [{ workspace_id: "ws", rel_path: "gone.md" }],
+      },
+    };
+    const facts = rowArtifactFacts(row);
+    expect(facts?.revoked).toEqual([{ workspaceId: "ws", relPath: "gone.md" }]);
+    expect(facts?.files).toHaveLength(0);
   });
 });

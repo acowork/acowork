@@ -5,11 +5,14 @@
  * commands/chat_mqtt.rs from MQTT
  * `acowork/agents/{id}/workspaces/{wid}/fs-changed`) into:
  *
- * 1. fileTreeStore — per-parent-path incremental tree fetch
- *    (only directories already present in the cache are re-fetched, so
- *    expanded state is preserved and no unused dirs are pulled; bursts
- *    of events for the same parent are coalesced into one refresh per
- *    `FS_REFRESH_DEBOUNCE_MS` window — see ADR-058 follow-up).
+ * 1. fileTreeStore — per-parent-path incremental tree fetch, for
+ *    *structural* changes only (`created` / `deleted`; a `modified` cannot
+ *    alter a directory listing and is ignored here — the editor conflict
+ *    handler below still consumes it). Only directories already present in
+ *    the cache are re-fetched, so expanded state is preserved and no unused
+ *    dirs are pulled; bursts of events for the same parent are coalesced into
+ *    one revalidation per `FS_REFRESH_DEBOUNCE_MS` window, which updates the
+ *    cache without clearing the visible rows (ADR-058 follow-up).
  * 2. fileEditorStore — external-modification conflict UX:
  *    - clean file modified on disk  → silent `refreshFile` (VSCode-style)
  *    - dirty file modified on disk  → re-check disk `modified`+`size`
@@ -374,17 +377,28 @@ function maybeAutoOpenVisualCanvas(ev: WorkspaceFsChangeEvent): void {
 /**
  * Per-parent-path incremental refresh (ADR-058 §3.3).
  *
- * Only the parent directory of each changed path is re-fetched, and
- * only when that parent already exists in `treeCache` — a directory
- * the user never expanded is invisible, so fetching it would waste a
- * round-trip; the (cheap) cache lookup acts as the "is this visible?"
- * filter. Top-level changes resolve to parent "" which refreshes the
- * root. Expanded state is preserved because no other nodes are touched.
+ * Two filters, both about "would the user see anything change?":
+ *
+ * 1. **Kind** — only a create / delete (/ unspecified) can alter a directory
+ *    *listing*. A `modified` is a content or metadata write: the tree renders
+ *    name + type only, so it is invisible there and must trigger no request at
+ *    all. (A rename never arrives as its own kind — the Runtime's PollWatcher
+ *    has no inode pairing, so it degrades to `deleted(old)` +
+ *    `created(new)`, both of which are kept.)
+ * 2. **Visibility** — only the parent directory of each changed path is
+ *    re-fetched, and only when that parent already exists in `treeCache`. A
+ *    directory the user never expanded is not watched by the Runtime at all
+ *    (see `workspaceFsWatch.deriveWatchGroups`), so fetching it would be a
+ *    wasted round-trip; the (cheap) cache lookup is the "is this visible?"
+ *    filter. Top-level changes resolve to parent "" which refreshes the root.
+ *
+ * Expanded state is preserved because no other nodes are touched.
  */
 function refreshTreesForChanges(ev: WorkspaceFsChangeEvent): void {
     const treeStore = useFileTreeStore.getState();
     const parents = new Set<string>();
     for (const change of ev.changes) {
+        if (change.kind === "modified") continue;
         const idx = change.path.lastIndexOf("/");
         parents.add(idx >= 0 ? change.path.substring(0, idx) : "");
     }
@@ -394,13 +408,12 @@ function refreshTreesForChanges(ev: WorkspaceFsChangeEvent): void {
         const key = treeKey(ev.instance_id, ev.workspace_id, parent);
         // Skip parents we have never loaded — nothing visible to update.
         if (!isReadyNode(treeStore.getNode(key))) continue;
-        // Force a fresh fetch — the fs-watcher just told us the
-        // directory's contents changed (create / rename / delete on
-        // disk), so the cached entries are stale by definition. Plain
-        // `fetch()` would short-circuit on a hit inside the SWR fresh
-        // window and the new entry would be invisible until the next
-        // background revalidation. `refresh()` drops the entry first,
-        // guaranteeing an authoritative pull. The same per-key dedup
+        // Force a fresh pull — the fs-watcher just told us the directory's
+        // contents changed (create / delete on disk), so the cached entries
+        // are stale by definition; plain `fetch()` would short-circuit inside
+        // the SWR fresh window. `refresh()` bypasses the TTL windows WITHOUT
+        // dropping the entry, so the existing rows stay on screen until the
+        // new listing arrives and is patched in place. The same per-key dedup
         // (via inflight promise sharing) still applies.
         //
         // Debounced per parent: a burst of fs-changed events (bulk

@@ -890,6 +890,30 @@ stub 的 `id` = run 首行 id，前端 explore 块的缓存键（`block-${items[
 吸附对单个超长 run 是自限的：整个窗口落进同一个 run 时，该页就是这一条记录
 （线上只有一条 stub，很小）。
 
+**每一行都带"它属于哪个块"：`block_id` 与 `block_open`（服务端是唯一作者）。**
+`block_id` 是这条行所属**记录**的首行 id：一条 explore run 里的 `thought` /
+`tool_call` / `tool_result` 全都报该 run 首行 id（也就是同一 run 的 stub 的 `id`），
+其余行报自己的 id。`block_open` 恒存在（缺省只意味着"旧 Runtime"），只有在**该记录
+后面还没有收尾行**（run 仍在增长）时才为 `true`：窗口里只要出现过收尾行，该记录就是
+已完结的，`false`。页面窗口若不触及日志末尾，所有行一律 `false` —— 关掉这条 run 的气泡
+可能就在窗口边界之外，而"已经跑完却一直显示正在探索"正是这个猜测造成的。
+两个字段都由 `core/acowork-runtime/src/conversation.rs::RecordTracker` 产出：
+它就是把 `transcript_row` 那套三分法按日志顺序跑一遍，服务端投影和 MQTT
+`record_complete` 共用同一份判定（live 行因此在事件里带同样的 `block_id`）。
+
+**唯一的例外是 stub 行自己：它两个字段都不带。** 一个 stub 的 `id` 就是它那条 run 的
+`block_id`（折叠时用的正是 run 首行 id），而折叠只发生在已经被收尾行关掉的 run 上，
+`block_open` 恒为 `false` —— 两者都是这行形状本身的性质，不是日志尾部的事实。所以
+懒加载热路径（一 run 一条 stub）与加块身份之前逐字节相同，客户端按
+`block_id ?? id` 与"stub 即已完结"读取，不损失任何信息。
+
+存在的理由：同一条 run 会分两路到达前端（页面的 stub / raw 行，以及 live 的
+`record_complete`），此前只有页面这一路谈"run"，另一路什么都不知道，客户端只能
+靠数组位置、坐标推算和本地时钟去重建块结构 —— 一旦顺序或基准偏一点，stub 只覆盖
+了 run 的一半，剩下的行贴在旁边渲染成第二块，而前一块因为"后面还是 explore 块"
+被判定成"正在探索…"（即"连续两个 explore 块、执行中在上"那个报告）。现在块结构
+只有一份数据：客户端按 `block_id` 归块、按 `block_open` 判定是否还在跑，不再推算。
+
 **例外：页面尾部的 run 不折叠。** 当窗口触及日志末尾（`offset + limit >= total`）时，
 该页最后一段 run 原样返回。两个原因都是正确性而非观感：
 

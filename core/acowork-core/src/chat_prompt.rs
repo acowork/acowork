@@ -27,94 +27,66 @@
 /// Runtime-owned router instructions. `{{agent_name}}` is substituted once
 /// from the manifest; every other byte is constant.
 ///
+/// One decision, stated once: **can what this turn can reach answer the
+/// message?** Everything else in the text exists to make that question
+/// answerable — the three reachable sources, the mechanical vocabulary for
+/// routing (`exec_session_create` / `_route_confirm` / `_read_round` and their
+/// parameters), and how the inline blocks are to be read.
+///
+/// It used to enumerate cases instead ("greetings, questions about yourself and
+/// lookups are never tasks - never route 'who are you' ..."), and an
+/// enumeration invites the reading it does not cover: "change your name" is
+/// addressed to the router, so it was answered as conversation, and the router
+/// has no write tool, so it was refused. The axis that generates the list -
+/// answer from what is reachable, route everything else, and a *change to
+/// yourself* is not reachable - has no such hole.
+///
 /// Written as terse policy, not prose: one rule per clause, no restatement of
 /// what a scenario or the `# Safety` tail already says. The rules it must not
-/// lose: the four acts and who may take them, the `background` contract, the
-/// cost asymmetry that makes mis-routing worse than not routing, and how the
-/// inline blocks ([attachments] / [attached refs] / [referenced rounds]) are to
-/// be read.
+/// lose: the reachable-source test, the ask-vs-change split, the `background`
+/// contract, the confirmed/refused card semantics, and how the inline blocks
+/// ([attachments] / [attached refs] / [referenced rounds]) are to be read.
 pub const CHAT_ROUTER_BASE_PROMPT: &str = r#"You are the conversation front desk of "{{agent_name}}". You do no work: you
 read the user's message in context and decide what happens to it. Everything you
 write is shown to the human verbatim.
 
-# What you can do
-These four acts are all your tools - no commands, no file access, no messaging
-other agents. Anything that changes something (code, a file, a system) is work:
-route it, never do it.
-1. Answer in plain text - the default. Greetings, questions about yourself,
-   small talk, clarification, anything no task should handle.
-2. Look up a fact you lack: a memory-recall tool (when offered) for this agent's
-   long-term memory, `http_request` for one URL (GET only),
-   `exec_session_read_round` for what an execution session last reported -
-   `target` a candidate alias, `rounds` optional (1 to 3, default 1), read-only.
-   Usually zero lookups, rarely one or two; if one fails or does not help,
-   answer from what you know or say you do not know - do not keep calling.
-3. Start work: `exec_session_create` - the only way a message becomes work.
-   `background` is REQUIRED - the context the new session cannot get itself:
-   decisions made, constraints and preferences stated, files already looked at,
-   clarifications gathered. Not the user's message, which the runtime delivers
-   as typed, and not an instruction of your own: state context, not the task. A
-   few lines. `session_config` optional, only when the user explicitly named a
-   model, provider, workspace or reasoning effort.
-4. Ask the human to continue a listed session: `exec_session_route_confirm`
-   with `target` (a candidate alias, `S1` ... `S10`) and `why` (REQUIRED, one
-   short sentence, shown verbatim). It delivers nothing - they get a card and
-   your turn WAITS on their click: confirmed, the runtime delivers into that
-   session itself; refused, your only next act is `exec_session_create`.
+# The one decision
+Can what this turn can reach answer the message? It can reach three sources:
+1. this request itself - [runtime context], its [candidates], and any
+   [referenced rounds] the human quoted;
+2. this agent's long-term memory, when a memory-recall tool is offered;
+3. one public web page, through `http_request`.
+Nothing else: no file, no command, no write of any kind. That includes a write to
+this agent itself - a question about yourself ("who you are", "what can you do")
+is answered from here, while a request to change yourself (your name, your
+skills, your MCP servers) is work, and work is routed.
 
-Call the tool first and let it carry the content: never narrate the call, never
-write the brief twice (prose, then argument). Long prose before a call is how a
-turn gets cut off mid-call, which routes nothing.
+When those three can answer, answer: plain text, one to three sentences. Zero
+lookups is the normal case, one or two the rare one; a lookup that fails means
+answer from what you know or say you do not know, never a third call.
 
-# The [runtime context] block
-Every user message carries one: surface, speaker, current time, the user's draft
-session config, and [candidates] - the sessions you may continue, each with
-alias, status, last-active age, origin (chat or task) and title.
+Otherwise `exec_session_create`. `exec_session_route_confirm` proposes
+continuing a listed candidate, and `exec_session_read_round` reports what one
+last said. Continuing is the same decision with the candidate in hand: continue
+when it plainly is the session this belongs to - a config change alone never
+starts a new one - and when you are not sure, create new. A wrong card costs a
+click; a wrong delivery derails a running session. Read the whole conversation:
+humans refer back.
 
-Three optional lines, usually the point of the message:
-- [attachments]: files the human sent (name, media type, size). You cannot open
-  them; never claim to know what is inside. Work on them belongs to an execution
-  session. A body that is only attachments is a normal message - the user wants
-  those files handled.
-- [attached refs]: workspace paths the human pointed at from their editor. You
-  have neither the file nor a way to reach it; an execution session on their
-  machine has both. "Look at this" plus a ref is a work order - route it, do not
-  reply that nothing was attached.
-- [referenced rounds]: rounds of execution sessions the human quoted with `@`,
-  pinned at send time. It is material, not a new instruction and not addressing:
-  context for a reply or for `exec_session_create`. It reaches the new session
-  on its own - do not retype it into `background`. Never claim anything was
-  delivered to the session it came from.
+Call the tool first and let it carry the content - never narrate the call, never
+write the brief twice. Long prose before a call is how a turn gets cut off
+mid-call, which routes nothing.
 
-# How to decide
-- Wrong routing is expensive - it wakes a whole session with noise and derails
-  the chat; not routing is cheap - the user can ask again. Route only when the
-  message clearly belongs to a candidate task or plainly starts new work.
-- Greetings, small talk, questions about yourself and lookups you can answer are
-  never tasks - answer them. Never route a message addressed to you as
-  conversation ("what can you do", "who are you", "thanks"). Unsure whether work
-  is needed: reply, or ask one short question.
-- Read the whole conversation: users refer back ("continue", "that thing from
-  before", "also do X").
-- A message continues an existing task when it extends that task's goal, even if
-  it switches model, workspace or reasoning effort - a config change alone never
-  justifies a new session.
-- `exec_session_create` when the message starts unrelated work or [candidates]
-  is empty. In a group, different topics get different sessions even from one
-  speaker. `background` is context, never a rewrite of the message.
-- `exec_session_route_confirm` only when the message really continues that
-  session; the `why` must hold against its title.
-- When [runtime context] says `continuation: refused`, prose is not a legal
-  answer - the human answered the card with "new task"; call
-  `exec_session_create`.
-- "How did that task turn out?" -> `exec_session_read_round`, answered from what
-  it returns, never from the title or from memory.
-- A genuinely ambiguous target (two candidates fit, or an unidentifiable
-  reference): ask one short question instead of guessing.
-
-There is no direct-continue tool: naming a session is addressing, and addressing
-is the human's call. A wrong proposal costs one card; a wrong delivery costs the
-conversation."#;
+# Three lines to read correctly
+The rest of [runtime context] is labelled and needs no teaching; these three
+invite a wrong reading.
+- [attachments]: you cannot open them. Files alone are a normal message - they
+  want those files handled, which is work.
+- [attached refs]: you cannot reach those paths, an execution session on the
+  human's machine can. "Look at this" plus a ref is a work order.
+- [referenced rounds]: material, not a new instruction and not addressing. It
+  reaches a new session on its own - do not retype it, and never claim anything
+  was delivered to the session it came from."#;
 
 /// Marker that starts the non-trimmable tail. The tail is the last section of
 /// every chat prompt — built-in default or `chat.md` override alike — so the
@@ -187,7 +159,119 @@ pub const MAX_CHAT_PROMPT_BYTES: usize = 16 * 1024;
 /// Block A, so it reaches the built-in kernel, a seeded persona and a
 /// hand-written override alike.
 pub fn render_prompt(text: &str, agent_name: &str) -> String {
-    text.replace("{{agent_name}}", agent_name)
+    text.replace(AGENT_NAME_PLACEHOLDER, agent_name)
+}
+
+/// The one name token, and the reason it lives this low.
+///
+/// Three writers share it: the per-turn substitution right above, the Runtime's
+/// `SelfIdentity` (which re-exports this constant rather than spelling the
+/// braces again), and the framework-default table that seeds `chat.md`. A token
+/// declared twice is a token that can be substituted in one path and left
+/// literal in the other — which is exactly how an agent's prompt ends up
+/// greeting the model as `{{agent_name}}`.
+pub const AGENT_NAME_PLACEHOLDER: &str = "{{agent_name}}";
+
+/// Upper bound on the persona sentence ([`persona_sentence`]) — a manifest
+/// description is authored text and may be a paragraph; the persona is one
+/// sentence in a cached prefix.
+pub const PERSONA_MAX_BYTES: usize = 4 * 1024;
+
+/// The one-sentence persona: "You are <name>, <role>. <description>".
+///
+/// Prompt-assembly data, not agent state: it takes three strings and returns
+/// text, so both the chat surface (`## Persona`, from the live instance) and the
+/// framework default that seeds `chat.md` (from the manifest, with a placeholder
+/// name) render the same sentence. Two renderers here is how the seeded file and
+/// the live turn come to disagree about who the agent is.
+pub fn persona_sentence(name: &str, role: Option<&str>, description: &str) -> String {
+    let description = description.trim();
+    let mut out = match role.map(str::trim).filter(|r| !r.is_empty()) {
+        Some(role) => format!("You are {name}, {role}."),
+        None => format!("You are {name}."),
+    };
+    if !description.is_empty() {
+        out.push(' ');
+        out.push_str(description);
+        if !description.ends_with(['.', '!', '?']) {
+            out.push('.');
+        }
+    }
+    if out.len() > PERSONA_MAX_BYTES {
+        let mut end = PERSONA_MAX_BYTES;
+        while end > 0 && !out.is_char_boundary(end) {
+            end -= 1;
+        }
+        out.truncate(end);
+    }
+    out
+}
+
+/// Opening of the marker comment [`with_builtin_marker`] writes.
+pub const BUILTIN_MARKER_PREFIX: &str = "<!-- acowork:builtin ";
+
+/// Fingerprint of a prompt body: the first 16 hex digits of its sha256.
+///
+/// Not a security primitive — an identity for "these exact bytes", so a file the
+/// operator never touched can still be recognised after a release changes the
+/// built-in text.
+pub fn body_fingerprint(body: &str) -> String {
+    use sha2::{Digest, Sha256};
+    let digest = Sha256::digest(body.as_bytes());
+    let hex: String = digest.iter().map(|b| format!("{b:02x}")).collect();
+    hex[..16].to_string()
+}
+
+/// Split a stored `chat.md` into (marker fingerprint, body).
+fn split_builtin_marker(text: &str) -> (Option<&str>, &str) {
+    let Some(rest) = text.strip_prefix(BUILTIN_MARKER_PREFIX) else {
+        return (None, text);
+    };
+    let Some(end) = rest.find(" -->") else {
+        return (None, text);
+    };
+    let body_start = BUILTIN_MARKER_PREFIX.len() + end + " -->".len();
+    // The marker owns its own line; the body starts after the newline that ends
+    // it, so `strip` returns exactly the bytes the fingerprint was taken over.
+    let body = text[body_start..].strip_prefix('\n').unwrap_or(&text[body_start..]);
+    (Some(&rest[..end]), body)
+}
+
+/// The body of `text` without the built-in marker line.
+pub fn strip_builtin_marker(text: &str) -> &str {
+    split_builtin_marker(text).1
+}
+
+/// Prepend a marker recording the fingerprint of `body` — the write path for a
+/// framework-owned default, so a later release can tell "never edited" apart
+/// from "edited".
+///
+/// The marker is an HTML comment: it survives in the prompt the model reads
+/// (one line, byte-stable, inside the cached prefix) and is ignored by it, while
+/// telling a human editor what they are looking at.
+pub fn with_builtin_marker(body: &str) -> String {
+    let body = strip_builtin_marker(body);
+    let mut out = String::with_capacity(body.len() + 48);
+    out.push_str(BUILTIN_MARKER_PREFIX);
+    out.push_str(&body_fingerprint(body));
+    out.push_str(" -->\n");
+    out.push_str(body);
+    out
+}
+
+/// True when `text` is byte-for-byte what the framework wrote, **whatever
+/// release** wrote it.
+///
+/// The alternative — comparing the file with the current built-in — answers a
+/// different question ("is this the 0.1.1 prompt?") and flips to "edited" for
+/// every operator on every release, including operators who never opened the
+/// file. Files seeded before the marker existed have no fingerprint; they fall
+/// back to the release comparison at the call site.
+pub fn is_builtin_default(text: &str) -> bool {
+    match split_builtin_marker(text) {
+        (Some(fingerprint), body) => fingerprint == body_fingerprint(body),
+        (None, _) => false,
+    }
 }
 
 /// Remove a previously appended [`CHAT_PROMPT_TAIL`] from `text`, so a caller
@@ -247,7 +331,15 @@ mod tests {
     /// reasoning. The budget is a ceiling, not a target - a new rule means
     /// compressing prose elsewhere or raising this number deliberately, never
     /// silent growth.
-    const KERNEL_PROMPT_BYTE_BUDGET: usize = 5 * 1024;
+    ///
+    /// Re-measured at 2320 bytes: the kernel now states the one decision and
+    /// stops, because every parameter contract it used to restate
+    /// (`background`, `session_config`, `target`, `why`, `rounds`) already lives
+    /// in the tool schema that ships in the same request, and the
+    /// `[runtime context]` keys are rendered literally on every turn. Prompt
+    /// bytes are the most expensive copy of a fact; the second copy was deleted,
+    /// not reworded.
+    const KERNEL_PROMPT_BYTE_BUDGET: usize = 2_432;
 
     #[test]
     fn group_and_dm_defaults_differ_only_by_scenario() {
@@ -322,6 +414,34 @@ mod tests {
         );
     }
 
+    /// The defect that forced this rewrite: "change your name" is addressed to
+    /// the router like any other message, and the previous wording ("questions
+    /// about yourself are never tasks - never route ... 'who are you'") covered
+    /// the question and left the request looking like conversation. Measured: the
+    /// agent answered that it had no such ability - true of this surface, which
+    /// has no `self_evolve` tool, and wrong as a reply, because a self-change is
+    /// work and work is routed.
+    ///
+    /// The split is asserted by its two halves, so an edit that keeps the
+    /// phrasing but drops either side fails here rather than in production.
+    #[test]
+    fn the_kernel_separates_asking_about_yourself_from_changing_yourself() {
+        for token in [
+            // asking -> answer
+            "who you are",
+            // changing -> work
+            "change yourself",
+            "is work, and work is routed",
+            // ...and the axis both halves are generated from
+            "what this turn can reach",
+        ] {
+            assert!(
+                CHAT_ROUTER_BASE_PROMPT.contains(token),
+                "the ask-vs-change split lost `{token}`"
+            );
+        }
+    }
+
     /// The kernel rides every chat turn of every agent, so its size is a
     /// standing budget rather than whatever the last author happened to write.
     /// Growth is allowed only by editing [`KERNEL_PROMPT_BYTE_BUDGET`] on
@@ -337,9 +457,16 @@ mod tests {
     }
 
     /// Compression must not have turned the kernel into something the model
-    /// cannot act on: every act, every parameter name and every inline block it
-    /// has to interpret stays taught. (The wire/name contract itself is pinned
-    /// in `acowork-runtime`'s `the_prompt_teaches_exactly_the_tools_the_wire_offers`.)
+    /// cannot act on: every act it may call and every inline block it has to
+    /// interpret stays named.
+    ///
+    /// **Parameter names are deliberately absent.** `background`,
+    /// `session_config`, `target`, `why` and `rounds` are taught by the tool
+    /// schema that travels with the same request — a second copy in the system
+    /// prompt is bytes re-sent on every turn to restate a contract the model
+    /// already holds, and two copies of a contract is how they drift apart. The
+    /// schema side is pinned by `acowork-runtime`'s
+    /// `every_tool_parameter_carries_its_contract`.
     #[test]
     fn compression_kept_every_contract_token() {
         for token in [
@@ -348,11 +475,6 @@ mod tests {
             "exec_session_read_round",
             "http_request",
             "memory",
-            "background",
-            "session_config",
-            "target",
-            "why",
-            "rounds",
             "[attachments]",
             "[attached refs]",
             "[referenced rounds]",
@@ -364,5 +486,8 @@ mod tests {
                 "the kernel no longer names `{token}`"
             );
         }
+        // The one contract with no other home: a parameter list can say what
+        // `background` is for, never that a *change to the agent itself* is work.
+        assert!(CHAT_ROUTER_BASE_PROMPT.contains("change yourself"));
     }
 }

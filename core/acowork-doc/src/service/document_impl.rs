@@ -99,6 +99,13 @@ impl DocumentService for LibraryDocumentService {
         // An imported file has no Markdown body — its bytes are served by
         // `GET /docs/{id}/file` (the editor renders a preview instead of a
         // text buffer). Reading them as UTF-8 would just fail.
+        // The file's size is part of the metadata, not of the body: an
+        // imported PDF has no body to read but does have a size, and the UI's
+        // info card shows it for both kinds.
+        let file_size_bytes = fs::metadata(&file_path)
+            .await
+            .ok()
+            .map(|m| m.len());
         let content = if entry.is_file() {
             String::new()
         } else {
@@ -114,7 +121,10 @@ impl DocumentService for LibraryDocumentService {
             format!("{}/{}", parent_dir_id, entry.file_name())
         };
         Ok(DocRead {
-            meta: entry,
+            meta: DocMeta {
+                file_size_bytes,
+                ..entry
+            },
             content,
             path,
         })
@@ -323,7 +333,21 @@ impl DocumentService for LibraryDocumentService {
     async fn list(&self, dir_id: &str) -> Result<Vec<DocMeta>> {
         validate_dir_id(dir_id)?;
         let idx = self.store.load(dir_id).await?;
-        Ok(idx.files.into_iter().filter(|f| !f.deleted).collect())
+        let dir_path = self.store.dir_path(dir_id)?;
+        // Fill in each entry's on-disk size while we have the directory path:
+        // one `stat` per file, no body read. A stat failure leaves the size
+        // unknown (`None`) instead of failing the listing — the index and the
+        // filesystem can disagree, and a directory listing is not the place to
+        // refuse service over it.
+        let mut files: Vec<DocMeta> = Vec::with_capacity(idx.files.len());
+        for mut f in idx.files.into_iter().filter(|f| !f.deleted) {
+            f.file_size_bytes = fs::metadata(dir_path.join(f.file_name()))
+                .await
+                .ok()
+                .map(|m| m.len());
+            files.push(f);
+        }
+        Ok(files)
     }
 
     async fn rename(
@@ -591,6 +615,47 @@ mod tests {
         let read = docs.read(&meta.doc_id).await.unwrap();
         assert_eq!(read.meta.name, "hello");
         assert_eq!(read.content, "# hi");
+    }
+
+    /// The size is a read-time projection: the listing reports what is on
+    /// disk, and the library index keeps `None` so a stale number can never
+    /// be served after an out-of-band edit.
+    #[tokio::test]
+    async fn list_projects_the_on_disk_size_without_persisting_it() {
+        let (_tmp, docs, _dirs) = setup().await;
+        let meta = docs
+            .create(CreateDocumentInput {
+                parent_dir_id: crate::types::ROOT_DIR_ID.into(),
+                title: "sized".into(),
+                content: "# five".into(), // 6 bytes
+                import: None,
+                creator: None,
+            })
+            .await
+            .unwrap();
+
+        let listed = docs.list(crate::types::ROOT_DIR_ID).await.unwrap();
+        let hit = listed.iter().find(|f| f.doc_id == meta.doc_id).unwrap();
+        assert_eq!(hit.file_size_bytes, Some(6), "size comes from the file");
+
+        let read = docs.read(&meta.doc_id).await.unwrap();
+        assert_eq!(read.meta.file_size_bytes, Some(6), "read reports it too");
+
+        // The index on disk must not carry the projection.
+        let store = docs.store.clone();
+        let idx = store.load(crate::types::ROOT_DIR_ID).await.unwrap();
+        assert_eq!(idx.files[0].file_size_bytes, None, "index stays clean");
+        let raw = tokio::fs::read_to_string(
+            store
+                .index_path(crate::types::ROOT_DIR_ID)
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+        assert!(
+            !raw.contains("file_size_bytes"),
+            "a projected size must not reach library.json: {raw}"
+        );
     }
 
     #[tokio::test]

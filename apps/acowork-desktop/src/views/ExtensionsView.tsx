@@ -197,6 +197,8 @@ export function ExtensionsView() {
     const [busy, setBusy] = useState(false);
     const requestOpenHostedApp = useLayoutStore((s) => s.requestOpenHostedApp);
     const bumpHostedAppsEpoch = useLayoutStore((s) => s.bumpHostedAppsEpoch);
+    const dockedAppIds = useLayoutStore((s) => s.dockedAppIds);
+    const setAppDocked = useLayoutStore((s) => s.setAppDocked);
     const [actionError, setActionError] = useState<string | null>(null);
     const [versions, setVersions] = useState<AppVersionInfo[]>([]);
     const [currentVersion, setCurrentVersion] = useState<string | null>(null);
@@ -873,6 +875,32 @@ export function ExtensionsView() {
                                         >
                                             {t("extensions.open")}
                                         </button>
+                                        {/* Dock is a rail preference, so it stays
+                                            available while the app is disabled —
+                                            only apps that can own a slot at all
+                                            (non-builtin webview) get the toggle. */}
+                                        {!selected.installed.builtin &&
+                                        selected.installed.ui_mode === "webview" ? (
+                                            <button
+                                                type="button"
+                                                aria-pressed={dockedAppIds.includes(
+                                                    selected.installed.id,
+                                                )}
+                                                onClick={() =>
+                                                    setAppDocked(
+                                                        selected.installed!.id,
+                                                        !dockedAppIds.includes(
+                                                            selected.installed!.id,
+                                                        ),
+                                                    )
+                                                }
+                                                className="rounded-md border border-border-divider px-3 py-1.5 text-xs text-text-secondary"
+                                            >
+                                                {dockedAppIds.includes(selected.installed.id)
+                                                    ? t("extensions.undock")
+                                                    : t("extensions.dock")}
+                                            </button>
+                                        ) : null}
                                         {!selected.installed.builtin && !confirmUninstall && (
                                             <button
                                                 type="button"

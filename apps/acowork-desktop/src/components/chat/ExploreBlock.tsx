@@ -20,9 +20,16 @@ interface ExploreBlockProps {
   onCancelTool?: (toolCallId: string) => void;
   /** ADR-045: Per-tool progress heartbeat state, keyed by tool_call_id. */
   toolProgress?: Record<string, { elapsedMs: number; timeoutMs: number }>;
-  /** True when an assistant reply message follows this explore block in display order.
-   *  This is the ONLY condition that triggers auto-collapse. */
-  hasFollowUpReply?: boolean;
+  /** True when this run is SETTLED — the Runtime has seen the row that closes
+   *  it (`MessageBlock.open` is false). Drives the chip's label: a settled run
+   *  reads "已探索", a still-growing one reads "正在探索…".
+   *
+   *  The name says settled, not "a reply follows me", because those are
+   *  different facts and conflating them is what produced the reported double
+   *  chip: the last block of a window has no reply after it whether or not it is
+   *  finished, and a block followed by another chip is finished whether or not
+   *  anything else loaded. */
+  settled?: boolean;
   /** Live thinking state from the store.  When `isThinking=true` AND the
    *  thought message has not yet been loaded into `items[]` (i.e. HTTP
    *  refresh hasn't completed), a lightweight live ThinkBlock is rendered
@@ -353,10 +360,10 @@ function approvalMatchesSession(
  * - Open (manual): the reader may open it at any time; the fold stays open
  *   until they close it (or an authorization opens it and later closes it).
  */
-export const ExploreBlock = React.memo(function ExploreBlock({ items, isStreaming, pendingApproval, currentSessionId, onApprove, hasFollowUpReply, onCancelTool, toolProgress, isThinking, thinkingContent, thinkingStartTime, isLive, stub, details, onFetchDetail, autoExpand, detailError }: ExploreBlockProps) {
+export const ExploreBlock = React.memo(function ExploreBlock({ items, isStreaming, pendingApproval, currentSessionId, onApprove, settled, onCancelTool, toolProgress, isThinking, thinkingContent, thinkingStartTime, isLive, stub, details, onFetchDetail, autoExpand, detailError }: ExploreBlockProps) {
   const { t } = useTranslation();
-  // Folded by default. `hasFollowUpReply` no longer decides the resting
-  // shape — the reader opens the block when they want the detail.
+  // Folded by default. `settled` no longer decides the resting shape — the
+  // reader opens the block when they want the detail.
   const [expanded, setExpanded] = useState(false);
   const contentRef = useRef<HTMLDivElement>(null);
 
@@ -565,7 +572,7 @@ export const ExploreBlock = React.memo(function ExploreBlock({ items, isStreamin
       >
         <Search className="h-3.5 w-3.5 shrink-0 text-text-tertiary " />
         <span className="font-medium text-text-tertiary ">
-          {hasFollowUpReply ? t("exploreBlock.explored") : t("exploreBlock.exploring")}
+          {settled ? t("exploreBlock.explored") : t("exploreBlock.exploring")}
         </span>
         <span className="text-text-tertiary ">
           ({t("exploreBlock.step", { count: stepCount })}
@@ -573,8 +580,8 @@ export const ExploreBlock = React.memo(function ExploreBlock({ items, isStreamin
               result, append a "· M running" suffix so the user can see
               progress without expanding the block. Suppressed when expanded
               (the per-row status icons already convey the same info) and
-              when the block has a follow-up reply (no work in flight). */}
-          {!expanded && !hasFollowUpReply && hasPendingTools && (
+              when the run is settled (no work in flight). */}
+          {!expanded && !settled && hasPendingTools && (
             <>
               {" · "}
               {t("exploreBlock.running", { count: pendingToolsCount })}
@@ -681,7 +688,7 @@ export const ExploreBlock = React.memo(function ExploreBlock({ items, isStreamin
     // The pending-authorization set is session-scoped, so a session change
     // can change whether this block owes the reader an open control.
     && prev.currentSessionId === next.currentSessionId
-    && prev.hasFollowUpReply === next.hasFollowUpReply
+    && prev.settled === next.settled
     && prev.toolProgress === next.toolProgress
     && prev.onCancelTool === next.onCancelTool
     && prev.isThinking === next.isThinking

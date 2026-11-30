@@ -391,6 +391,7 @@
     "plusMcp": "MCP サーバー",
     "plusBuiltinTools": "組み込みツール",
     "plusAttachments": "添付ファイル",
+    "plusNewSession": "新しいセッション",
     "followAgentDefault": "Bot の既定値に従う",
     "plusLoading": "読み込み中...",
     "plusLoadFailed": "ツール一覧を読み込めませんでした",
@@ -1940,6 +1941,7 @@
   },
   "pm": {
     "projects": "プロジェクト",
+    "workflows": "ワークフロー",
     "emptyTitle": "プロジェクトがまだありません",
     "emptyDesc": "最初のプロジェクトを作成して始めましょう。",
     "newProject": "新規プロジェクト",
@@ -2098,14 +2100,38 @@
       "reasonPlaceholder": "却下理由（任意）...",
       "confirm": "却下"
     },
-    "offlineHint": "PM service offline — board is read-only"
+    "offlineHint": "PM service offline — board is read-only",
+    "newWorkflow": "新規ワークフロー",
+    "newWorkflowTitleRequired": "ワークフロー名は必須です",
+    "newWorkflowPlaceholder": "ワークフロー名",
+    "newWorkflowDescPlaceholder": "このワークフローの内容（任意）",
+    "newWorkflowOwnerHint": "既定は作成者（あなた）です。ワークフローの所有者は人間メンバーのみ指定できます。",
+    "workflowCreateFailed": "ワークフローの作成に失敗しました",
+    "workflowCreated": "ワークフローを作成しました",
+    "workflowName": "名前",
+    "searchPlaceholderAll": "プロジェクトとワークフローを検索…",
+    "noProjectsYet": "プロジェクトはまだありません",
+    "noWorkflowsYet": "ワークフローはまだありません",
+    "noMatchingWorkflows": "一致するワークフローがありません",
+    "workflowStatus_draft": "下書き",
+    "workflowStatus_active": "有効",
+    "workflowStatus_paused": "一時停止",
+    "workflowStatus_archived": "アーカイブ",
+    "workflowsLoadFailed": "ワークフローの読み込みに失敗しました",
+    "focusedPaneHint": "右側のパネルはこのリストを表示しています",
+    "addMenuAria": "プロジェクトまたはワークフローを作成"
   },
   "debugFiles": {
     "title": "プロンプトとスキル",
     "reload": "プロンプトとスキルを再読込",
     "loadError": "プロンプトとスキルの読み込みに失敗",
     "empty": "このパッケージに prompts/ または skills/ がありません",
-    "emptyDir": "空のフォルダー"
+    "emptyDir": "空のフォルダー",
+    "reset": "プロンプトを組み込みの既定値に戻す",
+    "resetTitle": "組み込みの既定値に戻す",
+    "resetMessage": "フレームワークが既定値を持つプロンプト（chat.md）を上書きします。加えた編集は失われます。パッケージ側のファイルは変更しません。",
+    "resetConfirm": "戻す",
+    "resetFailed": "復元に失敗しました"
   },
   "doc": {
     "library": {
@@ -2136,12 +2162,14 @@
       "memberCount": "メンバー {{count}} 人"
     },
     "title": "ドキュメントライブラリ",
+    "emptyLibrary": "空のライブラリ",
+    "emptyDir": "空のフォルダー",
     "sidebarLabel": "ドキュメント",
     "treeLabel": "ドキュメントツリー",
     "expandDir": "ディレクトリを展開",
     "collapseDir": "ディレクトリを折りたたむ",
     "upload": {
-      "label": "現在のディレクトリにファイルをアップロード",
+      "label": "ファイルをアップロード",
       "uploaded": "{{count}} 件のファイルをアップロードしました"
     },
     "filePreview": {
@@ -2394,6 +2422,8 @@
     "enable": "有効",
     "disable": "無効",
     "open": "アプリを開く",
+    "dock": "サイドバーに追加",
+    "undock": "サイドバーから削除",
     "uninstall": "アンインストール",
     "uninstallConfirm": "このアプリをアンインストールしますか？パッケージはゴミ箱に 7 日間残ります。",
     "purgeData": "アプリデータも削除",

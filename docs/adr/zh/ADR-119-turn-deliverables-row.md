@@ -1,6 +1,6 @@
 # ADR-119 轮次交付物行：工具产出的文件与图片按轮次汇总为一条转录行
 
-- **状态**：Accepted（运行时 + 桌面端已实现，Windows 已验证；2026-11 修订决策 4 与决策 7，见各节；**2026-11 机制重构：回合末系统行退役，产出事实改盖 tool_result，展示策略归前端**——见下方修订节）
+- **状态**：Accepted（运行时 + 桌面端已实现，Windows 已验证；2026-11 修订决策 4 与决策 7，见各节；**2026-11 机制重构：回合末系统行退役，产出事实改盖 tool_result，展示策略归前端**；**2026-11 补：存活校验 + 临时名噪声 + UI 404 隐藏**——见下方修订节）
 - **日期**：2026-11-05
 - **决策人**：大鱼
 - **相关**：ADR-046（附件作为用户轮次的组成部分）、ADR-107（消息引用 part）、ADR-118（桌面子 webview 内嵌浏览器）、ADR-024（会话合并元数据进索引）
@@ -22,6 +22,17 @@
 **兼容**：旧会话已持久化的 `deliverables` 行仍由 `parseDeliverableFiles` 读取；新会话不再写该行。
 
 **可证伪判据依旧成立**：文件交付物路径（`turn_deliverables.rs` / `deliverableFiles.ts` / `ChatDeliverablesRow.tsx`）不判工具名；doc 识别隔离在 `deliverableDocs.ts` 适配器内。
+
+## 修订（2026-11）：交付物 = 回合边界仍存活的产出
+
+写时声明的 `produced` 会把「写完即删」的中间文件（如 `.tmp-section-5-4.md`）带进 banner，点击 404。交付物语义收紧为：**本轮创建，且在回合边界仍可打开**。
+
+- **临时文件名噪声（节点事实过滤）。** `to_coordinates` / `map_one` 额外丢弃文件名以 `.tmp-` / `.tmp_` 开头、扩展名为 `.tmp` / `.temp` / `.swp` / `.bak`、或以 `~` 结尾的路径。不认工具名；不对任意叫 `temp` 的**目录段**一刀切（误杀业务目录风险高）。
+- **回合末存活校验 + `revoked` 负向事实。** Runtime 在本轮累加已盖章的 `(workspace_id, rel_path)`；`close_turn_round` / `end_round` 之前对每个坐标做 `fs::metadata`，缺失则写入一条轻量 `system` 行：`metadata.type = "artifact_revocations"`，`revoked: [{workspace_id, rel_path}]`（经 JSONL + `record_complete` 下发）。这不是第二套交付物列表，只是负向生命周期事实；展示策略仍在前端。
+- **前端扣减。** [artifactFacts.ts](../../../apps/acowork-desktop/src/lib/artifactFacts.ts) 收集本轮 `revoked`；[deriveDeliverables.ts](../../../apps/acowork-desktop/src/lib/deriveDeliverables.ts) 在 created / 去重 / 上限之前剔除；推导时消费掉 revocation 行本身（不渲染为空气泡）。回合进行中尚无该行时行为与修订前一致。
+- **UI 兜底。** [ChatDeliverablesRow.tsx](../../../apps/acowork-desktop/src/components/chat/ChatDeliverablesRow.tsx) 对确认不存在的文件（blob 404）直接隐藏条目，不再退化成可点 chip；全部隐藏且无 docs 时整行不画。覆盖「回合结束后又被删」的历史会话，无需回写 transcript。
+
+不解析 `shell` / `rm` 参数发撤销（脆弱且会认工具名，违反可证伪判据）。`shell`/`cp` 直接产出仍为已知洞，本次不扩。
 
 ## 背景
 
@@ -114,6 +125,7 @@
 | 大于 50 MB 的文件 | 丢弃 | 行要在远端节点上仍可读，超大文件的预览是另一个问题 |
 | 中间过程的图片 | 入账但同一轮次被去重/上限截断 | 一行的价值在"这轮产出了什么"，不在"这轮一共画了多少张图" |
 | 每个来源的数量上限 | 图片 8、其他 8 | 再多的完整集合仍在磁盘上，行只需要可扫视 |
+| 任意名为 `temp`/`tmp` 的目录段 | 不排除 | 误杀业务目录风险高；靠临时**文件名**规则 + 回合末存活校验 |
 
 ## 失败形态
 
@@ -124,6 +136,7 @@
 | 图片 part 不是合法 base64 | 跳过该 part，记 `warn`，不影响其他 part 与该轮结束 |
 | 写 artifact 失败（磁盘满、权限） | 记 `warn`，该文件不入账，轮次正常结束 |
 | 元数据读取失败 | 视为"文件不存在"，不入账，不报错 |
+| 回合末存活校验 / 写 `artifact_revocations` 失败 | 记 `warn`，不拖垮回合；前端仍可用 blob 404 隐藏条目 |
 
 一条交付物行永远不是轮次失败的理由：所有失败路径都是"少一个缩略图"，不是"这一轮挂了"。
 

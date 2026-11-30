@@ -1310,7 +1310,7 @@ impl AgentLoop {
                 // ADR-035 M2: pre-assign a stable message_id so the JSONL
                 // entry and the record_complete event share the same id.
                 let message_id = uuid::Uuid::new_v4().to_string();
-                conversation.append_message_with_id(
+                let record = conversation.append_message_with_id(
                     "tool_call",
                     &tc.function.arguments,
                     Some(metadata),
@@ -1337,6 +1337,7 @@ impl AgentLoop {
                         is_error: false,
                         seq: self.session_core.next_seq(),
                         metadata: None,
+                        record,
                     },
                 );
             }
@@ -1566,6 +1567,21 @@ impl AgentLoop {
                     let coords =
                         crate::agent::turn_deliverables::to_coordinates(&output.produced, roots);
                     if !coords.is_empty() {
+                        // Accumulate for the turn-end survivorship sweep
+                        // (write-then-delete intermediates must not stay in
+                        // the banner after the turn closes). Poison recovery
+                        // matches the workspace-resolver path: a prior panic
+                        // must not silently drop tracking while `produced`
+                        // is still stamped.
+                        {
+                            let mut set = match self.turn_produced_coords.lock() {
+                                Ok(guard) => guard,
+                                Err(poisoned) => poisoned.into_inner(),
+                            };
+                            for d in &coords {
+                                set.insert((d.workspace_id.clone(), d.rel_path.clone()));
+                            }
+                        }
                         metadata["produced"] = serde_json::json!(coords);
                     }
                 }
@@ -1584,7 +1600,7 @@ impl AgentLoop {
                 // (truncated to 5 lines at publish time, D9.2) share the
                 // same id.
                 let message_id = uuid::Uuid::new_v4().to_string();
-                conversation.append_message_with_id(
+                let record = conversation.append_message_with_id(
                     "tool_result",
                     result_content,
                     Some(metadata.clone()),
@@ -1613,6 +1629,7 @@ impl AgentLoop {
                         // Same facts the JSONL row carries, so the live banner
                         // derivation matches the restored one (no extra fetch).
                         metadata: Some(metadata),
+                        record,
                     },
                 );
             }

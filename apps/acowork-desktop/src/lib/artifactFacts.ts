@@ -37,13 +37,21 @@
  * means "not known", never "none", so the banner is simply absent.
  */
 import type { ChatMessage } from "./types";
-import { parseProducedFiles, type DeliverableFile } from "./deliverableFiles";
+import {
+  isRevocationsRow,
+  parseProducedFiles,
+  parseRevokedCoordinates,
+  type DeliverableFile,
+  type RevokedCoordinate,
+} from "./deliverableFiles";
 import { docFromMetadata, parseDocToolResult, type DeliverableDoc } from "./deliverableDocs";
 
 /** What one row contributes to its turn's deliverables. */
 export interface ArtifactFacts {
   files: DeliverableFile[];
   docs: DeliverableDoc[];
+  /** Coordinates revoked at turn end (gone from disk). */
+  revoked: RevokedCoordinate[];
 }
 
 /** The artifact facts one row carries, or `null` when it carries none.
@@ -54,7 +62,7 @@ export interface ArtifactFacts {
 export function rowArtifactFacts(msg: ChatMessage): ArtifactFacts | null {
   if (msg.type === "tool_result") {
     const doc = parseDocToolResult(msg);
-    return bundle(parseProducedFiles(msg.toolData), doc ? [doc] : []);
+    return bundle(parseProducedFiles(msg.toolData), doc ? [doc] : [], []);
   }
   if (msg.type === "explore_stub") {
     const facts = msg.exploreStub?.facts;
@@ -66,15 +74,23 @@ export function rowArtifactFacts(msg: ChatMessage): ArtifactFacts | null {
       const doc = docFromMetadata(fact);
       if (doc) docs.push(doc);
     }
-    return bundle(files, docs);
+    return bundle(files, docs, []);
+  }
+  if (isRevocationsRow(msg)) {
+    const revoked = parseRevokedCoordinates(msg.metadata);
+    return bundle([], [], revoked);
   }
   return null;
 }
 
 /** Two non-empty-implies-a-set rule, in one place. */
-function bundle(files: DeliverableFile[], docs: DeliverableDoc[]): ArtifactFacts | null {
-  if (files.length === 0 && docs.length === 0) return null;
-  return { files, docs };
+function bundle(
+  files: DeliverableFile[],
+  docs: DeliverableDoc[],
+  revoked: RevokedCoordinate[],
+): ArtifactFacts | null {
+  if (files.length === 0 && docs.length === 0 && revoked.length === 0) return null;
+  return { files, docs, revoked };
 }
 
 /**
@@ -85,12 +101,13 @@ function bundle(files: DeliverableFile[], docs: DeliverableDoc[]): ArtifactFacts
  * this does not dedupe or reorder anything itself.
  */
 export function turnArtifactFacts(rows: readonly ChatMessage[]): ArtifactFacts {
-  const out: ArtifactFacts = { files: [], docs: [] };
+  const out: ArtifactFacts = { files: [], docs: [], revoked: [] };
   for (const row of rows) {
     const facts = rowArtifactFacts(row);
     if (!facts) continue;
     out.files.push(...facts.files);
     out.docs.push(...facts.docs);
+    out.revoked.push(...facts.revoked);
   }
   return out;
 }

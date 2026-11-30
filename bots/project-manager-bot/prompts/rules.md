@@ -35,9 +35,12 @@ another agent (assignable set, `start_at`, `depends_on`, dispatch state).
 
 `doc_path` is **published by `pm_create_project` / `pm_get_project`** — read it, never
 rebuild it from the title, because a retitle must not move the deliverables. Build it
-once with `doc_mkdir` root-first (`DirNotFound` instead of an implicit parent), put the
-project title in an H1 in `{doc_path}/README.md`, and remember that whoever calls
-`doc_mkdir` governs that directory afterwards.
+once with `doc_mkdir` (`DirNotFound` instead of an implicit parent), put the project
+title in an H1 in `{doc_path}/README.md`, and remember that whoever calls `doc_mkdir`
+governs that directory afterwards. The **library** itself is not yours: `项目管理` is a
+root-level library, created once by the human, and `doc_mkdir` on it is refused
+(`forbidden`, "belongs to the human client") — list it, and if it is missing report the
+gap instead of retrying.
 
 ## Document Output
 

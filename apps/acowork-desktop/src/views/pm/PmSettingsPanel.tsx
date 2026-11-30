@@ -6,7 +6,7 @@
  * 卡片（`ListBox` + `ExpandableRow`，与 chat 右侧面板同一卡片语法），
  * 滚动条统一 `OverlayScrollbar`。全局设置仍走 SettingsPage nav 视图。
  *
- * `usePmWorkflowStore.segment` 决定面板面向：
+ * `usePmWorkflowStore.activePane` 决定面板面向：
  * - `projects`：项目信息 / 显示设置 / 成员 / 删除 / 服务状态
  * - `workflows`：工作流信息（含图标）/ 周期与状态 / 成员 / 删除 / 服务状态
  *
@@ -60,12 +60,12 @@ const WORKFLOW_STATUSES: WorkflowStatus[] = ["draft", "active", "paused"];
 
 export function PmSettingsPanel({ width, onResizeStart, onClose, overlay = false }: PmSettingsPanelProps) {
   const { t } = useTranslation();
-  const segment = usePmWorkflowStore((s) => s.segment);
+  const activePane = usePmWorkflowStore((s) => s.activePane);
   const project = usePmProjectStore((s) => s.selected);
   const workflow = usePmWorkflowStore((s) => s.selected);
   const self = useSelfAccount();
 
-  const isWorkflow = segment === "workflows";
+  const isWorkflow = activePane === "workflows";
   const container = isWorkflow ? workflow : project;
   // The backend gates every mutation on owner-or-admin (PM's
   // `require_governance`); mirror it so a plain member gets no affordance the

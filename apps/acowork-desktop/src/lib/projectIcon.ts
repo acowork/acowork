@@ -18,10 +18,21 @@
 import { BUILTIN_ICONS } from "./builtinIcons";
 import { getGatewayUrl } from "./config";
 import projectDefaultIconUrl from "../assets/nav-icons/projects.png";
+import workflowDefaultIconUrl from "../assets/nav-icons/workflow.png";
 
 /** 默认项目图标 = 左侧导航栏 PM 按钮的同一张 artwork（`assets/nav-icons/projects.png`），
  *  未设置图标时的兜底。Vite `?url` 解析为哈希化静态资源 URL。 */
 export const DEFAULT_PROJECT_ICON = projectDefaultIconUrl;
+
+/** 默认工作流图标 = `assets/nav-icons/workflow.png`，与其它 nav-icons 同规格
+ *  （128×128 RGBA、透明背景）。工作流未设置图标时用它兜底，而不是项目图标 ——
+ *  一个工作流和一个项目在侧边栏里长得一样，会让人分不清自己在哪。 */
+export const DEFAULT_WORKFLOW_ICON = workflowDefaultIconUrl;
+
+/** 按容器作用域取默认图标。 */
+export function defaultIconForScope(scope: "project" | "workflow"): string {
+  return scope === "workflow" ? DEFAULT_WORKFLOW_ICON : DEFAULT_PROJECT_ICON;
+}
 
 /** 项目图标引用（存进 `metadata.icon`）。 */
 export type ProjectIconRef =

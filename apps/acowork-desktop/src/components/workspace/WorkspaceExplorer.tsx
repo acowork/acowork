@@ -886,7 +886,9 @@ export function WorkspaceExplorer() {
             : await deleteFile(selectedAgentId, currentWorkspaceId, relPath);
         if (ok) {
             // Authoritative refresh (bypass SWR) — the entry is gone on
-            // disk and the cached pre-delete entries must NOT be served.
+            // disk, so the fresh listing must not be served from the SWR
+            // window. Note it no longer blanks the pane: the old rows stay
+            // up until the new listing replaces them row by row.
             const parentPath = relPath.substring(0, relPath.lastIndexOf("/"));
             const parentRefresh =
                 parentPath

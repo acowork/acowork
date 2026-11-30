@@ -64,6 +64,11 @@ use crate::tools::workspace_resolver::WorkspaceResolver;
 /// it to draw the row (ADR-119).
 pub const META_TYPE: &str = "deliverables";
 
+/// `metadata.type` of the turn-end revocation row: coordinates that were
+/// produced earlier in the turn but no longer exist on disk when the turn
+/// closes. Negative lifecycle fact only — not a second deliverables list.
+pub const REVOCATIONS_META_TYPE: &str = "artifact_revocations";
+
 /// Workspace id of the agent home directory — the same virtual id the
 /// workspace HTTP routes and the desktop already use.
 pub const AGENT_HOME_WORKSPACE: &str = "__agent_home__";
@@ -158,8 +163,35 @@ pub fn mime_for_path(path: &Path) -> Option<&'static str> {
     })
 }
 
+/// True when the **filename** looks like a disposable intermediate, not
+/// output a human would open from the banner.
+///
+/// Filename-only on purpose: a directory segment named `temp` / `tmp` is a
+/// perfectly ordinary project folder name and must not be blanket-excluded.
+fn is_temp_filename(rel_path: &str) -> bool {
+    let name = rel_path.rsplit('/').next().unwrap_or(rel_path);
+    if name.is_empty() {
+        return false;
+    }
+    let lower = name.to_ascii_lowercase();
+    if lower.starts_with(".tmp-") || lower.starts_with(".tmp_") {
+        return true;
+    }
+    if name.ends_with('~') {
+        return true;
+    }
+    let ext = Path::new(name)
+        .extension()
+        .and_then(|e| e.to_str())
+        .map(|e| e.to_ascii_lowercase());
+    matches!(ext.as_deref(), Some("tmp" | "temp" | "swp" | "bak"))
+}
+
 /// True when `(workspace_id, rel_path)` is process noise rather than output.
 fn is_excluded(workspace_id: &str, rel_path: &str) -> bool {
+    if is_temp_filename(rel_path) {
+        return true;
+    }
     if rel_path
         .split('/')
         .any(|segment| NOISE_SEGMENTS.contains(&segment))
@@ -175,6 +207,71 @@ fn is_excluded(workspace_id: &str, rel_path: &str) -> bool {
         // top level) is fine; the guard above is about *subtrees*.
         None => false,
     }
+}
+
+/// Resolve `(workspace_id, rel_path)` back onto a node-local absolute path.
+///
+/// Used by the turn-end survivorship check: only the node can tell whether a
+/// stamped coordinate still names a file. Returns `None` when no root matches
+/// (the coordinate was never openable and should be treated as gone).
+pub fn resolve_abs_path(
+    workspace_id: &str,
+    rel_path: &str,
+    roots: &[(String, PathBuf)],
+) -> Option<PathBuf> {
+    let root = roots
+        .iter()
+        .find(|(id, _)| id == workspace_id)
+        .map(|(_, root)| root)?;
+    // Wire paths always use `/`; join via components so Windows gets native
+    // separators without treating the whole relative path as one segment.
+    let mut abs = root.clone();
+    for segment in rel_path.split('/').filter(|s| !s.is_empty()) {
+        abs.push(segment);
+    }
+    Some(abs)
+}
+
+/// Coordinates from this turn's produced set that no longer exist on disk.
+///
+/// Pure over the filesystem: a metadata miss (deleted, moved, or never
+/// resolvable) enters the revoked list. Callers stamp the result as an
+/// `artifact_revocations` system row; display policy lives on the frontend.
+pub fn missing_produced(
+    coords: &[(String, String)],
+    roots: &[(String, PathBuf)],
+) -> Vec<(String, String)> {
+    let mut out = Vec::new();
+    for (workspace_id, rel_path) in coords {
+        let gone = match resolve_abs_path(workspace_id, rel_path, roots) {
+            Some(abs) => match std::fs::metadata(&abs) {
+                Ok(meta) => !meta.is_file(),
+                Err(_) => true,
+            },
+            None => true,
+        };
+        if gone {
+            out.push((workspace_id.clone(), rel_path.clone()));
+        }
+    }
+    out
+}
+
+/// Wire payload for an `artifact_revocations` system row.
+pub fn revocations_meta_json(revoked: &[(String, String)]) -> serde_json::Value {
+    let files: Vec<serde_json::Value> = revoked
+        .iter()
+        .map(|(workspace_id, rel_path)| {
+            serde_json::json!({
+                "workspace_id": workspace_id,
+                "rel_path": rel_path,
+            })
+        })
+        .collect();
+    serde_json::json!({
+        "type": REVOCATIONS_META_TYPE,
+        "revoked": files,
+    })
 }
 
 /// Workspace roots a produced file may belong to: the agent home plus every
@@ -654,6 +751,51 @@ mod tests {
         let out = to_coordinates(&files, &roots());
         assert_eq!(out.len(), 1);
         assert_eq!(out[0].rel_path, "ok.png");
+    }
+
+    #[test]
+    fn temp_filenames_are_not_addressable_deliverables() {
+        // Write-then-delete intermediates (`.tmp-section-5-4.md`) and editor
+        // backups must never reach the banner, even if they briefly exist.
+        for path in [
+            "/home/agent/project/.tmp-section-5-4.md",
+            "/home/agent/project/.tmp_draft.md",
+            "/home/agent/project/notes.tmp",
+            "/home/agent/project/scratch.temp",
+            "/home/agent/project/x.swp",
+            "/home/agent/project/y.bak",
+            "/home/agent/project/report.md~",
+        ] {
+            assert!(
+                to_coordinates(&[produced(path, true)], &roots()).is_empty(),
+                "{path} must be excluded as a temp filename"
+            );
+        }
+        // A directory literally named `temp` is a project folder, not noise.
+        let kept = to_coordinates(
+            &[produced("/home/agent/project/temp/report.md", true)],
+            &roots(),
+        );
+        assert_eq!(kept.len(), 1);
+        assert_eq!(kept[0].rel_path, "temp/report.md");
+    }
+
+    #[test]
+    fn missing_produced_reports_deleted_coordinates() {
+        let dir = tempfile::tempdir().unwrap();
+        let home = dir.path();
+        let alive = home.join("alive.md");
+        std::fs::write(&alive, b"ok").unwrap();
+        let roots = vec![(AGENT_HOME_WORKSPACE.to_string(), home.to_path_buf())];
+        let coords = vec![
+            (AGENT_HOME_WORKSPACE.to_string(), "alive.md".to_string()),
+            (AGENT_HOME_WORKSPACE.to_string(), "gone.md".to_string()),
+        ];
+        let revoked = missing_produced(&coords, &roots);
+        assert_eq!(revoked, vec![(AGENT_HOME_WORKSPACE.to_string(), "gone.md".to_string())]);
+        let meta = revocations_meta_json(&revoked);
+        assert_eq!(meta["type"], REVOCATIONS_META_TYPE);
+        assert_eq!(meta["revoked"][0]["rel_path"], "gone.md");
     }
 
     #[test]

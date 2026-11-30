@@ -252,19 +252,16 @@ pub fn seed_chat_prompt(package_dir: &Path, role: Option<&str>, description: &st
     if !prompts_dir.is_dir() {
         return;
     }
-    let path = prompts_dir.join("chat.md");
-    if path.exists() {
+    if crate::package::framework_defaults::path_in(package_dir, "chat.md").exists() {
         return;
     }
-    let persona = crate::agent::chat_router::prompt::default_persona(
-        // Substituted per turn by `build_block_a` — see this function's docs
-        // for why the name is not written literally.
-        &crate::agent::self_identity::SelfIdentity::placeholder(role, description),
-    );
-    let text = acowork_core::chat_prompt::default_chat_prompt(false, &persona);
-    if let Err(e) = fs::write(&path, text) {
+    // The bytes and the placeholder rule live in the framework-default table, so
+    // seeding and the panel's reset can never produce different files.
+    if let Err(e) =
+        crate::package::framework_defaults::write_default(package_dir, "chat.md", role, description)
+    {
         tracing::warn!(
-            path = %path.display(),
+            package_dir = %package_dir.display(),
             error = %e,
             "failed to seed prompts/chat.md with the built-in chat prompt"
         );

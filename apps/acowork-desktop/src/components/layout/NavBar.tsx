@@ -107,6 +107,7 @@ export function NavBar({ currentView, onViewChange, onAvatarClick }: NavBarProps
   );
   const hostedAppId = useLayoutStore((s) => s.hostedAppId);
   const hostedAppsEpoch = useLayoutStore((s) => s.hostedAppsEpoch);
+  const dockedAppIds = useLayoutStore((s) => s.dockedAppIds);
   const requestOpenHostedApp = useLayoutStore((s) => s.requestOpenHostedApp);
   // Optimistic first paint: both lists are seeded synchronously from the
   // last successful fetch (catalogCache.ts), so a restart shows the real
@@ -114,8 +115,12 @@ export function NavBar({ currentView, onViewChange, onAvatarClick }: NavBarProps
   // after the gallery answers. The network pass below still runs and
   // overwrites the seed — but only when the data actually differs, so an
   // unchanged catalog causes no re-render at all.
-  const [hostedApps, setHostedApps] = useState<AppDto[]>(() =>
-    hostedNavApps(readCachedInstalledApps() ?? []),
+  //
+  // The state holds the *installed* list; the dock filter runs per render
+  // (`hostedNavApps` below), so toggling Dock on an app re-slots the rail
+  // without refetching anything.
+  const [installedApps, setInstalledApps] = useState<AppDto[]>(
+    () => readCachedInstalledApps() ?? [],
   );
   const [galleryIcons, setGalleryIcons] = useState<Record<string, string>>(() =>
     galleryIconMap(readCachedGalleryIndex()),
@@ -127,8 +132,7 @@ export function NavBar({ currentView, onViewChange, onAvatarClick }: NavBarProps
       void listApps()
         .then((apps) => {
           if (!cancelled) {
-            const next = hostedNavApps(apps);
-            setHostedApps((prev) => (sameCatalog(prev, next) ? prev : next));
+            setInstalledApps((prev) => (sameCatalog(prev, apps) ? prev : apps));
           }
         })
         .catch(() => {
@@ -154,6 +158,11 @@ export function NavBar({ currentView, onViewChange, onAvatarClick }: NavBarProps
       window.removeEventListener("focus", onFocus);
     };
   }, [hostedAppsEpoch]);
+
+  // Only docked apps earn a rail slot, plus whatever app is on screen right
+  // now — opening a non-docked app from the gallery must not leave the rail
+  // with no active item and no way back to it.
+  const hostedApps = hostedNavApps(installedApps, dockedAppIds, hostedAppId);
 
   return (
     <nav
@@ -190,8 +199,9 @@ export function NavBar({ currentView, onViewChange, onAvatarClick }: NavBarProps
         <NavArtworkIcon src={appsNavIcon} active={currentView === "extensions"} />
       </NavButton>
 
-      {/* Hosted webview apps (ADR-116) — appended below the gallery, oldest
-          install first, so a new install lands at the bottom of the list. */}
+      {/* Hosted webview apps (ADR-116) — the ones the user docked, appended
+          below the gallery in install order, so a newly docked app lands at
+          the bottom of the list. */}
       {hostedApps.map((app) => {
         const active = currentView === "app" && hostedAppId === app.id;
         const src = hostedAppIconSrc(app, galleryIcons);

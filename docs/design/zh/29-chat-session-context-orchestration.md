@@ -80,12 +80,16 @@ Block C 与当前消息合并成一条 user 消息，避免连续两条 user 消
 
 1. 角色边界：你是 `<bot display_name>` 的对话前台，只能回答、查一个信息、路由或新建执行会话；
 2. 工具契约：路由 act 只有 `exec_session_create(background)`（无 `target`，只能新开；`background` 只补背景、不复述人的原话——原话由 Runtime 原样投递，背景作为引用部件跟在 `user` 行之后，ADR-107；原 `new_task`）与 `exec_session_route_confirm(target, why)`（续投确认：写卡后本轮挂起等待点击，点击结果作为 tool result 回到模型；`why` 必须给——一张不写理由的卡等于把路由工作推回给人类；2026-11-11 由 `exec_session_propose_continue` 工具化更名，见 §12）；另有只读信息工具 `memory_recall` / `http_request`（GET-only，按启用状态拼接）与恒常暴露的 `exec_session_read_round(target, rounds)`（2026-11-04 增设，见 §11），轮数由提示词软约束（"通常零次，最多一两次"），不用代码硬上限；
-3. 决策规则：回答 / 转交 / 新建 / 澄清的判据（与 ADR-099「路由行为准则」一致，核心是路由代价不对称：错发远比漏发贵，不确定就问）；
+3. 决策轴（只有一条）：三个可达来源——本轮 `[runtime context]` 与 `[candidates]`、人类引用的 `[referenced rounds]`、代理自己的长期记忆（召回工具）、再加上一个公共网页（`http_request`）——能不能回答这个问题？能，就答；不能，就路由到执行会话。续投一个在途会话是第二支的内部衍生，不是独立规则：确定它能解决就续投，不确定就新建。提示词**不列举**「算不算工作」的样例清单——上一版正是这样把「改我自己的名字」判成闲聊而拒绝（ADR-111 的改名本该路由到执行会话），清单式判据会用不典型的个例覆盖一条本可以一句话说清的判别轴；
 4. 安全规则：只使用候选清单中的信息；不复述其他 chat 的内容；不承诺执行细节；不代人类 @ 其他 bot。
 
 `chat.md` 存在且非空白时**整段替换**内置 chat prompt 正文（基座 + Persona + 场景段），只替换 `{{agent_name}}`；缺省时使用内置默认。有两部分不是该文件能删掉的。其一，`# Safety` 不变量是一段不可裁剪的尾块，Runtime 每轮都会重新追加到正文末尾（`chat_prompt::with_chat_prompt_tail`），从 `chat.md` 里删掉它对模型实际看到的内容没有影响。其二，安全边界由结构而非提示词字面量保证：router 只持有 `exec_session_create` / `exec_session_route_confirm` 与只读工具，改写提示词不会给它新的能力（ADR-099 D6）。此外，群聊的 `chat.md` **仅群主或管理员可写**（ADR-098 治理），任何成员可读，因此单个成员无法注入一段去操控他人 bot 的提示词。群聊右侧设置面板只编辑正文——`# Safety` 尾块不在面板中显示（`chat-md` 接口返回的是剥掉尾块后的正文），保存时由存储与 Runtime 重新追加，因此不会把成员改不动的内容摆进可编辑框再静默还原。
 
-基座还是这条链路上**唯一会随每个 bot 的每一轮 chat 一起发送**的文本，因此它带一个字节预算（5 KiB，由 `chat_prompt::tests::kernel_stays_within_its_byte_budget` 断言；算上 Persona、场景段与尾块，整份内置默认约 6 KiB）。预算是上限而非目标：只花在政策与约束上，不花在措辞上。两条规则保证它不被悄悄撑大——一条规则只在一处出现（决策规则不复述场景段和 `# Safety` 尾块已说过的话）；每个工具名、参数名与内联块名（`[candidates]` / `[attachments]` / `[attached refs]` / `[referenced rounds]`）都必须按字面教会，因为基座与 wire schema 是同一份契约的两半（`chat_prompt::tests::compression_kept_every_contract_token`，以及 `acowork-runtime` 的 `the_prompt_teaches_exactly_the_tools_the_wire_offers`）。因此新增一条规则意味着压缩别处，或者有意识地抬高预算。
+**实例身份属于框架提示词，不属于包。** system prompt 的最前面是 `## Self` 段（`acowork-runtime` 的 `agent::self_identity`）：`- Your name: <实例名>`（有角色时再加 `- Your role:`）加一句规则——你是这个 agent，不是它背后的模型；名字与身份问题从这里回答，跑在哪个 LLM 上是另一个事实问题，不能替代「你是谁」。放最前是因为包内的文字用第二人称、并假定身份已经在前：名字先出现，后面的叙述才有明确归属；放尾部会被检索记忆、环境、workspace 提示词这些易变段落稀释。每轮从 `AgentCore` 重新取，所以改名（ADR-111，唯一写入口 `usecases::instance_identity::apply_name`）下一轮即生效——system prompt 是单条消息、只带一个 `cache_control` 断点，改任何位置都使整条前缀失效一次；改名不常发生，这个代价可以接受。段内只在本轮正文没有该实例名时才写 `- Your name:`（`SelfIdentity::is_named_in`），同一个名字不会在一份提示词里出现两次；`chat.md` 里写没写 `{{agent_name}}` 也不再决定名字能否进入上下文。
+
+**内置提示词可以重置。** `chat.md` 播种一次即归操作者所有，因此 Runtime 升级改进过的内核不会自动到达已安装的包。`POST /agents/{id}/prompts/reset` 把框架拥有的提示词文件写回内置字节（表见 `package::framework_defaults`，今天只有 `chat.md`），再走既有的 reload 路径。包自己创作的文件（`system.md` / `rules.md` …）不在表内：它们的原始字节只存在于 `.bot` 归档里，请求重置会回 `unsupported`，而不是静默无操作。写入的字节带一个记录自身指纹的标记，所以「从未编辑过」跨版本成立，面板的「是否仍是内置」不再随内核改动而翻转。
+
+基座还是这条链路上**唯一会随每个 bot 的每一轮 chat 一起发送**的文本，因此它带一个字节预算（2 432 B，由 `chat_prompt::tests::kernel_stays_within_its_byte_budget` 断言；当前 2 320 B。上一版预算是 5 KiB 且用满：篇幅花在四段 act 说明与九条「算不算工作」的判据上，重复且互相拆台，收敛成一条判别轴后降到 2 432 B）。预算是上限而非目标：只花在政策与约束上，不花在措辞上。三条规则保证它不被悄悄撑大——一条规则只在一处出现（判别轴不复述场景段和 `# Safety` 尾块已说过的话）；**工具名与内联块名**（`exec_session_create` / `exec_session_route_confirm` / `exec_session_read_round` / `http_request`、`[candidates]` / `[attachments]` / `[attached refs]` / `[referenced rounds]`）按字面教会，因为模型只能调用它见过的名字（`chat_prompt::tests::compression_kept_every_contract_token`，以及 `acowork-runtime` 的 `the_prompt_teaches_exactly_the_tools_the_wire_offers`）；**参数名与参数语义不进提示词**——它们由 wire schema 承担，每个参数的契约（`target` 是候选别名、`why` 必填、`background` 只补背景不复述原话、`rounds` 1–3）写在 schema 的字段描述里，由 `acowork-runtime` 的 `every_tool_parameter_carries_its_contract` 断言，提示词再讲一遍是同一份契约的第三个副本。因此新增一条规则意味着压缩别处，或者有意识地抬高预算。
 
 ### 3.3 Persona 与 chat.md 来源优先级
 
@@ -423,4 +427,4 @@ S2  idle      3h    task   Review ADR-098
 
 **否决的替代方案**。其一，只加一句「永远不要说你不能」的禁令：对真的没有的能力会说谎。其二，新增只读的 `agent_capabilities` 工具：每次多一轮模型调用，而拒答恰恰发生在模型不觉得需要调它的时候——留作升级路径，触发条件就是清单被 `(+N more)` 截断。
 
-**未动的边界**。内核（5 KiB 预算，§3.2）、wire 工具集、Safety 尾块、ADR-099 D6 的结构性边界全部不变：本节只是把已存在的能力事实写进上下文，router 依然拿不到任何一个执行工具。
+**未动的边界**。内核（2 432 B 预算，§3.2）、wire 工具集、Safety 尾块、ADR-099 D6 的结构性边界全部不变：本节只是把已存在的能力事实写进上下文，router 依然拿不到任何一个执行工具。

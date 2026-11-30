@@ -801,6 +801,11 @@ mod tests {
         );
 
         // Each act's parameters, not only its name.
+        // Each act's parameters are the schema's job, not the prompt's: the schema
+        // travels with the same request, and a second copy in the system prompt
+        // is per-turn bytes restating a contract the model already holds. What
+        // the schema must therefore guarantee on its own is that no parameter is
+        // left undocumented — a bare `"type": "string"` teaches nothing.
         for (tool, spec) in [
             (EXEC_SESSION_CREATE_TOOL, exec_session_create_tool_spec()),
             (
@@ -812,11 +817,15 @@ mod tests {
                 exec_session_read_round_router_spec()["parameters"].clone(),
             ),
         ] {
-            for param in spec["properties"].as_object().unwrap().keys() {
+            for (param, schema) in spec["properties"].as_object().unwrap() {
+                let described = schema["description"]
+                    .as_str()
+                    .is_some_and(|d| d.trim().len() >= 20);
                 assert!(
-                    prompt.contains(param.as_str()),
-                    "`{tool}` takes `{param}`, but CHAT_ROUTER_BASE_PROMPT never \
-                     mentions it — the prompt is documenting a different schema"
+                    described,
+                    "`{tool}` takes `{param}` with no usable description, and the \
+                     prompt no longer documents parameters — the model would have \
+                     to guess what the field means"
                 );
             }
         }
