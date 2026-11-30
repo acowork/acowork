@@ -10,8 +10,8 @@
  *   2. a click opens the **editor** viewer through the chat-side rule — an
  *      image in preview mode, everything else in Monaco. `openFile` for an
  *      image would render base64 in the editor instead of the picture;
- *   3. a thumbnail whose bytes cannot be fetched degrades to a chip instead of
- *      a broken-image hole — and a thumbnail that is merely *interrupted*
+ *   3. a thumbnail / chip whose bytes cannot be fetched is hidden (not a
+ *      clickable dead chip) — and a thumbnail that is merely *interrupted*
  *      (unmount, StrictMode double-mount, a row recycled by the virtual list)
  *      must degrade to nothing at all: the bytes still land;
  *   4. the fetch goes through the editor preview's own hook, so a thumbnail and
@@ -119,6 +119,11 @@ beforeEach(() => {
   writeText.mockResolvedValue(undefined);
   Object.assign(navigator, { clipboard: { writeText } });
   mockSignalAwareDownload({ blobUrl: "blob:mock-url", mime: "image/png" });
+  // Non-image chips also probe existence through the blob hook.
+  fetchWorkspaceFileBlob.mockResolvedValue({
+    blob: new Blob(["ok"]),
+    mime: "text/markdown",
+  });
 });
 
 afterEach(() => {
@@ -141,9 +146,10 @@ describe("ChatDeliverablesRow", () => {
 
     await waitFor(() => expect(screen.getByRole("img")).toBeTruthy());
     expect(screen.getByRole("img").getAttribute("alt")).toBe("logo-1a2b3c4d.png");
-    // The document is listed by name, and nothing fetched it.
-    expect(screen.getByText("report.md")).toBeTruthy();
+    // The document is listed by name after its existence probe succeeds.
+    await waitFor(() => expect(screen.getByText("report.md")).toBeTruthy());
     expect(fetchWorkspaceFileBlobUrl).toHaveBeenCalledTimes(1);
+    expect(fetchWorkspaceFileBlob).toHaveBeenCalled();
   });
 
   it("fetches a thumbnail exactly once, at the stored coordinates", async () => {
@@ -177,6 +183,7 @@ describe("ChatDeliverablesRow", () => {
     // so an image opened the wrong way shows the base64 read instead.
     render(<ChatDeliverablesRow message={row([shot, report])} agentId="a1" />);
     await waitFor(() => expect(screen.getByRole("img")).toBeTruthy());
+    await waitFor(() => expect(screen.getByText("report.md")).toBeTruthy());
 
     fireEvent.click(screen.getByRole("img"));
     expect(openPreview).toHaveBeenLastCalledWith(
@@ -192,11 +199,28 @@ describe("ChatDeliverablesRow", () => {
     expect(openPreview).toHaveBeenLastCalledWith("a1", "ws-1", "docs/report.md");
   });
 
-  it("falls back to a chip when the bytes cannot be fetched", async () => {
+  it("hides an entry when the bytes 404", async () => {
     fetchWorkspaceFileBlobUrl.mockRejectedValueOnce(new Error("workspace file → 404"));
+    const { container } = render(<ChatDeliverablesRow message={row([shot])} agentId="a1" />);
+
+    // A confirmed miss is not a clickable dead chip — the whole row goes away
+    // when every workspace file is gone and there are no docs.
+    await waitFor(() => expect(container.innerHTML).toBe(""));
+    expect(screen.queryByText("logo-1a2b3c4d.png")).toBeNull();
+  });
+
+  it("hides a non-image chip when its existence probe 404s", async () => {
+    fetchWorkspaceFileBlob.mockRejectedValueOnce(new Error("workspace file → 404"));
+    const { container } = render(<ChatDeliverablesRow message={row([report])} agentId="a1" />);
+    await waitFor(() => expect(container.innerHTML).toBe(""));
+    expect(screen.queryByText("report.md")).toBeNull();
+  });
+
+  it("keeps a clickable chip on a transient (non-404) fetch error", async () => {
+    fetchWorkspaceFileBlobUrl.mockRejectedValueOnce(new Error("workspace file → 503"));
     render(<ChatDeliverablesRow message={row([shot])} agentId="a1" />);
 
-    // The file is still openable — a failed thumbnail is not a failed file.
+    // 503 must not permanently hide the deliverable — ADR-119 only drops 404.
     await waitFor(() =>
       expect(screen.getByRole("button", { name: /logo-1a2b3c4d\.png/ })).toBeTruthy(),
     );
@@ -261,6 +285,7 @@ describe("ChatDeliverablesRow", () => {
 
   it("copies a workspace file's relative path", async () => {
     render(<ChatDeliverablesRow message={row([report])} agentId="a1" />);
+    await waitFor(() => expect(screen.getByText("report.md")).toBeTruthy());
 
     fireEvent.click(screen.getByTestId("deliverable-copy-link"));
 

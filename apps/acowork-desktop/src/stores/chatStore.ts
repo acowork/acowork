@@ -4128,6 +4128,17 @@ function convertRecordCompleteToChatMessage(
     }
   }
 
+  // ADR-119: system fact rows (e.g. `artifact_revocations`) carry their
+  // identity entirely in metadata — same rule as convertConversationEntry's
+  // standalone-meta keep path.
+  if (role === "system") {
+    const meta =
+      data.metadata && typeof data.metadata === "object"
+        ? (data.metadata as Record<string, unknown>)
+        : undefined;
+    if (meta) msg.metadata = meta;
+  }
+
   // ADR-050 post-C5 fix: stamp startTime/endTime on completed thoughts so
   // the rendering layer can auto-fold them.  See comment on the
   // `thoughtTiming` parameter above for the root-cause analysis.
@@ -4432,8 +4443,11 @@ export function handleMessageEvent(
         contentLen: typeof data.content === 'string' ? data.content.length : 0,
       });
       const rawRole = data.role as string;
-      const role = (rawRole === 'assistant' || rawRole === 'thought' || rawRole === 'tool_call' || rawRole === 'tool_result')
-        ? rawRole as 'assistant' | 'thought' | 'tool_call' | 'tool_result'
+      // `system` carries ADR-119 `artifact_revocations` (and similar fact-only
+      // rows). Coercing it to assistant would paint an empty bubble and lose
+      // the metadata the deliverables derivation needs to subtract gone files.
+      const role = (rawRole === 'assistant' || rawRole === 'thought' || rawRole === 'tool_call' || rawRole === 'tool_result' || rawRole === 'system')
+        ? rawRole as 'assistant' | 'thought' | 'tool_call' | 'tool_result' | 'system'
         : 'assistant';
       const msgId = data.message_id as string;
       const toolCallId = (data.tool_call_id as string | undefined) ?? '';

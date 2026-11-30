@@ -7,7 +7,7 @@ import { ExploreBlock } from "./ExploreBlock";
 import { MessageBubble } from "./MessageBubble";
 import { UserWithAttachmentsBubble } from "./UserWithAttachmentsBubble";
 import { ChatDeliverablesRow } from "./ChatDeliverablesRow";
-import { isDeliverablesRow } from "../../lib/deliverableFiles";
+import { isDeliverablesRow, isRevocationsRow } from "../../lib/deliverableFiles";
 import type { MessageBlock } from "./messageFolder";
 import { shouldShowAgentAvatar, shouldShowTrailingAgentHeader } from "./avatarAnchor";
 import type { ChatListAdapterV2 } from "./chatListAdapter";
@@ -788,6 +788,12 @@ export const VirtualMessageList = React.forwardRef<
                         agentId={selectedAgentId as string | undefined}
                       />
                     );
+                  }
+                  // ADR-119 survivorship: revocation facts are consumed by
+                  // deriveDeliverables; if one still reaches the renderer, draw
+                  // nothing rather than an empty system bubble.
+                  if (isRevocationsRow(msg)) {
+                    return null;
                   }
                   // ADR-050 post-C5 fix: isLive assistant block -> streaming preview
                   if (item.isLive && msg.type === "assistant") {

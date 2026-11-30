@@ -13,7 +13,9 @@
  *
  * The row is derived from the transcript's tool calls ([deriveDeliverables.ts]),
  * so it survives replay: reopening the session shows the same deliverables,
- * because they describe files / documents that still exist.
+ * because they describe files / documents that still exist. Entries that the
+ * blob fetch proves gone (404 after a later delete) are hidden rather than
+ * left as clickable dead chips.
  *
  * ## Why a click opens the editor's viewer
  *
@@ -38,7 +40,7 @@
  * hook the editor preview uses, and cached by the same LRU; nothing about a
  * deliverable travels over the message channel.
  */
-import { useCallback, useState } from "react";
+import { useCallback, useEffect, useState } from "react";
 import { Loader2, PackageOpen } from "lucide-react";
 import { CopyButton } from "../common/CopyButton";
 import type { ChatMessage } from "../../lib/types";
@@ -46,6 +48,7 @@ import {
   deliverableFileName,
   formatDeliverableSize,
   isImageDeliverable,
+  revokedKey,
   type DeliverableFile,
 } from "../../lib/deliverableFiles";
 import {
@@ -85,6 +88,19 @@ export function ChatDeliverablesRow({ message, agentId }: ChatDeliverablesRowPro
   const files = message.deliverables?.files ?? EMPTY_FILES;
   const docs = message.deliverables?.docs ?? EMPTY_DOCS;
 
+  // Blob-404 survivors of a later delete: hide the entry rather than leave a
+  // clickable dead chip. Identity-stable: only grows, never allocates when the
+  // key is already present.
+  const [missing, setMissing] = useState<Set<string>>(() => new Set());
+  const markMissing = useCallback((key: string) => {
+    setMissing((prev) => {
+      if (prev.has(key)) return prev;
+      const next = new Set(prev);
+      next.add(key);
+      return next;
+    });
+  }, []);
+
   /** Open one workspace deliverable the way every other chat-side file
    *  reference opens: viewer for a previewable format, Monaco for the rest. */
   const openEntry = useCallback(
@@ -113,9 +129,12 @@ export function ChatDeliverablesRow({ message, agentId }: ChatDeliverablesRowPro
   }, []);
 
   // Workspace files need an agent to fetch bytes; documents do not (the doc
-  // proxy is Gateway-wide). Show the row whenever either kind is present.
+  // proxy is Gateway-wide). Count only files not yet proven missing.
   const showFiles = files.length > 0 && !!agentId;
-  const total = (showFiles ? files.length : 0) + docs.length;
+  const visibleFileCount = showFiles
+    ? files.reduce((n, f) => n + (missing.has(revokedKey(f)) ? 0 : 1), 0)
+    : 0;
+  const total = visibleFileCount + docs.length;
   if (total === 0) return null;
 
   return (
@@ -131,20 +150,13 @@ export function ChatDeliverablesRow({ message, agentId }: ChatDeliverablesRowPro
       <div className="mt-1.5 flex flex-wrap items-center gap-2">
         {showFiles &&
           files.map((file) => (
-            <DeliverableLinkCopy
-              key={`${file.workspaceId}:${file.relPath}`}
-              text={file.relPath}
-            >
-              {isImageDeliverable(file) ? (
-                <DeliverableThumbnail
-                  file={file}
-                  agentId={agentId as string}
-                  onOpen={openEntry}
-                />
-              ) : (
-                <DeliverableChip file={file} onOpen={openEntry} />
-              )}
-            </DeliverableLinkCopy>
+            <DeliverableFileEntry
+              key={revokedKey(file)}
+              file={file}
+              agentId={agentId as string}
+              onOpen={openEntry}
+              onMissing={markMissing}
+            />
           ))}
         {docs.map((doc) => (
           <DeliverableLinkCopy key={doc.docId} text={doc.path}>
@@ -153,6 +165,90 @@ export function ChatDeliverablesRow({ message, agentId }: ChatDeliverablesRowPro
         ))}
       </div>
     </div>
+  );
+}
+
+/** True when the blob hook's error is a confirmed missing file (ADR-119).
+ *  Other statuses (503 / 401 / timeout) must NOT permanently hide the entry. */
+function isMissingBlobError(error: string | null): boolean {
+  return typeof error === "string" && error.includes("→ 404");
+}
+
+/**
+ * One workspace file entry: probes existence through the shared blob hook and
+ * hides itself on a confirmed 404 instead of rendering a dead chip. Transient
+ * fetch failures keep a clickable chip so a flaky Gateway does not erase the
+ * turn's deliverables.
+ */
+function DeliverableFileEntry({
+  file,
+  agentId,
+  onOpen,
+  onMissing,
+}: {
+  file: DeliverableFile;
+  agentId: string;
+  onOpen: (file: DeliverableFile) => void;
+  onMissing: (key: string) => void;
+}) {
+  const { t } = useTranslation();
+  const isImage = isImageDeliverable(file);
+  const { blobUrl, error, loading } = useWorkspaceFileBlob(
+    { agentId, workspaceId: file.workspaceId, relPath: file.relPath },
+    { mode: isImage ? "url" : "blob" },
+  );
+  const key = revokedKey(file);
+  const missing = isMissingBlobError(error);
+  const name = deliverableFileName(file);
+
+  useEffect(() => {
+    if (missing) onMissing(key);
+  }, [missing, key, onMissing]);
+
+  if (missing) return null;
+
+  // Non-404 probe failure: keep a clickable chip (image thumbnail falls back
+  // the same way) so a transient Gateway/node error is not a permanent hide.
+  if (error) {
+    return (
+      <DeliverableLinkCopy text={file.relPath}>
+        <DeliverableChip
+          file={file}
+          onOpen={onOpen}
+          title={t("deliverables.openFailed", { filename: name })}
+        />
+      </DeliverableLinkCopy>
+    );
+  }
+
+  if (isImage) {
+    return (
+      <DeliverableLinkCopy text={file.relPath}>
+        <DeliverableThumbnail
+          file={file}
+          blobUrl={blobUrl}
+          loading={loading}
+          onOpen={onOpen}
+        />
+      </DeliverableLinkCopy>
+    );
+  }
+
+  if (loading) {
+    return (
+      <span
+        className="inline-flex h-[30px] items-center gap-1.5 rounded-md border border-border-outer bg-surface px-2 text-xs text-text-tertiary"
+        aria-hidden="true"
+      >
+        <Loader2 className="h-3.5 w-3.5 animate-spin" />
+      </span>
+    );
+  }
+
+  return (
+    <DeliverableLinkCopy text={file.relPath}>
+      <DeliverableChip file={file} onOpen={onOpen} />
+    </DeliverableLinkCopy>
   );
 }
 
@@ -210,33 +306,17 @@ function DeliverableLinkCopy({ text, children }: { text: string; children: React
 /** A 56×56 preview of an image deliverable. */
 function DeliverableThumbnail({
   file,
-  agentId,
+  blobUrl,
+  loading,
   onOpen,
 }: {
   file: DeliverableFile;
-  agentId: string;
+  blobUrl: string | null;
+  loading: boolean;
   onOpen: (file: DeliverableFile) => void;
 }) {
   const { t } = useTranslation();
   const name = deliverableFileName(file);
-  // The editor preview's own hook, so the thumbnail and the full-size tab share
-  // one LRU entry and one download.
-  const { blobUrl, error } = useWorkspaceFileBlob(
-    { agentId, workspaceId: file.workspaceId, relPath: file.relPath },
-    { mode: "url" },
-  );
-
-  // A thumbnail we cannot load is still a file the user can open: fall back to
-  // the chip rather than leaving a broken-image hole.
-  if (error) {
-    return (
-      <DeliverableChip
-        file={file}
-        onOpen={onOpen}
-        title={t("deliverables.openFailed", { filename: name })}
-      />
-    );
-  }
 
   return (
     <button
@@ -251,11 +331,11 @@ function DeliverableThumbnail({
     >
       {blobUrl ? (
         <img src={blobUrl} alt={name} className="h-full w-full object-cover" />
-      ) : (
+      ) : loading ? (
         <span className="flex h-full w-full items-center justify-center">
           <Loader2 className="h-4 w-4 animate-spin text-text-tertiary" aria-hidden="true" />
         </span>
-      )}
+      ) : null}
     </button>
   );
 }
@@ -279,23 +359,21 @@ function DeliverableChip({
       type="button"
       onClick={() => onOpen(file)}
       title={title ?? `${name} · ${formatDeliverableSize(file.bytes)}`}
+      aria-label={name}
       className={cn(
-        "flex max-w-[16rem] items-center gap-1.5 rounded-md border border-border-outer",
-        "bg-surface px-2 py-1.5 text-xs text-text-secondary",
-        "hover:border-[var(--color-accent)]/40 hover:bg-surface-hover",
+        "inline-flex max-w-64 items-center gap-1.5 rounded-md border border-border-outer",
+        "bg-surface px-2 py-1.5 text-left text-xs text-text-primary",
+        "hover:bg-surface-hover",
       )}
     >
-      <SetiIcon name={icon.name} size={14} className="shrink-0" />
+      <SetiIcon icon={icon} className="h-4 w-4 shrink-0" aria-hidden="true" />
       <span className="truncate">{name}</span>
-      <span className="shrink-0 text-text-tertiary">
-        {formatDeliverableSize(file.bytes)}
-      </span>
+      <span className="shrink-0 text-text-tertiary">{formatDeliverableSize(file.bytes)}</span>
     </button>
   );
 }
 
-/** A card for an online doc-service document. Clicking opens a read-only
- *  Markdown preview tab; the markdown Seti icon matches the workspace tree. */
+/** An online-document card: name + library path tip. */
 function DeliverableDocCard({
   doc,
   onOpen,
@@ -304,22 +382,21 @@ function DeliverableDocCard({
   onOpen: (doc: DeliverableDoc) => void;
 }) {
   const name = deliverableDocFileName(doc);
+  const icon = getFileIcon(name);
   return (
     <button
       type="button"
       onClick={() => onOpen(doc)}
       title={doc.path}
       className={cn(
-        "flex max-w-[16rem] items-center gap-1.5 rounded-md border border-border-outer",
-        "bg-surface px-2 py-1.5 text-xs text-text-secondary",
-        "hover:border-[var(--color-accent)]/40 hover:bg-surface-hover",
+        "inline-flex max-w-64 items-center gap-1.5 rounded-md border border-border-outer",
+        "bg-surface px-2 py-1.5 text-left text-xs text-text-primary",
+        "hover:bg-surface-hover",
       )}
     >
-      <SetiIcon name={getFileIcon(name).name} size={14} className="shrink-0" />
+      <SetiIcon icon={icon} className="h-4 w-4 shrink-0" aria-hidden="true" />
       <span className="truncate">{name}</span>
-      {doc.version > 0 && (
-        <span className="shrink-0 text-text-tertiary">v{doc.version}</span>
-      )}
+      <span className="shrink-0 text-text-tertiary">v{doc.version}</span>
     </button>
   );
 }

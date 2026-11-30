@@ -1567,6 +1567,21 @@ impl AgentLoop {
                     let coords =
                         crate::agent::turn_deliverables::to_coordinates(&output.produced, roots);
                     if !coords.is_empty() {
+                        // Accumulate for the turn-end survivorship sweep
+                        // (write-then-delete intermediates must not stay in
+                        // the banner after the turn closes). Poison recovery
+                        // matches the workspace-resolver path: a prior panic
+                        // must not silently drop tracking while `produced`
+                        // is still stamped.
+                        {
+                            let mut set = match self.turn_produced_coords.lock() {
+                                Ok(guard) => guard,
+                                Err(poisoned) => poisoned.into_inner(),
+                            };
+                            for d in &coords {
+                                set.insert((d.workspace_id.clone(), d.rel_path.clone()));
+                            }
+                        }
                         metadata["produced"] = serde_json::json!(coords);
                     }
                 }
