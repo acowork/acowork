@@ -35,8 +35,6 @@
 
 use std::path::{Path, PathBuf};
 
-use crate::agent::self_identity::SelfIdentity;
-
 /// One prompt file whose default the framework ships.
 #[derive(Debug, Clone, Copy)]
 pub struct FrameworkDefault {
@@ -44,9 +42,15 @@ pub struct FrameworkDefault {
     pub filename: &'static str,
     /// What the file is, for logs and for the panel's "what will be reset" text.
     pub description: &'static str,
-    /// Render the default bytes. Takes the *placeholder* identity — the renderer
-    /// is the per-turn substitution, not this function.
-    pub render: fn(&SelfIdentity) -> String,
+    /// Render the default bytes from the package's manifest facts.
+    ///
+    /// Primitives, not a `SelfIdentity`: this module is the data model of the
+    /// files the framework owns, and a data model that reaches into the agent
+    /// layer for its argument type is a dependency pointing the wrong way (the
+    /// agent layer already depends on `package`). The name goes in as the
+    /// placeholder token — substitution is the per-turn renderer's job, not this
+    /// function's.
+    pub render: fn(role: Option<&str>, description: &str) -> String,
 }
 
 /// Every prompt file the framework can re-create. Today exactly one.
@@ -59,10 +63,19 @@ pub struct FrameworkDefault {
 pub const FRAMEWORK_DEFAULT_PROMPTS: &[FrameworkDefault] = &[FrameworkDefault {
     filename: "chat.md",
     description: "the whole chat-layer prompt (kernel, persona, scenario, safety tail)",
-    render: |identity| {
-        acowork_core::chat_prompt::default_chat_prompt(
-            false,
-            &crate::agent::chat_router::prompt::default_persona(identity),
+    render: |role, description| {
+        // Marker first: the write records the fingerprint of what it wrote, so a
+        // later release can tell "never edited" from "edited" without pretending
+        // the operator's untouched file is customised.
+        acowork_core::chat_prompt::with_builtin_marker(
+            &acowork_core::chat_prompt::default_chat_prompt(
+                false,
+                &acowork_core::chat_prompt::persona_sentence(
+                    acowork_core::chat_prompt::AGENT_NAME_PLACEHOLDER,
+                    role,
+                    description,
+                ),
+            ),
         )
     },
 }];
@@ -113,20 +126,22 @@ impl std::fmt::Display for WriteDefaultError {
 /// **overwriting** whatever is there. The one writer shared by seeding (which
 /// calls it only when the file is absent) and reset (which means overwrite).
 ///
-/// `identity` must be a placeholder identity — see the module docs. Creating
-/// `prompts/` is included because a package may legitimately ship none, and a
-/// reset into a missing directory is still a valid request.
+/// `role` and `description` are the manifest facts the default interpolates; the
+/// name is never among them (it belongs to the instance, not the package).
+/// Creating `prompts/` is included because a package may legitimately ship none,
+/// and a reset into a missing directory is still a valid request.
 pub fn write_default(
     package_dir: &Path,
     filename: &str,
-    identity: &SelfIdentity,
+    role: Option<&str>,
+    description: &str,
 ) -> Result<usize, WriteDefaultError> {
     let Some(entry) = framework_default(filename) else {
         return Err(WriteDefaultError::NoDefault {
             filename: filename.to_string(),
         });
     };
-    let text = (entry.render)(identity);
+    let text = (entry.render)(role, description);
     let path = path_in(package_dir, filename);
     if let Some(parent) = path.parent()
         && let Err(source) = std::fs::create_dir_all(parent)
@@ -137,23 +152,12 @@ pub fn write_default(
     Ok(text.len())
 }
 
-/// True when `current` is still exactly the framework default for `filename` —
-/// i.e. the operator has not edited it. Used to decide whether a Runtime upgrade
-/// may speak of the file as "the built-in prompt" without lying.
-pub fn is_framework_default(filename: &str, current: &str, identity: &SelfIdentity) -> bool {
-    match framework_default(filename) {
-        Some(entry) => (entry.render)(identity) == current,
-        None => false,
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
 
-    fn placeholder() -> SelfIdentity {
-        SelfIdentity::placeholder(Some("Frontend Application Engineer"), "Builds UI.")
-    }
+    const ROLE: Option<&str> = Some("Frontend Application Engineer");
+    const DESCRIPTION: &str = "Builds UI.";
 
     fn temp_dir(tag: &str) -> PathBuf {
         let dir = std::env::temp_dir().join(format!(
@@ -167,7 +171,7 @@ mod tests {
     #[test]
     fn every_entry_renders_a_placeholder_name_and_the_safety_tail() {
         for entry in FRAMEWORK_DEFAULT_PROMPTS {
-            let text = (entry.render)(&placeholder());
+            let text = (entry.render)(ROLE, DESCRIPTION);
             assert!(
                 text.contains(crate::agent::self_identity::AGENT_NAME_PLACEHOLDER),
                 "`{}` must keep the name a placeholder: the file is package content",
@@ -185,7 +189,7 @@ mod tests {
     #[test]
     fn a_name_with_no_framework_default_is_refused_rather_than_written() {
         let dir = temp_dir("nodflt");
-        let err = write_default(&dir, "rules.md", &placeholder())
+        let err = write_default(&dir, "rules.md", ROLE, DESCRIPTION)
             .expect_err("rules.md is package content");
         assert!(matches!(err, WriteDefaultError::NoDefault { .. }));
         assert!(!path_in(&dir, "rules.md").exists());
@@ -196,25 +200,24 @@ mod tests {
     fn write_default_overwrites_and_creates_the_prompts_directory() {
         let dir = temp_dir("write");
         // No `prompts/` at all — a package that ships none is still resettable.
-        let written = write_default(&dir, "chat.md", &placeholder()).expect("write");
+        let written = write_default(&dir, "chat.md", ROLE, DESCRIPTION).expect("write");
         let path = path_in(&dir, "chat.md");
         let text = std::fs::read_to_string(&path).expect("read back");
         assert_eq!(written, text.len());
-        assert_eq!(text, (framework_default("chat.md").unwrap().render)(&placeholder()));
+        assert_eq!(text, (framework_default("chat.md").unwrap().render)(ROLE, DESCRIPTION));
+        // The write records its own fingerprint, which is what makes "never
+        // edited" answerable after a release changes the built-in text.
+        assert!(acowork_core::chat_prompt::is_builtin_default(&text));
 
         std::fs::write(&path, "mine").expect("edit");
-        assert!(!is_framework_default(
-            "chat.md",
-            &std::fs::read_to_string(&path).unwrap(),
-            &placeholder()
+        assert!(!acowork_core::chat_prompt::is_builtin_default(
+            &std::fs::read_to_string(&path).unwrap()
         ));
 
         // Reset means overwrite: the edit is gone.
-        let _ = write_default(&dir, "chat.md", &placeholder()).expect("reset");
-        assert!(is_framework_default(
-            "chat.md",
-            &std::fs::read_to_string(&path).unwrap(),
-            &placeholder()
+        let _ = write_default(&dir, "chat.md", ROLE, DESCRIPTION).expect("reset");
+        assert!(acowork_core::chat_prompt::is_builtin_default(
+            &std::fs::read_to_string(&path).unwrap()
         ));
         let _ = std::fs::remove_dir_all(&dir);
     }

@@ -704,19 +704,39 @@ fn chat_md_path(dir: &Path) -> PathBuf {
 /// because any member may answer; `{{agent_name}}` is substituted per
 /// answering agent at turn time.
 pub fn default_group_chat_md() -> String {
-    acowork_core::chat_prompt::default_chat_prompt(
+    // Marked, so "never edited" survives a Runtime upgrade: the marker records
+    // the fingerprint of the bytes written here, and `is_default_chat_md`
+    // trusts it instead of comparing against whatever the current release
+    // ships (which would flip every untouched group to "customised" on the
+    // next kernel change).
+    acowork_core::chat_prompt::with_builtin_marker(&acowork_core::chat_prompt::default_chat_prompt(
         true,
         acowork_core::chat_prompt::DEFAULT_CHAT_PERSONA,
-    )
+    ))
 }
 
-/// True when a stored `chat.md` is still the built-in default. Compares the
-/// body with the (Runtime-re-appliable) safety tail stripped, so a file that
-/// merely lost or kept the tail still reads as "default" — the badge tracks the
-/// prompt the writer chose, not the invariant the Runtime re-adds each turn.
+/// True when a stored `chat.md` is still the built-in default — i.e. the
+/// operator never edited it, which is the question the panel badge asks.
+///
+/// Two kinds of evidence, in this order:
+///
+/// 1. the built-in marker written at seed time
+///    ([`acowork_core::chat_prompt::is_builtin_default`]). It carries the
+///    fingerprint of the bytes *this file* was created with, so an untouched
+///    file stays "default" across Runtime releases even though the current
+///    built-in has moved on;
+/// 2. byte equality against the current built-in, marker and the
+///    (Runtime-re-appliable) safety tail stripped. This is the only evidence an
+///    already-seeded, pre-marker file carries, and it also covers a hand edit
+///    that happens to reproduce the default exactly. It drifts with every
+///    kernel change, which is why (1) exists above it.
 pub fn is_default_chat_md(content: &str) -> bool {
-    acowork_core::chat_prompt::strip_chat_prompt_tail(content)
-        == acowork_core::chat_prompt::strip_chat_prompt_tail(&default_group_chat_md())
+    use acowork_core::chat_prompt as cp;
+    if cp::is_builtin_default(content) {
+        return true;
+    }
+    let body = |text: &str| cp::strip_builtin_marker(cp::strip_chat_prompt_tail(text)).to_string();
+    body(content) == body(&default_group_chat_md())
 }
 
 /// ADR-098 governance gate shared by the group writes (rename / transfer /
@@ -3537,6 +3557,34 @@ mod tests {
         let pair = pair_session(&dir);
         assert!(read_chat_md(&dir, &pair).unwrap().is_none());
         assert!(write_chat_md(&dir, &pair.session_id, "nope", "human-1", false).is_err());
+    }
+
+    #[test]
+    fn an_untouched_group_prompt_stays_default_after_the_builtin_moves_on() {
+        // A seed from an *older* release: its body is not what the current
+        // kernel produces, but its marker matches its own bytes — so it reads
+        // as unedited, which is what the panel badge asks. Without the marker
+        // every untouched group would flip to "customised" release after
+        // release.
+        let older = acowork_core::chat_prompt::with_builtin_marker(
+            "## Persona\nYou are {{agent_name}}, a kernel from an older release.",
+        );
+        assert!(
+            is_default_chat_md(&older),
+            "an untouched seed must not be reported as a hand edit just because the built-in changed"
+        );
+
+        // Editing it breaks the marker's promise.
+        let edited = acowork_core::chat_prompt::with_chat_prompt_tail(&older.replace("older", "newer"));
+        assert!(!is_default_chat_md(&edited));
+
+        // A pre-marker file (seeded before the marker existed) is still judged
+        // the only way it can be: byte equality with the current built-in.
+        assert!(is_default_chat_md(&acowork_core::chat_prompt::default_chat_prompt(
+            true,
+            acowork_core::chat_prompt::DEFAULT_CHAT_PERSONA,
+        )));
+        assert!(!is_default_chat_md("Something else entirely."));
     }
 
     #[test]

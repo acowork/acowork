@@ -257,8 +257,8 @@ pub fn seed_chat_prompt(package_dir: &Path, role: Option<&str>, description: &st
     }
     // The bytes and the placeholder rule live in the framework-default table, so
     // seeding and the panel's reset can never produce different files.
-    let identity = crate::agent::self_identity::SelfIdentity::placeholder(role, description);
-    if let Err(e) = crate::package::framework_defaults::write_default(package_dir, "chat.md", &identity)
+    if let Err(e) =
+        crate::package::framework_defaults::write_default(package_dir, "chat.md", role, description)
     {
         tracing::warn!(
             package_dir = %package_dir.display(),

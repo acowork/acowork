@@ -162,6 +162,57 @@ struct ResetPromptsRequest {
     files: Option<Vec<String>>,
 }
 
+/// What a reset actually did, before it becomes an HTTP envelope.
+#[derive(Debug, Default, PartialEq, Eq)]
+struct ResetOutcome {
+    reset: Vec<String>,
+    unsupported: Vec<String>,
+}
+
+/// Write the requested framework defaults into `package_dir`.
+///
+/// This is the whole content of [`post_reset_prompts`] that can be wrong — the
+/// handler adds only the HTTP envelope and the reload — so it is a plain
+/// function with plain arguments: no `HttpState`, no `AgentCore`, no axum types,
+/// and therefore a test that does not need a running Runtime.
+///
+/// `files = None` means every file in [`FRAMEWORK_DEFAULT_PROMPTS`]. A name with
+/// no framework default is reported, not refused: one stale name in a batch must
+/// not swallow the resets that could have happened.
+fn reset_prompt_files(
+    package_dir: &std::path::Path,
+    files: Option<Vec<String>>,
+    role: Option<&str>,
+    description: &str,
+) -> Result<ResetOutcome, crate::package::framework_defaults::WriteDefaultError> {
+    let requested = files.unwrap_or_else(|| {
+        crate::package::framework_defaults::FRAMEWORK_DEFAULT_PROMPTS
+            .iter()
+            .map(|entry| entry.filename.to_string())
+            .collect()
+    });
+
+    let mut outcome = ResetOutcome::default();
+    for filename in requested {
+        match crate::package::framework_defaults::write_default(
+            package_dir,
+            &filename,
+            role,
+            description,
+        ) {
+            Ok(bytes) => {
+                tracing::info!(file = %filename, bytes, "prompt reset to the framework default");
+                outcome.reset.push(filename);
+            }
+            Err(crate::package::framework_defaults::WriteDefaultError::NoDefault { filename }) => {
+                outcome.unsupported.push(filename)
+            }
+            Err(other) => return Err(other),
+        }
+    }
+    Ok(outcome)
+}
+
 /// Put framework-owned prompt files back to their built-in bytes, on disk, then
 /// push them into the live agent.
 ///
@@ -186,57 +237,36 @@ async fn post_reset_prompts(
         Err(error) => return error.into_response(),
     };
 
-    // Placeholder identity, never the live name: the file is package content
-    // shared by every install of this package, and `build_block_a` substitutes
-    // the instance's name per turn.
-    let identity = crate::agent::self_identity::SelfIdentity::placeholder(
+    // Blocking fs on the async executor, like every other prompt write in this
+    // crate (`reload_prompts_into_core`): a handful of small files, and the
+    // reload below has to observe them anyway.
+    // The manifest's role/description, not the live name: the file is package
+    // content shared by every install of this package, and `build_block_a`
+    // substitutes the instance's name per turn. Same source as the boot-time
+    // seed, so a reset reproduces exactly what seeding writes.
+    let outcome = match reset_prompt_files(
+        &state.package_dir,
+        request.files,
         core_arc.manifest.role.as_deref(),
-        core_arc.manifest.description.clone(),
-    );
-    let requested = request.files.unwrap_or_else(|| {
-        crate::package::framework_defaults::FRAMEWORK_DEFAULT_PROMPTS
-            .iter()
-            .map(|entry| entry.filename.to_string())
-            .collect()
-    });
-
-    let mut reset = Vec::new();
-    let mut unsupported = Vec::new();
-    for filename in requested {
-        match crate::package::framework_defaults::write_default(
-            &state.package_dir,
-            &filename,
-            &identity,
-        ) {
-            Ok(bytes) => {
-                tracing::info!(
-                    agent_id = %state.agent_id,
-                    file = %filename,
-                    bytes,
-                    "prompt reset to the framework default"
-                );
-                reset.push(filename);
-            }
-            Err(crate::package::framework_defaults::WriteDefaultError::NoDefault { filename }) => {
-                unsupported.push(filename)
-            }
-            Err(error) => {
-                return err_response(
-                    StatusCode::INTERNAL_SERVER_ERROR,
-                    "prompt_reset_failed",
-                    error.to_string(),
-                );
-            }
+        &core_arc.manifest.description,
+    ) {
+        Ok(outcome) => outcome,
+        Err(error) => {
+            return err_response(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "prompt_reset_failed",
+                error.to_string(),
+            );
         }
-    }
+    };
 
     match reload_live_prompts(&state, &core_arc).await {
         Ok(system_prompt_reloaded) => (
             StatusCode::OK,
             Json(ResetPromptsResponse {
                 agent_id: state.agent_id.clone(),
-                reset,
-                unsupported,
+                reset: outcome.reset,
+                unsupported: outcome.unsupported,
                 reloaded_count: crate::package::prompt_builder::OVERRIDABLE_PROMPTS.len(),
                 system_prompt_reloaded,
             }),
@@ -386,6 +416,80 @@ pub(crate) fn prompts_routes() -> Router<HttpState> {
 
 #[cfg(test)]
 mod tests {
+    use super::*;
+
+    // ── prompts/reset: the contract of the one endpoint that writes ────
+    //
+    // `post_reset_prompts` is a thin HTTP shell over `reset_prompt_files`, so
+    // these pin the shell's *content*: which files it writes, what it does with
+    // a name the framework does not own, and that the bytes it writes are
+    // recognisable as a built-in afterwards. The axum wiring itself carries no
+    // logic to get wrong beyond the 404 gate shared with `prompts/reload`.
+
+    fn reset_dir(tag: &str) -> std::path::PathBuf {
+        let dir = std::env::temp_dir().join(format!(
+            "acowork-test-prompt-reset-{tag}-{}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+        dir
+    }
+
+    #[test]
+    fn reset_with_no_files_writes_every_framework_default() {
+        let dir = reset_dir("all");
+        let outcome = reset_prompt_files(&dir, None, Some("Architect"), "Reviews decisions.")
+            .expect("reset");
+        assert_eq!(
+            outcome.reset,
+            vec!["chat.md".to_string()],
+            "the default scope is the framework-default table, not an empty batch"
+        );
+        assert!(outcome.unsupported.is_empty());
+
+        let written = std::fs::read_to_string(dir.join("prompts").join("chat.md")).unwrap();
+        // Written bytes are the *default* ones, marker included — that is what
+        // makes the file recognisable as unedited after the next release.
+        assert!(acowork_core::chat_prompt::is_builtin_default(&written));
+        assert!(written.contains(acowork_core::chat_prompt::AGENT_NAME_PLACEHOLDER));
+        assert!(written.contains("Architect"));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn reset_overwrites_an_edited_prompt() {
+        let dir = reset_dir("overwrite");
+        let path = dir.join("prompts").join("chat.md");
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(&path, "Mine, hand-written.").unwrap();
+
+        let outcome = reset_prompt_files(&dir, Some(vec!["chat.md".into()]), None, "").expect("reset");
+        assert_eq!(outcome.reset, vec!["chat.md".to_string()]);
+        let after = std::fs::read_to_string(&path).unwrap();
+        assert!(!after.contains("Mine, hand-written."));
+        assert!(acowork_core::chat_prompt::is_builtin_default(&after));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn reset_reports_a_package_owned_file_as_unsupported_and_writes_nothing() {
+        let dir = reset_dir("package-owned");
+        let outcome = reset_prompt_files(
+            &dir,
+            Some(vec!["rules.md".into(), "chat.md".into()]),
+            None,
+            "",
+        )
+        .expect("reset");
+        // The one order the operator cannot get from a silent no-op: rules.md is
+        // theirs alone (its original lives in the .bot archive), chat.md is ours.
+        assert_eq!(outcome.unsupported, vec!["rules.md".to_string()]);
+        assert_eq!(outcome.reset, vec!["chat.md".to_string()]);
+        assert!(!dir.join("prompts").join("rules.md").exists());
+        assert!(dir.join("prompts").join("chat.md").exists());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
     // ── ADR-094: load_skill toggle hot-reload contract ──────────────
     //
     // Pins that `compute_skill_instructions_payload` honours the
