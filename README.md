@@ -186,6 +186,21 @@ Full build, packaging, CI, and deployment guide: [`dev/README.md`](./dev/README.
 
 ---
 
+## 🗂️ Related Repositories
+
+ACowork is not one repository. The platform itself lives here; everything that
+extends it lives in its own repo, each with its own release cadence.
+
+| Repository | What it holds | Development status |
+|---|---|---|
+| [**ACowork**](https://github.com/acowork/acowork) *(this repo)* | The platform: Rust workspace (`core/`) with Gateway · Node · Runtime and the user / pm / doc / memory services, the Tauri desktop & mobile apps, the first-party bot sources in `bots/`, and the design docs under `docs/` | **Active, alpha.** Version `0.1.1`; `dev/ci.sh` is the contract, releases ship as Tauri bundles from a `v*` tag |
+| [**ACoworkBotHub**](https://github.com/acowork/ACoworkBotHub) | Community bot registry behind [hub.acowork.ai](https://hub.acowork.ai): one directory per bot under `bots/<owner>/<name>`, plus the trust anchors in `registry/`. CI builds, signs and publishes the `.bot` packages and `index.json` — no binaries are committed. `bots/official/**` is a generated mirror of this repo's `bots/` | **Live.** Published on merge to `main`; official bots stay upgradeable because their ids and source of truth remain in the main repo |
+| [**ACoworkAppGallery**](https://github.com/acowork/ACoworkAppGallery) | Hosted-app registry behind [gallery.acowork.ai](https://gallery.acowork.ai): registration only (`gallery.json` + README + icon per app), pointing at external repos and their Release assets with a `sha256`. The Desktop Apps panel reads `https://gallery.acowork.ai/data/index.json` | **Live.** Six official listings published; an entry stays catalog-only until its Release asset lands, since the Gateway refuses an empty digest |
+| [**ACoworkRuntimeAndroid**](https://github.com/acowork/ACoworkRuntimeAndroid) | Android / Termux ports of `acowork-runtime` and `acowork-node`: the platform-neutral `acowork-platform-contract` layer, the `acowork-android` host layer, the `acowork-android` CLI and an APK build | **Early development.** 636 tests pass and the chain has run on a physical device; the CLI ships (`probe` / `exec` / `settings` / `evidence` / `serve` / `runtime`), the APK deliverable is still open. Not production-hardened, docs are Chinese-only |
+| [**deepseek-harness-runtime**](https://github.com/acowork/deepseek-harness-runtime) | ACowork's mirror of [DeepSeek Harness](https://github.com/deepseek-ai/deepseek-harness) (`dsh`), the everything-is-a-plugin agent harness built on Cordis — the reference third-party engine for the pluggable-runtime protocol | **Mirror in sync, integration not started.** Tracks upstream `dsh 0.2.3-alpha.2` (developer preview, breaking changes expected); no ACowork-specific commits landed yet |
+
+---
+
 ## 🧪 References & Acknowledgments
 
 ACowork's design draws inspiration from:
