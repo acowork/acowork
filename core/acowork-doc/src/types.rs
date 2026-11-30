@@ -141,6 +141,16 @@ pub struct DocMeta {
     /// body to edit, and the bytes are served by `GET /docs/{id}/file`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub ext: Option<String>,
+    /// On-disk size of this document's file, in bytes.
+    ///
+    /// A **read-time projection**, not a stored fact: the library index keeps
+    /// it `None` (the file it describes is the source of truth, and a size in
+    /// `library.json` would go stale the moment anything wrote the file
+    /// outside the service). The listing and read paths fill it from
+    /// `fs::metadata` on the entry they are already holding a path for, so the
+    /// value can never be older than the response carrying it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub file_size_bytes: Option<u64>,
 }
 
 impl DocMeta {
@@ -161,6 +171,7 @@ impl DocMeta {
             creator: None,
             acl: None,
             ext: None,
+            file_size_bytes: None,
         }
     }
 

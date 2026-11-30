@@ -222,8 +222,22 @@ async fn rest_document_response_shape_is_pinned() {
     assert_eq!(keys(&body), vec!["content", "meta", "path"], "DocRead 顶层键");
     assert_eq!(
         keys(&body["meta"]),
-        vec!["created_at", "deleted", "doc_id", "name", "updated_at", "version"],
+        vec![
+            "created_at",
+            "deleted",
+            "doc_id",
+            "file_size_bytes",
+            "name",
+            "updated_at",
+            "version"
+        ],
         "DocMeta 键集（`acl`/`creator`/`ext`/`import` 为 skip_serializing_if 缺省）"
+    );
+    // `file_size_bytes` 是读取时从磁盘投影出来的（不落 `library.json`）：
+    // 前端信息卡片靠它显示文件大小，所以它必须真的出现在应答里。
+    assert_eq!(
+        body["meta"]["file_size_bytes"], 8,
+        "`# 内容` = 8 字节（1 + 1 + 3 + 3），大小来自磁盘上的真文件"
     );
     // P1 翻转：`path` 是**人读路径**，与 MCP / refs 由同一个 `DocPathRenderer`
     // 渲染。这里曾经断言 `{dir_id}/纪要.md` —— 那是把基座的内部布局直接出了边界。
