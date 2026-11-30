@@ -20,7 +20,7 @@ import { useSettingsStore } from '../../stores/settingsStore'
 import { probeStatus } from '../../lib/api'
 import { ACCENTS, resolveTheme, type ThemePref } from '../../lib/theme'
 import { ListRow, Segmented, Banner } from '../../components/ui'
-import { User, Cog, Palette, Server, Wrench, Puzzle } from 'lucide-react'
+import { User, Cog, Palette, Server, Puzzle } from 'lucide-react'
 import { EdgeSwipe } from '../../components/EdgeSwipe'
 import { useT } from '../../i18n/useT'
 import {
@@ -74,7 +74,6 @@ export function SettingsRootScreen() {
 
         <div className="list-section-title">{t('settings.desktopOnlyTitle')}</div>
         <div className="list-section list-section--settings">
-          <ListRow disabled icon={<Wrench size={22} />} label={t('settings.harness')} hint={t('settings.desktopOnlyHint')} />
           <ListRow disabled icon={<Puzzle size={22} />} label={t('settings.skills')} hint={t('settings.desktopOnlyHint')} />
         </div>
       </div>

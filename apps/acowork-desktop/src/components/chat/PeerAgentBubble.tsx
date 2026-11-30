@@ -23,6 +23,7 @@ import { useInitiatorIdentity } from "../../lib/sessionInitiator";
 import { AgentAvatar } from "../common/AgentAvatar";
 import { IntentDisplayBody } from "./IntentDisplayBody";
 import { formatBubbleTime } from "../../lib/formatTime";
+import { bubbleShapeClass } from "./bubbleShape";
 
 export const PeerAgentBubble = memo(function PeerAgentBubble({
   message,
@@ -57,7 +58,7 @@ export const PeerAgentBubble = memo(function PeerAgentBubble({
       </div>
       <div className="group ml-12 flex flex-col items-start">
         <div
-          className="max-w-[var(--content-max-width)] rounded-md rounded-bl-sm bg-chat-bubble px-4 py-2.5 select-text break-words"
+          className={`max-w-[var(--content-max-width)] ${bubbleShapeClass("peer")} bg-chat-bubble px-4 py-2.5 select-text break-words`}
           style={fontSizeStyle}
         >
           <IntentDisplayBody

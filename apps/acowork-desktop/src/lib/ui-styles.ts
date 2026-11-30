@@ -77,6 +77,34 @@ export const toolbarButton =
 export const toolbarIconButton =
   `inline-flex h-7 w-7 shrink-0 items-center justify-center rounded-md transition-colors text-text-tertiary ${interactiveHover} hover:text-text-secondary disabled:cursor-not-allowed disabled:opacity-50 disabled:hover:bg-transparent dark:disabled:hover:bg-transparent`;
 
+/**
+ * The two mirrored circular controls at the ends of a composer's input row:
+ * `+` (or the paperclip on the Chat surface) on the far left, Send on the far
+ * right. Same 32px circle, different fill — the frame grey for the secondary
+ * action, the solid button ink for the primary one. Two glyph buttons of
+ * different size at the two ends of one row read as a misalignment, not as a
+ * hierarchy, and the round pair is what keeps the row's ends symmetric while
+ * the field between them grows.
+ *
+ * The `+` fill is `--color-chat-input-bg` on purpose: the circle then matches
+ * the frame the card sits in, so the eye reads three layers (frame > card >
+ * circle) instead of one flat white row.
+ *
+ * Send is the INVERTED-INK circle: `--color-text` for the fill and
+ * `--color-bg` for the glyph. Deriving both from the pack's ink means the
+ * circle flips by itself — dark fill with a light glyph in a light theme,
+ * light fill with a dark glyph in a dark theme. The `btn-solid` token is not
+ * usable here: it is the cross-mode primary fill and stays dark in BOTH
+ * themes, which rendered the send glyph as the same dark disc twice.
+ * `hover:text-bg` is required, not decorative: it overrides the
+ * `hover:text-text-secondary` inherited from `toolbarIconButton`, which would
+ * otherwise paint the glyph the same colour as its own hover fill.
+ */
+export const composerPlusButton =
+  `h-[32px] w-[32px] rounded-full bg-chat-input-bg text-text-secondary hover:text-text`;
+export const composerSendButton =
+  `h-[32px] w-[32px] rounded-full bg-text text-bg hover:bg-text-secondary hover:text-bg`;
+
 // Toolbar "open / active" chrome now lives in
 // `components/common/dropdownTheme.ts` (`DROPDOWN_TRIGGER_ACTIVE_CLASS`).
 // A second literal copy used to sit here as `toolbarButtonActive`; it had no
@@ -143,6 +171,59 @@ export const listRowSelected =
 // The current selection on the inset sub-surface.
 export const listRowSelectedInset =
   "bg-[var(--color-accent)]/20 hover:bg-[var(--color-accent)]/20 dark:bg-[var(--color-accent)]/25 dark:hover:bg-[var(--color-accent)]/25";
+
+// ── Large-avatar entity row ─────────────────────────────────────────
+/**
+ * The ONE geometry for a sidebar list of *entities* — bots, users,
+ * projects, document libraries: a 40px avatar on the left, name over a
+ * one-line meta on the right, `px-3 py-2` of air around both.
+ *
+ * The bots list (`AgentList`) is the reference; the PM project list and the
+ * doc library rows are the same kind of thing (a container the user picks
+ * and works inside), so they wear the same row instead of a hand-copied
+ * near-miss. Everything numeric lives here so the four row files cannot
+ * drift apart — `components/user-list/sidebarRowDensity.test.ts` pins it.
+ *
+ * Not for *tree* rows (doc dirs/files, file tree): those are denser on
+ * purpose, because indentation — not an avatar — carries their structure.
+ */
+export const sidebarRowCn =
+  "relative flex items-center gap-3 rounded-md px-3 py-2 transition-colors duration-150";
+
+/** Selection for `sidebarRowCn`: the solid accent wash every list uses. */
+export const sidebarRowSelectedCn = "bg-accent-strong/90 text-white";
+
+/** Avatar (or icon tile) edge, in px, for a `sidebarRowCn` row. */
+export const SIDEBAR_ROW_AVATAR_PX = 40;
+
+/**
+ * Line 1 — the entity's name (12px at the default base).
+ *
+ * ABSOLUTE step (`--ui-text-size`), not `text-xs`: the `--text-*` tokens are
+ * `em` ratios, so `text-xs` inside a pane that already declares `text-xs`
+ * resolves to 0.857 × 12 ≈ 10.3px — which is why the pm project names and
+ * the doc library names rendered visibly smaller than the bot names in the
+ * very same slot. The row must render identically wherever it is mounted,
+ * so it sizes itself from the absolute step; `--ui-font-size` still scales it.
+ */
+export const sidebarRowTitleCn =
+  "truncate font-medium text-[length:var(--ui-text-size)]";
+
+/**
+ * Line 2 — the row's meta (latest session, description, chat tail…), 10px.
+ * Same reasoning as `sidebarRowTitleCn`, and the reason `--ui-text-meta`
+ * exists: `text-10` inside a 12px pane yields 8.6px, not 10px.
+ */
+export const sidebarRowMetaCn = "truncate text-[length:var(--ui-text-meta)]";
+
+/**
+ * Locks line 2's height even when the entity has no meta yet (a project
+ * with no description, a bot with no session): without it a row without
+ * meta is shorter than its neighbours and a long list goes ragged. Kept as
+ * a `calc()` over `--ui-font-size` so it tracks the user's font scale.
+ */
+export const SIDEBAR_ROW_META_MIN_HEIGHT =
+  "calc(var(--ui-font-size, 0.875rem) * 0.85 * 1.5)";
 
 /**
  * @deprecated use `listRowSelected` — kept as an alias so the popup

@@ -624,7 +624,7 @@ describe("the three carried-over capabilities", () => {
     expect(screen.getByText("pm.task.change")).toBeTruthy();
     expect(screen.getByText("+ pm.task.addDependency")).toBeTruthy();
     // 没选依赖时没有 chips —— 引用区只在有引用时存在
-    expect(screen.queryByTestId("dependency-chips")).toBeNull();
+    expect(screen.queryByTestId("dependency-rows")).toBeNull();
     // 点开才长出树
     expect(screen.queryByTestId("task-tree")).toBeNull();
     fireEvent.click(screen.getByText("pm.task.change"));

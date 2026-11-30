@@ -15,6 +15,7 @@ import { getGatewayUrl } from "../lib/config";
 import { with503Retry } from "../lib/httpRetry";
 import { log } from "../lib/logger";
 import { emitAgentConfigRefresh } from "../lib/refresh";
+import { patchEntry } from "../lib/identityPatch";
 import type {
   McpCatalogEntryResponse,
   McpServerConfigDef,
@@ -506,15 +507,10 @@ export const useMcpStore = create<McpStore>((set, get) => ({
     // the loading flag on the PUT outcome — if the PUT fails the
     // store rolls back `activeServers` and the user toggles again,
     // which will overwrite this entry naturally.
-    set((s) => ({
-      perServerLoading: {
-        ...s.perServerLoading,
-        [agentId]: {
-          ...(s.perServerLoading[agentId] ?? {}),
-          [serverName]: true,
-        },
-      },
-    }));
+    set((s) => {
+      const next = patchEntry(s.perServerLoading, agentId, { [serverName]: true });
+      return next === s.perServerLoading ? s : { perServerLoading: next };
+    });
 
     await get().setActiveServers(agentId, newServers);
   },

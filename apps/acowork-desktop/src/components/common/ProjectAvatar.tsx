@@ -13,23 +13,41 @@ import { BUILTIN_ICONS } from "../../lib/builtinIcons";
 import {
   DEFAULT_PROJECT_ICON,
   parseProjectIcon,
-  resolveProjectIconUrl,
+  resolveContainerIconUrl,
 } from "../../lib/projectIcon";
 import { AuthedImage } from "./AuthedImage";
 import type { PmProject } from "../../lib/pm-types";
 
 export interface ProjectAvatarProps {
-  project: PmProject;
+  project: Pick<PmProject, "id" | "title" | "metadata">;
+  /** Icon byte endpoint scope. Workflows share metadata.icon but hit `/workflows/…`. */
+  scope?: "project" | "workflow";
   /** 边长（px）。默认 20（列表行 / 头部小尺寸）。 */
   size?: number;
   /** 追加样式类（合并进根元素的 ring/圆角基础类之外）。 */
   className?: string;
 }
 
+/**
+ * A project's identity is a **rounded square, never a circle** — a circle is
+ * the bot/user portrait grammar (`AgentAvatar` / `UserAvatar`), and a project
+ * that reads as a face in the same list is the confusion this avoids.
+ *
+ * The radius is a percentage, not a fixed `rounded-md` step: the same icon is
+ * rendered at 18px (board rows), 22px (header) and 40px (sidebar row), and a
+ * fixed 6px reads as "nearly round" at 18px but as "nearly square" at 40px.
+ * A percentage keeps ONE corner ratio at every size, which is what makes the
+ * rounded square legible as a shape rather than as an accident of scale.
+ */
 const BASE_RING =
-  "rounded-md object-cover ring-1 ring-border-strong/60";
+  "rounded-[22%] object-cover ring-1 ring-border-strong/60";
 
-export function ProjectAvatar({ project, size = 20, className }: ProjectAvatarProps) {
+export function ProjectAvatar({
+  project,
+  scope = "project",
+  size = 20,
+  className,
+}: ProjectAvatarProps) {
   const icon = parseProjectIcon(project.metadata);
   const cls = className ? `${BASE_RING} ${className}` : BASE_RING;
   const style = { width: size, height: size };
@@ -37,7 +55,7 @@ export function ProjectAvatar({ project, size = 20, className }: ProjectAvatarPr
   if (icon?.kind === "custom") {
     return (
       <AuthedImage
-        src={resolveProjectIconUrl(project.id, icon.path)}
+        src={resolveContainerIconUrl(scope, project.id, icon.path)}
         alt={project.title}
         className={cls}
         style={style}

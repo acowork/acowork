@@ -33,6 +33,8 @@ import {
 } from "../common/ContextMenu";
 import { MarkdownPreviewView } from "./MarkdownPreviewView";
 import { DocMarkdownView } from "../../views/doc/DocMarkdownView";
+import { DocFilePreview } from "../../views/doc/DocFilePreview";
+import { isImportedEntry } from "../../lib/docEntry";
 import { UrlPreviewView } from "./UrlPreviewView";
 import { usePreviewBridge } from "../../hooks/usePreviewBridge";
 import { closeAllPreviews, closePreview } from "../../lib/previewHost";
@@ -40,8 +42,7 @@ import { usePreviewSessionStore } from "../../stores/previewSessionStore";
 import { WorkspaceHtmlPreview } from "./WorkspaceHtmlPreview";
 import { ImageViewer } from "./ImageViewer";
 import { VisualAppPreview } from "./VisualAppPreview";
-import { isHostedPreviewCandidate, pickVisualApp } from "./visualCanvas";
-import { listApps, type AppDto } from "../../lib/apps-api";
+import { isHostedPreviewCandidate, pickVisualApp, useHostedApps } from "./visualCanvas";
 import type { ImagePoint, ImageRect } from "./imageViewerGeometry";
 import { GitVirtualNav } from "./GitVirtualNav";
 import { CommitPicker } from "./CommitPicker";
@@ -202,20 +203,9 @@ export function FileEditorPanel({ width }: { width: number }) {
     useEffect(() => {
         setDiffEditor(null);
     }, [activeFileId]);
-    const [hostedApps, setHostedApps] = useState<AppDto[] | null>(null);
-    useEffect(() => {
-        let cancelled = false;
-        void listApps()
-            .then((apps) => {
-                if (!cancelled) setHostedApps(apps);
-            })
-            .catch(() => {
-                if (!cancelled) setHostedApps([]);
-            });
-        return () => {
-            cancelled = true;
-        };
-    }, []);
+    // Shared with the doc-library preview — one loader, one answer to
+    // "which app claims this extension".
+    const hostedApps = useHostedApps();
     // Monaco is loaded in the background (lib/monacoBootstrap.ts) so first
     // paint does not wait for it; gate <Editor> on it being ready. A failed
     // load must not leave an eternal spinner with no trace — monacoBootstrap
@@ -391,7 +381,18 @@ export function FileEditorPanel({ width }: { width: number }) {
         if (!activeFile) return "no-file";
         if (activeFile.kind === "url") return "url-preview";
         if (activeFile.agentId !== selectedAgentId) return "wrong-agent";
-        if (currentWorkspaceId !== null && activeFile.workspaceId !== currentWorkspaceId) return "wrong-workspace";
+        // `__agent_home__` is this agent's own root, readable from EVERY
+        // session of it (the workspace file route drops `workspace_id` for
+        // it), so it is never the cross-workspace case this guard exists for.
+        // Without the exemption every `artifacts/…` image a turn produces —
+        // i.e. every image thumbnail in the deliverables row, which the
+        // runtime writes to the agent home — greyed out the chat hand-off on
+        // a session whose workspace is a project.
+        if (
+            currentWorkspaceId !== null &&
+            activeFile.workspaceId !== currentWorkspaceId &&
+            activeFile.workspaceId !== "__agent_home__"
+        ) return "wrong-workspace";
         // ADR-076 + design 27 Wave 5: a reference has to land in a composer
         // that can actually send it. A read-only execution session cannot, but
         // the Chat surface beside one still can — so the target resolver
@@ -2100,10 +2101,14 @@ export function FileEditorPanel({ width }: { width: number }) {
                         }}
                     />
                 ) : activeFile.kind === "doc" ? (
-                    // Online doc-service document — fetched by `doc_id` through
-                    // the Gateway doc proxy (openDocPreview). Read-only Markdown:
-                    // there is no workspace to write back to, and the doc panel
-                    // owns editing. Reuses the same viewer the doc navigation uses.
+                    // Online doc-service entry — opened by `openDocEntry`, which
+                    // already decided the branch: an imported file (pdf / docx /
+                    // xlsx / pptx / image) has no editable body, so it gets the
+                    // byte viewer the doc panel and the workspace share; a
+                    // Markdown document gets the read-only render of the body
+                    // fetched through the doc proxy. Read-only either way: there
+                    // is no workspace to write back to, and the doc panel owns
+                    // editing.
                     activeFile.loading ? (
                         <div className="flex h-full items-center justify-center gap-2 text-xs text-text-tertiary">
                             <Loader2 className="h-4 w-4 animate-spin" />
@@ -2114,8 +2119,16 @@ export function FileEditorPanel({ width }: { width: number }) {
                             <AlertCircle className="h-4 w-4" />
                             <span className="break-all">{activeFile.saveError}</span>
                         </div>
+                    ) : activeFile.docEntry && isImportedEntry(activeFile.docEntry) ? (
+                        <div className="h-full min-h-0">
+                            <DocFilePreview entry={activeFile.docEntry} />
+                        </div>
                     ) : (
-                        <DocMarkdownView content={activeFile.content} />
+                        <DocMarkdownView
+                            content={activeFile.content}
+                            // 正文里的相对链接以这篇文档所在目录为基准。
+                            basePath={activeFile.docEntry?.path}
+                        />
                     )
                 ) : waitForVisualApp ? (
                     <div className="flex h-full items-center justify-center gap-2 text-xs text-text-tertiary">

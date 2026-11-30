@@ -9,18 +9,29 @@
 import { getGatewayUrl } from "./config";
 import type {
   AddProjectMemberInput,
+  AddWorkflowMemberInput,
+  CreateNodeTemplateInput,
   CreateProjectInput,
   CreateTaskInput,
+  CreateWorkflowInput,
   PmAttachmentMeta,
+  PmNodeTemplate,
   PmProject,
   PmProjectCounts,
   PmTask,
   PmTaskActivity,
   PmTaskResponse,
+  PmWorkflow,
+  PmWorkflowCounts,
+  PmWorkflowDefinition,
+  PmWorkflowRun,
+  PmWorkflowRunDetail,
   ReparentInput,
   ReviewInput,
+  UpdateNodeTemplateInput,
   UpdateProjectInput,
   UpdateTaskInput,
+  UpdateWorkflowInput,
 } from "./pm-types";
 
 /** 当前人类操作者标识（服务端约定：human 或 agent:xxx） */
@@ -160,6 +171,16 @@ export function transferProjectOwner(pid: string, newOwner: string) {
 /** 项目任务列表 — 返回 TaskResponse[]（含 parent_id/depth/is_blocked 派生字段） */
 export function listProjectTasks(pid: string) {
   return request<PmTaskResponse[]>(`/projects/${encodeURIComponent(pid)}/tasks`);
+}
+
+/**
+ * 跨项目、按负责人取任务（`GET /tasks?assignee=`）。
+ *
+ * 单聊右侧的任务面板用：一个 bot 接的活散落在多个项目里，不属于任何单个
+ * 项目看板，服务端按 assignee 索引字段过滤（不逐个读盘）。
+ */
+export function listAssignedTasks(assignee: string) {
+  return request<PmTaskResponse[]>(`/tasks?assignee=${encodeURIComponent(assignee)}`);
 }
 
 export function createTask(pid: string, input: CreateTaskInput) {
@@ -315,4 +336,144 @@ export interface PmSearchHit {
 export function searchPm(q: string, limit = 20, signal?: AbortSignal): Promise<PmSearchHit[]> {
   const qs = new URLSearchParams({ q, limit: String(limit) });
   return request<PmSearchHit[]>(`/search?${qs.toString()}`, { signal });
+}
+
+// ── Workflows (peer of Projects — design 36) ─────────────────────────
+
+function normalizeWorkflow(w: PmWorkflow): PmWorkflow {
+  return {
+    ...w,
+    members: w.members ?? [],
+    definition: w.definition ?? { nodes: [], edges: [] },
+  };
+}
+
+export function listWorkflows() {
+  return request<PmWorkflow[]>("/workflows").then((list) => list.map(normalizeWorkflow));
+}
+
+export function listWorkflowCounts() {
+  return request<PmWorkflowCounts[]>("/workflows/counts");
+}
+
+export function createWorkflow(input: CreateWorkflowInput) {
+  return request<PmWorkflow>("/workflows", {
+    method: "POST",
+    body: JSON.stringify(input),
+  }).then(normalizeWorkflow);
+}
+
+export function getWorkflow(wid: string) {
+  return request<PmWorkflow>(`/workflows/${encodeURIComponent(wid)}`).then(normalizeWorkflow);
+}
+
+export function updateWorkflow(wid: string, input: UpdateWorkflowInput) {
+  return request<PmWorkflow>(`/workflows/${encodeURIComponent(wid)}`, {
+    method: "PATCH",
+    body: JSON.stringify(input),
+  }).then(normalizeWorkflow);
+}
+
+export function deleteWorkflow(wid: string) {
+  return request<void>(`/workflows/${encodeURIComponent(wid)}`, { method: "DELETE" });
+}
+
+export function addWorkflowMember(wid: string, input: AddWorkflowMemberInput) {
+  return request<PmWorkflow>(`/workflows/${encodeURIComponent(wid)}/members`, {
+    method: "POST",
+    body: JSON.stringify(input),
+  }).then(normalizeWorkflow);
+}
+
+export function removeWorkflowMember(wid: string, instanceId: string) {
+  return request<PmWorkflow>(
+    `/workflows/${encodeURIComponent(wid)}/members/${encodeURIComponent(instanceId)}`,
+    { method: "DELETE" },
+  ).then(normalizeWorkflow);
+}
+
+export function transferWorkflowOwner(wid: string, newOwner: string) {
+  return request<PmWorkflow>(`/workflows/${encodeURIComponent(wid)}/transfer-owner`, {
+    method: "POST",
+    body: JSON.stringify({ new_owner: newOwner }),
+  }).then(normalizeWorkflow);
+}
+
+export function getWorkflowDefinition(wid: string) {
+  return request<PmWorkflowDefinition>(`/workflows/${encodeURIComponent(wid)}/definition`);
+}
+
+export function putWorkflowDefinition(wid: string, definition: PmWorkflowDefinition) {
+  return request<PmWorkflowDefinition>(`/workflows/${encodeURIComponent(wid)}/definition`, {
+    method: "PUT",
+    body: JSON.stringify(definition),
+  });
+}
+
+export function uploadWorkflowIcon(wid: string, file: File) {
+  const form = new FormData();
+  form.append("file", file);
+  return request<PmIconAsset>(`/workflows/${encodeURIComponent(wid)}/icon`, {
+    method: "POST",
+    body: form,
+  });
+}
+
+export function fetchWorkflowIconAssets(wid: string): Promise<PmIconAsset[]> {
+  return request<{ assets: PmIconAsset[] }>(
+    `/workflows/${encodeURIComponent(wid)}/icon-assets`,
+  ).then((r) => r.assets);
+}
+
+// ── Shared node templates ────────────────────────────────────────────
+
+export function listNodeTemplates() {
+  return request<PmNodeTemplate[]>("/node-templates");
+}
+
+export function createNodeTemplate(input: CreateNodeTemplateInput) {
+  return request<PmNodeTemplate>("/node-templates", {
+    method: "POST",
+    body: JSON.stringify(input),
+  });
+}
+
+export function getNodeTemplate(id: string) {
+  return request<PmNodeTemplate>(`/node-templates/${encodeURIComponent(id)}`);
+}
+
+export function updateNodeTemplate(id: string, input: UpdateNodeTemplateInput) {
+  return request<PmNodeTemplate>(`/node-templates/${encodeURIComponent(id)}`, {
+    method: "PATCH",
+    body: JSON.stringify(input),
+  });
+}
+
+export function deleteNodeTemplate(id: string) {
+  return request<void>(`/node-templates/${encodeURIComponent(id)}`, { method: "DELETE" });
+}
+
+// ── Workflow runs (M3) ───────────────────────────────────────────────
+
+export function spawnWorkflowRun(wid: string) {
+  return request<PmWorkflowRun>(`/workflows/${encodeURIComponent(wid)}/run`, {
+    method: "POST",
+  });
+}
+
+export function listWorkflowRuns(wid: string) {
+  return request<PmWorkflowRun[]>(`/workflows/${encodeURIComponent(wid)}/runs`);
+}
+
+export function getWorkflowRun(wid: string, rid: string) {
+  return request<PmWorkflowRunDetail>(
+    `/workflows/${encodeURIComponent(wid)}/runs/${encodeURIComponent(rid)}`,
+  );
+}
+
+export function cancelWorkflowRun(wid: string, rid: string) {
+  return request<PmWorkflowRun>(
+    `/workflows/${encodeURIComponent(wid)}/runs/${encodeURIComponent(rid)}/cancel`,
+    { method: "POST" },
+  );
 }

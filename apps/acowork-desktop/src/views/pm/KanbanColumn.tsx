@@ -59,6 +59,12 @@ interface KanbanColumnProps {
   variant?: "pane" | "card";
   /** 给了就变可折叠列：列头成为展开/收起按钮。 */
   onToggleCollapsed?: () => void;
+  /**
+   * ADR-125 D12：taskId → 驳回它会连带撤回的下游数。**看板算好传下来**，
+   * 列不自己推导（跨列的下游关系只有在整块看板那一层才看得全）。缺省空表 =
+   * 不显示影响面提示。
+   */
+  blastRadiusById?: Map<string, number>;
 }
 
 /**
@@ -88,6 +94,7 @@ export function KanbanColumn({
   collapsed = false,
   onToggleCollapsed,
   variant = "pane",
+  blastRadiusById,
 }: KanbanColumnProps) {
   const { t } = useTranslation();
   // 设置卡片语法：标题条 = 外壳那一层（`panel-block`），正文下沉一档
@@ -243,6 +250,7 @@ export function KanbanColumn({
                 task={row.task}
                 onOpenTask={onOpenTask}
                 depth={row.depth}
+                blastRadius={blastRadiusById?.get(row.task.id) ?? 0}
               />
             ))}
           </div>
@@ -271,6 +279,7 @@ export function KanbanColumn({
                       task={row.task}
                       onOpenTask={onOpenTask}
                       depth={row.depth}
+                      blastRadius={blastRadiusById?.get(row.task.id) ?? 0}
                     />
                   </div>
                 </div>

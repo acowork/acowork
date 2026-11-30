@@ -20,23 +20,34 @@ use acowork_core::protocol::McpServerConfigDef;
 /// Per-agent MCP config with dual-list format.
 ///
 /// `catalog` is managed by Gateway (pushed via RuntimeConfigUpdate).
-/// `local` is managed by mcp_install / mcp_uninstall tools.
+/// `local` is managed by the `self_evolve` tool (install_mcp / uninstall_mcp).
 /// Both lists are merged at startup and when applying MCP connections.
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
 pub struct AgentMcpConfig {
     /// Gateway-managed catalog MCPs (pushed via RuntimeConfigUpdate).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub catalog: Vec<McpServerConfigDef>,
-    /// Agent-installed local MCPs (managed by mcp_install / mcp_uninstall tools).
+    /// Agent-installed local MCPs (managed by the `self_evolve` tool).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub local: Vec<McpServerConfigDef>,
     /// ADR-? / Win11-MCP-ToolsBugFix: user-selected subset of catalog names that
-    /// are **active** for this agent. When `None` (e.g. older files written
-    /// before the field existed) the merged list is treated as fully active
-    /// for backward compatibility. When `Some(_)`, only matching entries from
-    /// `merged()` are reported as active — e.g. `Some(vec![]) == "no servers
-    /// active"`. This is the field persisted by `PUT /agents/{id}/mcp-servers`
-    /// (per-agent activation toggle in the Desktop Tools panel).
+    /// are **active** for this agent. This is the field persisted by
+    /// `PUT /agents/{id}/mcp-servers` (per-agent activation toggle in the
+    /// Desktop Tools panel).
+    ///
+    /// **`None` means "no choice has been recorded yet", and therefore
+    /// *nothing* is active** — exactly like `Some(vec![])`. It is not a
+    /// legacy spelling of "everything active": [`Self::active_server_names`]
+    /// is the single definition of this field's meaning and it returns an
+    /// empty list for `None`. The only code that gives a `None` file a
+    /// non-empty active set is `save_agent_mcp_config_catalog`'s one-time
+    /// `pm` default-on (a deliberate product default, materialized as
+    /// `Some(_)` so the user's later choice is never clobbered).
+    ///
+    /// Anything that needs "everything active" must build that list
+    /// explicitly from `merged()` rather than reading `None` as a synonym
+    /// for it — reading it that way silently turns every catalog server on
+    /// for an agent whose file predates the field.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub active_names: Option<Vec<String>>,
     /// MCP servers the **package author** recommends (ADR-104), projected
@@ -162,6 +173,199 @@ impl AgentMcpConfig {
             .iter()
             .find(|d| d.key() == Some(key))
     }
+}
+
+// ── `find` support (ADR-124 §4.4) ──────────────────────────────────────
+//
+// The Agent's `find` action answers "is this thing installed, where, can I
+// remove it" for **one query** — there is deliberately no "list everything"
+// mode: the tool catalogue and the skill summaries are already in the
+// context, and dumping them again is the context waste the design rejected.
+
+/// What a `find` query is about (ADR-124 §3).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum FindKind {
+    Mcp,
+    Skill,
+}
+
+/// Where a matched MCP server comes from.
+///
+/// `Path` is not a stored list: it means the query named a binary this
+/// machine can already run (ADR-090 D6 — the PATH **is** the install state),
+/// and only a caller that probes the machine can report it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "lowercase")]
+pub enum McpMatchSource {
+    Catalog,
+    Local,
+    Path,
+    Recommended,
+}
+
+/// One row of a `find` result (ADR-124 §4.4 table).
+#[derive(Debug, Clone, Serialize)]
+pub struct McpMatch {
+    pub name: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub display_name: Option<String>,
+    /// In a stored list, or (source `path`) answering on this machine.
+    pub installed: bool,
+    pub source: McpMatchSource,
+    /// In `active_names` — "installed but not activated" is the most common
+    /// "installed yet unusable", so it gets its own flag.
+    pub active: bool,
+    /// Only a `local` entry can be uninstalled; `catalog` / `recommended`
+    /// belong to someone else (Gateway / package author) and can only be
+    /// deactivated.
+    pub uninstallable: bool,
+    /// Secret **names** the server needs — never values (ADR-124 D8).
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub requires_secrets: Vec<String>,
+}
+
+/// A `find` result. `truncated` is the only way to tell "exactly this many
+/// hits" from "at least this many".
+#[derive(Debug, Clone, Default, Serialize)]
+pub struct McpFindResult {
+    pub matches: Vec<McpMatch>,
+    pub truncated: bool,
+}
+
+/// Hard cap on one `find` answer (ADR-124 §4.4).
+pub const FIND_MATCH_LIMIT: usize = 10;
+
+/// Match `query` against the MCP sources this file owns: `catalog` + `local`
+/// + `recommended` (ADR-124 §4.4).
+///
+/// Pure: no I/O, no probe. The machine probe for an exact name lives in
+/// `McpInstallService::find` — this function must stay
+/// callable from a unit test with a config value only.
+///
+/// Matching text is `name` and `display_name` **only**: `McpServerConfigDef`
+/// has no description field (ADR-124 fact 5).
+///
+/// An empty / whitespace-only query matches **nothing** — the action layer
+/// rejects it, and this fallback makes sure a caller who forgets still cannot
+/// turn `find` into a full listing.
+///
+/// `kind == Some(FindKind::Skill)` matches nothing here: skills live in the
+/// merged skill registry (instances + package), not in this config.
+pub fn find_matches(
+    cfg: &AgentMcpConfig,
+    query: &str,
+    kind: Option<FindKind>,
+) -> McpFindResult {
+    let q = query.trim().to_lowercase();
+    if q.is_empty() || kind == Some(FindKind::Skill) {
+        return McpFindResult::default();
+    }
+    let active = cfg.active_server_names();
+    let matches_text = |name: &str, display_name: Option<&str>| {
+        name.to_lowercase().contains(&q)
+            || display_name.is_some_and(|d| d.to_lowercase().contains(&q))
+    };
+
+    let mut matches: Vec<McpMatch> = Vec::new();
+
+    // `local` first: it overrides a same-named `catalog` entry (`merged()`),
+    // so a name present in both must be reported as the local one.
+    for entry in &cfg.local {
+        if matches_text(&entry.name, entry.display_name.as_deref()) {
+            matches.push(McpMatch {
+                name: entry.name.clone(),
+                display_name: entry.display_name.clone(),
+                installed: true,
+                source: McpMatchSource::Local,
+                active: active.iter().any(|n| n == &entry.name),
+                uninstallable: true,
+                requires_secrets: entry.required_secrets.clone(),
+            });
+        }
+    }
+    for entry in &cfg.catalog {
+        if cfg.local.iter().any(|l| l.name == entry.name) {
+            continue; // already reported as `local`
+        }
+        if matches_text(&entry.name, entry.display_name.as_deref()) {
+            matches.push(McpMatch {
+                name: entry.name.clone(),
+                display_name: entry.display_name.clone(),
+                installed: true,
+                source: McpMatchSource::Catalog,
+                active: active.iter().any(|n| n == &entry.name),
+                uninstallable: false,
+                requires_secrets: entry.required_secrets.clone(),
+            });
+        }
+    }
+    for decl in &cfg.recommended {
+        let Some(key) = decl.key() else { continue };
+        if cfg.contains_name(key) || matches.iter().any(|m| m.name == key) {
+            continue; // installed entries already answer for this name
+        }
+        if matches_text(key, None) {
+            matches.push(McpMatch {
+                name: key.to_string(),
+                display_name: None,
+                installed: false,
+                source: McpMatchSource::Recommended,
+                active: active.iter().any(|n| n == key),
+                uninstallable: false,
+                requires_secrets: decl.required_secrets.clone(),
+            });
+        }
+    }
+
+    // Rank before capping: cutting an unranked list drops the exact hit
+    // whenever enough loose substring hits came first.
+    let truncated = rank_and_cap(&mut matches, &q);
+    McpFindResult { matches, truncated }
+}
+
+/// How well a row answers `query`, best first: `(quality, source, name)`.
+///
+/// Quality: exact name, name prefix, substring of the name, substring of the
+/// display name only. Source: what the caller can act on soonest —
+/// installed-and-active (`local`) beats runnable (`path`) beats installable
+/// (`catalog`) beats a package suggestion (`recommended`). Name last so equal
+/// rows keep a stable order (two runs of one query must not shuffle).
+fn match_key<'a>(m: &'a McpMatch, query: &str) -> (u8, u8, &'a str) {
+    let name = m.name.to_lowercase();
+    let quality = if name == query {
+        0
+    } else if name.starts_with(query) {
+        1
+    } else if name.contains(query) {
+        2
+    } else {
+        3 // matched through `display_name` only
+    };
+    let source = match m.source {
+        McpMatchSource::Local => 0,
+        McpMatchSource::Path => 1,
+        McpMatchSource::Catalog => 2,
+        McpMatchSource::Recommended => 3,
+    };
+    (quality, source, m.name.as_str())
+}
+
+/// Order `matches` best-first and cut them to [`FIND_MATCH_LIMIT`], reporting
+/// whether anything was dropped.
+///
+/// Ranking and capping are one operation on purpose: cutting an unranked list
+/// drops the *exact* hit whenever enough loose substring hits came first, so a
+/// "found nothing" answer could be produced by a query that did match. Every
+/// producer of rows (`find_matches`, and the machine probe in
+/// `usecases::mcp_install_service`) must go through here.
+pub fn rank_and_cap(matches: &mut Vec<McpMatch>, query: &str) -> bool {
+    let q = query.trim().to_lowercase();
+    matches.sort_by(|a, b| match_key(a, &q).cmp(&match_key(b, &q)));
+    if matches.len() <= FIND_MATCH_LIMIT {
+        return false;
+    }
+    matches.truncate(FIND_MATCH_LIMIT);
+    true
 }
 
 /// Per-agent configuration persisted to workspace/config/agent_config.json.
@@ -583,6 +787,37 @@ pub fn save_agent_config(work_dir: &Path, cfg: &AgentConfig) -> Result<(), Strin
     );
 
     Ok(())
+}
+
+/// Read-modify-write `agent_config.json` — the way to change it.
+///
+/// This owns the two ways a writer can destroy fields it never meant to touch:
+///
+/// - **lost update** — a snapshot taken before someone else's write, written
+///   back afterwards, silently reverting their field;
+/// - **the worse one** — a *failed* read treated as "no config" and written
+///   back as defaults, i.e. the user's whole config replaced by a blank one.
+///
+/// Both doors (the `avatar-config` route and the identity use case, ADR-111
+/// "one field, one writer") change the config through here, so both treat an
+/// unreadable file the same way: report it, change nothing. `mutate` runs
+/// *before* the write, which is also what keeps a rejected value from
+/// reaching the disk.
+///
+/// `mutate`'s error is the caller's own type; the read/serialize failures are
+/// converted into it through `From<String>` (for the identity use case:
+/// `IdentityError::Persist`).
+pub fn update_agent_config<T, E>(
+    work_dir: &Path,
+    mutate: impl FnOnce(&mut AgentConfig) -> Result<T, E>,
+) -> Result<T, E>
+where
+    E: From<String>,
+{
+    let mut cfg = load_agent_config(work_dir)?.unwrap_or_default();
+    let out = mutate(&mut cfg)?;
+    save_agent_config(work_dir, &cfg)?;
+    Ok(out)
 }
 
 // ── Per-agent NEW-session defaults (ADR-110) ───────────────────────────
@@ -1368,7 +1603,7 @@ pub fn save_agent_mcp_config(work_dir: &Path, cfg: &AgentMcpConfig) -> Result<()
 /// Add `name` to `active_names` (initializing to an empty list if unset),
 /// unless already present.
 ///
-/// Used by `mcp_install` so a freshly installed local MCP is **active by
+/// Used by `self_evolve`'s `install_mcp` so a freshly installed local MCP is **active by
 /// default** — the user installed it because they intend to use it. The
 /// Tools-panel toggle can still turn it off afterwards (`active_names`
 /// persists the choice).
@@ -3622,5 +3857,147 @@ hosted = "pm""#,
         assert_eq!(cfg.catalog.len(), 1);
         assert!(cfg.recommended.is_empty());
         assert!(cfg.dismissed.is_empty());
+    }
+
+    // ── find_matches (ADR-124 §4.4) ──────────────────────────────────
+
+    /// catalog hit answers `installed: true, source: catalog, uninstallable:
+    /// false`, and `active` follows `active_names` — "installed but not
+    /// activated" is the state the row must make visible.
+    #[test]
+    fn find_matches_reports_catalog_hit_and_activation() {
+        let cfg = AgentMcpConfig {
+            catalog: vec![
+                McpServerConfigDef {
+                    display_name: Some("Docling Tools".into()),
+                    ..mcp_def("docling")
+                },
+                mcp_def("playwright"),
+            ],
+            active_names: Some(vec!["docling".into()]),
+            ..Default::default()
+        };
+
+        // Matches the display name, not just the identity key.
+        let hit = find_matches(&cfg, "tools", None);
+        assert_eq!(hit.matches.len(), 1);
+        let row = &hit.matches[0];
+        assert_eq!(row.name, "docling");
+        assert_eq!(row.display_name.as_deref(), Some("Docling Tools"));
+        assert!(row.installed);
+        assert_eq!(row.source, McpMatchSource::Catalog);
+        assert!(row.active);
+        assert!(!row.uninstallable, "catalog entries can only be deactivated");
+        assert!(!hit.truncated);
+    }
+
+    /// A name present in both lists is reported once, as the `local` entry
+    /// (it is the one `merged()` uses), and it is the only uninstallable kind.
+    #[test]
+    fn find_matches_prefers_local_over_catalog_for_the_same_name() {
+        let cfg = AgentMcpConfig {
+            catalog: vec![mcp_def("docling")],
+            local: vec![mcp_def("docling")],
+            ..Default::default()
+        };
+        let hit = find_matches(&cfg, "docling", None);
+        assert_eq!(hit.matches.len(), 1);
+        assert_eq!(hit.matches[0].source, McpMatchSource::Local);
+        assert!(hit.matches[0].uninstallable);
+        assert!(!hit.matches[0].active, "not in active_names");
+    }
+
+    /// 0 hits is an empty array, not an error and not a listing.
+    #[test]
+    fn find_matches_misses_cleanly() {
+        let cfg = AgentMcpConfig {
+            catalog: vec![mcp_def("docling")],
+            ..Default::default()
+        };
+        let hit = find_matches(&cfg, "nothing-like-this", None);
+        assert!(hit.matches.is_empty());
+        assert!(!hit.truncated);
+
+        // An empty / blank query must never degrade into a full listing.
+        assert!(find_matches(&cfg, "", None).matches.is_empty());
+        assert!(find_matches(&cfg, "   ", None).matches.is_empty());
+    }
+
+    /// Upper bound + `truncated`, exactly like §4.4 requires.
+    #[test]
+    fn find_matches_caps_at_ten_and_flags_truncation() {
+        let cfg = AgentMcpConfig {
+            catalog: (0..12).map(|i| mcp_def(&format!("mcp-{i:02}"))).collect(),
+            ..Default::default()
+        };
+        let hit = find_matches(&cfg, "mcp-", None);
+        assert_eq!(hit.matches.len(), FIND_MATCH_LIMIT);
+        assert!(hit.truncated);
+
+        let under = find_matches(&cfg, "mcp-0", None);
+        assert_eq!(under.matches.len(), 10);
+        assert!(!under.truncated, "exactly the limit is not truncated");
+    }
+
+    /// `requires_secrets` carries **names only**: the value sitting in `env`
+    /// must not leak into the `find` answer (ADR-124 D8).
+    #[test]
+    fn find_matches_never_serializes_secret_values() {
+        let mut entry = mcp_def("brave-search");
+        entry.required_secrets = vec!["BRAVE_API_KEY".into()];
+        entry
+            .env
+            .insert("BRAVE_API_KEY".into(), "sk-do-not-leak".into());
+        let cfg = AgentMcpConfig {
+            catalog: vec![entry],
+            ..Default::default()
+        };
+
+        let hit = find_matches(&cfg, "brave", None);
+        assert_eq!(hit.matches[0].requires_secrets, ["BRAVE_API_KEY"]);
+        let json = serde_json::to_string(&hit).unwrap();
+        assert!(!json.contains("sk-do-not-leak"), "secret value leaked: {json}");
+        assert!(json.contains("BRAVE_API_KEY"));
+    }
+
+    /// `kind: skill` is not answered from this file — the merged skill
+    /// registry owns skills, and answering here would invent rows.
+    #[test]
+    fn find_matches_ignores_skill_queries() {
+        let cfg = AgentMcpConfig {
+            catalog: vec![mcp_def("docling")],
+            ..Default::default()
+        };
+        assert!(find_matches(&cfg, "docling", Some(FindKind::Skill)).matches.is_empty());
+        assert_eq!(find_matches(&cfg, "docling", Some(FindKind::Mcp)).matches.len(), 1);
+    }
+
+    /// A package recommendation is a real candidate (`source: recommended`,
+    /// not installed, not uninstallable) — and it must not shadow or duplicate
+    /// an installed entry of the same name.
+    #[test]
+    fn find_matches_reports_recommendations_that_are_not_installed() {
+        let manifest = decl_manifest(
+            "[[mcp_servers]]\npreset = \"brave-search\"\nrequired_secrets = [\"BRAVE_API_KEY\"]\n\
+             [[mcp_servers]]\npreset = \"context7\"",
+        );
+        let cfg = AgentMcpConfig {
+            catalog: vec![mcp_def("context7")],
+            recommended: manifest.mcp_servers.clone(),
+            ..Default::default()
+        };
+
+        let hit = find_matches(&cfg, "brave", None);
+        assert_eq!(hit.matches.len(), 1);
+        assert_eq!(hit.matches[0].name, "brave-search");
+        assert_eq!(hit.matches[0].source, McpMatchSource::Recommended);
+        assert!(!hit.matches[0].installed);
+        assert!(!hit.matches[0].uninstallable);
+        assert_eq!(hit.matches[0].requires_secrets, ["BRAVE_API_KEY"]);
+
+        // Already in the catalogue → the catalogue row answers, no duplicate.
+        let installed = find_matches(&cfg, "context7", None);
+        assert_eq!(installed.matches.len(), 1);
+        assert_eq!(installed.matches[0].source, McpMatchSource::Catalog);
     }
 }

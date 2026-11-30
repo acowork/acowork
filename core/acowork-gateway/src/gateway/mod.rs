@@ -679,6 +679,7 @@ impl Gateway {
                 // authenticates as `user:service` with the shared
                 // internal publisher token.
                 mqtt_password: self.config.mqtt.auth_enabled.then(|| publisher_token.clone()),
+                max_upload_bytes: self.config.max_upload_bytes,
             };
             crate::lifecycle::user_supervisor::start_user_supervisor(
                 supervisor_cfg,
@@ -1496,6 +1497,18 @@ impl Gateway {
             });
         }
 
+        // ADR-123 D5/D7: sample the volume `data_dir` lives on and publish a
+        // **retained** watermark on `acowork/desktop/storage` when the used
+        // share crosses `[cache].disk_alarm_percent`. A volume-level `statfs`
+        // reads no service directory, so this stays clear of the fs red line.
+        // The only action is the alarm: no write refusal, no automatic
+        // cleanup, no per-store quota (ADR-123 §1.4).
+        let _storage_watch_handle = crate::storage_watch::spawn_watcher(
+            std::path::PathBuf::from(&self.config.data_dir),
+            self.config.cache.clone(),
+            mqtt_gw_client.as_deref().cloned(),
+        );
+
         // Reconcile loop: periodic safety net for the
         // `running_agents` ↔ `agent_registry` consistency contract.
         //
@@ -1656,6 +1669,7 @@ impl Gateway {
                 self.config.node_proxy_port,
                 self.config.node_lsp_relay_port,
                 &self.config.data_dir,
+                self.config.max_upload_bytes,
             )
             .await
             {
@@ -1925,6 +1939,7 @@ mod tests {
             log_level: "info".to_string(),
             log_file_size_mb: 10,
             log_file_count: 20,
+            max_upload_bytes: 1024 * 1024 * 1024,
             timeouts: acowork_core::Timeouts::default(),
             max_iterations: 20,
             dev_mode: true,
@@ -1948,6 +1963,7 @@ mod tests {
             security: crate::config::SecurityConfig::default(),
             relay: crate::config::RelayClientConfig::default(),
             apps: crate::config::AppsConfig::default(),
+            cache: crate::config::CacheConfig::default(),
         }
     }
 

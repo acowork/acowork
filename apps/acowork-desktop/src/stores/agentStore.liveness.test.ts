@@ -233,6 +233,43 @@ describe("updateAgentLiveness — realtime MQTT path patches meta", () => {
         const storage = useAgentStore.getState().agents[INSTANCE_ID];
         expect(storage.meta.alive).toBe(true);
     });
+
+    // `agent_status` is a heartbeat: every running agent repeats its current
+    // verdict several times a second. A write that rebuilds `agents` and the
+    // per-agent storage on each beat re-renders the whole shell (sidebar rows,
+    // chat surface, avatars, tooltips) and that render storm is what grew the
+    // renderer into its OOM kill. Repeating the stored verdict is a no-op —
+    // AGENTS.md "Identity-preserving store updates".
+    it("stops writing once the heartbeat only repeats the stored verdict", () => {
+        seedAgent({ alive: true });
+        // Converge first: this call may legitimately normalise lifecycle_detail.
+        useAgentStore.getState().updateAgentLiveness(INSTANCE_ID, true);
+        const settled = useAgentStore.getState().agents;
+
+        const listener = vi.fn();
+        const unsubscribe = useAgentStore.subscribe(listener);
+        for (let beat = 0; beat < 5; beat += 1) {
+            useAgentStore.getState().updateAgentLiveness(INSTANCE_ID, true);
+        }
+        unsubscribe();
+
+        expect(listener).not.toHaveBeenCalled();
+        expect(useAgentStore.getState().agents).toBe(settled);
+    });
+
+    it("still notifies on a real verdict change", () => {
+        seedAgent({ alive: false });
+        const before = useAgentStore.getState().agents;
+
+        const listener = vi.fn();
+        const unsubscribe = useAgentStore.subscribe(listener);
+        useAgentStore.getState().updateAgentLiveness(INSTANCE_ID, true);
+        unsubscribe();
+
+        expect(listener).toHaveBeenCalledTimes(1);
+        expect(useAgentStore.getState().agents).not.toBe(before);
+        expect(useAgentStore.getState().agents[INSTANCE_ID].meta.alive).toBe(true);
+    });
 });
 
 describe("startAgent — waits for the MQTT online EVENT (no polling)", () => {

@@ -21,6 +21,16 @@ export function ListSection({ title, children }: { title?: ReactNode; children: 
   )
 }
 
+/**
+ * The list's avatar slot edge, in px. MUST equal `--avatar-size` in
+ * `tokens.css` (48px): the slot is sized by CSS, but a *picture* avatar
+ * (`ProjectIcon`) sets its own `<img>` size from JS, so the two numbers have
+ * to be kept in step by hand. `__tests__/entity-list-rows.test.ts` pins them
+ * equal — a slot that grows while its picture does not is the drift this
+ * constant exists to stop.
+ */
+export const LIST_AVATAR_SIZE = 48
+
 /** One row. `value` renders right-aligned secondary text; `arrow` the chevron.
  *  `avatar` shows a 48px left image/initial block (WeChat chat-list style).
  *  `icon` shows a 24px leading icon (WeChat settings style). */
@@ -39,6 +49,7 @@ export function ListRow({
   iconColor,
   selected,
   attention,
+  expand,
 }: {
   label: ReactNode
   value?: ReactNode
@@ -81,6 +92,12 @@ export function ListRow({
    *  row has one (it outranks the working dot the way "needs you" outranks
    *  "busy") and in the trail when it does not. */
   attention?: string
+  /** Tree/disclosure row: the trail chevron points right while collapsed and
+   *  down while expanded. Deliberately NOT `arrow` — that one means "this
+   *  goes somewhere else", this one means "this opens right here". Same two
+   *  glyph classes (`.chevron` / `.chevron-down`) the app already uses for
+   *  disclosure, so a tree row reads like every other expander. */
+  expand?: boolean
 }) {
   const Tag = onClick ? 'button' : 'div'
   // Two-line (label + hint) is the default. Single-line collapses to the
@@ -130,6 +147,7 @@ export function ListRow({
         ) : null}
         {value !== undefined ? <div className="list-row-value">{value}</div> : null}
         {arrow ? <span className="chevron" aria-hidden /> : null}
+        {expand === undefined ? null : <span className={expand ? 'chevron-down' : 'chevron'} aria-hidden />}
       </div>
     </Tag>
   )

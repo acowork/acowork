@@ -11,7 +11,12 @@ vi.mock("./builtinIcons", () => ({
   BUILTIN_ICONS: { "icon-01": "a.jpg", "icon-02": "b.jpg" },
 }));
 
-import { parseProjectIcon, resolveProjectIconUrl } from "./projectIcon";
+import {
+  parseProjectIcon,
+  resolveContainerIconUrl,
+  resolveProjectIconUrl,
+  resolveWorkflowIconUrl,
+} from "./projectIcon";
 
 describe("parseProjectIcon", () => {
   it("returns a builtin ref when the id is bundled", () => {
@@ -45,6 +50,23 @@ describe("resolveProjectIconUrl", () => {
   it("builds the icon-file URL with the path percent-encoded", () => {
     expect(resolveProjectIconUrl("p-1", "projects/p-1/icon/icon-01.png")).toBe(
       "http://gw.test/api/pm/projects/p-1/icon-file?path=projects%2Fp-1%2Ficon%2Ficon-01.png",
+    );
+  });
+});
+
+describe("resolveWorkflowIconUrl", () => {
+  it("builds the workflow icon-file URL with the path percent-encoded", () => {
+    expect(resolveWorkflowIconUrl("w-1", "workflows/w-1/icon/icon-01.png")).toBe(
+      "http://gw.test/api/pm/workflows/w-1/icon-file?path=workflows%2Fw-1%2Ficon%2Ficon-01.png",
+    );
+  });
+
+  it("resolveContainerIconUrl routes by scope", () => {
+    expect(resolveContainerIconUrl("workflow", "w-1", "workflows/w-1/icon/a.png")).toBe(
+      resolveWorkflowIconUrl("w-1", "workflows/w-1/icon/a.png"),
+    );
+    expect(resolveContainerIconUrl("project", "p-1", "projects/p-1/icon/a.png")).toBe(
+      resolveProjectIconUrl("p-1", "projects/p-1/icon/a.png"),
     );
   });
 });

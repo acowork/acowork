@@ -3,16 +3,32 @@ import { create } from "zustand";
 import type { NavView } from "../lib/types";
 
 /**
- * Right panel tabs — keep in sync with AppLayout.PanelTab.
+ * Right panel tabs — THE definition. `RightNavBar` (which tiles to draw),
+ * `RightPanel` (which tab to render), `rightPanelDrawerState` (which peeks are
+ * tab-shaped) and `AppLayout` (the persisted active tab) all import this one
+ * type; a second copy of the union is how the rail and the panel drift apart.
  *
- * Five entries. The `tools` tab is gone: its Builtin Tools / MCP cards moved
- * into the `setup` panel (see `components/right-panel/agentSetupCards.ts`),
- * so there is no longer a rail entry that could become the active tab.
+ * The `tools` tab is gone: its Builtin Tools / MCP cards moved into the
+ * `setup` panel (see `components/right-panel/agentSetupCards.ts`), so there
+ * is no longer a rail entry that could become the active tab.
+ *
+ * `tasks` is the odd one out on purpose: it is the only tab whose data does
+ * NOT come from the selected agent's Runtime but from the PM service (the
+ * tasks dispatched to that agent), so it stays available while the agent is
+ * stopped — see `RightNavBar`'s `show` flags.
  */
-export type PanelTab = "debug" | "status" | "setup" | "memory" | "workspace";
+export type PanelTab = "debug" | "status" | "setup" | "memory" | "workspace" | "tasks";
 
-/** Harness page tabs — keep in sync with HarnessPage's tab list. */
-export type HarnessTabId = "providers" | "mcp" | "embedding" | "lsp";
+/** Settings page tabs — keep in sync with SettingsPage's tab list. */
+export type SettingsTabId =
+    | "profile"
+    | "general"
+    | "appearance"
+    | "gateway"
+    | "providers"
+    | "mcp"
+    | "embedding"
+    | "lsp";
 
 interface LayoutState {
     /** Currently active tab in the right panel. */
@@ -104,15 +120,15 @@ interface LayoutState {
     bumpHostedAppsEpoch: () => void;
 
     /**
-     * Monotonically-increasing counter for "open the harness page on this
+     * Monotonically-increasing counter for "open the settings page on this
      * tab" requests (ADR-104: the MCP recommendation group sends the
-     * user to the MCP tab to enter an API key). `HarnessPage` owns its active
+     * user to the MCP tab to enter an API key). `SettingsPage` owns its active
      * tab, so the request travels through the same consume-once seq contract
      * as `navViewRequestSeq`; callers request the view *and* the tab.
      */
-    harnessTabRequestSeq: number;
-    harnessTabRequest: HarnessTabId | null;
-    requestHarnessTab: (tab: HarnessTabId) => void;
+    settingsTabRequestSeq: number;
+    settingsTabRequest: SettingsTabId | null;
+    requestSettingsTab: (tab: SettingsTabId) => void;
 }
 
 export const useLayoutStore = create<LayoutState>((set) => ({
@@ -183,11 +199,11 @@ export const useLayoutStore = create<LayoutState>((set) => ({
     bumpHostedAppsEpoch: () =>
         set((state) => ({ hostedAppsEpoch: state.hostedAppsEpoch + 1 })),
 
-    harnessTabRequestSeq: 0,
-    harnessTabRequest: null,
-    requestHarnessTab: (tab) =>
+    settingsTabRequestSeq: 0,
+    settingsTabRequest: null,
+    requestSettingsTab: (tab) =>
         set((state) => ({
-            harnessTabRequest: tab,
-            harnessTabRequestSeq: state.harnessTabRequestSeq + 1,
+            settingsTabRequest: tab,
+            settingsTabRequestSeq: state.settingsTabRequestSeq + 1,
         })),
 }));

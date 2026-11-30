@@ -588,9 +588,118 @@ Gateway does not parse the Runtime response body; all reads and writes are verba
 | GET | `/api/agents/{id}/conversations/latest` | Latest session messages (the only conversations endpoint retained per ADR-034) | `/sessions/latest` |
 | GET | `/api/agents/{id}/sessions/{sid}` | Single session full state (meta + state merged) | `/sessions/{sid}` |
 | GET | `/api/agents/{id}/sessions/{sid}/state` | **legacy alias**: forwards to `/sessions/{sid}` (kept for backward compatibility with old callers) | `/sessions/{sid}` |
-| GET | `/api/agents/{id}/sessions/{sid}/messages` | Fetch message history (cursor pagination) | `/sessions/{sid}/messages` |
+| GET | `/api/agents/{id}/sessions/{sid}/messages` | Fetch message history (cursor pagination; `?groups=stub` selects the explore-stub projection, see §5.2.1) | `/sessions/{sid}/messages` |
+| GET | `/api/agents/{id}/sessions/{sid}/messages/detail?start&end` | Lazy coordinate-range read of one explore run's raw rows (t-01412679, see §5.2.1) | `/sessions/{sid}/messages/detail` |
 
 > **`?active=true` (ADR-038)**: returns only the sessions **resident in Runtime memory** right now — the `Active` lifecycle set, entered by `POST .../open` and left by `POST .../close`. It is therefore the authoritative record of "which sessions are currently open", which is why the Desktop does not persist its tab list: after a restart it issues this one query and projects the backend truth onto the tab strip (the frontend projects, it does not own the state). Like the caller-scope filter, this filter runs **before** pagination, so `total_count` / `total_pages` describe the "active and readable" subset and a client can never page into rows it may not see; the two filters intersect. Omitted or `active=false` = the ordinary full history list.
+
+#### 5.2.1 explore-stub projection and lazy detail read (t-01412679)
+
+`GET /sessions/{sid}/messages?groups=stub`: **the record is the unit of
+pagination; the raw coordinate is its address.**
+
+- `offset` / `limit` / `total` still count raw entries (JSONL lines), so an
+  append never renumbers anything and `next_offset = offset + limit` holds at
+  every hop.
+- A page is a sequence of WHOLE RECORDS: if the requested window cuts into an
+  explore run, the Runtime expands it outward to that run's edges (start back to
+  the run's first row, end forward to its last) and **echoes the span it
+  actually covered** — `limit` may therefore exceed the requested value. So
+  `offset + limit` always lands on a record boundary and no record is ever
+  split, which is what makes "one run shown as two chips" and "the count changes
+  when you expand" impossible at the source instead of something every consumer
+  has to stitch back together.
+- `count` is the record count; it differs from `limit` (a span) by design.
+
+**A page is the transcript, not the log.** Every projection (`groups=stub`, the
+default raw read, and the lazy detail read) drops the rows the reader never
+sees — internal runtime artifacts (`metadata.internal`, e.g. the output-budget
+nudge and the `<tool_image>` feedback row `image_read` appends mid-run) and the
+retired `metadata.rotation_handoff` notices. Two duties, both the server's: such a
+row **cannot cut a run** (it is passable — counted in `raw_count`, never in
+`steps`) and it **never reaches the wire** (in stub mode that drop happens after
+the fold, which still needs the row to get the run's span and coordinate
+contiguity right). A projection that ships such a row and leaves the client to
+delete it has already cut the run at a boundary the reader cannot see, which
+renders one run as two chips (the first stuck on "exploring…", because a chip only
+reads "explored" when a non-explore block follows it).
+
+Projection: a contiguous run of
+`thought` / `tool_call` / `tool_result` rows collapses
+into **one** `kind="explore_stub"` record with empty `content` and metadata
+`{ "start": 1, "end": 4, "raw_count": 3, "steps": 2, "tools": ["bash"], "tools_truncated": false,
+   "facts": [{ "doc": { "doc_id": "doc-abc", "path": "研发/纪要.md", "name": "纪要", "version": 2 } },
+             { "produced": [{ "workspace_id": "ws-1", "rel_path": "out/report.md", "mime": "text/markdown", "bytes": 42, "created": true }] }] }`,
+where `start` / `end` are the run's **data-index coordinates** (same dimension
+as `offset`; `end` exclusive). `raw_count` is the segment's coordinate width
+(`end - start`, i.e. raw rows); `steps` is how many entries it **renders** (one
+per `thought`, one per tool invocation — a `tool_result` draws inside its
+`tool_call` and adds none). The two answer different questions: `raw_count`
+sizes and locates, `steps` is the "n steps" on the collapsed chip. Printing
+`raw_count` there made a tool-heavy run read about twice its expanded size.
+When the frontend fuses the segments a page boundary cut out of one run,
+`steps` / `raw_count` / `tools` add up across them. An invisible row inside the
+run's span (§5.2.1) widens `raw_count` but never `steps`: the chip counts what
+the reader sees. The stub's `id` is the run's first row id, so the
+frontend explore-block cache key (`block-${items[0].id}`) is the same value
+across the stub / raw / live paths. The response carries `grouped: true`; the
+default (`groups` omitted or not `stub`) returns stored rows verbatim with no
+`grouped` field, so existing consumers see an unchanged shape.
+
+Snapping is self-limiting for an oversized run: when the whole window falls
+inside one run, the page IS that one record (one stub on the wire — small).
+
+**Exception: the page's trailing run is not collapsed.** When the window touches
+the end of the log (`offset + limit >= total`), the last run on that page is
+returned verbatim. Both reasons are correctness, not cosmetics:
+
+1. A `tool_call` awaiting authorization is necessarily the log's last row, and
+   the Desktop can only render Allow / Deny inside the explore block that owns
+   that row (paired by `tool_call_id`). Folded into a stub, the block has no rows
+   to pair against and the control disappears — the agent waits on a decision
+   nobody can see.
+2. An unfinished run keeps growing: a stub frozen over `[start, end)` plus the
+   following live rows render as two blocks for one run, and the stub's fetch
+   duplicates rows the live tail already shows.
+
+Once a bubble follows the run it is no longer trailing and collapses on the next
+read, so the cost is bounded to one run on the newest page.
+
+`facts` (**optional**; the key is absent when nothing in the run produced
+anything) is a verbatim forwarding of the metadata of the rows in this run that
+carry **artifact facts** — one element per row, in log order. Which keys those
+are is the registry `core/acowork-runtime/src/agent/artifact_facts.rs::FACT_KEYS`
+(today: `produced` for file/image coordinates, `doc` for an online document).
+The pairing keys `tool_name` / `tool_call_id` are not forwarded, and no
+unregistered key is. **The transport does not interpret the content**: dedupe,
+caps, the `created` filter and the rendered shape are all the client's decision
+(ADR-119).
+
+Why forward them at all: the turn-end deliverables row is client business logic
+and these facts are its input. Folding the fact-carrying rows into a stub
+without forwarding them makes one turn reconstruct as two different
+conversations — the live turn keeps its deliverables row, the reloaded history
+page has none. `facts` is **not persisted**: it is recomputed by
+`collapse_explore_runs` on every window read, so the stored `tool_result`
+metadata stays the single source of truth, an existing session gains the fact
+the first time it is read, and nothing needs migrating. A Runtime that predates
+the key sends no `facts` — that means "not known", never "nothing produced", and
+a client should degrade to showing nothing.
+
+`GET /sessions/{sid}/messages/detail?start=&end=`: reads the rows behind one
+stub by its advertised coordinates. `tool_result` content is **not** truncated
+to 5 lines here — expanding a block is exactly when the reader wants the full
+row. Each row carries its true `data_index`; a corrupt line is an explicit
+hole, not a coordinate shift. Rows the reader cannot see are filtered here too
+(§5.2.1), so the span the stub advertises may cover coordinates this response
+does not return. Validation: `end > start` and
+`end - start ≤ 500`, else 400; authorization follows the same hidden-404 rule
+as `/messages`.
+
+Rationale: expanding an explore block is the rare event, so history pages ship
+bubbles plus block metadata; a single request's disk reads stay bounded to the
+window's byte spans plus the incremental tail scan, independent of session file
+size.
 
 ### 5.3 Attachments
 
@@ -1129,7 +1238,7 @@ Authorization: Bearer <token>
 Content-Type: multipart/form-data; boundary=----abc
 
 ------abc
-Content-Disposition: form-data; name="package"; filename="hello.agent"
+Content-Disposition: form-data; name="package"; filename="hello.bot"
 Content-Type: application/octet-stream
 
 <binary>

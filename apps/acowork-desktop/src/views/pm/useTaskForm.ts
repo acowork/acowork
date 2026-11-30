@@ -27,7 +27,8 @@ import { usePmBoardStore } from "../../stores/pm/boardStore";
 import { usePmProjectStore } from "../../stores/pm/projectStore";
 import { useUserProfileStore } from "../../stores/userProfileStore";
 import { memberOptions, usePmDirectoryUsers, useSelfAccount } from "./pmMembers";
-import type { PmTaskResponse, Priority, TaskType } from "../../lib/pm-types";
+import type { PmDependencyGate, PmTaskResponse, Priority, TaskType } from "../../lib/pm-types";
+import { forcedApprovedGate } from "../../lib/taskTree";
 
 // ── Date fields ───────────────────────────────────────────────────────
 
@@ -70,7 +71,18 @@ export interface TaskFormValues {
   startAt: string;
   /** `""` = top level. */
   parentId: string;
-  dependsOn: string[];
+  /**
+   * 依赖边：id + 解锁条件（ADR-125）。**一个数组装两件事**是刻意的 ——
+   * 并行数组（ids + 另一份闸门表）会各自走样，而这正是"保存时把某个依赖
+   * 字段悄悄抹平"那类 bug 的温床。
+   */
+  dependsOn: TaskFormDependency[];
+}
+
+/** 表单里的一条依赖边。`gate` 缺省 = `submitted`（提交即解锁）。 */
+export interface TaskFormDependency {
+  id: string;
+  gate: PmDependencyGate;
 }
 
 export type TaskSaveOutcome =
@@ -85,6 +97,13 @@ export interface UseTaskFormArgs {
   initial?: PmTaskResponse | null;
   /** Create mode only: pre-selected parent (the "add subtask" entry). */
   defaultParentId?: string | null;
+  /**
+   * 上游任务类型查询（ADR-125 D7）。指向上游 `checkpoint` / `bug` 的边只能
+   * "等验收"，服务端会拒收 `submitted`。表单在**建边**和**保存**两处都要用
+   * 同一条规则，所以这里注入一个查询函数而不是把整个 `tasks` 数组塞进来：
+   * 表单只需要"这条边的上游是什么类型"这一个事实。
+   */
+  upstreamTypeFor?: (id: string) => TaskType | undefined;
 }
 
 export interface TaskForm {
@@ -98,6 +117,13 @@ export interface TaskForm {
   setStartAt: (v: string) => void;
   setParentId: (v: string) => void;
   toggleDependency: (id: string) => void;
+  /**
+   * Switch one edge's unlock condition (ADR-125): `submitted` = the upstream's
+   * submission releases this task (default), `approved` = wait for the human.
+   * A separate setter, not a flag on `toggleDependency`: adding an edge and
+   * changing what it waits for are two different intentions.
+   */
+  setDependencyGate: (id: string, gate: PmDependencyGate) => void;
   /** Assignee candidates = project members (server enforces the membership). */
   assigneeOptions: Array<{ value: string; label: string }>;
   /** False when the project has no members at all — the assignee row says why. */
@@ -116,6 +142,7 @@ export function useTaskForm({
   projectId,
   initial = null,
   defaultParentId = null,
+  upstreamTypeFor,
 }: UseTaskFormArgs): TaskForm {
   const isEdit = !!initial;
 
@@ -142,7 +169,15 @@ export function useTaskForm({
       // 一致——不再是一片空白，让人以为"没排期 = 不会派发"。
       startAt: initial ? isoToLocalDateTime(initial.start_at) : nowDateTimeField(),
       parentId: initial?.parent_id ?? defaultParentId ?? "",
-      dependsOn: initial?.depends_on?.map((d) => d.task_id) ?? [],
+      // 只留 id + 闸门：`kind` 不是这一层的维度（依赖 = 阻塞），保存时统一写
+      // `blocks`。曾经的写法连 `kind` 一起丢、保存时补 `relates`，把服务端数据
+      // 改坏了；同一个坑对 `unblocks_on` 也成立，所以它必须原样读回来 —— 缺字段
+      // 读作 `submitted`，与服务端 serde 缺省一致。
+      dependsOn:
+        initial?.depends_on?.map((d) => ({
+          id: d.task_id,
+          gate: d.unblocks_on ?? "submitted",
+        })) ?? [],
     }),
     [initial, defaultParentId],
   );
@@ -216,7 +251,24 @@ export function useTaskForm({
     if (!title) return { ok: false, reason: "title_required" };
     setSaving(true);
     try {
-      const dependsOn = values.dependsOn.map((id) => ({ task_id: id, kind: "relates" as const }));
+      // 依赖只有一种语义：阻塞。所以这里没有 kind 选择器 —— 早先这一行写的是
+      // `kind: "relates"`（硬编码），后果是：凡是从这个 dialog 保存过一次的
+      // 任务，它的**全部** `blocks` 依赖当场被降级成不参与任何闸门的 `relates`，
+      // 依赖再也拦不住派发。表单里没有 kind 这一维，就没有第二种可能。
+      //
+      // 全量提交（不是只提交增删的边）是刻意的：语义单一之后全量写是幂等的，
+      // 顺带把历史遗留的 `relates` 边修回 `blocks`（服务端也有一条一次性迁移
+      // 做同一件事，两条路径指向同一个终态）。
+      const dependsOn = values.dependsOn.map((d) => ({
+        task_id: d.id,
+        kind: "blocks" as const,
+        // D7 兜底：表单里两条路径都已经不让强制边放宽，这里再按同一规则算一遍，
+        // 因为 `dependsOn` 也可以来自 `initial`（历史数据 / 上游类型后来才可见）。
+        // 一条 400 的依赖边没有任何用户能理解的解释，不如提交前就对齐。
+        unblocks_on: forcedApprovedGate(upstreamTypeFor?.(d.id))
+          ? ("approved" as const)
+          : d.gate,
+      }));
       const dueIso = values.dueAt ? localDateTimeToIso(values.dueAt) : null;
       const startIso = values.startAt ? localDateTimeToIso(values.startAt) : null;
 
@@ -291,9 +343,37 @@ export function useTaskForm({
     toggleDependency: (id) =>
       setValues((prev) => ({
         ...prev,
-        dependsOn: prev.dependsOn.includes(id)
-          ? prev.dependsOn.filter((x) => x !== id)
-          : [...prev.dependsOn, id],
+        dependsOn: prev.dependsOn.some((d) => d.id === id)
+          ? prev.dependsOn.filter((d) => d.id !== id)
+          // 新边默认 `submitted`：ADR-125 的默认值是"提交即解锁"，收紧必须是
+          // 一次显式点击，而不是加一条依赖就自动等验收。D7 的结论类上游是唯一
+          // 例外 —— 那条边在服务端不可能成立为 `submitted`，边一建就得是收紧态。
+          : [
+              ...prev.dependsOn,
+              {
+                id,
+                gate: forcedApprovedGate(upstreamTypeFor?.(id))
+                  ? ("approved" as const)
+                  : ("submitted" as const),
+              },
+            ],
+      })),
+    setDependencyGate: (id, gate) =>
+      setValues((prev) => ({
+        ...prev,
+        dependsOn: prev.dependsOn.map((d) =>
+          d.id === id
+            ? {
+                ...d,
+                // 强制边收下收紧、拒收放宽：服务端 400 之前先在表单里把方向
+                // 挡掉，用户拿到的是"按不动"，不是保存后的报错。
+                gate:
+                  gate === "submitted" && forcedApprovedGate(upstreamTypeFor?.(id))
+                    ? ("approved" as const)
+                    : gate,
+              }
+            : d,
+        ),
       })),
     assigneeOptions,
     hasMembers: (project?.members.length ?? 0) > 0,

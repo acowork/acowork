@@ -34,7 +34,7 @@
 | D6 | 失败即不可启用 + 详细错误 + 状态不持久化 | 最终失败 → **MCP 打不开（开关回弹到关）**，不静默；返回**详细错误**（缺哪个运行时/依赖、install 命令 stderr 摘要）引导用户解决环境依赖。再次打开开关 = 重跑整套流程。不持久化布尔 `install_state`，UI 态（探测中／本机可用／需安装／失败）全由 `health_check` 驱动；「本机装一次免装」靠的是 PATH 这个**跨 Agent 天然共享**的本机事实，不需要状态文件或跨进程同步 |
 | D7 | 不加机器级安装锁 | 不引入自研锁（标记文件锁有「agent 崩了永久卡死」风险）。依赖 pipx venv 锁 / cargo package-cache 锁 / docker 内容寻址自带并发保护；且 health_check-first 把竞态窗口压到「本机首次、真没装过」的一次性事件。残留竞态**显式接受** |
 | D8 | script kind 不进自动路径 | 当前无任何 `assets/mcp_install/*.sh`，preset 全是 npm/uvx/pipx/cargo/go。首次启用只跑 `derive_install_command`（[install.rs:257](../../../core/acowork-mcp/src/install.rs#L257)），不执行任意 shell |
-| D9 | 保留 `mcp_install`/`mcp_uninstall` 工具 | Agent 自主安装自己 MCP 的能力**不删**——它写 `agent_mcp.json` 的 `local` 列表，与 Gateway 推送的 `catalog` 是两条独立路径，互不依赖 |
+| D9 | 保留 Agent 自主装 MCP 的能力 | 该能力**不删**——现由 `self_evolve` 的 `install_mcp`/`uninstall_mcp` 承担（[ADR-124](./ADR-124-instance-writable-layer-and-self-evolve.md)）；它写 `agent_mcp.json` 的 `local` 列表，与 Gateway 推送的 `catalog` 是两条独立路径，互不依赖 |
 | D10 | 安装状态 UI 迁移 | 安装状态从「设置菜单」移到「右侧工具面板 MCP 列表」，展示 health_check 驱动的三态 |
 | D11 | Runtime 无需 `--node-data-dir` | 相比原 ADR-090，Runtime 不再需要 node_data_dir 管 MCP（没有 Node 级 MCP 文件要读） |
 | D12 | Gateway install 端点退役 | `mcp_catalog_api.rs` 的 `install_server`(:895)、`install_check`(:953)、`install_catalog_entry`(:999) 删除；`add/update/list/remove/probe` 保留（注册表 CRUD 仍在 Gateway） |
@@ -102,7 +102,7 @@ stdio MCP server 由 Runtime `fork/exec`，binary 必须与 Runtime **同机**�
 「本机装一次、下个 Agent 免装」不需要跨 Agent 同步的 `install_state` 文件——binary 在不在 PATH，`health_check` spawn 一下就知道。D5 的 health_check-first 把这个天然共享状态直接当作安装判据，省掉 ADR-090 的 Node 状态文件、合并规则、原子写、权限管理一大套。
 
 ### 4.3 改动面最小
-保留：MCP 注册表、`acowork/global/mcps` 推送、`pm`/`doc` 注入、`mcp_install`/`mcp_uninstall` 工具、Key Vault 交付通路。删除：Gateway install 执行端点。新增：1 个 schema 字段 + 1 处推送过滤 + Runtime 首次启用逻辑 + UI 状态位置。Node 侧 MCP 相关**整段不做**。
+保留：MCP 注册表、`acowork/global/mcps` 推送、`pm`/`doc` 注入、Agent 自主装 MCP 的能力（现由 `self_evolve` 的 `install_mcp`/`uninstall_mcp` action 承担，见 [ADR-124](./ADR-124-instance-writable-layer-and-self-evolve.md)）、Key Vault 交付通路。删除：Gateway install 执行端点。新增：1 个 schema 字段 + 1 处推送过滤 + Runtime 首次启用逻辑 + UI 状态位置。Node 侧 MCP 相关**整段不做**。
 
 ### 4.4 为什么 LSP 不走同一模型（与 ADR-091 的分野）
 
@@ -272,11 +272,11 @@ fn ensure_usable(name, pkg, spawn, env):
 - 改动面远小于原 ADR-090：无 Node MCP 文件/API/反代、无迁移、无 `--node-data-dir`。
 - Gateway 边界回归 ADR-055 全局资源定性；pm/doc 注入不受影响。
 - 「本机装一次免装」靠 PATH 天然共享，零新增存储。
-- Agent 自主安装能力（`mcp_install`）保留。
+- Agent 自主安装能力保留（现由 `self_evolve` 的 `install_mcp` 承担，ADR-124）。
 
 ### 7.2 负面与代价
 - 新增 1 个 schema 字段 `required_secrets`（唯一实质数据模型改动）。
-- Runtime 进程获得执行包管理器（pipx/cargo/docker）的能力——权限面扩大（但 `mcp_install` 工具本已具备，非新增攻击面）。
+- Runtime 进程获得执行包管理器（pipx/cargo/docker）的能力——权限面扩大（但 `self_evolve` 的 `install_mcp` 本已具备，非新增攻击面）。
 - 安装状态是 per-agent 视图；同机两 Agent 的 health_check 结果理论上可能短暂不一致（一个刚探、一个未探），但都指向同一 PATH 真相，最终收敛。
 
 ### 7.3 风险（含缓解）

@@ -63,10 +63,9 @@ use axum::{
     extract::{DefaultBodyLimit, Path, Query, State},
     http::{HeaderMap, HeaderValue, StatusCode, header},
     response::IntoResponse,
-    routing::{get, post, put},
+    routing::{get, head, post, put},
 };
 use serde::{Deserialize, Serialize};
-use tokio::sync::mpsc;
 
 use crate::agent::inbound::{InboundMessage, UserOp};
 use crate::agent::session::session_manager::RuntimeConfigOverrides;
@@ -103,20 +102,19 @@ pub enum RuntimeHttpServerError {
 /// service-layer checks remain the source of truth for user-facing
 /// limits:
 ///
-///   - attachments: [`crate::usecases::MAX_UPLOAD_BYTES`] (50 MiB)
+///   - attachments: [`crate::usecases::max_upload_bytes`] (1 GiB default)
 ///   - workspace files: implicit 64 MiB ceiling via this limit;
 ///
 /// anything larger is rejected at the handler with a clean error
 /// instead of at the extractor with an opaque one.
 const GLOBAL_BODY_LIMIT: usize = 64 * 1024 * 1024;
 
-/// Shared dispatch sender for Runtime HTTP → agent loop.
-///
-/// Cloned from the main MQTT dispatch channel. Runtime HTTP handlers
-/// use this to send (session_id, InboundMessage) tuples that are
-/// forwarded to the right session's AgentLoop via `send_inbound()`.
-pub type SharedDispatchSender =
-    Arc<tokio::sync::Mutex<Option<mpsc::UnboundedSender<(String, InboundMessage)>>>>;
+// The two agent-level slots — the dispatch sender and the live `AgentCore` —
+// live in `crate::agent::level_config` (ADR-124 D9), because their callers are
+// not all HTTP: the `self_evolve` tool hot-reloads skills through the same
+// channel the panel uses. Re-exported here so every existing
+// `http::server::` / `http::` path keeps working unchanged.
+pub use crate::agent::level_config::{SharedAgentCore, SharedDispatchSender};
 
 /// Shared slot for the conversation vector index (ADR-081 §4.2, P1-2).
 ///
@@ -133,19 +131,6 @@ pub type SharedConversationIndex =
 /// Used by `GET /agents/{id}/rag/status` and `POST /agents/{id}/rag/query`.
 pub type SharedRagProvider =
     Arc<std::sync::RwLock<Option<Arc<dyn acowork_core::rag::RagProvider>>>>;
-
-/// Shared handle to the Runtime's `AgentCore`.
-///
-/// `None` until Phase B creates the `AgentCore`; HTTP handlers that
-/// need agent-level token totals (`list_sessions`) gracefully degrade
-/// (return 0) when it is still empty.
-///
-/// ADR-028: the `list_sessions` handler still merges disk-scanned
-/// totals into the live atomic counters (cold-start recovery) so the
-/// first post-restart `context_usage` push reflects historical totals.
-/// Since t-83afab47 the merged value is no longer echoed back in the
-/// HTTP response — agent totals live on the live push path only.
-pub type SharedAgentCore = Arc<std::sync::RwLock<Option<Arc<crate::agent::agent_core::AgentCore>>>>;
 
 // `SharedEmbedDimension` — a u64 slot holding the model's width — is retired.
 // It was written once, when the provider was built, and never again. After a model
@@ -268,7 +253,11 @@ pub(crate) struct HttpState {
     latest_session: SharedLatestSession,
     /// Dispatch sender for write operations (approval, question, continue, title).
     /// Set after the session manager starts. None = agent not ready yet.
-    dispatch_tx: SharedDispatchSender,
+    ///
+    /// `pub(super)`: the agent-level hot-reload helpers take the sender and the
+    /// agent id as plain values ([`crate::agent::level_config`]), so their HTTP
+    /// wrappers in this module tree hand them over instead of the whole state.
+    pub(super) dispatch_tx: SharedDispatchSender,
     /// Active embedding provider dimension. Set once at Phase A
     /// and read by the usecase service (via the memory_query slot).
     /// Startup degradation reasons surfaced via `/health`.
@@ -290,7 +279,7 @@ pub(crate) struct HttpState {
     pub(crate) conversation_index: SharedConversationIndex,
     pub(crate) workspace_query:
         Arc<tokio::sync::Mutex<Option<Arc<dyn crate::usecases::WorkspaceQueryService>>>>,
-    workspace_mutation:
+    pub(crate) workspace_mutation:
         Arc<tokio::sync::Mutex<Option<Arc<dyn crate::usecases::WorkspaceMutationService>>>>,
     /// ADR-078: Late-bind slot for the git query service (read-only
     /// `/git/status` `/git/diff` `/git/log`). Git execution happens in
@@ -311,13 +300,19 @@ pub(crate) struct HttpState {
     /// Read by `/search` for the retrieval policy (ADR-095 D6), which must be
     /// live so the `analyzer_mode` rollback switch takes effect immediately.
     pub(crate) agent_config: Arc<tokio::sync::Mutex<Option<Arc<dyn crate::usecases::AgentConfigService>>>>,
+    /// ADR-122: the two chunked-upload stores this Runtime owns (session
+    /// attachments + workspaces). Built from `work_dir` here rather than
+    /// late-bound — it needs no async resource — so the upload routes are
+    /// live as soon as the HTTP server is.
+    pub(crate) uploads: Option<Arc<crate::http::uploads::UploadStores>>,
     /// ADR-046: Late-bind slot for the unified attachment blob store
     /// (`POST /sessions/{sid}/files` upload + `GET /files/{doc_id}`
     /// download). The HTTP handlers route through this trait instead
     /// of touching the filesystem directly — same ADR-040 pattern as
     /// every other UseCase service. Populated in Phase B (sync —
     /// requires only the boot-time `work_dir`).
-    attachment: Arc<tokio::sync::Mutex<Option<Arc<dyn crate::usecases::AttachmentService>>>>,
+    pub(crate) attachment:
+        Arc<tokio::sync::Mutex<Option<Arc<dyn crate::usecases::AttachmentService>>>>,
     /// ADR-047: Session config service for GET/PUT /sessions/{sid}/config.
     session_config: Arc<tokio::sync::Mutex<Option<Arc<dyn crate::usecases::SessionConfigService>>>>,
     /// RAG provider (late-bind from AgentCore Phase B).
@@ -350,7 +345,7 @@ pub(crate) struct HttpState {
     /// ADR-069 follow-up: MCP config change notifier. Created inside
     /// `start_with_bind_port` (so the same Arc lives on this state AND
     /// the returned handle) and cloned out by `agent_init` so the
-    /// builtin `mcp_install`/`mcp_uninstall` tools and the gateway loop
+    /// builtin `self_evolve` tool and the gateway loop
     /// subscribe to the **same** notifier.
     ///
     /// `PUT /agents/{id}/mcp-servers` and `PUT /agents/{id}/mcp-tools`
@@ -567,7 +562,26 @@ impl RuntimeHttpServer {
             Some(Arc::new(crate::mcp_notify::McpConfigNotifier::default()));
         let shell_risk_rules =
             crate::security::shell_risk::ShellRiskRules::load(&work_dir).unwrap_or_default();
+        // ADR-122: chunked upload stores + their TTL sweep. Same reasoning as
+        // `mcp_notifier` above — created here so the ~10 `start` call sites
+        // (mostly tests) need no new argument.
+        let uploads = Arc::new(crate::http::uploads::UploadStores::new(&work_dir));
+        {
+            let sweeper = Arc::clone(&uploads);
+            tokio::spawn(async move {
+                // Startup sweep first (an upload abandoned before the last
+                // restart is already overdue), then hourly (D10's 24 h TTL).
+                sweeper.sweep().await;
+                let mut tick = tokio::time::interval(std::time::Duration::from_secs(60 * 60));
+                tick.tick().await; // the immediate tick is the startup sweep
+                loop {
+                    tick.tick().await;
+                    sweeper.sweep().await;
+                }
+            });
+        }
         let state = HttpState {
+            uploads: Some(Arc::clone(&uploads)),
             work_dir,
             package_dir,
             agent_id,
@@ -610,6 +624,17 @@ impl RuntimeHttpServer {
         // (ADR-077).
         let app = Router::new()
             .route("/health", get(health))
+            // ADR-123: this Runtime's storage rows. Gateway-only surface —
+            // reached as Gateway → Node (`/storage/report` fan-out) → here;
+            // the public proxy never routes this prefix.
+            .route(
+                "/internal/storage-report",
+                get(crate::http::storage::storage_report),
+            )
+            .route(
+                "/internal/storage-cleanup",
+                post(crate::http::storage::storage_cleanup),
+            )
             .route(
                 "/sessions",
                 get(list_sessions)
@@ -672,6 +697,8 @@ impl RuntimeHttpServer {
                 get(get_session).delete(crate::http::session_control::delete_session),
             )
             .route("/sessions/{sid}/messages", get(get_messages).post(crate::http::session_control::post_send_message))
+            // t-01412679: lazy detail read for one explore stub's raw rows.
+            .route("/sessions/{sid}/messages/detail", get(get_message_detail))
             // ADR-106 D4: the round projection read. One round by id, or a bounded
             // batch — the reads a Chat block is rendered from. Both resolve off disk,
             // so a `Closed` (not resident) session projects exactly like a live one.
@@ -736,10 +763,34 @@ impl RuntimeHttpServer {
             // global `DefaultBodyLimit::max(GLOBAL_BODY_LIMIT)` layer
             // (64 MiB) installed at the root of the router covers the
             // `Multipart` extractor. The Runtime's own size check
-            // ([`crate::usecases::MAX_UPLOAD_BYTES`] = 50 MiB) then
+            // ([`crate::usecases::max_upload_bytes`], ADR-122 D6) then
             // produces a clean 413 + JSON error body if the payload is
-            // over the user-facing limit.
+            // over the user-facing limit. Anything above one chunk
+            // (2 MiB) is sent through `/sessions/{sid}/uploads` instead.
             .route("/sessions/{sid}/files", post(upload_file))
+            // ADR-122: the chunked route. Same store contract for every
+            // producer; `{store}` here is `/sessions/{sid}`. Bodies are one
+            // 2 MiB chunk, so the per-route limit is set explicitly instead of
+            // inheriting the 64 MiB global (a chunk PUT must never buffer
+            // more than one chunk).
+            .route(
+                "/sessions/{sid}/uploads",
+                post(crate::http::uploads::session_create),
+            )
+            .route(
+                "/sessions/{sid}/uploads/{upload_id}",
+                head(crate::http::uploads::session_head)
+                    .delete(crate::http::uploads::session_abort),
+            )
+            .route(
+                "/sessions/{sid}/uploads/{upload_id}/complete",
+                post(crate::http::uploads::session_complete),
+            )
+            .route(
+                "/sessions/{sid}/uploads/{upload_id}/{offset}",
+                put(crate::http::uploads::session_put)
+                    .layer(DefaultBodyLimit::max(crate::http::uploads::CHUNK_BODY_LIMIT)),
+            )
             .route("/files/{document_id}", get(read_file))
             .layer(DefaultBodyLimit::max(GLOBAL_BODY_LIMIT))
             // NOTE: the legacy `GET /files/{id}` handler was removed as part
@@ -795,6 +846,15 @@ impl RuntimeHttpServer {
             //   POST   /workspaces/file — create → body {path} (409 on dup)
             //   PUT    /workspaces/file — write  → body {content} (404 on miss)
             //   DELETE /workspaces/file — remove → body {path}
+            // ADR-122: `{store}` = `/workspaces` — the hosted-app save path
+            // slices its bytes into chunks and lets `complete` replace the
+            // target atomically instead of shipping base64 through one JSON
+            // body (ADR-121's save, ADR-122 §4.2).
+            //   POST   /workspaces/uploads                  → {name,size,sha256}
+            //   PUT    /workspaces/uploads/{id}/{offset}    → chunk
+            //   HEAD   /workspaces/uploads/{id}             → Upload-Offset
+            //   POST   /workspaces/uploads/{id}/complete?workspace_id=&path=
+            //   DELETE /workspaces/uploads/{id}
             //   POST   /workspaces/dir  — create → body {path}
             //   DELETE /workspaces/dir  — remove → body {path}
             // All share the `resolve_workspace_root` + canonicalize path-
@@ -806,6 +866,28 @@ impl RuntimeHttpServer {
                     .post(create_workspace_file)
                     .put(write_workspace_file)
                     .delete(delete_workspace_file),
+            )
+            // ADR-122 §4.2: `{store}` = `/workspaces`. The hosted-app save
+            // slices its bytes into chunks and lets `complete` replace the
+            // target atomically, instead of shipping base64 through one JSON
+            // body (ADR-121's save path).
+            .route(
+                "/workspaces/uploads",
+                post(crate::http::uploads::workspace_create),
+            )
+            .route(
+                "/workspaces/uploads/{upload_id}",
+                head(crate::http::uploads::workspace_head)
+                    .delete(crate::http::uploads::workspace_abort),
+            )
+            .route(
+                "/workspaces/uploads/{upload_id}/complete",
+                post(crate::http::uploads::workspace_complete),
+            )
+            .route(
+                "/workspaces/uploads/{upload_id}/{offset}",
+                put(crate::http::uploads::workspace_put)
+                    .layer(DefaultBodyLimit::max(crate::http::uploads::CHUNK_BODY_LIMIT)),
             )
             // ADR-055 L2-7: raw-bytes read for the Gateway's HTML preview
             // iframe (the Gateway reverse-proxies `/workspace-files/…`
@@ -863,6 +945,16 @@ impl RuntimeHttpServer {
             // usable / failed + reason). The Desktop Tools panel polls this
             // after opening a preset server's toggle.
             .route("/agents/{id}/mcp-ensure/{name}", get(get_agent_mcp_ensure))
+            // Retry a failed MCP connect. Fire-and-forget: the reconnect runs
+            // on the same notify → connect+reconcile path a config change
+            // takes, and its progress is observable through `/mcp-tools`'
+            // `server_status` (connecting → gone | failed). A dedicated route
+            // exists so the Tools panel's retry button does not have to
+            // re-PUT the activation list to mean "reconnect".
+            .route(
+                "/agents/{id}/mcp-reconnect",
+                post(post_agent_mcp_reconnect),
+            )
             // ADR-104: dismiss / restore one manifest recommendation. The
             // recommendation itself is package-owned (rewritten every boot);
             // this endpoint persists only the user's dismissal flag.
@@ -916,9 +1008,10 @@ impl RuntimeHttpServer {
             // primary router; a `.merge()` after `.with_state()` is a
             // type error.
             .merge(crate::http::prompts::prompts_routes())
-            // ADR-009 §V-A: the Runtime owns `{package_dir}/skills/`. The
-            // Gateway reverse-proxies `/api/agents/{id}/skills*` here so a
-            // single SKILL.md parser survives (no Gateway-side second copy).
+            // ADR-009 §V-A + ADR-124 D5: the Runtime owns both skill layers
+            // (`{package_dir}/skills` and `{work_dir}/skills`). The Gateway
+            // reverse-proxies `/api/agents/{id}/skills*` here so a single
+            // SKILL.md parser survives (no Gateway-side second copy).
             .merge(crate::http::skills::skills_routes())
             // ADR-009 §V-B: avatar reads resolve against the agent package
             // ({package_dir}/assets + manifest.avatar), which lives next to
@@ -1411,6 +1504,14 @@ struct GetMessagesQuery {
     /// know `total`.  Ignored when total == 0.
     #[serde(default)]
     tail: Option<bool>,
+    /// t-01412679: row projection. `stub` collapses contiguous explore runs
+    /// (thought / tool_call / tool_result) into one `explore_stub` row each —
+    /// bubbles plus explore metadata, detail fetched lazily via
+    /// `GET /sessions/{sid}/messages/detail`. Anything else (default `raw`)
+    /// returns stored rows verbatim. Pagination arithmetic is identical in
+    /// both modes: offset/limit/total always count raw entries.
+    #[serde(default)]
+    groups: Option<String>,
 }
 
 // ── Session config (ADR-047) ───────────────────────────────────
@@ -1561,7 +1662,15 @@ async fn get_messages(
         Json(serde_json::json!({"error": "session metadata service not ready"})),
     ))?;
     let resp = svc
-        .get_messages(&sid, query.offset, query.limit, query.tail.unwrap_or(false))
+        .get_messages(
+            &sid,
+            query.offset,
+            query.limit,
+            query.tail.unwrap_or(false),
+            crate::usecases::session_metadata::MessageGroups::from_query(
+                query.groups.as_deref(),
+            ),
+        )
         .await
         .map_err(|e| {
             tracing::warn!(
@@ -1574,6 +1683,88 @@ async fn get_messages(
                 Json(serde_json::json!({"error": e.to_string()})),
             )
         })?;
+    Ok(Json(serde_json::to_value(resp).map_err(|_| {
+        (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(serde_json::json!({"error": "serialization failed"})),
+        )
+    })?))
+}
+
+/// Query parameters for `GET /sessions/{sid}/messages/detail`.
+#[derive(Debug, Deserialize)]
+struct GetMessageDetailQuery {
+    /// First data coordinate of the run (inclusive) — as advertised by an
+    /// explore stub's `metadata.start`.
+    start: Option<u64>,
+    /// Last data coordinate of the run (exclusive) — `metadata.end`.
+    end: Option<u64>,
+}
+
+/// Upper bound on ONE detail request: the same ceiling `get_messages` clamps
+/// `limit` to, taken from the read contract rather than restated.
+///
+/// A stub may legitimately be wider than this — pages are cut by RECORD, so a
+/// single long run can be a whole page — which is why the caller reads a wide
+/// run in slices of this size instead of one request. Rejecting (400) rather
+/// than truncating is deliberate: a truncated detail read would render a run
+/// that looks complete and is not.
+const MESSAGE_DETAIL_MAX_SPAN: u64 =
+    crate::usecases::session_metadata::MESSAGES_PAGE_SPAN_MAX as u64;
+
+/// `GET /sessions/{sid}/messages/detail?start&end` — the raw rows behind one
+/// explore stub (t-01412679).
+///
+/// The desktop expands an explore block (a small-probability event per block)
+/// and pulls exactly that block's rows, untruncated. Independent route rather
+/// than an overload of `offset/limit` on `/messages`: the two reads answer
+/// different questions (page projection vs. coordinate slice) and conflating
+/// them would make every consumer re-derive which semantics a query has.
+async fn get_message_detail(
+    State(state): State<HttpState>,
+    Path(sid): Path<String>,
+    headers: HeaderMap,
+    Query(query): Query<GetMessageDetailQuery>,
+) -> Result<Json<serde_json::Value>, (StatusCode, Json<serde_json::Value>)> {
+    // ADR-076 §决策 4: same hidden-404 rule as `get_messages` — this route
+    // exposes transcript content, so it must not become an existence oracle.
+    crate::http::session_control::authorize_read(
+        &state,
+        &sid,
+        &crate::http::session_control::scope_from_headers(&headers),
+    )?;
+    let start = query.start.unwrap_or(0);
+    let end = query.end.unwrap_or(0);
+    if end <= start {
+        return Err((
+            StatusCode::BAD_REQUEST,
+            Json(serde_json::json!({"error": "end must be greater than start"})),
+        ));
+    }
+    if end - start > MESSAGE_DETAIL_MAX_SPAN {
+        return Err((
+            StatusCode::BAD_REQUEST,
+            Json(serde_json::json!({
+                "error": format!("span exceeds {} entries", MESSAGE_DETAIL_MAX_SPAN)
+            })),
+        ));
+    }
+    let svc = state.session_metadata.lock().await;
+    let svc = svc.as_ref().ok_or((
+        StatusCode::SERVICE_UNAVAILABLE,
+        Json(serde_json::json!({"error": "session metadata service not ready"})),
+    ))?;
+    let resp = svc.get_message_detail(&sid, start, end).await.map_err(|e| {
+        tracing::warn!(
+            session_id = %sid,
+            error = %e,
+            "Failed to read message detail window"
+        );
+        (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(serde_json::json!({"error": e.to_string()})),
+        )
+    })?;
     Ok(Json(serde_json::to_value(resp).map_err(|_| {
         (
             StatusCode::INTERNAL_SERVER_ERROR,
@@ -2345,7 +2536,7 @@ async fn rename_workspace_item(
 /// string becomes the JSON `error` field. This is the single place
 /// where usecase errors become HTTP responses — adding a new variant
 /// to `WorkspaceError` only requires touching this function.
-fn workspace_error_to_response(
+pub(crate) fn workspace_error_to_response(
     e: crate::usecases::WorkspaceError,
 ) -> (StatusCode, Json<serde_json::Value>) {
     let status = StatusCode::from_u16(e.http_status()).unwrap_or(StatusCode::INTERNAL_SERVER_ERROR);
@@ -2369,13 +2560,13 @@ use axum::extract::Multipart;
 /// used by every attachment handler. Mirrors the shape of
 /// `workspace_error_to_response` so a future API-surface change only
 /// touches this function.
-fn attachment_error_to_response(
+pub(crate) fn attachment_error_to_response(
     e: crate::usecases::AttachmentError,
 ) -> (StatusCode, Json<serde_json::Value>) {
     use crate::usecases::AttachmentError as Ae;
     let status = match &e {
         Ae::ServiceUnavailable => StatusCode::SERVICE_UNAVAILABLE,
-        Ae::PayloadTooLarge(_) => StatusCode::PAYLOAD_TOO_LARGE,
+        Ae::PayloadTooLarge { .. } => StatusCode::PAYLOAD_TOO_LARGE,
         Ae::InvalidDocumentId(_) => StatusCode::BAD_REQUEST,
         Ae::NotFound(_) => StatusCode::NOT_FOUND,
         Ae::Persistence(_) => StatusCode::INTERNAL_SERVER_ERROR,
@@ -2970,27 +3161,13 @@ pub(crate) async fn dispatch_agent_level_config(
     label: &str,
     msg: InboundMessage,
 ) {
-    let tx_opt = state.dispatch_tx.lock().await.clone();
-    let Some(tx) = tx_opt else {
-        tracing::warn!(
-            agent_id = %state.agent_id,
-            label,
-            "agent-level config dispatch skipped: dispatch channel not ready (on-disk file is authoritative)"
-        );
-        return;
-    };
-    match tx.send((String::new(), msg)) {
-        Ok(()) => tracing::info!(
-            agent_id = %state.agent_id,
-            label,
-            "agent-level config update dispatched to SessionManager pipeline (system-level)"
-        ),
-        Err(_) => tracing::warn!(
-            agent_id = %state.agent_id,
-            label,
-            "agent-level config dispatch failed: dispatch channel closed (on-disk file is authoritative)"
-        ),
-    }
+    crate::agent::level_config::dispatch_agent_level(
+        &state.dispatch_tx,
+        &state.agent_id,
+        label,
+        msg,
+    )
+    .await
 }
 
 /// Push a session-scoped inbound message onto the Runtime's dispatch
@@ -3104,8 +3281,7 @@ async fn broadcast_builtin_tools_update(
     // persisted the new flags, so the on-disk file this reads is the
     // post-PUT state.
     match crate::package::prompt_builder::compute_skill_instructions_payload(
-        &state.package_dir,
-        &state.work_dir,
+        &crate::skills::SkillLayers::new(&state.package_dir, &state.work_dir),
     ) {
         Ok(summary) => {
             dispatch_agent_level_config(
@@ -3467,6 +3643,52 @@ async fn get_agent_mcp_ensure(
 // `tools/list` at connect time, so the list the frontend sees always
 // matches what the runtime filters.
 
+/// `POST /agents/{id}/mcp-reconnect` — re-run connect + reconcile now.
+///
+/// The Tools panel's retry for a server whose connect failed. It signals the
+/// same watcher a `PUT /mcp-servers` signals, which re-runs
+/// [`crate::tools::mcp_manager::connect_mcp_with_reconcile_and_filter`] in the
+/// background — the single funnel that also records
+/// [`crate::mcp_status`] for the next `/mcp-tools` read.
+///
+/// A whole-pass reconnect, not a per-server one: the registry rebuilds its
+/// tool index on connect, so a single server cannot be swapped in without
+/// leaving the index describing a dead client. The cost is reconnecting the
+/// healthy servers too (an `npx`-backed stdio server can take seconds); the
+/// benefit is that the state the panel shows is always one coherent pass.
+/// ponytail: whole-pass reconnect, split per-server once the registry supports
+/// an in-place server swap.
+async fn post_agent_mcp_reconnect(
+    State(state): State<HttpState>,
+    Path(id): Path<String>,
+) -> Result<Json<serde_json::Value>, (StatusCode, Json<serde_json::Value>)> {
+    if !state.instance_matches(&id) {
+        return Err((
+            StatusCode::NOT_FOUND,
+            Json(serde_json::json!({
+                "error": format!(
+                    "instance_id mismatch: path '{}' does not address this runtime instance '{}'",
+                    id, state.instance_id
+                ),
+            })),
+        ));
+    }
+    // A Runtime built without a notifier (tests) has no watch loop to signal;
+    // answering 503 is the honest outcome, not a fake acceptance.
+    let Some(notifier) = &state.mcp_notifier else {
+        return Err((
+            StatusCode::SERVICE_UNAVAILABLE,
+            Json(serde_json::json!({ "error": "MCP reconnect is unavailable in this runtime" })),
+        ));
+    };
+    notifier.notify();
+    tracing::info!(
+        instance_id = %id,
+        "POST /mcp-reconnect — signaling MCP config change for a full reconnect pass"
+    );
+    Ok(Json(serde_json::json!({ "accepted": true })))
+}
+
 /// `GET /agents/{id}/mcp-tools` — return the full per-tool list.
 async fn get_agent_mcp_tools(
     State(state): State<HttpState>,
@@ -3499,6 +3721,14 @@ async fn get_agent_mcp_tools(
     Ok(Json(serde_json::json!({
         "agent_id": resp.agent_id,
         "servers": resp.servers,
+        // `agent_mcp_tools.json` holds only what the last successful
+        // `tools/list` produced, so a failed (or in-flight) connect is
+        // invisible in `servers` — the server's rows are simply gone. This is
+        // the live half of the same answer: server name → `connecting` |
+        // `failed{error}`. Absent means "connected on the last pass". The
+        // Tools panel renders it instead of showing an enabled switch with an
+        // empty body and no reason.
+        "server_status": crate::mcp_status::snapshot(),
     })))
 }
 
@@ -4387,6 +4617,142 @@ mod tests {
         std::fs::remove_dir_all(&temp_dir).ok();
     }
 
+    /// `PUT /agents/{id}/avatar-config` renames through the single writer
+    /// (`usecases::instance_identity::apply_name`) and, with no Node in the
+    /// picture (`--http-advertise-endpoint` absent — this process never
+    /// installs a projection target), reports the rename as a plain success:
+    /// `NotApplicable`, nothing logged as failed, nothing to converge.
+    #[tokio::test]
+    async fn put_avatar_config_rename_is_fail_visible_not_applicable_standalone() {
+        let temp_dir = std::env::temp_dir().join("acowork-test-runtime-avatar-config");
+        let _ = std::fs::remove_dir_all(&temp_dir);
+        std::fs::create_dir_all(&temp_dir).unwrap();
+        // `effective_config` resolves the manifest for the fallbacks.
+        std::fs::write(
+            temp_dir.join("manifest.toml"),
+            "agent_id = \"com.test.agent\"
+name = \"Original\"
+version = \"1.0.0\"
+description = \"test\"
+author = \"test\"
+runtime_version = \"0.1.0\"
+",
+        )
+        .unwrap();
+
+        let snapshots: SharedSessionSnapshots =
+            std::sync::Arc::new(std::sync::RwLock::new(std::collections::HashMap::new()));
+        let latest: SharedLatestSession = std::sync::Arc::new(std::sync::RwLock::new(None));
+        let dispatch_tx: SharedDispatchSender =
+            std::sync::Arc::new(tokio::sync::Mutex::new(None));
+        let degraded_reasons: SharedDegradation =
+            std::sync::Arc::new(std::sync::RwLock::new(Vec::new()));
+        let mqtt_client: SharedMqttClientSlot =
+            std::sync::Arc::new(tokio::sync::Mutex::new(None));
+        let session_metadata =
+            new_test_session_metadata(&temp_dir, snapshots.clone(), latest.clone());
+
+        let server = RuntimeHttpServer::start(
+            temp_dir.clone(),
+            temp_dir.clone(),
+            "com.test.agent".to_string(),
+            TEST_INSTANCE_ID.to_string(),
+            snapshots,
+            latest,
+            dispatch_tx,
+            degraded_reasons,
+            mqtt_client,
+            Arc::new(tokio::sync::Mutex::new(Some(session_metadata))),
+            std::sync::Arc::new(std::sync::RwLock::new(None)),
+            Arc::new(tokio::sync::Mutex::new(Some(new_test_workspace_query(
+                temp_dir.clone(),
+            )))),
+            Arc::new(tokio::sync::Mutex::new(Some(new_test_workspace_mutation(
+                temp_dir.clone(),
+            )))),
+            Arc::new(tokio::sync::Mutex::new(Some(new_test_git_query(
+                temp_dir.clone(),
+            )))),
+            Arc::new(tokio::sync::Mutex::new(Some(new_test_agent_tools(
+                temp_dir.clone(),
+            )))),
+            Arc::new(tokio::sync::Mutex::new(Some(new_test_agent_config(
+                temp_dir.clone(),
+            )))),
+            Arc::new(tokio::sync::Mutex::new(Some(new_test_attachment(
+                temp_dir.clone(),
+            )))),
+            Arc::new(tokio::sync::Mutex::new(None)),
+            std::sync::Arc::new(std::sync::RwLock::new(None)),
+            std::sync::Arc::new(tokio::sync::Mutex::new(None)),
+            new_test_workspace_resolver(),
+            std::sync::Arc::new(tokio::sync::RwLock::new(None)), // no SessionManager
+            std::sync::Arc::new(std::sync::RwLock::new(None)),   // no AgentCore
+        )
+        .await
+        .expect("server should start");
+
+        let base = format!("http://127.0.0.1:{}", server.port);
+        let route = format!("{base}/agents/{TEST_INSTANCE_ID}/avatar-config");
+        let client = reqwest::Client::new();
+
+        // Rename (the value is trimmed by the use case).
+        let resp = client
+            .put(&route)
+            .json(&serde_json::json!({ "name": "  Nova  " }))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(resp.status(), reqwest::StatusCode::OK);
+        let body: serde_json::Value = resp.json().await.unwrap();
+        assert_eq!(body["name"], "Nova");
+
+        // The fact source and the route's own read agree, immediately.
+        let cfg = crate::agent_config::load_agent_config(&temp_dir)
+            .unwrap()
+            .expect("agent_config.json must exist after a rename");
+        assert_eq!(cfg.name.as_deref(), Some("Nova"));
+        let body: serde_json::Value = reqwest::get(&route).await.unwrap().json().await.unwrap();
+        assert_eq!(body["name"], "Nova");
+
+        // An unusable name still rejects the whole request and writes nothing.
+        for bad in ["   ", "bad
+name"] {
+            let resp = client
+                .put(&route)
+                .json(&serde_json::json!({ "name": bad }))
+                .send()
+                .await
+                .unwrap();
+            assert_eq!(resp.status(), reqwest::StatusCode::BAD_REQUEST, "name {bad:?}");
+        }
+        let cfg = crate::agent_config::load_agent_config(&temp_dir).unwrap().unwrap();
+        assert_eq!(cfg.name.as_deref(), Some("Nova"));
+
+        // A config this process cannot parse is reported as a 500 and **left
+        // alone**. The route used to read it as "no config" and write defaults
+        // back, blanking every field it had failed to see — including the name
+        // it had just set.
+        std::fs::write(temp_dir.join("config/agent_config.json"), b"{ not json").unwrap();
+        let resp = client
+            .put(&route)
+            .json(&serde_json::json!({ "avatar": "assets/avatar.png" }))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(
+            resp.status(),
+            reqwest::StatusCode::INTERNAL_SERVER_ERROR,
+            "an unreadable config must be reported, not overwritten"
+        );
+        assert_eq!(
+            std::fs::read_to_string(temp_dir.join("config/agent_config.json")).unwrap(),
+            "{ not json"
+        );
+
+        std::fs::remove_dir_all(&temp_dir).ok();
+    }
+
     #[tokio::test]
     async fn test_http_server_sessions_with_data() {
         let temp_dir = std::env::temp_dir().join("acowork-test-runtime-http-sessions");
@@ -4668,6 +5034,173 @@ mod tests {
         assert_eq!(items[0]["total_cache_read"], 40);
         assert_eq!(items[0]["total_cache_write"], 7);
         assert_eq!(items[0]["total_cost"], 0.05);
+
+        std::fs::remove_dir_all(&temp_dir).ok();
+    }
+
+    /// t-01412679: `?groups=stub` page projection + the lazy
+    /// `messages/detail?start&end` read, end to end over HTTP.
+    #[tokio::test]
+    async fn test_http_messages_stub_and_detail() {
+        let temp_dir = std::env::temp_dir().join("acowork-test-runtime-http-stub");
+        let _ = std::fs::remove_dir_all(&temp_dir);
+        std::fs::create_dir_all(&temp_dir).unwrap();
+        let conversations_dir = temp_dir.join("conversations");
+        std::fs::create_dir_all(&conversations_dir).unwrap();
+        let session_id = "20260101_120000_stub";
+
+        let mut meta = test_session_meta_minimal();
+        meta.session_id = session_id.to_string();
+        meta.message_count = 6;
+        crate::conversation::write_session_meta(&conversations_dir, &meta).unwrap();
+
+        // One turn with a 3-row explore run in the middle.
+        std::fs::write(
+            conversations_dir.join(format!("{}.jsonl", session_id)),
+            "{\"id\":\"s1\",\"ts\":\"2026-01-01T12:00:00.000Z\",\"role\":\"user\",\"content\":\"go\"}\n\
+             {\"id\":\"s2\",\"ts\":\"2026-01-01T12:00:01.000Z\",\"role\":\"thought\",\"content\":\"a long chain of reasoning that should not ride the stub page\"}\n\
+             {\"id\":\"s3\",\"ts\":\"2026-01-01T12:00:02.000Z\",\"role\":\"tool_call\",\"content\":\"{}\",\"metadata\":{\"tool_name\":\"bash\",\"tool_call_id\":\"c1\"}}\n\
+             {\"id\":\"s4\",\"ts\":\"2026-01-01T12:00:03.000Z\",\"role\":\"tool_result\",\"content\":\"line1\\nline2\\nline3\\nline4\\nline5\\nline6\\nline7\",\"metadata\":{\"tool_name\":\"bash\",\"tool_call_id\":\"c1\"}}\n\
+             {\"id\":\"s5\",\"ts\":\"2026-01-01T12:00:04.000Z\",\"role\":\"assistant\",\"content\":\"answer\"}\n",
+        )
+        .unwrap();
+
+        let snapshots: SharedSessionSnapshots =
+            std::sync::Arc::new(std::sync::RwLock::new(std::collections::HashMap::new()));
+        let latest: SharedLatestSession = std::sync::Arc::new(std::sync::RwLock::new(None));
+        let session_metadata =
+            new_test_session_metadata(&temp_dir, snapshots.clone(), latest.clone());
+        let server = RuntimeHttpServer::start(
+            temp_dir.clone(),
+            temp_dir.clone(),
+            "com.test.agent".to_string(),
+            TEST_INSTANCE_ID.to_string(),
+            snapshots,
+            latest,
+            std::sync::Arc::new(tokio::sync::Mutex::new(None)),
+            std::sync::Arc::new(std::sync::RwLock::new(Vec::new())),
+            std::sync::Arc::new(tokio::sync::Mutex::new(None)),
+            Arc::new(tokio::sync::Mutex::new(Some(session_metadata))),
+            std::sync::Arc::new(std::sync::RwLock::new(None)),
+            Arc::new(tokio::sync::Mutex::new(Some(new_test_workspace_query(
+                temp_dir.clone(),
+            )))),
+            Arc::new(tokio::sync::Mutex::new(Some(new_test_workspace_mutation(
+                temp_dir.clone(),
+            )))),
+            Arc::new(tokio::sync::Mutex::new(Some(new_test_git_query(
+                temp_dir.clone(),
+            )))),
+            Arc::new(tokio::sync::Mutex::new(Some(new_test_agent_tools(
+                temp_dir.clone(),
+            )))),
+            Arc::new(tokio::sync::Mutex::new(Some(new_test_agent_config(
+                temp_dir.clone(),
+            )))),
+            Arc::new(tokio::sync::Mutex::new(Some(new_test_attachment(
+                temp_dir.clone(),
+            )))),
+            Arc::new(tokio::sync::Mutex::new(None)),
+            std::sync::Arc::new(std::sync::RwLock::new(None)),
+            std::sync::Arc::new(tokio::sync::Mutex::new(None)),
+            new_test_workspace_resolver(),
+            std::sync::Arc::new(tokio::sync::RwLock::new(None)),
+            std::sync::Arc::new(std::sync::RwLock::new(None)),
+        )
+        .await
+        .unwrap();
+
+        // ── default (raw): shape unchanged, `grouped` absent ──────────
+        let url = format!(
+            "http://127.0.0.1:{}/sessions/{}/messages?limit=50",
+            server.port, session_id
+        );
+        let body: serde_json::Value = reqwest::get(&url).await.unwrap().json().await.unwrap();
+        assert_eq!(body["count"], 5);
+        assert_eq!(body["total"], 5);
+        assert_eq!(body["limit"], 5, "raw page echoes the window span");
+        assert!(body.get("grouped").is_none(), "raw wire shape must not drift");
+        assert_eq!(body["messages"][1]["role"], "thought");
+
+        // ── stub projection: 5 rows → 3 records, cursor math intact ──
+        let url = format!(
+            "http://127.0.0.1:{}/sessions/{}/messages?limit=50&groups=stub",
+            server.port, session_id
+        );
+        let body: serde_json::Value = reqwest::get(&url).await.unwrap().json().await.unwrap();
+        assert_eq!(body["count"], 3, "3 records");
+        assert_eq!(body["total"], 5, "total stays in RAW entries");
+        // t-01412679 review C1: `limit` is the RAW span of the window, NOT the
+        // number of records the projection returned. A client computes
+        // `next_offset = offset + limit` and `isAtTail = offset + limit >=
+        // total` from it; echoing 3 here made every session look mid-history
+        // (no live-tail folding, spurious "load more" fetches).
+        assert_eq!(body["limit"], 5, "limit stays in RAW entries");
+        assert!(
+            body["offset"].as_u64().unwrap() + body["limit"].as_u64().unwrap()
+                >= body["total"].as_u64().unwrap(),
+            "the tail page must read as AT THE TAIL through offset+limit"
+        );
+        assert_eq!(body["grouped"], true);
+        let msgs = body["messages"].as_array().unwrap();
+        assert_eq!(msgs[0]["role"], "user");
+        assert_eq!(msgs[2]["role"], "assistant");
+        let stub = &msgs[1];
+        assert_eq!(stub["kind"], "explore_stub");
+        assert_eq!(stub["id"], "s2", "run's first row id = frontend blockId anchor");
+        assert_eq!(stub["content"], "");
+        assert_eq!(stub["metadata"]["start"], 1);
+        assert_eq!(stub["metadata"]["end"], 4);
+        assert_eq!(stub["metadata"]["raw_count"], 3);
+        // `steps` is what the collapsed chip prints: rendered entries, not raw
+        // rows. The run below is thought + tool_call + tool_result = 3 rows but
+        // renders 2 entries (the result folds into its call).
+        assert_eq!(
+            stub["metadata"]["steps"], 2,
+            "steps counts rendered entries (thought + tool_call), not raw rows"
+        );
+        assert_eq!(stub["metadata"]["tools"], serde_json::json!(["bash"]));
+
+        // ── detail read: the run's raw rows, tool_result NOT truncated ──
+        let url = format!(
+            "http://127.0.0.1:{}/sessions/{}/messages/detail?start=1&end=4",
+            server.port, session_id
+        );
+        let body: serde_json::Value = reqwest::get(&url).await.unwrap().json().await.unwrap();
+        assert_eq!(body["count"], 3);
+        assert_eq!(body["start"], 1);
+        assert_eq!(body["end"], 4);
+        let rows = body["messages"].as_array().unwrap();
+        assert_eq!(rows[0]["role"], "thought");
+        assert_eq!(rows[0]["data_index"], 1);
+        assert_eq!(rows[2]["role"], "tool_result");
+        assert!(
+            rows[2]["content"]
+                .as_str()
+                .unwrap()
+                .matches('\n')
+                .count()
+                >= 6,
+            "detail must carry the full tool_result (7 lines), not the 5-line page preview"
+        );
+
+        // ── window validation ─────────────────────────────────────────
+        let url = format!(
+            "http://127.0.0.1:{}/sessions/{}/messages/detail?start=3&end=3",
+            server.port, session_id
+        );
+        assert_eq!(
+            reqwest::get(&url).await.unwrap().status(),
+            StatusCode::BAD_REQUEST
+        );
+        let url = format!(
+            "http://127.0.0.1:{}/sessions/{}/messages/detail?start=0&end=501",
+            server.port, session_id
+        );
+        assert_eq!(
+            reqwest::get(&url).await.unwrap().status(),
+            StatusCode::BAD_REQUEST
+        );
 
         std::fs::remove_dir_all(&temp_dir).ok();
     }

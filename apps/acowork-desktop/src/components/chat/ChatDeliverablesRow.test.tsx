@@ -26,8 +26,10 @@ import { fireEvent, render, screen, waitFor } from "@testing-library/react";
 
 const fetchWorkspaceFileBlobUrl = vi.fn();
 const fetchWorkspaceFileBlob = vi.fn();
+const writeText = vi.fn();
 const openFile = vi.fn(async (..._args: unknown[]) => {});
 const openPreview = vi.fn(async (..._args: unknown[]) => {});
+const openDocEntry = vi.fn((..._args: unknown[]) => {});
 
 vi.mock("../../lib/workspaceFileBlob", () => ({
   fetchWorkspaceFileBlobUrl: (...args: unknown[]) =>
@@ -35,7 +37,7 @@ vi.mock("../../lib/workspaceFileBlob", () => ({
   fetchWorkspaceFileBlob: (...args: unknown[]) => fetchWorkspaceFileBlob(...(args as [])),
 }));
 vi.mock("../../stores/fileEditorStore", () => ({
-  useFileEditorStore: { getState: () => ({ openFile, openPreview }) },
+  useFileEditorStore: { getState: () => ({ openFile, openPreview, openDocEntry }) },
 }));
 vi.mock("../../i18n/useTranslation", () => ({
   useTranslation: () => ({ t: (key: string) => key }),
@@ -43,29 +45,54 @@ vi.mock("../../i18n/useTranslation", () => ({
 
 import { ChatDeliverablesRow } from "./ChatDeliverablesRow";
 import type { ChatMessage } from "../../lib/types";
+import { DELIVERABLES_META_TYPE, deliverablesFromRow } from "../../lib/deliverableFiles";
+import type { DeliverableDoc, DeliverableFile } from "../../lib/deliverableFiles";
 
+/** A row as it reaches the renderer: `metadata.type` identifies it and the
+ *  payload is already typed (ingest normalizes a persisted row's stored shape
+ *  into this; the derivation writes it directly). */
 function row(files: unknown[]): ChatMessage {
   return {
     id: "row-1",
     type: "system",
     content: "",
     timestamp: 0,
-    metadata: { type: "deliverables", files },
+    metadata: { type: "deliverables" },
+    deliverables: { files: files as DeliverableFile[], docs: [] },
   } as ChatMessage;
 }
 
 /** An image artifact as the Runtime names them: readable stem, content tag. */
 const shot = {
-  workspace_id: "__agent_home__",
-  rel_path: "artifacts/s-1/logo-1a2b3c4d.png",
+  workspaceId: "__agent_home__",
+  relPath: "artifacts/s-1/logo-1a2b3c4d.png",
   mime: "image/png",
   bytes: 2048,
 };
 const report = {
-  workspace_id: "ws-1",
-  rel_path: "docs/report.md",
+  workspaceId: "ws-1",
+  relPath: "docs/report.md",
   mime: "text/markdown",
   bytes: 512,
+};
+
+/** A row carrying an online-document deliverable. */
+function docRow(docs: unknown[]): ChatMessage {
+  return {
+    id: "row-2",
+    type: "system",
+    content: "",
+    timestamp: 0,
+    metadata: { type: "deliverables" },
+    deliverables: { files: [], docs: docs as DeliverableDoc[] },
+  } as ChatMessage;
+}
+
+const doc = {
+  docId: "doc-1a2b",
+  path: "项目管理/p-1/评审/spec.md",
+  name: "spec",
+  version: 3,
 };
 
 /**
@@ -88,6 +115,9 @@ function mockSignalAwareDownload(result: { blobUrl: string; mime: string }) {
 }
 
 beforeEach(() => {
+  writeText.mockReset();
+  writeText.mockResolvedValue(undefined);
+  Object.assign(navigator, { clipboard: { writeText } });
   mockSignalAwareDownload({ blobUrl: "blob:mock-url", mime: "image/png" });
 });
 
@@ -156,10 +186,10 @@ describe("ChatDeliverablesRow", () => {
     );
     expect(openFile).not.toHaveBeenCalled();
 
-    // A document keeps the chat-side rule: source in Monaco, not a rendered
-    // preview (the same decision `openWorkspaceRef` makes for a ref chip).
+    // A Markdown document previews too — the same answer the workspace tree
+    // gives it, so one file does not open differently per surface.
     fireEvent.click(screen.getByText("report.md"));
-    expect(openFile).toHaveBeenLastCalledWith("a1", "ws-1", "docs/report.md");
+    expect(openPreview).toHaveBeenLastCalledWith("a1", "ws-1", "docs/report.md");
   });
 
   it("falls back to a chip when the bytes cannot be fetched", async () => {
@@ -167,14 +197,76 @@ describe("ChatDeliverablesRow", () => {
     render(<ChatDeliverablesRow message={row([shot])} agentId="a1" />);
 
     // The file is still openable — a failed thumbnail is not a failed file.
-    await waitFor(() => expect(screen.getByRole("button")).toBeTruthy());
+    await waitFor(() =>
+      expect(screen.getByRole("button", { name: /logo-1a2b3c4d\.png/ })).toBeTruthy(),
+    );
     expect(screen.queryByRole("img")).toBeNull();
     expect(screen.getByText("logo-1a2b3c4d.png")).toBeTruthy();
   });
 
-  it("collapses a duplicated file into one entry", async () => {
-    render(<ChatDeliverablesRow message={row([shot, { ...shot }])} agentId="a1" />);
-    await waitFor(() => expect(screen.getByRole("img")).toBeTruthy());
-    expect(screen.getAllByRole("img")).toHaveLength(1);
+  /**
+   * De-duplication is a payload invariant, not a renderer one: both authors of
+   * the row (ingest, and the derivation's `applyFilePolicy`) collapse by
+   * coordinates, so the banner draws what it is handed. Pinned at ingest,
+   * which is where a duplicate in a stored row actually dies.
+   */
+  it("collapses a file listed twice in a stored row at ingest", () => {
+    const deduped = deliverablesFromRow({
+      type: DELIVERABLES_META_TYPE,
+      files: [
+        { ...shot, workspace_id: shot.workspaceId, rel_path: shot.relPath },
+        { ...shot, workspace_id: shot.workspaceId, rel_path: shot.relPath },
+      ],
+    });
+    expect(deduped?.files).toHaveLength(1);
+  });
+
+  /**
+   * The copy affordance exists to hand a reference to ANOTHER agent, so what it
+   * writes is pinned: the doc's library path (the `ref` `doc_read` takes) and a
+   * workspace-relative path — not the card's title, not a viewer URL.
+   */
+  it("copies a document's library path, not its title", async () => {
+    render(<ChatDeliverablesRow message={docRow([doc])} agentId="a1" />);
+
+    fireEvent.click(screen.getByTestId("deliverable-copy-link"));
+
+    await waitFor(() => expect(writeText).toHaveBeenCalledWith(doc.path));
+    // The copy is a sibling of the card: it must not also open the document.
+    expect(openDocEntry).not.toHaveBeenCalled();
+  });
+
+  /**
+   * Clicking the card hands the store ONE shape (`DocEntryRef`) and lets it
+   * decide the view: the card knows a `docId` and a library path, not whether
+   * the entry has editable Markdown. Pinned because passing only
+   * `{docId, path, title}` was how a `.pptx` deliverable used to open as a
+   * blank Markdown editor.
+   */
+  it("opens a document through the shared entry shape", async () => {
+    const deck = { ...doc, docId: "doc-9", path: "项目管理/p-1/汇报/季度复盘.pptx", name: "季度复盘" };
+    render(<ChatDeliverablesRow message={docRow([deck])} agentId="a1" />);
+
+    fireEvent.click(screen.getByTitle(deck.path));
+
+    await waitFor(() =>
+      expect(openDocEntry).toHaveBeenCalledWith({
+        docId: "doc-9",
+        path: "项目管理/p-1/汇报/季度复盘.pptx",
+        name: "季度复盘",
+        ext: null,
+      }),
+    );
+  });
+
+  it("copies a workspace file's relative path", async () => {
+    render(<ChatDeliverablesRow message={row([report])} agentId="a1" />);
+
+    fireEvent.click(screen.getByTestId("deliverable-copy-link"));
+
+    await waitFor(() => expect(writeText).toHaveBeenCalledWith(report.relPath));
+    // The copy is a sibling of the card: it must not also open the file.
+    expect(openFile).not.toHaveBeenCalled();
+    expect(openPreview).not.toHaveBeenCalled();
   });
 });

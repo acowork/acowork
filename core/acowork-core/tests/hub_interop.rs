@@ -18,50 +18,67 @@
 //! cargo test -p acowork-core --test hub_interop -- --ignored
 //! ```
 //!
-//! The tests are `#[ignore]`d on purpose. CI checks out this repository only,
-//! so the hub is absent there and an early `return` would report green while
-//! asserting nothing — a drift alarm that never rings is worse than none. The
-//! tests are opt-in instead: run them with `--ignored`, and point
-//! `ACOWORK_HUB_AGENTS` at the hub's `agents/` directory whenever it is not a
-//! sibling of this checkout. Without a hub they fail loudly rather than pass.
+//! The tests are `#[ignore]`d on purpose. The default `cargo test` run has no
+//! hub checkout next to the main repo, and the tests FAIL rather than skip
+//! when they cannot find their subject — a drift alarm that never rings is
+//! worse than none. CI checks the hub out and opts in explicitly with
+//! `--ignored`, pointing `ACOWORK_HUB_AGENTS` at the hub's `bots/` directory.
 
 use std::path::{Path, PathBuf};
 
 use acowork_core::manifest::{AgentManifest, SkillDecl};
 
-/// The hub repository's `agents/` directory.
+/// The hub repository's `bots/` directory.
 ///
-/// `ACOWORK_HUB_AGENTS` wins when set; otherwise the hub is expected as a
-/// sibling of this checkout.
-fn hub_agents_dir() -> PathBuf {
-    if let Some(dir) = std::env::var_os("ACOWORK_HUB_AGENTS") {
-        return PathBuf::from(dir);
+/// Resolution order:
+///   1. `ACOWORK_HUB_AGENTS` — the name CI sets (`.github/workflows/ci.yml`
+///      checks the hub out to `.ci/hub` and exports this).
+///   2. `ACOWORK_HUB_DIR` — an alias for the same thing.
+///   3. `../ACoworkBotHub/bots` relative to the main repo checkout.
+///
+/// If neither exists the tests FAIL rather than skip. A guard that silently
+/// passes when it cannot find its subject is worse than no guard at all: it
+/// reports "the hub's packages are fine" while checking nothing.
+fn hub_bots_dir() -> PathBuf {
+    for var in ["ACOWORK_HUB_AGENTS", "ACOWORK_HUB_DIR"] {
+        if let Ok(explicit) = std::env::var(var) {
+            let path = PathBuf::from(explicit);
+            if path.is_dir() {
+                return path;
+            }
+            panic!(
+                "{var} points at `{}`, which is not a directory",
+                path.display()
+            );
+        }
     }
+
     // CARGO_MANIFEST_DIR = <main repo>/core/acowork-core
     let main_repo = Path::new(env!("CARGO_MANIFEST_DIR"))
         .join("..")
         .join("..");
-    main_repo
-        .join("..")
-        .join("ACoworkAgentHub")
-        .join("agents")
+    let sibling = main_repo.join("..").join("ACoworkBotHub").join("bots");
+    if sibling.is_dir() {
+        return sibling;
+    }
+
+    panic!(
+        "cannot find the hub's bots/ directory — set ACOWORK_HUB_AGENTS (or \
+         ACOWORK_HUB_DIR), or check out ACoworkBotHub next to the main repo \
+         (looked in `{}`)",
+        sibling.display()
+    );
 }
 
-/// Every `agents/<owner>/<name>/manifest.toml` in the hub, skipping `_template`.
-///
-/// Panics when the hub is missing or empty: a caller that runs these tests
-/// means to check the hub, and "no packages found" is a failure of the alarm,
-/// not a pass.
+/// Every `bots/<owner>/<name>/manifest.toml` in the hub, skipping `_template`.
 fn manifest_paths() -> Vec<PathBuf> {
-    let root = hub_agents_dir();
-    assert!(
-        root.is_dir(),
-        "hub checkout not found at {} — set ACOWORK_HUB_AGENTS to its agents/ directory, \
-         or run the default test set (these tests are #[ignore]d)",
-        root.display()
-    );
+    let root = hub_bots_dir();
+    if !root.is_dir() {
+        // The hub checkout is not next to the main repo — nothing to check.
+        return Vec::new();
+    }
     let mut out = Vec::new();
-    for owner in std::fs::read_dir(&root).expect("read hub agents/").flatten() {
+    for owner in std::fs::read_dir(&root).expect("read hub bots/").flatten() {
         if !owner.path().is_dir() {
             continue;
         }
@@ -77,11 +94,6 @@ fn manifest_paths() -> Vec<PathBuf> {
         }
     }
     out.sort();
-    assert!(
-        !out.is_empty(),
-        "hub checkout at {} ships no packages — the drift alarm would assert nothing",
-        root.display()
-    );
     out
 }
 
@@ -136,9 +148,13 @@ fn shipped_skills(package_dir: &Path) -> Vec<SkillDecl> {
 }
 
 #[test]
-#[ignore = "needs the ACoworkAgentHub checkout: set ACOWORK_HUB_AGENTS and run --ignored"]
+#[ignore = "needs the hub's bots/ checkout: set ACOWORK_HUB_AGENTS and run --ignored"]
 fn every_hub_manifest_parses_and_validates_in_the_main_repo() {
     let paths = manifest_paths();
+    assert!(
+        !paths.is_empty(),
+        "no hub packages found — the interop guard would check nothing"
+    );
     for path in paths {
         let raw = std::fs::read_to_string(&path)
             .unwrap_or_else(|e| panic!("cannot read {}: {e}", path.display()));
@@ -151,9 +167,13 @@ fn every_hub_manifest_parses_and_validates_in_the_main_repo() {
 }
 
 #[test]
-#[ignore = "needs the ACoworkAgentHub checkout: set ACOWORK_HUB_AGENTS and run --ignored"]
+#[ignore = "needs the hub's bots/ checkout: set ACOWORK_HUB_AGENTS and run --ignored"]
 fn every_hub_capability_points_at_a_shipped_skill() {
     let paths = manifest_paths();
+    assert!(
+        !paths.is_empty(),
+        "no hub packages found — the interop guard would check nothing"
+    );
     for path in paths {
         let package_dir = path.parent().expect("manifest has a parent");
         let raw = std::fs::read_to_string(&path).expect("read manifest");
@@ -170,12 +190,16 @@ fn every_hub_capability_points_at_a_shipped_skill() {
 }
 
 #[test]
-#[ignore = "needs the ACoworkAgentHub checkout: set ACOWORK_HUB_AGENTS and run --ignored"]
+#[ignore = "needs the hub's bots/ checkout: set ACOWORK_HUB_AGENTS and run --ignored"]
 fn every_hub_manifest_declares_no_hub_only_fields() {
     // The main repo re-serialises the parsed manifest on clone/upgrade, so a
     // hub-only field written into manifest.toml would be silently dropped.
     // Hub metadata must live in hub.json — this test pins that rule.
     let paths = manifest_paths();
+    assert!(
+        !paths.is_empty(),
+        "no hub packages found — the interop guard would check nothing"
+    );
     for path in paths {
         let raw = std::fs::read_to_string(&path).expect("read manifest");
         let doc: toml::Table = raw.parse().expect("parse as toml");

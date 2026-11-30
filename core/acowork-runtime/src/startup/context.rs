@@ -170,6 +170,13 @@ pub(crate) struct AgentBootContext {
 
     // Shared handles
     pub mcp_notifier: Arc<crate::mcp_notify::McpConfigNotifier>,
+    /// ADR-124 §6: "this agent's writable layer changed". `self_evolve` rings
+    /// it after a successful write; `mqtt_only_loop` answers by re-publishing
+    /// the retained config snapshot, so an install is visible in the Desktop
+    /// panels before the turn even ends. Separate from `mcp_notifier` on
+    /// purpose — that one means "reconnect the MCP servers", which a skill
+    /// install must not trigger.
+    pub instance_changes: Arc<crate::instance_change::InstanceChangeNotifier>,
     pub workspace_resolver: crate::tools::workspace_resolver::SharedResolver,
 
     /// ADR-051: RAG provider (None when manifest has no RAG tool declaration).

@@ -10,8 +10,8 @@
  * existing block, which is the foundation for stable scroll anchoring.
  */
 
-import type { ChatMessage } from "../../lib/types";
-import { isUserTurnPart } from "./messageParts";
+import type { ChatMessage, ExploreStubMeta } from "../../lib/types";
+import { isExploreRunRow, isUserTurnPart } from "./messageParts";
 
 /** The part registry lives in `messageParts` because the JSONL loader needs the
  *  same definition (it decides which rows keep their `metadata` at all). Keeping
@@ -66,6 +66,30 @@ export interface MessageBlock {
    * remain functional during streaming.  Default false (history-only).
    */
   isLive: boolean;
+  /**
+   * t-01412679: set when this `explore_group` was described by explore-STUB
+   * metadata (`groups=stub` page projection) — the collapsed header renders
+   * from it and the rows it covers are fetched on first expand.
+   *
+   * A stub row IS one whole run, because the Runtime snaps page boundaries to
+   * record boundaries (§5.2.1), so a stub block's `items` is empty by
+   * construction. The other shape a run takes — its raw rows — is a plain
+   * block with no `stub`; a block never mixes the two.
+   *
+   * Fetched rows never land here — they live in the store's `exploreDetails`
+   * cache (keyed by `stubId`) and reach the component as its `details` prop.
+   * The folder stays a pure function of `messages[]`.
+   */
+  stub?: ExploreStubMeta;
+  /** The stub ROW's id (the run's first row in this window) — the detail cache
+   *  key and the fetch argument. Equal to `blockId.slice("block-".length)` by
+   *  construction; carried explicitly so no consumer re-derives it from the
+   *  key's format. */
+  stubId?: string;
+  /** True when the block holds no rows at all: everything it has is stub
+   *  metadata. Every consumer that asks "does this block have rows to render?"
+   *  reads this, not `items.length`. */
+  lazy?: boolean;
 }
 
 /**
@@ -87,30 +111,51 @@ export interface MessageBlock {
 export function foldMessages(messages: ChatMessage[]): MessageBlock[] {
   const blocks: MessageBlock[] = [];
   const lastIdx = messages.length - 1;
-  let exploreStartMsgIdx = -1; // index into messages[] where the explore group starts
-  let exploreBuffer: ChatMessage[] = [];
+
+  // ── the explore accumulator ──────────────────────────────────────────
+  //
+  // ONE block per record. A run reaches the client in one of two shapes and
+  // never a mixture, because the Runtime pages by RECORD (t-01412679 §5.2.1):
+  // the window edges are snapped to run boundaries, so a run is either here
+  // as its raw rows (the trailing run of a page at the log end) or as ONE stub
+  // row that describes it entirely. Nothing has to be fused, and a block can
+  // never be half of a run — that was the reported "one run, two chips".
+  let explore: { items: ChatMessage[]; stub?: ExploreStubMeta; stubId?: string } | null = null;
+  let exploreStartMsgIdx = -1; // index into messages[] where the run starts
+  let exploreEndMsgIdx = -1; // …and where the last row it consumed sits
 
   const flushExplore = () => {
-    if (exploreBuffer.length === 0) return;
-    const items = exploreBuffer;
-    // Content-derived blockId: use the first item's id.
-    const exploreBlockId = `block-${items[0].id}`;
+    if (!explore) return;
+    const { items, stub, stubId } = explore;
+    const first = messages[exploreStartMsgIdx];
     blocks.push({
-      blockId: exploreBlockId,
+      blockId: `block-${first.id}`,
       type: "explore_group",
       items,
-      rawCount: items.length,
-      anchorToLatest:
-        exploreStartMsgIdx + items.length - 1 === lastIdx,
+      // A raw block is exactly as wide as its rows; a stub block's width is the
+      // span it advertises — its rows never reach the client.
+      rawCount: stub ? stub.rawCount : items.length,
+      anchorToLatest: exploreEndMsgIdx === lastIdx,
       // Backfilled in the second pass below.
       hasFollowUpReply: false,
       // ADR-050 C3: set by the v2 adapter in a post-fold pass, never
       // by foldMessages itself.  Default to false here so the
       // legacy / pre-v2 callers keep working.
       isLive: false,
+      ...(stub ? { stub, stubId, lazy: true } : {}),
     });
-    exploreBuffer = [];
+    explore = null;
     exploreStartMsgIdx = -1;
+    exploreEndMsgIdx = -1;
+  };
+
+  const startExplore = (i: number) => {
+    if (!explore) {
+      exploreStartMsgIdx = i;
+      explore = { items: [] };
+    }
+    exploreEndMsgIdx = i;
+    return explore;
   };
 
   // ── Ownership pre-pass ────────────────────────────────────
@@ -181,13 +226,21 @@ export function foldMessages(messages: ChatMessage[]): MessageBlock[] {
       continue;
     }
 
-    if (
-      msg.type === "tool_call" ||
-      msg.type === "tool_result" ||
-      msg.type === "thought"
-    ) {
-      if (exploreStartMsgIdx < 0) exploreStartMsgIdx = i;
-      exploreBuffer.push(msg);
+    // t-01412679: an explore-STUB row is the server's projection OF one whole
+    // run, so it is one block and it closes any open run first. There is no
+    // fusion here: the Runtime snaps page boundaries to record boundaries, so
+    // two stubs are two runs, never two halves of one.
+    if (msg.type === "explore_stub" && msg.exploreStub) {
+      flushExplore();
+      exploreStartMsgIdx = i;
+      exploreEndMsgIdx = i;
+      explore = { items: [], stub: msg.exploreStub, stubId: msg.id };
+      flushExplore();
+      continue;
+    }
+
+    if (isExploreRunRow(msg.type)) {
+      startExplore(i).items.push(msg);
     } else {
       flushExplore();
 
@@ -248,17 +301,69 @@ export function foldMessages(messages: ChatMessage[]): MessageBlock[] {
 }
 
 /**
- * ADR-081 §4.2: index of the folded block containing the raw
- * `messages[]` entry `rawIdx`, or -1 when the target is not inside any
- * block (e.g. a live-buffer entry that predates the loaded window).
- * Blocks are consecutive spans of `items`, so a linear accumulate is
- * exact — no per-block index bookkeeping needed.
+ * The RAW coordinate of every row in a window whose first row sits at
+ * `baseOffset`.
+ *
+ * A row's position is NOT its array index: under `groups=stub` one row stands
+ * for a whole explore run, so the array is shorter than the coordinate span it
+ * covers. Walking the array with the stub spans is the only correct map — the
+ * same arithmetic [`blockIndexOfRawMessage`] does per block, available to
+ * callers that need a row's own coordinate (e.g. the store deciding which
+ * cached rows a freshly projected stub already speaks for).
  */
-export function blockIndexOfRawMessage(blocks: readonly MessageBlock[], rawIdx: number): number {
-  let acc = 0;
+export function rowCoordinates(
+  messages: readonly ChatMessage[],
+  baseOffset: number,
+): number[] {
+  const coords: number[] = [];
+  let cursor = baseOffset;
+  for (const m of messages) {
+    coords.push(cursor);
+    cursor +=
+      m.type === "explore_stub" && m.exploreStub
+        ? m.exploreStub.end - m.exploreStub.start
+        : 1;
+  }
+  return coords;
+}
+
+/**
+ * ADR-081 §4.2: index of the folded block containing the raw coordinate
+ * `rawIdx`, or -1 when the target is not inside any block (e.g. a live-buffer
+ * entry that predates the loaded window).
+ *
+ * `rawIdx` (and `rawBase`, the window's first coordinate) are measured in RAW
+ * JSONL entries — the same unit as `messageOffset` / `messageLimit` and as a
+ * stub's `start` / `end`. Blocks are consecutive spans in that dimension: a
+ * plain block covers `rawCount` entries from the cursor, a lazy stub block
+ * covers its advertised `[start, end)` and moves the cursor to `end`. Array
+ * indices cannot be used here (t-01412679): a stub is one array row over N
+ * entries, so array math lands every later block at the wrong coordinate.
+ */
+export function blockIndexOfRawMessage(
+  blocks: readonly MessageBlock[],
+  rawIdx: number,
+  rawBase: number,
+): number {
+  // Two address schemes, both in RAW file coordinates:
+  //  - a stub block is addressed by the span its stub advertises — its rows are
+  //    not on the client at all, so only the coordinates know where it sits;
+  //  - a raw block covers `rawCount` consecutive entries from the cursor, which
+  //    is exactly its `items.length`.
+  // Array indices cannot be used for either: one stub record spans N entries,
+  // so array math lands every later block at the wrong coordinate (review I4).
+  let cursor = rawBase;
   for (let i = 0; i < blocks.length; i++) {
-    if (rawIdx < acc + blocks[i].items.length) return i;
-    acc += blocks[i].items.length;
+    const b = blocks[i];
+    if (b.stub) {
+      if (rawIdx >= b.stub.start && rawIdx < b.stub.end) return i;
+      // Resynchronise on the block's own coordinate: the array skipped a hole
+      // the cursor walk cannot see.
+      cursor = Math.max(cursor, b.stub.end);
+      continue;
+    }
+    if (rawIdx >= cursor && rawIdx < cursor + b.rawCount) return i;
+    cursor += b.rawCount;
   }
   return -1;
 }

@@ -292,17 +292,39 @@ where
 /// (pipx home, `~/.cargo/bin`, ...) prepended to PATH, so a binary
 /// installed by any agent on this machine resolves (ADR-090 "PATH is the
 /// shared state").
-fn spawn_def_with_path(def: &McpServerConfigDef) -> McpServerConfigDef {
+///
+/// Public because "is this on PATH?" must mean **the same PATH** everywhere:
+/// a discovery probe that used the runtime's own environment would miss a
+/// server that the installer just found, and vice versa.
+pub fn spawn_def_with_path(def: &McpServerConfigDef) -> McpServerConfigDef {
     let mut d = def.clone();
     d.env = acowork_mcp::build_spawn_env(&def.env);
     d
 }
 
+/// What a successful ensure proved (ADR-090 §5.4).
+///
+/// This is the whole answer a caller needs: *did it work* is `tools`, and
+/// *did this machine already have it* is `!installed`. Returning it instead of
+/// `()` is what keeps the pipeline single-source — re-probing to ask "which
+/// tools?" would be a second handshake, on a second PATH, that can fail
+/// independently of the one that already succeeded.
+#[derive(Debug, Clone, Default)]
+pub struct EnsureOutcome {
+    /// Tools the succeeding probe enumerated — the only proof of usability a
+    /// config entry cannot give.
+    pub tools: Vec<String>,
+    /// `false` means the command already answered here, so nothing was
+    /// installed (ADR-090 D6, "PATH is the state"); `true` means the install
+    /// step ran and the re-probe is what proved it.
+    pub installed: bool,
+}
+
 /// The core ensure-usable routine (ADR-090 §5.4, D5/D6).
 ///
-/// Returns `Ok(())` when the server is usable on this machine. On any
-/// failure returns a detailed, user-actionable reason.
-async fn ensure_usable_inner(def: &McpServerConfigDef) -> Result<(), String> {
+/// Returns what the succeeding probe proved when the server is usable on this
+/// machine; on any failure, a detailed user-actionable reason.
+pub async fn ensure_usable_inner(def: &McpServerConfigDef) -> Result<EnsureOutcome, String> {
     let spawn = spawn_def_with_path(def);
     // 1. Probe first — PATH is the state. If the binary is already here
     //    (installed by this or any other agent on this machine), done.
@@ -327,7 +349,7 @@ async fn ensure_usable_inner(def: &McpServerConfigDef) -> Result<(), String> {
     }
     let clock = ActivityClock::started_now();
     match await_probe(
-        acowork_mcp::health_check_with_output(
+        acowork_mcp::probe_tools(
             &spawn,
             Some(server_output_sink(&def.name, clock.clone())),
             None,
@@ -347,9 +369,12 @@ async fn ensure_usable_inner(def: &McpServerConfigDef) -> Result<(), String> {
     )
     .await
     {
-        Ok(_tools) => {
+        Ok(tools) => {
             add_progress(&def.name, "Server answered MCP initialize — no install necessary");
-            return Ok(());
+            return Ok(EnsureOutcome {
+                tools,
+                installed: false,
+            });
         }
         Err(e) if !is_command_missing(&e) => {
             // Connectable failure that an install cannot fix.
@@ -413,7 +438,7 @@ async fn ensure_usable_inner(def: &McpServerConfigDef) -> Result<(), String> {
     add_progress(&def.name, "Verifying the server starts and answers MCP initialize");
     let clock = ActivityClock::started_now();
     match await_probe(
-        acowork_mcp::health_check_with_output(
+        acowork_mcp::probe_tools(
             &spawn,
             Some(server_output_sink(&def.name, clock.clone())),
             None,
@@ -430,9 +455,12 @@ async fn ensure_usable_inner(def: &McpServerConfigDef) -> Result<(), String> {
     )
     .await
     {
-        Ok(_) => {
+        Ok(tools) => {
             add_progress(&def.name, "Server is ready");
-            Ok(())
+            Ok(EnsureOutcome {
+                tools,
+                installed: true,
+            })
         }
         Err(e) => {
             add_progress(&def.name, &format!("Server still unusable after install: {e}"));
@@ -456,10 +484,12 @@ fn install_command_summary(pkg: &acowork_core::protocol::McpPackageSpec) -> Stri
 /// Remove a server from `active_names` (toggle spring-back, ADR-090 D6).
 /// Read-modify-write; no-op when the name is not active.
 ///
-/// `active_names == None` means "everything is active" for older config files
-/// (see [`agent_config::AgentMcpConfig::active_names`]). It has to be
-/// materialised here, otherwise a failure on such a file would silently keep
-/// the switch on — the exact symptom this function exists to prevent.
+/// `active_names == None` means **no choice recorded, nothing active**
+/// ([`agent_config::AgentMcpConfig::active_names`] — the one definition of the
+/// field). There is therefore nothing to switch off, and the only correct move
+/// is to leave the file alone: materializing "everything active minus one" from
+/// a `None` file would turn *every* catalog server on for an agent whose user
+/// never enabled any of them.
 fn deactivate_server(work_dir: &Path, name: &str) {
     let Some(mut cfg) = agent_config::load_agent_mcp_config(work_dir)
         .ok()
@@ -467,19 +497,13 @@ fn deactivate_server(work_dir: &Path, name: &str) {
     else {
         return;
     };
-    let active: Vec<String> = match cfg.active_names.as_ref() {
-        Some(active) => active.clone(),
-        None => cfg
-            .catalog
-            .iter()
-            .chain(cfg.local.iter())
-            .map(|d| d.name.clone())
-            .collect(),
+    let Some(active) = cfg.active_names.as_ref() else {
+        return;
     };
     if !active.iter().any(|n| n == name) {
         return;
     }
-    cfg.active_names = Some(active.into_iter().filter(|n| n != name).collect());
+    cfg.active_names = Some(active.iter().filter(|n| *n != name).cloned().collect());
     if let Err(e) = agent_config::save_agent_mcp_config(work_dir, &cfg) {
         tracing::error!(error = %e, server = %name, "ADR-090: failed to persist auto-deactivate after ensure failure");
     } else {
@@ -542,7 +566,7 @@ pub fn spawn_ensure(def: McpServerConfigDef, work_dir: PathBuf, notifier: McpNot
     let name = def.name.clone();
     tokio::spawn(async move {
         match ensure_usable_inner(&def).await {
-            Ok(()) => {
+            Ok(_tools) => {
                 set_state(&name, "usable", None);
                 // Reconnect the pool so the now-usable server's tools land
                 // in agent_mcp_tools.json without a user round-trip.
@@ -559,6 +583,57 @@ pub fn spawn_ensure(def: McpServerConfigDef, work_dir: PathBuf, notifier: McpNot
         }
     });
     true
+}
+
+/// Run the ensure pipeline **in the caller's task** instead of in a background
+/// task, and hand back the tools it verified with.
+///
+/// Same steps and the same status / log ring as [`spawn_ensure`] — probe →
+/// install → re-probe — for callers that must know the answer before they can
+/// answer their own caller (an install that reports success while the server
+/// never answers is the failure mode this exists to prevent).
+///
+/// **It does not touch the agent's config.** Activation policy belongs to the
+/// caller: [`spawn_ensure`] is the Tools panel's handler, so *it* springs the
+/// toggle back off on failure (an on switch with no tools is a lie), while a
+/// caller that has not yet recorded anything has nothing to switch off and must
+/// not have its config rewritten behind its back — that side effect used to
+/// fight the caller's own rollback.
+pub async fn ensure_now(def: &McpServerConfigDef) -> Result<EnsureOutcome, String> {
+    if def.transport != McpTransportDef::Stdio || def.command.trim().is_empty() {
+        return Err("MCP server has no stdio command to run on this machine".to_string());
+    }
+    begin_attempt(&def.name, "probing");
+    match ensure_usable_inner(def).await {
+        Ok(outcome) => {
+            set_state(&def.name, "usable", None);
+            Ok(outcome)
+        }
+        Err(error) => {
+            // Record the failure for the panel (why it failed is the useful
+            // part) — but leave the config to whoever owns the activation.
+            tracing::warn!(server = %def.name, %error, "ADR-090 ensure_usable failed");
+            set_state(&def.name, "failed", Some(error.clone()));
+            add_progress(
+                &def.name,
+                "Ensure failed — the server was not activated by this attempt",
+            );
+            Err(error)
+        }
+    }
+}
+
+/// Last `max` lines of `name`'s current attempt, for a failure report.
+///
+/// `[stdout]` / `[stderr]` / `[server]` lines are the installer's and the
+/// server's own words; a failure that drops them leaves both the model and the
+/// user guessing why a package manager said no.
+pub fn status_tail(name: &str, max: usize) -> Vec<String> {
+    let Some(status) = ensure_status(name) else {
+        return Vec::new();
+    };
+    let from = status.logs.len().saturating_sub(max);
+    status.logs[from..].to_vec()
 }
 
 /// Trigger ensure for every newly-enabled server in `enabled` (the diff of
@@ -844,33 +919,47 @@ mod tests {
         assert!(ensure_status("adr090-no-command").is_none());
     }
 
-    /// Older config files express "everything active" as `active_names: None`.
-    /// A failure there must still be able to switch the server off.
+    /// A file written before `active_names` existed (`None`) has **nothing
+/// active** (see `AgentMcpConfig::active_names`). Deactivating one server
+/// there must therefore be a no-op — the old code read `None` as "everything
+/// active" and materialized `Some(all but one)`, which *turned every other
+/// catalog server on* for a user who had never enabled any.
     #[test]
-    fn deactivate_materialises_the_all_active_form() {
+    fn deactivate_on_a_never_materialised_config_changes_nothing() {
         let work_dir = std::env::temp_dir().join("adr090-deactivate-none-test");
         let _ = std::fs::remove_dir_all(&work_dir);
         std::fs::create_dir_all(&work_dir).unwrap();
         let cfg = agent_config::AgentMcpConfig {
-            catalog: vec![McpServerConfigDef {
-                name: "legacy".into(),
-                transport: McpTransportDef::Stdio,
-                command: "npx".into(),
-                ..Default::default()
-            }],
-            local: vec![],
+            catalog: vec![
+                McpServerConfigDef {
+                    name: "legacy".into(),
+                    transport: McpTransportDef::Stdio,
+                    command: "npx".into(),
+                    ..Default::default()
+                },
+                McpServerConfigDef {
+                    name: "also-untouched".into(),
+                    transport: McpTransportDef::Stdio,
+                    command: "npx".into(),
+                    ..Default::default()
+                },
+            ],
             active_names: None,
-            recommended: vec![],
-            dismissed: vec![],
+            ..Default::default()
         };
         agent_config::save_agent_mcp_config(&work_dir, &cfg).unwrap();
 
         deactivate_server(&work_dir, "legacy");
 
         let saved = agent_config::load_agent_mcp_config(&work_dir).unwrap().unwrap();
+        assert_eq!(
+            saved.active_names, None,
+            "no recorded choice means nothing active — there is nothing to switch off, \
+             and inventing a list would activate every other server"
+        );
         assert!(
-            !saved.active_names.unwrap_or_default().contains(&"legacy".to_string()),
-            "legacy all-active config must be narrowed, not ignored"
+            saved.active_server_names().is_empty(),
+            "an unset field must stay 'nothing active' after a failed ensure"
         );
         let _ = std::fs::remove_dir_all(&work_dir);
     }

@@ -12,7 +12,7 @@ Skill 系统采用**双层模型**：SKILL.md 作为静态定义层（发布态�
 
 ```
 Skill System
-├── Definition Layer（静态）    ← SKILL.md 文件，随 .agent 包分发
+├── Definition Layer（静态）    ← SKILL.md 文件，随 .bot 包分发
 │   ├── YAML frontmatter        元数据（名称、触发词、工具依赖、模型兼容性快照）
 │   └── Markdown body           指令正文（执行步骤、注意事项、输出格式）
 │
@@ -44,14 +44,20 @@ SKILL.md 采用 YAML frontmatter + Markdown body 格式，兼容 Bot Skills 开�
 ### 2.1 文件位置
 
 ```
-<agent_id>.agent
+<agent_id>.bot                # 包层：随包签名，升级时整体替换
 └── skills/
     └── <skill_name>/
         ├── SKILL.md           # 必需，Skill 定义
         └── references/        # 可选，补充文档、模板数据
             ├── template.md
             └── examples.json
+
+{workspace}/skills/           # 实例层：可写，升级保留（ADR-124）
+└── <skill_name>/
+    └── SKILL.md               # 与包层同一解析器；同名时覆盖包层
 ```
+
+包内 `skills/` 是**包层**：只读、随包签名、升级时整体替换。运行时读的是两层合并的结果——实例层 `{workspace}/skills/` 优先、包层兜底，同名时实例层覆盖且包内文件不动；列表以 `origin: package|instance` 标来源。详见 [ADR-124](../../adr/zh/ADR-124-instance-writable-layer-and-self-evolve.md)。
 
 ### 2.2 完整格式
 

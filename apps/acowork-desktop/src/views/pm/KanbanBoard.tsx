@@ -32,6 +32,7 @@ import { TaskCard } from "./TaskCard";
 import { BOARD_COLUMNS } from "../../lib/pm-types";
 import { boardPageForTask } from "../../lib/pm-board-settings";
 import { boardCollisionDetection } from "../../lib/pm-board-dnd";
+import { useRejectionBlastRadius } from "./useRejectionBlastRadius";
 import type { Coordinates } from "@dnd-kit/utilities";
 import type { PmTaskResponse, TaskStatus } from "../../lib/pm-types";
 
@@ -84,6 +85,9 @@ export function KanbanBoard({ projectId, pageSize, onOpenTask }: KanbanBoardProp
   // 会触发 "getSnapshot should be cached" + 无限重渲染
   // （修 T2 死循环 bug：原写法让 KanbanBoard 抛 Maximum update depth）。
   const tasks = usePmBoardStore((s) => s.tasks);
+  // ADR-125 D12：驳回影响面在这里算一次（跨列关系只有这一层看得全），列和卡片
+  // 只收结果 —— 派生属于拥有那份数组的地方，卡片不回头读全局。
+  const blastRadiusById = useRejectionBlastRadius(tasks);
   const tasksById = useMemo(() => {
     const byId = new Map<string, PmTaskResponse>();
     for (const task of tasks) byId.set(task.id, task);
@@ -273,6 +277,7 @@ export function KanbanBoard({ projectId, pageSize, onOpenTask }: KanbanBoardProp
               page={pages[col.status] ?? 1}
               onPageChange={(next) => handlePageChange(col.status, next)}
               isOver={overColumn === col.status}
+              blastRadiusById={blastRadiusById}
             />
           ))}
         </div>

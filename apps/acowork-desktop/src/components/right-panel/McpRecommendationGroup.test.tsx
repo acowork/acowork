@@ -131,7 +131,7 @@ describe("McpRecommendationGroup", () => {
     materializeError = null;
     stubFetch();
     stubStoreActions();
-    useLayoutStore.setState({ harnessTabRequest: null, harnessTabRequestSeq: 0 });
+    useLayoutStore.setState({ settingsTabRequest: null, settingsTabRequestSeq: 0 });
   });
 
   afterEach(() => {
@@ -276,9 +276,9 @@ describe("McpRecommendationGroup", () => {
     fireEvent.click(screen.getByRole("button", { name: i18n.t("agentSetup.mcpRecommendConfigure") }));
 
     // Both halves of the request: the view AND the tab, so the user lands on
-    // the MCP tab rather than the harness default.
-    expect(useLayoutStore.getState().harnessTabRequest).toBe("mcp");
-    expect(useLayoutStore.getState().navViewRequest).toBe("harness");
+    // the MCP tab rather than the settings default.
+    expect(useLayoutStore.getState().settingsTabRequest).toBe("mcp");
+    expect(useLayoutStore.getState().navViewRequest).toBe("settings");
   });
 
   it("surfaces a failed install instead of silently doing nothing", async () => {

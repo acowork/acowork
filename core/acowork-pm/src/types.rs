@@ -30,6 +30,11 @@ use uuid::Uuid;
 /// can fold the REST and MCP authorization faces into one rule.
 pub const LOCAL_ACTOR: &str = "human";
 
+/// Actor recorded on activities the service writes itself (ADR-125 D9/D10:
+/// rejection cascade and rearm). Distinct from [`LOCAL_ACTOR`] so "who changed
+/// this" never reads as a human decision that nobody made.
+pub const SYSTEM_ACTOR: &str = "system";
+
 // ────────────────────────────────────────────────────────────────────────────
 // 强类型 ID（newtype + 格式校验）
 // ────────────────────────────────────────────────────────────────────────────
@@ -92,6 +97,9 @@ define_id!(ProjectId, "p-", "project");
 define_id!(TaskId, "t-", "task");
 define_id!(AttachmentId, "att-", "attachment");
 define_id!(ActivityId, "act-", "activity");
+define_id!(WorkflowId, "w-", "workflow");
+define_id!(WorkflowRunId, "wr-", "workflow_run");
+define_id!(NodeTemplateId, "tpl-", "node_template");
 
 // ────────────────────────────────────────────────────────────────────────────
 // 枚举
@@ -206,6 +214,18 @@ impl TaskType {
     pub fn requires_review(&self) -> bool {
         matches!(self, TaskType::Checkpoint | TaskType::Bug)
     }
+
+    /// The wire spelling, for messages a caller has to read (ADR-125 D7).
+    pub fn wire_name(self) -> &'static str {
+        match self {
+            TaskType::Task => "task",
+            TaskType::Bug => "bug",
+            TaskType::Feature => "feature",
+            TaskType::Chore => "chore",
+            TaskType::Checkpoint => "checkpoint",
+            TaskType::Milestone => "milestone",
+        }
+    }
 }
 
 /// 审核状态（仅 [`TaskType::Checkpoint`] / [`TaskType::Bug`] 等需要 review 的任务使用）。
@@ -233,15 +253,67 @@ pub enum AttachmentKind {
 }
 
 /// 依赖关系种类。
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+///
+/// **`depends_on` 只有一种语义：阻塞。** 一个叫"依赖"的字段上摆三个值、其中
+/// 两个不参与任何闸门（`blocks` 之外的两个在派发扫描与 claim 闸门里都读不到），
+/// 不是选择，是陷阱：调用方以为"我已经声明了依赖"，闸门却没接上。这条已经
+/// 真实发生过 —— 一批任务把 S1/S2/S3 写成 `relates`，审批通过后立刻开跑，
+/// 而它们的前置还在 `pending`。同一次事故里 Desktop 的编辑对话框还把每一条
+/// 依赖硬编码成 `relates` 保存，于是任何一次编辑都会把 `blocks` 降级。
+///
+/// 所以：**写入路径只接受 [`DependencyKind::Blocks`]**
+/// （`store::rules::normalize_dependencies`），其余两个变体只为读得懂存量
+/// JSON 而保留 —— 存量边由 `PmMaintenance::migrate_dependency_kinds` 一次性
+/// 改写为 `blocks`，写回之后它们不再出现。soft link（"只是有点关系"）若将来
+/// 真需要，是另一个字段、另一层的事，不能和闸门共用一个数组。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum DependencyKind {
-    /// 强依赖：被依赖任务未完成时，本任务不可 claim
+    /// 唯一可写入的语义：被依赖任务未完成（`done` / `cancelled` 之外）时，
+    /// 本任务既不派发也不可 claim。
+    #[default]
     Blocks,
-    /// 弱关联：仅展示，不阻塞
+    /// **遗留值，只读**：早期声称"仅展示，不阻塞"。不参与任何闸门，正因如此
+    /// 它是漏依赖的入口；写入被拒，存量由迁移改写为 `blocks`。
     Relates,
-    /// 重复：被依赖任务为本任务的副本
+    /// **遗留值，只读**：早期"被依赖任务为本任务的副本"。同样不参与任何闸门，
+    /// 处理方式与 [`DependencyKind::Relates`] 相同。
     Duplicates,
+}
+
+/// **When a `blocks` dependency releases its consumer** (ADR-125 D1/D2).
+///
+/// An edge carries two axes: `kind` says *whether* it blocks (one live value,
+/// [`DependencyKind::Blocks`]), `unblocks_on` says *at which point of the
+/// upstream's life* it stops blocking. Keeping the second axis on the edge —
+/// not on the task — is what lets one upstream serve a consumer that only
+/// needs the artifact and another that needs the human's signature.
+///
+/// Both values are read by **every** gate site through
+/// `store::rules::dependency_satisfied`; a gate that reads the upstream
+/// status directly is a regression (ADR-125 §1.4 invariant 9). This is the
+/// same failure the `DependencyKind::Relates` incident produced: a field the
+/// gate silently ignores.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum DependencyGate {
+    /// **Default.** The upstream has been submitted (`submitted`) — the
+    /// artifact exists; the human's acceptance happens later, in parallel.
+    /// Fail-open on *starting* work.
+    #[default]
+    Submitted,
+    /// The upstream has been accepted by a human (`done`) or cancelled.
+    /// The explicit tightening, e.g. behind a `checkpoint` upstream.
+    Approved,
+}
+
+impl DependencyGate {
+    pub fn wire_name(&self) -> &'static str {
+        match self {
+            DependencyGate::Submitted => "submitted",
+            DependencyGate::Approved => "approved",
+        }
+    }
 }
 
 // ────────────────────────────────────────────────────────────────────────────
@@ -408,12 +480,321 @@ pub struct UpdateProject {
 }
 
 // ────────────────────────────────────────────────────────────────────────────
+// Entity: Workflow (peer of Project — design 36)
+// ────────────────────────────────────────────────────────────────────────────
+
+/// Workflow lifecycle status. Only [`WorkflowStatus::Active`] opens a new Run.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum WorkflowStatus {
+    Draft,
+    Active,
+    Paused,
+    Archived,
+}
+
+/// How often a workflow opens a new Run after `start_at`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum WorkflowPeriod {
+    Once,
+    Hourly,
+    Daily,
+    Weekly,
+}
+
+/// Schedule projection stored on the workflow (scanner writes `next_run_at`).
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct WorkflowSchedule {
+    pub start_at: DateTime<Utc>,
+    pub period: WorkflowPeriod,
+    #[serde(default)]
+    pub next_run_at: Option<DateTime<Utc>>,
+}
+
+impl WorkflowSchedule {
+    /// Fill `next_run_at` from `start_at` when the client omitted it (create/update).
+    pub fn ensure_next_run_at(&mut self) {
+        if self.next_run_at.is_none() {
+            self.next_run_at = Some(self.start_at);
+        }
+    }
+
+    /// Advance `next_run_at` by one period from the due instant (design 36 §4.1).
+    /// `Once` leaves the value alone — the scanner pauses the workflow instead.
+    pub fn advance_next_run_at(&mut self, due_at: DateTime<Utc>) {
+        self.next_run_at = Some(match self.period {
+            WorkflowPeriod::Once => due_at,
+            WorkflowPeriod::Hourly => due_at + chrono::Duration::hours(1),
+            WorkflowPeriod::Daily => due_at + chrono::Duration::days(1),
+            WorkflowPeriod::Weekly => due_at + chrono::Duration::weeks(1),
+        });
+    }
+}
+
+/// Whether a workflow instance node auto-accepts or waits for a human.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum NodeApproval {
+    #[default]
+    Auto,
+    Human,
+}
+
+/// One canvas node on a workflow (deep-copied from a template at drag time).
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct WorkflowInstanceNode {
+    pub id: String,
+    #[serde(default)]
+    pub template_id: Option<NodeTemplateId>,
+    pub x: f64,
+    pub y: f64,
+    pub title: String,
+    #[serde(default)]
+    pub description: String,
+    #[serde(rename = "type")]
+    pub task_type: TaskType,
+    #[serde(default = "default_priority")]
+    pub priority: Priority,
+    #[serde(default)]
+    pub assignee: Option<String>,
+    #[serde(default)]
+    pub approval: NodeApproval,
+}
+
+/// Directed edge between two instance nodes on the same workflow.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct WorkflowEdge {
+    pub id: String,
+    pub from: String,
+    pub to: String,
+}
+
+/// Workflow graph: instance nodes + edges only (no shared templates).
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct WorkflowDefinition {
+    #[serde(default)]
+    pub nodes: Vec<WorkflowInstanceNode>,
+    #[serde(default)]
+    pub edges: Vec<WorkflowEdge>,
+}
+
+/// Workflow member — same shape as a project member (design 36 §2.2).
+pub type WorkflowMember = ProjectMember;
+
+/// Workflow metadata (peer of [`Project`]).
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Workflow {
+    pub id: WorkflowId,
+    pub title: String,
+    #[serde(default)]
+    pub description: String,
+    pub status: WorkflowStatus,
+    pub created_by: String,
+    #[serde(default)]
+    pub owner_id: Option<String>,
+    pub created_at: DateTime<Utc>,
+    pub updated_at: DateTime<Utc>,
+    #[serde(default)]
+    pub metadata: IndexMap<String, serde_json::Value>,
+    #[serde(default)]
+    pub members: Vec<WorkflowMember>,
+    #[serde(default)]
+    pub schedule: Option<WorkflowSchedule>,
+    #[serde(default)]
+    pub definition: WorkflowDefinition,
+    /// Derived document-library path; rename does not move it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub doc_path: Option<String>,
+}
+
+impl Workflow {
+    pub fn owner(&self) -> &str {
+        self.owner_id.as_deref().unwrap_or(&self.created_by)
+    }
+
+    pub fn has_member(&self, instance_id: &str) -> bool {
+        self.members.iter().any(|m| m.instance_id == instance_id)
+    }
+
+    pub fn can_govern(&self, actor: &str, is_admin: bool) -> bool {
+        actor == LOCAL_ACTOR || is_admin || actor == self.owner()
+    }
+}
+
+/// `POST /api/pm/workflows/:wid/members` body.
+pub type AddWorkflowMember = AddProjectMember;
+
+/// `POST /api/pm/workflows` body.
+#[derive(Debug, Clone, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct CreateWorkflow {
+    pub title: String,
+    #[serde(default)]
+    pub description: String,
+    #[serde(default)]
+    pub metadata: IndexMap<String, serde_json::Value>,
+    #[serde(default)]
+    pub schedule: Option<WorkflowSchedule>,
+}
+
+/// `PATCH /api/pm/workflows/:wid` body.
+#[derive(Debug, Clone, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct UpdateWorkflow {
+    pub title: Option<String>,
+    pub description: Option<String>,
+    pub status: Option<WorkflowStatus>,
+    pub metadata: Option<IndexMap<String, serde_json::Value>>,
+    pub schedule: Option<WorkflowSchedule>,
+    pub definition: Option<WorkflowDefinition>,
+    pub doc_path: Option<String>,
+}
+
+/// Per-workflow tallies (M1 may return zeros until runs exist).
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct WorkflowCounts {
+    pub workflow_id: WorkflowId,
+    pub total: usize,
+    pub submitted: usize,
+}
+
+// ────────────────────────────────────────────────────────────────────────────
+// Entity: NodeTemplate (shared node library — design 36 §2.1)
+// ────────────────────────────────────────────────────────────────────────────
+
+/// Shared node-library blueprint (cross-workflow).
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct NodeTemplate {
+    pub id: NodeTemplateId,
+    pub title: String,
+    #[serde(default)]
+    pub description: String,
+    #[serde(rename = "type")]
+    pub task_type: TaskType,
+    #[serde(default = "default_priority")]
+    pub priority: Priority,
+    #[serde(default)]
+    pub default_assignee: Option<String>,
+    #[serde(default)]
+    pub approval: NodeApproval,
+    #[serde(default)]
+    pub due_offset_sec: Option<i64>,
+    pub created_by: String,
+    pub created_at: DateTime<Utc>,
+    pub updated_at: DateTime<Utc>,
+}
+
+/// `POST /api/pm/node-templates` body.
+#[derive(Debug, Clone, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct CreateNodeTemplate {
+    pub title: String,
+    #[serde(default)]
+    pub description: String,
+    #[serde(rename = "type", default = "default_task_type")]
+    pub task_type: TaskType,
+    #[serde(default = "default_priority")]
+    pub priority: Priority,
+    #[serde(default)]
+    pub default_assignee: Option<String>,
+    #[serde(default)]
+    pub approval: NodeApproval,
+    #[serde(default)]
+    pub due_offset_sec: Option<i64>,
+}
+
+/// `PATCH /api/pm/node-templates/:id` body.
+#[derive(Debug, Clone, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct UpdateNodeTemplate {
+    pub title: Option<String>,
+    pub description: Option<String>,
+    #[serde(rename = "type")]
+    pub task_type: Option<TaskType>,
+    pub priority: Option<Priority>,
+    #[serde(default, deserialize_with = "deserialize_clearable")]
+    pub default_assignee: Option<Option<String>>,
+    pub approval: Option<NodeApproval>,
+    #[serde(default, deserialize_with = "deserialize_clearable")]
+    pub due_offset_sec: Option<Option<i64>>,
+}
+
+// ────────────────────────────────────────────────────────────────────────────
+// Entity: WorkflowRun (run envelope — design 36 §2.4; CRUD later in M3)
+// ────────────────────────────────────────────────────────────────────────────
+
+/// Status of one scheduled or manual workflow run.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum WorkflowRunStatus {
+    Running,
+    Succeeded,
+    Failed,
+    Cancelled,
+    Skipped,
+}
+
+/// One execution of a workflow definition (envelope, not a node).
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct WorkflowRun {
+    pub id: WorkflowRunId,
+    pub workflow_id: WorkflowId,
+    pub status: WorkflowRunStatus,
+    pub scheduled_for: DateTime<Utc>,
+    #[serde(default)]
+    pub started_at: Option<DateTime<Utc>>,
+    #[serde(default)]
+    pub finished_at: Option<DateTime<Utc>>,
+    pub definition_snapshot: WorkflowDefinition,
+    /// Instance node id (`n-…`) → Task id for this run.
+    #[serde(default)]
+    pub node_task_map: IndexMap<String, TaskId>,
+    /// Why a period tick inserted `skipped` instead of materialising tasks.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub skip_reason: Option<String>,
+    pub created_at: DateTime<Utc>,
+}
+
+/// Per-task status chip for a run detail (design 36 §5.4).
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct WorkflowRunTaskSummary {
+    pub node_id: String,
+    pub task_id: TaskId,
+    pub title: String,
+    pub status: TaskStatus,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub assignee: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub start_at: Option<DateTime<Utc>>,
+}
+
+/// `GET /workflows/{wid}/runs/{rid}` body: envelope + live task summaries.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct WorkflowRunDetail {
+    #[serde(flatten)]
+    pub run: WorkflowRun,
+    pub tasks: Vec<WorkflowRunTaskSummary>,
+}
+
+// ────────────────────────────────────────────────────────────────────────────
 // 实体：Task
 // ────────────────────────────────────────────────────────────────────────────
 
 /// 任务实体（持久化在 `{project_dir}/tasks/.../{task_id}/task.json`）。
 ///
 /// **关键**：不含 `parent_id` / `subtask_ids` / `subtask_count`，因为物理嵌套即权威。
+///
+/// Ownership is mutually exclusive (design 36 §2.5): either `project_id` is
+/// set (classic project task) or both `workflow_id` and `run_id` are set
+/// (materialised workflow-run task). Legacy rows only carry `project_id`.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Task {
@@ -422,7 +803,14 @@ pub struct Task {
     // store's write path re-emits the field. The round-trip test in
     // `tests/g4_store.rs` is the gate that keeps this exemption honest.
     pub id: TaskId,
-    pub project_id: ProjectId,
+    #[serde(default)]
+    pub project_id: Option<ProjectId>,
+    #[serde(default)]
+    pub workflow_id: Option<WorkflowId>,
+    #[serde(default)]
+    pub run_id: Option<WorkflowRunId>,
+    #[serde(default)]
+    pub definition_node_id: Option<String>,
     pub title: String,
     #[serde(default)]
     pub description: String,
@@ -480,6 +868,16 @@ pub struct Task {
     /// **派生字段** `is_blocked` / `blocked_by` 在 API 响应层计算，**不**写入此结构。
     #[serde(default)]
     pub depends_on: Vec<Dependency>,
+    /// The upstream versions this task started from (ADR-125 D8), written at
+    /// claim. `serde(default)`: tasks claimed before ADR-125 stay readable and
+    /// simply carry no evidence.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub consumed_inputs: Vec<InputSnapshot>,
+    /// Set by the rejection cascade when an upstream this task rests on was
+    /// rejected (ADR-125 D9). Visible on every surface — a silent staleness is
+    /// the failure mode this field exists to prevent.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub basis_invalid: Option<BasisInvalid>,
     /// 附件元数据列表（**二进制不入此结构**，实际文件在 `attachments/{att_id}/` 下）。
     #[serde(default)]
     pub attachments: Vec<AttachmentMeta>,
@@ -528,11 +926,65 @@ pub enum Priority {
     Urgent,
 }
 
+impl DependencyKind {
+    /// serde 表示的同一串（`blocks` / `relates` / `duplicates`）。错误信息里必须
+    /// 用**调用方写的那串**，否则它看到 `Relates` 会以为自己写错了拼写。
+    pub fn wire_name(self) -> &'static str {
+        match self {
+            DependencyKind::Blocks => "blocks",
+            DependencyKind::Relates => "relates",
+            DependencyKind::Duplicates => "duplicates",
+        }
+    }
+}
+
 /// 依赖声明。
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Dependency {
     pub task_id: TaskId,
+    /// 语义只有一个（阻塞）。`#[serde(default)]` 让**省略 `kind` 就等于
+    /// `blocks`** —— MCP schema 从第一天起就是这么写的（`default: "blocks"`），
+    /// 但 Rust 侧没有缺省值，省略 kind 其实会反序列化失败。两边现在说同一句话。
+    #[serde(default)]
     pub kind: DependencyKind,
+    /// When this edge stops blocking (ADR-125 D1/D2).
+    ///
+    /// `#[serde(default)]` = [`DependencyGate::Submitted`]: rows written before
+    /// ADR-125 (no field) are read as "unblock on submit", which is the
+    /// decision itself, not a compatibility gap (ADR-125 D2).
+    #[serde(default)]
+    pub unblocks_on: DependencyGate,
+}
+
+/// The upstream version a consumer actually started from (ADR-125 D8).
+///
+/// Written at **claim** time for every `unblocks_on = submitted` upstream.
+/// `submitted_at` is refreshed on each submit and therefore acts as the
+/// submission generation: without it, "did this consumer read upstream v1 or
+/// v2?" is unanswerable after a rework, and the only remedy is re-reviewing
+/// the whole chain. It is evidence, not a gate: the gate reads live statuses.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct InputSnapshot {
+    pub task_id: TaskId,
+    pub submitted_at: DateTime<Utc>,
+}
+
+/// Why a task's output is known to rest on an invalidated upstream (ADR-125 D9).
+///
+/// Set by the rejection cascade, never by an agent: an agent that could write
+/// this field could exempt itself from the rework. Cleared when the task is
+/// re-driven by the upstream's resubmission (D10) or when it is re-claimed.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct BasisInvalid {
+    /// The upstream whose rejection invalidated this task's basis.
+    pub upstream: TaskId,
+    /// The upstream's `submitted_at` value the consumer had consumed; `None`
+    /// when the consumer never claimed it (marked from `submitted`/`done`,
+    /// where no snapshot exists). Reported so the reviewer can tell which
+    /// version was thrown away.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub consumed_submitted_at: Option<DateTime<Utc>>,
+    pub at: DateTime<Utc>,
 }
 
 /// Agent 提交结果。
@@ -802,6 +1254,9 @@ pub struct AttachmentMeta {
 #[serde(deny_unknown_fields)]
 pub struct TaskFilter {
     pub project_id: Option<ProjectId>,
+    /// Scope to tasks materialised from one workflow (any run). Design 36 §6.
+    #[serde(default)]
+    pub workflow_id: Option<WorkflowId>,
     pub status: Option<TaskStatus>,
     pub assignee: Option<String>,
     /// 设为 `true` 仅返回被依赖阻塞的任务。
@@ -858,6 +1313,35 @@ pub enum TaskSort {
     UpdatedAt,
     DueAt,
     Priority,
+}
+
+impl TaskFilter {
+    /// 拒绝"跨项目且不收窄"的那一句话。两个入口（MCP `pm_list_tasks` 与
+    /// REST `GET /api/pm/tasks`）共用它 —— 同一个 store 查询，同一套契约，
+    /// 不允许一个口子拦住、另一个口子放行。
+    pub const CROSS_PROJECT_NEEDS_NARROWING: &'static str = "cross-project task list needs at least one narrowing filter (project_id / workflow_id / status / assignee / review_status / type / query / parent_task_id / only_roots / only_blocked / updated_since)";
+
+    /// 是否至少有一个"收窄"条件（`project_id` / `workflow_id` 不算：它们本身就是作用域、
+    /// 不是收窄）。没有收窄条件的跨项目查询 = 把整库任务扫一遍再全量返回，
+    /// 对 agent 是上下文炸弹，对 Desktop 是一个几十 MB 的响应。
+    pub fn is_narrowed(&self) -> bool {
+        self.status.is_some()
+            || self.assignee.is_some()
+            || self.review_status.is_some()
+            || self.task_type.is_some()
+            || self.query.is_some()
+            || self.parent_task_id.is_some()
+            || self.only_roots
+            || self.only_blocked
+            // G6：增量窗口自己就是一个收窄条件 —— "X 之后改动的所有任务"
+            // 正是跨项目问的那个问题。
+            || self.updated_since.is_some()
+    }
+
+    /// True when the filter already scopes to a project or workflow container.
+    pub fn has_container_scope(&self) -> bool {
+        self.project_id.is_some() || self.workflow_id.is_some()
+    }
 }
 
 // ────────────────────────────────────────────────────────────────────────────
@@ -930,6 +1414,13 @@ mod tests {
 
         let aid = AttachmentId::generate();
         assert!(aid.as_str().starts_with("att-"));
+
+        let wid = WorkflowId::generate();
+        assert!(wid.as_str().starts_with("w-"));
+        let rid = WorkflowRunId::generate();
+        assert!(rid.as_str().starts_with("wr-"));
+        let tpl = NodeTemplateId::generate();
+        assert!(tpl.as_str().starts_with("tpl-"));
     }
 
     /// ADR-076 §决策 11：`POST /members` 请求体的 `kind` 字段——旧客户端
@@ -948,6 +1439,36 @@ mod tests {
         assert_eq!(with_user.kind, MemberKind::User);
     }
 
+    /// 依赖只有一种语义：**说不说 kind，都是 `blocks`**。
+    ///
+    /// MCP schema 从第一天起就写着 `default: "blocks"`，而 Rust 侧既没有
+    /// `serde(default)` 也没有 `Default` 实现 —— 省略 `kind` 其实会**解析失败**，
+    /// 两边说的不是同一句话。这条把承诺钉在类型上。
+    #[test]
+    fn dependency_kind_defaults_to_blocks() {
+        let omitted: Dependency = serde_json::from_str(r#"{"task_id":"t-abc123"}"#)
+            .expect("a dependency body without `kind` must parse");
+        assert_eq!(omitted.kind, DependencyKind::Blocks);
+        assert_eq!(omitted.kind.wire_name(), "blocks");
+    }
+
+    /// 存量 `relates` / `duplicates` 必须**读得懂**：迁移是在启动时跑的，而一行
+    /// 读不出来的 `props` 会让 `load_task` 直接失败 —— 那等于迁移把卡锁死了。
+    /// 写入侧拒绝它们（`store::rules::normalize_dependencies`），读侧宽容。
+    #[test]
+    fn legacy_dependency_kinds_still_deserialize() {
+        for (json, expected) in [
+            (r#"{"task_id":"t-abc123","kind":"relates"}"#, DependencyKind::Relates),
+            (
+                r#"{"task_id":"t-abc123","kind":"duplicates"}"#,
+                DependencyKind::Duplicates,
+            ),
+        ] {
+            let dep: Dependency = serde_json::from_str(json).expect("legacy kind must parse");
+            assert_eq!(dep.kind, expected);
+        }
+    }
+
     #[test]
     fn id_parse_validates_format() {
         assert!(ProjectId::parse("p-abc123").is_ok());
@@ -961,7 +1482,10 @@ mod tests {
     fn task_roundtrip_json_excludes_derived_fields() {
         let task = Task {
             id: TaskId::generate(),
-            project_id: ProjectId::generate(),
+            project_id: Some(ProjectId::generate()),
+            workflow_id: None,
+            run_id: None,
+            definition_node_id: None,
             title: "test".to_string(),
             description: "".to_string(),
             task_type: TaskType::Task,
@@ -976,6 +1500,8 @@ mod tests {
             dispatch_attempts: 0,
             dispatch_error: None,
             depends_on: vec![],
+            consumed_inputs: vec![],
+            basis_invalid: None,
             attachments: vec![],
             result: None,
             created_by: "human".to_string(),
@@ -987,10 +1513,32 @@ mod tests {
         let json = serde_json::to_string(&task).unwrap();
         let parsed: Task = serde_json::from_str(&json).unwrap();
         assert_eq!(task.id, parsed.id);
+        assert_eq!(task.project_id, parsed.project_id);
         // 确认关键字段不存在（冗余字段验证）
         assert!(!json.contains("parent_id"));
         assert!(!json.contains("subtask_ids"));
         assert!(!json.contains("subtask_count"));
+    }
+
+    /// Pre-workflow `task.json` (required `project_id`, no workflow fields)
+    /// must still deserialize with the new optional ownership columns.
+    #[test]
+    fn legacy_task_json_deserializes_with_optional_ownership() {
+        let legacy = r#"{
+            "id":"t-abc12345",
+            "project_id":"p-abc12345",
+            "title":"old",
+            "type":"task",
+            "status":"pending",
+            "created_by":"human",
+            "created_at":"2020-01-01T00:00:00Z",
+            "updated_at":"2020-01-01T00:00:00Z"
+        }"#;
+        let task: Task = serde_json::from_str(legacy).expect("legacy task json");
+        assert_eq!(task.project_id.as_ref().unwrap().as_str(), "p-abc12345");
+        assert!(task.workflow_id.is_none());
+        assert!(task.run_id.is_none());
+        assert!(task.definition_node_id.is_none());
     }
 
     #[test]

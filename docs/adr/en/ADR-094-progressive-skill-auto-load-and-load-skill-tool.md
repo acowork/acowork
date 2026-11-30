@@ -60,7 +60,7 @@ Alternatives C).
 [`tools/builtin/load_skill.rs`](../../../core/acowork-runtime/src/tools/builtin/load_skill.rs) (new). After the LLM sees the skills summary in the system prompt, it calls this tool on demand to pull a specific skill's full `SKILL.md` body:
 
 - Input: `{ name: string }` — strict match against the SKILL.md frontmatter `name`
-- Behavior: re-reads `<package_dir>/skills/<name>/SKILL.md` (no cache; fresh-load each call — same contract as `http::skills::load_registry`), returns full metadata + instructions
+- Behavior: re-reads the **merged two-layer result** (no cache; fresh-load each call — same contract as `http::skills::load_registry`), returns full metadata + instructions plus `origin: package|instance`. The instance layer `{workspace}/skills/` wins and the package layer `<package_dir>/skills/` is the fallback; a same-name instance skill overrides the packaged file (ADR-124)
 - Reuses the existing SKILL.md parser (the single authoritative parser per ADR-009 §V-A); no second copy is introduced
 
 ### D4 — Tight linkage: `load_skill` is the sole Progressive toggle

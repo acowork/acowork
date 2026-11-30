@@ -16,6 +16,12 @@ interface NavButtonProps {
      */
     badge?: number;
     /**
+     * Accessible label of that dot. The default ("unread messages") is the
+     * left rail's inbox meaning; a tile whose dot says something else (the
+     * tasks tile: work waiting for your review) passes its own.
+     */
+    badgeLabel?: string;
+    /**
      * Pointer-enter on the tile. The right rail uses this to preview a
      * collapsed panel as a hover drawer (layout/RightPanelDrawer.tsx) — the
      * affordance has to live on the button itself, because the tile is the
@@ -38,7 +44,7 @@ interface NavButtonProps {
  * already open as a hover drawer the bubble has nothing left to explain — it
  * would just paint over the drawer's own left edge.
  */
-export function NavButton({ active, onClick, tooltip, tooltipPosition = "right", className, badge, onMouseEnter, onMouseLeave, children }: NavButtonProps) {
+export function NavButton({ active, onClick, tooltip, tooltipPosition = "right", className, badge, badgeLabel, onMouseEnter, onMouseLeave, children }: NavButtonProps) {
     const { t } = useTranslation();
     const button = (
         <button
@@ -69,7 +75,7 @@ export function NavButton({ active, onClick, tooltip, tooltipPosition = "right",
                    so there is nothing for a ring to match. */
                 <span
                     data-testid="nav-badge"
-                    aria-label={t("navBar.unreadMessages")}
+                    aria-label={badgeLabel ?? t("navBar.unreadMessages")}
                     className="pointer-events-none absolute right-1 top-1 h-2 w-2 rounded-full bg-[var(--color-destructive)]"
                 />
             )}

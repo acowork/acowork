@@ -10,6 +10,8 @@ pub mod attachment;
 pub mod chat_usage;
 pub mod debug_service;
 pub mod git_query;
+pub mod instance_identity;
+pub mod mcp_install_service;
 pub mod mcp_recommendation;
 pub(crate) mod package_workspace;
 pub mod session_config;
@@ -29,7 +31,8 @@ pub use agent_tools::{
     MergedToolsResponse, PutBuiltinToolsBody, PutMcpServersBody, PutMcpToolsBody,
 };
 pub use attachment::{
-    AttachmentError, AttachmentService, MAX_UPLOAD_BYTES, UploadFileParams, UploadedFileResponse,
+    AttachmentError, AttachmentService, StagedUploadParams, UploadFileParams,
+    UploadedFileResponse, max_upload_bytes,
 };
 pub use chat_usage::ChatUsageService;
 pub use debug_service::DebugService;
@@ -37,6 +40,10 @@ pub use git_query::{
     GitCommitDto, GitDiffKind, GitDiffParams, GitDiffResponse, GitError, GitIndexStatus,
     GitLogParams, GitLogResponse, GitQueryService, GitStatusParams, GitStatusResponse,
     GitWorktreeStatus,
+};
+pub use mcp_install_service::{
+    InstallMcpOutcome, InstallMcpRequest, InstallMcpSpec, McpInstallError, McpInstallErrorKind,
+    McpInstallService, McpResolvedBy,
 };
 pub use session_config::SessionConfigService;
 pub use session_control::SessionControlService;

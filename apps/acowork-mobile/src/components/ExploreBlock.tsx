@@ -7,7 +7,7 @@
  */
 import { t as tr } from '../i18n'
 import { useState } from 'react'
-import type { ChatMessage } from '../lib/types'
+import type { ChatMessage, ExploreStubMeta } from '../lib/types'
 
 type Payload = { type?: string; name?: string; toolCallId?: string }
 
@@ -52,19 +52,42 @@ function buildPairedItems(items: ChatMessage[]): PairedItem[] {
   return paired
 }
 
-export function ExploreBlock({ items }: { items: ChatMessage[] }) {
+interface ExploreBlockProps {
+  /** Raw rows of this run. Empty when the block was folded from an
+   *  `explore_stub` row (the run's rows are then read on first expand). */
+  items: ChatMessage[]
+  /** t-01412679: the run's metadata — the collapsed header renders from it. */
+  stub?: ExploreStubMeta
+  /** The fetched raw rows for this stub (the store's `exploreDetails` cache).
+   *  Present = the block renders exactly like a raw run; absent = still lazy. */
+  details?: ChatMessage[]
+  /** Request the stub's rows (idempotent, in-flight deduped store-side). */
+  onFetchDetail?: () => void
+  /** The last detail read failed — offer a retry instead of a spinner. */
+  detailError?: boolean
+}
+
+export function ExploreBlock({ items, stub, details, onFetchDetail, detailError }: ExploreBlockProps) {
   const [open, setOpen] = useState(false)
 
-  const paired = buildPairedItems(items)
-  const stepCount = paired.length
+  // A stub block with no rows yet is the lazy case: header from metadata only.
+  const isLazy = !!stub && !details
+  const paired = buildPairedItems(details ?? items)
+  // One number whatever the shape: a stub already counts what it renders
+  // (one per thought, one per tool invocation), so expanding it does not
+  // change the chip.
+  const stepCount = stub ? stub.steps : paired.length
 
-  // Tool names for summary (only tool_call items)
-  const toolNames = paired
-    .filter((p): p is Extract<PairedItem, { kind: 'tool' }> => p.kind === 'tool')
-    .map((p) => {
-      const pl = (p.call.payload ?? {}) as Payload
-      return pl.name ?? 'tool'
-    })
+  // Tool names for summary. A collapsed stub carries them in its metadata —
+  // the same chip line a raw run draws from its rows, without the rows.
+  const toolNames = stub
+    ? stub.tools.map((n) => n || 'tool')
+    : paired
+        .filter((p): p is Extract<PairedItem, { kind: 'tool' }> => p.kind === 'tool')
+        .map((p) => {
+          const pl = (p.call.payload ?? {}) as Payload
+          return pl.name ?? 'tool'
+        })
 
   // Deduplicate for summary (e.g. "bash ×5")
   const counts = new Map<string, number>()
@@ -78,7 +101,13 @@ export function ExploreBlock({ items }: { items: ChatMessage[] }) {
       <button
         type="button"
         className="explore-toggle"
-        onClick={() => setOpen((v) => !v)}
+        onClick={() => {
+          const next = !open
+          setOpen(next)
+          // Opening a lazy stub is the one moment its rows are worth a
+          // request; a failed read is retried by tapping again.
+          if (next && isLazy) onFetchDetail?.()
+        }}
         aria-expanded={open}
       >
         <span className="explore-toggle-icon">&#9881;</span>
@@ -98,6 +127,13 @@ export function ExploreBlock({ items }: { items: ChatMessage[] }) {
       </button>
       {open ? (
         <div className="explore-body">
+          {isLazy && (detailError ? (
+            <button type="button" className="explore-item explore-retry" onClick={onFetchDetail}>
+              {tr('加载失败')}
+            </button>
+          ) : (
+            <div className="explore-item explore-pending">{tr('加载中…')}</div>
+          ))}
           {paired.map((p) => {
             if (p.kind === 'thought') {
               return (

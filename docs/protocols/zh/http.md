@@ -809,7 +809,8 @@ Gateway 会校验并把它当作 scope 注入（等同于以该用户身份读�
 | GET | `/api/agents/{id}/conversations/latest` | 最新会话消息（ADR-034 唯一保留的 conversations 端点） | `/sessions/latest` |
 | GET | `/api/agents/{id}/sessions/{sid}` | 单会话完整状态（合并 meta + state） | `/sessions/{sid}` |
 | GET | `/api/agents/{id}/sessions/{sid}/state` | **legacy 别名**：转发到 `/sessions/{sid}`（保留以兼容旧调用方） | `/sessions/{sid}` |
-| GET | `/api/agents/{id}/sessions/{sid}/messages` | 拉取消息历史（支持 cursor 分页） | `/sessions/{sid}/messages` |
+| GET | `/api/agents/{id}/sessions/{sid}/messages` | 拉取消息历史（支持 cursor 分页；`?groups=stub` 走 explore-stub 投影，见 §5.2.1） | `/sessions/{sid}/messages` |
+| GET | `/api/agents/{id}/sessions/{sid}/messages/detail?start&end` | 按坐标区间懒读一条 explore run 的原始行（t-01412679，见 §5.2.1） | `/sessions/{sid}/messages/detail` |
 | GET | `/api/agents/{id}/sessions/{sid}/config` | 读取会话 config 快照（ADR-047） | `/sessions/{sid}/config` |
 | PUT | `/api/agents/{id}/sessions/{sid}/config` | 写会话 config（**owner 或 admin**） | `/sessions/{sid}/config` |
 
@@ -826,6 +827,88 @@ Gateway 会校验并把它当作 scope 注入（等同于以该用户身份读�
 >
 > **公开 ≠ 可改**：`visibility = public`（或缺省）的 session 任何人可读，但只有 owner /
 > admin 可写（open / close / delete / 改 config / 设可见性）。
+
+#### 5.2.1 explore-stub 投影与懒读详情（t-01412679）
+
+`GET /sessions/{sid}/messages?groups=stub`：**记录是分页单元，raw 坐标是地址**。
+
+- `offset` / `limit` / `total` 仍按 raw entry（JSONL 行）计 —— 追加日志不改写既有坐标，
+  `next_offset = offset + limit` 在任何一跳都成立。
+- 但一页是**完整记录**的序列：请求窗口若切在某条 explore run 内部，服务端把它
+  向外吸附到该 run 的边界（起点回退到 run 首行、终点延到 run 末行），**响应回显的是
+  实际覆盖的跨度**（因此 `limit` 可能大于请求值）。所以 `offset + limit` 永远落在
+  记录边界上，任何一条记录都不会被切成两半 —— 「一个 run 两条 chip」「展开前后数字
+  不一致」这类问题的根被拔掉，不需要消费端去拼。
+- `count` 是记录数，与 `limit`（跨度）在 stub 模式下天然不相等。
+
+**一页是 transcript，不是日志。** 三种投影（`groups=stub`、默认 raw 读、懒读
+detail）都先丢掉"读者看不见的行" —— internal 运行时产物（`metadata.internal`：
+预算 nudge、`image_read` 在 run 中途追加的 `<tool_image>` 回灌行）以及历史遗留的
+`metadata.rotation_handoff` 通知。**不可见行既切不开 run，也不会出现在响应里，而且这是服务端的事**：
+一是切 run 时它可穿过（计入 `raw_count`、不计入 `steps`），二是投影最后把它丢掉
+（stub 模式下发生在折叠之后 —— 折叠仍需看见它才能算对 run 的跨度与坐标连续性）。
+把这种行发给客户端、让客户端自己删，等于在读者看不见的地方把一条 run 切开了 ——
+那正是"一个 run 两条 chip"的形态（且前一条永远显示"正在探索…"，因为只有后面
+跟了非 explore 块，chip 才会显示"已探索"）。
+
+投影：
+连续的 `thought` / `tool_call` / `tool_result` run 折叠为**一条**
+`kind="explore_stub"` 记录，`content` 为空，`metadata` 携带
+
+```json
+{ "start": 1, "end": 4, "raw_count": 3, "steps": 2, "tools": ["bash"], "tools_truncated": false,
+  "facts": [{ "doc": { "doc_id": "doc-abc", "path": "研发/纪要.md", "name": "纪要", "version": 2 } },
+            { "produced": [{ "workspace_id": "ws-1", "rel_path": "out/report.md", "mime": "text/markdown", "bytes": 42, "created": true }] }] }
+```
+
+`facts`（**可选**，run 内没有任何产出时不出现该键）：这段 run 里**承载产物事实**
+的行的 metadata 逐字转发，一条一行、按日志顺序。它是
+`core/acowork-runtime/src/agent/artifact_facts.rs::FACT_KEYS` 登记的那些键
+（今天：`produced` 文件/图片坐标、`doc` 在线文档）；配对键 `tool_name` /
+`tool_call_id` 不转发，未登记键不转发。**传输层不解释内容**：去重、限量、
+`created` 过滤与展示形态一律由客户端决定（ADR-119）。
+
+为什么要转发：轮次结束的交付物行是客户端业务逻辑，输入就是这些事实。折叠把承载
+事实的行换成 stub 之后，若不转发，同一个回合在 live 与重新加载的历史页里会重建
+成两个样子（历史页干脆没有交付物行）。`facts` **不落盘**，每次读窗口时由
+`collapse_explore_runs` 现算，所以存量的 `tool_result` metadata 仍是唯一真相，
+老会话读一次即生效，无需迁移。旧 Runtime 不带该键 = 「不知道」，与「没有产出」
+不是一回事，客户端应退化为不显示。
+
+`start` / `end` 是该 run 的 **data-index 坐标**（与 offset 同维度，end 开区间）；
+`raw_count` 是该段的**坐标宽度**（`end - start`，raw 行数），`steps` 是这段
+**渲染出来的条目数**（每条 `thought` 计 1，每次工具调用计 1，`tool_result`
+画在它的 `tool_call` 里不单独计）。两个字段用途不同：`raw_count` 用于估算与
+坐标换算，`steps` 是折叠态标题上那个"n steps"；用 `raw_count` 当步数会让
+工具密集的 run 显示约两倍，展开后又回落到实际条目数。前端把同一 run 被分页
+切开的多个段融合成一个块时，`steps` / `raw_count` / `tools` 按段累加。run 的跨度
+内若夹着不可见行，它计入 `raw_count`、**不计入 `steps`** —— chip 数的是读者看得见的东西。
+stub 的 `id` = run 首行 id，前端 explore 块的缓存键（`block-${items[0].id}`）
+在 stub / raw / live 三条路径下同一坐标。响应带 `grouped: true`；默认
+（`groups` 省略或非 `stub`）返回原始行、无 `grouped` 字段，旧消费者形状不变。
+
+吸附对单个超长 run 是自限的：整个窗口落进同一个 run 时，该页就是这一条记录
+（线上只有一条 stub，很小）。
+
+**例外：页面尾部的 run 不折叠。** 当窗口触及日志末尾（`offset + limit >= total`）时，
+该页最后一段 run 原样返回。两个原因都是正确性而非观感：
+
+1. 待授权（pending）的 `tool_call` 必然是日志最后一行，而 Desktop 只能在该 `tool_call`
+   所属的 explore 块里渲染 Allow / Deny（按 `tool_call_id` 配对）。折进 stub 后块内无行可配对
+   → 授权控件消失，agent 卡在一个用户看不见的等待上。
+2. 未结束的 run 会继续增长：stub 冻结在 `[start,end)` 上，而后续 live 行会另起一块，
+   同一个 run 变成两块，且 stub 展开时取回的行与 live 行重复显示。
+
+run 结束后（其后跟了气泡行）就不再是尾部 run，下一次读即正常折叠 —— 代价被限制在最新页的一段 run 上。
+
+`GET /sessions/{sid}/messages/detail?start=&end=`：按 stub 广告的坐标懒读该 run
+的行，**tool_result 不做 5 行截断**（展开即全文）；每行附 `data_index`，
+损坏行是显式空洞而非位移。不可见行同样在这里被过滤（见上），因此 stub 广告的
+跨度可能覆盖到本响应并不返回的坐标。校验：`end > start` 且 `end - start ≤ 500`，否则 400；
+授权与 `/messages` 同规则（不可读 = hidden 404）。
+
+设计动机：explore 块展开是小概率事件，历史分页只需气泡 + 块元数据；
+一次请求的磁盘读量恒为"窗口字节 + 增量尾扫"，与 session 文件大小无关。
 
 ### 5.6 会话控制面（ADR-076 §决策 4）
 
@@ -1408,7 +1491,7 @@ Authorization: Bearer <token>
 Content-Type: multipart/form-data; boundary=----abc
 
 ------abc
-Content-Disposition: form-data; name="package"; filename="hello.agent"
+Content-Disposition: form-data; name="package"; filename="hello.bot"
 Content-Type: application/octet-stream
 
 <binary>

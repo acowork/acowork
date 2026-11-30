@@ -50,7 +50,7 @@ ACowork 是一个"**Bot as APP**"平台。核心隐喻借鉴 Android：Bot 如 A
 
 | 编号 | 需求 | 优先级 | 说明 |
 |------|------|--------|------|
-| PKG-01 | Bot 以 `.agent` 压缩包分发，内含配置、Prompt、Skill、工具声明，**不含可执行文件** | P0 | 声明式打包是平台核心前提 |
+| PKG-01 | Bot 以 `.bot` 压缩包分发，内含配置、Prompt、Skill、工具声明，**不含可执行文件** | P0 | 声明式打包是平台核心前提 |
 | PKG-02 | .bot 包必须签名，Gateway 安装时强制验证完整性和来源 | P0 | 安全底线 |
 | PKG-03 | 支持两类签名身份：Developer（自签名）和 Platform（平台签发） | P0 | Phase 1 最小签名模型 |
 | PKG-04 | 系统 Bot 必须由 Platform Key 签名 | P0 | 防止伪装系统 Bot |
@@ -147,7 +147,7 @@ ACowork 是一个"**Bot as APP**"平台。核心隐喻借鉴 Android：Bot 如 A
 | 13 | `intent_send` | core | `intent:send:<target>` | 跨 Bot Intent（MQTT 通道） |
 | 14 | `ask_user_question` | core | （无） | LLM 主动询问用户（不受权限校验） |
 | 15 | `todo_write` | core | （无） | 结构化 TODO 列表维护 |
-| 16 | `mcp_install` / `mcp_uninstall` | core | （受 manifest 声明） | MCP Server 动态挂载（ADR-029） |
+| 16 | `self_evolve` | core | （受 manifest 声明；写操作另需人类授权） | 改自己的名字 / 装卸 MCP / 装卸 skill（6 个 action，`find` 只读）（ADR-124，取代 ADR-029 的 `mcp_install` / `mcp_uninstall`） |
 | 17 | `rag_query` | conditional | `rag:query + network:<rag_url>` | 企业 RAG 接入，仅当 manifest 声明 `[[tools]] type = "rag"` 时注册（ADR-051 / Phase 4） |
 | 18 | `context_abandon` | — | `context:write` | **不再注册**（deprecated，源文件作为死代码保留；ADR-061 §10.1） |
 | 19 | `codebase` | conditional | `filesystem:read:<path>` | LSP 索引查询，仅当 LSP Relay 可达时注册 |
@@ -522,7 +522,7 @@ RUN-04~06, RUN-10~12, RUN-13a, MEM-04~06, MEM-08, MEM-10~12, TOL-06, TOL-10, GTW
 
 ## 5. 核心用户场景
 
-> §5 描述的是平台能力所支撑的典型场景（示意），不要求与 `agents/` 中实际打包的 Bot 一一对应。当前 `agents/` 下的示例 Bot 偏企业研发协作：Architect / SSE / QA / PM / Product / Docs / Document Manager 等。天气 / 日历类个人 Bot 未打包，但平台能力已具备——用户或开发者可自行打包并安装。
+> §5 描述的是平台能力所支撑的典型场景（示意），不要求与 `bots/` 中实际打包的 Bot 一一对应。当前 `bots/` 下的示例 Bot 偏企业研发协作：Architect / SSE / QA / PM / Product / Docs / Document Manager 等。天气 / 日历类个人 Bot 未打包，但平台能力已具备——用户或开发者可自行打包并安装。
 
 ### 5.1 个人用户日常场景
 

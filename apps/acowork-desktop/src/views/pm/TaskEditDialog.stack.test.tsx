@@ -243,8 +243,17 @@ describe("点子任务 = 在父任务上面再开一个框", () => {
     fireEvent.click(saves[saves.length - 1]);
     await waitFor(() => expect(usePmTaskDetailStore.getState().frames).toHaveLength(1));
 
-    // 父层的行被重新拉过（detail 是新对象，不是原来那个）。
+    // 父层被重新拉过 —— 但拉回来的内容没变（mock 的 getTask 每次返回同值），
+    // 所以行对象身份保持不变：这是 AGENTS.md「Identity-preserving store
+    // updates」要的结果，重渲染一个内容相同的对话框是纯浪费。
     const after = usePmTaskDetailStore.getState().rows[parentKey]?.detail;
-    expect(after).not.toBe(before);
+    expect(after).toBe(before);
+
+    // 这条用例要钉的事实是「刷新发生过」，与身份无关。
+    const { getTask } = await import("../../lib/pm-api");
+    const parentFetches = vi
+      .mocked(getTask)
+      .mock.calls.filter(([id]) => id === "t-parent");
+    expect(parentFetches.length).toBeGreaterThanOrEqual(2);
   });
 });

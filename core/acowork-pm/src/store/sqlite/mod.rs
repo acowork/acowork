@@ -28,12 +28,18 @@ use serde_json::{Value, json};
 use crate::config::PmConfig;
 use crate::error::{PmError, Result};
 use crate::types::{
-    ActivityKind, DependencyKind, Project, ProjectId, ReviewStatus, Task, TaskActivity, TaskId,
-    TaskStatus,
+    ActivityKind, DependencyKind, NodeTemplate, NodeTemplateId, Project, ProjectId, ReviewStatus,
+    Task, TaskActivity, TaskId, TaskStatus, Workflow, WorkflowId, WorkflowRun, WorkflowRunId,
 };
 
 use crate::store::contract::PmMaintenance;
-use crate::store::rules::{parse_task_id, priority_rank};
+use crate::store::rules::{dependency_satisfied, edge_gate_allowed, parse_task_id, priority_rank};
+
+/// `meta` 里的一次性标记键：依赖种类改写完成后置为 `done`（见
+/// `PmMaintenance::migrate_dependency_kinds`）。
+const DEPENDENCY_KIND_MIGRATION_KEY: &str = "migrate_dependency_kinds";
+/// ADR-125 D6 marker for [`PmStore::migrate_submission_only_review_status`].
+const SUBMISSION_ONLY_REVIEW_KEY: &str = "migrate_submission_only_review_status";
 
 /// Convert a `rusqlite` failure into the PM error envelope without adding a
 /// new `PmError` variant (which would ripple through `http_status` and
@@ -42,7 +48,7 @@ pub(super) fn db_err(err: rusqlite::Error) -> PmError {
     PmError::Internal(format!("sqlite: {err}"))
 }
 
-/// Canonical asset root for a DB-owned task:
+/// Canonical asset root for a project-owned task:
 /// `assets/projects/{pid}/tasks/{tid}`.
 ///
 /// Icons already live at `assets/projects/{pid}/icon/`. Grouping task binaries
@@ -57,18 +63,39 @@ pub(super) fn task_asset_rel(project_id: &str, task_id: &str) -> String {
     format!("assets/projects/{project_id}/tasks/{task_id}")
 }
 
+/// Canonical asset root for a workflow-run task (design 36 §3.1):
+/// `assets/workflows/{wid}/runs/{rid}/tasks/{tid}`.
+pub(super) fn workflow_task_asset_rel(
+    workflow_id: &str,
+    run_id: &str,
+    task_id: &str,
+) -> String {
+    format!("assets/workflows/{workflow_id}/runs/{run_id}/tasks/{task_id}")
+}
+
 /// Only DB-owned asset roots may be physically deleted. The strict shape check
-/// (`assets/projects/p-*/tasks/t-*`) keeps the sibling `icon/` directory and
-/// any non-canonical path out of the deletable set, so a malformed `task_dir`
-/// can never turn a delete into an arbitrary `remove_dir_all`.
+/// keeps sibling `icon/` directories and any non-canonical path out of the
+/// deletable set, so a malformed `task_dir` can never turn a delete into an
+/// arbitrary `remove_dir_all`.
+///
+/// Accepted shapes:
+/// - `assets/projects/p-*/tasks/t-*`
+/// - `assets/workflows/w-*/runs/wr-*/tasks/t-*`
 pub(super) fn is_db_owned_asset_dir(rel_dir: &str) -> bool {
     let parts: Vec<&str> = rel_dir.split('/').collect();
-    parts.len() == 5
-        && parts[0] == "assets"
-        && parts[1] == "projects"
-        && parts[2].starts_with("p-")
-        && parts[3] == "tasks"
-        && parts[4].starts_with("t-")
+    match parts.as_slice() {
+        ["assets", "projects", pid, "tasks", tid]
+            if pid.starts_with("p-") && tid.starts_with("t-") =>
+        {
+            true
+        }
+        ["assets", "workflows", wid, "runs", rid, "tasks", tid]
+            if wid.starts_with("w-") && rid.starts_with("wr-") && tid.starts_with("t-") =>
+        {
+            true
+        }
+        _ => false,
+    }
 }
 
 pub struct SqlitePmStore {
@@ -123,6 +150,49 @@ impl SqlitePmStore {
         self.with_conn(|c| load_project_from(c, id))
     }
 
+    pub(super) fn load_workflow(&self, id: &WorkflowId) -> Result<Option<Workflow>> {
+        self.with_conn(|c| load_workflow_from(c, id))
+    }
+
+    pub(super) fn load_workflow_run(&self, id: &WorkflowRunId) -> Result<Option<WorkflowRun>> {
+        self.with_conn(|c| load_workflow_run_from(c, id))
+    }
+
+    pub(super) fn load_node_template(
+        &self,
+        id: &NodeTemplateId,
+    ) -> Result<Option<NodeTemplate>> {
+        self.with_conn(|c| load_node_template_from(c, id))
+    }
+
+    /// Validate + scrub a definition before it is written onto a workflow.
+    /// Clears dangling `template_id`s; rejects non-member assignees and cycles.
+    pub(super) fn prepare_workflow_definition(
+        &self,
+        workflow: &Workflow,
+        mut definition: crate::types::WorkflowDefinition,
+    ) -> Result<crate::types::WorkflowDefinition> {
+        crate::store::rules::validate_workflow_definition(&definition)?;
+        for node in &definition.nodes {
+            if let Some(assignee) = node.assignee.as_deref()
+                && !workflow.has_member(assignee)
+            {
+                return Err(PmError::BadRequest(format!(
+                    "assignee `{assignee}` on node {} is not a member of workflow {}",
+                    node.id, workflow.id
+                )));
+            }
+        }
+        for node in &mut definition.nodes {
+            if let Some(tid) = &node.template_id
+                && self.load_node_template(tid)?.is_none()
+            {
+                node.template_id = None;
+            }
+        }
+        Ok(definition)
+    }
+
     /// Persist a task and keep every projected column in lockstep with `props`.
     /// A zero-row update means the caller worked on a task that is gone.
     pub(super) fn save_task(&self, task: &Task) -> Result<()> {
@@ -149,6 +219,65 @@ impl SqlitePmStore {
         })
     }
 
+    pub(super) fn save_workflow(&self, workflow: &Workflow) -> Result<()> {
+        self.with_conn(|conn| {
+            let affected = conn
+                .execute(
+                    "UPDATE workflows SET status = ?2, updated_at = ?3, props = ?4 WHERE id = ?1",
+                    params![
+                        workflow.id.as_str(),
+                        enum_text(&workflow.status)?,
+                        workflow.updated_at.to_rfc3339(),
+                        serde_json::to_string(workflow)?,
+                    ],
+                )
+                .map_err(db_err)?;
+            if affected == 0 {
+                return Err(PmError::WorkflowNotFound(workflow.id.to_string()));
+            }
+            Ok(())
+        })
+    }
+
+    pub(super) fn save_workflow_run(&self, run: &WorkflowRun) -> Result<()> {
+        self.with_conn(|conn| {
+            let affected = conn
+                .execute(
+                    "UPDATE workflow_runs SET status = ?2, props = ?3 WHERE id = ?1",
+                    params![
+                        run.id.as_str(),
+                        enum_text(&run.status)?,
+                        serde_json::to_string(run)?,
+                    ],
+                )
+                .map_err(db_err)?;
+            if affected == 0 {
+                return Err(PmError::WorkflowRunNotFound(run.id.to_string()));
+            }
+            Ok(())
+        })
+    }
+
+    pub(super) fn save_node_template(&self, tpl: &NodeTemplate) -> Result<()> {
+        self.with_conn(|conn| {
+            let affected = conn
+                .execute(
+                    "UPDATE node_templates SET title = ?2, updated_at = ?3, props = ?4 WHERE id = ?1",
+                    params![
+                        tpl.id.as_str(),
+                        tpl.title,
+                        tpl.updated_at.to_rfc3339(),
+                        serde_json::to_string(tpl)?,
+                    ],
+                )
+                .map_err(db_err)?;
+            if affected == 0 {
+                return Err(PmError::NodeTemplateNotFound(tpl.id.to_string()));
+            }
+            Ok(())
+        })
+    }
+
     pub(super) fn insert_project(&self, project: &Project) -> Result<()> {
         self.with_conn(|conn| {
             conn.execute(
@@ -161,6 +290,80 @@ impl SqlitePmStore {
                     project.updated_at.to_rfc3339(),
                     serde_json::to_string(project)?,
                 ],
+            )
+            .map_err(db_err)?;
+            Ok(())
+        })
+    }
+
+    pub(super) fn insert_workflow(&self, workflow: &Workflow) -> Result<()> {
+        self.with_conn(|conn| {
+            conn.execute(
+                "INSERT INTO workflows (id, status, created_at, updated_at, props)
+                 VALUES (?1, ?2, ?3, ?4, ?5)",
+                params![
+                    workflow.id.as_str(),
+                    enum_text(&workflow.status)?,
+                    workflow.created_at.to_rfc3339(),
+                    workflow.updated_at.to_rfc3339(),
+                    serde_json::to_string(workflow)?,
+                ],
+            )
+            .map_err(db_err)?;
+            Ok(())
+        })
+    }
+
+    pub(super) fn insert_workflow_run(&self, run: &WorkflowRun) -> Result<()> {
+        self.with_conn(|conn| {
+            conn.execute(
+                "INSERT INTO workflow_runs (id, workflow_id, status, scheduled_for, created_at, props)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+                params![
+                    run.id.as_str(),
+                    run.workflow_id.as_str(),
+                    enum_text(&run.status)?,
+                    run.scheduled_for.to_rfc3339(),
+                    run.created_at.to_rfc3339(),
+                    serde_json::to_string(run)?,
+                ],
+            )
+            .map_err(db_err)?;
+            Ok(())
+        })
+    }
+
+    pub(super) fn insert_node_template(&self, tpl: &NodeTemplate) -> Result<()> {
+        self.with_conn(|conn| {
+            conn.execute(
+                "INSERT INTO node_templates (id, title, created_at, updated_at, props)
+                 VALUES (?1, ?2, ?3, ?4, ?5)",
+                params![
+                    tpl.id.as_str(),
+                    tpl.title,
+                    tpl.created_at.to_rfc3339(),
+                    tpl.updated_at.to_rfc3339(),
+                    serde_json::to_string(tpl)?,
+                ],
+            )
+            .map_err(db_err)?;
+            Ok(())
+        })
+    }
+
+    pub(super) fn delete_workflow_row(&self, id: &WorkflowId) -> Result<()> {
+        self.with_conn(|conn| {
+            conn.execute("DELETE FROM workflows WHERE id = ?1", params![id.as_str()])
+                .map_err(db_err)?;
+            Ok(())
+        })
+    }
+
+    pub(super) fn delete_node_template_row(&self, id: &NodeTemplateId) -> Result<()> {
+        self.with_conn(|conn| {
+            conn.execute(
+                "DELETE FROM node_templates WHERE id = ?1",
+                params![id.as_str()],
             )
             .map_err(db_err)?;
             Ok(())
@@ -242,10 +445,27 @@ impl SqlitePmStore {
         })
     }
 
-    /// Stable asset root for a task, grouped under the owning project so icons
-    /// and task binaries share one subtree.
-    pub(super) fn new_task_asset_dir(&self, project_id: &ProjectId, id: &TaskId) -> String {
-        task_asset_rel(project_id.as_str(), id.as_str())
+    /// Stable asset root for a task. Project tasks live under
+    /// `assets/projects/{pid}/tasks/{tid}`; workflow-run tasks under
+    /// `assets/workflows/{wid}/runs/{rid}/tasks/{tid}` (design 36 §3.1).
+    pub(super) fn new_task_asset_dir(
+        &self,
+        project_id: Option<&ProjectId>,
+        workflow_id: Option<&WorkflowId>,
+        run_id: Option<&WorkflowRunId>,
+        id: &TaskId,
+    ) -> Result<String> {
+        match (project_id, workflow_id, run_id) {
+            (Some(pid), None, None) => Ok(task_asset_rel(pid.as_str(), id.as_str())),
+            (None, Some(wid), Some(rid)) => Ok(workflow_task_asset_rel(
+                wid.as_str(),
+                rid.as_str(),
+                id.as_str(),
+            )),
+            _ => Err(PmError::Internal(
+                "task asset dir requires either project_id or workflow_id+run_id".into(),
+            )),
+        }
     }
 
     /// Row ids of `id` plus its whole descendant subtree, parents first.
@@ -335,6 +555,15 @@ impl SqlitePmStore {
             .join(project_id.as_str())
             .join("icon")
     }
+
+    /// Icon root: `assets/workflows/{wid}/icon/` — peer of project icons.
+    fn workflow_icon_dir(&self, workflow_id: &WorkflowId) -> PathBuf {
+        self.config
+            .data_dir
+            .join("assets/workflows")
+            .join(workflow_id.as_str())
+            .join("icon")
+    }
 }
 
 fn load_task_from(conn: &Connection, id: &TaskId) -> Result<Option<Task>> {
@@ -349,10 +578,114 @@ fn load_task_from(conn: &Connection, id: &TaskId) -> Result<Option<Task>> {
     json.map(|j| Ok(serde_json::from_str(&j)?)).transpose()
 }
 
+/// 依赖图校验里需要 IO 的那一半：**目标必须存在**，且新边不能闭成环。
+///
+/// 纯规则那一半在 `store::rules::normalize_dependencies`（格式 / 种类 / 自引用 /
+/// 去重）。两条写路径（create / update）都必须过这一关，否则依赖就是一句没人
+/// 校验的话 —— 这正是这批卡出事的方式。
+///
+/// 为什么目标存在是一条硬规则：`dispatch_blocked` 对悬挂引用是 **fail-closed**
+/// （永远拦着），所以放一条指向已删除任务的边进来，等于给这张卡挂了一把打不开
+/// 的锁，而且报错里只有"被某个任务拦着"，看不出是幽灵。
+///
+/// 这是**写入前**的校验，不与被校验的那次写入共享临界区：两个并发请求各自通过
+/// 校验、再各自写入，理论上仍能闭出一个环。接受这个窗口的理由是后果形状 ——
+/// 环上每张卡都被 fail-closed 拦住（不丢数据、不误派发），人一改依赖就恢复；
+/// 而要做到真正原子，得把 `insert_task` / `save_task` 的临界区一起重构，那是
+/// 另一件事，不该混在这次语义收敛里。
+fn validate_dependency_graph(
+    conn: &Connection,
+    task_id: &TaskId,
+    deps: &[crate::types::Dependency],
+) -> Result<()> {
+    for dep in deps {
+        let Some(upstream) = load_task_from(conn, &dep.task_id)? else {
+            return Err(PmError::DependencyTargetNotFound(
+                dep.task_id.to_string(),
+            ));
+        };
+        // ADR-125 D7: `checkpoint` / `bug` exist because a human must look at
+        // them, so no edge may release a consumer on their raw submission.
+        edge_gate_allowed(&upstream, dep.unblocks_on)?;
+        // 环：新边 dep → 我，而 dep 已经（传递地）依赖我。
+        if dependency_reaches(conn, &dep.task_id, task_id)? {
+            return Err(PmError::DependencyCycle(task_id.to_string()));
+        }
+    }
+    Ok(())
+}
+
+/// 依赖图（`blocks` 边）上，`from` 能否**传递地**到达 `target`。
+///
+/// 旧实现只有"不能依赖自己"这一条自引用检查 —— 那是最短的环，不是全部的环。
+/// A→B、B→C、C→A 三条边过去能被收下，结果是三张卡互相拦死，谁都派不出去，
+/// 而服务端自认为校验通过了。这里沿 `blocks` 边做一次 DFS（依赖的唯一语义），
+/// `visited` 保证**已经存在**的环也能终止而不是把扫描器卡死。
+fn dependency_reaches(conn: &Connection, from: &TaskId, target: &TaskId) -> Result<bool> {
+    let mut visited: std::collections::HashSet<TaskId> = std::collections::HashSet::new();
+    let mut stack: Vec<TaskId> = vec![from.clone()];
+    while let Some(current) = stack.pop() {
+        if &current == target {
+            return Ok(true);
+        }
+        if !visited.insert(current.clone()) {
+            continue;
+        }
+        let Some(task) = load_task_from(conn, &current)? else {
+            continue;
+        };
+        // 同样不看 `kind`：图论意义上一条边就是一条边，按标签过滤会让
+        // 一条 `relates` 边悄悄逃出环检测。
+        for dep in &task.depends_on {
+            stack.push(dep.task_id.clone());
+        }
+    }
+    Ok(false)
+}
+
 fn load_project_from(conn: &Connection, id: &ProjectId) -> Result<Option<Project>> {
     let json: Option<String> = conn
         .query_row(
             "SELECT props FROM projects WHERE id = ?1",
+            params![id.as_str()],
+            |row| row.get(0),
+        )
+        .optional()
+        .map_err(db_err)?;
+    json.map(|j| Ok(serde_json::from_str(&j)?)).transpose()
+}
+
+fn load_workflow_from(conn: &Connection, id: &WorkflowId) -> Result<Option<Workflow>> {
+    let json: Option<String> = conn
+        .query_row(
+            "SELECT props FROM workflows WHERE id = ?1",
+            params![id.as_str()],
+            |row| row.get(0),
+        )
+        .optional()
+        .map_err(db_err)?;
+    json.map(|j| Ok(serde_json::from_str(&j)?)).transpose()
+}
+
+fn load_workflow_run_from(conn: &Connection, id: &WorkflowRunId) -> Result<Option<WorkflowRun>> {
+    let json: Option<String> = conn
+        .query_row(
+            "SELECT props FROM workflow_runs WHERE id = ?1",
+            params![id.as_str()],
+            |row| row.get(0),
+        )
+        .optional()
+        .map_err(db_err)?;
+    json.map(|j| Ok(serde_json::from_str(&j)?)).transpose()
+}
+
+fn load_node_template_from(
+    conn: &Connection,
+    id: &NodeTemplateId,
+) -> Result<Option<NodeTemplate>> {
+    let json: Option<String> = conn
+        .query_row(
+            "SELECT props FROM node_templates WHERE id = ?1",
             params![id.as_str()],
             |row| row.get(0),
         )
@@ -366,13 +699,19 @@ fn load_project_from(conn: &Connection, id: &ProjectId) -> Result<Option<Project
 fn update_task_row(conn: &Connection, task: &Task) -> Result<()> {
     let affected = conn
         .execute(
-            "UPDATE tasks SET status = ?2, review_status = ?3, priority = ?4,
-                              task_type = ?5, title = ?6, assignee = ?7,
-                              start_at = ?8, due_at = ?9, dispatched_at = ?10,
-                              updated_at = ?11, props = ?12
+            "UPDATE tasks SET project_id = ?2, workflow_id = ?3, run_id = ?4,
+                              definition_node_id = ?5,
+                              status = ?6, review_status = ?7, priority = ?8,
+                              task_type = ?9, title = ?10, assignee = ?11,
+                              start_at = ?12, due_at = ?13, dispatched_at = ?14,
+                              updated_at = ?15, props = ?16
              WHERE id = ?1",
             params![
                 task.id.as_str(),
+                task.project_id.as_ref().map(|p| p.as_str()),
+                task.workflow_id.as_ref().map(|w| w.as_str()),
+                task.run_id.as_ref().map(|r| r.as_str()),
+                task.definition_node_id,
                 enum_text(&task.status)?,
                 enum_text(&task.review_status)?,
                 enum_text(&task.priority)?,
@@ -401,14 +740,18 @@ fn insert_task_row(
     task_dir: &str,
 ) -> Result<()> {
     conn.execute(
-        "INSERT INTO tasks (id, project_id, parent_id, depth, task_dir, status,
+        "INSERT INTO tasks (id, project_id, workflow_id, run_id, definition_node_id,
+                            parent_id, depth, task_dir, status,
                             review_status, priority, task_type, title, assignee,
                             start_at, due_at, dispatched_at, created_at, updated_at, props)
-         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11,
-                 ?12, ?13, ?14, ?15, ?16, ?17)",
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14,
+                 ?15, ?16, ?17, ?18, ?19, ?20)",
         params![
             task.id.as_str(),
-            task.project_id.as_str(),
+            task.project_id.as_ref().map(|p| p.as_str()),
+            task.workflow_id.as_ref().map(|w| w.as_str()),
+            task.run_id.as_ref().map(|r| r.as_str()),
+            task.definition_node_id,
             parent_id.map(|p| p.as_str()),
             depth,
             task_dir,
@@ -453,21 +796,23 @@ fn icon_content_type(name: &str) -> Option<&'static str> {
     }
 }
 
-/// Dependency gate over an already-loaded task. A dangling blocker blocks,
-/// Done / Cancelled satisfies the dependency-block rule.
+/// Dependency gate over an already-loaded task: **every** `depends_on` edge blocks
+/// until its target is `done` / `cancelled`, and a dangling blocker blocks too
+/// (fail-closed).
+///
+/// It deliberately does not look at [`DependencyKind`]. The gate's question is
+/// "is the prerequisite satisfied?", never "what did the author call this edge?".
+/// Branching on `kind` here is precisely how a `relates` edge became a declared
+/// dependency that nobody enforced. `kind` is a legacy field the write path no
+/// longer accepts (`store::rules::normalize_dependencies`); **enforcement must be
+/// correct even when stored data still carries one**, so it reads edges, not labels.
+///
 /// Takes the connection explicitly so the dispatch scan can stay inside one
 /// critical section instead of re-entering the connection `Mutex`.
 fn dispatch_blocked(conn: &Connection, task: &Task) -> Result<bool> {
-    for dep in task
-        .depends_on
-        .iter()
-        .filter(|d| d.kind == DependencyKind::Blocks)
-    {
-        let blocker = load_task_from(conn, &dep.task_id)?;
-        if !matches!(
-            blocker.map(|b| b.status),
-            Some(TaskStatus::Done) | Some(TaskStatus::Cancelled)
-        ) {
+    for dep in &task.depends_on {
+        let upstream = load_task_from(conn, &dep.task_id)?;
+        if !dependency_satisfied(upstream.as_ref(), dep.unblocks_on) {
             return Ok(true);
         }
     }
@@ -509,6 +854,134 @@ impl PmMaintenance for SqlitePmStore {
         })
     }
 
+    /// 存量依赖对齐：把每一条 `relates` / `duplicates` 边改写为 `blocks`。
+    ///
+    /// 只改数据、不动 schema，所以不参与 `SCHEMA_VERSION`；靠"第二次跑无事可做"
+    /// 保证幂等（与 `migrate_null_start_at` 同一形态）。返回**被改写的任务数**，
+    /// 不是边数 —— 运维读日志时要的是"有多少张卡受影响"。
+    ///
+    /// 不写 activity：一次迁移可能命中上百张卡，逐卡留痕只会把真正的事件淹掉。
+    /// 汇总条数进服务日志（`server.rs`），审计从这里看。
+    async fn migrate_dependency_kinds(&self) -> Result<usize> {
+        self.with_conn_mut(|conn| {
+            let tx = conn.transaction().map_err(db_err)?;
+            // 标记位：没有它，这条迁移每次启动都要把**全库** `props` 解析一遍
+            // （`depends_on` 没有投影列，只能读 JSON）。它是纯数据订正，一旦完成
+            // 就不会再有历史值出现 —— 写入侧只收 `blocks`，闸门也不读 `kind`
+            // （`dispatch_blocked`），所以即使有人回滚到旧二进制后再升回来，
+            // 漏掉一次重扫也只是数据不整齐，不会让依赖失效。
+            let done: Option<String> = tx
+                .query_row(
+                    "SELECT value FROM meta WHERE key = ?1",
+                    params![DEPENDENCY_KIND_MIGRATION_KEY],
+                    |row| row.get(0),
+                )
+                .optional()
+                .map_err(db_err)?;
+            if done.as_deref() == Some("done") {
+                return Ok(0);
+            }
+            let mut stmt = tx
+                .prepare("SELECT id, props FROM tasks")
+                .map_err(db_err)?;
+            let rows = stmt
+                .query_map([], |row| {
+                    Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
+                })
+                .map_err(db_err)?
+                .collect::<std::result::Result<Vec<_>, _>>()
+                .map_err(db_err)?;
+            drop(stmt);
+            let mut rewritten = 0usize;
+            for (id, json) in &rows {
+                let mut task: Task = serde_json::from_str(json)?;
+                let mut changed = false;
+                for dep in &mut task.depends_on {
+                    if dep.kind != DependencyKind::Blocks {
+                        dep.kind = DependencyKind::Blocks;
+                        changed = true;
+                    }
+                }
+                if !changed {
+                    continue;
+                }
+                tx.execute(
+                    "UPDATE tasks SET props = ?2 WHERE id = ?1",
+                    params![id, serde_json::to_string(&task)?],
+                )
+                .map_err(db_err)?;
+                rewritten += 1;
+            }
+            tx.execute(
+                "INSERT INTO meta (key, value) VALUES (?1, 'done')
+                 ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+                params![DEPENDENCY_KIND_MIGRATION_KEY],
+            )
+            .map_err(db_err)?;
+            tx.commit().map_err(db_err)?;
+            Ok(rewritten)
+        })
+    }
+
+    /// See [`PmStore::migrate_submission_only_review_status`] (ADR-125 D6).
+    ///
+    /// Marker-guarded for the same reason as the dependency-kind rewrite: the
+    /// check is a full `props` scan (`review_status` *is* projected, but the
+    /// authoritative record is the JSON), and it can only be needed once.
+    async fn migrate_submission_only_review_status(&self) -> Result<usize> {
+        self.with_conn_mut(|conn| {
+            let tx = conn.transaction().map_err(db_err)?;
+            let done: Option<String> = tx
+                .query_row(
+                    "SELECT value FROM meta WHERE key = ?1",
+                    params![SUBMISSION_ONLY_REVIEW_KEY],
+                    |row| row.get(0),
+                )
+                .optional()
+                .map_err(db_err)?;
+            if done.as_deref() == Some("done") {
+                return Ok(0);
+            }
+            let mut stmt = tx
+                .prepare("SELECT id, props FROM tasks WHERE status <> 'submitted'")
+                .map_err(db_err)?;
+            let rows = stmt
+                .query_map([], |row| {
+                    Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
+                })
+                .map_err(db_err)?
+                .collect::<std::result::Result<Vec<_>, _>>()
+                .map_err(db_err)?;
+            drop(stmt);
+            let mut fixed = 0usize;
+            for (id, json) in &rows {
+                let mut task: Task = serde_json::from_str(json)?;
+                if task.review_status != ReviewStatus::Pending {
+                    continue;
+                }
+                task.review_status = ReviewStatus::NotRequired;
+                tx.execute(
+                    "UPDATE tasks SET review_status = ?2, props = ?3 WHERE id = ?1",
+                    params![
+                        id,
+                        enum_text(&task.review_status)?,
+                        serde_json::to_string(&task)?
+                    ],
+                )
+                .map_err(db_err)?;
+                fixed += 1;
+            }
+            tx.execute(
+                "INSERT INTO meta (key, value) VALUES (?1, 'done')
+                 ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+                params![SUBMISSION_ONLY_REVIEW_KEY],
+            )
+            .map_err(db_err)?;
+            tx.commit().map_err(db_err)?;
+            Ok(fixed)
+        })
+    }
+
     async fn shutdown(&self) -> Result<()> {
         self.with_conn(|conn| {
             conn.execute_batch("PRAGMA wal_checkpoint(TRUNCATE);")
@@ -542,8 +1015,11 @@ impl PmMaintenance for SqlitePmStore {
                     .collect::<Result<Vec<_>>>()?
             };
             due.retain(|task| {
-                task.review_status != ReviewStatus::Pending
-                    && task.dispatch_attempts < crate::dispatch::MAX_DISPATCH_ATTEMPTS
+                // ADR-125 D5: `review_status` is no longer an execution gate.
+                // It means "submitted, awaiting acceptance", a state that never
+                // coexists with `status = pending`, so filtering on it here
+                // would only be a second place for the semantics to drift.
+                task.dispatch_attempts < crate::dispatch::MAX_DISPATCH_ATTEMPTS
                     && !dispatch_blocked(conn, task).unwrap_or(true)
             });
             due.sort_by_key(|t| {
@@ -685,6 +1161,53 @@ impl PmMaintenance for SqlitePmStore {
             return Err(PmError::PathTraversal(name.to_string()));
         }
         match std::fs::read(self.icon_dir(project_id).join(name)) {
+            Ok(bytes) => Ok(icon_content_type(name).map(|ct| (ct.to_string(), bytes))),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
+            Err(e) => Err(e.into()),
+        }
+    }
+
+    async fn list_workflow_icons(&self, workflow_id: &WorkflowId) -> Result<Vec<String>> {
+        let mut out = std::collections::BTreeSet::new();
+        let entries = match std::fs::read_dir(self.workflow_icon_dir(workflow_id)) {
+            Ok(e) => e,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
+            Err(e) => return Err(e.into()),
+        };
+        for entry in entries {
+            let entry = entry?;
+            let name = entry.file_name().to_string_lossy().into_owned();
+            if name.starts_with("icon-") && icon_content_type(&name).is_some() {
+                out.insert(name);
+            }
+        }
+        Ok(out.into_iter().collect())
+    }
+
+    async fn write_workflow_icon(
+        &self,
+        workflow_id: &WorkflowId,
+        name: &str,
+        bytes: &[u8],
+    ) -> Result<()> {
+        if name.contains('/') || name.contains('\\') || name.contains("..") {
+            return Err(PmError::PathTraversal(name.to_string()));
+        }
+        let dir = self.workflow_icon_dir(workflow_id);
+        std::fs::create_dir_all(&dir)?;
+        std::fs::write(dir.join(name), bytes)?;
+        Ok(())
+    }
+
+    async fn read_workflow_icon(
+        &self,
+        workflow_id: &WorkflowId,
+        name: &str,
+    ) -> Result<Option<(String, Vec<u8>)>> {
+        if name.contains('/') || name.contains('\\') || name.contains("..") {
+            return Err(PmError::PathTraversal(name.to_string()));
+        }
+        match std::fs::read(self.workflow_icon_dir(workflow_id).join(name)) {
             Ok(bytes) => Ok(icon_content_type(name).map(|ct| (ct.to_string(), bytes))),
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
             Err(e) => Err(e.into()),

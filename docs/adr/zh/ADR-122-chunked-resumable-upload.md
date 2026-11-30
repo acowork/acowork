@@ -75,6 +75,8 @@
 **v1.1 契约细则**（评审定案，MUST 级）：
 
 - **上限语义**：`MAX_UPLOAD_BYTES`（50 MiB）由 per-store 可配置单文件上限取代（默认 1 GiB，D6），执行点在 complete 按声明总长与实收字节双重校验；旧常量废弃，不得与新上限并存。
+  - **实施修订（2026-12-02）**：这条同时作废 ADR-076 §决策 9 的「图片 25 MB / 文档 100 MB」按 mime 分档——那对数字是「单请求要装下整份文件」时代的产物（100 MB 文档曾逼得上传路由把 body 上限抬到 101 MiB，越过 64 MiB 跳级 cap），分块后留着就是同一个文件两个上限、取决于走哪条路由。现收敛为 `chat::max_attachment_bytes()`（= `upload::max_file_bytes()`）一个数字。因此体积相关的三件事被拆开：**上传策略**（可配置单文件上限）、**传输**（单请求一跳，更大必须走 `/uploads`）、**渲染预算**（缩略图解码 ≤48 MiB 瞬时内存，覆盖 16 MP 以内源图；超了不生成预览，但文件照收）。
+  - **实施修订（2026-12-02，上限归属）**：那个「可配置」的旋钮落在 **Gateway 配置**（`gateway.toml` 的 `max_upload_bytes`，默认 = `upload::max_file_bytes()`），由 `GET/PUT /api/config` 读写，Desktop 的 General Settings「存储」区就是它的唯一编辑面。Gateway 是所有者，但不是执行者：它把值以 `ACOWORK_MAX_UPLOAD_BYTES` 注入自己拉起的 user 服务与本地 node 进程（Runtime 继承 node 的 env），执行点仍只有共享内核的 `upload::max_file_bytes()` 一处读取——因此不再存在「前端常量 / 后端常量 / 部署 env」三份镜像。**已知天花板**：注入发生在进程启动时，`PUT /api/config` 的改动对新起的上传进程生效（user 服务与 Runtime 需重启），远端（BYO）节点的 Runtime 由自己的 node 持有 env，不受本 Gateway 管辖。
 - **输入校验**：`uploadId` MUST 服务端生成（客户端不可自选，防路径穿越进 `.uploads/`）；`{offset}` MUST 为非负整数且为块大小（2 MiB）整数倍，否则 400。
 - **单写者与竞态**：一个 `uploadId` 同一时刻只接受一个写者——跨会话续传（D8）下第二个写者的 PUT MUST 409；complete 进行中到达的 PUT MUST 拒绝；complete 成功后重复调用 MUST 幂等返回同一元数据。
 - **校验失败恢复**：complete 总长/sha256 校验失败时块保留（D10），`uploadId` 回到可 PUT 状态——客户端 MAY re-PUT 任意 offset 后重新 complete，不强制全量重传；per-chunk digest（精确定位坏块）留作升级项，与乱序并发块同批。
@@ -93,8 +95,9 @@ composer / mention 上传 >2 MiB 改走 §3；<2 MiB 走现 multipart。群聊�
 
 ### 4.3 agent→agent intent 附件（补洞）
 - 发送方 Runtime 先经 §3 把字节落 `/transfers/uploads`（**user 服务**共享区，v1.1 钉死；Gateway 只反代），complete 返回 transfer id；transfer 记录 MUST 存 `creator_instance_id`。
-- `intent_send` / `IntentRequest` 增 `attachments: [{id, size, sha256, name}]`（引用，D11）。Gateway 校验 id 存在且**发送方 = 创建者**（`creator_instance_id` 匹配，v1.1），pin 到 intent 行（行即接收方授权，与设计 27 §4.2.1 同构），转发进接收方执行轮。
-- 接收方 Runtime 经 node-auth HTTP 流式 GET 拉字节（D13，复用 `download_chat_attachment` 形状的路由，按 transfer id + 接收方坐标鉴权），落自己 workspace 后按普通附件处理。
+- `intent_send` / `IntentRequest` 增 `attachments`（引用，D11）。**线上只读 `id`**：`{id, size, sha256, name}` 这类声明值一律由 Gateway 从 transfer 记录重新陈述后注入 `params`（§3「声明值不当事实」——发送方多写的键被忽略，不会被当成事实转给接收方）。Gateway 校验 id 存在且**发送方 = 创建者**（`creator_instance_id` 匹配，v1.1），pin 到 intent 行（行即接收方授权，与设计 27 §4.2.1 同构），转发进接收方执行轮。
+- 接收方 Runtime 经 node-auth HTTP 流式 GET 拉字节（D13，`GET /api/transfers/{id}/content?sender=<实例>`，与 `download_chat_attachment` 同形状：Gateway 校验调用方实例身份 → 注入可信身份头 → user 服务按 `granted_to` 授权），落自己 workspace 的 `intent-attachments/` 后按普通工作区引用（`AttachedItem::AttachedFile`）进入本轮。
+- **拉取的执行位置是契约的一部分**：入站分发（Runtime 的 MQTT 分发循环）**MUST NOT** 等待任何 transfer 下载——该循环逐条服务本 agent 的全部会话，一次下载会把无关轮次堵在后面（一个 1 GiB 附件或一个不响应的 transfer，等于让 agent 在整个超时窗口内停止响应）。分发侧只解析引用元数据（`IntentAttachmentMeta`），字节由**运行该轮次的会话任务**在构建轮次之前拉取落地。这与同一条 `SessionMessage::Intent` 上 `chat_attachment_ids` 的既有位置一致。
 - 旧 Gateway / 旧 Runtime 缺 `attachments` 键时降级为「本轮无附件」（与设计 27 对 `chat_attachments` 的降级同构），不整条消息失败。
 - **response 方向首版不带附件**（Q4 定案）：`kind = "response"` 的 intent 中 `attachments` 键 MUST 被忽略且不报错；将来放开是纯增量（字段已在信封上）。
 

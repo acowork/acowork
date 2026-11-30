@@ -79,7 +79,7 @@ Every LLM call carries tool schemas, whose `description` field is read by the mo
 | `memory_recall` | `memory_recall.rs` | Long-term memory search (keyword / time-only / both) |
 | `memory_store` | `memory_store.rs` | 5 `category` values + 6 autobiographical `aspect` values, usage guide |
 | `todo_write` | `todo_write.rs` | "Only one todo list per session — replace or merge" |
-| `mcp_install` / `mcp_uninstall` | `mcp_*.rs` | Install flow / local-only uninstall |
+| `self_evolve` | `self_evolve.rs` | 6 actions: `find` (query-driven, prompts nothing, no list-all mode) / `rename` / `install_mcp` / `uninstall_mcp` / `install_skill` / `uninstall_skill` (writes always request authorization) |
 | `intent_send` | `intent_send.rs` | Cross-Agent Intent routing + permission requirement |
 | `ask_user_question` | `ask_user_question.rs` | "Do NOT use for simple yes/no" |
 | `codebase` | `codebase.rs` | LSP 5-action overview |

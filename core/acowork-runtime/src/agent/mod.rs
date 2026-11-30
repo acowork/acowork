@@ -1,6 +1,7 @@
 //! Agent module
 
 pub mod agent_core;
+pub mod artifact_facts;
 pub mod attachment_to_document;
 pub mod attachment_to_image;
 pub mod bootstrap_autobio;
@@ -17,6 +18,7 @@ pub mod image_context;
 pub mod inbound;
 pub mod intent_accept;
 pub mod intent_turn;
+pub mod level_config;
 pub mod llm_availability;
 pub mod loop_;
 pub mod loop_fallback;
@@ -31,6 +33,7 @@ pub mod loop_persist;
 pub mod loop_session;
 pub mod loop_tools;
 pub mod retry;
+pub mod self_identity;
 pub use llm_availability::{LlmAvailability, LlmAvailabilityRegistry};
 pub mod session;
 pub mod session_config;

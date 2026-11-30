@@ -1,11 +1,18 @@
 /**
  * ProjectSidebar — 左侧项目列表（T2-2）。
  *
- * 对齐 UX 设计 §3.1 + AgentList 风格（搜索框 / 列表 / 底部 +按钮 三段式）：
+ * 行布局**复刻 bots list**（`AgentList`）：左侧 40px 项目图标，右侧两行
+ * （名称 / 描述），几何尺寸由 `components/common/SidebarEntityRow` +
+ * `lib/ui-styles.ts` 的 `sidebarRow*` 令牌唯一持有，三个列表胶囊因此读起来
+ * 是一套语言。项目图标是**圆角正方形**（`ProjectAvatar`，按边长等比圆角），
+ * 正圆只留给 bot / 用户头像 —— 这是两类实体的身份语法差别。
+ *
+ * 其余三段式与 AgentList 一致：
  * - 顶部搜索框（StyledInput + Search icon）
- * - 项目列表 + 选中高亮（与 AgentList 同款：accent/90 + text-white）
- * - 任务计数徽章（待审核数字色高亮）
- * - 底部独立 + 按钮（与 AgentList 同款：p-1.5 + hover:bg-[var(--color-accent)]/10）
+ * - 项目列表 + 选中高亮（solid `accent/90` + text-white，无行分隔线 ——
+ *   bots list 也没有）
+ * - 任务计数徽章（名称行右侧，待审核数字色高亮）
+ * - 底部独立 + 按钮（p-1.5 + hover:bg-[var(--color-accent)]/10）
  * - 新建项目（`ProjectCreateDialog`，图标/描述/成员/群主一步到位）/
  *   删除项目（ConfirmDialog 二次确认）
  */
@@ -18,12 +25,14 @@ import { ConfirmDialog } from "../../components/common/ConfirmDialog";
 import { OverlayScrollbar } from "../../components/common/OverlayScrollbar";
 import { StyledInput } from "../../components/common/StyledInput";
 import { ProjectAvatar } from "../../components/common/ProjectAvatar";
+import { SidebarEntityRow } from "../../components/common/SidebarEntityRow";
 import { showToast } from "../../components/common/ToastProvider";
 import { cn } from "../../lib/utils";
-import { listRowHover } from "../../lib/ui-styles";
+import { SIDEBAR_ROW_AVATAR_PX } from "../../lib/ui-styles";
 import { CAPSULE_PANE_CN } from "../../components/common/capsule";
 import { useTranslation } from "../../i18n/useTranslation";
 import { ProjectCreateDialog } from "./ProjectCreateDialog";
+import { PmSegmentTabs } from "./PmSegmentTabs";
 import type { PmProject } from "../../lib/pm-types";
 
 export function ProjectSidebar({ width }: { width?: number }) {
@@ -85,6 +94,8 @@ export function ProjectSidebar({ width }: { width?: number }) {
         </div>
       </div>
 
+      <PmSegmentTabs />
+
       {/* 项目列表 */}
       <OverlayScrollbar
         // `py-1` matches SectionPane's list container (and harness/settings,
@@ -96,70 +107,61 @@ export function ProjectSidebar({ width }: { width?: number }) {
         aria-label={t("pm.projectListAria")}
         className="px-1.5 py-1"
       >
-        {filteredProjects.map((p, index) => {
+        {filteredProjects.map((p) => {
           const active = selected?.id === p.id;
           const c = counts[p.id] ?? { total: 0, submitted: 0 };
-          const isLast = index === filteredProjects.length - 1;
           return (
-            <button
+            <SidebarEntityRow
               key={p.id}
-              type="button"
+              selected={active}
               onClick={() => selectProject(p.id)}
-              className={cn(
-                "relative flex w-full items-center gap-2 rounded-md px-3 py-2.5 text-left transition-colors duration-150",
-                active
-                  ? "bg-accent-strong/90 text-white"
-                  : cn("text-text-secondary ", listRowHover),
-                !isLast &&
-                  "row-divider-b",
-              )}
-              aria-current={active ? "page" : undefined}
-            >
-              {/* 项目图标（custom / builtin / 默认兜底）。active 时 ring 换白描边
-                  以在 accent 底上保持对比。 */}
-              <ProjectAvatar
-                project={p}
-                size={18}
-                className={active ? "ring-white/40" : undefined}
-              />
-              {/* `font-medium` 与 chat 侧边栏的 agent 名一致，见 SectionPane
-                  同一处的说明：`text-xs` 下 `semibold` 明显过重。 */}
-              <span
-                className={cn(
-                  "min-w-0 flex-1 truncate font-medium",
-                  active ? "text-white" : "",
-                )}
-              >
-                {p.title}
-              </span>
-              {/* 计数徽章：待审核数字色高亮（active 时用半透明白底以维持对比度） */}
-              {c.total > 0 && (
-                <span className="flex shrink-0 items-center gap-1">
-                  {c.submitted > 0 && (
+              ariaCurrent={active ? "page" : undefined}
+              testId={`pm-project-row-${p.id}`}
+              // 项目图标（custom / builtin / 默认兜底）。圆角正方形是项目/库的
+              // 身份语法（正圆留给 bot 与用户），尺寸与 bots list 行一致。
+              // active 时 ring 换白描边以在 accent 底上保持对比。
+              avatar={
+                <ProjectAvatar
+                  project={p}
+                  size={SIDEBAR_ROW_AVATAR_PX}
+                  className={active ? "ring-white/40" : undefined}
+                />
+              }
+              title={p.title}
+              // 第二行 = 项目描述，与 bot 行的「最近会话标题」同位同尺寸；
+              // 描述为空时行高由 `SIDEBAR_ROW_META_MIN_HEIGHT` 锁住。
+              meta={p.description}
+              // 计数徽章留在 name 行右侧（与 bot 行的在线圆点同位）：
+              // 待审核数字色高亮，active 时用半透明白底维持对比度。
+              trailing={
+                c.total > 0 ? (
+                  <span className="flex shrink-0 items-center gap-1">
+                    {c.submitted > 0 && (
+                      <span
+                        className={cn(
+                          "rounded-full px-1.5 font-medium text-[length:var(--ui-text-meta)]",
+                          active
+                            ? "bg-white/20 text-white"
+                            : "bg-warning-surface-hover text-warning-quiet",
+                        )}
+                      >
+                        {c.submitted}
+                      </span>
+                    )}
                     <span
                       className={cn(
-                        "rounded-full px-1.5 text-10 font-medium",
+                        "rounded-full px-1.5 text-[length:var(--ui-text-meta)]",
                         active
                           ? "bg-white/20 text-white"
-                          : "bg-warning-surface-hover text-warning-quiet",
+                          : "bg-surface text-text-tertiary group-hover:bg-surface-hover ",
                       )}
                     >
-                      {c.submitted}
+                      {c.total}
                     </span>
-                  )}
-                  <span
-                    className={cn(
-                      "rounded-full px-1.5 text-10",
-                      active
-                        ? "bg-white/20 text-white"
-                        : "bg-surface text-text-tertiary group-hover:bg-surface-hover ",
-                    )}
-                  >
-                    {c.total}
                   </span>
-                </span>
-              )}
-            </button>
+                ) : null
+              }
+            />
           );
         })}
 

@@ -3,6 +3,7 @@ import { getGatewayUrl } from "../lib/config";
 import type { HealthResponse, GatewayStatus, LocalGatewayState, GatewayOwnership, GatewayBootResult, AgentMigrationProgress, MigrationAgentEntry, MemoryServiceStatus, SystemStatusResponse } from "../lib/types";
 import { fetchMigrationProgress } from "../lib/gateway-api";
 import { log } from "../lib/logger";
+import { changedFields, patchEntry, sameRecordMap } from "../lib/identityPatch";
 import { useSettingsStore } from "./settingsStore";
 
 // ── Gateway liveness: single-authority model ─────────────────────────
@@ -440,8 +441,17 @@ export const useGatewayStore = create<GatewayStore>((set, get) => ({
     const prev = get().status;
     const outcome = await probeHealthOnce(true);
     switch (outcome.kind) {
-      case "ok":
-        set({ status: "connected", health: outcome.health, gatewayAlive: "alive" });
+      case "ok": {
+        // `checkHealth` runs on every connection edge, during the 3 s death
+        // watch, and on each manual retry — a probe that repeats the current
+        // verdict must not republish `health` (a fresh object per probe
+        // re-rendered every subscriber, including `health`-free ones).
+        const patch = changedFields(get(), {
+          status: "connected" as const,
+          health: outcome.health,
+          gatewayAlive: "alive" as const,
+        });
+        if (patch) set(patch);
         // This address just answered `/health` → it is a known-good address.
         // Recorded HERE, at the one place that learns the fact, instead of on
         // a `status` edge: `connectionStore.restart()` does not reset
@@ -456,6 +466,7 @@ export const useGatewayStore = create<GatewayStore>((set, get) => ({
           `[checkHealth] OK prev=${prev} → connected (${outcome.latencyMs.toFixed(1)}ms)`,
         );
         break;
+      }
       case "http_error":
       case "network_error": {
         const label =
@@ -608,7 +619,9 @@ export const useGatewayStore = create<GatewayStore>((set, get) => ({
         progress[agent.instance_id] = agent;
         if (!agent.done && !agent.error) anyInProgress = true;
       }
-      set({ migrationProgress: progress });
+      // A 15 s poll that reports the same progress as the last one is not a
+      // change: rebuilding the map re-rendered every migration surface.
+      if (!sameRecordMap(get().migrationProgress, progress)) set({ migrationProgress: progress });
       return anyInProgress;
     } catch {
       return false;
@@ -619,21 +632,16 @@ export const useGatewayStore = create<GatewayStore>((set, get) => ({
     set((state) => {
       const existing = state.migrationProgress[agentId];
       if (!existing) return state;
-      return {
-        migrationProgress: {
-          ...state.migrationProgress,
-          [agentId]: {
-            ...existing,
-            progress: {
-              rebuilt: reconstructed,
-              total_scanned: totalScanned,
-              errors: existing.progress?.errors ?? 0,
-              phase: "reembed",
-              label: existing.progress?.label ?? "",
-            },
-          },
+      const next = patchEntry(state.migrationProgress, agentId, {
+        progress: {
+          rebuilt: reconstructed,
+          total_scanned: totalScanned,
+          errors: existing.progress?.errors ?? 0,
+          phase: "reembed",
+          label: existing.progress?.label ?? "",
         },
-      };
+      });
+      return next === state.migrationProgress ? state : { migrationProgress: next };
     });
   },
 

@@ -298,4 +298,36 @@ describe("FileEditorPanel image preview", () => {
       "fileEditor.imageViewer.unavailable",
     );
   });
+
+  // The deliverables row links every image a turn produced, and the runtime
+  // always writes those to the AGENT HOME (`__agent_home__/artifacts/…`) even
+  // when the session works in a project workspace. Comparing the two used to
+  // read as "wrong workspace" and greyed the chat hand-off out.
+  function sessionIn(workspaceId: string) {
+    h.agentState.selectedAgentId = "a1";
+    h.chatState.getActiveSessionId.mockReturnValue("sess-1");
+    h.chatState.agentStates = { a1: { activeSessionId: "sess-1" } };
+    h.workspaceState.sessionWorkspaceMap = { "sess-1": workspaceId };
+  }
+
+  it("allows an agent-home deliverable inside a project-workspace session", () => {
+    sessionIn("ws1");
+    renderWith(
+      imageFile({
+        id: "a1:__agent_home__:artifacts/s1/shot.png",
+        workspaceId: "__agent_home__",
+        relPath: "artifacts/s1/shot.png",
+        fileName: "shot.png",
+      }),
+    );
+    expect(latestViewerProps().addToChatDisabledTitle).toBeNull();
+  });
+
+  it("still refuses a file from a different workspace", () => {
+    sessionIn("ws1");
+    renderWith(imageFile({ workspaceId: "ws2" }));
+    expect(latestViewerProps().addToChatDisabledTitle).toBe(
+      "fileEditor.imageViewer.unavailable",
+    );
+  });
 });

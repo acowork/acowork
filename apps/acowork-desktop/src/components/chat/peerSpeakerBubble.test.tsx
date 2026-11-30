@@ -116,8 +116,8 @@ describe("MessageBubble — a peer agent's turn", () => {
     // (`bg-chat-user`) is nowhere — that bubble is the initiator's.
     const bubble = container.querySelector<HTMLElement>(".bg-chat-bubble");
     expect(bubble).not.toBeNull();
-    expect(bubble!.className).toContain("rounded-bl-sm");
-    expect(bubble!.className).not.toContain("rounded-br-sm");
+    expect(bubble!.className).toContain("rounded-tl-none");
+    expect(bubble!.className).not.toContain("rounded-tr-none");
     expect(container.querySelector(".bg-chat-user")).toBeNull();
     expect(container.querySelector('[data-testid="agent-avatar"]')).not.toBeNull();
 
@@ -143,7 +143,7 @@ describe("MessageBubble — a peer agent's turn", () => {
     const { container } = renderRow(OTHER_PEER, OTHER_PEER);
     // The agent initiator's own turn: right side, `br` tail, its own skin.
     const bubble = container.querySelector<HTMLElement>(".bg-chat-bubble");
-    expect(bubble!.className).toContain("rounded-br-sm");
+    expect(bubble!.className).toContain("rounded-tr-none");
     expect(container.textContent).toContain("Nicholas");
   });
 });

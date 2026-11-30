@@ -164,6 +164,90 @@ describe("useTaskForm save path", () => {
     );
   });
 
+  // 回归：对话框曾经把每条依赖硬编码成 `kind: "relates"` 保存，于是任何一张
+  // 卡只要被这个 dialog 保存过一次，它的**全部** blocks 依赖就当场降级成不参与
+  // 任何闸门的 relates —— Q1 验收门那 8 条真依赖会一夜之间失效。这里同时钉住
+  // 两件事：blocks 边保存后仍是 blocks；历史遗留的 relates 边在保存时被修回 blocks。
+  it("saves dependencies as blocking — a dialog save must never downgrade them", async () => {
+    const initial = row({
+      depends_on: [
+        { task_id: "t-blocks", kind: "blocks" },
+        { task_id: "t-legacy", kind: "relates" },
+        // ADR-125: 一条显式收紧的边。第二次被这条 dialog 保存时它必须还是
+        // approved —— 保存路径把 `unblocks_on` 抹回缺省，等于把一个"等人验收"
+        // 的闸门悄悄打开，和当年 relates 那个坑是同一个形状。
+        { task_id: "t-strict", kind: "blocks", unblocks_on: "approved" },
+      ],
+    });
+    const { result } = renderHook(() => useTaskForm({ projectId: "p-1", initial }));
+
+    act(() => result.current.setTitle("改过的标题"));
+    await act(async () => {
+      await result.current.save();
+    });
+
+    expect(updateTask).toHaveBeenCalledWith(
+      "t-1",
+      expect.objectContaining({
+        depends_on: [
+          { task_id: "t-blocks", kind: "blocks", unblocks_on: "submitted" },
+          { task_id: "t-legacy", kind: "blocks", unblocks_on: "submitted" },
+          { task_id: "t-strict", kind: "blocks", unblocks_on: "approved" },
+        ],
+      }),
+    );
+  });
+
+  // ADR-125 D7：指向上游 checkpoint/bug 的边只能是 approved —— 服务端会 400。
+  // 表单在"建边"和"保存"两处都按同一条规则算，用户看到的是开关按不动，
+  // 而不是保存之后一句他无法解释的错误。
+  it("never lets an edge into a conclusion task be saved as submitted", async () => {
+    const initial = row({ depends_on: [] });
+    const { result } = renderHook(() =>
+      useTaskForm({
+        projectId: "p-1",
+        initial,
+        upstreamTypeFor: (id) => (id === "t-checkpoint" ? "checkpoint" : "task"),
+      }),
+    );
+
+    // 建边时就已经是收紧态：不需要用户先踩一次 400 才知道
+    act(() => result.current.toggleDependency("t-checkpoint"));
+    expect(result.current.values.dependsOn).toEqual([
+      { id: "t-checkpoint", gate: "approved" },
+    ]);
+    // 想放宽也放不开：方向被挡在表单里，边不会写坏
+    act(() => result.current.setDependencyGate("t-checkpoint", "submitted"));
+    expect(result.current.values.dependsOn[0].gate).toBe("approved");
+
+    await act(async () => {
+      await result.current.save();
+    });
+    expect(updateTask).toHaveBeenCalledWith(
+      "t-1",
+      expect.objectContaining({
+        depends_on: [
+          { task_id: "t-checkpoint", kind: "blocks", unblocks_on: "approved" },
+        ],
+      }),
+    );
+  });
+
+  it("leaves an ordinary edge on the default gate", () => {
+    const initial = row({ depends_on: [] });
+    const { result } = renderHook(() =>
+      useTaskForm({
+        projectId: "p-1",
+        initial,
+        upstreamTypeFor: () => "task",
+      }),
+    );
+    act(() => result.current.toggleDependency("t-plain"));
+    expect(result.current.values.dependsOn).toEqual([
+      { id: "t-plain", gate: "submitted" },
+    ]);
+  });
+
   it("joins the run that is already on the wire instead of creating a second row", async () => {
     // Two clicks inside one frame both pass the `disabled` check (that state
     // only lands on the next render), so the guard has to live in the save

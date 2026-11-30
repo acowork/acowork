@@ -20,29 +20,32 @@
  * A workspace deliverable is `(workspace_id, rel_path)` — the same coordinates
  * the workspace panel uses. Clicking one goes through the **same chat-side
  * rule every other clickable reference in chat uses**
- * (`pickOpenActionForPath`: a format with an in-app viewer — image, PDF,
- * Office, craft document — opens there, source and data files open in Monaco),
+ * (`pickOpenActionForPath`: a format with an in-app viewer — image, Markdown,
+ * HTML, PDF, Office, craft document — opens there, source and data files open
+ * in Monaco),
  * so it lands in the *existing* editor tab and there is no second viewer to
  * maintain. Binary formats in particular must not take the text path: the read
  * interface returns them base64-encoded, which is what used to render as a wall
  * of characters.
  *
- * An online document is addressable by `doc_id` through the Gateway doc proxy;
- * clicking it opens a read-only Markdown preview tab (`openDocPreview`), reusing
- * the same doc viewer the doc navigation uses.
+ * An online document is addressable by `doc_id`; clicking it goes through
+ * `fileEditorStore.openDocEntry` with the shared `DocEntryRef` shape, which
+ * picks the view by extension (Markdown body vs the byte viewer) — so a
+ * `.pptx` deliverable opens as a deck, not as a blank editor. The row never
+ * carries bytes for either kind.
  *
  * Bytes are re-fetched through the ordinary workspace file route by the same
  * hook the editor preview uses, and cached by the same LRU; nothing about a
  * deliverable travels over the message channel.
  */
-import { useCallback, useMemo } from "react";
+import { useCallback, useState } from "react";
 import { Loader2, PackageOpen } from "lucide-react";
+import { CopyButton } from "../common/CopyButton";
 import type { ChatMessage } from "../../lib/types";
 import {
   deliverableFileName,
   formatDeliverableSize,
   isImageDeliverable,
-  parseDeliverableFiles,
   type DeliverableFile,
 } from "../../lib/deliverableFiles";
 import {
@@ -59,38 +62,28 @@ import { SetiIcon } from "../common/SetiIcon";
 import { useTranslation } from "../../i18n/useTranslation";
 import { cn } from "../../lib/utils";
 
+/** Shared empties: a row with no payload must not allocate a new array on every
+ *  render (the transcript keeps rows `React.memo`-stable). */
+const EMPTY_FILES: DeliverableFile[] = [];
+const EMPTY_DOCS: DeliverableDoc[] = [];
+
 export interface ChatDeliverablesRowProps {
-  /** The row as loaded / derived (`metadata.type === "deliverables"`). */
+  /** The row as loaded / derived (`metadata.type === "deliverables"`), with its
+   *  payload already typed (`message.deliverables`). */
   message: ChatMessage;
   /** Agent whose node holds the workspace bytes. Without it workspace files are
    *  not fetchable; online documents still open through the Gateway doc proxy. */
   agentId?: string;
 }
 
-/** Parse the derived / legacy document cards off the row metadata. */
-function parseDocs(metadata: Record<string, unknown> | undefined): DeliverableDoc[] {
-  const raw = metadata?.docs;
-  if (!Array.isArray(raw)) return [];
-  const out: DeliverableDoc[] = [];
-  const seen = new Set<string>();
-  for (const entry of raw) {
-    if (!entry || typeof entry !== "object") continue;
-    const r = entry as Record<string, unknown>;
-    const docId = typeof r.docId === "string" ? r.docId : "";
-    const path = typeof r.path === "string" ? r.path : "";
-    if (!docId || !path || seen.has(docId)) continue;
-    seen.add(docId);
-    const name = typeof r.name === "string" && r.name ? r.name : path;
-    const version = typeof r.version === "number" && Number.isFinite(r.version) ? r.version : 0;
-    out.push({ docId, path, name, version });
-  }
-  return out;
-}
-
 export function ChatDeliverablesRow({ message, agentId }: ChatDeliverablesRowProps) {
   const { t } = useTranslation();
-  const files = useMemo(() => parseDeliverableFiles(message.metadata), [message.metadata]);
-  const docs = useMemo(() => parseDocs(message.metadata), [message.metadata]);
+  // One shape to read: the typed payload, filled at ingest for a persisted row
+  // and by the derivation for a synthesized one. A renderer that parsed the
+  // stored shape instead would silently drop every derived banner — the
+  // derivation writes typed values, the wire writes snake_case keys.
+  const files = message.deliverables?.files ?? EMPTY_FILES;
+  const docs = message.deliverables?.docs ?? EMPTY_DOCS;
 
   /** Open one workspace deliverable the way every other chat-side file
    *  reference opens: viewer for a previewable format, Monaco for the rest. */
@@ -107,12 +100,15 @@ export function ChatDeliverablesRow({ message, agentId }: ChatDeliverablesRowPro
     [agentId],
   );
 
-  /** Open an online document as a read-only Markdown preview tab. */
+  /** Open an online document through the one doc entry point. Which view it
+   *  gets (Markdown body vs byte viewer) is `openDocEntry`'s call — the card
+   *  does not know or care whether the deliverable is a `.md` or a `.pptx`. */
   const openDoc = useCallback((doc: DeliverableDoc) => {
-    useFileEditorStore.getState().openDocPreview({
+    useFileEditorStore.getState().openDocEntry({
       docId: doc.docId,
       path: doc.path,
-      title: doc.name,
+      name: doc.name,
+      ext: null,
     });
   }, []);
 
@@ -134,26 +130,79 @@ export function ChatDeliverablesRow({ message, agentId }: ChatDeliverablesRowPro
       </div>
       <div className="mt-1.5 flex flex-wrap items-center gap-2">
         {showFiles &&
-          files.map((file) =>
-            isImageDeliverable(file) ? (
-              <DeliverableThumbnail
-                key={`${file.workspaceId}:${file.relPath}`}
-                file={file}
-                agentId={agentId as string}
-                onOpen={openEntry}
-              />
-            ) : (
-              <DeliverableChip
-                key={`${file.workspaceId}:${file.relPath}`}
-                file={file}
-                onOpen={openEntry}
-              />
-            ),
-          )}
+          files.map((file) => (
+            <DeliverableLinkCopy
+              key={`${file.workspaceId}:${file.relPath}`}
+              text={file.relPath}
+            >
+              {isImageDeliverable(file) ? (
+                <DeliverableThumbnail
+                  file={file}
+                  agentId={agentId as string}
+                  onOpen={openEntry}
+                />
+              ) : (
+                <DeliverableChip file={file} onOpen={openEntry} />
+              )}
+            </DeliverableLinkCopy>
+          ))}
         {docs.map((doc) => (
-          <DeliverableDocCard key={doc.docId} doc={doc} onOpen={openDoc} />
+          <DeliverableLinkCopy key={doc.docId} text={doc.path}>
+            <DeliverableDocCard doc={doc} onOpen={openDoc} />
+          </DeliverableLinkCopy>
         ))}
       </div>
+    </div>
+  );
+}
+
+/**
+ * The hover-revealed copy affordance shared by all three card kinds.
+ *
+ * What lands on the clipboard is the reference the platform already passes
+ * around: a document's library path (the `ref` `doc_read` takes, and the value
+ * `pm_submit_task`'s `doc_refs` accepts) or a workspace-relative file path.
+ * That is what makes the copied text usable when pasted into another agent's
+ * conversation — a clickable viewer link would only work inside this app.
+ *
+ * Hidden until the pointer arrives, so it never takes a click meant for the
+ * card, and held open through the copy confirmation (`CopyButton`'s
+ * `onCopiedChange`): a checkmark that fades on mouse-out reports nothing.
+ *
+ * The reveal is an **opaque overlay**, not a reserved gutter: hovering a card
+ * washes it to `surface-hover`, and spending permanent padding on every chip
+ * for a control that only exists while the pointer is there wasted width for
+ * nothing. The slot therefore carries the opaque `bg-surface` itself — that is
+ * load-bearing. The button's only background is its own hover tint
+ * (`hover:bg-accent/10`, translucent, and a hover variant beats a
+ * same-specificity `bg-surface` whatever the class order), so passing
+ * `bg-surface` to `CopyButton` painted nothing and the chip's name and size
+ * showed straight through the icon. What it covers while open is the trailing
+ * size / version text, which is exactly what the tooltip repeats.
+ */
+function DeliverableLinkCopy({ text, children }: { text: string; children: React.ReactNode }) {
+  const { t } = useTranslation();
+  const [copied, setCopied] = useState(false);
+  return (
+    <div className="group/link relative inline-flex">
+      {children}
+      <span
+        className={cn(
+          "absolute bottom-0.5 right-0.5 rounded bg-surface transition-opacity",
+          copied
+            ? "opacity-100"
+            : "pointer-events-none opacity-0 group-hover/link:pointer-events-auto group-hover/link:opacity-100",
+          "focus-within:pointer-events-auto focus-within:opacity-100",
+        )}
+      >
+        <CopyButton
+          text={text}
+          iconOnly
+          ariaLabel={t("deliverables.copyLink")}
+          onCopiedChange={setCopied}
+          testId="deliverable-copy-link"
+        />
+      </span>
     </div>
   );
 }

@@ -31,6 +31,10 @@ interface GroupRightNavBarProps {
   onHoverStart?: (tab: GroupPanelTab) => void;
   /** Pointer left the rail. */
   onHoverEnd?: () => void;
+  /** Tasks in this project waiting for the human to review them
+   *  (`useTaskReviewBadge`) — the dot on the tasks tile, suppressed while the
+   *  task panel is the one on screen (then the buttons are already visible). */
+  reviewBadge?: number;
 }
 
 export function GroupRightNavBar({
@@ -39,6 +43,7 @@ export function GroupRightNavBar({
   drawerTab = null,
   onHoverStart,
   onHoverEnd,
+  reviewBadge = 0,
 }: GroupRightNavBarProps) {
   const { t } = useTranslation();
   const tasksOpen = activeTab === "tasks" || drawerTab === "tasks";
@@ -54,6 +59,8 @@ export function GroupRightNavBar({
     >
       <NavButton
         active={tasksOpen}
+        badge={!tasksOpen && reviewBadge > 0 ? reviewBadge : undefined}
+        badgeLabel={t("navBar.pendingReview")}
         onClick={() => onSelect("tasks")}
         // The drawer covers the bubble's usual spot (same rule as the gear).
         tooltip={drawerTab === "tasks" ? "" : t("groupTasks.title")}

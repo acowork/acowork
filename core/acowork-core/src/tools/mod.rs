@@ -84,8 +84,12 @@ pub const BUILTIN_TOOLS: &[BuiltinToolInfo] = &[
     BuiltinToolInfo { name: "chat_history_read", description: "Read the bound Chat session's history (user-agent / agent-agent / group chat)", group: Some("Communication"), default_enabled: true },
     BuiltinToolInfo { name: "ask_user_question", description: "Ask the user a structured multi-option question",        group: Some("Communication"), default_enabled: true  },
     BuiltinToolInfo { name: "todo_write",      description: "Maintain a structured todo list for the task at hand",      group: Some("Workflow"),      default_enabled: true  },
-    BuiltinToolInfo { name: "mcp_install",     description: "Install an MCP server into the agent's MCP config",        group: Some("MCP"),           default_enabled: false },
-    BuiltinToolInfo { name: "mcp_uninstall",   description: "Remove an MCP server from the agent's MCP config",          group: Some("MCP"),           default_enabled: false },
+    // ADR-124 §9 S4: one tool for the agent's own instance state (name, MCP
+    // servers, self-authored skills), dispatched by an `action` enum. It
+    // replaces `mcp_install` + `mcp_uninstall`; the two are gone, not hidden —
+    // no shipped package declares them (fact 20), so no migration is owed.
+    // `default_enabled: false`: changing your own identity/config is opt-in.
+    BuiltinToolInfo { name: "self_evolve",     description: "Change the agent's own name, MCP servers and skills",      group: Some("Self"),          default_enabled: false },
     BuiltinToolInfo { name: "rag_query",       description: "Query a RAG knowledge base (requires a RAG manifest entry)",group: Some("Advanced"),      default_enabled: false },
     BuiltinToolInfo { name: "load_skill",      description: "Load the full instructions of a named skill on demand",     group: Some("Advanced"),      default_enabled: true  },
     // Shell tools are registered per host (`platform::detected_shells`), so the

@@ -9,7 +9,10 @@ import {
   ancestorIds,
   buildTaskTree,
   dependentClosureIds,
+  dependencySatisfied,
   expandedForSelection,
+  forcedApprovedGate,
+  rejectionBlastRadius,
   subtreeIds,
 } from "./taskTree";
 import type { PmTaskResponse } from "./pm-types";
@@ -148,11 +151,82 @@ describe("ancestors / expansion", () => {
     expect(ancestorIds(tree, "p").length).toBeLessThanOrEqual(2);
   });
 
+  // ADR-125：同一张上游卡，两种闸门下答案不同 —— 这就是为什么放行时机必须
+  // 按边存、不能在卡片上放一个开关。
+  it("releases a submitted upstream only under the default gate", () => {
+    expect(dependencySatisfied("submitted")).toBe(true);
+    expect(dependencySatisfied("submitted", "submitted")).toBe(true);
+    expect(dependencySatisfied("submitted", "approved")).toBe(false);
+    // done / cancelled 对任何闸门都放行
+    expect(dependencySatisfied("done", "approved")).toBe(true);
+    expect(dependencySatisfied("cancelled", "submitted")).toBe(true);
+    expect(dependencySatisfied("in_progress")).toBe(false);
+    expect(dependencySatisfied(undefined)).toBe(false);
+  });
+
+  // 驳回前必须能看见"会连带撤掉谁"。算错方向（多算 / 少算）都会让人在错误的
+  // 预期下点下那个按钮。
+  it("counts exactly the downstream work a rejection would withdraw", () => {
+    const base = (id: string, over: Partial<PmTaskResponse>) =>
+      task({ id, ...over });
+    const tasks = [
+      base("up", { status: "submitted" }),
+      // 基于 up 的提交在做 / 已交 / 已完成 → 都算
+      base("running", {
+        status: "in_progress",
+        depends_on: [{ task_id: "up", kind: "blocks" }],
+      }),
+      base("handed-in", {
+        status: "submitted",
+        depends_on: [{ task_id: "up", kind: "blocks" }],
+      }),
+      base("finished", {
+        status: "done",
+        depends_on: [{ task_id: "up", kind: "blocks" }],
+      }),
+      // 还没开工 → 不算（闸门本来就拦着它）
+      base("not-started", {
+        status: "pending",
+        depends_on: [{ task_id: "up", kind: "blocks" }],
+      }),
+      // 显式等验收 → 不算（它没吃过这份提交）
+      base("strict", {
+        status: "in_progress",
+        depends_on: [{ task_id: "up", kind: "blocks", unblocks_on: "approved" }],
+      }),
+      // 传递：基于 handed-in 的那一份
+      base("grandchild", {
+        status: "in_progress",
+        depends_on: [{ task_id: "handed-in", kind: "blocks" }],
+      }),
+      base("unrelated", { status: "in_progress" }),
+    ];
+    expect(rejectionBlastRadius(tasks, "up").sort()).toEqual([
+      "finished",
+      "grandchild",
+      "handed-in",
+      "running",
+    ]);
+  });
+
   it("opens the branches that hold the selection, and only those", () => {
     const tree = buildTaskTree(fixture());
     expect([...expandedForSelection(tree, ["c"])].sort()).toEqual(["a", "b"]);
     expect(expandedForSelection(tree, []).size).toBe(0);
     // 已选项自己不需要展开（展开的是它的祖先）
     expect(expandedForSelection(tree, ["a"]).has("a")).toBe(false);
+  });
+});
+
+describe("forcedApprovedGate — conclusion upstreams cannot unblock on submit (D7)", () => {
+  it("forces checkpoint and bug edges to wait for acceptance", () => {
+    expect(forcedApprovedGate("checkpoint")).toBe(true);
+    expect(forcedApprovedGate("bug")).toBe(true);
+  });
+
+  it("leaves ordinary work on the default gate", () => {
+    for (const type of ["task", "feature", "chore", undefined] as const) {
+      expect(forcedApprovedGate(type)).toBe(false);
+    }
   });
 });

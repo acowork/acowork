@@ -1,7 +1,8 @@
 import React, { useState, useRef, useEffect, useCallback, useMemo } from "react";
 import { ChevronRight, ChevronDown, Search, Wrench, Terminal, Check, X, Square } from "lucide-react";
-import type { ChatMessage, ToolApprovalNeededEvent } from "../../lib/types";
+import type { ChatMessage, ExploreStubMeta, ToolApprovalNeededEvent } from "../../lib/types";
 import { ThinkBlock } from "./ThinkBlock";
+import { countExploreSteps } from "./messageParts";
 import { useTranslation } from "../../i18n/useTranslation";
 import { cardButtonAccent, cardButtonNeutral } from "../../lib/ui-styles";
 import { OverlayScrollbar } from "../common/OverlayScrollbar";
@@ -41,6 +42,26 @@ interface ExploreBlockProps {
    * ThinkBlock is the only way to show the streaming preview.
    */
   isLive?: boolean;
+  /**
+   * t-01412679: set when this block was folded from an explore-STUB row —
+   * the collapsed header renders from this metadata (`rawCount`, `tools`)
+   * and the run's raw rows are fetched lazily on first expand.
+   */
+  stub?: ExploreStubMeta;
+  /** The fetched raw rows (from the store's `exploreDetails` cache, keyed by
+   *  the stub id). When present, a stub block renders them exactly like a raw
+   *  run; while absent the block is LAZY and renders its metadata header. The
+   *  cache is the single source of the lazy state — `MessageBlock.lazy` is the
+   *  folder's "this block has no rows" flag, not a second copy of it. */
+  details?: ChatMessage[];
+  /** Request the detail rows for this stub (idempotent, in-flight deduped).
+   *  Called on first expand and on locate-inside auto-expand. */
+  onFetchDetail?: () => void;
+  /** A locate hit landed inside this lazy block — open it once. */
+  autoExpand?: boolean;
+  /** The last detail fetch failed; the block offers a retry instead of
+   *  pretending the rows are still on their way. */
+  detailError?: boolean;
 }
 
 const SHELL_TOOLS = ["bash", "powershell", "shell"];
@@ -114,14 +135,13 @@ function formatDuration(ms: number): string {
  *  - intent_send        : target → action
  *  - ask_user_question  : <question, truncated>
  *  - todo_write         : N items (M done)
- *  - mcp_install        : name (transport)
- *  - mcp_uninstall      : name
+ *  - self_evolve        : action + that action's own target (ADR-124)
  *  - codebase           : action [language] [file:Lline]
  *  - other (MCP/external): no special handling — falls through to first field
  *    (exception: the hosted memory MCP, ADR-101 — its two tools keep their
  *    cards via the explicit `mcp_memory__*` cases below)
  */
-function summarizeToolCall(
+export function summarizeToolCall(
   toolName: string,
   params: Record<string, unknown>,
   result?: ChatMessage,
@@ -235,13 +255,42 @@ function summarizeToolCall(
       }
       return "";
     }
-    case "mcp_install": {
-      const name = asString(params.name);
-      const transport = asString(params.transport) || "stdio";
-      return `${name} (${transport})`;
+    case "self_evolve": {
+      // ADR-124: one tool, six actions — the row names the action and the one
+      // fact that identifies it (a name, a query, or a spec's name), never the
+      // raw arguments. Writes and `find` alike; the label above already says
+      // whether the call is still running.
+      const action = asString(params.action);
+      const name = clipSummary(asString(params.name));
+      const specName = clipSummary(
+        asString((params.spec as { name?: unknown } | undefined)?.name),
+      );
+      switch (action) {
+        case "rename":
+          return name ? `Rename → ${name}` : "Rename";
+        case "find": {
+          const query = clipSummary(asString(params.query));
+          const kind = asString(params.kind);
+          const scope = kind === "mcp" ? " MCP" : kind === "skill" ? " skill" : "";
+          return query ? `Find${scope}: ${query}` : "Find";
+        }
+        case "install_mcp": {
+          const target = name || specName;
+          return target ? `Install MCP ${target}` : "Install MCP";
+        }
+        case "uninstall_mcp":
+          return name ? `Uninstall MCP ${name}` : "Uninstall MCP";
+        case "install_skill": {
+          const target = name || clipSummary(asString(params.path));
+          return target ? `Install skill ${target}` : "Install skill";
+        }
+        case "uninstall_skill":
+          return name ? `Uninstall skill ${name}` : "Uninstall skill";
+        default:
+          // An action this build does not know — show it rather than nothing.
+          return action;
+      }
     }
-    case "mcp_uninstall":
-      return asString(params.name);
     case "codebase": {
       const action = asString(params.action) || "?";
       const file = asString(params.file);
@@ -304,7 +353,7 @@ function approvalMatchesSession(
  * - Open (manual): the reader may open it at any time; the fold stays open
  *   until they close it (or an authorization opens it and later closes it).
  */
-export const ExploreBlock = React.memo(function ExploreBlock({ items, isStreaming, pendingApproval, currentSessionId, onApprove, hasFollowUpReply, onCancelTool, toolProgress, isThinking, thinkingContent, thinkingStartTime, isLive }: ExploreBlockProps) {
+export const ExploreBlock = React.memo(function ExploreBlock({ items, isStreaming, pendingApproval, currentSessionId, onApprove, hasFollowUpReply, onCancelTool, toolProgress, isThinking, thinkingContent, thinkingStartTime, isLive, stub, details, onFetchDetail, autoExpand, detailError }: ExploreBlockProps) {
   const { t } = useTranslation();
   // Folded by default. `hasFollowUpReply` no longer decides the resting
   // shape — the reader opens the block when they want the detail.
@@ -318,13 +367,53 @@ export const ExploreBlock = React.memo(function ExploreBlock({ items, isStreamin
     }
   }, [expanded, items, thinkingContent]);
 
+  // t-01412679: a stub block whose detail rows have arrived renders them
+  // exactly like a raw run; one whose details are still missing (or never
+  // fetched) renders its metadata header only — plus whatever RAW rows of the
+  // same run the window did deliver (the trailing run of a page that touches
+  // the log end is never collapsed, so a block can hold both).
+  const isLazyStub = !!stub && !details;
+  // The union, deduped by row id: `details` covers the stub's span, `items`
+  // holds whatever RAW rows of the same run the window delivered (a fused
+  // block carries the run's live head or tail next to the stub). Those raw
+  // rows can already sit inside the fetched span, so concatenating blindly
+  // would paint them twice; `details` wins and the leftovers keep their
+  // coordinate order after it.
+  // A block is one record in one of two shapes — its raw rows, or a stub whose
+  // rows arrive here on expand — never both (the Runtime pages by record, so a
+  // stub never coexists with the rows it covers). Hence a plain choice, and no
+  // merge to get wrong.
+  const effectiveItems = details ?? items;
+
+  // Locate hit inside a collapsed block = the reader asked for that row:
+  // open and fetch without waiting for a click.
+  useEffect(() => {
+    if (autoExpand && stub && !details) {
+      setExpanded(true);
+      onFetchDetail?.();
+    }
+    // One-shot: `autoExpand` is set by the locate effect and the fetch is
+    // idempotent, so re-runs are harmless; deliberately not re-firing on
+    // every metadata re-render.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [autoExpand, stub?.start]);
+
   // Memoized: the pending-authorization set below reads it, and a fresh
   // array identity every render would make that set recompute (and the
   // fold effect re-fire) on renders that changed nothing about the block.
-  const pairedItems = useMemo(() => buildPairedItems(items), [items]);
-  const stepCount = pairedItems.length;
-  const visualCanvasPath = useMemo(() => findVisualCanvasRelPath(items), [items]);
-  const visualCanvasShotSeqValue = useMemo(() => visualCanvasShotSeq(items), [items]);
+  const pairedItems = useMemo(() => buildPairedItems(effectiveItems), [effectiveItems]);
+  // A collapsed stub has no rows to count — the header reads the run's
+  // raw size straight off the stub metadata instead.
+  // One number for this block, whatever its shape. A stub-described span
+  // contributes `stub.steps` — the Runtime's rendering-accounting of the rows
+  // it covers (one per thought, one per tool invocation) — plus the rows the
+  // window delivered raw. Reading `rawCount` here (the coordinate width) made
+  // a tool-heavy run show ~2x and drop by half on expand; reading
+  // `pairedItems.length` instead made the number change the moment the fetched
+  // rows landed. This sum is identical collapsed, expanded, and fused.
+  const stepCount = (stub?.steps ?? 0) + countExploreSteps(items);
+  const visualCanvasPath = useMemo(() => findVisualCanvasRelPath(effectiveItems), [effectiveItems]);
+  const visualCanvasShotSeqValue = useMemo(() => visualCanvasShotSeq(effectiveItems), [effectiveItems]);
 
   // Count tool_calls that have NOT yet been paired with a tool_result.
   // Derived once here so the collapsed-header "M running" badge can read
@@ -373,6 +462,12 @@ export const ExploreBlock = React.memo(function ExploreBlock({ items, isStreamin
   // folded, and the pending decision was invisible.
   const pendingApprovalKeys = useMemo(() => {
     if (!pendingApproval) return [] as string[];
+    // t-01412679 §9.5: a lazy stub has NO rows to pair approvals against —
+    // the set stays structurally empty, so the pending-driven force-expand
+    // below can never half-open an empty block. Today a pending can only
+    // live on the live tail (raw rows, never stubbed) and `pendingApproval`
+    // is cleared on session load; this guard is the invariant, not a patch.
+    if (isLazyStub && items.length === 0) return [] as string[];
     const keys: string[] = [];
     for (const paired of pairedItems) {
       if (paired.kind !== "tool" || paired.result) continue;
@@ -383,7 +478,7 @@ export const ExploreBlock = React.memo(function ExploreBlock({ items, isStreamin
       if (ev && approvalMatchesSession(ev, currentSessionId)) keys.push(id);
     }
     return keys;
-  }, [pendingApproval, currentSessionId, pairedItems]);
+  }, [pendingApproval, currentSessionId, pairedItems, isLazyStub]);
 
   const hasPendingApproval = pendingApprovalKeys.length > 0;
 
@@ -453,6 +548,9 @@ export const ExploreBlock = React.memo(function ExploreBlock({ items, isStreamin
         onClick={() => {
           const next = !expanded;
           setExpanded(next);
+          // t-01412679: opening a lazy stub is the one moment its raw rows
+          // are worth a request. Idempotent + in-flight deduped store-side.
+          if (next && isLazyStub) onFetchDetail?.();
           // A manual toggle takes the block back from the authorization:
           // if the reader closes it by hand, the pending decision must not
           // re-open it behind their back — and if they open it by hand,
@@ -484,6 +582,19 @@ export const ExploreBlock = React.memo(function ExploreBlock({ items, isStreamin
           )}
           )
         </span>
+        {/* t-01412679: a collapsed stub shows the run's tool names straight
+            off its metadata — the chip line a raw run draws from its rows,
+            without the rows. First 3 unique names, "+N" for the rest. */}
+        {!expanded && isLazyStub && stub && stub.tools.length > 0 && (() => {
+          const uniq = Array.from(new Set(stub.tools));
+          const shown = uniq.slice(0, 3);
+          const rest = uniq.length - shown.length;
+          return (
+            <span className="text-text-tertiary opacity-80">
+              {" · "}{shown.join(", ")}{rest > 0 ? ` +${rest}` : ""}{stub.toolsTruncated ? "…" : ""}
+            </span>
+          );
+        })()}
         {expanded ? (
           <ChevronDown className="ml-auto h-3.5 w-3.5 shrink-0 text-text-tertiary" />
         ) : (
@@ -513,6 +624,29 @@ export const ExploreBlock = React.memo(function ExploreBlock({ items, isStreamin
           }}
         >
           <div className="flex flex-col gap-0.5">
+            {/* t-01412679: expanded but the detail fetch is still in flight —
+                the header already told the reader what this run is, so a
+                quiet line beats a spinner while the rows arrive. */}
+            {isLazyStub && (
+              <div
+                className="text-text-tertiary"
+                style={{ fontSize: EXPLORE_FONT_SIZE }}
+              >
+                {detailError ? (
+                  <span className="inline-flex items-center gap-2">
+                    {t("exploreBlock.detailLoadError")}
+                    <button
+                      onClick={onFetchDetail}
+                      className={cardButtonNeutral}
+                    >
+                      {t("exploreBlock.retryDetail")}
+                    </button>
+                  </span>
+                ) : (
+                  t("exploreBlock.loadingDetail")
+                )}
+              </div>
+            )}
             {pairedItems.map((paired, idx) => (
               <PairedExploreItem key={idx} item={paired} isStreaming={isStreaming} pendingApproval={pendingApproval} currentSessionId={currentSessionId} onApprove={handleApprove} onCancelTool={onCancelTool} toolProgress={toolProgress} />
             ))}
@@ -553,7 +687,15 @@ export const ExploreBlock = React.memo(function ExploreBlock({ items, isStreamin
     && prev.isThinking === next.isThinking
     && prev.thinkingContent === next.thinkingContent
     && prev.thinkingStartTime === next.thinkingStartTime
-    && prev.isLive === next.isLive;
+    && prev.isLive === next.isLive
+    // t-01412679: stub identity — the block must re-render when its detail
+    // rows land (the whole point of the lazy path) and when the locate hint
+    // arrives. `onFetchDetail` is excluded like `onApprove`: inline callback,
+    // its identity changing means nothing about this block's data.
+    && prev.stub === next.stub
+    && prev.details === next.details
+    && prev.detailError === next.detailError
+    && prev.autoExpand === next.autoExpand;
 });
 
 /** Pair tool_call with its corresponding tool_result.

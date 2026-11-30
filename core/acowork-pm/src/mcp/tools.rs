@@ -39,7 +39,7 @@ use crate::store::contract::PmStore;
 use crate::types::{
     CreateProject, CreateTask, Dependency, MemberKind, Priority, ProjectId, ProjectStatus,
     ReparentTask, ReviewStatus, Task, TaskFilter, TaskId, TaskResponse, TaskSort, TaskStatus,
-    TaskType, UpdateProject, UpdateTask, deserialize_clearable,
+    TaskType, UpdateProject, UpdateTask, WorkflowId, deserialize_clearable,
 };
 
 /// 工具分发入口（由 `POST /mcp` 的 `tools/call` 调用）。
@@ -53,6 +53,8 @@ pub async fn dispatch(
         // ── 只读（匿名允许，设计 §9.3）──────────────────────────────
         "pm_list_projects" => pm_list_projects(state, args).await,
         "pm_get_project" => pm_get_project(state, args).await,
+        "pm_list_workflows" => pm_list_workflows(state, args).await,
+        "pm_get_workflow" => pm_get_workflow(state, args).await,
         "pm_list_tasks" => pm_list_tasks(state, actor, args).await,
         "pm_get_task" => pm_get_task(state, args).await,
 
@@ -355,6 +357,9 @@ struct ListTasksArgs {
     /// [`acowork_core::mcp_page::MAX_PAGE`] in every mode.
     #[serde(default)]
     project_id: Option<ProjectId>,
+    /// Scope to tasks materialised from one workflow (design 36 §6).
+    #[serde(default)]
+    workflow_id: Option<WorkflowId>,
     #[serde(default)]
     status: Option<TaskStatus>,
     /// Agent instance id, the `"human"` literal, or the `"me"` sentinel.
@@ -392,6 +397,7 @@ struct ListTasksArgs {
 impl ListTasksArgs {
     const FIELDS: &'static [&'static str] = &[
         "project_id",
+        "workflow_id",
         "status",
         "assignee",
         "only_blocked",
@@ -405,6 +411,35 @@ impl ListTasksArgs {
         "limit",
         "offset",
     ];
+}
+
+/// `pm_list_workflows` arguments.
+#[derive(Deserialize, Default)]
+#[serde(deny_unknown_fields)]
+struct ListWorkflowsArgs {
+    #[serde(default)]
+    include_archived: bool,
+    #[serde(default)]
+    limit: Option<usize>,
+    #[serde(default)]
+    offset: usize,
+}
+
+#[cfg(test)]
+impl ListWorkflowsArgs {
+    const FIELDS: &'static [&'static str] = &["include_archived", "limit", "offset"];
+}
+
+/// `pm_get_workflow` arguments.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct GetWorkflowArgs {
+    workflow_id: WorkflowId,
+}
+
+#[cfg(test)]
+impl GetWorkflowArgs {
+    const FIELDS: &'static [&'static str] = &["workflow_id"];
 }
 
 /// `pm_add_project_member` arguments.
@@ -570,6 +605,8 @@ impl SubmitTaskArgs {
 pub(crate) const MANIFEST_FIELDS: &[(&str, &[&str])] = &[
     ("pm_list_projects", ListProjectsArgs::FIELDS),
     ("pm_get_project", GetProjectArgs::FIELDS),
+    ("pm_list_workflows", ListWorkflowsArgs::FIELDS),
+    ("pm_get_workflow", GetWorkflowArgs::FIELDS),
     ("pm_create_project", CreateProjectArgs::FIELDS),
     ("pm_update_project", UpdateProjectArgs::FIELDS),
     ("pm_add_project_member", AddProjectMemberArgs::FIELDS),
@@ -881,6 +918,25 @@ fn project_to_value(
     })
 }
 
+fn workflow_to_value(
+    w: crate::types::Workflow,
+    created_by_meta: Option<&AgentInfo>,
+) -> Value {
+    json!({
+        "id": w.id,
+        "title": w.title,
+        "description": w.description,
+        "status": w.status,
+        "created_by": w.created_by,
+        "created_by_name": agent_name_value(created_by_meta),
+        "owner_id": w.owner_id,
+        "created_at": w.created_at,
+        "updated_at": w.updated_at,
+        "schedule": w.schedule,
+        "doc_path": w.doc_path,
+    })
+}
+
 // ── 只读工具 ──────────────────────────────────────────────────────────────
 
 /// `pm_list_projects` — 项目列表（摘要 + 任务数）。
@@ -978,6 +1034,101 @@ async fn pm_get_project(state: &McpState, args: Value) -> Result<Value> {
     Ok(v)
 }
 
+/// `pm_list_workflows` — workflow list (design 36 §6, mirrors GET /workflows).
+async fn pm_list_workflows(state: &McpState, args: Value) -> Result<Value> {
+    use crate::types::WorkflowStatus;
+
+    let a: ListWorkflowsArgs = parse_args("pm_list_workflows", args)?;
+    let workflows = state.store.list_workflows().await?;
+    let visible: Vec<_> = workflows
+        .into_iter()
+        .filter(|w| a.include_archived || w.status != WorkflowStatus::Archived)
+        .collect();
+    let total = visible.len();
+    let limit = page_limit(a.limit);
+    let page: Vec<_> = visible.into_iter().skip(a.offset).take(limit).collect();
+    let created_by_ids: Vec<String> = page
+        .iter()
+        .filter(|w| w.created_by != HUMAN_CREATOR)
+        .map(|w| w.created_by.clone())
+        .collect();
+    let meta = batch_lookup_agent_meta(state.agent_dir.as_ref(), created_by_ids).await;
+    let out: Vec<Value> = page
+        .into_iter()
+        .map(|w| {
+            let cb_meta = meta.get(&w.created_by);
+            workflow_to_value(w, cb_meta)
+        })
+        .collect();
+    Ok(paginate(
+        json!({}),
+        "workflows",
+        out,
+        Some(total),
+        a.offset,
+        limit,
+    ))
+}
+
+/// `pm_get_workflow` — workflow detail with members + current run summary.
+async fn pm_get_workflow(state: &McpState, args: Value) -> Result<Value> {
+    let a: GetWorkflowArgs = parse_args("pm_get_workflow", args)?;
+    let w = state
+        .store
+        .get_workflow(&a.workflow_id)
+        .await?
+        .ok_or_else(|| PmError::WorkflowNotFound(a.workflow_id.to_string()))?;
+
+    let mut ids: Vec<String> = Vec::with_capacity(1 + w.members.len());
+    ids.push(w.created_by.clone());
+    ids.extend(
+        w.members
+            .iter()
+            .filter(|m| m.kind == MemberKind::Agent)
+            .map(|m| m.instance_id.clone()),
+    );
+    let meta = batch_lookup_agent_meta(state.agent_dir.as_ref(), ids).await;
+    let cb_meta = meta.get(&w.created_by);
+
+    let mut v = workflow_to_value(w.clone(), cb_meta);
+    let mut members = Vec::with_capacity(w.members.len());
+    for m in &w.members {
+        let info = (m.kind == MemberKind::Agent)
+            .then(|| meta.get(&m.instance_id))
+            .flatten();
+        members.push(json!({
+            "instance_id": m.instance_id,
+            "kind": m.kind,
+            "agent_id": info.map(|i| &i.agent_id),
+            "name": info.map(|i| &i.name),
+            "package_name": info.map(|i| &i.package_name),
+            "role": info.and_then(|i| i.role.as_ref()),
+            "added_at": m.added_at,
+        }));
+    }
+    v["members"] = Value::Array(members);
+
+    // Current run summary: prefer a running run, else the newest envelope.
+    let runs = state.store.list_workflow_runs(&w.id).await.unwrap_or_default();
+    let current = runs
+        .iter()
+        .find(|r| r.status == crate::types::WorkflowRunStatus::Running)
+        .or_else(|| runs.first());
+    v["current_run"] = match current {
+        Some(r) => json!({
+            "id": r.id,
+            "status": r.status,
+            "scheduled_for": r.scheduled_for,
+            "started_at": r.started_at,
+            "finished_at": r.finished_at,
+            "skip_reason": r.skip_reason,
+            "task_count": r.node_task_map.len(),
+        }),
+        None => Value::Null,
+    };
+    Ok(v)
+}
+
 /// `pm_list_tasks` — 项目内任务列表（支持过滤 + limit）。
 async fn pm_list_tasks(state: &McpState, actor: Option<&str>, args: Value) -> Result<Value> {
     let a: ListTasksArgs = parse_args("pm_list_tasks", args)?;
@@ -986,26 +1137,30 @@ async fn pm_list_tasks(state: &McpState, actor: Option<&str>, args: Value) -> Re
     // to know its own instance id (which it cannot read from anywhere else).
     let assignee = resolve_assignee_me(a.assignee.as_deref(), actor, "pm_list_tasks")?;
 
-    let narrowed = a.status.is_some()
-        || assignee.is_some()
-        || a.review_status.is_some()
-        || a.task_type.is_some()
-        || a.query.is_some()
-        || a.parent_task_id.is_some()
-        || a.only_roots
-        || a.only_blocked
-        // G6: the delta filter narrows on its own — "everything updated
-        // since X across all projects" is exactly the cross-project
-        // question it exists to answer.
-        || a.updated_since.is_some();
-    // Without a project scope this walks the whole index; the filter is what
-    // keeps it from becoming a disk sweep of every task on the machine.
-    if a.project_id.is_none() && !narrowed {
+    let mut filter = TaskFilter {
+        project_id: a.project_id,
+        workflow_id: a.workflow_id,
+        status: a.status,
+        assignee,
+        only_blocked: a.only_blocked,
+        sort: None,
+        review_status: a.review_status,
+        task_type: a.task_type,
+        query: a.query,
+        parent_task_id: a.parent_task_id,
+        only_roots: a.only_roots,
+        updated_since: a.updated_since,
+    };
+    // Without a container scope this walks the whole index; the filter is what
+    // keeps it from becoming a disk sweep of every task on the machine. The
+    // rule lives on `TaskFilter` because REST's `GET /api/pm/tasks` asks the
+    // same store question and must answer it the same way.
+    if !filter.has_container_scope() && !filter.is_narrowed() {
         return Err(PmError::BadRequest(
-            "cross-project pm_list_tasks needs at least one narrowing filter (status / assignee / review_status / type / query / parent_task_id / only_roots / only_blocked / updated_since), or a project_id".to_string(),
+            TaskFilter::CROSS_PROJECT_NEEDS_NARROWING.to_string(),
         ));
     }
-    if a.parent_task_id.is_some() && a.only_roots {
+    if filter.parent_task_id.is_some() && filter.only_roots {
         return Err(PmError::BadRequest(
             "parent_task_id and only_roots contradict each other: pick one".to_string(),
         ));
@@ -1028,19 +1183,7 @@ async fn pm_list_tasks(state: &McpState, actor: Option<&str>, args: Value) -> Re
         }
     };
 
-    let filter = TaskFilter {
-        project_id: a.project_id,
-        status: a.status,
-        assignee,
-        only_blocked: a.only_blocked,
-        sort,
-        review_status: a.review_status,
-        task_type: a.task_type,
-        query: a.query,
-        parent_task_id: a.parent_task_id,
-        only_roots: a.only_roots,
-        updated_since: a.updated_since,
-    };
+    filter.sort = sort;
     let tasks = state.store.find_tasks(&filter).await?;
     let total = tasks.len();
     let page: Vec<_> = tasks.into_iter().skip(offset).take(limit).collect();
@@ -1223,8 +1366,11 @@ async fn pm_update_task(state: &McpState, actor: &str, args: Value) -> Result<Va
 
     let is_assignee = existing.assignee.as_deref() == Some(actor);
     if !is_assignee {
-        let is_owner = match state.store.get_project(&existing.project_id).await? {
-            Some(project) => project.can_govern(actor, false),
+        let is_owner = match existing.project_id.as_ref() {
+            Some(pid) => match state.store.get_project(pid).await? {
+                Some(project) => project.can_govern(actor, false),
+                None => false,
+            },
             None => false,
         };
         let is_creator = existing.created_by == actor;
@@ -1350,15 +1496,18 @@ async fn pm_claim_task(state: &McpState, actor: &str, args: Value) -> Result<Val
         // (`Project::has_member`, shared with `ensure_assignee_is_member`); the
         // store re-checks it and performs the atomic assignee write.
         None => {
+            let project_id = task.project_id.as_ref().ok_or_else(|| {
+                PmError::BadRequest("claim requires a project-owned task".into())
+            })?;
             let project = state
                 .store
-                .get_project(&task.project_id)
+                .get_project(project_id)
                 .await?
-                .ok_or_else(|| PmError::ProjectNotFound(task.project_id.to_string()))?;
+                .ok_or_else(|| PmError::ProjectNotFound(project_id.to_string()))?;
             if !project.has_member(actor) {
                 return Err(PmError::Forbidden(format!(
                     "task {} is unassigned and caller `{actor}` is not a member of project {}; only a project member can claim an unassigned task",
-                    task.id, task.project_id
+                    task.id, project_id
                 )));
             }
         }
@@ -1845,8 +1994,11 @@ async fn pm_add_activity(state: &McpState, actor: &str, args: Value) -> Result<V
     let is_owner = if is_assignee || is_creator {
         false
     } else {
-        match state.store.get_project(&task.project_id).await? {
-            Some(project) => project.can_govern(actor, false),
+        match task.project_id.as_ref() {
+            Some(pid) => match state.store.get_project(pid).await? {
+                Some(project) => project.can_govern(actor, false),
+                None => false,
+            },
             None => false,
         }
     };
@@ -1854,7 +2006,10 @@ async fn pm_add_activity(state: &McpState, actor: &str, args: Value) -> Result<V
         return Err(PmError::Forbidden(format!(
             "task {} belongs to project {} as assignee `{}` created_by `{}`; only the assignee, the creator, or the project owner can comment on it. Read it with pm_get_task, or ask its creator to add you to the project",
             task.id,
-            task.project_id,
+            task.project_id
+                .as_ref()
+                .map(|p| p.as_str())
+                .unwrap_or("(workflow)"),
             task.assignee.as_deref().unwrap_or("(unassigned)"),
             task.created_by
         )));

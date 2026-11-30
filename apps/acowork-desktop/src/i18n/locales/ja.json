@@ -136,10 +136,10 @@
     "projects": "Projects",
     "docs": "Docs",
     "extensions": "アプリ",
-    "harness": "Harness",
     "settings": "Settings",
     "ariaLabelMainNavigation": "メインナビゲーション",
-    "unreadMessages": "未読のメッセージ"
+    "unreadMessages": "未読のメッセージ",
+    "pendingReview": "承認待ちのタスクがあります"
   },
   "account": {
     "loginTitle": "ログイン",
@@ -712,6 +712,10 @@
     "ensureLogsTitle": "MCP 起動ログ — {{name}}",
     "ensureLogsWaiting": "出力を待っています…",
     "ensureLogsHint": "ここに出力が無い場合、このサーバーはダウンロード不要です（すでに利用可能か、stdio 以外のトランスポートです）。",
+    "mcpNoTools": "ツール無し・未接続",
+    "mcpConnectFailed": "接続失敗",
+    "mcpConnecting": "接続中",
+    "mcpRetryHint": "この MCP サーバーに再接続します",
     "ensureFailed": "起動に失敗",
     "mcpRecommended": "推奨 MCP（{{count}}）",
     "mcpRecommendedAllHandled": "提案はすべて処理済みです。",
@@ -1160,7 +1164,8 @@
       "pointPrompt": "{{path}} 座標 ({{x}}, {{y}})",
       "regionPrompt": "{{path}} 範囲 ({{x}}, {{y}}) – ({{x2}}, {{y2}})、{{width}}×{{height}}"
     },
-    "markdownLinkNotFound": "ワークスペースにファイルが見つかりません:{{href}}",
+    "markdownLinkNotFound": "ワークスペースにもドキュメントライブラリにもファイルが見つかりません:{{href}}",
+    "markdownLinkDenied": "このドキュメントを開く権限がありません:{{href}}",
     "markdownImageClickHint": "クリックでプレビューを開く",
     "loadingUrl": "ページを読み込み中...",
     "urlLoadError": "このページを読み込めませんでした",
@@ -1202,6 +1207,8 @@
     "public": "公開",
     "private": "非公開",
     "hintToggle": "クリックで切り替え",
+    "lock": "ロック",
+    "unlock": "ロック解除",
     "toastNowPrivate": "セッションを非公開にしました",
     "toastNowPublic": "セッションを公開にしました",
     "toastFailed": "公開設定を変更できませんでした: {{error}}"
@@ -1414,6 +1421,8 @@
   },
   "skillsPanel": {
     "selectSkill": "スキルを選択",
+    "originPackage": "パッケージ内",
+    "originInstance": "自己インストール",
     "title": "スキル",
     "skillsLabel_one": "{{count}} スキル",
     "skillsLabel_other": "{{count}} スキル",
@@ -1457,7 +1466,10 @@
     "running_one": "{{count}} 件実行中",
     "running_other": "{{count}} 件実行中",
     "cancelTool": "ツールをキャンセル",
-    "cancelledByUser": "ユーザーによりキャンセル"
+    "cancelledByUser": "ユーザーによりキャンセル",
+    "loadingDetail": "詳細を読み込み中…",
+    "detailLoadError": "詳細を読み込めませんでした",
+    "retryDetail": "再試行"
   },
   "thinkBlock": {
     "thinking": "思考中",
@@ -1521,13 +1533,9 @@
       "running": "TODO 更新中",
       "done": "TODO 更新済み"
     },
-    "mcp_install": {
-      "running": "MCP インストール中",
-      "done": "MCP インストール済み"
-    },
-    "mcp_uninstall": {
-      "running": "MCP アンインストール中",
-      "done": "MCP アンインストール済み"
+    "self_evolve": {
+      "running": "自己進化中",
+      "done": "自己進化済み"
     },
     "rag_query": {
       "running": "知識庫検索中",
@@ -2002,6 +2010,14 @@
       "change": "変更",
       "addDependency": "依存関係を追加",
       "dependencyCycle": "このタスクに依存しています",
+      "dependencySatisfied": "依存は解除済み",
+      "dependencyUnsatisfied": "依存未解除のため派発されません",
+      "dependencyGateSubmitted": "提出で解除（既定）：上流が提出したら着手、検収は後日",
+      "dependencyGateApproved": "人の検収後に着手",
+      "dependencyGateSubmittedShort": "提出で解除",
+      "dependencyGateApprovedShort": "検収待ち",
+      "dependencyGateForced": "結論系タスク（checkpoint / bug）は人が検収するまで解除されません",
+      "dependencyGateHint": "既定では上流が提出されれば着手し、人の検収は後回しになります。スイッチを入れた辺は検収まで待ちます。",
       "created": "作成",
       "updated": "更新",
       "status": "ステータス",
@@ -2067,6 +2083,7 @@
       "urgent": "緊急"
     },
     "review": {
+      "blastRadius": "差し戻すと、この提出に基づく下流タスク {{count}} 件が影響を受けます（提出済みは差し戻し、進行中/完了は印のみ）",
       "createdByLabel": "作成者",
       "approve": "承認",
       "reject": "却下",
@@ -2105,6 +2122,7 @@
       "membersEditHint": "メンバーと権限は設定パネルの「権限」カードで管理します。",
       "owner": "オーナー",
       "ownerHint": "オーナーはこのライブラリの権限を管理できます。既定は作成者です。",
+      "ownerUnset": "未設定",
       "defaultIcon": "既定のアイコン",
       "iconPickerTitle": "ライブラリのアイコンを選択",
       "nameRequired": "ライブラリ名を入力してください",
@@ -2139,6 +2157,7 @@
     },
     "newDir": "新規フォルダ",
     "newDoc": "新規ドキュメント",
+    "rowActions": "その他の操作",
     "rename": "名前変更",
     "delete": "削除",
     "dirNamePlaceholder": "フォルダ名",
@@ -2406,7 +2425,8 @@
     "title_one": "このターンの成果物",
     "openFailed": "{{filename}} を開けません",
     "imageAlt": "{{filename}} のサムネイル",
-    "size": "{{size}}"
+    "size": "{{size}}",
+    "copyLink": "リンクをコピー"
   },
   "saveAs": {
     "title": "名前を付けて保存",

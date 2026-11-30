@@ -57,15 +57,20 @@ describe('the execution card rows keep one line', () => {
 })
 
 describe('the composer is one row', () => {
-  it('the composer centers its textarea and its send button', () => {
-    expect(rule(appCss, '.composer')).toContain('align-items: center')
+  it('keeps the field and its two circles on one baseline', () => {
+    // `flex-end`, not `center`: a draft that wraps to six lines must grow
+    // UPWARD out of the capsule instead of dragging the circles down with it.
+    expect(rule(appCss, '.composer')).toContain('align-items: flex-end')
   })
 
-  it('the textarea is as tall as the send button', () => {
+  it('the field is as tall as the circles beside it', () => {
     const inputH = rule(appCss, '.composer-input').match(/min-height:\s*(\d+)px/)
-    const sendH = rule(appCss, '.composer-send').match(/height:\s*(\d+)px/)
+    const circle = appCss.match(
+      /\.composer-send,\s*\n\.composer-address,\s*\n\.composer-settings\s*\{[^}]*\}/,
+    )
+    const sendH = circle?.[0].match(/height:\s*(\d+)px/)
     expect(inputH, 'the composer textarea declares a height').not.toBeNull()
-    expect(sendH, 'the send button declares a height').not.toBeNull()
+    expect(sendH, 'the composer circle declares a height').not.toBeNull()
     expect(inputH![1]).toBe(sendH![1])
   })
 })

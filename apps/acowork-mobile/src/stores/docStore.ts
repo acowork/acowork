@@ -40,7 +40,7 @@ export interface DirLevel {
 }
 
 export type FlatRow =
-  | { kind: 'dir'; key: string; dir_id: string; name: string; depth: number; open: boolean; loading: boolean; count: number | null }
+  | { kind: 'dir'; key: string; dir_id: string; name: string; depth: number; open: boolean; loading: boolean; count: number | null; icon: string | null }
   | { kind: 'doc'; key: string; doc_id: string; name: string; depth: number; updated_at: string }
 
 /** Root dir id is the empty string, which means "no dir_id parameter". */
@@ -76,6 +76,10 @@ export function flatten(
         open: isOpen,
         loading: loading.has(d.dir_id),
         count: levels[d.dir_id] ? levels[d.dir_id]!.files.length + levels[d.dir_id]!.dirs.length : null,
+        // A library's own icon lives on the parent-side entry (the service
+        // sends it only for top-level dirs). Carried through the flatten so
+        // the row can render the same face Desktop does.
+        icon: d.icon ?? null,
       })
       if (isOpen) walk(d.dir_id, depth + 1)
     }

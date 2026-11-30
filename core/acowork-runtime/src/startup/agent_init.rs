@@ -47,6 +47,23 @@ pub(crate) async fn phase_a_init_agent(config: &RuntimeConfig) -> Result<AgentBo
 
     // ── ADR-040: gRPC path removed. Only MQTT transport remains. ─────
 
+    // ADR-124 §4.1: install the identity projection target. Present only
+    // when a Node spawned this Runtime (`--http-advertise-endpoint`), which
+    // is also the only case where the sidebar has a consumer to update;
+    // standalone / dev keeps it uninstalled and a rename reports
+    // `NotApplicable` instead of an invented failure. A missing token is kept
+    // as `None` on purpose — the rename then reports `Pending` with a
+    // diagnosable reason rather than silently claiming a projection.
+    if let Some(base) = &config.http_advertise_endpoint {
+        crate::usecases::instance_identity::install_node_projection(
+            crate::usecases::instance_identity::IdentityNotifier::new(
+                base,
+                config.node_token.clone(),
+                &config.agent_instance_id,
+            ),
+        );
+    }
+
     // ── ADR-033: Start MQTT client + HTTP server ─────────────────────
     let mut mqtt_client: Option<crate::mqtt::RuntimeMqttClient> = None;
     let mut available_cache: Option<crate::mqtt::SharedAvailableCache> = None;
@@ -232,6 +249,14 @@ pub(crate) async fn phase_a_init_agent(config: &RuntimeConfig) -> Result<AgentBo
     let mut mcp_notifier: Arc<crate::mcp_notify::McpConfigNotifier> =
         Arc::new(crate::mcp_notify::McpConfigNotifier::default());
 
+    // ADR-124 §6: `self_evolve` writes the instance layer, and the Desktop has
+    // to see it without a remount. No HTTP route needs this signal — a skill is
+    // installed by the agent, not by a panel PUT — so unlike `mcp_notifier`
+    // there is nothing to adopt from the HTTP handle: this Arc is created here
+    // and handed to both the tool and the main loop.
+    let instance_changes: Arc<crate::instance_change::InstanceChangeNotifier> =
+        Arc::new(crate::instance_change::InstanceChangeNotifier::default());
+
     if let Some(bind_port) = config.http_port {
         // ADR-055 §6.4: bind the Node-allocated loopback port so the
         // Node reverse proxy has a stable `{agent_id} → port` mapping.
@@ -252,7 +277,7 @@ pub(crate) async fn phase_a_init_agent(config: &RuntimeConfig) -> Result<AgentBo
             config.instance_id().to_string(),
             session_snapshots.clone(),
             latest_session.clone(),
-            http_dispatch_shared,
+            http_dispatch_shared.clone(),
             degraded_reasons.clone(),
             mqtt_client_slot.clone(),
             session_metadata_slot.clone(),
@@ -637,18 +662,17 @@ pub(crate) async fn phase_a_init_agent(config: &RuntimeConfig) -> Result<AgentBo
     // ── Step 3.5: Load skill registry ───────────────────────────────
     // Kept alive on the boot context (not discarded) so Phase B injects it
     // into AgentCore — the runtime resolves per-turn chat `command` (skill
-    // name) against it, and skills are the agent's own package content, not
-    // something the frontend should supply.
-    let skills_dir = loaded.package_dir.join("skills");
+    // name) against it, and skills are the agent's own content, not something
+    // the frontend should supply.
+    //
+    // ADR-124 D5: both layers, instance last. The execution registry carries
+    // no origin bookkeeping, so the merge is unwrapped here; the degradation
+    // policy (warn + no skills) belongs to `SkillLayers`, same as every other
+    // reader.
     let skill_registry = Arc::new(
-        crate::skills::parser::SkillRegistry::load_from_dir(&skills_dir).unwrap_or_else(|e| {
-            tracing::warn!(
-                skills_dir = %skills_dir.display(),
-                error = %e,
-                "Failed to load skills registry, proceeding without skills"
-            );
-            crate::skills::parser::SkillRegistry::new()
-        }),
+        crate::skills::SkillLayers::new(&loaded.package_dir, &config.work_dir)
+            .load_or_default()
+            .into_registry(),
     );
 
     // ── Step 3: Initialize LLM Provider ─────────────────────────────
@@ -941,15 +965,23 @@ pub(crate) async fn phase_a_init_agent(config: &RuntimeConfig) -> Result<AgentBo
     for tool in builtin::all_builtin_tools(
         &workspace_resolver,
         config.timeouts.tool_http_timeout_ms,
-        Some(mcp_notifier.clone()),
         config.work_dir.clone(),
         intent_send_config,
-        // ADR-094: `load_skill` needs the package dir to read
-        // `<package_dir>/skills/<name>/SKILL.md`. `loaded.package_dir`
-        // is the resolved `.bot` package root — distinct from the
-        // session `work_dir` (which holds runtime state, not the
-        // agent's read-only package files).
+        // ADR-094 + ADR-124 D5: `load_skill` needs both skill roots —
+        // `loaded.package_dir` (the resolved `.bot` package, read-only) and
+        // `agent_home`, which above is `config.work_dir`: the same value this
+        // function hands `SkillLayers` for the boot registry, so the tool, the
+        // HTTP routes and the Progressive summary all resolve one skill set.
         loaded.package_dir.clone(),
+        // ADR-124 D9: `self_evolve` takes effect without a restart — the same
+        // dispatch channel HTTP uses, and the live-core slot a rename updates.
+        builtin::self_evolve::SelfEvolveDeps {
+            agent_id: config.agent_instance_id.clone(),
+            notifier: Some(mcp_notifier.clone()),
+            changes: Some(instance_changes.clone()),
+            dispatch: http_dispatch_shared.clone(),
+            core_slot: agent_core_shared.clone(),
+        },
     ) {
         registry.register(tool);
     }
@@ -1148,7 +1180,10 @@ pub(crate) async fn phase_a_init_agent(config: &RuntimeConfig) -> Result<AgentBo
         skill_mode = ?skill_mode,
         "Skill mode resolved from the persisted agent_tools.json"
     );
-    let prompt_parts = build_system_prompt_with_mode(&loaded.package_dir, skill_mode)?;
+    let prompt_parts = build_system_prompt_with_mode(
+        &crate::skills::SkillLayers::new(&loaded.package_dir, &config.work_dir),
+        skill_mode,
+    )?;
     tracing::debug!(
         base_len = prompt_parts.base.len(),
         has_skills = prompt_parts.skills_summary.is_some(),
@@ -1356,6 +1391,7 @@ pub(crate) async fn phase_a_init_agent(config: &RuntimeConfig) -> Result<AgentBo
         abstention_prompt,
         chat_persona,
         mcp_notifier,
+        instance_changes,
         workspace_resolver,
         rag_provider,
         context_builder: Some(context_builder),

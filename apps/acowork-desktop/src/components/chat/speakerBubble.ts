@@ -24,9 +24,10 @@
  *
  *   2. **Skin.** `bg-chat-user` + white text for a person, `bg-chat-bubble` +
  *      primary text for an Agent. Only the COLORS follow the speaker: the
- *      bubble stays right-aligned and keeps its `rounded-br-sm` tail, because
- *      the side encodes "this is the session's initiator", not "this is a
- *      human". Flipping the side would destroy the IM grammar of the surface.
+ *      bubble stays right-aligned and keeps its own-side square corner
+ *      (`bubbleShapeClass("own")`), because the side encodes "this is the
+ *      session's initiator", not "this is a human". Flipping the side would
+ *      destroy the IM grammar of the surface.
  *
  * Like `bubbleMetaAnchor.ts` and `avatarAnchor.ts`, this is a pure function in
  * its own module so the render paths cannot drift apart again, and so the rule

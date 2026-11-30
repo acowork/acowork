@@ -16,7 +16,15 @@
 import { BUILTIN_ICONS } from './builtinIcons'
 import projectDefaultIconUrl from '../assets/project-default-icon.png'
 
-/** 默认项目图标（Vite `?url` 解析为哈希化静态资源 URL），未设置图标时兜底。 */
+/**
+ * 默认项目图标（Vite `?url` 解析为哈希化静态资源 URL），未设置图标时兜底。
+ *
+ * 资产就是 Desktop 的 `assets/nav-icons/projects.png`（导航栏 PM 图标的同一张
+ * artwork，逐字节相同）——和文档库库的默认图一个道理：没有自己图标的项目，
+ * 看上去就该是「项目」这件事本身。之前这里挂的是一张 256px 的奶油底卡片图，
+ * 自带大片留白和水印，塞进 48px 图块后既比别的图标小一圈，也和 Desktop 不是
+ * 同一张脸。
+ */
 export const DEFAULT_PROJECT_ICON = projectDefaultIconUrl
 
 /** 项目图标引用（存进 `metadata.icon`）。 */

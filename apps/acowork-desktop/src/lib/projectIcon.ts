@@ -38,6 +38,22 @@ export function resolveProjectIconUrl(pid: string, relPath: string): string {
   return `${getGatewayUrl()}/api/pm/projects/${encodeURIComponent(pid)}/icon-file?path=${encodeURIComponent(relPath)}`;
 }
 
+/** Same as [`resolveProjectIconUrl`], scoped to a workflow (`/workflows/{wid}/icon-file`). */
+export function resolveWorkflowIconUrl(wid: string, relPath: string): string {
+  return `${getGatewayUrl()}/api/pm/workflows/${encodeURIComponent(wid)}/icon-file?path=${encodeURIComponent(relPath)}`;
+}
+
+/** Icon byte URL for a project or workflow container. */
+export function resolveContainerIconUrl(
+  scope: "project" | "workflow",
+  id: string,
+  relPath: string,
+): string {
+  return scope === "workflow"
+    ? resolveWorkflowIconUrl(id, relPath)
+    : resolveProjectIconUrl(id, relPath);
+}
+
 /**
  * 从 `metadata.icon` 解析出图标引用，含向后兼容：
  * 非法 / 缺失 / builtin id 不在内置集 → `null`（调用方兜底默认图标）。

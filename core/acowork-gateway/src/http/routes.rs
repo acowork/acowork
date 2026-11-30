@@ -340,6 +340,10 @@ pub fn build_router(state: AppState) -> Router {
         // the Gateway's only Intent ingress; Runtimes POST here instead
         // of publishing to the control topic.
         .merge(crate::http::intent_api::intent_routes())
+        // ADR-122 §4.3: the agent-to-agent transfer surface. Runtimes reach the
+        // user service's transfer area only through here, because only the
+        // Gateway can attribute a call to an agent instance.
+        .merge(crate::http::transfers_api::transfer_routes())
         // ADR-106 D5/D9: the Chat surface's execution-block read. Gateway-owned
         // rather than proxied, because serving one block means composing two
         // reads (this chat's projection cache + the hosting Runtime) and neither
@@ -374,6 +378,11 @@ pub fn build_router(state: AppState) -> Router {
         // diagnostic panel. Remote Desktops reach this over the same
         // HTTP surface as everything else (P2-1).
         .merge(crate::http::services_api::services_routes())
+        // ADR-123 §3: unified cache management. The Gateway aggregates every
+        // participating service's `storage-report` and forwards the user's
+        // cleanup click — it never scans a service tree and never deletes a
+        // data-class byte itself (§1.3 red lines 1–4).
+        .merge(crate::http::cache_api::cache_routes())
         // ADR-084: the whole user domain (accounts, profiles, avatars,
         // user-to-user chat) now lives in the `acowork-user` process. The
         // Gateway prose nothing here — `user_proxy` forwards the public
@@ -410,9 +419,10 @@ pub fn build_router(state: AppState) -> Router {
         .with_state(state)
         // Global body-size cap. See `GLOBAL_BODY_LIMIT` for why we
         // override axum's 2 MiB default at the root of the gateway
-        // router. Per-route service-layer limits (e.g. Runtime's
-        // `MAX_UPLOAD_BYTES` for attachments, gateway's
-        // `MAX_FILE_SIZE` for static file reads) remain the source of
+        // router. Per-route service-layer limits (e.g. the Runtime's
+        // single-file ceiling, `acowork_core::upload::CHUNK_BYTES` for one
+        // ADR-122 chunk, gateway's `MAX_FILE_SIZE` for static file reads)
+        // remain the source of
         // truth for user-facing caps — this layer only ensures those
         // limits produce a clean error body instead of an opaque
         // extractor parse failure.

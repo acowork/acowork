@@ -50,7 +50,7 @@ The developer toolchain is complete: `acowork-sign` (with `keygen / sign / verif
 
 | ID | Requirement | Priority | Notes |
 |----|-------------|----------|-------|
-| PKG‑01 | Bots are distributed as `.agent` archives containing configuration, prompts, Skills, tool declarations, **no executables** | P0 | Declarative packaging is the core premise |
+| PKG‑01 | Bots are distributed as `.bot` archives containing configuration, prompts, Skills, tool declarations, **no executables** | P0 | Declarative packaging is the core premise |
 | PKG‑02 | `.bot` packages must be signed; Gateway enforces signature verification on installation | P0 | Security baseline |
 | PKG‑03 | Support two signing identities: Developer (self‑signed) and Platform (platform‑issued) | P0 | Phase 1 minimal signing model |
 | PKG‑04 | System Bots must be signed with the Platform Key | P0 | Prevent impersonation of system Bots |
@@ -147,7 +147,7 @@ The developer toolchain is complete: `acowork-sign` (with `keygen / sign / verif
 | 13 | `intent_send` | core | `intent:send:<target>` | Cross‑Bot Intent (MQTT channel) |
 | 14 | `ask_user_question` | core | (none) | LLM proactively asks user (not subject to permission checks) |
 | 15 | `todo_write` | core | (none) | Structured TODO list maintenance |
-| 16 | `mcp_install` / `mcp_uninstall` | core | (subject to manifest declarations) | Dynamic MCP Server mounting (ADR‑029) |
+| 16 | `self_evolve` | core | (subject to manifest declarations; writes additionally need human authorization) | Rename itself / install & uninstall MCP servers & skills (6 actions, `find` is the only read) (ADR‑124, supersedes ADR‑029's `mcp_install` / `mcp_uninstall`) |
 | 17 | `rag_query` | conditional | `rag:query + network:<rag_url>` | Enterprise RAG access, registered only when manifest declares `[[tools]] type = "rag"` (ADR‑051 / Phase 4) |
 | 18 | `context_abandon` | — | `context:write` | **No longer registered** (deprecated; source kept as dead code — ADR-061 §10.1) |
 | 19 | `codebase` | conditional | `filesystem:read:<path>` | LSP index query, registered only when LSP Relay is reachable |
@@ -523,7 +523,7 @@ RUN‑04~06, RUN‑10~12, RUN‑13a, MEM‑04~06, MEM‑08, MEM‑10~12, TOL‑0
 
 ## 5. Core User Scenarios
 
-> §5 describes representative scenarios supported by platform capabilities (illustrative), not requiring one‑to‑one mapping with Bots in `agents/`. Current `agents/` Bots are enterprise R&D‑oriented: Architect / SSE / QA / PM / Product / Docs / Document Manager etc. Personal Bots like weather/calendar are not packaged, but platform capabilities exist – users or developers can package and install them.
+> §5 describes representative scenarios supported by platform capabilities (illustrative), not requiring one‑to‑one mapping with Bots in `bots/`. Current `bots/` Bots are enterprise R&D‑oriented: Architect / SSE / QA / PM / Product / Docs / Document Manager etc. Personal Bots like weather/calendar are not packaged, but platform capabilities exist – users or developers can package and install them.
 
 ### 5.1 Personal User Daily Scenario
 

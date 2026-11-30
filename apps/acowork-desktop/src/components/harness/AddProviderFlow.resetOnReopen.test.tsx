@@ -1,6 +1,6 @@
 //! Regression guard for the "stale form values on re-open" report.
 //!
-//! `AddProviderFlow` is mounted unconditionally in `HarnessPage`; when
+//! `AddProviderFlow` is mounted unconditionally in the settings Providers tab; when
 //! `open` flips to `false` the visual shell unmounts (`if (!open) return
 //! null`) but the hook state lives on. Without an explicit wipe on each
 //! `open === true` transition, fields typed in a previous session leak

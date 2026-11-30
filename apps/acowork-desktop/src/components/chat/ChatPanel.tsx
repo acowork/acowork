@@ -1,8 +1,9 @@
 import React, { useEffect, useInsertionEffect, useLayoutEffect, useRef, useState, useCallback, useMemo } from "react";
-import { invoke, convertFileSrc } from "@tauri-apps/api/core";
+import { Channel, invoke, convertFileSrc } from "@tauri-apps/api/core";
+import { uploadPercent } from "./uploadProgress";
 import { listen, type UnlistenFn } from "@tauri-apps/api/event";
 import { useAgentStore } from "../../stores/agentStore";
-import { useChatStore, type ConnectionStatus, STUCK_FORCE_RECONNECT_MS } from "../../stores/chatStore";
+import { useChatStore, type ConnectionStatus } from "../../stores/chatStore";
 import { useGatewayStore } from "../../stores/gatewayStore";
 import { useSkillStore } from "../../stores/skillStore";
 import { useUserProfileStore } from "../../stores/userProfileStore";
@@ -17,8 +18,9 @@ import { startAgentAndSyncUI } from "../../lib/agent-start";
 import { isFileDropClaimed } from "../../lib/fileDropClaim";
 import { blobToBase64, extensionForFile } from "./clipboardImageExt";
 import { useChatComposerBridge } from "../../hooks/useChatComposerBridge";
+import { useAutoGrowTextarea } from "../../hooks/useAutoGrowTextarea";
 import { detectPaste } from "./pasteDetect";
-import { composerChip, listRowHover, menuItemHover, menuItemSelected, toolbarIconButton } from "../../lib/ui-styles";
+import { composerChip, composerPlusButton, composerSendButton, listRowHover, menuItemHover, menuItemSelected, toolbarIconButton } from "../../lib/ui-styles";
 import { AddProviderFlow } from "../harness/AddProviderFlow";
 import * as sessionControl from "../../lib/session-control";
 import { useActiveSessionReadOnly } from "../../lib/session-write-access";
@@ -27,7 +29,7 @@ import type { SpeakerKind } from "./speakerBubble";
 import { Bot, Play, Send, ChevronDown, ChevronRight, ChevronLeft, ChevronsDown, ChevronsUp, Wrench, AlertTriangle, X, Square, Plus, Layers, Loader, Image, Brain, Circle, CircleDot, Clipboard, Upload, Check, Clock, RefreshCw } from "lucide-react";
 import type { ChatMessage, ModelEntry, ProviderAccount } from "../../lib/types";
 import { ContextUsageIcon } from "./ContextUsageIcon";
-import { SessionVisibilityToggle } from "./SessionVisibilityToggle";
+import { SessionVisibilityButton } from "./SessionVisibilityToggle";
 import { blockIndexOfRawMessage } from "./messageFolder";
 import { PlaceholderBar } from "./PlaceholderBar";
 import { useSessionScope } from "./useSessionScope";
@@ -198,19 +200,29 @@ function setScrollSnapshot(key: string, snapshot: ChatScrollSnapshot): void {
 let pendingAttachmentSeq = 0;
 
 /**
- * Frontend mirror of `core/acowork-runtime/src/usecases/attachment.rs::MAX_UPLOAD_BYTES`
- * (50 MiB). Used to short-circuit oversized uploads BEFORE any
- * network roundtrip — we read the on-disk size via the Tauri `stat`
- * command and emit a toast immediately when the file would be
- * rejected by the runtime's `AttachmentError::PayloadTooLarge` (HTTP
- * 413) anyway.
+ * The single-file ceiling the runtime enforces, asked for instead of mirrored
+ * (ADR-122 D6). The old `MAX_UPLOAD_BYTES = 50 MiB` copy in this file was the
+ * transport cap, which is no longer what limits a file: the ceiling is now
+ * deployment-configurable (`ACOWORK_MAX_UPLOAD_BYTES`, default 1 GiB), so any
+ * constant here could only be wrong. Cached for the window's lifetime — a
+ * restart is what changes it.
  *
- * Keep the two values in sync; the backend value is the source of
- * truth and is enforced at the runtime, so this number is purely a
- * UX optimization (instant feedback instead of waiting for the
- * multipart upload to complete first).
+ * Still purely a UX optimization: the size pre-check below gives instant
+ * feedback where the runtime would answer 413 only after the bytes travelled.
  */
-const MAX_UPLOAD_BYTES = 50 * 1024 * 1024;
+let uploadLimitBytesCache: number | undefined;
+
+async function uploadLimitBytes(): Promise<number | undefined> {
+  if (uploadLimitBytesCache === undefined) {
+    try {
+      uploadLimitBytesCache = await invoke<number>("get_upload_limit_bytes");
+    } catch (err) {
+      log.debug("[ChatPanel] get_upload_limit_bytes failed", err);
+      return undefined; // unknown ceiling: let the runtime decide
+    }
+  }
+  return uploadLimitBytesCache;
+}
 
 /** Human-readable size for toast messages (e.g. "47.3 MB"). */
 function formatBytes(n: number): string {
@@ -280,204 +292,6 @@ function getInputPlaceholderKey(
     default:
       return activeSkill ? "inputParams" : "inputMessage";
   }
-}
-
-/**
- * P0-7: Live status banner above the input area. Shows the current
- * `effectiveConnection` and a real-time countdown ("X seconds until
- * auto-reconnect") so the user has a visible signal that the system is
- * working — not just a static "Connecting..." label that could mean
- * anything from "about to finish" to "stuck forever".
- *
- * Renders ONLY when:
- *   - effectiveConnection is one of connecting / reconnecting / stale /
- *     disconnected / **idle** (was: no banner for idle — fixed so a
- *     token-less boot that left the Rust client slot at `None` becomes
- *     visible to the user; the input placeholder still shows "Gateway
- *     not connected" while the HTTP side is down, so we don't double-up).
- *   - NOT `connected` (no banner once things are working).
- *
- * The countdown is driven by the connecting-episode clock
- * (`staleSince`, see chatStore): it counts down to
- * `staleSince + STUCK_FORCE_RECONNECT_MS` — the moment the watchdog
- * fires `force_reconnect_mqtt`. It therefore exists ONLY while a
- * connecting episode is in flight. `disconnected` is a terminal state
- * (the Rust session will not reconnect on its own), so instead of a
- * bogus "0s until auto-reconnect" it offers the one meaningful action:
- * a manual reconnect (H-2 of the review). `idle` is also a terminal
- * state (the Rust client was never created) — `force_reconnect_mqtt`
- * errors out without one (chat_mqtt.rs:887), so this branch offers
- * `connect_mqtt` instead: it is idempotent when a client already
- * targets the same broker, and it bootstraps one when none exists. We
- * tick at 1 Hz, which is enough resolution for a human-friendly
- * display and avoids sub-second re-renders that would trigger Zustand
- * churn.
- */
-function ConnectionStatusBanner({
-  effectiveConnection,
-  staleSince,
-}: {
-  effectiveConnection: ConnectionStatus;
-  staleSince: number | null;
-}): React.ReactElement | null {
-  const { t } = useTranslation();
-  const { addToast } = useToast();
-  // H-2: `disconnected` never auto-recovers — offer the manual action
-  // (the button is disabled while the invoke is in flight).
-  const [reconnecting, setReconnecting] = useState(false);
-  const handleReconnect = useCallback(async () => {
-    setReconnecting(true);
-    try {
-      await invoke("force_reconnect_mqtt");
-    } catch (err) {
-      log.warn("[connection-banner] force_reconnect_mqtt failed:", err);
-    } finally {
-      setReconnecting(false);
-    }
-  }, []);
-  // `idle` mirrors `force_reconnect_mqtt` semantics but targets the
-  // bootstrap path: there is no Rust client to rebuild, so we ask
-  // Tauri to create one (`connect_mqtt` is idempotent — see
-  // chat_mqtt.rs:208-230). Same Idempotency holds once the client is
-  // already live: returns immediately when the endpoint matches.
-  const handleConnect = useCallback(async () => {
-    setReconnecting(true);
-    try {
-      await invoke("connect_mqtt");
-    } catch (err) {
-      log.warn("[connection-banner] connect_mqtt failed:", err);
-      // Used to die in the log — the button looked dead ("clicked it,
-      // nothing happened"). Surface the reason (e.g. the relay+http
-      // rejection) so the user can act instead of re-clicking forever.
-      addToast({ type: "error", message: String(err) });
-    } finally {
-      setReconnecting(false);
-    }
-  }, [addToast]);
-  // The banner speaks for the MQTT/agent-side liveness — the single
-  // authority for connection UI. It no longer requires the HTTP `status`
-  // to read "connected": that display-side signal must not decide what
-  // the user is told about the real connection.
-  const isBannerWorthy =
-    effectiveConnection === "connecting" ||
-    effectiveConnection === "reconnecting" ||
-    effectiveConnection === "stale" ||
-    effectiveConnection === "disconnected" ||
-    effectiveConnection === "idle";
-
-  // Tick once per second so the countdown animates. Cheap (single
-  // setState/ChatPanel re-render, no global store updates).
-  const [now, setNow] = useState<number>(Date.now());
-  useEffect(() => {
-    if (!isBannerWorthy) return;
-    const id = window.setInterval(() => setNow(Date.now()), 1000);
-    return () => window.clearInterval(id);
-  }, [isBannerWorthy]);
-
-  if (!isBannerWorthy) return null;
-
-  const deadlineAt = staleSince !== null ? staleSince + STUCK_FORCE_RECONNECT_MS : null;
-  const secondsRemaining =
-    deadlineAt !== null ? Math.max(0, Math.ceil((deadlineAt - now) / 1000)) : null;
-
-  // Per-state label + icon. `idle` shares the `disconnected` row in
-  // the visual treatment (amber / AlertTriangle / manual action) — both
-  // are terminal states where the Rust side needs the user's nudge —
-  // but it gets its own i18n string so the message says "MQTT not
-  // initialized" rather than "Agent disconnected" (the latter implies
-  // we WERE connected and lost it; `idle` means we never connected).
-  const stateLabel: Record<
-    "connecting" | "reconnecting" | "stale" | "disconnected" | "idle",
-    string
-  > = {
-    connecting: t("chatPanel.connectionBanner.connecting"),
-    reconnecting: t("chatPanel.connectionBanner.reconnecting"),
-    stale: t("chatPanel.connectionBanner.stale"),
-    disconnected: t("chatPanel.connectionBanner.disconnected"),
-    idle: t("chatPanel.connectionBanner.idle"),
-  };
-  const label = stateLabel[effectiveConnection as keyof typeof stateLabel] ?? "";
-
-  // Visual severity drives the colour. `idle` joins `stale`/`disconnected`
-  // as amber (warning); the rest are sky/blue (info). `idle` does not get
-  // a countdown — the user clicks Connect, the watchdog does not auto-
-  // recover an empty client slot.
-  const isWarn =
-    effectiveConnection === "stale" ||
-    effectiveConnection === "disconnected" ||
-    effectiveConnection === "idle";
-  const containerCls = isWarn
-    ? "border-warning-border/60 bg-warning-surface text-warning-quiet"
-    : "border-info/60 bg-info-surface text-info";
-  const iconCls = isWarn ? "text-warning" : "text-info";
-  const retryCls = isWarn
-    ? "text-warning-quiet tabular-nums"
-    : "text-info tabular-nums";
-
-  const retryText =
-    secondsRemaining === null
-      ? null
-      : secondsRemaining === 1
-        ? t("chatPanel.connectionBanner.retryInOneSecond")
-        : t("chatPanel.connectionBanner.retryIn", { seconds: secondsRemaining });
-
-  return (
-    <div
-      role="status"
-      aria-live="polite"
-      data-testid="chat-connection-banner"
-      className={cn(
-        "mx-3 mt-2 flex items-center gap-2 rounded-md border px-3 py-2 text-xs",
-        containerCls,
-      )}
-    >
-      {isWarn ? (
-        <AlertTriangle className={cn("h-3.5 w-3.5 flex-shrink-0", iconCls)} aria-hidden="true" />
-      ) : (
-        <Loader className={cn("h-3.5 w-3.5 flex-shrink-0 animate-spin", iconCls)} aria-hidden="true" />
-      )}
-      <span className="flex-1 truncate">{label}</span>
-      {effectiveConnection === "disconnected" ? (
-        <button
-          type="button"
-          data-testid="chat-connection-banner-reconnect"
-          onClick={handleReconnect}
-          disabled={reconnecting}
-          className={cn(
-            "flex-shrink-0 rounded border px-2 py-0.5 text-xs font-medium transition-colors",
-            "border-warning-border/70 text-warning-quiet hover:bg-warning-surface-hover",
-            "dark:border-amber-600/70 dark:text-amber-200 dark:hover:bg-amber-900/40",
-            reconnecting && "opacity-60",
-          )}
-        >
-          {t("chatPanel.connectionBanner.reconnectNow")}
-        </button>
-      ) : effectiveConnection === "idle" ? (
-        <button
-          type="button"
-          data-testid="chat-connection-banner-connect"
-          onClick={handleConnect}
-          disabled={reconnecting}
-          className={cn(
-            "flex-shrink-0 rounded border px-2 py-0.5 text-xs font-medium transition-colors",
-            "border-warning-border/70 text-warning-quiet hover:bg-warning-surface-hover",
-            "dark:border-amber-600/70 dark:text-amber-200 dark:hover:bg-amber-900/40",
-            reconnecting && "opacity-60",
-          )}
-        >
-          {t("chatPanel.connectionBanner.connectNow")}
-        </button>
-      ) : retryText !== null ? (
-        <span className={retryCls} data-testid="chat-connection-banner-countdown">
-          {retryText}
-        </span>
-      ) : (
-        <span className="text-text-tertiary ">
-          {t("chatPanel.connectionBanner.recoveringHint")}
-        </span>
-      )}
-    </div>
-  );
 }
 
 // Stable empty defaults so memoized transcript rows keep prop identity when
@@ -705,10 +519,8 @@ export function ChatPanel({ embedded = false }: { embedded?: boolean }) {
   // ChatPanel no longer reads it directly — `effectiveConnection` is the
   // single source of truth for the input box state.
   const effectiveConnection = useChatStore((s) => s.effectiveConnection);
-  // Watchdog's "since" timestamp for the current non-connected state. The
-  // status banner (ConnectionStatusBanner, P0-7) reads this to compute
-  // the "X seconds until auto-reconnect" countdown.
-  const mqttStaleSince = useChatStore((s) => s.staleSince);
+  // The non-connected-state countdown lives in the title bar's
+  // ConnectionStatusPill, which reads `staleSince` itself.
   const availableModels = useChatStore((s) => s.availableModels);
   // The depth levels the current model declares (models.dev
   // `reasoning_options`). Undefined = unknown (custom model) -> the generic
@@ -774,6 +586,8 @@ export function ChatPanel({ embedded = false }: { embedded?: boolean }) {
   //     textarea — or a descendant — has focus; otherwise the drop is
   //     for a different surface, e.g. the workspace tree).
   const textareaRef = useRef<HTMLTextAreaElement | null>(null);
+  // One line when empty, six at most, then the field scrolls.
+  useAutoGrowTextarea(textareaRef, session.inputValue);
 
   // Right-click context menu for the textarea — gives the user a working
   // "Paste / Upload File" menu since Tauri WebViews do NOT render the
@@ -979,9 +793,19 @@ export function ChatPanel({ embedded = false }: { embedded?: boolean }) {
       return;
     }
     // Map the raw messages[] index to the folded block that contains it.
-    const targetBlock = blockIndexOfRawMessage(messageBlocks, pendingLocate.targetArrayIdx);
+    // t-01412679: pass the RAW coordinate (+ the window's raw base) rather
+    // than the array index — a stub row compresses N raw entries into one
+    // array slot, so array math would land the locate on the wrong block.
+    const rawBase = sessionState?.messageOffset ?? 0;
+    const targetBlock = blockIndexOfRawMessage(messageBlocks, pendingLocate.messageIndex, rawBase);
     if (targetBlock >= 0) {
       vmlRef.current?.scrollToIndex(targetBlock);
+      // One fact, two consumers: `highlightBlock` draws the flash AND tells a
+      // collapsed lazy block to open itself (and pull its detail). Deriving
+      // the second from the first is why there is no "opened" bookkeeping to
+      // leak — the hint expires with `pendingLocate`, exactly like the flash,
+      // so a block the reader collapsed by hand stays collapsed on the next
+      // remount (t-01412679).
       setHighlightBlock(targetBlock);
       return;
     }
@@ -1396,22 +1220,25 @@ export function ChatPanel({ embedded = false }: { embedded?: boolean }) {
     const format = ext;
     const isImage = ["png", "jpg", "jpeg", "gif", "webp"].includes(ext);
 
-    // Pre-flight size check — the runtime enforces a 50 MiB cap
-    // (see `MAX_UPLOAD_BYTES` mirror declared above + backend
-    // `acowork-runtime::usecases::MAX_UPLOAD_BYTES`). Without this
-    // check, a multi-hundred-MB PDF/PPTX would consume bandwidth +
-    // a multipart encode roundtrip before being rejected with a
-    // raw HTTP 413. Bail early with a friendly toast.
+    // Pre-flight size check — the runtime enforces the ceiling and reports it
+    // (`get_upload_limit_bytes`, ADR-122 D6). Without this check a 2 GB file
+    // would spend its whole upload before being refused at `complete`. Bail
+    // early with a friendly toast instead.
+    // The size read here also becomes the chip's denominator, so it is hoisted
+    // out of the `try`.
+    let fileSize: number | undefined;
     try {
       const size = await invoke<number>("get_file_size", { filePath });
-      if (size > MAX_UPLOAD_BYTES) {
+      fileSize = size;
+      const limit = await uploadLimitBytes();
+      if (limit !== undefined && size > limit) {
         addToast({
           type: "warning",
           message: t("chatPanel.uploadTooLarge", {
             filename,
             size: formatBytes(size),
-            limit: formatBytes(MAX_UPLOAD_BYTES),
-          }) ?? `File "${filename}" is ${formatBytes(size)}, exceeds ${formatBytes(MAX_UPLOAD_BYTES)} limit`,
+            limit: formatBytes(limit),
+          }) ?? `File "${filename}" is ${formatBytes(size)}, exceeds ${formatBytes(limit)} limit`,
         });
         return;
       }
@@ -1446,10 +1273,17 @@ export function ChatPanel({ embedded = false }: { embedded?: boolean }) {
     // documents; for images the renderer reads from the original file path
     // via the asset protocol while the upload is in flight.
     const localUrl = isImage ? convertFileSrc(filePath) : undefined;
+    // Names the transfer for `cancel_upload`. Minted here, not by the server:
+    // the chunk route's id only exists after the create call, and the user can
+    // hit X before that.
+    const uploadToken = crypto.randomUUID();
     session.setPendingAttachedItems(prev => [...prev, {
       tempId,
       status: "uploading",
       localUrl,
+      filename,
+      sizeBytes: fileSize,
+      uploadToken,
     }]);
 
     try {
@@ -1462,6 +1296,15 @@ export function ChatPanel({ embedded = false }: { embedded?: boolean }) {
         width = dims.width;
         height = dims.height;
       }
+
+      // Accepted-byte counts come back on the same `Channel<u64>` contract
+      // `download_attachment` uses, so one chip renders either direction.
+      const progress = new Channel<number>();
+      progress.onmessage = (sent) => {
+        session.setPendingAttachedItems(prev => prev.map((p) =>
+          p.tempId === tempId ? { ...p, sentBytes: sent } : p
+        ));
+      };
 
       const result = await invoke<{
         documentId: string;
@@ -1477,6 +1320,8 @@ export function ChatPanel({ embedded = false }: { embedded?: boolean }) {
         format,
         width,
         height,
+        uploadToken,
+        onProgress: progress,
       });
 
       const item: AttachedItem = isImage
@@ -1509,12 +1354,13 @@ export function ChatPanel({ embedded = false }: { embedded?: boolean }) {
       // `upload too large: ... bytes (limit 52428800)` text was
       // not user-friendly.
       if (/\bupload too large\b/i.test(msg) || /\b413\b/.test(msg)) {
+        const limit = await uploadLimitBytes();
         addToast({
           type: "warning",
-          message: t("chatPanel.uploadTooLarge", {
-            filename,
-            limit: formatBytes(MAX_UPLOAD_BYTES),
-          }) ?? `"${filename}" exceeds the ${formatBytes(MAX_UPLOAD_BYTES)} attachment limit`,
+          message: limit === undefined
+            ? `"${filename}" exceeds the attachment size limit`
+            : t("chatPanel.uploadTooLarge", { filename, limit: formatBytes(limit) })
+              ?? `"${filename}" exceeds the ${formatBytes(limit)} attachment limit`,
         });
       }
       session.setPendingAttachedItems(prev => prev.map((p) =>
@@ -1523,8 +1369,14 @@ export function ChatPanel({ embedded = false }: { embedded?: boolean }) {
     }
   };
 
-  // Remove a pending attachment chip
+  // Remove a pending attachment chip. While its upload is still running the X
+  // means "stop", not "hide": the invoke is already on the wire, so the chip
+  // goes away at once and the backend is told to drop it at the next chunk.
   const handleRemovePending = (tempId: string) => {
+    const target = session.pendingAttachedItems.find((p) => p.tempId === tempId);
+    if (target?.status === "uploading" && target.uploadToken) {
+      void invoke("cancel_upload", { uploadToken: target.uploadToken });
+    }
     session.setPendingAttachedItems(prev => prev.filter((p) => p.tempId !== tempId));
   };
 
@@ -2127,6 +1979,15 @@ export function ChatPanel({ embedded = false }: { embedded?: boolean }) {
               onRetryLoadSession={handleRetryLoadSession}
               messageBlocks={messageBlocks}
               highlightBlockIndex={highlightBlock}
+              // t-01412679: lazy explore-detail cache + fetch. A locate hit
+              // reuses `highlightBlockIndex` (already passed below) as its
+              // open hint, so the two never disagree.
+              exploreDetails={sessionState?.exploreDetails}
+              onFetchExploreDetail={(stubId, stub) => {
+                if (selectedAgentId && currentSessionId) {
+                  void useChatStore.getState().fetchExploreDetail(selectedAgentId, currentSessionId, stubId, stub);
+                }
+              }}
               sending={sending}
               pendingApproval={pendingApproval}
               currentSessionId={currentSessionId}
@@ -2393,9 +2254,13 @@ export function ChatPanel({ embedded = false }: { embedded?: boolean }) {
         </div>
 
         {/* Todo list box — above the message queue, same collapsible style.
-          Shows current task list from todo_write tool calls. */}
+          Shows current task list from todo_write tool calls.
+          `mx-[62px]` lines the box's two edges up with the composer's two round
+          controls: 24 (the composer wrapper's own `mx-6`) + 1 (capsule border)
+          + 5 (capsule `px-[5px]`) + 32 (the circle) = 62. The same arithmetic
+          the bottom strip uses as `pl-[38px]`, plus the `mx-6` outside it. */}
         {todos.length > 0 && (
-          <div className="mx-12 mb-0 rounded-t-md border border-b-0 border-border-outer bg-surface-subtle/80 overflow-hidden">
+          <div className="mx-[62px] mb-0 rounded-t-md border border-b-0 border-border-outer bg-surface-subtle/80 overflow-hidden">
             <button
               className={cn(
                 "flex items-center w-full px-2.5 py-1.5 hover:bg-[var(--color-accent)]/10 dark:hover:bg-[var(--color-accent)]/15 transition-colors",
@@ -2480,7 +2345,7 @@ export function ChatPanel({ embedded = false }: { embedded?: boolean }) {
           from the local draft queue below (which is frontend-only). */}
         {pendingIntents.length > 0 && (
           <div className={cn(
-            "mx-12 mb-0 border border-b-0 border-border-outer bg-surface-subtle/80 overflow-hidden",
+            "mx-[62px] mb-0 border border-b-0 border-border-outer bg-surface-subtle/80 overflow-hidden",
             todos.length > 0 ? "" : "rounded-t-md"
           )}>
             <div className="flex items-center px-2.5 py-1.5 border-b border-border-divider">
@@ -2509,171 +2374,235 @@ export function ChatPanel({ embedded = false }: { embedded?: boolean }) {
           </div>
         )}
 
-        {/* Unified input container with toolbar */}
-        <div className="mx-6 mb-3 rounded-xl border border-chat-input-border bg-chat-input-bg">
-          {/* Active skill badge */}
-          {activeSkill && (
-            <div className="flex items-center gap-1 px-3 pt-2">
-              <span className={composerChip}>
-                /{activeSkill.name}
-                <button
-                  type="button"
-                  onClick={clearActiveSkill}
-                  className="ml-0.5 inline-flex items-center justify-center rounded-sm hover:bg-[var(--color-accent)]/15"
-                  aria-label={t("chatPanel.ariaLabelClearActiveSkill")}
-                >
-                  <X size={12} />
-                </button>
-              </span>
-            </div>
-          )}
+        {/* Composer. The wrapper is transparent — the capsule (`bg-chat-input-top`,
+            hairline border, fixed 20px radius) is the only raised surface, and
+            everything that belongs to the message being written stays INSIDE it:
+            skill badge, attachment chips, banners, the field, `+` and the three
+            icon buttons. Model / reasoning / workspace sit BELOW the capsule on
+            the page background, where the responsive fold still owns them. */}
+        <div className="mx-6 mb-0.5">
+          <div className="min-h-[44px] rounded-[22px] border border-chat-input-border bg-chat-input-top px-[5px] py-[5px]">
+            {/* Active skill badge */}
+            {activeSkill && (
+              <div className="flex items-center gap-1 px-3 pt-2">
+                <span className={composerChip}>
+                  /{activeSkill.name}
+                  <button
+                    type="button"
+                    onClick={clearActiveSkill}
+                    className="ml-0.5 inline-flex items-center justify-center rounded-sm hover:bg-[var(--color-accent)]/15"
+                    aria-label={t("chatPanel.ariaLabelClearActiveSkill")}
+                  >
+                    <X size={12} />
+                  </button>
+                </span>
+              </div>
+            )}
 
-          {/* Pending attachment chips (ADR-046: unified entry-point).
-              Documents use the existing `DocumentChip`; images get a thumbnail
-              variant. Both render from `pendingAttachedItems`. */}
-          {session.pendingAttachedItems.length > 0 && (
-            <div className="flex flex-wrap items-center gap-1.5 px-3 pt-2">
-              {session.pendingAttachedItems.map((p) => {
-                const item = p.item;
-                // Workspace reference: already-resolved `attached_*` items.
-                if (item && (item.type === "attached_file"
-                  || item.type === "attached_selection"
-                  || item.type === "attached_folder")) {
+            {/* Pending attachment chips (ADR-046: unified entry-point).
+                Documents use the existing `DocumentChip`; images get a thumbnail
+                variant. Both render from `pendingAttachedItems`. */}
+            {/* `pt-1 pb-2`, not `pt-2`: this row sits directly on the field row,
+                whose left `+` is a 32px circle filling that row's whole height.
+                With no bottom padding a 56px thumbnail came to rest against the
+                `+` while the capsule's own `py-[5px]` plus `pt-2` left 13px of
+                air above it. 4+5 above, 8 below — the same margin on both sides. */}
+            {session.pendingAttachedItems.length > 0 && (
+              <div className="flex flex-wrap items-center gap-1.5 px-3 pb-2 pt-1">
+                {session.pendingAttachedItems.map((p) => {
+                  const item = p.item;
+                  // Workspace reference: already-resolved `attached_*` items.
+                  if (item && (item.type === "attached_file"
+                    || item.type === "attached_selection"
+                    || item.type === "attached_folder")) {
+                    return (
+                      <DocumentChip
+                        key={p.tempId}
+                        filename={item.name}
+                        format="workspace"
+                        status={p.status}
+                        errorMessage={p.errorMessage}
+                        onRemove={() => handleRemovePending(p.tempId)}
+                      />
+                    );
+                  }
+                  // Image upload (or pre-upload with only localUrl set).
+                  if (item && item.type === "image_upload") {
+                    return (
+                      <div
+                        key={p.tempId}
+                        className="group relative h-14 w-14 shrink-0 overflow-hidden rounded-md border border-border-outer"
+                      >
+                        <img
+                          src={p.localUrl ?? `/api/agents/${selectedAgentId ?? ""}/files/${item.documentId}`}
+                          alt={item.filename}
+                          className="h-full w-full object-cover"
+                        />
+                        <button
+                          type="button"
+                          onClick={() => handleRemovePending(p.tempId)}
+                          className="absolute -right-0.5 -top-0.5 flex h-4 w-4 items-center justify-center rounded-full bg-danger-solid text-white opacity-0 transition-opacity group-hover:opacity-100"
+                          aria-label={`Remove ${item.filename}`}
+                        >
+                          <X size={10} />
+                        </button>
+                      </div>
+                    );
+                  }
+                  // Pre-upload preview for an image that has only a localUrl.
+                  if (!item && p.localUrl) {
+                    return (
+                      <div
+                        key={p.tempId}
+                        className="group relative h-14 w-14 shrink-0 overflow-hidden rounded-md border border-border-outer"
+                      >
+                        <img
+                          src={p.localUrl}
+                          alt=""
+                          className="h-full w-full object-cover opacity-60"
+                        />
+                        {p.sentBytes != null && (
+                          <span className="pointer-events-none absolute inset-x-0 bottom-0 bg-black/55 py-0.5 text-center text-xs leading-tight text-white">
+                            {p.sizeBytes
+                              ? uploadPercent(p.sentBytes, p.sizeBytes)
+                              : formatBytes(p.sentBytes)}
+                          </span>
+                        )}
+                        <button
+                          type="button"
+                          onClick={() => handleRemovePending(p.tempId)}
+                          className="absolute -right-0.5 -top-0.5 flex h-4 w-4 items-center justify-center rounded-full bg-danger-solid text-white opacity-0 transition-opacity group-hover:opacity-100"
+                          aria-label="Remove attachment"
+                        >
+                          <X size={10} />
+                        </button>
+                      </div>
+                    );
+                  }
+                  // Document upload (or upload-in-flight without resolved item).
+                  // `item` only exists after the server answers, so the in-flight
+                  // chip falls back to the name and size recorded at pick time.
+                  const isFileUpload = item?.type === "file_upload";
+                  const filename = isFileUpload ? item.filename : (p.filename ?? "");
+                  const format = isFileUpload ? item.format : "";
+                  const size = isFileUpload ? item.sizeBytes : p.sizeBytes;
                   return (
                     <DocumentChip
                       key={p.tempId}
-                      filename={item.name}
-                      format="workspace"
+                      filename={filename}
+                      format={format}
+                      size={size}
+                      sentBytes={p.status === "uploading" ? p.sentBytes : undefined}
                       status={p.status}
                       errorMessage={p.errorMessage}
                       onRemove={() => handleRemovePending(p.tempId)}
                     />
                   );
-                }
-                // Image upload (or pre-upload with only localUrl set).
-                if (item && item.type === "image_upload") {
-                  return (
-                    <div
-                      key={p.tempId}
-                      className="group relative h-14 w-14 shrink-0 overflow-hidden rounded-md border border-border-outer"
-                    >
-                      <img
-                        src={p.localUrl ?? `/api/agents/${selectedAgentId ?? ""}/files/${item.documentId}`}
-                        alt={item.filename}
-                        className="h-full w-full object-cover"
-                      />
-                      <button
-                        type="button"
-                        onClick={() => handleRemovePending(p.tempId)}
-                        className="absolute -right-0.5 -top-0.5 flex h-4 w-4 items-center justify-center rounded-full bg-danger-solid text-white opacity-0 transition-opacity group-hover:opacity-100"
-                        aria-label={`Remove ${item.filename}`}
-                      >
-                        <X size={10} />
-                      </button>
-                    </div>
-                  );
-                }
-                // Pre-upload preview for an image that has only a localUrl.
-                if (!item && p.localUrl) {
-                  return (
-                    <div
-                      key={p.tempId}
-                      className="group relative h-14 w-14 shrink-0 overflow-hidden rounded-md border border-border-outer"
-                    >
-                      <img
-                        src={p.localUrl}
-                        alt=""
-                        className="h-full w-full object-cover opacity-60"
-                      />
-                      <button
-                        type="button"
-                        onClick={() => handleRemovePending(p.tempId)}
-                        className="absolute -right-0.5 -top-0.5 flex h-4 w-4 items-center justify-center rounded-full bg-danger-solid text-white opacity-0 transition-opacity group-hover:opacity-100"
-                        aria-label="Remove attachment"
-                      >
-                        <X size={10} />
-                      </button>
-                    </div>
-                  );
-                }
-                // Document upload (or upload-in-flight without resolved item).
-                const filename = item && item.type === "file_upload" ? item.filename : "";
-                const format = item && item.type === "file_upload" ? item.format : "";
-                const size = item && item.type === "file_upload" ? item.sizeBytes : undefined;
-                return (
-                  <DocumentChip
-                    key={p.tempId}
-                    filename={filename}
-                    format={format}
-                    size={size}
-                    status={p.status}
-                    errorMessage={p.errorMessage}
-                    onRemove={() => handleRemovePending(p.tempId)}
-                  />
-                );
-              })}
-            </div>
-          )}
-          {/* Attached context chips (from right-click "Add to Chat") */}
-          <AttachedContextChips />
-          {/* P0-7: live connection-status banner with auto-reconnect countdown.
-              Renders nothing when the connection is healthy — only shows when
-              the watchdog is actively trying to recover (connecting / stale /
-              disconnected). The placeholder below is the fallback for the
-              rare case where the banner isn't mounted (e.g. while the
-              watchdog is still in its initial idle state). */}
-          <ConnectionStatusBanner
-            effectiveConnection={effectiveConnection}
-            staleSince={mqttStaleSince}
-          />
-          {/* Textarea area — borderless, transparent background.
-              A `<textarea>` scrolls its own content, so the wrapper form of
-              the overlay scrollbar cannot own it: the host div supplies the
-              positioning context and the `:hover` reveal, the viewport class
-              on the textarea hides the OS bar, and `OverlayScrollTarget`
-              paints the same floating thumb the rest of the app uses. */}
-          <div className={OVERLAY_SCROLL_HOST_CLASS}>
-            <textarea
-              ref={textareaRef}
-              value={session.inputValue}
-              onChange={(e) => session.setInputValue(e.target.value)}
-              placeholder={readOnlySession
-                ? t("chatPanel.readOnlySessionPlaceholder")
-                : t(
-                    `chatPanel.${getInputPlaceholderKey(gatewayStatus, effectiveConnection, !!activeSkill, sending)}`,
+                })}
+              </div>
+            )}
+            {/* Attached context chips (from right-click "Add to Chat") */}
+            <AttachedContextChips />
+
+            {/* Text field row: `+` on the left, the three icon buttons on the
+                right, the text between them — one line tall until the draft
+                wraps, then the field grows to six lines (see
+                `useAutoGrowTextarea`) and scrolls past that.
+                A `<textarea>` scrolls its own content, so the wrapper form of
+                the overlay scrollbar cannot own it: the host div supplies the
+                positioning context and the `:hover` reveal, the viewport class
+                on the textarea hides the OS bar, and `OverlayScrollTarget`
+                paints the same floating thumb the rest of the app uses. */}
+          <div className="flex items-end gap-1.5 p-0">
+              {/* `+` menu — one trigger for everything the message can carry:
+                  skills, MCP server / tool switches, builtin tool switches and
+                  attachments (ADR-076: every entry is a session write, so a
+                  shared read-only session disables the whole trigger rather
+                  than half of it). */}
+              <ComposerPlusMenu
+                readOnly={readOnlySession}
+                disabled={!selectedAgentId || !currentSessionId}
+                onPickAttachments={() => void handleFileUpload()}
+                buttonClassName={cn(toolbarIconButton, composerPlusButton)}
+              />
+              <div className={cn(OVERLAY_SCROLL_HOST_CLASS, "min-w-0 flex-1")}>
+                <textarea
+                  ref={textareaRef}
+                  rows={1}
+                  value={session.inputValue}
+                  onChange={(e) => session.setInputValue(e.target.value)}
+                  placeholder={readOnlySession
+                    ? t("chatPanel.readOnlySessionPlaceholder")
+                    : t(
+                        `chatPanel.${getInputPlaceholderKey(gatewayStatus, effectiveConnection, !!activeSkill, sending)}`,
+                      )}
+                  disabled={inputDisabled || readOnlySession}
+                  className={cn(
+                    "block w-full resize-none border-0 bg-transparent py-[5px] px-1.5 leading-[22px] outline-none placeholder:text-text-disabled  disabled:cursor-not-allowed disabled:opacity-50 overflow-y-auto",
+                    OVERLAY_SCROLL_VIEWPORT_CLASS,
                   )}
-              disabled={inputDisabled || readOnlySession}
-              className={cn(
-                "w-full resize-none border-0 bg-transparent p-3 pb-2 outline-none placeholder:text-text-disabled  disabled:cursor-not-allowed disabled:opacity-50 max-h-48 overflow-y-auto min-h-[5rem]",
-                OVERLAY_SCROLL_VIEWPORT_CLASS,
-              )}
-              style={{ fontSize: "var(--ui-font-size, 0.875rem)" }}
-              onKeyDown={(e) => {
-                if (e.key !== "Enter" || e.shiftKey) return;
-                // On macOS, compositionEnd fires before keydown(Enter) when the user
-                // presses Enter to confirm an IME selection. isComposing is already
-                // false by then, so we check a time window instead.
-                const elapsed = Date.now() - lastCompositionEndRef.current;
-                if (elapsed < 300) return; // IME confirmation — do not send
-                e.preventDefault();
-                // Enter is ALWAYS a send action — never a stop.
-                // To stop, the user MUST click the Stop button (handleStop).
-                // Rationale: spurious Enter events (macOS keyboard repeat, WKWebView
-                // focus/keyboard quirks during window resize, accidental keypresses)
-                // previously triggered urgent_stop and silently killed the stream.
-                //
-                // While a turn runs this is the same "send and interrupt" action
-                // as the composer button (it used to park the draft in a local
-                // queue that only a second stop click could release).
-                handleSend();
-              }}
-              onCompositionEnd={() => {
-                lastCompositionEndRef.current = Date.now();
-              }}
-              onPaste={handlePaste}
-              onContextMenu={handleTextareaContextMenu}
-            />
-            <OverlayScrollTarget targetRef={textareaRef} />
+                  style={{ fontSize: "var(--ui-font-size, 0.875rem)" }}
+                  onKeyDown={(e) => {
+                    if (e.key !== "Enter" || e.shiftKey) return;
+                    // On macOS, compositionEnd fires before keydown(Enter) when the user
+                    // presses Enter to confirm an IME selection. isComposing is already
+                    // false by then, so we check a time window instead.
+                    const elapsed = Date.now() - lastCompositionEndRef.current;
+                    if (elapsed < 300) return; // IME confirmation — do not send
+                    e.preventDefault();
+                    // Enter is ALWAYS a send action — never a stop.
+                    // To stop, the user MUST click the Stop button (handleStop).
+                    // Rationale: spurious Enter events (macOS keyboard repeat, WKWebView
+                    // focus/keyboard quirks during window resize, accidental keypresses)
+                    // previously triggered urgent_stop and silently killed the stream.
+                    //
+                    // While a turn runs this is the same "send and interrupt" action
+                    // as the composer button (it used to park the draft in a local
+                    // queue that only a second stop click could release).
+                    handleSend();
+                  }}
+                  onCompositionEnd={() => {
+                    lastCompositionEndRef.current = Date.now();
+                  }}
+                  onPaste={handlePaste}
+                  onContextMenu={handleTextareaContextMenu}
+                />
+                <OverlayScrollTarget targetRef={textareaRef} />
+              </div>
+              {/* Icon cluster — context usage, send/stop. Fixed-width and
+                  icon-only, so it sits on the input row: the fold engine only
+                  ever folds LABELS, and there are none here. Read visibility
+                  is NOT here — it is a labelled menu in the strip below. */}
+              <div className="flex shrink-0 items-center gap-1">
+                {/* Context usage icon — shown when session is active */}
+                {selectedAgentId && currentSessionId && <ContextUsageIcon agentId={selectedAgentId} sessionId={currentSessionId} />}
+
+                {/* Send/Stop button with tooltip above.
+                    One control, and the icon says what the click does
+                    (`composerButtonState`, derived once above):
+                      - a draft is present      → Send   (while running: sends
+                                                          AND interrupts the turn)
+                      - running, empty composer → Square (stop)
+                      - idle, empty composer    → Send   (silent no-op, as before)
+                    The old three-way behaviour (queue / send-queue-and-stop /
+                    stop) is gone: parking the draft first was a click that only
+                    delayed delivery. */}
+                <Tooltip content={t(`chatPanel.${composer.labelKey}`)}>
+                  <button
+                    // The `sending` branch needs its own `disabled:` styles too:
+                    // a viewer watching the owner's stream lands here with the
+                    // button disabled, and an unstyled disabled button reads as
+                    // a live stop control.
+                    className={cn(toolbarIconButton, composerSendButton, sending && "opacity-70")}
+                    onClick={composer.mode === "stop" ? handleStop : handleSend}
+                    disabled={composer.disabled}
+                    aria-label={t(`chatPanel.${composer.labelKey}`)}
+                  >
+                    {composer.mode === "stop" ? <Square size={16} fill="currentColor" /> : <Send size={16} />}
+                  </button>
+                </Tooltip>
+              </div>
+            </div>
           </div>
           {/* Custom right-click menu — Tauri WebViews don't render the
               browser's native textarea menu, so we mount our own. */}
@@ -2686,28 +2615,27 @@ export function ChatPanel({ embedded = false }: { embedded?: boolean }) {
             onClose={textareaMenu.close}
           />
 
-          {/* Bottom toolbar — @container for responsive button text collapse */}
+          {/* Bottom strip — model / reasoning / workspace / read visibility,
+              transparent on the page background just below the capsule, its
+              first button starting where the `+` circle ends: `pl-[38px]` is
+              the capsule's left border (1) + inner padding (5) + the 32px
+              circle, so the strip hangs off that circle's right edge instead
+              of starting under it.
+              `@container/tb` + `setToolbarRef` stay here: the fold engine
+              measures THIS row and folds the labelled buttons to icons as the
+              panel narrows, left to right (`data-toolbar-cluster="left"`,
+              per-button `data-toolbar-btn`, and the `textHidden` props below
+              are the whole contract). The icon-only cluster sits on the input
+              row instead, so the engine measures no right cluster and hands the
+              labels the full width. */}
           <div
             ref={setToolbarRef}
-            className="@container/tb flex items-center justify-between gap-2 px-3 pb-2 min-w-[264px]"
+            className="@container/tb mt-0.5 flex items-center gap-2 pl-[38px] pr-3 py-0.5 min-w-[264px]"
           >
-            {/* Left: feature buttons */}
             <div
               data-toolbar-cluster="left"
               className="flex items-center gap-1 min-w-0 overflow-visible"
             >
-              {/* `+` menu — one trigger for everything the message can carry:
-                  skills, MCP server / tool switches, builtin tool switches and
-                  attachments. Replaces the former standalone skills dropdown
-                  (left cluster) and paperclip button (right cluster) to keep
-                  the composer strip compact. ADR-076: every entry is a
-                  session write, so a shared read-only session disables the
-                  whole trigger rather than half of it. */}
-              <ComposerPlusMenu
-                readOnly={readOnlySession}
-                disabled={!selectedAgentId || !currentSessionId}
-                onPickAttachments={() => void handleFileUpload()}
-            />
              {/* Model switcher — shown for any configured model(s); the
                   button doubles as the current-model indicator (ADR:
                   single-model setups still need to SEE which model is in
@@ -2743,55 +2671,17 @@ export function ChatPanel({ embedded = false }: { embedded?: boolean }) {
               <div ref={wsBtnRef} className="min-w-0">
                 <WorkspaceSelector textHidden={textHidden.ws} readOnly={readOnlySession} />
               </div>
-            </div>
-
-            {/* Right: session visibility + usage + send.
-                `data-toolbar-cluster="right"` marks the cluster so the
-                collapse algorithm can MEASURE its offsetWidth (instead
-                of counting buttons × 28 + gaps × 4 by hand). Adding a
-                new icon-only button to this cluster changes the
-                measured width on the next frame; the fold math picks
-                it up with no code change. The left cluster keeps the
-                per-button fold because its text-vs-icon delta is what
-                progressive collapse is for. */}
-            <div data-toolbar-cluster="right" className="flex shrink-0 items-center gap-1">
-              {/* Context usage icon — shown when session is active */}
-              {selectedAgentId && currentSessionId && <ContextUsageIcon agentId={selectedAgentId} sessionId={currentSessionId} />}
-
-              {/* ADR-076 §决策 4: per-session read visibility (owner only).
-                  Icon-only, so it rides with the other icon-only right-cluster
-                  controls and stays out of the collapsible text row. */}
+              {/* ADR-076 §决策 4: per-session read visibility (owner only) —
+                  a two-state toggle, so no menu; the last label to fold,
+                  since it is touched least often. */}
               {selectedAgentId && currentSessionId && (
-                <SessionVisibilityToggle agentId={selectedAgentId} sessionId={currentSessionId} />
+                <SessionVisibilityButton
+                  agentId={selectedAgentId}
+                  sessionId={currentSessionId}
+                  textHidden={textHidden.visibility}
+                  btnId="visibility"
+                />
               )}
-
-              {/* Send/Stop button with tooltip above.
-                  One control, and the icon says what the click does
-                  (`composerButtonState`, derived once above):
-                    - a draft is present      → Send   (while running: sends
-                                                        AND interrupts the turn)
-                    - running, empty composer → Square (stop)
-                    - idle, empty composer    → Send   (silent no-op, as before)
-                  The old three-way behaviour (queue / send-queue-and-stop /
-                  stop) is gone: parking the draft first was a click that only
-                  delayed delivery. */}
-              <Tooltip content={t(`chatPanel.${composer.labelKey}`)}>
-                <button
-                  // The `sending` branch needs its own `disabled:` styles too:
-                  // a viewer watching the owner's stream lands here with the
-                  // button disabled, and an unstyled disabled button reads as
-                  // a live stop control.
-                  className={cn(
-                    toolbarIconButton,
-                    sending && "text-[var(--color-accent)] hover:bg-[var(--color-accent)]/10",
-                  )}
-                  onClick={composer.mode === "stop" ? handleStop : handleSend}
-                  disabled={composer.disabled}
-                  aria-label={t(`chatPanel.${composer.labelKey}`)}
-                >
-                  {composer.mode === "stop" ? <Square size={16} fill="currentColor" /> : <Send size={16} />}
-                </button>
-              </Tooltip>
             </div>
           </div>
         </div>
@@ -3480,7 +3370,10 @@ export function ReasoningEffortMenu({
   ];
 
   const currentOpt = OPTIONS.find((o) => o.value === effort);
-  const effortLabel = currentOpt?.label ?? "Auto";
+  // An effort the current model does not declare (an older session, a model
+  // swapped under it) falls back to the "auto" label rather than a hard-coded
+  // English one that would then disagree with the menu.
+  const effortLabel = currentOpt?.label ?? OPTIONS[0].label;
   const currentColor = currentOpt?.color ?? "#22c55e";
 
   useEffect(() => {

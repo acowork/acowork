@@ -17,7 +17,8 @@ import { useEffect, useState } from 'react'
 import { Folder, FolderOpen, FileText } from 'lucide-react'
 import { useNavStore } from '../../stores/navStore'
 import { flatten, useDocStore } from '../../stores/docStore'
-import { ListRow, Banner } from '../../components/ui'
+import { ListRow, Banner, LIST_AVATAR_SIZE } from '../../components/ui'
+import { LibraryAvatar } from '../../components/LibraryAvatar'
 import { formatListTime } from '../../lib/time'
 
 /** 16pt per level: enough to read the indent at 390pt wide without the
@@ -133,20 +134,47 @@ export function DocListScreen() {
         ) : (
           rows.map((r) =>
             r.kind === 'dir' ? (
-              <ListRow
-                key={r.key}
-                onClick={() => void toggle(r.dir_id)}
-                label={
-                  <span className="row-title doc-tree-label" style={{ paddingLeft: r.depth * INDENT }}>
-                    {r.open
-                      ? <FolderOpen size={15} className="doc-tree-icon doc-tree-icon-dir" aria-hidden />
-                      : <Folder size={15} className="doc-tree-icon doc-tree-icon-dir" aria-hidden />}
-                    <span className="doc-tree-name">{r.name}</span>
-                  </span>
-                }
-                hint={r.loading ? tr('载入中…') : undefined}
-                value={r.count === null ? undefined : String(r.count)}
-              />
+              r.depth === 0 ? (
+                /* A top-level directory IS a document library — the same unit
+                 * Desktop's `LibraryRow` renders. It therefore wears the
+                 * bots-list row shape (48px identity tile, name over a meta
+                 * line, expansion chevron in the trail), while the tree
+                 * underneath keeps its compact indented rows: a library is a
+                 * container you pick, a sub-directory is a line in a tree.
+                 *
+                 * The tile is a picture, not a glyph (`LibraryAvatar` wears
+                 * the same class as a project icon), and the meta line
+                 * carries what a phone can use: how many entries are
+                 * inside. */
+                <ListRow
+                  key={r.key}
+                  onClick={() => void toggle(r.dir_id)}
+                  expand={r.open}
+                  avatarClass="list-row-avatar--entity"
+                  avatar={<LibraryAvatar icon={r.icon} size={LIST_AVATAR_SIZE} />}
+                  label={
+                    <span className="row-title">
+                      <span className="doc-tree-name">{r.name}</span>
+                    </span>
+                  }
+                  hint={r.loading ? tr('载入中…') : r.count === null ? tr('文档库') : tr('{{n}} 项', { n: r.count })}
+                />
+              ) : (
+                <ListRow
+                  key={r.key}
+                  onClick={() => void toggle(r.dir_id)}
+                  label={
+                    <span className="row-title doc-tree-label" style={{ paddingLeft: r.depth * INDENT }}>
+                      {r.open
+                        ? <FolderOpen size={15} className="doc-tree-icon doc-tree-icon-dir" aria-hidden />
+                        : <Folder size={15} className="doc-tree-icon doc-tree-icon-dir" aria-hidden />}
+                      <span className="doc-tree-name">{r.name}</span>
+                    </span>
+                  }
+                  hint={r.loading ? tr('载入中…') : undefined}
+                  value={r.count === null ? undefined : String(r.count)}
+                />
+              )
             ) : (
               <ListRow
                 key={r.key}

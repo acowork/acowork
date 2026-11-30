@@ -16,8 +16,8 @@
 .board-nav::-webkit-scrollbar { display: none; }
 .board-chip {
   flex: none;
-  border: 1px solid var(--color-border);
-  background: var(--color-surface);
+  border: none;
+  background: rgba(120, 120, 128, 0.16);
   color: var(--color-text-dim);
   border-radius: var(--radius-pill);
   padding: 6px 12px;
@@ -26,7 +26,6 @@
 }
 .board-chip.is-active {
   background: var(--color-tint);
-  border-color: var(--color-tint);
   color: var(--color-on-tint);
 }
 .board-chip-n { opacity: 0.75; margin-left: 2px; }
@@ -56,7 +55,7 @@
 .review-btn {
   flex: 1;
   min-height: var(--touch-min);
-  border-radius: var(--radius-sm);
+  border-radius: var(--radius-pill);
   font-size: var(--font-md);
   border: none;
   background: rgba(120, 120, 128, 0.16);

@@ -5,6 +5,24 @@
  * 与 Desktop 现有 store（agentStore 等）保持一致，避免映射层漂移。
  */
 
+// ── 字段上限（服务端强制，前端同值）─────────────────────────────────
+
+/**
+ * 任务 `description` 的字符上限（码点，不是字节）。
+ *
+ * 服务端在**每一个写入口**上强制同一个数（`store/rules.rs::BRIEF_MAX_CHARS`，
+ * REST 与 MCP 同一道闸，超长回 `text_too_long`），因为这段文本会被派发扫描器
+ * 原样当作执行者收到的消息——它是简报不是文档。表单把同一个数放在 `maxLength`
+ * 上，是为了让"写不完"停在输入框，而不是停在保存失败上。
+ * 两个数字的相等由 `apps/acowork-desktop/src/views/pm/TaskEditDialog.test.tsx`
+ * 的断言之外的 Rust 侧 `manifest_text_caps_match_the_enforced_limits` 守着；
+ * 改这里必须同时改 `store/rules.rs`。
+ */
+export const TASK_BRIEF_MAX_CHARS = 4000;
+
+/** 任务活动备注（`pm_add_activity`）的字符上限，同上（`NOTE_MAX_CHARS`）。 */
+export const ACTIVITY_NOTE_MAX_CHARS = 2000;
+
 // ── 枚举 ──────────────────────────────────────────────────────────────
 
 /** 项目状态 */
@@ -156,9 +174,20 @@ export interface PmTaskResponse extends PmTask {
 }
 
 /** 依赖声明 */
+/**
+ * 依赖的解锁条件（ADR-125）。
+ *
+ * `submitted`（缺省）：上游**提交**即解锁 —— 产物已经在，人类隔天验收，之后
+ * 若被打回再重做；`approved`：上游被人类验收通过（或取消）才解锁。缺字段
+ * 一律读作 `submitted`：ADR-125 的默认值就是"提交即解锁"，漏写不该让一条
+ * 流水线静默停摆。
+ */
+export type PmDependencyGate = "submitted" | "approved";
+
 export interface PmDependency {
   task_id: string;
   kind: DependencyKind;
+  unblocks_on?: PmDependencyGate;
 }
 
 /** Agent 提交结果（= 最后一次提交；历史全量见 `PmTaskActivity`） */
@@ -232,6 +261,154 @@ export interface UpdateProjectInput {
   metadata?: Record<string, unknown>;
 }
 
+// ── Workflow (peer of Project — design 36) ───────────────────────────
+
+export type WorkflowStatus = "draft" | "active" | "paused" | "archived";
+export type WorkflowPeriod = "once" | "hourly" | "daily" | "weekly";
+export type NodeApproval = "auto" | "human";
+
+export interface PmWorkflowSchedule {
+  start_at: string;
+  period: WorkflowPeriod;
+  next_run_at?: string | null;
+}
+
+export interface PmWorkflowInstanceNode {
+  id: string;
+  template_id?: string | null;
+  x: number;
+  y: number;
+  title: string;
+  description?: string;
+  type: TaskType;
+  priority?: Priority;
+  assignee?: string | null;
+  approval?: NodeApproval;
+}
+
+export interface PmWorkflowEdge {
+  id: string;
+  from: string;
+  to: string;
+}
+
+/** Canvas definition: instance nodes + edges only (shared templates are separate). */
+export interface PmWorkflowDefinition {
+  nodes: PmWorkflowInstanceNode[];
+  edges: PmWorkflowEdge[];
+}
+
+export type PmWorkflowMember = PmProjectMember;
+
+export interface PmWorkflow {
+  id: string;
+  title: string;
+  description: string;
+  status: WorkflowStatus;
+  created_by: string;
+  owner_id?: string | null;
+  created_at: string;
+  updated_at: string;
+  metadata: Record<string, unknown>;
+  members: PmWorkflowMember[];
+  schedule?: PmWorkflowSchedule | null;
+  definition: PmWorkflowDefinition;
+  doc_path?: string | null;
+}
+
+export interface PmWorkflowCounts {
+  workflow_id: string;
+  total: number;
+  submitted: number;
+}
+
+export interface CreateWorkflowInput {
+  title: string;
+  description?: string;
+  metadata?: Record<string, unknown>;
+  schedule?: PmWorkflowSchedule;
+}
+
+export interface UpdateWorkflowInput {
+  title?: string;
+  description?: string;
+  status?: WorkflowStatus;
+  metadata?: Record<string, unknown>;
+  schedule?: PmWorkflowSchedule | null;
+  definition?: PmWorkflowDefinition;
+  doc_path?: string | null;
+}
+
+export type AddWorkflowMemberInput = AddProjectMemberInput;
+
+export interface PmNodeTemplate {
+  id: string;
+  title: string;
+  description: string;
+  type: TaskType;
+  priority: Priority;
+  default_assignee?: string | null;
+  approval: NodeApproval;
+  due_offset_sec?: number | null;
+  created_by: string;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface CreateNodeTemplateInput {
+  title: string;
+  description?: string;
+  type?: TaskType;
+  priority?: Priority;
+  default_assignee?: string | null;
+  approval?: NodeApproval;
+  due_offset_sec?: number | null;
+}
+
+export interface UpdateNodeTemplateInput {
+  title?: string;
+  description?: string;
+  type?: TaskType;
+  priority?: Priority;
+  default_assignee?: string | null;
+  approval?: NodeApproval;
+  due_offset_sec?: number | null;
+}
+
+export type WorkflowRunStatus =
+  | "running"
+  | "succeeded"
+  | "failed"
+  | "cancelled"
+  | "skipped";
+
+export interface PmWorkflowRun {
+  id: string;
+  workflow_id: string;
+  status: WorkflowRunStatus;
+  scheduled_for: string;
+  started_at?: string | null;
+  finished_at?: string | null;
+  definition_snapshot: PmWorkflowDefinition;
+  node_task_map: Record<string, string>;
+  /** Present when status=skipped (period overlap). */
+  skip_reason?: string | null;
+  created_at: string;
+}
+
+export interface PmWorkflowRunTaskSummary {
+  node_id: string;
+  task_id: string;
+  title: string;
+  status: TaskStatus;
+  assignee?: string | null;
+  start_at?: string | null;
+}
+
+export interface PmWorkflowRunDetail extends PmWorkflowRun {
+  tasks: PmWorkflowRunTaskSummary[];
+}
+
 export interface CreateTaskInput {
   title: string;
   description?: string;
@@ -284,6 +461,25 @@ export interface SubmitInput {
 
 // ── 看板分组辅助 ───────────────────────────────────────────────────────
 
+/**
+ * 待人类审核 —— 服务端两段式审批的客户端镜像，三处（看板卡片 / 列表行 /
+ * 任务弹框）必须同一个判断，否则同一个任务在列表上有裁决按钮、在弹框里没有：
+ *  - `submitted`：Agent 交活等验收 → 批准 = done
+ *  - `pending` + `review_status=pending`：Agent 新建等批准开工 → 批准只翻
+ *    review_status，状态留给 Agent 自己 claim
+ */
+/**
+ * Does this card show the acceptance strip?
+ *
+ * ADR-125 D5/D6: exactly one thing waits for a human — a **submission**. The
+ * old second case (`pending` + `review_status=pending`, the creation approval)
+ * is gone with the gate it served; keeping it would draw an approve button whose
+ * `pending → done` transition the server now rejects.
+ */
+export function needsHumanReview(task: Pick<PmTaskResponse, "status">): boolean {
+  return task.status === "submitted";
+}
+
 /** 看板列定义（对齐服务端 board_column + 审核语义） */
 export const BOARD_COLUMNS: {
   status: TaskStatus;
@@ -295,3 +491,21 @@ export const BOARD_COLUMNS: {
   { status: "submitted", key: "submitted", i18nKey: "pm.board.submitted" },
   { status: "done", key: "done", i18nKey: "pm.board.done" },
 ];
+
+/**
+ * 六个状态 → 看板文案 key。`BOARD_COLUMNS` 只有四列（驳回/取消不在看板上），
+ * 但凡是"把这个状态写给人看"的地方（依赖行的上游状态、卡片角标）都得覆盖全部
+ * 六个 —— 回退到原样输出 `rejected` 那种写法，就是在界面上漏出协议字段。
+ */
+const STATUS_I18N_KEY: Record<TaskStatus, string> = {
+  pending: "pm.board.pending",
+  in_progress: "pm.board.inProgress",
+  submitted: "pm.board.submitted",
+  done: "pm.board.done",
+  rejected: "pm.board.rejected",
+  cancelled: "pm.board.cancelled",
+};
+
+export function taskStatusI18nKey(status: TaskStatus): string {
+  return STATUS_I18N_KEY[status];
+}

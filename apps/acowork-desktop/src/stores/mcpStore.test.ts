@@ -143,3 +143,37 @@ describe("mcpStore perServerLoading", () => {
     expect(useMcpStore.getState().error).toBe("boom");
   });
 });
+
+// ── Identity-preserving writes (AGENTS.md) ───────────────────────────────
+//
+// `perServerLoading` is a two-level map, and it used to be rebuilt through both
+// levels on every toggle — including the toggle that re-marked a server that
+// was already reconcile-pending. Subscribers select `perServerLoading`, so the
+// slice identity is the whole contract: the second write must keep it.
+
+describe("mcpStore perServerLoading identity", () => {
+  it("re-marking a server that is already reconcile-pending keeps the slice identity", async () => {
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(() =>
+        Promise.resolve({
+          ok: true,
+          status: 200,
+          json: () => Promise.resolve({ active_servers: ["pm"] }),
+        }),
+      ),
+    );
+
+    await useMcpStore.getState().toggleServer(AGENT, "pm");
+    const before = useMcpStore.getState().perServerLoading;
+    expect(before[AGENT]?.["pm"]).toBe(true);
+
+    // Second toggle flips `activeServers` (a real change, so the store does
+    // notify) but the flag it re-marks is already true.
+    await useMcpStore.getState().toggleServer(AGENT, "pm");
+
+    const after = useMcpStore.getState().perServerLoading;
+    expect(after).toBe(before);
+    expect(after[AGENT]).toBe(before[AGENT]);
+  });
+});

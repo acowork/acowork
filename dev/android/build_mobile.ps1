@@ -266,25 +266,23 @@ if ($added -eq 0) {
 }
 
 # ── Step 4: release-only build settings ──────────────────────────────────────
-# The generated build.gradle.kts defaults release to cleartext=false, which
-# breaks LAN http:// Gateway URLs. Only meaningful for release.
+# Two release-only settings do not survive `tauri android init`:
+#   - usesCleartextTraffic=true in the release build type (the generated
+#     project defaults release to false, so a release APK cannot reach a
+#     Gateway over http://<LAN-IP>:19876);
+#   - the signingConfigs block and the release signingConfig assignment, which
+#     read the four acowork.release.* properties from ~/.gradle/gradle.properties.
+#
+# Both are applied by the shared overlay script, which the bash twin calls
+# too - the two used to carry their own copies of this logic and they drifted
+# (the cleartext marker was matched against the whole file, where
+# defaultConfig and the debug build type already declare it, so the release
+# block was never patched).
 if ($IsRelease) {
-    $gradle = Join-Path $GenDir "app\build.gradle.kts"
-    if (Test-Path $gradle) {
-        $g = Get-Content $gradle -Raw
-        if ($g -notmatch 'manifestPlaceholders\["usesCleartextTraffic"\]') {
-            $block = @'
-                getByName("release") {
-                    manifestPlaceholders["usesCleartextTraffic"] = "true"
-'@
-            $g = [regex]::Replace($g, '(?m)^(\s*)getByName\("release"\)\s*\{\s*$', {
-                param($m)
-                $indent = $m.Groups[1].Value
-                "$($m.Value)`n$indent    manifestPlaceholders[`"usesCleartextTraffic`"] = `"true`""
-            })
-            Set-Content $gradle $g -NoNewline
-            Write-Host "      release cleartext enabled." -ForegroundColor DarkGray
-        }
+    Write-Host "[4/5] Applying release overlays (cleartext + signing) to build.gradle.kts..." -ForegroundColor Cyan
+    & python (Join-Path $ScriptDir "apply_release_overlays.py") $GenDir
+    if ($LASTEXITCODE -ne 0) {
+        throw "apply_release_overlays.py failed (exit $LASTEXITCODE) - the release APK would ship without plaintext-HTTP support or without a signature."
     }
 }
 
@@ -305,11 +303,17 @@ if ($SkipBuild) {
     return
 }
 
-$profile = if ($IsRelease) { "--release" } else { "--debug" }
-Write-Host "[5/5] Building $profile APK for $Target (this compiles Rust for Android; first run is slow)..." -ForegroundColor Cyan
+# `tauri android build` has NO --release flag: release is the default and the
+# only profile switch is --debug. Passing --release made the CLI exit 2 with
+# "unexpected argument '--release' found", so the release path never built at
+# all. Debug therefore passes --debug, and release passes nothing.
+$profile = if ($IsRelease) { "" } else { "--debug" }
+$profileLabel = if ($IsRelease) { "release" } else { "debug" }
+Write-Host "[5/5] Building $profileLabel APK for $Target (this compiles Rust for Android; first run is slow)..." -ForegroundColor Cyan
 Push-Location $AppDir
 try {
-    npx tauri android build --apk $profile --target $Target
+    if ($profile) { npx tauri android build --apk $profile --target $Target }
+    else          { npx tauri android build --apk --target $Target }
     # $ErrorActionPreference = "Stop" does NOT cover native commands: PowerShell
     # only raises on cmdlet errors, so a failing build used to fall through to
     # the install step below and flash the PREVIOUS APK - "Success" on screen,

@@ -24,7 +24,6 @@ import chatNavIcon from "../../assets/nav-icons/chat.png";
 import pmNavIcon from "../../assets/nav-icons/projects.png";
 import docNavIcon from "../../assets/nav-icons/docs.png";
 import appsNavIcon from "../../assets/nav-icons/apps.png";
-import harnessNavIcon from "../../assets/nav-icons/harness.png";
 import settingsNavIcon from "../../assets/nav-icons/settings.png";
 
 interface NavBarProps {
@@ -46,13 +45,13 @@ const topNavItems: { view: NavView; iconSrc: string; i18nKey: string }[] = [
 ];
 
 /**
- * The utility surfaces at the foot of the rail. They were stroked line icons
- * once; they are artwork now, in the same family as the product surfaces
- * above, so they carry their own raster icon and take the same grayscale
- * treatment for the inactive state.
+ * The utility surface at the foot of the rail. It was a stroked line icon
+ * once; it is artwork now, in the same family as the product surfaces above,
+ * so it carries its own raster icon and takes the same grayscale treatment for
+ * the inactive state. It is the only one left: the harness surface was folded
+ * into settings (its four tabs are settings tabs now), so one door closed.
  */
 const bottomNavItems: { view: NavView; iconSrc: string; i18nKey: string }[] = [
-  { view: "harness", iconSrc: harnessNavIcon, i18nKey: "navBar.harness" },
   { view: "settings", iconSrc: settingsNavIcon, i18nKey: "navBar.settings" },
 ];
 
@@ -255,7 +254,7 @@ function LetterMark({ app, active }: { app: AppDto; active: boolean }) {
     <span
       className={cn(
         NAV_ARTWORK_CLASS,
-        "flex items-center justify-center rounded-md text-[13px] font-semibold",
+        "flex items-center justify-center rounded-md text-xs font-semibold",
         "bg-[var(--letter-bg)] transition-colors group-hover:bg-[var(--letter-bg-hover)]",
       )}
       style={

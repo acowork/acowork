@@ -63,9 +63,10 @@ Switch —— 2026-10 修订版已删除：
 某个 skill 的完整 `SKILL.md` body：
 
 - 入参：`{ name: string }` —— 与 SKILL.md frontmatter `name` 严格匹配
-- 行为：从 `<package_dir>/skills/<name>/SKILL.md` 重新加载（不缓存，每次
-  fresh-load —— 跟 `http::skills::load_registry` 同一契约），返回完整
-  metadata + instructions
+- 行为：从**两层合并结果**重新加载（不缓存，每次 fresh-load —— 跟
+  `http::skills::load_registry` 同一契约），返回完整 metadata + instructions
+  与 `origin: package|instance`。实例层 `{workspace}/skills/` 优先、包层
+  `<package_dir>/skills/` 兜底，同名时实例层覆盖包内文件（ADR-124）
 - 复用现有 SKILL.md parser（ADR-009 §V-A 的单一权威 parser），不引入第二份
 
 ### 4. 强联动：load_skill 是 Progressive 的唯一开关

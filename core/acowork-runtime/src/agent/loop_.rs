@@ -757,6 +757,13 @@ impl AgentLoop {
         name: &str,
         params: serde_json::Value,
     ) -> std::result::Result<String, String> {
+        // No human to ask on this path: refuse what the loop's gate would
+        // prompt for rather than run it unasked (see `refuses_without_gate`).
+        if crate::agent::loop_tools::refuses_without_gate(name, &params) {
+            return Err(format!(
+                "`{name}` requires user approval and cannot be invoked directly"
+            ));
+        }
         let tool = self
             .core
             .builtin_tools

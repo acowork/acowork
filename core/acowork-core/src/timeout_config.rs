@@ -321,6 +321,17 @@ pub mod constants {
     /// has to eventually report an error instead of waiting forever.
     pub const MCP_LAZY_START: Duration = Duration::from_secs(300);
 
+    /// Budget for a **discovery** probe — the one a read-only query spends to
+    /// answer "can this machine already run this server?".
+    ///
+    /// Deliberately not [`Self::MCP_RECV`]: verification may wait a launch out
+    /// (it is deciding whether to install), while discovery must answer in
+    /// seconds or say nothing. A binary that exists but is not an MCP server
+    /// (or a first launch that would download) simply fails to answer within
+    /// this budget, and the honest answer to the caller is "no row", not a
+    /// 30-to-300-second stall inside a lookup.
+    pub const MCP_DISCOVER: Duration = Duration::from_secs(5);
+
     /// MCP default per-tool call timeout (was `DEFAULT_TOOL_TIMEOUT_SECS = 180`).
     pub const MCP_DEFAULT_TOOL: Duration = Duration::from_secs(180);
 
@@ -578,6 +589,7 @@ mod tests {
         assert_eq!(MCP_PROBE_IDLE_LAZY, Duration::from_secs(60 * 60));
         assert_eq!(MCP_PROBE_SILENCE_NOTICE, Duration::from_secs(60));
         assert_eq!(MCP_LAZY_START, Duration::from_secs(300));
+        assert_eq!(MCP_DISCOVER, Duration::from_secs(5));
         assert_eq!(MCP_DEFAULT_TOOL, Duration::from_secs(180));
         assert_eq!(MCP_MAX_TOOL, Duration::from_secs(600));
         assert_eq!(LSP_REQUEST, Duration::from_secs(30));

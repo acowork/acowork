@@ -398,12 +398,34 @@ export function canGovern(
   return self.role === "admin" || (!!ownerId && ownerId === self.user_id);
 }
 
-/** `canGovern` for a PM project (and the project channel it owns). */
-export function canGovernProject(
-  project: Pick<PmProject, "created_by" | "owner_id"> | null | undefined,
+/**
+ * Ownership shape shared by projects and workflows (`owner_id ?? created_by`).
+ * Same fields the backend's `require_governance` reads on either container.
+ */
+export type PmGovernable = Pick<PmProject, "created_by" | "owner_id">;
+
+/** `canGovern` for a PM project / workflow (and the project channel a project owns). */
+export function canGovernContainer(
+  container: PmGovernable | null | undefined,
   self: UserAccount | null,
 ): boolean {
-  return canGovern(projectOwnerId(project), self);
+  return canGovern(projectOwnerId(container), self);
+}
+
+/** `canGovernContainer` alias for the project face. */
+export function canGovernProject(
+  project: PmGovernable | null | undefined,
+  self: UserAccount | null,
+): boolean {
+  return canGovernContainer(project, self);
+}
+
+/** `canGovernContainer` alias for the workflow face. */
+export function canGovernWorkflow(
+  workflow: PmGovernable | null | undefined,
+  self: UserAccount | null,
+): boolean {
+  return canGovernContainer(workflow, self);
 }
 
 /**
@@ -426,16 +448,20 @@ export function canGovernProject(
  * (`created_by` stays the immutable creator). This mirrors the backend
  * `group_participants`, which folds `owner()` (not `created_by`) in.
  */
+/** Member roster container — project or workflow (same member shape). */
+export type PmMemberContainer = PmGovernable &
+  Pick<PmProject, "created_at" | "members"> & { id: string };
+
 export function withOwner(
-  project: Pick<PmProject, "created_by" | "owner_id" | "created_at" | "members"> | null | undefined,
+  container: PmMemberContainer | null | undefined,
 ): PmProjectMember[] {
-  if (!project) return [];
-  const ownerId = projectOwnerId(project);
-  if (project.members.some((m) => m.instance_id === ownerId)) {
-    return project.members;
+  if (!container) return [];
+  const ownerId = projectOwnerId(container);
+  if (container.members.some((m) => m.instance_id === ownerId)) {
+    return container.members;
   }
   return [
-    { instance_id: ownerId, kind: "user", added_at: project.created_at },
-    ...project.members,
+    { instance_id: ownerId, kind: "user", added_at: container.created_at },
+    ...container.members,
   ];
 }

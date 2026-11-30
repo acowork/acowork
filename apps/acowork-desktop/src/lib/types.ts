@@ -1,4 +1,5 @@
 import type { ContextUsageSection } from "./contextUsageBreakdown";
+import type { DeliverablesPayload } from "./deliverableFiles";
 import type { ProtocolProbe } from "./modelProtocol";
 /**
  * Gateway deployment mode (design doc 24 §8.0 — three-topology model):
@@ -500,6 +501,8 @@ export interface GatewayConfig {
   log_file_size_mb: number;
   /** Maximum number of log files to keep (0 = unlimited, default 20) */
   log_file_count: number;
+  /** Single-file upload ceiling in bytes (ADR-122 D6, default 1 GiB) */
+  max_upload_bytes: number;
 }
 
 /** Generic message response */
@@ -599,7 +602,61 @@ export interface TodoItem {
 }
 
 /** Chat message types */
-export type MessageType = "user" | "assistant" | "system" | "tool_call" | "tool_result" | "thought" | "error" | "compaction";
+export type MessageType = "user" | "assistant" | "system" | "tool_call" | "tool_result" | "thought" | "error" | "compaction" | "explore_stub";
+
+/**
+ * Metadata of an explore-stub row (t-01412679): the `groups=stub` projection
+ * replaces a contiguous thought / tool_call / tool_result run with ONE row
+ * carrying these facts, so a history page ships bubbles plus block metadata
+ * and the block's raw rows are fetched lazily on expand.
+ *
+ * `start` / `end` are **data-index coordinates** (same dimension as the
+ * `/messages` offset/limit/total; `end` exclusive) — the address of the
+ * `GET /sessions/{sid}/messages/detail?start&end` read. The stub's message id
+ * is the run's FIRST row id, so the frontend block cache key
+ * (`block-${items[0].id}`) is stable across the stub / raw / live paths.
+ */
+export interface ExploreStubMeta {
+  start: number;
+  end: number;
+  /** RAW span of the part this row covers (`end - start`) — a COORDINATE
+   *  width, not a rendered-entry count. A page boundary that cuts a run in two
+   *  yields two parts whose `rawCount`s add up; the frontend fuses them into
+   *  one block (see `foldMessages`). */
+  rawCount: number;
+  /** Rendered-entry count of the covered part: one per thought, one per tool
+   *  invocation (a `tool_result` renders inside its call, adding no entry).
+   *  ADDITIVE across the parts of one run, which is what keeps the chip's
+   *  number stable whether the block is collapsed, expanded, or fused —
+   *  `rawCount` here was the bug behind the "8 steps → 4 on expand" report. */
+  steps: number;
+  /** tool_call names in log order, duplicates kept (presentation dedupe is a
+   *  UI concern). Truncated by the Runtime past 50 entries — see
+   *  `toolsTruncated`; the detail read is unbounded by that cap. */
+  tools: string[];
+  toolsTruncated: boolean;
+  /** The run's **artifact facts**, forwarded verbatim by the projection: one
+   *  element per member row that carried anything beyond its pairing keys —
+   *  i.e. the same `metadata` objects the live path puts on each `tool_result`
+   *  (`produced` for files/images, `doc` for online documents). Absent when the
+   *  run produced nothing, and absent entirely on a Runtime that predates the
+   *  forwarding (version skew: absence means "not known", never "none").
+   *
+   *  Why the stub carries them: folding the run away must not fold its facts
+   *  away. Without them a reloaded session lost every turn's deliverables row
+   *  while the live turn kept its own — the same transcript reconstructing as
+   *  two different conversations. The Runtime does not interpret them (ADR-119:
+   *  what counts, how many, and how it looks is decided here, by
+   *  `deriveDeliverables`).
+   *
+   *  NOT a second source of truth: it is recomputed from the stored rows on
+   *  every `groups=stub` read, never persisted. */
+  facts?: Record<string, unknown>[];
+}
+// NB: the run's raw rows are NOT carried here. They live in the store's
+// `exploreDetails` cache (keyed by stub id) and reach the block as its
+// `details` prop, so a stub row's metadata is exactly what the Runtime sent —
+// one shape, one source, no second copy to keep in sync.
 
 // ──────────────────────────────────────────────────────────────────────
 // ADR-046: Unified attachment entry types
@@ -870,6 +927,19 @@ export interface PendingAttachedItem {
    *  the bubble clears. Backend never sees this — `image_upload`'s wire
    *  payload is `documentId` + dimensions only. */
   localUrl?: string;
+  /** Name and weight, known before the upload starts. Without these the
+   *  in-flight chip has nothing to label itself with — `item` only arrives
+   *  once the server has answered. */
+  filename?: string;
+  sizeBytes?: number;
+  /** Names this upload for `cancel_upload`. Only the Rust upload path needs
+   *  it: an `invoke` already in flight cannot be aborted, so the cancel has to
+   *  name the transfer instead. Minted by the caller (not by the server) so it
+   *  exists before the request does. */
+  uploadToken?: string;
+  /** Bytes the backend has accepted so far (ADR-122 chunked upload). Absent
+   *  on a single-request upload until it lands. */
+  sentBytes?: number;
 }
 
 /** Chat message in the UI */
@@ -940,6 +1010,15 @@ export interface ChatMessage {
   /** Raw metadata from the JSONL entry. Used by system entries to carry
    *  attachment metadata (ADR-046 §2.5: 5 metadata.type branches). */
   metadata?: Record<string, unknown>;
+  /** Set when `type === "explore_stub"` (t-01412679): the collapsed explore
+   *  run's coordinates and cheap scalars. See {@link ExploreStubMeta}. */
+  exploreStub?: ExploreStubMeta;
+  /** Set on a `type === "system"` deliverables row (ADR-119): what the turn
+   *  produced, already in the typed shape. Filled at ingest
+   *  (`deliverablesFromRow`) for a persisted row and directly by the
+   *  derivation for a synthesized one — nobody reads the row's stored
+   *  `metadata.files` / `metadata.docs` shape. */
+  deliverables?: DeliverablesPayload;
   /** Internal flag: this entry is an optimistic (unconfirmed) insert from
    *  the frontend. Set by `sendMessage` on attachment system entries and
    *  cleared when the HTTP window lands (same id → server copy wins).
@@ -1097,7 +1176,6 @@ export interface TokenStatsResponse {
 export type NavView =
     | "chat"
     | "extensions"
-    | "harness"
     | "docs"
     | "projects"
     | "settings"
@@ -1427,6 +1505,13 @@ export interface ConsolidationStatusResponse {
 
 // ── Skill types ───────────────────────────────────────────────────────
 
+/**
+ * Which layer a skill resolved from (ADR-124 D5): `package` = shipped in the
+ * `.bot` (read-only, replaced on upgrade), `instance` = installed by the agent
+ * into its own writable layer (survives an upgrade, uninstallable).
+ */
+export type SkillOrigin = 'package' | 'instance';
+
 /** A single skill entry in the list response */
 export interface SkillListEntry {
   name: string;
@@ -1435,6 +1520,8 @@ export interface SkillListEntry {
   author: string | null;
   triggers: string[];
   tool_deps: string[];
+  /** Optional for older runtimes that predate the two-layer merge. */
+  origin?: SkillOrigin;
 }
 
 /** Paginated list of skills */
@@ -1454,6 +1541,8 @@ export interface SkillDetailResponse {
   triggers: string[];
   tool_deps: string[];
   instructions: string;
+  /** Same value as the list entry for this skill (one merged read). */
+  origin?: SkillOrigin;
 }
 
 /** Skill execution history */
@@ -1958,6 +2047,10 @@ export interface PaginatedMessages {
   limit: number;
   /** Total raw-entry line count in the session JSONL. */
   total: number;
+  /** t-01412679: `true` when the page went through the explore-stub
+   *  projection (`?groups=stub`). Absent on raw pages — the raw wire shape
+   *  must not drift for older/other consumers. */
+  grouped?: boolean;
 }
 
 /** A single streaming line from MQTT stream_delta (thought only). */
@@ -2476,9 +2569,23 @@ export interface AgentMcpToolItem {
  * is the same shape (sans `agent_id`) — the desktop sends the complete
  * list verbatim and the backend persists it as-is.
  */
+/**
+ * Live connect state of one MCP server, from `/mcp-tools`' `server_status`.
+ *
+ * `servers` is reconciled against the live `tools/list`, so a server that
+ * could not connect has **no rows at all** there — this is what separates
+ * "could not connect" from "exposes nothing". A server missing from the map
+ * connected on the last pass; that is the common case, not an error.
+ */
+export type McpServerStatus =
+  | { state: "connecting" }
+  | { state: "failed"; error: string };
+
 export interface AgentMcpToolsConfig {
   agent_id: string;
   servers: Record<string, AgentMcpToolItem[]>;
+  /** `GET` only (the `PUT` body is just `{servers}`). */
+  server_status?: Record<string, McpServerStatus>;
 }
 
 /** Request body for PUT /api/agents/{id}/mcp-servers */

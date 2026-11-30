@@ -40,6 +40,7 @@
 //! mounted; `data_dir/users/` is created on first use in every deployment.
 
 use std::fs;
+use std::io::{BufReader, Cursor};
 use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
@@ -47,23 +48,45 @@ use serde::{Deserialize, Serialize};
 /// Separator inside `chat_id` (`min__max`).
 pub const SEP: &str = "__";
 
-/// Upload ceilings, in bytes (ADR-076 §决策 9: images 25 MB, documents
-/// 100 MB, no virus scan).
-pub const MAX_IMAGE_BYTES: u64 = 25 * 1024 * 1024;
-pub const MAX_DOCUMENT_BYTES: u64 = 100 * 1024 * 1024;
+/// The single-file ceiling for a chat attachment (ADR-122 D6).
+///
+/// ADR-076 §决策 9 used to split it by mime (images 25 MB / documents 100 MB),
+/// sized against the transport of the day: one request had to carry the whole
+/// file, and 100 MB forced the upload route above the 64 MiB hop cap. Chunking
+/// removed that reason, so the per-class pair is gone and this delegates to the
+/// one deployment-wide number every upload store enforces
+/// (`ACOWORK_MAX_UPLOAD_BYTES`, 1 GiB by default). Keeping both would be two
+/// ceilings for one file, decided by which route it happened to take.
+///
+/// What is *not* an upload limit, and stays separate: the thumbnail decode
+/// budget below (a rendering cost, not policy) and the transport — a single
+/// multipart request can still only carry one hop's worth, which is why
+/// anything above a chunk must use `/uploads`.
+pub fn max_attachment_bytes() -> u64 {
+    acowork_core::upload::max_file_bytes()
+}
 
 /// Cap on the stored filename, in characters. Cosmetic only — the name never
 /// reaches a path — but it does reach a response header.
 const MAX_FILENAME_CHARS: usize = 200;
 
-/// The size ceiling for a given mime type.
-pub fn limit_for(mime: &str) -> u64 {
-    if mime.starts_with("image/") {
-        MAX_IMAGE_BYTES
-    } else {
-        MAX_DOCUMENT_BYTES
-    }
-}
+/// Memory budget for decoding one image to build a thumbnail (48 MiB).
+///
+/// This is a *transient* ceiling on one decode, not a reservation and never a
+/// disk cost: the stored thumbnail is [`THUMB_MAX_EDGE`] px regardless, the
+/// bytes below are only what the decoder must hold while shrinking the source.
+/// "Decode then shrink" is all `image` offers, so the peak is the source's
+/// pixels, `w * h * 3` — 48 MiB covers a 16 MP photograph (a 12 MP phone photo
+/// peaks at 36 MB), which is every screenshot and essentially every chat
+/// attachment, and refuses the rest instead of materializing them.
+///
+/// The bound is on **decoded pixels**, not on the file: a 2 MiB JPEG can
+/// decode to 300 MB and a 60 MB photograph can decode to 12 MB, so a
+/// file-size gate guesses wrong in both directions. Past the budget the upload
+/// still succeeds and the chat row falls back to the plain file chip. Still a
+/// rendering budget, not an upload ceiling: the two were one number only while
+/// uploads were single-request.
+const MAX_THUMB_DECODE_BYTES: u64 = 48 * 1024 * 1024;
 
 /// Longest edge of a stored image thumbnail, in pixels. 320 px renders
 /// sharp in the 160 px chat tile at 2× and keeps a 25 MB screenshot under
@@ -152,35 +175,76 @@ fn is_text_previewable(filename: &str) -> bool {
 ///
 /// `dir` is the conversation directory; the caller owns the write order and
 /// the cleanup (see [`store_attachment`]).
+/// First `limit` bytes of a file — enough for a preview, without reading the
+/// rest of it.
+fn read_head(path: &Path, limit: usize) -> std::io::Result<Vec<u8>> {
+    use std::io::Read;
+    let mut head = Vec::with_capacity(limit);
+    fs::File::open(path)?.take(limit as u64).read_to_end(&mut head)?;
+    Ok(head)
+}
+
 fn generate_thumb(
     dir: &Path,
     id: &str,
-    bytes: &[u8],
+    source: ThumbSource<'_>,
     mime: &str,
     filename: &str,
 ) -> Option<String> {
     if mime.starts_with("image/") {
-        let out = thumb_image(bytes)?;
+        // An image arm needs the pixels, and a decode cannot be streamed, so
+        // the *decoder* is where the refusal belongs (a whole-file size gate
+        // was both too strict for photographs and too loose for a small
+        // decompression bomb — see [`MAX_THUMB_DECODE_BYTES`]).
+        let out = match source {
+            ThumbSource::Bytes(bytes) => thumb_image(Cursor::new(bytes), MAX_THUMB_DECODE_BYTES)?,
+            ThumbSource::Path(path) => thumb_image(
+                BufReader::new(fs::File::open(path).ok()?),
+                MAX_THUMB_DECODE_BYTES,
+            )?,
+        };
         fs::write(attachment_thumb_path(dir, id, "jpg"), out).ok()?;
         return Some("jpg".to_string());
     }
     if is_text_previewable(filename) {
-        let out = thumb_text(bytes)?;
+        // A preview only ever needs the head; the caller hands over exactly
+        // that (see [`read_head`]), never the whole file.
+        let ThumbSource::Bytes(head) = source else {
+            return None;
+        };
+        let out = thumb_text(head)?;
         fs::write(attachment_thumb_path(dir, id, "txt"), out).ok()?;
         return Some("txt".to_string());
     }
     None
 }
 
+/// Where a preview's source bytes come from: already in hand (a single-request
+/// upload) or still on disk (a chunked upload, whose bytes were `rename`d into
+/// place and would otherwise be read back in full just to look at the header).
+#[derive(Clone, Copy)]
+enum ThumbSource<'a> {
+    Bytes(&'a [u8]),
+    Path(&'a Path),
+}
+
 /// Downscale to JPEG bytes.
 ///
 /// Same `thumbnail` → JPEG shape as [acowork-pm](../../acowork-pm)'s
 /// `generate_thumb`, so both services' thumbnails look the same.
-fn thumb_image(bytes: &[u8]) -> Option<Vec<u8>> {
+fn thumb_image<R: std::io::BufRead + std::io::Seek>(
+    reader: R,
+    max_alloc: u64,
+) -> Option<Vec<u8>> {
     use image::GenericImageView;
-    use std::io::Cursor;
 
-    let img = image::load_from_memory(bytes).ok()?;
+    let mut reader = image::ImageReader::new(reader).with_guessed_format().ok()?;
+    // Set before `decode`: the decoder checks the budget as it allocates, so
+    // an oversized image is refused instead of being materialized first.
+    let mut limits = image::Limits::default();
+    limits.max_alloc = Some(max_alloc);
+    reader.limits(limits);
+    let img = reader.decode().ok()?;
     let (w, h) = img.dimensions();
     let thumb = if w.max(h) > THUMB_MAX_EDGE {
         img.thumbnail(THUMB_MAX_EDGE, THUMB_MAX_EDGE)
@@ -381,6 +445,16 @@ pub fn ordered<'a>(a: &'a str, b: &'a str) -> (&'a str, &'a str) {
     if a <= b { (a, b) } else { (b, a) }
 }
 
+/// Root of the user-to-user pair store (`{data_dir}/users`).
+///
+/// The pair layout is this module's to own (ADR-076 §决策 8), so a caller that
+/// only needs "how big is the whole tree" (ADR-123's storage report) asks for
+/// the root instead of re-deriving the path — a second `.join("users")` is
+/// exactly what the ci red line is there to stop.
+pub fn pair_store_root(data_dir: &Path) -> PathBuf {
+    data_dir.join("users")
+}
+
 /// Canonical `chat_id` for a pair — order-independent.
 pub fn chat_id(a: &str, b: &str) -> String {
     let (lo, hi) = ordered(a, b);
@@ -467,7 +541,7 @@ pub(crate) fn store_attachment_at(
         return Err("attachment is empty".to_string());
     }
     let mime = normalize_mime(mime);
-    let limit = limit_for(&mime);
+    let limit = max_attachment_bytes();
     if bytes.len() as u64 > limit {
         return Err(format!("attachment exceeds {limit} bytes"));
     }
@@ -490,7 +564,13 @@ pub(crate) fn store_attachment_at(
     // Thumbnail third, from the bytes already in hand so nothing is read
     // back off disk. A failure here is not fatal — the sidecar is simply
     // absent and `thumb` stays `None`, which the client already handles.
-    let thumb = generate_thumb(dir, &attachment.id, bytes, &attachment.mime, &attachment.filename);
+    let thumb = generate_thumb(
+        dir,
+        &attachment.id,
+        ThumbSource::Bytes(bytes),
+        &attachment.mime,
+        &attachment.filename,
+    );
     let attachment = Attachment { thumb, ..attachment };
 
     let meta = attachment_meta_path(dir, &attachment.id);
@@ -502,6 +582,93 @@ pub(crate) fn store_attachment_at(
         if let Some(ext) = attachment.thumb.as_deref() {
             let _ = fs::remove_file(attachment_thumb_path(dir, &attachment.id, ext));
         }
+        return Err(format!("{}: {e}", meta.display()));
+    }
+    Ok(attachment)
+}
+
+/// Dir-level [`store_attachment`] for an already-merged staging file
+/// (ADR-122 §3): the chunked upload route verified the digest, so the bytes
+/// are already on disk and only need to be placed.
+///
+/// The blob is `rename`d into `files/<id>`, not copied — same filesystem by
+/// construction, since the chunk store lives under the same data dir. The
+/// thumbnail still needs the pixels (a decode cannot be streamed), so only
+/// the thumbnails read the file back; a document upload therefore never loads
+/// its own bytes.
+pub(crate) fn store_attachment_from_path(
+    dir: &Path,
+    filename: &str,
+    mime: &str,
+    staged: &Path,
+    size: u64,
+) -> Result<Attachment, String> {
+    if size == 0 {
+        let _ = fs::remove_file(staged);
+        return Err("attachment is empty".to_string());
+    }
+    let mime = normalize_mime(mime);
+    let limit = max_attachment_bytes();
+    if size > limit {
+        let _ = fs::remove_file(staged);
+        return Err(format!("attachment exceeds {limit} bytes"));
+    }
+
+    let attachment = Attachment {
+        id: uuid::Uuid::new_v4().to_string(),
+        filename: safe_filename(filename),
+        mime: mime.clone(),
+        size,
+        thumb: None,
+    };
+
+    let fdir = files_dir(dir);
+    fs::create_dir_all(&fdir).map_err(|e| format!("{}: {e}", fdir.display()))?;
+
+    // Blob first, metadata second — same crash rule as `store_attachment_at`.
+    let blob = attachment_path(dir, &attachment.id);
+    if let Err(e) = fs::rename(staged, &blob) {
+        let _ = fs::remove_file(staged);
+        return Err(format!("{}: {e}", blob.display()));
+    }
+
+    // A sidecar is built only when one is actually produced, and each kind
+    // reads exactly what it needs: an image decode needs the pixels (skipped
+    // past the decode budget), a text preview needs its head — reading a 1 GiB
+    // log back off disk to preview eight lines is the failure mode this avoids.
+    // Each kind reads exactly what it needs: an image decode streams from the
+    // blob through the decoder's own alloc budget, a text preview reads its
+    // head. Reading a 1 GiB log back to preview eight lines — or a 1 GiB image
+    // back to look at its header — is the failure mode this avoids.
+    let thumb = if attachment.mime.starts_with("image/") {
+        generate_thumb(
+            dir,
+            &attachment.id,
+            ThumbSource::Path(&blob),
+            &attachment.mime,
+            &attachment.filename,
+        )
+    } else if is_text_previewable(&attachment.filename) {
+        read_head(&blob, THUMB_TEXT_BYTES)
+            .ok()
+            .and_then(|head| {
+                generate_thumb(
+                    dir,
+                    &attachment.id,
+                    ThumbSource::Bytes(&head),
+                    &attachment.mime,
+                    &attachment.filename,
+                )
+            })
+    } else {
+        None
+    };
+    let attachment = Attachment { thumb, ..attachment };
+
+    let meta = attachment_meta_path(dir, &attachment.id);
+    let json = serde_json::to_string(&attachment).map_err(|e| format!("serialize: {e}"))?;
+    if let Err(e) = fs::write(&meta, &json) {
+        let _ = fs::remove_file(&blob);
         return Err(format!("{}: {e}", meta.display()));
     }
     Ok(attachment)
@@ -643,6 +810,27 @@ mod tests {
         assert_eq!(normalize_mime("IMAGE/PNG"), "image/png");
     }
 
+    /// The thumbnail guard bounds *decoded memory*, not the uploaded file: a
+    /// small file can decode huge and a large one can decode small, so the
+    /// budget is handed to the decoder and enforced as it allocates.
+    #[test]
+    fn thumbnail_decode_budget_is_enforced_by_the_decoder() {
+        use std::io::Cursor;
+
+        let png = image::RgbaImage::from_pixel(64, 64, image::Rgba([10, 20, 30, 255]));
+        let mut bytes = Vec::new();
+        png.write_to(&mut Cursor::new(&mut bytes), image::ImageFormat::Png)
+            .unwrap();
+
+        // Inside the production budget: a real thumbnail comes back.
+        let ok = thumb_image(Cursor::new(&bytes), MAX_THUMB_DECODE_BYTES).expect("decodes");
+        assert_eq!(&ok[..2], &[0xFF, 0xD8], "thumbnail is JPEG");
+
+        // Far under the pixels this image needs: refused, and refused *by the
+        // budget* — nothing here is a file-size check any more.
+        assert!(thumb_image(Cursor::new(&bytes), 64).is_none());
+    }
+
     #[test]
     fn attachment_paths_cannot_be_traversed_or_probed() {
         let dir = temp_dir();
@@ -662,18 +850,27 @@ mod tests {
         }
     }
 
+    /// ADR-122 D6: one ceiling for every attachment class, and it is the
+    /// deployment-wide one — the old image/document split was sized against a
+    /// transport that no longer bounds the file.
     #[test]
-    fn ceilings_split_on_the_mime_they_were_uploaded_as() {
-        assert_eq!(limit_for("image/png"), MAX_IMAGE_BYTES);
-        assert_eq!(limit_for("application/pdf"), MAX_DOCUMENT_BYTES);
-        const { assert!(MAX_IMAGE_BYTES < MAX_DOCUMENT_BYTES) };
+    fn one_ceiling_governs_every_attachment_class() {
+        assert_eq!(
+            max_attachment_bytes(),
+            acowork_core::upload::max_file_bytes()
+        );
 
         let dir = temp_dir();
-        let too_big = vec![0u8; MAX_IMAGE_BYTES as usize + 1];
-        assert!(store_attachment_at(&dir, "big.png", "image/png", &too_big).is_err());
-        // The same bytes are a fine *document* — the ceiling follows the
-        // declared type, which is why the type is validated first.
-        assert!(store_attachment_at(&dir, "big.bin", "application/zip", &too_big).is_ok());
+        let over = max_attachment_bytes() + 1;
+        // `size` is the declared total, checked before any bytes move, so the
+        // ceiling can be probed without allocating a gigabyte.
+        for mime in ["application/pdf", "image/png", "application/zip"] {
+            let staged = dir.join(format!("staged-{}.bin", mime.replace('/', "-")));
+            fs::write(&staged, b"x").expect("write staged");
+            let err = store_attachment_from_path(&dir, "big.bin", mime, &staged, over)
+                .expect_err("over the ceiling must be refused");
+            assert!(err.contains("exceeds"), "{mime}: {err}");
+        }
     }
 
     #[test]

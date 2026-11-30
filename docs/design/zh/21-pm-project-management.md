@@ -103,6 +103,15 @@ auto_inject_mcp = true                   # 自动把 pm MCP 注入每个 Agent �
 mcp_http_path = "/api/pm/mcp"            # MCP HTTP 端点公开路径（含 /api/pm 前缀）
 ```
 
+> **两个文本上限不在这里，也不该在这里**（2026-11 收紧）：`Task.description`
+> ≤ 4000 字符、活动备注 ≤ 2000 字符（[`store/rules.rs` `BRIEF_MAX_CHARS` /
+> `NOTE_MAX_CHARS`](../../../core/acowork-pm/src/store/rules.rs)）。它们是**内容契约
+> 常量**而非运维参数：同一个数字必须同时出现在 MCP schema 的 `maxLength` 里，
+> 而 manifest 是静态产物——放进 `[pm]` 配置就会让 advertise 的上限与运行时校验
+> 说两句话。两者的相等由 `manifest_text_caps_match_the_enforced_limits` 钉死。
+> 早先这两个字段都是 `20000`（照抄 `pm_submit_task.text`），既无强制也无理由，
+> 结果被当成"两万字也算简报"的许可证。
+
 > **advertise endpoint 构造**（P4 定稿，迁出后不变）：`http://{advertise_host}:{gw_http_port}{mcp_http_path}`，
 > 即 `http://{advertise_host}:{gw_http_port}/api/pm/mcp`。由 `Gateway::run` 在 PM 启动成功后写入
 > `GatewayState.pm_mcp_url`（[`gateway/mod.rs`](../../../core/acowork-gateway/src/gateway/mod.rs)），
@@ -145,6 +154,10 @@ mcp_http_path = "/api/pm/mcp"            # MCP HTTP 端点公开路径（含 /ap
 {
   "id": "t-001",
   "title": "撰写 PRD",
+  // ≤ 4000 字符（按码点计）。这段文本会被派发扫描器**原样**当作执行者收到的
+  // 消息（dispatch.rs `build_dispatch_message` = title + description），所以它是
+  // **简报不是文档**：要做的 / 怎么算过 / 不能碰的三段，细节引用文档路径，
+  // 不复述。超长在写入处就被 `text_too_long` 拒绝（MCP 与 REST 同一道闸）。
   "description": "...",
   "type": "task",                      // task | bug | feature | chore | checkpoint | milestone
   "status": "in_progress",             // pending | in_progress | submitted | done | rejected | cancelled（六态，无 todo）
@@ -158,7 +171,7 @@ mcp_http_path = "/api/pm/mcp"            # MCP HTTP 端点公开路径（含 /ap
   "claimed_at": null,                  // Agent 自领时间
   "submitted_at": null,                // Agent 提交结果时间
   "depends_on": [                      // 跨树 / 跨项目依赖（显式存储）
-    { "task_id": "t-002", "kind": "blocks" }   // blocks | relates | duplicates
+    { "task_id": "t-002", "kind": "blocks" }   // 只有 blocks：依赖 = 阻塞
   ],
   "attachments": [                     // 附件元数据；文件本体在同级 attachments/{att_id}/
     {
@@ -197,10 +210,25 @@ mcp_http_path = "/api/pm/mcp"            # MCP HTTP 端点公开路径（含 /ap
 
 ### 3.5 依赖图（`depends_on`）
 
-- **存储**：任务 `task.json` 内显式声明 `depends_on: [{ task_id, kind }]`。
+- **语义只有一个：阻塞。** `kind` 唯一可写入的值是 `blocks`；省略 `kind` 即 `blocks`。
+  早期的 `relates` / `duplicates` 不参与任何闸门（派发扫描与 claim 都不读），结果是
+  "声明了依赖却照跑" —— 一批任务把前置写成 `relates`，审批一过就开工、前置还在
+  `pending`。这两个值现在**只读**（存量为兼容反序列化保留），写入返回 400
+  `unsupported_dependency_kind`，存量边由启动时的 `migrate_dependency_kinds`
+  一次性改写为 `blocks`。若将来需要"只是有点关系"的软关联，那是**另一个字段**，
+  不能和闸门共用一个数组。
+- **存储**：任务 `props` 内显式声明 `depends_on: [{ task_id, kind }]`。
 - **不存派生字段**：API 响应可附带 `is_blocked` / `blocked_by` 方便前端渲染，**不写回存储**，避免双写。
-- **创建/编辑校验**：DFS 检测循环依赖，深度上限 10。
-- **未满足依赖时**：任务可正常创建/编辑，但 `pm_claim_task` 返回 409 `DependencyNotSatisfied`；前端根据 `is_blocked` 灰显。
+- **创建/编辑校验**（写路径 `store::rules::normalize_dependencies` +
+  `sqlite::validate_dependency_graph`）：种类只接受 `blocks`；拒绝自引用；拒绝
+  指向不存在任务的边（`dispatch_blocked` 对悬挂引用 fail-closed，放进来等于给这张
+  卡挂一把打不开的锁）；沿 `blocks` 边做**传递**环检测（只查自引用不够：A→B→C→A
+  三张卡会互相拦死而校验自认为通过）。
+- **未满足依赖时**：任务可正常创建/编辑，但**两个动作都被拦**——派发扫描不选它
+  （`start_at` 到了也不派），`pm_claim_task` 返回 409 `DependencyNotSatisfied`；
+  前端根据 `is_blocked` 灰显，依赖 chip 上直接标"还在拦 / 已满足"。
+  **`start_at` 只决定唤醒时刻，它不能单独让任务跑起来**：可执行的充要条件是
+  `review_status` 已批准 ∧ `start_at` 已到 ∧ 全部 `blocks` 前置已 `done`/`cancelled`。
 - **跨项目依赖**：允许，需在 API 响应中附带 `blocker_project_id` 字段方便前端跳转。
 
 ### 3.6 附件存储
@@ -218,6 +246,9 @@ mcp_http_path = "/api/pm/mcp"            # MCP HTTP 端点公开路径（含 /ap
 
 - **物理位置**：`{task_dir}/activity.json`，一个 JSON 数组，整份读-改-写（走 §10.1 的原子写）。
 - **为什么不塞进 `task.json`**：`Task` 是可变记录（每次 PATCH 全量重写），活动是只追加、无上限增长的事件流。合在一份里，每次改标题都要重写全部历史；而看板列表（`find_tasks` 逐个序列化 `task.json`）会随提交次数线性膨胀。附件同理（元数据在记录里，二进制在外面），只是这里连元数据都嫌大。
+- **备注长度**：`kind=comment` 的 `text` ≤ 2000 字符（同上，按码点计，超长
+  `text_too_long`）。活动备注是"补一句上下文"，不是第二个正文位——想写文档就
+  写进文档库再引用；提交正文（`Submitted` 的 `text`）不受这条约束，它本就是交付物。
 - **条目结构**：`{ id, kind, actor, actor_kind, text, attachment_ids, created_at }`。`kind ∈ submitted | approved | rejected | comment`；`actor` 是 bot instance_id 或人类 user id（含遗留常量 `human`），`actor_kind` 按 ADR-076 §决策 10 判别，前端据此决定去 bot 目录还是账号解析显示名。
 - **与 `result` 的分工**：`result` 仍是"最后一次提交"（MCP `pm_get_task` 与 Mobile 的既有契约），与最新一条 `Submitted` 条目**同一次写入**落盘，字段来源同一个 `TaskResult`，不会漂移。历史全量以活动流为准。
 - **写入点只有三个**：`submit`（→ `submitted`）、`review`（→ `approved`/`rejected`，正文 = 请求里的 `_comment`，此前服务端收到就丢）、`POST /activity`（→ `comment`，人类回复）。**状态机自身的流转不进活动流**（拖动改 `status`、claim、取消由 `Task` 字段表达），否则同一事实两个真源。

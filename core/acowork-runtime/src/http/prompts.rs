@@ -66,13 +66,24 @@ async fn post_reload_prompts(State(state): State<HttpState>, Path(id): Path<Stri
 
     // Reload the executable skill definitions as an immutable snapshot.
     // The SessionManager atomically swaps it so existing and future sessions
-    // resolve skill commands against the same current package state.
-    match crate::skills::parser::SkillRegistry::load_from_dir(&state.package_dir.join("skills")) {
-        Ok(registry) => {
+    // resolve skill commands against the same current state.
+    //
+    // ADR-124 D5: "current state" is the two-layer merge, not the package
+    // directory — otherwise a skill the agent installed into the instance
+    // layer would vanish from chat `command` resolution on the next reload.
+    //
+    // This is the one reader that must NOT use `SkillLayers::load_or_default`:
+    // swapping in an empty registry on a transient read error would take every
+    // skill command away from live sessions. A failed reload keeps what the
+    // sessions already hold.
+    match crate::skills::SkillLayers::new(&state.package_dir, &state.work_dir).load() {
+        Ok(merged) => {
             crate::http::server::dispatch_agent_level_config(
                 &state,
                 "skill_registry_reload",
-                crate::agent::inbound::InboundMessage::UpdateSkillRegistry { registry },
+                crate::agent::inbound::InboundMessage::UpdateSkillRegistry {
+                    registry: merged.into_registry(),
+                },
             )
             .await;
         }
@@ -128,30 +139,12 @@ async fn post_reload_prompts(State(state): State<HttpState>, Path(id): Path<Stri
 /// `true` = dispatched; `false` = skipped (manifest or prompt build
 /// failed, on-disk file remains authoritative for next boot).
 pub(crate) async fn rebuild_and_dispatch_skill_instructions(state: &HttpState) -> bool {
-    match crate::package::prompt_builder::compute_skill_instructions_payload(
-        &state.package_dir,
-        &state.work_dir,
-    ) {
-        Ok(summary) => {
-            crate::http::server::dispatch_agent_level_config(
-                state,
-                "skill_instructions_reload",
-                crate::agent::inbound::InboundMessage::UpdateSkillInstructions {
-                    instructions: summary,
-                },
-            )
-            .await;
-            true
-        }
-        Err(e) => {
-            tracing::warn!(
-                agent_id = %state.agent_id,
-                error = %e,
-                "skill instructions hot-reload skipped (on-disk file is authoritative for next boot)"
-            );
-            false
-        }
-    }
+    crate::agent::level_config::rebuild_and_dispatch_skill_instructions(
+        &crate::skills::SkillLayers::new(&state.package_dir, &state.work_dir),
+        &state.dispatch_tx,
+        &state.agent_id,
+    )
+    .await
 }
 
 /// Rebuild the main-dialog system prompt from `prompts/*.md` (including
@@ -189,7 +182,7 @@ async fn rebuild_and_dispatch_system_prompt(state: &HttpState) -> bool {
     };
     let skill_mode = crate::cli::resolve_skill_mode(&manifest, &state.work_dir.to_string_lossy());
     let prompt_parts = match crate::package::prompt_builder::build_system_prompt_with_mode(
-        &state.package_dir,
+        &crate::skills::SkillLayers::new(&state.package_dir, &state.work_dir),
         skill_mode,
     ) {
         Ok(p) => p,
@@ -297,7 +290,10 @@ mod tests {
             r#"{"tools":[{"name":"load_skill","enabled":true}]}"#,
         )
         .unwrap();
-        let summary = compute_skill_instructions_payload(&package_dir, &wd1)
+        let summary = compute_skill_instructions_payload(&crate::skills::SkillLayers::new(
+            &package_dir,
+            &wd1,
+        ))
             .expect("cell 1: compute must succeed when skills/ is populated");
         let summary = summary.expect("cell 1: Progressive + load_skill=true must yield Some");
         assert!(
@@ -318,7 +314,10 @@ mod tests {
             r#"{"tools":[{"name":"load_skill","enabled":false}]}"#,
         )
         .unwrap();
-        let summary = compute_skill_instructions_payload(&package_dir, &wd2)
+        let summary = compute_skill_instructions_payload(&crate::skills::SkillLayers::new(
+            &package_dir,
+            &wd2,
+        ))
             .expect("cell 2: compute must succeed in Manual mode");
         assert!(
             summary.is_none(),
@@ -337,7 +336,10 @@ mod tests {
             r#"{"tools":[{"name":"memory_recall","enabled":true}]}"#,
         )
         .unwrap();
-        let summary = compute_skill_instructions_payload(&package_dir, &wd3)
+        let summary = compute_skill_instructions_payload(&crate::skills::SkillLayers::new(
+            &package_dir,
+            &wd3,
+        ))
             .expect("cell 3: compute must succeed with no load_skill entry");
         assert!(
             summary.is_none(),

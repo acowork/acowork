@@ -136,10 +136,10 @@
     "projects": "Projects",
     "docs": "Docs",
     "extensions": "應用",
-    "harness": "Harness",
     "settings": "Settings",
     "ariaLabelMainNavigation": "主導航",
-    "unreadMessages": "有未讀訊息"
+    "unreadMessages": "有未讀訊息",
+    "pendingReview": "有任務待你審批"
   },
   "account": {
     "loginTitle": "登入",
@@ -711,6 +711,10 @@
     "ensureLogsTitle": "MCP 啟動日誌 — {{name}}",
     "ensureLogsWaiting": "等待輸出…",
     "ensureLogsHint": "若這裡長時間沒有輸出，代表該伺服器無需下載（本機已有，或不是 stdio 傳輸）。",
+    "mcpNoTools": "無工具·未連線",
+    "mcpConnectFailed": "連線失敗",
+    "mcpConnecting": "連線中",
+    "mcpRetryHint": "立即重新連線該 MCP 伺服器",
     "ensureFailed": "啟動失敗",
     "mcpRecommended": "建議的 MCP（{{count}}）",
     "mcpRecommendedAllHandled": "建議項都已處理，沒有待辦。",
@@ -1150,7 +1154,8 @@
       "pointPrompt": "{{path}} 座標 ({{x}}, {{y}})",
       "regionPrompt": "{{path}} 區域 ({{x}}, {{y}}) – ({{x2}}, {{y2}})，{{width}}×{{height}}"
     },
-    "markdownLinkNotFound": "所有工作區都未找到檔案:{{href}}",
+    "markdownLinkNotFound": "檔案不存在:工作區和文件庫都沒有 {{href}}",
+    "markdownLinkDenied": "沒有權限開啟該文件:{{href}}",
     "markdownImageClickHint": "點擊開啟預覽",
     "loadingUrl": "正在載入頁面...",
     "urlLoadError": "此頁面無法載入",
@@ -1192,6 +1197,8 @@
     "public": "公開",
     "private": "私有",
     "hintToggle": "點擊切換",
+    "lock": "鎖定",
+    "unlock": "解鎖",
     "toastNowPrivate": "已設為私有",
     "toastNowPublic": "已設為公開",
     "toastFailed": "修改可見性失敗：{{error}}"
@@ -1405,6 +1412,8 @@
   },
   "skillsPanel": {
     "selectSkill": "選擇技能",
+    "originPackage": "包內",
+    "originInstance": "自裝",
     "title": "技能",
     "skillsLabel_one": "{{count}} 個技能",
     "skillsLabel_other": "{{count}} 個技能",
@@ -1448,7 +1457,10 @@
     "running_one": "{{count}} 個執行中",
     "running_other": "{{count}} 個執行中",
     "cancelTool": "取消工具",
-    "cancelledByUser": "已由使用者取消"
+    "cancelledByUser": "已由使用者取消",
+    "loadingDetail": "載入詳情…",
+    "detailLoadError": "詳情載入失敗",
+    "retryDetail": "重試"
   },
   "thinkBlock": {
     "thinking": "正在思考",
@@ -1512,13 +1524,9 @@
       "running": "更新待辦",
       "done": "已更新待辦"
     },
-    "mcp_install": {
-      "running": "安裝MCP",
-      "done": "已安裝MCP"
-    },
-    "mcp_uninstall": {
-      "running": "解除安裝MCP",
-      "done": "已解除安裝MCP"
+    "self_evolve": {
+      "running": "自我迭代中",
+      "done": "已自我迭代"
     },
     "rag_query": {
       "running": "檢索知識庫",
@@ -1993,6 +2001,14 @@
       "change": "更換",
       "addDependency": "新增依賴",
       "dependencyCycle": "它依賴此任務",
+      "dependencySatisfied": "依賴已放行",
+      "dependencyUnsatisfied": "依賴未放行，派發被攔",
+      "dependencyGateSubmitted": "提交即放行（預設）：上游交了活就開工，人類之後驗收，打回再重做",
+      "dependencyGateApproved": "等人類驗收後才開工",
+      "dependencyGateSubmittedShort": "提交即放行",
+      "dependencyGateApprovedShort": "須經我驗收",
+      "dependencyGateForced": "結論類任務（checkpoint / bug）必須人類驗收後才解鎖",
+      "dependencyGateHint": "預設上游提交即可開工，人類之後驗收；打開開關的邊要等驗收通過。",
       "created": "建立於",
       "updated": "更新於",
       "status": "狀態",
@@ -2058,6 +2074,7 @@
       "urgent": "緊急"
     },
     "review": {
+      "blastRadius": "駁回將連帶撤回 {{count}} 個基於本次提交的下游任務（已提交的自動打回，進行/已完成只標記）",
       "createdByLabel": "建立者",
       "approve": "核准",
       "reject": "拒絕",
@@ -2096,6 +2113,7 @@
       "membersEditHint": "成員與權限在右側設定面板的「權限」卡片中管理。",
       "owner": "擁有者",
       "ownerHint": "擁有者可管理此文件庫的權限；預設為建立者。",
+      "ownerUnset": "未設定",
       "defaultIcon": "預設圖示",
       "iconPickerTitle": "選擇文件庫圖示",
       "nameRequired": "請填寫文件庫名稱",
@@ -2130,6 +2148,7 @@
     },
     "newDir": "新增資料夾",
     "newDoc": "新增文件",
+    "rowActions": "更多操作",
     "rename": "重新命名",
     "delete": "刪除",
     "dirNamePlaceholder": "資料夾名稱",
@@ -2397,7 +2416,8 @@
     "title_one": "本輪產出",
     "openFailed": "無法開啟 {{filename}}",
     "imageAlt": "{{filename}} 的縮圖",
-    "size": "{{size}}"
+    "size": "{{size}}",
+    "copyLink": "複製連結"
   },
   "saveAs": {
     "title": "另存新檔",

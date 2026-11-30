@@ -279,49 +279,22 @@ else:
 PYEOF
 
 # ── Step 4: release-only build settings ──────────────────────────────────────
-# The generated build.gradle.kts defaults release to cleartext=false, which
-# breaks LAN http:// Gateway URLs. Only meaningful for release.
+# Two release-only settings do not survive `tauri android init`:
+#   - usesCleartextTraffic=true in the release build type (the generated
+#     project defaults release to false, so a release APK cannot reach a
+#     Gateway over http://<LAN-IP>:19876);
+#   - the signingConfigs block and the release signingConfig assignment, which
+#     read the four acowork.release.* properties from ~/.gradle/gradle.properties.
+#
+# Both are applied by the shared overlay script, which the PowerShell twin
+# calls too - the two used to carry their own copies of this logic and they
+# drifted (the cleartext marker was matched against the whole file, where
+# defaultConfig and the debug build type already declare it, so the release
+# block was never patched).
 if [ "$RELEASE_APK" -eq 1 ]; then
-    GRADLE="$GEN_DIR/app/build.gradle.kts"
-    if [ -f "$GRADLE" ]; then
-        python3 - "$GRADLE" <<'PYEOF'
-import re
-import sys
-
-path = sys.argv[1]
-with open(path, encoding="utf-8") as fh:
-    src = fh.read()
-
-MARKER = 'manifestPlaceholders["usesCleartextTraffic"]'
-if MARKER in src:
-    # Idempotency guard, same contract as build_mobile.ps1: `tauri android init`
-    # can regenerate this file, and a re-run over an already-patched file must
-    # not stack a second copy inside the release block.
-    print("      release cleartext already enabled.")
-    sys.exit(0)
-
-pattern = re.compile(r'(?m)^([ \t]*)getByName\("release"\)[ \t]*\{[ \t]*$')
-
-
-def repl(m: "re.Match[str]") -> str:
-    indent = m.group(1)
-    return f'{m.group(0)}\n{indent}    {MARKER} = "true"'
-
-
-out = pattern.sub(repl, src)
-if out == src:
-    # Same contract as build_mobile.ps1: an unexpected gradle shape is a
-    # warning, not a hard stop. The cleartext placeholder only matters for a
-    # release build against a LAN http:// Gateway, and Tauri regenerates this
-    # file anyway, so refusing to build here would be worse than building with
-    # the default (cleartext=false) and letting check_android_icon.py + the
-    # on-device smoke test be the gate.
-    print('      no getByName("release") block found; left build.gradle.kts untouched.')
-    sys.exit(0)
-with open(path, "w", encoding="utf-8", newline="") as fh:
-    fh.write(out)
-print("      release cleartext enabled.")
-PYEOF
+    info "[4/5] Applying release overlays (cleartext + signing) to build.gradle.kts..."
+    if ! python3 "$REPO_ROOT/dev/android/apply_release_overlays.py" "$GEN_DIR"; then
+        die "apply_release_overlays.py failed - the release APK would ship without plaintext-HTTP support or without a signature."
     fi
 fi
 
@@ -341,9 +314,17 @@ if [ "$SKIP_BUILD" -eq 1 ]; then
     exit 0
 fi
 
-if [ "$RELEASE_APK" -eq 1 ]; then PROFILE="--release"; else PROFILE="--debug"; fi
-info "[5/5] Building $PROFILE APK for $TARGET (this compiles Rust for Android; first run is slow)..."
-( cd "$APP_DIR" && npx tauri android build --apk "$PROFILE" --target "$TARGET" )
+# `tauri android build` has NO --release flag: release is the default and the
+# only profile switch is --debug. Passing --release made the CLI exit 2 with
+# "unexpected argument '--release' found", so the release path never built at
+# all. Debug therefore passes --debug, and release passes nothing.
+if [ "$RELEASE_APK" -eq 1 ]; then PROFILE=""; else PROFILE="--debug"; fi
+info "[5/5] Building ${PROFILE:---release (default)} APK for $TARGET (this compiles Rust for Android; first run is slow)..."
+if [ -n "$PROFILE" ]; then
+    ( cd "$APP_DIR" && npx tauri android build --apk "$PROFILE" --target "$TARGET" )
+else
+    ( cd "$APP_DIR" && npx tauri android build --apk --target "$TARGET" )
+fi
 
 APK="$(find "$GEN_DIR/app/build/outputs/apk" -name '*.apk' -type f 2>/dev/null \
        | xargs -r ls -t 2>/dev/null | head -1 || true)"

@@ -136,8 +136,7 @@ describe("gw-id visibility", () => {
     // The regression: this row did not exist outside relay mode at all.
     // Now the relay section opens from any topology.
     openRelaySection();
-    await waitFor(() => expect(deviceIdRow()).toBeTruthy());
-    expect(deviceIdRow().textContent).toContain(GW_ID);
+    await waitFor(() => expect(deviceIdRow()?.textContent).toContain(GW_ID));
     // Opening the section is pure UI — the derived mode is untouched
     // (ADR-115: the radio never writes the mode).
     expect(useSettingsStore.getState().gatewayUrl).toBe(url);
@@ -247,7 +246,7 @@ describe("gw-id help", () => {
     mockRelayStatus(GW_ID);
     render(<GatewayTab />);
     openRelaySection();
-    await waitFor(() => expect(deviceIdRow()).toBeTruthy());
+    await waitFor(() => expect(deviceIdRow()?.textContent).toContain(GW_ID));
 
     const rowBefore = deviceIdRow().innerHTML;
     hoverHelp();

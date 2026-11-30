@@ -26,6 +26,19 @@ pub fn workspace_dir(install_dir: impl AsRef<Path>) -> PathBuf {
     install_dir.as_ref().join(WORKSPACE_DIR)
 }
 
+/// Name of a `skills/` directory — either layer of the two-layer skill model
+/// (ADR-124 D5).
+///
+/// It is spelled here, not in each crate, because both sides of the pair have
+/// to agree and neither can see the other: the Node lands imported skills at
+/// `{workspace}/skills` (`acowork_node::package::skills::agent_skills_dir`) and
+/// the Runtime reads `{package_dir}/skills` + `{work_dir}/skills`
+/// (`acowork_runtime::skills::load_merged`). The Runtime treats an absent
+/// directory as "that layer is empty", so a rename on one side alone would not
+/// fail to compile — it would silently drop a whole layer. One constant makes
+/// the two ends impossible to rename apart.
+pub const SKILLS_DIR: &str = "skills";
+
 /// SQLite file inside [`MEMORY_DIR`] holding memory nodes, the conversation
 /// index and session meta (ADR-082).
 pub const STORE_FILE: &str = "private.sqlite";

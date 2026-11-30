@@ -66,3 +66,49 @@ if (typeof Blob !== "undefined" && typeof Blob.prototype.arrayBuffer !== "functi
 if (typeof Element !== "undefined" && !Element.prototype.scrollIntoView) {
   Element.prototype.scrollIntoView = function scrollIntoView() {};
 }
+
+/**
+ * jsdom is not a Tauri webview, so `window.__TAURI_INTERNALS__` does not exist
+ * and every `@tauri-apps/api` call throws `Cannot read properties of undefined
+ * (reading 'transformCallback')`.
+ *
+ * That throw happens inside a React effect, so it does not fail a test
+ * directly — it surfaces as an unhandled rejection AFTER the test has already
+ * passed, and Vitest counts the file as failed. `FileEditorPanel` mounts
+ * `usePreviewBridge`, which subscribes to the native preview events; its test
+ * mocks `UrlPreviewView` but not `lib/previewHost`, so the real `listen()`
+ * ran and the whole desktop job went red with "453 test files passed" in the
+ * log and exit code 1.
+ *
+ * The stub therefore provides the internals the API needs, with `invoke`
+ * resolving to `undefined` (no native side exists to call) and
+ * `transformCallback` handing back a unique id. A test that needs real
+ * behaviour mocks the module it calls, which is the same contract the rest of
+ * the suite already uses — this stub only covers the "nobody asserted on it"
+ * path, so it must not become a place where real behaviour is faked.
+ */
+if (typeof window !== "undefined" && !("__TAURI_INTERNALS__" in window)) {
+  let callbackSeq = 0;
+  (window as unknown as Record<string, unknown>).__TAURI_INTERNALS__ = {
+    transformCallback(callback: unknown): number {
+      callbackSeq += 1;
+      void callback;
+      return callbackSeq;
+    },
+    unregisterCallback(): void {},
+    invoke(): Promise<unknown> {
+      return Promise.resolve(undefined);
+    },
+    convertFileSrc(path: string): string {
+      return path;
+    },
+  };
+
+  // The event plugin keeps its own registry. Without it, the unsubscribe
+  // path (`_unlisten`) throws on the unmount of every component that
+  // subscribed - a second unhandled rejection after the first one was fixed.
+  (window as unknown as Record<string, unknown>).__TAURI_EVENT_PLUGIN_INTERNALS__ = {
+    unregisterListener(): void {},
+  };
+}
+

@@ -28,6 +28,7 @@
   --color-chat-bubble: hsl(340 var(--theme-chroma) 98%);
   --color-chat-title: hsl(340 var(--theme-chroma) 87%);
   --color-chat-input-bg: hsl(339 var(--theme-chroma) 94%);
+  --color-chat-input-top: hsl(339 var(--theme-chroma) 100%);
   --color-chat-input-border: hsl(340 calc(var(--theme-chroma) * 0.55) 85%);
   --color-input-bg: hsl(339 var(--theme-chroma) 96%);
   --color-input-border: hsl(338 calc(var(--theme-chroma) * 0.85) 88%);
@@ -35,8 +36,8 @@
   --color-border-divider: hsl(340 calc(var(--theme-chroma) * 0.85) 83%);
   --color-menu-divider: hsl(340 calc(var(--theme-chroma) * 0.85) 81%);
   --color-text: hsl(340 calc(var(--theme-chroma) * 0.45) 28%);
-  --color-text-secondary: hsl(339 calc(var(--theme-chroma) * 0.45) 40%);
-  --color-text-tertiary: hsl(338 calc(var(--theme-chroma) * 0.45) 52%);
+  --color-text-secondary: hsl(339 calc(var(--theme-chroma) * 0.45) 35%);
+  --color-text-tertiary: hsl(338 calc(var(--theme-chroma) * 0.45) 44%);
   --color-text-disabled: hsl(337 calc(var(--theme-chroma) * 0.45) 66%);
   --color-menu-text: hsl(340 calc(var(--theme-chroma) * 0.45) 30%);
   --color-menu-icon: hsl(339 calc(var(--theme-chroma) * 0.7) 56%);
@@ -78,6 +79,7 @@
   --color-chat-bubble: hsl(335 var(--theme-chroma) 15.7% / 0.3);
   --color-chat-title: hsl(335 var(--theme-chroma) 13%);
   --color-chat-input-bg: hsl(335 var(--theme-chroma) 11.7%);
+  --color-chat-input-top: hsl(335 var(--theme-chroma) 16.7%);
   --color-chat-input-border: var(--color-border-outer);
   --color-input-bg: hsl(335 var(--theme-chroma) 16.7%);
   --color-input-border: hsl(334 calc(var(--theme-chroma) * 0.85) 18%);
@@ -86,7 +88,7 @@
   --color-menu-divider: hsl(335 calc(var(--theme-chroma) * 0.85) 20%);
   --color-text: hsl(340 calc(var(--theme-chroma) * 0.45) 90%);
   --color-text-secondary: hsl(340 calc(var(--theme-chroma) * 0.45) 80%);
-  --color-text-tertiary: hsl(340 calc(var(--theme-chroma) * 0.45) 60%);
+  --color-text-tertiary: hsl(340 calc(var(--theme-chroma) * 0.45) 65%);
   --color-text-disabled: hsl(340 calc(var(--theme-chroma) * 0.45) 38%);
   --color-menu-text: hsl(340 calc(var(--theme-chroma) * 0.45) 85%);
   --color-menu-icon: hsl(340 calc(var(--theme-chroma) * 0.7) 46%);

@@ -19,6 +19,15 @@ pub enum PmError {
     #[error("project not found: {0}")]
     ProjectNotFound(String),
 
+    #[error("workflow not found: {0}")]
+    WorkflowNotFound(String),
+
+    #[error("node template not found: {0}")]
+    NodeTemplateNotFound(String),
+
+    #[error("workflow run not found: {0}")]
+    WorkflowRunNotFound(String),
+
     #[error("task not found: {0}")]
     TaskNotFound(String),
 
@@ -95,8 +104,31 @@ pub enum PmError {
     #[error("dependency cycle detected via task {0}")]
     DependencyCycle(String),
 
+    /// `depends_on` 只有一种语义（阻塞）。这条错误的存在是为了**不静默**：
+    /// 调用方写了 `relates` / `duplicates` 时若被悄悄改写成 `blocks`，它会继续
+    /// 以为那条边"不拦事"，依赖缺口就又被藏起来了。
+    #[error(
+        "dependency kind `{kind}` is not accepted: depends_on only carries blocking dependencies —          use `blocks` (omit `kind` and you get `blocks`)"
+    )]
+    UnsupportedDependencyKind { kind: String },
+
+    /// 指向一个不存在的任务。`dispatch_blocked` 对悬挂引用是 fail-closed
+    /// （永远拦着），所以放它进来等于给这张卡挂一把打不开的锁。
+    #[error("dependency target `{0}` does not exist")]
+    DependencyTargetNotFound(String),
+
     #[error("dependency not satisfied: task {task_id} is blocked by {blocker}")]
     DependencyNotSatisfied { task_id: String, blocker: String },
+
+    /// ADR-125 D11 — the brake that replaces the creation gate (D5). A 409 with
+    /// its own code, not a silent truncation: the agent must be able to tell
+    /// "you are looping" from "the server is unhappy".
+    #[error("task quota exceeded: project {project_id} already has {count} agent-created tasks in the last 24h (max {limit})")]
+    TaskQuotaExceeded {
+        project_id: String,
+        count: usize,
+        limit: usize,
+    },
 
     // ── 附件 ──────────────────────────────────────────────────────────
     #[error("attachment too large: {size} bytes (max {max})")]
@@ -107,6 +139,23 @@ pub enum PmError {
 
     #[error("too many attachments for task {0}")]
     TooManyAttachments(String),
+
+    /// 一段**会被原样投递给另一个 agent Reader** 的文本超长
+    /// （`store::rules::BRIEF_MAX_CHARS` / `NOTE_MAX_CHARS`）。
+    ///
+    /// 独立变体而不是 `BadRequest(format!(...))`：上限是内容契约，
+    /// 调用方（PM agent）要能从错误码认出"去缩短"，而不是从英文句子里猜；
+    /// 与本文件其余上限（`AttachmentTooLarge` / `MaxDepthExceeded`）
+    /// 保持同一形状：字段名 + 实际长度 + 上限，全部结构化。
+    #[error("{field} is {len} characters, over the {max} cap")]
+    TextTooLong {
+        /// 请求字段名（`description` / `text`），与 MCP schema 同名。
+        field: &'static str,
+        /// 实际长度，按 **字符**（码点）计——与 JSON Schema `maxLength` 同义，
+        /// 一段中文不能按 UTF-8 的 3 倍算。
+        len: usize,
+        max: usize,
+    },
 
     // ── 状态机 ────────────────────────────────────────────────────────
     #[error(
@@ -122,16 +171,16 @@ pub enum PmError {
         allowed: String,
     },
 
-    /// Agent 创建的任务尚未经人类审批（`review_status=pending`），
-    /// 试图 `claim` / 改状态进入 `in_progress`。
+    /// A dependency edge asked for [`crate::types::DependencyGate::Submitted`]
+    /// on an upstream that must be human-accepted first (ADR-125 D7).
     ///
-    /// 与 [`Self::InvalidStateTransition`] 的区别：状态机本身允许该流转
-    /// （`pending → in_progress` 合法），拦住它的是**审批闸门**——语义上
-    /// 是"要重试"（先请人类点批准），故映射 409 而非 400。
+    /// `checkpoint` / `bug` exist because a human has to look at them, so an
+    /// edge that would let a consumer start on their raw submission is a
+    /// request-shape error: fix the edge, no retry can succeed unchanged.
     #[error(
-        "task {task_id} is awaiting human approval (review_status=pending); a human must approve it before it can be claimed or moved to in_progress"
+        "dependency on task {upstream} cannot set `unblocks_on: submitted`: its type ({task_type}) requires human acceptance first; use `unblocks_on: approved`"
     )]
-    ReviewNotApproved { task_id: String },
+    DependencyGateNotAllowed { upstream: String, task_type: String },
 
     // ── MCP 鉴权（设计 §9.2 / §9.3）──────────────────────────────────
     /// 调用者不是任务 assignee，或匿名调用被禁止的工具。
@@ -190,6 +239,9 @@ impl PmError {
     pub fn http_status(&self) -> u16 {
         match self {
             PmError::ProjectNotFound(_)
+            | PmError::WorkflowNotFound(_)
+            | PmError::NodeTemplateNotFound(_)
+            | PmError::WorkflowRunNotFound(_)
             | PmError::TaskNotFound(_)
             | PmError::AttachmentNotFound(_)
             | PmError::MemberNotFound(_) => 404,
@@ -201,6 +253,7 @@ impl PmError {
             | PmError::MaxDepthExceeded { .. }
             | PmError::TooManyChildren(_)
             | PmError::TooManyAttachments(_)
+            | PmError::TextTooLong { .. }
             | PmError::AttachmentTooLarge { .. }
             | PmError::AttachmentMimeRejected(_)
             | PmError::InvalidStateTransition { .. }
@@ -220,7 +273,13 @@ impl PmError {
             | PmError::Conflict(_) => 409,
 
             PmError::DependencyNotSatisfied { .. } => 409,
-            PmError::ReviewNotApproved { .. } => 409,
+            PmError::TaskQuotaExceeded { .. } => 429,
+
+            // 依赖的种类与目标都是**请求形状**：调用方改参数就能过，不是权限
+            // 也不是冲突，所以 400 / 404，不是 409。
+            PmError::UnsupportedDependencyKind { .. } => 400,
+            PmError::DependencyGateNotAllowed { .. } => 400,
+            PmError::DependencyTargetNotFound(_) => 404,
 
             PmError::Unauthenticated(_) => 401,
 
@@ -240,6 +299,9 @@ impl PmError {
     pub fn error_code(&self) -> &'static str {
         match self {
             PmError::ProjectNotFound(_) => "project_not_found",
+            PmError::WorkflowNotFound(_) => "workflow_not_found",
+            PmError::NodeTemplateNotFound(_) => "node_template_not_found",
+            PmError::WorkflowRunNotFound(_) => "workflow_run_not_found",
             PmError::TaskNotFound(_) => "task_not_found",
             PmError::AttachmentNotFound(_) => "attachment_not_found",
             PmError::MemberNotFound(_) => "member_not_found",
@@ -258,11 +320,15 @@ impl PmError {
             PmError::Conflict(_) => "conflict",
             PmError::DependencyCycle(_) => "dependency_cycle",
             PmError::DependencyNotSatisfied { .. } => "dependency_not_satisfied",
+            PmError::TaskQuotaExceeded { .. } => "task_quota_exceeded",
+            PmError::UnsupportedDependencyKind { .. } => "unsupported_dependency_kind",
+            PmError::DependencyGateNotAllowed { .. } => "dependency_gate_not_allowed",
+            PmError::DependencyTargetNotFound(_) => "dependency_target_not_found",
             PmError::AttachmentTooLarge { .. } => "attachment_too_large",
             PmError::AttachmentMimeRejected(_) => "attachment_mime_rejected",
             PmError::TooManyAttachments(_) => "too_many_attachments",
+            PmError::TextTooLong { .. } => "text_too_long",
             PmError::InvalidStateTransition { .. } => "invalid_state_transition",
-            PmError::ReviewNotApproved { .. } => "review_not_approved",
             PmError::Unauthenticated(_) => "unauthenticated",
             PmError::DirectoryUnavailable(_) => "directory_unavailable",
             PmError::DocServiceUnavailable(_) => "doc_service_unavailable",
@@ -315,6 +381,21 @@ mod tests {
                 404,
                 "project_not_found",
             ),
+            (
+                PmError::WorkflowNotFound("w-x".into()),
+                404,
+                "workflow_not_found",
+            ),
+            (
+                PmError::NodeTemplateNotFound("tpl-x".into()),
+                404,
+                "node_template_not_found",
+            ),
+            (
+                PmError::WorkflowRunNotFound("wr-x".into()),
+                404,
+                "workflow_run_not_found",
+            ),
             (PmError::TaskNotFound("t-x".into()), 404, "task_not_found"),
             (
                 PmError::AttachmentNotFound("att-x".into()),
@@ -353,6 +434,15 @@ mod tests {
                 PmError::TooManyAttachments("t-x".into()),
                 400,
                 "too_many_attachments",
+            ),
+            (
+                PmError::TextTooLong {
+                    field: "description",
+                    len: 4001,
+                    max: 4000,
+                },
+                400,
+                "text_too_long",
             ),
             (
                 PmError::AttachmentTooLarge { size: 1, max: 0 },
@@ -400,11 +490,12 @@ mod tests {
             ),
             // ── 409 conflicts ─────────────────────────────────────────
             (
-                PmError::ReviewNotApproved {
-                    task_id: "t-z".into(),
+                PmError::DependencyGateNotAllowed {
+                    upstream: "t-z".into(),
+                    task_type: "checkpoint".into(),
                 },
-                409,
-                "review_not_approved",
+                400,
+                "dependency_gate_not_allowed",
             ),
             (
                 PmError::CycleDetected {
@@ -426,6 +517,18 @@ mod tests {
                 },
                 409,
                 "dependency_not_satisfied",
+            ),
+            (
+                PmError::UnsupportedDependencyKind {
+                    kind: "relates".into(),
+                },
+                400,
+                "unsupported_dependency_kind",
+            ),
+            (
+                PmError::DependencyTargetNotFound("t-missing".into()),
+                404,
+                "dependency_target_not_found",
             ),
             (
                 PmError::MemberAlreadyExists("inst-1".into()),
@@ -492,12 +595,9 @@ mod tests {
                 expected_code
             );
         }
-        // 31 个错误码（成员与作者身份 6 个：member_not_found /
-        // assignee_not_project_member / assignee_not_found /
-        // author_not_project_member /
-        // member_already_exists / member_has_open_tasks；加 cascade 冲突的
-        // conflict）
-        assert_eq!(seen_codes.len(), 31);
+        // 37 error codes (prior 34 + workflow_not_found /
+        // node_template_not_found / workflow_run_not_found).
+        assert_eq!(seen_codes.len(), 37);
     }
 
     /// `IntoResponse` 生成的 JSON body 包含 code 与 message。
@@ -523,6 +623,9 @@ mod tests {
         use std::io;
         let all: Vec<PmError> = vec![
             PmError::ProjectNotFound("x".into()),
+            PmError::WorkflowNotFound("x".into()),
+            PmError::NodeTemplateNotFound("x".into()),
+            PmError::WorkflowRunNotFound("x".into()),
             PmError::TaskNotFound("x".into()),
             PmError::AttachmentNotFound("x".into()),
             PmError::MemberNotFound("x".into()),
@@ -548,6 +651,10 @@ mod tests {
                 task_id: "a".into(),
                 blocker: "b".into(),
             },
+            PmError::UnsupportedDependencyKind {
+                kind: "relates".into(),
+            },
+            PmError::DependencyTargetNotFound("x".into()),
             PmError::MemberAlreadyExists("x".into()),
             PmError::MemberHasOpenTasks {
                 instance_id: "x".into(),
@@ -563,8 +670,9 @@ mod tests {
                 to: "b".into(),
                 allowed: "c".into(),
             },
-            PmError::ReviewNotApproved {
-                task_id: "t".into(),
+            PmError::DependencyGateNotAllowed {
+                upstream: "t".into(),
+                task_type: "checkpoint".into(),
             },
             PmError::Io(io::Error::other("x")),
             PmError::Multipart("x".into()),

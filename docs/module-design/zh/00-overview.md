@@ -27,7 +27,7 @@ acowork-ai/
 │   ├── acowork-gateway/         # Gateway 二进制 + 库
 │   ├── acowork-sqlite/          # SQLite 记忆层 图数据库引擎（实现 MemoryStore trait）
 │   ├── acowork-vault/           # 密钥加密存储
-│   └── acowork-sign/            # .agent 包签名/验签工具
+│   └── acowork-sign/            # .bot 包签名/验签工具
 ├── apps/
 │   └── acowork-desktop/         # Tauri v2 桌面应用（Phase 5）
 │       ├── src-tauri/            # Rust backend (Gateway/Debug 客户端 + 托盘)
@@ -35,7 +35,7 @@ acowork-ai/
 ├── docs/                         # 设计文档（公开）
 ├── docs/_internal/               # 本地归档（gitignored：plan / review / reference / 内部诊断）
 ├── tests/                        # 集成测试
-└── agents/                     # 示例 Agent 包
+└── bots/                       # 示例 Bot 包
 ```
 
 ### 2.1 Workspace Cargo.toml

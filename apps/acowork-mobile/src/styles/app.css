@@ -466,7 +466,13 @@
 .list-row-avatar {
   width: var(--avatar-size);
   height: var(--avatar-size);
-  border-radius: var(--avatar-radius);
+  /* A person or a bot wears a CIRCLE — desktop's `AgentAvatar` / `UserAvatar`
+   * are `rounded-full`, and the ring below is the same hairline they carry.
+   * The container tile (a project, a document library) takes the rounded
+   * square in `.list-row-avatar--entity`: one geometry per KIND of identity,
+   * which is the distinction the entity class exists for. */
+  border-radius: 50%;
+  box-shadow: 0 0 0 1px var(--color-separator);
   flex: none;
   background: var(--color-surface);
   display: flex;
@@ -482,6 +488,33 @@
   height: 100%;
   object-fit: cover;
 }
+/* Container identity — a project or a document library instead of a person
+ * or a bot. The slot, size and radius stay the list's (`--avatar-size` /
+ * `--avatar-radius`): on mobile ONE avatar shape serves the whole list, so
+ * the tile is separated by the frame, not by being a different geometry.
+ * The hairline is the same one `.project-icon` wears — without it a light
+ * project icon on a light tile dissolves into the row. */
+.list-row-avatar--entity {
+  /* The one place the list leaves the circle: a container's identity is a
+   * rounded square (see `SidebarEntityRow` on desktop). */
+  border-radius: var(--avatar-radius);
+}
+/* A library with its own icon shows a line glyph, and a glyph needs a tile to
+ * sit on: same edge, same radius and same hairline as a project picture
+ * (`.project-icon`), so the two branches of a library avatar — glyph and
+ * artwork — are one shape, not two. The glyph is tinted like the app's icons
+ * (`--color-tint`) because `.list-row-avatar` would otherwise paint it white. */
+.library-tile {
+  flex: none;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  border-radius: var(--avatar-radius);
+  background: var(--color-surface);
+  box-shadow: 0 0 0 1px var(--color-separator);
+  color: var(--color-tint);
+}
+
 /* Colored avatar initials (deterministic by name) */
 .list-row-avatar--c0 { background: #5b8def; }
 .list-row-avatar--c1 { background: #43b87c; }
@@ -509,12 +542,18 @@
   left: calc(var(--list-row-pad-x) + var(--settings-icon-size) + var(--list-row-gap));
 }
 
-/* Project icon — the leading tile in the project list. Same shape language
- * as desktop's `ProjectAvatar` (rounded square + hairline ring), sized in
- * px by the caller. `object-fit: cover` so a custom upload that is not
- * square still fills the tile instead of letterboxing. The ring is
- * `--color-separator`, not a fixed black alpha, so it survives dark mode. */
-.project-icon {
+/* Container identity mark — the leading tile in the project and document
+ * lists. Same shape language as desktop's `ProjectAvatar` / `LibraryAvatar`
+ * (rounded square + hairline ring), sized in px by the caller.
+ * `object-fit: cover` so a custom upload that is not square still fills the
+ * tile instead of letterboxing. The ring is `--color-separator`, not a fixed
+ * black alpha, so it survives dark mode.
+ *
+ * One rule for both marks on purpose: a project and a library are the same
+ * kind of thing in a list (a container you enter), so they must not drift
+ * into two shapes. */
+.project-icon,
+.library-icon {
   flex: none;
   border-radius: var(--avatar-radius);
   object-fit: cover;
@@ -601,7 +640,11 @@
    * two halves of one screen. Short messages still shrink-wrap. */
   max-width: 100%;
   padding: 10px 14px;
-  border-radius: 6px;
+  /* Three corners at `--radius-md` (12px, the same number desktop's
+   * `rounded-xl` resolves to); the corner facing the speaker's avatar is
+   * squared off by `.bubble-self` / `.bubble-peer` below. See the comment
+   * there — a bubble points at its speaker with ONE corner. */
+  border-radius: var(--radius-md);
   font-size: 16px;
   line-height: 1.5;
   white-space: normal;
@@ -616,12 +659,18 @@
    * themes, matching desktop. */
   background: var(--color-tint-strong);
   color: #ffffff;
-  border-top-right-radius: 2px;
+  /* The corner next to MY avatar (`.msg-header` is `row-reverse` on this
+   * side, so the avatar is at the bubble's top-right) is square, not merely
+   * less round: a 2px tail under a 12px body read as a rendering glitch
+   * rather than as a direction. */
+  border-top-right-radius: 0;
 }
 .bubble-peer {
   background: var(--color-bubble-peer);
   color: var(--color-label);
-  border-top-left-radius: 2px;
+  /* Mirror of `.bubble-self`: the peer's avatar sits at the bubble's
+   * top-left. Same rule as desktop's `bubbleShapeClass("peer")`. */
+  border-top-left-radius: 0;
 }
 /* A row with nothing to say (ADR-106 D12's bodyless Router answer): the
    placeholder keeps it from collapsing into an empty bubble. Opacity rather
@@ -634,23 +683,34 @@
 
 /* --- Composer --- */
 
+/* The composer is ONE capsule, exactly like desktop's: the whole input row is
+ * a single pill (fully round ends), and both action buttons are circles INSIDE
+ * its two ends — `address`/`settings` on the left, send on the right. It used
+ * to be three separate objects (an outlined circle, a rounded rectangle, a
+ * filled circle) with page-coloured gaps between them, so the row read as a
+ * toolbar next to a text box rather than as one input.
+ *
+ * `margin` (not `padding`) insets the capsule from the screen edges and keeps
+ * the safe-area clearance: the pill is the surface, so the gap around it must
+ * be page background. */
 .composer {
   flex: none;
   display: flex;
-  /* The textarea was 40px and the send button 44px, bottom-aligned: their
-   * TOPS sat 4px apart, so the two did not read as one row. */
-  align-items: center;
-  gap: var(--space-2);
-  padding: 8px 12px;
-  padding-bottom: calc(8px + var(--safe-bottom));
-  background: var(--color-bg);
+  /* `flex-end` so a multi-line draft grows UPWARD from the buttons' baseline
+   * instead of pushing the circles down. */
+  align-items: flex-end;
+  gap: 4px;
+  margin: 8px 12px calc(8px + var(--safe-bottom));
+  padding: 5px;
+  border-radius: 999px;
+  background: var(--color-bubble-peer);
 }
 
 .composer-input {
   flex: 1;
   min-width: 0;
-  /* Same height as the send button beside it — one row, one line. */
-  min-height: 44px;
+  /* Same height as the 38px circles beside it — one row, one line. */
+  min-height: 38px;
   max-height: 120px;
   padding: 8px 14px;
   border-radius: 6px;
@@ -660,33 +720,90 @@
   font-size: 16px;
   color: var(--color-label);
 }
+/* Inside the capsule the field has no surface of its own (the pill is the
+ * surface) and wears the pill's own radius, so a single-line draft and a
+ * six-line one both sit in the same shape. Scoped to the composer's own child
+ * because `TaskDetailScreen` reuses the bare `.composer-input` as a form
+ * field on a card, where an invisible transparent box would disappear. */
+.composer > .composer-input {
+  /* Vertical centring, stated as numbers rather than left to inheritance:
+   * the line box is exactly as tall as the content box (`38 - 8 - 8 = 22`), so
+   * the glyph cannot be pushed down by a fractional `line-height: 1.4` of a
+   * 16px font (22.4px in a 22px box — which is what made the draft sit low),
+   * and `block` drops the inline-baseline descender gap a textarea otherwise
+   * keeps below its last line. */
+  display: block;
+  padding: 8px 6px;
+  line-height: 22px;
+  border: none;
+  border-radius: 999px;
+  background: transparent;
+  /* The focused field must NOT grow a second frame inside the capsule. The
+   * bright edge the draft used to get was the WebView's own focus ring
+   * (`outline: -webkit-focus-ring-color auto`), painted a hair inside the pill
+   * so the whole row read as double-bordered. The pill is the input surface
+   * and the caret marks focus — desktop's textarea is `outline-none` for the
+   * same reason. */
+  outline: none;
+  box-shadow: none;
+}
+.composer > .composer-input:focus,
+.composer > .composer-input:focus-visible {
+  outline: none;
+  border: none;
+  box-shadow: none;
+}
 
-/* Send button. Was a flat 16px "发送" text with no border — read as a
- * raw word, not a control. Desktop uses a 28x28 icon button in the
- * toolbar cluster; on touch the tap target needs to be 44x44 (Apple HIG)
- * so the visual 18px icon sits inside a padded box. Filled accent when
- * active, dim outline when there's nothing to send. */
-.composer-send {
+/* The two ends of the capsule are the SAME control: one 38px circle, and the
+ * only difference is the fill — the secondary end is a translucent lift off
+ * the pill, the primary end is the ink circle (desktop's `composerSendButton`:
+ * `bg-text` + `text-bg`). They used to be sized by different rules (44px
+ * accent-filled here, 44px outlined there) with borders on one and not the
+ * other, which is what made the row look assembled from two kits.
+ *
+ * 38px is the visual circle; `::after` carries the touch target back to 44px
+ * (Apple HIG) without painting anything. */
+.composer-send,
+.composer-address,
+.composer-settings {
+  position: relative;
   flex: none;
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  width: 44px;
-  height: 44px;
-  border-radius: 22px;
-  border: 1px solid var(--color-accent);
-  background: var(--color-accent);
-  color: var(--color-on-accent);
+  width: 38px;
+  height: 38px;
+  /* The global touch-target floor — `--touch-min` (44px) forced onto every
+   * `button` — would otherwise make the VISUAL circle 44 and, as the tallest
+   * child of a `flex-end` row, leave the 38px field bottom-aligned beside it:
+   * measured on device as the draft sitting 3px low. The 44px target is
+   * `::after`'s job (above); the box stays 38, and the pill stays 48 tall
+   * instead of 54. */
+  min-width: 38px;
+  min-height: 38px;
+  border-radius: 50%;
+  border: none;
   cursor: pointer;
-  transition: opacity 0.12s, transform 0.08s;
+  transition: background 0.12s, color 0.12s, transform 0.08s;
+}
+.composer-send::after,
+.composer-address::after,
+.composer-settings::after {
+  content: '';
+  position: absolute;
+  inset: -3px;
+  border-radius: 50%;
+}
+.composer-send {
+  background: var(--color-label);
+  color: var(--color-bg);
 }
 .composer-send:active:not(:disabled) {
   transform: scale(0.94);
 }
 .composer-send:disabled {
-  background: transparent;
+  background: #78788033;
   color: var(--color-label-secondary);
-  border-color: var(--color-separator);
   cursor: not-allowed;
 }
 .composer-send-icon {
@@ -696,28 +813,19 @@
 
 /* Settings cog in the composer (mobile-only — opens the 4-item submenu), and
    the addressing control beside it (ADR-106 D7's second level of the `@`).
-   Same 44x44 hit box as send, ghost variant so they sit next to the filled
-   send without competing. */
+   Geometry comes from the shared circle rule above; this is only the
+   secondary FILL: a translucent lift off the pill, no border — the ink circle
+   on the other end is what carries emphasis. */
 .composer-settings,
 .composer-address {
-  flex: none;
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  width: 44px;
-  height: 44px;
-  border-radius: 22px;
-  border: 1px solid var(--color-separator);
-  background: transparent;
+  background: #78788033;
   color: var(--color-label-secondary);
-  cursor: pointer;
-  transition: background 0.12s;
 }
 .composer-settings:hover,
 .composer-settings:active,
 .composer-address:hover,
 .composer-address:active {
-  background: var(--color-bubble-peer);
+  background: #7878804d;
   color: var(--color-label);
 }
 .composer-address:disabled {
@@ -767,15 +875,25 @@
   cursor: pointer;
 }
 
-/* ── Unified button style — the SAME closed vocabulary as Desktop ──
- * Desktop retired every bordered button (`btn-outline` was deleted with
- * zero callers; the contract is pinned in its buttonVariants.test.ts).
- * Two solid tones exist and no third may creep in at a call site:
+/* ── Unified button style — ONE visual, the composer's ────────────────
+ * Every button-shaped control in this app is the chat composer's shape:
+ * fully round ends (`--radius-pill`), a FILL instead of a frame, and a
+ * centred label. That is what the capsule and its two circles established,
+ * and a bordered rounded-rectangle next to it reads as a control from a
+ * different kit.
+ *
+ * The closed vocabulary (no third tone may creep in at a call site):
  *   .btn-solid  — neutral fill, secondary actions
  *   .btn-accent — accent fill, the one primary/confirm action
- * Both are borderless; the fill IS the affordance. (The old default here
- * was an accent-tinted OUTLINE whose comment claimed desktop parity — the
- * parity had drifted the other way; this rewrite is the correction.) */
+ * The sheet's decisions (`.chat-sheet-option`), the parked-round actions
+ * (`.chat-block-*`), the board filters (`.board-chip`), the review pair
+ * (`.review-btn`), the stepper and the chips all wear the same shape; their
+ * rules below only pick a tone. `button-vocabulary.test.ts` fails the build
+ * when one of them grows a border or a small radius back — the shape is a
+ * contract, not a per-call-site judgement.
+ *
+ * Desktop reached the same place from the other side (`btn-outline` was
+ * deleted with zero callers; pinned in its buttonVariants.test.ts). */
 .btn {
   display: inline-flex;
   align-items: center;
@@ -784,7 +902,7 @@
   min-height: var(--touch-min);
   padding: 0 16px;
   border: none;
-  border-radius: var(--radius-sm);
+  border-radius: var(--radius-pill);
   background: transparent;
   color: var(--color-label);
   font: inherit;
@@ -1097,14 +1215,15 @@
 .segmented {
   display: flex;
   background: var(--color-bg-grouped);
-  border-radius: var(--radius-sm);
+  border-radius: var(--radius-pill);
   padding: 2px;
   gap: 2px;
 }
 .segmented-item {
   flex: 1;
   min-height: 32px;
-  border-radius: 6px;
+  border: none;
+  border-radius: var(--radius-pill);
   font-size: 13px;
   color: var(--color-label);
 }
@@ -1117,8 +1236,9 @@
 .stepper {
   display: flex;
   align-items: center;
-  border: 0.5px solid var(--color-separator);
-  border-radius: var(--radius-sm);
+  border: none;
+  border-radius: var(--radius-pill);
+  background: rgba(120, 120, 128, 0.16);
   overflow: hidden;
   flex: none;
 }
@@ -1177,20 +1297,22 @@
 }
 .boot-input {
   height: 46px;
-  border-radius: var(--radius-sm);
-  border: 0.5px solid var(--color-separator);
+  border-radius: var(--radius-pill);
+  border: none;
   background: var(--color-bg-elevated);
   color: var(--color-label);
   font-size: 16px;
-  padding: 0 var(--space-3);
+  padding: 0 var(--space-4);
   outline: none;
   width: 100%;
 }
+/* No border to tint, so focus is a ring OUTSIDE the pill: the field keeps one
+   shape in every state and the ring never reads as a second frame. */
 .boot-input:focus {
-  border-color: var(--color-tint);
+  box-shadow: 0 0 0 2px var(--color-tint);
 }
 .boot-input.is-error {
-  border-color: var(--color-destructive);
+  box-shadow: 0 0 0 2px var(--color-destructive);
 }
 .boot-error {
   font-size: 13px;
@@ -1198,7 +1320,7 @@
 }
 .boot-primary {
   height: 48px;
-  border-radius: var(--radius-sm);
+  border-radius: var(--radius-pill);
   border: 0;
   /* Also a tint-strong surface: white text on the raw accent was ~2:1 for the
    * green/orange themes, the same legibility bug the user bubble had. */
@@ -1212,8 +1334,8 @@
 }
 .boot-secondary {
   height: 44px;
-  border-radius: var(--radius-sm);
-  border: 0.5px solid var(--color-separator);
+  border-radius: var(--radius-pill);
+  border: none;
   background: var(--color-bg-elevated);
   color: var(--color-tint);
   font-size: 15px;
@@ -1300,9 +1422,10 @@
   gap: var(--space-2);
 }
 .question-option {
-  border: 1px solid var(--color-border);
-  border-radius: var(--radius-pill, 999px);
-  background: none;
+  border: none;
+  border-radius: var(--radius-pill);
+  background: rgba(120, 120, 128, 0.16);
+  color: var(--color-label);
   font-size: 13px;
   padding: 6px 12px;
   cursor: pointer;
@@ -1314,11 +1437,11 @@
 }
 .question-answer .input-field {
   flex: 1;
-  border: 1px solid var(--color-border);
-  border-radius: var(--radius-sm, 8px);
+  border: none;
+  border-radius: var(--radius-pill);
   font-size: 13px;
-  padding: 6px 10px;
-  background: none;
+  padding: 8px 14px;
+  background: rgba(120, 120, 128, 0.16);
   color: inherit;
 }
 
@@ -1334,7 +1457,7 @@
   width: 100%;
   border: none;
   outline: none;
-  border-radius: var(--radius-sm);
+  border-radius: var(--radius-pill);
   background: var(--color-bubble-peer);
   color: var(--color-label);
   font: inherit;
@@ -1359,7 +1482,7 @@
   width: 100%;
   border: none;
   outline: none;
-  border-radius: var(--radius-sm);
+  border-radius: var(--radius-pill);
   background: var(--color-bubble-peer);
   color: var(--color-label);
   font: inherit;
@@ -1477,7 +1600,9 @@
   flex: none;
   width: var(--chat-avatar-size);
   height: var(--chat-avatar-size);
-  border-radius: 4px;
+  /* Circle, like the list rows and like desktop's `AgentAvatar` — the same
+   * speaker must not change shape between the inbox and the transcript. */
+  border-radius: 50%;
   overflow: hidden;
   background: var(--color-bubble-peer);
   display: flex;
@@ -1718,9 +1843,12 @@
    * so the explore block hugs the surrounding bubbles (desktop cohesion). */
   margin: 0;
 }
-/* The card's header row. The card is ONE surface (`--color-bg-elevated`,
- * radius-md, no border — the fill separates it from the gray page); the
- * toggle is not a second object painted on top of it. */
+/* The header row of an explore block. TRANSPARENT, like the desktop's
+ * (`bg-transparent` + a hover wash): an explore run is not a card, it is a
+ * line of the transcript, and a filled row made one tool run read as a
+ * separate message. Only the touch feedback paints (`:active`), which is this
+ * platform's stand-in for the desktop's `hover`. Geometry (radius, padding)
+ * stays so the whole row is the tap target. */
 .explore-toggle {
   /* A flex row, not a grid: a flex item without `min-width: 0` shrinks to
    * its MIN-content width, so a long run name wrapped onto several lines and
@@ -1734,12 +1862,17 @@
   padding: 10px var(--space-3);
   border: none;
   border-radius: var(--radius-md);
-  background: var(--color-bg-elevated);
+  background: transparent;
   color: var(--color-label-secondary);
   font: inherit;
   font-size: 13px;
   text-align: left;
   cursor: pointer;
+}
+/* Touch feedback where the desktop has hover: the row is transparent at rest,
+ * so without a press state nothing would say it is tappable. */
+.explore-toggle:active {
+  background: #78788029;
 }
 .explore-toggle-icon {
   flex: none;
@@ -1766,6 +1899,15 @@
   min-width: 0;
   font-size: 12px;
   opacity: 0.8;
+}
+/* An explore block's header carries its STEP COUNT and then a list of tool
+ * names that can be arbitrarily long (`bash ×10, powershell, …`). The count is
+ * the one thing that must stay readable, so within an explore block the label
+ * never shrinks and the summary is the item that ellipsizes. Scoped to
+ * `.explore-wrap`: an execution block's label is its round's NAME — that one
+ * has to shrink, or a long name pushes the badge off the card. */
+.explore-wrap .explore-toggle-label {
+  flex: none;
 }
 /* The working capsule: the round count + the live state word, filled with the
  * accent and wearing white text — the desktop card's rule, copied. The one
@@ -1824,9 +1966,10 @@
  * object instead of a block plus a bubble floating under it (the desktop
  * card's shape, copied).
  *
- * The banner is a shade off the card's face — grayer in light, lighter in
- * dark, which is the direction the desktop card's title takes. The shell
- * clips its children, so the toggle and the body drop their own radius. */
+ * The header paints nothing of its own: desktop's card has a flat header on
+ * the card's face, and the banner shade this row used to wear made the top of
+ * the card look like a second object stacked on the answer. The shell clips
+ * its children, so the toggle and the body drop their own radius. */
 .chat-run .chat-run-card {
   overflow: hidden;
   border: 0.5px solid var(--color-separator);
@@ -1835,16 +1978,19 @@
 }
 .chat-run .chat-run-card > .explore-toggle {
   border-radius: 0;
-  background: var(--color-chat-title);
+  background: transparent;
 }
 .explore-body {
-  /* The card's content half — the same face as the header row above. */
+  /* The expanded detail panel — transparent for the same reason the header is
+ * (desktop's panel is `bg-transparent`); inside a run card it simply shows
+ * the card's face, and on a bare explore block it shows the page. The top
+ * hairline is the header/panel divider, not a fill. */
   margin-top: 0;
   padding: 8px var(--space-3) 10px;
   border: none;
   border-top: 0.5px solid var(--color-separator);
   border-radius: 0 0 var(--radius-md) var(--radius-md);
-  background: var(--color-bg-elevated);
+  background: transparent;
 }
 .explore-item {
   display: flex;
@@ -1870,6 +2016,24 @@
   white-space: nowrap;
   font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
   font-size: 11px;
+}
+/* A lazy explore stub (t-01412679) whose rows are still being read, or whose
+ * read failed and a tap retries. The header already said what the run is, so
+ * this is one quiet line, not a spinner. */
+.explore-pending,
+.explore-retry {
+  display: block;
+  padding: 4px 0;
+  background: none;
+  border: 0;
+  font: inherit;
+  font-size: 12px;
+  text-align: left;
+  color: var(--color-label-secondary);
+}
+.explore-retry {
+  cursor: pointer;
+  text-decoration: underline;
 }
 
 /* --- agent settings drawer (§4.2) ----------------------------------- */
@@ -1957,7 +2121,7 @@
 .drawer-tab {
   flex: 0 0 auto;
   border: none;
-  border-radius: var(--radius-sm);
+  border-radius: var(--radius-pill);
   background: none;
   color: var(--color-label-secondary);
   font: inherit;
@@ -2034,16 +2198,12 @@
   white-space: nowrap;
 }
 
-/* Project list row label — icon tile + name, mirroring Desktop's
- * <ProjectAvatar/> + `min-w-0 flex-1 truncate` span. The name needs its own
- * truncating box: `text-overflow` on `.list-row-label` cannot reach text that
- * lives inside the flex `.row-title`, so without this the title hard-clips at
- * the row edge instead of ellipsizing (same reason `.doc-tree-name` exists).
- * 22px matches mobile's own leading-icon slot (`--settings-icon-size`) rather
- * than Desktop's 18px, which is sized for a 14px sidebar font. */
-.project-row-label {
-  gap: 6px;
-}
+/* Project row name. The icon used to sit inline here (`.project-row-label`,
+ * a 22px tile in the label); it now fills the row's 48px avatar slot instead,
+ * so the only thing left to solve is truncation — `text-overflow` on
+ * `.list-row-label` cannot reach text that lives inside the flex
+ * `.row-title`, so without this the title hard-clips at the row edge instead
+ * of ellipsizing (same reason `.doc-tree-name` exists). */
 .project-row-name {
   min-width: 0;
   overflow: hidden;
@@ -2097,7 +2257,8 @@
 .logout-btn {
   width: 100%;
   min-height: var(--touch-min);
-  border-radius: var(--radius-md);
+  border: none;
+  border-radius: var(--radius-pill);
   background: var(--color-bg-elevated);
   color: var(--color-destructive);
   font-size: var(--font-md);
@@ -2117,10 +2278,10 @@
   align-items: center;
   gap: 4px;
   max-width: 220px;
-  padding: 3px 9px;
-  border: 1px solid var(--color-border);
-  border-radius: 10px;
-  background: rgba(0, 0, 0, 0.04);
+  padding: 4px 12px;
+  border: none;
+  border-radius: var(--radius-pill);
+  background: rgba(120, 120, 128, 0.16);
   color: var(--color-label);
   font-size: 12px;
   text-align: left;
@@ -2522,9 +2683,9 @@
 .chat-block-hole-action {
   flex: none;
   padding: 4px 10px;
-  border: 1px solid var(--color-separator, rgba(128, 128, 128, 0.3));
-  border-radius: 999px;
-  background: transparent;
+  border: none;
+  border-radius: var(--radius-pill);
+  background: rgba(120, 120, 128, 0.16);
   color: var(--color-accent, #0ea5e9);
   font-size: 12px;
   cursor: pointer;
@@ -2545,9 +2706,9 @@
   align-items: center;
   gap: 8px;
   width: 100%;
-  padding: 10px 12px;
-  border: 1px solid var(--color-border, rgba(128, 128, 128, 0.25));
-  border-radius: 12px;
+  padding: 10px 14px;
+  border: none;
+  border-radius: var(--radius-pill);
   background: var(--color-surface, rgba(128, 128, 128, 0.06));
   color: inherit;
   font-size: 13px;
@@ -2590,11 +2751,11 @@
    of this round (D6 level 1) — so this addresses the composer, it sends nothing. */
 .chat-block-continue {
   align-self: flex-start;
-  padding: 8px 14px;
-  border: 1px solid var(--color-accent, #0ea5e9);
-  border-radius: 10px;
-  background: transparent;
-  color: var(--color-accent, #0ea5e9);
+  padding: 8px 16px;
+  border: none;
+  border-radius: var(--radius-pill);
+  background: var(--color-tint);
+  color: #ffffff;
   font-size: 13px;
   cursor: pointer;
 }
@@ -2768,9 +2929,9 @@
   width: 44px;
   height: 44px;
   padding: 0;
-  border: 1px solid var(--color-separator, rgba(128, 128, 128, 0.3));
-  border-radius: 22px;
-  background: var(--color-bg-elevated);
+  border: none;
+  border-radius: 50%;
+  background: rgba(120, 120, 128, 0.2);
   color: var(--color-label-secondary, #888);
   font-size: var(--font-sm);
   line-height: 1.3;
@@ -2792,10 +2953,10 @@
   gap: 8px;
   width: 100%;
   margin-bottom: 8px;
-  padding: 12px 14px;
-  border: 1px solid rgba(245, 158, 11, 0.35);
-  border-radius: 12px;
-  background: transparent;
+  padding: 12px 16px;
+  border: none;
+  border-radius: var(--radius-pill);
+  background: rgba(120, 120, 128, 0.16);
   color: inherit;
   font-size: 15px;
   text-align: left;
@@ -2834,12 +2995,11 @@
   background: #ef4444;
 }
 .chat-sheet-option:active {
-  background: rgba(245, 158, 11, 0.12);
+  background: rgba(120, 120, 128, 0.26);
 }
 /* The sheet's primary decision (approve / "开新任务") fills, so the safe
    default reads as the default — a mis-tap here delivers a turn. */
 .chat-sheet-option.is-primary {
-  border-color: transparent;
   background: var(--color-tint-strong);
   color: #ffffff;
   font-weight: 600;
@@ -2915,18 +3075,18 @@
 }
 .chat-sheet-input {
   flex: 1;
-  padding: 10px 12px;
-  border: 1px solid var(--color-border, rgba(128, 128, 128, 0.25));
-  border-radius: 10px;
+  padding: 10px 16px;
+  border: none;
+  border-radius: var(--radius-pill);
   background: var(--color-bg-elevated, rgba(128, 128, 128, 0.08));
   color: inherit;
   font-size: 15px;
 }
 .chat-sheet-send {
   flex: none;
-  padding: 10px 16px;
+  padding: 10px 18px;
   border: none;
-  border-radius: 10px;
+  border-radius: var(--radius-pill);
   background: var(--color-accent, #0ea5e9);
   color: #fff;
   font-size: 15px;

@@ -450,3 +450,133 @@ describe("gatewayStore death classifier (MQTT-down watch)", () => {
         expect(fetchMock).not.toHaveBeenCalled();
     });
 });
+
+// ── Identity-preserving writes (AGENTS.md) ───────────────────────────────
+//
+// These paths are fed by repeating sources — a probe on every connection edge
+// and every 3 s during the death watch, a 15 s migration poll — so a write that
+// rebuilds state for a value that did not change is a permanent render loop,
+// not a one-off waste (see src/lib/identityPatch.ts). The assertions below are
+// on identity and on whether subscribers ran at all; `toEqual` passes either
+// way and would miss the whole regression.
+
+/** Run `write`, count store notifications, and hand back both state objects. */
+async function notificationsDuring(write: () => Promise<void>) {
+    const before = useGatewayStore.getState();
+    let n = 0;
+    const unsubscribe = useGatewayStore.subscribe(() => {
+        n += 1;
+    });
+    try {
+        await write();
+    } finally {
+        unsubscribe();
+    }
+    return { n, before, after: useGatewayStore.getState() };
+}
+
+/** One probe that answers `/health` with `payload`. Needs fake timers. */
+async function probeWith(payload: unknown) {
+    fetchMock.mockImplementation(() =>
+        Promise.resolve({ ok: true, status: 200, json: () => Promise.resolve(payload) } as Response),
+    );
+    const p = useGatewayStore.getState().checkHealth();
+    await vi.advanceTimersByTimeAsync(1);
+    await p;
+}
+
+/** Serve the migration-progress endpoint; everything else answers /health. */
+function stubMigrationProgress(agents: unknown[]) {
+    fetchMock.mockImplementation((input: unknown) => {
+        const url = String(input);
+        const body = url.includes("/api/embedding-models/migration-progress")
+            ? { agents }
+            : { status: "healthy", version: "test" };
+        return Promise.resolve({ ok: true, status: 200, json: () => Promise.resolve(body) } as Response);
+    });
+}
+
+const MIGRATING_AGENT = {
+    instance_id: "agent-1",
+    done: false,
+    error: null,
+    progress: { rebuilt: 5, total_scanned: 10, errors: 0, phase: "reembed", label: "" },
+};
+
+describe("gatewayStore identity-preserving writes", () => {
+    it("a repeated successful probe republishes nothing", async () => {
+        vi.useFakeTimers();
+        await probeWith({ status: "healthy", version: "test" });
+
+        const { n, before, after } = await notificationsDuring(() =>
+            probeWith({ status: "healthy", version: "test" }),
+        );
+
+        expect(n).toBe(0);
+        expect(after).toBe(before);
+    });
+
+    it("a probe reporting a different /health body still notifies exactly once", async () => {
+        vi.useFakeTimers();
+        await probeWith({ status: "healthy", version: "test" });
+
+        const { n } = await notificationsDuring(() => probeWith({ status: "degraded", version: "test" }));
+
+        expect(n).toBe(1);
+        expect(useGatewayStore.getState().health).toEqual({ status: "degraded", version: "test" });
+    });
+
+    it("a migration poll repeating the same progress republishes nothing", async () => {
+        useGatewayStore.setState({ status: "connected" });
+        stubMigrationProgress([MIGRATING_AGENT]);
+        await useGatewayStore.getState().pollMigrationProgress();
+
+        // A fresh response body with the same contents — exactly what a poll
+        // that observed no progress between two ticks produces.
+        stubMigrationProgress([{ ...MIGRATING_AGENT, progress: { ...MIGRATING_AGENT.progress } }]);
+        const { n, before, after } = await notificationsDuring(() =>
+            useGatewayStore.getState().pollMigrationProgress(),
+        );
+
+        expect(n).toBe(0);
+        expect(after).toBe(before);
+    });
+
+    it("a migration poll that learned new progress notifies exactly once", async () => {
+        useGatewayStore.setState({ status: "connected" });
+        stubMigrationProgress([MIGRATING_AGENT]);
+        await useGatewayStore.getState().pollMigrationProgress();
+
+        stubMigrationProgress([
+            { ...MIGRATING_AGENT, progress: { ...MIGRATING_AGENT.progress, rebuilt: 6 } },
+        ]);
+        const { n } = await notificationsDuring(() =>
+            useGatewayStore.getState().pollMigrationProgress(),
+        );
+
+        expect(n).toBe(1);
+    });
+
+    it("re-reporting the same re-embed numbers is a no-op", async () => {
+        useGatewayStore.setState({ migrationProgress: { "agent-1": MIGRATING_AGENT as never } });
+        useGatewayStore.getState().updateMigrationProgress("agent-1", 5, 10);
+
+        const { n, before, after } = await notificationsDuring(async () => {
+            useGatewayStore.getState().updateMigrationProgress("agent-1", 5, 10);
+        });
+
+        expect(n).toBe(0);
+        expect(after).toBe(before);
+    });
+
+    it("new re-embed numbers notify once", async () => {
+        useGatewayStore.setState({ migrationProgress: { "agent-1": MIGRATING_AGENT as never } });
+
+        const { n } = await notificationsDuring(async () => {
+            useGatewayStore.getState().updateMigrationProgress("agent-1", 6, 10);
+        });
+
+        expect(n).toBe(1);
+        expect(useGatewayStore.getState().migrationProgress["agent-1"]?.progress?.rebuilt).toBe(6);
+    });
+});

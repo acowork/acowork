@@ -17,14 +17,17 @@ import { SplitHandle } from "../components/common/SplitHandle";
 import { CAPSULE_PANE_CN } from "../components/common/capsule";
 import { cn } from "../lib/utils";
 import { usePmProjectStore } from "../stores/pm/projectStore";
-import { usePmBoardStore } from "../stores/pm/boardStore";
+import { projectScope, sameScope, usePmBoardStore } from "../stores/pm/boardStore";
 import { usePmTaskDetailStore } from "../stores/pm/taskDetailStore";
 import { usePmHealthStore } from "../stores/pm/healthStore";
 import { ProjectSidebar } from "./pm/ProjectSidebar";
 import { ProjectBoard } from "./pm/ProjectBoard";
+import { WorkflowSidebar } from "./pm/WorkflowSidebar";
+import { WorkflowView } from "./pm/WorkflowView";
 import { TaskEditDialog } from "./pm/TaskEditDialog";
 import { ServiceOfflineBanner } from "./pm/ServiceOfflineBanner";
 import { useTranslation } from "../i18n/useTranslation";
+import { usePmWorkflowStore } from "../stores/pm/workflowStore";
 
 export function ProjectsView() {
   const { t } = useTranslation();
@@ -35,6 +38,8 @@ export function ProjectsView() {
     minWidth: 160,
     maxWidth: 400,
   });
+  const segment = usePmWorkflowStore((s) => s.segment);
+  const loadWorkflows = usePmWorkflowStore((s) => s.loadWorkflows);
   const projects = usePmProjectStore((s) => s.projects);
   const selected = usePmProjectStore((s) => s.selected);
   const loadingProjects = usePmProjectStore((s) => s.loading);
@@ -45,7 +50,7 @@ export function ProjectsView() {
 
   const boardLoading = usePmBoardStore((s) => s.loading);
   const boardError = usePmBoardStore((s) => s.error);
-  const boardProjectId = usePmBoardStore((s) => s.projectId);
+  const boardScope = usePmBoardStore((s) => s.scope);
   const boardUpdatedAt = usePmBoardStore((s) => s.updatedAt);
   const loadTasks = usePmBoardStore((s) => s.loadTasks);
   const clearBoard = usePmBoardStore((s) => s.clear);
@@ -85,6 +90,11 @@ export function ProjectsView() {
     checkHealth();
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
+
+  // Workflow segment: load when first switched (or keep warm if already visited).
+  useEffect(() => {
+    if (segment === "workflows") void loadWorkflows();
+  }, [segment, loadWorkflows]);
 
   // 冷启动时 Gateway 会先接受 `/api/pm/*`、PM 进程还在重建索引，于是首屏
   // 的第一次加载合法地拿到 503。这个状态以前直接落到空状态（「你有 0 个
@@ -198,82 +208,78 @@ export function ProjectsView() {
     );
   }
 
-  // 空状态：还没有项目 → 鼓励创建
-  // 同时渲染 <ProjectSidebar />，让左侧 "+" 按钮可见、可点（健康时）。
-  // 中央"创建项目"按钮直接调 usePmProjectStore.openCreate() 触发同一份对话框状态，
-  // 不再依赖脆弱的 `document.getElementById(...)?.click()` DOM 反查。
-  if (projects.length === 0 && !loadingProjects) {
-    return (
-      <div className="flex h-full w-full flex-col overflow-hidden">
-        <ServiceOfflineBanner />
-        <div className="flex min-h-0 flex-1">
-          <ProjectSidebar width={sidebar.width} />
-          <SplitHandle
-            onMouseDown={sidebar.onHandleMouseDown}
-            ariaLabel={t("appLayout.ariaLabelResizeSidebar")}
-          />
-          {/* 右侧空态必须与 ProjectBoard / DocsView 同款胶囊外壳，
-              否则图标+文字+按钮直接浮在窗口毛玻璃上（无描边、无面板底色）。 */}
-          <main
-            className={cn(
-              CAPSULE_PANE_CN,
-              "min-w-0 flex-1 items-center justify-center bg-page-bg",
-            )}
-          >
-            <div className="flex flex-col items-center justify-center gap-4 p-8">
-              <div className="flex h-16 w-16 items-center justify-center rounded-full bg-surface text-3xl">
-                📋
-              </div>
-              <h2 className="text-base font-semibold text-text-secondary ">
-                {t("pm.emptyTitle")}
-              </h2>
-              <p className="max-w-sm text-center text-xs text-text-tertiary ">
-                {t("pm.emptyDesc")}
-              </p>
-              <button
-                type="button"
-                className="rounded-md bg-btn-solid px-4 py-1.5 text-xs font-medium text-white hover:bg-btn-solid-hover hover:ring-2 hover:ring-inset hover:ring-[var(--color-accent)]/70 disabled:opacity-50"
-                onClick={() => usePmProjectStore.getState().openCreate()}
-              >
-                {t("pm.newProject")}
-              </button>
-            </div>
-          </main>
-        </div>
-      </div>
+  // 左侧胶囊内嵌「项目 | 工作流」分段（搜索框与列表之间）；顶栏不再占一整行，
+  // 外壳始终是「左列表 + 右内容」，只换数据源。
+  const leftSidebar =
+    segment === "workflows" ? (
+      <WorkflowSidebar width={sidebar.width} />
+    ) : (
+      <ProjectSidebar width={sidebar.width} />
     );
-  }
+
+  const rightPane =
+    segment === "workflows" ? (
+      <WorkflowView />
+    ) : projects.length === 0 && !loadingProjects ? (
+      // 空状态：还没有项目 → 鼓励创建。左侧 Sidebar 仍渲染，让 "+" 可见可点。
+      <main
+        className={cn(
+          CAPSULE_PANE_CN,
+          "min-w-0 flex-1 items-center justify-center bg-page-bg",
+        )}
+      >
+        <div className="flex flex-col items-center justify-center gap-4 p-8">
+          <div className="flex h-16 w-16 items-center justify-center rounded-full bg-surface text-3xl">
+            📋
+          </div>
+          <h2 className="text-base font-semibold text-text-secondary ">
+            {t("pm.emptyTitle")}
+          </h2>
+          <p className="max-w-sm text-center text-xs text-text-tertiary ">
+            {t("pm.emptyDesc")}
+          </p>
+          <button
+            type="button"
+            className="rounded-md bg-btn-solid px-4 py-1.5 text-xs font-medium text-white hover:bg-btn-solid-hover hover:ring-2 hover:ring-inset hover:ring-[var(--color-accent)]/70 disabled:opacity-50"
+            onClick={() => usePmProjectStore.getState().openCreate()}
+          >
+            {t("pm.newProject")}
+          </button>
+        </div>
+      </main>
+    ) : (
+      <ProjectBoard
+        project={selected}
+        // `loadTasks` is called with `silent: true` on project switch, so
+        // `boardLoading` is false and the board's own skeleton (which keys
+        // off this prop) never renders — the switch looked like a freeze
+        // while 500 KB of tasks came back. Treat "no successful load for
+        // this project yet" as loading.
+        loading={
+          boardLoading ||
+          (selected !== null &&
+            (!sameScope(boardScope, projectScope(selected.id)) ||
+              boardUpdatedAt === null))
+        }
+        error={boardError}
+        onRetry={handleRetry}
+        onOpenTask={handleOpenTask}
+        onNewTask={() => {
+          if (selected) openCreate({ projectId: selected.id });
+        }}
+      />
+    );
 
   return (
     <div className="flex h-full w-full flex-col overflow-hidden">
       <ServiceOfflineBanner />
       <div className="flex min-h-0 flex-1">
-        {/* 左侧项目列表 — 宽度与聊天 AgentList 一致、可拖动 */}
-        <ProjectSidebar width={sidebar.width} />
+        {leftSidebar}
         <SplitHandle
           onMouseDown={sidebar.onHandleMouseDown}
           ariaLabel={t("appLayout.ariaLabelResizeSidebar")}
         />
-        {/* 右侧看板 — flex-1 */}
-        <ProjectBoard
-          project={selected}
-          // `loadTasks` is called with `silent: true` on project switch, so
-          // `boardLoading` is false and the board's own skeleton (which keys
-          // off this prop) never renders — the switch looked like a freeze
-          // while 500 KB of tasks came back. Treat "no successful load for
-          // this project yet" as loading.
-          loading={
-            boardLoading ||
-            (selected !== null &&
-              (boardProjectId !== selected.id || boardUpdatedAt === null))
-          }
-          error={boardError}
-          onRetry={handleRetry}
-          onOpenTask={handleOpenTask}
-          onNewTask={() => {
-            if (selected) openCreate({ projectId: selected.id });
-          }}
-        />
+        {rightPane}
       </div>
       {/* The one task surface: the create/edit box, now also holding
           attachments / subtasks / delete. Centered dialog like the rest of the

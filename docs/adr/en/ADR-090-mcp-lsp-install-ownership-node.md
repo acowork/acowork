@@ -34,7 +34,7 @@ The **imperative, machine-local** act of "installing" moves out of the Gateway p
 | D6 | Failure = cannot enable + detailed error + no persisted state | Final failure → **the MCP stays off (switch springs back)**, never silent; returns a **detailed error** (which runtime/dependency is missing, install-command stderr summary) so the user can fix their environment. Flipping the switch on again = rerun the whole flow. No persisted boolean `install_state`; all UI states (probing / usable on this machine / needs install / failed) are driven by `health_check`; "install once per machine" relies on PATH — a machine-local fact naturally shared across Agents — needing no state file or cross-process sync |
 | D7 | No machine-level install lock | No homegrown lock (marker-file locks risk permanent wedging when an agent crashes). Relies on pipx venv locks / cargo package-cache locks / docker content-addressing for concurrency safety; health_check-first shrinks the race window to the one-time "first on this machine, genuinely never installed" event. Residual race is **explicitly accepted** |
 | D8 | Script kind stays out of the automatic path | There are no `assets/mcp_install/*.sh` today; all presets are npm/uvx/pipx/cargo/go. First-enable only runs `derive_install_command` ([install.rs:257](../../../core/acowork-mcp/src/install.rs#L257)); no arbitrary shell is executed |
-| D9 | Keep `mcp_install`/`mcp_uninstall` tools | The Agent's ability to install its own MCPs is **not removed** — it writes the `local` list of `agent_mcp.json`, an independent path from the Gateway-pushed `catalog` list |
+| D9 | Keep the Agent's ability to install its own MCPs | That ability is **not removed** — `self_evolve`'s `install_mcp`/`uninstall_mcp` actions now carry it (see [ADR-124](./ADR-124-instance-writable-layer-and-self-evolve.md)); it writes the `local` list of `agent_mcp.json`, an independent path from the Gateway-pushed `catalog` list |
 | D10 | Install-status UI moves | Install status moves from the Settings menu to the right-panel MCP list, showing health_check-driven states |
 | D11 | Runtime needs no `--node-data-dir` | Compared to the original ADR-090, the Runtime no longer needs node_data_dir for MCP (there is no Node-level MCP file to read) |
 | D12 | Gateway install endpoints retired | `install_server` (:895), `install_check` (:953), `install_catalog_entry` (:999) deleted from `mcp_catalog_api.rs`; `add/update/list/remove/probe` kept (registry CRUD stays in the Gateway) |
@@ -102,7 +102,7 @@ The `acowork/global/mcps` retained topic is built by [global_resources_builders.
 "Install once on this machine, later Agents skip it" needs no cross-Agent synchronized `install_state` file — whether the binary is in PATH, `health_check` learns it by spawning once. D5's health_check-first treats this naturally shared state directly as the install predicate, eliminating the whole apparatus of ADR-090-A's Node state file, merge rules, atomic writes, and permission management.
 
 ### 4.3 Minimal blast radius
-Kept: MCP registry, `acowork/global/mcps` push, `pm`/`doc` injection, `mcp_install`/`mcp_uninstall` tools, Key Vault delivery path. Deleted: Gateway install-execution endpoints. Added: 1 schema field + 1 push filter + Runtime first-enable logic + UI status placement. The entire Node-side MCP scope is **not done**.
+Kept: MCP registry, `acowork/global/mcps` push, `pm`/`doc` injection, the Agent's ability to install its own MCPs (now carried by `self_evolve`'s `install_mcp`/`uninstall_mcp` actions — see [ADR-124](./ADR-124-instance-writable-layer-and-self-evolve.md)), Key Vault delivery path. Deleted: Gateway install-execution endpoints. Added: 1 schema field + 1 push filter + Runtime first-enable logic + UI status placement. The entire Node-side MCP scope is **not done**.
 
 ### 4.4 Why LSP doesn't follow the same model (the split from ADR-091)
 
@@ -272,11 +272,11 @@ Known and accepted residual: a server that keeps printing but never completes th
 - Blast radius far smaller than the original ADR-090: no Node MCP file/API/proxy, no migration, no `--node-data-dir`.
 - Gateway boundary returns to the ADR-055 global-resource classification; pm/doc injection unaffected.
 - "Install once per machine" rides on PATH's natural sharing — zero new storage.
-- The Agent's autonomous install capability (`mcp_install`) is preserved.
+- The Agent's autonomous install capability is preserved (now carried by `self_evolve`'s `install_mcp` — ADR-124).
 
 ### 7.2 Negative & costs
 - One new schema field `required_secrets` (the only substantive data-model change).
-- The Runtime process gains the ability to run package managers (pipx/cargo/docker) — a wider permission surface (though the `mcp_install` tool already had it; no new attack surface).
+- The Runtime process gains the ability to run package managers (pipx/cargo/docker) — a wider permission surface (though `self_evolve`'s `install_mcp` already had it; no new attack surface).
 - Install state is a per-agent view; two Agents on the same machine could briefly disagree on health_check results (one just probed, one hasn't), but both point at the same PATH truth and converge.
 
 ### 7.3 Risks (with mitigations)

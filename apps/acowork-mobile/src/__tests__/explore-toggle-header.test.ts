@@ -31,6 +31,19 @@ describe('the execution card header never wraps', () => {
     expect(rule('.explore-toggle')).toContain('display: flex')
   })
 
+  // Desktop draws an explore run as a LINE of the transcript (`bg-transparent`
+  // + a hover wash), never as a filled card. Mobile had given it a filled
+  // surface, which made one tool run read as a separate message; these three
+  // rules keep it flat, and `:active` is this platform's stand-in for hover.
+  it('paints no surface of its own, in the transcript or inside a run card', () => {
+    expect(rule('.explore-toggle')).toContain('background: transparent')
+    const inCard = appCss.match(/\.chat-run \.chat-run-card > \.explore-toggle\s*\{[^}]*\}/)
+    expect(inCard, 'the run card header rule exists').not.toBeNull()
+    expect(inCard![0]).toContain('background: transparent')
+    expect(rule('.explore-body')).toContain('background: transparent')
+    expect(appCss).toContain('.explore-toggle:active')
+  })
+
   it('the label shrinks and shortens with an ellipsis', () => {
     const label = rule('.explore-toggle-label')
     expect(label).toContain('min-width: 0')

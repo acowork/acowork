@@ -137,10 +137,10 @@
     "projects": "项目",
     "docs": "文档",
     "extensions": "应用",
-    "harness": "Harness",
     "settings": "设置",
     "ariaLabelMainNavigation": "主导航",
-    "unreadMessages": "有未读消息"
+    "unreadMessages": "有未读消息",
+    "pendingReview": "有任务待你审批"
   },
   "account": {
     "loginTitle": "登录",
@@ -838,6 +838,10 @@
     "deleteLogsConfirmMsg": "这将删除 Gateway 及所有 Bot 工作区的日志文件。运行中的 Bot 也将轮转其日志文件。此操作不可撤销。",
     "confirmDelete": "确认删除",
     "dataDirectory": "数据目录",
+    "storage": "存储",
+    "maxUploadSize": "单文件上限",
+    "maxUploadSizeHint": "所有上传共用一个上限：聊天附件、Bot 文件保存、intent 附件。分块上传可续传，因此大文件不再和小文件分档。修改在 Gateway 与上传服务重启后对新的上传生效。",
+    "cacheManagement": "缓存管理",
     "about": "关于",
     "resetOnboarding": "重置引导流程",
     "resetOnboardingDesc": "重置引导向导以重新配置 Gateway 连接和 API 密钥。Gateway 模型缓存将从磁盘重新加载（无需重新下载）。",
@@ -850,6 +854,46 @@
     "nodesOffline": "离线",
     "nodesUnassigned": "未分配",
     "nodesUnassignedDesc": "无法匹配到已知节点的 Bot",
+    "cache": {
+      "volumeLine": "磁盘：已用 {{used}} / 共 {{total}}（{{percent}}%）",
+      "volumeUnknown": "磁盘水位不可用",
+      "volumeAlarm": "已超过 {{percent}}% 报警阈值",
+      "refresh": "刷新",
+      "reportFailed": "读取存储报告失败：{{message}}",
+      "unreachable": "未运行",
+      "emptyRow": "没有可上报的内容",
+      "emptyHint": "暂无存储报告",
+      "kindData": "数据",
+      "clean": "清理",
+      "cleaned": "已释放 {{size}}",
+      "alarmTitle": "磁盘空间不足",
+      "alarmBody": "存放 ACowork 数据的磁盘已使用 {{percent}}%——共 {{total}}，剩余 {{free}}。清理缓存可避免写入失败。",
+      "alarmAction": "去清理",
+      "service": {
+        "gateway": "Gateway",
+        "user": "用户服务",
+        "embed": "Embed 运行时",
+        "node": "节点"
+      },
+      "item": {
+        "logs": "日志",
+        "package-registry": "包注册表",
+        "apps": "托管应用",
+        "chat-files": "聊天附件",
+        "transfers-active": "进行中的传输",
+        "transfers-expired": "已过期传输",
+        "uploads": "上传分块",
+        "models": "已下载模型",
+        "models-active": "当前加载模型",
+        "models-partial": "未完成的下载",
+        "node-logs": "节点日志",
+        "packages": "已安装包",
+        "runtime-uploads": "运行时上传分块",
+        "runtime-logs": "运行时日志",
+        "runtime-data": "运行时数据（会话/工作区）",
+        "data": "数据（会话/工作区）"
+      }
+    },
     "servicesTitle": "全栈服务诊断",
     "services": {
       "gateway": "Gateway",
@@ -950,6 +994,10 @@
     "ensureLogsTitle": "MCP 启动日志 — {{name}}",
     "ensureLogsWaiting": "等待输出…",
     "ensureLogsHint": "若这里长时间没有输出，说明该服务器无需下载（本机已有，或不是 stdio 传输）。",
+    "mcpNoTools": "无工具·未连接",
+    "mcpConnectFailed": "连接失败",
+    "mcpConnecting": "连接中",
+    "mcpRetryHint": "立即重新连接该 MCP 服务器",
     "ensureFailed": "启动失败",
     "mcpRecommended": "建议的 MCP（{{count}}）",
     "mcpRecommendedAllHandled": "建议项都已处理，没有待办。",
@@ -1157,6 +1205,7 @@
     "headers": "请求头"
   },
   "rightPanel": {
+    "tasks": "任务",
     "debug": "调试",
     "status": "状态",
     "memory": "记忆",
@@ -1403,7 +1452,8 @@
       "pointPrompt": "{{path}} 坐标 ({{x}}, {{y}})",
       "regionPrompt": "{{path}} 区域 ({{x}}, {{y}}) – ({{x2}}, {{y2}})，{{width}}×{{height}}"
     },
-    "markdownLinkNotFound": "所有工作区都未找到文件:{{href}}",
+    "markdownLinkNotFound": "文件不存在:工作区和文档库都没有 {{href}}",
+    "markdownLinkDenied": "没有权限打开该文档:{{href}}",
     "markdownImageClickHint": "点击打开预览",
     "loadingUrl": "正在加载页面...",
     "urlLoadError": "此页面无法加载",
@@ -1445,6 +1495,8 @@
     "public": "公开会话",
     "private": "私有会话",
     "hintToggle": "点击切换",
+    "lock": "锁定",
+    "unlock": "解锁",
     "toastNowPrivate": "已设为私有",
     "toastNowPublic": "已设为公开",
     "toastFailed": "修改可见性失败：{{error}}"
@@ -1658,6 +1710,8 @@
   },
   "skillsPanel": {
     "selectSkill": "选择技能",
+    "originPackage": "包内",
+    "originInstance": "自装",
     "title": "技能",
     "skillsLabel_one": "{{count}} 个技能",
     "skillsLabel_other": "{{count}} 个技能",
@@ -1701,7 +1755,10 @@
     "running_one": "{{count}} 个运行中",
     "running_other": "{{count}} 个运行中",
     "cancelTool": "取消工具",
-    "cancelledByUser": "已由用户取消"
+    "cancelledByUser": "已由用户取消",
+    "loadingDetail": "加载详情…",
+    "detailLoadError": "详情加载失败",
+    "retryDetail": "重试"
   },
   "thinkBlock": {
     "thinking": "正在思考",
@@ -1765,13 +1822,9 @@
       "running": "更新待办",
       "done": "已更新待办"
     },
-    "mcp_install": {
-      "running": "安装MCP",
-      "done": "已安装MCP"
-    },
-    "mcp_uninstall": {
-      "running": "卸载MCP",
-      "done": "已卸载MCP"
+    "self_evolve": {
+      "running": "自我迭代中",
+      "done": "已自我迭代"
     },
     "rag_query": {
       "running": "检索知识库",
@@ -2184,13 +2237,18 @@
   "pm": {
     "settingsPanel": {
       "title": "项目设置",
+      "workflowTitle": "工作流设置",
       "noProject": "选择一个项目以管理其成员与设置。",
+      "noWorkflow": "选择一个工作流以管理其成员与设置。",
       "info": "项目信息",
+      "workflowInfo": "工作流信息",
+      "workflowSchedule": "周期与状态",
       "display": "显示设置",
       "tasksPerPage": "单页任务数量",
       "tasksPerPageHint": "每列每页显示的根任务数（子任务随父任务一起显示）。",
       "members": "成员管理",
       "actions": "项目操作",
+      "workflowActions": "工作流操作",
       "service": "服务状态",
       "serviceOnline": "PM 服务在线",
       "serviceOffline": "PM 服务离线",
@@ -2223,6 +2281,26 @@
     "projectRemark": "备注",
     "displaySettingsSaveFailed": "保存显示设置失败",
     "iconUpdated": "项目图标已更新",
+    "workflowUpdated": "工作流已更新",
+    "workflowDeleted": "工作流已删除",
+    "workflowIconUpdated": "工作流图标已更新",
+    "workflowMemberManagerHint": "选择 Bot 实例或用户账号作为工作流成员。节点负责人必须是工作流成员。",
+    "workflowStatusLabel": "状态",
+    "workflowStatus_draft": "草稿",
+    "workflowStatus_active": "启用",
+    "workflowStatus_paused": "暂停",
+    "workflowPeriodLabel": "周期",
+    "workflowPeriod_once": "一次",
+    "workflowPeriod_hourly": "每小时",
+    "workflowPeriod_daily": "每天",
+    "workflowPeriod_weekly": "每周",
+    "workflowStartAt": "开始时间",
+    "workflowNextRun": "下次运行",
+    "workflowScheduleSave": "保存周期",
+    "workflowScheduleStartRequired": "请填写开始时间",
+    "deleteWorkflow": "删除工作流",
+    "deleteWorkflowTitle": "删除工作流",
+    "deleteWorkflowDesc": "删除工作流「{{name}}」？其定义与运行记录将一并删除。",
     "iconPicker": {
       "title": "更换项目图标",
       "upload": "上传图片",
@@ -2416,6 +2494,14 @@
       "change": "更换",
       "addDependency": "添加依赖",
       "dependencyCycle": "它依赖此任务",
+      "dependencySatisfied": "依赖已放行",
+      "dependencyUnsatisfied": "依赖未放行，派发被拦",
+      "dependencyGateSubmitted": "提交即放行（默认）：上游交了活就开工，人类之后验收，打回再重做",
+      "dependencyGateApproved": "等人类验收后才开工",
+      "dependencyGateSubmittedShort": "提交即放行",
+      "dependencyGateApprovedShort": "须经我验收",
+      "dependencyGateForced": "结论类任务（checkpoint / bug）必须人类验收后才解锁",
+      "dependencyGateHint": "默认上游提交即可开工，人类之后验收；打开开关的边要等验收通过。",
       "created": "创建于",
       "updated": "更新于",
       "status": "状态",
@@ -2481,6 +2567,7 @@
       "urgent": "紧急"
     },
     "review": {
+      "blastRadius": "驳回将连带撤回 {{count}} 个基于本次提交的下游任务（已提交的自动打回，进行/已完成只标记）",
       "createdByLabel": "创建者",
       "approve": "批准",
       "reject": "拒绝",
@@ -2519,6 +2606,7 @@
       "membersEditHint": "成员与权限在右侧设置面板的「权限」卡片中管理。",
       "owner": "所有者",
       "ownerHint": "所有者可管理该文档库的权限；默认是创建者。",
+      "ownerUnset": "未设置",
       "defaultIcon": "默认图标",
       "iconPickerTitle": "选择文档库图标",
       "nameRequired": "请填写文档库名称",
@@ -2585,6 +2673,7 @@
     },
     "newDir": "新建目录",
     "newDoc": "新建文档",
+    "rowActions": "更多操作",
     "rename": "重命名",
     "delete": "删除",
     "dirNamePlaceholder": "目录名",
@@ -2863,7 +2952,8 @@
     "title_one": "本轮产出",
     "openFailed": "无法打开 {{filename}}",
     "imageAlt": "{{filename}} 的缩略图",
-    "size": "{{size}}"
+    "size": "{{size}}",
+    "copyLink": "复制链接"
   },
   "saveAs": {
     "title": "另存为",

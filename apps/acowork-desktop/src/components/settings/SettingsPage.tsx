@@ -1,4 +1,4 @@
-import { useState, useEffect, useCallback, useSyncExternalStore, type ReactNode } from "react";
+import { useState, useEffect, useCallback, useRef, useSyncExternalStore, type ReactNode } from "react";
 import { useGatewayStore } from "../../stores/gatewayStore";
 import { useSettingsStore } from "../../stores/settingsStore";
 import { useChatStore } from "../../stores/chatStore";
@@ -13,7 +13,7 @@ import { RadioGroup } from "../common/RadioGroup";
 import { Switch } from "../common/Switch";
 import { getGatewayUrl, DEFAULT_THEME, DEFAULT_FONT_SIZE, DEFAULT_CONTENT_WIDTH, DEFAULT_OPACITY, DEFAULT_ACCENT_COLOR } from "../../lib/config";
 import { AccentSwatches } from "../common/AccentSwatches";
-import { Bug, HelpCircle, Monitor, User, SlidersHorizontal, Palette, Globe } from "lucide-react";
+import { Bug, HelpCircle, Monitor, User, SlidersHorizontal, Palette, Globe, Cpu, Plug, Database, Braces } from "lucide-react";
 import { ThemeModeIcon } from "../../lib/themeModeIcons";
 import { inputReadonly } from "../../lib/ui-styles";
 import { StyledInput } from "../common/StyledInput";
@@ -21,7 +21,12 @@ import { Dropdown } from "../common/Dropdown";
 import { GatewayAddressPicker } from "../connection/GatewayAddressPicker";
 import { isHttpsUrl } from "../../lib/gatewayUrl";
 import { ProfileTab } from "./ProfileTab";
+import { ProvidersTab, McpTab } from "../harness/HarnessTabs";
+import { EmbeddingModelTab } from "../harness/EmbeddingModelTab";
+import { LspTab } from "../harness/LspTab";
+import { useLayoutStore, type SettingsTabId } from "../../stores/layoutStore";
 import { ServicesPanel } from "./ServicesPanel";
+import { CacheStorageCard } from "./CacheStorageCard";
 import { SectionPane } from "../common/SectionPane";
 import { OutlineSettingsIcon as SettingsIcon } from "../common/SettingsIcon";
 import { Tooltip } from "../common/Tooltip";
@@ -36,17 +41,34 @@ import {
   subscribeThemePacks,
 } from "../../styles/themePacks";
 
-type SettingsTab = "gateway" | "appearance" | "general" | "profile";
-
-export function SettingsPage({ initialTab = "profile" }: { initialTab?: SettingsTab }) {
+export function SettingsPage({ initialTab = "profile" }: { initialTab?: SettingsTabId }) {
   const { t } = useTranslation();
-  const [activeTab, setActiveTab] = useState<SettingsTab>(initialTab);
+  const [activeTab, setActiveTab] = useState<SettingsTabId>(initialTab);
 
-  const tabs: { id: SettingsTab; label: string; icon: ReactNode }[] = [
+  // ADR-104: another surface (the Setup panel's MCP recommendation group) may
+  // ask for a specific tab — "enter your BRAVE_API_KEY here". Consumed
+  // exactly once, same contract as layoutStore's other request seqs.
+  const settingsTabRequestSeq = useLayoutStore((s) => s.settingsTabRequestSeq);
+  const consumedSettingsTabRef = useRef(0);
+  useEffect(() => {
+    if (settingsTabRequestSeq <= consumedSettingsTabRef.current) return;
+    consumedSettingsTabRef.current = settingsTabRequestSeq;
+    const target = useLayoutStore.getState().settingsTabRequest;
+    if (target) setActiveTab(target);
+  }, [settingsTabRequestSeq]);
+
+  const tabs: { id: SettingsTabId; label: string; icon: ReactNode }[] = [
     { id: "profile", label: t("settings.tabProfile"), icon: <User className="h-3.5 w-3.5" /> },
     { id: "general", label: t("settings.tabGeneral"), icon: <SlidersHorizontal className="h-3.5 w-3.5" /> },
     { id: "appearance", label: t("settings.tabAppearance"), icon: <Palette className="h-3.5 w-3.5" /> },
     { id: "gateway", label: t("settings.tabGateway"), icon: <Globe className="h-3.5 w-3.5" /> },
+    // The four model/tool configuration tabs, absorbed from the retired
+    // Harness page — same order it listed them in, appended after the
+    // settings' own four.
+    { id: "providers", label: t("harness.tabProviders"), icon: <Cpu className="h-3.5 w-3.5" /> },
+    { id: "mcp", label: t("harness.tabMcp"), icon: <Plug className="h-3.5 w-3.5" /> },
+    { id: "embedding", label: t("harness.tabEmbedding"), icon: <Database className="h-3.5 w-3.5" /> },
+    { id: "lsp", label: t("harnessLsp.tabLsp"), icon: <Braces className="h-3.5 w-3.5" /> },
   ];
 
   return (
@@ -55,7 +77,7 @@ export function SettingsPage({ initialTab = "profile" }: { initialTab?: Settings
       icon={<SettingsIcon className="h-3.5 w-3.5" />}
       items={tabs}
       selected={activeTab}
-      onSelect={(id) => setActiveTab(id as SettingsTab)}
+      onSelect={(id) => setActiveTab(id as SettingsTabId)}
       storageKey="acowork-settings-list-width"
     >
       {/* Tab content — CSS visibility preserves component state across tab switches */}
@@ -63,6 +85,10 @@ export function SettingsPage({ initialTab = "profile" }: { initialTab?: Settings
       <div style={{ display: activeTab === "appearance" ? "block" : "none" }}><AppearanceTab /></div>
       <div style={{ display: activeTab === "general" ? "block" : "none" }}><GeneralTab /></div>
       <div style={{ display: activeTab === "profile" ? "block" : "none" }}><ProfileTab /></div>
+      <div style={{ display: activeTab === "providers" ? "block" : "none" }}><ProvidersTab /></div>
+      <div style={{ display: activeTab === "mcp" ? "block" : "none" }}><McpTab /></div>
+      <div style={{ display: activeTab === "embedding" ? "block" : "none" }}><EmbeddingModelTab /></div>
+      <div style={{ display: activeTab === "lsp" ? "block" : "none" }}><LspTab /></div>
     </SectionPane>
   );
 }
@@ -115,6 +141,7 @@ export function GatewayTab() {
   }, []);
   // P1: collapse state for the new diagnostic cards.
   const [servicesOpen, setServicesOpen] = useState(true);
+  const [cacheOpen, setCacheOpen] = useState(true);
   const [eventsOpen, setEventsOpen] = useState(true);
   // Per-node level-1 collapse state inside the Nodes section.
   const [openNodeIds, setOpenNodeIds] = useState<Record<string, boolean>>({});
@@ -545,6 +572,21 @@ export function GatewayTab() {
         </ExpandableRow>
       </ListBox>
 
+      {/* ADR-123 §4: unified cache management. Every service's storage rows
+          with a delete button only where the owner says the bytes are
+          cleanable; data-class rows are shown, never offered a delete. */}
+      <ListBox dividers={false}>
+        <ExpandableRow
+          open={cacheOpen}
+          onToggle={() => setCacheOpen((v) => !v)}
+          title={t("settings.cacheManagement")}
+          ariaLabel={t("settings.cacheManagement")}
+          bodyClassName="rounded-b-md border-t border-border-divider bg-panel-inset p-3"
+        >
+          <CacheStorageCard />
+        </ExpandableRow>
+      </ListBox>
+
       {/* P1-5 (d): Recent MQTT transition history (consumes
           `chatStore.transitionLog` from P0-4). Helps the user answer
           "why did the chat just drop?" without opening DevTools. */}
@@ -822,6 +864,10 @@ function RecentEventsLog() {
  *  local node, or stale rows after a node leaves). Keeps them visible
  *  instead of dropping them silently. */
 const UNASSIGNED_NODE_ID = "__unassigned__";
+
+/** Upper bound offered by the Storage panel's upload-ceiling input (100 GiB).
+ *  Only the input's `max` — the enforced ceiling is whatever the Gateway holds. */
+const MAX_UPLOAD_MB = 1024 * 100;
 
 /** Two-level collapsible list: each node row expands to reveal its agents. */
 function NodesTree({
@@ -1182,7 +1228,10 @@ function GeneralTab() {
   const [showResetOnboardingConfirm, setShowResetOnboardingConfirm] = useState(false);
   // Level-1 collapsible cards (same grammar as the Setup panel), default open
   const [logSetupOpen, setLogSetupOpen] = useState(true);
-  const [dataDirectoryOpen, setDataDirectoryOpen] = useState(true);
+  const [storageOpen, setStorageOpen] = useState(true);
+  // Upload ceiling is edited locally and committed on blur: typing "1" on the
+  // way to "1024" would otherwise PUT a 1 MB ceiling on every keystroke.
+  const [uploadLimitMb, setUploadLimitMb] = useState("1024");
   const [aboutOpen, setAboutOpen] = useState(true);
   const [resetOnboardingOpen, setResetOnboardingOpen] = useState(true);
   const { logLevel, setLogLevel, logFileSizeMb, setLogFileSizeMb, logFileCount, setLogFileCount, frontendLogLevel, setFrontendLogLevel } = useSettingsStore();
@@ -1200,9 +1249,27 @@ function GeneralTab() {
         if (cfg.log_file_count !== undefined) {
           setLogFileCount(cfg.log_file_count);
         }
+        if (cfg.max_upload_bytes !== undefined) {
+          setUploadLimitMb(String(Math.round(cfg.max_upload_bytes / (1024 * 1024))));
+        }
       })
       .catch(() => { });
   }, [setLogLevel, setLogFileSizeMb, setLogFileCount]);
+
+  const commitUploadLimit = async () => {
+    const mb = Math.min(MAX_UPLOAD_MB, Math.max(1, parseInt(uploadLimitMb, 10) || 1));
+    setUploadLimitMb(String(mb));
+    const bytes = mb * 1024 * 1024;
+    if (bytes === config?.max_upload_bytes) return;
+    try {
+      const r = await fetch(`${getGatewayUrl()}/api/config`, {
+        method: "PUT",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ max_upload_bytes: bytes }),
+      });
+      if (r.ok) setConfig((prev) => (prev ? { ...prev, max_upload_bytes: bytes } : prev));
+    } catch { /* ignore */ }
+  };
 
   const currentLogLevel = config?.log_level || logLevel || "info";
   const currentLogFileSize = config?.log_file_size_mb ?? logFileSizeMb;
@@ -1391,18 +1458,46 @@ function GeneralTab() {
 
       <ListBox dividers={false}>
         <ExpandableRow
-          open={dataDirectoryOpen}
-          onToggle={() => setDataDirectoryOpen((v) => !v)}
-          title={t("settings.dataDirectory")}
-          ariaLabel={t("settings.dataDirectory")}
+          open={storageOpen}
+          onToggle={() => setStorageOpen((v) => !v)}
+          title={t("settings.storage")}
+          ariaLabel={t("settings.storage")}
           bodyClassName="rounded-b-md border-t border-border-divider bg-panel-inset p-3"
         >
-          <input
-            type="text"
-            value={config?.data_dir ?? "\u2014"}
-            readOnly
-            className={`w-full ${inputReadonly}`}
-          />
+          {/* Data directory */}
+          <div className="mb-3">
+            <label className="block mb-1.5 text-xs text-text-tertiary ">
+              {t("settings.dataDirectory")}
+            </label>
+            <input
+              type="text"
+              value={config?.data_dir ?? "—"}
+              readOnly
+              className={`w-full ${inputReadonly}`}
+            />
+          </div>
+
+          {/* Single-file upload ceiling (ADR-122 D6) */}
+          <div className="mb-3">
+            <label className="block mb-1.5 text-xs text-text-tertiary ">
+              {t("settings.maxUploadSize")}
+            </label>
+            <div className="flex items-center gap-2">
+              <StyledInput
+                type="number"
+                min={1}
+                max={MAX_UPLOAD_MB}
+                value={uploadLimitMb}
+                onChange={(e) => setUploadLimitMb(e.target.value)}
+                onBlur={commitUploadLimit}
+                className="w-20"
+              />
+              <span className="text-xs text-text-tertiary">MB</span>
+            </div>
+            <p className="mt-1 text-10 text-text-tertiary">
+              {t("settings.maxUploadSizeHint")}
+            </p>
+          </div>
         </ExpandableRow>
       </ListBox>
 

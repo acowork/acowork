@@ -6,7 +6,7 @@
 > these files are translations maintained alongside it. When the two disagree, the Chinese
 > document governs.
 
-**Coverage**: 116 / 116 documents translated.
+**Coverage**: 118 / 118 documents translated.
 
 Numbering notes: `037` is unused; `061` and `062` each have two files (a decision and its
 companion report), so the count exceeds the number of unique ADR numbers.
@@ -37,6 +37,8 @@ ADRs are not a sequence to be read front to back. Suggested entry points:
 | Why a turn's produced files and images are one row under the assistant reply, and why the tool names never appear in that code path | [ADR-119](./ADR-119-turn-deliverables-row.md) |
 | Why an agent's system prompt is two files — role identity vs. business-scenario rules — and which one a deployment replaces | [ADR-120](./ADR-120-system-and-rules-prompt-split.md) |
 | How an agent’s hosted-app artifact is a workspace file (like an image), and how chat previews it | [ADR-121](./ADR-121-hosted-app-dual-canvas.md) |
+| Where an agent's own name, MCP servers, skills and tool switches live, and who is allowed to change them from chat | [ADR-124](./ADR-124-instance-writable-layer-and-self-evolve.md) |
+| Why a task chain runs to `submitted` without waiting for a human, where the one remaining checkpoint is, and what a rejection does to the tasks built on it | [ADR-125](./ADR-125-unattended-task-chain-dependency-gate.md) |
 
 ## Index
 
@@ -158,6 +160,8 @@ ADRs are not a sequence to be read front to back. Suggested entry points:
 | 121 | [ADR-121](./ADR-121-hosted-app-dual-canvas.md) | Dual Canvas for Hosted Apps — User Surface vs Agent Workspace File | Accepted (not yet implemented; FigCraft is the first `visual` app) | [zh](../zh/ADR-121-hosted-app-dual-canvas.md) |
 | 122 | [ADR-122](./ADR-122-chunked-resumable-upload.md) | Chunked Resumable Upload — One Binary-Chunk Channel for user→agent, Hosted-App Save, and agent→agent Intent Attachments | Accepted (2026-11-23; v1.1 same-day review revisions: transfer store pinned to the user service, Q1–Q4 + Q2-bis settled; per-file default 1 GiB configurable) | [zh](../zh/ADR-122-chunked-resumable-upload.md) |
 | 123 | [ADR-123](./ADR-123-gateway-unified-cache-management.md) | Unified Gateway Cache Management — Service-Self-Reported Disk Usage, a Cache-Management Card, and a Global Watermark Alarm | Accepted (2026-11-23; alarm-only watermark at 90%, no write gate; four red lines: self-report, cache-only deletion, services decide quantities, Gateway forwards only) | [zh](../zh/ADR-123-gateway-unified-cache-management.md) |
+| 124 | [ADR-124](./ADR-124-instance-writable-layer-and-self-evolve.md) | An Agent's Instance-Writable Layer and the `self_evolve` Tool — name, MCP, skills and tool switches live under `{work_dir}`; `self_evolve` is the only Agent-side writer and every write needs human authorization | Accepted (2026-11-27; skills gain an instance layer, zip import rerouted, write-only authorization reusing the shell approval chain) | [zh](../zh/ADR-124-instance-writable-layer-and-self-evolve.md) |
+| 125 | [ADR-125](./ADR-125-unattended-task-chain-dependency-gate.md) | The Unattended Task Chain — Per-Edge Dependency Gates and Deferred Acceptance — a `blocks` edge defaults to `unblocks_on: submitted`, the creation-approval gate is abolished, the human checkpoint collapses to `submitted → done`, and rejecting an upstream demotes and re-queues the `submitted` tasks built on it | Accepted (2026-11-29; fail-open on starting work, fail-closed on accepting it; one `dependency_satisfied` predicate replacing two; `checkpoint`/`bug` edges forced to `approved`; daily task quota 200/project) | [zh](../zh/ADR-125-unattended-task-chain-dependency-gate.md) |
 
 ---
 

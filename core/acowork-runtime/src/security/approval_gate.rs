@@ -113,6 +113,21 @@ impl CliApprovalGate {
             request.action
         );
 
+        // ADR-124 §5 fail-closed: there is no human to answer, so a
+        // self_evolve write is refused outright. Auto-approving Medium/High
+        // is the documented non-interactive behaviour for *shell* commands;
+        // for a change to the agent's own identity/config that same rule
+        // would be no gate at all. `new_auto_approve()` (tests/automation
+        // only) is the explicit way to stand in for a human — the default
+        // path never approves this tool.
+        if request.tool_name == crate::security::self_change::SELF_EVOLVE_TOOL {
+            tracing::warn!(
+                "[ApprovalGate] {} refused: no interactive approver [non-interactive]",
+                request.tool_name
+            );
+            return ApprovalResponse::Rejected;
+        }
+
         match request.risk_level {
             ShellRisk::Blocked => ApprovalResponse::Rejected,
             _ => ApprovalResponse::Approved,
@@ -266,5 +281,52 @@ mod tests {
     fn test_approval_response_equality() {
         assert_eq!(ApprovalResponse::Approved, ApprovalResponse::Approved);
         assert_ne!(ApprovalResponse::Approved, ApprovalResponse::Rejected);
+    }
+
+    fn self_evolve_request() -> ApprovalRequest {
+        ApprovalRequest {
+            tool_name: crate::security::self_change::SELF_EVOLVE_TOOL.to_string(),
+            action: "install_mcp".to_string(),
+            risk_level: ShellRisk::High,
+            reason: "self_evolve install_mcp writes instance state".to_string(),
+            executable_paths: vec![],
+            provenance_elevated: false,
+            tool_call_id: "call_self".to_string(),
+        }
+    }
+
+    /// ADR-124 §5: the default (non-interactive) CLI gate auto-approves
+    /// Medium/High shell commands — it must NOT do that for `self_evolve`.
+    #[cfg(not(feature = "interactive-cli"))]
+    #[tokio::test]
+    async fn test_non_interactive_gate_rejects_self_evolve() {
+        let gate = CliApprovalGate::new();
+        assert_eq!(
+            gate.request_approval(&self_evolve_request()).await,
+            ApprovalResponse::Rejected,
+            "unattended CLI must fail closed for self_evolve"
+        );
+        // ...while a shell command of the same risk is still auto-approved,
+        // i.e. the shell regression surface did not change.
+        let shell = ApprovalRequest {
+            tool_name: "shell".to_string(),
+            risk_level: ShellRisk::High,
+            ..self_evolve_request()
+        };
+        assert_eq!(
+            gate.request_approval(&shell).await,
+            ApprovalResponse::Approved
+        );
+    }
+
+    /// The explicit auto-approve constructor is the test/automation stand-in
+    /// for a human (it has zero production call sites) — it approves.
+    #[tokio::test]
+    async fn test_auto_approve_constructor_approves_self_evolve() {
+        let gate = CliApprovalGate::new_auto_approve();
+        assert_eq!(
+            gate.request_approval(&self_evolve_request()).await,
+            ApprovalResponse::Approved
+        );
     }
 }

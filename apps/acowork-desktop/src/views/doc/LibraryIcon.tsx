@@ -13,6 +13,16 @@
 import { LIBRARY_DEFAULT_ICON_SRC, LIBRARY_ICONS } from "../../lib/libraryIcons";
 import { cn } from "../../lib/utils";
 
+/**
+ * 解析出来的图标是「线条字形」还是「自带形状的成品图」。
+ * 字形没有自己的形状，所以需要一个底块托着；缺省图本身就是圆角方块 ——
+ * 自带底色、自带 ~22% 圆角、自带内边距 —— 再套一层底块就是「画框套画框」，
+ * 图会浮在一圈空白装裱中间。`LibraryAvatar` 按这个分支决定要不要画底块。
+ */
+export function libraryIconIsGlyph(icon?: string | null): boolean {
+  return !!icon && !!LIBRARY_ICONS[icon];
+}
+
 export function LibraryIcon({
   icon,
   size = 18,

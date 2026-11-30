@@ -375,6 +375,9 @@ pub struct EnsureAck {
 pub struct GatewayClient {
     client: reqwest::Client,
     base_url: String,
+    /// Set by `cancel_upload`, read between chunks — see
+    /// [`crate::upload_cancel::UploadCancels`].
+    cancels: std::sync::Arc<crate::upload_cancel::UploadCancels>,
     /// Account-session mirror handed to the Tauri command layer — see
     /// [`GatewayAuth`]. Every request built through [`GatewayClient::send`]
     /// carries its token and replays once after a renewal.
@@ -414,9 +417,26 @@ pub struct GatewayConfigInfo {
     /// degrades to the documented default instead of failing the call.
     #[serde(default)]
     pub packages_dir: String,
+    /// Single-file upload ceiling in bytes (ADR-122 D6). `default` = the
+    /// shared kernel's value, so a Gateway that predates the field still
+    /// answers with the ceiling its own services are running.
+    #[serde(default = "default_upload_limit")]
+    pub max_upload_bytes: u64,
+}
+
+fn default_upload_limit() -> u64 {
+    acowork_core::upload::max_file_bytes()
 }
 
 impl GatewayClient {
+    /// The cancel registry, shared with [`crate::state::AppState`] the same
+    /// way [`Self::auth_handle`] shares the account session — so the cancel
+    /// command never has to take the gateway lock the upload it cancels is
+    /// holding.
+    pub(crate) fn cancel_handle(&self) -> std::sync::Arc<crate::upload_cancel::UploadCancels> {
+        self.cancels.clone()
+    }
+
     /// Create a new GatewayClient with the default base URL
     pub fn new() -> Self {
         Self::with_base_url(DEFAULT_BASE_URL.to_string())
@@ -435,6 +455,7 @@ impl GatewayClient {
         Self {
             client,
             base_url,
+            cancels: std::sync::Arc::new(crate::upload_cancel::UploadCancels::default()),
             auth: Arc::new(GatewayAuth::new()),
         }
     }
@@ -1025,6 +1046,14 @@ impl GatewayClient {
     ///
     /// Replaces the legacy `/api/sessions/:sid/documents` route (deleted as
     /// part of ADR-046 §Backend Storage).
+    ///
+    /// `on_progress` reports bytes the server has accepted so far, on the same
+    /// `Channel<u64>` contract `download_attachment` uses for the reverse
+    /// direction, so one chip component can render either side of a transfer.
+    ///
+    /// `upload_token` names this transfer for `cancel_upload`: caller-minted
+    /// because the chunk route's own id does not exist yet when the user may
+    /// already want to stop.
     #[allow(clippy::too_many_arguments)]
     pub async fn upload_file(
         &self,
@@ -1034,7 +1063,12 @@ impl GatewayClient {
         format: &str,
         width: Option<u32>,
         height: Option<u32>,
+        upload_token: &str,
+        on_progress: Option<&tauri::ipc::Channel<u64>>,
     ) -> Result<FileUploadResponse> {
+        // Whatever this upload does — land, be refused, be cancelled, hit a
+        // `?` — its token is forgotten on the way out.
+        let _slot = self.cancels.hold(upload_token);
         let file_name = std::path::Path::new(file_path)
             .file_name()
             .and_then(|n| n.to_str())
@@ -1051,6 +1085,27 @@ impl GatewayClient {
         let path = std::path::Path::new(file_path);
         if !path.exists() {
             return Err(anyhow::anyhow!("File not found: {}", file_path));
+        }
+
+        // ADR-122 D9: under one chunk the single request is strictly cheaper
+        // (one roundtrip, no digest pass). Above it, the chunked route keeps
+        // peak memory at one chunk instead of the whole file — `read`-ing a
+        // 1 GiB attachment in one piece is what kept the old ceiling at 50 MiB.
+        let size = tokio::fs::metadata(file_path).await?.len();
+        if size > acowork_core::upload::CHUNK_BYTES {
+            return self
+                .upload_file_chunked(
+                    agent_id,
+                    session_id,
+                    file_path,
+                    format,
+                    width,
+                    height,
+                    size,
+                    upload_token,
+                    on_progress,
+                )
+                .await;
         }
 
         let file_bytes = tokio::fs::read(file_path).await?;
@@ -1083,7 +1138,147 @@ impl GatewayClient {
                 Ok(self.client.post(&url).multipart(form))
             })
             .await?;
-        parse_gateway_response(resp).await
+        let landed = parse_gateway_response(resp).await?;
+        // One request carried the whole file, so the only honest report is
+        // "all of it" once the server has answered. Without it the chip would
+        // sit at 0 B until it flipped to done.
+        if let Some(report) = on_progress {
+            let _ = report.send(size);
+        }
+        Ok(landed)
+    }
+
+    /// Upload one file through the chunked route (ADR-122 §3).
+    ///
+    /// `POST …/uploads` states name + size + digest, each `PUT …/{id}/{offset}`
+    /// carries one 2 MiB chunk read straight off disk, then `POST …/complete`
+    /// merges, re-verifies the digest and lands the blob. Same response shape
+    /// as [`Self::upload_file`], so callers cannot tell the two apart.
+    ///
+    /// ponytail: a chunk is retried only by `send`'s token replay. A chunk that
+    /// fails on the network aborts the upload and leaves the id to the 24 h TTL
+    /// sweep — no resume across app restarts. The offset is already in the URL,
+    /// so persisting `(uploadId, offset)` is the upgrade path if users report
+    /// losing multi-GB uploads.
+    #[allow(clippy::too_many_arguments)]
+    async fn upload_file_chunked(
+        &self,
+        agent_id: &str,
+        session_id: &str,
+        file_path: &str,
+        format: &str,
+        width: Option<u32>,
+        height: Option<u32>,
+        size: u64,
+        upload_token: &str,
+        on_progress: Option<&tauri::ipc::Channel<u64>>,
+    ) -> Result<FileUploadResponse> {
+        let file_name = std::path::Path::new(file_path)
+            .file_name()
+            .and_then(|n| n.to_str())
+            .unwrap_or("attachment.bin")
+            .to_string();
+
+        // The digest is computed by streaming: hashing a 1 GiB blob in memory
+        // would reintroduce the very ceiling this route removes.
+        let digest = {
+            let path = std::path::PathBuf::from(file_path);
+            tokio::task::spawn_blocking(move || -> Result<String> {
+                use sha2::{Digest, Sha256};
+                use std::io::Read;
+                let mut file = std::fs::File::open(&path)?;
+                let mut hasher = Sha256::new();
+                let mut buf = vec![0u8; 1 << 16];
+                loop {
+                    let n = file.read(&mut buf)?;
+                    if n == 0 {
+                        break;
+                    }
+                    hasher.update(&buf[..n]);
+                }
+                Ok(hasher.finalize().iter().map(|b| format!("{b:02x}")).collect())
+            })
+            .await??
+        };
+
+        let base = format!(
+            "{}/api/agents/{}/sessions/{}/uploads",
+            self.base_url,
+            urlencoded(agent_id),
+            urlencoded(session_id),
+        );
+        let resp = self
+            .send(|| {
+                Ok(self.client.post(&base).json(&serde_json::json!({
+                    "name": file_name,
+                    "size": size,
+                    "sha256": digest,
+                })))
+            })
+            .await?;
+        #[derive(Deserialize)]
+        #[serde(rename_all = "camelCase")]
+        struct Created {
+            #[allow(dead_code)]
+            chunk_bytes: u64,
+            upload_id: String,
+        }
+        let Created { upload_id, .. } = parse_gateway_response(resp).await?;
+
+        let mut file = tokio::fs::File::open(file_path).await?;
+        let chunk_bytes = acowork_core::upload::CHUNK_BYTES;
+        let mut buf = vec![0u8; chunk_bytes as usize];
+        let mut offset = 0u64;
+        while offset < size {
+            let want = std::cmp::min(chunk_bytes, size - offset) as usize;
+            tokio::io::AsyncReadExt::read_exact(&mut file, &mut buf[..want]).await?;
+            let chunk = buf[..want].to_vec();
+            let url = format!("{base}/{upload_id}/{offset}");
+            let resp = self
+                .send(|| Ok(self.client.put(&url).body(chunk.clone())))
+                .await?;
+            let status = resp.status();
+            if !status.is_success() {
+                return Err(anyhow::anyhow!(
+                    "chunk at offset {offset} of {size} refused: HTTP {status}"
+                ));
+            }
+            offset += want as u64;
+            // After the server accepted this chunk, never before: a reported
+            // offset is one the upload could resume from.
+            if let Some(report) = on_progress {
+                let _ = report.send(offset);
+            }
+            if self.cancels.take(upload_token) {
+                // Drop the chunks that did land instead of leaving the file's
+                // worth of them for the TTL sweep. Best effort: a failure here
+                // only means the sweep does it later.
+                let abort = format!("{base}/{upload_id}");
+                let _ = self.send(|| Ok(self.client.delete(&abort))).await;
+                return Err(anyhow::anyhow!("upload cancelled"));
+            }
+        }
+
+        let mut query: Vec<String> = Vec::new();
+        if let Some(w) = width {
+            query.push(format!("width={w}"));
+        }
+        if let Some(h) = height {
+            query.push(format!("height={h}"));
+        }
+        let url = if query.is_empty() {
+            format!("{base}/{upload_id}/complete")
+        } else {
+            format!("{base}/{upload_id}/complete?{}", query.join("&"))
+        };
+        let resp = self.send(|| Ok(self.client.post(&url))).await?;
+        let mut landed: FileUploadResponse = parse_gateway_response(resp).await?;
+        // The runtime reports the extension it stored; for an unknown extension
+        // the caller's requested `format` is the more useful echo.
+        if landed.format.is_empty() {
+            landed.format = format.to_string();
+        }
+        Ok(landed)
     }
 
     // ── Vault ──────────────────────────────────────────────────────────

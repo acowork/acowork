@@ -31,6 +31,15 @@ interface SkillStore {
   clearActiveSkill: () => void;
 }
 
+/// The three fields that together *are* "a skill is open". Spelled once, so
+/// every path that closes the selection clears the whole triple — a half-cleared
+/// selection is how a detail page outlives the row it belongs to.
+const NO_SELECTION = {
+  selectedSkillName: null,
+  selectedSkillDetail: null,
+  executionHistory: null,
+} as const;
+
 export const useSkillStore = create<SkillStore>((set, get) => ({
   skills: [],
   total: 0,
@@ -53,7 +62,22 @@ export const useSkillStore = create<SkillStore>((set, get) => ({
       );
       if (!res.ok) throw new Error(`HTTP ${res.status}`);
       const data = await res.json();
-      set({ skills: data.skills, total: data.total, loading: false });
+      const skills: SkillListEntry[] = data.skills;
+      // The list and the selection are reconciled in one write. A skill can
+      // disappear between two reads — `self_evolve uninstall_skill` lands
+      // inside the Runtime, an import can be rolled back — and if the open
+      // detail page learned about it one render later, it would briefly show
+      // a skill the list no longer has. Closing it here means no surface ever
+      // observes that pair.
+      set((state) => ({
+        skills,
+        total: data.total,
+        loading: false,
+        ...(state.selectedSkillName === null ||
+        skills.some((s) => s.name === state.selectedSkillName)
+          ? {}
+          : NO_SELECTION),
+      }));
     } catch (e) {
       set({ loading: false, error: e instanceof Error ? e.message : "Unknown error" });
     }
@@ -119,19 +143,12 @@ export const useSkillStore = create<SkillStore>((set, get) => ({
     set({
       skills: [],
       total: 0,
-      selectedSkillName: null,
-      selectedSkillDetail: null,
-      executionHistory: null,
+      ...NO_SELECTION,
       activeSkill: null,
       error: null,
     }),
 
-  deselectSkill: () =>
-    set({
-      selectedSkillName: null,
-      selectedSkillDetail: null,
-      executionHistory: null,
-    }),
+  deselectSkill: () => set(NO_SELECTION),
 
   setActiveSkill: (skill) => set({ activeSkill: skill }),
   clearActiveSkill: () => set({ activeSkill: null }),

@@ -72,6 +72,15 @@ pub struct GatewayConfig {
     /// Maximum number of log files to keep (0 = unlimited, default 20)
     #[serde(default = "default_log_file_count")]
     pub log_file_count: u64,
+    /// Single-file upload ceiling in bytes (ADR-122 D6).
+    ///
+    /// One ceiling for every upload producer — chat attachments, workspace
+    /// saves, intent attachments — instead of a per-MIME pair. The Gateway
+    /// owns the value and pushes it to the processes that enforce it as
+    /// `ACOWORK_MAX_UPLOAD_BYTES` (see `spawn_user`/`spawn_node_child`), so
+    /// the TOML key and the runtime share one source rather than two mirrors.
+    #[serde(default = "default_max_upload_bytes")]
+    pub max_upload_bytes: u64,
     /// Centralized timeout configuration flattened into the historical TOML keys.
     #[serde(flatten)]
     pub timeouts: Timeouts,
@@ -211,23 +220,63 @@ pub struct GatewayConfig {
     /// Hosted-application install trust knobs (ADR-116 / design doc 34 §6.6).
     #[serde(default)]
     pub apps: AppsConfig,
+
+    /// Unified cache management + global disk-watermark alarm (ADR-123).
+    #[serde(default)]
+    pub cache: CacheConfig,
+}
+
+/// ADR-123 D5/D7: the global disk watermark.
+///
+/// A **volume-level** fact about the machine the Gateway runs on, sampled from
+/// `data_dir` with `statfs`-style free-space queries — no service directory is
+/// ever traversed to produce it (ADR-123 §1.3 red line 1's one other exception).
+/// The Gateway's only action when the watermark trips is to alarm the Desktop
+/// (D5): no write refusal, no automatic cleanup, and no per-store quota
+/// (ADR-122 Q2 / ADR-123 §1.4).
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct CacheConfig {
+    /// Alarm when the used share of the volume reaches this percent.
+    #[serde(default = "default_disk_alarm_percent")]
+    pub disk_alarm_percent: f64,
+    /// How often the volume is sampled, in seconds.
+    #[serde(default = "default_disk_check_interval_secs")]
+    pub disk_check_interval_secs: u64,
+    /// Minimum gap between two alarming publishes while the level stays above
+    /// the threshold (ADR-123 §6 Q2: one dialog per crossing, not a storm).
+    #[serde(default = "default_disk_alarm_cooldown_secs")]
+    pub alarm_cooldown_secs: u64,
+}
+
+impl Default for CacheConfig {
+    fn default() -> Self {
+        Self {
+            disk_alarm_percent: default_disk_alarm_percent(),
+            disk_check_interval_secs: default_disk_check_interval_secs(),
+            alarm_cooldown_secs: default_disk_alarm_cooldown_secs(),
+        }
+    }
+}
+
+fn default_disk_alarm_percent() -> f64 {
+    90.0
+}
+
+fn default_disk_check_interval_secs() -> u64 {
+    300
+}
+
+fn default_disk_alarm_cooldown_secs() -> u64 {
+    3600
 }
 
 /// Hosted-application packaging / install configuration.
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct AppsConfig {
     /// When true, unsigned `.app` packages are accepted with a warning.
     /// Default is false — installing an app starts a local process.
     #[serde(default)]
     pub allow_unsigned: bool,
-}
-
-impl Default for AppsConfig {
-    fn default() -> Self {
-        Self {
-            allow_unsigned: false,
-        }
-    }
 }
 
 /// Cloud relay client configuration (design doc 24 §8.2, Gateway side).
@@ -803,6 +852,13 @@ fn default_log_file_size_mb() -> u64 {
 fn default_log_file_count() -> u64 {
     20
 }
+/// An unset `max_upload_bytes` defaults to the shared upload ceiling
+/// (`acowork_core::upload::max_file_bytes`): 1 GiB unless the deployment
+/// pinned `ACOWORK_MAX_UPLOAD_BYTES`. Delegating keeps a Gateway started
+/// without the key byte-identical to a service that never saw one.
+fn default_max_upload_bytes() -> u64 {
+    acowork_core::upload::max_file_bytes()
+}
 fn default_max_iterations() -> u32 {
     20
 }
@@ -893,6 +949,10 @@ impl GatewayConfig {
                 .as_ref()
                 .map(|c| c.log_file_count)
                 .unwrap_or_else(default_log_file_count),
+            max_upload_bytes: file_config
+                .as_ref()
+                .map(|c| c.max_upload_bytes)
+                .unwrap_or_else(default_max_upload_bytes),
             timeouts: file_config
                 .as_ref()
                 .map(|c| c.timeouts.clone())
@@ -1032,6 +1092,10 @@ impl GatewayConfig {
                 .as_ref()
                 .map(|c| c.apps.clone())
                 .unwrap_or_default(),
+            cache: file_config
+                .as_ref()
+                .map(|c| c.cache.clone())
+                .unwrap_or_default(),
         };
 
         config.validate()?;
@@ -1131,6 +1195,7 @@ impl Default for GatewayConfig {
             log_level: default_log_level(),
             log_file_size_mb: default_log_file_size_mb(),
             log_file_count: default_log_file_count(),
+            max_upload_bytes: default_max_upload_bytes(),
             timeouts: Timeouts::default(),
             max_iterations: default_max_iterations(),
             dev_mode: true,
@@ -1154,6 +1219,7 @@ impl Default for GatewayConfig {
             security: SecurityConfig::default(),
             relay: RelayClientConfig::default(),
             apps: AppsConfig::default(),
+            cache: CacheConfig::default(),
         }
     }
 }

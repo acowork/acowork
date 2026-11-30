@@ -2,6 +2,7 @@ import { useState, useEffect, useMemo, useRef, useCallback } from "react";
 import { useSkillStore } from "../../stores/skillStore";
 import { useAgentStore } from "../../stores/agentStore";
 import { SkillDetail } from "./SkillDetail";
+import { SkillOriginBadge } from "./SkillOriginBadge";
 import { RefreshCw, Wrench, FolderPlus, X, Loader2 } from "lucide-react";
 import { useToast } from "../common/ToastProvider";
 import { cn } from "../../lib/utils";
@@ -41,6 +42,24 @@ export function SkillBrowser() {
     clearSkills();
     void fetchSkills(selectedAgentId);
   }, [selectedAgentId, clearSkills, fetchSkills]);
+
+  // ADR-124 §6: the Runtime re-publishes its retained config snapshot the
+  // moment `self_evolve` lands a write, and chatStore turns that into this
+  // event. Without the listener a skill the agent installed mid-conversation
+  // is invisible until the panel remounts — the write happened *inside* the
+  // Runtime, so the panel is the only party that has to be told, and this is
+  // the telling. Same event ToolsCards / AgentSetupTab already listen to; the
+  // agent filter keeps a background agent's change from re-reading this one.
+  useEffect(() => {
+    if (!selectedAgentId) return;
+    const handler = (e: Event) => {
+      const ce = e as CustomEvent<{ agentId?: string }>;
+      if (ce.detail?.agentId !== selectedAgentId) return;
+      void fetchSkills(selectedAgentId);
+    };
+    window.addEventListener("acowork:refresh-agent-config", handler);
+    return () => window.removeEventListener("acowork:refresh-agent-config", handler);
+  }, [selectedAgentId, fetchSkills]);
 
   const handleRefresh = () => {
     if (!selectedAgentId) return;
@@ -209,8 +228,11 @@ export function SkillBrowser() {
                           : "hover:bg-[var(--color-accent)]/10 dark:hover:bg-[var(--color-accent)]/15",
                       )}
                     >
-                      <span className="text-sm font-medium text-text ">
-                        {skill.name}
+                      <span className="flex min-w-0 items-center gap-1.5">
+                        <span className="truncate text-sm font-medium text-text ">
+                          {skill.name}
+                        </span>
+                        <SkillOriginBadge origin={skill.origin} />
                       </span>
                       <p className="text-xs text-text-tertiary ">
                         {skill.description}

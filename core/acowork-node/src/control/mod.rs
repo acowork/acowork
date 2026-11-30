@@ -1335,6 +1335,9 @@ impl NodeControlPlane {
                 .merge(crate::fs_browse::router(node_http_state.clone()))
                 .merge(crate::package_http::router(node_http_state.clone()))
                 .merge(crate::node_api::router(node_http_state.clone()))
+                // ADR-123: this node's storage rows + the fan-out over the
+                // Runtimes it hosts (Gateway → Node → Runtime).
+                .merge(crate::storage_api::router(node_http_state.clone()))
                 // ADR-091 §5.5: the eight `/lsp/...` registry routes.
                 .merge(crate::lsp_api::router(node_http_state));
             let listener = match tokio::net::TcpListener::bind(&proxy_bind).await {
@@ -2289,13 +2292,15 @@ pub(crate) mod dispatcher {
                         crate::error::NodeError::Mqtt(format!("Node publish '{topic}': {e}"))
                     })
             }
-            None => {
-                tracing::warn!(
-                    topic = %topic,
-                    "Node event dispatcher not installed — dropping publish"
-                );
-                Ok(())
-            }
+            // A publish with no dispatcher is a message that did NOT leave
+            // this process. Reporting it as `Ok` is how "the inventory was
+            // refreshed" became a lie one layer above (the identity-refresh
+            // route answered 200 while nothing was published, and the Runtime
+            // then reported `Projected`). Callers that want to ignore it may
+            // — but they cannot do so by accident any more.
+            None => Err(crate::error::NodeError::Mqtt(format!(
+                "node MQTT dispatcher is not installed — cannot publish '{topic}'"
+            ))),
         }
     }
 }

@@ -13,7 +13,7 @@ All public docs are organized by **topic** (architecture, design, module spec, A
 ```
 docs/
 ├── AGENTS.md                # This file (index)
-├── design/{zh,en}/          # 架构设计（zh: 23 篇；en: 17 篇，随翻译进度增量）
+├── design/{zh,en}/          # 架构设计（zh: 含 36-pm-workflow；en 随翻译增量）
 ├── module-design/{zh,en}/   # Rust crate 规格（zh: 8 篇；en: AGENTS.md 占位）
 ├── adr/{zh,en}/             # 架构决策记录（zh: 81；en: 84）
 ├── prd/{zh,en}/             # 平台 PRD + Desktop UI/UX（zh: 2；en: 占位）
@@ -45,6 +45,7 @@ docs/
 | 远程访问：瘦中继（自托管 BYO 档，协议冻结） | [`design/zh/24-cloud-relay-remote-access.md`](./design/zh/24-cloud-relay-remote-access.md) |
 | 托管应用框架（进程 / 反代 / catalog / iframe 壳） | [`design/zh/34-hosted-application-framework.md`](./design/zh/34-hosted-application-framework.md) · [ADR-116](./adr/zh/ADR-116-hosted-application-framework.md) |
 | 托管应用双画布（用户界面 vs Bot 工作态 vs 聊天预览） | [`design/zh/35-hosted-app-dual-canvas.md`](./design/zh/35-hosted-app-dual-canvas.md) · [ADR-121](./adr/zh/ADR-121-hosted-app-dual-canvas.md) |
+| PM 工作流（与项目平级的 DAG + 周期 Run） | [`design/zh/36-pm-workflow.md`](./design/zh/36-pm-workflow.md) · 产品 [`prd/zh/prd-pm-workflow.md`](./prd/zh/prd-pm-workflow.md) |
 | 架构决策记录 | [`adr/zh/`](./adr/zh/) |
 | 包级 LLM prompt 覆盖约定（`prompts/<file>.md`） | [`adr/zh/ADR-063-package-level-prompt-override.md`](./adr/zh/ADR-063-package-level-prompt-override.md) |
 | Runtime 内硬编码 prompt 清单 | [`prompt-audit/zh/runtime-prompts-summary.md`](./prompt-audit/zh/runtime-prompts-summary.md) |

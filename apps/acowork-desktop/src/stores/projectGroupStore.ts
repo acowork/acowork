@@ -89,6 +89,18 @@ export function dmPeerOf(session: ChatSessionInfo, me: string): string | null {
   return session.participants?.find((p) => p.id !== me)?.id ?? null;
 }
 
+/**
+ * 当前群聊背后的项目 id（DM / 没选中会话时为 `undefined`）—— 也就是群右侧
+ * 任务面板的数据源。读它的人不用自己再找一遍群：面板（装载任务）和 rail 上的
+ * 审批红点（`useTaskReviewBadge`）看的是同一个项目，这份"群 → 项目"的解析只
+ * 该有一处。
+ */
+export function useActiveGroupProjectId(): string | undefined {
+  return useProjectGroupStore(
+    (s) => s.groups.find((g) => g.session_id === s.activeGroupId)?.project_id,
+  );
+}
+
 interface ProjectGroupStore {
   /** The caller's group chats — `project_group` AND user-created `user_group`
    *  rows — newest activity first. Rendered by the same `GroupChatPanel`. */

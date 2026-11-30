@@ -11,11 +11,10 @@
  * 拖拽能到达的四个主列（待办 / 进行中 / 已提交 / 已完成）都在里面，另外
  * 还能取消、能回退 —— 这两条拖拽给不了。
  *
- * 审批闸门：Agent 新建、人类尚未批准的任务（`status=pending` 且
- * `review_status=pending`）不能直接进 `in_progress` —— 服务端
- * `ensure_creation_approved`（同一文件）会 409 `review_not_approved`。所以
- * 这种任务不列 in_progress，改列"批准"：批准（review）只翻 `review_status`，
- * 之后才能动状态 —— 服务端文档描述的正是这两步。
+ * 开工前没有闸门（ADR-125 D5）：Agent 新建的任务创建即进 `in_progress`，
+ * `pending` 的下拉里就只列服务端会接受的流转。这里曾经有一个"批准"伪选项
+ * （创建审批的残留），它的审批动作在新状态机下已是非法转移
+ * （`pending → done`），留着只会给存量脏行一个必然失败的按钮。
  */
 import { useCallback, useMemo, useState } from "react";
 import { usePmBoardStore } from "../../stores/pm/boardStore";
@@ -48,9 +47,6 @@ export const STATUS_TRANSITIONS: Record<TaskStatus, TaskStatus[]> = {
   cancelled: [],
 };
 
-/** "批准"不是状态，是审批动作 —— 用一个不会撞上状态名的伪值表示。 */
-const APPROVE = "__approve__";
-
 interface TaskStatusMoveProps {
   /** 服务端那一行（状态、审核状态都是服务端的）。 */
   task: PmTaskResponse;
@@ -61,23 +57,18 @@ interface TaskStatusMoveProps {
 export function TaskStatusMove({ task, onMoved }: TaskStatusMoveProps) {
   const { t } = useTranslation();
   const moveTask = usePmBoardStore((s) => s.moveTask);
-  const reviewTask = usePmBoardStore((s) => s.reviewTask);
   const [busy, setBusy] = useState(false);
   // 选完之后回到 ""：控件回到"当前状态"的显示，提示"已经生效了"。
   const [picked, setPicked] = useState("");
 
-  // Agent 新建、人类未批准 —— 进 in_progress 会被服务端闸门拒绝。
-  const gated = task.status === "pending" && task.review_status === "pending";
-
-  const options = useMemo(() => {
-    const targets = STATUS_TRANSITIONS[task.status].filter(
-      (s) => !(gated && s === "in_progress"),
-    );
-    return [
-      ...(gated ? [{ value: APPROVE, label: t("pm.task.approve") }] : []),
-      ...targets.map((s) => ({ value: s, label: t(STATUS_I18N[s]) })),
-    ];
-  }, [task.status, gated, t]);
+  const options = useMemo(
+    () =>
+      STATUS_TRANSITIONS[task.status].map((s) => ({
+        value: s,
+        label: t(STATUS_I18N[s]),
+      })),
+    [task.status, t],
+  );
 
   const handle = useCallback(
     async (value: string) => {
@@ -86,13 +77,6 @@ export function TaskStatusMove({ task, onMoved }: TaskStatusMoveProps) {
       if (!value || busy) return;
       setBusy(true);
       try {
-        if (value === APPROVE) {
-          // 批准只翻 review_status（服务端 review_task 的创建审批分支），
-          // 状态留给用户下一步自己动。
-          const ok = await reviewTask(task.id, true);
-          if (ok) onMoved();
-          return;
-        }
         const ok = await moveTask(task.id, value as TaskStatus);
         if (!ok) return;
         showToast({
@@ -104,7 +88,7 @@ export function TaskStatusMove({ task, onMoved }: TaskStatusMoveProps) {
         setBusy(false);
       }
     },
-    [busy, moveTask, reviewTask, onMoved, task.id, t],
+    [busy, moveTask, onMoved, task.id, t],
   );
 
   // 没有任何合法流转（已取消是终态）—— 不画一个点不动的控件。

@@ -328,6 +328,96 @@ describe("mergeMessageWindow: backend-authoritative ts ordering", () => {
     expect(u1.timestamp).toBe(150);
   });
 
+  it("t-01412679: a server stub replaces the cache's raw rows for the same run", () => {
+    // A run loaded while it was the trailing (hence un-collapsed) run sits in
+    // the cache as raw rows. By the time the page is re-fetched a bubble
+    // follows it, so the server now describes it as ONE stub row covering the
+    // same coordinates. One record, one representation: the stub stands for
+    // those rows, so the cached copies go — keeping them would paint the run
+    // twice (chip + its own rows) and double the count.
+    const cache: ChatMessage[] = [
+      msg("r1", ts(100), "thought"),
+      msg("r2", ts(110), "tool_call"),
+      msg("r3", ts(120), "tool_result"),
+    ];
+    const server: ChatMessage[] = [
+      {
+        id: "r1",
+        type: "explore_stub",
+        content: "",
+        timestamp: ts(100),
+        exploreStub: {
+          start: 0,
+          end: 3,
+          rawCount: 3,
+          steps: 2,
+          tools: ["bash"],
+          toolsTruncated: false,
+        },
+      },
+      msg("a1", ts(200), "assistant"),
+    ];
+    // cache[0] sits at raw coordinate 0, so the stub's [0,3) covers all three.
+    const result = mergeMessageWindow(cache, server, 0);
+    expect(result.messages.map((m) => m.id)).toEqual(["r1", "a1"]);
+    expect(result.messages[0].type).toBe("explore_stub");
+  });
+
+  it("t-01412679: step 4 addresses cache rows by coordinate, not array index", () => {
+    // The cache already holds a stub for coordinate [0,3), so its later rows are
+    // NOT at `base + index`: array index 1 is coordinate 3, index 2 is 4. A
+    // second run's stub covers [3,5); the live row that arrived after it (at
+    // coordinate 5) must survive, and the two cached rows the stub covers must
+    // go. Off-by-one here would delete live rows or leave duplicates behind.
+    const cache: ChatMessage[] = [
+      {
+        id: "s1",
+        type: "explore_stub",
+        content: "",
+        timestamp: ts(100),
+        exploreStub: { start: 0, end: 3, rawCount: 3, steps: 2, tools: ["bash"], toolsTruncated: false },
+      },
+      msg("r2", ts(110), "thought"),
+      msg("r3", ts(120), "tool_call"),
+      msg("live", ts(200), "thought"),
+    ];
+    const server: ChatMessage[] = [
+      {
+        id: "r2",
+        type: "explore_stub",
+        content: "",
+        timestamp: ts(110),
+        exploreStub: { start: 3, end: 5, rawCount: 2, steps: 2, tools: ["bash"], toolsTruncated: false },
+      },
+    ];
+    const result = mergeMessageWindow(cache, server, 0);
+    expect(result.messages.map((m) => m.id)).toEqual(["s1", "r2", "live"]);
+  });
+
+  it("t-01412679: the server's raw rows still replace a cached stub (same rule, other direction)", () => {
+    // The mirror image: the cache holds the compressed row, the fresh page
+    // carries the run raw (it is the trailing run again — a new turn started
+    // and the window slid). Server rows win as usual, and no stub survives to
+    // render a second chip over rows that are already there.
+    const cache: ChatMessage[] = [
+      {
+        id: "r1",
+        type: "explore_stub",
+        content: "",
+        timestamp: ts(100),
+        exploreStub: { start: 0, end: 3, rawCount: 3, steps: 2, tools: ["bash"], toolsTruncated: false },
+      },
+    ];
+    const server: ChatMessage[] = [
+      msg("r1", ts(100), "thought"),
+      msg("r2", ts(110), "tool_call"),
+      msg("r3", ts(120), "tool_result"),
+    ];
+    const result = mergeMessageWindow(cache, server);
+    expect(result.messages.map((m) => m.id)).toEqual(["r1", "r2", "r3"]);
+    expect(result.messages.some((m) => m.type === "explore_stub")).toBe(false);
+  });
+
   it("P0-3: merges attachment system rows next to their owning user entry", () => {
     // ADR-046: attachments are persisted as separate `role: "system"`
     // JSONL lines that share the user's millisecond timestamp. They

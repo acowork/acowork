@@ -136,10 +136,10 @@
     "projects": "Projects",
     "docs": "Docs",
     "extensions": "앱",
-    "harness": "Harness",
     "settings": "Settings",
     "ariaLabelMainNavigation": "기본 탐색",
-    "unreadMessages": "읽지 않은 메시지"
+    "unreadMessages": "읽지 않은 메시지",
+    "pendingReview": "승인 대기 중인 작업이 있습니다"
   },
   "account": {
     "loginTitle": "로그인",
@@ -713,6 +713,10 @@
     "ensureLogsTitle": "MCP 시작 로그 — {{name}}",
     "ensureLogsWaiting": "출력을 기다리는 중…",
     "ensureLogsHint": "여기에 출력이 없다면 이 서버는 내려받을 것이 없습니다(이미 사용 가능하거나 stdio 전송이 아닙니다).",
+    "mcpNoTools": "도구 없음·미연결",
+    "mcpConnectFailed": "연결 실패",
+    "mcpConnecting": "연결 중",
+    "mcpRetryHint": "이 MCP 서버에 지금 다시 연결합니다",
     "ensureFailed": "시작 실패",
     "mcpRecommended": "권장 MCP ({{count}})",
     "mcpRecommendedAllHandled": "모든 제안이 처리되었습니다.",
@@ -1161,7 +1165,8 @@
       "pointPrompt": "{{path}} 좌표 ({{x}}, {{y}})",
       "regionPrompt": "{{path}} 영역 ({{x}}, {{y}}) – ({{x2}}, {{y2}}), {{width}}×{{height}}"
     },
-    "markdownLinkNotFound": "모든 워크스페이스에서 파일을 찾을 수 없음: {{href}}",
+    "markdownLinkNotFound": "워크스페이스와 문서 라이브러리 어디에서도 파일을 찾을 수 없음: {{href}}",
+    "markdownLinkDenied": "이 문서를 열 권한이 없습니다: {{href}}",
     "markdownImageClickHint": "클릭하여 미리보기 열기",
     "loadingUrl": "페이지 로딩 중...",
     "urlLoadError": "이 페이지를 불러올 수 없습니다",
@@ -1203,6 +1208,8 @@
     "public": "공개",
     "private": "비공개",
     "hintToggle": "클릭하여 전환",
+    "lock": "잠금",
+    "unlock": "잠금 해제",
     "toastNowPrivate": "세션이 비공개로 전환되었습니다",
     "toastNowPublic": "세션이 공개로 전환되었습니다",
     "toastFailed": "공개 범위를 변경하지 못했습니다: {{error}}"
@@ -1415,6 +1422,8 @@
   },
   "skillsPanel": {
     "selectSkill": "기술 선택",
+    "originPackage": "패키지 내장",
+    "originInstance": "자체 설치",
     "title": "스킬",
     "skillsLabel_one": "{{count}}개 스킬",
     "skillsLabel_other": "{{count}}개 스킬",
@@ -1458,7 +1467,10 @@
     "running_one": "{{count}}개 실행 중",
     "running_other": "{{count}}개 실행 중",
     "cancelTool": "도구 취소",
-    "cancelledByUser": "사용자에 의해 취소됨"
+    "cancelledByUser": "사용자에 의해 취소됨",
+    "loadingDetail": "세부 정보 로딩 중…",
+    "detailLoadError": "세부 정보를 불러오지 못했습니다",
+    "retryDetail": "다시 시도"
   },
   "thinkBlock": {
     "thinking": "생각 중",
@@ -1522,13 +1534,9 @@
       "running": "할 일 업데이트 중",
       "done": "할 일 업데이트됨"
     },
-    "mcp_install": {
-      "running": "MCP 설치 중",
-      "done": "MCP 설치됨"
-    },
-    "mcp_uninstall": {
-      "running": "MCP 제거 중",
-      "done": "MCP 제거됨"
+    "self_evolve": {
+      "running": "자기 진화 중",
+      "done": "자기 진화됨"
     },
     "rag_query": {
       "running": "지식 베이스 조회 중",
@@ -2003,6 +2011,14 @@
       "change": "변경",
       "addDependency": "의존성 추가",
       "dependencyCycle": "이 작업에 의존함",
+      "dependencySatisfied": "의존 해제됨",
+      "dependencyUnsatisfied": "의존 미해제 — 배차 차단",
+      "dependencyGateSubmitted": "제출 시 해제(기본): 상위 작업이 제출되면 착수, 검수는 나중에",
+      "dependencyGateApproved": "사람 검수 후 착수",
+      "dependencyGateSubmittedShort": "제출 시 해제",
+      "dependencyGateApprovedShort": "검수 대기",
+      "dependencyGateForced": "결론성 작업(checkpoint / bug)은 사람이 검수해야 해제됩니다",
+      "dependencyGateHint": "기본값은 상위 작업이 제출되면 착수하고 사람의 검수는 나중에 받습니다. 스위치를 켠 간선은 검수까지 기다립니다.",
       "created": "생성일",
       "updated": "수정일",
       "status": "상태",
@@ -2068,6 +2084,7 @@
       "urgent": "긴급"
     },
     "review": {
+      "blastRadius": "반려하면 이 제출에 기반한 하위 작업 {{count}}건이 영향을 받습니다(제출됨은 되돌림, 진행/완료는 표시만)",
       "createdByLabel": "작성자",
       "approve": "승인",
       "reject": "거부",
@@ -2106,6 +2123,7 @@
       "membersEditHint": "멤버와 권한은 설정 패널의 '권한' 카드에서 관리합니다.",
       "owner": "소유자",
       "ownerHint": "소유자는 이 라이브러리의 권한을 관리합니다. 기본값은 생성자입니다.",
+      "ownerUnset": "설정 안 됨",
       "defaultIcon": "기본 아이콘",
       "iconPickerTitle": "라이브러리 아이콘 선택",
       "nameRequired": "라이브러리 이름을 입력하세요",
@@ -2140,6 +2158,7 @@
     },
     "newDir": "새 폴더",
     "newDoc": "새 문서",
+    "rowActions": "추가 작업",
     "rename": "이름 바꾸기",
     "delete": "삭제",
     "dirNamePlaceholder": "폴더 이름",
@@ -2407,7 +2426,8 @@
     "title_one": "이번 턴 산출물",
     "openFailed": "{{filename}}을(를) 열 수 없습니다",
     "imageAlt": "{{filename}} 썸네일",
-    "size": "{{size}}"
+    "size": "{{size}}",
+    "copyLink": "링크 복사"
   },
   "saveAs": {
     "title": "다른 이름으로 저장",

@@ -7,13 +7,14 @@ import { AgentList } from "../agent-list/AgentList";
 import { GroupMembersPanel } from "../chat/GroupMembersPanel";
 import { GroupTasksPanel } from "../chat/GroupTasksPanel";
 import { MiddleChatPane } from "./MiddleChatPane";
-import { useProjectGroupStore } from "../../stores/projectGroupStore";
+import { useActiveGroupProjectId, useProjectGroupStore } from "../../stores/projectGroupStore";
 import { RightPanel } from "../right-panel/RightPanel";
 import { RightNavBar } from "./RightNavBar";
 import { GroupRightNavBar, type GroupPanelTab } from "./GroupRightNavBar";
 import { ViewSettingsRail } from "./ViewSettingsRail";
 import { RightPanelDrawer } from "./RightPanelDrawer";
 import { useRightPanelDrawer } from "./useRightPanelDrawer";
+import { useTaskReviewBadge } from "./useTaskReviewBadge";
 import { isPanelTabKey, type DrawerKey } from "./rightPanelDrawerState";
 // FileEditorPanel is lazy-loaded: its module graph pulls in monaco-editor
 // (~170 kB) plus monaco-languageclient's vscode-api stack (~1 MB) via
@@ -45,7 +46,6 @@ import { cn } from "../../lib/utils";
 import { resolveAccentPreset } from "../../lib/accentPresets";
 import { SettingsPage } from "../settings/SettingsPage";
 import { useLocalNodeAutoStart } from "../../hooks/useLocalNodeAutoStart";
-import { HarnessPage } from "../harness/HarnessPage";
 import { ProjectsView } from "../../views/ProjectsView";
 import { PmSettingsPanel } from "../../views/pm/PmSettingsPanel";
 
@@ -56,7 +56,7 @@ import { AppFrame, type AppFrameSaveFile } from "../apps/AppFrame";
 import { CAPSULE_PANE_CN } from "../common/capsule";
 import { listApps, type AppDto } from "../../lib/apps-api";
 import { useChatStore } from "../../stores/chatStore";
-import { useLayoutStore } from "../../stores/layoutStore";
+import { useLayoutStore, type SettingsTabId } from "../../stores/layoutStore";
 import { useWorkspaceStore } from "../../stores/workspaceStore";
 import { useSearchStore, isGlobalSearchShortcut } from "../../stores/searchStore";
 import { GlobalSearchDialog } from "../search/GlobalSearchDialog";
@@ -70,9 +70,8 @@ import { MIN_FILE_WIDTH, MIN_RIGHT_WIDTH, clampFileWidth, filePaneCeiling, fitPa
 import { initFilePanelAutoState, reduceFilePanelAuto } from "./filePanelAutoCollapse";
 import { saveHostedAppFile as saveAppFile } from "../../lib/workspaceFileSave";
 import { SaveAsDialog } from "../apps/SaveAsDialog";
+import { DiskAlarmDialog } from "../common/DiskAlarmDialog";
 
-/** Settings tab type — keep in sync with SettingsPage */
-type SettingsTab = "gateway" | "appearance" | "general" | "profile";
 const MIN_SIDEBAR_WIDTH = 100;
 const AVATAR_SIDEBAR_WIDTH = 64;
 const MAX_SIDEBAR_WIDTH = 400;
@@ -142,7 +141,7 @@ export function AppLayout() {
   }, []);
 
   const [currentView, setCurrentView] = useState<NavView>("chat");
-  const [settingsInitialTab, setSettingsInitialTab] = useState<SettingsTab>("gateway");
+  const [settingsInitialTab, setSettingsInitialTab] = useState<SettingsTabId>("gateway");
   const activeTab = useLayoutStore((s) => s.activePanelTab);
   const setActiveTab = useLayoutStore((s) => s.setActivePanelTab);
   const rightPanelCollapsed = useLayoutStore((s) => s.rightPanelCollapsed);
@@ -186,6 +185,15 @@ export function AppLayout() {
   // !activeIsDm))`) — counting it while it is not mounted would clamp the
   // file pane against ~340px that nothing is using.
   const rightSlotOccupied = !!selectedAgentId || (!!activeGroupId && !activeIsDm);
+  const groupProjectId = useActiveGroupProjectId();
+  // 任务 tile 上的审批红点。`null` 身份 = 现在不该算：不在 chat 视图时
+  // 一份任务列表都不该被这个 hook 装进 `usePmBoardStore`（PM 视图用的是同一个
+  // store，会把它的作用域挤掉 —— 见 hook 文件头）。群 → 项目的解析复用面板那
+  // 一处（`useActiveGroupProjectId`）。
+  const reviewBadge = useTaskReviewBadge({
+    agentId: currentView === "chat" ? selectedAgentId : null,
+    projectId: currentView === "chat" ? groupProjectId : null,
+  });
   const rightPaneWidth = !rightPanelCollapsed && rightSlotOccupied ? rightWidth : 0;
 
   // ── Live window width ────────────────────────────────────────────────
@@ -486,7 +494,7 @@ export function AppLayout() {
   //
   // `peekable` = the rail has a panel AND that panel is not pinned. A pinned
   // panel needs no preview, and a rail with nothing behind it (a DM, an
-  // agent-less chat, settings/harness views) must not open an empty overlay.
+  // agent-less chat, settings view) must not open an empty overlay.
   const peekable =
     (currentView === "chat" &&
       rightPanelCollapsed &&
@@ -1295,7 +1303,7 @@ export function AppLayout() {
           // The four capsule panels (AgentList / ChatPanel / FileEditorPanel
           // / RightPanel) carry their own borders, which is what now
           // outlines them as floating surfaces. The non-chat view branches
-          // below (settings/harness/pm/docs/extensions) keep their wrappers
+          // below (settings/pm/docs/extensions) keep their wrappers
           // transparent for the same reason.
           <div className="chat-pane-row flex flex-1 overflow-hidden rounded-xl">
             {/* Agent list — resizable */}
@@ -1453,6 +1461,7 @@ export function AppLayout() {
               agentRunning={selectedAgent?.alive ?? false}
               memoryServiceReady={memoryServiceReady}
               collapsed={rightPanelCollapsed}
+              reviewBadge={reviewBadge}
               drawerTab={rightDrawer.open ? isPanelTabKey(rightDrawer.key) : null}
               onTabHover={(tab) => rightDrawer.enter(tab)}
               onHoverEnd={rightDrawer.railLeave}
@@ -1473,6 +1482,7 @@ export function AppLayout() {
                 }
               }}
               drawerTab={groupDrawerTab}
+              reviewBadge={reviewBadge}
               onHoverStart={(tab) => rightDrawer.enter(tab === "tasks" ? "group_tasks" : "group_members")}
               onHoverEnd={rightDrawer.railLeave}
             />
@@ -1492,21 +1502,16 @@ export function AppLayout() {
           </div>
         )}
 
-        {currentView === "harness" && (
-          <div className="flex flex-1 overflow-hidden rounded-xl">
-            <HarnessPage />
-          </div>
-        )}
-
         {/* Every non-chat view shares the chat view's capsule layout
             (rounded panes on the window's vibrancy, see the chat branch
             above), so the wrapper is transparent — each view paints its own
             panes via CAPSULE_PANE_CN. They used to carry `bg-page-bg` here,
             which walled the whole view off from the desktop and read as a
-            different app. settings / harness now join the same two-column
+            different app. settings now joins the same two-column
             master-detail shape (SectionPane: list capsule + detail capsule)
             as pm / docs / extensions, instead of a row of inline tabs on a
-            solid page. */}
+            solid page. (Harness was the other such page; its four sections
+            are settings tabs now, so that view no longer exists.) */}
         {currentView === "projects" && (
           <div className="flex flex-1 overflow-hidden rounded-xl">
             <ProjectsView />
@@ -1580,7 +1585,7 @@ export function AppLayout() {
         {/* Right rail placeholder for the remaining non-chat views — keeps the
             40px right column reserved so window chrome stays symmetric when
             switching between nav targets. projects / docs now own a real
-            ViewSettingsRail above; settings / harness / extensions keep the
+            ViewSettingsRail above; settings / extensions keep the
             empty placeholder. */}
         {currentView !== "chat" &&
           currentView !== "projects" &&
@@ -1601,6 +1606,11 @@ export function AppLayout() {
           Mounted once here; both the editor preview and the app canvas open it
           through `saveAsStore`. */}
       <SaveAsDialog />
+
+      {/* ADR-123 D5/D7: disk-watermark alarm. Mounted once here because
+          AppLayout owns the view/tab state the "go clean" button has to
+          switch — the dialog itself only reacts to the Gateway's event. */}
+      <DiskAlarmDialog onOpenStorage={handleOpenGatewaySettings} />
 
     </div>
   );

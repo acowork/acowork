@@ -74,9 +74,10 @@ pub struct DocStat {
     pub meta: DocMeta,
     /// Storage path **keyed by `dir_id`** (`dir-xxxx/纪要.md`, or `纪要.md`
     /// at the root) — the on-disk layout, not the agent's addressing space.
-    /// `研发/纪要.md` is rendered by the presentation layer
-    /// (`mcp::tools::PathCtx`), which owns `DirectoryService`; the document
-    /// service has no ancestor lookup and must not pretend to.
+    /// `研发/纪要.md` is rendered by `service::DocPathRenderer`, the one place
+    /// that owns the translation; the document service has no ancestor lookup
+    /// and must not pretend to. **Never publish this string** at a boundary
+    /// (R5) — it carries an internal id.
     pub path: String,
     /// Body size in bytes (UTF-8 encoded).
     pub size_bytes: u64,
@@ -122,6 +123,14 @@ pub trait DocumentService: Send + Sync {
     /// Absolute on-disk path of one entry's file — the byte source for
     /// `GET /docs/{id}/file`. Works for imported files and documents alike.
     async fn absolute_path(&self, doc_id: &str) -> Result<std::path::PathBuf>;
+
+    /// Overwrite one imported file entry with new bytes — the write-back of an
+    /// app that edited it in place (`PUT /docs/{id}/file`).
+    ///
+    /// Text documents are refused: they carry a versioned Markdown body and
+    /// are written through [`DocumentService::update`], whose `base_version`
+    /// guard this path would bypass.
+    async fn save_file(&self, doc_id: &str, bytes: Vec<u8>) -> Result<DocMeta>;
 
     /// Apply a content update guarded by `base_version`. On mismatch
     /// returns `DocError::VersionConflict` with the current version so

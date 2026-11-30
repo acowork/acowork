@@ -46,12 +46,29 @@ const CONVERSATION_FORMAT_VERSION: u32 = 3;
 /// Entry kind discriminator for `ConversationEntry.kind`.
 pub const ENTRY_KIND_COMPACTION: &str = "compaction";
 
+/// Entry kind for a synthetic *explore stub* row (t-01412679).
+///
+/// Emitted only by the `groups=stub` projection of `GET /sessions/{sid}/messages`:
+/// a contiguous run of `thought` / `tool_call` / `tool_result` rows is replaced by
+/// ONE stub carrying the run's data-index range and cheap scalars, so a page ships
+/// bubbles plus explore metadata instead of every thought's full text. The stub
+/// never reaches the JSONL — the log stays the raw row sequence, and the detail
+/// endpoint (`GET /sessions/{sid}/messages/detail?start&end`) reads the run back
+/// by the coordinates the stub advertises.
+pub const ENTRY_KIND_EXPLORE_STUB: &str = "explore_stub";
+
 /// Metadata key marking an entry as an *internal runtime artifact* (e.g. the
 /// output-budget nudge injected by `AgentLoop::handle_output_budget_exhausted`).
 ///
 /// Value is boolean `true`. See [`ConversationEntry::is_internal`] for the
 /// reader contract.
 pub const META_KEY_INTERNAL: &str = "internal";
+
+/// Metadata key of the retired intent-rotation handoff notice. Rows carrying it
+/// were written as context for the model, never for the reader — the same
+/// invisibility as [`META_KEY_INTERNAL`], kept as a second key only because the
+/// sessions already on disk spell it that way.
+pub const META_KEY_ROTATION_HANDOFF: &str = "rotation_handoff";
 
 /// A single line in the conversation JSONL file.
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -96,6 +113,99 @@ impl ConversationEntry {
             .and_then(|v| v.as_bool())
             == Some(true)
     }
+
+    /// Whether this entry is INVISIBLE to the transcript.
+    ///
+    /// Invisible means "written for the model or for replay fidelity, never
+    /// rendered": internal runtime artifacts ([`Self::is_internal`]) and the
+    /// retired intent-rotation handoff notices. The Desktop deletes exactly
+    /// these rows when it builds the transcript (`convertConversationEntry`),
+    /// and the page projection deletes them before it segments runs — see
+    /// [`TranscriptRow`] for why that order is load-bearing.
+    pub fn is_hidden(&self) -> bool {
+        hidden_flag(self.metadata.as_ref())
+    }
+}
+
+/// The complete set of metadata keys that make a row invisible to the
+/// transcript — the ONLY place that list is spelled.
+///
+/// [`ConversationEntry::is_hidden`] asks it of a parsed entry and
+/// [`continues_record_log_row`] asks it of a raw line's metadata (the index scan
+/// cannot afford to materialise an entry per row). Two copies of the list would
+/// let the record map and the collapse disagree about whether a row is
+/// passable, which is a page boundary drawn through the middle of a run.
+fn hidden_flag(metadata: Option<&serde_json::Value>) -> bool {
+    metadata_flag(metadata, META_KEY_INTERNAL)
+        || metadata_flag(metadata, META_KEY_ROTATION_HANDOFF)
+}
+
+/// Is `key` set to boolean `true` in this metadata object?
+fn metadata_flag(metadata: Option<&serde_json::Value>, key: &str) -> bool {
+    metadata
+        .and_then(|m| m.get(key))
+        .and_then(|v| v.as_bool())
+        == Some(true)
+}
+
+/// How one log row participates in the reader's transcript.
+///
+/// This is the ONE definition of the transcript's row taxonomy. Four consumers
+/// share it, and they must not diverge:
+///
+/// - the log index's per-row record map ([`LogIndex::record_continues`]), which
+///   lets a page boundary be moved onto a record boundary;
+/// - [`snap_to_record_boundaries`], which walks that map;
+/// - [`collapse_explore_runs`], which decides what a stub stands for;
+/// - the page / detail projections, which decide what the wire carries.
+///
+/// Why three classes and not two: a run is a property of the TRANSCRIPT, not of
+/// the log. A row the transcript does not have cannot open, extend or close
+/// anything — but the run's coordinates are raw log coordinates, so the
+/// projection still has to know the row is there. Two classes cannot express
+/// "present in the file, absent from the conversation": with two, an invisible
+/// row had to be either a member or a boundary, and both are wrong. As a
+/// boundary it split one run into two chips (the reported "two consecutive
+/// explore blocks, the first stuck on 'exploring'" — the invisible
+/// `<tool_image>` row `image_read` writes mid-run did exactly that); as a member
+/// it would claim the reader can see it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum TranscriptRow {
+    /// A row the reader sees as part of an explore run (`thought` /
+    /// `tool_call` / `tool_result`).
+    Member,
+    /// A row the reader never sees. It neither joins a run nor breaks one: an
+    /// open run swallows it (extending the run's span, contributing no step),
+    /// and outside a run it is dropped from the page entirely.
+    Hidden,
+    /// A row the reader sees as its own record (a bubble, an attachment part, a
+    /// compaction card…). Always ends a run.
+    Barrier,
+}
+
+/// Classify one row — the taxonomy's only implementation.
+pub fn transcript_row(role: &str, hidden: bool) -> TranscriptRow {
+    if hidden {
+        return TranscriptRow::Hidden;
+    }
+    match role {
+        "thought" | "tool_call" | "tool_result" => TranscriptRow::Member,
+        _ => TranscriptRow::Barrier,
+    }
+}
+
+/// [`transcript_row`] for a parsed entry.
+pub fn transcript_row_of(entry: &ConversationEntry) -> TranscriptRow {
+    transcript_row(&entry.role, entry.is_hidden())
+}
+
+/// Does this entry continue the record next to it instead of starting one?
+///
+/// Members and hidden rows do (a hidden row is not a record the reader can
+/// address); a barrier does not. This is what the record-boundary bitmap stores,
+/// so a page edge can never land where the reader would see a cut.
+pub fn continues_record(entry: &ConversationEntry) -> bool {
+    transcript_row_of(entry) != TranscriptRow::Barrier
 }
 
 /// Structured metadata payload for `kind="compaction"` entries.
@@ -441,7 +551,12 @@ impl ConversationWriter {
     /// Returns the line's ADR-050 **data index** (its position among `Data`
     /// lines), or `None` when the line is blank / a legacy header — the coordinate
     /// ADR-106 D4 records in the round side table.
-    fn commit_appended_line(&self, offset: u64, len: u64) -> Option<u64> {
+    fn commit_appended_line(
+        &self,
+        offset: u64,
+        len: u64,
+        record_continues: bool,
+    ) -> Option<u64> {
         let mut idx = match self.log.lock() {
             Ok(g) => g,
             Err(_) => return None,
@@ -457,6 +572,14 @@ impl ConversationWriter {
                 kind: LogLineKind::Data,
                 data_index: Some(data_index),
             });
+            // The record map is appended in the SAME breath as the span and the
+            // coordinate — the three are one row's three views. A fast path that
+            // advances `total_data` without it desyncs the map from the
+            // coordinates, and `snap_to_record_boundaries` then reads past its
+            // end (the record page returns 500 and the chat surface renders
+            // empty). `record_continues.len()` is therefore an invariant of
+            // the index, not a hint.
+            idx.record_continues.push(record_continues);
             idx.end = offset + len;
             Some(data_index)
         } else {
@@ -581,7 +704,8 @@ impl ConversationWriter {
                             // guarantees read_messages_since never sees a line count
                             // ahead of the actual file contents, and the index always
                             // backs a count a reader resolves against it.
-                            let data_index = self.commit_appended_line(start, len);
+                            let data_index = self
+                                .commit_appended_line(start, len, continues_record(&entry));
                             self.committed_lines.fetch_add(1, Ordering::Relaxed);
                             // ADR-106 D4: record the round coordinate of the line we
                             // just committed while its position is exactly known.
@@ -618,7 +742,7 @@ impl ConversationWriter {
                             // A compaction marker is never part of a round (D4: the
                             // projection reads user / assistant rows only), so the
                             // returned coordinate is deliberately not folded.
-                            let _ = self.commit_appended_line(start, len);
+                            let _ = self.commit_appended_line(start, len, continues_record(&entry));
                             self.committed_lines.fetch_add(1, Ordering::Relaxed);
                             if let Some(abs) = abs_offset {
                                 if let Ok(mut guard) = self.last_compaction_offset.lock() {
@@ -835,6 +959,14 @@ struct LogIndex {
     spans: Vec<LogSpan>,
     /// Number of `Data` lines: the pagination `total`.
     total_data: u64,
+    /// `record_continues[i]` — does the data row at coordinate `i` continue the
+    /// record next to it instead of starting one ([`continues_record`]: an
+    /// explore-run member or an invisible row)? Built and reconciled alongside
+    /// `spans`, so a page boundary can be moved onto a RECORD boundary without
+    /// touching the file: the record stream is a property of the log, not of the
+    /// window a caller happened to ask for. One bool per row, appended
+    /// incrementally like `spans`.
+    record_continues: Vec<bool>,
     /// Byte length of the file at the last scan; equal to the file size when
     /// the index is up to date.
     end: u64,
@@ -913,6 +1045,7 @@ fn reconcile_log(path: &Path, idx: &mut LogIndex) -> std::io::Result<()> {
         idx.spans.pop();
         if last.kind == LogLineKind::Data {
             idx.total_data -= 1;
+            idx.record_continues.pop();
         }
         scan_from = last.offset;
     }
@@ -945,6 +1078,11 @@ fn reconcile_log(path: &Path, idx: &mut LogIndex) -> std::io::Result<()> {
         let data_index = if kind == LogLineKind::Data {
             let i = idx.total_data;
             idx.total_data += 1;
+            // Record classification happens HERE, in the same scan that
+            // assigns the coordinate: the record stream and the pagination
+            // coordinates are two views of one pass, so they cannot disagree
+            // about where a run begins.
+            idx.record_continues.push(continues_record_log_row(body));
             Some(i)
         } else {
             None
@@ -1036,6 +1174,7 @@ fn calibrate_open(path: &Path) -> std::io::Result<usize> {
         idx.spans.pop();
         if last.kind == LogLineKind::Data {
             idx.total_data -= 1;
+            idx.record_continues.pop();
         }
         idx.end = last.offset;
         tracing::warn!(
@@ -4173,19 +4312,27 @@ fn build_session_page(
 ///   is one JSONL line (one thought / tool_call / tool_result /
 ///   user / assistant row). A single displayed "explore group" may
 ///   count as multiple raw entries depending on how many
-///   thoughts/tool_calls/tool_results it contains. `display group`
-///   collapsing (think + tool_call + tool_result → 1 chip) is a
-///   **pure-frontend UI abstraction** — see `displayMessages` in
-///   `ChatPanel.tsx`. The backend never reasons about groups.
+///   thoughts/tool_calls/tool_results it contains.
 ///
-/// # Why raw entries and not groups?
+/// # The unit is the RECORD; the coordinate is the row
 ///
-/// `offset` and `limit` are both measured in raw entries so they share
-/// a single dimension and arithmetic `next_offset = prev_offset +
-/// prev_limit` is always correct. Group-aware pagination (slicing by
-/// display groups) would require every protocol hop to recompute group
-/// boundaries — a hidden coupling that reintroduces the partial-cut
-/// bug family (a mega-explore group straddling a window boundary).
+/// The two are not the same thing, and the difference is where this reader's
+/// discipline lives (t-01412679):
+///
+/// - A **record** is what a reader thinks in: one bubble, or one whole explore
+///   run (the `groups=stub` projection turns a run into a single light row).
+/// - A **raw coordinate** is how a record is addressed: `offset` / `limit` /
+///   `total` count JSONL rows, so a log append never renumbers anything, and
+///   `next_offset = offset + limit` keeps working across protocol hops.
+///
+/// The page is therefore a range of WHOLE RECORDS: the requested window is
+/// expanded outward to record boundaries before a byte is read
+/// ([`snap_to_record_boundaries`]), and the response echoes the span it actually
+/// covers. Slicing at an arbitrary row and projecting afterwards — the earlier
+/// design — cannot express a run that straddles the cut: it emitted half a run
+/// as a stub plus the other half raw, and every consumer had to stitch the two
+/// back together (one run painted as two chips, counts doubled or halved).
+/// A partial record is now unrepresentable at the source.
 ///
 /// Implementation: a per-path line index (see the "Log index" section) maps
 /// the requested window to byte spans, and only those spans are read with
@@ -4214,57 +4361,177 @@ pub fn read_messages_paginated(
     //   `from_tail = true` → force the window to the LAST `limit` entries
     //     (overrides `offset`); used by the initial-load code path which
     //     doesn't know `total` yet.
-    let file_len = std::fs::metadata(path)?.len();
-    if file_len == 0 {
-        return Ok(PaginatedMessages {
-            messages: Vec::new(),
-            offset,
-            limit: 0,
-            total: 0,
-        });
-    }
+    // The window arithmetic, the index reconciliation and the span read live
+    // in ONE place (`read_messages_paginated_indexed`); this reader is its
+    // coordinate-free projection. Two copies of that loop would be two places
+    // for the index / corrupt-line discipline to drift (t-01412679 review).
+    let page = read_messages_paginated_indexed(path, offset, limit, from_tail, PageUnit::Rows)?;
+    Ok(PaginatedMessages {
+        messages: page.messages.into_iter().map(|(_, entry)| entry).collect(),
+        offset: page.offset,
+        limit: page.limit,
+        total: page.total,
+    })
+}
 
-    let index = log_index_for(path);
-    let mut idx = index.lock().unwrap();
-    // Incremental tail scan; a full pass only happens on first touch.
-    reconcile_log(path, &mut idx)?;
-
-    let total = idx.total_data;
-
-    // If `offset` skips past the end, the page is empty (harmless boundary).
-    // `from_tail` is rejected for empty files — total=0 means there's nothing
-    // at the tail either.
-    if total == 0 {
-        return Ok(PaginatedMessages {
-            messages: Vec::new(),
-            offset,
-            limit: 0,
-            total: 0,
-        });
-    }
-
-    // Compute the effective [start_idx, end_idx) window.
-    //
-    // Forward semantics:
-    //   start_idx = offset.min(total)
-    //   end_idx   = (offset + limit).min(total)
-    //
-    // `from_tail` overrides: clamp `start_idx` so `end_idx` lands on the
-    // last `limit` (or fewer) entries.
-    let (effective_offset, start_idx, end_idx) = if from_tail {
-        // Walk backwards from the tail by `limit` entries (or all of them
-        // when the file holds fewer than `limit`).
+/// Resolve a pagination request into the concrete `[start, end)` data window.
+///
+/// Forward semantics (ADR-050):
+///   `start = offset.min(total)`
+///   `end   = (offset + limit).min(total)`
+///
+/// `from_tail` overrides: clamp `start` so `end` lands on the last `limit`
+/// (or fewer) entries, and echo the offset the caller "should have asked
+/// for". The single source of this arithmetic for every page reader.
+fn window_for(total: u64, offset: u64, limit: u32, from_tail: bool) -> (u64, u64, u64) {
+    if from_tail {
         let tail_start = total.saturating_sub(limit as u64);
-        let echo_offset = tail_start; // What the caller "should have asked for"
-        (echo_offset, tail_start, total)
+        (tail_start, tail_start, total)
     } else {
         let start = offset.min(total);
         let end = (offset + limit as u64).min(total);
         (offset, start, end)
-    };
+    }
+}
 
+/// Expand a raw window outward until it neither begins nor ends inside an
+/// explore run — the "a page is a sequence of records" rule.
+///
+/// A run is ONE record; a cut inside it would describe half a record in one
+/// page and the other half in the next, and every consumer would have to stitch
+/// the two back together (the reported "one run, two chips" bug). Snapping at
+/// the source means the projection never has to guess: the window it receives
+/// always contains whole runs.
+///
+/// Cost is O(run length) over the in-memory `record_continues` bitmap — no file
+/// reads, no per-request rescan. A single run that swallows the whole window
+/// collapses the page to that one record, which is small on the wire (one stub)
+/// and therefore self-limiting.
+///
+/// The bitmap answers "does this row continue its neighbour's record?", not "is
+/// this row a run member" — the two differ for an INVISIBLE row, which the reader
+/// never sees and therefore must not cut at either (see [`TranscriptRow`]).
+fn snap_to_record_boundaries(continues: &[bool], start: u64, end: u64) -> (u64, u64) {
+    // `continues` is an index over a file another process can rewrite, so a
+    // disagreement about the row count is treated as "no such row" — the page
+    // then keeps its requested edges instead of failing the whole read. The
+    // length is still an invariant of a freshly reconciled index (see
+    // `LogIndex::record_continues`), which is where a desync must be fixed.
+    let pending = |i: u64| continues.get(i as usize).copied().unwrap_or(false);
+    let total = continues.len() as u64;
+    let mut s = start.min(total);
+    let mut e = end.min(total);
+    if s >= e {
+        return (s, e);
+    }
+    while s > 0 && pending(s) && pending(s - 1) {
+        s -= 1;
+    }
+    while e < total && pending(e - 1) && pending(e) {
+        e += 1;
+    }
+    (s, e)
+}
+
+/// [`read_messages_paginated`] paired with each entry's **true data
+/// coordinate**, for callers that must publish coordinates (explore stubs,
+/// t-01412679).
+///
+/// Same window arithmetic as the plain reader (it is the single implementation
+/// of it); same corrupt-line behavior. The pairing is why this exists at all:
+/// a line that fails to parse is dropped from the page, so `messages[i]` does
+/// NOT generally sit at `offset + i` — arithmetic on a compressed page would
+/// make every stub after the first hole advertise the wrong range. See the note
+/// on [`read_entries_indexed`].
+/// What a page is a page OF (t-01412679).
+///
+/// The distinction is not cosmetic: it decides whether the window may be
+/// widened to keep a record whole.
+///
+/// - [`PageUnit::Rows`] — a row window, verbatim. Used by the default (raw)
+///   projection, whose contract is "`limit` rows, no more": callers may count
+///   on `count <= limit`, and the frontend aligns raw windows to turn
+///   boundaries itself.
+/// - [`PageUnit::Records`] — a record window. A record is a bubble or a WHOLE
+///   explore run, so a boundary that would cut a run is moved outward to the
+///   run's edge and the response echoes the span it actually covers. Used by
+///   the `groups=stub` projection, where the record is the unit the reader
+///   thinks in (and the only shape in which a run can be described fully).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PageUnit {
+    /// Rows are the unit: the window is returned as asked.
+    Rows,
+    /// Records are the unit: the window is widened to run boundaries.
+    Records,
+}
+
+pub struct IndexedMessagesPage {
+    /// `(data_index, entry)` in ascending coordinate order.
+    pub messages: Vec<(u64, ConversationEntry)>,
+    /// Effective window start (the from-tail override echoes here).
+    pub offset: u64,
+    /// **Raw span width** of the window (`end - start`), never the number of
+    /// rows that survived parsing. See [`MessagesResponse::limit`] (in
+    /// `usecases::session_metadata`) for why the difference is load-bearing.
+    pub limit: u32,
+    pub total: u64,
+}
+
+impl IndexedMessagesPage {
+    /// True when this window's far edge touches the end of the log — i.e. the
+    /// page holds the newest rows, so its trailing run may still be growing.
+    pub fn reaches_log_tail(&self) -> bool {
+        self.offset + u64::from(self.limit) >= self.total
+    }
+}
+
+pub fn read_messages_paginated_indexed(
+    path: &Path,
+    offset: u64,
+    limit: u32,
+    from_tail: bool,
+    unit: PageUnit,
+) -> Result<IndexedMessagesPage> {
+    let file_len = std::fs::metadata(path)?.len();
+    if file_len == 0 {
+        return Ok(IndexedMessagesPage { messages: Vec::new(), offset, limit: 0, total: 0 });
+    }
+
+    let index = log_index_for(path);
+    let mut idx = index.lock().unwrap();
+    reconcile_log(path, &mut idx)?;
+    let total = idx.total_data;
+    if total == 0 {
+        return Ok(IndexedMessagesPage { messages: Vec::new(), offset, limit: 0, total: 0 });
+    }
+
+    let (requested_offset, start_idx, end_idx) = window_for(total, offset, limit, from_tail);
+    // A record page is a range of RECORDS: the caller's offset/limit are raw
+    // coordinates, so they can fall inside a run, and the window is expanded to
+    // the run's edges before anything is read or collapsed. The response echoes
+    // the span it actually covers, so `next_offset = offset + limit` still lands
+    // on a record start while a partial record becomes impossible to produce.
+    // A row page is returned exactly as asked (see [`PageUnit`]).
+    let (start_idx, end_idx, effective_offset) = match unit {
+        PageUnit::Rows => (start_idx, end_idx, requested_offset),
+        PageUnit::Records => {
+            if idx.record_continues.len() as u64 != total {
+                // Should be impossible: every site that assigns a coordinate
+                // appends the row's classification in the same breath. Say so
+                // loudly, because the consequence (a page that cuts runs) is
+                // otherwise indistinguishable from a normal one.
+                tracing::warn!(
+                    total,
+                    record_continues = idx.record_continues.len(),
+                    "log index: record map out of sync with coordinates; page not snapped"
+                );
+            }
+            let (s, e) = snap_to_record_boundaries(&idx.record_continues, start_idx, end_idx);
+            (s, e, s)
+        }
+    };
     if start_idx >= end_idx {
-        return Ok(PaginatedMessages {
+        return Ok(IndexedMessagesPage {
             messages: Vec::new(),
             offset: effective_offset,
             limit: 0,
@@ -4272,8 +4539,7 @@ pub fn read_messages_paginated(
         });
     }
 
-    // Map the data-coordinate window onto byte spans and read ONLY those.
-    let mut messages: Vec<ConversationEntry> = Vec::new();
+    let mut messages: Vec<(u64, ConversationEntry)> = Vec::new();
     let mut file = std::fs::File::open(path)?;
     for span in idx.spans.iter() {
         let Some(di) = span.data_index else { continue };
@@ -4287,21 +4553,241 @@ pub fn read_messages_paginated(
             continue;
         };
         match serde_json::from_str::<ConversationEntry>(&text) {
-            Ok(e) => messages.push(e),
+            Ok(e) => messages.push((di, e)),
             Err(e) => tracing::warn!("Skipping invalid JSONL line: {}", e),
         }
     }
     drop(idx); // release the index before the (allocating) return path
 
-    let actual_limit = messages.len() as u32;
-
-    Ok(PaginatedMessages {
+    Ok(IndexedMessagesPage {
         messages,
         offset: effective_offset,
-        limit: actual_limit,
+        limit: (end_idx - start_idx) as u32,
         total,
     })
 }
+
+/// [`continues_record`] for one log LINE, read off its raw bytes.
+///
+/// The index scan classifies a row as it assigns its coordinate, and it must not
+/// materialise a whole `ConversationEntry` (content, metadata, display…) to do
+/// it: the probe keeps exactly the three fields the taxonomy reads and goes
+/// through the same [`transcript_row`] the entry-level path uses. Two copies of
+/// the rule would let the record boundary and the collapse disagree about where
+/// a run begins.
+fn continues_record_log_row(body: &[u8]) -> bool {
+    #[derive(serde::Deserialize)]
+    struct RowProbe {
+        #[serde(default)]
+        role: String,
+        #[serde(default)]
+        metadata: Option<serde_json::Value>,
+    }
+    let Ok(probe) = serde_json::from_slice::<RowProbe>(body) else {
+        // A line that does not parse is not a record anyone can project; the
+        // page reader skips it too. Treating it as "a record of its own" keeps
+        // the boundary walk honest — it can only ever stop at a broken line.
+        return false;
+    };
+    transcript_row(&probe.role, hidden_flag(probe.metadata.as_ref())) != TranscriptRow::Barrier
+}
+
+/// Collapse contiguous explore runs in a page into lightweight stub rows
+/// (`kind = ` [`ENTRY_KIND_EXPLORE_STUB`]), the `groups=stub` projection.
+///
+/// Pure function over an already-read window: no IO, no coordinate guessing.
+/// `entries` are `(data_index, entry)` pairs in ascending order (as returned by
+/// [`read_messages_paginated_indexed`]); a stub advertises the run's true
+/// `[start, end)` in the same dimension `offset` / `limit` / `total` use, so the
+/// caller's page arithmetic (`next_offset = offset + limit`, `isAtTail`, locate)
+/// is untouched — only the rows in between got lighter.
+///
+/// Precondition, guaranteed by the reader: the window's edges are record
+/// boundaries, so every run here is COMPLETE. A run cut by the page edge would
+/// make this function emit a stub that describes only part of a run — the exact
+/// shape that had the client fusing halves back together. The collapse never
+/// has to grow its own "is this run whole?" guess, because the window cannot
+/// deliver half of one.
+///
+/// `page_reaches_log_tail` (`IndexedMessagesPage::reaches_log_tail`) says the
+/// window holds the NEWEST rows. The page's trailing run is then left RAW, for
+/// two reasons that are both correctness, not cosmetics:
+///
+/// - **A pending authorization must stay visible.** The only place the Desktop
+///   can render Allow/Deny is the explore block that owns the `tool_call` row,
+///   paired by `tool_call_id`. A stub has no rows, so a `tool_call` folded into
+///   one becomes an unanswerable request: an agent that is waiting for a
+///   decision nobody can see. A tool awaiting its decision sits at the end of
+///   the log by construction — i.e. exactly inside the trailing run.
+/// - **The run may still grow.** Live rows keep arriving for an open run; a
+///   stub frozen over rows 40-50 while rows 51+ stream in renders the same run
+///   as two blocks AND duplicates content (the stub's fetch covers rows the
+///   live tail already shows).
+///
+/// Once the run is finished (a bubble follows it), it is no longer trailing and
+/// collapses on the next read — the cost is bounded to one run, on the newest
+/// page only.
+///
+/// Stub contract (design §9.2):
+/// - `id` / `ts` = the run's FIRST row, so the frontend's content-derived
+///   `blockId` (`block-${items[0].id}`) is the same value in stub mode, raw
+///   mode, and after the live tail finalizes — one cache key across paths.
+/// - `role = "assistant"` keeps legacy readers (which switch on role) from
+///   meeting an unknown role; `kind` is the discriminator, same pattern as
+///   [`ENTRY_KIND_COMPACTION`].
+/// - `metadata`: `start`, `end`, `raw_count`, `tools` (tool_call names in log
+///   order, duplicates kept — presentation dedupe is a UI concern), and
+///   `tools_truncated` once the list exceeds `EXPLORE_STUB_TOOLS_CAP`;
+///   plus `steps`, the number of entries the block RENDERS (one per thought,
+///   one per tool invocation) — distinct from `raw_count`, which is the
+///   coordinate width. See the counter's own note.
+///   Deliberately *no* `has_error`: the error flag on a tool_result row is a
+///   content heuristic owned by the agent layer, and duplicating it here would
+///   drift. The frontend derives it from the detail rows it fetches on expand.
+pub fn collapse_explore_runs(
+    entries: Vec<(u64, ConversationEntry)>,
+    page_reaches_log_tail: bool,
+) -> Vec<ConversationEntry> {
+    /// Cap on the `tools` list a stub carries inline. A run this long already
+    /// means a megabyte-class explore block; the header chip shows a handful
+    /// of names regardless, and the detail fetch is unbounded by this cap.
+    const EXPLORE_STUB_TOOLS_CAP: usize = 50;
+
+    let mut out: Vec<ConversationEntry> = Vec::with_capacity(entries.len());
+    // The run currently being accumulated, OWNED: a folded run is emitted
+    // nowhere (that is the saving) and a plain row moves straight into `out`,
+    // so the projection copies no entry — the page the reader just built is the
+    // page we hand back, minus the rows that folded.
+    let mut run: Vec<(u64, ConversationEntry)> = Vec::new();
+
+    let flush = |run: &mut Vec<(u64, ConversationEntry)>,
+                     out: &mut Vec<ConversationEntry>,
+                     as_stub: bool| {
+        if run.is_empty() {
+            return;
+        }
+        if !as_stub {
+            // Trailing run on the newest page: its rows go out untouched.
+            out.extend(run.drain(..).map(|(_, entry)| entry));
+            return;
+        }
+        let first_idx = run[0].0;
+        let last_idx = run[run.len() - 1].0;
+        let mut tools: Vec<&str> = Vec::new();
+        let mut tools_truncated = false;
+        // Rendered-entry count for this part of the run: one per thought, one
+        // per tool invocation. A `tool_result` adds nothing — it renders inside
+        // its call (that is how the frontend's `buildPairedItems` pairs them),
+        // so counting raw rows here made the chip read ~2× the truth for a
+        // tool-heavy run and drop by half the moment the reader expanded it.
+        // The definition is ADDITIVE across the parts a page boundary splits a
+        // run into, which is what lets the frontend fuse those parts and keep
+        // one stable number (t-01412679 field report 1).
+        let mut steps: u32 = 0;
+        for (_, e) in run.iter() {
+            // Only what the reader can see is a step: the run's span may also
+            // cover INVISIBLE rows (a hidden row between two members), and those
+            // render nothing (see [`TranscriptRow`]).
+            if transcript_row_of(e) != TranscriptRow::Member {
+                continue;
+            }
+            match e.role.as_str() {
+                "thought" => steps += 1,
+                "tool_call" => {
+                    steps += 1;
+                    if tools.len() >= EXPLORE_STUB_TOOLS_CAP {
+                        tools_truncated = true;
+                        continue;
+                    }
+                    tools.push(
+                        e.metadata
+                            .as_ref()
+                            .and_then(|m| m.get("tool_name"))
+                            .and_then(|v| v.as_str())
+                            .unwrap_or(""),
+                    );
+                }
+                _ => {}
+            }
+        }
+        let raw_count = last_idx - first_idx + 1;
+        let mut meta = serde_json::json!({
+            "start": first_idx,
+            "end": last_idx + 1,
+            "raw_count": raw_count,
+            "steps": steps,
+            "tools": tools,
+        });
+        if tools_truncated {
+            meta["tools_truncated"] = serde_json::json!(true);
+        }
+        // Forward the run's artifact facts (files/images, online documents).
+        // The banner built from them is the CLIENT's business (ADR-119); the
+        // fold's only duty here is not to lose data it happened to read: the
+        // fact-carrying rows are about to be replaced by this one. Recomputing
+        // on every read (never persisted) keeps the stored `tool_result`
+        // metadata the single author of the fact. An empty run adds no key, so
+        // a plain run costs exactly what it cost before.
+        let facts = crate::agent::artifact_facts::fold_run(
+            run.iter().map(|(_, e)| e.metadata.as_ref()),
+        );
+        if !facts.is_empty() {
+            meta["facts"] = serde_json::json!(facts);
+        }
+        let stub = ConversationEntry {
+            id: run[0].1.id.clone(),
+            ts: run[0].1.ts.clone(),
+            role: "assistant".to_string(),
+            content: String::new(),
+            metadata: Some(meta),
+            kind: Some(ENTRY_KIND_EXPLORE_STUB.to_string()),
+        };
+        // Entries between the run's ends can only be explore rows (the run
+        // is maximal), so nothing was dropped; but emit the run's members
+        // nowhere — that is the whole point of the stub.
+        run.clear();
+        out.push(stub);
+    };
+
+    for (di, entry) in entries {
+        // `entries` is ascending by construction, so a run is contiguous in
+        // coordinates UNLESS a corrupt line was skipped between two rows. A
+        // gap means the stub would advertise rows the reader never saw and
+        // the detail fetch would silently include an unknown line — end the
+        // run instead.
+        let contiguous = run.last().is_none_or(|(prev, _)| di == prev + 1);
+        match transcript_row_of(&entry) {
+            // A run member opens the run, or continues it while the coordinates
+            // stay contiguous.
+            TranscriptRow::Member if contiguous => run.push((di, entry)),
+            TranscriptRow::Member => {
+                flush(&mut run, &mut out, true);
+                run.push((di, entry));
+            }
+            // An invisible row is not a record: it cannot open, extend or close
+            // a run as far as the READER is concerned. Inside a run it is
+            // swallowed — the span has to cover it anyway, because `start` /
+            // `end` are raw coordinates and the detail read addresses them —
+            // and outside one it is simply not part of the page.
+            TranscriptRow::Hidden => {
+                if !run.is_empty() && contiguous {
+                    run.push((di, entry));
+                }
+            }
+            // Anything the reader sees as its own record ends the run.
+            TranscriptRow::Barrier => {
+                flush(&mut run, &mut out, true);
+                out.push(entry);
+            }
+        }
+    }
+    // Final flush. When the page holds the newest rows, its trailing run is
+    // left raw (see the doc comment: pending authorization + live growth).
+    flush(&mut run, &mut out, !page_reaches_log_tail);
+    out
+}
+
+
 
 /// Read a data-coordinate window **paired with each entry's true coordinate**.
 ///
@@ -4730,6 +5216,77 @@ mod tests {
             parts[1].chars().all(|c| c.is_ascii_digit()),
             "Time should be digits"
         );
+    }
+
+    #[test]
+    fn writer_fast_path_keeps_the_record_map_in_sync() {
+        // Regression: the writer's append fast path advanced the coordinate
+        // count without appending the row's classification, so the record map
+        // fell behind the coordinates and the next `groups=stub` page read went
+        // out of bounds — the request 500'd and the chat surface rendered with
+        // no rows at all (reported: "switching sessions shows nothing").
+        let temp_dir = TempDir::new().unwrap();
+        let work_dir = temp_dir.path();
+        let session_id = generate_session_id();
+        let (session, _cfg, _state) = ConversationSession::new(
+            work_dir,
+            &session_id,
+            SessionConfig {
+                agent_id: "com.test.agent".to_string(),
+                workspace_id: None,
+                model: None,
+                provider: None,
+            },
+            0,
+            Arc::new(AtomicUsize::new(0)),
+        )
+        .unwrap();
+        session.append_message("user", "go", None);
+        session.append_message("thought", "looking around", None);
+        session.append_message(
+            "tool_call",
+            "{}",
+            Some(serde_json::json!({"tool_name": "bash", "tool_call_id": "c1"})),
+        );
+        session.append_message(
+            "tool_result",
+            "ok",
+            Some(serde_json::json!({"tool_call_id": "c1"})),
+        );
+        session.append_message("assistant", "done", None);
+
+        let file_path = work_dir
+            .join("conversations")
+            .join(format!("{}.jsonl", session_id));
+        // The writer is a thread; wait until every row is on disk AND indexed.
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+        while std::time::Instant::now() < deadline {
+            std::thread::sleep(std::time::Duration::from_millis(20));
+            let Ok(page) = read_messages_paginated_indexed(
+                &file_path,
+                0,
+                50,
+                false,
+                PageUnit::Records,
+            ) else {
+                continue;
+            };
+            if page.total == 5 {
+                assert_eq!(page.offset, 0);
+                assert_eq!(page.limit, 5);
+                let reaches_tail = page.reaches_log_tail();
+                let records = collapse_explore_runs(page.messages, reaches_tail);
+                assert_eq!(records.len(), 3, "user + one stub + assistant");
+                let meta = records[1].metadata.as_ref().expect("stub metadata");
+                assert_eq!(meta["start"], 1);
+                assert_eq!(meta["end"], 4);
+                assert_eq!(meta["steps"], 2, "thought + tool_call, result folds in");
+                let rt = tokio::runtime::Runtime::new().unwrap();
+                rt.block_on(async { session.close().await.unwrap() });
+                return;
+            }
+        }
+        panic!("writer never published 5 rows of index");
     }
 
     #[test]
@@ -9553,6 +10110,589 @@ mod tests {
     /// How many rounds the side table describes.
     fn fold_round_count(path: &Path) -> usize {
         crate::rounds::fold(path).unwrap().len()
+    }
+
+    // ── t-01412679: explore-stub projection ──────────────────────────
+
+    fn stub_entry(role: &str, content: &str, metadata: Option<serde_json::Value>) -> ConversationEntry {
+        ConversationEntry {
+            id: uuid::Uuid::new_v4().to_string(),
+            ts: "2026-01-01T12:00:00.000Z".to_string(),
+            role: role.to_string(),
+            content: content.to_string(),
+            metadata,
+            kind: None,
+        }
+    }
+
+    fn indexed(entries: Vec<ConversationEntry>) -> Vec<(u64, ConversationEntry)> {
+        entries.into_iter().enumerate().map(|(i, e)| (i as u64, e)).collect()
+    }
+
+    #[test]
+    fn collapse_explore_runs_folds_contiguous_run() {
+        let first = stub_entry("user", "go", None);
+        let thought = stub_entry("thought", "a very long reasoning text", None);
+        let run_first_id = thought.id.clone();
+        let entries = indexed(vec![
+            first,
+            thought,
+            stub_entry("tool_call", r#"{"path":"a.rs"}"#, Some(serde_json::json!({"tool_name": "file_read", "tool_call_id": "c1"}))),
+            stub_entry("tool_result", "ok", Some(serde_json::json!({"tool_name": "file_read", "tool_call_id": "c1"}))),
+            stub_entry("tool_call", "{}", Some(serde_json::json!({"tool_name": "bash"}))),
+            stub_entry("tool_result", "done", Some(serde_json::json!({"tool_name": "bash"}))),
+            stub_entry("assistant", "answer", None),
+        ]);
+
+        // Mid-log page (`false`): the run is followed by a bubble, so the
+        // tail rule is irrelevant here.
+        let out = collapse_explore_runs(entries, false);
+        assert_eq!(out.len(), 3, "user, one stub, assistant");
+        assert_eq!(out[0].role, "user");
+        assert_eq!(out[2].role, "assistant");
+
+        let stub = &out[1];
+        assert_eq!(stub.kind.as_deref(), Some(ENTRY_KIND_EXPLORE_STUB));
+        // The stub carries NO content — that is the payload this whole
+        // projection exists to remove from the page.
+        assert!(stub.content.is_empty());
+        let meta = stub.metadata.as_ref().unwrap();
+        assert_eq!(meta["start"], serde_json::json!(1));
+        assert_eq!(meta["end"], serde_json::json!(6));
+        assert_eq!(meta["raw_count"], serde_json::json!(5));
+        assert_eq!(
+            meta["steps"],
+            serde_json::json!(3),
+            "rendered entries: 1 thought + 2 tool invocations — the two              tool_result rows belong to their calls and add no step"
+        );
+        assert_eq!(
+            meta["tools"],
+            serde_json::json!(["file_read", "bash"]),
+            "tool_call names in log order; tool_result rows never add a name"
+        );
+        assert!(meta.get("tools_truncated").is_none());
+        assert_eq!(stub.id, run_first_id, "stub carries the run's first row id");
+    }
+
+    #[test]
+    fn collapse_explore_runs_forwards_the_run_artifact_facts() {
+        // The turn-end deliverables banner is derived by the CLIENT from the
+        // producing tool_result rows. Folding them away must not fold the facts
+        // away too: a history page would then show no banner at all while the
+        // live turn showed one, i.e. the same turn reconstructed differently
+        // from the same transcript.
+        //
+        // Forwarded verbatim (minus the pairing keys), one element per
+        // fact-carrying row, in log order — the transport does not interpret
+        // them (ADR-119: display policy is the client's).
+        let doc = serde_json::json!({
+            "doc_id": "doc-abc",
+            "path": "研发/纪要.md",
+            "name": "纪要",
+            "version": 2
+        });
+        let produced = serde_json::json!([{
+            "workspace_id": "ws-1",
+            "rel_path": "out/report.md",
+            "mime": "text/markdown",
+            "bytes": 42,
+            "created": true
+        }]);
+        let entries = indexed(vec![
+            stub_entry("user", "go", None),
+            stub_entry("tool_call", "{}", Some(serde_json::json!({"tool_name": "mcp_x__doc_write", "tool_call_id": "c1"}))),
+            stub_entry(
+                "tool_result",
+                "ok",
+                Some(serde_json::json!({
+                    "tool_name": "mcp_x__doc_write",
+                    "tool_call_id": "c1",
+                    "doc": doc,
+                })),
+            ),
+            // A call that produced nothing carries no fact: it must not add an
+            // element (the row payload stays as light as the fold promised).
+            stub_entry("tool_call", "{}", Some(serde_json::json!({"tool_name": "bash", "tool_call_id": "c2"}))),
+            stub_entry("tool_result", "done", Some(serde_json::json!({"tool_name": "bash", "tool_call_id": "c2"}))),
+            stub_entry(
+                "tool_result",
+                "written",
+                Some(serde_json::json!({
+                    "tool_name": "file_write",
+                    "tool_call_id": "c3",
+                    "produced": produced,
+                })),
+            ),
+            stub_entry("assistant", "answer", None),
+        ]);
+
+        let out = collapse_explore_runs(entries, false);
+        let meta = out[1].metadata.as_ref().unwrap();
+        let facts = meta["facts"].as_array().expect("stub must carry the run's facts");
+        assert_eq!(facts.len(), 2, "one element per fact-carrying row: {facts:?}");
+        assert_eq!(facts[0]["doc"], doc);
+        assert_eq!(facts[1]["produced"], produced);
+        // The pairing keys are the detail read's business, not the banner's;
+        // forwarding metadata verbatim would make every element carry them.
+        assert!(facts[0].get("tool_name").is_none(), "{facts:?}");
+        assert!(facts[0].get("tool_call_id").is_none(), "{facts:?}");
+    }
+
+    #[test]
+    fn a_run_without_artifact_facts_carries_no_facts_key() {
+        // Absence, not an empty array: a page of plain tool calls must cost
+        // exactly what it cost before this key existed, and a client can tell
+        // "nothing produced" from "an older Runtime did not forward anything"
+        // by the key being absent.
+        let entries = indexed(vec![
+            stub_entry("tool_call", "{}", Some(serde_json::json!({"tool_name": "bash", "tool_call_id": "c1"}))),
+            stub_entry("tool_result", "done", Some(serde_json::json!({"tool_name": "bash", "tool_call_id": "c1"}))),
+            stub_entry("assistant", "answer", None),
+        ]);
+        let out = collapse_explore_runs(entries, false);
+        let meta = out[0].metadata.as_ref().unwrap();
+        assert!(meta.get("facts").is_none(), "no facts key on a bare run: {meta}");
+    }
+
+    #[test]
+    fn collapse_explore_runs_steps_counts_rendered_entries_not_raw_rows() {
+        // Field report 1 (t-01412679): the chip read ~2x the truth for a
+        // tool-heavy run and dropped by half on expand. 4 calls + their 4
+        // results = 8 raw rows but 4 rendered entries; the same shape at the
+        // reported 44 raw / 26 rendered sizes (8 thoughts + 18 calls +
+        // 18 results) must land on 26.
+        let mut entries = Vec::new();
+        for i in 0..4 {
+            entries.push(stub_entry(
+                "tool_call",
+                "{}",
+                Some(serde_json::json!({"tool_name": "bash", "tool_call_id": format!("c{i}")})),
+            ));
+            entries.push(stub_entry(
+                "tool_result",
+                "done",
+                Some(serde_json::json!({"tool_name": "bash", "tool_call_id": format!("c{i}")})),
+            ));
+        }
+        let out = collapse_explore_runs(indexed(entries), false);
+        assert_eq!(out.len(), 1);
+        let meta = out[0].metadata.as_ref().unwrap();
+        assert_eq!(meta["raw_count"], serde_json::json!(8));
+        assert_eq!(meta["steps"], serde_json::json!(4));
+
+        let mut big = Vec::new();
+        let mut id = 0;
+        for round in 0..8 {
+            big.push(stub_entry("thought", "t", None));
+            // 8 thoughts + 18 calls + 18 results = 44 raw rows, 26 rendered.
+            for _ in 0..if round < 6 { 3 } else { 0 } {
+                big.push(stub_entry(
+                    "tool_call",
+                    "{}",
+                    Some(serde_json::json!({"tool_name": "bash", "tool_call_id": format!("c{id}")})),
+                ));
+                big.push(stub_entry(
+                    "tool_result",
+                    "done",
+                    Some(serde_json::json!({"tool_name": "bash", "tool_call_id": format!("c{id}")})),
+                ));
+                id += 1;
+            }
+        }
+        let out = collapse_explore_runs(indexed(big), false);
+        let meta = out[0].metadata.as_ref().unwrap();
+        assert_eq!(meta["raw_count"], serde_json::json!(44));
+        assert_eq!(meta["steps"], serde_json::json!(26));
+    }
+
+    #[test]
+    fn collapse_explore_runs_stub_keeps_first_row_identity() {
+        // The frontend derives an explore block's cache key from the run's
+        // FIRST row id (`block-${items[0].id}`). The stub must carry that id
+        // so stub / raw / live paths share one key.
+        let first = stub_entry("thought", "reasoning", None);
+        let first_id = first.id.clone();
+        let first_ts = first.ts.clone();
+        let entries = indexed(vec![
+            first,
+            stub_entry("tool_call", "{}", Some(serde_json::json!({"tool_name": "bash"}))),
+        ]);
+        let out = collapse_explore_runs(entries, false);
+        assert_eq!(out.len(), 1);
+        assert_eq!(out[0].id, first_id);
+        assert_eq!(out[0].ts, first_ts);
+        assert_eq!(out[0].role, "assistant", "legacy role-switching readers must not meet an unknown role");
+    }
+
+    #[test]
+    fn collapse_explore_runs_breaks_on_gaps_and_non_explore_rows() {
+        // A coordinate gap (corrupt line skipped by the reader) must end a
+        // run: a stub may never advertise rows the page reader did not see.
+        let a = stub_entry("thought", "t1", None);
+        let b = stub_entry("tool_call", "{}", Some(serde_json::json!({"tool_name": "x"})));
+        let c = stub_entry("thought", "t2", None);
+        let d = stub_entry("tool_result", "r", Some(serde_json::json!({"tool_name": "x"})));
+        let entries = vec![(0u64, a), (1, b), (3, c), (4, d)];
+        let out = collapse_explore_runs(entries, false);
+        assert_eq!(out.len(), 2, "two stubs, the gap split them");
+        assert_eq!(out[0].metadata.as_ref().unwrap()["end"], serde_json::json!(2));
+        assert_eq!(out[1].metadata.as_ref().unwrap()["start"], serde_json::json!(3));
+        assert_eq!(out[1].metadata.as_ref().unwrap()["end"], serde_json::json!(5));
+    }
+
+    #[test]
+    fn collapse_explore_runs_hidden_row_does_not_split_a_run() {
+        // The reported bug: `image_read` appends a `metadata.internal = true`
+        // user row mid-run (its `<tool_image>` feedback), and a run split at
+        // that row reached the client as two adjacent chips — the first of
+        // which reads "exploring…" forever, because a chip only says "explored"
+        // when a non-explore block follows it.
+        //
+        // A hidden row is not a record: it is swallowed by the run it sits in
+        // (the span must cover it — `start` / `end` are raw coordinates), it
+        // contributes no step, and it never reaches the page.
+        let mut internal = stub_entry("user", "<tool_image path=\"x\"/>", None);
+        internal.metadata = Some(serde_json::json!({ META_KEY_INTERNAL: true }));
+        let entries = indexed(vec![
+            stub_entry("tool_call", "{}", Some(serde_json::json!({"tool_name": "image_read"}))),
+            stub_entry("tool_result", "r", Some(serde_json::json!({"tool_name": "image_read"}))),
+            internal,
+            stub_entry("thought", "looks good", None),
+            stub_entry("tool_call", "{}", Some(serde_json::json!({"tool_name": "bash"}))),
+        ]);
+        let out = collapse_explore_runs(entries, false);
+        assert_eq!(out.len(), 1, "one run, one stub — never two halves");
+        let meta = out[0].metadata.as_ref().unwrap();
+        assert_eq!(meta["start"], serde_json::json!(0));
+        assert_eq!(meta["end"], serde_json::json!(5), "the span still covers the hidden row");
+        assert_eq!(meta["raw_count"], serde_json::json!(5));
+        assert_eq!(meta["steps"], serde_json::json!(3), "1 call + 1 thought + 1 call");
+        assert_eq!(meta["tools"], serde_json::json!(["image_read", "bash"]));
+    }
+
+    #[test]
+    fn collapse_explore_runs_drops_a_hidden_row_outside_a_run() {
+        // A page is the reader's transcript: a hidden row between two bubbles is
+        // nobody's record, so it does not survive as one.
+        let mut internal = stub_entry("user", "<tool_image/>", None);
+        internal.metadata = Some(serde_json::json!({ META_KEY_INTERNAL: true }));
+        let entries = indexed(vec![
+            stub_entry("assistant", "before", None),
+            internal,
+            stub_entry("assistant", "after", None),
+        ]);
+        let out = collapse_explore_runs(entries, false);
+        let contents: Vec<&str> = out.iter().map(|e| e.content.as_str()).collect();
+        assert_eq!(contents, vec!["before", "after"]);
+    }
+
+    #[test]
+    fn a_hidden_row_is_never_a_record_boundary() {
+        // The record map decides where a page may start; a row the reader cannot
+        // see must be passable, or the page is cut exactly where the reader sees
+        // no cut (the two-chips shape again, this time from paging).
+        let row = |role: &str, meta: Option<serde_json::Value>| {
+            serde_json::to_vec(&stub_entry(role, "x", meta)).unwrap()
+        };
+        assert!(!continues_record_log_row(&row("user", None)));
+        assert!(continues_record_log_row(&row("thought", None)));
+        assert!(continues_record_log_row(&row(
+            "user",
+            Some(serde_json::json!({ META_KEY_INTERNAL: true }))
+        )));
+        assert!(continues_record_log_row(&row(
+            "system",
+            Some(serde_json::json!({ META_KEY_ROTATION_HANDOFF: true }))
+        )));
+    }
+
+    #[test]
+    fn collapse_explore_runs_caps_tools_list() {
+        let mut entries: Vec<ConversationEntry> = Vec::new();
+        for i in 0..60 {
+            entries.push(stub_entry(
+                "tool_call",
+                "{}",
+                Some(serde_json::json!({"tool_name": format!("t{}", i)})),
+            ));
+        }
+        // Mid-log page: a page that ENDS on the run leaves it raw (see the
+        // tail test below), so this fixture is explicitly not the tail.
+        let out = collapse_explore_runs(indexed(entries), false);
+        assert_eq!(out.len(), 1);
+        let meta = out[0].metadata.as_ref().unwrap();
+        assert_eq!(meta["tools"].as_array().unwrap().len(), 50);
+        assert_eq!(meta["tools_truncated"], serde_json::json!(true));
+        assert_eq!(meta["raw_count"], serde_json::json!(60));
+    }
+
+    #[test]
+    fn snap_to_record_boundaries_never_cuts_a_run() {
+        // 0 user | 1..3 run | 4 assistant | 5..6 run | 7 assistant
+        let explore = [false, true, true, false, true, true, false, false];
+        // A cut in the middle of the first run walks back to its first row…
+        assert_eq!(snap_to_record_boundaries(&explore, 2, 3), (1, 3));
+        // …and a cut at its last row walks forward to the run's end.
+        assert_eq!(snap_to_record_boundaries(&explore, 0, 2), (0, 3));
+        // Both edges inside one run → the page is exactly that run.
+        assert_eq!(snap_to_record_boundaries(&explore, 2, 3), (1, 3));
+        // A window that already starts and ends on boundaries is untouched.
+        assert_eq!(snap_to_record_boundaries(&explore, 4, 7), (4, 7));
+        // Whole-log window stays whole-log.
+        assert_eq!(snap_to_record_boundaries(&explore, 0, 8), (0, 8));
+        // Empty window is not widened.
+        assert_eq!(snap_to_record_boundaries(&explore, 4, 4), (4, 4));
+    }
+
+    #[test]
+    fn snap_to_record_boundaries_treats_a_hidden_row_as_passable() {
+        // 0 user | 1..2 run | 3 HIDDEN | 4..5 run | 6 assistant. The bitmap marks
+        // rows that CONTINUE a record, so the hidden row is `true`; a window edge
+        // landing on it must walk outward exactly as it does inside a run, or the
+        // page cuts a run the reader sees as one.
+        let continues = [false, true, true, true, true, true, false];
+        assert_eq!(snap_to_record_boundaries(&continues, 3, 4), (1, 6));
+        assert_eq!(snap_to_record_boundaries(&continues, 1, 2), (1, 6));
+        // A window that already sits on record edges is untouched.
+        assert_eq!(snap_to_record_boundaries(&continues, 0, 1), (0, 1));
+        assert_eq!(snap_to_record_boundaries(&continues, 6, 7), (6, 7));
+    }
+
+    #[test]
+    fn paging_through_the_log_never_splits_a_run() {
+        // The property the whole record-page design exists for: walk the log one
+        // page at a time and every run must arrive as exactly ONE stub whose span
+        // is one of the real runs. A partial run — the shape that painted one run
+        // as two chips — cannot appear, and the offsets chain without a gap or an
+        // overlap.
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("sess.jsonl");
+        let row = |id: &str, i: usize, role: &str| {
+            format!(
+                r#"{{"id":"{id}","ts":"2026-01-01T12:00:{i:02}.000Z","role":"{role}","content":"x"}}"#
+            )
+        };
+        let hidden = |id: &str, i: usize| {
+            format!(
+                r#"{{"id":"{id}","ts":"2026-01-01T12:00:{i:02}.000Z","role":"user","content":"<tool_image/>","metadata":{{"internal":true}}}}"#
+            )
+        };
+        let lines = vec![
+            row("r0", 0, "user"),
+            row("r1", 1, "thought"),     // run A = [1,4)
+            row("r2", 2, "tool_call"),
+            row("r3", 3, "tool_result"),
+            row("r4", 4, "assistant"),
+            row("r5", 5, "thought"),     // run B = [5,9): its 7th row is a
+            row("r6", 6, "tool_call"),   // HIDDEN row (the `image_read`
+            row("r7", 7, "tool_result"), // `<tool_image>` feedback), which the
+            hidden("r8", 8),             // reader must not see as a cut
+            row("r9", 9, "assistant"),
+        ];
+        std::fs::write(&path, lines.join("
+") + "
+").unwrap();
+
+        let mut offset = 0u64;
+        let mut seen: Vec<(u64, u64)> = Vec::new();
+        let mut stubs: Vec<(u64, u64)> = Vec::new();
+        let mut hidden_rows_shipped = 0;
+        while offset < 10 {
+            let page = read_messages_paginated_indexed(&path, offset, 2, false, PageUnit::Records)
+                .unwrap();
+            assert!(page.limit > 0, "paging must make progress at offset {offset}");
+            assert_eq!(page.offset, offset, "pages chain without a gap");
+            let span = page.limit as u64;
+            seen.push((page.offset, page.offset + span));
+            // The projection the reader gets (see `get_messages`'s Stub branch).
+            let reaches_tail = page.reaches_log_tail();
+            let records = collapse_explore_runs(page.messages, reaches_tail);
+            for e in &records {
+                if e.is_hidden() {
+                    hidden_rows_shipped += 1;
+                }
+                if e.kind.as_deref() != Some(ENTRY_KIND_EXPLORE_STUB) {
+                    continue;
+                }
+                let meta = e.metadata.as_ref().unwrap();
+                stubs.push((
+                    meta["start"].as_u64().unwrap(),
+                    meta["end"].as_u64().unwrap(),
+                ));
+            }
+            offset = page.offset + span;
+        }
+        assert_eq!(offset, 10, "the walk covers the whole log");
+        assert_eq!(seen, vec![(0, 4), (4, 9), (9, 10)], "no gap, no overlap");
+        assert_eq!(
+            stubs,
+            vec![(1, 4), (5, 9)],
+            "each run arrives once, as a whole — the hidden row does not split run B"
+        );
+        assert_eq!(
+            hidden_rows_shipped, 0,
+            "an invisible row is not a record: it never reaches the page"
+        );
+    }
+
+    #[test]
+    fn read_messages_paginated_indexed_returns_whole_runs() {
+        // t-01412679: the page unit is the RECORD. Asking for a raw window that
+        // straddles a run must return the whole run, with offset/limit echoing
+        // the span actually covered — otherwise the client receives half a run
+        // as a stub and half as raw rows and renders the run twice.
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("sess.jsonl");
+        let lines = [
+            r#"{"id":"r0","ts":"2026-01-01T12:00:00.000Z","role":"user","content":"go"}"#,
+            r#"{"id":"r1","ts":"2026-01-01T12:00:01.000Z","role":"thought","content":"hmm"}"#,
+            r#"{"id":"r2","ts":"2026-01-01T12:00:02.000Z","role":"tool_call","content":"{}","metadata":{"tool_name":"bash","tool_call_id":"c1"}}"#,
+            r#"{"id":"r3","ts":"2026-01-01T12:00:03.000Z","role":"tool_result","content":"ok","metadata":{"tool_call_id":"c1"}}"#,
+            r#"{"id":"r4","ts":"2026-01-01T12:00:04.000Z","role":"assistant","content":"done"}"#,
+        ];
+        std::fs::write(&path, lines.join("
+") + "
+").unwrap();
+
+        // Ask for rows [1,3): the run is [1,4), so the page must be [1,4).
+        let page = read_messages_paginated_indexed(&path, 1, 2, false, PageUnit::Records).unwrap();
+        assert_eq!(page.offset, 1, "offset echoes the snapped start");
+        assert_eq!(page.limit, 3, "limit echoes the span actually covered");
+        assert_eq!(page.total, 5);
+        let coords: Vec<u64> = page.messages.iter().map(|(i, _)| *i).collect();
+        assert_eq!(coords, vec![1, 2, 3], "the whole run, no cut");
+
+        // A window that ends inside the run also expands forward.
+        let page = read_messages_paginated_indexed(&path, 0, 3, false, PageUnit::Records).unwrap();
+        assert_eq!((page.offset, page.limit), (0, 4));
+        assert_eq!(page.messages.len(), 4);
+    }
+
+    #[test]
+    fn collapse_explore_runs_passes_bubbles_through() {
+        let entries = indexed(vec![
+            stub_entry("user", "hello", None),
+            stub_entry("assistant", "hi", None),
+            stub_entry("system", "notice", None),
+        ]);
+        let out = collapse_explore_runs(entries, false);
+        assert_eq!(out.len(), 3);
+        assert!(out.iter().all(|e| e.kind.is_none()), "no stubs without an explore run");
+    }
+
+    #[test]
+    fn collapse_explore_runs_leaves_the_trailing_run_raw_at_log_tail() {
+        // t-01412679 review C2. A page that holds the newest rows must NOT
+        // collapse its trailing run: a pending authorization's `tool_call` is
+        // the log's last row (the Desktop can only render Allow/Deny inside the
+        // block that owns that row), and an open run keeps growing — a stub
+        // frozen over it would duplicate the live rows it advertises.
+        let entries = indexed(vec![
+            stub_entry("user", "go", None),
+            stub_entry("thought", "reasoning", None),
+            stub_entry("tool_call", "{}", Some(serde_json::json!({"tool_name": "bash", "tool_call_id": "c1"}))),
+        ]);
+        let at_tail = collapse_explore_runs(entries.clone(), true);
+        assert_eq!(at_tail.len(), 3, "user + the raw run, nothing collapsed");
+        assert!(at_tail.iter().all(|e| e.kind.is_none()));
+        assert_eq!(at_tail[2].role, "tool_call", "the pending row stays addressable by tool_call_id");
+
+        // Same rows, mid-log page: the run is behind us and collapses. This is
+        // what makes the rule bounded — once the run finishes (a bubble
+        // follows), it folds like any other.
+        let mid_log = collapse_explore_runs(entries, false);
+        assert_eq!(mid_log.len(), 2, "user + one stub");
+        assert_eq!(mid_log[1].kind.as_deref(), Some(ENTRY_KIND_EXPLORE_STUB));
+        assert_eq!(mid_log[1].metadata.as_ref().unwrap()["start"], serde_json::json!(1));
+        assert_eq!(mid_log[1].metadata.as_ref().unwrap()["end"], serde_json::json!(3));
+    }
+
+    #[test]
+    fn collapse_explore_runs_collapses_earlier_runs_at_log_tail() {
+        // Only the TRAILING run is exempt: a finished run earlier in the newest
+        // page still folds, so compression is not lost wholesale.
+        let entries = indexed(vec![
+            stub_entry("user", "go", None),
+            stub_entry("thought", "old reasoning", None),
+            stub_entry("tool_result", "ok", None),
+            stub_entry("assistant", "first answer", None),
+            stub_entry("tool_call", "{}", Some(serde_json::json!({"tool_name": "bash"}))),
+        ]);
+        let out = collapse_explore_runs(entries, true);
+        assert_eq!(out.len(), 4, "user, stub, answer, raw trailing tool_call");
+        assert_eq!(out[1].kind.as_deref(), Some(ENTRY_KIND_EXPLORE_STUB));
+        assert_eq!(out[1].metadata.as_ref().unwrap()["start"], serde_json::json!(1));
+        assert_eq!(out[1].metadata.as_ref().unwrap()["end"], serde_json::json!(3));
+        assert_eq!(out[3].role, "tool_call");
+        assert!(out[3].kind.is_none());
+    }
+
+    #[test]
+    fn read_paginated_indexed_matches_plain_reader() {
+        // The stub page and the raw page must agree on WHERE the window is —
+        // one shared `window_for`, exercised through both readers.
+        let temp_dir = TempDir::new().unwrap();
+        let conv_dir = temp_dir.path().join("conversations");
+        std::fs::create_dir_all(&conv_dir).unwrap();
+        let path = conv_dir.join("coord.jsonl");
+        let mut lines = String::new();
+        for i in 0..10 {
+            let role = if i % 2 == 0 { "user" } else { "assistant" };
+            lines.push_str(&format!(
+                "{{\"id\":\"m{}\",\"ts\":\"2026-01-01T12:00:00.000Z\",\"role\":\"{}\",\"content\":\"c{}\"}}\n",
+                i, role, i
+            ));
+        }
+        std::fs::write(&path, &lines).unwrap();
+
+        for (offset, limit, tail) in [(0u64, 3u32, false), (4, 3, false), (0, 3, true), (0, 100, true)] {
+            let plain = read_messages_paginated(&path, offset, limit, tail).unwrap();
+            let page = read_messages_paginated_indexed(&path, offset, limit, tail, PageUnit::Rows).unwrap();
+            assert_eq!(plain.offset, page.offset, "offset echo diverged at ({offset},{limit},{tail})");
+            assert_eq!(plain.total, page.total);
+            assert_eq!(plain.limit, page.limit, "one window arithmetic, one echoed span");
+            assert_eq!(plain.messages.len(), page.messages.len());
+            for (slot, (di, e)) in page.messages.iter().enumerate() {
+                assert_eq!(di, &((page.offset as usize + slot) as u64), "coordinate slid at slot {slot}");
+                assert_eq!(e.id, plain.messages[slot].id);
+            }
+        }
+    }
+
+    #[test]
+    fn read_paginated_indexed_survives_corrupt_line() {
+        // The coordinate hazard `read_entries_indexed` documents, on the
+        // page path: the row AFTER a corrupt line keeps its true coordinate,
+        // so a stub built from it advertises the right range.
+        let temp_dir = TempDir::new().unwrap();
+        let conv_dir = temp_dir.path().join("conversations");
+        std::fs::create_dir_all(&conv_dir).unwrap();
+        let path = conv_dir.join("hole.jsonl");
+        std::fs::write(
+            &path,
+            "{\"id\":\"m0\",\"ts\":\"2026-01-01T12:00:00.000Z\",\"role\":\"user\",\"content\":\"go\"}\n\
+             not-json\n\
+             {\"id\":\"m2\",\"ts\":\"2026-01-01T12:00:00.000Z\",\"role\":\"thought\",\"content\":\"t\"}\n\
+             {\"id\":\"m3\",\"ts\":\"2026-01-01T12:00:00.000Z\",\"role\":\"tool_call\",\"content\":\"{}\",\"metadata\":{\"tool_name\":\"bash\"}}\n",
+        )
+        .unwrap();
+
+        let page = read_messages_paginated_indexed(&path, 0, 10, false, PageUnit::Rows).unwrap();
+        assert_eq!(page.total, 4, "the corrupt line still counts as a raw entry");
+        assert_eq!(page.messages.len(), 3);
+        assert_eq!(page.offset, 0);
+        // The echoed span is the WINDOW, not the parsed rows: a hole must not
+        // shorten the cursor (`next_offset = offset + limit`) — review C1.
+        assert_eq!(page.limit, 4);
+        assert!(page.reaches_log_tail(), "window covers the whole log");
+
+        let out = collapse_explore_runs(page.messages, false);
+        // user row, then a stub for [2,4) — coordinate 1 (the hole) is not
+        // inside any advertised range.
+        assert_eq!(out.len(), 2);
+        let meta = out[1].metadata.as_ref().unwrap();
+        assert_eq!(meta["start"], serde_json::json!(2));
+        assert_eq!(meta["end"], serde_json::json!(4));
     }
 }
 
