@@ -1,10 +1,14 @@
 /**
  * LibraryAvatar — 文档库的「头像位」（侧栏行 / 将来的卡片与对话框共用）。
  *
- * 为什么要有这一层：`LibraryIcon` 只是一个字形，它没有自己的形状语法 —— 摆在
- * 40px 的大图标位里，一行字形读起来是「列表里的一个符号」，而不是「一个可以
- * 走进去的容器」。这里给它一个**圆角正方形**底块，和项目图标（`ProjectAvatar`）
- * 用同一套尺寸与同一套圆角比例：项目与文档库都是「容器」，身份语法一致。
+ * 为什么要有这一层：`LibraryIcon` 的线条字形没有自己的形状语法 —— 摆在 40px
+ * 的大图标位里，一行字形读起来是「列表里的一个符号」，而不是「一个可以走进去
+ * 的容器」。所以给它一个**圆角正方形**底块，和项目图标（`ProjectAvatar`）用同
+ * 一套尺寸与同一套圆角比例：项目与文档库都是「容器」，身份语法一致。
+ *
+ * 例外：缺省的 docs 成品图本身就是圆角方块（自带底色 / 圆角 / 内边距），再套
+ * 底块就成了画框套画框，图会浮在一圈空白装裱中间。它因此铺满整格，见
+ * `libraryIconIsGlyph`。
  *
  * 圆角给的是百分比（22%）而不是固定 `rounded-md`：同一个库图标会以 40px
  * （侧栏行）、18px（选择器/对话框）出现，固定 6px 在小尺寸上看着接近正圆、
@@ -17,7 +21,7 @@
 
 import { cn } from "../../lib/utils";
 import { SIDEBAR_ROW_AVATAR_PX } from "../../lib/ui-styles";
-import { LibraryIcon } from "./LibraryIcon";
+import { LibraryIcon, libraryIconIsGlyph } from "./LibraryIcon";
 
 export interface LibraryAvatarProps {
   /** `DirMeta.icon`（`LIBRARY_ICONS` 的 key）；缺省走 docs 产品图。 */
@@ -35,6 +39,14 @@ export function LibraryAvatar({
   size = SIDEBAR_ROW_AVATAR_PX,
   className,
 }: LibraryAvatarProps) {
+  // 自带形状的成品图（缺省的 docs 产品图）铺满整格：它本身就是一个圆角方块，
+  // 底色、圆角、内边距都在图里，再套一层底块就只剩一圈空白装裱 —— 也就是
+  // 「图标没撑满、边上 margin 太多」的成因。线条字形没有形状语法，仍然需要
+  // 底块托着，所以下面那条路径原样保留。
+  if (!libraryIconIsGlyph(icon)) {
+    return <LibraryIcon icon={icon} size={size} className={cn("rounded-[22%]", className)} />;
+  }
+
   return (
     <span
       className={cn(
@@ -47,7 +59,7 @@ export function LibraryAvatar({
       style={{ width: size, height: size }}
     >
       {/* 0.55 是「字形占底块一半多一点」：再大就贴边，再小就缩成一颗星号。
-          位图缺省图标同尺寸渲染，`object-contain` 保证它自己居中。 */}
+          只有线条字形走这条路 —— 成品图在上面已经铺满整格了。 */}
       <LibraryIcon icon={icon} size={Math.round(size * 0.55)} />
     </span>
   );
