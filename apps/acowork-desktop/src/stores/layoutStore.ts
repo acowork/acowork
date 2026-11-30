@@ -1,5 +1,6 @@
 import { create } from "zustand";
 
+import { onScopeChange, readPref, writePref } from "../lib/prefsScope";
 import type { NavView } from "../lib/types";
 
 /**
@@ -118,6 +119,22 @@ interface LayoutState {
     /** Bump so NavBar re-fetches `/api/apps` after install / uninstall. */
     hostedAppsEpoch: number;
     bumpHostedAppsEpoch: () => void;
+    /**
+     * Hosted app ids the user docked to the left nav. Empty by default — an
+     * install does not dock itself; the app detail page's Dock button does
+     * (`hostedNavApps` reads this list). Persisted per device in localStorage,
+     * the same place `agentStore` keeps its nav-affecting prefs: which apps
+     * live in the rail is a UI preference of this machine, not package state,
+     * so it never travels through the Gateway.
+     *
+     * ponytail: ceiling — the dock list is per browser profile, so it does not
+     * follow the account to another machine, and ids of uninstalled apps
+     * linger (a reinstall silently re-docks). Upgrade path when cross-device
+     * is actually wanted: a `docked` column on the Gateway's app-install
+     * ledger, toggled through `/api/apps/:id/…` next to `enabled`.
+     */
+    dockedAppIds: string[];
+    setAppDocked: (id: string, docked: boolean) => void;
 
     /**
      * Monotonically-increasing counter for "open the settings page on this
@@ -129,6 +146,25 @@ interface LayoutState {
     settingsTabRequestSeq: number;
     settingsTabRequest: SettingsTabId | null;
     requestSettingsTab: (tab: SettingsTabId) => void;
+}
+
+const DOCKED_APPS_KEY = "acowork.dockedAppIds";
+
+/** Read the docked app ids under the current account scope (ADR-076: which
+ *  apps are in *my* rail is a user-level preference, so the next person to
+ *  sign in on this machine gets their own). A missing, hand-edited or
+ *  unparsable value degrades to "nothing docked" — never a boot failure. */
+function loadDockedAppIds(): string[] {
+    const raw = readPref(DOCKED_APPS_KEY);
+    if (!raw) return [];
+    try {
+        const parsed: unknown = JSON.parse(raw);
+        return Array.isArray(parsed)
+            ? parsed.filter((id): id is string => typeof id === "string")
+            : [];
+    } catch {
+        return [];
+    }
 }
 
 export const useLayoutStore = create<LayoutState>((set) => ({
@@ -199,6 +235,17 @@ export const useLayoutStore = create<LayoutState>((set) => ({
     bumpHostedAppsEpoch: () =>
         set((state) => ({ hostedAppsEpoch: state.hostedAppsEpoch + 1 })),
 
+    dockedAppIds: loadDockedAppIds(),
+    setAppDocked: (id, docked) =>
+        set((state) => {
+            if (docked === state.dockedAppIds.includes(id)) return {};
+            const next = docked
+                ? [...state.dockedAppIds, id]
+                : state.dockedAppIds.filter((x) => x !== id);
+            writePref(DOCKED_APPS_KEY, JSON.stringify(next));
+            return { dockedAppIds: next };
+        }),
+
     settingsTabRequestSeq: 0,
     settingsTabRequest: null,
     requestSettingsTab: (tab) =>
@@ -207,3 +254,10 @@ export const useLayoutStore = create<LayoutState>((set) => ({
             settingsTabRequestSeq: state.settingsTabRequestSeq + 1,
         })),
 }));
+
+// The scope is resolved from the token at import, but sign-in happens later and
+// does not reload the page: re-read the rail under the account that just signed
+// in (same contract as settingsStore's user-level prefs).
+onScopeChange(() => {
+    useLayoutStore.setState({ dockedAppIds: loadDockedAppIds() });
+});

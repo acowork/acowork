@@ -2634,6 +2634,28 @@
       "serviceOffline": "文档服务离线",
       "serviceUnknown": "正在检查服务状态…"
     },
+    "info": {
+      "title": "信息",
+      "pickHint": "在左侧选中一个文档库、目录或文件，这里显示它的详细信息。",
+      "notLoaded": "这一项还没加载。请在左侧展开它所在的目录。",
+      "notLoadedShort": "—",
+      "editName": "重命名",
+      "editDescription": "修改描述",
+      "noDescription": "暂无描述",
+      "owner": "所有者",
+      "shared": "共享",
+      "contents": "内容",
+      "contentsValue": "{{docs}} 篇文档，{{dirs}} 个目录",
+      "updatedAt": "更新时间",
+      "size": "大小",
+      "type": "类型",
+      "version": "版本",
+      "path": "路径",
+      "unknown": "未知",
+      "markdown": "Markdown 文档",
+      "readOnly": "只读：只有创建者或管理员可以修改这一项。",
+      "saveFailed": "保存失败。"
+    },
     "permissions": {
       "title": "访问权限",
       "kind_doc": "文档",
@@ -2658,12 +2680,14 @@
       "loadFailed": "权限加载失败"
     },
     "title": "文档库",
+    "emptyLibrary": "空文档库",
+    "emptyDir": "空文件夹",
     "sidebarLabel": "文档库",
     "treeLabel": "文档目录树",
     "expandDir": "展开目录",
     "collapseDir": "折叠目录",
     "upload": {
-      "label": "上传文件到当前目录",
+      "label": "上传文件",
       "uploaded": "已上传 {{count}} 个文件"
     },
     "filePreview": {
@@ -2927,6 +2951,8 @@
     "enable": "启用",
     "disable": "禁用",
     "open": "打开应用",
+    "dock": "添加到侧边栏",
+    "undock": "从侧边栏移除",
     "uninstall": "卸载",
     "uninstallConfirm": "确认卸载此应用？包会进入回收站保留 7 天。",
     "purgeData": "同时删除应用数据",

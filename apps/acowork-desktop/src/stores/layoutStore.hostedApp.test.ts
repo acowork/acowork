@@ -10,7 +10,9 @@ describe("layoutStore hosted app navigation", () => {
             navViewRequestSeq: 0,
             navViewRequest: null,
             hostedAppsEpoch: 0,
+            dockedAppIds: [],
         });
+        localStorage.clear();
     });
 
     it("requestOpenHostedApp switches to app view and records id", () => {
@@ -28,6 +30,20 @@ describe("layoutStore hosted app navigation", () => {
         useLayoutStore.getState().requestNavView("chat");
         expect(useLayoutStore.getState().hostedAppId).toBeNull();
         expect(useLayoutStore.getState().navViewRequest).toBe("chat");
+    });
+
+    it("setAppDocked docks once, undocks, and persists the list", () => {
+        const { setAppDocked } = useLayoutStore.getState();
+        setAppDocked("figcraft", true);
+        setAppDocked("figcraft", true);
+        expect(useLayoutStore.getState().dockedAppIds).toEqual(["figcraft"]);
+        expect(JSON.parse(localStorage.getItem("acowork.dockedAppIds")!)).toEqual([
+            "figcraft",
+        ]);
+
+        setAppDocked("figcraft", false);
+        expect(useLayoutStore.getState().dockedAppIds).toEqual([]);
+        expect(JSON.parse(localStorage.getItem("acowork.dockedAppIds")!)).toEqual([]);
     });
 
     it("bumpHostedAppsEpoch increments", () => {

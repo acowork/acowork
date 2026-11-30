@@ -2623,6 +2623,28 @@
       "serviceOffline": "Doc service offline",
       "serviceUnknown": "Checking service status…"
     },
+    "info": {
+      "title": "Details",
+      "pickHint": "Select a library, folder or file on the left to see its details here.",
+      "notLoaded": "This item is not loaded yet. Expand its parent folder in the tree.",
+      "notLoadedShort": "—",
+      "editName": "Rename",
+      "editDescription": "Edit description",
+      "noDescription": "No description",
+      "owner": "Owner",
+      "shared": "Shared",
+      "contents": "Contents",
+      "contentsValue": "{{docs}} document(s), {{dirs}} folder(s)",
+      "updatedAt": "Updated",
+      "size": "Size",
+      "type": "Type",
+      "version": "Version",
+      "path": "Path",
+      "unknown": "Unknown",
+      "markdown": "Markdown",
+      "readOnly": "Read-only: only the creator or an admin can rename this item.",
+      "saveFailed": "Could not save the change."
+    },
     "permissions": {
       "title": "Access permissions",
       "kind_doc": "Document",
@@ -2647,12 +2669,14 @@
       "loadFailed": "Could not load permissions"
     },
     "title": "Docs",
+    "emptyLibrary": "Empty library",
+    "emptyDir": "Empty folder",
     "sidebarLabel": "Docs",
     "treeLabel": "Document tree",
     "expandDir": "Expand directory",
     "collapseDir": "Collapse directory",
     "upload": {
-      "label": "Upload a file to the current directory",
+      "label": "Upload files",
       "uploaded": "Uploaded {{count}} file(s)"
     },
     "filePreview": {
@@ -2916,6 +2940,8 @@
     "enable": "Enable",
     "disable": "Disable",
     "open": "Open app",
+    "dock": "Add to sidebar",
+    "undock": "Remove from sidebar",
     "uninstall": "Uninstall",
     "uninstallConfirm": "Uninstall this app? The package moves to trash for 7 days.",
     "purgeData": "Also delete app data",

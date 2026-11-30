@@ -35,6 +35,7 @@ vi.mock("../account/AccountMenu", () => ({
 
 import { NavBar } from "./NavBar";
 import { useAuthStore } from "../../stores/authStore";
+import { useLayoutStore } from "../../stores/layoutStore";
 import { useProjectGroupStore } from "../../stores/projectGroupStore";
 import { writeCatalog } from "../../lib/catalogCache";
 import { getGatewayUrl } from "../../lib/config";
@@ -121,6 +122,9 @@ describe("NavBar optimistic first paint", () => {
       registrationOpen: false,
     });
     useProjectGroupStore.setState({ groups: [], dms: [], activeGroupId: null });
+    // A rail slot is a user action now, so dock the cached app explicitly —
+    // these cases are about the seeded artwork, not about who earns a slot.
+    useLayoutStore.setState({ dockedAppIds: [FIGCRAFT.id] });
     // Both network reads stay in flight for the whole first render.
     h.listApps.mockReturnValue(new Promise<AppDto[]>(() => {}));
     h.fetchGalleryIndex.mockReturnValue(new Promise<never>(() => {}));

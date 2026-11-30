@@ -2133,12 +2133,14 @@
       "memberCount": "{{count}} 位成員"
     },
     "title": "文件庫",
+    "emptyLibrary": "空文件庫",
+    "emptyDir": "空資料夾",
     "sidebarLabel": "文件庫",
     "treeLabel": "文件目錄樹",
     "expandDir": "展開目錄",
     "collapseDir": "摺疊目錄",
     "upload": {
-      "label": "上傳檔案到目前目錄",
+      "label": "上傳檔案",
       "uploaded": "已上傳 {{count}} 個檔案"
     },
     "filePreview": {
@@ -2391,6 +2393,8 @@
     "enable": "啟用",
     "disable": "停用",
     "open": "開啟應用",
+    "dock": "新增到側邊欄",
+    "undock": "從側邊欄移除",
     "uninstall": "解除安裝",
     "uninstallConfirm": "確認解除安裝此應用？套件會進入回收筒保留 7 天。",
     "purgeData": "同時刪除應用資料",

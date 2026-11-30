@@ -2142,12 +2142,14 @@
       "memberCount": "メンバー {{count}} 人"
     },
     "title": "ドキュメントライブラリ",
+    "emptyLibrary": "空のライブラリ",
+    "emptyDir": "空のフォルダー",
     "sidebarLabel": "ドキュメント",
     "treeLabel": "ドキュメントツリー",
     "expandDir": "ディレクトリを展開",
     "collapseDir": "ディレクトリを折りたたむ",
     "upload": {
-      "label": "現在のディレクトリにファイルをアップロード",
+      "label": "ファイルをアップロード",
       "uploaded": "{{count}} 件のファイルをアップロードしました"
     },
     "filePreview": {
@@ -2400,6 +2402,8 @@
     "enable": "有効",
     "disable": "無効",
     "open": "アプリを開く",
+    "dock": "サイドバーに追加",
+    "undock": "サイドバーから削除",
     "uninstall": "アンインストール",
     "uninstallConfirm": "このアプリをアンインストールしますか？パッケージはゴミ箱に 7 日間残ります。",
     "purgeData": "アプリデータも削除",

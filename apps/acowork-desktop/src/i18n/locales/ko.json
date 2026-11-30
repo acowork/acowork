@@ -2143,12 +2143,14 @@
       "memberCount": "멤버 {{count}}명"
     },
     "title": "문서 라이브러리",
+    "emptyLibrary": "빈 라이브러리",
+    "emptyDir": "빈 폴더",
     "sidebarLabel": "문서",
     "treeLabel": "문서 트리",
     "expandDir": "디렉터리 펼치기",
     "collapseDir": "디렉터리 접기",
     "upload": {
-      "label": "현재 디렉터리에 파일 업로드",
+      "label": "파일 업로드",
       "uploaded": "파일 {{count}}개를 업로드했습니다"
     },
     "filePreview": {
@@ -2401,6 +2403,8 @@
     "enable": "사용",
     "disable": "사용 안 함",
     "open": "앱 열기",
+    "dock": "사이드바에 추가",
+    "undock": "사이드바에서 제거",
     "uninstall": "제거",
     "uninstallConfirm": "이 앱을 제거할까요? 패키지는 휴지통에 7일간 보관됩니다.",
     "purgeData": "앱 데이터도 삭제",
