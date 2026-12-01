@@ -95,3 +95,7 @@ dev-tmp/
 
 # Local build scratch (packages, probes, web zips).
 build/
+
+# Release packaging output (installers, core bundle, latest.json) — the release
+# workflow regenerates it; a local `package_desktop_*` run leaves the same tree.
+release-assets/
