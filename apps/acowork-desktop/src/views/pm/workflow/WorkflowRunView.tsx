@@ -4,6 +4,7 @@
 
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { Play, RefreshCw, Square } from "lucide-react";
+import { OverlayScrollbar } from "../../../components/common/OverlayScrollbar";
 import { showToast } from "../../../components/common/ToastProvider";
 import { cn } from "../../../lib/utils";
 import { log } from "../../../lib/logger";
@@ -30,10 +31,10 @@ const RUN_STATUS_LABEL: Record<WorkflowRunStatus, string> = {
 
 const TASK_CHIP: Record<TaskStatus, { label: string; className: string }> = {
   pending: { label: "等待", className: "bg-surface-strong text-text-secondary" },
-  in_progress: { label: "进行中", className: "bg-blue-500/20 text-blue-700 dark:text-blue-200" },
-  submitted: { label: "待审", className: "bg-amber-500/20 text-amber-800 dark:text-amber-200" },
-  done: { label: "完成", className: "bg-emerald-500/20 text-emerald-800 dark:text-emerald-200" },
-  rejected: { label: "驳回", className: "bg-rose-500/20 text-rose-700 dark:text-rose-200" },
+  in_progress: { label: "进行中", className: "bg-info-surface text-info" },
+  submitted: { label: "待审", className: "bg-warning-surface text-warning-quiet" },
+  done: { label: "完成", className: "bg-ok-surface text-ok" },
+  rejected: { label: "驳回", className: "bg-danger-surface text-danger-text" },
   cancelled: { label: "取消", className: "bg-surface-strong text-text-tertiary" },
 };
 
@@ -169,7 +170,11 @@ export function WorkflowRunView({ workflow }: { workflow: PmWorkflow }) {
             历史 ▾ {selectedLabel}
           </button>
           {historyOpen && (
-            <div className="absolute left-0 top-full z-20 mt-1 max-h-64 w-72 overflow-auto rounded-lg border border-border-outer bg-modal-surface p-1 shadow-xl">
+            <OverlayScrollbar
+              maxHeight={256}
+              containerClassName="absolute left-0 top-full z-20 mt-1 w-72 overflow-hidden rounded-lg border border-border-outer bg-modal-surface shadow-xl"
+              className="p-1"
+            >
               {runs.length === 0 ? (
                 <div className="px-2 py-3 text-xs text-text-tertiary">还没有运行记录</div>
               ) : (
@@ -198,7 +203,7 @@ export function WorkflowRunView({ workflow }: { workflow: PmWorkflow }) {
                   </button>
                 ))
               )}
-            </div>
+            </OverlayScrollbar>
           )}
         </div>
         <div className="flex-1" />
@@ -225,7 +230,7 @@ export function WorkflowRunView({ workflow }: { workflow: PmWorkflow }) {
           <button
             type="button"
             disabled={busy || workflow.status !== "active"}
-            className="flex h-7 items-center gap-1 rounded-md bg-emerald-600 px-2.5 text-xs font-medium text-white hover:bg-emerald-500 disabled:opacity-50"
+            className="flex h-7 items-center gap-1 rounded-md bg-ok-solid px-2.5 text-xs font-medium text-white hover:bg-ok disabled:opacity-50"
             title={workflow.status !== "active" ? "仅启用状态可开跑" : "手动开一轮"}
             onClick={() => void spawn()}
           >
