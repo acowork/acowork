@@ -267,12 +267,20 @@ export async function probeNodes(
         now,
       );
     }
-    // Pick the lowest node_version as the "fleet version" — accurate
-    // enough for human eyes; the panel doesn't need exact semver compare.
-    const versions = nodes
-      .map((n) => n.node_version)
-      .filter((v): v is string => typeof v === "string");
-    const version = versions.length > 0 ? versions.sort()[0] : "unknown";
+    // A collapsed row can only tell the truth when the whole fleet agrees.
+    // Picking a "lowest" version needs semver ordering (string order ranks
+    // `0.10.0` below `0.9.0`), and the real per-node verdict arrives from
+    // `GET /api/updates` — so anything short of unanimity reads as mixed
+    // rather than as one arbitrarily chosen node's version.
+    const distinct = [
+      ...new Set(
+        nodes
+          .map((n) => n.node_version)
+          .filter((v): v is string => typeof v === "string" && v.length > 0),
+      ),
+    ];
+    const version =
+      distinct.length === 1 ? distinct[0] : distinct.length > 1 ? "mixed" : "unknown";
     return {
       service_type: "node",
       group: "critical",

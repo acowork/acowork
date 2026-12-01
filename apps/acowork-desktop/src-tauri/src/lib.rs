@@ -627,6 +627,10 @@ pub fn run() {
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_fs::init())
         .plugin(tauri_plugin_notification::init())
+        // Self-update (RELEASING.md §4). Rust-only by design: no
+        // `updater:default` capability is granted, so the webview can
+        // never reach the plugin — see commands/update.rs.
+        .plugin(tauri_plugin_updater::Builder::new().build())
         // Last-resort navigation firewall: blocks any webview navigation
         // that is not the app's own root URL or an allow-listed scheme.
         // See `navigation_guard.rs` for the allow-list rationale.
@@ -690,6 +694,9 @@ pub fn run() {
             commands::gateway::inspect_local_node_process,
             commands::gateway::stop_local_node_process,
             commands::gateway::stop_local_gateway,
+            // Self-update: check + install the pending release.
+            commands::update::check_update,
+            commands::update::install_update,
             commands::gateway::get_local_gateway_status,
             // ADR-059: latest Gateway bootstrap snapshot (MQTT cache + HTTP
             // fallback).

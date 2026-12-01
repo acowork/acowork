@@ -20,6 +20,9 @@ tauri-plugin-single-instance = "2"
 tauri-plugin-dialog = "2"
 tauri-plugin-fs = "2"
 tauri-plugin-notification = "=2.4.0"
+# Self-update (RELEASING.md §4). Rust-only: no `updater:default` capability is
+# granted, so the webview cannot reach the plugin — see commands/update.rs.
+tauri-plugin-updater = "2"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 reqwest = { version = "0.12", default-features = false, features = ["json", "rustls-tls", "multipart"] }

@@ -1,0 +1,119 @@
+/**
+ * Update status for the settings panel, from two authorities.
+ *
+ * The Gateway / Node rows come from `GET /api/updates`, where every verdict is
+ * computed by the Gateway. The Desktop's own row comes from the Tauri updater
+ * (`tauri::commands::update`) instead: the shell is not built from this
+ * workspace, so the Gateway cannot judge it, and the updater is the only
+ * component that can also install it — one authority per unit.
+ *
+ * No version comparison happens in this file on purpose. The ordering rule
+ * lives once, in `acowork_core::update`; the panel this feeds used to rank node
+ * versions with `Array.sort`, which reads `0.10.0` as *older* than `0.9.0`.
+ */
+
+/** One component's verdict as the Gateway computed it. */
+export interface UpdateRow {
+  version: string;
+  update_available: boolean;
+}
+
+/** One Node Agent, with what a client needs to pick its download. */
+export interface NodeUpdateRow extends Partial<UpdateRow> {
+  node_id: string;
+  online: boolean;
+  node_name?: string;
+  hostname?: string;
+  os?: string;
+  arch?: string;
+}
+
+export interface UpdatesSnapshot {
+  /** Version the release channel publishes; empty string = unknown. */
+  target: string;
+  channel: string;
+  target_prerelease: boolean;
+  /** This Gateway host (the machine's core runtime). */
+  gateway: UpdateRow;
+  nodes: NodeUpdateRow[];
+  checked_at: string;
+}
+
+/** Update checks are advisory: a slow Gateway must not stall the tab. */
+const TIMEOUT_MS = 3000;
+
+export async function fetchUpdates(gatewayUrl: string): Promise<UpdatesSnapshot> {
+  const resp = await fetch(`${gatewayUrl}/api/updates`, {
+    signal: AbortSignal.timeout(TIMEOUT_MS),
+  });
+  if (!resp.ok) throw new Error(`HTTP ${resp.status}`);
+  const data = (await resp.json()) as Partial<UpdatesSnapshot>;
+  // Shape guard at the trust boundary: an unrelated 200 (`[]` from a stub, a
+  // proxy's error page, an older Gateway without this route) must not reach the
+  // panel as a snapshot. Its rows would read `undefined.update_available`.
+  if (!data || typeof data !== "object" || !data.gateway || !Array.isArray(data.nodes)) {
+    throw new Error("malformed /api/updates payload");
+  }
+  return data as UpdatesSnapshot;
+}
+
+/**
+ * The Desktop's own version, or `null` where there is no Tauri host (browser
+ * dev, vitest). A null result just omits the shell's row — the Gateway and node
+ * rows still render, and nothing claims the Desktop is current when it is not
+ * known.
+ */
+export async function desktopVersion(): Promise<string | null> {
+  try {
+    const { getVersion } = await import("@tauri-apps/api/app");
+    return await getVersion();
+  } catch {
+    return null;
+  }
+}
+
+/** Node ids the Gateway flagged as behind the target. */
+export function outdatedNodeIds(snapshot: UpdatesSnapshot | null): Set<string> {
+  if (!snapshot) return new Set();
+  return new Set(
+    snapshot.nodes.filter((n) => n.update_available).map((n) => n.node_id),
+  );
+}
+
+/** A pending Desktop update, as the Tauri updater reported it. */
+export interface DesktopUpdate {
+  current_version: string;
+  version: string;
+  notes?: string | null;
+}
+
+/**
+ * Ask the Rust side whether a newer installer is published.
+ *
+ * The updater fetches `latest.json`, verifies its signature with the key baked
+ * into `tauri.conf.json`, and compares versions — so both the answer and the
+ * ordering come from the component that will also run the install. `null`
+ * covers "up to date" and "no Tauri host"; a failed check is advisory and is
+ * swallowed like the Gateway's, because a release channel that cannot be
+ * reached must not look like a broken app.
+ */
+export async function checkDesktopUpdate(): Promise<DesktopUpdate | null> {
+  try {
+    const { invoke } = await import("@tauri-apps/api/core");
+    // `?? null`: the command answers `Option<UpdateInfo>`, and test hosts
+    // stub the bridge with a bare `undefined`.
+    return (await invoke<DesktopUpdate | null>("check_update")) ?? null;
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * Download, verify, install and relaunch. Resolves only if the install did not
+ * happen (the success path restarts the app); the caller keeps its spinner
+ * until that restart takes the window away.
+ */
+export async function installDesktopUpdate(): Promise<void> {
+  const { invoke } = await import("@tauri-apps/api/core");
+  await invoke("install_update");
+}

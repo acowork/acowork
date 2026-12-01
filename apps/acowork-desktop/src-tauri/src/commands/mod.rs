@@ -18,4 +18,5 @@ pub mod publish;
 pub mod reveal;
 pub mod save_attachment;
 pub mod settings;
+pub mod update;
 pub mod vault;

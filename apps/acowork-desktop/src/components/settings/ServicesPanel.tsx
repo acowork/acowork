@@ -278,7 +278,7 @@ function ServiceRow({
       </span>
       {/* Version */}
       <span className="font-mono text-11 text-text-tertiary ">
-        v{version}
+        {versionLabel(version)}
       </span>
       {/* Latency */}
       <span className="font-mono text-11 tabular-nums text-text-tertiary ">
@@ -308,6 +308,12 @@ function ServiceRow({
       </button>
     </li>
   );
+}
+
+/** A version gets the `v` prefix; a sentinel ("mixed", "broker", "unknown")
+ *  does not — the row would otherwise read `vmixed`. */
+export function versionLabel(version: string): string {
+  return /^[0-9]/.test(version) ? `v${version}` : version;
 }
 
 /** Sentinel used only for the dot color when no row exists yet. */

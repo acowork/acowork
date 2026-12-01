@@ -6,6 +6,15 @@ import { useServicesStore } from "../../stores/servicesStore";
 import { useTranslation } from "../../i18n/useTranslation";
 import type { AgentListResponse, GatewayConfig, NodeInfo, ControlRadius } from "../../lib/types";
 import { fetchNodes } from "../../lib/gateway-api";
+import {
+  checkDesktopUpdate,
+  desktopVersion,
+  fetchUpdates,
+  installDesktopUpdate,
+  outdatedNodeIds,
+  type DesktopUpdate,
+  type UpdatesSnapshot,
+} from "../../lib/updatesApi";
 import { cn } from "../../lib/utils";
 import { ConfirmDialog } from "../common/ConfirmDialog";
 import { ExpandableRow, ListBox, ListRow } from "../common/list";
@@ -108,6 +117,15 @@ export function GatewayTab() {
   const [agentsLoading, setAgentsLoading] = useState(false);
   const [nodes, setNodes] = useState<NodeInfo[]>([]);
   const [nodesLoading, setNodesLoading] = useState(false);
+  // Update status (`GET /api/updates`). Advisory only: a failure renders
+  // nothing rather than an error — a tab that cannot reach GitHub's release
+  // channel is not a broken Gateway.
+  const [updates, setUpdates] = useState<UpdatesSnapshot | null>(null);
+  // The shell's own row: its version is display-only, its verdict and install
+  // come from the Tauri updater (see `lib/updatesApi.ts`).
+  const [shellVersion, setShellVersion] = useState<string | null>(null);
+  const [shellUpdate, setShellUpdate] = useState<DesktopUpdate | null>(null);
+  const [installingUpdate, setInstallingUpdate] = useState(false);
   // The dedicated relay entry is the ONLY explicit topology switch. It is
   // kept separate from the server-address list because relay URLs are TLS
   // device domains, not alternative Gateway hosts.
@@ -262,6 +280,16 @@ export function GatewayTab() {
           setNodesLoading(false);
         }
       })(),
+      (async () => {
+        try {
+          setUpdates(await fetchUpdates(getGatewayUrl()));
+        } catch {
+          // Update checks are advisory — see the `updates` state comment.
+          setUpdates(null);
+        }
+        setShellVersion(await desktopVersion());
+        setShellUpdate(await checkDesktopUpdate());
+      })(),
     ]);
   }, [fetchAgents]);
 
@@ -270,6 +298,17 @@ export function GatewayTab() {
       void fetchAll();
     }
   }, [status, fetchAll]);
+
+  // The success path never returns: `install_update` restarts the app, so the
+  // spinner is left spinning on purpose. Only a failure resets it.
+  const handleInstallUpdate = useCallback(async () => {
+    setInstallingUpdate(true);
+    try {
+      await installDesktopUpdate();
+    } finally {
+      setInstallingUpdate(false);
+    }
+  }, []);
 
   const toggleNode = useCallback((nodeId: string) => {
     setOpenNodeIds((prev) => ({ ...prev, [nodeId]: !prev[nodeId] }));
@@ -501,6 +540,32 @@ export function GatewayTab() {
               <div className="flex items-center gap-2 text-xs">
                 <span className="text-text-tertiary">{t("settings.version")}</span>
                 <span>{health.version}</span>
+                {/* The verdict is the Gateway's (`GET /api/updates`): this tab
+                    only renders it. No update target configured → nothing. */}
+                {updates?.gateway.update_available && (
+                  <UpdateBadge version={updates.target} />
+                )}
+              </div>
+            )}
+            {shellVersion && (
+              <div className="flex items-center gap-2 text-xs">
+                <span className="text-text-tertiary">{t("settings.desktopVersion")}</span>
+                <span>{shellVersion}</span>
+                {shellUpdate && (
+                  <>
+                    <UpdateBadge version={shellUpdate.version} />
+                    {/* One click replaces the shell AND the local Gateway +
+                        services it ships with, running or not. It stops the
+                        local process tree first — see commands/update.rs. */}
+                    <button
+                      onClick={handleInstallUpdate}
+                      disabled={installingUpdate}
+                      className="rounded btn-solid px-2 py-0.5 text-10 font-medium disabled:opacity-50"
+                    >
+                      {installingUpdate ? t("settings.updating") : t("settings.updateNow")}
+                    </button>
+                  </>
+                )}
               </div>
             )}
             <button
@@ -552,6 +617,8 @@ export function GatewayTab() {
               agents={agents}
               openNodeIds={openNodeIds}
               onToggleNode={toggleNode}
+              outdatedNodeIds={outdatedNodeIds(updates)}
+              updateTarget={updates?.target ?? ""}
             />
           )}
         </ExpandableRow>
@@ -875,11 +942,17 @@ function NodesTree({
   agents,
   openNodeIds,
   onToggleNode,
+  outdatedNodeIds,
+  updateTarget,
 }: {
   nodes: NodeInfo[];
   agents: AgentListResponse[];
   openNodeIds: Record<string, boolean>;
   onToggleNode: (nodeId: string) => void;
+  /** Node ids the Gateway flagged as behind the release channel. */
+  outdatedNodeIds: Set<string>;
+  /** Version to name in the badge; empty = unknown. */
+  updateTarget: string;
 }) {
   const { t } = useTranslation();
   // Bucket agents by node_id; agents without a matching node fall into the
@@ -922,7 +995,11 @@ function NodesTree({
                 </span>
               </span>
             }
-            description={buildNodeDescription(node, t)}
+            description={buildNodeDescription(
+              node,
+              t,
+              !!id && outdatedNodeIds.has(id) ? updateTarget : "",
+            )}
             trailing={
               <span className="text-xs text-text-tertiary">
                 {nodeAgents.length}
@@ -947,8 +1024,24 @@ function NodesTree({
   );
 }
 
-/** Build the small description line for a node row: hostname · os/arch. */
-function buildNodeDescription(node: NodeInfo | undefined, t: (key: string) => string) {
+/** "Update available" tag. Every verdict it renders came from the Gateway's
+ *  `GET /api/updates`; this component decides nothing but the styling. */
+function UpdateBadge({ version }: { version: string }) {
+  const { t } = useTranslation();
+  return (
+    <span className="rounded bg-warning-surface-hover px-1.5 py-0.5 text-10 text-warning-quiet">
+      {t("settings.updateAvailable", { version })}
+    </span>
+  );
+}
+
+/** Build the small description line for a node row: hostname · os/arch · version.
+ *  `updateTarget` is non-empty only when that node is behind it. */
+function buildNodeDescription(
+  node: NodeInfo | undefined,
+  t: (key: string, opts?: Record<string, unknown>) => string,
+  updateTarget = "",
+) {
   if (!node) return t("settings.nodesUnassignedDesc");
   const parts: string[] = [];
   if (node.hostname) parts.push(node.hostname);
@@ -956,6 +1049,7 @@ function buildNodeDescription(node: NodeInfo | undefined, t: (key: string) => st
   else if (node.os) parts.push(node.os);
   else if (node.arch) parts.push(node.arch);
   if (node.node_version) parts.push(`v${node.node_version}`);
+  if (updateTarget) parts.push(t("settings.updateAvailable", { version: updateTarget }));
   return parts.join(" · ") || "—";
 }
 

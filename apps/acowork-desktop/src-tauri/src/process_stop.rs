@@ -82,7 +82,7 @@ const SIDECAR_IMAGES: &[&str] = &[
 pub(crate) fn stop_gateway_process(pid: u32) {
     stop_gateway_pid(pid);
     #[cfg(target_os = "windows")]
-    reap_detached_sidecars();
+    reap_sidecars();
 }
 
 /// Stop an owned Gateway process tree WITHOUT the sidecar name sweep.
@@ -109,8 +109,11 @@ pub(crate) fn stop_gateway_pid(pid: u32) {
 
 /// Best-effort `taskkill /IM` sweep of the sidecar family that the Windows tree
 /// kill cannot reach (detached process groups / re-parented daemons).
+///
+/// `pub(crate)` so the updater can run the same sweep before handing the
+/// install directory to the installer (`commands/update.rs`).
 #[cfg(target_os = "windows")]
-fn reap_detached_sidecars() {
+pub(crate) fn reap_sidecars() {
     for image in SIDECAR_IMAGES {
         let target = format!("{image}.exe");
         let output = Command::new("taskkill")
