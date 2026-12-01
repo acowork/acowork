@@ -1950,10 +1950,12 @@ input[type="radio"]:checked {
      segmented-choice frame around its pill options).
 
    Excluded — rectangular bar or own geometry:
-   - `textarea`: multi-line by contract — a half-height radius on a
-     tall box is a stadium shape. The chat composer's capsule is drawn
-     by its container div, not by its textarea, so this exclusion does
-     not touch it;
+   - `textarea` — multi-line by contract: a half-height radius on a tall
+     box is a stadium shape. Listed in `:not()`, not merely absent from
+     `:is()`, because the shared field surface (`FIELD_SURFACE_CLASS`,
+     worn by StyledTextarea) carries the `.control-surface` marker and
+     would otherwise pull textareas back in. The chat composer's capsule
+     is drawn by its container div, not its textarea, so it is untouched;
    - native controls whose geometry is not a surface (checkbox, radio,
      range, file, color) and Monaco's internals;
    - LIST ROWS: selection / hover bars of list items, menu options, tree
@@ -1967,6 +1969,7 @@ input[type="radio"]:checked {
      matched at all. */
 :root.radius-pill
   :is(input, select, button, [role="combobox"], [role="spinbutton"], .control-surface):not(
+    textarea,
     [type="checkbox"],
     [type="radio"],
     [type="range"],

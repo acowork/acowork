@@ -86,6 +86,7 @@ describe("control radius pill mode", () => {
     const sel = rule()[1];
     const notBlock = sel.slice(sel.indexOf(":not("));
     for (const ex of [
+      "textarea",
       ".list-row",
       '[role="option"]',
       '[role="menuitem"]',
