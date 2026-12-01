@@ -175,6 +175,44 @@ export function parseDocToolResult(msg: ChatMessage): DeliverableDoc | null {
 }
 
 /**
+ * Read the removal fact a row's **metadata** carries (`metadata.doc_removed`),
+ * or null. The complement of [`docFromMetadata`]: one document this call put in
+ * the trash, by id.
+ *
+ * It is a fact about the turn's artifacts rather than an artifact, and it exists
+ * because a document written and removed **inside one turn** (a permission probe,
+ * a scratch page) keeps its `doc_write` fact — the file survivorship sweep only
+ * stats workspace files, so nothing else would ever retire the card.
+ */
+export function docRemovalFromMetadata(
+  metadata: Record<string, unknown> | undefined | null,
+): string | null {
+  const fact = metadata?.doc_removed;
+  if (!fact || typeof fact !== "object") return null;
+  const docId = (fact as Record<string, unknown>).doc_id;
+  return typeof docId === "string" && docId ? docId : null;
+}
+
+/**
+ * The document this row removed, or null.
+ *
+ * Metadata first (it survives the live 5-line content truncation), then the
+ * persisted MCP envelope for older sessions — `doc_remove` answers
+ * `{removed:true, doc_id, path}`, and a refusal (`removed:false`, an ACL denial)
+ * removed nothing.
+ */
+export function parseDocRemovalToolResult(msg: ChatMessage): string | null {
+  if (msg.type !== "tool_result") return null;
+  if (msg.toolStatus === "error") return null;
+  const stamped = docRemovalFromMetadata(msg.toolData);
+  if (stamped) return stamped;
+  if (!msg.toolName?.startsWith("mcp_") || !msg.toolName.endsWith("__doc_remove")) return null;
+  const inner = unwrapMcpResult(msg.content);
+  if (!inner || inner.removed !== true) return null;
+  return typeof inner.doc_id === "string" && inner.doc_id ? inner.doc_id : null;
+}
+
+/**
  * Dedupe a turn's documents by `doc_id`, keeping the LAST occurrence (a
  * `doc_move` after a `doc_write` supersedes the temporary name).
  *

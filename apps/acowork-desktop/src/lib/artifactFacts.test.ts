@@ -96,7 +96,27 @@ describe("turnArtifactFacts", () => {
       files: [],
       docs: [],
       revoked: [],
+      removedDocs: [],
     });
+  });
+
+  it("carries a doc removal as its own fact, from metadata and from the legacy envelope", () => {
+    const removed = raw({ doc_removed: { doc_id: "doc-abc" } });
+    expect(rowArtifactFacts(removed)?.removedDocs).toEqual(["doc-abc"]);
+    // Pre-stamp sessions: the removal is only in the result envelope.
+    const inner = JSON.stringify({ removed: true, doc_id: "doc-abc", path: "研发/_probe.md" });
+    const legacy = raw(undefined, {
+      content: JSON.stringify({ content: [{ type: "text", text: inner }] }),
+      toolName: "mcp_any__doc_remove",
+      toolStatus: "success",
+    });
+    expect(rowArtifactFacts(legacy)?.removedDocs).toEqual(["doc-abc"]);
+    // A removal is not a deliverable.
+    expect(rowArtifactFacts(legacy)?.docs).toHaveLength(0);
+    // A stub forwards the same fact.
+    expect(rowArtifactFacts(stub([{ doc_removed: { doc_id: "doc-abc" } }]))?.removedDocs).toEqual([
+      "doc-abc",
+    ]);
   });
 
   it("reads an artifact_revocations system row", () => {

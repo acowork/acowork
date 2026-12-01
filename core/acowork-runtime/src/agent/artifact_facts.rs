@@ -54,6 +54,11 @@ pub const FACT_KEYS: &[&str] = &[
     // One online document: `{doc_id, path, name, version}`
     // (`super::doc_deliverables`).
     "doc",
+    // A document this turn removed: `{doc_id}` (`super::doc_deliverables`).
+    // A fact about the turn's artifacts, not an artifact — the client subtracts
+    // it from the turn's docs, which is how a write-then-remove inside one turn
+    // stops showing a card for a document in the trash.
+    super::doc_deliverables::DOC_REMOVED_KEY,
 ];
 
 /// The pairing keys every tool row carries. They belong to the detail read

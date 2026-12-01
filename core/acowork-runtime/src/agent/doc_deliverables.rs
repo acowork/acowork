@@ -75,6 +75,73 @@ fn unwrap_mcp_result(content: &str) -> Option<Value> {
     Some(parsed)
 }
 
+/// The `metadata` key carrying a removal fact. One spelling for the stamp site,
+/// the projection registry and the backfill below.
+pub const DOC_REMOVED_KEY: &str = "doc_removed";
+
+/// Is this tool name a doc-service removal, regardless of server name?
+fn is_doc_remove(tool_name: &str) -> bool {
+    tool_name.starts_with("mcp_") && tool_name.ends_with("__doc_remove")
+}
+
+/// Extract the removal fact from a successful `doc_remove` result, or `None`.
+///
+/// The counterpart of [`doc_fact`], and what closes the turn-deliverables hole a
+/// doc write cannot close by itself: a document written and then removed **inside
+/// one turn** (a permission probe, a scratch page that got renamed away) leaves
+/// its `doc_write` fact behind, and the file survivorship sweep
+/// ([`super::turn_deliverables::missing_produced`]) only stats *workspace files* —
+/// so without this fact the card stayed in the banner forever, pointing at a
+/// document that is now in the doc service's trash.
+///
+/// Stamped on the `doc_remove` row as `metadata.doc_removed` and resolved by the
+/// frontend against the turn's documents by `doc_id`; the removal is a fact about
+/// this turn's artifacts, not a second way to list them. `removed: false` (a
+/// refused removal, e.g. an ACL denial) yields `None` — nothing went away.
+pub fn doc_removal(tool_name: &str, content: &str) -> Option<Value> {
+    if !is_doc_remove(tool_name) {
+        return None;
+    }
+    let inner = unwrap_mcp_result(content)?;
+    if inner.get("removed").and_then(|v| v.as_bool()) != Some(true) {
+        return None;
+    }
+    let doc_id = inner.get("doc_id").and_then(|v| v.as_str())?;
+    if doc_id.is_empty() {
+        return None;
+    }
+    Some(json!({ "doc_id": doc_id }))
+}
+
+/// Fill `metadata[DOC_REMOVED_KEY]` in from the result **content** when the row
+/// predates the stamp.
+///
+/// A session recorded before the Runtime stamped removals carries the fact only
+/// in the `doc_remove` result content — and the transcript projection replaces
+/// that row with an `explore_stub`, whose `facts` forward registered `metadata`
+/// keys only. Without this backfill, *every* historical turn keeps showing a
+/// card for a document that is already in the doc service's trash (the exact
+/// field report that followed the forward fix).
+///
+/// Read-time only and never persisted, exactly like the forwarding itself: the
+/// stored row stays the single author of its metadata, and an old session gains
+/// the corrected banner the moment it is read. Returns whether it filled
+/// anything, so the caller can skip the copy in the common case.
+pub fn backfill_removal(metadata: &mut Value, content: &str) -> bool {
+    let Some(obj) = metadata.as_object_mut() else {
+        return false;
+    };
+    if obj.contains_key(DOC_REMOVED_KEY) {
+        return false;
+    }
+    let tool_name = obj.get("tool_name").and_then(|v| v.as_str()).unwrap_or("");
+    let Some(removed) = doc_removal(tool_name, content) else {
+        return false;
+    };
+    obj.insert(DOC_REMOVED_KEY.to_string(), removed);
+    true
+}
+
 /// Extract the doc deliverable fact from a doc-service tool result, or `None`.
 ///
 /// Returns `{doc_id, path, name, version}` for an *applied* `doc_write` or a
@@ -204,5 +271,40 @@ mod tests {
         let fact = doc_fact("mcp_doc__doc_write", &content).unwrap();
         assert_eq!(fact["name"], "a/b.md");
         assert_eq!(fact["version"], 0);
+    }
+
+    #[test]
+    fn backfill_fills_an_unstamped_row_and_leaves_a_stamped_one_alone() {
+        let content =
+            envelope(r#"{"removed":true,"doc_id":"doc-ba5a","path":"研发/_probe.md"}"#);
+        // An old row: tool name + content, no stamp.
+        let mut old = json!({"tool_name": "mcp_doc__doc_remove", "tool_call_id": "c1"});
+        assert!(backfill_removal(&mut old, &content));
+        assert_eq!(old[DOC_REMOVED_KEY]["doc_id"], "doc-ba5a");
+        // Idempotent: a stamped row is not rewritten from content.
+        let mut stamped = json!({"tool_name": "mcp_doc__doc_remove", DOC_REMOVED_KEY: {"doc_id": "doc-x"}});
+        assert!(!backfill_removal(&mut stamped, &content));
+        assert_eq!(stamped[DOC_REMOVED_KEY]["doc_id"], "doc-x");
+        // Any other row is untouched (a refusal, another tool, no metadata).
+        let mut other = json!({"tool_name": "mcp_doc__doc_write"});
+        assert!(!backfill_removal(&mut other, &content));
+        assert!(other.get(DOC_REMOVED_KEY).is_none());
+        let mut none = json!(null);
+        assert!(!backfill_removal(&mut none, &content));
+    }
+
+    #[test]
+    fn removal_yields_id_only_for_a_successful_remove() {
+        let content = envelope(r#"{"removed":true,"doc_id":"doc-ba5a","path":"研发/_probe.md"}"#);
+        let removed = doc_removal("mcp_doc__doc_remove", &content).unwrap();
+        assert_eq!(removed["doc_id"], "doc-ba5a");
+        // A refusal (ACL denied) means nothing went away.
+        let refused = envelope(r#"{"removed":false,"doc_id":"doc-ba5a"}"#);
+        assert!(doc_removal("mcp_doc__doc_remove", &refused).is_none());
+        // Only the removal tool carries a removal fact.
+        assert!(doc_removal("mcp_doc__doc_write", &content).is_none());
+        // A removal is not a deliverable.
+        let write_shape = envelope(r#"{"status":"applied","doc_id":"doc-x","path":"p.md"}"#);
+        assert!(doc_fact("mcp_doc__doc_remove", &write_shape).is_none());
     }
 }

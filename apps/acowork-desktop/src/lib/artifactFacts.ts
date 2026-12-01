@@ -44,7 +44,13 @@ import {
   type DeliverableFile,
   type RevokedCoordinate,
 } from "./deliverableFiles";
-import { docFromMetadata, parseDocToolResult, type DeliverableDoc } from "./deliverableDocs";
+import {
+  docFromMetadata,
+  docRemovalFromMetadata,
+  parseDocRemovalToolResult,
+  parseDocToolResult,
+  type DeliverableDoc,
+} from "./deliverableDocs";
 
 /** What one row contributes to its turn's deliverables. */
 export interface ArtifactFacts {
@@ -52,6 +58,10 @@ export interface ArtifactFacts {
   docs: DeliverableDoc[];
   /** Coordinates revoked at turn end (gone from disk). */
   revoked: RevokedCoordinate[];
+  /** Doc ids this row put in the trash (`doc_remove`) — subtracted from the
+   *  turn's docs, which is what retires the card of a document written and then
+   *  removed inside one turn. */
+  removedDocs: string[];
 }
 
 /** The artifact facts one row carries, or `null` when it carries none.
@@ -62,23 +72,32 @@ export interface ArtifactFacts {
 export function rowArtifactFacts(msg: ChatMessage): ArtifactFacts | null {
   if (msg.type === "tool_result") {
     const doc = parseDocToolResult(msg);
-    return bundle(parseProducedFiles(msg.toolData), doc ? [doc] : [], []);
+    const removed = parseDocRemovalToolResult(msg);
+    return bundle(
+      parseProducedFiles(msg.toolData),
+      doc ? [doc] : [],
+      [],
+      removed ? [removed] : [],
+    );
   }
   if (msg.type === "explore_stub") {
     const facts = msg.exploreStub?.facts;
     if (!facts || facts.length === 0) return null;
     const files: DeliverableFile[] = [];
     const docs: DeliverableDoc[] = [];
+    const removedDocs: string[] = [];
     for (const fact of facts) {
       files.push(...parseProducedFiles(fact));
       const doc = docFromMetadata(fact);
       if (doc) docs.push(doc);
+      const removed = docRemovalFromMetadata(fact);
+      if (removed) removedDocs.push(removed);
     }
-    return bundle(files, docs, []);
+    return bundle(files, docs, [], removedDocs);
   }
   if (isRevocationsRow(msg)) {
     const revoked = parseRevokedCoordinates(msg.metadata);
-    return bundle([], [], revoked);
+    return bundle([], [], revoked, []);
   }
   return null;
 }
@@ -88,9 +107,17 @@ function bundle(
   files: DeliverableFile[],
   docs: DeliverableDoc[],
   revoked: RevokedCoordinate[],
+  removedDocs: string[],
 ): ArtifactFacts | null {
-  if (files.length === 0 && docs.length === 0 && revoked.length === 0) return null;
-  return { files, docs, revoked };
+  if (
+    files.length === 0 &&
+    docs.length === 0 &&
+    revoked.length === 0 &&
+    removedDocs.length === 0
+  ) {
+    return null;
+  }
+  return { files, docs, revoked, removedDocs };
 }
 
 /**
@@ -101,13 +128,14 @@ function bundle(
  * this does not dedupe or reorder anything itself.
  */
 export function turnArtifactFacts(rows: readonly ChatMessage[]): ArtifactFacts {
-  const out: ArtifactFacts = { files: [], docs: [], revoked: [] };
+  const out: ArtifactFacts = { files: [], docs: [], revoked: [], removedDocs: [] };
   for (const row of rows) {
     const facts = rowArtifactFacts(row);
     if (!facts) continue;
     out.files.push(...facts.files);
     out.docs.push(...facts.docs);
     out.revoked.push(...facts.revoked);
+    out.removedDocs.push(...facts.removedDocs);
   }
   return out;
 }

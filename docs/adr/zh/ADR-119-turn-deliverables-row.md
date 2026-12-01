@@ -1,6 +1,6 @@
 # ADR-119 轮次交付物行：工具产出的文件与图片按轮次汇总为一条转录行
 
-- **状态**：Accepted（运行时 + 桌面端已实现，Windows 已验证；2026-11 修订决策 4 与决策 7，见各节；**2026-11 机制重构：回合末系统行退役，产出事实改盖 tool_result，展示策略归前端**；**2026-11 补：存活校验 + 临时名噪声 + UI 404 隐藏**——见下方修订节）
+- **状态**：Accepted（运行时 + 桌面端已实现，Windows 已验证；2026-11 修订决策 4 与决策 7，见各节；**2026-11 机制重构：回合末系统行退役，产出事实改盖 tool_result，展示策略归前端**；**2026-11 补：存活校验 + 临时名噪声 + UI 404 隐藏**；**2026-12 补：doc 交付物撤回收据 `doc_removed`**——见下方修订节）
 - **日期**：2026-11-05
 - **决策人**：大鱼
 - **相关**：ADR-046（附件作为用户轮次的组成部分）、ADR-107（消息引用 part）、ADR-118（桌面子 webview 内嵌浏览器）、ADR-024（会话合并元数据进索引）
@@ -31,6 +31,8 @@
 - **回合末存活校验 + `revoked` 负向事实。** Runtime 在本轮累加已盖章的 `(workspace_id, rel_path)`；`close_turn_round` / `end_round` 之前对每个坐标做 `fs::metadata`，缺失则写入一条轻量 `system` 行：`metadata.type = "artifact_revocations"`，`revoked: [{workspace_id, rel_path}]`（经 JSONL + `record_complete` 下发）。这不是第二套交付物列表，只是负向生命周期事实；展示策略仍在前端。
 - **前端扣减。** [artifactFacts.ts](../../../apps/acowork-desktop/src/lib/artifactFacts.ts) 收集本轮 `revoked`；[deriveDeliverables.ts](../../../apps/acowork-desktop/src/lib/deriveDeliverables.ts) 在 created / 去重 / 上限之前剔除；推导时消费掉 revocation 行本身（不渲染为空气泡）。回合进行中尚无该行时行为与修订前一致。
 - **UI 兜底。** [ChatDeliverablesRow.tsx](../../../apps/acowork-desktop/src/components/chat/ChatDeliverablesRow.tsx) 对确认不存在的文件（blob 404）直接隐藏条目，不再退化成可点 chip；全部隐藏且无 docs 时整行不画。覆盖「回合结束后又被删」的历史会话，无需回写 transcript。
+
+**doc 交付物的撤回收据（2026-12 补）。** 上面这条存活校验只看工作区文件（`fs::metadata`），doc 服务文档不在其中：同一回合内 `doc_write` 后又 `doc_remove` 的文档（权限探测页、被改名掉的草稿）会把卡片永远留在 banner 里，点开指向 doc 服务回收站里的文档。补齐方式与文件侧同构、不引入回合末探测：`doc_remove` 成功（`removed:true`）的结果由 [doc_deliverables.rs](../../../core/acowork-runtime/src/agent/doc_deliverables.rs) 的 `doc_removal` 解析成 `{doc_id}`，盖到该 `tool_result` 的 `metadata.doc_removed` 上（并登记进 `FACT_KEYS`，因此投影折叠同样转发它）；前端 [deliverableDocs.ts](../../../apps/acowork-desktop/src/lib/deliverableDocs.ts) 读该事实（老会话回退解析结果信封），[deriveDeliverables.ts](../../../apps/acowork-desktop/src/lib/deriveDeliverables.ts) 按 `doc_id` 从本回合的 doc 里扣除。它不是第二种交付物列表，只是一条负向事实。**历史会话回填。** 盖章之前录制的回合只有结果信封里有这条事实，而 `groups=stub` 投影只转发已登记的 metadata 键——不补的话每个旧回合都会永远显示一张指向回收站的卡片。因此 `conversation.rs` 折叠时对该 run 的 `tool_result` 行调用 `doc_deliverables::backfill_removal`（用行的 `tool_name` + `content` 补出 `metadata.doc_removed`），只读时推导、不落盘，与事实转发同一条规则：旧会话一被读就得到正确的 banner。已知上限：同一回合内 `doc_remove` 后又被 `doc_restore` 的文档仍会被隐藏（`doc_restore` 不产生产出事实）；回合结束后才被删的文档不在其中，与文件侧同界。
 
 不解析 `shell` / `rm` 参数发撤销（脆弱且会认工具名，违反可证伪判据）。`shell`/`cp` 直接产出仍为已知洞，本次不扩。
 

@@ -145,7 +145,21 @@ function resolveTurnBanner(turn: readonly ChatMessage[]): TurnBanner {
   // persisted row (pre-ADR-119-revision sessions) carries files only; docs are
   // still derived and attached to it.
   const facts = turnArtifactFacts(turn);
-  const docs = dedupeDocs(facts.docs);
+  // A document this turn put in the trash is not a deliverable, even though its
+  // `doc_write` fact is still on the log (a permission probe or a scratch page
+  // removed before the turn closed). Subtraction by `doc_id`, not by path: a
+  // `doc_move` renames, it does not recreate.
+  //
+  // ponytail: two ceilings. (a) A document removed and then restored in the SAME
+  // turn keeps its id and stays hidden here — fix if `doc_restore` ever becomes a
+  // turn-end operation (stamp it as a `doc` fact; the producers already read
+  // those). (b) A document deleted AFTER its turn (a later turn, or a human in the
+  // doc panel) is out of scope: this row is a wall-clock record, and doc cards
+  // have no render-time existence probe (files get one via blob 404). Upgrade
+  // path if that becomes noisy: probe `doc_stat` per card on mount, or hide on a
+  // failed `openDocEntry`.
+  const removedDocs = new Set(facts.removedDocs);
+  const docs = dedupeDocs(facts.docs).filter((d) => !removedDocs.has(d.docId));
   const legacyIdx = turn.findIndex((m) => isDeliverablesRow(m));
   const last = turn[turn.length - 1];
   const revokedSig = JSON.stringify(facts.revoked);

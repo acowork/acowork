@@ -5049,9 +5049,26 @@ pub fn collapse_explore_runs(
         // on every read (never persisted) keeps the stored `tool_result`
         // metadata the single author of the fact. An empty run adds no key, so
         // a plain run costs exactly what it cost before.
-        let facts = crate::agent::artifact_facts::fold_run(
-            run.iter().map(|(_, e)| e.metadata.as_ref()),
-        );
+        // Backfill the doc-removal fact for a run recorded before the Runtime
+        // stamped it: on THIS read path the removal is still in the result
+        // content, and an old session's banner must lose the card of a document
+        // that is gone exactly as a live turn does (a session recorded before the
+        // stamp otherwise shows a card pointing into the doc service's trash
+        // forever). Read-time only and never persisted, the same rule as the
+        // forwarding below — the stored row stays the author of its metadata —
+        // and the tool knowledge stays in the doc adapter, not in the registry.
+        let mut metadatas: Vec<Option<serde_json::Value>> = Vec::with_capacity(run.len());
+        for (_, e) in run.iter() {
+            let mut metadata = e.metadata.clone();
+            if e.role == "tool_result"
+                && let Some(meta) = metadata.as_mut()
+            {
+                crate::agent::doc_deliverables::backfill_removal(meta, &e.content);
+            }
+            metadatas.push(metadata);
+        }
+        let facts =
+            crate::agent::artifact_facts::fold_run(metadatas.iter().map(|m| m.as_ref()));
         if !facts.is_empty() {
             meta["facts"] = serde_json::json!(facts);
         }

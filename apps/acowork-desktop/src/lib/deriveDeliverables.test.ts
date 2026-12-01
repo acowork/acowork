@@ -34,6 +34,18 @@ function docResult(docId: string, path: string, version = 1): ChatMessage {
     toolStatus: "success",
   };
 }
+/** A `doc_remove` result that removed `docId`, as the Runtime stamps it. */
+function docRemoval(docId: string): ChatMessage {
+  return {
+    id: `t-${seq++}`,
+    type: "tool_result",
+    content: "removed",
+    timestamp: seq * 10,
+    toolName: "mcp_doc__doc_remove",
+    toolStatus: "success",
+    toolData: { doc_removed: { doc_id: docId } },
+  };
+}
 /** A persisted deliverables row as it reaches the derivation: `metadata` is the
  *  row's identity and `deliverables` the typed payload ingest filled in. */
 function persistedRow(files: unknown[]): ChatMessage {
@@ -80,6 +92,32 @@ describe("withDerivedDeliverables", () => {
     const row = out[out.length - 1];
     expect(row.deliverables?.files).toHaveLength(0);
     expect(row.deliverables?.docs).toHaveLength(1);
+  });
+
+  it("drops a doc the same turn removed (write-then-remove)", () => {
+    // The card the user reported: `_probe-perm.md`, written to probe permissions
+    // and removed 50s later. Its `doc_write` fact stays on the log, so only the
+    // `doc_removed` fact can retire the card.
+    const out = withDerivedDeliverables([
+      user(),
+      docResult("doc-1", "研发/_probe.md"),
+      docRemoval("doc-1"),
+      assistant(),
+    ]);
+    expect(out.some((m) => m.metadata?.type === DELIVERABLES_META_TYPE)).toBe(false);
+    expect(out.some((m) => m.toolName === "mcp_doc__doc_remove")).toBe(true); // row kept
+  });
+
+  it("keeps the docs the turn did not remove", () => {
+    const out = withDerivedDeliverables([
+      user(),
+      docResult("doc-1", "研发/_probe.md"),
+      docResult("doc-2", "研发/real.md"),
+      docRemoval("doc-1"),
+      assistant(),
+    ]);
+    const row = out[out.length - 1];
+    expect(row.deliverables?.docs.map((d) => d.docId)).toEqual(["doc-2"]);
   });
 
   it("preserves a legacy row and attaches derived docs", () => {

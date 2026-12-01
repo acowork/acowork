@@ -1595,6 +1595,15 @@ impl AgentLoop {
                 {
                     metadata["doc"] = doc;
                 }
+                // The complement: a doc this call removed. Same adapter, same
+                // reason (metadata survives the 5-line truncation). The frontend
+                // subtracts it from the turn's docs, so a write-then-remove
+                // inside one turn leaves no card pointing into the trash.
+                if let Some(removed) =
+                    crate::agent::doc_deliverables::doc_removal(&tc.function.name, result_content)
+                {
+                    metadata[crate::agent::doc_deliverables::DOC_REMOVED_KEY] = removed;
+                }
                 // ADR-035 M2: pre-assign a stable message_id so the JSONL
                 // entry (full content) and the record_complete event
                 // (truncated to 5 lines at publish time, D9.2) share the
