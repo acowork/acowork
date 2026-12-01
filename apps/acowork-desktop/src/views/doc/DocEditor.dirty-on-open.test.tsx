@@ -7,7 +7,7 @@
  * The dirty flag has exactly one writer (`editorStore.setContent`), so a
  * document that is dirty right after `openDoc` means an editor engine echoed
  * its own initial render back as a user edit. This test drives the real
- * store + the real editor component (both engines) and asserts the flag.
+ * store + the real editor component and asserts the flag.
  */
 import { describe, expect, it, vi, beforeEach } from "vitest";
 import { act, render, waitFor } from "@testing-library/react";
@@ -22,11 +22,6 @@ vi.mock("../../lib/doc-api", () => ({
     if (!d) throw new Error(`not found: ${docId}`);
     return { meta: d.meta, content: d.content, path: d.path };
   }),
-}));
-
-// Monaco is a global side effect; the rich engine must not depend on it.
-vi.mock("../../lib/monacoBootstrap", () => ({
-  initMonaco: () => Promise.resolve(),
 }));
 
 vi.mock("../../components/common/ConfirmDialog", () => ({
@@ -98,7 +93,6 @@ beforeEach(() => {
     dirty: false,
     loading: false,
     mode: "edit",
-    engine: "rich",
     conflict: false,
     saveError: null,
     pendingOpenDocId: null,
@@ -136,19 +130,6 @@ describe("DocEditor — opening a document does not dirty it", () => {
     });
     expect(outcome).toBe("opened");
     expect(useDocEditorStore.getState().doc?.meta.doc_id).toBe("doc-b");
-    expect(useDocEditorStore.getState().dirty).toBe(false);
-  });
-
-  it("source engine: a freshly opened doc is not dirty", async () => {
-    seedDoc("doc-a", TRICKY);
-    useDocEditorStore.setState({ engine: "source" });
-    render(<DocEditor />);
-    await act(async () => {
-      await useDocEditorStore.getState().openDoc("doc-a");
-    });
-    await act(async () => {
-      await new Promise((r) => setTimeout(r, 50));
-    });
     expect(useDocEditorStore.getState().dirty).toBe(false);
   });
 });

@@ -21,6 +21,32 @@
 export const interactiveHover =
   "hover:bg-[var(--color-accent)]/10 dark:hover:bg-[var(--color-accent)]/15";
 
+// ── doc view top path row ───────────────────────────────────────────
+
+/**
+ * The one path row shared by all three doc-view states: library landing,
+ * library overview and an open document.
+ *
+ * It is deliberately a single token: the row used to be sized per state
+ * (`min-h: --ui-list-header-h` on the two landing states, `py-1` on the open
+ * document), so walking from the landing into a library made the banner
+ * change height under the cursor. `py-1` + a 16px breadcrumb fixes the row at
+ * 24px; anything put inside it must stay within that band — see
+ * `docTopBarAction`.
+ */
+export const docTopBarRow =
+  "flex shrink-0 items-center justify-between gap-2 border-b border-border-divider px-3 py-1";
+
+/**
+ * A compact action living in `docTopBarRow` (review entry, new library).
+ *
+ * `px-1.5 py-0.5 text-11` keeps it at 18px tall, i.e. inside the 24px row.
+ * A `text-xs py-1` button (24px + padding) is what made the landing banner
+ * 8px taller than every other state.
+ */
+export const docTopBarAction =
+  "inline-flex shrink-0 items-center gap-1 rounded-md px-1.5 py-0.5 text-11 transition-colors";
+
 // ── Input field styles ──────────────────────────────────────────────
 
 /** Standard input field (text, number, etc.) */

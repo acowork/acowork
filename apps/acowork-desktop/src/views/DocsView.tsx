@@ -1,7 +1,9 @@
 /**
  * DocsView — doc 视图壳（plan D2-1，替换 AppLayout docs TODO）。
  *
- * 布局：左侧 DocTreeSidebar（260px）+ 右侧列（ReviewQueue 顶条 + DocEditor）。
+ * 布局：左侧 DocTreeSidebar（260px）+ 右侧列（DocPathBar 路径栏 + DocEditor）。
+ * 路径栏取代了原来的「待审核更新请求」顶条：那一行现在放面包屑，右端是
+ * 「审核」按钮（见 ReviewQueue）。
  * 职责：
  * - 进入视图：健康检查 + 30s 轮询；离线 → 右侧整体离线面板（重试按钮），
  *   sidebar 保留（可浏览已缓存树）；恢复后自动回到编辑器。
@@ -17,8 +19,8 @@ import { useDocRequestStore } from "../stores/doc/requestStore";
 import { DocTreeSidebar } from "./doc/DocTreeSidebar";
 import { CAPSULE_PANE_CN } from "../components/common/capsule";
 import { cn } from "../lib/utils";
-import { ReviewQueue } from "./doc/ReviewQueue";
 import { DocEditor } from "./doc/DocEditor";
+import { DocPathBar } from "./doc/DocPathBar";
 import { DOC_ROOT_DIR_ID } from "../lib/doc-types";
 import { useDragResize } from "../hooks/useDragResize";
 import { SplitHandle } from "../components/common/SplitHandle";
@@ -94,7 +96,7 @@ export function DocsView() {
           />
         ) : (
           <>
-            <ReviewQueue />
+            <DocPathBar />
             <div className="min-h-0 flex-1">
               <DocEditor />
             </div>

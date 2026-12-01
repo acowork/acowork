@@ -25,7 +25,7 @@ import { getFileIcon } from "../../components/workspace/FileTree/fileIcons";
 import { useTranslation } from "../../i18n/useTranslation";
 import { DOC_ROOT_DIR_ID } from "../../lib/doc-types";
 import type { DirMeta, DocMeta, LibraryMeta } from "../../lib/doc-types";
-import { listRowHover } from "../../lib/ui-styles";
+import { docTopBarRow, listRowHover } from "../../lib/ui-styles";
 import { cn } from "../../lib/utils";
 import { useAuthStore } from "../../stores/authStore";
 import { useDocEditorStore } from "../../stores/doc/editorStore";
@@ -34,6 +34,7 @@ import { useDocTreeStore } from "../../stores/doc/treeStore";
 import type { UserAccount } from "../../lib/types";
 import { useResolvedMembers } from "../pm/pmMembers";
 import { DocBreadcrumb } from "./DocBreadcrumb";
+import { ReviewQueue } from "./ReviewQueue";
 import { LibraryIcon } from "./LibraryIcon";
 import { RowActionsMenu } from "./RowActionsMenu";
 import {
@@ -234,8 +235,11 @@ export function LibraryOverview({ libraryId }: { libraryId: string }) {
 
   return (
     <div className="flex h-full flex-col overflow-hidden">
-      <div className="flex min-h-[var(--ui-list-header-h)] shrink-0 items-center border-b border-border-divider px-4">
+      <div className={docTopBarRow}>
         <DocBreadcrumb path={crumbs} />
+        {/* 审核入口：文档打开时它在路径栏（DocPathBar）里，这里是库概览的
+            同一入口 —— 没有它，概览页就完全看不到待审核提醒。 */}
+        <ReviewQueue />
       </div>
 
       <OverlayScrollbar fill="flex" className="p-4">

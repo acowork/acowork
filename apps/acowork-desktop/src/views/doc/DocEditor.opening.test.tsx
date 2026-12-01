@@ -21,14 +21,12 @@ const mocks = vi.hoisted(() => ({
     saving: false,
     loading: true,
     mode: "preview" as const,
-    engine: "rich",
     conflict: false,
     saveError: null,
     pendingOpenDocId: null,
     /** 正在打开 doc-3：doc-2 还挂在屏幕上。 */
     openingDocId: "doc-3" as string | null,
     setMode: vi.fn(),
-    setEngine: vi.fn(),
     setContent: vi.fn(),
     save: vi.fn(),
     reload: vi.fn(),
@@ -51,9 +49,6 @@ vi.mock("../../stores/agentStore", () => ({
 }));
 vi.mock("../../i18n/useTranslation", () => ({
   useTranslation: () => ({ t: mocks.t }),
-}));
-vi.mock("../../lib/monacoBootstrap", () => ({
-  initMonaco: () => Promise.resolve(),
 }));
 vi.mock("./DocMarkdownView", () => ({
   DocMarkdownView: () => <div data-testid="markdown-view" />,

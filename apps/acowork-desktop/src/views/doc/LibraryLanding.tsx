@@ -19,9 +19,12 @@ import { DOC_ROOT_DIR_ID } from "../../lib/doc-types";
 import type { LibraryMeta } from "../../lib/doc-types";
 import { useResolvedMembers } from "../pm/pmMembers";
 import { DocBreadcrumb } from "./DocBreadcrumb";
+import { ReviewQueue } from "./ReviewQueue";
 import { LibraryIcon } from "./LibraryIcon";
 import { DocLibraryDialog } from "./DocLibraryDialog";
 import { enterLibrary } from "./docNav";
+import { docTopBarAction, docTopBarRow } from "../../lib/ui-styles";
+import { cn } from "../../lib/utils";
 
 export function LibraryLanding() {
   const { t } = useTranslation();
@@ -56,22 +59,30 @@ export function LibraryLanding() {
 
   return (
     <div className="flex h-full flex-col overflow-hidden">
-      <div className="flex min-h-[var(--ui-list-header-h)] shrink-0 items-center justify-between border-b border-border-divider px-4">
+      <div className={docTopBarRow}>
         <span className="flex min-w-0 items-center gap-2 text-xs font-medium text-text-secondary">
           <DocBreadcrumb />
           {libraries.length > 0 ? (
             <span className="shrink-0 text-text-tertiary">· {libraries.length}</span>
           ) : null}
         </span>
-        <button
-          type="button"
-          onClick={() => setCreating(true)}
-          disabled={health === false}
-          className="flex items-center gap-1 rounded-md px-2 py-1 text-xs font-medium text-text-secondary transition-colors hover:bg-[var(--color-accent)]/10 disabled:cursor-not-allowed disabled:opacity-40"
-        >
-          <Plus className="h-3.5 w-3.5" />
-          {t("doc.library.newLibrary")}
-        </button>
+        <div className="flex shrink-0 items-center gap-1">
+          {/* 审核入口：文档打开时它在路径栏（DocPathBar）里，这里是库首页的
+              同一入口 —— 没有它，首页就完全看不到待审核提醒。 */}
+          <ReviewQueue />
+          <button
+            type="button"
+            onClick={() => setCreating(true)}
+            disabled={health === false}
+            className={cn(
+              docTopBarAction,
+              "font-medium text-text-secondary hover:bg-[var(--color-accent)]/10 disabled:cursor-not-allowed disabled:opacity-40",
+            )}
+          >
+            <Plus className="h-3.5 w-3.5" aria-hidden />
+            {t("doc.library.newLibrary")}
+          </button>
+        </div>
       </div>
 
       <OverlayScrollbar fill="flex" className="p-4">

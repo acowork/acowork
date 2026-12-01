@@ -109,13 +109,15 @@ import { ReviewQueue } from "./ReviewQueue";
 
 describe("ReviewQueue — ADR-073 submitted_by → display name", () => {
   it("resolves the submitter to display_name, not the raw UUID", () => {
-    const { container } = render(<ReviewQueue />);
-    // Open the panel — the collapsed top bar only shows the pending count.
+    render(<ReviewQueue />);
+    // Open the panel — the collapsed trigger only shows the pending count.
     fireEvent.click(screen.getByRole("button", { expanded: false }));
     // The submitter row contains "<resolved-name> · <timestamp>".
     // We grab it via class because the timestamp lives in the same text
     // node as the name, so `getByText("资深工程师")` won't match.
-    const submitterRow = container.querySelector(
+    // The panel is portaled to `document.body`, so it is NOT inside the
+    // render container — query the document.
+    const submitterRow = document.body.querySelector(
       ".text-10.text-text-tertiary\.truncate",
     ) as HTMLElement | null;
     expect(submitterRow).toBeTruthy();
@@ -127,9 +129,9 @@ describe("ReviewQueue — ADR-073 submitted_by → display name", () => {
 
   it("falls back to the raw instance_id when agentStore has no entry for that UUID", () => {
     mocks.agentState.agents = {};
-    const { container } = render(<ReviewQueue />);
+    render(<ReviewQueue />);
     fireEvent.click(screen.getByRole("button", { expanded: false }));
-    const submitterRow = container.querySelector(
+    const submitterRow = document.body.querySelector(
       ".text-10.text-text-tertiary\.truncate",
     ) as HTMLElement | null;
     expect(submitterRow).toBeTruthy();
