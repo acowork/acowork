@@ -25,6 +25,18 @@ vi.mock("../harness/EmbeddingModelTab", () => ({
 }));
 vi.mock("../harness/LspTab", () => ({ LspTab: () => <div>lsp-body</div> }));
 vi.mock("@tauri-apps/api/core", () => ({ invoke: vi.fn(async () => null) }));
+// The four heavy bodies are stubbed above, but the Gateway tab is one of
+// Settings' own four and stays real — and its cache card reports to the
+// Gateway on mount. Left un-stubbed, that request resolves after jsdom is
+// torn down, the `finally` setState throws `window is not defined`, and vitest
+// fails the run as an unhandled rejection while every assertion passed.
+vi.mock("../../lib/cacheApi", () => ({
+  fetchCacheReport: vi.fn(async () => ({
+    disk: { total_bytes: 0, available_bytes: 0, used_percent: 0, threshold_percent: 0, alarm: false },
+    services: [],
+  })),
+  cleanupCache: vi.fn(async () => ({ freed_bytes: 0 })),
+}));
 
 function sectionLabels(): string[] {
   const list = screen.getByRole("complementary", { name: i18n.t("navBar.settings") });
