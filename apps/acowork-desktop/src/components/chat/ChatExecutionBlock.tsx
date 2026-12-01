@@ -681,7 +681,7 @@ export const ChatExecutionBlock = memo(function ChatExecutionBlock({
                      *  unfolds a whole question/answer pair per round, which
                      *  the explore list's old 144px showed barely one row of. */
                     maxHeight={288}
-                    containerClassName="flex-none ml-2 mt-1 mb-2 rounded-md border-l-2 border-border-strong bg-surface/60"
+                    containerClassName="flex-none ml-2 mt-1 mb-2 rounded-md border-l-2 border-border-strong bg-transparent"
                     className="pl-3 pr-2 py-2 overscroll-contain"
                     onViewportWheel={(event) => {
                       if (event.deltaY !== 0) event.stopPropagation();
