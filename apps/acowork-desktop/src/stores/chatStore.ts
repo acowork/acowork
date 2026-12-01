@@ -192,6 +192,16 @@ export function mergeMessageWindow(
       .filter((m) => m.type === "explore_stub")
       .map((m) => m.blockId ?? m.id),
   );
+  // The SECOND, producer-independent answer to the same question: a row whose
+  // log coordinate falls inside a stub's `[start, end)` IS a row that stub
+  // folds. Both numbers are server facts (`data_index` on the row, `start`/`end`
+  // on the stub), so this test cannot be wrong about a run the way an id
+  // comparison can — and the id is precisely what the reported double chip
+  // disagreed about: a live row and the persisted stub named one run two
+  // different ways, the id test found no match, and the run rendered twice.
+  const stubSpans = server
+    .filter((m) => m.type === "explore_stub" && m.exploreStub)
+    .map((m) => ({ start: m.exploreStub!.start, end: m.exploreStub!.end }));
   let merged = messages;
   if (stubBlocks.size > 0) {
     const serverIds = new Set(server.map((m) => m.id));
@@ -203,7 +213,16 @@ export function mergeMessageWindow(
       if (m.type === "explore_stub") return true;
       if (!isExploreRunRow(m.type)) return true;
       const block = m.blockId;
-      // No block id (a Runtime that predates the field) — nothing to test
+      // Coordinates first: they come from the server on both sides, so they
+      // answer "does a stub already speak for this row?" without trusting an
+      // id that the two representations may spell differently.
+      if (typeof m.dataIndex === "number") {
+        const covered = stubSpans.some(
+          (s) => m.dataIndex! >= s.start && m.dataIndex! < s.end,
+        );
+        if (covered) return false;
+      }
+      // No block id (a Runtime that predates the field) — nothing left to test
       // against, so keep the row. Version skew must never delete content.
       if (!block) return true;
       return !stubBlocks.has(block);
@@ -4260,6 +4279,10 @@ export function convertConversationEntry(
     // case the folder may fall back on the old "is anything after me?" guess.
     blockId: entry.block_id,
     blockOpen: typeof entry.block_open === "boolean" ? entry.block_open : undefined,
+    // The row's log coordinate, carried verbatim: `mergeMessageWindow` matches
+    // it against an explore stub's `[start, end)` to decide whether the stub
+    // already speaks for this row. Absent on live rows and on an older Runtime.
+    dataIndex: typeof entry.data_index === "number" ? entry.data_index : undefined,
     // Carried, not derived: the Runtime resolved this from the row's metadata,
     // so the client never has to know the key or the "is it usable" rule. The
     // bubble renders it in place of `content` (see `MessageBubble`).

@@ -1033,6 +1033,15 @@ export interface ChatMessage {
    *  block follows" — could not tell "closed" from "not loaded yet").
    *  `undefined` = the Runtime did not stamp it (version skew). */
   blockOpen?: boolean;
+  /** This row's LOG COORDINATE (`data_index` on the wire: every page row and
+   *  every detail row carries it).
+   *
+   *  `mergeMessageWindow` uses it to answer "a stub already speaks for this
+   *  row?" with an interval test against the stub's `[start, end)` — both
+   *  server facts — instead of only an id comparison, which two producers can
+   *  disagree about. Absent on live rows (`record_complete` carries no
+   *  coordinate), where the id test stays. */
+  dataIndex?: number;
   /** Set on a `type === "system"` deliverables row (ADR-119): what the turn
    *  produced, already in the typed shape. Filled at ingest
    *  (`deliverablesFromRow`) for a persisted row and directly by the
@@ -2055,6 +2064,16 @@ export interface ConversationEntry {
    *  one thing: the Runtime predates the field (version skew), and the surface
    *  may fall back to its old guess. */
   block_open?: boolean;
+  /** This row's LOG COORDINATE, stamped by the Runtime on every page row
+   *  (`get_message_detail` has always sent it).
+   *
+   *  It exists so "is this row already described by that explore stub?" is an
+   *  interval test on two server facts — the row's coordinate and the stub's
+   *  `[start, end)` span — instead of a test on an id that two producers can
+   *  name differently. Absent on live rows (`record_complete` carries no
+   *  coordinate) and on a Runtime that predates the field; the merge keeps its
+   *  identity test for exactly those. */
+  data_index?: number;
 }
 
 /**

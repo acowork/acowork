@@ -337,7 +337,18 @@ impl SessionMetadataService for RuntimeSessionMetadataService {
         // client believe it was not at the tail (t-01412679 review C1).
         let (messages, offset_echo, limit_echo, total, grouped) = match groups {
             MessageGroups::Raw => {
-                let page = conversation::read_messages_paginated(&file_path, off, lim, from_tail)?;
+                // The coordinate-paired reader, not the coordinate-free one: a
+                // page row must say WHERE it sits in the log, because that
+                // coordinate is how a client matches a row against an explore
+                // stub's `[start, end)` span — the server's own fact — instead of
+                // guessing from block ids that two producers can disagree about.
+                let page = conversation::read_messages_paginated_indexed(
+                    &file_path,
+                    off,
+                    lim,
+                    from_tail,
+                    conversation::PageUnit::Rows,
+                )?;
                 // Every mode filters through `visible` for one reason: a page IS
                 // the reader's transcript, so an invisible row never reaches the
                 // wire. (Placement differs by mode and does not matter here —
@@ -345,8 +356,12 @@ impl SessionMetadataService for RuntimeSessionMetadataService {
                 // runs *after* the collapse, because the collapse still needs
                 // those rows to keep a run's span and coordinate contiguity
                 // honest; see `TranscriptRow`.
-                let rows: Vec<&ConversationEntry> =
-                    page.messages.iter().filter(|e| visible(e)).collect();
+                let rows: Vec<(u64, &ConversationEntry)> = page
+                    .messages
+                    .iter()
+                    .filter(|(_, e)| visible(e))
+                    .map(|(di, e)| (*di, e))
+                    .collect();
                 // One block identity per row, from the same taxonomy the live
                 // stream uses (`annotate_record_identities_from`). The page is
                 // the authority for block structure; a surface must never
@@ -359,7 +374,7 @@ impl SessionMetadataService for RuntimeSessionMetadataService {
                 // rows land in.
                 let ids = conversation::annotate_record_identities_from(
                     conversation::record_seed_at(&file_path, page.offset),
-                    rows.iter().copied(),
+                    rows.iter().map(|(_, e)| *e),
                     page.offset + u64::from(page.limit) >= page.total,
                 );
                 // ADR-035 D9.2: truncate tool_result content to first 5 lines
@@ -369,7 +384,7 @@ impl SessionMetadataService for RuntimeSessionMetadataService {
                 let messages: Vec<serde_json::Value> = rows
                     .iter()
                     .zip(ids.iter())
-                    .map(|(e, id)| page_entry_view(e, id))
+                    .map(|((di, e), id)| page_entry_view(e, id, Some(*di)))
                     .collect();
                 (messages, page.offset, page.limit, page.total, false)
             }
@@ -400,10 +415,12 @@ impl SessionMetadataService for RuntimeSessionMetadataService {
                 // construction (the projection only folds closed runs).
                 let ids =
                     conversation::annotate_record_identities(rows.iter().copied(), reaches_tail);
+                // No coordinate: a stub is a synthetic row standing for a span,
+                // and the span itself is what a client matches rows against.
                 let messages: Vec<serde_json::Value> = rows
                     .iter()
                     .zip(ids.iter())
-                    .map(|(e, id)| page_entry_view(e, id))
+                    .map(|(e, id)| page_entry_view(e, id, None))
                     .collect();
                 (messages, page.offset, page.limit, page.total, true)
             }
@@ -510,9 +527,20 @@ fn visible(entry: &ConversationEntry) -> bool {
 fn page_entry_view(
     entry: &ConversationEntry,
     identity: &conversation::RecordIdentity,
+    data_index: Option<u64>,
 ) -> serde_json::Value {
     let mut view = entry_view(entry);
     if let Some(obj) = view.as_object_mut() {
+        // The row's LOG COORDINATE. It is what a client matches against an
+        // explore stub's `[start, end)` span (`get_message_detail` publishes the
+        // same field), so "this row is already described by that stub" becomes
+        // an interval test on server facts. The identity test alone cannot
+        // answer it: a live row and the persisted stub can name the same run
+        // differently — one run then reaches the reader twice, which is the
+        // reported "two consecutive explore blocks".
+        if let Some(di) = data_index {
+            obj.insert("data_index".to_string(), serde_json::json!(di));
+        }
         // An explore STUB needs neither field on the wire, and the stub page is
         // the payload the lazy-loading refactor (t-01412679) exists to keep
         // small — a stub is one record per run, so a byte saved there is saved
@@ -596,7 +624,7 @@ mod tests {
             block_id: "r1".to_string(),
             open: true,
         };
-        let view = page_entry_view(&entry, &open);
+        let view = page_entry_view(&entry, &open, None);
         assert_eq!(view["block_id"], serde_json::json!("r1"));
         assert_eq!(view["block_open"], serde_json::json!(true));
         // A closed record says so explicitly. ABSENCE has to mean one thing
@@ -607,7 +635,7 @@ mod tests {
             open: false,
         };
         assert_eq!(
-            page_entry_view(&entry, &closed)["block_open"],
+            page_entry_view(&entry, &closed, None)["block_open"],
             serde_json::json!(false)
         );
     }
@@ -632,7 +660,7 @@ mod tests {
             block_id: "t1".to_string(),
             open: false,
         };
-        let view = page_entry_view(&stub, &identity);
+        let view = page_entry_view(&stub, &identity, None);
         assert!(view.get("block_id").is_none());
         assert!(view.get("block_open").is_none());
     }
@@ -652,7 +680,7 @@ mod tests {
             block_id: "r1".to_string(),
             open: false,
         };
-        let view = page_entry_view(&entry, &id);
+        let view = page_entry_view(&entry, &id, None);
         assert_eq!(view["block_id"], serde_json::json!("r1"));
         let content = view["content"].as_str().unwrap();
         assert!(content.ends_with("...(truncated)"), "D9.2 truncation survived");

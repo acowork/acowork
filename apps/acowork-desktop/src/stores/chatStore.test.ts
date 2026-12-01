@@ -424,6 +424,35 @@ describe("mergeMessageWindow: backend-authoritative ts ordering", () => {
     expect(result.messages.map((m) => m.id)).toEqual(["r1"]);
   });
 
+  it("drops a leftover row whose coordinate the stub already covers, even when the ids disagree", () => {
+    // The field failure this rule exists for: one run reached the client as a
+    // live row named by one block id and as a stub named by another (the live
+    // and the persisted producer spelled the same run differently — measured on
+    // a real session: a `tool_call` and its own `tool_result` came back with
+    // different block ids because a page edge sat between them). The id test
+    // found no match, both representations survived, and the reader saw two
+    // chips for one run.
+    //
+    // The coordinate cannot disagree with itself: it is the row's own position
+    // in the log, and the stub's `[start, end)` is the range it folds.
+    const cache: ChatMessage[] = [
+      { ...msg("live", ts(110), "thought"), blockId: "some-other-id", dataIndex: 4 },
+      { ...msg("r3", ts(130), "tool_call"), blockId: "r9", dataIndex: 9 }, // outside: not this stub's
+    ];
+    const server: ChatMessage[] = [
+      {
+        id: "r2",
+        type: "explore_stub",
+        content: "",
+        timestamp: ts(100),
+        blockId: "r2",
+        exploreStub: { start: 3, end: 5, rawCount: 2, steps: 1, tools: ["bash"], toolsTruncated: false },
+      },
+    ];
+    const result = mergeMessageWindow(cache, server);
+    expect(result.messages.map((m) => m.id)).toEqual(["r2", "r3"]);
+  });
+
   it("t-01412679: the server's raw rows still replace a cached stub (same rule, other direction)", () => {
     // The mirror image: the cache holds the compressed row, the fresh page
     // carries the run raw (it is the trailing run again — a new turn started
