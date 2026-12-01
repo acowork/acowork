@@ -266,7 +266,7 @@ export function DocEditor() {
 
         {/* 模式切换（编辑 / 预览） */}
         <div
-          className="flex shrink-0 items-center rounded-md border border-border-outer p-0.5 text-11"
+          className="control-surface flex shrink-0 items-center rounded-md border border-border-outer p-0.5 text-11"
           role="tablist"
           aria-label={t("doc.modeLabel")}
         >

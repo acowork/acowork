@@ -4,14 +4,14 @@ import { useSettingsStore } from "../../stores/settingsStore";
 import { useChatStore } from "../../stores/chatStore";
 import { useServicesStore } from "../../stores/servicesStore";
 import { useTranslation } from "../../i18n/useTranslation";
-import type { AgentListResponse, GatewayConfig, NodeInfo } from "../../lib/types";
+import type { AgentListResponse, GatewayConfig, NodeInfo, ControlRadius } from "../../lib/types";
 import { fetchNodes } from "../../lib/gateway-api";
 import { cn } from "../../lib/utils";
 import { ConfirmDialog } from "../common/ConfirmDialog";
 import { ExpandableRow, ListBox, ListRow } from "../common/list";
 import { RadioGroup } from "../common/RadioGroup";
 import { Switch } from "../common/Switch";
-import { getGatewayUrl, DEFAULT_THEME, DEFAULT_FONT_SIZE, DEFAULT_CONTENT_WIDTH, DEFAULT_OPACITY, DEFAULT_ACCENT_COLOR } from "../../lib/config";
+import { getGatewayUrl, DEFAULT_THEME, DEFAULT_FONT_SIZE, DEFAULT_CONTENT_WIDTH, DEFAULT_OPACITY, DEFAULT_ACCENT_COLOR, DEFAULT_CONTROL_RADIUS } from "../../lib/config";
 import { AccentSwatches } from "../common/AccentSwatches";
 import { Bug, HelpCircle, Monitor, User, SlidersHorizontal, Palette, Globe, Cpu, Plug, Database, Braces } from "lucide-react";
 import { ThemeModeIcon } from "../../lib/themeModeIcons";
@@ -1014,7 +1014,7 @@ function RuntimeRow({ agent, padding }: { agent: AgentListResponse; padding?: "d
  *  gateway/network state, so it renders standalone. */
 export function AppearanceTab() {
   const { t } = useTranslation();
-  const { theme, setTheme, fontSize, setFontSize, contentWidth, setContentWidth, opacity, setOpacity, accentColor, customAccent, setAccentColor } = useSettingsStore();
+  const { theme, setTheme, fontSize, setFontSize, contentWidth, setContentWidth, opacity, setOpacity, controlRadius, setControlRadius, accentColor, customAccent, setAccentColor } = useSettingsStore();
   const [showResetConfirm, setShowResetConfirm] = useState(false);
   // Level-1 collapsible cards (same grammar as the Setup panel), default open
   const [themeOpen, setThemeOpen] = useState(true);
@@ -1022,6 +1022,7 @@ export function AppearanceTab() {
   const [accentOpen, setAccentOpen] = useState(true);
   const [contentWidthOpen, setContentWidthOpen] = useState(true);
   const [fontSizeOpen, setFontSizeOpen] = useState(true);
+  const [controlRadiusOpen, setControlRadiusOpen] = useState(true);
   const [opacityOpen, setOpacityOpen] = useState(true);
   const [resetOpen, setResetOpen] = useState(true);
 
@@ -1160,6 +1161,27 @@ export function AppearanceTab() {
 
       <ListBox dividers={false}>
         <ExpandableRow
+          open={controlRadiusOpen}
+          onToggle={() => setControlRadiusOpen((v) => !v)}
+          title={t("settings.controlRadius")}
+          ariaLabel={t("settings.controlRadius")}
+          bodyClassName="rounded-b-md border-t border-border-divider bg-panel-inset p-3"
+        >
+          <p className="mb-2 text-xs text-text-tertiary">{t("settings.controlRadiusHint")}</p>
+          <RadioGroup
+            name="controlRadius"
+            value={controlRadius}
+            options={[
+              { label: t("settings.controlRadiusRounded"), value: "rounded" },
+              { label: t("settings.controlRadiusPill"), value: "pill" },
+            ]}
+            onChange={(v) => setControlRadius(v as ControlRadius)}
+          />
+        </ExpandableRow>
+      </ListBox>
+
+      <ListBox dividers={false}>
+        <ExpandableRow
           open={opacityOpen}
           onToggle={() => setOpacityOpen((v) => !v)}
           title={t("settings.opacity")}
@@ -1208,7 +1230,7 @@ export function AppearanceTab() {
             confirmLabel={t("settings.reset")}
             destructive
             onConfirm={() => {
-              setTheme(DEFAULT_THEME); setFontSize(DEFAULT_FONT_SIZE); setContentWidth(DEFAULT_CONTENT_WIDTH); setOpacity(DEFAULT_OPACITY); setAccentColor(DEFAULT_ACCENT_COLOR); setThemePack(DEFAULT_THEME_PACK);
+              setTheme(DEFAULT_THEME); setFontSize(DEFAULT_FONT_SIZE); setContentWidth(DEFAULT_CONTENT_WIDTH); setOpacity(DEFAULT_OPACITY); setControlRadius(DEFAULT_CONTROL_RADIUS); setAccentColor(DEFAULT_ACCENT_COLOR); setThemePack(DEFAULT_THEME_PACK);
               setShowResetConfirm(false);
             }}
             onCancel={() => setShowResetConfirm(false)}

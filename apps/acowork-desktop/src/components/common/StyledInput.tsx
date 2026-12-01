@@ -1,5 +1,6 @@
 import React from "react";
 import { cn } from "../../lib/utils";
+import { CONTROL_SURFACE_CLASS } from "../../lib/ui-styles";
 
 /**
  * The field surface: border, fill, padding and focus treatment every form
@@ -12,7 +13,7 @@ import { cn } from "../../lib/utils";
  * time this surface changes; composing `FIELD_SURFACE_CLASS` cannot drift.
  */
 export const FIELD_SURFACE_CLASS =
-  "w-full rounded-md border border-input-border bg-input-bg px-3 py-[var(--ui-input-py)] text-xs outline-none transition-colors focus:border-[var(--color-accent)]";
+  `${CONTROL_SURFACE_CLASS} w-full rounded-md border border-input-border bg-input-bg px-3 py-[var(--ui-input-py)] text-xs outline-none transition-colors focus:border-[var(--color-accent)]`;
 
 /**
  * Unified input field component with consistent focus style:

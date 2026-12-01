@@ -134,8 +134,8 @@ function sourceFiles(dir: string): string[] {
 }
 
 describe("interactiveHover — one highlight for buttons and list rows", () => {
-  it("is literally the list-row hover token", () => {
-    expect(interactiveHover).toBe(listRowHover);
+  it("is the list-row hover token's tint base", () => {
+    expect(listRowHover).toContain(interactiveHover);
     expect(interactiveHover).toContain("hover:bg-[var(--color-accent)]/10");
     expect(interactiveHover).toContain("dark:hover:bg-[var(--color-accent)]/15");
   });

@@ -106,7 +106,7 @@ export function LibraryLanding() {
                 key={lib.dir_id}
                 type="button"
                 onClick={() => enterLibrary(lib.dir_id, lib.name)}
-                className="group flex min-h-[104px] flex-col gap-2 rounded-md border border-border-outer bg-modal-surface p-3 text-left transition-colors hover:border-border-strong hover:bg-surface-hover"
+                className="list-row group flex min-h-[104px] flex-col gap-2 rounded-md border border-border-outer bg-modal-surface p-3 text-left transition-colors hover:border-border-strong hover:bg-surface-hover"
               >
                 <span className="flex items-center gap-2">
                   <LibraryIcon icon={lib.icon} size={28} />

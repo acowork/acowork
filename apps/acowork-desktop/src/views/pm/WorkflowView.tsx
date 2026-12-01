@@ -56,7 +56,7 @@ export function WorkflowView() {
           </p>
         </div>
         <div
-          className="flex rounded-lg border border-border-divider bg-surface p-0.5"
+          className="control-surface flex rounded-lg border border-border-divider bg-surface p-0.5"
           role="tablist"
           aria-label="编辑或运行"
         >

@@ -170,7 +170,7 @@ function AddAgentCard({
       onClick={onClick}
       disabled={disabled}
       title={disabledReason}
-      className="flex h-full min-h-[7rem] flex-col items-center justify-center gap-1.5 rounded-md border border-dashed border-border-strong bg-panel-block p-3 text-xs text-text-secondary transition-colors hover:border-[var(--color-accent)]/60 hover:text-text disabled:cursor-not-allowed disabled:opacity-50"
+      className="list-row flex h-full min-h-[7rem] flex-col items-center justify-center gap-1.5 rounded-md border border-dashed border-border-strong bg-panel-block p-3 text-xs text-text-secondary transition-colors hover:border-[var(--color-accent)]/60 hover:text-text disabled:cursor-not-allowed disabled:opacity-50"
     >
       <Plus className="h-4 w-4" />
       {t("agentHub.localAddFile")}

@@ -21,6 +21,36 @@
 export const interactiveHover =
   "hover:bg-[var(--color-accent)]/10 dark:hover:bg-[var(--color-accent)]/15";
 
+/**
+ * Marker class worn by the centralized CONTROL chrome — the field surface
+ * (StyledInput / dropdown / DateTimePicker triggers), the toolbar, dialog
+ * and card button tokens, and the segmented-choice frames with their
+ * option buttons. It carries no styling of its own.
+ *
+ * It exists for the pill radius mode (`styles/globals.css`
+ * `:root.radius-pill`): that mode follows this vocabulary, not raw
+ * elements, because list rows and cards are `<button>`s too and must
+ * keep rectangular selection bars. Anything that should round with the
+ * mode wears this marker; anything list-shaped must not.
+ */
+export const CONTROL_SURFACE_CLASS = "control-surface";
+
+/**
+ * Marker class worn by the LIST-ROW chrome — the selection/hover bar of a
+ * list item, menu option, tree row, sidebar entity row or card row. It
+ * carries no styling of its own; it exists so the pill radius mode
+ * (`styles/globals.css` `:root.radius-pill`) can EXCLUDE rows while
+ * rounding every other control. Multi-line rows cannot be capsules: a
+ * half-height radius on a tall bar clamps to a leaf shape.
+ *
+ * The marker rides the row fills (`listRow*`) and the row geometries
+ * (`sidebarRowCn`, dropdown items) so all ~30 row surfaces are excluded
+ * from one place. A control that merely shares a tint
+ * (`DROPDOWN_TRIGGER_ACTIVE_CLASS`) uses the split-out `*Tint` token
+ * instead, so an open trigger keeps the control radius.
+ */
+export const LIST_ROW_CLASS = "list-row";
+
 // ── doc view top path row ───────────────────────────────────────────
 
 /**
@@ -83,7 +113,7 @@ export const inputMono =
  * dropdown rows wear — no neutral grey button chrome.
  */
 export const toolbarButton =
-  `inline-flex items-center gap-1 rounded px-2 py-1.5 text-xs transition-colors text-text-tertiary ${interactiveHover} hover:text-text-secondary disabled:cursor-not-allowed disabled:opacity-50 disabled:hover:bg-transparent dark:disabled:hover:bg-transparent`;
+  `${CONTROL_SURFACE_CLASS} inline-flex items-center gap-1 rounded px-2 py-1.5 text-xs transition-colors text-text-tertiary ${interactiveHover} hover:text-text-secondary disabled:cursor-not-allowed disabled:opacity-50 disabled:hover:bg-transparent dark:disabled:hover:bg-transparent`;
 
 /**
  * Composer right-cluster icon button — visibility / context-usage /
@@ -101,7 +131,7 @@ export const toolbarButton =
  * up while refusing the click.
  */
 export const toolbarIconButton =
-  `inline-flex h-7 w-7 shrink-0 items-center justify-center rounded-md transition-colors text-text-tertiary ${interactiveHover} hover:text-text-secondary disabled:cursor-not-allowed disabled:opacity-50 disabled:hover:bg-transparent dark:disabled:hover:bg-transparent`;
+  `${CONTROL_SURFACE_CLASS} inline-flex h-7 w-7 shrink-0 items-center justify-center rounded-md transition-colors text-text-tertiary ${interactiveHover} hover:text-text-secondary disabled:cursor-not-allowed disabled:opacity-50 disabled:hover:bg-transparent dark:disabled:hover:bg-transparent`;
 
 /**
  * The two mirrored circular controls at the ends of a composer's input row:
@@ -180,23 +210,29 @@ export const composerSendButton =
 // them (AgentList vs FileTree was the canonical pair), so the cursor
 // passing over a row now reads the same way everywhere. Buttons share the
 // very same token (`interactiveHover`) so a toolbar trigger and the menu
-// row it opens light up in one colour.
-export const listRowHover = interactiveHover;
+// row it opens light up in one colour — the ROW token adds the `list-row`
+// marker on top of that shared tint, so the pill radius mode can round
+// the trigger while the row it opens stays rectangular (see LIST_ROW_CLASS).
+export const listRowHover = `${LIST_ROW_CLASS} ${interactiveHover}`;
 
 // Cursor over an unselected row on the inset sub-surface (one step deeper).
 // Reserved for the body revealed by an ExpandableRow header (PROMPT /
 // context-snapshot / compression-history / tool lists), which sits one
 // surface darker than the rest of the app.
 export const listRowHoverInset =
-  "hover:bg-[var(--color-accent)]/15 dark:hover:bg-[var(--color-accent)]/20";
+  `${LIST_ROW_CLASS} hover:bg-[var(--color-accent)]/15 dark:hover:bg-[var(--color-accent)]/20`;
 
-// The current selection on the raised list surface.
-export const listRowSelected =
+// The current selection on the raised list surface. The tint is split
+// out because the OPEN-state dropdown trigger wears the same wash without
+// being a row — it must keep the control radius (dropdownTheme's
+// DROPDOWN_TRIGGER_ACTIVE_CLASS composes the tint, not this token).
+export const listRowSelectedTint =
   "bg-[var(--color-accent)]/15 hover:bg-[var(--color-accent)]/15 dark:bg-[var(--color-accent)]/20 dark:hover:bg-[var(--color-accent)]/20";
+export const listRowSelected = `${LIST_ROW_CLASS} ${listRowSelectedTint}`;
 
 // The current selection on the inset sub-surface.
 export const listRowSelectedInset =
-  "bg-[var(--color-accent)]/20 hover:bg-[var(--color-accent)]/20 dark:bg-[var(--color-accent)]/25 dark:hover:bg-[var(--color-accent)]/25";
+  `${LIST_ROW_CLASS} bg-[var(--color-accent)]/20 hover:bg-[var(--color-accent)]/20 dark:bg-[var(--color-accent)]/25 dark:hover:bg-[var(--color-accent)]/25`;
 
 // ── Large-avatar entity row ─────────────────────────────────────────
 /**
@@ -214,7 +250,7 @@ export const listRowSelectedInset =
  * purpose, because indentation — not an avatar — carries their structure.
  */
 export const sidebarRowCn =
-  "relative flex items-center gap-3 rounded-md px-3 py-2 transition-colors duration-150";
+  "list-row relative flex items-center gap-3 rounded-md px-3 py-2 transition-colors duration-150";
 
 /** Selection for `sidebarRowCn`: the solid accent wash every list uses. */
 export const sidebarRowSelectedCn = "bg-accent-strong/90 text-white";
@@ -265,7 +301,7 @@ export const menuItemHover = listRowHover;
 
 /** Dialog action button (Cancel/Save) — fixed width */
 export const dialogButton =
-  "w-20 rounded px-3 py-[var(--ui-btn-py)] text-xs font-medium text-center";
+  "control-surface w-20 rounded px-3 py-[var(--ui-btn-py)] text-xs font-medium text-center";
 
 /**
  * Dialog primary action (Save) — SOLID button. Its hover is one darkening
@@ -276,11 +312,11 @@ export const dialogButton =
  * accent without losing the block.
  */
 export const dialogButtonPrimary =
-  "w-20 rounded bg-btn-solid px-3 py-[var(--ui-btn-py)] text-xs font-medium text-center text-white hover:bg-btn-solid-hover hover:ring-2 hover:ring-inset hover:ring-[var(--color-accent)]/70 disabled:opacity-50";
+  "control-surface w-20 rounded bg-btn-solid px-3 py-[var(--ui-btn-py)] text-xs font-medium text-center text-white hover:bg-btn-solid-hover hover:ring-2 hover:ring-inset hover:ring-[var(--color-accent)]/70 disabled:opacity-50";
 
 /** Dialog secondary action (Cancel) — text button, shares the accent wash. */
 export const dialogButtonSecondary =
-  `w-20 rounded px-3 py-[var(--ui-btn-py)] text-xs font-medium text-center text-text-secondary ${interactiveHover}`;
+  `control-surface w-20 rounded px-3 py-[var(--ui-btn-py)] text-xs font-medium text-center text-text-secondary ${interactiveHover}`;
 
 // ── Interaction-card chrome ─────────────────────────────────────────
 
@@ -329,10 +365,10 @@ export const chatCardBody = "bg-chat-bubble px-3 py-2.5";
  * allowed to paint (see `chatCardChrome.test.tsx`).
  */
 export const cardButtonNeutral =
-  `rounded-md border border-border-strong px-2 py-0.5 text-11 font-medium text-text-secondary transition-colors ${interactiveHover} disabled:opacity-50`;
+  `control-surface rounded-md border border-border-strong px-2 py-0.5 text-11 font-medium text-text-secondary transition-colors ${interactiveHover} disabled:opacity-50`;
 
 export const cardButtonAccent =
-  "rounded-md px-2 py-0.5 text-11 font-medium text-white transition-opacity hover:opacity-90 disabled:opacity-50";
+  "control-surface rounded-md px-2 py-0.5 text-11 font-medium text-white transition-opacity hover:opacity-90 disabled:opacity-50";
 
 // ── Test result styles ──────────────────────────────────────────────
 

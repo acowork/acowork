@@ -247,7 +247,7 @@ export function ProjectHeader({
           <div
             role="group"
             aria-label={t("pm.view.ariaLabel")}
-            className="mr-1 flex items-center gap-0.5 rounded-md border border-border-outer bg-panel-block p-0.5"
+            className="control-surface mr-1 flex items-center gap-0.5 rounded-md border border-border-outer bg-panel-block p-0.5"
           >
             {VIEW_OPTIONS.map((opt) => {
               const active = view === opt.key;
@@ -259,7 +259,7 @@ export function ProjectHeader({
                   onClick={() => onViewChange(opt.key)}
                   title={t(opt.hintKey)}
                   className={cn(
-                    "flex h-6 items-center gap-1 rounded px-2 text-11 font-medium transition-colors",
+                    "control-surface flex h-6 items-center gap-1 rounded px-2 text-11 font-medium transition-colors",
                     active
                       ? "bg-page-bg text-text shadow-sm"
                       : "text-text-tertiary hover:text-text",

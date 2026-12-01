@@ -21,7 +21,7 @@ import {
   DROPDOWN_TRIGGER_SMALL_CLASS,
 } from "./dropdownTheme";
 import { FIELD_SURFACE_CLASS } from "./StyledInput";
-import { listRowSelected } from "../../lib/ui-styles";
+import { listRowSelected, listRowSelectedTint } from "../../lib/ui-styles";
 
 const OPTIONS = [
   { value: "a", label: "Alpha" },
@@ -57,7 +57,10 @@ describe("dropdown theme", () => {
     expect(readSource("../../lib/ui-styles.ts")).not.toContain(
       "export const toolbarButtonActive",
     );
-    expect(DROPDOWN_TRIGGER_ACTIVE_CLASS).toContain(listRowSelected);
+    expect(DROPDOWN_TRIGGER_ACTIVE_CLASS).toContain(listRowSelectedTint);
+    // The trigger is a control, not a row: it must NOT wear the list-row
+    // exclusion marker, or the pill radius mode squares the open trigger.
+    expect(DROPDOWN_TRIGGER_ACTIVE_CLASS).not.toContain("list-row");
   });
 
   it("a selected row wears the menu's accent wash, not a neutral grey", () => {

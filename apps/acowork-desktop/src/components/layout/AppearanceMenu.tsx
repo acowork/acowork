@@ -108,7 +108,7 @@ export function AppearanceMenu() {
             <p className="px-1 pb-1.5 text-xs text-text-tertiary">
               {t("settings.theme")}
             </p>
-            <div className="flex items-center justify-center gap-0.5 rounded-md border border-border-outer bg-panel-block p-0.5">
+            <div className="control-surface flex items-center justify-center gap-0.5 rounded-md border border-border-outer bg-panel-block p-0.5">
               {THEME_ROWS.map(({ value, icon: Icon }) => {
                 const current = theme === value;
                 return (
@@ -123,7 +123,7 @@ export function AppearanceMenu() {
                     // half empty. `whitespace-nowrap` is what keeps a long
                     // CJK label on one line instead of breaking the row.
                     className={cn(
-                      "flex h-6 flex-1 items-center justify-center gap-1 whitespace-nowrap rounded px-2 text-xs font-medium transition-colors",
+                      "control-surface flex h-6 flex-1 items-center justify-center gap-1 whitespace-nowrap rounded px-2 text-xs font-medium transition-colors",
                       // `ring-border-outer` on the lifted segment: in
                       // light mode page-bg (white) over panel-block (98%)
                       // is a 2% step — invisible. Dark mode's 8-vs-16.7%

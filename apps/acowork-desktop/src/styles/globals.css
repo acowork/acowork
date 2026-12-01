@@ -315,6 +315,10 @@
   --radius-md: 6px;
   --radius-lg: 8px;
   --radius-xl: 12px;
+  /* capsule: radius = half the control height (Settings ▸ Appearance ▸
+     control radius = pill). 9999px is the clamp idiom — the browser
+     shrinks it to height/2, so it tracks any control size. */
+  --radius-pill: 9999px;
 
   /* Micro font steps — the dense card-header / list-meta sizes that used
      to be spelled as arbitrary px (`text-[11px]`, `text-[10px]`,
@@ -635,6 +639,8 @@
   /* large: panel containers */
   --radius-xl: 12px;
   /* reserved */
+  --radius-pill: 9999px;
+  /* capsule: radius = half the control height (pill radius mode) */
 
   /* Animation */
   --duration-fast: 150ms;
@@ -1920,6 +1926,60 @@ input[type="radio"]:checked {
 
 .dark .btn-accent:hover {
   filter: brightness(0.9);
+}
+
+/* ── Control corner radius — pill mode ────────────────────────────────
+   Settings ▸ Appearance ▸ control radius = 胶囊圆角 toggles the
+   `radius-pill` class on <html> (settingsStore.applyControlRadius).
+   The capsule is the chat composer's shape: radius = half the control
+   height, i.e. `rounded-[22px]` on its 44px row.
+
+   POLARITY: round EVERY interactive control by default, EXCLUDE the
+   surfaces that must not be capsules. Marking lives on the exceptions,
+   never on the rule — an allowlist silently squares off any control that
+   forgot its marker (ad-hoc buttons, the settings fields), which is far
+   worse than one unmarked row.
+
+   Included:
+   - the single-line field elements (input / select),
+   - every `button` element (toolbar / dialog / card buttons, dropdown
+     triggers, chips, segmented options),
+   - combobox / spinbutton roles,
+   - `.control-surface` — the marker from `lib/ui-styles.ts` for the
+     non-interactive chrome a control must stay concentric with (the
+     segmented-choice frame around its pill options).
+
+   Excluded — rectangular bar or own geometry:
+   - `textarea`: multi-line by contract — a half-height radius on a
+     tall box is a stadium shape. The chat composer's capsule is drawn
+     by its container div, not by its textarea, so this exclusion does
+     not touch it;
+   - native controls whose geometry is not a surface (checkbox, radio,
+     range, file, color) and Monaco's internals;
+   - LIST ROWS: selection / hover bars of list items, menu options, tree
+     rows, sidebar entity rows and cards. Many rows are multi-line, and a
+     half-height radius on a tall bar clamps to a leaf shape. The
+     exclusion rides the row vocabulary itself — `listRow*` fills,
+     `sidebarRowCn`, dropdown items (see LIST_ROW_CLASS in
+     `lib/ui-styles.ts`) — plus the structural option / menuitem /
+     treeitem roles as a safety net.
+   - non-interactive surfaces (panels, dialogs, containers) are not
+     matched at all. */
+:root.radius-pill
+  :is(input, select, button, [role="combobox"], [role="spinbutton"], .control-surface):not(
+    [type="checkbox"],
+    [type="radio"],
+    [type="range"],
+    [type="file"],
+    [type="color"],
+    [role="option"],
+    [role="menuitem"],
+    [role="menuitemradio"],
+    [role="treeitem"],
+    .list-row,
+    .monaco-editor *
+  ) {
+  border-radius: var(--radius-pill);
 }
 
 /* ── Thinking shimmer animation ── */

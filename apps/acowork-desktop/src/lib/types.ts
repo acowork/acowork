@@ -1214,6 +1214,18 @@ export type NavView =
 /** Theme type */
 export type Theme = "light" | "dark" | "system";
 
+/**
+ * Corner radius of the control vocabulary (fields, action buttons,
+ * dropdown triggers, segmented choices — the chat composer's own capsule
+ * is the reference for "pill").
+ * `rounded` keeps today's token scale (small radius on a rectangle);
+ * `pill` rounds controls to half their height. Applied by settingsStore
+ * as the `radius-pill` class on <html>; the rule lives in
+ * styles/globals.css and follows the `control-surface` marker, never raw
+ * elements — list rows and cards stay rectangular either way.
+ */
+export type ControlRadius = "rounded" | "pill";
+
 /** Model info from models.dev via Gateway API */
 export interface ModelInfo {
   id: string;

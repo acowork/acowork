@@ -1,6 +1,6 @@
 import { create } from "zustand";
 import { invoke } from "@tauri-apps/api/core";
-import type { Theme, GatewayMode } from "../lib/types";
+import type { Theme, GatewayMode, ControlRadius } from "../lib/types";
 import {
   DEFAULT_GATEWAY_URL,
   DEFAULT_THEME,
@@ -9,6 +9,7 @@ import {
   DEFAULT_CONTENT_WIDTH,
   DEFAULT_OPACITY,
   DEFAULT_ACCENT_COLOR,
+  DEFAULT_CONTROL_RADIUS,
   DEFAULT_LOG_FILE_SIZE_MB,
   DEFAULT_LOG_FILE_COUNT,
   DEFAULT_FRONTEND_LOG_LEVEL,
@@ -66,6 +67,8 @@ const STORAGE_KEY_LOG_LEVEL = "acowork-log-level";
 const STORAGE_KEY_CONTENT_WIDTH = "acowork-content-width";
 const STORAGE_KEY_OPACITY = "acowork-opacity";
 const STORAGE_KEY_ACCENT_COLOR = "acowork-accent-color";
+/** Corner radius mode of the control vocabulary — "rounded" | "pill". */
+const STORAGE_KEY_CONTROL_RADIUS = "acowork-control-radius";
 /** Last user-picked custom accent, kept separately from `acowork-accent-color`
  *  so selecting a shipped preset does not destroy it. */
 const STORAGE_KEY_ACCENT_CUSTOM = "acowork-accent-custom";
@@ -109,6 +112,15 @@ function applyContentWidth(width: number) {
 /** Apply user-controlled opacity to the DOM. */
 function applyOpacity(opacity: number) {
   document.documentElement.style.setProperty("--app-opacity", String(opacity));
+}
+
+/** Apply the control corner-radius mode to the DOM.
+ *
+ * Plain DOM state (a class on <html>), like theme packs — the actual
+ * geometry lives in one `:root.radius-pill` block in globals.css, so the
+ * setting never touches call-site `rounded*` utilities. */
+function applyControlRadius(mode: ControlRadius) {
+  document.documentElement.classList.toggle("radius-pill", mode === "pill");
 }
 
 /** Apply accent preset to the DOM.
@@ -186,6 +198,14 @@ function getPersistedOpacity(): number {
     }
   } catch { }
   return DEFAULT_OPACITY;
+}
+
+function getPersistedControlRadius(): ControlRadius {
+  try {
+    const stored = readPref(STORAGE_KEY_CONTROL_RADIUS);
+    if (stored === "rounded" || stored === "pill") return stored;
+  } catch { }
+  return DEFAULT_CONTROL_RADIUS;
 }
 
 /** A `#rrggbb` in the exact shape `--color-accent` requires. */
@@ -305,6 +325,7 @@ interface SettingsStore {
   fontSize: number;
   contentWidth: number;
   opacity: number;
+  controlRadius: ControlRadius;
   accentColor: string;
   customAccent: string | null;
 
@@ -333,6 +354,7 @@ interface SettingsStore {
   setFontSize: (size: number) => void;
   setContentWidth: (width: number) => void;
   setOpacity: (opacity: number) => void;
+  setControlRadius: (mode: ControlRadius) => void;
   setAccentColor: (color: string) => void;
   /** Low-level address write for runtime auto-heal / boot retry. Does NOT
    *  restart the boot pipeline or drop the session. */
@@ -362,6 +384,7 @@ export const useSettingsStore = create<SettingsStore>((set, get) => {
   const initialLogLevel = getPersistedLogLevel();
   const initialFrontendLogLevel = getPersistedFrontendLogLevel();
   const initialOpacity = getPersistedOpacity();
+  const initialControlRadius = getPersistedControlRadius();
   const initialContentWidth = getPersistedContentWidth();
   const initialAccentColor = getPersistedAccentColor();
   const initialCustomAccent = getPersistedAccentCustom();
@@ -374,6 +397,7 @@ export const useSettingsStore = create<SettingsStore>((set, get) => {
   applyTheme(initialTheme, initialOsTheme);
   applyFontSize(initialFontSize);
   applyOpacity(initialOpacity);
+  applyControlRadius(initialControlRadius);
   applyContentWidth(initialContentWidth);
   applyAccentPreset(resolveAccentPreset(initialAccentColor));
   setLoggerLevel(initialFrontendLogLevel);
@@ -451,6 +475,7 @@ export const useSettingsStore = create<SettingsStore>((set, get) => {
     fontSize: initialFontSize,
     contentWidth: initialContentWidth,
     opacity: initialOpacity,
+    controlRadius: initialControlRadius,
     accentColor: initialAccentColor,
     customAccent: initialCustomAccent,
     gatewayUrl: initialGatewayUrl,
@@ -486,6 +511,12 @@ export const useSettingsStore = create<SettingsStore>((set, get) => {
       applyOpacity(opacity);
       writePref(STORAGE_KEY_OPACITY, String(opacity));
       set({ opacity });
+    },
+
+    setControlRadius: (controlRadius) => {
+      applyControlRadius(controlRadius);
+      writePref(STORAGE_KEY_CONTROL_RADIUS, controlRadius);
+      set({ controlRadius });
     },
 
     setAccentColor: (accentColor) => {
@@ -603,14 +634,16 @@ function rehydrateUserPrefs(): void {
   const fontSize = getPersistedFontSize();
   const contentWidth = getPersistedContentWidth();
   const opacity = getPersistedOpacity();
+  const controlRadius = getPersistedControlRadius();
   const accentColor = getPersistedAccentColor();
   const customAccent = getPersistedAccentCustom();
   applyTheme(theme, osTheme);
   applyFontSize(fontSize);
   applyOpacity(opacity);
+  applyControlRadius(controlRadius);
   applyContentWidth(contentWidth);
   applyAccentPreset(resolveAccentPreset(accentColor));
-  useSettingsStore.setState({ theme, osTheme, fontSize, contentWidth, opacity, accentColor, customAccent });
+  useSettingsStore.setState({ theme, osTheme, fontSize, contentWidth, opacity, controlRadius, accentColor, customAccent });
 }
 
 onScopeChange(() => rehydrateUserPrefs());

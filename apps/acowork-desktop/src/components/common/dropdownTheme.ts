@@ -24,7 +24,7 @@
  *   or expanded dropdown state.
  */
 import { cn } from "../../lib/utils";
-import { listRowHover, listRowSelected } from "../../lib/ui-styles";
+import { listRowHover, listRowSelected, listRowSelectedTint, LIST_ROW_CLASS } from "../../lib/ui-styles";
 import { FIELD_SURFACE_CLASS } from "./StyledInput";
 
 /**
@@ -42,7 +42,7 @@ export const DROPDOWN_TRIGGER_CLASS = cn(
  *  NO colour tokens here: a small dropdown must not read dimmer than a
  *  standard one or than the text field beside it. */
 export const DROPDOWN_TRIGGER_SMALL_CLASS =
-  "h-7 w-auto rounded-md px-1.5 py-0 text-11";
+  "control-surface h-7 w-auto rounded-md px-1.5 py-0 text-11";
 
 /** Open state keeps the accent border even when the trigger loses focus. */
 export const DROPDOWN_TRIGGER_OPEN_CLASS = "border-[var(--color-accent)]";
@@ -55,7 +55,7 @@ export const DROPDOWN_TRIGGER_OPEN_CLASS = "border-[var(--color-accent)]";
  * export a second copy.
  */
 export const DROPDOWN_TRIGGER_ACTIVE_CLASS = cn(
-  listRowSelected,
+  listRowSelectedTint,
   "text-[var(--color-accent)]",
 );
 
@@ -63,9 +63,10 @@ export const DROPDOWN_TRIGGER_ACTIVE_CLASS = cn(
 export const DROPDOWN_PANEL_CLASS =
   "z-[100] rounded-md border border-border-outer bg-modal-surface p-1 shadow-xl";
 
-/** One menu row. Background colour is supplied by the state tokens below. */
+/** One menu row. Background colour is supplied by the state tokens below.
+ *  Wears the `list-row` marker: a menu option is a row, never a capsule. */
 export const DROPDOWN_ITEM_CLASS =
-  "flex w-full cursor-pointer items-center justify-between gap-2 rounded px-2.5 py-1.5 text-left text-xs transition-colors outline-none";
+  `${LIST_ROW_CLASS} flex w-full cursor-pointer items-center justify-between gap-2 rounded px-2.5 py-1.5 text-left text-xs transition-colors outline-none`;
 
 /** Cursor over an unselected row / keyboard-active unselected row. */
 export const DROPDOWN_ITEM_HOVER_CLASS = listRowHover;

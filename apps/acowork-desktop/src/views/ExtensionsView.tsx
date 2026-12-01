@@ -681,7 +681,7 @@ export function ExtensionsView() {
                                     setConfirmUninstall(false);
                                 }}
                                 className={cn(
-                                    "flex w-full gap-3 rounded-lg border px-3 py-2.5 text-left transition-colors duration-150",
+                                    "list-row flex w-full gap-3 rounded-lg border px-3 py-2.5 text-left transition-colors duration-150",
                                     active
                                         ? "border-accent-strong/40 bg-accent-strong/10"
                                         : "border-border-divider bg-page-bg/40 hover:bg-page-bg/80",
