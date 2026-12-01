@@ -341,10 +341,7 @@ pub fn annotate_record_identities_from<'a>(
     window_reaches_log_end: bool,
 ) -> Vec<RecordIdentity> {
     let rows: Vec<&ConversationEntry> = rows.into_iter().collect();
-    let mut tracker = RecordTracker {
-        run_start: seed,
-        ..RecordTracker::default()
-    };
+    let mut tracker = RecordTracker { run_start: seed };
     let mut ids: Vec<RecordIdentity> = rows.iter().map(|entry| tracker.observe(entry)).collect();
     // `observe` answers "is this row a member of a run" — it walks forward, so
     // it cannot see the barrier that closes that run later in the same window.
@@ -371,10 +368,7 @@ pub fn annotate_record_identities_from<'a>(
 /// [`collapse_explore_runs`] names in a stub's `id`. A hidden row cannot be that
 /// row: outside a run the page drops it, so it can never open one.
 pub fn seed_record_tracker(path: &Path) -> RecordTracker {
-    RecordTracker {
-        run_start: record_seed_before(path, None),
-        ..RecordTracker::default()
-    }
+    RecordTracker { run_start: record_seed_before(path, None) }
 }
 
 /// First row id of the record still in progress just before coordinate
@@ -11216,7 +11210,7 @@ mod tests {
                 r#"{{"id":"{id}","ts":"2026-01-01T12:00:{i:02}.000Z","role":"{role}","content":"x"}}"#
             )
         };
-        let lines = vec![
+        let lines = [
             row("r0", 0, "user"),
             row("r1", 1, "thought"), // run = [1,4)
             row("r2", 2, "tool_call"),
