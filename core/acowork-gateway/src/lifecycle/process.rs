@@ -172,12 +172,31 @@ pub async fn process_image_name(pid: u32) -> Option<String> {
             .ok()?;
         return Some(name.trim().to_string());
     }
+    // macOS `ps -o comm=` prints the executable's PATH, not its name, while the
+    // Linux branch above hands back a name. The contract is the name, and
+    // callers compare against one: `app::supervisor`'s stale-PID reap matches
+    // this against the binary's `file_name()`, so returning the path made every
+    // match fail on macOS — the reap logged "now names another process" and
+    // left an app from a previous Gateway holding its port forever.
     let out = tokio::process::Command::new("ps")
         .args(["-p", &pid.to_string(), "-o", "comm="])
         .output()
         .await
         .ok()?;
-    let name = String::from_utf8_lossy(&out.stdout).trim().to_string();
+    let mut text = String::from_utf8_lossy(&out.stdout).trim().to_string();
+    if text.is_empty() {
+        return None;
+    }
+    // Same deleted-inode case the Linux branch handles: a replaced binary reads
+    // back as "<path> (deleted)", which is precisely the stale record this is
+    // called for, so the suffix must not defeat the comparison.
+    if let Some(stripped) = text.strip_suffix(" (deleted)") {
+        text = stripped.trim_end().to_string();
+    }
+    let name = std::path::Path::new(&text)
+        .file_name()
+        .map(|n| n.to_string_lossy().to_string())
+        .unwrap_or(text);
     (!name.is_empty()).then_some(name)
 }
 
