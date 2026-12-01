@@ -15,7 +15,9 @@ import {
   type PointerEvent as ReactPointerEvent,
   type WheelEvent as ReactWheelEvent,
 } from "react";
-import { Pencil, Plus } from "lucide-react";
+import { Pencil, Plus, Trash2 } from "lucide-react";
+import { ConfirmDialog } from "../../../components/common/ConfirmDialog";
+import { ContextMenu, useContextMenu } from "../../../components/common/ContextMenu";
 import { OverlayScrollbar } from "../../../components/common/OverlayScrollbar";
 import { showToast } from "../../../components/common/ToastProvider";
 import { cn } from "../../../lib/utils";
@@ -179,6 +181,8 @@ export function WorkflowCanvas({ workflow }: { workflow: PmWorkflow }) {
   const [selection, setSelection] = useState<Selection>(null);
   const [drag, setDrag] = useState<DragMode | null>(null);
   const [editor, setEditor] = useState<WorkflowNodeEditorTarget | null>(null);
+  const [confirmTemplate, setConfirmTemplate] = useState<PmNodeTemplate | null>(null);
+  const nodeMenu = useContextMenu<{ id: string }>();
   const [saveState, setSaveState] = useState<"idle" | "dirty" | "saving" | "saved" | "error">(
     "idle",
   );
@@ -328,22 +332,27 @@ export function WorkflowCanvas({ workflow }: { workflow: PmWorkflow }) {
     }
   }, []);
 
+  /** Single node-removal path: canvas keyboard delete, context menu and the
+   *  editor footer all drop the card plus its edges here. */
+  const removeNode = useCallback((id: string) => {
+    setNodes((prev) => prev.filter((n) => n.id !== id));
+    setEdges((prev) => prev.filter((e) => e.from !== id && e.to !== id));
+    setSelection((cur) => (cur?.kind === "node" && cur.id === id ? null : cur));
+    setEditor((cur) =>
+      cur?.kind === "instance" && cur.node.id === id ? null : cur,
+    );
+  }, []);
+
   const deleteSelection = useCallback(() => {
     if (!selection) return;
     if (selection.kind === "node") {
-      const id = selection.id;
-      setNodes((prev) => prev.filter((n) => n.id !== id));
-      setEdges((prev) => prev.filter((e) => e.from !== id && e.to !== id));
-      setSelection(null);
-      setEditor((cur) =>
-        cur?.kind === "instance" && cur.node.id === id ? null : cur,
-      );
-    } else {
-      const id = selection.id;
-      setEdges((prev) => prev.filter((e) => e.id !== id));
-      setSelection(null);
+      removeNode(selection.id);
+      return;
     }
-  }, [selection]);
+    const id = selection.id;
+    setEdges((prev) => prev.filter((e) => e.id !== id));
+    setSelection(null);
+  }, [selection, removeNode]);
 
   // Keyboard: Delete / Backspace removes selection (ignore when typing in inputs).
   useEffect(() => {
@@ -605,18 +614,30 @@ export function WorkflowCanvas({ workflow }: { workflow: PmWorkflow }) {
     setTemplates((prev) => prev.map((t) => (t.id === id ? updated : t)));
   };
 
+  const deleteTemplate = useCallback(async (tpl: PmNodeTemplate) => {
+    try {
+      await pmApi.deleteNodeTemplate(tpl.id);
+      setTemplates((prev) => prev.filter((t) => t.id !== tpl.id));
+      // Close the editor if it was opened on the template just removed.
+      setEditor((cur) =>
+        cur?.kind === "template" && cur.template.id === tpl.id ? null : cur,
+      );
+    } catch (e) {
+      log.warn("[pm:workflow] deleteNodeTemplate failed:", e);
+      showToast({
+        type: "error",
+        message: e instanceof Error ? e.message : "删除模板失败",
+      });
+    }
+  }, []);
+
   const deleteEditorTarget = async () => {
     if (!editor) return;
     if (editor.kind === "instance") {
-      const id = editor.node.id;
-      setNodes((prev) => prev.filter((n) => n.id !== id));
-      setEdges((prev) => prev.filter((e) => e.from !== id && e.to !== id));
-      setSelection(null);
+      removeNode(editor.node.id);
       return;
     }
-    const id = editor.template.id;
-    await pmApi.deleteNodeTemplate(id);
-    setTemplates((prev) => prev.filter((t) => t.id !== id));
+    await deleteTemplate(editor.template);
   };
 
   const nodesById = useMemo(() => {
@@ -646,12 +667,12 @@ export function WorkflowCanvas({ workflow }: { workflow: PmWorkflow }) {
           </span>
           <button
             type="button"
-            className="flex h-6 items-center gap-0.5 rounded-md px-1.5 text-[11px] text-[var(--color-accent)] hover:bg-[var(--color-accent)]/10"
+            className="flex h-6 w-6 shrink-0 items-center justify-center rounded-md text-text-secondary transition-colors hover:bg-[var(--color-accent)]/10 dark:hover:bg-[var(--color-accent)]/15"
             onClick={() => void createTemplate()}
+            aria-label="新建共享节点模板"
             title="新建共享节点模板"
           >
-            <Plus className="h-3 w-3" />
-            新建
+            <Plus className="h-3.5 w-3.5" />
           </button>
         </div>
         <OverlayScrollbar fill="flex" className="px-1.5 py-1.5" aria-label="节点模板">
@@ -660,16 +681,21 @@ export function WorkflowCanvas({ workflow }: { workflow: PmWorkflow }) {
           )}
           {!templatesLoading && templates.length === 0 && (
             <p className="px-2 py-4 text-center text-[11px] text-text-tertiary">
-              暂无模板，点「+ 新建」
+              暂无模板，点右上角 + 新建
             </p>
           )}
-          {templates.map((tpl) => (
+          {templates.map((tpl) => {
+            // 第二行与画布节点同义：有默认指派人就显示指派人，否则显示审批方式。
+            const assignee = tpl.default_assignee
+              ? memberById.get(tpl.default_assignee)
+              : null;
+            return (
             <div
               key={tpl.id}
               onPointerDown={(e) => onPalettePointerDown(e, tpl)}
               onDoubleClick={() => addInstanceFromTemplate(tpl)}
               className="group mb-1 flex cursor-grab items-start gap-1.5 overflow-hidden rounded-md border border-border-outer bg-panel-block px-1.5 py-1.5 active:cursor-grabbing hover:border-[var(--color-accent)]/40"
-              title="拖入画布或双击添加；点铅笔编辑模板"
+              title="拖入画布或双击添加；用右侧图标编辑 / 删除模板"
             >
               <span
                 className="mt-1 h-2 w-2 shrink-0 rounded-sm"
@@ -682,14 +708,20 @@ export function WorkflowCanvas({ workflow }: { workflow: PmWorkflow }) {
                     {tpl.title}
                   </span>
                 </div>
-                <p className="mt-0.5 truncate text-[10px] text-text-tertiary">
-                  {tpl.approval === "human" ? "人工审批" : "自动审批"}
-                </p>
+                <div className="mt-0.5 flex items-center gap-1 text-[10px] text-text-tertiary">
+                  {assignee && <MemberAvatar member={assignee} size={14} />}
+                  <span className="truncate">
+                    {assignee
+                      ? (assignee.displayName ?? assignee.instance_id)
+                      : "自动审批"}
+                  </span>
+                </div>
               </div>
               <button
                 type="button"
-                className="shrink-0 px-1 text-text-tertiary opacity-0 hover:text-text group-hover:opacity-100"
+                className="flex h-6 w-6 shrink-0 items-center justify-center rounded-md text-text-tertiary opacity-0 transition-colors hover:bg-[var(--color-accent)]/10 hover:text-text focus-visible:bg-[var(--color-accent)]/15 focus-visible:opacity-100 group-hover:opacity-100 dark:hover:bg-[var(--color-accent)]/15"
                 title="编辑模板"
+                aria-label="编辑模板"
                 onClick={(e) => {
                   e.stopPropagation();
                   setEditor({ kind: "template", template: tpl });
@@ -697,8 +729,21 @@ export function WorkflowCanvas({ workflow }: { workflow: PmWorkflow }) {
               >
                 <Pencil className="h-3 w-3" />
               </button>
+              <button
+                type="button"
+                className="flex h-6 w-6 shrink-0 items-center justify-center rounded-md text-text-tertiary opacity-0 transition-colors hover:bg-danger-icon/10 hover:text-danger-icon focus-visible:bg-danger-icon/15 focus-visible:opacity-100 group-hover:opacity-100"
+                title="删除模板"
+                aria-label="删除模板"
+                onClick={(e) => {
+                  e.stopPropagation();
+                  setConfirmTemplate(tpl);
+                }}
+              >
+                <Trash2 className="h-3 w-3" />
+              </button>
             </div>
-          ))}
+            );
+          })}
         </OverlayScrollbar>
       </aside>
 
@@ -816,6 +861,10 @@ export function WorkflowCanvas({ workflow }: { workflow: PmWorkflow }) {
                   }}
                   onPointerDown={(e) => onNodePointerDown(e, node)}
                   onClick={(e) => onNodeClick(e, node)}
+                  onContextMenu={(e) => {
+                    setSelection({ kind: "node", id: node.id });
+                    nodeMenu.openAt(e, { id: node.id });
+                  }}
                 >
                   <div className="flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden rounded-[5px]">
                     {/* Type accent — top strip (design 36 / prototype `.node .bar`) */}
@@ -915,6 +964,49 @@ export function WorkflowCanvas({ workflow }: { workflow: PmWorkflow }) {
           </div>
         </div>
       )}
+
+      {/* 画布节点右键菜单：编辑 / 删除（与键盘 Delete 同一删除路径） */}
+      <ContextMenu
+        isOpen={nodeMenu.isOpen}
+        menuProps={nodeMenu.menuProps}
+        items={[
+          {
+            key: "edit",
+            label: "编辑",
+            icon: <Pencil className="h-3 w-3" aria-hidden />,
+            onClick: ({ payload }) => {
+              const node = payload && nodesById.get(payload.id);
+              if (node) setEditor({ kind: "instance", node });
+            },
+          },
+          {
+            key: "delete",
+            label: "删除",
+            variant: "danger",
+            icon: <Trash2 className="h-3 w-3" aria-hidden />,
+            onClick: ({ payload }) => {
+              if (payload) removeNode(payload.id);
+            },
+          },
+        ]}
+        payload={nodeMenu.payload}
+        selectionAtOpen={nodeMenu.selectionAtOpen}
+        onClose={nodeMenu.close}
+      />
+
+      <ConfirmDialog
+        open={confirmTemplate !== null}
+        title="删除节点模板"
+        message={`确定删除模板「${confirmTemplate?.title ?? ""}」？已放入画布的实例节点会保留已拷贝字段。`}
+        confirmLabel="删除"
+        destructive
+        onConfirm={() => {
+          const tpl = confirmTemplate;
+          setConfirmTemplate(null);
+          if (tpl) void deleteTemplate(tpl);
+        }}
+        onCancel={() => setConfirmTemplate(null)}
+      />
 
       {editor && (
         <WorkflowNodeEditor
