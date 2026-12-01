@@ -45,6 +45,31 @@ export function canonicalMd(md: string): string {
   return md.trim() === "" ? "" : md.replace(/\s*$/, "") + "\n";
 }
 
+/**
+ * 粘贴 HTML 里的装饰性 `<img>`（emoji / 小图标）还原成它的 alt 文字。
+ *
+ * 为什么：从聊天、网页复制带 emoji 的文本时，emoji 在源 HTML 里往往是
+ * `<img>`（Noto 那类 SVG 只有 `viewBox`，没有 `width`/`height`）。Tiptap 的
+ * Image 扩展会把它解析成 image 节点，而 `.prose img { max-width:100%;
+ * height:auto }` 对「有固有宽高比、无固有尺寸」的 SVG 判定为撑满容器 ——
+ * 正文里就是一个顶天立地、占满整宽的巨图；序列化后的 `![](data:…)` 也是
+ * 存不住的东西。正文图片只支持相对路径（见 extension-kit 的 Image 语义），
+ * 所以这类图片在粘贴这一步就换回字符本身。
+ *
+ * ponytail: 粘贴二进制图片（截图）同样不落地 —— 图片上传在 P0 之外；
+ * 升级路径 = 先有 upload + 相对路径解析，再放行 data:/blob: 源。
+ */
+export function stripPastedInlineImages(html: string): string {
+  const doc = new DOMParser().parseFromString(html, "text/html");
+  for (const img of Array.from(doc.body.querySelectorAll("img"))) {
+    const alt = img.getAttribute("alt") ?? "";
+    const src = img.getAttribute("src") ?? "";
+    // 单/双码点 alt = emoji；data:/blob:/file: = 存不进 markdown 的内联源。
+    if ([...alt].length <= 2 || /^(data|blob|file):/i.test(src)) img.replaceWith(alt);
+  }
+  return doc.body.innerHTML;
+}
+
 export function DocRichEditor({
   contentMd,
   readOnly,
@@ -79,6 +104,8 @@ export function DocRichEditor({
         attributes: {
           class: "doc-rich-content prose prose-sm prose-zinc max-w-none focus:outline-none",
         },
+        // 粘贴进来的 emoji/图标 `<img>` 换回 alt 文字，见 stripPastedInlineImages。
+        transformPastedHTML: stripPastedInlineImages,
         handleKeyDown: (_, event) => {
           if ((event.metaKey || event.ctrlKey) && event.key.toLowerCase() === "s") {
             event.preventDefault();

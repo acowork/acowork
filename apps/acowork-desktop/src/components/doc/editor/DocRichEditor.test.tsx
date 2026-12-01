@@ -13,7 +13,7 @@
 import { describe, expect, it, vi } from "vitest";
 import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import type { Editor } from "@tiptap/react";
-import { DocRichEditor } from "./DocRichEditor";
+import { DocRichEditor, stripPastedInlineImages } from "./DocRichEditor";
 
 const mocks = vi.hoisted(() => ({
   onContentChange: vi.fn(),
@@ -333,5 +333,22 @@ describe("DocRichEditor", () => {
     });
     expect(document.querySelector('[data-mermaid-nodeview]')).toBeNull();
     expect(document.querySelector(".doc-rich-content pre")?.textContent).toContain("fn main()");
+  });
+});
+
+describe("stripPastedInlineImages", () => {
+  it("emoji <img> 还原成它的 alt 字符（不再成为撑满整宽的 image 节点）", () => {
+    const html = '<p>91.8k<img alt="⭐" src="https://x/star.svg"></p>';
+    expect(stripPastedInlineImages(html)).toBe("<p>91.8k⭐</p>");
+  });
+
+  it("data:/blob:/file: 源的内联图片不落地（存不进 markdown）", () => {
+    expect(stripPastedInlineImages('<img src="data:image/png;base64,AA">')).toBe("");
+    expect(stripPastedInlineImages('<p>a<img alt="shot" src="blob:x"></p>')).toBe("<p>ashot</p>");
+  });
+
+  it("可用的正文图片（相对路径 / http）原样保留", () => {
+    const html = '<p><img alt="diagram" src="./img/a.png"> <img alt="web" src="https://x/a.png"></p>';
+    expect(stripPastedInlineImages(html)).toBe(html);
   });
 });
