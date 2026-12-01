@@ -10,12 +10,16 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import {
   ChevronLeft,
   ChevronRight,
+  Copy,
   FilePlus2,
   FileText,
   Folder,
+  FolderInput,
+  Link2,
   Loader2,
   Pencil,
   Trash2,
+  Upload,
 } from "lucide-react";
 import { ConfirmDialog } from "../../components/common/ConfirmDialog";
 import { OverlayScrollbar } from "../../components/common/OverlayScrollbar";
@@ -23,7 +27,7 @@ import { SetiIcon } from "../../components/common/SetiIcon";
 import { showToast } from "../../components/common/ToastProvider";
 import { getFileIcon } from "../../components/workspace/FileTree/fileIcons";
 import { useTranslation } from "../../i18n/useTranslation";
-import { DOC_ROOT_DIR_ID } from "../../lib/doc-types";
+import { DOC_ROOT_DIR_ID, docFileName, docPathOf } from "../../lib/doc-types";
 import type { DirMeta, DocMeta, LibraryMeta } from "../../lib/doc-types";
 import { docTopBarRow, listRowHover } from "../../lib/ui-styles";
 import { cn } from "../../lib/utils";
@@ -33,7 +37,10 @@ import { useDocHealthStore } from "../../stores/doc/healthStore";
 import { useDocTreeStore } from "../../stores/doc/treeStore";
 import type { UserAccount } from "../../lib/types";
 import { useResolvedMembers } from "../pm/pmMembers";
+import { DOC_IMPORT_ACCEPT } from "../../lib/doc-api";
 import { DocBreadcrumb } from "./DocBreadcrumb";
+import { DocTransferDialog, useCopyPath } from "./docTransfer";
+import type { TransferTarget } from "./docTransfer";
 import { ReviewQueue } from "./ReviewQueue";
 import { LibraryIcon } from "./LibraryIcon";
 import { RowActionsMenu } from "./RowActionsMenu";
@@ -81,6 +88,11 @@ export function LibraryOverview({ libraryId }: { libraryId: string }) {
   const [renaming, setRenaming] = useState<RenameState | null>(null);
   const [deleteTarget, setDeleteTarget] = useState<DeleteTarget | null>(null);
   const [deleting, setDeleting] = useState(false);
+  // 「复制路径 / 复制到… / 移动到…」：与左侧树共用一套实现（docTransfer.tsx）。
+  const [transfer, setTransfer] = useState<TransferTarget | null>(null);
+  const [uploading, setUploading] = useState(false);
+  const uploadInputRef = useRef<HTMLInputElement>(null);
+  const copyPath = useCopyPath();
 
   const library = useMemo<LibraryMeta | null>(
     () => root?.dirs.find((d) => d.dir_id === libraryId) ?? null,
@@ -152,6 +164,35 @@ export function LibraryOverview({ libraryId }: { libraryId: string }) {
   const docCount = node?.files.filter((f) => !f.deleted).length ?? 0;
   const dirCount = node?.dirs.filter((d) => !d.deleted).length ?? 0;
   const empty = !loading && totalCount === 0;
+
+  /**
+   * 上传到正在浏览的目录（`viewDirId`）。
+   *
+   * 入口在头部、和「新建文档」并排：两者都是「往这个目录加东西」，位置相同
+   * 才不用先想「这个按钮管的是哪儿」。目标不靠猜 —— 就是面包屑指的这层。
+   */
+  const handleUpload = async (files: FileList | null) => {
+    if (!files || files.length === 0) return;
+    setUploading(true);
+    try {
+      const created = await useDocTreeStore
+        .getState()
+        .importFiles(viewDirId, Array.from(files));
+      if (created.length > 0) {
+        showToast({
+          type: "success",
+          message: t("doc.upload.uploaded", { count: created.length }),
+        });
+      }
+    } finally {
+      setUploading(false);
+      // 允许重复选同一个文件（否则 change 不再触发）
+      if (uploadInputRef.current) uploadInputRef.current.value = "";
+    }
+  };
+
+  /** 本目录的库内路径 —— 行内条目的完整地址由它 + 名字拼出。 */
+  const viewPath = node?.path ?? "";
 
   const openDoc = (docId: string) => {
     rememberLibraryForDoc(docId);
@@ -269,6 +310,28 @@ export function LibraryOverview({ libraryId }: { libraryId: string }) {
                 {t("doc.info.contentsValue", { docs: docCount, dirs: dirCount })}
               </p>
             </div>
+            <input
+              ref={uploadInputRef}
+              type="file"
+              multiple
+              accept={DOC_IMPORT_ACCEPT}
+              className="hidden"
+              aria-label={t("doc.upload.label")}
+              onChange={(e) => void handleUpload(e.target.files)}
+            />
+            <button
+              type="button"
+              disabled={healthy === false || uploading}
+              onClick={() => uploadInputRef.current?.click()}
+              className="flex shrink-0 items-center gap-1 rounded-md px-2.5 py-1.5 text-xs font-medium text-text-secondary transition-colors hover:bg-[var(--color-accent)]/10 disabled:cursor-not-allowed disabled:opacity-40 disabled:hover:bg-transparent"
+            >
+              {uploading ? (
+                <Loader2 className="h-3.5 w-3.5 animate-spin" aria-hidden />
+              ) : (
+                <Upload className="h-3.5 w-3.5" aria-hidden />
+              )}
+              {t("doc.upload.label")}
+            </button>
             <button
               type="button"
               disabled={healthy === false || creating}
@@ -342,33 +405,65 @@ export function LibraryOverview({ libraryId }: { libraryId: string }) {
                               />
                               <span className="min-w-0 flex-1 truncate">{dir.name}</span>
                             </button>
-                            {mutable && (
-                              <div className="shrink-0 opacity-0 transition-opacity group-hover:opacity-100 group-focus-within:opacity-100">
-                                <RowActionsMenu
-                                  disabled={healthy === false}
-                                  actions={[
-                                    {
-                                      key: "rename",
-                                      icon: <Pencil className="h-3.5 w-3.5" />,
-                                      label: t("doc.rename"),
-                                      onSelect: () =>
-                                        setRenaming({
-                                          kind: "dir",
-                                          id: dir.dir_id,
-                                          name: dir.name,
-                                        }),
-                                    },
-                                    {
-                                      key: "delete",
-                                      icon: <Trash2 className="h-3.5 w-3.5" />,
-                                      label: t("doc.delete"),
-                                      danger: true,
-                                      onSelect: () => setDeleteTarget({ kind: "dir", dir }),
-                                    },
-                                  ]}
-                                />
-                              </div>
-                            )}
+                            <div className="shrink-0 opacity-0 transition-opacity group-hover:opacity-100 group-focus-within:opacity-100">
+                              <RowActionsMenu
+                                disabled={healthy === false}
+                                actions={[
+                                  {
+                                    key: "rename",
+                                    disabled: !mutable,
+                                    icon: <Pencil className="h-3.5 w-3.5" />,
+                                    label: t("doc.rename"),
+                                    onSelect: () =>
+                                      setRenaming({
+                                        kind: "dir",
+                                        id: dir.dir_id,
+                                        name: dir.name,
+                                      }),
+                                  },
+                                  {
+                                    key: "copy-path",
+                                    icon: <Link2 className="h-3.5 w-3.5" />,
+                                    label: t("doc.copyPath"),
+                                    onSelect: () => copyPath(docPathOf(viewPath, dir.name)),
+                                  },
+                                  {
+                                    key: "copy-to",
+                                    icon: <Copy className="h-3.5 w-3.5" />,
+                                    label: t("doc.copyTo"),
+                                    onSelect: () =>
+                                      setTransfer({
+                                        mode: "copy",
+                                        kind: "dir",
+                                        id: dir.dir_id,
+                                        name: dir.name,
+                                        parentDirId: viewDirId,
+                                      }),
+                                  },
+                                  {
+                                    key: "move-to",
+                                    icon: <FolderInput className="h-3.5 w-3.5" />,
+                                    label: t("doc.moveTo"),
+                                    onSelect: () =>
+                                      setTransfer({
+                                        mode: "move",
+                                        kind: "dir",
+                                        id: dir.dir_id,
+                                        name: dir.name,
+                                        parentDirId: viewDirId,
+                                      }),
+                                  },
+                                  {
+                                    key: "delete",
+                                    disabled: !mutable,
+                                    icon: <Trash2 className="h-3.5 w-3.5" />,
+                                    label: t("doc.delete"),
+                                    danger: true,
+                                    onSelect: () => setDeleteTarget({ kind: "dir", dir }),
+                                  },
+                                ]}
+                              />
+                            </div>
                           </div>
                         )}
                       </li>
@@ -395,7 +490,7 @@ export function LibraryOverview({ libraryId }: { libraryId: string }) {
                             className="flex min-w-0 flex-1 items-center gap-2 px-1 py-0.5 text-left text-xs text-text-secondary"
                           >
                             <SetiIcon
-                              name={getFileIcon(`${doc.name}.${doc.ext ?? "md"}`).name}
+                              name={getFileIcon(docFileName(doc)).name}
                               size={14}
                             />
                             <span className="min-w-0 flex-1 truncate">{doc.name}</span>
@@ -405,33 +500,65 @@ export function LibraryOverview({ libraryId }: { libraryId: string }) {
                               </span>
                             )}
                           </button>
-                          {mutable && (
-                            <div className="shrink-0 opacity-0 transition-opacity group-hover:opacity-100 group-focus-within:opacity-100">
-                              <RowActionsMenu
-                                disabled={healthy === false}
-                                actions={[
-                                  {
-                                    key: "rename",
-                                    icon: <Pencil className="h-3.5 w-3.5" />,
-                                    label: t("doc.rename"),
-                                    onSelect: () =>
-                                      setRenaming({
-                                        kind: "doc",
-                                        id: doc.doc_id,
-                                        name: doc.name,
-                                      }),
-                                  },
-                                  {
-                                    key: "delete",
-                                    icon: <Trash2 className="h-3.5 w-3.5" />,
-                                    label: t("doc.delete"),
-                                    danger: true,
-                                    onSelect: () => setDeleteTarget({ kind: "doc", doc }),
-                                  },
-                                ]}
-                              />
-                            </div>
-                          )}
+                          <div className="shrink-0 opacity-0 transition-opacity group-hover:opacity-100 group-focus-within:opacity-100">
+                            <RowActionsMenu
+                              disabled={healthy === false}
+                              actions={[
+                                {
+                                  key: "rename",
+                                  disabled: !mutable,
+                                  icon: <Pencil className="h-3.5 w-3.5" />,
+                                  label: t("doc.rename"),
+                                  onSelect: () =>
+                                    setRenaming({
+                                      kind: "doc",
+                                      id: doc.doc_id,
+                                      name: doc.name,
+                                    }),
+                                },
+                                {
+                                  key: "copy-path",
+                                  icon: <Link2 className="h-3.5 w-3.5" />,
+                                  label: t("doc.copyPath"),
+                                  onSelect: () => copyPath(docPathOf(viewPath, docFileName(doc))),
+                                },
+                                {
+                                  key: "copy-to",
+                                  icon: <Copy className="h-3.5 w-3.5" />,
+                                  label: t("doc.copyTo"),
+                                  onSelect: () =>
+                                    setTransfer({
+                                      mode: "copy",
+                                      kind: "doc",
+                                      id: doc.doc_id,
+                                      name: doc.name,
+                                      parentDirId: viewDirId,
+                                    }),
+                                },
+                                {
+                                  key: "move-to",
+                                  icon: <FolderInput className="h-3.5 w-3.5" />,
+                                  label: t("doc.moveTo"),
+                                  onSelect: () =>
+                                    setTransfer({
+                                      mode: "move",
+                                      kind: "doc",
+                                      id: doc.doc_id,
+                                      name: doc.name,
+                                      parentDirId: viewDirId,
+                                    }),
+                                },
+                                {
+                                  key: "delete",
+                                  disabled: !mutable,
+                                  icon: <Trash2 className="h-3.5 w-3.5" />,
+                                  label: t("doc.delete"),
+                                  danger: true,
+                                  onSelect: () => setDeleteTarget({ kind: "doc", doc }),
+                                },
+                              ]}
+                            />
+                          </div>
                         </div>
                       )}
                     </li>
@@ -471,6 +598,8 @@ export function LibraryOverview({ libraryId }: { libraryId: string }) {
           )}
         </div>
       </OverlayScrollbar>
+
+      <DocTransferDialog target={transfer} onClose={() => setTransfer(null)} />
 
       <ConfirmDialog
         open={deleteTarget !== null}

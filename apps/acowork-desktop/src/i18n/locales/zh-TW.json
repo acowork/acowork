@@ -2288,7 +2288,14 @@
     "linkPrompt": "連結位址",
     "imagePrompt": "圖片位址（URL 或相對路徑）",
     "tbUndo": "復原",
-    "tbRedo": "重做"
+    "tbRedo": "重做",
+    "copyTo": "複製到…",
+    "moveTo": "移動到…",
+    "copySuffix": "副本",
+    "copiedTo": "已複製「{{name}}」",
+    "movedTo": "已移動「{{name}}」",
+    "copyPath": "複製路徑",
+    "pathCopied": "已複製路徑：{{path}}"
   },
   "permissionDialog": {
     "title": "權限",

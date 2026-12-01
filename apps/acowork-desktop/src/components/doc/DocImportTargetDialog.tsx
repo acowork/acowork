@@ -8,6 +8,10 @@
  * 只负责「选目标并确认」，落盘（字节从哪来、怎么上传）留给调用方：
  * 本机上传和工作区导入的来源不同，唯一相同的是目标目录。这样对话框不需要
  * 知道 File / workspace 的存在，测试也不需要 mock blob。
+ *
+ * 「复制到… / 移动到…」（行菜单）复用同一个选择器：选的东西一模一样，只是
+ * 落盘动作不同，所以 `title` / `blockedIds` 是可选参数而不是第二个对话框
+ * ——两棵树必然漂移，一份不会。
  */
 import { useEffect, useState } from "react";
 import { ChevronRight, Folder, Loader2 } from "lucide-react";
@@ -20,12 +24,25 @@ import type { DirMeta, DocTreeNode } from "../../lib/doc-types";
 interface Props {
   /** 浮动提示里显示的文件名（可空：调用方可能一次传多个）。 */
   fileName?: string;
+  /** 标题覆盖：复制 / 移动复用本对话框时换成自己的措辞。 */
+  title?: string;
+  /**
+   * 不可选的目标目录（移动一个目录时，它自己和它的子树）。
+   * 只做禁用与置灰：合法性的**真相**仍在服务端（`move_dir` 的环路检查）。
+   */
+  blockedIds?: ReadonlySet<string>;
   onCancel: () => void;
   /** 选定的目标目录 id（document library 本身即合法目标）。 */
   onConfirm: (dirId: string) => void;
 }
 
-export function DocImportTargetDialog({ fileName, onCancel, onConfirm }: Props) {
+export function DocImportTargetDialog({
+  fileName,
+  title,
+  blockedIds,
+  onCancel,
+  onConfirm,
+}: Props) {
   const { t } = useTranslation();
   const [libraries, setLibraries] = useState<DirMeta[] | null>(null);
   const [libraryId, setLibraryId] = useState<string | null>(null);
@@ -91,13 +108,18 @@ export function DocImportTargetDialog({ fileName, onCancel, onConfirm }: Props) 
       .filter((d) => !d.deleted)
       .map((d) => {
         const open = !!expanded[d.dir_id];
-        const selected = targetDirId === d.dir_id;
+        const blocked = blockedIds?.has(d.dir_id) ?? false;
+        const selected = !blocked && targetDirId === d.dir_id;
         return (
           <div key={d.dir_id}>
             <div
               className={cn(
                 "flex items-center gap-1 rounded-md py-1 pr-1 text-xs",
-                selected ? "bg-[var(--color-accent)]/15 text-text" : "hover:bg-[var(--color-accent)]/10",
+                blocked
+                  ? "opacity-40"
+                  : selected
+                    ? "bg-[var(--color-accent)]/15 text-text"
+                    : "hover:bg-[var(--color-accent)]/10",
               )}
               style={{ paddingLeft: depth * 14 }}
             >
@@ -112,7 +134,9 @@ export function DocImportTargetDialog({ fileName, onCancel, onConfirm }: Props) 
               <button
                 type="button"
                 className="flex min-w-0 flex-1 items-center gap-1 text-left"
-                onClick={() => setTargetDirId(d.dir_id)}
+                onClick={() => {
+                  if (!blocked) setTargetDirId(d.dir_id);
+                }}
                 onDoubleClick={() => toggleDir(d.dir_id)}
               >
                 <Folder className="h-3 w-3 shrink-0 text-text-tertiary" aria-hidden />
@@ -134,10 +158,10 @@ export function DocImportTargetDialog({ fileName, onCancel, onConfirm }: Props) 
         className="relative z-10 flex max-h-[70vh] w-full max-w-lg flex-col rounded-md border border-border-outer bg-modal-surface shadow-xl"
         role="dialog"
         aria-modal="true"
-        aria-label={t("doc.importTarget.title")}
+        aria-label={title ?? t("doc.importTarget.title")}
       >
         <h3 className="flex items-center border-b border-border-divider px-5 py-3 text-sm font-semibold text-text">
-          {t("doc.importTarget.title")}
+          {title ?? t("doc.importTarget.title")}
         </h3>
 
         <div className="flex min-h-0 flex-1 flex-col gap-2 px-3 py-2">
@@ -174,6 +198,8 @@ export function DocImportTargetDialog({ fileName, onCancel, onConfirm }: Props) 
                     <button
                       key={lib.dir_id}
                       type="button"
+                      // 库本身不可移动 / 复制到库根之外，但**库内的目录**仍可
+                      // 作为目标，所以只是不能把它当终点，不是不能看。
                       onClick={() => pickLibrary(lib.dir_id)}
                       title={lib.name}
                       className={cn(

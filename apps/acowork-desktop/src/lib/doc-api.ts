@@ -203,6 +203,27 @@ export function renameDir(dirId: string, input: RenameDirInput): Promise<DirMeta
   });
 }
 
+/** `POST /api/dirs/:dir_id/move` — 移动目录（连同整棵子树到新父目录） */
+export function moveDir(dirId: string, targetParentDirId: string): Promise<DirMeta> {
+  return request<DirMeta>(`/dirs/${encodeURIComponent(dirId)}/move`, {
+    method: "POST",
+    body: JSON.stringify({ target_parent_dir_id: targetParentDirId }),
+  });
+}
+
+/**
+ * `POST /api/dirs/:dir_id/copy` — 深拷贝目录到目标目录。
+ *
+ * `suffix` 是重名时追加的词（`"纪要 副本"`）：名字是用户要读的数据，所以
+ * 由界面给，服务端只负责在撞名时数尾巴（`2`、`3`…）。
+ */
+export function copyDir(dirId: string, targetDirId: string, suffix: string): Promise<DirMeta> {
+  return request<DirMeta>(`/dirs/${encodeURIComponent(dirId)}/copy`, {
+    method: "POST",
+    body: JSON.stringify({ target_dir_id: targetDirId, suffix }),
+  });
+}
+
 /** `DELETE /api/dirs/:dir_id` — 删除目录（级联入回收站） */
 export function deleteDir(dirId: string): Promise<void> {
   return request<void>(`/dirs/${encodeURIComponent(dirId)}`, { method: "DELETE" });
@@ -291,6 +312,14 @@ export function moveDoc(docId: string, input: MoveDocInput): Promise<DocMeta> {
   return request<DocMeta>(`/docs/${encodeURIComponent(docId)}/move`, {
     method: "POST",
     body: JSON.stringify(input),
+  });
+}
+
+/** `POST /api/docs/:doc_id/copy` — 复制文档 / 文件条目到目标目录 */
+export function copyDoc(docId: string, targetDirId: string, suffix: string): Promise<DocMeta> {
+  return request<DocMeta>(`/docs/${encodeURIComponent(docId)}/copy`, {
+    method: "POST",
+    body: JSON.stringify({ target_dir_id: targetDirId, suffix }),
   });
 }
 

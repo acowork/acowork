@@ -2,7 +2,8 @@
  * DocTreeSidebar — doc 视图左侧目录树（设计 §7）。
  *
  * - 根 = 文档库根（root 固定，不可改名/删除）；目录可展开/折叠（懒加载）。
- * - 行内操作：目录 → 新建子目录/新建文档/重命名/删除；文档 → 重命名/删除。
+ * - 行内操作：目录 → 新建子目录/新建文档/重命名/复制到/移动到/删除；
+ *   文档 → 重命名/复制到/移动到/删除。
  * - 删除进回收站（ConfirmDialog 说明可恢复）；回收站入口在底部。
  * - 新建/重命名用 inline input（Enter 确认 / Esc 取消 / blur 提交）。
  *
@@ -13,10 +14,13 @@ import { useEffect, useRef, useState } from "react";
 import {
   BookOpen,
   ChevronRight,
+  Copy,
   FilePlus2,
   Folder,
   FolderPlus,
   FolderOpen,
+  FolderInput,
+  Link2,
   Loader2,
   Pencil,
   Plus,
@@ -33,16 +37,19 @@ import { ConfirmDialog } from "../../components/common/ConfirmDialog";
 import { cn } from "../../lib/utils";
 import { listRowHover, listRowSelected } from "../../lib/ui-styles";
 import { CAPSULE_PANE_CN } from "../../components/common/capsule";
-import { DOC_ROOT_DIR_ID } from "../../lib/doc-types";
+import { DOC_ROOT_DIR_ID, docFileName, docPathOf } from "../../lib/doc-types";
 import type { DirMeta, DocMeta, LibraryMeta } from "../../lib/doc-types";
 import { LibraryIcon } from "./LibraryIcon";
 import { LibraryAvatar } from "./LibraryAvatar";
 import { RowActionsMenu } from "./RowActionsMenu";
+import { DocTransferDialog, useCopyPath } from "./docTransfer";
+import type { TransferTarget } from "./docTransfer";
 import { SidebarEntityRow } from "../../components/common/SidebarEntityRow";
 import { getFileIcon } from "../../components/workspace/FileTree/fileIcons";
 import { SetiIcon } from "../../components/common/SetiIcon";
 import { DocLibraryDialog } from "./DocLibraryDialog";
 import { DOC_IMPORT_ACCEPT } from "../../lib/doc-api";
+
 import {
   enterFolder,
   enterLibrary,
@@ -103,6 +110,8 @@ export function DocTreeSidebar({ width }: { width?: number }) {
    *  写这里，`onChange` 读它。没有全局上传入口，目标永远是某一行的容器。 */
   const uploadTargetRef = useRef<string | null>(null);
   const [deleteTarget, setDeleteTarget] = useState<DeleteTarget>(null);
+  // 「复制到… / 移动到…」：先记录作用对象，再用目标选择器选落点。
+  const [transfer, setTransfer] = useState<TransferTarget | null>(null);
   // 文档库对话框：新建 / 编辑（名称、图标、描述、所有者）。
   const [libraryDialog, setLibraryDialog] = useState<
     | { mode: "create" }
@@ -172,6 +181,10 @@ export function DocTreeSidebar({ width }: { width?: number }) {
     if (!healthy) return;
     setDeleteTarget(target);
   };
+  const requestTransfer = (target: TransferTarget) => {
+    if (!healthy) return;
+    setTransfer(target);
+  };
 
   return (
     <aside
@@ -238,6 +251,7 @@ export function DocTreeSidebar({ width }: { width?: number }) {
           onCreate={handleCreate}
           onRename={handleRename}
           onRequestUpload={requestUpload}
+          onRequestTransfer={requestTransfer}
           onLoadDir={loadDir}
           onEditLibrary={(library) => setLibraryDialog({ mode: "edit", library })}
         />
@@ -301,6 +315,8 @@ export function DocTreeSidebar({ width }: { width?: number }) {
         }}
       />
 
+      <DocTransferDialog target={transfer} onClose={() => setTransfer(null)} />
+
       {libraryDialog?.mode === "create" && (
         <DocLibraryDialog mode="create" onClose={() => setLibraryDialog(null)} />
       )}
@@ -360,6 +376,7 @@ function DirContents({
   onCreate,
   onRename,
   onRequestUpload,
+  onRequestTransfer,
   onLoadDir,
   onEditLibrary,
 }: {
@@ -376,6 +393,8 @@ function DirContents({
   onRename: (kind: "dir" | "doc", id: string, parentDirId: string, value: string) => void;
   /** 库行 / 目录行的 `⋯`「上传文件」：落到这一行所指的容器里。 */
   onRequestUpload: (dirId: string) => void;
+  /** 行菜单「复制到… / 移动到…」：记下作用对象，弹目标选择器。 */
+  onRequestTransfer: (target: TransferTarget) => void;
   onLoadDir: (dirId: string, opts?: { force?: boolean }) => Promise<boolean>;
   onEditLibrary: (library: LibraryMeta) => void;
 }) {
@@ -396,6 +415,10 @@ function DirContents({
   }
 
   const isEmpty = node.dirs.length === 0 && node.files.length === 0;
+  // **只用来压掉空目录提示**，不再负责渲染创建行：这一层的创建行由所属的
+  // 行自己渲染（`LibraryRow` / `DirRow`）。两处都渲染时会同时挂上两个
+  // input，后挂的那个抢走焦点，先挂的那个 `onBlur` 用空名字提交、
+  // 立刻 `onDone()` —— 展开态的「新建文档」于是一点反应都没有。
   const creatingHere = editing?.mode === "create" && editing.parentDirId === dirId;
 
   const isRootLevel = dirId === DOC_ROOT_DIR_ID;
@@ -417,6 +440,7 @@ function DirContents({
             onCreate={onCreate}
             onRename={onRename}
             onRequestUpload={onRequestUpload}
+            onRequestTransfer={onRequestTransfer}
             onLoadDir={onLoadDir}
             onEditLibrary={onEditLibrary}
           />
@@ -425,6 +449,7 @@ function DirContents({
             key={dir.dir_id}
             dir={dir}
             parentDirId={dirId}
+            parentPath={node.path}
             depth={depth}
             nodes={nodes}
             expanded={expanded}
@@ -436,6 +461,7 @@ function DirContents({
             onCreate={onCreate}
             onRename={onRename}
             onRequestUpload={onRequestUpload}
+            onRequestTransfer={onRequestTransfer}
             onLoadDir={onLoadDir}
             onEditLibrary={onEditLibrary}
           />
@@ -446,12 +472,14 @@ function DirContents({
           key={file.doc_id}
           doc={file}
           parentDirId={dirId}
+          parentPath={node.path}
           depth={depth}
           selectedDocId={selectedDocId}
           editing={editing}
           onEditChange={onEditChange}
           onRequestDelete={onRequestDelete}
           onRename={onRename}
+          onRequestTransfer={onRequestTransfer}
         />
       ))}
       {isEmpty && dirId === DOC_ROOT_DIR_ID && <div className="h-2" />}
@@ -471,14 +499,6 @@ function DirContents({
         >
           {depth <= 1 ? t("doc.emptyLibrary") : t("doc.emptyDir")}
         </div>
-      )}
-      {creatingHere && (
-        <CreateRow
-          kind={editing.kind}
-          depth={dirId === DOC_ROOT_DIR_ID ? 0 : depth + 1}
-          parentDirId={dirId}
-          onDone={() => onEditChange(null)}
-        />
       )}
     </div>
   );
@@ -513,6 +533,7 @@ function LibraryRow({
   onCreate,
   onRename,
   onRequestUpload,
+  onRequestTransfer,
   onLoadDir,
   onEditLibrary,
 }: {
@@ -528,10 +549,12 @@ function LibraryRow({
   onRename: (kind: "dir" | "doc", id: string, parentDirId: string, value: string) => void;
   /** 库行 / 目录行的 `⋯`「上传文件」：落到这一行所指的容器里。 */
   onRequestUpload: (dirId: string) => void;
+  onRequestTransfer: (target: TransferTarget) => void;
   onLoadDir: (dirId: string, opts?: { force?: boolean }) => Promise<boolean>;
   onEditLibrary: (library: LibraryMeta) => void;
 }) {
   const { t } = useTranslation();
+  const copyPath = useCopyPath();
   // The row's actions are offered but not performed when the doc service is
   // offline — the trigger stays reachable (same rule as the sidebar header).
   const healthy = useDocHealthStore((s) => s.healthy);
@@ -634,6 +657,13 @@ function LibraryRow({
                 onSelect: () => onEditLibrary(library),
               },
               {
+                key: "copy-path",
+                icon: <Link2 className="h-3.5 w-3.5" />,
+                label: t("doc.copyPath"),
+                // 库恒在根层：库内地址就是它的名字。
+                onSelect: () => copyPath(library.name),
+              },
+              {
                 key: "delete",
                 icon: <Trash2 className="h-3.5 w-3.5" />,
                 label: t("doc.delete"),
@@ -679,6 +709,7 @@ function LibraryRow({
               onCreate={onCreate}
               onRename={onRename}
               onRequestUpload={onRequestUpload}
+              onRequestTransfer={onRequestTransfer}
               onLoadDir={onLoadDir}
               onEditLibrary={onEditLibrary}
             />
@@ -706,6 +737,7 @@ function LibraryRow({
 function DirRow({
   dir,
   parentDirId,
+  parentPath,
   depth,
   nodes,
   expanded,
@@ -717,11 +749,14 @@ function DirRow({
   onCreate,
   onRename,
   onRequestUpload,
+  onRequestTransfer,
   onLoadDir,
   onEditLibrary,
 }: {
   dir: DirMeta;
   parentDirId: string;
+  /** 父目录的库内路径（`研发/会议`；根为 `""`）—— 复制路径用。 */
+  parentPath: string;
   depth: number;
   nodes: Record<string, import("../../lib/doc-types").DocTreeNode>;
   expanded: Record<string, boolean>;
@@ -734,10 +769,12 @@ function DirRow({
   onRename: (kind: "dir" | "doc", id: string, parentDirId: string, value: string) => void;
   /** 库行 / 目录行的 `⋯`「上传文件」：落到这一行所指的容器里。 */
   onRequestUpload: (dirId: string) => void;
+  onRequestTransfer: (target: TransferTarget) => void;
   onLoadDir: (dirId: string, opts?: { force?: boolean }) => Promise<boolean>;
   onEditLibrary: (library: LibraryMeta) => void;
 }) {
   const { t } = useTranslation();
+  const copyPath = useCopyPath();
   const isOpen = !!expanded[dir.dir_id];
   // depth 0 = root 的直接子节点 = 文档库（有图标/描述/所有者）；
   // 再往下才是普通目录，不渲染库语义。
@@ -840,6 +877,38 @@ function DirRow({
                     : onRename("dir", dir.dir_id, parentDirId, dir.name),
               },
               {
+                key: "copy-path",
+                icon: <Link2 className="h-3.5 w-3.5" />,
+                label: t("doc.copyPath"),
+                onSelect: () => copyPath(docPathOf(parentPath, dir.name)),
+              },
+              {
+                key: "copy-to",
+                icon: <Copy className="h-3.5 w-3.5" />,
+                label: t("doc.copyTo"),
+                onSelect: () =>
+                  onRequestTransfer({
+                    mode: "copy",
+                    kind: "dir",
+                    id: dir.dir_id,
+                    name: dir.name,
+                    parentDirId,
+                  }),
+              },
+              {
+                key: "move-to",
+                icon: <FolderInput className="h-3.5 w-3.5" />,
+                label: t("doc.moveTo"),
+                onSelect: () =>
+                  onRequestTransfer({
+                    mode: "move",
+                    kind: "dir",
+                    id: dir.dir_id,
+                    name: dir.name,
+                    parentDirId,
+                  }),
+              },
+              {
                 key: "delete",
                 icon: <Trash2 className="h-3.5 w-3.5" />,
                 label: t("doc.delete"),
@@ -865,6 +934,7 @@ function DirRow({
           onCreate={onCreate}
           onRename={onRename}
           onRequestUpload={onRequestUpload}
+          onRequestTransfer={onRequestTransfer}
           onLoadDir={onLoadDir}
           onEditLibrary={onEditLibrary}
         />
@@ -897,23 +967,29 @@ function DirRow({
 function DocRow({
   doc,
   parentDirId,
+  parentPath,
   depth,
   selectedDocId,
   editing,
   onEditChange,
   onRequestDelete,
   onRename,
+  onRequestTransfer,
 }: {
   doc: DocMeta;
   parentDirId: string;
+  /** 父目录的库内路径 —— 复制路径用。 */
+  parentPath: string;
   depth: number;
   selectedDocId: string | null;
   editing: InlineEdit;
   onEditChange: (e: InlineEdit) => void;
   onRequestDelete: (t: DeleteTarget) => void;
   onRename: (kind: "dir" | "doc", id: string, parentDirId: string, value: string) => void;
+  onRequestTransfer: (target: TransferTarget) => void;
 }) {
   const { t } = useTranslation();
+  const copyPath = useCopyPath();
   const requestOpen = useDocEditorStore((s) => s.requestOpen);
   // 按行订阅而不是逐层透传：两个选择器都只返回布尔值，`openingDocId` 只在
   // 开档 / 结束各翻转一次，一行最多跟着重渲染两次；透传则要改
@@ -972,7 +1048,7 @@ function DocRow({
           {/* 和工作区同一张扩展名 → 图标表（Seti），所以 .pdf / .docx / .xlsx /
               Markdown 在两侧长得一样；`ext` 为空的普通文档按 .md 取图标。 */}
           <SetiIcon
-            name={getFileIcon(`${doc.name}.${doc.ext ?? "md"}`).name}
+            name={getFileIcon(docFileName(doc)).name}
             size={14}
           />
           {/* 字重恒定，不靠 selected 切换 —— 否则同一棵树里目录恒 medium、
@@ -1001,6 +1077,39 @@ function DocRow({
                   icon: <Pencil className="h-3.5 w-3.5" />,
                   label: t("doc.rename"),
                   onSelect: () => onRename("doc", doc.doc_id, parentDirId, doc.name),
+                },
+                {
+                  key: "copy-path",
+                  icon: <Link2 className="h-3.5 w-3.5" />,
+                  label: t("doc.copyPath"),
+                  onSelect: () =>
+                    copyPath(docPathOf(parentPath, docFileName(doc))),
+                },
+                {
+                  key: "copy-to",
+                  icon: <Copy className="h-3.5 w-3.5" />,
+                  label: t("doc.copyTo"),
+                  onSelect: () =>
+                    onRequestTransfer({
+                      mode: "copy",
+                      kind: "doc",
+                      id: doc.doc_id,
+                      name: doc.name,
+                      parentDirId,
+                    }),
+                },
+                {
+                  key: "move-to",
+                  icon: <FolderInput className="h-3.5 w-3.5" />,
+                  label: t("doc.moveTo"),
+                  onSelect: () =>
+                    onRequestTransfer({
+                      mode: "move",
+                      kind: "doc",
+                      id: doc.doc_id,
+                      name: doc.name,
+                      parentDirId,
+                    }),
                 },
                 {
                   key: "delete",

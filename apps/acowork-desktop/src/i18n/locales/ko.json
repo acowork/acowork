@@ -2298,7 +2298,14 @@
     "linkPrompt": "링크 URL",
     "imagePrompt": "이미지 URL 또는 상대 경로",
     "tbUndo": "실행 취소",
-    "tbRedo": "다시 실행"
+    "tbRedo": "다시 실행",
+    "copyTo": "복사 위치…",
+    "moveTo": "이동 위치…",
+    "copySuffix": "사본",
+    "copiedTo": "“{{name}}”을(를) 복사했습니다",
+    "movedTo": "“{{name}}”을(를) 이동했습니다",
+    "copyPath": "경로 복사",
+    "pathCopied": "경로를 복사했습니다: {{path}}"
   },
   "permissionDialog": {
     "title": "권한",

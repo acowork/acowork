@@ -7,7 +7,9 @@
  *
  * 权限模型（与服务端 acl.rs 对齐）：
  * - 显式 ACL 三态：null=继承父目录链（全链无=公开）；[]=私有（仅创建者
- *   与 admin）；非空=指定用户名单（`edit` 隐含 `view`）。
+ *   与 admin）；非空=指定名单（`edit` 隐含 `view`）。名单主体有两种身份：
+ *   账号（`u-…`）与 agent 实例 UUID（ADR-073，MCP 面 `actor` 的取值），
+ *   服务端按不透明字符串比对，所以同一份 ACL 可以混排。
  * - manage 门：仅节点创建者或 admin 可修改；其他人只读（服务端 403
  *   required=manage 兜底，前端用 GET 返回的 can_manage 预判）。
  * - 文档库（根下一级目录）额外露出 Owner 下拉，与 `DocLibraryDialog`
@@ -49,7 +51,14 @@ export function DocPermissionsCard({ kind, id, name }: DocPermissionsCardProps) 
   const self = useAuthStore((s) => s.account);
   const isAdmin = self?.role === "admin";
   const nodes = useDocTreeStore((s) => s.nodes);
-  const { humans } = useInviteCandidates();
+  // 候选主体两类（同一份 `useInviteCandidates` 投影）：`humans` 供库级
+  // Owner 转让（owner 只能是账号），`agents` 是 ACL 可授权的 agent 实例
+  // ——一份 ACL 里两者可以混排，principal 都是身份 id。
+  const { humans, agents: agentMembers } = useInviteCandidates();
+  const agentIds = useMemo(
+    () => new Set(agentMembers.map((a) => a.instance_id)),
+    [agentMembers],
+  );
 
   // 文档库 = 根下一级目录；嵌套文件夹 / 文档没有库级 owner 转让 API。
   const isLibrary = useMemo(() => {
@@ -138,22 +147,28 @@ export function DocPermissionsCard({ kind, id, name }: DocPermissionsCardProps) 
   }, [load]);
 
   const nameOf = useCallback(
-    (userId: string): string => {
-      if (self && self.user_id === userId) return self.display_name || self.username;
-      const u = users.find((c) => c.user_id === userId);
-      return u ? u.display_name || u.username : userId;
+    (principal: string): string => {
+      if (self && self.user_id === principal) return self.display_name || self.username;
+      // agent 实例只出现在 agentStore 里，账号目录查不到它 —— 顺序反了
+      // 就退化成裸 UUID（MCP 建出来的文档 creator 常常就是一个 agent）。
+      const a = agentMembers.find((m) => m.instance_id === principal);
+      if (a) return a.displayName ?? principal;
+      const u = users.find((c) => c.user_id === principal);
+      return u ? u.display_name || u.username : principal;
     },
-    [self, users],
+    [self, users, agentMembers],
   );
 
-  // 名单 = 目录用户 ∪ ACL 里已存在的 principal（孤儿保留显示 id，编辑
-  // 中被删的用户不能静默消失，同 PermissionDialog 的 orphanGuests）。
+  // 名单 = 目录用户 ∪ 可见 agent 实例 ∪ ACL 里已存在的 principal（孤儿保留
+  // 显示 id，编辑中被删的用户/被卸载的 agent 不能静默消失，同
+  // PermissionDialog 的 orphanGuests）。
   const listed = useMemo(() => {
     const ids = new Set<string>(users.map((u) => u.user_id));
+    for (const a of agentMembers) ids.add(a.instance_id);
     for (const p of Object.keys(roles)) ids.add(p);
     if (perms?.creator) ids.add(perms.creator);
     return Array.from(ids);
-  }, [users, roles, perms?.creator]);
+  }, [users, agentMembers, roles, perms?.creator]);
 
   // Custom 草稿永远带上节点 creator（edit）：UI 上 creator 是灰勾不可撤，
   // 保存时也必须写进 ACL。否则名单里只勾了别人时，继承该 ACL、又没有
@@ -268,19 +283,19 @@ export function DocPermissionsCard({ kind, id, name }: DocPermissionsCardProps) 
     }
   };
 
-  const togglePrincipal = (userId: string) => {
+  const togglePrincipal = (principal: string) => {
     // Creator / owner 不可从 Custom 名单拿掉（与灰勾禁用一致）。
-    if (perms?.creator === userId) return;
+    if (perms?.creator === principal) return;
     setRoles((prev) => {
       const next = { ...prev };
-      if (next[userId]) delete next[userId];
-      else next[userId] = "view";
+      if (next[principal]) delete next[principal];
+      else next[principal] = "view";
       return next;
     });
   };
 
-  const setRole = (userId: string, role: AclRole) => {
-    setRoles((prev) => ({ ...prev, [userId]: role }));
+  const setRole = (principal: string, role: AclRole) => {
+    setRoles((prev) => ({ ...prev, [principal]: role }));
   };
 
   // 生效态一句话摘要（继承模式下说明实际来源）
@@ -383,17 +398,17 @@ export function DocPermissionsCard({ kind, id, name }: DocPermissionsCardProps) 
                 <div className="px-3 py-2 text-text-tertiary">{t("doc.permissions.noUsers")}</div>
               ) : (
                 <div className="max-h-44 overflow-y-auto px-2 py-1.5">
-                  {listed.map((userId) => {
-                    const isSelf = self?.user_id === userId;
-                    const isCreator = perms.creator === userId;
+                  {listed.map((principal) => {
+                    const isSelf = self?.user_id === principal;
+                    const isCreator = perms.creator === principal;
                     // Creator 在 Custom 下永远视为已授权（灰勾），role 默认 edit。
-                    const granted = isCreator || !!roles[userId];
+                    const granted = isCreator || !!roles[principal];
                     const role: AclRole = isCreator
-                      ? (roles[userId] ?? "edit")
-                      : roles[userId] ?? "view";
+                      ? (roles[principal] ?? "edit")
+                      : roles[principal] ?? "view";
                     return (
                       <div
-                        key={userId}
+                        key={principal}
                         className={cn(
                           "flex items-center gap-2 rounded px-1.5 py-1",
                           canManage && !isCreator ? listRowHover : "opacity-60",
@@ -404,12 +419,17 @@ export function DocPermissionsCard({ kind, id, name }: DocPermissionsCardProps) 
                           className="accent-[var(--color-accent)]"
                           checked={granted}
                           disabled={!canManage || isCreator}
-                          onChange={() => togglePrincipal(userId)}
-                          aria-label={nameOf(userId)}
+                          onChange={() => togglePrincipal(principal)}
+                          aria-label={nameOf(principal)}
                         />
-                        <span className="min-w-0 truncate" title={nameOf(userId)}>
-                          {nameOf(userId)}
+                        <span className="min-w-0 truncate" title={nameOf(principal)}>
+                          {nameOf(principal)}
                         </span>
+                        {agentIds.has(principal) && (
+                          <span className="shrink-0 text-10 text-text-tertiary">
+                            {t("doc.permissions.agentTag")}
+                          </span>
+                        )}
                         {isSelf && (
                           <span className="shrink-0 text-10 text-text-tertiary">{t("common.me")}</span>
                         )}
@@ -424,7 +444,7 @@ export function DocPermissionsCard({ kind, id, name }: DocPermissionsCardProps) 
                               <button
                                 key={r}
                                 type="button"
-                                onClick={() => setRole(userId, r)}
+                                onClick={() => setRole(principal, r)}
                                 className={cn(
                                   "rounded px-1.5 py-0.5 text-10 font-medium",
                                   role === r

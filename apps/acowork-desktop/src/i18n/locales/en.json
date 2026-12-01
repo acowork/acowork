@@ -2695,7 +2695,8 @@
       "effectiveFromParent": "Inherited from parent folder — {{count}} entr(ies) can access.",
       "privateEffective": "Private — only the creator and admins can access.",
       "effectiveNamed": "Effective: {{names}}",
-      "noUsers": "No users available to grant access.",
+      "agentTag": "Agent",
+      "noUsers": "No accounts or agents available to grant access.",
       "readOnlyHint": "Only the creator or an admin can change permissions for this item.",
       "save": "Save permissions",
       "saving": "Saving…",
@@ -2821,7 +2822,14 @@
     "linkPrompt": "Link URL",
     "imagePrompt": "Image URL or relative path",
     "tbUndo": "Undo",
-    "tbRedo": "Redo"
+    "tbRedo": "Redo",
+    "copyTo": "Copy to…",
+    "moveTo": "Move to…",
+    "copySuffix": "copy",
+    "copiedTo": "Copied “{{name}}”",
+    "movedTo": "Moved “{{name}}”",
+    "copyPath": "Copy path",
+    "pathCopied": "Path copied: {{path}}"
   },
   "permissionDialog": {
     "title": "Permissions",

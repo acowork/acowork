@@ -106,6 +106,28 @@ interface DocTreeState {
   importFiles: (dirId: string, files: File[]) => Promise<DocMeta[]>;
   renameDoc: (docId: string, parentDirId: string, baseVersion: number, newTitle: string) => Promise<boolean>;
   deleteDoc: (docId: string, parentDirId: string) => Promise<boolean>;
+  /**
+   * 复制一个条目（文档 / 文件 / 目录连子树）到 `targetDirId`，`suffix` 是撞名时
+   * 追加的词（由界面给，见 `doc-api.copyDoc`）。
+   *
+   * 源不需要刷新：复制不删东西。目标要展开 + 重拉，否则用户看不到刚复制出来的
+   * 那一行（同 `importFiles`）。
+   */
+  copyEntry: (
+    kind: PermissionKindLike,
+    id: string,
+    targetDirId: string,
+    suffix: string,
+  ) => Promise<boolean>;
+  /** 移动一个条目到 `targetDirId`。源与目标都要重拉（一边少一行、一边多一行）。 */
+  moveEntry: (
+    kind: PermissionKindLike,
+    id: string,
+    sourceParentDirId: string,
+    targetDirId: string,
+  ) => Promise<boolean>;
+  /** 展开目标目录并重拉它的子项（新建 / 复制 / 移动后的统一收尾）。 */
+  revealCreated: (dirId: string) => Promise<void>;
 
   clearError: () => void;
   reset: () => void;
@@ -366,6 +388,39 @@ export const useDocTreeStore = create<DocTreeState>((set, get) => ({
       set({ error: e instanceof Error ? e.message : String(e) });
       return false;
     }
+  },
+
+  copyEntry: async (kind, id, targetDirId, suffix) => {
+    try {
+      if (kind === "dir") await docApi.copyDir(id, targetDirId, suffix);
+      else await docApi.copyDoc(id, targetDirId, suffix);
+      await get().revealCreated(targetDirId);
+      return true;
+    } catch (e) {
+      log.warn("[doc:tree] copyEntry failed:", e);
+      set({ error: e instanceof Error ? e.message : String(e) });
+      return false;
+    }
+  },
+
+  moveEntry: async (kind, id, sourceParentDirId, targetDirId) => {
+    try {
+      if (kind === "dir") await docApi.moveDir(id, targetDirId);
+      else await docApi.moveDoc(id, { target_dir_id: targetDirId, overwrite: false });
+      await get().revealCreated(targetDirId);
+      if (sourceParentDirId !== targetDirId) await get().refreshDir(sourceParentDirId);
+      return true;
+    } catch (e) {
+      log.warn("[doc:tree] moveEntry failed:", e);
+      set({ error: e instanceof Error ? e.message : String(e) });
+      return false;
+    }
+  },
+
+  /** 目标目录展开 + 重拉：新建 / 复制 / 移动后那一行必须看得见。 */
+  revealCreated: async (dirId) => {
+    set((s) => ({ expanded: { ...s.expanded, [dirId]: true } }));
+    await get().refreshDir(dirId);
   },
 
   clearError: () => set({ error: null }),

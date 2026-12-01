@@ -2706,7 +2706,8 @@
       "effectiveFromParent": "继承自父目录 — {{count}} 个成员可访问。",
       "privateEffective": "私有 — 仅创建者与管理员可访问。",
       "effectiveNamed": "当前生效：{{names}}",
-      "noUsers": "没有可授权的用户。",
+      "agentTag": "智能体",
+      "noUsers": "没有可授权的账号或 agent。",
       "readOnlyHint": "仅创建者或管理员可以修改此项的权限。",
       "save": "保存权限",
       "saving": "保存中…",
@@ -2832,7 +2833,14 @@
     "linkPrompt": "链接地址",
     "imagePrompt": "图片地址（URL 或相对路径）",
     "tbUndo": "撤销",
-    "tbRedo": "重做"
+    "tbRedo": "重做",
+    "copyTo": "复制到…",
+    "moveTo": "移动到…",
+    "copySuffix": "副本",
+    "copiedTo": "已复制「{{name}}」",
+    "movedTo": "已移动「{{name}}」",
+    "copyPath": "复制路径",
+    "pathCopied": "已复制路径：{{path}}"
   },
   "permissionDialog": {
     "title": "权限",

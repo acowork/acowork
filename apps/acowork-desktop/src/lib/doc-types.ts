@@ -107,7 +107,9 @@ export interface UpdateLibraryInput {
 /** 权限级别：`edit` 隐含 `view` */
 export type AclRole = "view" | "edit";
 
-/** 单条授权：principal 为用户 id（`u-…`） */
+/** 单条授权：principal 为身份 id —— 用户 id（`u-…`）或 agent 实例 UUID
+ *  （ADR-073，也就是 MCP 面 `actor` 用的那个值）。服务端只当作不透明字符串，
+ *  两种身份共用一个字段。 */
 export interface Ace {
   principal: string;
   role: AclRole;
@@ -258,4 +260,26 @@ export interface ReviewInput {
   reviewed_by?: string;
   /** 拒绝原因 / 通过说明 */
   note?: string;
+}
+
+/**
+ * 条目在库内的**文件名**：`纪要.md` / `设计.pdf`。
+ *
+ * 与服务端 `DocMeta::file_name()`（core/acowork-doc/src/types.rs）同一条规则，
+ * 也是 MCP 寻址的最后一段 —— `doc_read` 的 ref 认的就是这个名字，不是条目的
+ * 展示名（`纪要`）。给 agent 复制路径时必须带扩展名，所以规则只留这一份。
+ */
+export function docFileName(doc: Pick<DocMeta, "name" | "ext">): string {
+  return `${doc.name}.${doc.ext ?? "md"}`;
+}
+
+/**
+ * 一个条目 / 目录在库内的完整地址（`研发/会议/纪要.md`、`研发`）。
+ *
+ * 这是 agent 能用的地址 —— MCP 的 `doc_read` / `doc_stat` / `doc_list` 按它
+ * 解析（`resolve_entry`），**不是**桌面宿主上的绝对路径：agent 读不到宿主的
+ * 文件系统，给它 `/Users/x/.../library/dir-1f3a/纪要.md` 只会失败。
+ */
+export function docPathOf(parentPath: string, fileNameOrDirName: string): string {
+  return parentPath ? `${parentPath}/${fileNameOrDirName}` : fileNameOrDirName;
 }

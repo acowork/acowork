@@ -14,6 +14,8 @@ import { DOC_ROOT_DIR_ID } from "../../lib/doc-types";
 
 const SELF = "21a727ee-d2ac-4d7a-9bb1-a846cb34cf3c";
 const PEER = "9b3d44cc-1f2e-4a5b-8c9d-0e7f6a5b4c3d";
+/** ADR-073 agent 实例 UUID —— MCP 面 `actor` 的取值，也是 ACL principal。 */
+const AGENT = "8f7be9a6-ddae-46be-8138-264032a70150";
 const LIB_ID = "dir-lib";
 const NESTED_ID = "dir-nested";
 
@@ -24,6 +26,12 @@ const mocks = vi.hoisted(() => ({
   refreshVisible: vi.fn(),
   showToast: vi.fn(),
   fetchDirectory: vi.fn(),
+  agentCandidates: [] as Array<{
+    instance_id: string;
+    kind: "agent";
+    displayName: string;
+    unresolved: boolean;
+  }>,
   nodes: {} as Record<string, { dirs: Array<{ dir_id: string; name: string }>; files: unknown[]; path: string }>,
 }));
 
@@ -87,7 +95,7 @@ vi.mock("../../i18n/useTranslation", () => ({
 
 vi.mock("../pm/pmMembers", () => ({
   useInviteCandidates: () => ({
-    agents: [],
+    agents: mocks.agentCandidates,
     humans: [
       { instance_id: SELF, kind: "user", displayName: "Nicholas", unresolved: false },
       { instance_id: PEER, kind: "user", displayName: "Bob", unresolved: false },
@@ -134,6 +142,36 @@ async function renderReady(props: { kind: "dir" | "doc"; id: string; name: strin
     expect(screen.queryByText("doc.permissions.save")).toBeTruthy();
   });
 }
+
+describe("DocPermissionsCard agent principals", () => {
+  it("lists agent instances and ships them as ACL principals", async () => {
+    mocks.agentCandidates = [
+      { instance_id: AGENT, kind: "agent", displayName: "文档助手", unresolved: false },
+    ];
+    await renderReady({ kind: "dir", id: LIB_ID, name: "研发" });
+    fireEvent.click(screen.getByRole("radio", { name: "doc.permissions.mode_custom" }));
+    // Agent 也是可勾选主体，勾上默认 view。
+    const box = screen.getByRole("checkbox", { name: "文档助手" }) as HTMLInputElement;
+    expect(box.checked).toBe(false);
+    fireEvent.click(box);
+    await act(async () => {
+      fireEvent.click(screen.getByText("doc.permissions.save"));
+    });
+    await waitFor(() => {
+      expect(mocks.setPermissions).toHaveBeenCalled();
+    });
+    const acl = mocks.setPermissions.mock.calls[0][2] as Array<{
+      principal: string;
+      role: string;
+    }>;
+    expect(acl).toEqual(
+      expect.arrayContaining([
+        { principal: SELF, role: "edit" },
+        { principal: AGENT, role: "view" },
+      ]),
+    );
+  });
+});
 
 describe("DocPermissionsCard library owner", () => {
   it("shows the owner dropdown only for a root-level library", async () => {

@@ -2297,7 +2297,14 @@
     "linkPrompt": "リンク URL",
     "imagePrompt": "画像 URL または相対パス",
     "tbUndo": "元に戻す",
-    "tbRedo": "やり直す"
+    "tbRedo": "やり直す",
+    "copyTo": "コピー先…",
+    "moveTo": "移動先…",
+    "copySuffix": "コピー",
+    "copiedTo": "「{{name}}」をコピーしました",
+    "movedTo": "「{{name}}」を移動しました",
+    "copyPath": "パスをコピー",
+    "pathCopied": "パスをコピーしました：{{path}}"
   },
   "permissionDialog": {
     "title": "権限",
