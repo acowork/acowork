@@ -110,11 +110,18 @@ describe("CollapsibleChatContent", () => {
     const btn = toggle(container)!;
     // A chevron alone is a small target; the control is a padded button.
     expect(btn.className).toContain("h-7");
-    // It keeps its own row below the text in BOTH states: expanding must
-    // stay a pure height change, with no page jump and no arrow on the
-    // answer's last line.
-    expect(btn.className).toContain("mt-1");
+    // Folded, it costs NO vertical space: the 28px row is pulled up over the
+    // fade band, where the mask has already dissolved the text. A control strip
+    // under every folded bubble is 28px of nothing per message.
+    expect(btn.className).toContain("-mt-7");
+    expect(btn.className).not.toContain("mt-1");
+    // And it is not absolute: it stays in flow, so the fold is still a pure
+    // ceiling change rather than an overlay the content can scroll under. It IS
+    // `relative` though — the clip's `mask-image` lifts the clip above a static
+    // sibling for hit-testing, so without a positioned button the chevron's own
+    // 28px strip belongs to the faded text and the click does nothing.
     expect(btn.className).not.toContain("absolute");
+    expect(btn.className).toContain("relative");
     // Idle: no rectangle is drawn over the bubble. The rounded highlight
     // is a pointer affordance, painted only on hover / keyboard focus.
     expect(btn.className).toContain("bg-transparent");
@@ -122,9 +129,14 @@ describe("CollapsibleChatContent", () => {
     expect(btn.className).not.toContain("bg-linear-to-b");
     expect(btn.getAttribute("aria-label")).toBe("chatView.block.expandAnswer");
     fireEvent.click(btn);
-    expect(toggle(container)?.getAttribute("aria-label")).toBe(
+    const open = toggle(container)!;
+    expect(open.getAttribute("aria-label")).toBe(
       "chatView.block.collapseAnswer",
     );
+    // Expanded the row comes back: there the arrow must not sit on the answer's
+    // last line, and nothing follows it to be saved.
+    expect(open.className).toContain("mt-1");
+    expect(open.className).not.toContain("-mt-7");
   });
 
   it("fades the cut while folded and stops fading once expanded", () => {

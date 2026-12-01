@@ -15,9 +15,12 @@
  *   through a mask instead of slicing a line in half. Folded and idle, the
  *   reader sees ONLY that fade — the chevron's row is fully transparent, so
  *   no rectangle is drawn over the bubble;
- * - the chevron keeps its own row BELOW the text in BOTH states. Floating it
- *   over the content puts the up-chevron on top of the answer's last line
- *   once expanded, where a transparent control is illegible;
+ * - the chevron is FREE while folded: its row is pulled up into the fade band,
+ *   where the mask has already dissolved the text, so a folded bubble ends
+ *   where its words do instead of carrying a 28px control strip. Expanded it
+ *   keeps a row of its own below the text — there the arrow must not sit on the
+ *   answer's last line (a transparent control over body text is illegible), and
+ *   nothing follows it anyway;
  * - the rounded highlight is a pointer affordance, not a permanent skin: it
  *   appears on hover / keyboard focus and disappears again on leave;
  * - the chevron toggles between the two.
@@ -232,9 +235,10 @@ export const CollapsibleChatContent = memo(function CollapsibleChatContent({
     }
     setOverflowing(true);
     setClampPx(clamp);
-    // The chevron owns a row of its own (outside the clip) in both states, so
-    // the expand animation is a pure ceiling change: no row is added, no
-    // page jump, and no arrow sitting on the answer's last line.
+    // The ceiling is the content's own height in both states: the chevron
+    // never contributes to the clip (folded it rides the fade band, expanded
+    // it sits after the text), so expanding is a pure ceiling change and no
+    // arrow ever lands on the answer's last line.
     setFullPx(full);
   }, [text]);
 
@@ -294,9 +298,9 @@ export const CollapsibleChatContent = memo(function CollapsibleChatContent({
       >
         <div ref={contentRef}>{children}</div>
       </div>
-      {/* The chevron keeps a row of its own BELOW the text, outside the clip:
-          a toggle the clip cuts in half is a toggle the reader cannot reach,
-          and one floating over the expanded answer sits on its last line.
+      {/* The chevron is a control the clip must not cut in half, so it lives
+          OUTSIDE the clip — but folded it is pulled back up over the fade band
+          (the mask has already dissolved that text) and costs no height at all.
           Its idle surface is fully transparent — no rectangle over the
           bubble. Only hover / focus paints the rounded highlight. */}
       {overflowing && (
@@ -315,7 +319,17 @@ export const CollapsibleChatContent = memo(function CollapsibleChatContent({
               ? t("chatView.block.collapseAnswer")
               : t("chatView.block.expandAnswer")
           }
-          className="mt-1 flex h-7 w-full items-center justify-center rounded-md bg-transparent text-text-tertiary transition-colors hover:bg-[var(--color-accent)]/10 hover:text-text-secondary focus-visible:bg-black/5 focus-visible:text-text-secondary dark:hover:bg-[var(--color-accent)]/15 dark:focus-visible:bg-white/10"
+          // Folded, the row is pulled up into the fade band it has nothing to
+          // cover (the mask has already dissolved that text): the chevron
+          // costs ZERO vertical space, and the bubble ends where its text
+          // does. Expanded it keeps its own row — there the arrow must not sit
+          // on the answer's last line, and nothing follows it anyway.
+          // `relative` is LOAD-BEARING while folded: the clip carries a
+          // `mask-image`, and a masked element hit-tests ABOVE a later static
+          // sibling (measured in Chromium: `elementFromPoint` over the chevron
+          // returned the faded `<p>`, not this button). Positioned paint order is
+          // what puts the control back on top of the band it overlaps.
+          className={`relative flex h-7 w-full items-center justify-center rounded-md bg-transparent text-text-tertiary transition-colors hover:bg-[var(--color-accent)]/10 hover:text-text-secondary focus-visible:bg-black/5 focus-visible:text-text-secondary dark:hover:bg-[var(--color-accent)]/15 dark:focus-visible:bg-white/10 ${shownExpanded ? "mt-1" : "-mt-7"}`}
         >
           {shownExpanded ? (
             <ChevronsUp className="h-4 w-4" />
