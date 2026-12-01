@@ -11,6 +11,7 @@
 //! - `PUT    /docs/{id}`      update (versioned)
 //! - `PATCH  /docs/{id}/title` rename
 //! - `POST   /docs/{id}/move`  move
+//! - `POST   /docs/{id}/copy`  copy into another directory
 //! - `DELETE /docs/{id}`      soft-delete → .trash/
 //! - `GET    /docs/{id}/path`  on-disk relative path
 //! - `POST   /docs/import`     upload a file → file entry
@@ -20,6 +21,8 @@
 //! - `POST   /dirs`           create subdir
 //! - `GET    /dirs/{id}`      read dir meta
 //! - `PATCH  /dirs/{id}/name` rename
+//! - `POST   /dirs/{id}/move`  move a folder + subtree
+//! - `POST   /dirs/{id}/copy`  deep-copy a folder
 //! - `DELETE /dirs/{id}`      cascade-delete
 //! - `GET    /tree?dir_id=…`  immediate children
 //! - `POST   /requests`       submit update proposal (agent)
@@ -41,8 +44,8 @@
 //! - `GET    /libraries/{id}/icon-assets` list uploaded custom icons
 //! - `GET    /libraries/{id}/icon-file`   serve a custom icon's bytes
 
-use axum::routing::{delete, get, patch, post, put};
 use axum::Router;
+use axum::routing::{delete, get, patch, post, put};
 
 use crate::api::dirs as d;
 use crate::api::docs as c;
@@ -75,15 +78,23 @@ pub fn doc_router(state: DocState) -> Router {
         .route("/docs/{doc_id}", delete(c::delete_doc))
         .route("/docs/{doc_id}/title", patch(c::rename_doc))
         .route("/docs/{doc_id}/move", post(c::move_doc))
-        .route("/docs/{doc_id}/file", get(c::doc_file).put(c::save_doc_file).layer(
-            axum::extract::DefaultBodyLimit::max(crate::limit::UPLOAD_CEILING),
-        ))
+        .route("/docs/{doc_id}/copy", post(c::copy_doc))
+        .route(
+            "/docs/{doc_id}/file",
+            get(c::doc_file)
+                .put(c::save_doc_file)
+                .layer(axum::extract::DefaultBodyLimit::max(
+                    crate::limit::UPLOAD_CEILING,
+                )),
+        )
         .route("/docs/{doc_id}/requests", get(r::list_doc_requests))
         // ── dirs ────────────────────────────────────────────────────
         .route("/dirs", post(d::create_dir))
         .route("/dirs/{dir_id}", get(d::read_dir))
         .route("/dirs/{dir_id}", delete(d::delete_dir))
         .route("/dirs/{dir_id}/name", patch(d::rename_dir))
+        .route("/dirs/{dir_id}/move", post(d::move_dir))
+        .route("/dirs/{dir_id}/copy", post(d::copy_dir))
         // ── libraries (top-level nodes) ─────────────────────────────
         .route("/libraries", get(lb::list_libraries))
         .route("/libraries", post(lb::create_library))

@@ -7,7 +7,9 @@
 //! - `document_impl.rs` — concrete implementation that owns a `LibraryStore`
 //!   and a clock (`Fn() -> DateTime<Utc>`) for testability.
 //! - `directory.rs` / `directory_impl.rs` — `DirectoryService` for
-//!   create / list / rename / delete on directory nodes.
+//!   create / list / rename / move / copy / delete on directory nodes.
+//! - `copy.rs` — the two pieces a "复制到…" needs from *both* services: a
+//!   free `"X 副本"` name, and the recursive folder copy.
 //! - `acl.rs` — `AclService`: node-level view/edit permissions with
 //!   closest-ancestor inheritance and creator/admin management (design §9).
 //! - `policy.rs` — `WritePolicy`: the single, orthogonal governance decision
@@ -31,6 +33,7 @@
 //! version / lock semantics in one auditable place.
 
 pub mod acl;
+pub mod copy;
 pub mod directory;
 pub mod directory_impl;
 pub mod document;
@@ -44,15 +47,13 @@ pub mod search_impl;
 pub mod trash;
 pub mod trash_impl;
 
-pub use acl::{
-    AclService, AclTarget, ActorCtx, Effective, LOCAL_HUMAN_ACTOR, PermissionsView,
-};
+pub use acl::{AclService, AclTarget, ActorCtx, Effective, LOCAL_HUMAN_ACTOR, PermissionsView};
 pub use directory::{CreateDirectoryInput, DirectoryService};
 pub use directory_impl::LibraryDirectoryService;
 pub use document::{CreateDocumentInput, DocumentService, UpdateDocumentInput};
 pub use document_impl::LibraryDocumentService;
 pub use path_renderer::DocPathRenderer;
-pub use policy::{gate_owner, gate_write, OwnerGate, WriteGate};
+pub use policy::{OwnerGate, WriteGate, gate_owner, gate_write};
 pub use request::{ApproveOutcome, RequestService, SubmitRequestInput};
 pub use request_impl::LibraryRequestService;
 pub use search::SearchService;

@@ -141,7 +141,10 @@ trash_retention_days = 30             # 回收站保留天数
 | POST | `/api/docs` | 新建文档 `{path, title, content?, import?}` | Desktop / Bot（`import` 记录 add to doc 来源） |
 | PUT | `/api/docs/:id` | **直接更新**（人类路径，带 `version`） | Desktop（人类） |
 | DELETE | `/api/docs/:id` | 删除文档（入回收站） | Desktop |
-| POST | `/api/docs/:id/move` | 移动文档 `{to_path}` | Desktop |
+| POST | `/api/docs/:id/move` | 移动文档到别的目录 `{target_dir_id}`（源与目标都要 `edit`） | Desktop |
+| POST | `/api/docs/:id/copy` | 复制文档 / 文件条目 `{target_dir_id, suffix}`：新 `doc_id`、version 1、**不继承源 ACL** | Desktop |
+| POST | `/api/dirs/:id/move` | 移动目录（连同整棵子树，id 全保留）。库（root 的直接子节点）不可移动，也不能移出到顶层 | Desktop |
+| POST | `/api/dirs/:id/copy` | 深拷贝目录到 `{target_dir_id}`，导入文件的字节一起拷；重名自动追加 `suffix` 与其序号 | Desktop |
 | GET | `/api/search?keyword=` | 跨目录关键字检索 | Desktop / Bot |
 | GET | `/api/requests?status=` | 更新请求列表（审核队列） | Desktop（人类） |
 | POST | `/api/requests/:id/approve` | 审核通过：校验 base_version → 合并入库 | Desktop（人类） |
@@ -383,6 +386,7 @@ graph LR
 | MCP 端点暴露到 advertise_host 被匿名调用 | MCP HTTP 端点要求鉴权：连接时校验 Runtime 携带的 bot 身份 / node token（Gateway 注入）；无身份调用仅允许只读工具（doc_list/read/search），写操作（add/submit_update/mkdir）必须带可信 agent_id |
 | Bot 改他人文档 | 策略判定 → `doc_write` 返回 `pending_review`，正文不进库；请求记录 `submitted_by`（§5） |
 | Bot `move`/`remove` 他人文档 | 所有权校验失败 → `forbidden`（无审核兜底：审核模型无法表达删除/改名） |
+| 用户借自己的 agent 读自己无权限的文档 | 读工具同样过节点 ACL：`doc_list` / `doc_read` / `doc_stat` / `doc_search` 与评审、回收站列表按**本次调用者身份**（`X-MCP-Actor` 里的 agent 实例 UUID）裁决 `view`，无权 → `acl_denied`；检索命中先按文档过滤再分页，正文片段不随命中泄漏。授权方式与其他共享一致：在权限卡片里把这个 agent 加进名单（ACL principal 支持账号 `u-…` 与 agent 实例 UUID 两种身份）。匿名调用方（无 `X-MCP-Actor`）保持只读直通，边界由 Gateway 反代把守 |
 | 大文档一次写不完 | `doc_write(mode=append)` 分段 + `doc_move` 原子发布（§6.2）；读者看不到半成品 |
 | 请求体超过上限 | 文档超限 → `payload_too_large` 且消息含实际字节数与上限；传输超限 → 413 + `payload_too_large` JSON 信封（§6.3） |
 | 并发覆盖 | 版本号乐观并发：写库/合并均校验 `base_version`，冲突 409 |

@@ -3,17 +3,18 @@
 //! Same thin-shell pattern as `docs.rs` — parse body, delegate to
 //! `DocState::dirs`, render the DTO. Never touch `store::*` directly.
 
+use axum::Json;
 use axum::extract::{Path, Query};
 use axum::http::{HeaderMap, StatusCode};
-use axum::Json;
 use serde::Deserialize;
 
 use crate::api::dto::{
-    CreateDirBody, DirMetaDto, RenameDirBody, TreeNodeDto,
+    CopyBody, CreateDirBody, DirMetaDto, MoveDirBody, RenameDirBody, TreeNodeDto,
 };
-use crate::api::{actor_from, ApiError, ApiResult, ApiState};
+use crate::api::{ApiError, ApiResult, ApiState, actor_from};
 use crate::path::validate_dir_id;
 use crate::service::acl::AclTarget;
+use crate::service::copy;
 use crate::service::directory::{CreateDirectoryInput, DirectoryService};
 use crate::types::{AclRole, DirMeta};
 
@@ -73,7 +74,9 @@ pub async fn list_tree(
     headers: HeaderMap,
     Query(q): Query<TreeQuery>,
 ) -> ApiResult<Json<TreeNodeDto>> {
-    let dir_id = q.dir_id.unwrap_or_else(|| crate::types::ROOT_DIR_ID.to_string());
+    let dir_id = q
+        .dir_id
+        .unwrap_or_else(|| crate::types::ROOT_DIR_ID.to_string());
     validate_dir_id(&dir_id)?;
     let actor = actor_from(&headers);
     state
@@ -81,7 +84,11 @@ pub async fn list_tree(
         .check(&actor, AclTarget::Dir(&dir_id), AclRole::View)
         .await
         .map_err(ApiError::from)?;
-    let mut tree = state.dirs.list_tree(&dir_id).await.map_err(ApiError::from)?;
+    let mut tree = state
+        .dirs
+        .list_tree(&dir_id)
+        .await
+        .map_err(ApiError::from)?;
     // Children the actor cannot `view` never reach the UI (design §9).
     state
         .acl
@@ -105,7 +112,82 @@ pub async fn rename_dir(
         .check(&actor, AclTarget::Dir(&dir_id), AclRole::Edit)
         .await
         .map_err(ApiError::from)?;
-    let meta = state.dirs.rename(&dir_id, &body.new_name).await.map_err(ApiError::from)?;
+    let meta = state
+        .dirs
+        .rename(&dir_id, &body.new_name)
+        .await
+        .map_err(ApiError::from)?;
+    Ok(Json(DirMetaDto::from(meta)))
+}
+
+/// `POST /api/dirs/:dir_id/move` — move a folder and its subtree.
+///
+/// Same two-sided gate as a document move: `edit` on the folder being taken
+/// out (it disappears from there) and `edit` on the new parent.
+pub async fn move_dir(
+    state: ApiState,
+    headers: HeaderMap,
+    Path(dir_id): Path<String>,
+    Json(body): Json<MoveDirBody>,
+) -> ApiResult<Json<DirMetaDto>> {
+    validate_dir_id(&dir_id)?;
+    let actor = actor_from(&headers);
+    state
+        .acl
+        .check(&actor, AclTarget::Dir(&dir_id), AclRole::Edit)
+        .await
+        .map_err(ApiError::from)?;
+    state
+        .acl
+        .check(
+            &actor,
+            AclTarget::Dir(&body.target_parent_dir_id),
+            AclRole::Edit,
+        )
+        .await
+        .map_err(ApiError::from)?;
+    let meta = state
+        .dirs
+        .move_dir(&dir_id, &body.target_parent_dir_id)
+        .await
+        .map_err(ApiError::from)?;
+    Ok(Json(DirMetaDto::from(meta)))
+}
+
+/// `POST /api/dirs/:dir_id/copy` — deep-copy a folder into another directory.
+///
+/// The source keeps only a `view` gate; the target needs `edit`. Everything
+/// underneath is created by the service, i.e. inside a subtree the caller was
+/// just granted `edit` on.
+pub async fn copy_dir(
+    state: ApiState,
+    headers: HeaderMap,
+    Path(dir_id): Path<String>,
+    Json(body): Json<CopyBody>,
+) -> ApiResult<Json<DirMetaDto>> {
+    validate_dir_id(&dir_id)?;
+    let actor = actor_from(&headers);
+    state
+        .acl
+        .check(&actor, AclTarget::Dir(&dir_id), AclRole::View)
+        .await
+        .map_err(ApiError::from)?;
+    state
+        .acl
+        .check(&actor, AclTarget::Dir(&body.target_dir_id), AclRole::Edit)
+        .await
+        .map_err(ApiError::from)?;
+    let suffix = body.suffix.as_deref().unwrap_or("副本");
+    let meta = copy::copy_dir_tree(
+        &*state.dirs,
+        &*state.docs,
+        &dir_id,
+        &body.target_dir_id,
+        suffix,
+        actor.id.as_deref(),
+    )
+    .await
+    .map_err(ApiError::from)?;
     Ok(Json(DirMetaDto::from(meta)))
 }
 

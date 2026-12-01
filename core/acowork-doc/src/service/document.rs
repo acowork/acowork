@@ -120,6 +120,22 @@ pub trait DocumentService: Send + Sync {
     /// `DocMeta.ext` and is read-only (no Markdown body to update).
     async fn create_file(&self, input: CreateFileInput) -> Result<DocMeta>;
 
+    /// Copy one entry into `target_dir_id` as a **new** node: fresh
+    /// `doc_id`, version 1, `creator` = the caller, no inherited ACL. The
+    /// source is left untouched, so the two share nothing afterwards.
+    ///
+    /// `name` is the copy's stem, already resolved against the target by
+    /// `service::copy::free_name` (so it carries the "副本" word and any
+    /// numeric tail); a stem taken anyway answers [`DocError::NameConflict`]. An imported file's bytes are
+    /// copied too, a Markdown document's body.
+    async fn copy_doc(
+        &self,
+        doc_id: &str,
+        target_dir_id: &str,
+        name: &str,
+        creator: Option<&str>,
+    ) -> Result<DocMeta>;
+
     /// Absolute on-disk path of one entry's file — the byte source for
     /// `GET /docs/{id}/file`. Works for imported files and documents alike.
     async fn absolute_path(&self, doc_id: &str) -> Result<std::path::PathBuf>;
@@ -152,12 +168,7 @@ pub trait DocumentService: Send + Sync {
     /// Rename a document (both `DocMeta.name` and the `.md` filename
     /// move together; atomic on disk via the impl). Version-checked —
     /// stale `base_version` returns `DocError::VersionConflict`.
-    async fn rename(
-        &self,
-        doc_id: &str,
-        new_title: &str,
-        base_version: u64,
-    ) -> Result<DocMeta>;
+    async fn rename(&self, doc_id: &str, new_title: &str, base_version: u64) -> Result<DocMeta>;
 
     /// Place a document at `target_dir_id / new_name` — the single primitive
     /// behind *move*, *rename* and *replace*.

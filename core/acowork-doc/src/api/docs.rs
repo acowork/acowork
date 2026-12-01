@@ -6,26 +6,27 @@
 //! `DocumentService` trait so business rules (version concurrency,
 //! rename ↔ filename invariants) stay in one auditable place.
 
+use axum::Json;
 use axum::extract::{Multipart, Path, Query};
 use axum::http::{HeaderMap, StatusCode};
 use axum::response::{IntoResponse, Response};
-use axum::Json;
 
 use crate::api::body::DocJson;
 use crate::limit;
 use serde::Deserialize;
 
 use crate::api::dto::{
-    CreateDocBody, DocMetaDto, DocReadDto, MoveDocBody, RenameDocBody, UpdateDocBody,
+    CopyBody, CreateDocBody, DocMetaDto, DocReadDto, MoveDocBody, RenameDocBody, UpdateDocBody,
 };
-use crate::api::{actor_from, ApiError, ApiResult, ApiState};
+use crate::api::{ApiError, ApiResult, ApiState, actor_from};
 use crate::error::DocError;
 use crate::path::{parse_import_file_name, validate_doc_id};
 use crate::service::acl::AclTarget;
-use crate::service::path_renderer::DocPathRenderer;
+use crate::service::copy;
 use crate::service::document::{
     CreateDocumentInput, CreateFileInput, DocumentService, UpdateDocumentInput,
 };
+use crate::service::path_renderer::DocPathRenderer;
 use crate::types::{AclRole, DocMeta};
 
 #[derive(Debug, Deserialize)]
@@ -169,6 +170,42 @@ pub async fn move_doc(
     Ok(Json(DocMetaDto::from(meta)))
 }
 
+/// `POST /api/docs/:doc_id/copy` — copy into another directory as a new doc.
+///
+/// Unlike [`move_doc`] nothing leaves the source, so the source only needs
+/// `view`; the target needs `edit` because a node appears there.
+pub async fn copy_doc(
+    state: ApiState,
+    headers: HeaderMap,
+    Path(doc_id): Path<String>,
+    Json(body): Json<CopyBody>,
+) -> ApiResult<Json<DocMetaDto>> {
+    validate_doc_id(&doc_id)?;
+    let actor = actor_from(&headers);
+    state
+        .acl
+        .check(&actor, AclTarget::Doc(&doc_id), AclRole::View)
+        .await
+        .map_err(ApiError::from)?;
+    state
+        .acl
+        .check(&actor, AclTarget::Dir(&body.target_dir_id), AclRole::Edit)
+        .await
+        .map_err(ApiError::from)?;
+    let source = state.docs.read(&doc_id).await.map_err(ApiError::from)?;
+    let suffix = body.suffix.as_deref().unwrap_or("副本");
+    let desired = format!("{} {suffix}", source.meta.name);
+    let name = copy::free_name(&*state.dirs, &body.target_dir_id, &desired)
+        .await
+        .map_err(ApiError::from)?;
+    let meta = state
+        .docs
+        .copy_doc(&doc_id, &body.target_dir_id, &name, actor.id.as_deref())
+        .await
+        .map_err(ApiError::from)?;
+    Ok(Json(DocMetaDto::from(meta)))
+}
+
 /// `DELETE /api/docs/:doc_id` — soft-delete (moves to `.trash/`).
 pub async fn delete_doc(
     state: ApiState,
@@ -243,12 +280,13 @@ pub async fn import_doc(
         }
         let file_name = field
             .file_name()
-            .ok_or_else(|| ApiError::from(DocError::BadRequest("file part has no filename".into())))?
+            .ok_or_else(|| {
+                ApiError::from(DocError::BadRequest("file part has no filename".into()))
+            })?
             .to_string();
-        let bytes = field
-            .bytes()
-            .await
-            .map_err(|e| ApiError::from(DocError::BadRequest(format!("reading upload failed: {e}"))))?;
+        let bytes = field.bytes().await.map_err(|e| {
+            ApiError::from(DocError::BadRequest(format!("reading upload failed: {e}")))
+        })?;
         upload = Some((file_name, bytes));
     }
     let (file_name, bytes) =
@@ -342,7 +380,11 @@ pub async fn doc_file(
         .await
         .map_err(ApiError::from)?;
     let meta = state.docs.stat(&doc_id).await.map_err(ApiError::from)?.meta;
-    let path = state.docs.absolute_path(&doc_id).await.map_err(ApiError::from)?;
+    let path = state
+        .docs
+        .absolute_path(&doc_id)
+        .await
+        .map_err(ApiError::from)?;
     let bytes = tokio::fs::read(&path)
         .await
         .map_err(|e| ApiError::from(DocError::Io(e)))?;

@@ -61,11 +61,21 @@ pub trait DirectoryService: Send + Sync {
     /// Apply a partial metadata update (name / icon / description / owner).
     /// Used by the library surface and by `rename` itself, so both paths
     /// share one write routine and cannot drift.
-    async fn update_meta(
-        &self,
-        dir_id: &str,
-        patch: UpdateDirectoryMeta,
-    ) -> Result<DirMeta>;
+    async fn update_meta(&self, dir_id: &str, patch: UpdateDirectoryMeta) -> Result<DirMeta>;
+
+    /// Move `dir_id` (and its whole subtree) under `target_parent_dir_id`.
+    ///
+    /// Pure index surgery — a directory's on-disk folder is `dir-{hex}` and
+    /// its display name lives in the parent's `library.json`, so nothing is
+    /// renamed or re-copied; ids (the dir's own and every descendant's) are
+    /// preserved, which is what makes this cheap and history-safe.
+    ///
+    /// Refused with [`DocError::BadRequest`]: moving a **library** (a node
+    /// whose parent is the root — it would silently demote it to a plain
+    /// folder), moving *into* the root (it would mint a library with no
+    /// icon/owner), and moving a directory into itself or its own subtree
+    /// (a cycle, unreachable but corrupting).
+    async fn move_dir(&self, dir_id: &str, target_parent_dir_id: &str) -> Result<DirMeta>;
 
     /// Delete a directory and every document inside it (cascade into
     /// `.trash/`). Implemented in PR-1 with single-directory .trash;

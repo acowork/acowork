@@ -8,7 +8,7 @@ use chrono::{DateTime, Utc};
 use tokio::fs;
 
 use crate::error::{DocError, Result};
-use crate::path::{validate_doc_id, validate_doc_name, validate_dir_id};
+use crate::path::{validate_dir_id, validate_doc_id, validate_doc_name};
 use crate::service::document::{
     AppendDocumentInput, CreateDocumentInput, CreateFileInput, DocStat, DocumentService,
     UpdateDocumentInput,
@@ -16,7 +16,7 @@ use crate::service::document::{
 use crate::store::library::LibraryStore;
 use crate::store::trash::TrashStore;
 use crate::types::{
-    self, generate_doc_id, generate_trash_id, Ace, DocMeta, DocRead, LibraryIndex, TrashEntry,
+    self, Ace, DocMeta, DocRead, LibraryIndex, TrashEntry, generate_doc_id, generate_trash_id,
 };
 
 type Clock = Arc<dyn Fn() -> DateTime<Utc> + Send + Sync>;
@@ -32,7 +32,11 @@ impl LibraryDocumentService {
     pub fn new(store: LibraryStore) -> Self {
         let clock: Clock = Arc::new(Utc::now);
         let trash = TrashStore::new(store.root().to_path_buf());
-        Self { store, trash, clock }
+        Self {
+            store,
+            trash,
+            clock,
+        }
     }
 
     /// Inject a custom clock (used by tests for deterministic timestamps).
@@ -102,16 +106,11 @@ impl DocumentService for LibraryDocumentService {
         // The file's size is part of the metadata, not of the body: an
         // imported PDF has no body to read but does have a size, and the UI's
         // info card shows it for both kinds.
-        let file_size_bytes = fs::metadata(&file_path)
-            .await
-            .ok()
-            .map(|m| m.len());
+        let file_size_bytes = fs::metadata(&file_path).await.ok().map(|m| m.len());
         let content = if entry.is_file() {
             String::new()
         } else {
-            fs::read_to_string(&file_path)
-                .await
-                .map_err(DocError::Io)?
+            fs::read_to_string(&file_path).await.map_err(DocError::Io)?
         };
         // Path keyed by `dir_id` (see `DocStat::path`): the on-disk relative
         // path, which the MCP layer translates into the human path.
@@ -168,7 +167,11 @@ impl DocumentService for LibraryDocumentService {
         // created via DirectoryService::create first).
         let mut idx = self.store.load(&input.parent_dir_id).await?;
         // Name uniqueness within the directory.
-        if idx.files.iter().any(|f| !f.deleted && f.name == input.title) {
+        if idx
+            .files
+            .iter()
+            .any(|f| !f.deleted && f.name == input.title)
+        {
             return Err(DocError::NameConflict(input.title));
         }
         let now = self.now();
@@ -218,6 +221,48 @@ impl DocumentService for LibraryDocumentService {
         self.store.save(&idx).await?;
         crate::mqtt_publisher::notify_tree_changed(vec![input.parent_dir_id]);
         Ok(meta)
+    }
+
+    async fn copy_doc(
+        &self,
+        doc_id: &str,
+        target_dir_id: &str,
+        name: &str,
+        creator: Option<&str>,
+    ) -> Result<DocMeta> {
+        validate_dir_id(target_dir_id)?;
+        validate_doc_name(name)?;
+        let (_source_dir_id, file_path, entry, _idx) = self.locate(doc_id).await?;
+        if entry.is_file() {
+            // An imported file's bytes are the document: copy them, keep the
+            // extension, and go through `create_file` so every uniqueness /
+            // index / notify rule stays in one place.
+            let ext = entry
+                .ext
+                .clone()
+                .ok_or_else(|| DocError::BadRequest(format!("{} has no extension", entry.name)))?;
+            let bytes = fs::read(&file_path).await?;
+            self.create_file(CreateFileInput {
+                parent_dir_id: target_dir_id.to_string(),
+                name: name.to_string(),
+                ext,
+                bytes,
+                creator: creator.map(str::to_string),
+            })
+            .await
+        } else {
+            let content = self.read(doc_id).await?.content;
+            self.create(CreateDocumentInput {
+                parent_dir_id: target_dir_id.to_string(),
+                title: name.to_string(),
+                content,
+                // The copy is a new document: it does not inherit the
+                // source's import provenance or its version history.
+                import: None,
+                creator: creator.map(str::to_string),
+            })
+            .await
+        }
     }
 
     async fn absolute_path(&self, doc_id: &str) -> Result<PathBuf> {
@@ -280,7 +325,10 @@ impl DocumentService for LibraryDocumentService {
             }
         }
         // Write content to (possibly renamed) path.
-        let write_path = self.store.dir_path(&parent_dir_id)?.join(format!("{}.md", entry.name));
+        let write_path = self
+            .store
+            .dir_path(&parent_dir_id)?
+            .join(format!("{}.md", entry.name));
         self.write_content(&write_path, &input.content).await?;
         // Patch idx in place.
         if let Some(slot) = idx.files.iter_mut().find(|f| f.doc_id == doc_id) {
@@ -350,12 +398,7 @@ impl DocumentService for LibraryDocumentService {
         Ok(files)
     }
 
-    async fn rename(
-        &self,
-        doc_id: &str,
-        new_title: &str,
-        base_version: u64,
-    ) -> Result<DocMeta> {
+    async fn rename(&self, doc_id: &str, new_title: &str, base_version: u64) -> Result<DocMeta> {
         validate_doc_name(new_title)?;
         let (parent_dir_id, file_path, mut entry, mut idx) = self.locate(doc_id).await?;
         if entry.version != base_version {
@@ -368,11 +411,7 @@ impl DocumentService for LibraryDocumentService {
             return Ok(entry); // no-op
         }
         // Uniqueness within the directory.
-        if idx
-            .files
-            .iter()
-            .any(|f| !f.deleted && f.name == new_title)
-        {
+        if idx.files.iter().any(|f| !f.deleted && f.name == new_title) {
             return Err(DocError::NameConflict(new_title.into()));
         }
         let dir_path = self.store.dir_path(&parent_dir_id)?;
@@ -481,7 +520,8 @@ impl DocumentService for LibraryDocumentService {
         entry.updated_at = self.now();
         target_idx.files.push(entry.clone());
         if let Err(e) = self.store.save(&target_idx).await {
-            self.rollback_replace(&target_idx, target_before, &displaced_body).await;
+            self.rollback_replace(&target_idx, target_before, &displaced_body)
+                .await;
             return Err(e);
         }
 
@@ -489,7 +529,8 @@ impl DocumentService for LibraryDocumentService {
         if let Err(e) = fs::rename(&file_path, &new_file_path).await {
             // The rename is atomic: nothing moved, the displaced file is
             // untouched. Undo the index write and the trash slot.
-            self.rollback_replace(&target_idx, target_before, &displaced_body).await;
+            self.rollback_replace(&target_idx, target_before, &displaced_body)
+                .await;
             return Err(e.into());
         }
 
@@ -504,7 +545,8 @@ impl DocumentService for LibraryDocumentService {
                 if let Some((_, body)) = &displaced_body {
                     let _ = self.write_bytes(&new_file_path, body).await;
                 }
-                self.rollback_replace(&target_idx, target_before, &displaced_body).await;
+                self.rollback_replace(&target_idx, target_before, &displaced_body)
+                    .await;
                 return Err(e);
             }
         }
@@ -584,7 +626,11 @@ mod tests {
         Arc::new(|| Utc.with_ymd_and_hms(2026, 9, 8, 12, 0, 0).unwrap())
     }
 
-    async fn setup() -> (TempDir, Arc<LibraryDocumentService>, Arc<LibraryDirectoryService>) {
+    async fn setup() -> (
+        TempDir,
+        Arc<LibraryDocumentService>,
+        Arc<LibraryDirectoryService>,
+    ) {
         let tmp = TempDir::new().unwrap();
         let store = LibraryStore::new(tmp.path().to_path_buf());
         store.ensure_root().await.unwrap();
@@ -645,13 +691,9 @@ mod tests {
         let store = docs.store.clone();
         let idx = store.load(crate::types::ROOT_DIR_ID).await.unwrap();
         assert_eq!(idx.files[0].file_size_bytes, None, "index stays clean");
-        let raw = tokio::fs::read_to_string(
-            store
-                .index_path(crate::types::ROOT_DIR_ID)
-                .unwrap(),
-        )
-        .await
-        .unwrap();
+        let raw = tokio::fs::read_to_string(store.index_path(crate::types::ROOT_DIR_ID).unwrap())
+            .await
+            .unwrap();
         assert!(
             !raw.contains("file_size_bytes"),
             "a projected size must not reach library.json: {raw}"
@@ -795,7 +837,13 @@ mod tests {
             .await
             .unwrap_err();
         assert!(
-            matches!(err, DocError::VersionConflict { base_version: 1, current_version: 2 }),
+            matches!(
+                err,
+                DocError::VersionConflict {
+                    base_version: 1,
+                    current_version: 2
+                }
+            ),
             "got: {err:?}"
         );
     }
@@ -837,13 +885,19 @@ mod tests {
         let root = _tmp.path().to_path_buf();
         assert!(!root.join("bye.md").exists());
         assert!(root.join(".trash").exists());
-        assert!(std::fs::read_dir(root.join(".trash"))
-            .unwrap()
-            .next()
-            .is_some());
+        assert!(
+            std::fs::read_dir(root.join(".trash"))
+                .unwrap()
+                .next()
+                .is_some()
+        );
         let probe = LibraryStore::new(root.clone());
         let (_parent, idx) = probe.locate_doc(&meta.doc_id).await.unwrap();
-        assert!(idx.files.iter().any(|f| f.doc_id == meta.doc_id && f.deleted));
+        assert!(
+            idx.files
+                .iter()
+                .any(|f| f.doc_id == meta.doc_id && f.deleted)
+        );
     }
 
     #[tokio::test]
@@ -854,7 +908,7 @@ mod tests {
                 parent_dir_id: crate::types::ROOT_DIR_ID.into(),
                 name: "项目A".into(),
                 creator: None,
-            
+
                 icon: None,
                 description: None,
             })
@@ -888,7 +942,7 @@ mod tests {
                 parent_dir_id: crate::types::ROOT_DIR_ID.into(),
                 name: "归档".into(),
                 creator: None,
-            
+
                 icon: None,
                 description: None,
             })
@@ -948,7 +1002,7 @@ mod tests {
                 parent_dir_id: crate::types::ROOT_DIR_ID.into(),
                 name: "归档".into(),
                 creator: None,
-            
+
                 icon: None,
                 description: None,
             })
@@ -997,7 +1051,7 @@ mod tests {
                 parent_dir_id: crate::types::ROOT_DIR_ID.into(),
                 name: "归档".into(),
                 creator: None,
-            
+
                 icon: None,
                 description: None,
             })
@@ -1039,12 +1093,18 @@ mod tests {
             .locate_doc(&dst.doc_id)
             .await
             .unwrap();
-        assert!(idx.files.iter().any(|f| f.doc_id == dst.doc_id && !f.deleted));
-        assert!(TrashStore::new(tmp.path().to_path_buf())
-            .list_entries()
-            .await
-            .unwrap()
-            .is_empty());
+        assert!(
+            idx.files
+                .iter()
+                .any(|f| f.doc_id == dst.doc_id && !f.deleted)
+        );
+        assert!(
+            TrashStore::new(tmp.path().to_path_buf())
+                .list_entries()
+                .await
+                .unwrap()
+                .is_empty()
+        );
     }
 
     #[tokio::test]

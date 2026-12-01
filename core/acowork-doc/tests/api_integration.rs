@@ -17,7 +17,7 @@ use std::sync::Arc;
 use acowork_doc::config::DocConfig;
 use acowork_doc::server::DocService;
 use reqwest::{Method, StatusCode};
-use serde_json::{json, Value};
+use serde_json::{Value, json};
 use tempfile::TempDir;
 
 /// A live doc server on `127.0.0.1:<ephemeral>` with an isolated data dir.
@@ -48,7 +48,9 @@ async fn spawn() -> TestServer {
 
 impl TestServer {
     async fn send(&self, method: Method, path: &str, body: Option<Value>) -> (StatusCode, Value) {
-        let mut req = self.client.request(method, format!("{}{}", self.base, path));
+        let mut req = self
+            .client
+            .request(method, format!("{}{}", self.base, path));
         if let Some(b) = body {
             req = req.json(&b);
         }
@@ -173,14 +175,20 @@ async fn doc_create_rejects_invalid_name_and_duplicate() {
     // Duplicate name in the same dir → 409 name_conflict.
     srv.mkdoc("root", "计划", "a").await;
     let (status, body) = srv
-        .post("/docs", json!({ "parent_dir_id": "root", "title": "计划", "content": "b" }))
+        .post(
+            "/docs",
+            json!({ "parent_dir_id": "root", "title": "计划", "content": "b" }),
+        )
         .await;
     assert_eq!(status, StatusCode::CONFLICT);
     assert_eq!(TestServer::error_code(&body), "name_conflict");
 
     // Traversal-ish title → 400.
     let (status, body) = srv
-        .post("/docs", json!({ "parent_dir_id": "root", "title": "../evil", "content": "x" }))
+        .post(
+            "/docs",
+            json!({ "parent_dir_id": "root", "title": "../evil", "content": "x" }),
+        )
         .await;
     assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");
 }
@@ -227,7 +235,11 @@ async fn dir_tree_and_cross_dir_move() {
         .await;
     assert_eq!(status, StatusCode::NOT_FOUND, "{body}");
     let (status, _) = srv.get(&format!("/docs/{doc}")).await;
-    assert_eq!(status, StatusCode::OK, "source doc must survive a failed move");
+    assert_eq!(
+        status,
+        StatusCode::OK,
+        "source doc must survive a failed move"
+    );
 }
 
 // ── review flow: submit → approve / reject / pre-empted / double ────────
@@ -330,13 +342,19 @@ async fn review_preempted_base_returns_conflict_and_stays_pending() {
         .await;
     let request_id = body["request_id"].as_str().unwrap().to_string();
     let (status, _) = srv
-        .put(&format!("/docs/{doc}"), json!({ "base_version": 1, "content": "人类 v2" }))
+        .put(
+            &format!("/docs/{doc}"),
+            json!({ "base_version": 1, "content": "人类 v2" }),
+        )
         .await;
     assert_eq!(status, StatusCode::OK);
 
     // Approving A now conflicts (base 1 ≠ current 2) → 409, stays pending.
     let (status, body) = srv
-        .post(&format!("/requests/{request_id}/approve"), json!({ "reviewed_by": "human:zhang" }))
+        .post(
+            &format!("/requests/{request_id}/approve"),
+            json!({ "reviewed_by": "human:zhang" }),
+        )
         .await;
     assert_eq!(status, StatusCode::CONFLICT, "{body}");
     assert_eq!(TestServer::error_code(&body), "version_conflict");
@@ -353,7 +371,10 @@ async fn review_preempted_base_returns_conflict_and_stays_pending() {
     assert_eq!(status, StatusCode::CREATED, "{body}");
     let request_id2 = body["request_id"].as_str().unwrap().to_string();
     let (status, _) = srv
-        .post(&format!("/requests/{request_id2}/approve"), json!({ "reviewed_by": "human:zhang" }))
+        .post(
+            &format!("/requests/{request_id2}/approve"),
+            json!({ "reviewed_by": "human:zhang" }),
+        )
         .await;
     assert_eq!(status, StatusCode::OK);
 }
@@ -371,12 +392,19 @@ async fn trash_delete_list_restore_round_trip() {
 
     let (status, body) = srv.get("/trash").await;
     assert_eq!(status, StatusCode::OK);
-    let slot = body.as_array().unwrap().iter().find(|s| s["doc_id"] == doc).expect("slot in trash");
+    let slot = body
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|s| s["doc_id"] == doc)
+        .expect("slot in trash");
     let trash_id = slot["trash_id"].as_str().unwrap().to_string();
     assert_eq!(slot["original_dir_id"], sub);
 
     // Restore re-creates under the original directory with full content.
-    let (status, body) = srv.post(&format!("/trash/{trash_id}/restore"), json!({})).await;
+    let (status, body) = srv
+        .post(&format!("/trash/{trash_id}/restore"), json!({}))
+        .await;
     assert_eq!(status, StatusCode::OK, "{body}");
     let new_doc = body["doc_id"].as_str().unwrap().to_string();
     assert_ne!(new_doc, doc, "restore mints a fresh doc_id");
@@ -841,11 +869,13 @@ async fn library_create_carries_metadata_members_and_owner() {
 
     // The plain tree still sees it as a root child (one tree, not two).
     let (_, tree) = srv.get("/tree?dir_id=root").await;
-    assert!(tree["dirs"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .any(|d| d["dir_id"] == lib_id));
+    assert!(
+        tree["dirs"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|d| d["dir_id"] == lib_id)
+    );
 }
 
 /// PATCH is tri-state per field: absent = untouched, `null` = cleared,
@@ -883,9 +913,7 @@ async fn library_patch_distinguishes_absent_from_null() {
     assert_eq!(TestServer::error_code(&body), "bad_request");
 
     // The root itself is not a library.
-    let (status, _) = srv
-        .patch("/libraries/root", json!({ "name": "all" }))
-        .await;
+    let (status, _) = srv.patch("/libraries/root", json!({ "name": "all" })).await;
     assert_eq!(status, StatusCode::BAD_REQUEST);
 }
 
@@ -909,7 +937,12 @@ async fn library_create_rejects_duplicate_and_bad_icon() {
 impl TestServer {
     /// `POST /docs/import?dir_id=…` with a hand-built multipart body (no
     /// extra reqwest feature needed — the wire format is just bytes).
-    async fn upload(&self, dir_id: &str, file_name: &str, bytes: &[u8]) -> (StatusCode, Value, Vec<u8>) {
+    async fn upload(
+        &self,
+        dir_id: &str,
+        file_name: &str,
+        bytes: &[u8],
+    ) -> (StatusCode, Value, Vec<u8>) {
         const BOUNDARY: &str = "acowork-doc-test-boundary";
         let mut body: Vec<u8> = Vec::new();
         body.extend_from_slice(
@@ -1037,7 +1070,9 @@ async fn saving_a_file_entry_overwrites_its_bytes_in_place() {
     let (status, mime, bytes) = srv.file_bytes(&doc_id).await;
     assert_eq!(status, StatusCode::OK);
     assert!(
-        mime.as_deref().unwrap_or_default().contains("wordprocessingml"),
+        mime.as_deref()
+            .unwrap_or_default()
+            .contains("wordprocessingml"),
         "the extension still decides the MIME: {mime:?}"
     );
     assert_eq!(bytes, saved, "a save overwrites, it does not append");
@@ -1085,4 +1120,92 @@ async fn import_rejects_unsupported_and_traversing_names() {
     let (status, body, _) = srv.upload("root", "../../escape.txt", b"x").await;
     assert_eq!(status, StatusCode::CREATED, "{body}");
     assert_eq!(body["name"], "escape");
+}
+// ── copy / move: "复制到…" and "移动到…" ───────────────────────────────
+
+#[tokio::test(flavor = "multi_thread")]
+async fn copy_and_move_paths() {
+    let srv = spawn().await;
+    let lib_a = srv.mkdir("root", "库A").await;
+    let lib_b = srv.mkdir("root", "库B").await;
+    let sub = srv.mkdir(&lib_a, "子目录").await;
+    let doc = srv.mkdoc(&sub, "纪要", "hello").await;
+
+    // Copy a document: new id, version 1, "副本" appended, source untouched.
+    let (status, body) = srv
+        .post(
+            &format!("/docs/{doc}/copy"),
+            json!({ "target_dir_id": lib_b, "suffix": "副本" }),
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body["name"], "纪要 副本", "{body}");
+    assert_eq!(body["version"], 1);
+    assert_ne!(body["doc_id"].as_str().unwrap(), doc);
+    let copy_id = body["doc_id"].as_str().unwrap().to_string();
+
+    // The same copy again must not collide: the suffix counts up.
+    let (status, body) = srv
+        .post(
+            &format!("/docs/{doc}/copy"),
+            json!({ "target_dir_id": lib_b, "suffix": "副本" }),
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body["name"], "纪要 副本 2");
+    let (status, body) = srv.get(&format!("/docs/{copy_id}")).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(body["content"], "hello");
+
+    // Copy a whole folder tree into 库B: the child document comes along.
+    let (status, body) = srv
+        .post(
+            &format!("/dirs/{sub}/copy"),
+            json!({ "target_dir_id": lib_b, "suffix": "副本" }),
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body["name"], "子目录 副本");
+    let sub_copy = body["dir_id"].as_str().unwrap().to_string();
+    let (_, tree) = srv.get(&format!("/tree?dir_id={sub_copy}")).await;
+    let files = tree["files"].as_array().unwrap();
+    assert_eq!(files.len(), 1, "{tree}");
+    assert_eq!(files[0]["name"], "纪要", "descendants keep their name");
+    // Source is still there — a copy deletes nothing.
+    let (_, tree) = srv.get(&format!("/tree?dir_id={sub}")).await;
+    assert_eq!(tree["files"].as_array().unwrap().len(), 1);
+
+    // Move the folder across libraries: subtree travels, ids are kept.
+    let (status, body) = srv
+        .post(
+            &format!("/dirs/{sub_copy}/move"),
+            json!({ "target_parent_dir_id": lib_a }),
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body["dir_id"], sub_copy.as_str());
+    let (_, tree) = srv.get(&format!("/tree?dir_id={lib_a}")).await;
+    let names: Vec<_> = tree["dirs"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|d| d["name"].as_str().unwrap().to_string())
+        .collect();
+    assert_eq!(names, vec!["子目录", "子目录 副本"], "{tree}");
+
+    // Refusals: into its own subtree, and a library is not movable.
+    let (status, body) = srv
+        .post(
+            &format!("/dirs/{sub}/move"),
+            json!({ "target_parent_dir_id": sub }),
+        )
+        .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");
+    let (status, body) = srv
+        .post(
+            &format!("/dirs/{lib_a}/move"),
+            json!({ "target_parent_dir_id": lib_b }),
+        )
+        .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");
 }

@@ -7,15 +7,14 @@ use chrono::{DateTime, Utc};
 use tokio::fs;
 
 use crate::error::{DocError, Result};
-use crate::path::{validate_doc_name, validate_dir_id, validate_library_description, validate_library_icon};
-use crate::service::directory::{
-    CreateDirectoryInput, DirectoryService, UpdateDirectoryMeta,
+use crate::path::{
+    validate_dir_id, validate_doc_name, validate_library_description, validate_library_icon,
 };
+use crate::service::directory::{CreateDirectoryInput, DirectoryService, UpdateDirectoryMeta};
 use crate::store::library::LibraryStore;
 use crate::store::trash::TrashStore;
 use crate::types::{
-    generate_dir_id, generate_trash_id, DirMeta, LibraryIndex, TrashEntry, TreeNode,
-    ROOT_DIR_ID,
+    DirMeta, LibraryIndex, ROOT_DIR_ID, TrashEntry, TreeNode, generate_dir_id, generate_trash_id,
 };
 
 type Clock = Arc<dyn Fn() -> DateTime<Utc> + Send + Sync>;
@@ -34,7 +33,11 @@ impl LibraryDirectoryService {
     pub fn new(store: LibraryStore) -> Self {
         let clock: Clock = Arc::new(Utc::now);
         let trash = TrashStore::new(store.root().to_path_buf());
-        Self { store, trash, clock }
+        Self {
+            store,
+            trash,
+            clock,
+        }
     }
 
     pub fn with_clock(mut self, clock: Clock) -> Self {
@@ -53,12 +56,7 @@ impl LibraryDirectoryService {
     }
 
     /// Persist a custom icon under a top-level library's `.icon/` folder.
-    pub async fn write_library_icon(
-        &self,
-        dir_id: &str,
-        name: &str,
-        bytes: &[u8],
-    ) -> Result<()> {
+    pub async fn write_library_icon(&self, dir_id: &str, name: &str, bytes: &[u8]) -> Result<()> {
         self.ensure_top_level_library(dir_id).await?;
         self.store.write_library_icon(dir_id, name, bytes).await
     }
@@ -119,7 +117,11 @@ impl DirectoryService for LibraryDirectoryService {
             (None, None)
         };
         let mut parent_idx = self.store.load(&input.parent_dir_id).await?;
-        if parent_idx.dirs.iter().any(|d| !d.deleted && d.name == input.name) {
+        if parent_idx
+            .dirs
+            .iter()
+            .any(|d| !d.deleted && d.name == input.name)
+        {
             return Err(DocError::NameConflict(input.name));
         }
         let dir_id = generate_dir_id();
@@ -171,9 +173,10 @@ impl DirectoryService for LibraryDirectoryService {
         // (avoids reverse-engineering parent from the filesystem path,
         // which breaks under TempDir's random top-level directory name).
         let self_idx = self.store.load(dir_id).await?;
-        let parent_id = self_idx.parent.clone().unwrap_or_else(|| {
-            crate::types::ROOT_DIR_ID.to_string()
-        });
+        let parent_id = self_idx
+            .parent
+            .clone()
+            .unwrap_or_else(|| crate::types::ROOT_DIR_ID.to_string());
         let parent_idx = self.store.load(&parent_id).await?;
         parent_idx
             .dirs
@@ -197,7 +200,10 @@ impl DirectoryService for LibraryDirectoryService {
         let name = if dir_id == ROOT_DIR_ID {
             ROOT_DIR_ID.to_string()
         } else {
-            path.rsplit('/').next_back().unwrap_or(dir_id).to_string()
+            // Last segment of the path. `rsplit(..).next()`, not
+            // `next_back()`: the latter walks back to the *first* segment and
+            // named every nested directory after its library.
+            path.rsplit('/').next().unwrap_or(dir_id).to_string()
         };
         Ok(TreeNode {
             dir_id: dir_id.to_string(),
@@ -206,6 +212,97 @@ impl DirectoryService for LibraryDirectoryService {
             files: idx.files.into_iter().filter(|f| !f.deleted).collect(),
             dirs: idx.dirs.into_iter().filter(|d| !d.deleted).collect(),
         })
+    }
+
+    async fn move_dir(&self, dir_id: &str, target_parent_dir_id: &str) -> Result<DirMeta> {
+        validate_dir_id(dir_id)?;
+        validate_dir_id(target_parent_dir_id)?;
+        if dir_id == ROOT_DIR_ID {
+            return Err(DocError::BadRequest(String::from(
+                "cannot move root directory",
+            )));
+        }
+        let mut self_idx = self.store.load(dir_id).await?;
+        let source_parent_id = self_idx
+            .parent
+            .clone()
+            .unwrap_or_else(|| ROOT_DIR_ID.to_string());
+        // A library is a root-level node: moving it demotes it to a plain
+        // folder (it would keep icon/description/owner that only top-level
+        // nodes may have), and moving *into* the root mints a library with
+        // none of those. Both are structure changes this endpoint is not.
+        if source_parent_id == ROOT_DIR_ID {
+            return Err(DocError::BadRequest(String::from(
+                "a library cannot be moved; it is a top-level node",
+            )));
+        }
+        if target_parent_dir_id == ROOT_DIR_ID {
+            return Err(DocError::BadRequest(String::from(
+                "a folder cannot be moved out to the top level; that is a library",
+            )));
+        }
+        let mut source_idx = self.store.load(&source_parent_id).await?;
+        let pos = source_idx
+            .dirs
+            .iter()
+            .position(|d| d.dir_id == dir_id && !d.deleted)
+            .ok_or_else(|| DocError::DirNotFound(dir_id.to_string()))?;
+        if target_parent_dir_id == source_parent_id {
+            return Ok(source_idx.dirs[pos].clone()); // no-op
+        }
+        if target_parent_dir_id == dir_id {
+            return Err(DocError::BadRequest(String::from(
+                "cannot move a folder into itself",
+            )));
+        }
+        if !self.store.index_path(target_parent_dir_id)?.exists() {
+            return Err(DocError::DirNotFound(target_parent_dir_id.to_string()));
+        }
+        // Cycle guard: the target may not live inside the moved subtree.
+        // Walking **up** from the target is O(depth) and cannot loop forever
+        // past `MAX_DEPTH` even if the index is already corrupt.
+        let mut cursor = target_parent_dir_id.to_string();
+        for _ in 0..MAX_DEPTH {
+            if cursor == dir_id {
+                return Err(DocError::BadRequest(String::from(
+                    "cannot move a folder into its own subtree",
+                )));
+            }
+            if cursor == ROOT_DIR_ID {
+                break;
+            }
+            let idx = self.store.load(&cursor).await?;
+            cursor = idx
+                .parent
+                .clone()
+                .unwrap_or_else(|| ROOT_DIR_ID.to_string());
+        }
+        let mut target_idx = self.store.load(target_parent_dir_id).await?;
+        // Same rule as `create`: one entry per name in a directory.
+        if target_idx
+            .dirs
+            .iter()
+            .any(|d| !d.deleted && d.name == source_idx.dirs[pos].name)
+        {
+            return Err(DocError::NameConflict(source_idx.dirs[pos].name.clone()));
+        }
+        let mut entry = source_idx.dirs.remove(pos);
+        entry.updated_at = self.now();
+        let updated = entry.clone();
+        // Order matters: the folder must exist in exactly one parent list at
+        // every point a concurrent read can observe it, so the source is
+        // trimmed before the target grows — a brief "missing" is a retry, a
+        // brief "in both places" is a duplicate entry in the tree.
+        self.store.save(&source_idx).await?;
+        target_idx.dirs.push(entry);
+        self.store.save(&target_idx).await?;
+        self_idx.parent = Some(target_parent_dir_id.to_string());
+        self.store.save(&self_idx).await?;
+        crate::mqtt_publisher::notify_tree_changed(vec![
+            source_parent_id,
+            target_parent_dir_id.to_string(),
+        ]);
+        Ok(updated)
     }
 
     async fn rename(&self, dir_id: &str, new_name: &str) -> Result<DirMeta> {
@@ -226,11 +323,7 @@ impl DirectoryService for LibraryDirectoryService {
         .await
     }
 
-    async fn update_meta(
-        &self,
-        dir_id: &str,
-        patch: UpdateDirectoryMeta,
-    ) -> Result<DirMeta> {
+    async fn update_meta(&self, dir_id: &str, patch: UpdateDirectoryMeta) -> Result<DirMeta> {
         validate_dir_id(dir_id)?;
         if dir_id == ROOT_DIR_ID {
             return Err(DocError::BadRequest(String::from(
@@ -513,7 +606,11 @@ mod tests {
         Arc::new(|| Utc.with_ymd_and_hms(2026, 9, 8, 12, 0, 0).unwrap())
     }
 
-    async fn setup() -> (TempDir, Arc<LibraryDirectoryService>, Arc<LibraryDocumentService>) {
+    async fn setup() -> (
+        TempDir,
+        Arc<LibraryDirectoryService>,
+        Arc<LibraryDocumentService>,
+    ) {
         let tmp = TempDir::new().unwrap();
         let store = LibraryStore::new(tmp.path().to_path_buf());
         store.ensure_root().await.unwrap();
@@ -651,7 +748,11 @@ mod tests {
             .load(ROOT_DIR_ID)
             .await
             .unwrap();
-        let entry = root_idx.dirs.iter().find(|d| d.dir_id == sub.dir_id).unwrap();
+        let entry = root_idx
+            .dirs
+            .iter()
+            .find(|d| d.dir_id == sub.dir_id)
+            .unwrap();
         assert_eq!(entry.name, "new");
     }
 
@@ -704,7 +805,23 @@ mod tests {
             .unwrap();
         let node = dirs.list_tree(&a.dir_id).await.unwrap();
         assert_eq!(node.path, "研发");
+        assert_eq!(node.name, "研发");
         assert_ne!(node.path, a.dir_id, "TreeNode.path 泄漏了内部 dir_id");
+        // 一层目录的 `name` 是路径**最后一段**，不是第一段——`rsplit(..).next_back()`
+        // 写过一次，结果是每个嵌套目录都被叫成它所在的库名。
+        let sub = dirs
+            .create(CreateDirectoryInput {
+                parent_dir_id: a.dir_id.clone(),
+                name: "会议".into(),
+                creator: None,
+                icon: None,
+                description: None,
+            })
+            .await
+            .unwrap();
+        let nested = dirs.list_tree(&sub.dir_id).await.unwrap();
+        assert_eq!(nested.path, "研发/会议");
+        assert_eq!(nested.name, "会议");
     }
 
     /// A directory whose parent chain does not reach the root is a corrupt

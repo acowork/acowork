@@ -54,6 +54,24 @@ pub struct MoveDocBody {
     pub overwrite: bool,
 }
 
+/// `POST /api/dirs/{id}/move` — move a folder (and its subtree) elsewhere.
+#[derive(Debug, Deserialize)]
+pub struct MoveDirBody {
+    pub target_parent_dir_id: String,
+}
+
+/// `POST /api/docs/{id}/copy` and `POST /api/dirs/{id}/copy`.
+///
+/// `suffix` is the word appended when the name is taken (`"X 副本"`); the
+/// caller sends its localised form so a copied file's *name* — data the user
+/// reads in the tree — stays in their language instead of the server's.
+#[derive(Debug, Deserialize)]
+pub struct CopyBody {
+    pub target_dir_id: String,
+    #[serde(default)]
+    pub suffix: Option<String>,
+}
+
 #[derive(Debug, Deserialize)]
 pub struct CreateDirBody {
     pub parent_dir_id: String,
