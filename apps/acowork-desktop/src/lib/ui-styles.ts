@@ -267,23 +267,28 @@ export const dialogButtonSecondary =
  *
  * Two title banners, one geometry: `chatCardTitleBar` is the card palette's
  * own (`--color-chat-title`, the same tone a code block's title wears), while
- * `chatCardTitleBarMuted` is one step lighter — a run's banner sits in the
- * transcript and must not out-shout the answer under it. The DARK step is
- * identical in both, so the muted variant's dark side references the token
- * directly (`dark:bg-chat-title`) rather than re-stating the tone; the quiet
- * variant only lightens the light theme, where the literal zinc-100/60 is
- * deliberately one step below `--color-chat-title`'s light value.
+ * `chatCardTitleBarMuted` wears the BODY's fill (`--color-chat-bubble`) — a run's
+ * banner sits in the transcript directly above its own answer, so a second fill
+ * there read as two messages stacked instead of one card. The seam still draws,
+ * which is what keeps the banner readable as a title.
+ * The shell owns the frame only; its SHAPE belongs to the caller, because the
+ * two users of it are two different objects in the transcript: an interaction
+ * card is a neutral box (`rounded-md`), while the Chat execution block is a
+ * BUBBLE and wears the bubble grammar — the corner nearest the avatar square,
+ * the other three large (`bubbleShape.ts`). Hard-coding one radius in here is
+ * how a card ends up rectangular while every message around it is aimed at its
+ * speaker.
  */
-export const chatCardShell = "overflow-hidden rounded-md border border-chat-border";
+export const chatCardShell = "overflow-hidden border border-chat-border";
 /** The title banner's own seam, parameterized because the muted variant wears a
  *  fainter one (see `chatCardTitleBarMuted`). */
 const chatCardTitleBarBase = (border: string) =>
   `flex w-full items-center gap-[7px] border-b ${border} px-3 py-[7px] text-left text-xs font-medium text-text`;
 export const chatCardTitleBar = `${chatCardTitleBarBase("border-border-divider")} bg-chat-title`;
-/** The muted banner's seam is the divider at half opacity: the run's title bar
- *  sits above its own answer, and the full-strength line read as a hard cut
- *  between two halves of one message. */
-export const chatCardTitleBarMuted = `${chatCardTitleBarBase("border-border-divider/50")} bg-surface/60 dark:bg-chat-title`;
+/** The banner's seam is the divider at half opacity: the run's title bar sits
+ *  above its own answer on the SAME fill, and the full-strength line read as a
+ *  hard cut between two halves of one message. */
+export const chatCardTitleBarMuted = `${chatCardTitleBarBase("border-border-divider/50")} bg-chat-bubble`;
 export const chatCardBody = "bg-chat-bubble px-3 py-2.5";
 
 // ── Interaction-card buttons ────────────────────────────────────────

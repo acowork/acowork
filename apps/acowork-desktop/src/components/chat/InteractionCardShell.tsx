@@ -45,7 +45,10 @@ export function InteractionCardShell({
 }: InteractionCardShellProps) {
   return (
     <div className={className}>
-      <div className={chatCardShell}>
+      {/* A card is a BOX, not a bubble: the neutral 6px radius (the shell
+          itself no longer carries one — the execution block next door wears the
+          bubble grammar instead). */}
+      <div className={`${chatCardShell} rounded-md`}>
         <div className={chatCardTitleBar}>
           <Icon className="h-3.5 w-3.5 shrink-0" />
           <span className="flex-1">{title}</span>

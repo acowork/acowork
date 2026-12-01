@@ -78,6 +78,7 @@ import { RunAnswerBubble } from "./RunAnswerBubble";
 import { IntentDisplayBody } from "./IntentDisplayBody";
 import { ChatNoticeEventRow } from "./ChatNoticeEventRow";
 import { InteractionCardShell } from "./InteractionCardShell";
+import { bubbleShapeClass } from "./bubbleShape";
 import { QuestionAnswerForm } from "./QuestionAnswerForm";
 import { cardButtonAccent, cardButtonNeutral, chatCardShell, chatCardTitleBarMuted } from "../../lib/ui-styles";
 import type { CardAnswerHandler, CardChoice } from "../../lib/chatCardAnswer";
@@ -576,7 +577,14 @@ export const ChatExecutionBlock = memo(function ChatExecutionBlock({
                 unfold under it, and the answer is the card's body. Drawing the
                 answer as a bubble under the block made one message read as two
                 objects — the title banner is what gives the card its 整体感. */}
-            <div className={`${chatCardShell} w-full max-w-full bg-chat-bubble`}>
+            {/* The block is a BUBBLE like any other agent message, not a card:
+                the same shape rule as the replies around it (`bubbleShape.ts` —
+                the corner nearest the avatar square, the other three large), and
+                its `overflow-hidden` is what lets the title banner and the body
+                share ONE outline instead of reading as two stacked boxes. The
+                banner and the body already share the fill; the seam between them
+                is the only thing left saying "this is a title". */}
+            <div className={`${chatCardShell} ${bubbleShapeClass("peer")} w-full max-w-full bg-chat-bubble`}>
               <div className="max-w-full" style={{ fontSize: BLOCK_FONT_SIZE }}>
                 <button
                   onClick={() => setExpanded((v) => !v)}

@@ -933,9 +933,9 @@ describe("ChatExecutionBlock", () => {
     const header = container.querySelector("[data-run-header]") as HTMLElement;
     // The header is no longer a free-floating pill: it is the title banner of
     // the same card whose body carries the answer (the shared card recipe) —
-    // worn one step LIGHTER than an interaction card's banner, because a run's
-    // banner sits in the transcript and must not out-shout its answer.
-    expect(header.className).toContain("bg-surface/60");
+    // and it wears the BODY's fill, so the banner and the answer read as one
+    // message; only the half-opacity seam under it says "this is a title".
+    expect(header.className).toContain("bg-chat-bubble");
     expect(header.className).toContain("border-b");
     // The highlight color is a button background, never a border or a title.
     expect(header.className).not.toContain("--color-accent");
@@ -971,6 +971,11 @@ describe("ChatExecutionBlock", () => {
     expect(card.querySelector("[data-run-header]")).toBeTruthy();
     // The body is the card's body, not a second bubble with its own radius.
     expect(answer.className).not.toContain("rounded-md");
+    // The block is a BUBBLE, aimed at its avatar like every agent message: the
+    // corner nearest the avatar square, the other three large. A card here read
+    // as a box dropped into a conversation.
+    expect(card.className).toContain("rounded-xl");
+    expect(card.className).toContain("rounded-tl-none");
   });
 
   it("paints the pair in the transcript's own bubble colours", () => {
