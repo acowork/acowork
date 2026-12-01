@@ -33,7 +33,16 @@
 //!
 //! - Anonymous (`X-MCP-Actor` absent): read-only tools only
 //!   (`doc_list` / `doc_read` / `doc_stat` / `doc_search` /
-//!   `doc_check_request`) — mutation tools return 403 `forbidden`.
+//!   `doc_check_request`) — mutation tools return 403 `forbidden`, and the
+//!   read tools skip the node ACL (the Gateway proxy is the boundary that
+//!   keeps anonymous callers out; see `service::acl`).
+//! - **Reads are ACL-gated too**, by the agent's own instance identity:
+//!   `doc_list` / `doc_read` / `doc_stat` / `doc_search` and the review /
+//!   trash listings answer an ACL denial for a node the agent holds no
+//!   `view` on. Without this, a user with no access to a document could
+//!   read it through their own agent — the proxy is one prompt away. A
+//!   grant is issued the way any share is: add the agent as a principal in
+//!   the document's permission card.
 //! - Writes carry the authenticated **runtime instance identity** (UUID,
 //!   ADR-073) and record it as `submitted_by` /
 //!   `ImportSource.instance_id`. The Gateway doc_proxy validates the
@@ -185,7 +194,11 @@ pub async fn jsonrpc_endpoint(
     };
 
     if req.jsonrpc != JSONRPC_VERSION {
-        return rpc_error(req.id, INVALID_REQUEST, "jsonrpc version must be 2.0".into());
+        return rpc_error(
+            req.id,
+            INVALID_REQUEST,
+            "jsonrpc version must be 2.0".into(),
+        );
     }
 
     handle_request(state, actor, req).await
@@ -222,20 +235,21 @@ async fn handle_request(state: DocState, actor: Option<String>, req: JsonRpcRequ
                 .get("name")
                 .and_then(Value::as_str)
                 .map(str::to_string);
-            let args = params
-                .get("arguments")
-                .cloned()
-                .unwrap_or(Value::Null);
+            let args = params.get("arguments").cloned().unwrap_or(Value::Null);
 
             let Some(name) = name else {
-                return rpc_error(id, INVALID_PARAMS, "tools/call requires a `name` field".into());
+                return rpc_error(
+                    id,
+                    INVALID_PARAMS,
+                    "tools/call requires a `name` field".into(),
+                );
             };
 
             match tools::dispatch(&state, actor.as_deref(), &name, args).await {
                 Ok(result) => {
                     // 规范化 MCP content 块：数据序列化为 JSON 文本
-                    let text = serde_json::to_string(&result)
-                        .unwrap_or_else(|_| "null".to_string());
+                    let text =
+                        serde_json::to_string(&result).unwrap_or_else(|_| "null".to_string());
                     let envelope = json!({
                         "content": [ { "type": "text", "text": text } ],
                         "isError": false
@@ -287,7 +301,7 @@ fn rpc_error(id: Option<Value>, code: i32, message: String) -> Response {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use axum::body::{to_bytes, Body};
+    use axum::body::{Body, to_bytes};
     use axum::http::Request;
     use tower::ServiceExt;
 
@@ -307,11 +321,7 @@ mod tests {
             builder = builder.header("x-mcp-actor", a);
         }
         let resp = router
-            .oneshot(
-                builder
-                    .body(Body::from(body.to_string()))
-                    .unwrap(),
-            )
+            .oneshot(builder.body(Body::from(body.to_string())).unwrap())
             .await
             .unwrap();
         let status = resp.status();
@@ -389,7 +399,12 @@ mod tests {
             .dir_id
     }
 
-    async fn call_shared(router: &axum::Router, name: &str, args: Value, actor: Option<&str>) -> Value {
+    async fn call_shared(
+        router: &axum::Router,
+        name: &str,
+        args: Value,
+        actor: Option<&str>,
+    ) -> Value {
         let payload = json!({
             "jsonrpc": "2.0", "id": 1, "method": "tools/call",
             "params": { "name": name, "arguments": args }
@@ -471,7 +486,13 @@ mod tests {
             assert!(v["error"].is_null(), "write {i}: {v}");
         }
 
-        let v = call_shared(&router, "doc_list", json!({ "path": "库", "limit": 500 }), None).await;
+        let v = call_shared(
+            &router,
+            "doc_list",
+            json!({ "path": "库", "limit": 500 }),
+            None,
+        )
+        .await;
         let first = content(&v);
         assert_eq!(first["limit"], 20, "{first}");
         assert_eq!(first["returned"], 20);
@@ -482,7 +503,13 @@ mod tests {
             "{first}"
         );
 
-        let v = call_shared(&router, "doc_list", json!({ "path": "库", "offset": 20 }), None).await;
+        let v = call_shared(
+            &router,
+            "doc_list",
+            json!({ "path": "库", "offset": 20 }),
+            None,
+        )
+        .await;
         let second = content(&v);
         assert_eq!(second["returned"], 5);
         assert_eq!(second["has_more"], false);
@@ -550,7 +577,10 @@ mod tests {
             Some("3f8c2a91-7e4b-4d2a-b6f1-1a91b07e4c2d"),
         )
         .await;
-        let msg = v["error"]["message"].as_str().unwrap_or_default().to_string();
+        let msg = v["error"]["message"]
+            .as_str()
+            .unwrap_or_default()
+            .to_string();
         assert!(msg.contains("conten"), "must name the offending key: {v}");
         assert!(msg.contains("content"), "must list accepted names: {v}");
         // And nothing was created.
@@ -563,7 +593,10 @@ mod tests {
         let value = call("doc_mkdir", json!({ "path": "新目录" }), None).await;
         assert_eq!(value["error"]["code"], CODE_FORBIDDEN, "{value}");
         assert!(
-            value["error"]["message"].as_str().unwrap().contains("forbidden"),
+            value["error"]["message"]
+                .as_str()
+                .unwrap()
+                .contains("forbidden"),
             "{value}"
         );
     }
@@ -616,16 +649,34 @@ mod tests {
         // One level at a time: the parent must exist first. The library itself
         // is human-only (MCP refuses root-level creation), so seed it.
         seed_library(&state, "p2-rmdir", actor).await;
-        let v = call_shared(&router, "doc_mkdir", json!({ "path": "p2-rmdir/empty" }), actor).await;
+        let v = call_shared(
+            &router,
+            "doc_mkdir",
+            json!({ "path": "p2-rmdir/empty" }),
+            actor,
+        )
+        .await;
         assert!(v["error"].is_null(), "mkdir child: {v}");
 
         // Empty: removable.
-        let v = call_shared(&router, "doc_rmdir", json!({ "path": "p2-rmdir/empty" }), actor).await;
+        let v = call_shared(
+            &router,
+            "doc_rmdir",
+            json!({ "path": "p2-rmdir/empty" }),
+            actor,
+        )
+        .await;
         assert!(v["error"].is_null(), "empty dir should be removable: {v}");
         assert_eq!(content(&v)["removed"], true);
 
         // Non-empty: refused, and the refusal names the contents.
-        let v = call_shared(&router, "doc_mkdir", json!({ "path": "p2-rmdir/busy" }), actor).await;
+        let v = call_shared(
+            &router,
+            "doc_mkdir",
+            json!({ "path": "p2-rmdir/busy" }),
+            actor,
+        )
+        .await;
         assert!(v["error"].is_null(), "mkdir busy: {v}");
         let v = call_shared(
             &router,
@@ -640,7 +691,13 @@ mod tests {
         .await;
         assert!(v["error"].is_null(), "write: {v}");
 
-        let v = call_shared(&router, "doc_rmdir", json!({ "path": "p2-rmdir/busy" }), actor).await;
+        let v = call_shared(
+            &router,
+            "doc_rmdir",
+            json!({ "path": "p2-rmdir/busy" }),
+            actor,
+        )
+        .await;
         let msg = v["error"]["message"].as_str().unwrap_or_default();
         assert!(
             msg.contains("not empty"),
@@ -655,7 +712,10 @@ mod tests {
             actor,
         )
         .await;
-        assert!(v["error"].is_null(), "doc must survive the refused rmdir: {v}");
+        assert!(
+            v["error"].is_null(),
+            "doc must survive the refused rmdir: {v}"
+        );
         assert_eq!(content(&v)["content"], "keep me");
 
         // The root is never removable.
@@ -674,9 +734,21 @@ mod tests {
         let actor = P2_ACTOR;
 
         seed_library(&state, "p3-gone", actor).await;
-        let v = call_shared(&router, "doc_mkdir", json!({ "path": "p3-gone/leaf" }), actor).await;
+        let v = call_shared(
+            &router,
+            "doc_mkdir",
+            json!({ "path": "p3-gone/leaf" }),
+            actor,
+        )
+        .await;
         assert!(v["error"].is_null(), "mkdir leaf: {v}");
-        let v = call_shared(&router, "doc_rmdir", json!({ "path": "p3-gone/leaf" }), actor).await;
+        let v = call_shared(
+            &router,
+            "doc_rmdir",
+            json!({ "path": "p3-gone/leaf" }),
+            actor,
+        )
+        .await;
         assert!(v["error"].is_null(), "rmdir: {v}");
         assert_eq!(content(&v)["removed"], true);
 
@@ -695,11 +767,23 @@ mod tests {
         );
 
         // 2. a second removal fails instead of reporting success twice …
-        let v = call_shared(&router, "doc_rmdir", json!({ "path": "p3-gone/leaf" }), actor).await;
+        let v = call_shared(
+            &router,
+            "doc_rmdir",
+            json!({ "path": "p3-gone/leaf" }),
+            actor,
+        )
+        .await;
         assert!(!v["error"].is_null(), "second rmdir must fail: {v}");
 
         // 3. … and the name is free again.
-        let v = call_shared(&router, "doc_mkdir", json!({ "path": "p3-gone/leaf" }), actor).await;
+        let v = call_shared(
+            &router,
+            "doc_mkdir",
+            json!({ "path": "p3-gone/leaf" }),
+            actor,
+        )
+        .await;
         assert!(v["error"].is_null(), "name must be reusable: {v}");
     }
 
@@ -716,11 +800,23 @@ mod tests {
         const OTHER: Option<&str> = Some("99999999-8888-4777-8666-555555555555");
 
         seed_library(&state, "p3-mine", OWNER).await;
-        let v = call_shared(&router, "doc_mkdir", json!({ "path": "p3-mine/bucket" }), OWNER).await;
+        let v = call_shared(
+            &router,
+            "doc_mkdir",
+            json!({ "path": "p3-mine/bucket" }),
+            OWNER,
+        )
+        .await;
         assert!(v["error"].is_null(), "mkdir bucket: {v}");
 
         // Someone else cannot remove it …
-        let v = call_shared(&router, "doc_rmdir", json!({ "path": "p3-mine/bucket" }), OTHER).await;
+        let v = call_shared(
+            &router,
+            "doc_rmdir",
+            json!({ "path": "p3-mine/bucket" }),
+            OTHER,
+        )
+        .await;
         assert_eq!(v["error"]["code"], CODE_FORBIDDEN, "{v}");
         // … and it is still there afterwards.
         let v = call_shared(&router, "doc_list", json!({ "path": "p3-mine" }), OWNER).await;
@@ -736,7 +832,13 @@ mod tests {
         );
 
         // The owner can.
-        let v = call_shared(&router, "doc_rmdir", json!({ "path": "p3-mine/bucket" }), OWNER).await;
+        let v = call_shared(
+            &router,
+            "doc_rmdir",
+            json!({ "path": "p3-mine/bucket" }),
+            OWNER,
+        )
+        .await;
         assert!(v["error"].is_null(), "owner rmdir: {v}");
 
         // The shelf outranks ownership: the agent that created the library
@@ -772,7 +874,13 @@ mod tests {
         let actor = P2_ACTOR;
 
         seed_library(&state, "p3-bin", actor).await;
-        let v = call_shared(&router, "doc_mkdir", json!({ "path": "p3-bin/inner" }), actor).await;
+        let v = call_shared(
+            &router,
+            "doc_mkdir",
+            json!({ "path": "p3-bin/inner" }),
+            actor,
+        )
+        .await;
         assert!(v["error"].is_null(), "mkdir inner: {v}");
         let v = call_shared(
             &router,
@@ -782,11 +890,23 @@ mod tests {
         )
         .await;
         assert!(v["error"].is_null(), "write: {v}");
-        let v = call_shared(&router, "doc_remove", json!({ "ref": "p3-bin/inner/x.md" }), actor).await;
+        let v = call_shared(
+            &router,
+            "doc_remove",
+            json!({ "ref": "p3-bin/inner/x.md" }),
+            actor,
+        )
+        .await;
         assert!(v["error"].is_null(), "remove: {v}");
 
         // The directory looks empty to `doc_list`, but the slot still owns it.
-        let v = call_shared(&router, "doc_rmdir", json!({ "path": "p3-bin/inner" }), actor).await;
+        let v = call_shared(
+            &router,
+            "doc_rmdir",
+            json!({ "path": "p3-bin/inner" }),
+            actor,
+        )
+        .await;
         let msg = v["error"]["message"].as_str().unwrap_or_default();
         assert!(
             msg.contains("recycle bin"),
@@ -800,7 +920,13 @@ mod tests {
             .as_str()
             .unwrap()
             .to_string();
-        let v = call_shared(&router, "doc_restore", json!({ "trash_id": trash_id }), actor).await;
+        let v = call_shared(
+            &router,
+            "doc_restore",
+            json!({ "trash_id": trash_id }),
+            actor,
+        )
+        .await;
         assert!(v["error"].is_null(), "restore: {v}");
         let payload = content(&v);
         assert_eq!(
@@ -828,12 +954,27 @@ mod tests {
         .await;
         assert!(v["error"].is_null(), "write: {v}");
 
-        let v = call_shared(&router, "doc_remove", json!({ "ref": "p2-trash/doomed.md" }), actor).await;
+        let v = call_shared(
+            &router,
+            "doc_remove",
+            json!({ "ref": "p2-trash/doomed.md" }),
+            actor,
+        )
+        .await;
         assert!(v["error"].is_null(), "remove: {v}");
 
         // Gone from the library...
-        let v = call_shared(&router, "doc_read", json!({ "ref": "p2-trash/doomed.md" }), actor).await;
-        assert!(!v["error"].is_null(), "removed doc must not be readable: {v}");
+        let v = call_shared(
+            &router,
+            "doc_read",
+            json!({ "ref": "p2-trash/doomed.md" }),
+            actor,
+        )
+        .await;
+        assert!(
+            !v["error"].is_null(),
+            "removed doc must not be readable: {v}"
+        );
 
         // ...but the trash lists it, with the id needed to undo.
         let v = call_shared(&router, "doc_list_trash", json!({}), actor).await;
@@ -850,16 +991,34 @@ mod tests {
         assert!(trash_id.starts_with("tr-"), "trash id shape: {trash_id}");
 
         // Restore puts the body back where it came from.
-        let v = call_shared(&router, "doc_restore", json!({ "trash_id": trash_id }), actor).await;
+        let v = call_shared(
+            &router,
+            "doc_restore",
+            json!({ "trash_id": trash_id }),
+            actor,
+        )
+        .await;
         assert!(v["error"].is_null(), "restore: {v}");
         assert_eq!(content(&v)["restored"], true);
 
-        let v = call_shared(&router, "doc_read", json!({ "ref": "p2-trash/doomed.md" }), actor).await;
+        let v = call_shared(
+            &router,
+            "doc_read",
+            json!({ "ref": "p2-trash/doomed.md" }),
+            actor,
+        )
+        .await;
         assert!(v["error"].is_null(), "restored doc must be readable: {v}");
         assert_eq!(content(&v)["content"], "bring me back");
 
         // A second restore is a clear not-found, not a silent success.
-        let v = call_shared(&router, "doc_restore", json!({ "trash_id": trash_id }), actor).await;
+        let v = call_shared(
+            &router,
+            "doc_restore",
+            json!({ "trash_id": trash_id }),
+            actor,
+        )
+        .await;
         assert!(
             !v["error"].is_null(),
             "restoring the same slot twice must fail: {v}"
@@ -883,7 +1042,13 @@ mod tests {
         assert!(listed["total"].is_number());
 
         // A typo in the filter is named, not silently defaulted.
-        let v = call_shared(&router, "doc_list_requests", json!({ "status": "pendng" }), actor).await;
+        let v = call_shared(
+            &router,
+            "doc_list_requests",
+            json!({ "status": "pendng" }),
+            actor,
+        )
+        .await;
         let msg = v["error"]["message"].as_str().unwrap_or_default();
         assert!(
             msg.contains("unknown status"),
@@ -928,5 +1093,4 @@ mod tests {
         assert!(v["error"].is_null(), "per-doc list: {v}");
         assert!(content(&v)["requests"].is_array());
     }
-
 }

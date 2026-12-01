@@ -58,8 +58,12 @@ impl AclRole {
     }
 }
 
-/// One access-control entry: a principal (user id, e.g. `u-alice`) and
-/// the tier granted to it.
+/// One access-control entry: a principal and the tier granted to it.
+///
+/// The principal is an opaque identity id: a user id (`u-alice`, ADR-076)
+/// or an agent instance UUID (ADR-073 — the same value the MCP surface
+/// passes as `actor`). Both live in one field because the check is an exact
+/// string compare; nothing here inspects the shape.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct Ace {
     pub principal: String,

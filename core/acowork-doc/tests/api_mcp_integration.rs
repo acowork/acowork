@@ -21,7 +21,7 @@ use std::sync::Arc;
 use acowork_doc::config::DocConfig;
 use acowork_doc::server::DocService;
 use reqwest::StatusCode;
-use serde_json::{json, Value};
+use serde_json::{Value, json};
 use tempfile::TempDir;
 
 // ADR-073: this stands in for the runtime instance identity (UUID)
@@ -73,7 +73,11 @@ impl TestServer {
             req = req.header("x-mcp-actor", a);
         }
         let resp = req.json(&payload).send().await.unwrap();
-        assert_eq!(resp.status(), StatusCode::OK, "MCP endpoint always answers 200");
+        assert_eq!(
+            resp.status(),
+            StatusCode::OK,
+            "MCP endpoint always answers 200"
+        );
         resp.json::<Value>().await.unwrap()
     }
 
@@ -142,13 +146,18 @@ async fn mcp_full_review_loop_agent_human() {
     let (code, msg) = srv
         .tool_err(Some(AGENT), "doc_mkdir", json!({ "path": "研发" }))
         .await;
-    assert_eq!(code, -32002, "root library creation must be a permission code: {msg}");
+    assert_eq!(
+        code, -32002,
+        "root library creation must be a permission code: {msg}"
+    );
     assert!(
         msg.contains("human client"),
         "the refusal must name who can create a library: {msg}"
     );
 
-    let v = srv.ok(Some(AGENT), "doc_mkdir", json!({ "path": "研发/需求" })).await;
+    let v = srv
+        .ok(Some(AGENT), "doc_mkdir", json!({ "path": "研发/需求" }))
+        .await;
     assert_eq!(v["name"], "需求");
 
     let v = srv
@@ -186,7 +195,10 @@ async fn mcp_full_review_loop_agent_human() {
     assert_eq!(doc["meta"]["version"], 1);
     assert_eq!(doc["content"], "# v1 需求");
     assert_eq!(doc["meta"]["import"]["instance_id"], AGENT);
-    assert_eq!(doc["meta"]["import"]["workspace_path"], "ws-main:docs/req.md");
+    assert_eq!(
+        doc["meta"]["import"]["workspace_path"],
+        "ws-main:docs/req.md"
+    );
     // ADR-073 wire-contract guard: the legacy `agent_id` key must NOT
     // appear in the JSON. A regression that re-introduces the old field
     // name would break desktop display-name resolution (which keys by
@@ -211,9 +223,14 @@ async fn mcp_full_review_loop_agent_human() {
 
     // ── 别人的文档：同一个 doc_write，返回 pending_review ──────────────
     // 先 doc_stat 取 version（不拉正文），再用 if_version 做乐观并发守卫。
-    let st = srv.ok(Some(EDITOR), "doc_stat", json!({ "ref": doc_id })).await;
+    let st = srv
+        .ok(Some(EDITOR), "doc_stat", json!({ "ref": doc_id }))
+        .await;
     assert_eq!(st["version"], 2);
-    assert!(st.get("content").is_none(), "doc_stat must not return a body");
+    assert!(
+        st.get("content").is_none(),
+        "doc_stat must not return a body"
+    );
 
     let v = srv
         .ok(
@@ -242,7 +259,13 @@ async fn mcp_full_review_loop_agent_human() {
     assert_eq!(body["doc_version"], 3);
 
     // ── Agent 轮询：approved + note；read 看到合并后 v2 ────────────────
-    let v = srv.ok(None, "doc_check_request", json!({ "request_id": request_id })).await;
+    let v = srv
+        .ok(
+            None,
+            "doc_check_request",
+            json!({ "request_id": request_id }),
+        )
+        .await;
     assert_eq!(v["status"], "approved");
     assert_eq!(v["reviewed_by"], "human:zhang");
 
@@ -277,7 +300,9 @@ async fn mcp_anonymous_read_only_writes_forbidden() {
     assert_eq!(v["hits"].as_array().unwrap().len(), 0);
 
     // 匿名写 → -32002 forbidden，message 带 forbidden 前缀
-    let (code, msg) = srv.tool_err(None, "doc_mkdir", json!({ "path": "x" })).await;
+    let (code, msg) = srv
+        .tool_err(None, "doc_mkdir", json!({ "path": "x" }))
+        .await;
     assert_eq!(code, -32002, "{msg}");
     assert!(msg.contains("forbidden"), "{msg}");
 
@@ -317,7 +342,6 @@ async fn mcp_submit_stale_base_reports_version_conflict() {
     assert!(code != 0, "{msg}");
     assert!(msg.contains("version_conflict"), "{msg}");
 }
-
 
 // ── ADR-073 invariant: doc wire JSON keys by `instance_id`, not `agent_id`
 //
@@ -613,4 +637,42 @@ async fn update_request_over_the_limit_is_refused_on_submit() {
         .rest_post(&format!("/requests/{request_id}/approve"), json!({}))
         .await;
     assert_eq!(status, StatusCode::OK, "{body}");
+}
+
+/// 桌面的「复制路径」拷出的那一串，必须正是 agent 能直接寻址的地址。
+///
+/// 桌面侧规则（apps/acowork-desktop/src/lib/doc-types.ts 的 `docPathOf` +
+/// `docFileName`）是 `<父目录库内路径>/<name>.<ext>`，这里就用**手写的**
+/// 那串去 doc_read / doc_stat / doc_list，确认拼接与 `resolve_entry` 的期望
+/// 一致：一层库 + 一层子目录 + Markdown 文档。
+#[tokio::test(flavor = "multi_thread")]
+async fn a_copied_library_path_resolves_for_the_agent() {
+    let srv = spawn().await;
+    srv.library("研发").await;
+    let sub = srv
+        .ok(Some(AGENT), "doc_mkdir", json!({ "path": "研发/会议" }))
+        .await;
+    assert!(sub.get("dir_id").is_some(), "{sub}");
+    srv.ok(
+        Some(AGENT),
+        "doc_write",
+        json!({ "ref": "研发/会议/纪要.md", "mode": "create", "content": "hello" }),
+    )
+    .await;
+
+    // 副本：桌面拷出来的就是这一串。
+    let copied = "研发/会议/纪要.md";
+    let read = srv
+        .ok(Some(AGENT), "doc_read", json!({ "ref": copied }))
+        .await;
+    assert_eq!(read["content"], "hello", "{read}");
+    let stat = srv
+        .ok(Some(AGENT), "doc_stat", json!({ "ref": copied }))
+        .await;
+    assert_eq!(stat["path"], copied, "{stat}");
+    // 目录那一层同样可用（库行的「复制路径」拷的是 `研发`）。
+    let listing = srv
+        .ok(Some(AGENT), "doc_list", json!({ "path": "研发/会议" }))
+        .await;
+    assert_eq!(listing["items"][0]["name"], "纪要", "{listing}");
 }

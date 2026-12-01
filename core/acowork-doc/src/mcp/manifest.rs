@@ -51,7 +51,7 @@ pub const DOC_TOOL_MANIFEST: &str = r#"{
   "tools": [
     {
       "name": "doc_list",
-      "description": "List documents and sub-directories under a directory path (root when omitted). Returns id, name, kind and version for each entry, one page at a time: the envelope carries {total, offset, limit, returned, has_more, truncated?, notice?, items[]}, a page is at most 20 entries (10 by default), and `notice` names the offset to resume from when the directory has more.",
+      "description": "List documents and sub-directories under a directory path (root when omitted). Returns id, name, kind and version for each entry, one page at a time: the envelope carries {total, offset, limit, returned, has_more, truncated?, notice?, items[]}, a page is at most 20 entries (10 by default), and `notice` names the offset to resume from when the directory has more. Requires `view` on the directory (a restricted one answers AclDenied), and individually restricted entries are filtered out of the page.",
       "inputSchema": {
         "type": "object",
         "properties": {
@@ -72,7 +72,7 @@ pub const DOC_TOOL_MANIFEST: &str = r#"{
     },
     {
       "name": "doc_read",
-      "description": "Read a shared document's Markdown content with its version and metadata. Accepts a doc_id or a path like \"研发/纪要.md\". The body comes back in a character window of at most 20000 characters (a document may be megabytes); `content_chars` is the document's total length, and when the window cut it short `truncated: true` plus a `notice` names the `offset` to continue from.",
+      "description": "Read a shared document's Markdown content with its version and metadata. Accepts a doc_id or a path like \"研发/纪要.md\". The body comes back in a character window of at most 20000 characters (a document may be megabytes); `content_chars` is the document's total length, and when the window cut it short `truncated: true` plus a `notice` names the `offset` to continue from. Requires `view` on the document: a restricted one answers AclDenied — ask its owner for a grant instead of retrying.",
       "inputSchema": {
         "type": "object",
         "required": ["ref"],
@@ -99,7 +99,7 @@ pub const DOC_TOOL_MANIFEST: &str = r#"{
     },
     {
       "name": "doc_stat",
-      "description": "Return a document's metadata WITHOUT its body: version, size_bytes, creator, timestamps and path. Use this to obtain the version for an optimistic `if_version` guard instead of reading the whole document.",
+      "description": "Return a document's metadata WITHOUT its body: version, size_bytes, creator, timestamps and path. Use this to obtain the version for an optimistic `if_version` guard instead of reading the whole document. Requires `view` on the document.",
       "inputSchema": {
         "type": "object",
         "required": ["ref"],
@@ -201,7 +201,7 @@ pub const DOC_TOOL_MANIFEST: &str = r#"{
     },
     {
       "name": "doc_search",
-      "description": "Cross-directory keyword search over document titles and bodies. Title matches rank above content matches. Returns at most 20 hits per page (10 by default; envelope: total is null — search cannot count its matches — with offset / limit / returned / has_more / truncated? / notice? / hits[]); page with `offset`, or narrow the keyword.",
+      "description": "Cross-directory keyword search over document titles and bodies. Title matches rank above content matches. Returns at most 20 hits per page (10 by default; envelope: total is null — search cannot count its matches — with offset / limit / returned / has_more / truncated? / notice? / hits[]); page with `offset`, or narrow the keyword. Hits are filtered to documents the caller may view.",
       "inputSchema": {
         "type": "object",
         "required": ["keyword"],
@@ -341,7 +341,11 @@ mod tests {
     #[test]
     fn manifest_parses_to_expected_tool_count() {
         let tools = manifest_tools();
-        assert_eq!(tools.len(), 13, "9 filesystem/review tools + 4 P2 additions (requests, trash, restore, rmdir)");
+        assert_eq!(
+            tools.len(),
+            13,
+            "9 filesystem/review tools + 4 P2 additions (requests, trash, restore, rmdir)"
+        );
         for t in &tools {
             assert!(t["name"].as_str().unwrap().starts_with("doc_"));
             assert!(t["description"].as_str().unwrap().len() > 10);
@@ -375,8 +379,14 @@ mod tests {
                 declared,
                 implemented,
                 "`{name}`: manifest and implementation disagree (only-in-manifest: {:?}, only-in-impl: {:?})",
-                declared.difference(&implemented).copied().collect::<Vec<_>>(),
-                implemented.difference(&declared).copied().collect::<Vec<_>>(),
+                declared
+                    .difference(&implemented)
+                    .copied()
+                    .collect::<Vec<_>>(),
+                implemented
+                    .difference(&declared)
+                    .copied()
+                    .collect::<Vec<_>>(),
             );
         }
     }

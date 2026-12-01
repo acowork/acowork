@@ -1,7 +1,8 @@
 //! MCP 工具分发（设计 §6 全量 9 工具，文件系统语义）。
 //!
 //! 每个工具：解析参数 → 身份校验（写工具需可信 runtime instance_id
-//! (UUID, ADR-073)，匿名只读，设计 §9）→ 经 [`crate::state::DocState`]
+//! (UUID, ADR-073)；读工具带身份时按节点 ACL 的 `view` 裁决，匿名直通，
+//! 设计 §9）→ 经 [`crate::state::DocState`]
 //! 调 **service trait** →
 //! 返回精简 JSON（不向 LLM 暴露内部存储细节）。
 //!
@@ -18,31 +19,52 @@ use serde_json::{Value, json};
 
 use crate::error::{DocError, Result};
 use crate::limit;
-use acowork_core::mcp_page::{page_limit, paginate, text_chunk, text_limit};
 use crate::path::validate_request_id;
+use crate::service::acl::{AclTarget, ActorCtx};
 use crate::service::directory::{CreateDirectoryInput, DirectoryService};
-use crate::service::path_renderer::DocPathRenderer;
 use crate::service::document::{
     AppendDocumentInput, CreateDocumentInput, DocumentService, UpdateDocumentInput,
 };
-use crate::service::acl::{AclTarget, ActorCtx};
-use crate::types::AclRole;
-use crate::service::policy::{gate_owner, gate_write, OwnerGate, WriteGate};
+use crate::service::path_renderer::DocPathRenderer;
+use crate::service::policy::{OwnerGate, WriteGate, gate_owner, gate_write};
 use crate::service::request::{RequestService, SubmitRequestInput};
 use crate::service::search::SearchService;
 use crate::service::trash::TrashService;
 use crate::state::DocState;
-use crate::types::{
-    DocMeta, ImportSource, RequestStatus, ROOT_DIR_ID, TRASH_ID_PREFIX,
-};
+use crate::types::AclRole;
+use crate::types::{DocMeta, ImportSource, ROOT_DIR_ID, RequestStatus, TRASH_ID_PREFIX};
+use acowork_core::mcp_page::{page_limit, paginate, text_chunk, text_limit};
 
 // ── 身份与参数辅助 ──────────────────────────────────────────────────────
 
 /// 要求调用方具备可信身份（匿名 → Forbidden）。所有写工具先过此关。
 fn require_actor(actor: Option<&str>) -> Result<&str> {
-    actor.ok_or_else(|| {
-        DocError::Forbidden(actor.map(str::to_string))
-    })
+    actor.ok_or_else(|| DocError::Forbidden(actor.map(str::to_string)))
+}
+
+/// 把 MCP 的 `actor`（runtime instance UUID）包成 ACL 层认识的调用方。
+/// 匿名（`None`）= 老的只读直通，[`ActorCtx::enforce`] 为 false，与
+/// REST 面「没有可信头就不拦」同一条规则。
+fn actor_ctx(actor: Option<&str>) -> ActorCtx {
+    ActorCtx {
+        id: actor.map(str::to_string),
+        is_admin: false,
+    }
+}
+
+/// 读闸门：`view`。读工具（`doc_list` / `doc_read` / `doc_stat` /
+/// `doc_search` / 评审与回收站列表）都要过 —— 少了它，一个没有权限的用户
+/// 只要让自己的 agent 去读，就能绕开 REST 面的 ACL 拿到正文（agent 是
+/// 用户手边现成的代理，`actor` 是 agent 自己的身份，但它读到的内容直接
+/// 回到那个用户的对话里）。
+///
+/// 与写闸门一样按**目标节点**裁决，规则交给 [`AclService::check`]：
+/// 创建者与 admin 豁免、`acl: None` 全链公开、匿名直通。
+async fn gate_view(state: &DocState, actor: Option<&str>, target: AclTarget<'_>) -> Result<()> {
+    state
+        .acl
+        .check(&actor_ctx(actor), target, AclRole::View)
+        .await
 }
 
 /// 结构性操作（`doc_move` / `doc_remove` / `doc_rmdir`）的治理闸门。
@@ -186,7 +208,9 @@ pub(crate) async fn resolve_entry(
         ))
     })?;
     if stem.is_empty() || stem.contains('/') || file.ends_with('.') {
-        return Err(DocError::BadRequest(format!("invalid document path: {reference}")));
+        return Err(DocError::BadRequest(format!(
+            "invalid document path: {reference}"
+        )));
     }
     let dir_id = resolve_dir(dirs, dir_path).await?;
     let metas = docs.list(&dir_id).await?;
@@ -254,11 +278,15 @@ struct ListArgs {
 /// A page is at most [`acowork_core::mcp_page::MAX_PAGE`] rows: the result goes
 /// straight into the caller's context, and a 500-entry directory listing does
 /// not fit there. `truncated` + `notice` name the offset to resume from.
-async fn doc_list(state: &DocState, args: Value) -> Result<Value> {
+async fn doc_list(state: &DocState, actor: Option<&str>, args: Value) -> Result<Value> {
     let a: ListArgs = parse_args("doc_list", args)?;
     let limit = page_limit(a.limit);
     let dir_id = resolve_dir_or_root(state.dirs.as_ref(), &a.path).await?;
-    let tree = state.dirs.list_tree(&dir_id).await?;
+    gate_view(state, actor, AclTarget::Dir(&dir_id)).await?;
+    let mut tree = state.dirs.list_tree(&dir_id).await?;
+    // 目录本身可读 ≠ 里面每一项都可读：单独收紧过的子节点按自身 ACL
+    // 过滤掉（REST 的树/目录列表走同一份 `filter_tree`）。
+    state.acl.filter_tree(&actor_ctx(actor), &mut tree).await?;
 
     let mut entries: Vec<Value> = Vec::new();
     for d in tree.dirs {
@@ -328,10 +356,11 @@ struct ReadArgs {
 /// the body comes back in chunks of at most `MAX_TEXT_CHUNK` characters, with
 /// `content_chars` / `offset` / `truncated` / `notice` telling the
 /// caller how to read on — the same policy `doc_list` applies to rows.
-async fn doc_read(state: &DocState, args: Value) -> Result<Value> {
+async fn doc_read(state: &DocState, actor: Option<&str>, args: Value) -> Result<Value> {
     let a: ReadArgs = parse_args("doc_read", args)?;
     let (_dir, doc_id) =
         resolve_doc_ref(state.dirs.as_ref(), state.docs.as_ref(), &a.reference).await?;
+    gate_view(state, actor, AclTarget::Doc(&doc_id)).await?;
     let read = state.docs.read(&doc_id).await?;
     let mut paths = DocPathRenderer::new(state.dirs.as_ref());
     let path = paths.humanize(&read.path).await?;
@@ -357,10 +386,11 @@ async fn doc_read(state: &DocState, args: Value) -> Result<Value> {
 ///
 /// 取代旧的 `doc_pull`：只为拿一个 `version` 整数而把全文传回调用方是
 /// O(n) 换 O(1)。需要正文时用 `doc_read`。
-async fn doc_stat(state: &DocState, args: Value) -> Result<Value> {
+async fn doc_stat(state: &DocState, actor: Option<&str>, args: Value) -> Result<Value> {
     let a: DocRefArgs = parse_args("doc_stat", args)?;
     let (_dir, doc_id) =
         resolve_doc_ref(state.dirs.as_ref(), state.docs.as_ref(), &a.reference).await?;
+    gate_view(state, actor, AclTarget::Doc(&doc_id)).await?;
     let st = state.docs.stat(&doc_id).await?;
     let mut paths = DocPathRenderer::new(state.dirs.as_ref());
     let path = paths.humanize(&st.path).await?;
@@ -385,7 +415,8 @@ fn doc_to_value(meta: DocMeta, path: String) -> Result<Value> {
         // by the Gateway catalog). The legacy `agent_id` key was removed
         // because a runtime instance — not a package id — is what the
         // import badge should correlate to.
-        v["import"] = json!({ "instance_id": imp.instance_id, "workspace_path": imp.workspace_path });
+        v["import"] =
+            json!({ "instance_id": imp.instance_id, "workspace_path": imp.workspace_path });
     }
     Ok(v)
 }
@@ -401,13 +432,23 @@ struct SearchArgs {
 }
 
 /// `doc_search` — 跨目录关键字检索。
-async fn doc_search(state: &DocState, args: Value) -> Result<Value> {
+async fn doc_search(state: &DocState, actor: Option<&str>, args: Value) -> Result<Value> {
     let a: SearchArgs = parse_args("doc_search", args)?;
     let limit = page_limit(a.limit);
     // The service answers "the top N", it cannot count its whole match set, so
     // `total` is reported as null and paging is offset-based.
     let hits = state.search.search(&a.keyword, a.offset + limit).await?;
-    let hits = hits.into_iter().skip(a.offset);
+    // 检索是全库的：命中集必须按命中文档自身的 `view` 过滤，否则私有文档的
+    // 正文片段会绕过 `doc_read` 的闸门从这里漏出去（`snippet` 就是正文）。
+    // 分页口径不变：过滤发生在切片之前，翻页仍从原始排名继续。
+    let ctx = actor_ctx(actor);
+    let mut visible = Vec::with_capacity(hits.len());
+    for h in hits {
+        if state.acl.can_view_doc(&ctx, &h.doc_id).await {
+            visible.push(h);
+        }
+    }
+    let hits = visible.into_iter().skip(a.offset);
     // The search service reports `{dir_id}/{name}.md` (its store view); every
     // other tool answers in the agent's addressing space, so a hit path must
     // be readable back into `doc_read(ref=…)` — otherwise the natural
@@ -418,7 +459,10 @@ async fn doc_search(state: &DocState, args: Value) -> Result<Value> {
     let mut paths = DocPathRenderer::new(state.dirs.as_ref());
     let mut items: Vec<Value> = Vec::with_capacity(hits.len());
     for h in hits {
-        let path = paths.humanize(&h.path).await.unwrap_or_else(|_| h.path.clone());
+        let path = paths
+            .humanize(&h.path)
+            .await
+            .unwrap_or_else(|_| h.path.clone());
         items.push(json!({
             "doc_id": h.doc_id,
             "name": h.name,
@@ -766,10 +810,15 @@ struct MoveArgs {
 /// a failed move leave the destination deleted and the source untouched.
 async fn doc_move(state: &DocState, actor: &str, args: Value) -> Result<Value> {
     let a: MoveArgs = parse_args("doc_move", args)?;
-    let (_src_dir, src) =
-        resolve_target(state.dirs.as_ref(), state.docs.as_ref(), &a.from).await?;
+    let (_src_dir, src) = resolve_target(state.dirs.as_ref(), state.docs.as_ref(), &a.from).await?;
     let src = src.ok_or_else(|| DocError::DocNotFound(a.from.clone()))?;
-    gate_structural(state, actor, src.creator.as_deref(), AclTarget::Doc(&src.doc_id)).await?;
+    gate_structural(
+        state,
+        actor,
+        src.creator.as_deref(),
+        AclTarget::Doc(&src.doc_id),
+    )
+    .await?;
 
     let to = a.to.trim();
     let (to_dir_path, _) = to.rsplit_once('/').unwrap_or(("", to));
@@ -785,7 +834,13 @@ async fn doc_move(state: &DocState, actor: &str, args: Value) -> Result<Value> {
     match &dst_existing {
         Some(dst) if !a.overwrite => return Err(DocError::NameConflict(dst_name)),
         Some(dst) => {
-            gate_structural(state, actor, dst.creator.as_deref(), AclTarget::Doc(&dst.doc_id)).await?
+            gate_structural(
+                state,
+                actor,
+                dst.creator.as_deref(),
+                AclTarget::Doc(&dst.doc_id),
+            )
+            .await?
         }
         None => {}
     }
@@ -826,7 +881,13 @@ async fn doc_remove(state: &DocState, actor: &str, args: Value) -> Result<Value>
     let (_dir, meta) =
         resolve_target(state.dirs.as_ref(), state.docs.as_ref(), &a.reference).await?;
     let meta = meta.ok_or_else(|| DocError::DocNotFound(a.reference.clone()))?;
-    gate_structural(state, actor, meta.creator.as_deref(), AclTarget::Doc(&meta.doc_id)).await?;
+    gate_structural(
+        state,
+        actor,
+        meta.creator.as_deref(),
+        AclTarget::Doc(&meta.doc_id),
+    )
+    .await?;
     let path = DocPathRenderer::new(state.dirs.as_ref())
         .doc_path(state.docs.as_ref(), &meta.doc_id)
         .await?;
@@ -871,13 +932,18 @@ async fn doc_check_request(state: &DocState, args: Value) -> Result<Value> {
 // ── dispatch ─────────────────────────────────────────────────────────────
 
 /// 按工具名分发；写工具先过 `require_actor`（设计 §9）。
-pub async fn dispatch(state: &DocState, actor: Option<&str>, name: &str, args: Value) -> Result<Value> {
+pub async fn dispatch(
+    state: &DocState,
+    actor: Option<&str>,
+    name: &str,
+    args: Value,
+) -> Result<Value> {
     match name {
-        // ── 只读（匿名允许）─────────────────────────────────────────
-        "doc_list" => doc_list(state, args).await,
-        "doc_read" => doc_read(state, args).await,
-        "doc_stat" => doc_stat(state, args).await,
-        "doc_search" => doc_search(state, args).await,
+        // ── 只读（匿名允许，有身份则按节点 ACL 的 `view` 裁决）──────
+        "doc_list" => doc_list(state, actor, args).await,
+        "doc_read" => doc_read(state, actor, args).await,
+        "doc_stat" => doc_stat(state, actor, args).await,
+        "doc_search" => doc_search(state, actor, args).await,
         "doc_check_request" => doc_check_request(state, args).await,
 
         // ── 写（需身份）────────────────────────────────────────────
@@ -901,8 +967,8 @@ pub async fn dispatch(state: &DocState, actor: Option<&str>, name: &str, args: V
             let a = require_actor(actor)?;
             doc_rmdir(state, a, args).await
         }
-        "doc_list_requests" => doc_list_requests(state, args).await,
-        "doc_list_trash" => doc_list_trash(state, args).await,
+        "doc_list_requests" => doc_list_requests(state, actor, args).await,
+        "doc_list_trash" => doc_list_trash(state, actor, args).await,
         "doc_restore" => {
             let a = require_actor(actor)?;
             doc_restore(state, a, args).await
@@ -942,19 +1008,18 @@ mod tests {
 
     /// 成功调用的 content（错误则 panic 并打印）。
     async fn ok(state: &DocState, actor: Option<&str>, name: &str, args: Value) -> Value {
-        dispatch(state, actor, name, args).await.unwrap_or_else(|e| {
-            panic!("tool {name} should succeed, got: {e:?}");
-        })
+        dispatch(state, actor, name, args)
+            .await
+            .unwrap_or_else(|e| {
+                panic!("tool {name} should succeed, got: {e:?}");
+            })
     }
 
     /// 期望失败：断言 `DocError` 匹配。
-    async fn err(
-        state: &DocState,
-        actor: Option<&str>,
-        name: &str,
-        args: Value,
-    ) -> DocError {
-        dispatch(state, actor, name, args).await.expect_err("expected error")
+    async fn err(state: &DocState, actor: Option<&str>, name: &str, args: Value) -> DocError {
+        dispatch(state, actor, name, args)
+            .await
+            .expect_err("expected error")
     }
 
     /// Seed a library the way the human client does it (`POST
@@ -995,13 +1060,25 @@ mod tests {
         let v = ok(&state, None, "doc_list", json!({})).await;
         assert_eq!(v["total"], 0, "{v}");
         // Trailing slashes do not smuggle a path past the rule.
-        let e = err(&state, Some(AGENT), "doc_mkdir", json!({ "path": "/研发/" })).await;
+        let e = err(
+            &state,
+            Some(AGENT),
+            "doc_mkdir",
+            json!({ "path": "/研发/" }),
+        )
+        .await;
         assert!(matches!(e, DocError::RootLibraryForbidden), "got {e:?}");
 
         // Inside a library it stays the ordinary tool — even for a library the
         // agent did not create.
         seed_library(&state, "研发", "user-nicholas").await;
-        let v = ok(&state, Some(AGENT), "doc_mkdir", json!({ "path": "研发/设计" })).await;
+        let v = ok(
+            &state,
+            Some(AGENT),
+            "doc_mkdir",
+            json!({ "path": "研发/设计" }),
+        )
+        .await;
         assert_eq!(v["name"], "设计", "{v}");
 
         // No name is exempt — including the project tree root the PM's
@@ -1069,7 +1146,10 @@ mod tests {
         )
         .await;
         assert!(
-            matches!(v["status"].as_str(), Some("applied") | Some("pending_review")),
+            matches!(
+                v["status"].as_str(),
+                Some("applied") | Some("pending_review")
+            ),
             "editing an existing root document is not blocked by the shelf rule: {v}"
         );
 
@@ -1119,7 +1199,13 @@ mod tests {
         let (_tmp, state) = setup().await;
         // mkdir 逐级（根层是库，由人类客户端建）
         seed_library(&state, "研发", AGENT).await;
-        let v = ok(&state, Some(AGENT), "doc_mkdir", json!({ "path": "研发/文档库" })).await;
+        let v = ok(
+            &state,
+            Some(AGENT),
+            "doc_mkdir",
+            json!({ "path": "研发/文档库" }),
+        )
+        .await;
         assert_eq!(v["name"], "文档库");
 
         // doc_write(mode=create) into a sub-directory
@@ -1291,14 +1377,26 @@ mod tests {
         assert_eq!(cur["content"], "# v1");
         assert_eq!(cur["version"], 1);
 
-        let v = ok(&state, None, "doc_check_request", json!({ "request_id": request_id })).await;
+        let v = ok(
+            &state,
+            None,
+            "doc_check_request",
+            json!({ "request_id": request_id }),
+        )
+        .await;
         assert_eq!(v["status"], "pending");
         state
             .requests
             .approve(&request_id, "human:zhang", Some("ok"))
             .await
             .unwrap();
-        let v = ok(&state, None, "doc_check_request", json!({ "request_id": request_id })).await;
+        let v = ok(
+            &state,
+            None,
+            "doc_check_request",
+            json!({ "request_id": request_id }),
+        )
+        .await;
         assert_eq!(v["status"], "approved");
         assert_eq!(v["review_note"], "ok");
         assert_eq!(v["reviewed_by"], "human:zhang");
@@ -1402,7 +1500,13 @@ mod tests {
         // `search → doc_read(ref=path)` chain answers `DirNotFound`.
         let (_tmp, state) = setup().await;
         seed_library(&state, "研发", AGENT).await;
-        ok(&state, Some(AGENT), "doc_mkdir", json!({ "path": "研发/纪要" })).await;
+        ok(
+            &state,
+            Some(AGENT),
+            "doc_mkdir",
+            json!({ "path": "研发/纪要" }),
+        )
+        .await;
         ok(
             &state,
             Some(AGENT),
@@ -1497,7 +1601,13 @@ mod tests {
         assert!(matches!(e, DocError::NameConflict(_)), "got {e:?}");
 
         // 所有者删除 → 进回收站
-        let v = ok(&state, Some(AGENT), "doc_remove", json!({ "ref": "库/另一份.md" })).await;
+        let v = ok(
+            &state,
+            Some(AGENT),
+            "doc_remove",
+            json!({ "ref": "库/另一份.md" }),
+        )
+        .await;
         assert_eq!(v["removed"], true);
         let e = err(&state, None, "doc_read", json!({ "ref": "库/另一份.md" })).await;
         assert!(matches!(e, DocError::DocNotFound(_)), "got {e:?}");
@@ -1548,7 +1658,8 @@ mod tests {
 
     /// The same fall-through must not open an explicitly ACL-locked node.
     #[tokio::test]
-    async fn unowned_document_with_a_restrictive_acl_still_denies() {        let (_tmp, state) = setup().await;
+    async fn unowned_document_with_a_restrictive_acl_still_denies() {
+        let (_tmp, state) = setup().await;
         const OTHER: &str = "inst-0000-0000-0000-0000-000000000002";
         let meta = state
             .docs
@@ -1561,9 +1672,7 @@ mod tests {
             })
             .await
             .unwrap();
-        let store = crate::store::library::LibraryStore::new(
-            state.config.data_dir.clone(),
-        );
+        let store = crate::store::library::LibraryStore::new(state.config.data_dir.clone());
         let acl = crate::service::acl::AclService::new(store);
         acl.set(
             &crate::service::acl::ActorCtx {
@@ -1704,13 +1813,25 @@ mod tests {
     async fn resolve_dir_rejects_absolute_and_traversal() {
         let (_tmp, state) = setup().await;
         // `..` 段在目录链解析中查无此名 → 失败（绝不向上逃逸）
-        let e = err(&state, Some(AGENT), "doc_mkdir", json!({ "path": "../escape" })).await;
+        let e = err(
+            &state,
+            Some(AGENT),
+            "doc_mkdir",
+            json!({ "path": "../escape" }),
+        )
+        .await;
         assert!(
             matches!(e, DocError::DirNotFound(_) | DocError::BadRequest(_)),
             "got {e:?}"
         );
         // 混合穿越同样被拦
-        let e = err(&state, Some(AGENT), "doc_mkdir", json!({ "path": "组A/../../x" })).await;
+        let e = err(
+            &state,
+            Some(AGENT),
+            "doc_mkdir",
+            json!({ "path": "组A/../../x" }),
+        )
+        .await;
         assert!(matches!(e, DocError::DirNotFound(_)), "got {e:?}");
         // 前导 / 被安全地当作相对根路径处理（不逃逸到文件系统根）。落点因此是
         // 根层 —— 那里只能由人类客户端建库，所以这里是结构化拒绝，而不是“静默
@@ -1771,7 +1892,13 @@ mod tests {
             .unwrap();
 
         // 1. outside agent cannot create a sub-directory in it …
-        let e = err(&state, Some(OTHER), "doc_mkdir", json!({ "path": "私有/子目录" })).await;
+        let e = err(
+            &state,
+            Some(OTHER),
+            "doc_mkdir",
+            json!({ "path": "私有/子目录" }),
+        )
+        .await;
         assert!(matches!(e, DocError::AclDenied { .. }), "got {e:?}");
 
         // 2. … and cannot seed a document into it.
@@ -1789,7 +1916,13 @@ mod tests {
         assert_eq!(listing["total"], 1, "{listing}");
 
         // 4. The principal that owns the directory still works.
-        let v = ok(&state, Some(AGENT), "doc_mkdir", json!({ "path": "私有/子目录" })).await;
+        let v = ok(
+            &state,
+            Some(AGENT),
+            "doc_mkdir",
+            json!({ "path": "私有/子目录" }),
+        )
+        .await;
         assert_eq!(v["name"], "子目录");
         let v = ok(
             &state,
@@ -1799,6 +1932,123 @@ mod tests {
         )
         .await;
         assert_eq!(v["status"], "applied");
+    }
+
+    /// 把目录的显式 ACL 写成给定名单（每项 `edit`）——人客户端在权限卡片里
+    /// 做的事情，测试里用本地 `human` 身份直接落盘。
+    async fn set_dir_acl(state: &DocState, dir_id: &str, principals: &[&str]) {
+        state
+            .acl
+            .set(
+                &ActorCtx {
+                    id: Some("human".into()),
+                    is_admin: false,
+                },
+                AclTarget::Dir(dir_id),
+                Some(
+                    principals
+                        .iter()
+                        .map(|p| crate::types::Ace {
+                            principal: (*p).to_string(),
+                            role: AclRole::Edit,
+                        })
+                        .collect(),
+                ),
+            )
+            .await
+            .unwrap();
+    }
+
+    /// **读侧也要过 `view`。**
+    ///
+    /// 只读工具原本不带任何 ACL：知道路径就能 `doc_read` 出来。而 agent 是
+    /// 用户手边现成的代理 —— 一个对某私有文档没有权限的用户，让自己的 agent
+    /// 去读，正文就回到他的对话里，REST 面的 ACL 形同虚设。现在
+    /// `doc_list` / `doc_read` / `doc_stat` / `doc_search` 以及评审、回收站
+    /// 列表都按目标节点的 `view` 裁决；授权之后同一套工具立刻可读（授权通道
+    /// = 权限卡片里加这个 agent）。匿名调用方保持只读直通 —— 那是 Gateway
+    /// 侧的可信边界，不在本模块收紧。
+    #[tokio::test]
+    async fn reading_a_restricted_document_requires_view() {
+        let (_tmp, state) = setup().await;
+        const OUTSIDER: &str = "inst-0000-0000-0000-0000-000000000003";
+
+        seed_library(&state, "私有", AGENT).await;
+        ok(
+            &state,
+            Some(AGENT),
+            "doc_write",
+            json!({ "ref": "私有/密件.md", "mode": "create", "content": "回滚策略：保密" }),
+        )
+        .await;
+        let dir = state
+            .dirs
+            .list_tree(ROOT_DIR_ID)
+            .await
+            .unwrap()
+            .dirs
+            .into_iter()
+            .find(|d| d.name == "私有")
+            .expect("dir exists");
+
+        set_dir_acl(&state, &dir.dir_id, &[AGENT]).await;
+
+        // 1. 未授权的 agent：正文、元数据、目录列表、检索片段一律拿不到。
+        for (tool, args) in [
+            ("doc_read", json!({ "ref": "私有/密件.md" })),
+            ("doc_stat", json!({ "ref": "私有/密件.md" })),
+            ("doc_list", json!({ "path": "私有" })),
+        ] {
+            let e = err(&state, Some(OUTSIDER), tool, args).await;
+            assert!(
+                matches!(e, DocError::AclDenied { .. }),
+                "{tool} must be denied, got {e:?}"
+            );
+        }
+        let v = ok(
+            &state,
+            Some(OUTSIDER),
+            "doc_search",
+            json!({ "keyword": "回滚" }),
+        )
+        .await;
+        assert_eq!(v["hits"].as_array().unwrap().len(), 0, "{v}");
+
+        // 2. 授权之后同一套工具可读 —— 闸门是可授予的 ACL，不是「agent 一律禁读」。
+        set_dir_acl(&state, &dir.dir_id, &[AGENT, OUTSIDER]).await;
+        let v = ok(
+            &state,
+            Some(OUTSIDER),
+            "doc_read",
+            json!({ "ref": "私有/密件.md" }),
+        )
+        .await;
+        assert!(v["content"].as_str().unwrap().contains("保密"), "{v}");
+        ok(
+            &state,
+            Some(OUTSIDER),
+            "doc_stat",
+            json!({ "ref": "私有/密件.md" }),
+        )
+        .await;
+        ok(
+            &state,
+            Some(OUTSIDER),
+            "doc_list",
+            json!({ "path": "私有" }),
+        )
+        .await;
+        let v = ok(
+            &state,
+            Some(OUTSIDER),
+            "doc_search",
+            json!({ "keyword": "回滚" }),
+        )
+        .await;
+        assert_eq!(v["hits"].as_array().unwrap().len(), 1, "{v}");
+
+        // 3. 匿名调用方保持老的只读直通（Gateway 侧的可信边界不变）。
+        ok(&state, None, "doc_read", json!({ "ref": "私有/密件.md" })).await;
     }
 
     /// **Design 32 §5.5, verified against the real resolver.**
@@ -1831,8 +2081,19 @@ mod tests {
         // The convention's two-step setup: the human creates the project tree
         // root once (defects: no MCP caller may), the agent makes the project
         // directory below it.
-        seed_library(&state, acowork_core::doc_layout::PROJECT_DOC_ROOT, "user-nicholas").await;
-        ok(&state, Some(AGENT), "doc_mkdir", json!({ "path": doc_path })).await;
+        seed_library(
+            &state,
+            acowork_core::doc_layout::PROJECT_DOC_ROOT,
+            "user-nicholas",
+        )
+        .await;
+        ok(
+            &state,
+            Some(AGENT),
+            "doc_mkdir",
+            json!({ "path": doc_path }),
+        )
+        .await;
 
         // Now the published path addresses a document.
         let v = ok(
@@ -1894,7 +2155,7 @@ struct ListRequestsArgs {
 
 /// `doc_list_requests` — the review queue, so a lost `request_id` is not a
 /// lost change.
-async fn doc_list_requests(state: &DocState, args: Value) -> Result<Value> {
+async fn doc_list_requests(state: &DocState, actor: Option<&str>, args: Value) -> Result<Value> {
     // No `unwrap_or(default)` here: that would answer a malformed call with a
     // plausible-looking queue, and the caller would never learn it was wrong.
     let a: ListRequestsArgs = parse_args("doc_list_requests", args)?;
@@ -1911,7 +2172,7 @@ async fn doc_list_requests(state: &DocState, args: Value) -> Result<Value> {
         }
     };
 
-    let requests = match &a.reference {
+    let mut requests = match &a.reference {
         Some(reference) => {
             let (_dir, meta) =
                 resolve_target(state.dirs.as_ref(), state.docs.as_ref(), reference).await?;
@@ -1920,6 +2181,17 @@ async fn doc_list_requests(state: &DocState, args: Value) -> Result<Value> {
         }
         None => state.requests.list(status).await?,
     };
+
+    // 评审队列带 `doc_id` 与评审意见，等于这份文档存在与否的侧信道：
+    // 和 REST 的队列（api/requests.rs）一样按目标文档的 `view` 过滤。
+    let ctx = actor_ctx(actor);
+    let mut visible = Vec::with_capacity(requests.len());
+    for r in requests.drain(..) {
+        if state.acl.can_view_doc(&ctx, &r.doc_id).await {
+            visible.push(r);
+        }
+    }
+    let requests = visible;
 
     let limit = page_limit(a.limit);
     let total = requests.len();
@@ -1942,7 +2214,14 @@ async fn doc_list_requests(state: &DocState, args: Value) -> Result<Value> {
         })
         .collect();
 
-    Ok(paginate(json!({}), "requests", page, Some(total), a.offset, limit))
+    Ok(paginate(
+        json!({}),
+        "requests",
+        page,
+        Some(total),
+        a.offset,
+        limit,
+    ))
 }
 
 fn request_status_str(status: RequestStatus) -> &'static str {
@@ -1965,9 +2244,24 @@ struct ListTrashArgs {
 
 /// `doc_list_trash` — what `doc_remove` took away, with the id to bring it
 /// back.
-async fn doc_list_trash(state: &DocState, args: Value) -> Result<Value> {
+async fn doc_list_trash(state: &DocState, actor: Option<&str>, args: Value) -> Result<Value> {
     let a: ListTrashArgs = parse_args("doc_list_trash", args)?;
     let entries = state.trash.list().await?;
+    // 回收站槽位按快照 ACL 过滤（REST 的 `GET /api/trash` 同一份闸门）：
+    // 别人删掉的私有文档，连名字都不该出现在 agent 的列表里。
+    let ctx = actor_ctx(actor);
+    let mut visible = Vec::with_capacity(entries.len());
+    for e in entries {
+        if state
+            .acl
+            .check_trashed(&ctx, &e, AclRole::View)
+            .await
+            .is_ok()
+        {
+            visible.push(e);
+        }
+    }
+    let entries = visible;
     let limit = page_limit(a.limit);
     let total = entries.len();
     let page: Vec<Value> = entries
@@ -1986,7 +2280,14 @@ async fn doc_list_trash(state: &DocState, args: Value) -> Result<Value> {
             })
         })
         .collect();
-    Ok(paginate(json!({}), "entries", page, Some(total), a.offset, limit))
+    Ok(paginate(
+        json!({}),
+        "entries",
+        page,
+        Some(total),
+        a.offset,
+        limit,
+    ))
 }
 
 #[derive(Deserialize)]
@@ -2187,7 +2488,13 @@ async fn doc_rmdir(state: &DocState, actor: &str, args: Value) -> Result<Value> 
         return Err(DocError::RootLibraryForbidden);
     }
     let meta = state.dirs.read(&dir_id).await?;
-    gate_structural(state, actor, meta.creator.as_deref(), AclTarget::Dir(&dir_id)).await?;
+    gate_structural(
+        state,
+        actor,
+        meta.creator.as_deref(),
+        AclTarget::Dir(&dir_id),
+    )
+    .await?;
     let tree = state.dirs.list_tree(&dir_id).await?;
     if !tree.files.is_empty() || !tree.dirs.is_empty() {
         return Err(DocError::BadRequest(format!(

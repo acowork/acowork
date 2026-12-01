@@ -2,7 +2,8 @@
 //!
 //! Model (locked with the product owner):
 //! - Two tiers, `view` and `edit`; `edit` implies `view`.
-//! - A principal is a user id (`u-…`). Directory ACLs live on the
+//! - A principal is an identity id: a user id (`u-…`, ADR-076) or an agent
+//!   instance UUID (ADR-073, the MCP `actor`). Directory ACLs live on the
 //!   directory's own `library.json` ([`crate::types::LibraryIndex::acl`]),
 //!   document ACLs on [`crate::types::DocMeta::acl`].
 //! - `acl: None` = inherit from the closest ancestor that sets one; no
@@ -12,9 +13,15 @@
 //!   **creator** and **admins** — a granted `edit` alone does not allow
 //!   re-sharing.
 //!
-//! Enforcement scope: the REST surface (human users). Trusted MCP agents
-//! keep the pre-ACL behavior in v1 (their access is governed by the agent
-//! install boundary); anonymous MCP callers stay read-only as before.
+//! Enforcement scope: both surfaces, for every caller that carries an
+//! identity. The REST surface passes the user id in `X-Actor`; the MCP
+//! surface passes the agent's runtime instance id (ADR-073) as `actor`, and
+//! **reads are gated too** — a user without access to a document must not be
+//! able to reach it through their own agent, which is the proxy sitting one
+//! prompt away. Anonymous MCP callers (no `actor`) keep the pre-ACL read
+//! behavior: the Gateway proxy is the trust boundary that guarantees they
+//! cannot appear in a real deployment, and closing that here would lock out
+//! every local single-machine install.
 //! Local single-user mode (`X-Actor: human`) is always allowed — the whole
 //! account system is off there (ADR-076 §决策 12).
 
