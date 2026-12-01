@@ -1,0 +1,23 @@
+{
+  "version": "0.1.1",
+  "notes": "Fixture notes.\n",
+  "pub_date": "2026-12-01T16:46:08.301Z",
+  "platforms": {
+    "darwin-aarch64": {
+      "signature": "dW50cnVzdGVkIGNvbW1lbnQ6IHNpZ25hdHVyZSBmcm9tIHRhdXJpIHNlY3JldCBrZXkKUlVUZEpWWlFHcVRXV1A2c3FqUGc0T2YvTGtORWJFeURFRmZtVGtmRU5iak5kTGsrQURCZEoyOWpGVXQ2OW1ud0FJd2lGYVJsQ05XNVFIYUJBTnFLRkRpcTBNUktQQWlIOUFFPQp0cnVzdGVkIGNvbW1lbnQ6IHRpbWVzdGFtcDoxNzk2MTQzNTY3CWZpbGU6YXJ0aWZhY3QuYmluCndvNXpTNnZnN3dweDdVV3hVdVRRZHFaM0hhMEcyRGdSRVlrTVlqbUVva2VCclZXS1dqWWJmU1RPY2xBLzlud1pjK0daeUZNMjVra2tveDFXOXRJMURnPT0K",
+      "url": "https://github.com/acowork/ACowork/releases/download/v0.1.1/artifact.bin"
+    },
+    "darwin-x86_64": {
+      "signature": "dW50cnVzdGVkIGNvbW1lbnQ6IHNpZ25hdHVyZSBmcm9tIHRhdXJpIHNlY3JldCBrZXkKUlVUZEpWWlFHcVRXV1A2c3FqUGc0T2YvTGtORWJFeURFRmZtVGtmRU5iak5kTGsrQURCZEoyOWpGVXQ2OW1ud0FJd2lGYVJsQ05XNVFIYUJBTnFLRkRpcTBNUktQQWlIOUFFPQp0cnVzdGVkIGNvbW1lbnQ6IHRpbWVzdGFtcDoxNzk2MTQzNTY3CWZpbGU6YXJ0aWZhY3QuYmluCndvNXpTNnZnN3dweDdVV3hVdVRRZHFaM0hhMEcyRGdSRVlrTVlqbUVva2VCclZXS1dqWWJmU1RPY2xBLzlud1pjK0daeUZNMjVra2tveDFXOXRJMURnPT0K",
+      "url": "https://github.com/acowork/ACowork/releases/download/v0.1.1/artifact.bin"
+    },
+    "linux-x86_64": {
+      "signature": "dW50cnVzdGVkIGNvbW1lbnQ6IHNpZ25hdHVyZSBmcm9tIHRhdXJpIHNlY3JldCBrZXkKUlVUZEpWWlFHcVRXV1A2c3FqUGc0T2YvTGtORWJFeURFRmZtVGtmRU5iak5kTGsrQURCZEoyOWpGVXQ2OW1ud0FJd2lGYVJsQ05XNVFIYUJBTnFLRkRpcTBNUktQQWlIOUFFPQp0cnVzdGVkIGNvbW1lbnQ6IHRpbWVzdGFtcDoxNzk2MTQzNTY3CWZpbGU6YXJ0aWZhY3QuYmluCndvNXpTNnZnN3dweDdVV3hVdVRRZHFaM0hhMEcyRGdSRVlrTVlqbUVva2VCclZXS1dqWWJmU1RPY2xBLzlud1pjK0daeUZNMjVra2tveDFXOXRJMURnPT0K",
+      "url": "https://github.com/acowork/ACowork/releases/download/v0.1.1/artifact.bin"
+    },
+    "windows-x86_64": {
+      "signature": "dW50cnVzdGVkIGNvbW1lbnQ6IHNpZ25hdHVyZSBmcm9tIHRhdXJpIHNlY3JldCBrZXkKUlVUZEpWWlFHcVRXV1A2c3FqUGc0T2YvTGtORWJFeURFRmZtVGtmRU5iak5kTGsrQURCZEoyOWpGVXQ2OW1ud0FJd2lGYVJsQ05XNVFIYUJBTnFLRkRpcTBNUktQQWlIOUFFPQp0cnVzdGVkIGNvbW1lbnQ6IHRpbWVzdGFtcDoxNzk2MTQzNTY3CWZpbGU6YXJ0aWZhY3QuYmluCndvNXpTNnZnN3dweDdVV3hVdVRRZHFaM0hhMEcyRGdSRVlrTVlqbUVva2VCclZXS1dqWWJmU1RPY2xBLzlud1pjK0daeUZNMjVra2tveDFXOXRJMURnPT0K",
+      "url": "https://github.com/acowork/ACowork/releases/download/v0.1.1/artifact.bin"
+    }
+  }
+}

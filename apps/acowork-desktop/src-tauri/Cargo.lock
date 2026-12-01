@@ -51,6 +51,7 @@ dependencies = [
  "block2",
  "directories",
  "if-addrs",
+ "minisign-verify",
  "objc2",
  "prost",
  "reqwest 0.12.28",

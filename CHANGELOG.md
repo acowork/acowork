@@ -23,6 +23,38 @@ The first published release. `v0.1.0` was never cut — the tag and the release
 did not exist, so this release carries everything since the tree's first
 `VERSION` declaration.
 
+### Updates happen in the app, from the GitHub release
+
+Settings → Gateway lists the services and nodes behind a Gateway, so the update
+verdict sits on those rows: a badge with the target version, and for the shell a
+single button that replaces it. There is no per-service upgrade button, and that
+is deliberate — the nine core binaries are one build with one version, and
+`dev/common/version.mjs` pins them together; upgrading one row in place can only
+produce a Gateway and a Node that disagree about the protocol. MQTT is in-process
+inside the Gateway, so it could never be upgraded separately anyway.
+
+What decides "newer" lives once, in `acowork_core::update`, because there was no
+version comparison in the repo at all: the panel ranked node versions with
+`Array.sort`, which reads `0.10.0` as older than `0.9.0`. `GET /api/updates`
+reports the Gateway host and every enrolled Node against the release target; the
+shell's own row comes from the Tauri updater instead, since the shell is not
+built from this workspace (the Gateway cannot judge it) and the updater is the
+only component that can install it.
+
+The install is Rust-side, and stops the local Gateway process tree first. The
+installer replaces the very binaries that tree holds open, and on Windows a
+locked file turns an upgrade into a half-new installation directory — worse than
+no upgrade. The updater's Ed25519 key is therefore unrecoverable by design: lose
+it and existing installs must be upgraded by hand forever. `RELEASING.md` §4
+carries the one-time setup and the fact that a local `tauri build` now needs it
+too.
+
+A remote machine that runs Gateway or Node without the desktop app gets
+`acowork-core-<os>-<arch>.tar.gz` from the same release, but **cannot** update
+itself yet: nothing there knows how to restart it, and letting a control-plane
+message replace its own executable needs signature checks and `auth_enabled`
+first. That is its own ADR, not a hidden button.
+
 ### The mobile app (Android) ships as a signed APK
 
 The mobile app is the release driver for this version: the Android shell is

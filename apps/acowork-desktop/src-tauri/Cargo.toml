@@ -111,6 +111,12 @@ zbus = { version = "5", default-features = false, features = ["tokio"] }
 # smallest surface that does not pull in all of `futures-util`.
 tokio-stream = { version = "0.1", features = ["sync"] }
 
+[dev-dependencies]
+# `tests/updater_manifest.rs` verifies the release manifest fixture with the
+# same crate the updater itself verifies with, so the check cannot pass on a
+# signature the plugin would reject.
+minisign-verify = "0.3"
+
 [features]
 default = ["custom-protocol"]
 custom-protocol = ["tauri/custom-protocol"]
