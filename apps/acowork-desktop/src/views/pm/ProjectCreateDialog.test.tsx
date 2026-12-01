@@ -148,6 +148,8 @@ describe("ProjectCreateDialog — one-shot draft", () => {
       title: "acowork",
       description: "collaborate with your AI colleagues",
       iconFile: file,
+      // a picked file wins; the builtin id is sent as null so it cannot win
+      iconBuiltinId: null,
       members: [{ instance_id: AGENT, kind: "agent" }],
       ownerId: PEER,
     });
