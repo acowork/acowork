@@ -659,6 +659,8 @@ pub fn run() {
             commands::agent::upload_user_avatar_file,
             commands::chat::upload_file,
             commands::chat::cancel_upload,
+            // Hosted-app bridge: bytes of a file the host's dialog picked (ADR-116).
+            commands::hosted_app_file::read_host_file_bytes,
             commands::vault::list_keys,
             commands::vault::add_key,
             commands::vault::remove_key,
@@ -763,6 +765,7 @@ pub fn run() {
             // virtual adapters that sort first in enumeration).
             commands::netinfo::get_local_ipv4_addresses,
             commands::netinfo::get_default_route_ipv4,
+            commands::platform::get_current_platform_token,
             // In-app browser host (ADR-118): external URL previews render in
             // their own child webview, because sites that send
             // `X-Frame-Options: deny` cannot be framed. See src/browser/.

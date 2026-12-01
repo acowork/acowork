@@ -2447,6 +2447,8 @@
     "badgeInstalled": "已安裝",
     "badgeUpdate": "可更新",
     "badgeAvailable": "可安裝",
+    "badgeUnsupported": "不支援目前系統",
+    "platformUnsupported": "目前應用程式套件僅支援 {{platforms}}，與你的系統不相容。",
     "badgeBuiltin": "內建",
     "badgeCatalogOnly": "即將推出",
     "update": "更新",

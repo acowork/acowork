@@ -2457,6 +2457,8 @@
     "badgeInstalled": "설치됨",
     "badgeUpdate": "업데이트",
     "badgeAvailable": "설치 가능",
+    "badgeUnsupported": "현재 시스템에서 지원되지 않음",
+    "platformUnsupported": "이 패키지는 {{platforms}}만 지원하며 현재 시스템과 호환되지 않습니다.",
     "badgeBuiltin": "내장",
     "badgeCatalogOnly": "준비 중",
     "update": "업데이트",

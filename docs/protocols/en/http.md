@@ -135,7 +135,7 @@ Gateway handles these directly, without needing the Runtime subprocess online. C
 | Method | Path | Purpose |
 |---|---|---|
 | GET | `/health` | Health check (no auth), includes IPC (MQTT) / CronStore / disk space |
-| GET | `/api/status` | System status: version, running Bot count, memory usage; if `mqtt.auth_enabled` is enabled, additionally returns `mqtt_username` / `mqtt_password` (Desktop MQTT credential delivery, ADR-055 Phase 5a) |
+| GET | `/api/status` | System status: version, running Bot count, memory usage; `account_state` (account-system first-boot state, ADR-114) + `registration_open` (whether non-admins may create accounts, always `false` while the account system is off); `memory_service` (memory service availability, ADR-101); `platform_token` (the platform of the machine the Gateway sits on, e.g. `macos-aarch64`: a hosted app is downloaded, unpacked and spawned by the Gateway, so this is exactly the value the install gate's `platform_unsupported` compares against, and the Desktop's gallery badge is decided by it — ADR-116 §6); if `mqtt.auth_enabled` is enabled, additionally returns `mqtt_username` / `mqtt_password` (Desktop MQTT credential delivery, ADR-055 Phase 5a). **Readable without authentication** |
 | GET | `/api/config` | Read Gateway configuration |
 | PUT | `/api/config` | Update log level, log rotation, idle_timeout, default provider/model, HF mirror, etc. |
 | DELETE | `/api/logs` | Clear logs |

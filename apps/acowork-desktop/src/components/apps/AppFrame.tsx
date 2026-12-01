@@ -19,10 +19,16 @@
  * `search` / `openFile` are the visual-preview channel (workspace file in
  * the editor pane) — they must not be used to attach MCP to the left-nav
  * user canvas.
+ *
+ * `openRequest` is the reverse: an app that cannot raise a file chooser of its
+ * own asks the host, and the picked bytes come back down the ordinary
+ * `openFile` channel. The host only advertises it (`caps`) because an app must
+ * not hand its picker over to a shell that would never answer.
  */
 import { useEffect, useRef, useState } from "react";
 import { getGatewayUrl } from "../../lib/config";
 import { mintAppTicket, type AppDto } from "../../lib/apps-api";
+import { pickHostFile } from "../../lib/hostFilePicker";
 
 interface BridgeMessage {
     channel?: string;
@@ -34,7 +40,12 @@ interface BridgeMessage {
     bytes?: Uint8Array;
     saveAs?: boolean;
     error?: string;
+    /** `<input accept>` the app's own file chooser would have carried. */
+    accept?: string;
 }
+
+/** Bridge features this host implements, announced to the app after boot. */
+const HOST_FEATURES = ["openRequest"];
 
 export interface AppFrameOpenFile {
     name: string;
@@ -106,6 +117,8 @@ export function AppFrame({
         timer: ReturnType<typeof setTimeout> | null;
     } | null>(null);
     const deliverySeq = useRef(0);
+    /** A native open dialog is up: it answers once, so queue nothing else. */
+    const pickingRef = useRef(false);
 
     useEffect(() => {
         let cancelled = false;
@@ -134,8 +147,7 @@ export function AppFrame({
                 // Version-key the entry URL: a heuristic-cached index from an older install
                 // keeps requesting superseded hashed assets, which the SPA fallback answers
                 // with HTML ("expected magic word … found 3c 21 64 6f").
-                const ver = encodeURIComponent(app.installed_version ?? app.version);
-                setSrc(`${base}${extra}&v=${ver}#ticket=${encodeURIComponent(ticket)}`);
+                setSrc(`${base}${extra}&v=${entryCacheKey(app)}#ticket=${encodeURIComponent(ticket)}`);
             } catch (e) {
                 if (!cancelled) setError(e instanceof Error ? e.message : String(e));
             }
@@ -144,7 +156,7 @@ export function AppFrame({
             cancelled = true;
             clearTimeout(watchdog);
         };
-    }, [app.id, app.ui_path, app.installed_version, app.version, search, attempt]);
+    }, [app.id, app.ui_path, app.installed_version, app.version, app.installed_at, search, attempt]);
 
     const post = (message: Record<string, unknown>) => {
         frameRef.current?.contentWindow?.postMessage({ channel: "acowork", ...message }, "*");
@@ -214,6 +226,46 @@ export function AppFrame({
         if (bridgeRef.current >= 2) armDelivery(id, 0);
     };
 
+    /**
+     * Open a file on the app's behalf.
+     *
+     * WKWebView only honours a file chooser raised while the window still holds
+     * its user activation, and an egui/wasm app raises one from a later
+     * animation frame — so its click is dropped and no panel ever appears.
+     * WebView2 is lenient, which is why the same package behaves per platform.
+     * The host asks the OS instead: a native dialog needs no activation. The
+     * result travels back down as an ordinary `openFile` under the id the app
+     * asked with, so it cannot be confused with a workspace hand-over.
+     *
+     * The path is never the app's to choose — it comes from the dialog the user
+     * answered, which is what makes reading it safe.
+     */
+    const requestHostOpen = async (id?: number | string, accept?: string) => {
+        // One OS dialog at a time is the platform's limit, not a preference. A
+        // request that cannot be served is still answered: the app holds its own
+        // picker open until something closes it, and silence makes it wait.
+        if (pickingRef.current) {
+            post({ type: "openCancelled", id });
+            return;
+        }
+        pickingRef.current = true;
+        try {
+            const picked = await pickHostFile({ accept });
+            if (!picked) {
+                post({ type: "openCancelled", id });
+                return;
+            }
+            post({ type: "openFile", id, name: picked.name, bytes: picked.bytes });
+        } catch (e) {
+            // A failed read is still an answer: leave the app waiting and its own
+            // timeout decides what the user sees. The reason is the host's.
+            post({ type: "openCancelled", id });
+            setNotice(e instanceof Error ? e.message : String(e));
+        } finally {
+            pickingRef.current = false;
+        }
+    };
+
     useEffect(() => {
         const onMessage = (event: MessageEvent<BridgeMessage>) => {
             const data = event.data;
@@ -228,8 +280,13 @@ export function AppFrame({
                 bootedRef.current = true;
                 setBootError(null);
                 pushTheme();
+                // What this shell can do for the app beyond the base contract.
+                post({ type: "caps", features: HOST_FEATURES });
                 setPainted(true);
                 pushOpenFile();
+            }
+            if (data.type === "openRequest") {
+                void requestHostOpen(data.id, data.accept);
             }
             if (data.type === "opened") {
                 if (deliveryRef.current?.id === data.id) {
@@ -373,6 +430,24 @@ function sameBytes(
     if (ab.length !== bb.length) return false;
     for (let i = 0; i < ab.length; i += 1) if (ab[i] !== bb[i]) return false;
     return true;
+}
+
+/**
+ * The entry URL's cache key: the installed version plus the install stamp.
+ *
+ * A hosted app's entry page is not the packaged file — the app weaves its own
+ * bridge script in at serve time — and an answer with only `Last-Modified` is
+ * heuristically fresh for a while, so the WebView replays the copy it has and
+ * never sees the new bridge. Keying on the version alone fails exactly once:
+ * reinstalling the same version (a test package, a hot fix) leaves the URL
+ * byte-identical and the stale page in charge. The install stamp moves on every
+ * install, which is the signal the version cannot carry.
+ */
+function entryCacheKey(app: AppDto): string {
+    const version = app.installed_version ?? app.version;
+    // RFC 3339 or a bare unix second — keep the alphanumerics, drop `:`/`+`/`T`.
+    const stamp = (app.installed_at ?? "").replace(/[^0-9a-z]/gi, "");
+    return encodeURIComponent(stamp ? `${version}-${stamp}` : version);
 }
 
 function normalizeSearch(search?: string): string {

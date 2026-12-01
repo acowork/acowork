@@ -171,12 +171,21 @@ describe("DateTimePicker clock", () => {
   });
 
   it("holds a clock dialled on an empty field until the day is picked", () => {
-    const { onChange } = open("");
-    fireEvent.change(minuteSelect(), { target: { value: "45" } });
-    fireEvent.change(hourSelect(), { target: { value: "09" } });
-    expect(onChange).not.toHaveBeenCalled();
-    fireEvent.click(day("2026-11-20"));
-    expect(onChange).toHaveBeenCalledWith("2026-11-20T09:45");
+    // Pin `Date` like the sibling below: with an empty field the popup opens on
+    // TODAY's month, so an unpinned "2026-11-20" quietly stopped existing in
+    // the grid the moment November ended — a wall-clock time bomb, not a bug.
+    vi.useFakeTimers({ toFake: ["Date"] });
+    vi.setSystemTime(new Date("2026-11-06T09:37:00"));
+    try {
+      const { onChange } = open("");
+      fireEvent.change(minuteSelect(), { target: { value: "45" } });
+      fireEvent.change(hourSelect(), { target: { value: "09" } });
+      expect(onChange).not.toHaveBeenCalled();
+      fireEvent.click(day("2026-11-20"));
+      expect(onChange).toHaveBeenCalledWith("2026-11-20T09:45");
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it("defaults a fresh field to the current minute, not midnight", () => {

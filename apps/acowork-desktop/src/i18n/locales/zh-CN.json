@@ -3003,6 +3003,8 @@
     "badgeInstalled": "已安装",
     "badgeUpdate": "可更新",
     "badgeAvailable": "可安装",
+    "badgeUnsupported": "不支持当前系统",
+    "platformUnsupported": "当前应用包仅支持 {{platforms}}，与你的系统不兼容。",
     "badgeBuiltin": "内置",
     "badgeCatalogOnly": "即将推出",
     "update": "更新",

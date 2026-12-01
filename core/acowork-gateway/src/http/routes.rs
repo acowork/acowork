@@ -548,6 +548,17 @@ pub struct SystemStatusResponse {
     /// search-tab gating. Always present so the frontend never has to tell
     /// "disabled" and "not started yet" apart by looking for a missing key.
     pub memory_service: MemoryServiceStatus,
+    /// ADR-116 §6: the platform token an app package would be installed for
+    /// here — literally the `current_platform_token()` that
+    /// `app::install::platform_unsupported` compares `package.platforms`
+    /// against, so a catalog badge and the install gate can never disagree.
+    ///
+    /// This is the machine the app *runs* on, not the machine the UI is
+    /// viewed from: a hosted app is downloaded, unpacked and spawned by this
+    /// process (see `app::supervisor`), and only its loopback webview is
+    /// streamed to the client. A remote Desktop therefore still gets the
+    /// verdict that applies to its own install.
+    pub platform_token: String,
 }
 
 /// ADR-101: memory service readiness projection.
@@ -638,6 +649,7 @@ pub async fn system_status(State(state): State<AppState>) -> Json<SystemStatusRe
             ready: gw.memory_process.as_ref().is_some_and(|p| p.ready),
             mcp_url: gw.memory_mcp_url.clone(),
         },
+        platform_token: acowork_core::app::current_platform_token(),
     })
 }
 
@@ -1106,6 +1118,15 @@ mod tests {
         assert_eq!(resp.account_state, "uninitialized");
         // Registration can never be open without a running account system.
         assert!(!resp.registration_open);
+        // ADR-116 §6: the platform a package would be installed for is the one
+        // this process compares against in `app::install`'s
+        // `platform_unsupported` gate — reported, not re-derived, so the
+        // Desktop's catalog badge and the install verdict cannot drift.
+        assert_eq!(
+            resp.platform_token,
+            acowork_core::app::current_platform_token()
+        );
+        assert!(!resp.platform_token.is_empty());
     }
 
     #[tokio::test]

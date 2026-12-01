@@ -2456,6 +2456,8 @@
     "badgeInstalled": "インストール済み",
     "badgeUpdate": "更新あり",
     "badgeAvailable": "インストール可",
+    "badgeUnsupported": "このシステムでは利用できません",
+    "platformUnsupported": "このパッケージは {{platforms}} のみ対応しており、現在のシステムでは利用できません。",
     "badgeBuiltin": "組み込み",
     "badgeCatalogOnly": "準備中",
     "update": "更新",

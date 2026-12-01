@@ -2992,6 +2992,8 @@
     "badgeInstalled": "Installed",
     "badgeUpdate": "Update",
     "badgeAvailable": "Install",
+    "badgeUnsupported": "Unsupported on this system",
+    "platformUnsupported": "This package supports only {{platforms}} and is incompatible with your system.",
     "badgeBuiltin": "Built-in",
     "badgeCatalogOnly": "Coming soon",
     "update": "Update",

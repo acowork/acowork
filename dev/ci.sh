@@ -1442,17 +1442,30 @@ run_output_budget_redline() {
 # ignored by the dispatch scanner. Two assertions, both structural:
 #   1. the `Done | Cancelled => satisfied` match arm exists at most once;
 #   2. the creation gate that ADR-125 D5 deleted never comes back.
+#
+# The arm's right-hand side is part of the pattern on purpose. The status pair
+# `Done | Cancelled` also spells "this task is settled" in the run lifecycle —
+# cancelling a run skips settled tasks, closing a run waits for every mapped
+# task to settle — and that is a different invariant, already routed through
+# `dependency_satisfied` for the part that is about dependencies. Matching the
+# bare pair made the line fire on run plumbing and taught people to widen it;
+# matching the `=> true` verdict and the `=> gate ==` comparison keys it to the
+# one question only this predicate answers.
+#
+# Matches are counted per FILE, not per line: one predicate is one function, and
+# this function legitimately holds both arms. A second file containing either
+# signature is a second implementation.
 run_pm_dependency_gate_redline() {
     echo "Checking ADR-125 PM dependency-gate red line..."
     local root="$SCRIPT_DIR/../core/acowork-pm/src"
     local failed=0
 
     local arms
-    arms=$(grep -rnE 'TaskStatus::Done *\| *TaskStatus::Cancelled *=>' --include='*.rs' "$root"         | grep -vE ':[0-9]+:[[:space:]]*//' || true)
-    local arm_count
-    arm_count=$(printf '%s' "$arms" | grep -c . || true)
-    if [ "$arm_count" -gt 1 ]; then
-        echo "ERROR: ${arm_count} implementations of \"the upstream is satisfied\" (ADR-125 §1.4 inv. 9) — there must be exactly one, in store/rules.rs:"
+    arms=$(grep -rnE 'TaskStatus::(Done|Cancelled) *\| *TaskStatus::(Done|Cancelled) *=> *true|TaskStatus::Submitted *=> *gate *==' --include='*.rs' "$root"         | grep -vE ':[0-9]+:[[:space:]]*//' || true)
+    local arm_files
+    arm_files=$(printf '%s' "$arms" | cut -d: -f1 | sort -u | grep -c . || true)
+    if [ "$arm_files" -gt 1 ]; then
+        echo "ERROR: \"the upstream is satisfied\" is implemented in ${arm_files} files (ADR-125 §1.4 inv. 9) — there must be exactly one, store/rules.rs:"
         echo "$arms"
         failed=1
     fi
@@ -1471,6 +1484,84 @@ run_pm_dependency_gate_redline() {
         exit 1
     fi
     echo "PM dependency-gate red line: OK"
+}
+
+# ADR-116 §3.4: the bridge is one contract in two languages. `dev/craft-bridge/
+# hosted-bridge.js` is the app side (the six Craft adapters render it into their
+# `BRIDGE_SCRIPT`), `AppFrame.tsx` is the host side. Nothing compiles against the
+# other, so a channel added on one side and not the other fails as a silent no-op
+# on a user's screen - the app answers and nobody listens, or the host sends and
+# the page ignores it. Both halves are in this repository now, so the pairing is
+# checkable without any app checkout, and it is checked in one direction only on
+# purpose: AppFrame hosts every packaged app, not just the six, so a message the
+# host handles that no Craft template posts is a feature, not a defect.
+#
+# Two assertions plus one conditional:
+#   1. everything the template posts is handled by the host;
+#   2. everything the host sends is handled by the template;
+#   3. if the `<app>-app` checkouts are on this machine, their embedded blocks
+#      still equal the template output (skipped on CI, where they are absent).
+run_craft_bridge_redline() {
+    echo "Checking ADR-116 craft bridge contract red line..."
+    local bridge_dir="$SCRIPT_DIR/craft-bridge"
+    local tpl="$bridge_dir/hosted-bridge.js"
+    local host="$SCRIPT_DIR/../apps/acowork-desktop/src/components/apps/AppFrame.tsx"
+    local failed=0
+
+    if [ ! -f "$tpl" ]; then
+        echo "ERROR: $tpl is gone; it is the single source of the six adapters."
+        exit 1
+    fi
+    if [ ! -f "$host" ]; then
+        echo "ERROR: the host side moved: $host (update this red line's path with it)."
+        exit 1
+    fi
+
+    local tpl_up host_up
+    tpl_up=$(grep -oE 'post\(\{channel:"acowork",type:"[A-Za-z]+"' "$tpl" | grep -oE '"[A-Za-z]+"$' | tr -d '"' | sort -u)
+    host_up=$(grep -oE 'data\.type === "[A-Za-z]+"' "$host" | grep -oE '"[A-Za-z]+"$' | tr -d '"' | sort -u)
+    local unhandled
+    unhandled=$(comm -23 <(printf '%s\n' "$tpl_up") <(printf '%s\n' "$host_up") | grep . || true)
+    if [ -n "$unhandled" ]; then
+        echo "ERROR: the bridge template posts messages the host never handles:"
+        echo "$unhandled"
+        echo "       Handle them in AppFrame.tsx's onMessage or drop them from the template."
+        failed=1
+    fi
+
+    local host_down tpl_down
+    host_down=$(\
+        { grep -oE 'type: ?"[A-Za-z]+"' "$host" | grep -oE '"[A-Za-z]+"$' | tr -d '"';
+          grep -oE 'reply\("[A-Za-z]+"' "$host" | sed 's/reply("//; s/"$//'; } | sort -u)
+    tpl_down=$(grep -oE 'd\.type==="[A-Za-z]+"' "$tpl" | grep -oE '"[A-Za-z]+"$' | tr -d '"' | sort -u)
+    local unheard
+    unheard=$(comm -23 <(printf '%s\n' "$host_down") <(printf '%s\n' "$tpl_down") | grep . || true)
+    if [ -n "$unheard" ]; then
+        echo "ERROR: the host sends messages no Craft adapter listens for:"
+        echo "$unheard"
+        echo "       The six apps silently ignore them; teach hosted-bridge.js or stop sending."
+        failed=1
+    fi
+
+    if [ "$failed" -ne 0 ]; then
+        echo ""
+        echo "The message set is specified once: docs/adr/zh/ADR-116-hosted-application-framework.md §3.4."
+        exit 1
+    fi
+    echo "bridge message parity: OK ($(printf '%s' "$tpl_up" | grep -c .) up, $(printf '%s' "$host_down" | grep -c .) down)"
+
+    # Drift is a local-only assertion: CI has no `<app>-app` checkout, and one
+    # absent app is a skip, not a failure - the list outlives any machine.
+    if [ -d "$SCRIPT_DIR/../../wordcraft-app" ]; then
+        python3 "$bridge_dir/apply-bridge.py" --check || {
+            echo "ERROR: an adapter's BRIDGE_SCRIPT is not the template output."
+            echo "       Rewrite it: python3 dev/craft-bridge/apply-bridge.py"
+            exit 1
+        }
+    else
+        echo "adapter drift check: skipped (no sibling app checkouts here)"
+    fi
+    echo "craft bridge red line: OK"
 }
 
 run_all_redlines() {
@@ -1503,6 +1594,7 @@ run_all_redlines() {
     run_package_ext_redline
     run_desktop_agent_literal_redline
     run_pm_dependency_gate_redline
+    run_craft_bridge_redline
     run_output_budget_redline
     # doc 域地址收敛（技术方案 P-1）：命名唯一 + 边界唯一。
     run_doc_addressing_redline

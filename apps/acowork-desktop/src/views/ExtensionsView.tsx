@@ -19,6 +19,9 @@ import {
     filterGalleryCards,
     fetchGalleryIndex,
     galleryAttributionLinks,
+    declaredPlatforms,
+    galleryPackages,
+    pickPackage,
     mergeGalleryCards,
     readCachedGalleryIndex,
     recommendedCards,
@@ -28,6 +31,11 @@ import {
     type InstallBadge,
 } from "../lib/appGallery";
 import { sameCatalog } from "../lib/catalogCache";
+import {
+    formatPlatformTokens,
+    loadCurrentPlatformToken,
+    loadHostPlatformToken,
+} from "../lib/appPlatform";
 import {
     installErrorText,
     installErrorMessage,
@@ -47,6 +55,7 @@ import {
     type InstallJobDto,
 } from "../lib/apps-api";
 import { useLayoutStore } from "../stores/layoutStore";
+import { useSettingsStore } from "../stores/settingsStore";
 import { cn } from "../lib/utils";
 import { useTranslation } from "../i18n/useTranslation";
 
@@ -141,6 +150,8 @@ function badgeClass(badge: InstallBadge): string {
             return "bg-warning-solid/15 text-warning-text";
         case "available":
             return "bg-accent-strong/15 text-accent-text";
+        case "unsupported":
+            return "bg-warning-solid/15 text-warning-text";
         default:
             return "bg-nav-surface text-text-tertiary border border-border-divider";
     }
@@ -202,6 +213,17 @@ export function ExtensionsView() {
     // active. The Gateway is also what refuses a duplicate submit for the same
     // card, so a re-click cannot start a second 17–77 MB download.
     const [jobs, setJobs] = useState<InstallJobDto[]>([]);
+    // A package the host cannot run is not an install waiting to fail: the
+    // catalog only ever carries the platforms its publisher built, so this is
+    // the one thing that can be decided before a byte is downloaded. The token
+    // comes from the Gateway, which is where the app will actually run.
+    const [platformToken, setPlatformToken] = useState<string | null>(null);
+    const gatewayMode = useSettingsStore((s) => s.gatewayMode);
+    // The initial catalog request can outlive the platform lookup. Keep its
+    // completion path on the latest verdict instead of the null token captured
+    // by the mount-time closure.
+    const platformTokenRef = useRef(platformToken);
+    platformTokenRef.current = platformToken;
 
     // `quiet` for the launch poll below: it must not wipe an install error the
     // user is still reading.
@@ -223,7 +245,7 @@ export function ExtensionsView() {
         try {
             const index = await fetchGalleryIndex();
             setGalleryError(null);
-            const merged = mergeGalleryCards(index.apps, local);
+            const merged = mergeGalleryCards(index.apps, local, platformTokenRef.current);
             setCards((prev) => (sameCatalog(prev, merged) ? prev : merged));
         } catch (e) {
             setGalleryError(e instanceof Error ? e.message : String(e));
@@ -231,7 +253,7 @@ export function ExtensionsView() {
             // last known truth, and the banner above says so). Only a cold
             // machine with nothing cached falls back to local-only cards.
             setCards((prev) =>
-                prev.length > 0 ? prev : mergeGalleryCards([], local),
+                prev.length > 0 ? prev : mergeGalleryCards([], local, platformTokenRef.current),
             );
         } finally {
             setSyncing(false);
@@ -259,17 +281,56 @@ export function ExtensionsView() {
         return () => clearInterval(timer);
     }, [launching]);
 
+    /**
+     * The platform an install is judged against.
+     *
+     * The Gateway answers for the machine it will unpack and spawn the app on,
+     * which is exactly the value its `platform_unsupported` gate compares — so
+     * that answer wins in both connection modes, and a remote catalog is no
+     * longer shown without a verdict. Only a Gateway too old to report it falls
+     * back, and then only a local one: on a remote connection this machine's
+     * token would be a guess, and a wrong verdict is worse than none.
+     */
+    const resolveHostToken = async (): Promise<string | null> => {
+        const reported = await loadHostPlatformToken();
+        if (reported) return reported;
+        return gatewayMode === "local" ? await loadCurrentPlatformToken() : null;
+    };
+
+    useEffect(() => {
+        let active = true;
+        void resolveHostToken().then((token) => {
+            if (active) setPlatformToken(token);
+        });
+        return () => {
+            active = false;
+        };
+    }, [gatewayMode]);
+
     useEffect(() => {
         setCards((prev) => {
             // Re-merge when local apps change but gallery entries are already loaded.
-            const galleryApps = prev.map((c) => c.gallery).filter(Boolean) as NonNullable<
-                GalleryCard["gallery"]
-            >[];
-            // Dedupe by id (prev may already be local-only cards).
-            const unique = new Map(galleryApps.map((g) => [g.id, g]));
-            return mergeGalleryCards([...unique.values()], apps);
+            // Two catalog rows for the same app (one per platform build) are
+            // merged into one card carrying both builds, never one row winning.
+            const byId = new Map<string, NonNullable<GalleryCard["gallery"]>>();
+            for (const c of prev) {
+                const g = c.gallery;
+                if (!g) continue;
+                const known = byId.get(g.id);
+                if (!known) {
+                    byId.set(g.id, g);
+                    continue;
+                }
+                byId.set(g.id, {
+                    ...known,
+                    ...g,
+                    package: g.package ?? known.package,
+                    packages: { ...(known.packages ?? {}), ...(g.packages ?? {}) },
+                });
+            }
+            return mergeGalleryCards([...byId.values()], apps, platformToken);
         });
-    }, [apps]);
+    }, [apps, gatewayMode, platformToken]);
 
     useEffect(() => {
         if (!selectedId) {
@@ -313,7 +374,7 @@ export function ExtensionsView() {
     const recommended = useMemo(() => recommendedCards(cards), [cards]);
     /** Recommended but not installed AND actually downloadable. */
     const installable = recommended.filter(
-        (c) => !c.installed && c.gallery?.package?.url && c.gallery?.package?.sha256,
+        (c) => !c.installed && c.badge !== "unsupported" && !!c.package,
     );
     const missingAny = recommended.some((c) => !c.installed);
     const allRecommendedInstalled =
@@ -418,11 +479,27 @@ export function ExtensionsView() {
     };
 
     const onInstallUrl = async (card: GalleryCard) => {
-        const pkg = card.gallery?.package;
-        // Unreachable from the UI (the button requires a package), kept so the
-        // handler cannot fire an install POST with a half-read catalog entry.
-        if (!pkg?.url || !pkg.sha256) return;
         setActionError(null);
+        // Refuse before the download, not after: a 17-77 MB fetch that ends in
+        // "this package is not built for this machine" is the worst shape this
+        // can take. The build is resolved again against a fresh verdict, so a
+        // card painted before the Gateway answered cannot install a foreign
+        // binary either.
+        const token = await resolveHostToken();
+        const pkg = card.gallery ? pickPackage(card.gallery, token) : card.package;
+        if (!pkg) {
+            // Two reasons end up here and only one is worth a message: an entry
+            // with no downloadable package never renders this button, an entry
+            // whose builds all target another host is a real dead end.
+            if (card.gallery && galleryPackages(card.gallery).length > 0) {
+                setActionError(
+                    t("extensions.platformUnsupported", {
+                        platforms: formatPlatformTokens(declaredPlatforms(card.gallery)),
+                    }),
+                );
+            }
+            return;
+        }
         try {
             const job = await startAppInstallFromUrl(pkg.url, pkg.sha256, card.id);
             setJobs((prev) => upsertJob(prev, job));
@@ -443,7 +520,7 @@ export function ExtensionsView() {
     const onInstallRecommended = async () => {
         setActionError(null);
         for (const card of installable) {
-            const pkg = card.gallery!.package!;
+            const pkg = card.package!;
             try {
                 const job = await startAppInstallFromUrl(pkg.url, pkg.sha256, card.id);
                 setJobs((prev) => upsertJob(prev, job));
@@ -506,6 +583,8 @@ export function ExtensionsView() {
                 return t("extensions.badgeUpdate");
             case "available":
                 return t("extensions.badgeAvailable");
+            case "unsupported":
+                return t("extensions.badgeUnsupported");
             case "builtin":
                 return t("extensions.badgeBuiltin");
             default:
@@ -725,13 +804,23 @@ export function ExtensionsView() {
                                 <div className="mt-3 text-xs text-danger-text">{actionError}</div>
                             )}
 
+                            {selected.badge === "unsupported" && selected.gallery && (
+                                <div className="mt-3 text-xs text-warning-text">
+                                    {t("extensions.platformUnsupported", {
+                                        platforms: formatPlatformTokens(
+                                            declaredPlatforms(selected.gallery),
+                                        ),
+                                    })}
+                                </div>
+                            )}
+
                             <div className="mt-4 flex flex-wrap items-center gap-2">
                                 {/* A catalog entry with no downloadable package
                                     cannot be installed: showing a button for it
                                     was a dead click (badge `update` does not
                                     imply a `package`). */}
                                 {(selected.badge === "available" || selected.badge === "update") &&
-                                selected.gallery?.package?.url ? (
+                                selected.package ? (
                                     <button
                                         type="button"
                                         disabled={busy || !!selectedJob}
@@ -976,9 +1065,7 @@ export function ExtensionsView() {
                                 {recommended.map((card) => {
                                     const job = jobsByCard.get(card.id);
                                     const installed = card.installed;
-                                    const downloadable =
-                                        !!card.gallery?.package?.url &&
-                                        !!card.gallery?.package?.sha256;
+                                    const downloadable = !!card.package;
                                     return (
                                         <div
                                             key={card.id}
