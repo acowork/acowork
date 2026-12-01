@@ -378,6 +378,10 @@ pub fn build_router(state: AppState) -> Router {
         // diagnostic panel. Remote Desktops reach this over the same
         // HTTP surface as everything else (P2-1).
         .merge(crate::http::services_api::services_routes())
+        // Who is behind the release channel: this Gateway host plus every
+        // registered Node. The Desktop renders it; the components own the
+        // verdicts (see `updates_api`'s module doc).
+        .merge(crate::http::updates_api::update_routes())
         // ADR-123 §3: unified cache management. The Gateway aggregates every
         // participating service's `storage-report` and forwards the user's
         // cleanup click — it never scans a service tree and never deletes a

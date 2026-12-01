@@ -224,6 +224,49 @@ pub struct GatewayConfig {
     /// Unified cache management + global disk-watermark alarm (ADR-123).
     #[serde(default)]
     pub cache: CacheConfig,
+
+    /// Update-check target ([update]) — what the release channel currently
+    /// publishes. See [`UpdateConfig`].
+    #[serde(default)]
+    pub update: UpdateConfig,
+}
+
+/// What the release channel currently publishes (`[update]` in `gateway.toml`).
+///
+/// The *target* is a config value, not a network fetch. Every component that
+/// answers "am I outdated?" needs the same answer for the same instant, and a
+/// per-component HTTPS call to GitHub would give them all a different one (and
+/// none at all inside a network that cannot reach it). One target per Gateway
+/// is the smallest thing that makes the fleet agree.
+///
+/// Fetching it from the release channel automatically is a later change; until
+/// then an operator sets it after publishing a release, and an empty
+/// `target_version` means "unknown" — every component then reports "no update",
+/// which is the honest answer rather than a guess.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct UpdateConfig {
+    /// Version the channel currently publishes (`0.2.0` or `v0.2.0`).
+    #[serde(default)]
+    pub target_version: String,
+    /// Channel name, surfaced for display. Pre-release filtering is the
+    /// publisher's job (whatever sets `target_version`), not this endpoint's:
+    /// reporting a raw `0.2.0-rc1` target with no channel name would leave the
+    /// client guessing why it is being offered a release candidate.
+    #[serde(default = "default_update_channel")]
+    pub channel: String,
+}
+
+fn default_update_channel() -> String {
+    "stable".to_string()
+}
+
+impl Default for UpdateConfig {
+    fn default() -> Self {
+        Self {
+            target_version: String::new(),
+            channel: default_update_channel(),
+        }
+    }
 }
 
 /// ADR-123 D5/D7: the global disk watermark.
@@ -1096,6 +1139,10 @@ impl GatewayConfig {
                 .as_ref()
                 .map(|c| c.cache.clone())
                 .unwrap_or_default(),
+            update: file_config
+                .as_ref()
+                .map(|c| c.update.clone())
+                .unwrap_or_default(),
         };
 
         config.validate()?;
@@ -1220,6 +1267,7 @@ impl Default for GatewayConfig {
             relay: RelayClientConfig::default(),
             apps: AppsConfig::default(),
             cache: CacheConfig::default(),
+            update: UpdateConfig::default(),
         }
     }
 }

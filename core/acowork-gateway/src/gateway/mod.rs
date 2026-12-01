@@ -1964,6 +1964,7 @@ mod tests {
             relay: crate::config::RelayClientConfig::default(),
             apps: crate::config::AppsConfig::default(),
             cache: crate::config::CacheConfig::default(),
+            update: crate::config::UpdateConfig::default(),
         }
     }
 

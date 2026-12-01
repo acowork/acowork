@@ -22,6 +22,7 @@ dependencies = [
  "prost-build",
  "protoc-bin-vendored",
  "rand 0.10.3",
+ "semver",
  "serde",
  "serde_json",
  "serde_yaml",

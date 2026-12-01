@@ -38,6 +38,10 @@ ed25519-dalek.workspace = true
 sha2.workspace = true
 base64.workspace = true
 rand.workspace = true
+# `update` module: every component decides "is there a newer version" with the
+# same ordering rules (see the module doc for why a second implementation is a
+# fleet-wide failure mode, not a duplicate).
+semver.workspace = true
 # Design doc 24 (cloud relay): the WSS ↔ byte-stream adapter and tunnel
 # control protocol shared by acowork-relay and the Gateway relay-client.
 tokio-tungstenite.workspace = true

@@ -181,6 +181,12 @@ rustls-pemfile = "2"
 # Regex
 regex = "1.0"
 
+# Version comparison for the update check (`acowork_core::update`). Already in
+# the graph transitively (tauri/cargo deps), so this is a declaration, not a new
+# crate: the Gateway, the Node Agent and the Desktop must agree on ordering, and
+# string order ranks `0.10.0` below `0.9.0`.
+semver = "1"
+
 # Signing
 ed25519-dalek = { version = "2.1", features = ["std"] }
 x509-cert = "0.2"
