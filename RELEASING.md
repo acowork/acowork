@@ -106,8 +106,8 @@ Pushing the tag starts
 | Job | What it does |
 |---|---|
 | `verify` | Tag matches `VERSION`, declarations agree, 14 architecture red lines. |
-| `build` | Windows / macOS / Ubuntu: nine core binaries → `tauri build` → installers. |
-| `publish` | `SHA256SUMS.txt`, Conventional-Commit release notes, **draft** Release. |
+| `build` | Windows / macOS / Ubuntu: nine core binaries → `tauri build` → signed installers + `acowork-core-<os>-<arch>.tar.gz`. |
+| `publish` | `latest.json` (updater manifest), `SHA256SUMS.txt`, Conventional-Commit release notes, **draft** Release. |
 
 Then: verify the asset list and one SHA256, install fresh, press **Publish**,
 mirror the tag to Gitee (`git push origin v0.1.0`), and confirm the hub mirror
@@ -120,7 +120,44 @@ PR merged if agents changed.
 - Never delete or move a published tag. Fix on `master`, bump the patch, cut a
   new tag. A broken draft can be discarded and rebuilt on the same tag.
 - Gitee sync, hub mirror merge, Android APK and iOS submission are manual.
-- The Tauri updater is not configured, so v0.1.0 → v0.2.0 is a manual install.
+- **App updates are wired** (`createUpdaterArtifacts` + `latest.json`), and that
+  makes one key unrecoverable-by-design: the updater's Ed25519 private key.
+  Generate it once, offline, and keep it two places:
+
+  ```bash
+  npm run tauri signer generate            # writes two files yourself
+  # → GitHub secrets: TAURI_SIGNING_PRIVATE_KEY (the file's content),
+  #   TAURI_SIGNING_PRIVATE_KEY_PASSWORD; and an offline backup.
+  # → commit the .pub content into tauri.conf.json plugins.updater.pubkey.
+  ```
+
+  Lose it and every existing install must be upgraded by hand forever; the
+  `build` job fails fast when the secret is absent. It is independent of the
+  OS-level installer signing and of `.bot` package signing.
+- A **local** bundle build now needs that key too (`createUpdaterArtifacts`
+  signs every installer). Keep the file and point at it:
+
+  ```bash
+  export TAURI_SIGNING_PRIVATE_KEY_PATH=~/.tauri/acowork-updater.key
+  ./dev/desktop/windows/package_desktop_windows.ps1      # or macos / linux
+  ```
+
+  `tauri dev` is unaffected.
+- `latest.json` is written by `dev/common/release_assets.mjs merge` from the
+  per-platform fragments the build job produced, so a new platform only needs a
+  matrix entry. `releases/latest/download/latest.json` follows the Published
+  Release only: a draft is invisible and a prerelease is skipped, which is what
+  makes the existing draft → Publish flow double as staged rollout.
+- The updater points at `github.com`. In a network where that host is slow or
+  blocked, `endpoints` needs a mirror added (it falls through only on a non-2xx
+  answer, not on a timeout).
+- `acowork-core-<os>-<arch>.tar.gz` is published for machines that run Gateway
+  or Node **without** the desktop app. Nothing consumes it yet — self-update for
+  those hosts (signature check, restart owner, `auth_enabled`) is its own ADR.
 - Windows installer signing needs a decision before the first signed release.
   OS-level installer signing and `.bot` package signing are independent;
   v0.1.0 can ship unsigned installers without affecting package upgrades.
+- The install path is updater-only: `commands/update.rs` stops the local Gateway
+  process tree before handing the install directory to the installer. A Gateway
+  started outside the app keeps its files locked and the install fails loudly
+  instead of half-replacing the directory.

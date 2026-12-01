@@ -71,6 +71,18 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
+      # createUpdaterArtifacts is on, so every bundle needs a signature. Check
+      # before the 40-minute build rather than after it. The key is generated
+      # once with `npm run tauri signer generate` and stored offline — losing it
+      # permanently ends the ability to ship updates to existing installs.
+      - name: Updater signing key present
+        shell: bash
+        run: |
+          if [ -z "${TAURI_SIGNING_PRIVATE_KEY:-}" ]; then
+            echo "::error::TAURI_SIGNING_PRIVATE_KEY is empty — see RELEASING.md §4."
+            exit 1
+          fi
+
       - uses: dtolnay/rust-toolchain@stable
       - uses: actions/setup-node@v4
         with:
@@ -166,6 +178,16 @@ jobs:
           done
           ls -lh release-assets
 
+      # Two artifacts the installers cannot provide: the per-OS/arch core bundle
+      # (a remote Gateway / Node machine has no installer to run) and this
+      # platform's entry for the updater manifest. Both are named from
+      # `process.platform/arch` so the key always matches what Tauri expects.
+      - name: Core bundle and updater fragment
+        shell: bash
+        run: |
+          node dev/common/release_assets.mjs core
+          node dev/common/release_assets.mjs fragment
+
       - uses: actions/upload-artifact@v4
         with:
           name: installers-${{ matrix.os }}
@@ -208,6 +230,12 @@ jobs:
             node dev/common/gen_changelog.mjs "$PREV" "$GITHUB_REF_NAME" > RELEASE_NOTES.md
           fi
           cat RELEASE_NOTES.md
+
+      # The updater reads exactly one file. A platform missing from it is a
+      # platform that can never update, so the script reports what it left out
+      # and refuses to write an empty manifest.
+      - name: Generate updater manifest
+        run: node dev/common/release_assets.mjs merge
 
       - uses: softprops/action-gh-release@v2
         with:
