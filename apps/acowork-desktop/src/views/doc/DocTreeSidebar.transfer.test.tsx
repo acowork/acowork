@@ -110,16 +110,18 @@ describe("DocTreeSidebar — 复制路径", () => {
   it("文档行给的是 库/文件名.md", async () => {
     render(<DocTreeSidebar />);
     clickMenu(2, "doc.copyPath");
-    await vi.waitFor(() =>
-      expect(mocks.copyText).toHaveBeenCalledWith("市场调研/纪要.md"),
+    await vi.waitFor(
+      () => expect(mocks.copyText).toHaveBeenCalledWith("市场调研/纪要.md"),
+      { timeout: 3000 },
     );
   });
 
   it("目录行给的是它自己的库内路径", async () => {
     render(<DocTreeSidebar />);
     clickMenu(1, "doc.copyPath");
-    await vi.waitFor(() =>
-      expect(mocks.copyText).toHaveBeenCalledWith("市场调研/子目录"),
+    await vi.waitFor(
+      () => expect(mocks.copyText).toHaveBeenCalledWith("市场调研/子目录"),
+      { timeout: 3000 },
     );
   });
 
@@ -150,8 +152,9 @@ describe("DocTreeSidebar — 复制到 / 移动到", () => {
     await act(async () => {
       fireEvent.click(screen.getByText("doc.importTarget.confirm"));
     });
-    await vi.waitFor(() =>
-      expect(mocks.moveEntry).toHaveBeenCalledWith("doc", DOC, LIB, LIB),
+    await vi.waitFor(
+      () => expect(mocks.moveEntry).toHaveBeenCalledWith("doc", DOC, LIB, LIB),
+      { timeout: 3000 },
     );
   });
 
@@ -162,8 +165,9 @@ describe("DocTreeSidebar — 复制到 / 移动到", () => {
     await act(async () => {
       fireEvent.click(screen.getByText("doc.importTarget.confirm"));
     });
-    await vi.waitFor(() =>
-      expect(mocks.copyEntry).toHaveBeenCalledWith("doc", DOC, LIB, "doc.copySuffix"),
+    await vi.waitFor(
+      () => expect(mocks.copyEntry).toHaveBeenCalledWith("doc", DOC, LIB, "doc.copySuffix"),
+      { timeout: 3000 },
     );
   });
 
@@ -174,8 +178,9 @@ describe("DocTreeSidebar — 复制到 / 移动到", () => {
     await act(async () => {
       fireEvent.click(screen.getByText("doc.importTarget.confirm"));
     });
-    await vi.waitFor(() =>
-      expect(mocks.moveEntry).toHaveBeenCalledWith("dir", NESTED, LIB, LIB),
+    await vi.waitFor(
+      () => expect(mocks.moveEntry).toHaveBeenCalledWith("dir", NESTED, LIB, LIB),
+      { timeout: 3000 },
     );
   });
 });

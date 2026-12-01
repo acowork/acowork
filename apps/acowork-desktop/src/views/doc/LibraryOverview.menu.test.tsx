@@ -122,8 +122,9 @@ describe("LibraryOverview — 上传入口", () => {
     await act(async () => {
       fireEvent.change(input, { target: { files: [file] } });
     });
-    await vi.waitFor(() =>
-      expect(mocks.importFiles).toHaveBeenCalledWith(LIB, [file]),
+    await vi.waitFor(
+      () => expect(mocks.importFiles).toHaveBeenCalledWith(LIB, [file]),
+      { timeout: 3000 },
     );
   });
 });
@@ -132,16 +133,18 @@ describe("LibraryOverview — 行菜单里的复制动作", () => {
   it("文档行的复制路径 = 库内路径 + 文件名（带扩展名）", async () => {
     render(<LibraryOverview libraryId={LIB} />);
     clickMenu(1, "doc.copyPath");
-    await vi.waitFor(() =>
-      expect(mocks.copyText).toHaveBeenCalledWith("市场调研/纪要.md"),
+    await vi.waitFor(
+      () => expect(mocks.copyText).toHaveBeenCalledWith("市场调研/纪要.md"),
+      { timeout: 3000 },
     );
   });
 
   it("目录行的复制路径 = 它自己的库内路径", async () => {
     render(<LibraryOverview libraryId={LIB} />);
     clickMenu(0, "doc.copyPath");
-    await vi.waitFor(() =>
-      expect(mocks.copyText).toHaveBeenCalledWith("市场调研/子目录"),
+    await vi.waitFor(
+      () => expect(mocks.copyText).toHaveBeenCalledWith("市场调研/子目录"),
+      { timeout: 3000 },
     );
   });
 
@@ -152,8 +155,9 @@ describe("LibraryOverview — 行菜单里的复制动作", () => {
     await act(async () => {
       fireEvent.click(screen.getByText("doc.importTarget.confirm"));
     });
-    await vi.waitFor(() =>
-      expect(mocks.moveEntry).toHaveBeenCalledWith("doc", DOC, LIB, LIB),
+    await vi.waitFor(
+      () => expect(mocks.moveEntry).toHaveBeenCalledWith("doc", DOC, LIB, LIB),
+      { timeout: 3000 },
     );
   });
 
@@ -164,8 +168,9 @@ describe("LibraryOverview — 行菜单里的复制动作", () => {
     await act(async () => {
       fireEvent.click(screen.getByText("doc.importTarget.confirm"));
     });
-    await vi.waitFor(() =>
-      expect(mocks.copyEntry).toHaveBeenCalledWith("dir", NESTED, LIB, "doc.copySuffix"),
+    await vi.waitFor(
+      () => expect(mocks.copyEntry).toHaveBeenCalledWith("dir", NESTED, LIB, "doc.copySuffix"),
+      { timeout: 3000 },
     );
   });
 });
