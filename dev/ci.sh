@@ -1442,17 +1442,30 @@ run_output_budget_redline() {
 # ignored by the dispatch scanner. Two assertions, both structural:
 #   1. the `Done | Cancelled => satisfied` match arm exists at most once;
 #   2. the creation gate that ADR-125 D5 deleted never comes back.
+#
+# The arm's right-hand side is part of the pattern on purpose. The status pair
+# `Done | Cancelled` also spells "this task is settled" in the run lifecycle —
+# cancelling a run skips settled tasks, closing a run waits for every mapped
+# task to settle — and that is a different invariant, already routed through
+# `dependency_satisfied` for the part that is about dependencies. Matching the
+# bare pair made the line fire on run plumbing and taught people to widen it;
+# matching the `=> true` verdict and the `=> gate ==` comparison keys it to the
+# one question only this predicate answers.
+#
+# Matches are counted per FILE, not per line: one predicate is one function, and
+# this function legitimately holds both arms. A second file containing either
+# signature is a second implementation.
 run_pm_dependency_gate_redline() {
     echo "Checking ADR-125 PM dependency-gate red line..."
     local root="$SCRIPT_DIR/../core/acowork-pm/src"
     local failed=0
 
     local arms
-    arms=$(grep -rnE 'TaskStatus::Done *\| *TaskStatus::Cancelled *=>' --include='*.rs' "$root"         | grep -vE ':[0-9]+:[[:space:]]*//' || true)
-    local arm_count
-    arm_count=$(printf '%s' "$arms" | grep -c . || true)
-    if [ "$arm_count" -gt 1 ]; then
-        echo "ERROR: ${arm_count} implementations of \"the upstream is satisfied\" (ADR-125 §1.4 inv. 9) — there must be exactly one, in store/rules.rs:"
+    arms=$(grep -rnE 'TaskStatus::(Done|Cancelled) *\| *TaskStatus::(Done|Cancelled) *=> *true|TaskStatus::Submitted *=> *gate *==' --include='*.rs' "$root"         | grep -vE ':[0-9]+:[[:space:]]*//' || true)
+    local arm_files
+    arm_files=$(printf '%s' "$arms" | cut -d: -f1 | sort -u | grep -c . || true)
+    if [ "$arm_files" -gt 1 ]; then
+        echo "ERROR: \"the upstream is satisfied\" is implemented in ${arm_files} files (ADR-125 §1.4 inv. 9) — there must be exactly one, store/rules.rs:"
         echo "$arms"
         failed=1
     fi
