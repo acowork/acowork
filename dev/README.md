@@ -33,6 +33,7 @@ Scripts are grouped by **scope**, not by file type:
 | [`android/`](android/) | Mobile build/sign helpers — `build_mobile.sh` / `build_mobile.ps1` are twins covering the same APK build (bash on macOS/Linux, PowerShell on Windows), and `sign_release.ps1` drives keystore creation, `gradle.properties`, and the signed release build. Authoritative flow: [apps/acowork-mobile/README.md](../apps/acowork-mobile/README.md). |
 | `ci.sh`, `ort_env.js` (repo root of `dev/`) | Kept at the top level because they are referenced by path from `AGENTS.md`, `apps/acowork-desktop/package.json`, and the ADR corpus. |
 | [`deploy/`](deploy/), [`e2e_frontend_smoke/`](e2e_frontend_smoke/) | Server deployment units and the frontend smoke suite (unchanged locations). |
+| [`craft-bridge/`](craft-bridge/) | The Craft hosted-app bridge: one JS template that is the single source of the injected script in the six `<app>-app` adapters, its renderer, and the iframe harness that acceptance runs boot apps in. Here rather than in an app repo because the six must not drift, and here rather than outside the repository because the bridge's two halves — template and `AppFrame.tsx` — have no compile-time link, which is what the `run_craft_bridge_redline` gate now checks. |
 
 ## First build
 
@@ -112,7 +113,7 @@ before a release.
 | Mode | Runs |
 |---|---|
 | `versions` | `node dev/common/version.mjs check` — `VERSION` vs the seven generated declarations |
-| `check` | all 14 architecture red lines + the version gate + `cargo check --all` |
+| `check` | every architecture red line (`run_all_redlines` in `ci.sh` is the list) + the version gate + `cargo check --all` |
 | `clippy` | `cargo clippy --all-targets -- -D warnings` |
 | `test` | `cargo test` (unit + integration) |
 | `integration` | cross-process suites (relay full path, PM remote) |

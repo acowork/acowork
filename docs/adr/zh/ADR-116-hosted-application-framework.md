@@ -150,7 +150,7 @@ MCP **刻意不放在 `/api/apps/{id}/` 通配下**：Agent 侧继续走已验�
 
 宿主改弹原生对话框：它不吃用户激活。安全形状是 —— 路径只来自宿主自己那次对话框的结果，绝不接受 iframe 传进来的路径；`read_host_file_bytes` 以 `tauri::ipc::Response` 原样回字节（不过 base64），上限 64 MiB。`dialog:allow-open` 本来就是主 webview 的 capability，iframe 没有 IPC 面，因此这条通道不扩大任何权限面。回答 `openRequest` 的字节必须**回到发起点击的那个 input**（`DataTransfer` 写 `input.files` 再派发 `change`），由引擎自己的读取路径把文件交给正在等它的那个回调：一个应用可能有不止一个 file input（FigCraft 的 File ▸ Open 与颜色面板的 Choose image 共用 `pick_open_contents`），固定送到某个应用入口就是把一个对话框答成另一个。accept 随 `openRequest` 上行，宿主对话框因此只给应用真正接受的那类文件；宿主侧一次只能开一个系统对话框，被它挡下的请求立刻回 `openCancelled`，不让应用等自己的超时。`input.multiple` 的选择器**不接管** —— 宿主代弹只回答单文件，替它答会把多选变成单选。
 
-Craft 六家的适配脚本不是各写一份：`craft-bridge/build/hosted-bridge.js`（与 ACowork 同级、**不在本仓库内**的独立仓库）是唯一真源，`craft-bridge/build/apply-bridge.py` 只回填每应用的差异（`themeCommand`、`langCommand`、`captureDownloads`）后重写各自 `<app>-app/apps/<app>-acowork/src/ui.rs` 里的 `BRIDGE_SCRIPT`；六家不能漂移，新增通道一律先进模板。模板刻意不放进 ACowork：它只服务同一台机器上同级的六个 app 检出，ACowork 的 CI 既无法运行它也无法校验它，留在本仓库里就是一份没有任何调用方的死代码。
+Craft 六家的适配脚本不是各写一份：`dev/craft-bridge/hosted-bridge.js` 是唯一真源，`dev/craft-bridge/apply-bridge.py` 只回填每应用的差异（`themeCommand`、`langCommand`、`captureDownloads`）后重写同级各 `<app>-app/apps/<app>-acowork/src/ui.rs` 里的 `BRIDGE_SCRIPT`；六家不能漂移，新增通道一律先进模板。模板放在本仓库，为的是让契约可被机器校验：桥的两侧——模板与宿主 `AppFrame.tsx`——没有任何编译期联系，一侧加了通道而另一侧忘了接，表现就是用户屏幕上的一次静默失效。`dev/ci.sh` 的 `run_craft_bridge_redline` 因此双向对齐两侧的消息面（模板发的宿主必须处理，宿主发的模板必须监听；不对称是有意的——`AppFrame` 服务所有 hosted app，宿主答了而 Craft 模板不发的通道是能力而非缺陷），并在 app 检出在场时断言六家仍等于模板输出。它曾在 ACowork 之外的同级仓库里，那恰恰使它一个调用方都没有，也让这条 parity 校验写不出来。
 
 回填是**整块**替换，所以槽位函数体必须自包含 —— 它要用的语言码表就写在函数里。原先写在块外的 `var LANG_CODES` 不会跟着搬回来，引用它的 `langCommand` 于是每轮询一次抛一次错；模板现在把调用放进 `try`，一个抛错的槽位被当成「应用对自己的语言无话可说」并停止轮询，而不是让桥带着一个构建期缺陷每 200ms 敲一次宿主。
 
