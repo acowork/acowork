@@ -7,7 +7,6 @@
  */
 
 import type { AppDto } from "./apps-api";
-import { isPackageCompatible } from "./appPlatform";
 import { readCatalog, writeCatalog } from "./catalogCache";
 import pmAppIcon from "../assets/nav-icons/projects.png";
 import docAppIcon from "../assets/nav-icons/docs.png";
@@ -69,6 +68,18 @@ export interface GalleryApp {
     icon?: string | null;
     latest_version?: string | null;
     package: GalleryPackage | null;
+    /**
+     * Per-platform builds, keyed by the platform token they are for
+     * (`macos-aarch64`, `windows-x86_64`, …).
+     *
+     * One publisher, one app, several binaries is the normal case, and a
+     * single `package` cannot express it — a Windows build published next to a
+     * macOS one would have to be dropped or made to look incompatible. The map
+     * is additive: a catalog without it resolves through `package` exactly as
+     * before. A key counts as a platform declaration, so an entry with no
+     * `platforms` of its own is not read as an unrestricted build.
+     */
+    packages?: Record<string, GalleryPackage> | null;
     readme_md: string;
     source_path: string;
 }
@@ -128,6 +139,14 @@ export interface GalleryCard {
     badge: InstallBadge;
     gallery: GalleryApp | null;
     installed: AppDto | null;
+    /**
+     * The build to install on this host, resolved once at merge time from
+     * `gallery`'s published builds and the Gateway's platform token. Every
+     * install path reads this instead of `gallery.package`, so the badge, the
+     * button and the POST can never disagree about which file was picked.
+     * `null` = nothing publishable runs here (or the entry has no package).
+     */
+    package: GalleryPackage | null;
 }
 
 export function galleryIndexUrl(): string {
@@ -231,6 +250,66 @@ export function catalogVersionIsNewer(
     return false;
 }
 
+/** A build is installable only if the Gateway can fetch and verify it. */
+function isDownloadable(pkg: GalleryPackage | null | undefined): pkg is GalleryPackage {
+    return !!pkg?.url && !!pkg.sha256;
+}
+
+/**
+ * Every build a catalog entry publishes, primary `package` first.
+ *
+ * Map keys are normalized into `platforms` so the rest of this module has one
+ * shape to reason about instead of two ways of spelling "this file is for
+ * macOS".
+ */
+export function galleryPackages(
+    app: Pick<GalleryApp, "package" | "packages">,
+): GalleryPackage[] {
+    const builds: GalleryPackage[] = [];
+    if (isDownloadable(app.package)) builds.push(app.package);
+    for (const [token, pkg] of Object.entries(app.packages ?? {})) {
+        if (!isDownloadable(pkg)) continue;
+        builds.push(pkg.platforms?.length ? pkg : { ...pkg, platforms: [token] });
+    }
+    return builds;
+}
+
+/**
+ * The build that would actually be installed on `platformToken`.
+ *
+ * Preference order is exact, then legacy, then nothing:
+ * 1. a build declaring this platform;
+ * 2. a build declaring no platform at all — the pre-multi-build catalog shape,
+ *    which must stay installable rather than vanish from a host that can use it;
+ * 3. `null`, i.e. this entry has nothing this machine can run.
+ *
+ * With no token there is no verdict to make, so the primary build is returned
+ * and the Gateway's own `platform_unsupported` gate stays the authority — the
+ * same way an unknown host has always been handled.
+ */
+export function pickPackage(
+    app: Pick<GalleryApp, "package" | "packages">,
+    platformToken: string | null = null,
+): GalleryPackage | null {
+    const builds = galleryPackages(app);
+    if (builds.length === 0) return null;
+    if (!platformToken) return builds[0];
+    return (
+        builds.find((b) => b.platforms?.includes(platformToken)) ??
+        builds.find((b) => !b.platforms?.length) ??
+        null
+    );
+}
+
+/** Every platform token the entry declares, for the "not built for this host" hint. */
+export function declaredPlatforms(app: Pick<GalleryApp, "package" | "packages">): string[] {
+    const tokens = new Set<string>();
+    for (const build of galleryPackages(app)) {
+        for (const token of build.platforms ?? []) tokens.add(token);
+    }
+    return [...tokens];
+}
+
 export function mergeGalleryCards(
     gallery: GalleryApp[],
     installed: AppDto[],
@@ -243,9 +322,10 @@ export function mergeGalleryCards(
     for (const g of gallery) {
         seen.add(g.id);
         const local = byId.get(g.id) ?? null;
-        const hasPackage = !!g.package?.url && !!g.package.sha256;
-        const canInstall =
-            !hasPackage || isPackageCompatible(g.package?.platforms, platformToken);
+        const builds = galleryPackages(g);
+        const picked = pickPackage(g, platformToken);
+        const hasPackage = builds.length > 0;
+        const canInstall = !hasPackage || !!picked;
         let badge: InstallBadge = "catalog_only";
         if (local?.builtin) badge = "builtin";
         else if (local?.installed_version || (local && !local.builtin)) {
@@ -254,7 +334,7 @@ export function mergeGalleryCards(
                 local.installed_version || local.version,
             );
             badge = updateAvailable ? (canInstall ? "update" : "unsupported") : "installed";
-        } else if (g.package?.url && g.package?.sha256) {
+        } else if (hasPackage) {
             badge = canInstall ? "available" : "unsupported";
         }
         cards.push({
@@ -263,10 +343,11 @@ export function mergeGalleryCards(
             summary: g.summary,
             icon: BUILTIN_APP_ICONS[g.id] ?? g.icon,
             publisherLabel: g.publisher.display_name,
-            versionLabel: local?.installed_version || g.latest_version || g.package?.url || "—",
+            versionLabel: local?.installed_version || g.latest_version || picked?.url || "—",
             badge,
             gallery: g,
             installed: local,
+            package: picked,
         });
     }
 
@@ -283,6 +364,7 @@ export function mergeGalleryCards(
             badge: app.builtin ? "builtin" : "installed",
             gallery: null,
             installed: app,
+            package: null,
         });
     }
 

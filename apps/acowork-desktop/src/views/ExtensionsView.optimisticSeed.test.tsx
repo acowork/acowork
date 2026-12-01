@@ -23,6 +23,7 @@ const h = vi.hoisted(() => ({
   listInstallJobs: vi.fn(),
   uninstallApp: vi.fn(),
   loadCurrentPlatformToken: vi.fn(),
+  loadHostPlatformToken: vi.fn(),
   gatewayMode: "local",
 }));
 
@@ -40,6 +41,7 @@ vi.mock("../lib/appGallery", async (importActual) => ({
 vi.mock("../lib/appPlatform", async (importActual) => ({
   ...(await importActual<Record<string, unknown>>()),
   loadCurrentPlatformToken: h.loadCurrentPlatformToken,
+  loadHostPlatformToken: h.loadHostPlatformToken,
 }));
 vi.mock("../stores/settingsStore", () => ({
   useSettingsStore: (selector: (state: { gatewayMode: string }) => unknown) =>
@@ -83,6 +85,7 @@ const FIGCRAFT: AppDto = {
 function galleryIndex(
   icon: string,
   pkg: { url: string; sha256: string; platforms?: string[] } | null = null,
+  packages?: Record<string, { url: string; sha256: string; platforms?: string[] }>,
 ) {
   return {
     schema_version: 1,
@@ -98,6 +101,7 @@ function galleryIndex(
         categories: [],
         icon,
         package: pkg,
+        ...(packages ? { packages } : {}),
         readme_md: "",
         source_path: "apps/acowork/figcraft",
       },
@@ -112,10 +116,13 @@ function seedCache() {
 
 // The platform gate reads the host token on mount and rechecks it when Install
 // is clicked, so every test starts from a clean spy: a value resolved by one
-// test must not decide another's verdict. "Unknown" (null) means no verdict —
-// the card stays installable and the click path is left alone.
+// test must not decide another's verdict. The Gateway answers first (it is the
+// machine the app runs on); "unknown" (null) means it is too old to report and
+// only a local connection may then fall back to this machine. "Unknown" from
+// both means no verdict — the card stays installable.
 beforeEach(() => {
   h.loadCurrentPlatformToken.mockReset().mockResolvedValue(null);
+  h.loadHostPlatformToken.mockReset().mockResolvedValue(null);
   h.gatewayMode = "local";
 });
 
@@ -471,9 +478,11 @@ describe("ExtensionsView recommendations (the Apps home state)", () => {
     expect(h.startAppInstallFromUrl).not.toHaveBeenCalled();
   });
 
-  it("leaves platform validation to a remote Gateway", async () => {
+  it("leaves platform validation to a Gateway too old to report its platform", async () => {
     h.gatewayMode = "remote";
     h.listApps.mockResolvedValue([]);
+    h.loadCurrentPlatformToken.mockResolvedValue("macos-aarch64");
+    h.loadHostPlatformToken.mockResolvedValue(null);
     h.fetchGalleryIndex.mockResolvedValue(
       galleryIndex("https://gallery/a.png", {
         url: "https://example.com/figcraft-windows.app.zip",
@@ -484,9 +493,69 @@ describe("ExtensionsView recommendations (the Apps home state)", () => {
     render(<ExtensionsView />);
     fireEvent.click(await screen.findByRole("option", { name: /FigCraft/ }));
 
-    // The verdict would describe the Gateway's machine, not this screen, so the
-    // card stays installable and no lookup runs at all.
+    // This machine's token describes the screen, not the server that would run
+    // the app, so it is never consulted: the card stays installable and the
+    // Gateway's own gate decides.
     expect(await screen.findByRole("button", { name: "extensions.install" })).toBeTruthy();
     expect(h.loadCurrentPlatformToken).not.toHaveBeenCalled();
+  });
+
+  // The Gateway downloads, unpacks and spawns the app itself — only the UI is
+  // streamed — so its platform is the verdict on a remote connection too, and
+  // it overrides what this machine could run.
+  it("judges a remote catalog by the Gateway's platform, not this machine's", async () => {
+    h.gatewayMode = "remote";
+    h.listApps.mockResolvedValue([]);
+    h.loadCurrentPlatformToken.mockResolvedValue("macos-aarch64");
+    h.loadHostPlatformToken.mockResolvedValue("windows-x86_64");
+    h.fetchGalleryIndex.mockResolvedValue(
+      galleryIndex("https://gallery/a.png", {
+        url: "https://example.com/figcraft-macos.app.zip",
+        sha256: "a".repeat(64),
+        platforms: ["macos-aarch64"],
+      }) as never,
+    );
+    render(<ExtensionsView />);
+    fireEvent.click(await screen.findByRole("option", { name: /FigCraft/ }));
+
+    expect(await screen.findByText("extensions.badgeUnsupported")).toBeTruthy();
+    expect(screen.queryByRole("button", { name: "extensions.install" })).toBeNull();
+    expect(h.loadCurrentPlatformToken).not.toHaveBeenCalled();
+  });
+
+  // One app, several builds: the catalog publishes a file per platform and the
+  // host picks its own. The old single-`package` shape could only ever show one
+  // of them, so every other platform saw the entry as unsupported.
+  it("installs the build that matches the host out of a multi-platform catalog", async () => {
+    h.listApps.mockResolvedValue([]);
+    h.loadHostPlatformToken.mockResolvedValue("macos-aarch64");
+    h.fetchGalleryIndex.mockResolvedValue(
+      galleryIndex("https://gallery/a.png", null, {
+        "windows-x86_64": {
+          url: "https://example.com/figcraft-windows.app.zip",
+          sha256: "w".repeat(64),
+        },
+        "macos-aarch64": {
+          url: "https://example.com/figcraft-macos.app.zip",
+          sha256: "m".repeat(64),
+        },
+      }),
+    );
+    h.startAppInstallFromUrl.mockResolvedValue({
+      job_id: "job-1",
+      hint_id: FIGCRAFT.id,
+      phase: "download",
+      received_bytes: 0,
+      total_bytes: null,
+    });
+    render(<ExtensionsView />);
+    fireEvent.click(await screen.findByRole("option", { name: /FigCraft/ }));
+
+    fireEvent.click(await screen.findByRole("button", { name: "extensions.install" }));
+    await waitFor(() => expect(h.startAppInstallFromUrl).toHaveBeenCalledTimes(1));
+    expect(h.startAppInstallFromUrl.mock.calls[0][0]).toBe(
+      "https://example.com/figcraft-macos.app.zip",
+    );
+    expect(h.startAppInstallFromUrl.mock.calls[0][1]).toBe("m".repeat(64));
   });
 });

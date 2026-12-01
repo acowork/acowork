@@ -116,6 +116,11 @@ export interface SystemStatusResponse {
    *  than ADR-101 — which has no standalone memory service to talk to, so
    *  the memory panel and the search tab stay hidden. */
   memory_service?: MemoryServiceStatus;
+  /** ADR-116 §6: the platform token the Gateway would install an app for —
+   *  the same value its own `platform_unsupported` gate compares against, and
+   *  the machine a hosted app actually runs on. `undefined` on a Gateway
+   *  older than this field, which means "no verdict available". */
+  platform_token?: string;
 }
 
 /** Node Agent entry — matches Gateway HTTP API GET /api/nodes (ADR-055 §6.13.3). */
