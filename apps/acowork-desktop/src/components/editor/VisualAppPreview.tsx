@@ -90,14 +90,15 @@ export function VisualAppPreview({ file }: { file: VisualPreviewFile }) {
              */
             const start: DocAppBinding | null =
                 bound ?? (docId ? { docId, fileName: file.fileName } : null);
-            const { binding, created } = await saveAppFileToDoc({
+            const { binding, action } = await saveAppFileToDoc({
                 binding: start,
                 name,
                 bytes,
                 saveAs,
                 pickDir: openDocSaveAs,
             });
-            if (!created) {
+            if (action === "exported") return; // 别的种类、别的条目：绑定没动
+            if (action === "overwrote") {
                 // 原地覆盖：doc 侧自己的缓存要跟着换，否则预览还是旧字节。
                 primeDocFileBlobFromFileName(binding.docId, file.fileName, bytes);
                 return;

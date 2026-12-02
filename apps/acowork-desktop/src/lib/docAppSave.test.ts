@@ -149,7 +149,10 @@ describe("saveAppFileToDoc", () => {
         });
         mocks.importDoc.mockResolvedValue({ doc_id: "doc-9", name: "草图", ext: "figcraft" });
         mocks.getUserDocs.mockResolvedValue(home);
-        mocks.getDoc.mockResolvedValue({ meta: { doc_id: "doc-9", ext: "figcraft", version: 1 }, content: "" });
+        mocks.getDoc.mockResolvedValue({
+            meta: { doc_id: "doc-9", ext: "figcraft", version: 1, dir_id: "dir-home" },
+            content: "",
+        });
         mocks.saveDocFile.mockResolvedValue({ doc_id: "doc-9" });
         mocks.updateDoc.mockResolvedValue({ doc_id: "doc-9", version: 2 });
     });
@@ -164,8 +167,9 @@ describe("saveAppFileToDoc", () => {
             pickDir,
         });
         expect(out).toEqual({
-            binding: { docId: "doc-9", fileName: "草图.figcraft" },
-            created: true,
+            // 建的时候知道目录，记下来 —— 以后导出别的格式要落回同一处。
+            binding: { docId: "doc-9", fileName: "草图.figcraft", dirId: "dir-home" },
+            action: "created",
         });
         expect(pickDir).not.toHaveBeenCalled();
         expect(mocks.importDoc.mock.calls[0][0]).toBe("dir-home");
@@ -182,7 +186,7 @@ describe("saveAppFileToDoc", () => {
         });
         expect(out).toEqual({
             binding: { docId: "doc-9", fileName: "草图.figcraft" },
-            created: false,
+            action: "overwrote",
         });
         expect(pickDir).not.toHaveBeenCalled();
         expect(mocks.importDoc).not.toHaveBeenCalled();
@@ -193,7 +197,10 @@ describe("saveAppFileToDoc", () => {
     it("writes a text entry back through the versioned update, not the byte endpoint", async () => {
         // `.md` 导入落成了 Markdown 文档（ext 为空），服务端只收带版本的更新；
         // 用字节端点覆盖会被 400 拒掉。
-        mocks.getDoc.mockResolvedValue({ meta: { doc_id: "doc-9", ext: null, version: 3 }, content: "" });
+        mocks.getDoc.mockResolvedValue({
+            meta: { doc_id: "doc-9", ext: null, version: 3, dir_id: "dir-home" },
+            content: "",
+        });
         await saveAppFileToDoc({
             binding: { docId: "doc-9", fileName: "笔记.md" },
             name: "笔记.md",
@@ -221,7 +228,7 @@ describe("saveAppFileToDoc", () => {
             preferredDirId: "dir-home",
         });
         expect(mocks.importDoc.mock.calls[0][0]).toBe("dir-other");
-        expect(out.created).toBe(true);
+        expect(out.action).toBe("created");
     });
 
     it("Save As from a bound entry makes a new file instead of overwriting it", async () => {
@@ -232,15 +239,44 @@ describe("saveAppFileToDoc", () => {
             saveAs: true,
             pickDir: async () => "dir-home",
         });
-        expect(out.created).toBe(true);
+        expect(out.action).toBe("created");
         expect(mocks.saveDocFile).not.toHaveBeenCalled();
         expect(mocks.importDoc).toHaveBeenCalled();
     });
 
-    it("treats a renamed save as a new document even without the saveAs flag", async () => {
-        // `gridcraft` 从不设 `saveAs`：它的另存为与 PDF 导出都是「换个文件名再
-        // 保存」。只看 flag 会把这种保存当成原地覆盖，静默毁掉原文档。
-        const pickDir = vi.fn().mockResolvedValue("dir-home");
+    it("overwrites a renamed save of the same kind — a name is not a Save As", async () => {
+        // 回归：宿主曾经把「名字变了」当另存为，于是 `gridcraft` 每次普通保存
+        // （它的桥恒发 `saveAs: false`，名字还可能带着 vfs 路径）都弹目录选择器，
+        // 选回同一个目录又被提示「文件已存在」。保存就是保存。
+        const pickDir = vi.fn();
+        mocks.getDoc.mockResolvedValue({
+            meta: { doc_id: "doc-9", ext: "xlsx", version: 1, dir_id: "dir-home" },
+            content: "",
+        });
+        const out = await saveAppFileToDoc({
+            binding: { docId: "doc-9", fileName: "报表.xlsx" },
+            name: "/home/u/Downloads/报表.XLSX",
+            bytes: new Uint8Array([9]),
+            saveAs: false,
+            pickDir,
+        });
+        expect(pickDir).not.toHaveBeenCalled();
+        expect(mocks.importDoc).not.toHaveBeenCalled();
+        expect(mocks.saveDocFile).toHaveBeenCalledWith("doc-9", new Uint8Array([9]));
+        expect(out).toEqual({
+            binding: { docId: "doc-9", fileName: "报表.XLSX" },
+            action: "overwrote",
+        });
+    });
+
+    it("keeps an export of another kind as its own sibling and leaves the binding alone", async () => {
+        // `gridcraft` 的 PDF 导出走同一个保存通道，只是名字叫 `报表.pdf`。
+        // 覆盖会把绑定的 xlsx 换成 PDF，重开就成了「不是本 app 能读的文件」。
+        const pickDir = vi.fn();
+        mocks.getDoc.mockResolvedValue({
+            meta: { doc_id: "doc-9", ext: "xlsx", version: 1, dir_id: "dir-home" },
+            content: "",
+        });
         const out = await saveAppFileToDoc({
             binding: { docId: "doc-9", fileName: "报表.xlsx" },
             name: "报表.pdf",
@@ -248,12 +284,30 @@ describe("saveAppFileToDoc", () => {
             saveAs: false,
             pickDir,
         });
-        expect(pickDir).toHaveBeenCalledWith({
-            fileName: "报表.pdf",
-            preferredDirId: "dir-home",
-        });
-        expect(out.created).toBe(true);
+        expect(pickDir).not.toHaveBeenCalled();
         expect(mocks.saveDocFile).not.toHaveBeenCalled();
+        expect(mocks.updateDoc).not.toHaveBeenCalled();
+        // 落在同一个目录：导出不是「另存到哪」的问题。
+        expect(mocks.importDoc.mock.calls[0][0]).toBe("dir-home");
+        expect(out).toEqual({
+            binding: { docId: "doc-9", fileName: "报表.xlsx" },
+            action: "exported",
+        });
+    });
+
+    it("matches the kind case-insensitively and reads an extensionless entry as text", async () => {
+        mocks.getDoc.mockResolvedValue({
+            meta: { doc_id: "doc-9", ext: null, version: 1, dir_id: "dir-home" },
+            content: "",
+        });
+        const out = await saveAppFileToDoc({
+            binding: { docId: "doc-9", fileName: "笔记.md" },
+            name: "笔记.MD",
+            bytes: new TextEncoder().encode("# x"),
+            saveAs: false,
+        });
+        expect(out.action).toBe("overwrote");
+        expect(mocks.updateDoc).toHaveBeenCalled();
     });
 
     it("keeps the app's own name in the binding, so a deduped entry is still 'the same file'", async () => {
@@ -276,7 +330,7 @@ describe("saveAppFileToDoc", () => {
             saveAs: false,
             pickDir,
         });
-        expect(second.created).toBe(false);
+        expect(second.action).toBe("overwrote");
         expect(pickDir).not.toHaveBeenCalled();
         expect(mocks.saveDocFile).toHaveBeenCalledWith("doc-9", new Uint8Array([2]));
     });

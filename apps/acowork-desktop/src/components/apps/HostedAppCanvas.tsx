@@ -9,10 +9,9 @@
  * 保存语义（`lib/docAppSave`）：
  * - Save（第一次）：静默新建在 `我的文档`，不弹框 —— 保存不是另存为，没有要问
  *   的东西；新建文件默认落点就是这里。
- * - Save（之后，名字没变）：原地覆盖刚建的那个条目，不再新建、不报重名。
- * - 新文档（名字变了，或 app 明确要另存为）：走 doc 目录选择器
- *   （`DocSaveAsHost`），新建，并重新绑定。名字也算判据，因为 `gridcraft` 的
- *   另存为与 PDF 导出都不设 `saveAs`，只是换个文件名交上来。
+ * - Save（之后）：原地覆盖刚建的那个条目，不再新建、不报重名、不问目录。
+ * - Save As（app 明确 `saveAs`）：走 doc 目录选择器（`DocSaveAsHost`），新建，
+ *   并重新绑定。宿主不从文件名推断另存为 —— `gridcraft` 的桥要靠自己报上来。
  */
 import { useCallback, useRef } from "react";
 import { useTranslation } from "../../i18n/useTranslation";

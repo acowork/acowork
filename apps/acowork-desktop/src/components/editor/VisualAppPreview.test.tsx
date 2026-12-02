@@ -156,7 +156,11 @@ beforeEach(() => {
     h.listApps.mockResolvedValue([figcraftApp]);
     h.saveHostedAppFile.mockClear();
     h.saveDocFile.mockClear();
-    h.getDoc.mockClear();
+    h.getDoc.mockReset();
+    h.getDoc.mockResolvedValue({
+        meta: { doc_id: "doc-7", ext: "docx", version: 1, dir_id: "dir-home" },
+        content: "",
+    });
     h.updateDoc.mockClear();
     h.primeBlob.mockClear();
     h.getTree.mockReset();
@@ -228,6 +232,11 @@ describe("VisualAppPreview", () => {
     });
     it("overwrites the entry it created on the next Save instead of importing again", async () => {
         const opened = vi.spyOn(useDocEditorStore.getState(), "openDoc").mockResolvedValue(true);
+        // 第一次 Save 建出来的条目就是这块面板现在拥有的文件。
+        h.getDoc.mockResolvedValue({
+            meta: { doc_id: "doc-new", ext: "figcraft", version: 1, dir_id: "dir-home" },
+            content: "",
+        });
         render(<VisualAppPreview file={file()} />);
         await waitFor(() => expect(h.frames[h.frames.length - 1]?.onSaveFile).toBeTruthy());
 

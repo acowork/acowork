@@ -8,17 +8,23 @@
  *    与真实路径，才能被 agent 用 `doc_read`、被人用侧栏打开。
  * 2. **默认落 `我的文档`**（`GET /user-docs` 的 `home`）。选择器可以换目录，
  *    但默认就是它，不让用户每次从头找。
- * 3. **同名不覆盖**：`名字 (2).docx`。`doc` 的 import 接口对重名直接 409，
- *    覆盖是数据丢失，所以这里先把空闲名字算出来。
- * 4. 返回的 `DocMeta` 必须被调用方用来 **rebind** 预览面板（`openDoc`）：
+ * 3. **保存 ≠ 另存为**：已经有绑定、app 又没要另存为，那就是**原位覆盖** ——
+ *    不问目标、不查重名、不产生第二个文件。只有 app 明确 `saveAs` 才问目录。
+ *    宿主**不**从文件名猜另存为：`gridcraft` 的桥恒发 `saveAs: false`，而它的
+ *    Save As 只是换个文件名（或换个扩展名导出），靠名字推断会把普通保存误判
+ *    成另存为，用户每按一次保存就被问一次目录。
+ * 4. **新建条目才去重名**：`名字 (2).docx`。`doc` 的 import 接口对重名直接 409，
+ *    覆盖是数据丢失，所以只有走新建时才把空闲名字算出来。
+ * 5. 返回的 `binding` 必须被调用方用来 **rebind** 预览面板（`openDoc`）：
  *    否则用户继续编辑，保存仍写回旧文件 —— 这是本模块唯一的调用约束。
  */
 import * as docApi from "./doc-api";
+import type { DocMeta } from "./doc-types";
 import { SaveCancelled } from "./workspaceFileSave";
 
 /** 一次「存到 doc」的结果：新条目 + 它落在哪。 */
 export interface DocAppSaveResult {
-    doc: import("./doc-types").DocMeta;
+    doc: DocMeta;
     dirId: string;
 }
 
@@ -93,18 +99,43 @@ export function baseName(name: string): string {
 /**
  * 一个「已经拥有某份文档」的 surface 的绑定：条目 id + 它的人读全名。
  *
- * 名字是 Save 与 Save As 的判据，不是装饰：`gridcraft` 这类 app 从不设置
- * `saveAs`（它的 Save As 就是「用新文件名保存」，导出 PDF 也只是换个名字），
- * 所以宿主只能从名字看出「这次交上来的是另一个文档」。
+ * 名字不是另存为的判据（见模块注释 3），只用于覆盖后把 app 交上来的新名字记
+ * 下来；真正的判据是扩展名 —— 见 `sameFileKind`。
  */
 export interface DocAppBinding {
     docId: string;
     /** `stem + ext`，与 app 交上来的名字同一口径。 */
     fileName: string;
+    /**
+     * 条目所在的目录 —— **只在 surface 自己建过它时才知道**（条目本身不带
+     * `dir_id`，`GET /docs/{id}` 只有人读路径）。导出别的格式时用来落在同一个
+     * 目录；不知道就退回 `我的文档`。
+     */
+    dirId?: string;
 }
 
-function sameDocument(binding: DocAppBinding, name: string): boolean {
-    return binding.fileName.toLowerCase() === baseName(name).toLowerCase();
+/** `a/b/Book1.XLSX` → `xlsx`；`document` → `""`。 */
+function extOf(name: string): string {
+    const base = baseName(name);
+    const dot = base.lastIndexOf(".");
+    return dot > 0 ? base.slice(dot + 1).toLowerCase() : "";
+}
+
+/**
+ * 「这份字节还是同一个文件吗」—— 扩展名相同就是同一个文件。
+ *
+ * 扩展名是**文件种类**，不是猜出来的语义：库里的 `ext` 为空 = Markdown 文档
+ * （文本通道），非空 = 二进制条目（字节通道），两条通道不能混写。所以覆盖前
+ * 必须对一次种类，否则 `gridcraft` 导出 PDF（同一个保存通道、名字叫
+ * `Book1.pdf`）会把绑定的 `Book1.xlsx` 换成一份 PDF，重开就成了「不是本 app
+ * 能读的文件」。
+ */
+export function sameFileKind(docExt: string | null | undefined, name: string): boolean {
+    const want = extOf(name);
+    const have = (docExt ?? "").toLowerCase();
+    // `ext` 为空是 Markdown：接受无扩展名，以及服务端同样导入成 Markdown 的 .md/.txt。
+    if (!have) return want === "" || want === "md" || want === "txt";
+    return want === have;
 }
 
 /**
@@ -113,38 +144,57 @@ function sameDocument(binding: DocAppBinding, name: string): boolean {
  * 库里有两种条目，同一个动作要分两条路：导入文件（`ext` 非空）存的是字节，
  * 用 `saveDocFile`；文本导入（`.md` / `.txt`）落成了 Markdown 文档（`ext`
  * 为空），服务端只接受带版本的更新，直接塞字节会被 400 拒掉。判断依据是条目
- * 自己的 `ext`，不是调用方猜的扩展名 —— 所以先读一次 meta。
+ * 自己的 `ext`，不是调用方猜的扩展名。
  */
 export async function overwriteDocBytes(docId: string, bytes: Uint8Array): Promise<void> {
     const read = await docApi.getDoc(docId);
-    if (read.meta.ext) {
-        await docApi.saveDocFile(docId, bytes);
+    await writeDocBytes(read.meta, bytes);
+}
+
+/** `overwriteDocBytes` 的 meta 已知版本：调用方刚读过 meta 时不重复读。 */
+async function writeDocBytes(meta: DocMeta, bytes: Uint8Array): Promise<void> {
+    if (meta.ext) {
+        await docApi.saveDocFile(meta.doc_id, bytes);
         return;
     }
     // 与服务的导入一致：非法 UTF-8 用替换字符，而不是拒绝这次保存。
     const content = new TextDecoder("utf-8").decode(bytes);
-    await docApi.updateDoc(docId, { base_version: read.meta.version, content });
+    await docApi.updateDoc(meta.doc_id, { base_version: meta.version, content });
 }
 
-/** `saveAppFileToDoc` 的结果：这个 surface 现在拥有哪个条目、这次是新建还是覆盖。 */
+/**
+ * 这次保存到底做了什么 —— 调用方要据此决定后续动作，所以是显式的三态而不是
+ * 一个 boolean（`覆盖` 和 `在同目录留了个别的文件` 都要回答 `created=false`，
+ * 但前者要刷新自己的缓存、后者不能）。
+ */
+export type DocAppSaveAction =
+    | "overwrote" /* 写回了绑定条目 */
+    | "created" /* 新建了绑定条目，调用方应当 rebind */
+    | "exported" /* 种类变了：新建了别的条目，绑定不动 */;
+
+/** `saveAppFileToDoc` 的结果：这个 surface 现在拥有哪个条目、这次做了什么。 */
 export interface DocAppSaveOutcome {
     binding: DocAppBinding;
-    /** `true` = 新建了条目（调用方应当把它 rebind 成当前文档）。 */
-    created: boolean;
+    action: DocAppSaveAction;
 }
 
 /**
  * app 的一次「保存」——「存到哪」的全部判断都在这里。
  *
- * - **同一个文档 + 不是另存为** → 原地覆盖，不弹框、不重名、不产生第二个文件。
- * - **还没有绑定**（画布第一次保存）→ 静默建在 `我的文档`：新建文件的默认落点
- *   不该用一个对话框来问。
- * - **其它情况**（app 明确说另存为，或者交上来的名字已经变了）→ 这次是一个
- *   **新文档**，先选目录（默认 `我的文档`），新建，交给调用方 rebind。
+ * 判断顺序就是用户的三种意图，没有第四条路：
  *
- * 名字也是判据，因为并非所有 app 都会设 `saveAs`：`gridcraft` 的 Save As 与
- * PDF 导出都是「换个文件名再保存」（craft 宿主 `host.rs` 明确写着 `saveAs`
- * 恒为 false）。只看 flag 的话，它的另存为会被当成普通保存，静默盖掉原文档。
+ * 1. **有绑定、app 没要另存为** → 原位覆盖。不弹框、不查重名、不产生第二个
+ *    文件；这就是「保存」。扩展名变了（同一个通道导出 PDF / 另存为别的格式）
+ *    则落在同目录当一个新条目，绑定不动 —— 覆盖会把 xlsx 写成 PDF。
+ * 2. **app 明确要另存为** → 选目录（默认 `我的文档`），新建，交给调用方 rebind。
+ * 3. **还没有绑定**（画布第一次保存）→ 静默建在 `我的文档`：新建文件的默认
+ *    落点不该用一个对话框来问。
+ *
+ * 宿主不从文件名推断另存为：`gridcraft` 的桥把 `saveAs` 恒写成 false（
+ * `gridcraft-web/src/host.rs` 的 `set("saveAs", JsValue::FALSE)`），而它的
+ * Save As 与 PDF 导出都是「换个名字再发一次同一个 save」。拿名字当判据，普通
+ * 保存也会因为名字对不上而每按一次弹一次目录 —— 这个推断已经删掉，另存为靠
+ * app 修好桥（`SaveMessage.save_as`）之后如实报上来。
  *
  * `pickDir` 由调用方注入而不是本模块自己弹窗：这个模块是**业务层**，UI 是
  * middleware（编辑器面板与左栏画布两个宿主共用 `stores/docSaveAsStore`）。
@@ -163,9 +213,19 @@ export async function saveAppFileToDoc(input: {
     }) => Promise<string | null>;
 }): Promise<DocAppSaveOutcome> {
     const { binding, name, bytes, saveAs, pickDir } = input;
-    if (binding && !saveAs && sameDocument(binding, name)) {
-        await overwriteDocBytes(binding.docId, bytes);
-        return { binding, created: false };
+    const fileName = baseName(name);
+    if (binding && !saveAs) {
+        const read = await docApi.getDoc(binding.docId);
+        if (sameFileKind(read.meta.ext, fileName)) {
+            await writeDocBytes(read.meta, bytes);
+            // 覆盖后的名字以 app 为准：它换了名字但种类没变，仍是同一个条目。
+            return { binding: { ...binding, fileName }, action: "overwrote" };
+        }
+        // 种类变了 = 这次交上来的不是这个文档的新版本（导出 PDF 最常见）。
+        // 同目录留一个新条目，当前文档继续指向原来那个。
+        const dirId = binding.dirId ?? (await myDocsDirId());
+        await saveAppBytesToDoc({ dirId, name: fileName, bytes });
+        return { binding, action: "exported" };
     }
     const homeDirId = await myDocsDirId().catch(() => null);
     if (!homeDirId) {
@@ -173,17 +233,17 @@ export async function saveAppFileToDoc(input: {
         // 不悄悄退回 agent 工作区。
         throw new Error(`${NO_USER_DOCS_HOME}: sign in to save into 我的文档`);
     }
-    // 第一次保存不问；之后的每一个「新文档」都要问（含 app 不设 flag 的另存为）。
+    // 只有另存为才问目录；第一次保存直接落 `我的文档`。
     let dirId = homeDirId;
-    if (saveAs || binding) {
-        if (!pickDir) throw new Error("a new document needs pickDir: refusing to guess a target");
-        const picked = await pickDir({ fileName: baseName(name), preferredDirId: homeDirId });
+    if (saveAs) {
+        if (!pickDir) throw new Error("Save As needs pickDir: refusing to guess a target");
+        const picked = await pickDir({ fileName, preferredDirId: homeDirId });
         if (!picked) throw new SaveCancelled();
         dirId = picked;
     }
-    const { doc } = await saveAppBytesToDoc({ dirId, name, bytes });
+    const { doc } = await saveAppBytesToDoc({ dirId, name: fileName, bytes });
     // 绑定里记的是 **app 交上来的名字**，不是条目最终落盘的名字：去重可能把它
     // 变成 `草图 (2).figcraft`，而 app 那边仍然叫它 `草图.figcraft` —— 下一次
     // Save 必须被认成同一个文档，否则每存一次就多一个文件。
-    return { binding: { docId: doc.doc_id, fileName: baseName(name) }, created: true };
+    return { binding: { docId: doc.doc_id, fileName, dirId }, action: "created" };
 }
