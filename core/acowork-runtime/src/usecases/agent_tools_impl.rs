@@ -30,7 +30,7 @@
 //!
 //! ## Validation
 //!
-//! - `put_mcp_servers` validates every requested name against
+//! - `put_mcp_servers` validates every **newly requested** name against
 //!   `AgentMcpConfig::merged()` (catalog + local) and rejects the
 //!   whole batch if any name is unknown. Atomic semantics, no partial
 //!   writes.
@@ -73,6 +73,11 @@ impl RuntimeAgentToolsService {
             .ok()
             .flatten()
             .unwrap_or_default();
+        // `active_servers` is the user's intent verbatim (the panel renders a
+        // tick per row it knows about), and `unavailable_servers` names the
+        // part of that intent this machine cannot reach. Deriving both from
+        // one model method keeps the two routes and the PUT ack identical.
+        let resolution = cfg.active_resolution();
         let active_servers = cfg.active_server_names();
         let installed: HashSet<String> = cfg.merged().into_iter().map(|s| s.name).collect();
         let active: HashSet<String> = active_servers.iter().cloned().collect();
@@ -82,6 +87,7 @@ impl RuntimeAgentToolsService {
         McpServersResponse {
             agent_id: agent_id.to_string(),
             active_servers,
+            unavailable_servers: resolution.unavailable,
             recommended,
         }
     }
@@ -136,21 +142,35 @@ impl AgentToolsService for RuntimeAgentToolsService {
             .map_err(AgentToolsError::Persistence)?
             .unwrap_or_default();
 
-        // 2. Validate every requested name against the merged set
-        //    (catalog ∪ local). Empty body is allowed and means
-        //    "explicitly no servers active" (Some(vec![])).
-        if !body.servers.is_empty() {
-            let merged_names: Vec<String> = cfg.merged().into_iter().map(|s| s.name).collect();
-            let merged: HashSet<&str> = merged_names.iter().map(|s| s.as_str()).collect();
-            let unknown: Vec<String> = body
-                .servers
-                .iter()
-                .filter(|name| !merged.contains(name.as_str()))
-                .cloned()
-                .collect();
-            if !unknown.is_empty() {
-                return Err(AgentToolsError::UnknownServers(unknown));
-            }
+        // 2. Validate the **request**, not the whole list against the
+        //    catalog. Two different claims live in one array:
+        //
+        //    - a name the user just asked to switch on must be installed
+        //      (`catalog ∪ local`), otherwise it is a typo or a hallucinated
+        //      id — reject;
+        //    - a name that is already in `active_names` is an existing choice
+        //      whose server this machine merely cannot reach right now (its
+        //      app was disabled, or it was uninstalled). Disabling an app is a
+        //      legitimate action that must not retroactively make the agent's
+        //      MCP panel unusable, so that name is accepted and kept as intent
+        //      — `active_resolution()` keeps it out of the connection set.
+        //
+        //    Rejecting the second class was the bug: one disabled app made
+        //    every toggle fail with "unknown MCP server names", and since the
+        //    panel derives its rows from the same merged list, the user had no
+        //    card left to un-tick — a dead end with no exit through the UI.
+        let previous = cfg.active_server_names();
+        let merged_names: Vec<String> = cfg.merged().into_iter().map(|s| s.name).collect();
+        let merged: HashSet<&str> = merged_names.iter().map(|s| s.as_str()).collect();
+        let unknown: Vec<String> = body
+            .servers
+            .iter()
+            .filter(|name| !merged.contains(name.as_str()))
+            .filter(|name| !previous.iter().any(|p| p == *name))
+            .cloned()
+            .collect();
+        if !unknown.is_empty() {
+            return Err(AgentToolsError::UnknownServers(unknown));
         }
 
         // 3. Atomic read-modify-write: replace active_names with the
@@ -289,12 +309,20 @@ impl AgentToolsService for RuntimeAgentToolsService {
             None => Vec::new(),
         };
 
+        // Same split as `GET /mcp-servers`: intent minus what this machine can
+        // reach. Derived once in the data model, never recomputed per caller.
+        let unavailable_servers = mcp_cfg
+            .as_ref()
+            .map(|m| m.active_resolution().unavailable)
+            .unwrap_or_default();
+
         MergedToolsResponse {
             agent_id: agent_id.to_string(),
             tools,
             mcp_servers,
             mcp_servers_defs,
             recommended,
+            unavailable_servers,
         }
     }
 
@@ -545,6 +573,91 @@ hosted = "pm""#,
             .unwrap()
             .unwrap();
         assert!(on_disk.dismissed.is_empty());
+    }
+
+    /// Regression: a disabled app must not make the agent's MCP panel
+    /// unusable.
+    ///
+    /// Reported as "workflow-mcp启动报错: unknown MCP server names". The real
+    /// unknown name was `doc` — the doc app had been disabled (a legitimate
+    /// platform action), so `doc` left the catalog while the agent's
+    /// `active_names` still listed it. Validation rejected the whole batch
+    /// because of a name the user was not even editing, and since the panel's
+    /// rows also come from the catalog, there was no card left to un-tick:
+    /// every toggle on that agent failed forever.
+    #[tokio::test]
+    async fn a_disabled_app_does_not_block_switching_another_server() {
+        let dir = tempfile::tempdir().unwrap();
+        let svc = RuntimeAgentToolsService::new(dir.path().to_path_buf());
+        // What the runtime sees after the app was disabled: `workflow` is
+        // reachable, `doc` is not, and the file still records the intent.
+        let mut cfg = agent_config::load_agent_mcp_config(dir.path())
+            .unwrap()
+            .unwrap_or_default();
+        cfg.catalog.push(mcp_def("workflow"));
+        cfg.active_names = Some(vec!["doc".to_string()]);
+        agent_config::save_agent_mcp_config(dir.path(), &cfg).unwrap();
+
+        let resp = svc
+            .put_mcp_servers(
+                "agent-1",
+                PutMcpServersBody {
+                    servers: vec!["doc".into(), "workflow".into()],
+                },
+            )
+            .await
+            .expect("a name that was already chosen must not be rejected");
+
+        assert_eq!(
+            resp.active_servers,
+            vec!["doc".to_string(), "workflow".to_string()],
+            "the intent for the disabled app is kept, so re-enabling it restores nothing silently"
+        );
+        assert_eq!(
+            resp.unavailable_servers,
+            vec!["doc".to_string()],
+            "the client must be able to explain the row it cannot reach"
+        );
+
+        // Intent kept on disk, connection set excludes it: the two facts are
+        // stored separately and read separately.
+        let on_disk = agent_config::load_agent_mcp_config(dir.path())
+            .unwrap()
+            .unwrap();
+        assert_eq!(
+            on_disk.active_server_names(),
+            vec!["doc".to_string(), "workflow".to_string()]
+        );
+        let connected: Vec<String> = on_disk
+            .active_merged()
+            .into_iter()
+            .map(|s| s.name)
+            .collect();
+        assert_eq!(connected, vec!["workflow".to_string()]);
+    }
+
+    /// The leniency is scoped to names the file already holds: a name nobody
+    /// ever chose and that is not installed is still a client error (typo,
+    /// hallucinated id), or the endpoint would accept anything.
+    #[tokio::test]
+    async fn a_never_chosen_unknown_name_is_still_rejected() {
+        let dir = tempfile::tempdir().unwrap();
+        let svc = seeded_service(dir.path());
+        let err = svc
+            .put_mcp_servers(
+                "agent-1",
+                PutMcpServersBody {
+                    servers: vec!["brave-search".into(), "workfow".into()],
+                },
+            )
+            .await
+            .unwrap_err();
+        match err {
+            AgentToolsError::UnknownServers(names) => {
+                assert_eq!(names, vec!["workfow".to_string()])
+            }
+            other => panic!("expected UnknownServers, got {other:?}"),
+        }
     }
 
     /// The Tools panel reads `recommended` off the `PUT /mcp-servers`
