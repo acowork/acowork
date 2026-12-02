@@ -376,6 +376,16 @@ pub(crate) fn build_available_mcps(gw: &GatewayState) -> AvailableMcps {
         }
     }
 
+    // Design 36 §6: the workflow MCP face (`workflow_*` tools) is a second
+    // face of the same PM app, published under its own server id. It rides the
+    // existing `pm.auto_inject_mcp` switch (see `Gateway::run`), so the two
+    // entries appear and disappear together — but they are separate `McpRef`s
+    // because authorisation is per (server, tool): folding the workflow tools
+    // into the `pm` entry would make one grant imply the other.
+    if let Some(workflow_url) = &gw.workflow_mcp_url {
+        servers.push(gateway_hosted_mcp_ref("workflow", workflow_url.clone()));
+    }
+
     // ADR-101: auto-inject the memory MCP. `memory_mcp_url` is set in
     // `Gateway::run` (`Some` ⇔ the memory supervisor is enabled and
     // `memory.auto_inject_mcp = true`) and re-derived by the advertise-host
@@ -620,8 +630,51 @@ mod tests {
         assert_eq!(pm.tool_timeout_secs, 60);
     }
 
-    /// ADR-076 regression: every Gateway-hosted MCP entry (pm / doc) must
-    /// carry BOTH identity templates.
+    /// Design 36 §6: the workflow face is published under its own server id
+    /// `workflow`, pointing at `/api/pm/workflow-mcp` — NOT folded into `pm`.
+    #[test]
+    fn test_build_available_mcps_injects_workflow_face_under_own_id() {
+        let mut gw = GatewayState::new("/tmp/test-vault");
+        gw.pm_mcp_url = Some("http://192.168.1.50:19876/api/pm/mcp".to_string());
+        gw.workflow_mcp_url = Some("http://192.168.1.50:19876/api/pm/workflow-mcp".to_string());
+
+        let payload = build_available_mcps(&gw);
+
+        let pm = payload
+            .servers
+            .iter()
+            .find(|s| s.id == "pm")
+            .expect("pm MCP present");
+        let workflow = payload
+            .servers
+            .iter()
+            .find(|s| s.id == "workflow")
+            .expect("workflow MCP face must be published under id \"workflow\"");
+        assert_eq!(workflow.name, "workflow");
+        assert_eq!(workflow.url, "http://192.168.1.50:19876/api/pm/workflow-mcp");
+        assert_ne!(workflow.url, pm.url, "the two faces are distinct endpoints");
+        assert_eq!(workflow.tool_timeout_secs, 60);
+        assert_eq!(
+            workflow.headers.get("X-MCP-Actor").map(String::as_str),
+            Some("{instance_id}"),
+            "workflow face carries the same identity template as pm (ADR-073)"
+        );
+    }
+
+    /// A disabled PM app must not leave a dangling workflow entry behind.
+    #[test]
+    fn workflow_face_absent_when_pm_injection_off() {
+        let gw = GatewayState::new("/tmp/test-vault");
+        assert!(gw.workflow_mcp_url.is_none());
+        let payload = build_available_mcps(&gw);
+        assert!(
+            !payload.servers.iter().any(|s| s.id == "workflow"),
+            "workflow MCP must NOT be injected when workflow_mcp_url is None"
+        );
+    }
+
+    /// ADR-076 regression: every Gateway-hosted MCP entry (pm / doc / workflow)
+    /// must carry BOTH identity templates.
     ///
     /// Dropping `X-ACowork-Node-Token` does not fail loudly anywhere: the
     /// Runtime's `tools/list` 401s, `agent_mcp_tools.json` reconciles to
@@ -637,9 +690,10 @@ mod tests {
         gw.pm_mcp_url = Some("http://192.168.1.50:19876/api/pm/mcp".to_string());
         gw.doc_mcp_url = Some("http://192.168.1.50:19876/api/doc/mcp".to_string());
         gw.memory_mcp_url = Some("http://192.168.1.50:19876/api/memory/mcp".to_string());
+        gw.workflow_mcp_url = Some("http://192.168.1.50:19876/api/pm/workflow-mcp".to_string());
 
         let payload = build_available_mcps(&gw);
-        for id in ["pm", "doc", "memory"] {
+        for id in ["pm", "doc", "memory", "workflow"] {
             let s = payload
                 .servers
                 .iter()

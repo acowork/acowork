@@ -56,6 +56,12 @@ pub struct AdvertiseWatchdogConfig {
     /// `pm.mcp_http_path` (e.g. `/api/pm/mcp`); `None` ⇒ `pm_mcp_url`
     /// is not auto-injected and we leave it alone.
     pub pm_mcp_path: Option<String>,
+    /// `pm.workflow_mcp_http_path` (e.g. `/api/pm/workflow-mcp`); `None` ⇒
+    /// `workflow_mcp_url` is not auto-injected. Shares `pm_mcp_path`'s gate
+    /// (one PM app, two faces) and is carried separately because the two URLs
+    /// differ only in path — deriving one from the other by string surgery is
+    /// a dependency the config does not need.
+    pub workflow_mcp_path: Option<String>,
     /// `doc.mcp_http_path` (e.g. `/api/doc/mcp`); `None` ⇒
     /// `doc_mcp_url` is not auto-injected and we leave it alone.
     pub doc_mcp_path: Option<String>,
@@ -153,7 +159,7 @@ async fn reconcile(
     };
 
     // Scope the write lock — never hold it across the republish notify.
-    let (old, new_pm, new_doc, new_memory) = {
+    let (old, new_pm, new_workflow, new_doc, new_memory) = {
         let mut gw = shared_state.write().await;
         if gw.advertise_host == new_ip {
             // No-op: same IP as before. Avoid spurious republish.
@@ -162,6 +168,10 @@ async fn reconcile(
         let old = std::mem::replace(&mut gw.advertise_host, new_ip.clone());
         let new_pm = cfg
             .pm_mcp_path
+            .as_ref()
+            .map(|path| format!("http://{}:{}{}", new_ip, cfg.http_port, path));
+        let new_workflow = cfg
+            .workflow_mcp_path
             .as_ref()
             .map(|path| format!("http://{}:{}{}", new_ip, cfg.http_port, path));
         let new_doc = cfg
@@ -175,19 +185,23 @@ async fn reconcile(
         if let Some(url) = new_pm.as_ref() {
             gw.pm_mcp_url = Some(url.clone());
         }
+        if let Some(url) = new_workflow.as_ref() {
+            gw.workflow_mcp_url = Some(url.clone());
+        }
         if let Some(url) = new_doc.as_ref() {
             gw.doc_mcp_url = Some(url.clone());
         }
         if let Some(url) = new_memory.as_ref() {
             gw.memory_mcp_url = Some(url.clone());
         }
-        (old, new_pm, new_doc, new_memory)
+        (old, new_pm, new_workflow, new_doc, new_memory)
     };
 
     tracing::warn!(
         old = %old,
         new = %new_ip,
         pm_mcp_url = ?new_pm,
+        workflow_mcp_url = ?new_workflow,
         doc_mcp_url = ?new_doc,
         memory_mcp_url = ?new_memory,
         "advertise-host changed; refreshing published MCP catalog"

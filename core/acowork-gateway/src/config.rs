@@ -435,6 +435,16 @@ pub struct PmConfig {
     /// pm MCP HTTP 端点的公开路径（经 Gateway 反代）。默认 `/api/pm/mcp`（设计 §21）。
     #[serde(default = "default_pm_mcp_http_path")]
     pub mcp_http_path: String,
+
+    /// 工作流 MCP 面（design 36 §6）的公开路径。默认 `/api/pm/workflow-mcp`。
+    ///
+    /// 它是 PM 进程内的**第二个 MCP 服务面**（独立的 manifest / 工具集 /
+    /// serverInfo），不是 `pm` 面的子集：Agent 目录里以 `id = "workflow"`
+    /// 单独下发，逐 (server, tool) 授权互不影响（ADR-069 D2）。路径留在
+    /// `/api/pm/*` 前缀下，因为数据与 Run 物化出来的 `Task` 都归 PM 进程
+    /// （design 36 D1/D4）——换进程就要跨服务改同一份数据。
+    #[serde(default = "default_workflow_mcp_http_path")]
+    pub workflow_mcp_http_path: String,
 }
 
 fn default_pm_port() -> u16 {
@@ -445,6 +455,10 @@ fn default_pm_mcp_http_path() -> String {
     "/api/pm/mcp".to_string()
 }
 
+fn default_workflow_mcp_http_path() -> String {
+    "/api/pm/workflow-mcp".to_string()
+}
+
 impl Default for PmConfig {
     fn default() -> Self {
         Self {
@@ -452,6 +466,7 @@ impl Default for PmConfig {
             port: default_pm_port(),
             auto_inject_mcp: default_true(),
             mcp_http_path: default_pm_mcp_http_path(),
+            workflow_mcp_http_path: default_workflow_mcp_http_path(),
         }
     }
 }
