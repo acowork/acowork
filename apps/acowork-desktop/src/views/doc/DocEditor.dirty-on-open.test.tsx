@@ -112,6 +112,11 @@ describe("DocEditor — opening a document does not dirty it", () => {
     await act(async () => {
       await useDocEditorStore.getState().openDoc("doc-a");
     });
+    // 打开默认落在 preview（阅读优先），这里要验的是富文本引擎的挂载往返，
+    // 所以显式切到编辑 —— 否则富编辑器根本不渲染。
+    await act(async () => {
+      useDocEditorStore.getState().setMode("edit");
+    });
     // Wait for the lazily imported rich editor to actually mount and
     // round-trip the body — a spinner proves nothing.
     await waitFor(() => {

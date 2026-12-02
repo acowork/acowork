@@ -371,7 +371,10 @@ export const useDocTreeStore = create<DocTreeState>((set, get) => ({
       set((s) => ({ expanded: { ...s.expanded, [parentDirId]: true } }));
       await get().refreshDir(parentDirId);
       // 新建后自动在编辑器打开（dirty guard 由 editorStore.requestOpen 处理）
-      await useDocEditorStore.getState().requestOpen(meta.doc_id);
+      // 打开默认是 preview，但空文档没有可读的东西 —— 新建即切到编辑。
+      if ((await useDocEditorStore.getState().requestOpen(meta.doc_id)) === "opened") {
+        useDocEditorStore.getState().setMode("edit");
+      }
       // 权限卡片跟随切换到新文档（设计 §9）
       set({ selectedNode: { kind: "doc", id: meta.doc_id, name: meta.name } });
       return meta;

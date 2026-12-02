@@ -155,4 +155,16 @@ describe("editorStore — openingDocId", () => {
     expect(s.openingDocId).toBeNull();
     expect(s.doc).toBeNull();
   });
+
+  it("打开文档默认落在 preview，且重复点同一篇不会把模式扳回 edit", async () => {
+    const opening = useDocEditorStore.getState().openDoc("doc-b");
+    mocks.settle("doc-b", read("doc-b"));
+    await expect(opening).resolves.toBe(true);
+    expect(useDocEditorStore.getState().mode).toBe("preview");
+
+    useDocEditorStore.getState().setMode("edit");
+    await expect(useDocEditorStore.getState().requestOpen("doc-b")).resolves.toBe("opened");
+    // 用户自己切到 edit 后，重复点这一行应该什么都不改。
+    expect(useDocEditorStore.getState().mode).toBe("edit");
+  });
 });

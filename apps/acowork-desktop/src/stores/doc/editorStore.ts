@@ -89,7 +89,7 @@ export const useDocEditorStore = create<DocEditorState>((set, get) => ({
   dirty: false,
   saving: false,
   loading: false,
-  mode: "edit",
+  mode: "preview",
   conflict: false,
   saveError: null,
   lastSavedAt: null,
@@ -99,10 +99,9 @@ export const useDocEditorStore = create<DocEditorState>((set, get) => ({
 
   requestOpen: async (docId) => {
     const { doc, dirty } = get();
-    if (doc?.meta.doc_id === docId) {
-      set({ mode: "edit" });
-      return "opened";
-    }
+    // 已在编辑器中：保持用户当前的 edit/preview 选择，不因重复点击而切模式
+    // （默认打开是 preview，点同一篇又跳回 edit 会让人以为点坏了）。
+    if (doc?.meta.doc_id === docId) return "opened";
     if (dirty) {
       set({ pendingOpenDocId: docId, pendingNav: null });
       return "blocked";
@@ -132,7 +131,9 @@ export const useDocEditorStore = create<DocEditorState>((set, get) => ({
         dirty: false,
         loading: false,
         openingDocId: null,
-        mode: "edit",
+        // 打开文档默认落在只读预览（阅读是主行为，编辑需显式进入）。
+        // 新建文档这一例外由 treeStore.createDoc 负责切回 edit。
+        mode: "preview",
         conflict: false,
         saveError: null,
         lastSavedAt: null,
@@ -170,7 +171,7 @@ export const useDocEditorStore = create<DocEditorState>((set, get) => ({
       dirty: false,
       loading: false,
       openingDocId: null,
-      mode: "edit",
+      mode: "preview",
       conflict: false,
       saveError: null,
       pendingOpenDocId: null,
