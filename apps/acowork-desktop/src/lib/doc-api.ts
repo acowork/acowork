@@ -29,6 +29,8 @@ import type {
   UpdateDocInput,
   UpdateLibraryInput,
   UpdateRequest,
+  UserDocsView,
+  UserHomeEntry,
 } from "./doc-types";
 
 /** 当前人类操作者标识（服务端约定：human，doc_proxy 注入） */
@@ -122,6 +124,31 @@ export function checkHealth(): Promise<boolean> {
 /** `GET /api/doc/libraries` — 当前用户可见的文档库列表 */
 export function listLibraries(): Promise<DirMeta[]> {
   return request<{ libraries: DirMeta[] }>("/libraries").then((r) => r.libraries);
+}
+
+/**
+ * `GET /api/doc/user-docs` — 当前调用者的用户文档区（`我的文档` / `用户文档库`）。
+ *
+ * 服务端按身份回答，并且**会**在缺失时补建调用者自己的目录（幂等）：普通
+ * 用户第一次打开 doc 就是自己的 provisioning。三个字段都可能为 null（本地
+ * 单用户模式、未登录），调用方按「没有用户文档区」处理，不要当错误。
+ */
+export function getUserDocs(): Promise<UserDocsView> {
+  return request<UserDocsView>("/user-docs");
+}
+
+/**
+ * `POST /api/doc/user-docs/homes` — admin 按花名册批量补建个人目录（幂等）。
+ *
+ * 目录归服务端所有，名单归 user 服务所有；doc 不维护花名册，所以由**持有
+ * 名单的一方**（Desktop 的账号列表）在 admin 打开 doc 根目录时补齐，用户
+ * 无需逐个登录过。
+ */
+export function ensureUserDocHomes(userIds: string[]): Promise<UserHomeEntry[]> {
+  return request<{ homes: UserHomeEntry[] }>("/user-docs/homes", {
+    method: "POST",
+    body: JSON.stringify({ user_ids: userIds }),
+  }).then((r) => r.homes);
 }
 
 /** `POST /api/doc/libraries` — 新建文档库（图标/描述/成员/群主一次收齐） */

@@ -70,6 +70,16 @@ export interface DirMeta {
   icon?: string | null;
   /** 文档库描述；同样只有顶层节点携带。 */
   description?: string | null;
+  /**
+   * 平台角色（服务端 `types::LibraryKind`）：
+   * - `standard`（缺省）= 用户自建文档库/目录，可改名、可移动、可删除。
+   * - `user_docs` = 平台所有的 `用户文档库` 容器（仅 admin 可见）。
+   * - `user_home` = 某账号的个人目录（`我的文档` 的真实节点）。
+   *
+   * 这两个平台节点由服务端 provisioning 维护，前端不得对其发起改名/移动/
+   * 复制/删除（服务端 403）。身份识别只认这个字段，不认显示名。
+   */
+  kind?: "standard" | "user_docs" | "user_home" | null;
 }
 
 /**
@@ -78,6 +88,31 @@ export interface DirMeta {
  * 目录当成库来渲染图标 / 描述 / owner。
  */
 export type LibraryMeta = DirMeta;
+
+/**
+ * `GET /api/doc/user-docs` 的结果 —— 当前调用者的用户文档区。
+ *
+ * 三个字段都可为空，且「空」是正常答案而不是错误：
+ * - 本地单用户模式（无账号）→ 全空，前端维持旧根目录形态；
+ * - 普通用户 → `library` 为空（容器仅 admin 可见），`home` 是自己的目录；
+ * - admin → 两者都有。
+ *
+ * `home_path` 是真实人读路径（`用户文档库/u-alice`）：UI 把它渲染成
+ * `我的文档`，但「复制路径」与绑定文件时用它，不用 UI 文案。
+ */
+export interface UserDocsView {
+  library: DirMeta | null;
+  home: DirMeta | null;
+  home_path: string | null;
+}
+
+/** `POST /api/doc/user-docs/homes` 的单条结果（admin 批量建目录）。 */
+export interface UserHomeEntry {
+  user_id: string;
+  dir: DirMeta;
+  /** 本次调用是否真的创建了它（false = 已存在，幂等）。 */
+  created: boolean;
+}
 
 /** `POST /api/doc/libraries` 请求体。 */
 export interface CreateLibraryInput {

@@ -49,6 +49,7 @@ import { getFileIcon } from "../../components/workspace/FileTree/fileIcons";
 import { SetiIcon } from "../../components/common/SetiIcon";
 import { DocLibraryDialog } from "./DocLibraryDialog";
 import { DOC_IMPORT_ACCEPT } from "../../lib/doc-api";
+import { isPlatformNode, realPathOf } from "../../lib/userDocs";
 
 import {
   enterFolder,
@@ -119,13 +120,19 @@ export function DocTreeSidebar({ width }: { width?: number }) {
     | null
   >(null);
 
-  // 首次挂载：加载根（树根不自动展开，懒加载第一层）
+  // 首次挂载：加载根（树根不自动展开，懒加载第一层）+ 解析 `我的文档`。
+  // 两件事分开拉：根是「有什么」，user-docs 是「谁在看」，合并发生在 store
+  // 的根节点缓存里（见 lib/userDocs.ts），组件不感知别名。
   const loadDir = useDocTreeStore((s) => s.loadDir);
+  const loadUserDocs = useDocTreeStore((s) => s.loadUserDocs);
   useEffect(() => {
     if (!rootReady && healthy !== false) {
       void loadDir(DOC_ROOT_DIR_ID);
     }
   }, [rootReady, healthy, loadDir]);
+  useEffect(() => {
+    if (healthy !== false) void loadUserDocs();
+  }, [healthy, loadUserDocs]);
 
   // store 层操作错误 → toast（错误已在 store 记录并 clear）
   useEffect(() => {
@@ -558,6 +565,10 @@ function LibraryRow({
   // The row's actions are offered but not performed when the doc service is
   // offline — the trigger stays reachable (same rule as the sidebar header).
   const healthy = useDocHealthStore((s) => s.healthy);
+  // 平台节点（用户文档库容器 / 某人的个人目录）不改名、不转移、不删除：服务端
+  // 一律 403，菜单里就不该出现。`我的文档` 这一行正是个人目录。
+  const userDocs = useDocTreeStore((s) => s.userDocs);
+  const platform = isPlatformNode(library);
   const isOpen = !!expanded[library.dir_id];
   const childCount = nodes[library.dir_id]?.files.length ?? 0;
   // 选中态与项目行同语义：右侧面板此刻作用在这一个库上。取原始值，
@@ -650,27 +661,41 @@ function LibraryRow({
                 label: t("doc.upload.label"),
                 onSelect: () => onRequestUpload(library.dir_id),
               },
-              {
-                key: "edit",
-                icon: <Pencil className="h-3.5 w-3.5" />,
-                label: t("doc.library.editTitle"),
-                onSelect: () => onEditLibrary(library),
-              },
+              ...(platform
+                ? []
+                : [
+                    {
+                      key: "edit",
+                      icon: <Pencil className="h-3.5 w-3.5" />,
+                      label: t("doc.library.editTitle"),
+                      onSelect: () => onEditLibrary(library),
+                    },
+                  ]),
               {
                 key: "copy-path",
                 icon: <Link2 className="h-3.5 w-3.5" />,
                 label: t("doc.copyPath"),
-                // 库恒在根层：库内地址就是它的名字。
-                onSelect: () => copyPath(library.name),
-              },
-              {
-                key: "delete",
-                icon: <Trash2 className="h-3.5 w-3.5" />,
-                label: t("doc.delete"),
-                danger: true,
+                // 库恒在根层：库内地址就是它的名字。`我的文档` 是渲染别名，
+                // 复制路径给的是它的真实路径（`用户文档库/u-alice`）。
                 onSelect: () =>
-                  onRequestDelete({ kind: "dir", dir: library, parentDirId: DOC_ROOT_DIR_ID }),
+                  copyPath(realPathOf({ dir_id: library.dir_id, path: library.name }, userDocs) ?? library.name),
               },
+              ...(platform
+                ? []
+                : [
+                    {
+                      key: "delete",
+                      icon: <Trash2 className="h-3.5 w-3.5" />,
+                      label: t("doc.delete"),
+                      danger: true,
+                      onSelect: () =>
+                        onRequestDelete({
+                          kind: "dir" as const,
+                          dir: library,
+                          parentDirId: DOC_ROOT_DIR_ID,
+                        }),
+                    },
+                  ]),
             ]}
           />
         }

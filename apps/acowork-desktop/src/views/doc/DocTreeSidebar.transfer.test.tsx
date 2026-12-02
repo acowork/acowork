@@ -72,6 +72,7 @@ beforeEach(() => {
     refreshingVisible: false,
     refreshVisible: vi.fn(async () => {}),
     loadDir: vi.fn(async () => true),
+    loadUserDocs: vi.fn(async () => {}),
     importFiles: vi.fn(async () => []),
     createDoc: vi.fn(async () => true),
     createDir: vi.fn(async () => true),
