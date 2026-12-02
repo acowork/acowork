@@ -25,6 +25,11 @@ import i18n from "../../i18n";
 import { useAgentStore, type AgentStorage } from "../../stores/agentStore";
 import type { AgentInfo, McpRecommendationView } from "../../lib/types";
 import { AgentSetupTab } from "./AgentSetupTab";
+import { AGENT_SETUP_CARDS } from "./agentSetupCards";
+
+/** How many level-1 cards the panel renders (`agentSetupCards.ts` owns the
+ *  list; a literal here would go stale on every added card). */
+const CARD_COUNT = AGENT_SETUP_CARDS.length;
 
 vi.mock("@tauri-apps/api/core", () => ({ invoke: vi.fn(async () => ({})) }));
 vi.mock("@tauri-apps/plugin-dialog", () => ({ open: vi.fn(async () => null) }));
@@ -132,13 +137,15 @@ describe("AgentSetupTab card composition", () => {
     vi.clearAllMocks();
   });
 
-  it("renders the seven cards in registry order, migrated ones last", async () => {
+  it("renders every registered card in registry order, migrated ones last", async () => {
     render(<AgentSetupTab />);
 
-    await waitFor(() => expect(cardHeaders().length).toBe(7));
+    await waitFor(() => expect(cardHeaders().length).toBe(CARD_COUNT));
 
     expect(cardHeaders().map((el) => el.getAttribute("aria-label"))).toEqual([
       i18n.t("agentSetup.sectionAgentInfo"),
+      // The right-click Permissions dialog, hosted inline.
+      i18n.t("agentSetup.sectionPermissions"),
       i18n.t("agentSetup.sectionSessionParams"),
       i18n.t("agentSetup.sectionModelParams"),
       i18n.t("agentSetup.sectionChatRouter"),
@@ -151,16 +158,11 @@ describe("AgentSetupTab card composition", () => {
   it("starts only the first card expanded", async () => {
     render(<AgentSetupTab />);
 
-    await waitFor(() => expect(cardHeaders().length).toBe(7));
+    await waitFor(() => expect(cardHeaders().length).toBe(CARD_COUNT));
 
     expect(cardHeaders().map((el) => el.getAttribute("aria-expanded"))).toEqual([
       "true",
-      "false",
-      "false",
-      "false",
-      "false",
-      "false",
-      "false",
+      ...Array(CARD_COUNT - 1).fill("false"),
     ]);
   });
 
@@ -171,7 +173,7 @@ describe("AgentSetupTab card composition", () => {
     // position — every tool is rendered in full.
     builtinToolNames = Array.from({ length: 12 }, (_, i) => `tool_${i + 1}`);
     render(<AgentSetupTab />);
-    await waitFor(() => expect(cardHeaders().length).toBe(7));
+    await waitFor(() => expect(cardHeaders().length).toBe(CARD_COUNT));
 
     const header = screen.getByLabelText(i18n.t("agentSetup.builtinTools", { count: 12 }));
     fireEvent.click(header);
@@ -203,9 +205,9 @@ describe("AgentSetupTab card composition", () => {
 
     // First frame: `/tools` has not answered, so there is nothing to be wrong
     // about — the group is absent rather than expanded-then-collapsed.
-    expect(cardHeaders().length).toBe(7);
+    expect(cardHeaders().length).toBe(CARD_COUNT);
 
-    await waitFor(() => expect(cardHeaders().length).toBe(8));
+    await waitFor(() => expect(cardHeaders().length).toBe(CARD_COUNT + 1));
     // ...and the card appears already collapsed (every suggestion handled).
     expect(recommendationHeader().getAttribute("aria-expanded")).toBe("false");
   });
@@ -214,7 +216,7 @@ describe("AgentSetupTab card composition", () => {
     recommendedRows = [recommended("installed_inactive")];
     render(<AgentSetupTab />);
 
-    await waitFor(() => expect(cardHeaders().length).toBe(8));
+    await waitFor(() => expect(cardHeaders().length).toBe(CARD_COUNT + 1));
     expect(recommendationHeader().getAttribute("aria-expanded")).toBe("false");
     expect(screen.queryByTestId("mcp-recommendation-dot")).not.toBeNull();
   });
@@ -270,7 +272,7 @@ describe("AgentSetupTab default reasoning effort options", () => {
     seedAgent();
     stubFetch();
     render(<AgentSetupTab />);
-    await waitFor(() => expect(cardHeaders().length).toBe(7));
+    await waitFor(() => expect(cardHeaders().length).toBe(CARD_COUNT));
     openModelParamsCard();
 
     // Exact match on the removed option's label: a substring check would
@@ -284,7 +286,7 @@ describe("AgentSetupTab default reasoning effort options", () => {
     stubFetch();
     render(<AgentSetupTab />);
 
-    await waitFor(() => expect(cardHeaders().length).toBe(7));
+    await waitFor(() => expect(cardHeaders().length).toBe(CARD_COUNT));
     openModelParamsCard();
 
     await waitFor(() => expect(effortSelect().value).toBe("auto"));

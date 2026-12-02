@@ -25,6 +25,7 @@
 /** Every level-1 card the Setup panel renders, in render order. */
 export type AgentSetupCardId =
   | "agentInfo"
+  | "permissions"
   | "sessionParams"
   | "modelParams"
   | "chatRouter"
@@ -35,6 +36,10 @@ export type AgentSetupCardId =
 /** Top-to-bottom card order. Position decides the initial expand state. */
 export const AGENT_SETUP_CARDS: readonly AgentSetupCardId[] = [
   "agentInfo",
+  // The right-click Permissions dialog, hosted inline (owner / guests /
+  // visibility / 自启动). Second because it is a bot-level concern like
+  // identity, not a per-session knob.
+  "permissions",
   "sessionParams",
   "modelParams",
   "chatRouter",

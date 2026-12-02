@@ -68,6 +68,7 @@ vi.mock("../../lib/gateway-api", () => ({
   patchNodeOwner: vi.fn(async () => {}),
   patchAgentOwner: vi.fn(async () => {}),
   patchNodeName: vi.fn(async () => {}),
+  patchAgentAutostart: vi.fn(async () => {}),
 }));
 
 // The name sources: the admin-only full roster and the contact-picker
@@ -154,6 +155,7 @@ beforeEach(() => {
   api.patchNodeOwner.mockResolvedValue(undefined);
   api.patchAgentOwner.mockResolvedValue(undefined);
   api.patchNodeName.mockResolvedValue(undefined);
+  api.patchAgentAutostart.mockResolvedValue(undefined);
   // Same reset hazard for both name sources.
   authApi.fetchDirectory.mockResolvedValue([]);
   authApi.fetchAccounts.mockResolvedValue([]);
@@ -697,7 +699,9 @@ describe("PermissionDialog node display name (ADR-075 D4)", () => {
         onClose={() => {}}
       />,
     );
-    await screen.findByRole("switch");
+    // Two switches for an agent now (visibility + 自启动) — name the one
+    // this assertion is about.
+    await screen.findByRole("switch", { name: "permissionDialog.visibility" });
     expect(document.querySelector("[data-node-name]")).toBeNull();
   });
 
@@ -757,7 +761,7 @@ describe("PermissionDialog node display name (ADR-075 D4)", () => {
         onClose={() => {}}
       />,
     );
-    await screen.findByRole("switch");
+    await screen.findByRole("switch", { name: "permissionDialog.visibility" });
     expect(screen.getByText("permissionDialog.title")).toBeDefined();
   });
 
@@ -861,5 +865,94 @@ describe("PermissionDialog focus survival", () => {
     const closeBtn = document.querySelector<HTMLButtonElement>('[aria-label="permissionDialog.ariaLabelClose"]');
     expect(closeBtn).not.toBeNull();
     expect(document.activeElement).toBe(closeBtn);
+  });
+});
+
+/**
+ * "自启动" — the switch that decides whether the Gateway starts this bot
+ * whenever its node comes up.
+ *
+ * Pinned behaviours:
+ *   1. Default ON, including on a Gateway that does not report the field
+ *      (`auto_start` absent) — off would silently opt every bot out.
+ *   2. Agents only: a node has no process table, so no switch there.
+ *   3. Committed by Confirm (not on flip), and only when it actually changed.
+ *   4. The inline host (Setup-panel card) renders the same fields with no
+ *      modal chrome and no Cancel, and does not dismiss itself on save.
+ */
+describe("PermissionDialog 自启动 / inline host", () => {
+  const AGENT: PermissionTarget = { kind: "agent", id: "i-1", name: "An Agent" };
+
+  const autoStartSwitch = () =>
+    screen.getByRole("switch", { name: "permissionDialog.autoStart" }) as HTMLInputElement;
+
+  it("defaults to ON when the Gateway does not report the field", async () => {
+    render(<PermissionDialog open target={AGENT} onClose={() => {}} />);
+    await waitFor(() => expect(autoStartSwitch()).toBeDefined());
+    expect(autoStartSwitch().checked).toBe(true);
+  });
+
+  it("reflects an explicit off from the Gateway", async () => {
+    const api = gatewayApi as unknown as Record<string, ReturnType<typeof vi.fn>>;
+    api.fetchAgentPermissions.mockResolvedValue({ ...PERMS, auto_start: false });
+    render(<PermissionDialog open target={AGENT} onClose={() => {}} />);
+    await waitFor(() => expect(autoStartSwitch().checked).toBe(false));
+  });
+
+  it("offers no switch on a node", async () => {
+    render(<PermissionDialog open target={NODE} onClose={() => {}} />);
+    await screen.findByRole("switch", { name: "permissionDialog.visibility" });
+    expect(
+      screen.queryByRole("switch", { name: "permissionDialog.autoStart" }),
+    ).toBeNull();
+  });
+
+  it("writes the flip on Confirm and stays put when untouched", async () => {
+    const api = gatewayApi as unknown as Record<string, ReturnType<typeof vi.fn>>;
+    render(<PermissionDialog open target={AGENT} onClose={() => {}} />);
+    await waitFor(() => expect(autoStartSwitch()).toBeDefined());
+
+    // Nothing changed ⇒ Save is disabled and no PATCH may fire.
+    const save = screen.getByRole("button", { name: "common.confirm" });
+    expect((save as HTMLButtonElement).disabled).toBe(true);
+
+    fireEvent.click(autoStartSwitch());
+    expect((save as HTMLButtonElement).disabled).toBe(false);
+    // Flip alone must not write — the dialog commits on Confirm.
+    expect(api.patchAgentAutostart).not.toHaveBeenCalled();
+
+    fireEvent.click(save);
+    await waitFor(() =>
+      expect(api.patchAgentAutostart).toHaveBeenCalledWith("i-1", false),
+    );
+  });
+
+  it("renders inline without modal chrome and does not dismiss on save", async () => {
+    const api = gatewayApi as unknown as Record<string, ReturnType<typeof vi.fn>>;
+    const closed: string[] = [];
+    render(
+      <PermissionDialog
+        inline
+        open
+        target={AGENT}
+        onClose={() => closed.push("closed")}
+      />,
+    );
+    await waitFor(() => expect(autoStartSwitch()).toBeDefined());
+
+    // The card's ExpandableRow is the title; a modal header/cancel would be a
+    // second, conflicting affordance.
+    expect(screen.queryByText("permissionDialog.title")).toBeNull();
+    expect(screen.queryByRole("button", { name: "common.cancel" })).toBeNull();
+    expect(
+      document.querySelector('[aria-label="permissionDialog.ariaLabelClose"]'),
+    ).toBeNull();
+
+    fireEvent.click(autoStartSwitch());
+    fireEvent.click(screen.getByRole("button", { name: "common.confirm" }));
+    await waitFor(() =>
+      expect(api.patchAgentAutostart).toHaveBeenCalledWith("i-1", false),
+    );
+    expect(closed).toEqual([]);
   });
 });

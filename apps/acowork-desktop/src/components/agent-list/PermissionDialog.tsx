@@ -16,6 +16,7 @@ import {
   patchNodeVisibility,
   patchNodeGuests,
   patchAgentOwner,
+  patchAgentAutostart,
   patchNodeOwner,
   patchNodeName,
   deleteNode,
@@ -70,6 +71,17 @@ interface PermissionDialogProps {
    * already forgotten, until the next topology refresh.
    */
   onNodeDeleted?: (nodeId: string) => void;
+  /**
+   * Render the form without the modal chrome, for the Setup panel's
+   * Permissions card.
+   *
+   * Same component on purpose: the card is required to show exactly what the
+   * dialog shows, and two copies of this form drift the moment one of them
+   * gains a field. `inline` only swaps the shell — no backdrop, no header
+   * (the card's `ExpandableRow` is the header), no Cancel (a card cannot be
+   * dismissed; Save is the only commit path either way).
+   */
+  inline?: boolean;
 }
 
 /**
@@ -100,7 +112,14 @@ export function isValidNodeName(name: string): boolean {
  *   therefore gets the picker; an owner sees the same row as read-only
  *   text, which is what it always was.
  */
-export function PermissionDialog({ open, target, onClose, onRenamedNode, onNodeDeleted }: PermissionDialogProps) {
+export function PermissionDialog({
+  open,
+  target,
+  onClose,
+  onRenamedNode,
+  onNodeDeleted,
+  inline = false,
+}: PermissionDialogProps) {
   const { t } = useTranslation();
   const [perms, setPerms] = useState<ResourcePermissions | null>(null);
   const [users, setUsers] = useState<DirectoryUser[]>([]);
@@ -117,6 +136,11 @@ export function PermissionDialog({ open, target, onClose, onRenamedNode, onNodeD
   /** Owner draft. `""` is the ownerless value the wire spells `null`;
    *  the `<Dropdown>` needs a real option value to select. */
   const [owner, setOwner] = useState<string>("");
+  /** Agent "自启动": starts with its node. Draft + the value the form
+   *  opened on, so `dirty` (and the PATCH) only fires on a real change.
+   *  Default ON — a bot with no stored preference comes up with its node. */
+  const [autoStart, setAutoStart] = useState(true);
+  const [autoStartSaved, setAutoStartSaved] = useState(true);
   /** ADR-075 D4: the node's display name (`node_name`). Only nodes have
    *  one — `target.name` is what the sidebar already renders. */
   const [nodeName, setNodeName] = useState<string>("");
@@ -142,6 +166,10 @@ export function PermissionDialog({ open, target, onClose, onRenamedNode, onNodeD
       setVisibility(p.visibility);
       setGuests(new Set(p.guests));
       setOwner(p.owner_user_id ?? "");
+      // Absent on a Gateway that predates the field: the product default is
+      // "on", and showing it off would invite a pointless save.
+      setAutoStart(p.auto_start ?? true);
+      setAutoStartSaved(p.auto_start ?? true);
     } catch (e) {
       setError(String(e));
       setPerms(null);
@@ -254,7 +282,9 @@ export function PermissionDialog({ open, target, onClose, onRenamedNode, onNodeD
   // Escape to close (same affordance as the detail dialog). Suspended while
   // the delete confirmation is up: both dialogs listen on `window`, so one
   // keypress would otherwise close the settings dialog behind it too.
-  useEscapeClose(open && !confirmDelete, onClose);
+  // `inline` keeps its own Escape out of the picture: the card has no modal
+  // to dismiss, and closing it would close the whole Setup panel underneath.
+  useEscapeClose(open && !inline && !confirmDelete, onClose);
 
   if (!open || !target) return null;
 
@@ -285,7 +315,8 @@ export function PermissionDialog({ open, target, onClose, onRenamedNode, onNodeD
       (visibility !== perms.visibility ||
         owner !== (perms.owner_user_id ?? "") ||
         guests.size !== perms.guests.length ||
-        perms.guests.some((g) => !guests.has(g)))) ||
+        perms.guests.some((g) => !guests.has(g)) ||
+        (target.kind === "agent" && autoStart !== autoStartSaved))) ||
     (nameChanged && nameValid);
 
   const handleSave = async () => {
@@ -310,6 +341,11 @@ export function PermissionDialog({ open, target, onClose, onRenamedNode, onNodeD
         const fn = target.kind === "agent" ? patchAgentGuests : patchNodeGuests;
         await fn(target.id, Array.from(guests));
       }
+      // Autostart is a separate endpoint on the same row: a rejected write
+      // here must not have been folded into the attribution batch above.
+      if (target.kind === "agent" && autoStart !== autoStartSaved) {
+        await patchAgentAutostart(target.id, autoStart);
+      }
       // ADR-075 D4: last, and only for a node. A rename is a separate
       // machine mutation against the node itself; doing it after the
       // attribution writes means an owner transfer that gets rejected
@@ -323,8 +359,10 @@ export function PermissionDialog({ open, target, onClose, onRenamedNode, onNodeD
       }
       await load();
       // OK means apply-and-dismiss: one confirm commits every draft in
-      // the form and closes it. Cancel (below) is the discard path.
-      onClose();
+      // the form and closes it. Cancel (below) is the discard path. The
+      // inline card has neither — it stays on screen, and the reload above is
+      // what clears `dirty`.
+      if (!inline) onClose();
     } catch (e) {
       // `HttpApiError.message` is already the localized denial copy;
       // `String(e)` would re-prefix it with "Error:" and dump raw bodies.
@@ -336,6 +374,7 @@ export function PermissionDialog({ open, target, onClose, onRenamedNode, onNodeD
       setVisibility(perms.visibility);
       setGuests(new Set(perms.guests));
       setOwner(perms.owner_user_id ?? "");
+      setAutoStart(autoStartSaved);
       if (target.kind === "node") setNodeName(target.name ?? "");
     } finally {
       setSaving(false);
@@ -498,13 +537,31 @@ export function PermissionDialog({ open, target, onClose, onRenamedNode, onNodeD
         : t("permissionDialog.visibilityOffHint");
 
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center">
-      {/* Backdrop */}
-      <div className="absolute inset-0 bg-modal-overlay" onClick={onClose} />
+    <div
+      className={
+        inline
+          ? // Inline host (Setup-panel card): no overlay, no positioning — the
+            // card already sits in the panel's scroll container. The z-index is
+            // dropped with it so the card cannot paint over the app chrome.
+            "w-full"
+          : "fixed inset-0 z-50 flex items-center justify-center"
+      }
+    >
+      {/* Backdrop — modal host only. */}
+      {!inline && (
+        <div className="absolute inset-0 bg-modal-overlay" onClick={onClose} />
+      )}
 
-      {/* Dialog */}
-      <div className="relative z-10 w-full max-w-md rounded-md border border-border-outer bg-modal-surface shadow-xl">
-        {/* Header */}
+      {/* Dialog / card body */}
+      <div
+        className={
+          inline
+            ? "w-full"
+            : "relative z-10 w-full max-w-md rounded-md border border-border-outer bg-modal-surface shadow-xl"
+        }
+      >
+        {/* Header — the card's own `ExpandableRow` title replaces it. */}
+        {!inline && (
         <div className="flex items-center justify-between border-b border-border-divider px-5 py-3 min-h-[var(--ui-dialog-zone-h)]">
           <h3 className="truncate text-sm font-semibold">
             {/* A node opens here from the sidebar's settings gear, so it is
@@ -528,9 +585,18 @@ export function PermissionDialog({ open, target, onClose, onRenamedNode, onNodeD
             ✕
           </button>
         </div>
+        )}
 
-        {/* Body */}
-        <div className="max-h-[60vh] space-y-4 overflow-y-auto px-5 py-4 text-xs">
+        {/* Body. The scroll bound is the dialog's: inline, the panel's own
+            scroll container already bounds the card and a nested one would
+            trap the wheel. */}
+        <div
+          className={
+            inline
+              ? "space-y-3 text-xs"
+              : "max-h-[60vh] space-y-4 overflow-y-auto px-5 py-4 text-xs"
+          }
+        >
           {loading && !perms && (
             <div className="flex items-center justify-center py-8">
               <div className="h-5 w-5 animate-spin rounded-full border-2 border-border-strong border-t-zinc-600 dark:border-t-zinc-300" />
@@ -683,6 +749,28 @@ export function PermissionDialog({ open, target, onClose, onRenamedNode, onNodeD
                 <span>{visibility === onValue ? onLabel : offLabel}</span>
               </div>
 
+              {/* "自启动" — agents only: a node has no process table to fill.
+                  Written to the same per-instance row as the fields above, and
+                  applied by the Gateway when the hosting node comes up. */}
+              {target.kind === "agent" && (
+                <div className="flex items-center justify-between gap-2">
+                  <div className="min-w-0">
+                    <div className="text-text-secondary">
+                      {t("permissionDialog.autoStart")}
+                    </div>
+                    <div className="text-10 text-text-tertiary">
+                      {t("permissionDialog.autoStartHint")}
+                    </div>
+                  </div>
+                  <Switch
+                    checked={autoStart}
+                    onChange={setAutoStart}
+                    disabled={!editable}
+                    aria-label={t("permissionDialog.autoStart")}
+                  />
+                </div>
+              )}
+
               {/* Guests */}
               <div>
                 <div className="mb-1 text-text-secondary">{t("permissionDialog.guests")}</div>
@@ -756,7 +844,15 @@ export function PermissionDialog({ open, target, onClose, onRenamedNode, onNodeD
         {/* Footer. `justify-between` because the irreversible action is
             deliberately on the opposite side of the form's own buttons:
             sitting next to Cancel/Confirm is where mis-clicks happen. */}
-        <div className="flex items-center justify-between gap-2 border-t border-border-divider px-5 min-h-[var(--ui-dialog-zone-h)]">
+        <div
+          className={
+            inline
+              ? // A card has no Cancel and no close: Save is the only commit
+                // path, and it already disables itself when nothing changed.
+                "flex items-center justify-end gap-2 pt-3"
+              : "flex items-center justify-between gap-2 border-t border-border-divider px-5 min-h-[var(--ui-dialog-zone-h)]"
+          }
+        >
           {canDeleteNode ? (
             <button
               type="button"
@@ -774,12 +870,14 @@ export function PermissionDialog({ open, target, onClose, onRenamedNode, onNodeD
             <span />
           )}
           <div className="flex items-center gap-2">
-            <button
-              onClick={onClose}
-              className="rounded-md px-3 py-1.5 text-xs font-medium text-text-secondary hover:bg-[var(--color-accent)]/10 dark:hover:bg-[var(--color-accent)]/15"
-            >
-              {t("common.cancel")}
-            </button>
+            {!inline && (
+              <button
+                onClick={onClose}
+                className="rounded-md px-3 py-1.5 text-xs font-medium text-text-secondary hover:bg-[var(--color-accent)]/10 dark:hover:bg-[var(--color-accent)]/15"
+              >
+                {t("common.cancel")}
+              </button>
+            )}
             {editable && (
               <button
                 onClick={() => void handleSave()}

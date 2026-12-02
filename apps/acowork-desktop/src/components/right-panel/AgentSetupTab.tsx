@@ -36,6 +36,7 @@ import {
   type AgentSetupCardId,
 } from "./agentSetupCards";
 import { PromptsSkillsCard } from "../debug/PromptsSkillsCard";
+import { PermissionDialog } from "../agent-list/PermissionDialog";
 import { ToolsCards } from "./ToolsCards";
 import { OverlayScrollbar } from "../common/OverlayScrollbar";
 
@@ -1215,12 +1216,40 @@ export function AgentSetupTab() {
       </ListBox>
 
       {/* Divider — full panel-width hairline separating the
-          Agent Info card (above) from the Session Parameters
-          card (below). Matches the workspace/memory panel
-          divider style. */}
+          Agent Info card (above) from the Permissions card (below). */}
       <div className="-mx-3 my-2 border-t border-border-divider" />
 
-      {/* ── Card 2: Session Parameters ─────────────────────────
+      {/* ── Card 2: Permissions ────────────────────────────────
+          The right-click "Permissions" dialog, hosted inline: same
+          component (`inline` only swaps the modal chrome for this card's
+          ExpandableRow), so the two surfaces cannot drift. Owner / guests /
+          visibility / 自启动 all come from the one Gateway row. */}
+      <ListBox dividers={false}>
+        <ExpandableRow
+          open={openCards.permissions}
+          onToggle={() => toggleCard("permissions")}
+          title={t("agentSetup.sectionPermissions")}
+          ariaLabel={t("agentSetup.sectionPermissions")}
+          bodyClassName="rounded-b-md border-t border-border-divider bg-panel-inset px-3 py-3"
+        >
+          {/* `open` + a no-op `onClose`: the card cannot be dismissed, and the
+              form only calls it from the (absent) Cancel / post-save path. */}
+          <PermissionDialog
+            inline
+            open
+            target={{
+              kind: "agent",
+              id: selectedAgentId,
+              name: selectedAgent.name,
+            }}
+            onClose={() => {}}
+          />
+        </ExpandableRow>
+      </ListBox>
+
+      <div className="-mx-3 my-2 border-t border-border-divider" />
+
+      {/* ── Card 3: Session Parameters ─────────────────────────
           Iteration / session-count / approval /
           shell-approval / compression-ratio knobs. Same
           level-1 collapsible grammar as Card 1. */}

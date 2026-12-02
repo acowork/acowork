@@ -1073,6 +1073,12 @@ export interface ResourcePermissions {
   can_set_visibility?: boolean;
   /** No owner on record — the row is admin-only (ADR-087 D7). */
   ownerless?: boolean;
+  /**
+   * "自启动" — starts with its node. Present on agents only (nodes have no
+   * process table of their own); absent on a Gateway that predates it, in
+   * which case the caller's default (`true`) is what the product means.
+   */
+  auto_start?: boolean;
 }
 
 async function requestPermissions(
@@ -1091,7 +1097,7 @@ async function requestPermissions(
 async function patchPermissions(
   kind: "agents" | "nodes",
   id: string,
-  segment: "visibility" | "guests" | "owner",
+  segment: "visibility" | "guests" | "owner" | "autostart",
   body: unknown,
 ): Promise<void> {
   const resp = await fetch(
@@ -1132,6 +1138,16 @@ export const patchNodeVisibility = (id: string, visibility: string) =>
   patchPermissions("nodes", id, "visibility", { visibility });
 export const patchNodeGuests = (id: string, guests: string[]) =>
   patchPermissions("nodes", id, "guests", { guests });
+
+/**
+ * `PATCH /api/agents/{id}/autostart` — `{ enabled }`.
+ *
+ * Agents only: the value decides whether the Gateway starts this instance
+ * every time its hosting node comes up (`lifecycle::agent_autostart`), so a
+ * node id in the path would have nothing to act on.
+ */
+export const patchAgentAutostart = (id: string, enabled: boolean) =>
+  patchPermissions("agents", id, "autostart", { enabled });
 
 /**
  * Forget a node on this Gateway and revoke its credential
