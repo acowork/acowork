@@ -119,10 +119,15 @@ describe("DocEditor — opening a document does not dirty it", () => {
     });
     // Wait for the lazily imported rich editor to actually mount and
     // round-trip the body — a spinner proves nothing.
-    await waitFor(() => {
-      const el = document.querySelector(".doc-rich-content");
-      expect(el?.textContent).toContain("设计纪要");
-    });
+    // 懒加载 chunk（Tiptap + micromark）在冷缓存下常常要 1s 以上，默认 1s 超时
+    // 会让这条用例随机变红 —— 是加载慢，不是行为错了。
+    await waitFor(
+      () => {
+        const el = document.querySelector(".doc-rich-content");
+        expect(el?.textContent).toContain("设计纪要");
+      },
+      { timeout: 5000 },
+    );
     await act(async () => {
       await new Promise((r) => setTimeout(r, 50));
     });

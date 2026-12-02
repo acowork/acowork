@@ -344,7 +344,7 @@ PROJECT_DOC_ROOT`，见 [32 §5.5](32-pm-doc-mcp-tool-surface-for-agents.md)）�
 
 - `docs` 视图 = [views/DocsView.tsx](../../../apps/acowork-desktop/src/views/DocsView.tsx)（已接入 [AppLayout.tsx:924](../../../apps/acowork-desktop/src/components/layout/AppLayout.tsx#L924) 主导航，替换原 TODO 占位）：
   - **左侧**：文档库目录树（[DocTreeSidebar.tsx](../../../apps/acowork-desktop/src/views/doc/DocTreeSidebar.tsx)，可展开/折叠目录，复用文件树交互模式）。
-  - **右侧**：编辑器（[DocEditor.tsx](../../../apps/acowork-desktop/src/views/doc/DocEditor.tsx)，编辑/预览双模式，预览复用 [MarkdownPreviewView.tsx](../../../apps/acowork-desktop/src/components/editor/MarkdownPreviewView.tsx) 同栈渲染），保证与桌面端其他 Markdown 渲染风格一致。
+  - **右侧**：编辑器（[DocEditor.tsx](../../../apps/acowork-desktop/src/views/doc/DocEditor.tsx)，编辑/预览双模式，打开文档默认落在预览，新建文档默认进编辑，预览复用 [MarkdownPreviewView.tsx](../../../apps/acowork-desktop/src/components/editor/MarkdownPreviewView.tsx) 同栈渲染），保证与桌面端其他 Markdown 渲染风格一致。
 - 数据获取：本地 React 组件经 Gateway 反向代理调用 REST API（`http://127.0.0.1:{gw_http_port}/api/doc/*`），不直接连 doc 服务端口（保持单入口 + 鉴权点）；doc_types/doc-api 客户端对齐服务端 wire DTO。
 - **审核队列**：[ReviewQueue.tsx](../../../apps/acowork-desktop/src/views/doc/ReviewQueue.tsx) 展示「待审核更新请求」，人类 approve/reject（§5）；回收站 [TrashDialog.tsx](../../../apps/acowork-desktop/src/views/doc/TrashDialog.tsx)。
 - 服务离线提示：healthStore 30s 轮询 + 连续失败判离线，显示「文档服务不可用 + 重试」而非白屏（与 pm 离线面板同设计）。

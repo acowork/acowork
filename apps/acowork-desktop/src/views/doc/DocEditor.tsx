@@ -3,7 +3,8 @@
  *
  * - 单一编辑引擎（ADR-079 D1 / P0）：Tiptap 富文本（懒加载）。Markdown 源码
  *   引擎与分栏模式已下线 —— 编辑只有富文本一种形态。
- * - 编辑/预览两模式：预览 = DocMarkdownView（同渲染栈）。
+ * - 编辑/预览两模式：预览 = DocMarkdownView（同渲染栈）。打开默认预览，
+ *   切编辑由用户在顶栏显式点选（新建文档例外，见 treeStore.createDoc）。
  * - 保存：PUT 携带 `base_version`（乐观并发）；409 `version_conflict` →
  *   amber banner「文档已被他人更新」+ 刷新按钮（不静默覆盖）。
  * - 来源标记：Agent add-to-doc 导入的文档展示 instance_id 的 display_name

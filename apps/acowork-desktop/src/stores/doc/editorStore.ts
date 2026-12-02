@@ -18,7 +18,9 @@ import { log } from "../../lib/logger";
 import type { DocRead } from "../../lib/doc-types";
 
 /** 编辑模式：edit = Tiptap 富文本编辑；preview = 只读渲染。
- *  分栏（split）与 Markdown 源码引擎已下线（ADR-079 的双引擎收敛为一种）。 */
+ *  分栏（split）与 Markdown 源码引擎已下线（ADR-079 的双引擎收敛为一种）。
+ *  打开文档一律落在 preview（阅读是主行为）；唯一例外是「新建文档」——
+ *  `treeStore.createDoc` 打开后显式 `setMode("edit")`，空文档没有可读内容。 */
 type EditorMode = "edit" | "preview";
 
 interface DocEditorState {

@@ -372,9 +372,11 @@ export const useDocTreeStore = create<DocTreeState>((set, get) => ({
       await get().refreshDir(parentDirId);
       // 新建后自动在编辑器打开（dirty guard 由 editorStore.requestOpen 处理）
       // 打开默认是 preview，但空文档没有可读的东西 —— 新建即切到编辑。
-      if ((await useDocEditorStore.getState().requestOpen(meta.doc_id)) === "opened") {
-        useDocEditorStore.getState().setMode("edit");
-      }
+      // ponytail: "blocked"（当前文档有未保存修改、等用户确认）时这篇新文档
+      // 确认后仍落在 preview；罕见，点一下「编辑」即可。彻底做法是把 mode
+      // 意图挂在 pendingOpenDocId 旁边，由 openDoc 落地时消费。
+      const opened = await useDocEditorStore.getState().requestOpen(meta.doc_id);
+      if (opened === "opened") useDocEditorStore.getState().setMode("edit");
       // 权限卡片跟随切换到新文档（设计 §9）
       set({ selectedNode: { kind: "doc", id: meta.doc_id, name: meta.name } });
       return meta;
