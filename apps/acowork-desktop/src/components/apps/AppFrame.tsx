@@ -397,7 +397,7 @@ export function AppFrame({
                                 <button
                                     type="button"
                                     onClick={() => setAttempt((n) => n + 1)}
-                                    className="rounded border border-border-divider px-2 py-1 text-text-secondary"
+                                    className="rounded-md btn-solid px-2 py-1"
                                 >
                                     Try again
                                 </button>

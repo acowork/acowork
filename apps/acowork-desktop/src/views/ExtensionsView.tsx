@@ -553,7 +553,7 @@ export function ExtensionsView() {
                         type="button"
                         disabled={busy}
                         onClick={() => fileRef.current?.click()}
-                        className="inline-flex shrink-0 items-center gap-1 rounded-md border border-border-divider px-2 py-1 text-[11px] text-text-secondary disabled:opacity-50"
+                        className="inline-flex shrink-0 items-center gap-1 rounded-md btn-solid px-2 py-1 text-[11px] disabled:opacity-50"
                         title={t("extensions.installLocal")}
                     >
                         {jobsByCard.has(LOCAL_INSTALL) && (
@@ -729,7 +729,7 @@ export function ExtensionsView() {
                                 <button
                                     type="button"
                                     onClick={backToHome}
-                                    className="inline-flex shrink-0 items-center gap-1 self-start rounded-md border border-border-divider px-2.5 py-1 text-xs text-text-secondary transition-colors duration-150 hover:bg-page-bg/80"
+                                    className="inline-flex shrink-0 items-center gap-1 self-start rounded-md btn-solid px-2.5 py-1 text-xs"
                                 >
                                     <ArrowLeft className="h-3.5 w-3.5" aria-hidden="true" />
                                     {t("extensions.back")}
@@ -800,7 +800,7 @@ export function ExtensionsView() {
                                         href={selected.gallery.repository}
                                         target="_blank"
                                         rel="noreferrer"
-                                        className="inline-flex items-center gap-1 rounded-md border border-border-divider px-3 py-1.5 text-xs text-text-secondary"
+                                        className="inline-flex items-center gap-1 rounded-md btn-solid px-3 py-1.5 text-xs"
                                     >
                                         {t("extensions.openRepo")}
                                         <ExternalLink className="h-3 w-3" aria-hidden />
@@ -813,7 +813,7 @@ export function ExtensionsView() {
                                             type="button"
                                             disabled={busy}
                                             onClick={() => void toggle(selected.installed!)}
-                                            className="rounded-md border border-border-divider px-3 py-1.5 text-xs text-text-secondary disabled:opacity-50"
+                                            className="rounded-md btn-solid px-3 py-1.5 text-xs disabled:opacity-50"
                                         >
                                             {selected.installed.enabled
                                                 ? t("extensions.disable")
@@ -849,7 +849,7 @@ export function ExtensionsView() {
                                                         ),
                                                     )
                                                 }
-                                                className="rounded-md border border-border-divider px-3 py-1.5 text-xs text-text-secondary"
+                                                className="rounded-md btn-solid px-3 py-1.5 text-xs"
                                             >
                                                 {dockedAppIds.includes(selected.installed.id)
                                                     ? t("extensions.undock")
@@ -861,7 +861,7 @@ export function ExtensionsView() {
                                                 type="button"
                                                 disabled={busy}
                                                 onClick={() => setConfirmUninstall(true)}
-                                                className="rounded-md border border-border-divider px-3 py-1.5 text-xs text-text-tertiary disabled:opacity-50"
+                                                className="rounded-md btn-solid px-3 py-1.5 text-xs disabled:opacity-50"
                                             >
                                                 {t("extensions.uninstall")}
                                             </button>
@@ -906,7 +906,7 @@ export function ExtensionsView() {
                                         <button
                                             type="button"
                                             onClick={() => setConfirmUninstall(false)}
-                                            className="rounded-md border border-border-divider px-2.5 py-1"
+                                            className="rounded-md btn-solid px-2.5 py-1"
                                         >
                                             {t("extensions.cancel")}
                                         </button>
@@ -914,7 +914,7 @@ export function ExtensionsView() {
                                             type="button"
                                             disabled={busy}
                                             onClick={() => void onUninstall()}
-                                            className="rounded-md border border-danger-border px-2.5 py-1 text-danger-text disabled:opacity-50"
+                                            className="rounded-md btn-accent px-2.5 py-1 text-white disabled:opacity-50"
                                         >
                                             {t("extensions.uninstall")}
                                         </button>
@@ -978,7 +978,7 @@ export function ExtensionsView() {
                                                         type="button"
                                                         disabled={busy}
                                                         onClick={() => void onRollback(v.version)}
-                                                        className="rounded border border-border-divider px-2 py-0.5 text-[11px] disabled:opacity-50"
+                                                        className="rounded-md btn-solid px-2 py-0.5 text-[11px] disabled:opacity-50"
                                                     >
                                                         {t("extensions.rollback")}
                                                     </button>

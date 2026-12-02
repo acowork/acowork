@@ -122,6 +122,69 @@ describe("button surface variants", () => {
     ).toEqual([]);
   });
 
+  /**
+   * Every `<button …>` opening tag in a source file.
+   *
+   * A naive `/<button[^>]*>/` stops at the first `>`, which is usually inside
+   * `onClick={() => …}` — the className comes after it, so the scan would see
+   * nothing and every outline would slip through (verified: the pin passed on
+   * a reverted ghost button before this brace walk existed).
+   */
+  function buttonTags(src: string): string[] {
+    const out: string[] = [];
+    for (const m of src.matchAll(/<button\b/g)) {
+      let i = m.index! + m[0].length;
+      let depth = 0;
+      let quote: string | null = null;
+      for (; i < src.length; i++) {
+        const ch = src[i];
+        if (quote) {
+          if (ch === quote && src[i - 1] !== "\\") quote = null;
+          continue;
+        }
+        if (ch === '"' || ch === "'" || ch === "`") quote = ch;
+        else if (ch === "{" || ch === "(" || ch === "[") depth++;
+        else if (ch === "}" || ch === ")" || ch === "]") depth--;
+        else if (ch === ">" && depth === 0) {
+          i++;
+          break;
+        }
+      }
+      out.push(src.slice(m.index, i));
+    }
+    return out;
+  }
+
+  it("the apps surface paints solid buttons, never a hairline outline", () => {
+    // The Apps workbench drifted the other way from ProfileTab: `Local .app`,
+    // the detail page's Disable / Add to sidebar / Uninstall / Rollback and
+    // the Back control were all `border border-border-divider` ghosts beside
+    // an accent `Open app`, on a page whose every other surface paints a
+    // solid fill. Row buttons are deliberately out of scope — a catalog row
+    // IS a bordered card, its border is the card's edge, not a button
+    // surface — which is why only the space-separated `border
+    // border-border-divider` pair counts as an outline here (rows and card
+    // frames use the single-token `border-border-divider`).
+    const files = [
+      "src/views/ExtensionsView.tsx",
+      ...readdirSync(resolve(ROOT, "src/components/apps"))
+        .filter((f) => f.endsWith(".tsx") && !f.endsWith(".test.tsx"))
+        .map((f) => `src/components/apps/${f}`),
+    ];
+    const offenders: string[] = [];
+    for (const rel of files) {
+      const code = readFileSync(resolve(ROOT, rel), "utf8")
+        .replace(/\/\*[\s\S]*?\*\//g, "")
+        .replace(/\/\/[^\n]*/g, "");
+      for (const tag of buttonTags(code)) {
+        if (/border (border-border-divider|danger-border)/.test(tag) && !/btn-/.test(tag)) {
+          offenders.push(`${rel}: ${tag.replace(/\s+/g, " ").slice(0, 90)}`);
+        }
+      }
+    }
+    expect(offenders, "outlined ghost button(s): use btn-solid / btn-accent").toEqual([]);
+  });
+
   it("ProfileTab's account actions use the neutral tone, not a ghost one", () => {
     // The original bug, pinned at its source: the two buttons next to the
     // avatar were the app's only `btn-outline` users — bordered ghosts in a
