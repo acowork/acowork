@@ -1965,6 +1965,11 @@ input[type="radio"]:checked {
      `sidebarRowCn`, dropdown items (see LIST_ROW_CLASS in
      `lib/ui-styles.ts`) — plus the structural option / menuitem /
      treeitem roles as a safety net.
+   - FLAT SURFACES: panels whose design is a stack of hairline dividers
+     (the workspace explorer's selector / git / search header strips)
+     read as one instrument when they keep the straight rules; the
+     `.flat-surface` marker exempts such a subtree wholesale, marker and
+     all.
    - non-interactive surfaces (panels, dialogs, containers) are not
      matched at all. */
 :root.radius-pill
@@ -1980,6 +1985,8 @@ input[type="radio"]:checked {
     [role="menuitemradio"],
     [role="treeitem"],
     .list-row,
+    .flat-surface,
+    .flat-surface *,
     .monaco-editor *
   ) {
   border-radius: var(--radius-pill);

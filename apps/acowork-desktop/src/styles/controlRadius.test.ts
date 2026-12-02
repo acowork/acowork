@@ -88,6 +88,7 @@ describe("control radius pill mode", () => {
     for (const ex of [
       "textarea",
       ".list-row",
+      ".flat-surface",
       '[role="option"]',
       '[role="menuitem"]',
       '[role="menuitemradio"]',
