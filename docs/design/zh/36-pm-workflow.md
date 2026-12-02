@@ -279,6 +279,13 @@ sequenceDiagram
 
 `period` 推算用工作流时区 = UTC（与现有 `start_at` 一致）；Desktop 展示本地时间。
 
+「每个工作流至多一个 `running` Run」**是库层不变量，不是应用层检查**：schema v3 的
+部分唯一索引 `idx_wf_runs_single_running`（`workflow_runs(workflow_id) WHERE status = 'running'`）
+让重复的开跑在插入时被数据库拒绝，`insert_workflow_run` 把该冲突映射成同一个 `Conflict`。
+原因：`spawn_workflow_run` 的「查是否有 running」与「插入」不在同一事务里，两个并发调用
+（UI 双击、UI 与 MCP 同时开跑）都能读到「没有 running」——实测 40 次并发双开有 38 次成功。
+扫描器的 `skipped` 分支保留，那是**业务语义**（本轮跳过并记录原因），与互斥是两件事。
+
 ### 4.2 边推进器
 
 每 tick（可与周期扫描同频）：对本进程内 `running` 的 Run，找 `start_at IS NULL` 且 `dependency_satisfied` 全部为真的任务，写成 `start_at=now`。这是「上游提交/验收之后下游才进入派发候选」的唯一写点。
