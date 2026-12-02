@@ -371,6 +371,30 @@ export function mergeGalleryCards(
     return cards;
 }
 
+/**
+ * The Apps home's "Installed" shelf: every card that has a local install.
+ *
+ * A projection of the same merged card list the left column and the
+ * recommended shelf read, not a second source of truth — an app that is
+ * installed and recommended is genuinely on both shelves.
+ *
+ * Order: built-ins first, then display name. Built-ins ship with the runtime,
+ * so a fresh machine has exactly those; burying them under a sideloaded app
+ * alphabetically would hide the two surfaces the user already lives in. The
+ * rest sort by name instead of catalog order, because the catalog's order is
+ * the publisher's and would reshuffle the user's own shelf between polls.
+ */
+export function installedCards(cards: GalleryCard[]): GalleryCard[] {
+    return cards
+        .filter((c) => !!c.installed)
+        .sort((a, b) => {
+            const aBuiltin = a.installed!.builtin ? 0 : 1;
+            const bBuiltin = b.installed!.builtin ? 0 : 1;
+            if (aBuiltin !== bBuiltin) return aBuiltin - bBuiltin;
+            return a.name.localeCompare(b.name);
+        });
+}
+
 export function filterGalleryCards(cards: GalleryCard[], query: string): GalleryCard[] {
     const q = query.trim().toLowerCase();
     if (!q) return cards;

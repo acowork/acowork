@@ -2480,7 +2480,10 @@
     "recommendedSubtitle": "文件預覽與編輯，最常用的四個應用。",
     "recommendedInstallAll": "一鍵安裝（{{count}} 個）",
     "recommendedAllInstalled": "推薦應用已全部安裝。",
-    "recommendedNoPackage": "安裝包不可用"
+    "recommendedNoPackage": "安裝包不可用",
+    "installedTitle": "已安裝",
+    "installedSubtitle": "本機已安裝的應用程式：可直接開啟，或選取以查看詳情。",
+    "installedEmpty": "還沒有已安裝的應用程式。"
   },
   "deliverables": {
     "title": "本輪產出（{{count}}）",

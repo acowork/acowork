@@ -2489,7 +2489,10 @@
     "recommendedSubtitle": "文書のプレビューと編集に最もよく使う4つのアプリ。",
     "recommendedInstallAll": "まとめてインストール（{{count}}）",
     "recommendedAllInstalled": "おすすめのアプリはすべてインストール済みです。",
-    "recommendedNoPackage": "パッケージがありません"
+    "recommendedNoPackage": "パッケージがありません",
+    "installedTitle": "インストール済み",
+    "installedSubtitle": "このマシンに入っているアプリ。すぐ開けます。選ぶと詳細を表示します。",
+    "installedEmpty": "インストール済みのアプリはまだありません。"
   },
   "deliverables": {
     "title": "このターンの成果物（{{count}}）",

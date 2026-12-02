@@ -2490,7 +2490,10 @@
     "recommendedSubtitle": "문서 미리보기와 편집에 가장 많이 쓰는 앱 4개.",
     "recommendedInstallAll": "한 번에 설치 ({{count}})",
     "recommendedAllInstalled": "추천 앱이 모두 설치되어 있습니다.",
-    "recommendedNoPackage": "설치 패키지 없음"
+    "recommendedNoPackage": "설치 패키지 없음",
+    "installedTitle": "설치됨",
+    "installedSubtitle": "이 기기에 설치된 앱입니다. 바로 열거나 선택해 세부 정보를 봅니다.",
+    "installedEmpty": "아직 설치된 앱이 없습니다."
   },
   "deliverables": {
     "title": "이번 턴 산출물 ({{count}})",

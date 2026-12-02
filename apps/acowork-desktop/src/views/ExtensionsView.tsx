@@ -3,14 +3,18 @@
  *
  * Left: card list (gallery catalog merged with local installs).
  * Right: README + install / open / lifecycle actions (VS Code–style).
+ * Nothing selected: the two Apps-home capsule shelves (components/apps/
+ * AppsHome) — 推荐 above, 已安装 below.
  * Agents stay in Agent Library (PRD F7) — never mixed into this view.
  */
 import { useEffect, useMemo, useRef, useState } from "react";
 import ReactMarkdown from "react-markdown";
 import remarkGfm from "remark-gfm";
 import { ExternalLink, Loader2, Search } from "lucide-react";
+import { AppsHome } from "../components/apps/AppsHome";
+import { badgeClass, installBadgeLabel, statusDot, statusLabelKey } from "../components/apps/appBadge";
+import { InstallProgress } from "../components/apps/InstallProgress";
 import { CAPSULE_PANE_CN } from "../components/common/capsule";
-import { OverlayScrollbar } from "../components/common/OverlayScrollbar";
 import { RemoteArtwork } from "../components/common/RemoteArtwork";
 import { SplitHandle } from "../components/common/SplitHandle";
 import { StyledInput } from "../components/common/StyledInput";
@@ -22,13 +26,13 @@ import {
     declaredPlatforms,
     galleryPackages,
     pickPackage,
+    installedCards,
     mergeGalleryCards,
     readCachedGalleryIndex,
     recommendedCards,
     RECOMMENDED_APP_IDS,
     type GalleryAttributionKind,
     type GalleryCard,
-    type InstallBadge,
 } from "../lib/appGallery";
 import { sameCatalog } from "../lib/catalogCache";
 import {
@@ -40,7 +44,6 @@ import {
     installErrorText,
     installErrorMessage,
     installJobActive,
-    installJobPct,
     listAppVersions,
     listApps,
     listInstallJobs,
@@ -100,82 +103,10 @@ function upsertJob(jobs: InstallJobDto[], job: InstallJobDto): InstallJobDto[] {
     return [job, ...jobs.filter((j) => j.job_id !== job.job_id)];
 }
 
-/**
- * One row's progress: a real byte bar while the package downloads, an
- * indeterminate one for the steps behind it (unpack / verify / spawn take
- * however long the package and the disk need, and no honest percentage
- * exists for them).
- */
-function InstallProgress({ job }: { job: InstallJobDto }) {
-    const { t } = useTranslation();
-    const pct = installJobPct(job);
-    const label =
-        job.phase === "download"
-            ? t("extensions.downloading")
-            : job.phase === "verify"
-              ? t("extensions.verifying")
-              : t("extensions.installing");
-    return (
-        <div role="status" aria-live="polite" className="w-full">
-            <div className="flex items-center justify-between gap-2 text-[11px] text-text-tertiary">
-                <span className="inline-flex items-center gap-1">
-                    <Loader2 className="h-3 w-3 animate-spin" aria-hidden="true" />
-                    {label}
-                </span>
-                {pct !== null && <span className="tabular-nums">{pct}%</span>}
-            </div>
-            {/* Unknown size (no Content-Length yet) is 0 %, not "full": an
-                empty track pulsing is honest, a full bar reads as finished. */}
-            <div
-                className={cn(
-                    "mt-1 h-1 w-full overflow-hidden rounded-full bg-nav-surface",
-                    pct === null && "animate-pulse",
-                )}
-            >
-                <div
-                    className="h-full rounded-full bg-accent-strong transition-[width] duration-500 ease-out"
-                    style={{ width: `${pct ?? 0}%` }}
-                />
-            </div>
-        </div>
-    );
-}
-
-function badgeClass(badge: InstallBadge): string {
-    switch (badge) {
-        case "installed":
-        case "builtin":
-            return "bg-ok-solid/15 text-ok-text";
-        case "update":
-            return "bg-warning-solid/15 text-warning-text";
-        case "available":
-            return "bg-accent-strong/15 text-accent-text";
-        case "unsupported":
-            return "bg-warning-solid/15 text-warning-text";
-        default:
-            return "bg-nav-surface text-text-tertiary border border-border-divider";
-    }
-}
-
 function attributionKey(kind: GalleryAttributionKind): string {
     if (kind === "homepage") return "extensions.homepage";
     if (kind === "upstream") return "extensions.upstream";
     return "extensions.repository";
-}
-
-function statusDot(app: AppDto | null): string {
-    if (!app) return "bg-text-tertiary";
-    if (app.status === "ready") return "bg-ok-solid";
-    if (app.status === "disabled") return "bg-text-tertiary";
-    return "bg-warning-solid";
-}
-
-/** `app_status` in the Gateway is exactly these three plus "not installed". */
-function statusLabelKey(app: AppDto | null): string {
-    if (!app) return "extensions.statusNotInstalled";
-    if (app.status === "ready") return "extensions.statusReady";
-    if (app.status === "disabled") return "extensions.statusDisabled";
-    return "extensions.statusStarting";
 }
 
 export function ExtensionsView() {
@@ -372,6 +303,13 @@ export function ExtensionsView() {
     // from `cards`, so icon / version / install state come from the same merge
     // the list uses — no second lookup, and no second truth.
     const recommended = useMemo(() => recommendedCards(cards), [cards]);
+    /**
+     * The home's "installed" shelf. Same merged cards, projected — an app that
+     * is installed and recommended is genuinely on both shelves, and the
+     * order (built-ins, then name) is the selector's business, not the
+     * view's.
+     */
+    const installed = useMemo(() => installedCards(cards), [cards]);
     /** Recommended but not installed AND actually downloadable. */
     const installable = recommended.filter(
         (c) => !c.installed && c.badge !== "unsupported" && !!c.package,
@@ -575,23 +513,6 @@ export function ExtensionsView() {
         requestOpenHostedApp(app.id);
     };
 
-    const badgeLabel = (badge: InstallBadge) => {
-        switch (badge) {
-            case "installed":
-                return t("extensions.badgeInstalled");
-            case "update":
-                return t("extensions.badgeUpdate");
-            case "available":
-                return t("extensions.badgeAvailable");
-            case "unsupported":
-                return t("extensions.badgeUnsupported");
-            case "builtin":
-                return t("extensions.badgeBuiltin");
-            default:
-                return t("extensions.badgeCatalogOnly");
-        }
-    };
-
     return (
         <div className="flex h-full min-h-0 w-full flex-1">
             <aside
@@ -736,7 +657,7 @@ export function ExtensionsView() {
                                                 badgeClass(card.badge),
                                             )}
                                         >
-                                            {badgeLabel(card.badge)}
+                                            {installBadgeLabel(card.badge, t)}
                                         </span>
                                     )}
                                 </div>
@@ -1045,149 +966,29 @@ export function ExtensionsView() {
                         </div>
                     </div>
                 ) : (
-                    /* Home state. It used to be a one-line "select an app"
-                       placeholder, which read as a blank panel on entry —
-                       what a first-time user needs here is the four document
-                       apps and one button that installs whichever are
-                       missing, not an instruction to pick something. */
-                    <div className="flex h-full min-h-0 flex-col">
-                        <div className="shrink-0 border-b border-border-divider px-5 py-4">
-                            <div className="text-base font-medium text-text-primary">
-                                {t("extensions.recommendedTitle")}
-                            </div>
-                            <div className="mt-0.5 text-xs text-text-tertiary">
-                                {t("extensions.recommendedSubtitle")}
-                            </div>
-                        </div>
-
-                        <OverlayScrollbar fill="flex" className="px-5 py-4">
-                            <div className="grid grid-cols-1 gap-2 xl:grid-cols-2">
-                                {recommended.map((card) => {
-                                    const job = jobsByCard.get(card.id);
-                                    const installed = card.installed;
-                                    const downloadable = !!card.package;
-                                    return (
-                                        <div
-                                            key={card.id}
-                                            className="rounded-lg border border-border-divider bg-page-bg/40 p-3"
-                                        >
-                                            <div className="flex gap-3">
-                                                <div className="flex h-10 w-10 shrink-0 items-center justify-center overflow-hidden rounded-md border border-border-divider bg-nav-surface">
-                                                    {card.icon ? (
-                                                        <RemoteArtwork
-                                                            src={card.icon}
-                                                            className="h-full w-full object-cover"
-                                                            fallback={null}
-                                                        />
-                                                    ) : (
-                                                        <span className="text-sm font-medium text-text-tertiary">
-                                                            {card.name.slice(0, 1).toUpperCase()}
-                                                        </span>
-                                                    )}
-                                                </div>
-                                                <div className="min-w-0 flex-1">
-                                                    <div className="flex items-center gap-2">
-                                                        <span className="truncate text-[12px] font-medium text-text-primary">
-                                                            {card.name}
-                                                        </span>
-                                                        <span
-                                                            role="img"
-                                                            title={t(statusLabelKey(installed))}
-                                                            aria-label={t(statusLabelKey(installed))}
-                                                            className={cn(
-                                                                "h-1.5 w-1.5 shrink-0 rounded-full",
-                                                                statusDot(installed),
-                                                            )}
-                                                        />
-                                                    </div>
-                                                    <div className="mt-0.5 line-clamp-2 text-[11px] text-text-tertiary">
-                                                        {card.summary}
-                                                    </div>
-                                                </div>
-                                            </div>
-
-                                            <div className="mt-2">
-                                                {job ? (
-                                                    <InstallProgress job={job} />
-                                                ) : installed ? (
-                                                    <div className="flex items-center gap-2">
-                                                        <span
-                                                            className={cn(
-                                                                "rounded px-1.5 py-0.5 text-[10px]",
-                                                                badgeClass(card.badge),
-                                                            )}
-                                                        >
-                                                            {badgeLabel(card.badge)}
-                                                        </span>
-                                                        <button
-                                                            type="button"
-                                                            disabled={
-                                                                !installed.enabled ||
-                                                                installed.status !== "ready"
-                                                            }
-                                                            onClick={() => openInstalled(installed)}
-                                                            className="rounded-md btn-accent px-2.5 py-1 text-[11px] text-white disabled:opacity-50"
-                                                        >
-                                                            {t("extensions.open")}
-                                                        </button>
-                                                    </div>
-                                                ) : (
-                                                    <span
-                                                        className={cn(
-                                                            "rounded px-1.5 py-0.5 text-[10px]",
-                                                            badgeClass(
-                                                                downloadable
-                                                                    ? "available"
-                                                                    : "catalog_only",
-                                                            ),
-                                                        )}
-                                                    >
-                                                        {downloadable
-                                                            ? t("extensions.statusNotInstalled")
-                                                            : t("extensions.recommendedNoPackage")}
-                                                    </span>
-                                                )}
-                                            </div>
-                                        </div>
-                                    );
-                                })}
-                            </div>
-                        </OverlayScrollbar>
-
-                        <div className="shrink-0 px-5 pb-5">
-                            {installable.length > 0 ? (
-                                <button
-                                    type="button"
-                                    disabled={busy || batchActive}
-                                    onClick={() => void onInstallRecommended()}
-                                    className="rounded-md btn-accent px-3 py-1.5 text-xs text-white disabled:opacity-50"
-                                >
-                                    {batchActive
-                                        ? t("extensions.installing")
-                                        : t("extensions.recommendedInstallAll", {
-                                              count: installable.length,
-                                          })}
-                                </button>
-                            ) : allRecommendedInstalled ? (
-                                <div className="text-xs text-text-tertiary">
-                                    {t("extensions.recommendedAllInstalled")}
-                                </div>
-                            ) : recommended.length < RECOMMENDED_APP_IDS.length ? (
-                                /* Part of the catalog is missing (offline, or an
-                                   id was retired): say so instead of leaving the
-                                   panel with no action and no reason. */
-                                <div className="text-xs text-text-tertiary">
-                                    {t("extensions.galleryUnavailable")}
-                                </div>
-                            ) : null}
-                            {/* The detail pane's error line only renders once a
-                                card is selected; a batch started from here has
-                                no selection, so it needs its own. */}
-                            {actionError && (
-                                <div className="mt-2 text-xs text-danger-text">{actionError}</div>
-                            )}
-                        </div>
-                    </div>
+                    /* Home state — the two capsule shelves (推荐 / 已安装).
+                       The composition lives in components/apps/AppsHome; this
+                       view keeps owning the data, the selection and the
+                       install jobs. */
+                    <AppsHome
+                        recommended={recommended}
+                        installed={installed}
+                        jobsByCard={jobsByCard}
+                        missingCount={installable.length}
+                        allRecommendedInstalled={allRecommendedInstalled}
+                        catalogIncomplete={recommended.length < RECOMMENDED_APP_IDS.length}
+                        busy={busy}
+                        batchActive={batchActive}
+                        error={actionError}
+                        actions={{
+                            onSelect: (cardId) => {
+                                setSelectedId(cardId);
+                                setConfirmUninstall(false);
+                            },
+                            onOpen: openInstalled,
+                            onInstallMissing: () => void onInstallRecommended(),
+                        }}
+                    />
                 )}
             </div>
         </div>

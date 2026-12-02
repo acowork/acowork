@@ -14,7 +14,7 @@
  *      makes a running install survive switching panels.
  */
 import { describe, it, expect, beforeEach, vi } from "vitest";
-import { fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 
 const h = vi.hoisted(() => ({
   listApps: vi.fn(),
@@ -381,13 +381,23 @@ describe("ExtensionsView recommendations (the Apps home state)", () => {
     ]);
   });
 
-  it("all four installed: the install button is gone, the tiles open instead", async () => {
+  it("all four installed: the install button is gone, both shelves open instead", async () => {
     mount([...RECOMMENDED_APP_IDS]);
 
     expect(await screen.findByText("extensions.recommendedAllInstalled")).toBeTruthy();
     expect(screen.queryByRole("button", { name: "extensions.recommendedInstallAll" })).toBeNull();
-    // One Open per tile — the left list has none while nothing is selected.
-    expect(screen.getAllByRole("button", { name: "extensions.open" })).toHaveLength(4);
+    // The home carries two shelves (推荐 / 已安装), and an app that is both
+    // recommended and installed really is on both — so it has one Open on
+    // its tile and one on its installed row. The left list has none while
+    // nothing is selected.
+    const recommended = within(
+      screen.getByRole("region", { name: "extensions.recommendedTitle" }),
+    );
+    const installed = within(
+      screen.getByRole("region", { name: "extensions.installedTitle" }),
+    );
+    expect(recommended.getAllByRole("button", { name: "extensions.open" })).toHaveLength(4);
+    expect(installed.getAllByRole("button", { name: "extensions.open" })).toHaveLength(4);
   });
 
   it("a batch in flight disables the button instead of starting the downloads twice", async () => {

@@ -3025,7 +3025,10 @@
     "recommendedSubtitle": "The four most-used document apps — preview and edit.",
     "recommendedInstallAll": "Install all ({{count}})",
     "recommendedAllInstalled": "All recommended apps are installed.",
-    "recommendedNoPackage": "No package available"
+    "recommendedNoPackage": "No package available",
+    "installedTitle": "Installed",
+    "installedSubtitle": "Apps on this machine — open one, or select it for details.",
+    "installedEmpty": "No apps installed yet."
   },
   "deliverables": {
     "title": "Deliverables from this turn ({{count}})",

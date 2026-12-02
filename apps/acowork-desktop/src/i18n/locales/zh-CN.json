@@ -3036,7 +3036,10 @@
     "recommendedSubtitle": "文档预览与编辑，最常用的四个应用。",
     "recommendedInstallAll": "一键安装（{{count}} 个）",
     "recommendedAllInstalled": "推荐应用已全部安装。",
-    "recommendedNoPackage": "安装包不可用"
+    "recommendedNoPackage": "安装包不可用",
+    "installedTitle": "已安装",
+    "installedSubtitle": "本机已安装的应用：可直接打开，或选中查看详情。",
+    "installedEmpty": "还没有已安装的应用。"
   },
   "deliverables": {
     "title": "本轮产出（{{count}}）",

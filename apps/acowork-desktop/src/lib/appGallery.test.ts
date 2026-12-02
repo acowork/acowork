@@ -5,6 +5,7 @@ import {
     filterGalleryCards,
     galleryAttributionLinks,
     galleryPackages,
+    installedCards,
     mergeGalleryCards,
     pickPackage,
     type GalleryApp,
@@ -341,4 +342,39 @@ describe("galleryAttributionLinks", () => {
             }).map((l) => l.kind),
         ).toEqual(["repository", "upstream"]);
     });
+});
+
+describe("installedCards", () => {
+  it("keeps only the cards that have a local install", () => {
+    const cards = mergeGalleryCards(
+      [gallery({ id: "a", name: "Alpha" }), gallery({ id: "b", name: "Beta" })],
+      [installed({ id: "b", name: "Beta" })],
+    );
+    expect(installedCards(cards).map((c) => c.id)).toEqual(["b"]);
+  });
+
+  it("puts built-ins first, then sorts the rest by display name", () => {
+    // Built-ins ship with the runtime, so a fresh machine has exactly those;
+    // catalog order is the publisher's and must not reshuffle the user's shelf.
+    const cards = mergeGalleryCards(
+      [
+        gallery({ id: "zulu", name: "Zulu" }),
+        gallery({ id: "alpha", name: "Alpha" }),
+        gallery({ id: "pm", name: "PM" }),
+      ],
+      [
+        installed({ id: "zulu", name: "Zulu" }),
+        installed({ id: "alpha", name: "Alpha" }),
+        installed({ id: "pm", name: "PM", builtin: true }),
+        installed({ id: "doc", name: "DOC", builtin: true }),
+      ],
+    );
+    expect(installedCards(cards).map((c) => c.id)).toEqual(["doc", "pm", "alpha", "zulu"]);
+  });
+
+  it("returns an empty shelf for a cold machine, without mutating the input", () => {
+    const cards = mergeGalleryCards([gallery({ id: "a", name: "Alpha" })], []);
+    expect(installedCards(cards)).toEqual([]);
+    expect(cards.map((c) => c.id)).toEqual(["a"]);
+  });
 });
