@@ -1984,6 +1984,16 @@ input[type="radio"]:checked {
     [role="menuitem"],
     [role="menuitemradio"],
     [role="treeitem"],
+    /* A button whose top or bottom edge is a RULE (a tab underline, a
+     * section divider) keeps its square corners: a pill radius bends
+     * that line into an arc. Tailwind's own border-* utility classes are
+     * the vocabulary here — the underline tab is the same recipe in the
+     * icon pickers, the avatar pickers and the library dialog. */
+    .border-b,
+    .border-b-2,
+    .border-b-4,
+    .border-t,
+    .border-t-2,
     .list-row,
     .fixed-radius,
     .fixed-radius *,
