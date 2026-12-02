@@ -35,6 +35,7 @@ const base = {
   onTabChange: () => {},
   agentRunning: true,
   memoryServiceReady: true,
+  memoryMcpActive: true,
   collapsed: true,
 };
 
@@ -86,6 +87,26 @@ describe("the peeked tile", () => {
 
     const without = render(<RightNavBar {...base} drawerTab={null} />);
     expect(without.queryByText("memory")).not.toBeNull();
+  });
+
+  it("draws no memory tile when the agent's memory MCP is switched off", () => {
+    // `tiles()` order is the rail order; the memory tile is the third one and
+    // must be gone, so everything after it shifts left.
+    const on = render(<RightNavBar {...base} />);
+    expect(on.getAllByRole("button")).toHaveLength(6);
+    on.unmount();
+
+    const off = render(<RightNavBar {...base} memoryMcpActive={false} />);
+    expect(off.getAllByRole("button")).toHaveLength(5);
+    expect(off.queryByText("memory")).toBeNull();
+  });
+
+  it("keeps the memory tile while the switch has not been read yet", () => {
+    // Unknown is not "off" — the tile must not blink out during the
+    // `/tools` read that follows every agent switch.
+    render(<RightNavBar {...base} memoryMcpActive={null} />);
+    expect(tiles()).toHaveLength(6);
+    expect(screen.queryByText("memory")).not.toBeNull();
   });
 
   it("ignores a drawer tab while the panel is pinned — the pinned tab owns the highlight", () => {

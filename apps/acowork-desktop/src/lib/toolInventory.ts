@@ -205,6 +205,16 @@ type McpToolsServers = AgentMcpToolsConfig["servers"];
 /** The Runtime-side prefix separator for an MCP tool's LLM-facing name. */
 export const MCP_TOOL_SEPARATOR = "__";
 
+/**
+ * Server id of the platform-hosted memory MCP (`build_available_mcps` in
+ * `acowork-gateway` injects it on every agent). The **id**, not a display name:
+ * `agent-mcp.json` `active_names` — and therefore `McpServerView.name` — stores
+ * ids. Kept here, next to the other wire-level names of this layer, so a
+ * surface that needs "is the memory MCP on for this agent?" reads one constant
+ * instead of retyping a string literal.
+ */
+export const MEMORY_MCP_SERVER = "memory";
+
 /** `server__tool` — the name an MCP tool is known by at the tool layer. */
 export function prefixedMcpToolName(server: string, tool: string): string {
   return `${server}${MCP_TOOL_SEPARATOR}${tool}`;

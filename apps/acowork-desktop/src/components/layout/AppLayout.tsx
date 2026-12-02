@@ -37,9 +37,11 @@ import {
 } from "../../stores/gatewayStore";
 import { applyGatewayTransition, onMqttConnectionEdge } from "./gatewayTransition";
 import { memoryTabFallback } from "./rightPanelGate";
+import { MEMORY_MCP_SERVER } from "../../lib/toolInventory";
 import { useSettingsStore } from "../../stores/settingsStore";
 import { useAgentStore } from "../../stores/agentStore";
 import { useServicesStore } from "../../stores/servicesStore";
+import { useMcpStore } from "../../stores/mcpStore";
 import { useFileEditorStore } from "../../stores/fileEditorStore";
 import { useStatusBarStore } from "../../stores/statusBarStore";
 import { cn } from "../../lib/utils";
@@ -745,18 +747,46 @@ export function AppLayout() {
     prevAlive.current = isAlive;
   }, [selectedAgent?.alive, activeTab]);
 
+  // ── The memory tile follows the agent's memory MCP switch ──────────
+  // `active_names` in `agent-mcp.json`: everything the memory panel shows is
+  // written by that server's tools, so an agent with the switch off has no
+  // memory to look at and the tile goes away. Same read (and same store) the
+  // Setup panel's MCP card and the composer `+` menu write, so a flip on
+  // either surface moves the tile. `undefined` = not read yet → `null`, which
+  // the gate reads as "leave the tile alone" rather than blinking it out on
+  // every agent switch.
+  const activeMcpServers = useMcpStore((s) =>
+    selectedAgentId ? s.activeServers[selectedAgentId] : undefined,
+  );
+  const memoryMcpActive = activeMcpServers
+    ? activeMcpServers.includes(MEMORY_MCP_SERVER)
+    : null;
+  useEffect(() => {
+    // Only worth a read when the tile could exist at all (ADR-101: no service,
+    // no memory surface). The other two conditions are the tile's own rule.
+    if (!selectedAgentId || !selectedAgent?.alive || !memoryServiceReady) return;
+    // Read each agent once: every toggle writes this list itself, so a re-read
+    // would only add a way to race a PUT that is still in flight (the
+    // optimistic value is the one `setActiveServers` trusts).
+    if (useMcpStore.getState().activeServers[selectedAgentId] !== undefined) return;
+    void useMcpStore.getState().loadActiveServers(selectedAgentId);
+  }, [selectedAgentId, selectedAgent?.alive, memoryServiceReady]);
+
   // ── Bounce off the memory tab when the service goes away (ADR-101) ──
   // The agent-stop bounce above keys on the Runtime; this one keys on the
   // memory service, which is a separate process with a separate lifecycle. A
   // tile that is no longer drawn must not stay the active tab — the panel
-  // would keep issuing requests that the Gateway proxy answers with 503.
+  // would keep issuing requests that the Gateway proxy answers with 503. The
+  // memory MCP switch closes the tab the same way: a tile the rail no longer
+  // draws cannot stay the active one.
   useEffect(() => {
     const fallBackTo = memoryTabFallback(activeTab, {
       agentRunning: selectedAgent?.alive ?? false,
       memoryServiceReady,
+      memoryMcpActive,
     });
     if (fallBackTo) setActiveTab(fallBackTo);
-  }, [activeTab, memoryServiceReady, selectedAgent?.alive, setActiveTab]);
+  }, [activeTab, memoryServiceReady, memoryMcpActive, selectedAgent?.alive, setActiveTab]);
 
   // ── Reveal workspace panel on locate-in-tree requests ────────────
   // The FileEditorPanel's "locate" button publishes a request via
@@ -1472,6 +1502,7 @@ export function AppLayout() {
               }}
               agentRunning={selectedAgent?.alive ?? false}
               memoryServiceReady={memoryServiceReady}
+              memoryMcpActive={memoryMcpActive}
               collapsed={rightPanelCollapsed}
               reviewBadge={reviewBadge}
               drawerTab={rightDrawer.open ? isPanelTabKey(rightDrawer.key) : null}

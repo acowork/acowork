@@ -1,7 +1,7 @@
 /**
  * rightPanelGate — the right-panel tab availability rules (pure, unit-tested).
  *
- * Two independent facts decide whether a tab in the right rail exists:
+ * Three independent facts decide whether a tab in the right rail exists:
  *
  *   - `agentRunning`      — every agent-scoped tab reads that agent's Runtime,
  *                           so a stopped agent removes them (pre-existing rule).
@@ -11,6 +11,11 @@
  *                           503, so the memory tile must not be drawn at all —
  *                           the same reason the agent-scoped tiles disappear
  *                           when the agent stops.
+ *   - `memoryMcpActive`   — the agent's memory MCP switch (`agent-mcp.json`
+ *                           `active_names`, the toggle in the Setup panel and
+ *                           the composer `+` menu). Everything the panel shows
+ *                           is written by those tools: switch them off and the
+ *                           memory surface has no reason to be in the rail.
  *
  * `RightNavBar` (which tiles to draw) and `AppLayout` (which tab to fall back
  * to) both read these helpers, so the rail and the panel can never disagree
@@ -28,6 +33,14 @@ export interface RightPanelFlags {
   agentRunning: boolean;
   /** `GET /api/status` → `memory_service.ready`. Unknown counts as false. */
   memoryServiceReady: boolean;
+  /**
+   * The selected agent's memory MCP switch. `null` = `active_names` has not
+   * been read yet — an unanswered question, not a "no". Reading it as `false`
+   * would make the tile blink out on every agent switch before the read
+   * lands, so unknown keeps the pre-linkage behaviour (draw the tile, the
+   * panel retries on its own).
+   */
+  memoryMcpActive: boolean | null;
 }
 
 /** Whether the memory tile may be drawn. Narrower on purpose than the
@@ -35,7 +48,11 @@ export interface RightPanelFlags {
  * in `AppLayout` stays edge-triggered, and this rule only ever adds a reason
  * to leave the memory tab. */
 export function memoryTabAvailable(flags: RightPanelFlags): boolean {
-  return flags.agentRunning && flags.memoryServiceReady;
+  return (
+    flags.agentRunning &&
+    flags.memoryServiceReady &&
+    flags.memoryMcpActive !== false
+  );
 }
 
 /**

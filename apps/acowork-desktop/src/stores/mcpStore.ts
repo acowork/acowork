@@ -404,10 +404,14 @@ export const useMcpStore = create<McpStore>((set, get) => ({
       }));
     } catch (e: unknown) {
       const message = e instanceof Error ? e.message : String(e);
+      // A failed read is not evidence that nothing is active — keep the last
+      // known activation (the same rule the Tools panel's own reload follows).
+      // Blanking it would un-tick every switch on one 503, and, because the
+      // right rail keys the memory tile on this list, make a panel the user is
+      // looking at disappear.
       set((s) => ({
         error: message,
         activationLoading: { ...s.activationLoading, [agentId]: false },
-        activeServers: { ...s.activeServers, [agentId]: [] },
       }));
     }
   },

@@ -16,7 +16,7 @@ import {
     workspacePanelVisible,
 } from "./rightPanelGate";
 
-const ON = { agentRunning: true, memoryServiceReady: true };
+const ON = { agentRunning: true, memoryServiceReady: true, memoryMcpActive: true };
 
 describe("memoryTabAvailable", () => {
     it("needs the agent AND the service", () => {
@@ -32,7 +32,19 @@ describe("memoryTabAvailable", () => {
     });
 
     it("is false when neither holds", () => {
-        expect(memoryTabAvailable({ agentRunning: false, memoryServiceReady: false })).toBe(false);
+        expect(memoryTabAvailable({ agentRunning: false, memoryServiceReady: false, memoryMcpActive: false })).toBe(false);
+    });
+
+    it("is false while the agent's memory MCP is switched off", () => {
+        // The panel renders what the memory tools write; with the switch off
+        // there is nothing to look at, so the tile is not drawn at all.
+        expect(memoryTabAvailable({ ...ON, memoryMcpActive: false })).toBe(false);
+    });
+
+    it("draws the tile when the switch has not been read yet", () => {
+        // `null` is "no answer", not "off": hiding on it would blink the tile
+        // out on every agent switch, before `/tools` answers.
+        expect(memoryTabAvailable({ ...ON, memoryMcpActive: null })).toBe(true);
     });
 });
 
@@ -53,6 +65,10 @@ describe("memoryTabFallback", () => {
 
     it("bounces it to status when the agent stops (same landing tab as the agent-stop rule)", () => {
         expect(memoryTabFallback("memory", { ...ON, agentRunning: false })).toBe("status");
+    });
+
+    it("bounces it to status when the memory MCP switch goes off under it", () => {
+        expect(memoryTabFallback("memory", { ...ON, memoryMcpActive: false })).toBe("status");
     });
 });
 

@@ -18,6 +18,10 @@ interface RightNavBarProps {
    *  the standalone service, not just a running agent — without it every
    *  panel request answers 503. Unknown (never read) counts as false. */
   memoryServiceReady: boolean;
+  /** The agent's memory MCP switch. `false` removes the tile outright: the
+   *  panel shows what that server's tools write, so an agent that cannot reach
+   *  it has an empty memory to look at. `null` (not read yet) keeps the tile. */
+  memoryMcpActive: boolean | null;
   /**
    * The tab the hover drawer is previewing, or `null`. Only meaningful while
    * `collapsed` — it lights the tile whose floating panel is on screen, so the
@@ -51,7 +55,7 @@ interface NavItem {
 // fill-only lucide glyph cannot express the active state consistently with
 // the rest of the rail.
 
-export function RightNavBar({ activeTab, onTabChange, agentRunning, collapsed, memoryServiceReady, drawerTab = null, onTabHover, onHoverEnd, reviewBadge = 0 }: RightNavBarProps) {
+export function RightNavBar({ activeTab, onTabChange, agentRunning, collapsed, memoryServiceReady, memoryMcpActive, drawerTab = null, onTabHover, onHoverEnd, reviewBadge = 0 }: RightNavBarProps) {
   const { t } = useTranslation();
 
   const items: NavItem[] = [
@@ -73,12 +77,14 @@ export function RightNavBar({ activeTab, onTabChange, agentRunning, collapsed, m
     // intentionally omitted.
     // ADR-101: memory left the Runtime, so the tile needs the standalone
     // service to be up as well as the agent — otherwise the panel would be a
-    // column of 503s. `AppLayout` bounces an active memory tab back to status
-    // off the same rule (`memoryTabAvailable`).
+    // column of 503s. It also needs the memory MCP switched on for this agent
+    // (the panel renders what those tools write). `AppLayout` bounces an
+    // active memory tab back to status off the same rule
+    // (`memoryTabAvailable`).
     {
       tab: "memory",
       i18nKey: "rightPanel.memory",
-      show: memoryTabAvailable({ agentRunning, memoryServiceReady }),
+      show: memoryTabAvailable({ agentRunning, memoryServiceReady, memoryMcpActive }),
     },
     // debug uses the shared FilledBugIcon/OutlineBugIcon so the filled
     // state preserves the central spine line via SVG mask. Without the
