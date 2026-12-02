@@ -54,7 +54,6 @@ import { PmSettingsPanel } from "../../views/pm/PmSettingsPanel";
 import { DocsView } from "../../views/DocsView";
 import { DocSettingsPanel } from "../../views/doc/DocSettingsPanel";
 import { ExtensionsView } from "../../views/ExtensionsView";
-import { AppFrame, type AppFrameSaveFile } from "../apps/AppFrame";
 import { CAPSULE_PANE_CN } from "../common/capsule";
 import { listApps, type AppDto } from "../../lib/apps-api";
 import { useChatStore } from "../../stores/chatStore";
@@ -72,9 +71,8 @@ import { log } from "../../lib/logger";
 import { MIN_FILE_WIDTH, MIN_RIGHT_WIDTH, clampFileWidth, filePaneCeiling, fitPanesToViewport, initialFileWidth, sharedFilePaneWidth } from "./panelClamp";
 import { railWidthClass, splitHandleClass, splitHandleHitClass } from "./layoutGeometry";
 import { initFilePanelAutoState, reduceFilePanelAuto } from "./filePanelAutoCollapse";
-import { saveAppFileToDoc, NO_USER_DOCS_HOME } from "../../lib/docAppSave";
-import { openDocSaveAs } from "../../stores/docSaveAsStore";
 import { DocSaveAsHost } from "../doc/DocSaveAsHost";
+import { HostedAppCanvas } from "../apps/HostedAppCanvas";
 import { SaveAsDialog } from "../apps/SaveAsDialog";
 import { DiskAlarmDialog } from "../common/DiskAlarmDialog";
 
@@ -574,29 +572,6 @@ export function AppLayout() {
   const mqttConnected = useChatStore((s) => s.mqttConnected);
   const lastMqttError = useChatStore((s) => s.lastMqttError);
   const { t } = useTranslation();
-
-  /**
-   * Save from a hosted app opened on its own (the left-nav canvas): no file is
-   * bound to the tab, so every save asks where the file goes — and that place is
-   * the document library (default 我的文档), not the agent workspace. Without a
-   * handler the app's Save reaches an `AppFrame` that answers "this surface does
-   * not store files".
-   */
-  const onSaveHostedApp = useCallback(
-    async ({ name, bytes }: AppFrameSaveFile) => {
-      try {
-        await saveAppFileToDoc({ name, bytes, saveAs: true, pickDir: openDocSaveAs });
-      } catch (e) {
-        // 「没有账号」是唯一需要本地化措辞的失败：剩下的原样发给 app，
-        // 由它决定怎么显示（`AppFrame` 会把 message 回给 iframe）。
-        if (e instanceof Error && e.message.startsWith(NO_USER_DOCS_HOME)) {
-          throw new Error(t("doc.saveNoAccount"));
-        }
-        throw e;
-      }
-    },
-    [t],
-  );
 
   // ── Glass tint color ──────────────────────────────────────────────
   // Read both `theme` and `osTheme` from the store. The store keeps
@@ -1632,7 +1607,8 @@ export function AppLayout() {
           <div className="flex flex-1 overflow-hidden rounded-xl">
             <div className={cn(CAPSULE_PANE_CN, "min-w-0 flex-1 overflow-hidden")}>
               {hostedAppDto ? (
-                <AppFrame app={hostedAppDto} onSaveFile={onSaveHostedApp} />
+                // key = app id: 换 app 就是新画布，上一个文档的绑定不该跟过来。
+                <HostedAppCanvas key={hostedAppDto.id} app={hostedAppDto} />
               ) : (
                 <div className="flex h-full items-center justify-center text-xs text-text-tertiary">
                   {hostedAppId ? `Opening ${hostedAppId}…` : "No app selected"}

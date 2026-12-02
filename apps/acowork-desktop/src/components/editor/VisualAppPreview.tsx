@@ -14,7 +14,6 @@ import { openDocSaveAs } from "../../stores/docSaveAsStore";
 import { useDocEditorStore } from "../../stores/doc/editorStore";
 import { DOC_FILE_AGENT_ID } from "../../lib/doc-api";
 import { primeDocFileBlobFromFileName } from "../../lib/docFileBlob";
-import { saveDocFile } from "../../lib/doc-api";
 import { useWorkspaceFileBlob } from "../../hooks/useWorkspaceFileBlob";
 import { useLayoutStore } from "../../stores/layoutStore";
 import { AppFrame } from "../apps/AppFrame";
@@ -66,33 +65,42 @@ export function VisualAppPreview({ file }: { file: VisualPreviewFile }) {
      * 我的文档), never back into the agent workspace.
      */
     const docId = file.agentId === DOC_FILE_AGENT_ID ? file.workspaceId : null;
+    /**
+     * 这块面板上一次保存落成的条目。没有它，「保存」每次都会新建一个同名文件：
+     * 面板的身份（`docId`）只有 doc 条目才有，而一个工作区文件第一次保存之后，
+     * 它的字节已经在库里了 —— 但那件事只记在这里。
+     *
+     * 按文件三元组记住，而不是一个裸 docId：同一块面板会换文件（活跃 tab 变），
+     * 换了文件还沿用旧条目就是写错地方。
+     */
+    const fileKey = `${file.agentId}:${file.workspaceId}:${file.relPath}`;
+    const saveBoundRef = useRef<{ key: string; docId: string } | null>(null);
     const onSaveFile = useCallback(
         async ({ name, bytes, saveAs }: { name: string; bytes: Uint8Array; saveAs: boolean }) => {
-            if (docId && !saveAs) {
-                // The document library owns these bytes: save back onto the
-                // entry, not into a workspace the entry does not live in.
-                await saveDocFile(docId, bytes);
-                // 缓存刷新由 doc 侧代劳：三元组怎么拼、key 怎么算，是它的契约。
-                primeDocFileBlobFromFileName(docId, file.fileName, bytes);
-                return;
-            }
+            const bound = saveBoundRef.current?.key === fileKey ? saveBoundRef.current.docId : null;
             /**
-             * 新文件 / 另存为：目标域是 doc 在线文档，**不是** agent 工作区。
-             * 默认落 `我的文档`；另存为弹 doc 目录选择器（默认项仍是它）。
-             * 落点与去重由 `lib/docAppSave` 决定，选择器由 AppLayout 的
-             * `DocSaveAsHost` 承载 —— 这里只做「问目录 + rebind」。
+             * 三件事都在 `lib/docAppSave` 里：原地覆盖、默认落 `我的文档`、
+             * 另存为走 doc 目录选择器（`DocSaveAsHost` 承载）。这里只负责
+             * 记住结果并 rebind —— 目标域是 doc 在线文档，不是 agent 工作区。
              */
-            const { doc } = await saveAppFileToDoc({
+            const { docId: targetDocId, created } = await saveAppFileToDoc({
+                boundDocId: bound ?? docId,
                 name,
                 bytes,
                 saveAs,
                 pickDir: openDocSaveAs,
             });
+            if (!created) {
+                // 原地覆盖：doc 侧自己的缓存要跟着换，否则预览还是旧字节。
+                primeDocFileBlobFromFileName(targetDocId, file.fileName, bytes);
+                return;
+            }
+            saveBoundRef.current = { key: fileKey, docId: targetDocId };
             // rebind：新建的条目成为这块面板的对象，否则用户继续编辑还在写
-            // 旧文件——本功能的唯一硬约束。
-            await useDocEditorStore.getState().openDoc(doc.doc_id);
+            // 之前那个文件——本功能的唯一硬约束。
+            await useDocEditorStore.getState().openDoc(targetDocId);
         },
-        [docId],
+        [docId, fileKey, file.fileName],
     );
 
     // Re-fetch when a craft install bumps the epoch so a just-installed app

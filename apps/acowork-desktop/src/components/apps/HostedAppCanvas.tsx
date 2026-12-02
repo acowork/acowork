@@ -1,0 +1,49 @@
+/**
+ * 左栏单独打开的 app 画布（不是编辑器 tab 里的预览）。
+ *
+ * 它唯一负责的事：**这个画布保存到哪**。app 交回字节时不带位置，画布自己知道
+ * 「我已经存成哪个条目」—— 记在这个组件的 ref 里，随挂载一起生灭：换 app、
+ * 卸载后重开都是新画布，不该沿用上一个文档的绑定，否则「保存」会静默盖掉
+ * 一个用户没在看的文件。
+ *
+ * 保存语义（`lib/docAppSave`）：
+ * - Save（`saveAs=false`，第一次）：静默新建在 `我的文档`，不弹框 —— 保存不是
+ *   另存为，没有要问的东西；新建文件默认落点就是这里。
+ * - Save（之后）：原地覆盖刚建的那个条目，不再新建、不报重名。
+ * - 另存为：走 doc 目录选择器（`DocSaveAsHost`），新建，并重新绑定。
+ */
+import { useCallback, useRef } from "react";
+import { useTranslation } from "../../i18n/useTranslation";
+import { NO_USER_DOCS_HOME, saveAppFileToDoc } from "../../lib/docAppSave";
+import { openDocSaveAs } from "../../stores/docSaveAsStore";
+import type { AppDto } from "../../lib/apps-api";
+import { AppFrame, type AppFrameSaveFile } from "./AppFrame";
+
+export function HostedAppCanvas({ app }: { app: AppDto }) {
+    const { t } = useTranslation();
+    const boundRef = useRef<string | null>(null);
+    const onSaveFile = useCallback(
+        async ({ name, bytes, saveAs }: AppFrameSaveFile) => {
+            try {
+                const { docId } = await saveAppFileToDoc({
+                    boundDocId: boundRef.current,
+                    name,
+                    bytes,
+                    saveAs,
+                    pickDir: openDocSaveAs,
+                });
+                // 只有新建时要重绑：覆盖沿用同一个条目，身份不变。
+                boundRef.current = docId;
+            } catch (e) {
+                // 「没有账号」是唯一需要本地化措辞的失败：剩下的原样交给 app，
+                // 它自己决定怎么显示（`AppFrame` 会把 message 回给 iframe）。
+                if (e instanceof Error && e.message.startsWith(NO_USER_DOCS_HOME)) {
+                    throw new Error(t("doc.saveNoAccount"));
+                }
+                throw e;
+            }
+        },
+        [t],
+    );
+    return <AppFrame app={app} onSaveFile={onSaveFile} />;
+}

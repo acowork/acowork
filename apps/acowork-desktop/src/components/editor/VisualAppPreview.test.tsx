@@ -23,6 +23,8 @@ const h = vi.hoisted(() => ({
     }>,
     saveHostedAppFile: vi.fn(async () => undefined),
     saveDocFile: vi.fn(async () => ({})),
+    getDoc: vi.fn(async () => ({ meta: { doc_id: "doc-7", ext: "docx", version: 1 }, content: "" })),
+    updateDoc: vi.fn(async () => ({})),
     getTree: vi.fn(),
     importDoc: vi.fn(),
     getUserDocs: vi.fn(),
@@ -77,6 +79,8 @@ vi.mock("../../lib/doc-api", async () => {
     return {
         ...actual,
         saveDocFile: h.saveDocFile,
+        getDoc: h.getDoc,
+        updateDoc: h.updateDoc,
         getTree: h.getTree,
         importDoc: h.importDoc,
         getUserDocs: h.getUserDocs,
@@ -152,6 +156,8 @@ beforeEach(() => {
     h.listApps.mockResolvedValue([figcraftApp]);
     h.saveHostedAppFile.mockClear();
     h.saveDocFile.mockClear();
+    h.getDoc.mockClear();
+    h.updateDoc.mockClear();
     h.primeBlob.mockClear();
     h.getTree.mockReset();
     h.getTree.mockResolvedValue({ dir_id: "dir-home", name: "", path: "", files: [], dirs: [] });
@@ -220,6 +226,59 @@ describe("VisualAppPreview", () => {
         expect(noted).not.toHaveBeenCalled();
         expect(opened).toHaveBeenCalledWith("doc-new");
     });
+    it("overwrites the entry it created on the next Save instead of importing again", async () => {
+        const opened = vi.spyOn(useDocEditorStore.getState(), "openDoc").mockResolvedValue(true);
+        render(<VisualAppPreview file={file()} />);
+        await waitFor(() => expect(h.frames[h.frames.length - 1]?.onSaveFile).toBeTruthy());
+
+        const save = h.frames[h.frames.length - 1].onSaveFile!;
+        await act(async () => {
+            await save({ name: "home.figcraft", bytes: new Uint8Array([1]), saveAs: false });
+        });
+        await act(async () => {
+            await save({ name: "home.figcraft", bytes: new Uint8Array([2]), saveAs: false });
+        });
+
+        // 第一次新建（`我的文档`），第二次原地覆盖 —— 不弹框、不重名、不产生
+        // 第二个条目。这正是「save 却弹另存为 + 提示已存在」的回归点。
+        expect(h.importDoc).toHaveBeenCalledTimes(1);
+        expect(h.pickDir).not.toHaveBeenCalled();
+        expect(h.saveDocFile).toHaveBeenCalledWith("doc-new", new Uint8Array([2]));
+        expect(opened).toHaveBeenCalledTimes(1);
+    });
+
+    it("does not carry the binding over to a different file in the same pane", async () => {
+        const opened = vi.spyOn(useDocEditorStore.getState(), "openDoc").mockResolvedValue(true);
+        const { rerender } = render(<VisualAppPreview file={file()} />);
+        await waitFor(() => expect(h.frames[h.frames.length - 1]?.onSaveFile).toBeTruthy());
+        await act(async () => {
+            await h.frames[h.frames.length - 1].onSaveFile!({
+                name: "home.figcraft",
+                bytes: new Uint8Array([1]),
+                saveAs: false,
+            });
+        });
+
+        rerender(
+            <VisualAppPreview file={{ ...file(), relPath: "designs/other.figcraft", fileName: "other.figcraft" }} />,
+        );
+        await waitFor(() =>
+            expect(h.frames[h.frames.length - 1]?.openFile?.name).toBe("other.figcraft"),
+        );
+        await act(async () => {
+            await h.frames[h.frames.length - 1].onSaveFile!({
+                name: "other.figcraft",
+                bytes: new Uint8Array([2]),
+                saveAs: false,
+            });
+        });
+
+        // 换了文件就是另一个文档：它还没有条目，必须新建，不能写上一个。
+        expect(h.importDoc).toHaveBeenCalledTimes(2);
+        expect(h.saveDocFile).not.toHaveBeenCalled();
+        expect(opened).toHaveBeenCalledTimes(2);
+    });
+
     it("saves a doc-library entry back into the library, not into a workspace", async () => {
         h.listApps.mockResolvedValue([{ ...figcraftApp, canvas_extensions: ["docx"] }]);
         // The pane opened a library file — its Save must overwrite that entry.

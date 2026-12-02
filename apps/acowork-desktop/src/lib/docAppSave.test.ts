@@ -11,12 +11,18 @@ const mocks = vi.hoisted(() => ({
     getTree: vi.fn(),
     importDoc: vi.fn(),
     getUserDocs: vi.fn(),
+    getDoc: vi.fn(),
+    saveDocFile: vi.fn(),
+    updateDoc: vi.fn(),
 }));
 
 vi.mock("./doc-api", () => ({
     getTree: mocks.getTree,
     importDoc: mocks.importDoc,
     getUserDocs: mocks.getUserDocs,
+    getDoc: mocks.getDoc,
+    saveDocFile: mocks.saveDocFile,
+    updateDoc: mocks.updateDoc,
 }));
 
 import {
@@ -31,22 +37,30 @@ beforeEach(() => {
     mocks.getTree.mockReset();
     mocks.importDoc.mockReset();
     mocks.getUserDocs.mockReset();
+    mocks.getDoc.mockReset();
+    mocks.saveDocFile.mockReset();
+    mocks.updateDoc.mockReset();
 });
 
 describe("freeDocFileName", () => {
     it("keeps the name when it is free", () => {
-        expect(freeDocFileName(["纪要.docx"], "方案.docx")).toBe("方案.docx");
+        expect(freeDocFileName(["纪要"], "方案.docx")).toBe("方案.docx");
     });
 
     it("appends (2) before the extension, never after", () => {
-        expect(freeDocFileName(["方案.docx"], "方案.docx")).toBe("方案 (2).docx");
-        expect(freeDocFileName(["方案.docx", "方案 (2).docx"], "方案.docx")).toBe(
-            "方案 (3).docx",
-        );
+        expect(freeDocFileName(["方案"], "方案.docx")).toBe("方案 (2).docx");
+        expect(freeDocFileName(["方案", "方案 (2)"], "方案.docx")).toBe("方案 (3).docx");
+    });
+
+    it("compares the stem, because that is the library's uniqueness key", () => {
+        // `DocMeta.name` 是 stem，扩展名另存：库里 `home` + `.figcraft` 的条目在
+        // 树里长这样 `{name: "home", ext: "figcraft"}`。用全名去比永远不命中，
+        // 于是第二次保存直撞服务端的 409 —— 这一条钉的是那个错。
+        expect(freeDocFileName(["home"], "home.figcraft")).toBe("home (2).figcraft");
     });
 
     it("compares case-insensitively (Windows/macOS would otherwise collide on disk)", () => {
-        expect(freeDocFileName(["Report.DOCX"], "report.docx")).toBe("report (2).docx");
+        expect(freeDocFileName(["Report"], "report.docx")).toBe("report (2).docx");
     });
 
     it("handles a name with no extension", () => {
@@ -80,7 +94,8 @@ describe("saveAppBytesToDoc", () => {
             dir_id: "dir-home",
             name: "",
             path: "",
-            files: [{ doc_id: "doc-1", name: "方案.docx", deleted: false }],
+            // 树里的 `name` 是 stem，扩展名在 `ext` —— 去重比的就是它。
+            files: [{ doc_id: "doc-1", name: "方案", ext: "docx", deleted: false }],
             dirs: [],
         });
         mocks.importDoc.mockResolvedValue({
@@ -132,25 +147,64 @@ describe("saveAppFileToDoc", () => {
             files: [],
             dirs: [],
         });
-        mocks.importDoc.mockResolvedValue({ doc_id: "doc-9", name: "草图.figcraft" });
+        mocks.importDoc.mockResolvedValue({ doc_id: "doc-9", name: "草图", ext: "figcraft" });
         mocks.getUserDocs.mockResolvedValue(home);
+        mocks.getDoc.mockResolvedValue({ meta: { doc_id: "doc-9", ext: "figcraft", version: 1 }, content: "" });
+        mocks.saveDocFile.mockResolvedValue({ doc_id: "doc-9" });
+        mocks.updateDoc.mockResolvedValue({ doc_id: "doc-9", version: 2 });
     });
 
-    it("lands a plain save in 我的文档 without asking", async () => {
+    it("creates in 我的文档 on a first Save, without asking for a directory", async () => {
         const pickDir = vi.fn();
-        const { dirId } = await saveAppFileToDoc({
+        const out = await saveAppFileToDoc({
+            boundDocId: null,
             name: "草图.figcraft",
             bytes: new Uint8Array([1]),
             saveAs: false,
             pickDir,
         });
-        expect(dirId).toBe("dir-home");
+        expect(out).toEqual({ docId: "doc-9", created: true });
         expect(pickDir).not.toHaveBeenCalled();
+        expect(mocks.importDoc.mock.calls[0][0]).toBe("dir-home");
+    });
+
+    it("overwrites the bound entry on the next Save: no new file, no prompt, no naming", async () => {
+        const pickDir = vi.fn();
+        const out = await saveAppFileToDoc({
+            boundDocId: "doc-9",
+            name: "草图.figcraft",
+            bytes: new Uint8Array([2]),
+            saveAs: false,
+            pickDir,
+        });
+        expect(out).toEqual({ docId: "doc-9", created: false });
+        expect(pickDir).not.toHaveBeenCalled();
+        expect(mocks.importDoc).not.toHaveBeenCalled();
+        expect(mocks.getTree).not.toHaveBeenCalled();
+        expect(mocks.saveDocFile).toHaveBeenCalledWith("doc-9", new Uint8Array([2]));
+    });
+
+    it("writes a text entry back through the versioned update, not the byte endpoint", async () => {
+        // `.md` 导入落成了 Markdown 文档（ext 为空），服务端只收带版本的更新；
+        // 用字节端点覆盖会被 400 拒掉。
+        mocks.getDoc.mockResolvedValue({ meta: { doc_id: "doc-9", ext: null, version: 3 }, content: "" });
+        await saveAppFileToDoc({
+            boundDocId: "doc-9",
+            name: "笔记.md",
+            bytes: new TextEncoder().encode("# 标题"),
+            saveAs: false,
+        });
+        expect(mocks.saveDocFile).not.toHaveBeenCalled();
+        expect(mocks.updateDoc).toHaveBeenCalledWith("doc-9", {
+            base_version: 3,
+            content: "# 标题",
+        });
     });
 
     it("asks for a directory on Save As, offering 我的文档 as the default", async () => {
         const pickDir = vi.fn().mockResolvedValue("dir-other");
-        const { dirId } = await saveAppFileToDoc({
+        const out = await saveAppFileToDoc({
+            boundDocId: null,
             name: "草图.figcraft",
             bytes: new Uint8Array([1]),
             saveAs: true,
@@ -160,12 +214,31 @@ describe("saveAppFileToDoc", () => {
             fileName: "草图.figcraft",
             preferredDirId: "dir-home",
         });
-        expect(dirId).toBe("dir-other");
+        expect(mocks.importDoc.mock.calls[0][0]).toBe("dir-other");
+        expect(out.created).toBe(true);
+    });
+
+    it("Save As from a bound entry makes a new file instead of overwriting it", async () => {
+        const out = await saveAppFileToDoc({
+            boundDocId: "doc-9",
+            name: "草图.figcraft",
+            bytes: new Uint8Array([3]),
+            saveAs: true,
+            pickDir: async () => "dir-home",
+        });
+        expect(out.created).toBe(true);
+        expect(mocks.saveDocFile).not.toHaveBeenCalled();
+        expect(mocks.importDoc).toHaveBeenCalled();
     });
 
     it("refuses Save As with no picker instead of guessing a target", async () => {
         await expect(
-            saveAppFileToDoc({ name: "a.figcraft", bytes: new Uint8Array(), saveAs: true }),
+            saveAppFileToDoc({
+                boundDocId: null,
+                name: "a.figcraft",
+                bytes: new Uint8Array(),
+                saveAs: true,
+            }),
         ).rejects.toThrow(/pickDir/);
         expect(mocks.importDoc).not.toHaveBeenCalled();
     });
@@ -174,6 +247,7 @@ describe("saveAppFileToDoc", () => {
         const { SaveCancelled } = await import("./workspaceFileSave");
         await expect(
             saveAppFileToDoc({
+                boundDocId: null,
                 name: "a.figcraft",
                 bytes: new Uint8Array(),
                 saveAs: true,
@@ -186,7 +260,12 @@ describe("saveAppFileToDoc", () => {
     it("surfaces the missing-account case as a typed message the UI can localise", async () => {
         mocks.getUserDocs.mockResolvedValue({ library: null, home: null, home_path: null });
         await expect(
-            saveAppFileToDoc({ name: "a.figcraft", bytes: new Uint8Array(), saveAs: false }),
+            saveAppFileToDoc({
+                boundDocId: null,
+                name: "a.figcraft",
+                bytes: new Uint8Array(),
+                saveAs: false,
+            }),
         ).rejects.toThrow(new RegExp(NO_USER_DOCS_HOME));
     });
 });
