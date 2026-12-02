@@ -29,10 +29,9 @@ export function getCachedWorkspaceRoot(agentId: string, workspaceId: string): st
  * The cached size / modification time of one file, or `null` when the
  * containing directory is not in the cache (yet).
  *
- * Cache-only on purpose — no fetch, no await. Consumers that merely want
- * a version token for a cache key (the Office→PDF converter, see
- * `lib/docConvert.ts`) must never block a preview on a tree round trip;
- * a missing answer means "re-convert next time", not "show nothing".
+ * Cache-only on purpose — no fetch, no await. Callers that only want a
+ * cheap size/mtime hint must never block a preview on a tree round trip;
+ * a missing answer means "unknown version", not "show nothing".
  *
  * `mtimeMs` is derived from the entry's RFC 3339 `modified` (second
  * resolution — the Runtime formats `SystemTime` to whole seconds), so a

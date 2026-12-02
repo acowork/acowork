@@ -1422,11 +1422,17 @@
       "documentPrompt": "这是 {{path}}，按打印出来时的排版作为 PDF 发送。要修改的仍然是工作区里的 {{path}} 本身。",
       "rasterizeFailed": "无法读取这份 PDF"
     },
-    "officePdf": {
-      "converting": "正在准备预览文件…",
-      "engineMissing": "未检测到 Office 或 LibreOffice——当前为近似排版预览",
-      "convertFailed": "转换为 PDF 失败——已降级为近似排版",
-      "installHint": "安装 LibreOffice 或 Microsoft Office 后可按真实版式预览"
+    "craftInstall": {
+      "title": "安装 {{app}}",
+      "message": "打开 {{file}} 需要 {{app}}。安装后即可在此预览和编辑。",
+      "confirm": "安装",
+      "retry": "重试",
+      "installing": "正在安装…",
+      "background": "后台",
+      "capsuleFailed": "安装失败",
+      "capsuleTip": "{{phase}} — {{app}}。点击查看详情。",
+      "panelTitle": "安装 {{app}} 以打开此文件",
+      "panelMessage": "{{file}} 由 {{app}} 打开。安装后即可在此预览和编辑。"
     },
     "sheetViewer": {
       "tooLarge": "表格过大，仅预览前 {{rows}} 行",

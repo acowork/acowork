@@ -15,6 +15,7 @@ import { primeDocFileBlobFromFileName } from "../../lib/docFileBlob";
 import { saveDocFile } from "../../lib/doc-api";
 import { useWorkspaceFileBlob } from "../../hooks/useWorkspaceFileBlob";
 import { useFileEditorStore } from "../../stores/fileEditorStore";
+import { useLayoutStore } from "../../stores/layoutStore";
 import { AppFrame } from "../apps/AppFrame";
 import { pickVisualApp, visualPreviewSearch } from "./visualCanvas";
 
@@ -93,11 +94,16 @@ export function VisualAppPreview({ file }: { file: VisualPreviewFile }) {
         [file.agentId, file.workspaceId, file.relPath, docId, editorTabId],
     );
 
+    // Re-fetch when a craft install bumps the epoch so a just-installed app
+    // is picked without remounting the tab.
+    const hostedAppsEpoch = useLayoutStore((s) => s.hostedAppsEpoch);
     useEffect(() => {
         let cancelled = false;
+        setAppError(null);
         void listApps()
             .then((apps) => {
                 if (cancelled) return;
+                setAppError(null);
                 setApp(pickVisualApp(apps, file.fileName));
             })
             .catch((e) => {
@@ -106,7 +112,7 @@ export function VisualAppPreview({ file }: { file: VisualPreviewFile }) {
         return () => {
             cancelled = true;
         };
-    }, [file.fileName]);
+    }, [file.fileName, hostedAppsEpoch]);
 
     useEffect(() => {
         if (!blobState.blob) {

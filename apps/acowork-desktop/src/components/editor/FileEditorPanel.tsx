@@ -109,11 +109,9 @@ function supportsPreviewToggle(file: OpenFile): boolean {
 }
 
 // ── Document viewers (remote file preview plan) ─────────────────────
-// Lazy: the parser payloads (SheetJS / docx-preview / JSZip) only load
-// when a document tab actually mounts, never in the main bundle.
-// Office → PDF wrapper: converts with the local LibreOffice / MS Office
-// engine and renders the result natively, falling back to the JS viewer
-// above when the machine cannot convert (see lib/docConvert.ts).
+// Lazy: the parser payloads (SheetJS / JSZip) only load when a document
+// tab actually mounts, never in the main bundle. Office formats without
+// a craft app render CraftInstallPanel (no local convert path).
 
 /**
  * Document extensions with NO Monaco path at all — the tab's `content`
@@ -126,11 +124,9 @@ function supportsPreviewToggle(file: OpenFile): boolean {
  * sheet / image renderer.
  */
 const DOC_SOURCE_HIDDEN_RE = HOSTED_PREVIEW_EXT_RE;
-/** Extensions rendered by the sheet viewer (SheetJS reads csv/xls/xlsx). */
-const SHEET_EXT_RE = /\.(?:xlsx|xls|csv)$/i;
-/** Office formats converted to PDF by the local engine for a faithful,
- *  print-layout preview. CSV is NOT one of them: a PDF page break is a
- *  worse table preview than the live grid SheetJS gives. */
+/** Extensions rendered by the sheet viewer in preview mode (CSV only now;
+ *  xlsx/xls need GridCraft). */
+const SHEET_EXT_RE = /\.csv$/i;
 
 /** Whether this tab is (or previews as) a document viewer file. */
 function isDocumentViewerFile(file: OpenFile): boolean {
@@ -159,10 +155,7 @@ type DocChatHandoff = Required<PdfChatProps>;
 
 /** Pick the viewer component for a document tab by extension. */
 function renderDocViewer(file: OpenFile, docChat: DocChatHandoff) {
-    return renderDocumentViewer(file, docChat, {
-        size: file.previewSize,
-        mtimeMs: file.previewMtimeMs,
-    });
+    return renderDocumentViewer(file, docChat);
 }
 
 export function FileEditorPanel({ width }: { width: number }) {

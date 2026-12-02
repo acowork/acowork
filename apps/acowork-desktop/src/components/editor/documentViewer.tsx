@@ -14,19 +14,20 @@
 // 文档库那条路复用它时传的是一组 `__doc__` 哨兵坐标（见
 // `lib/docFileBlob.ts::docFileRef`，条目形状出自 `lib/docEntry.ts`），viewer
 // 完全不知道字节来自文档服务。
+//
+// Office (docx / xlsx / pptx / legacy doc·ppt·xls) 没有内置转换预览：没有
+// 对应 craft app 时走 `CraftInstallPanel`，有 app 时由调用方在分派之前挂
+// `VisualAppPreview`。PDF 仍用内置 PdfViewer；CSV 仍用 SheetViewer。
 
 import { lazy } from "react";
 import type { ReactNode } from "react";
 import type { PdfChatProps } from "./PdfViewer";
+import { CraftInstallPanel } from "./CraftInstallPanel";
+import { requiredCraftAppId } from "./filePreview";
 
 const PdfViewer = lazy(() => import("./PdfViewer"));
 const SheetViewer = lazy(() => import("./SheetViewer"));
-const DocxViewer = lazy(() => import("./DocxViewer"));
-const PptxViewer = lazy(() => import("./PptxViewer"));
 const UnsupportedDocViewer = lazy(() => import("./UnsupportedDocViewer"));
-const OfficePdfViewer = lazy(() => import("./OfficePdfViewer"));
-
-const OFFICE_EXT_RE = /\.(?:docx|doc|pptx|ppt|xlsx|xls)$/i;
 
 /** Everything a document viewer needs to fetch the bytes it renders. */
 export interface DocumentViewerTarget {
@@ -38,13 +39,6 @@ export interface DocumentViewerTarget {
     previewSeq?: number;
 }
 
-export interface DocumentViewerMeta {
-    /** Byte size, shown by the Office print-layout state. */
-    size?: number;
-    /** Disk mtime, invalidates a cached print-layout PDF. */
-    mtimeMs?: number;
-}
-
 /**
  * Pick the viewer component for one document. `docChat` is the "send this to the
  * agent" hand-off — an empty object is legitimate: a surface without a composer
@@ -53,7 +47,6 @@ export interface DocumentViewerMeta {
 export function renderDocumentViewer(
     file: DocumentViewerTarget,
     docChat: PdfChatProps,
-    meta?: DocumentViewerMeta,
 ): ReactNode {
     const viewerFile = {
         agentId: file.agentId,
@@ -63,37 +56,10 @@ export function renderDocumentViewer(
         previewSeq: file.previewSeq,
     };
     if (/\.pdf$/i.test(file.fileName)) return <PdfViewer {...viewerFile} {...docChat} />;
-    // CSV keeps the grid (see OFFICE_EXT_RE); every other Office format tries
-    // the print-layout PDF path first and keeps its JS renderer as the
-    // fallback, so a machine without an engine — or one bad file — still
-    // previews exactly as it did before.
     if (/\.csv$/i.test(file.fileName)) return <SheetViewer {...viewerFile} />;
-    if (OFFICE_EXT_RE.test(file.fileName)) {
-        const ext = file.fileName.toLowerCase().split(".").pop() ?? "";
-        // docx-preview / SheetJS / the pptx card stay reachable — they are what
-        // renders when this machine has no engine, and they are the only
-        // renderers for the intermediate loading-free states.
-        const fallback =
-            ext === "xlsx" || ext === "xls" ? (
-                <SheetViewer {...viewerFile} />
-            ) : ext === "docx" ? (
-                <DocxViewer {...viewerFile} />
-            ) : ext === "pptx" ? (
-                <PptxViewer {...viewerFile} />
-            ) : (
-                // Legacy .doc / .ppt — no in-app renderer by plan; the card
-                // routes the user to save-as / open-externally.
-                <UnsupportedDocViewer {...viewerFile} />
-            );
-        return (
-            <OfficePdfViewer
-                {...viewerFile}
-                {...docChat}
-                fallback={fallback}
-                size={meta?.size}
-                mtimeMs={meta?.mtimeMs}
-            />
-        );
+    // Office formats that need a craft app — install panel, never convert.
+    if (requiredCraftAppId(file.fileName)) {
+        return <CraftInstallPanel fileName={file.fileName} />;
     }
     // Anything else in the document set (nothing today) keeps the card.
     return <UnsupportedDocViewer {...viewerFile} />;

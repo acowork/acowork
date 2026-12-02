@@ -83,9 +83,9 @@ describe("URL construction", () => {
         await expect(fetchWorkspaceFileBlob("a", "w", "big.pdf")).rejects.toThrow(/413/);
     });
 
-    it("hands Rust's converter the exact route the blob cache fetches", () => {
-        // `docConvert.ts` addresses the same file from the other side of
-        // the bridge; one builder, so the two can never drift apart.
+    it("hands Rust download/open-externally the exact route the blob cache fetches", () => {
+        // One builder for the webview cache and the Rust commands that
+        // re-fetch with Gateway credentials — they must never drift apart.
         expect(workspaceFileUrlForRust("agent/1", "ws 1", "docs/报告 a.pdf")).toBe(
             "http://gateway:19876/workspace-files/agent%2F1/ws%201/docs/%E6%8A%A5%E5%91%8A%20a.pdf",
         );

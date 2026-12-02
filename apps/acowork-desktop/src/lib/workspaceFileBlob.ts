@@ -22,8 +22,9 @@
  * a URL from this module is a fetch target, not an `<img src>`. Handing the
  * bare string out is how the auth-less-tag bug gets written a second time.
  * Renderers get a blob (or a same-origin `blob:` URL from the cache) instead.
- * The one sanctioned escape hatch is `workspaceFileUrlForRust`, for commands
- * that fetch the bytes themselves.
+ * The one sanctioned escape hatch is `workspaceFileUrlForRust`, for Rust
+ * commands (`download_attachment` / `open_file_externally`) that fetch the
+ * bytes themselves.
  *
  * Caching: a module-level LRU keyed by `agentId:workspaceId:relPath` — the
  * same identity the editor tabs use. Opening a preview is idempotent from
@@ -85,15 +86,14 @@ function workspaceFileUrl(agentId: string, workspaceId: string, relPath: string)
 
 /**
  * The Gateway address of a workspace file, for **Rust commands only**
- * (`download_attachment` / `open_file_externally` / the Office→PDF
- * converter). Each of those re-fetches through `GatewayClient`, which
- * attaches the bearer token, so the webview never needs the string — and
- * the bytes never become an IPC payload.
+ * (`download_attachment` / `open_file_externally`). Each of those re-fetches
+ * through `GatewayClient`, which attaches the bearer token, so the webview
+ * never needs the string — and the bytes never become an IPC payload.
  *
  * Do NOT use it for a `src` / `href` / render prop: a tag cannot send the
  * Authorization header, which is the exact 401-blank-render bug this
- * module exists to prevent. Renderers keep taking blob (or converted PDF)
- * bytes from the cached fetch instead.
+ * module exists to prevent. Renderers keep taking blob bytes from the
+ * cached fetch instead.
  */
 export function workspaceFileUrlForRust(
     agentId: string,

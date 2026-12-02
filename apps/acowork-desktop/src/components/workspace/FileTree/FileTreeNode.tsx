@@ -16,6 +16,7 @@ import {
 import { isGatewayLocal } from "../../../lib/config";
 import type { TreeEntry } from "../../../stores/fileTree";
 import { isWorkspacePreviewable } from "../../editor/filePreview";
+import { ensureCraftThenOpen } from "../../../lib/craftOpenGate";
 
 // Lazy-load Tauri dialog to avoid import error in browser dev mode
 let _dialogModule: typeof import("@tauri-apps/plugin-dialog") | null = null;
@@ -315,7 +316,8 @@ export const FileTreeNode = memo(function FileTreeNode({
   }, [isDir, relPath, onPaste]);
 
   const handlePreview = useCallback(() => {
-    void openPreview(agentId, workspaceId, relPath);
+    // Same craft-install gate as double-click / search select.
+    void ensureCraftThenOpen(relPath, () => openPreview(agentId, workspaceId, relPath));
   }, [agentId, workspaceId, relPath, openPreview]);
 
   /** Right-click "Reveal in File Explorer" — local-mode only.

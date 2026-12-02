@@ -7,6 +7,7 @@ import { useTranslation } from "../../i18n/useTranslation";
 import { Tooltip } from "../common/Tooltip";
 import { GatewaySwitcherMenu } from "./GatewaySwitcherMenu";
 import { ConnectionStatusPill } from "./ConnectionStatusPill";
+import { CraftInstallCapsule } from "./CraftInstallCapsule";
 import { AppearanceMenu } from "./AppearanceMenu";
 import { StatusPill } from "./StatusPill";
 
@@ -145,6 +146,9 @@ export function TitleBar({
             already knows it. Inserted after the glyph it would shove the whole
             cluster sideways for as long as the pill is up. */}
         <ConnectionStatusPill />
+        {/* Craft install running in the background — left of the Gateway
+            glyph so the cluster grows leftward and existing icons stay put. */}
+        <CraftInstallCapsule />
         <GatewaySwitcherMenu onOpenGatewaySettings={onOpenGatewaySettings} />
         {/* Transient status message (Gateway outage / MQTT loss / debug
             output). It sits next to the Gateway outage pill so both read as

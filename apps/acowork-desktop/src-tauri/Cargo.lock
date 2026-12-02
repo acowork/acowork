@@ -49,7 +49,6 @@ dependencies = [
  "async-trait",
  "base64 0.22.1",
  "block2",
- "directories",
  "if-addrs",
  "minisign-verify",
  "objc2",

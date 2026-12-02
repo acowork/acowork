@@ -1124,11 +1124,17 @@
       "documentPrompt": "這是 {{path}}，依列印時實際的排版作為 PDF 傳送。要修改的仍然是工作區裡的 {{path}} 本身。",
       "rasterizeFailed": "無法讀取這份 PDF"
     },
-    "officePdf": {
-      "converting": "正在準備預覽檔案…",
-      "engineMissing": "未偵測到 Office 或 LibreOffice——目前為近似排版預覽",
-      "convertFailed": "轉換為 PDF 失敗——已降級為近似排版",
-      "installHint": "安裝 LibreOffice 或 Microsoft Office 後可依實際版式預覽"
+    "craftInstall": {
+      "title": "安裝 {{app}}",
+      "message": "開啟 {{file}} 需要 {{app}}。安裝後即可在此預覽和編輯。",
+      "confirm": "安裝",
+      "retry": "重試",
+      "installing": "正在安裝…",
+      "background": "背景",
+      "capsuleFailed": "安裝失敗",
+      "capsuleTip": "{{phase}} — {{app}}。點擊查看詳情。",
+      "panelTitle": "安裝 {{app}} 以開啟此檔案",
+      "panelMessage": "{{file}} 由 {{app}} 開啟。安裝後即可在此預覽和編輯。"
     },
     "sheetViewer": {
       "tooLarge": "表格過大，僅預覽前 {{rows}} 列",

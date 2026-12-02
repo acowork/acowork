@@ -118,7 +118,7 @@ describe("PdfViewer", () => {
     render(<PdfViewer {...file} />);
     expect(h.hookCalls[0]).toEqual({
       ref: { agentId: "a1", workspaceId: "ws1", relPath: "docs/report.pdf" },
-      opts: { mode: "url", reloadSeq: 2, enabled: true },
+      opts: { mode: "url", reloadSeq: 2 },
     });
     // The blob URL is not handed to the browser any more. The viewer reads it
     // back and gives the bytes to the column, because drawing the pages is ours
@@ -158,81 +158,6 @@ describe("PdfViewer", () => {
   });
 });
 
-describe("PdfViewer external mode (converted Office document)", () => {
-  const converted = { ...file, relPath: "docs/paper.docx", fileName: "paper.docx" };
-
-  it("switches the blob feed off and embeds an object URL of the given bytes", async () => {
-    const bytes = new Uint8Array([0x25, 0x50, 0x44, 0x46, 1]);
-    const { unmount } = render(
-      <PdfViewer {...converted} external={{ state: "ready", bytes, retry: vi.fn() }} />,
-    );
-    expect(h.hookCalls[0]).toEqual({
-      ref: { agentId: "a1", workspaceId: "ws1", relPath: "docs/paper.docx" },
-      // The tab's raw bytes are a .docx — fetching them for a PDF frame
-      // would download the source document all over again.
-      opts: { mode: "url", reloadSeq: 2, enabled: false },
-    });
-    await waitFor(() => expect(screen.getByTestId("pdf-column")).toBeTruthy());
-    // The converter's array reaches the column as-is: no second copy, and no
-    // fetch of the .docx the tab is actually addressed to.
-    expect(column.props?.bytes).toBe(bytes);
-    // The frame still needs an object URL, for save-as / open-externally.
-    expect(createObjectURLMock).toHaveBeenCalledTimes(1);
-    const blob = createObjectURLMock.mock.calls[0][0] as Blob;
-    expect(blob.type).toBe("application/pdf");
-    // The frame's own feed state is irrelevant in this mode.
-    expect(h.hookState.blobUrl).toBe("blob:gw/report.pdf");
-    unmount();
-    expect(revokeObjectURLMock).toHaveBeenCalledWith("blob:external/1");
-  });
-
-  it("a parent re-render with the same bytes does not re-open the document", async () => {
-    // The regression: `external` is built inline by OfficePdfViewer, so a
-    // parent re-render (the doc view polls its health every 30 s) handed the
-    // viewer a new object with the SAME bytes. While the read effect depended
-    // on that object's identity it re-read, bumped the column's key and
-    // re-opened the document — the periodic loading flicker.
-    const bytes = new Uint8Array([0x25, 0x50, 0x44, 0x46, 2]);
-    const retry = vi.fn();
-    const { rerender } = render(
-      <PdfViewer {...converted} external={{ state: "ready", bytes, retry }} />,
-    );
-    await waitFor(() => expect(screen.getByTestId("pdf-column")).toBeTruthy());
-    const mounts = column.mounts;
-    const urls = createObjectURLMock.mock.calls.length;
-    rerender(<PdfViewer {...converted} external={{ state: "ready", bytes, retry }} />);
-    // Let the read effect's promise settle: the remount it would cause happens
-    // in a `.then`, so a synchronous assertion would miss it.
-    await new Promise((r) => setTimeout(r, 20));
-    expect(column.mounts).toBe(mounts);
-    expect(createObjectURLMock).toHaveBeenCalledTimes(urls);
-  });
-
-  it("shows the loading state without a column while converting", () => {
-    render(
-      <PdfViewer {...converted} external={{ state: "loading", retry: vi.fn() }} />,
-    );
-    expect(createObjectURLMock).not.toHaveBeenCalled();
-    expect(screen.queryByTestId("pdf-column")).toBeNull();
-    expect(screen.getByText("fileEditor.previewLoading")).toBeTruthy();
-  });
-
-  it("shows the frame error and routes retry to the converter", () => {
-    const retry = vi.fn();
-    render(
-      <PdfViewer
-        {...converted}
-        external={{ state: "error", error: "soffice exited with code 1", retry }}
-      />,
-    );
-    expect(screen.getByText("fileEditor.docViewer.loadFailed")).toBeTruthy();
-    fireEvent.click(screen.getByText("fileEditor.docViewer.retry"));
-    expect(retry).toHaveBeenCalled();
-    // The feed hook's own retry must not be used — it has no feed.
-    expect(h.hookState.retry).not.toHaveBeenCalled();
-  });
-});
-
 describe("PdfViewer chat entries", () => {
   // The two hand-offs the preview exists to enable. What is pinned is WHEN
   // they appear: a preview that has no PDF behind it cannot promise the agent
@@ -240,7 +165,6 @@ describe("PdfViewer chat entries", () => {
   // for the gesture to go.
   const onAddRegionToChat = vi.fn();
   const onAddDocumentToChat = vi.fn();
-  const convertedTab = { ...file, relPath: "docs/paper.docx", fileName: "paper.docx" };
 
   beforeEach(() => {
     onAddRegionToChat.mockClear();
@@ -266,14 +190,13 @@ describe("PdfViewer chat entries", () => {
     expect(screen.getByRole("button", { name: "fileEditor.pdfViewer.addDocument" })).toBeTruthy();
   });
 
-  it("offers nothing while the document has no PDF behind it", () => {
-    // The converted-Office tab on a machine without an engine, or one whose
-    // conversion failed: `external.state` is not "ready", so there is no
-    // layout to send. The frame's error body is what the user sees instead.
+  it("offers nothing when the feed has no PDF behind it", () => {
+    h.hookState.blobUrl = null;
+    h.hookState.blob = null;
+    h.hookState.error = "Error: workspace file → 500";
     render(
       <PdfViewer
-        {...convertedTab}
-        external={{ state: "error", error: "soffice exited with code 1", retry: vi.fn() }}
+        {...file}
         onAddRegionToChat={onAddRegionToChat}
         onAddDocumentToChat={onAddDocumentToChat}
       />,
@@ -286,34 +209,6 @@ describe("PdfViewer chat entries", () => {
     render(<PdfViewer {...file} />);
     expect(screen.queryByRole("button", { name: "fileEditor.pdfViewer.selectRegion" })).toBeNull();
     expect(screen.queryByRole("button", { name: "fileEditor.pdfViewer.addDocument" })).toBeNull();
-  });
-
-  it("sends the converted document as a .pdf named after the source", async () => {
-    // `paper.docx` is the tab; what the agent must receive is the PDF the
-    // converter produced, and it is the NAME that tells the runtime which of
-    // its two attachment paths to take.
-    const bytes = new Uint8Array([0x25, 0x50, 0x44, 0x46, 1]);
-    render(
-      <PdfViewer
-        {...convertedTab}
-        external={{ state: "ready", bytes, retry: vi.fn() }}
-        onAddDocumentToChat={onAddDocumentToChat}
-      />,
-    );
-    // The bytes are read up front and asynchronously, so the button only exists
-    // once that has landed.
-    await waitFor(() =>
-      expect(screen.getByRole("button", { name: "fileEditor.pdfViewer.addDocument" })).toBeTruthy(),
-    );
-    await act(async () => {
-      fireEvent.click(screen.getByRole("button", { name: "fileEditor.pdfViewer.addDocument" }));
-      await vi.waitFor(() => expect(onAddDocumentToChat).toHaveBeenCalledTimes(1));
-    });
-    const [sent] = onAddDocumentToChat.mock.calls[0];
-    expect(sent).toBeInstanceOf(File);
-    expect(sent.name).toBe("paper.pdf");
-    expect(sent.type).toBe("application/pdf");
-    expect(new Uint8Array(await sent.arrayBuffer())).toEqual(bytes);
   });
 
   it("sends a native PDF under its own name, read from the blob feed", async () => {

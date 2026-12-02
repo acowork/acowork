@@ -8,6 +8,7 @@ import { LoginView } from "./components/account/LoginView";
 import { SetupRequiredView } from "./components/account/SetupRequiredView";
 import { ToastProvider } from "./components/common/ToastProvider";
 import { ImageLightboxHost } from "./components/common/ImageLightbox";
+import { CraftInstallPromptHost } from "./components/common/CraftInstallPromptHost";
 import { ErrorBoundary } from "./components/common/ErrorBoundary";
 import { useAuthStore } from "./stores/authStore";
 import { initMqttListener } from "./stores/chatStore";
@@ -151,6 +152,7 @@ function App() {
             (`lib/openChatAttachment.ts`), so the overlay is hosted once above
             the shell instead of inside a virtualized chat row. */}
         <ImageLightboxHost />
+        <CraftInstallPromptHost />
         {authStatus === "logged_out" ? (
           <LoginView />
         ) : authStatus === "setup_required" ? (

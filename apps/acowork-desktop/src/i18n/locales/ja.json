@@ -1134,11 +1134,17 @@
       "documentPrompt": "これは {{path}} を印刷時と同じ並びの PDF として添付したものです。修正対象はあくまでワークスペース内の {{path}} です。",
       "rasterizeFailed": "この PDF を読み込めませんでした"
     },
-    "officePdf": {
-      "converting": "プレビューの準備中…",
-      "engineMissing": "Office / LibreOffice が見つかりません—近似レイアウトのプレビューです",
-      "convertFailed": "PDF への変換に失敗しました—近似レイアウトで表示しています",
-      "installHint": "LibreOffice または Microsoft Office をインストールすると、実際のレイアウトでプレビューできます"
+    "craftInstall": {
+      "title": "{{app}} をインストール",
+      "message": "{{file}} を開くには {{app}} が必要です。インストールするとここでプレビューと編集ができます。",
+      "confirm": "インストール",
+      "retry": "再試行",
+      "installing": "インストール中…",
+      "background": "バックグラウンド",
+      "capsuleFailed": "インストール失敗",
+      "capsuleTip": "{{phase}} — {{app}}。クリックで詳細を表示。",
+      "panelTitle": "このファイルを開くには {{app}} をインストール",
+      "panelMessage": "{{file}} は {{app}} で開きます。インストールするとここでプレビューと編集ができます。"
     },
     "sheetViewer": {
       "tooLarge": "シートが大きすぎます—最初の {{rows}} 行のみプレビュー表示",

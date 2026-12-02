@@ -3,7 +3,7 @@
  *
  * 预览方式与右侧工作区**完全一致**，因为这根本就是同一段代码：
  * `components/editor/documentViewer.tsx::renderDocumentViewer` 决定挂哪个
- * viewer（PdfViewer / SheetViewer / DocxViewer / PptxViewer / OfficePdfViewer /
+ * viewer（PdfViewer / SheetViewer / CraftInstallPanel /
  * UnsupportedDocViewer），图片用工作区那个 ImageViewer（缩放 + 像素坐标）。
  * 桥接点只有一个：`docFileRef()` 把文档条目映射成 viewers 要的
  * `(agentId, workspaceId, relPath)` 三元组，`__doc__` 哨兵让 URL 构造器指向
@@ -12,8 +12,8 @@
  * 「用哪个渲染器」也和工作区同一条规则、同一个顺序：先问装了的 craft app
  * （wordcraft / deckcraft / gridcraft / pdfcraft 这类声明了 docx / xlsx / pptx
  * / pdf 的），命中就挂 app 的 iframe（`VisualAppPreview`，与编辑器 tab 同一个
- * 组件），没命中才回落到内置 viewer。`pickVisualApp` + `useHostedApps` 是两侧
- * 共用的那份判定，所以侧边栏换个文件不会有一边用 app、一边用内置 viewer。
+ * 组件），没命中才回落到内置 viewer 或安装引导。`pickVisualApp` +
+ * `useHostedApps` 是两侧共用的那份判定。
  *
  * 唯一的差别是「加入对话」那一组手势：文档库条目没有工作区路径可交给 agent，
  * 所以在 ImageViewer 上禁用（带原因 tooltip），文档类 viewer 拿到空的 chat
