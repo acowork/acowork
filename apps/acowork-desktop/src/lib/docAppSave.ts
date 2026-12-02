@@ -71,7 +71,10 @@ export async function saveAppBytesToDoc(input: {
     name: string;
     bytes: Uint8Array;
 }): Promise<DocAppSaveResult> {
-    const { dirId, name, bytes } = input;
+    const { dirId, bytes } = input;
+    // app 给的可能是路径（craft 宿主把下载文件按 `path` 报上来），条目名只能是
+    // 文件名本身 —— 顺带让「同一个文档」的比较不被目录前缀带偏。
+    const name = baseName(input.name);
     // 只读一次目标目录：名字去重的输入就是它这一层已有的文件名。
     const tree = await docApi.getTree(dirId);
     const taken = tree.files.filter((f) => !f.deleted).map((f) => f.name);
@@ -81,6 +84,29 @@ export async function saveAppBytesToDoc(input: {
     const doc = await docApi.importDoc(dirId, file);
     return { doc, dirId };
 }
+/** 把 app 交回的名字收敛成条目名：最后一个路径分隔符之后的部分。 */
+export function baseName(name: string): string {
+    const base = name.split(/[\\/]/).pop();
+    return (base ?? "").trim() || "document";
+}
+
+/**
+ * 一个「已经拥有某份文档」的 surface 的绑定：条目 id + 它的人读全名。
+ *
+ * 名字是 Save 与 Save As 的判据，不是装饰：`gridcraft` 这类 app 从不设置
+ * `saveAs`（它的 Save As 就是「用新文件名保存」，导出 PDF 也只是换个名字），
+ * 所以宿主只能从名字看出「这次交上来的是另一个文档」。
+ */
+export interface DocAppBinding {
+    docId: string;
+    /** `stem + ext`，与 app 交上来的名字同一口径。 */
+    fileName: string;
+}
+
+function sameDocument(binding: DocAppBinding, name: string): boolean {
+    return binding.fileName.toLowerCase() === baseName(name).toLowerCase();
+}
+
 /**
  * 在库里覆盖一个条目的字节 —— 「原位置保存」的唯一定义。
  *
@@ -100,43 +126,46 @@ export async function overwriteDocBytes(docId: string, bytes: Uint8Array): Promi
     await docApi.updateDoc(docId, { base_version: read.meta.version, content });
 }
 
-/** `saveAppFileToDoc` 的结果：落到哪个条目、这次是新建还是覆盖。 */
+/** `saveAppFileToDoc` 的结果：这个 surface 现在拥有哪个条目、这次是新建还是覆盖。 */
 export interface DocAppSaveOutcome {
-    docId: string;
+    binding: DocAppBinding;
     /** `true` = 新建了条目（调用方应当把它 rebind 成当前文档）。 */
     created: boolean;
 }
 
 /**
- * app 的一次「保存」。三条分支收在这里，调用方只需要告诉它 `saveAs`、
- * 「已经绑定了哪个条目」和「怎么问用户目录」。
+ * app 的一次「保存」——「存到哪」的全部判断都在这里。
  *
- * - 有绑定 + Save：原地覆盖绑定的条目，不弹框、不重名、不产生第二个文件。
- * - 无绑定 + Save：新建在 `我的文档`（新建文件默认落点），也**不弹框** ——
- *   保存不是「另存为」，没有要问的东西。
- * - Save As：先选目录（默认 `我的文档`），新建，并让调用方 rebind。
+ * - **同一个文档 + 不是另存为** → 原地覆盖，不弹框、不重名、不产生第二个文件。
+ * - **还没有绑定**（画布第一次保存）→ 静默建在 `我的文档`：新建文件的默认落点
+ *   不该用一个对话框来问。
+ * - **其它情况**（app 明确说另存为，或者交上来的名字已经变了）→ 这次是一个
+ *   **新文档**，先选目录（默认 `我的文档`），新建，交给调用方 rebind。
+ *
+ * 名字也是判据，因为并非所有 app 都会设 `saveAs`：`gridcraft` 的 Save As 与
+ * PDF 导出都是「换个文件名再保存」（craft 宿主 `host.rs` 明确写着 `saveAs`
+ * 恒为 false）。只看 flag 的话，它的另存为会被当成普通保存，静默盖掉原文档。
  *
  * `pickDir` 由调用方注入而不是本模块自己弹窗：这个模块是**业务层**，UI 是
- * middleware，反过来依赖会把选择器焊死在唯一的宿主上（编辑器面板和左栏 app
- * 画布是两个宿主，`stores/docSaveAsStore` 是它们共用的那一个）。
+ * middleware（编辑器面板与左栏画布两个宿主共用 `stores/docSaveAsStore`）。
  */
 export async function saveAppFileToDoc(input: {
-    /** 这个画布已经拥有的条目；`null` = 还没存过。 */
-    boundDocId: string | null;
+    /** 这个 surface 已经拥有的条目；`null` = 还没存过。 */
+    binding: DocAppBinding | null;
     name: string;
     bytes: Uint8Array;
-    /** 用户点了另存为：先选目录，再落盘。 */
+    /** app 明确要求另存为。 */
     saveAs: boolean;
-    /** 询问目标目录；`null` = 用户取消。`saveAs` 为真时必须提供。 */
+    /** 询问目标目录；`null` = 用户取消。需要问却没给 = 调用方的 bug。 */
     pickDir?: (defaults: {
         fileName: string;
         preferredDirId: string;
     }) => Promise<string | null>;
 }): Promise<DocAppSaveOutcome> {
-    const { boundDocId, name, bytes, saveAs, pickDir } = input;
-    if (boundDocId && !saveAs) {
-        await overwriteDocBytes(boundDocId, bytes);
-        return { docId: boundDocId, created: false };
+    const { binding, name, bytes, saveAs, pickDir } = input;
+    if (binding && !saveAs && sameDocument(binding, name)) {
+        await overwriteDocBytes(binding.docId, bytes);
+        return { binding, created: false };
     }
     const homeDirId = await myDocsDirId().catch(() => null);
     if (!homeDirId) {
@@ -144,13 +173,17 @@ export async function saveAppFileToDoc(input: {
         // 不悄悄退回 agent 工作区。
         throw new Error(`${NO_USER_DOCS_HOME}: sign in to save into 我的文档`);
     }
+    // 第一次保存不问；之后的每一个「新文档」都要问（含 app 不设 flag 的另存为）。
     let dirId = homeDirId;
-    if (saveAs) {
-        if (!pickDir) throw new Error("saveAs needs pickDir: refusing to guess a target");
-        const picked = await pickDir({ fileName: name, preferredDirId: homeDirId });
+    if (saveAs || binding) {
+        if (!pickDir) throw new Error("a new document needs pickDir: refusing to guess a target");
+        const picked = await pickDir({ fileName: baseName(name), preferredDirId: homeDirId });
         if (!picked) throw new SaveCancelled();
         dirId = picked;
     }
     const { doc } = await saveAppBytesToDoc({ dirId, name, bytes });
-    return { docId: doc.doc_id, created: true };
+    // 绑定里记的是 **app 交上来的名字**，不是条目最终落盘的名字：去重可能把它
+    // 变成 `草图 (2).figcraft`，而 app 那边仍然叫它 `草图.figcraft` —— 下一次
+    // Save 必须被认成同一个文档，否则每存一次就多一个文件。
+    return { binding: { docId: doc.doc_id, fileName: baseName(name) }, created: true };
 }

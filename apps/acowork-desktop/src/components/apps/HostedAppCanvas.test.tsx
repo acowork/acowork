@@ -144,9 +144,11 @@ describe("HostedAppCanvas", () => {
 
     it("Save As after a Save starts a new entry and rebinds the canvas to it", async () => {
         h.pickDir.mockResolvedValue("dir-home");
+        // 另存为把同一个工作簿存成它的新名字：binding 用 app 自己交上来的名字，
+        // 所以下一次 Save 认得它。
         h.importDoc
             .mockResolvedValueOnce({ doc_id: "doc-1", name: "草图", ext: "figcraft" })
-            .mockResolvedValueOnce({ doc_id: "doc-2", name: "草图 (2)", ext: "figcraft" });
+            .mockResolvedValueOnce({ doc_id: "doc-2", name: "副本", ext: "figcraft" });
         h.getDoc.mockResolvedValue({
             meta: { doc_id: "doc-2", ext: "figcraft", version: 1 },
             content: "",
@@ -158,15 +160,42 @@ describe("HostedAppCanvas", () => {
             await h.save!({ name: "草图.figcraft", bytes: bytes(1), saveAs: false });
         });
         await act(async () => {
-            await h.save!({ name: "草图.figcraft", bytes: bytes(2), saveAs: true });
+            await h.save!({ name: "副本.figcraft", bytes: bytes(2), saveAs: true });
         });
         await act(async () => {
-            await h.save!({ name: "草图.figcraft", bytes: bytes(3), saveAs: false });
+            await h.save!({ name: "副本.figcraft", bytes: bytes(3), saveAs: false });
         });
 
         // 第二次 Save 必须落到另存为新建的那个条目上，而不是回到 doc-1。
         expect(h.saveDocFile).toHaveBeenCalledWith("doc-2", bytes(3));
         expect(h.saveDocFile).not.toHaveBeenCalledWith("doc-1", bytes(3));
+    });
+
+    it("opens the picker for a renamed save even when the app never sets saveAs", async () => {
+        // gridcraft 的另存为 / PDF 导出都不设 `saveAs`，只换个文件名交上来。
+        h.pickDir.mockResolvedValue("dir-home");
+        h.importDoc
+            .mockResolvedValueOnce({ doc_id: "doc-1", name: "报表", ext: "xlsx" })
+            .mockResolvedValueOnce({ doc_id: "doc-2", name: "报表", ext: "pdf" });
+        render(<HostedAppCanvas app={app} />);
+        await waitFor(() => expect(h.save).toBeTruthy());
+
+        await act(async () => {
+            await h.save!({ name: "报表.xlsx", bytes: bytes(1), saveAs: false });
+        });
+        expect(h.pickDir).not.toHaveBeenCalled();
+
+        await act(async () => {
+            await h.save!({ name: "报表.pdf", bytes: bytes(2), saveAs: false });
+        });
+
+        expect(h.pickDir).toHaveBeenCalledWith({
+            fileName: "报表.pdf",
+            preferredDirId: "dir-home",
+        });
+        expect(h.importDoc).toHaveBeenCalledTimes(2);
+        // 工作簿本身绝不能被 PDF 字节覆盖。
+        expect(h.saveDocFile).not.toHaveBeenCalled();
     });
 
     it("drops the binding on unmount, so a reopened canvas cannot overwrite it", async () => {

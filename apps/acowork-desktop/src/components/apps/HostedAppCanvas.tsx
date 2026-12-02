@@ -7,33 +7,36 @@
  * 一个用户没在看的文件。
  *
  * 保存语义（`lib/docAppSave`）：
- * - Save（`saveAs=false`，第一次）：静默新建在 `我的文档`，不弹框 —— 保存不是
- *   另存为，没有要问的东西；新建文件默认落点就是这里。
- * - Save（之后）：原地覆盖刚建的那个条目，不再新建、不报重名。
- * - 另存为：走 doc 目录选择器（`DocSaveAsHost`），新建，并重新绑定。
+ * - Save（第一次）：静默新建在 `我的文档`，不弹框 —— 保存不是另存为，没有要问
+ *   的东西；新建文件默认落点就是这里。
+ * - Save（之后，名字没变）：原地覆盖刚建的那个条目，不再新建、不报重名。
+ * - 新文档（名字变了，或 app 明确要另存为）：走 doc 目录选择器
+ *   （`DocSaveAsHost`），新建，并重新绑定。名字也算判据，因为 `gridcraft` 的
+ *   另存为与 PDF 导出都不设 `saveAs`，只是换个文件名交上来。
  */
 import { useCallback, useRef } from "react";
 import { useTranslation } from "../../i18n/useTranslation";
 import { NO_USER_DOCS_HOME, saveAppFileToDoc } from "../../lib/docAppSave";
+import type { DocAppBinding } from "../../lib/docAppSave";
 import { openDocSaveAs } from "../../stores/docSaveAsStore";
 import type { AppDto } from "../../lib/apps-api";
 import { AppFrame, type AppFrameSaveFile } from "./AppFrame";
 
 export function HostedAppCanvas({ app }: { app: AppDto }) {
     const { t } = useTranslation();
-    const boundRef = useRef<string | null>(null);
+    const boundRef = useRef<DocAppBinding | null>(null);
     const onSaveFile = useCallback(
         async ({ name, bytes, saveAs }: AppFrameSaveFile) => {
             try {
-                const { docId } = await saveAppFileToDoc({
-                    boundDocId: boundRef.current,
+                const { binding } = await saveAppFileToDoc({
+                    binding: boundRef.current,
                     name,
                     bytes,
                     saveAs,
                     pickDir: openDocSaveAs,
                 });
-                // 只有新建时要重绑：覆盖沿用同一个条目，身份不变。
-                boundRef.current = docId;
+                // 绑定 = 画布现在拥有的文档；覆盖时它是同一个条目（名字也没变）。
+                boundRef.current = binding;
             } catch (e) {
                 // 「没有账号」是唯一需要本地化措辞的失败：剩下的原样交给 app，
                 // 它自己决定怎么显示（`AppFrame` 会把 message 回给 iframe）。

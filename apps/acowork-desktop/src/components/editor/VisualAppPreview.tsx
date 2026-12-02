@@ -10,6 +10,7 @@ import { Loader2, AlertCircle } from "lucide-react";
 import { useTranslation } from "../../i18n/useTranslation";
 import { listApps, type AppDto } from "../../lib/apps-api";
 import { saveAppFileToDoc } from "../../lib/docAppSave";
+import type { DocAppBinding } from "../../lib/docAppSave";
 import { openDocSaveAs } from "../../stores/docSaveAsStore";
 import { useDocEditorStore } from "../../stores/doc/editorStore";
 import { DOC_FILE_AGENT_ID } from "../../lib/doc-api";
@@ -74,17 +75,23 @@ export function VisualAppPreview({ file }: { file: VisualPreviewFile }) {
      * 换了文件还沿用旧条目就是写错地方。
      */
     const fileKey = `${file.agentId}:${file.workspaceId}:${file.relPath}`;
-    const saveBoundRef = useRef<{ key: string; docId: string } | null>(null);
+    const saveBoundRef = useRef<{ key: string; binding: DocAppBinding } | null>(null);
     const onSaveFile = useCallback(
         async ({ name, bytes, saveAs }: { name: string; bytes: Uint8Array; saveAs: boolean }) => {
-            const bound = saveBoundRef.current?.key === fileKey ? saveBoundRef.current.docId : null;
+            const bound =
+                saveBoundRef.current?.key === fileKey ? saveBoundRef.current.binding : null;
             /**
-             * 三件事都在 `lib/docAppSave` 里：原地覆盖、默认落 `我的文档`、
-             * 另存为走 doc 目录选择器（`DocSaveAsHost` 承载）。这里只负责
-             * 记住结果并 rebind —— 目标域是 doc 在线文档，不是 agent 工作区。
+             * 「存到哪」全在 `lib/docAppSave`：原地覆盖、第一次落 `我的文档`、
+             * 新文档走 doc 目录选择器（`DocSaveAsHost` 承载）。这里只负责记住
+             * 结果并 rebind —— 目标域是 doc 在线文档，不是 agent 工作区。
+             *
+             * 一个 doc 条目自己就是绑定的起点（面板打开的就是它），名字取自
+             * 面板；工作区文件则要等第一次保存之后才有条目。
              */
-            const { docId: targetDocId, created } = await saveAppFileToDoc({
-                boundDocId: bound ?? docId,
+            const start: DocAppBinding | null =
+                bound ?? (docId ? { docId, fileName: file.fileName } : null);
+            const { binding, created } = await saveAppFileToDoc({
+                binding: start,
                 name,
                 bytes,
                 saveAs,
@@ -92,13 +99,13 @@ export function VisualAppPreview({ file }: { file: VisualPreviewFile }) {
             });
             if (!created) {
                 // 原地覆盖：doc 侧自己的缓存要跟着换，否则预览还是旧字节。
-                primeDocFileBlobFromFileName(targetDocId, file.fileName, bytes);
+                primeDocFileBlobFromFileName(binding.docId, file.fileName, bytes);
                 return;
             }
-            saveBoundRef.current = { key: fileKey, docId: targetDocId };
+            saveBoundRef.current = { key: fileKey, binding };
             // rebind：新建的条目成为这块面板的对象，否则用户继续编辑还在写
             // 之前那个文件——本功能的唯一硬约束。
-            await useDocEditorStore.getState().openDoc(targetDocId);
+            await useDocEditorStore.getState().openDoc(binding.docId);
         },
         [docId, fileKey, file.fileName],
     );
