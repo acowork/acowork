@@ -582,20 +582,6 @@ impl Gateway {
             } else {
                 None
             };
-            // The workflow face is a second MCP endpoint of the same PM app
-            // (design 36 §6). Same gate: one switch controls whether PM's MCP
-            // surface is advertised at all, and a face without its app is not
-            // a thing worth publishing separately.
-            gw.workflow_mcp_url = if self.config.pm.auto_inject_mcp {
-                Some(format!(
-                    "http://{}:{}{}",
-                    gw.advertise_host.clone(),
-                    http_config.port,
-                    self.config.pm.workflow_mcp_http_path
-                ))
-            } else {
-                None
-            };
         }
 
         // ADR-084 §决策 4b: generated once and shared by the three
@@ -1401,11 +1387,6 @@ impl Gateway {
                     http_port: http_config.port,
                     pm_mcp_path: if self.config.pm.auto_inject_mcp {
                         Some(self.config.pm.mcp_http_path.clone())
-                    } else {
-                        None
-                    },
-                    workflow_mcp_path: if self.config.pm.auto_inject_mcp {
-                        Some(self.config.pm.workflow_mcp_http_path.clone())
                     } else {
                         None
                     },

@@ -455,7 +455,7 @@ fn default_pm_mcp_http_path() -> String {
     "/api/pm/mcp".to_string()
 }
 
-fn default_workflow_mcp_http_path() -> String {
+pub(crate) fn default_workflow_mcp_http_path() -> String {
     "/api/pm/workflow-mcp".to_string()
 }
 

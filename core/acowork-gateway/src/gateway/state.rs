@@ -331,12 +331,6 @@ pub struct GatewayState {
     /// `build_available_mcps` 应把 pm MCP 注入到 `acowork/global/mcps` 资源
     /// （每个 Agent 的 catalog），使 Agent 自动获得 `pm_*` 工具。
     pub pm_mcp_url: Option<String>,
-    /// 工作流 MCP 面的 URL（`http://{advertise_host}:{http.port}{pm.workflow_mcp_http_path}`）。
-    ///
-    /// 与 `pm_mcp_url` 同时机设置（同一个 `pm.auto_inject_mcp` 开关、同一台
-    /// PM 进程），但作为**独立 server id** `workflow` 下发：Agent 拿到的是
-    /// `workflow_*` 工具集，与 `pm_*` 的授权互不影响（design 36 §6）。
-    pub workflow_mcp_url: Option<String>,
     /// acowork-doc 独立进程状态（supervisor 管理，ADR-064 范式）。
     ///
     /// 由 `Gateway::run` 启动 doc supervisor 后写入；`None` 表示 doc 进程
@@ -452,7 +446,6 @@ impl GatewayState {
             bootstrap: BootstrapState::default(),
             pm_process: None,
             pm_mcp_url: None,
-            workflow_mcp_url: None,
             doc_process: None,
             user_process: None,
             internal_service_token: None,

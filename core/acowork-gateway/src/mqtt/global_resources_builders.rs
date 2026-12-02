@@ -21,6 +21,7 @@ use acowork_core::mqtt_proto::{
 };
 use acowork_core::protocol::{McpTransportDef, ProtocolType};
 
+use crate::config::default_workflow_mcp_http_path;
 use crate::gateway::state::GatewayState;
 use crate::util::preview_key;
 
@@ -377,13 +378,30 @@ pub(crate) fn build_available_mcps(gw: &GatewayState) -> AvailableMcps {
     }
 
     // Design 36 §6: the workflow MCP face (`workflow_*` tools) is a second
-    // face of the same PM app, published under its own server id. It rides the
-    // existing `pm.auto_inject_mcp` switch (see `Gateway::run`), so the two
-    // entries appear and disappear together — but they are separate `McpRef`s
-    // because authorisation is per (server, tool): folding the workflow tools
-    // into the `pm` entry would make one grant imply the other.
-    if let Some(workflow_url) = &gw.workflow_mcp_url {
-        servers.push(gateway_hosted_mcp_ref("workflow", workflow_url.clone()));
+    // endpoint of the same PM app, published under its own server id. It is
+    // **derived, never stored**: same process, same `auto_inject_mcp` switch,
+    // same advertised host — only the Gateway-facing path differs. A stored
+    // `workflow_mcp_url` would be a second copy of facts the Gateway already
+    // has (host, port, switch), so every writer of those facts (startup,
+    // advertise-host watchdog, `/api/apps` toggle) would need a matching
+    // update, and the two copies would eventually disagree. Deriving it here
+    // makes an IP change or a restart correct by construction.
+    //
+    // Separate `McpRef` (not folded into `pm`) because authorisation is per
+    // (server, tool): one grant must not imply the other (ADR-069 D2).
+    if gw.pm_mcp_url.is_some() {
+        let workflow_path = gw
+            .config
+            .as_ref()
+            .map(|c| c.pm.workflow_mcp_http_path.clone())
+            .unwrap_or_else(default_workflow_mcp_http_path);
+        servers.push(gateway_hosted_mcp_ref(
+            "workflow",
+            format!(
+                "http://{}:{}{}",
+                gw.advertise_host, gw.http_port, workflow_path
+            ),
+        ));
     }
 
     // ADR-101: auto-inject the memory MCP. `memory_mcp_url` is set in
@@ -631,12 +649,17 @@ mod tests {
     }
 
     /// Design 36 §6: the workflow face is published under its own server id
-    /// `workflow`, pointing at `/api/pm/workflow-mcp` — NOT folded into `pm`.
+    /// `workflow`, pointing at the Gateway's `pm.workflow_mcp_http_path` — NOT
+    /// folded into `pm`, and derived from `pm_mcp_url` rather than from a
+    /// field of its own (one switch, one host, one lifecycle).
     #[test]
     fn test_build_available_mcps_injects_workflow_face_under_own_id() {
         let mut gw = GatewayState::new("/tmp/test-vault");
+        // `advertise_host` is the single source of the published host: the PM
+        // URL is written from it at startup and the workflow URL is derived
+        // from it here, so the test must move both together.
+        gw.advertise_host = "192.168.1.50".to_string();
         gw.pm_mcp_url = Some("http://192.168.1.50:19876/api/pm/mcp".to_string());
-        gw.workflow_mcp_url = Some("http://192.168.1.50:19876/api/pm/workflow-mcp".to_string());
 
         let payload = build_available_mcps(&gw);
 
@@ -661,15 +684,16 @@ mod tests {
         );
     }
 
-    /// A disabled PM app must not leave a dangling workflow entry behind.
+    /// A disabled PM app must not leave a dangling workflow entry behind —
+    /// the face has no lifecycle of its own to fall out of sync.
     #[test]
     fn workflow_face_absent_when_pm_injection_off() {
         let gw = GatewayState::new("/tmp/test-vault");
-        assert!(gw.workflow_mcp_url.is_none());
+        assert!(gw.pm_mcp_url.is_none());
         let payload = build_available_mcps(&gw);
         assert!(
             !payload.servers.iter().any(|s| s.id == "workflow"),
-            "workflow MCP must NOT be injected when workflow_mcp_url is None"
+            "workflow MCP must NOT be injected when the PM face is not published"
         );
     }
 
@@ -690,7 +714,6 @@ mod tests {
         gw.pm_mcp_url = Some("http://192.168.1.50:19876/api/pm/mcp".to_string());
         gw.doc_mcp_url = Some("http://192.168.1.50:19876/api/doc/mcp".to_string());
         gw.memory_mcp_url = Some("http://192.168.1.50:19876/api/memory/mcp".to_string());
-        gw.workflow_mcp_url = Some("http://192.168.1.50:19876/api/pm/workflow-mcp".to_string());
 
         let payload = build_available_mcps(&gw);
         for id in ["pm", "doc", "memory", "workflow"] {
