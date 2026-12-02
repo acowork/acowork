@@ -32,6 +32,10 @@ vi.mock("../../components/common/ToastProvider", () => ({
 vi.mock("../../lib/clipboard", () => ({ copyText: mocks.copyText }));
 
 vi.mock("../../lib/doc-api", () => ({
+  getProjectDocs: () => Promise.resolve({ library: null, projects: [] }),
+  // 选择器把「我的文档」并进根列表（普通用户在根层看不到容器）。这几条用例
+  // 关心的是复制/移动的接线，所以给一个没有 home 的账号视图。
+  getUserDocs: async () => ({ library: null, home: null, home_path: null }),
   DOC_IMPORT_ACCEPT: ".md",
   listLibraries: async () => [{ dir_id: LIB, name: "市场调研" }],
   getTree: async () => ({ dirs: [], files: [], path: "市场调研" }),
@@ -86,6 +90,7 @@ beforeEach(() => {
     focusedDirId: null,
     loadDir: vi.fn(async () => true),
     loadUserDocs: vi.fn(async () => {}),
+    loadProjectDocs: vi.fn(async () => {}),
     createDoc: vi.fn(async () => true),
     renameDir: vi.fn(async () => true),
     renameDoc: vi.fn(async () => true),
@@ -113,6 +118,17 @@ beforeEach(() => {
 const clickMenu = (rowIndex: number, label: string) => {
   fireEvent.click(screen.getAllByRole("button", { name: "doc.rowActions" })[rowIndex]);
   fireEvent.click(screen.getByRole("menuitem", { name: label }));
+};
+
+/**
+ * 选择器先拉列表、再落默认目标：目标还没落下来时确认按钮是 disabled，
+ * 盲点一下会被 react 直接吞掉（没有重试）。所以先等它可用。
+ */
+const clickConfirmWhenReady = async () => {
+  const confirm = await screen.findByText("doc.importTarget.confirm");
+  const button = confirm.closest("button") as HTMLButtonElement;
+  await vi.waitFor(() => expect(button.disabled).toBe(false), { timeout: 3000 });
+  fireEvent.click(confirm);
 };
 
 describe("LibraryOverview — 上传入口", () => {
@@ -154,7 +170,7 @@ describe("LibraryOverview — 行菜单里的复制动作", () => {
     clickMenu(1, "doc.moveTo");
     expect(await screen.findByRole("dialog", { name: "doc.moveTo" })).toBeTruthy();
     await act(async () => {
-      fireEvent.click(screen.getByText("doc.importTarget.confirm"));
+      await clickConfirmWhenReady();
     });
     await vi.waitFor(
       () => expect(mocks.moveEntry).toHaveBeenCalledWith("doc", DOC, LIB, LIB),
@@ -167,7 +183,7 @@ describe("LibraryOverview — 行菜单里的复制动作", () => {
     clickMenu(0, "doc.copyTo");
     await screen.findByRole("dialog");
     await act(async () => {
-      fireEvent.click(screen.getByText("doc.importTarget.confirm"));
+      await clickConfirmWhenReady();
     });
     await vi.waitFor(
       () => expect(mocks.copyEntry).toHaveBeenCalledWith("dir", NESTED, LIB, "doc.copySuffix"),

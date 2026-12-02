@@ -2322,6 +2322,8 @@
     "copiedTo": "“{{name}}”을(를) 복사했습니다",
     "movedTo": "“{{name}}”을(를) 이동했습니다",
     "copyPath": "경로 복사",
+    "saveAsTitle": "온라인 문서에 저장",
+    "saveNoAccount": "내 문서에 저장하려면 계정으로 로그인해야 합니다",
     "pathCopied": "경로를 복사했습니다: {{path}}"
   },
   "permissionDialog": {

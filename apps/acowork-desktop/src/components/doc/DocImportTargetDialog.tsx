@@ -17,8 +17,8 @@ import { useEffect, useState } from "react";
 import { ChevronRight, Folder, Loader2 } from "lucide-react";
 import { useTranslation } from "../../i18n/useTranslation";
 import { cn } from "../../lib/utils";
-import { getUserDocs, listLibraries, getTree } from "../../lib/doc-api";
-import { composeRootDirs } from "../../lib/userDocs";
+import { getProjectDocs, getUserDocs, listLibraries, getTree } from "../../lib/doc-api";
+import { composeRootDirs, projectRootEntries } from "../../lib/userDocs";
 import { OverlayScrollbar } from "../common/OverlayScrollbar";
 import type { DirMeta, DocTreeNode } from "../../lib/doc-types";
 
@@ -42,6 +42,22 @@ interface Props {
   preferredDirId?: string | null;
 }
 
+/**
+ * 增强型数据：拿不到就当「没有」。`我的文档` / 项目目录只是让选择器更完整，
+ * 它们取不到时退回 `listLibraries()` 的结果是对的；一个可选视图不该把整个
+ * 选择器变成错误页（那会让用户连一个合法的目标都选不到）。
+ *
+ * `try` 包住调用本身：模块被裁剪或 mock 缺这个函数时，抛的是同步 TypeError，
+ * `.catch()` 接不住。
+ */
+function optional<T>(load: () => Promise<T>): Promise<T | null> {
+    try {
+        return load().catch(() => null);
+    } catch {
+        return Promise.resolve(null);
+    }
+}
+
 export function DocImportTargetDialog({
   fileName,
   title,
@@ -63,12 +79,17 @@ export function DocImportTargetDialog({
     let cancelled = false;
     void (async () => {
       try {
-        // 普通用户在根层看不到 `用户文档库` 容器（服务端按 ACL 隐藏），个人
-        // 目录也不在根层 —— 只取 `listLibraries()` 会让选择器空着，用户没有
-        // 任何可写目标。所以根列表按同一份显示策略合成：置顶 `我的文档`。
-        const [list, view] = await Promise.all([listLibraries(), getUserDocs().catch(() => null)]);
+        // 普通用户在根层看不到 `用户文档库` / `项目管理` 容器（服务端按 ACL
+        // 隐藏），个人目录与项目目录也不在根层 —— 只取 `listLibraries()` 会让
+        // 选择器空着，用户没有任何可写目标。所以根列表按同一份显示策略合成：
+        // 置顶 `我的文档` 与自己的项目目录（显示项目名）。
+        const [list, view, projectView] = await Promise.all([
+          listLibraries(),
+          optional(getUserDocs),
+          optional(getProjectDocs),
+        ]);
         if (cancelled) return;
-        const composed = composeRootDirs(list, view);
+        const composed = composeRootDirs(list, view, projectRootEntries(projectView));
         setLibraries(composed);
         const first = composed[0];
         if (first) {

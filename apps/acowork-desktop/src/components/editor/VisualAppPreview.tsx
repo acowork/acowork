@@ -9,12 +9,13 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Loader2, AlertCircle } from "lucide-react";
 import { useTranslation } from "../../i18n/useTranslation";
 import { listApps, type AppDto } from "../../lib/apps-api";
-import { saveHostedAppFile } from "../../lib/workspaceFileSave";
+import { saveAppFileToDoc } from "../../lib/docAppSave";
+import { openDocSaveAs } from "../../stores/docSaveAsStore";
+import { useDocEditorStore } from "../../stores/doc/editorStore";
 import { DOC_FILE_AGENT_ID } from "../../lib/doc-api";
 import { primeDocFileBlobFromFileName } from "../../lib/docFileBlob";
 import { saveDocFile } from "../../lib/doc-api";
 import { useWorkspaceFileBlob } from "../../hooks/useWorkspaceFileBlob";
-import { useFileEditorStore } from "../../stores/fileEditorStore";
 import { useLayoutStore } from "../../stores/layoutStore";
 import { AppFrame } from "../apps/AppFrame";
 import { pickVisualApp, visualPreviewSearch } from "./visualCanvas";
@@ -61,13 +62,10 @@ export function VisualAppPreview({ file }: { file: VisualPreviewFile }) {
     /**
      * Write-back (ADR-121): the app's Save lands on whatever the surface
      * opened — a workspace file in the editor tab, a library entry in the doc
-     * pane. Save As / Export always asks the user where the new file goes, so
-     * that stays the workspace dialog on both surfaces.
+     * pane. New file / Save As always go to the document library (default
+     * 我的文档), never back into the agent workspace.
      */
     const docId = file.agentId === DOC_FILE_AGENT_ID ? file.workspaceId : null;
-    /** Only an editor tab needs the save-bounce stamp; a doc entry has no fs
-     *  event behind it to bounce off. */
-    const editorTabId = file.id;
     const onSaveFile = useCallback(
         async ({ name, bytes, saveAs }: { name: string; bytes: Uint8Array; saveAs: boolean }) => {
             if (docId && !saveAs) {
@@ -78,20 +76,23 @@ export function VisualAppPreview({ file }: { file: VisualPreviewFile }) {
                 primeDocFileBlobFromFileName(docId, file.fileName, bytes);
                 return;
             }
-            await saveHostedAppFile({
-                // A doc entry has no workspace file to default the Save As
-                // dialog to; `null` lets it use the selected agent's workspace.
-                bound: docId ? null : { agentId: file.agentId, workspaceId: file.workspaceId, relPath: file.relPath },
-                saveAs,
+            /**
+             * 新文件 / 另存为：目标域是 doc 在线文档，**不是** agent 工作区。
+             * 默认落 `我的文档`；另存为弹 doc 目录选择器（默认项仍是它）。
+             * 落点与去重由 `lib/docAppSave` 决定，选择器由 AppLayout 的
+             * `DocSaveAsHost` 承载 —— 这里只做「问目录 + rebind」。
+             */
+            const { doc } = await saveAppFileToDoc({
                 name,
                 bytes,
+                saveAs,
+                pickDir: openDocSaveAs,
             });
-            // Our own write bounces back as an fs event. Without this stamp the
-            // tab reloads the blob, the app is handed the document again, and it
-            // re-opens it on screen — the "save refreshes the whole app" bug.
-            if (editorTabId) useFileEditorStore.getState().noteHostedAppSave(editorTabId);
+            // rebind：新建的条目成为这块面板的对象，否则用户继续编辑还在写
+            // 旧文件——本功能的唯一硬约束。
+            await useDocEditorStore.getState().openDoc(doc.doc_id);
         },
-        [file.agentId, file.workspaceId, file.relPath, docId, editorTabId],
+        [docId],
     );
 
     // Re-fetch when a craft install bumps the epoch so a just-installed app
@@ -176,11 +177,13 @@ export function VisualAppPreview({ file }: { file: VisualPreviewFile }) {
     }
 
     return (
-        <AppFrame
-            app={app}
-            search={visualPreviewSearch(app, file.relPath)}
-            openFile={openFile}
-            onSaveFile={onSaveFile}
-        />
+        <>
+            <AppFrame
+                app={app}
+                search={visualPreviewSearch(app, file.relPath)}
+                openFile={openFile}
+                onSaveFile={onSaveFile}
+            />
+        </>
     );
 }

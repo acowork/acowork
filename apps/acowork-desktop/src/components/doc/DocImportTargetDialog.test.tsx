@@ -26,6 +26,7 @@ const mocks = vi.hoisted(() => ({
 }));
 
 vi.mock("../../lib/doc-api", () => ({
+  getProjectDocs: () => Promise.resolve({ library: null, projects: [] }),
   listLibraries: mocks.listLibraries,
   getTree: mocks.getTree,
   getUserDocs: mocks.getUserDocs,
@@ -65,6 +66,19 @@ describe("DocImportTargetDialog", () => {
     const onConfirm = vi.fn();
     render(<DocImportTargetDialog onCancel={() => {}} onConfirm={onConfirm} />);
     // 左列表（title=库名）与右侧「库根目录」行都会出现库名，按左列表定位。
+    await screen.findByTitle("Alpha");
+    fireEvent.click(screen.getByText("doc.importTarget.confirm"));
+    expect(onConfirm).toHaveBeenCalledWith("lib-a");
+  });
+
+  it("falls back to the plain library list when an optional view throws", async () => {
+    // 我的文档 / 项目目录是增强数据：它们坏掉时选择器必须还能用，
+    // 否则用户连一个合法目标都点不到（比空列表更糟的是错误页）。
+    mocks.getUserDocs.mockImplementation(() => {
+      throw new Error("boom");
+    });
+    const onConfirm = vi.fn();
+    render(<DocImportTargetDialog onCancel={() => {}} onConfirm={onConfirm} />);
     await screen.findByTitle("Alpha");
     fireEvent.click(screen.getByText("doc.importTarget.confirm"));
     expect(onConfirm).toHaveBeenCalledWith("lib-a");

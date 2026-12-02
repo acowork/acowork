@@ -2321,6 +2321,8 @@
     "copiedTo": "「{{name}}」をコピーしました",
     "movedTo": "「{{name}}」を移動しました",
     "copyPath": "パスをコピー",
+    "saveAsTitle": "オンライン文書に保存",
+    "saveNoAccount": "「マイ文書」に保存するにはアカウントでログインしてください",
     "pathCopied": "パスをコピーしました：{{path}}"
   },
   "permissionDialog": {

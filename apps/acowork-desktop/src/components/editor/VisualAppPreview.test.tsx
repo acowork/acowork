@@ -9,6 +9,8 @@ import { describe, it, expect, vi, beforeEach } from "vitest";
 import { act, render, waitFor } from "@testing-library/react";
 import { VisualAppPreview } from "./VisualAppPreview";
 import { useFileEditorStore } from "../../stores/fileEditorStore";
+import { useDocEditorStore } from "../../stores/doc/editorStore";
+import { SaveCancelled } from "../../lib/workspaceFileSave";
 import type { OpenFile } from "../../stores/fileEditorStore";
 import type { AppDto } from "../../lib/apps-api";
 
@@ -21,6 +23,10 @@ const h = vi.hoisted(() => ({
     }>,
     saveHostedAppFile: vi.fn(async () => undefined),
     saveDocFile: vi.fn(async () => ({})),
+    getTree: vi.fn(),
+    importDoc: vi.fn(),
+    getUserDocs: vi.fn(),
+    pickDir: vi.fn(),
     primeBlob: vi.fn(),
     listApps: vi.fn(),
     blob: {
@@ -49,9 +55,17 @@ vi.mock("../../lib/apps-api", () => ({
     listApps: () => h.listApps(),
 }));
 
-vi.mock("../../lib/workspaceFileSave", () => ({
-    saveHostedAppFile: h.saveHostedAppFile,
-}));
+vi.mock("../../lib/workspaceFileSave", async () => {
+    const actual = await vi.importActual<typeof import("../../lib/workspaceFileSave")>(
+        "../../lib/workspaceFileSave",
+    );
+    return { ...actual, saveHostedAppFile: h.saveHostedAppFile };
+});
+
+// The picker is a promise the panel awaits; what matters here is the default it
+// is handed and which directory its answer lands in. The dialog that shows it is
+// mounted once in AppLayout, not here.
+vi.mock("../../stores/docSaveAsStore", () => ({ openDocSaveAs: h.pickDir }));
 
 // Only the write path is faked. The URL constructor and the `__doc__` source
 // marker stay real: they are the doc domain's public contract (R1), and a
@@ -60,7 +74,13 @@ vi.mock("../../lib/doc-api", async () => {
     const actual = await vi.importActual<typeof import("../../lib/doc-api")>(
         "../../lib/doc-api",
     );
-    return { ...actual, saveDocFile: h.saveDocFile };
+    return {
+        ...actual,
+        saveDocFile: h.saveDocFile,
+        getTree: h.getTree,
+        importDoc: h.importDoc,
+        getUserDocs: h.getUserDocs,
+    };
 });
 
 // The doc branch primes the viewer cache; the cache itself is jsdom-hostile
@@ -133,6 +153,18 @@ beforeEach(() => {
     h.saveHostedAppFile.mockClear();
     h.saveDocFile.mockClear();
     h.primeBlob.mockClear();
+    h.getTree.mockReset();
+    h.getTree.mockResolvedValue({ dir_id: "dir-home", name: "", path: "", files: [], dirs: [] });
+    h.importDoc.mockReset();
+    h.importDoc.mockResolvedValue({ doc_id: "doc-new", name: "home.figcraft", version: 1 });
+    h.pickDir.mockReset();
+    h.pickDir.mockResolvedValue(null);
+    h.getUserDocs.mockReset();
+    h.getUserDocs.mockResolvedValue({
+        library: null,
+        home: { dir_id: "dir-home", name: "u-alice" },
+        home_path: "用户文档库/u-alice",
+    });
     h.blob.blob = new Blob([new Uint8Array([1, 2, 3])]);
     h.blob.loading = false;
     h.blob.error = null;
@@ -163,21 +195,30 @@ describe("VisualAppPreview", () => {
         const last = h.frames[h.frames.length - 1];
         expect(last.openFile).toBe(handed);
     });
-    it("stamps the tab after a save, so the write's own fs echo cannot reload the app", async () => {
+    it("saves a workspace file's Save into 我的文档, never into the agent workspace", async () => {
         const noted = vi.spyOn(useFileEditorStore.getState(), "noteHostedAppSave");
+        const opened = vi
+            .spyOn(useDocEditorStore.getState(), "openDoc")
+            .mockResolvedValue(true);
         render(<VisualAppPreview file={file()} />);
         await waitFor(() => expect(h.frames[h.frames.length - 1]?.onSaveFile).toBeTruthy());
 
+        const bytes = new Uint8Array([9]);
         await act(async () => {
             await h.frames[h.frames.length - 1].onSaveFile!({
                 name: "home.figcraft",
-                bytes: new Uint8Array([9]),
+                bytes,
                 saveAs: false,
             });
         });
 
-        expect(h.saveHostedAppFile).toHaveBeenCalledTimes(1);
-        expect(noted).toHaveBeenCalledWith("a1:ws1:designs/home.figcraft");
+        expect(h.importDoc.mock.calls[0][0]).toBe("dir-home");
+        expect(h.importDoc.mock.calls[0][1].name).toBe("home.figcraft");
+        expect(h.saveHostedAppFile).not.toHaveBeenCalled();
+        // No workspace write means no fs echo, so the bounce stamp must stay off:
+        // stamping a tab nothing is reloading would swallow a real reload.
+        expect(noted).not.toHaveBeenCalled();
+        expect(opened).toHaveBeenCalledWith("doc-new");
     });
     it("saves a doc-library entry back into the library, not into a workspace", async () => {
         h.listApps.mockResolvedValue([{ ...figcraftApp, canvas_extensions: ["docx"] }]);
@@ -200,8 +241,9 @@ describe("VisualAppPreview", () => {
         expect(h.saveHostedAppFile).not.toHaveBeenCalled();
         expect(h.primeBlob).toHaveBeenCalledWith("__doc__", "doc-7", "季度报告.docx", bytes);
     });
-    it("sends a doc entry's Save As to the workspace dialog", async () => {
+    it("asks the doc target picker for Save As, defaulting to 我的文档", async () => {
         h.listApps.mockResolvedValue([{ ...figcraftApp, canvas_extensions: ["docx"] }]);
+        h.pickDir.mockResolvedValue("dir-other");
         render(
             <VisualAppPreview
                 file={{ agentId: "__doc__", workspaceId: "doc-7", relPath: "季度报告.docx", fileName: "季度报告.docx" }}
@@ -210,18 +252,42 @@ describe("VisualAppPreview", () => {
         await waitFor(() => expect(h.frames[h.frames.length - 1]?.onSaveFile).toBeTruthy());
 
         const bytes = new Uint8Array([8]);
+        const opened = vi
+            .spyOn(useDocEditorStore.getState(), "openDoc")
+            .mockResolvedValue(true);
         await act(async () => {
             await h.frames[h.frames.length - 1].onSaveFile!({ name: "导出.docx", bytes, saveAs: true });
         });
 
-        expect(h.saveDocFile).not.toHaveBeenCalled();
-        // `bound: null` is the point: the dialog picks a workspace, instead of
-        // defaulting to one the library entry cannot be found in.
-        expect(h.saveHostedAppFile).toHaveBeenCalledWith({
-            bound: null,
-            saveAs: true,
-            name: "导出.docx",
-            bytes,
+        // The default is the user's own directory, not whatever library sorts first.
+        expect(h.pickDir).toHaveBeenCalledWith({
+            fileName: "导出.docx",
+            preferredDirId: "dir-home",
         });
+        expect(h.importDoc.mock.calls[0][0]).toBe("dir-other");
+        expect(h.saveDocFile).not.toHaveBeenCalled();
+        expect(h.saveHostedAppFile).not.toHaveBeenCalled();
+        // Rebind: the panel must switch to the entry the bytes just became,
+        // otherwise the next Save writes into the old document again.
+        expect(opened).toHaveBeenCalledWith("doc-new");
+    });
+
+    it("writes nothing when the target picker is cancelled", async () => {
+        h.pickDir.mockResolvedValue(null);
+        render(<VisualAppPreview file={file()} />);
+        await waitFor(() => expect(h.frames[h.frames.length - 1]?.onSaveFile).toBeTruthy());
+
+        await act(async () => {
+            await expect(
+                h.frames[h.frames.length - 1].onSaveFile!({
+                    name: "home.figcraft",
+                    bytes: new Uint8Array([4]),
+                    saveAs: true,
+                }),
+            ).rejects.toBeInstanceOf(SaveCancelled);
+        });
+
+        expect(h.importDoc).not.toHaveBeenCalled();
+        expect(h.saveHostedAppFile).not.toHaveBeenCalled();
     });
 });
