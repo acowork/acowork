@@ -9,43 +9,32 @@
 
 #[cfg(test)]
 mod tests {
-    use std::sync::Arc;
 
     use axum::Router;
     use axum::body::{Body, to_bytes};
-    use axum::routing::post;
     use serde_json::{Value, json};
     use tower::ServiceExt;
 
     use crate::config::PmConfig;
-    use crate::mcp::{AgentDirectory, McpState, NoopAgentDirectory};
-    use crate::store::sqlite::SqlitePmStore;
     use crate::workflow_mcp::WORKFLOW_MCP_PATH;
 
-    fn test_state() -> (McpState, tempfile::TempDir) {
+    /// The **production** router, not a hand-wired one.
+    ///
+    /// These tests deliberately drive `PmService::router()`: a local
+    /// `Router::new().route(WORKFLOW_MCP_PATH, …)` would keep passing after
+    /// `server.rs` stopped merging the face (or merged it under a different
+    /// path), and the only symptom in production would be a 404 that no test
+    /// saw. Assembly is part of the contract, so it is under test.
+    async fn app() -> (Router, tempfile::TempDir) {
         let tmp = tempfile::tempdir().unwrap();
         let cfg = PmConfig {
             data_dir: tmp.path().to_path_buf(),
             ..Default::default()
         };
-        let store = Arc::new(SqlitePmStore::open(cfg).unwrap());
-        (
-            McpState {
-                store,
-                agent_dir: Arc::new(NoopAgentDirectory) as Arc<dyn AgentDirectory>,
-                gateway: None,
-            },
-            tmp,
-        )
-    }
-
-    fn router(state: McpState) -> Router {
-        Router::new()
-            .route(
-                WORKFLOW_MCP_PATH,
-                post(crate::mcp::workflow_jsonrpc_endpoint),
-            )
-            .with_state(state)
+        let service = crate::server::PmService::new(cfg)
+            .await
+            .expect("PM service builds");
+        (service.router(), tmp)
     }
 
     /// 一次 `tools/call`，返回 JSON-RPC 响应原文。
@@ -97,11 +86,58 @@ mod tests {
 
     const ME: &str = "3f8c2a91-7e4b-4d2a-b6f1-1a91b07e4c2d";
 
+    /// `tools/list` on an arbitrary face path (the production router serves
+    /// both `/mcp` and `/workflow-mcp`).
+    async fn list_tools(router: &Router, path: &str) -> Value {
+        let req = axum::http::Request::builder()
+            .method("POST")
+            .uri(path)
+            .header("content-type", "application/json")
+            .body(Body::from(
+                r#"{"jsonrpc":"2.0","id":1,"method":"tools/list","params":{}}"#,
+            ))
+            .unwrap();
+        let resp = router.clone().oneshot(req).await.unwrap();
+        let bytes = to_bytes(resp.into_body(), usize::MAX).await.unwrap();
+        serde_json::from_slice(&bytes).unwrap()
+    }
+
+    fn tool_names(listed: &Value) -> Vec<String> {
+        listed["result"]["tools"]
+            .as_array()
+            .unwrap_or_else(|| panic!("no tools in {listed}"))
+            .iter()
+            .map(|t| t["name"].as_str().unwrap().to_string())
+            .collect()
+    }
+
+    /// 两个面在**同一个生产 router** 上并存，工具集不相交。
+    ///
+    /// 这条守的是 merge 本身：把某一个面挂错路径、或者两个面共用了同一份
+    /// manifest，都只在运行时才看得见（Agent 在 Tools 面板里看到另一面的
+    /// 工具，或一个都看不到）。
+    #[tokio::test]
+    async fn the_production_router_serves_both_faces_with_disjoint_tools() {
+        let (router, _tmp) = app().await;
+
+        let mut workflow_tools = tool_names(&list_tools(&router, WORKFLOW_MCP_PATH).await);
+        let mut project_tools = tool_names(&list_tools(&router, crate::mcp::McpFace::Project.path()).await);
+        workflow_tools.sort();
+        project_tools.sort();
+        assert!(workflow_tools.iter().all(|t| t.starts_with("workflow_")));
+        assert!(project_tools.iter().all(|t| t.starts_with("pm_")));
+        assert!(
+            workflow_tools
+                .iter()
+                .all(|t| project_tools.binary_search(t).is_err()),
+            "the faces must not share tool names"
+        );
+    }
+
     /// 独立的服务面：`tools/list` 只有 `workflow_*`，且 `serverInfo.name` 不同。
     #[tokio::test]
     async fn the_face_lists_only_workflow_tools_and_identifies_itself() {
-        let (state, _tmp) = test_state();
-        let router = router(state);
+        let (router, _tmp) = app().await;
 
         let req = axum::http::Request::builder()
             .method("POST")
@@ -150,8 +186,7 @@ mod tests {
     /// 主链路：模板 → 工作流 → 成员 → 画布 → 连线 → 激活 → 开跑 → 看轮次。
     #[tokio::test]
     async fn an_agent_can_build_and_run_a_whole_workflow_through_this_face_alone() {
-        let (state, _tmp) = test_state();
-        let router = router(state);
+        let (router, _tmp) = app().await;
 
         // 1. 节点模板：一个 plan，一个 review（人类审批）。
         let plan = ok(
@@ -341,8 +376,7 @@ mod tests {
     /// 无身份只能读：写工具一律 401（与 `pm_*` 面同一把尺）。
     #[tokio::test]
     async fn writes_require_an_authenticated_caller() {
-        let (state, _tmp) = test_state();
-        let router = router(state);
+        let (router, _tmp) = app().await;
         let (code, msg) = err(&router, None, "workflow_create", json!({ "title": "x" })).await;
         assert_eq!(code, -32001, "expected unauthenticated, got {msg}");
     }
@@ -350,8 +384,7 @@ mod tests {
     /// 非 owner 不能改：治理闸与 REST 同源（`Workflow::can_govern`）。
     #[tokio::test]
     async fn a_non_owner_cannot_edit_or_run_someone_elses_workflow() {
-        let (state, _tmp) = test_state();
-        let router = router(state);
+        let (router, _tmp) = app().await;
         let wf = ok(
             &router,
             Some(ME),
@@ -376,8 +409,7 @@ mod tests {
     /// 非成员 assignee 被拒：成员名单是画布的权限边界。
     #[tokio::test]
     async fn a_node_assignee_must_be_a_workflow_member() {
-        let (state, _tmp) = test_state();
-        let router = router(state);
+        let (router, _tmp) = app().await;
         let wf = ok(
             &router,
             Some(ME),
@@ -408,8 +440,7 @@ mod tests {
     /// 来补，必须在写入口拒绝。
     #[tokio::test]
     async fn a_template_can_only_be_changed_by_its_creator() {
-        let (state, _tmp) = test_state();
-        let router = router(state);
+        let (router, _tmp) = app().await;
 
         let tpl = ok(
             &router,
@@ -457,8 +488,7 @@ mod tests {
     /// 增量编辑是原子的：同一个节点被并行改两次，两次都落地。
     #[tokio::test]
     async fn concurrent_node_edits_do_not_lose_each_other() {
-        let (state, _tmp) = test_state();
-        let router = router(state);
+        let (router, _tmp) = app().await;
         let wf = ok(
             &router,
             Some(ME),

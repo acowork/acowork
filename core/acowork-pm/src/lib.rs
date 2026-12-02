@@ -39,6 +39,9 @@ pub mod config;
 pub mod dispatch;
 pub mod error;
 pub mod gateway_client;
+/// 群聊同步中间件：项目 / 工作流共用一条同步路径，`api` 与两个 MCP 面都
+/// 向它收敛（依赖方向 业务 → 中间件，见模块文档）。
+pub(crate) mod group_chat;
 pub mod health;
 pub mod mcp;
 pub mod server;

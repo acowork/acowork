@@ -55,59 +55,30 @@ pub async fn create(
     Ok(Json(workflow))
 }
 
-pub(crate) fn group_participants(workflow: &Workflow) -> Vec<String> {
-    let mut participants: Vec<String> = std::iter::once(workflow.owner().to_string())
-        .chain(workflow.members.iter().map(|m| m.instance_id.clone()))
-        .collect();
-    participants.sort();
-    participants.dedup();
-    participants
-}
-
-pub(crate) fn sync_group_chat(gateway: &Option<(String, Option<String>)>, workflow: &Workflow) {
-    let Some((gw_url, token)) = gateway else {
-        return;
-    };
-    let provisioner = crate::gateway_client::GatewayClient::new(gw_url.clone(), token.clone());
-    let wid_str = workflow.id.as_str().to_string();
-    let title = workflow.title.clone();
-    let participants = group_participants(workflow);
-    let owner = workflow.owner().to_string();
-    tokio::spawn(async move {
-        provisioner
-            .sync_group(&wid_str, &title, &participants, &owner)
-            .await;
-    });
-}
-
-/// Tell the Gateway to drop the group chat of a deleted workflow.
+/// 项目 / 工作流共用的群聊中间件（见 [`crate::group_chat`]）。
 ///
-/// Takes the `gateway` handle rather than `&ApiState` so the workflow MCP face
-/// (`workflow_delete`) can share it: both delete paths must leave the same
-/// state behind — a group chat attached to a workflow that no longer exists is
-/// owner-undeletable, and only the Gateway can remove it.
+/// 这三个 wrapper 保留原签名，因为调用点（`dispatch` / `server` / 旧测试）仍按
+/// 容器类型调用；**实现**只有一份，在中间件里 —— 两个面各写一份「参与者 =
+/// owner ∪ members」的下场，是某天只有一边漏掉 owner，而 `sync_group` 是收敛
+/// 语义，等于把人类 owner 从自己的群里踢出去。
+pub(crate) fn group_participants(workflow: &Workflow) -> Vec<String> {
+    crate::group_chat::GroupChatSpec::for_workflow(workflow).participants
+}
+
+/// 把工作流的群事实（名单 / owner / 标题）推给 chat 域。
+///
+/// 取 `gateway` 句柄而不是 `&ApiState`，因为 workflow MCP 面持有自己的 state
+/// 类型；两个面必须走同一条同步路径（design 36 §6）。
+pub(crate) fn sync_group_chat(gateway: &Option<(String, Option<String>)>, workflow: &Workflow) {
+    crate::group_chat::sync(
+        gateway,
+        crate::group_chat::GroupChatSpec::for_workflow(workflow),
+    );
+}
+
+/// 告诉 chat 域「这个工作流已删除」（重试窗口见中间件文档）。
 pub(crate) fn mark_group_deleted(gateway: &Option<(String, Option<String>)>, wid: &WorkflowId) {
-    let Some((gw_url, token)) = gateway else {
-        return;
-    };
-    let client = crate::gateway_client::GatewayClient::new(gw_url.clone(), token.clone());
-    let wid_str = wid.as_str().to_string();
-    tokio::spawn(async move {
-        let backoffs = [0u64, 10, 20, 30, 40];
-        for (attempt, &delay) in backoffs.iter().enumerate() {
-            if delay > 0 {
-                tokio::time::sleep(std::time::Duration::from_secs(delay)).await;
-            }
-            if client.mark_group_deleted(&wid_str).await {
-                return;
-            }
-            tracing::warn!(workflow_id = %wid_str, attempt, "group delete-mark push failed — retrying");
-        }
-        tracing::error!(
-            workflow_id = %wid_str,
-            "group delete-mark never landed — the workflow's group chat stays owner-undeletable"
-        );
-    });
+    crate::group_chat::mark_deleted(gateway, wid.as_str());
 }
 
 fn require_governance(

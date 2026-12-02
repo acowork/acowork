@@ -48,7 +48,7 @@ pub async fn dispatch(
         "workflow_list_templates" => workflow_list_templates(state, args).await,
         "workflow_get_template" => workflow_get_template(state, args).await,
 
-        // ── 节点模板库（写：库级共享，需身份）──────────────────────────
+        // ── 节点模板库（写：库级共享，建开放，改/删限 created_by）──────
         "workflow_create_template" => {
             let a = require_actor(actor)?;
             workflow_create_template(state, a, args).await
@@ -1026,16 +1026,36 @@ async fn load_owned_template(
     Ok(t)
 }
 
+/// 成员闸的 **AI 版文案**。
+///
+/// store 也拒同样的输入（两个面共享那条规则），但它的文案是通用事实
+/// （"is not a member of workflow X"）—— 数据层不该知道 MCP 工具名，否则 REST
+/// 面的人类会收到一个自己用不上的指令。这里补上「先调哪个工具」，把 store 的
+/// 事实翻译成 Agent 能直接执行的一步。
+fn ensure_assignee_is_member(
+    workflow: &Workflow,
+    node_id: &str,
+    assignee: Option<&str>,
+) -> Result<()> {
+    let Some(assignee) = assignee else {
+        return Ok(());
+    };
+    if workflow.has_member(assignee) {
+        return Ok(());
+    }
+    Err(PmError::Forbidden(format!(
+        "assignee `{assignee}` on node {node_id} is not a member of workflow {};          call workflow_add_member first, or leave the node unassigned",
+        workflow.id
+    )))
+}
+
 /// Workflow counts for one workflow: (total, submitted) over every run.
+///
+/// Delegates to the store's scalar query rather than filtering
+/// `workflow_counts()`: the latter materialises every task row in the database,
+/// and this runs on every `workflow_get` — the call an agent polls.
 async fn workflow_task_counts(state: &McpState, id: &WorkflowId) -> Result<(usize, usize)> {
-    Ok(state
-        .store
-        .workflow_counts()
-        .await?
-        .into_iter()
-        .find(|c| &c.workflow_id == id)
-        .map(|c| (c.total, c.submitted))
-        .unwrap_or((0, 0)))
+    state.store.workflow_task_counts(id).await
 }
 
 /// `workflow_list` — 工作流列表（摘要 + 分页）。
@@ -1154,7 +1174,7 @@ async fn workflow_create(state: &McpState, actor: &str, args: Value) -> Result<V
     // Same group-chat provisioning as the REST create: the workflow id is the
     // group key, so an MCP-created workflow must not be the one container
     // without a chat (ADR-106).
-    crate::api::workflows::sync_group_chat(&state.gateway, &w);
+    crate::group_chat::sync(&state.gateway, crate::group_chat::GroupChatSpec::for_workflow(&w));
     let meta = lookup_agent_meta(state.agent_dir.as_ref(), Some(&w.created_by)).await;
     Ok(workflow_summary(&w, meta.as_ref()))
 }
@@ -1189,7 +1209,7 @@ async fn workflow_update(state: &McpState, actor: &str, args: Value) -> Result<V
         )
         .await?;
     if w.title != before.title {
-        crate::api::workflows::sync_group_chat(&state.gateway, &w);
+        crate::group_chat::sync(&state.gateway, crate::group_chat::GroupChatSpec::for_workflow(&w));
     }
     let meta = lookup_agent_meta(state.agent_dir.as_ref(), Some(&w.created_by)).await;
     Ok(workflow_summary(&w, meta.as_ref()))
@@ -1203,7 +1223,7 @@ async fn workflow_delete(state: &McpState, actor: &str, args: Value) -> Result<V
         .store
         .delete_workflow(&a.workflow_id, a.cascade)
         .await?;
-    crate::api::workflows::mark_group_deleted(&state.gateway, &a.workflow_id);
+    crate::group_chat::mark_deleted(&state.gateway, a.workflow_id.as_str());
     Ok(json!({ "ok": true, "workflow_id": a.workflow_id, "cascade": a.cascade }))
 }
 
@@ -1234,7 +1254,10 @@ async fn workflow_add_member(state: &McpState, actor: &str, args: Value) -> Resu
         Err(PmError::MemberAlreadyExists(_)) => (current, true),
         Err(e) => return Err(e),
     };
-    crate::api::workflows::sync_group_chat(&state.gateway, &updated);
+    crate::group_chat::sync(
+        &state.gateway,
+        crate::group_chat::GroupChatSpec::for_workflow(&updated),
+    );
 
     let info = if a.kind == MemberKind::Agent {
         state.agent_dir.agent_info(&instance_id).await
@@ -1274,7 +1297,10 @@ async fn workflow_remove_member(state: &McpState, actor: &str, args: Value) -> R
         .store
         .remove_workflow_member(&a.workflow_id, &a.instance_id)
         .await?;
-    crate::api::workflows::sync_group_chat(&state.gateway, &updated);
+    crate::group_chat::sync(
+        &state.gateway,
+        crate::group_chat::GroupChatSpec::for_workflow(&updated),
+    );
     Ok(json!({
         "ok": true,
         "workflow_id": updated.id,
@@ -1302,11 +1328,14 @@ async fn workflow_get_definition(state: &McpState, args: Value) -> Result<Value>
 /// 每个节点/边的字段完整回写，任何遗漏都是静默丢字段。
 async fn workflow_set_definition(state: &McpState, actor: &str, args: Value) -> Result<Value> {
     let a: SetDefinitionArgs = parse_args("workflow_set_definition", args)?;
-    load_governed(state, &a.workflow_id, actor, "edit the workflow canvas").await?;
+    let governed =
+        load_governed(state, &a.workflow_id, actor, "edit the workflow canvas").await?;
 
     let mut nodes = Vec::with_capacity(a.nodes.len());
     for n in &a.nodes {
-        nodes.push(n.to_node(actor)?);
+        let node = n.to_node(actor)?;
+        ensure_assignee_is_member(&governed, &node.id, node.assignee.as_deref())?;
+        nodes.push(node);
     }
     let edges = a.edges.iter().map(|e| e.to_edge()).collect();
     let w = state
@@ -1322,7 +1351,8 @@ async fn workflow_set_definition(state: &McpState, actor: &str, args: Value) -> 
 /// 再覆盖它；没给 `template_id` 时 `title` 必填。返回新节点 id，连线用它。
 async fn workflow_add_node(state: &McpState, actor: &str, args: Value) -> Result<Value> {
     let a: AddNodeArgs = parse_args("workflow_add_node", args)?;
-    load_governed(state, &a.workflow_id, actor, "edit the workflow canvas").await?;
+    let governed =
+        load_governed(state, &a.workflow_id, actor, "edit the workflow canvas").await?;
 
     let template = match a.template_id.as_ref() {
         Some(tid) => Some(
@@ -1336,16 +1366,21 @@ async fn workflow_add_node(state: &McpState, actor: &str, args: Value) -> Result
     };
     let workflow_id = a.workflow_id.clone();
     let node = a.into_node(actor, template.as_ref())?;
+    ensure_assignee_is_member(&governed, &node.id, node.assignee.as_deref())?;
     let node_id = node.id.clone();
     let w = state
         .store
         .apply_workflow_definition_edit(&workflow_id, DefinitionEdit::AddNode(node.clone()))
         .await?;
+    // Echo what was persisted, not the request copy: the store may normalise a
+    // field (a `template_id` that vanished between the check and the write is
+    // nulled), and an echo that disagrees with the store hides exactly that.
+    let stored = w.definition.nodes.iter().find(|n| n.id == node_id);
     Ok(json!({
         "ok": true,
         "workflow_id": w.id,
         "node_id": node_id,
-        "node": node_to_value(&node),
+        "node": stored.map(node_to_value),
         "node_count": w.definition.nodes.len(),
         "edge_count": w.definition.edges.len(),
     }))
@@ -1354,7 +1389,8 @@ async fn workflow_add_node(state: &McpState, actor: &str, args: Value) -> Result
 /// `workflow_update_node` — 改一个节点（字段级，不动其它节点）。
 async fn workflow_update_node(state: &McpState, actor: &str, args: Value) -> Result<Value> {
     let a: UpdateNodeArgs = parse_args("workflow_update_node", args)?;
-    load_governed(state, &a.workflow_id, actor, "edit the workflow canvas").await?;
+    let governed =
+        load_governed(state, &a.workflow_id, actor, "edit the workflow canvas").await?;
 
     let assignee = match a.assignee {
         None => None,
@@ -1365,6 +1401,21 @@ async fn workflow_update_node(state: &McpState, actor: &str, args: Value) -> Res
             "workflow_update_node",
         )?)),
     };
+    // Only an explicit assignment is checked: `Some(None)` clears the field and
+    // `None` leaves it alone, so neither can introduce a non-member.
+    if let Some(Some(assignee)) = assignee.as_ref() {
+        ensure_assignee_is_member(&governed, &a.node_id, Some(assignee))?;
+    }
+    // An explicitly named template must exist, exactly as in `workflow_add_node`.
+    // The store *self-heals* a dangling `template_id` by nulling it (design 36
+    // §5.3) — right for data written before a template was deleted, wrong as a
+    // silent answer to a caller: "I set template X" and "X was cleared because
+    // it never existed" must not look the same in the response.
+    if let Some(Some(tid)) = a.template_id.as_ref()
+        && state.store.get_node_template(tid).await?.is_none()
+    {
+        return Err(PmError::NodeTemplateNotFound(tid.to_string()));
+    }
     let patch = NodePatch {
         title: a.title,
         description: a.description,

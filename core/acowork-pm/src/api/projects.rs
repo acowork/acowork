@@ -96,12 +96,7 @@ pub async fn create(
 /// list would evict the human owner from the group chat (and flip the
 /// session's `has_human_participant` fact) on the first member add/remove.
 pub(crate) fn group_participants(project: &Project) -> Vec<String> {
-    let mut participants: Vec<String> = std::iter::once(project.owner().to_string())
-        .chain(project.members.iter().map(|m| m.instance_id.clone()))
-        .collect();
-    participants.sort();
-    participants.dedup();
-    participants
+    crate::group_chat::GroupChatSpec::for_project(project).participants
 }
 
 /// Push a project's current group facts — roster, **owner** and **title** —
@@ -119,20 +114,10 @@ pub(crate) fn group_participants(project: &Project) -> Vec<String> {
 /// `pm_add_project_member` must join the project group chat exactly as one
 /// added through REST does; two faces, one sync path (design 32 §2 principle 5).
 pub(crate) fn sync_group_chat(gateway: &Option<(String, Option<String>)>, project: &Project) {
-    let Some((gw_url, token)) = gateway else {
-        return;
-    };
-    let provisioner = crate::gateway_client::GatewayClient::new(gw_url.clone(), token.clone());
-    let pid_str = project.id.as_str().to_string();
-    let title = project.title.clone();
-    // Converged set includes the owner — see `group_participants`.
-    let participants = group_participants(project);
-    let owner = project.owner().to_string();
-    tokio::spawn(async move {
-        provisioner
-            .sync_group(&pid_str, &title, &participants, &owner)
-            .await;
-    });
+    crate::group_chat::sync(
+        gateway,
+        crate::group_chat::GroupChatSpec::for_project(project),
+    );
 }
 
 /// Push "this project is archived" to the chat domain (design 27 §4.4).
@@ -147,29 +132,7 @@ pub(crate) fn sync_group_chat(gateway: &Option<(String, Option<String>)>, projec
 /// delete (the project-alive gate is identity-blind), never a project that
 /// fails to delete.
 fn mark_group_deleted(state: &ApiState, pid: &ProjectId) {
-    let Some((gw_url, token)) = &state.gateway else {
-        return;
-    };
-    let client = crate::gateway_client::GatewayClient::new(gw_url.clone(), token.clone());
-    let pid_str = pid.as_str().to_string();
-    tokio::spawn(async move {
-        // Retries at ~0/10/20/40/70/110s — the same cumulative ~2min warm-up
-        // window as `spawn_group_chat_backfill`, for the same reason.
-        let backoffs = [0u64, 10, 20, 30, 40];
-        for (attempt, &delay) in backoffs.iter().enumerate() {
-            if delay > 0 {
-                tokio::time::sleep(std::time::Duration::from_secs(delay)).await;
-            }
-            if client.mark_group_deleted(&pid_str).await {
-                return;
-            }
-            tracing::warn!(project_id = %pid_str, attempt, "group delete-mark push failed — retrying within the warm-up window");
-        }
-        tracing::error!(
-            project_id = %pid_str,
-            "group delete-mark never landed — the project's group chat stays owner-undeletable"
-        );
-    });
+    crate::group_chat::mark_deleted(&state.gateway, pid.as_str());
 }
 
 // ────────────────────────────────────────────────────────────────────────────
