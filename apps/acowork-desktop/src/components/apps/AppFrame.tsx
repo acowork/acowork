@@ -86,8 +86,10 @@ export function AppFrame({
     /** Workspace file bytes for a visual preview iframe (behind a getter so a
      *  large file never lands in React props — see AppFrameOpenFileInput). */
     openFile?: AppFrameOpenFileInput | null;
-    /** Write-back: the app's Save, landed on the workspace file it came from. */
-    onSaveFile?: (file: AppFrameSaveFile) => Promise<void>;
+    /** Write-back: the app's Save, landed in 我的文档. The resolved `name` is the
+     *  entry's final name — the library may have de-duplicated it, and a Save As
+     *  may have renamed it — so the app can retitle its own document. */
+    onSaveFile?: (file: AppFrameSaveFile) => Promise<{ name?: string } | void>;
 }) {
     const frameRef = useRef<HTMLIFrameElement>(null);
     const [src, setSrc] = useState<string | null>(null);
@@ -329,7 +331,7 @@ export function AppFrame({
                 const bytes = data.bytes instanceof Uint8Array ? data.bytes : new Uint8Array(data.bytes);
                 lastSavedRef.current = { name, bytes };
                 void save({ name, bytes, saveAs: Boolean(data.saveAs) }).then(
-                    () => reply("saved"),
+                    (done) => reply("saved", done?.name ? { name: done.name } : {}),
                     (e) => reply("saveFailed", { error: e instanceof Error ? e.message : String(e) }),
                 );
             }

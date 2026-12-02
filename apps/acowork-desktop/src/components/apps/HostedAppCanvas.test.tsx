@@ -10,7 +10,11 @@ import type { AppDto } from "../../lib/apps-api";
 
 const h = vi.hoisted(() => ({
     save: undefined as
-        | ((f: { name: string; bytes: Uint8Array; saveAs: boolean }) => Promise<void>)
+        | ((f: {
+              name: string;
+              bytes: Uint8Array;
+              saveAs: boolean;
+          }) => Promise<{ name?: string } | void>)
         | undefined,
     pickDir: vi.fn(),
     getUserDocs: vi.fn(),
@@ -24,7 +28,11 @@ const h = vi.hoisted(() => ({
 vi.mock("./AppFrame", () => ({
     AppFrame: (props: {
         app: AppDto;
-        onSaveFile?: (f: { name: string; bytes: Uint8Array; saveAs: boolean }) => Promise<void>;
+        onSaveFile?: (f: {
+            name: string;
+            bytes: Uint8Array;
+            saveAs: boolean;
+        }) => Promise<{ name?: string } | void>;
     }) => {
         h.save = props.onSaveFile;
         return <div data-testid="app-frame" />;
@@ -106,6 +114,27 @@ describe("HostedAppCanvas", () => {
 
         expect(h.pickDir).not.toHaveBeenCalled();
         expect(h.importDoc.mock.calls[0][0]).toBe("dir-home");
+    });
+
+    it("answers with the entry's real name, so the app can retitle itself", async () => {
+        // 用户把 `草图` 另存为 `副本`，或库里去了重名 `(2)`：app 的标题栏显示的
+        // 是宿主回执里的名字，不是它自己交上来的那个。
+        h.pickDir.mockResolvedValue({ dirId: "dir-home", fileName: "副本.figcraft" });
+        h.importDoc
+            .mockResolvedValueOnce({ doc_id: "doc-1", name: "草图", ext: "figcraft" })
+            .mockResolvedValueOnce({ doc_id: "doc-2", name: "副本 (2)", ext: "figcraft" });
+        render(<HostedAppCanvas app={app} />);
+        await waitFor(() => expect(h.save).toBeTruthy());
+
+        await act(async () => {
+            await h.save!({ name: "草图.figcraft", bytes: bytes(1), saveAs: false });
+        });
+        let out: { name?: string } | void = undefined;
+        await act(async () => {
+            out = await h.save!({ name: "草图.figcraft", bytes: bytes(1), saveAs: true });
+        });
+
+        expect(out).toEqual({ name: "副本 (2).figcraft" });
     });
 
     it("overwrites that same entry on every later Save — no second file, no dialog", async () => {

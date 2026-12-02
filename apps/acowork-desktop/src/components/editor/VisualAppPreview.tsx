@@ -90,7 +90,7 @@ export function VisualAppPreview({ file }: { file: VisualPreviewFile }) {
              */
             const start: DocAppBinding | null =
                 bound ?? (docId ? { docId, fileName: file.fileName } : null);
-            const { binding, action } = await saveAppFileToDoc({
+            const { binding, action, docName } = await saveAppFileToDoc({
                 binding: start,
                 name,
                 bytes,
@@ -101,12 +101,14 @@ export function VisualAppPreview({ file }: { file: VisualPreviewFile }) {
             if (action === "overwrote") {
                 // 原地覆盖：doc 侧自己的缓存要跟着换，否则预览还是旧字节。
                 primeDocFileBlobFromFileName(binding.docId, file.fileName, bytes);
-                return;
+                return { name: docName };
             }
             saveBoundRef.current = { key: fileKey, binding };
             // rebind：新建的条目成为这块面板的对象，否则用户继续编辑还在写
             // 之前那个文件——本功能的唯一硬约束。
             await useDocEditorStore.getState().openDoc(binding.docId);
+            // 面板换了对象，app 的标题栏也要换成新条目的名字。
+            return { name: docName };
         },
         [docId, fileKey, file.fileName],
     );

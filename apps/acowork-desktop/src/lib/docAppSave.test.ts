@@ -150,7 +150,7 @@ describe("saveAppFileToDoc", () => {
         mocks.importDoc.mockResolvedValue({ doc_id: "doc-9", name: "草图", ext: "figcraft" });
         mocks.getUserDocs.mockResolvedValue(home);
         mocks.getDoc.mockResolvedValue({
-            meta: { doc_id: "doc-9", ext: "figcraft", version: 1, dir_id: "dir-home" },
+            meta: { doc_id: "doc-9", name: "草图", ext: "figcraft", version: 1, dir_id: "dir-home" },
             content: "",
         });
         mocks.saveDocFile.mockResolvedValue({ doc_id: "doc-9" });
@@ -170,6 +170,8 @@ describe("saveAppFileToDoc", () => {
             // 建的时候知道目录，记下来 —— 以后导出别的格式要落回同一处。
             binding: { docId: "doc-9", fileName: "草图.figcraft", dirId: "dir-home" },
             action: "created",
+            // 回执里的条目名（含扩展名）：app 的标题栏照它显示。
+            docName: "草图.figcraft",
         });
         expect(pickDir).not.toHaveBeenCalled();
         expect(mocks.importDoc.mock.calls[0][0]).toBe("dir-home");
@@ -187,6 +189,7 @@ describe("saveAppFileToDoc", () => {
         expect(out).toEqual({
             binding: { docId: "doc-9", fileName: "草图.figcraft" },
             action: "overwrote",
+            docName: "草图.figcraft",
         });
         expect(pickDir).not.toHaveBeenCalled();
         expect(mocks.importDoc).not.toHaveBeenCalled();
@@ -198,7 +201,7 @@ describe("saveAppFileToDoc", () => {
         // `.md` 导入落成了 Markdown 文档（ext 为空），服务端只收带版本的更新；
         // 用字节端点覆盖会被 400 拒掉。
         mocks.getDoc.mockResolvedValue({
-            meta: { doc_id: "doc-9", ext: null, version: 3, dir_id: "dir-home" },
+            meta: { doc_id: "doc-9", name: "草图", ext: null, version: 3, dir_id: "dir-home" },
             content: "",
         });
         await saveAppFileToDoc({
@@ -230,6 +233,20 @@ describe("saveAppFileToDoc", () => {
         expect(out.action).toBe("created");
     });
 
+    it("keeps the app's extension when the new name has none", async () => {
+        // 用户把名字改成 `改名了`：库里 `ext` 为空就是 Markdown 文档，工作簿字节
+        // 会被当成文本存档，重开不是本 app 能读的文件。
+        const out = await saveAppFileToDoc({
+            binding: { docId: "doc-9", fileName: "草图.figcraft" },
+            name: "草图.figcraft",
+            bytes: new Uint8Array([1]),
+            saveAs: true,
+            pickDir: async () => ({ dirId: "dir-home", fileName: "改名了" }),
+        });
+        expect(mocks.importDoc.mock.calls[0][1].name).toBe("改名了.figcraft");
+        expect(out.binding.fileName).toBe("改名了.figcraft");
+    });
+
     it("asks for a directory AND a name on Save As, defaulting to 我的文档", async () => {
         const pickDir = vi.fn().mockResolvedValue({ dirId: "dir-other", fileName: "改名了.figcraft" });
         const out = await saveAppFileToDoc({
@@ -249,6 +266,7 @@ describe("saveAppFileToDoc", () => {
         expect(out).toEqual({
             binding: { docId: "doc-9", fileName: "改名了.figcraft", dirId: "dir-other" },
             action: "created",
+            docName: "草图.figcraft",
         });
     });
 
@@ -271,7 +289,7 @@ describe("saveAppFileToDoc", () => {
         // 选回同一个目录又被提示「文件已存在」。保存就是保存。
         const pickDir = vi.fn();
         mocks.getDoc.mockResolvedValue({
-            meta: { doc_id: "doc-9", ext: "xlsx", version: 1, dir_id: "dir-home" },
+            meta: { doc_id: "doc-9", name: "台账", ext: "xlsx", version: 1, dir_id: "dir-home" },
             content: "",
         });
         const out = await saveAppFileToDoc({
@@ -287,6 +305,7 @@ describe("saveAppFileToDoc", () => {
         expect(out).toEqual({
             binding: { docId: "doc-9", fileName: "报表.XLSX" },
             action: "overwrote",
+            docName: "台账.xlsx",
         });
     });
 
@@ -295,7 +314,7 @@ describe("saveAppFileToDoc", () => {
         // 覆盖会把绑定的 xlsx 换成 PDF，重开就成了「不是本 app 能读的文件」。
         const pickDir = vi.fn();
         mocks.getDoc.mockResolvedValue({
-            meta: { doc_id: "doc-9", ext: "xlsx", version: 1, dir_id: "dir-home" },
+            meta: { doc_id: "doc-9", name: "台账", ext: "xlsx", version: 1, dir_id: "dir-home" },
             content: "",
         });
         const out = await saveAppFileToDoc({
@@ -318,7 +337,7 @@ describe("saveAppFileToDoc", () => {
 
     it("matches the kind case-insensitively and reads an extensionless entry as text", async () => {
         mocks.getDoc.mockResolvedValue({
-            meta: { doc_id: "doc-9", ext: null, version: 1, dir_id: "dir-home" },
+            meta: { doc_id: "doc-9", name: "草图", ext: null, version: 1, dir_id: "dir-home" },
             content: "",
         });
         const out = await saveAppFileToDoc({

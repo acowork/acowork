@@ -27,7 +27,7 @@ export function HostedAppCanvas({ app }: { app: AppDto }) {
     const onSaveFile = useCallback(
         async ({ name, bytes, saveAs }: AppFrameSaveFile) => {
             try {
-                const { binding } = await saveAppFileToDoc({
+                const { binding, docName } = await saveAppFileToDoc({
                     binding: boundRef.current,
                     name,
                     bytes,
@@ -36,6 +36,9 @@ export function HostedAppCanvas({ app }: { app: AppDto }) {
                 });
                 // 绑定 = 画布现在拥有的文档；覆盖时它是同一个条目（名字也没变）。
                 boundRef.current = binding;
+                // 回执带上条目真正的名字：Save As 之后 app 要改自己的标题栏，
+                // 否则它还显示另存为之前的那个文档。
+                return { name: docName };
             } catch (e) {
                 // 「没有账号」是唯一需要本地化措辞的失败：剩下的原样交给 app，
                 // 它自己决定怎么显示（`AppFrame` 会把 message 回给 iframe）。

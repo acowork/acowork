@@ -114,6 +114,20 @@ export interface DocAppBinding {
     dirId?: string;
 }
 
+/**
+ * 用户在另存为里改的名字，补回 app 交上来的扩展名。
+ *
+ * 库里的条目靠 `ext` 分通道：`.xlsx` 是二进制条目（字节端点），没有扩展名就是
+ * Markdown 文档（版本化文本更新）。用户把名字改成 `B` 时，若不补扩展名，工作簿
+ * 的字节会被当成一份 Markdown 存档 —— 重开就是「不是本 app 能读的文件」。
+ */
+export function withAppExtension(name: string, appName: string): string {
+    const want = extOf(name);
+    const have = extOf(appName);
+    if (want || !have) return name;
+    return `${name}.${have}`;
+}
+
 /** `a/b/Book1.XLSX` → `xlsx`；`document` → `""`。 */
 function extOf(name: string): string {
     const base = baseName(name);
@@ -176,6 +190,19 @@ export type DocAppSaveAction =
 export interface DocAppSaveOutcome {
     binding: DocAppBinding;
     action: DocAppSaveAction;
+    /**
+     * 条目在库里真正叫的名字（含扩展名、含去重后缀）。
+     *
+     * 和 `binding.fileName` 是**两个问题**：绑定记 app 交上来的名字（比较「还是
+     * 同一份文档吗」），这个记用户打开 我的文档 时会看到的条目名。Save As 改了名、
+     * 或去重加了 `(2)`，app 的标题栏要跟着变，否则它一直显示旧名字。
+     */
+    docName?: string;
+}
+
+/** 条目的显示名：库里 `name` 不含 `ext`，两者拼起来才是用户看到的文件名。 */
+function displayName(meta: { name: string; ext?: string | null }): string {
+    return meta.ext ? `${meta.name}.${meta.ext}` : meta.name;
 }
 
 /**
@@ -222,7 +249,11 @@ export async function saveAppFileToDoc(input: {
         if (sameFileKind(read.meta.ext, fileName)) {
             await writeDocBytes(read.meta, bytes);
             // 覆盖后的名字以 app 为准：它换了名字但种类没变，仍是同一个条目。
-            return { binding: { ...binding, fileName }, action: "overwrote" };
+            return {
+                binding: { ...binding, fileName },
+                action: "overwrote",
+                docName: displayName(read.meta),
+            };
         }
         // 种类变了 = 这次交上来的不是这个文档的新版本（导出 PDF 最常见）。
         // 同目录留一个新条目，当前文档继续指向原来那个。
@@ -244,11 +275,15 @@ export async function saveAppFileToDoc(input: {
         const picked = await pickDir({ fileName, preferredDirId: homeDirId });
         if (!picked) throw new SaveCancelled();
         dirId = picked.dirId;
-        entryName = baseName(picked.fileName);
+        entryName = withAppExtension(baseName(picked.fileName), fileName);
     }
     const { doc } = await saveAppBytesToDoc({ dirId, name: entryName, bytes });
     // 绑定里记的是 **app 交上来的名字**，不是条目最终落盘的名字：去重可能把它
     // 变成 `草图 (2).figcraft`，而 app 那边仍然叫它 `草图.figcraft` —— 下一次
     // Save 必须被认成同一个文档，否则每存一次就多一个文件。
-    return { binding: { docId: doc.doc_id, fileName: entryName, dirId }, action: "created" };
+    return {
+        binding: { docId: doc.doc_id, fileName: entryName, dirId },
+        action: "created",
+        docName: displayName(doc),
+    };
 }
