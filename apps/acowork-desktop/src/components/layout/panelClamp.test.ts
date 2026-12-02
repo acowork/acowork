@@ -23,7 +23,7 @@
  */
 import { describe, expect, it } from "vitest";
 import {
-  CHROME_WIDTH,
+  chromeWidth,
   MIN_CHAT_WIDTH,
   MIN_FILE_WIDTH,
   MIN_RIGHT_WIDTH,
@@ -36,7 +36,7 @@ import {
 
 /** Rigid-panes total plus chrome must never exceed the viewport. */
 const occupied = (sidebar: number, file: number, right: number) =>
-  CHROME_WIDTH + MIN_CHAT_WIDTH + sidebar + file + right;
+  chromeWidth() + MIN_CHAT_WIDTH + sidebar + file + right;
 
 describe("fitPanesToViewport", () => {
   it("leaves a row that already fits completely alone", () => {
@@ -76,8 +76,8 @@ describe("fitPanesToViewport", () => {
   });
 
   it("gives up instead of eating the agent list when both payers are spent", () => {
-    // 1000px cannot hold 400 + 200 + 200 + 288 + 100. The row clips; the
-    // agent list keeps its width (it has no vote in this ladder).
+    // 1000px cannot hold 400 + 200 + 200 + 288 + the window chrome. The row
+    // clips; the agent list keeps its width (it has no vote in this ladder).
     const r = fitPanesToViewport({ windowWidth: 1000, sidebarWidth: 400, fileWidth: MIN_FILE_WIDTH, rightWidth: MIN_RIGHT_WIDTH });
     expect(r).toEqual({ fileWidth: MIN_FILE_WIDTH, rightWidth: MIN_RIGHT_WIDTH });
   });
@@ -85,12 +85,14 @@ describe("fitPanesToViewport", () => {
   it("spends the file pane before the agent list even when the list is wider", () => {
     // Agent list at its 400px max is the widest pane here; the 300px file pane
     // pays first (down to its 200 minimum), and any remaining deficit comes
-    // out of the right pane. The split tracks MIN_CHAT_WIDTH (288 → 338):
-    // 1300 - chrome - MIN_CHAT_WIDTH - 400 - 300 - 300 = -138 deficit, 100
-    // from the file pane, 38 from the right pane.
+    // out of the right pane. Derive the deficit from the live chrome ledger
+    // instead of hardcoding it: `chromeWidth()` is a token read (globals.css
+    // `--spacing-*`), so a retune there must not fail a layout test.
+    const deficit = chromeWidth() + MIN_CHAT_WIDTH + 400 + 300 + 300 - 1300;
+    const filePays = 100; // 300 → the 200 floor
     const r = fitPanesToViewport({ windowWidth: 1300, sidebarWidth: 400, fileWidth: 300, rightWidth: 300 });
     expect(r.fileWidth).toBe(200);
-    expect(r.rightWidth).toBe(262);
+    expect(r.rightWidth).toBe(300 - (deficit - filePays));
   });
 
   it("is idempotent", () => {
@@ -128,7 +130,7 @@ describe("fitPanesToViewport", () => {
 describe("filePaneCeiling", () => {
   it("has no fixed pixel cap — a 2560px window yields a pane far past 900px", () => {
     const ceiling = filePaneCeiling({ windowWidth: 2560, sidebarWidth: 240, rightWidth: 340 });
-    expect(ceiling).toBe(2560 - CHROME_WIDTH - 240 - 340 - MIN_CHAT_WIDTH);
+    expect(ceiling).toBe(2560 - chromeWidth() - 240 - 340 - MIN_CHAT_WIDTH);
     expect(ceiling).toBeGreaterThan(900 * 1.5);
   });
 
@@ -214,9 +216,10 @@ describe("sharedFilePaneWidth", () => {
   // was subtracted and the REMAINDER halved, so the chat pane stayed wider
   // than the file pane by exactly 338px — a split that was not a split.
   it("splits the row evenly between the file pane and the chat pane", () => {
-    // 1920 - 100 chrome - 240 sidebar - 340 right = 1240 shared → 620 each.
+    // 1920 - chrome - 240 sidebar - 340 right, halved. Derived, not
+    // hardcoded: the chrome is a token read (see chromeWidth()).
     const w = sharedFilePaneWidth({ windowWidth: 1920, sidebarWidth: 240, rightWidth: 340 });
-    expect(w).toBe(620);
+    expect(w).toBe(Math.floor((1920 - chromeWidth() - 240 - 340) / 2));
   });
 
   it("leaves the chat pane exactly as wide as the file pane", () => {
@@ -225,25 +228,27 @@ describe("sharedFilePaneWidth", () => {
     // holds whenever the window is wide enough for both floors.
     for (const windowWidth of [1568, 1920, 2560]) {
       const w = sharedFilePaneWidth({ windowWidth, sidebarWidth: 240, rightWidth: 340 });
-      const chat = windowWidth - CHROME_WIDTH - 240 - 340 - w;
+      const chat = windowWidth - chromeWidth() - 240 - 340 - w;
       expect(chat).toBe(w);
     }
   });
 
   it("keeps the chat pane readable when half would starve it", () => {
-    // 1280 - 100 - 240 - 340 = 600 shared; half is 300, which is below the
-    // chat pane's 338 floor. The floor wins: the chat pane stays readable
-    // and the file pane takes what is left.
+    // Half of what is shared is below the chat pane's 338 floor. The floor
+    // wins: the chat pane stays readable and the file pane takes what is
+    // left of the shared width.
+    const shared = 1280 - chromeWidth() - 240 - 340;
+    expect(Math.floor(shared / 2)).toBeLessThan(MIN_CHAT_WIDTH);
     const w = sharedFilePaneWidth({ windowWidth: 1280, sidebarWidth: 240, rightWidth: 340 });
-    const chat = 1280 - CHROME_WIDTH - 240 - 340 - w;
+    const chat = 1280 - chromeWidth() - 240 - 340 - w;
     expect(chat).toBe(MIN_CHAT_WIDTH);
-    expect(w).toBe(600 - MIN_CHAT_WIDTH);
+    expect(w).toBe(shared - MIN_CHAT_WIDTH);
   });
 
   it("does not charge the chat pane's floor to the file pane", () => {
     // The floor is a FLOOR, not a deduction: the shared width is halved, and
     // only a split that would starve the chat pane is ruled out below.
-    const shared = 1920 - CHROME_WIDTH - 240 - 340;
+    const shared = 1920 - chromeWidth() - 240 - 340;
     expect(sharedFilePaneWidth({ windowWidth: 1920, sidebarWidth: 240, rightWidth: 340 }))
       .toBe(Math.floor(shared / 2));
   });
@@ -266,7 +271,7 @@ describe("sharedFilePaneWidth", () => {
     // Whatever the split is, the two panes plus the chrome must fit.
     for (const windowWidth of [1280, 1600, 1920, 2560]) {
       const w = sharedFilePaneWidth({ windowWidth, sidebarWidth: 240, rightWidth: 340 });
-      const occupied = CHROME_WIDTH + MIN_CHAT_WIDTH + 240 + w + 340;
+      const occupied = chromeWidth() + MIN_CHAT_WIDTH + 240 + w + 340;
       expect(occupied).toBeLessThanOrEqual(windowWidth);
     }
   });

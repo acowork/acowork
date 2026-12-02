@@ -31,6 +31,7 @@
  * widths and it returns them untouched — so AppLayout can run it on every
  * layout-relevant state change without risking an update loop.
  */
+import { chromeWidth } from "./layoutGeometry";
 
 /** Narrowest usable file pane. */
 export const MIN_FILE_WIDTH = 200;
@@ -52,14 +53,23 @@ export const MIN_CHAT_WIDTH = 338;
 
 /**
  * Horizontal cost of everything in the row that is neither a pane nor sized by
- * a pane: NavBar 48 + right rail 40 + two 4px resize handles + the right
- * panel's 4px `ml-1` gutter = 100.
+ * a pane: the nav bar + the right rail + the two split handles + the docked
+ * right panel's gutter.
+ *
+ * Every one of those numbers is a token in `globals.css`
+ * (`--spacing-nav` / `--spacing-rail` / `--spacing-split-gap` — the three
+ * capsule gaps in a view row are all that one gap), so the ledger cannot
+ * drift away from the layout it is accounting for: `chromeWidth()` reads
+ * the same custom properties the CSS does. It used to be a hand-written
+ * `100` next to a hand-written `48` for the nav bar, while the nav bar is
+ * really 52px wide (`--spacing-nav`) — the ledger was 4px optimistic
+ * before anyone noticed.
  *
  * The file handle and right gutter are counted even when their panes are
- * hidden, so the fit can be up to 8px conservative. Not worth branching
+ * hidden, so the fit can be a few pixels conservative. Not worth branching
  * a second constant over.
  */
-export const CHROME_WIDTH = 100;
+export { chromeWidth };
 
 /**
  * ── The file pane's upper bound ────────────────────────────────────────────
@@ -95,7 +105,7 @@ export interface FileCeilingInput {
 /** Widest the file pane may get: everything but ChatPanel's floor is spoken for. */
 export function filePaneCeiling({ windowWidth, sidebarWidth, rightWidth }: FileCeilingInput): number {
   return Math.max(
-    windowWidth - CHROME_WIDTH - sidebarWidth - rightWidth - MIN_CHAT_WIDTH,
+    windowWidth - chromeWidth() - sidebarWidth - rightWidth - MIN_CHAT_WIDTH,
     MIN_FILE_WIDTH,
   );
 }
@@ -173,7 +183,7 @@ export function sharedFilePaneWidth({
   sidebarWidth,
   rightWidth,
 }: SharedPaneSplitInput): number {
-  const shared = windowWidth - CHROME_WIDTH - sidebarWidth - rightWidth;
+  const shared = windowWidth - chromeWidth() - sidebarWidth - rightWidth;
   // Not enough for both panes at their floors: the file pane takes its
   // floor and the ladder sorts out the deficit.
   if (shared < MIN_CHAT_WIDTH + MIN_FILE_WIDTH) return MIN_FILE_WIDTH;
@@ -212,7 +222,7 @@ export function fitPanesToViewport({
   rightWidth,
 }: PaneFitInput): PaneFitResult {
   const surplus =
-    windowWidth - CHROME_WIDTH - MIN_CHAT_WIDTH - sidebarWidth - fileWidth - rightWidth;
+    windowWidth - chromeWidth() - MIN_CHAT_WIDTH - sidebarWidth - fileWidth - rightWidth;
   if (surplus >= 0) return { fileWidth, rightWidth };
 
   const deficit = -surplus;

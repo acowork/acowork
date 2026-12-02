@@ -70,6 +70,7 @@ import { log } from "../../lib/logger";
 // Pane floors and the overflow ladder live in panelClamp.ts so the drag
 // ceiling, the effect below and the tests all rank the same numbers.
 import { MIN_FILE_WIDTH, MIN_RIGHT_WIDTH, clampFileWidth, filePaneCeiling, fitPanesToViewport, initialFileWidth, sharedFilePaneWidth } from "./panelClamp";
+import { railWidthClass, splitHandleClass, splitHandleHitClass } from "./layoutGeometry";
 import { initFilePanelAutoState, reduceFilePanelAuto } from "./filePanelAutoCollapse";
 import { saveAppFileToDoc, NO_USER_DOCS_HOME } from "../../lib/docAppSave";
 import { openDocSaveAs } from "../../stores/docSaveAsStore";
@@ -1364,15 +1365,18 @@ export function AppLayout() {
             {/* Agent list — resizable */}
             <AgentList width={sidebarWidth} />
 
-            {/* Resize handle */}
+            {/* Resize handle — the shared split geometry (see
+                layoutGeometry.ts): the same gap and the same pill the
+                pm / doc / settings rows use, so every view's panes land
+                on the same x and switching views moves nothing. */}
             <div
-              className="group relative z-10 w-1 shrink-0 cursor-col-resize select-none"
+              className={splitHandleClass}
               onMouseDown={handleMouseDown}
               role="separator"
               aria-label={t("appLayout.ariaLabelResizeSidebar")}
             >
               {/* Visible divider line — removed, use glass bg as separator */}
-              <div className="absolute inset-y-0 left-0 w-1 group-hover:bg-[var(--color-accent)]/30 group-active:bg-[var(--color-accent)]/60 transition-colors rounded-full" />
+              <div className={splitHandleHitClass} />
             </div>
 
             {/* Middle panel — agent session takes priority; an open group or
@@ -1387,12 +1391,12 @@ export function AppLayout() {
               <>
                 {/* Resize handle between chat and file editor */}
                 <div
-                  className="group relative z-10 w-1 shrink-0 cursor-col-resize select-none"
+                  className={splitHandleClass}
                   onMouseDown={handleMouseDownFile}
                   role="separator"
                   aria-label={t("appLayout.ariaLabelResizeFileEditor")}
                 >
-                  <div className="absolute inset-y-0 left-0 w-1 group-hover:bg-[var(--color-accent)]/30 group-active:bg-[var(--color-accent)]/60 transition-colors rounded-full" />
+                  <div className={splitHandleHitClass} />
                 </div>
                 <ChunkLoadBoundary
                   key={editorLoadAttempt}
@@ -1548,7 +1552,7 @@ export function AppLayout() {
             // the 40px column reserved so the chat pane doesn't bleed to
             // the window's right edge and break visual symmetry with the
             // other views. Matches the non-chat-view placeholder below.
-            <aside className="w-10 shrink-0 py-2 dark:border-zinc-800" aria-hidden="true" />
+            <aside className={cn(railWidthClass, "shrink-0 py-2 dark:border-zinc-800")} aria-hidden="true" />
           )
         ) : null}
 
@@ -1646,7 +1650,7 @@ export function AppLayout() {
         {currentView !== "chat" &&
           currentView !== "projects" &&
           currentView !== "docs" && (
-          <aside className="w-10 shrink-0 py-2 dark:border-zinc-800" aria-hidden="true" />
+          <aside className={cn(railWidthClass, "shrink-0 py-2 dark:border-zinc-800")} aria-hidden="true" />
         )}
       </div>
 

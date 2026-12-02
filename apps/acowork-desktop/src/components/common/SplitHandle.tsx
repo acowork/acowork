@@ -2,10 +2,15 @@
  * SplitHandle — vertical drag handle separating a fixed-width left column
  * from a fluid right area (Projects list / Docs tree, …).
  *
- * The markup (4px hover highlight, invisible until hover/drag) intentionally
- * mirrors the chat AgentList↔ChatPanel resize handle in AppLayout so every
- * split view in the app shares one visual grammar.
+ * The markup intentionally mirrors the chat AgentList↔ChatPanel resize
+ * handle in AppLayout so every split view in the app shares one visual
+ * grammar — and it *shares the values* too, not just the look: the gap and
+ * the pill come from `layoutGeometry.ts`, which reads them from
+ * `globals.css`. The two used to be written out separately (`w-0.5` here,
+ * `w-1` there), which is how the chat row and the pm row drifted 2px apart
+ * and switching views nudged the layout sideways.
  */
+import { splitHandleClass, splitHandleHitClass } from "../layout/layoutGeometry";
 
 interface SplitHandleProps {
   onMouseDown: (e: React.MouseEvent<HTMLElement>) => void;
@@ -19,9 +24,9 @@ export function SplitHandle({ onMouseDown, ariaLabel }: SplitHandleProps) {
       aria-orientation="vertical"
       aria-label={ariaLabel}
       onMouseDown={onMouseDown}
-      className="group relative w-1 shrink-0 cursor-col-resize select-none"
+      className={splitHandleClass}
     >
-      <div className="absolute inset-y-0 left-0 w-1 rounded-full transition-colors group-hover:bg-[var(--color-accent)]/30 group-active:bg-[var(--color-accent)]/60" />
+      <div className={splitHandleHitClass} />
     </div>
   );
 }

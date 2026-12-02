@@ -142,15 +142,6 @@
      with no `dark:` prefix needed — the .dark block below flips the
      value. Independent from --color-chat-border (which drives
      CodeBlock/Mermaid wrappers). Alias of --color-border-outer. */
-  --color-agentlist-border: var(--color-border-outer);
-  /* = zinc-200, #e4e4e7 — left AgentList panel outer hairline (light).
-     Used by AppLayout.tsx / AgentList.tsx for the sidebar container
-     outline. Same value as --color-right-panel-border so the two
-     panel frames stay visually symmetric; tweak independently if
-     one side needs more/less contrast against its surface
-     (`bg-nav-surface` vs `bg-right-panel`). Consumers write
-     `border-agentlist-border` with no `dark:` prefix needed.
-     Alias of --color-border-outer. */
 
   /* Hairline border palette (light) — anchors on the same zinc-200
      family as the existing chat-input / right-panel / agentlist
@@ -159,7 +150,7 @@
      first. */
   --color-border-outer: var(--color-border-outer);
   /* #E4E4E7 — outer hairline (light). Matches the existing
-     right-panel-border / agentlist-border value. */
+     right-panel-border value. */
   --color-border-divider: var(--color-border-divider);
   /* ≈ #DFDFE2 — one step darker than border-outer; inner dividers
      inside a dialog/menu/card so the seam reads weaker than the
@@ -462,6 +453,34 @@
      Generated utilities: px-panel-gutter / py-panel-gutter /
      mx-panel-gutter… */
   --spacing-panel-gutter: 0.75rem;
+
+  /* ── Split geometry ──────────────────────────────────────────────────
+     The gap between two capsules and the hit target drawn in it. ONE
+     place to change: the chat row and the pm / doc / settings rows all
+     read these tokens (see components/layout/layoutGeometry.ts), so
+     every view's panes land on the same x and switching views no longer
+     nudges the layout sideways.
+
+     --spacing-split-gap         the layout gap between two capsules (2px).
+                                  Every capsule gap in the app — between
+                                  two panes, and between a pane and the
+                                  docked right panel — is this one value.
+     --spacing-split-hit         the hover / drag pill drawn across the
+                                  gap (4px). Wider than the gap on
+                                  purpose: it reads as a divider and
+                                  stays grabbable.
+     --spacing-split-hit-offset  where that pill starts — centred on the
+                                  gap, ((gap - hit) / 2 = -1px). Derived,
+                                  so retuning gap / hit keeps it centred.
+     --spacing-rail              the window's right rail (40px): chat's
+                                  RightNavBar, pm / doc's ViewSettingsRail
+                                  and the empty placeholder the other
+                                  views keep, so the chrome is symmetric
+                                  in every view. */
+  --spacing-split-gap: 2px;
+  --spacing-split-hit: 4px;
+  --spacing-split-hit-offset: calc((var(--spacing-split-gap) - var(--spacing-split-hit)) / 2);
+  --spacing-rail: 40px;
 
   /* UI element sizing tokens */
   --ui-input-py: 0.375rem;
@@ -807,9 +826,6 @@
   --color-right-panel-border: var(--color-border-outer);
   /* = zinc-800, #27272a — right-panel outer/divider hairline (dark).
      Auto-flips the @theme light value above. Alias of --color-border-outer. */
-  --color-agentlist-border: var(--color-border-outer);
-  /* = zinc-800, #27272a — left AgentList panel outer hairline (dark).
-     Auto-flips the @theme light value above. Alias of --color-border-outer. */
   --color-chat-badge: hsl(240 5.2% 26.1%);
   /* = zinc-700, #3f3f46 — sender-role label pill */
   --color-chat-user: color-mix(in srgb, var(--color-accent-strong) 90%, transparent);
@@ -854,8 +870,8 @@
                          section dividers, list row separators inside
                          the same container */
   /* #212121 — outer hairline (dark). Same value as the pre-existing
-     chat-input-border / right-panel-border / agentlist-border tokens,
-     which are now aliases of this one. */
+     chat-input-border / right-panel-border tokens, which are now
+     aliases of this one. */
   /* ≈ #2B2B2B — dark-mode inner divider. One step brighter than
      --color-border-outer (#212121, L≈13%) so a divider reads as
      slightly raised without competing with the outer container

@@ -25,6 +25,7 @@ import {
   sidebarRowTitleCn,
 } from "../../lib/ui-styles";
 import { COUNT_BADGE_NEUTRAL_CN } from "../common/sidebarCountBadge";
+import { CAPSULE_PANE_CN } from "../common/capsule";
 import { SIDEBAR_GROUP_BANNER_CN } from "../common/sidebarGroupBanner";
 import { Play, Square, Trash2, Info, Copy, Plus, Search, Package, Sparkles, Bug, ChevronRight, UserCog, Settings, Server, Monitor, MessagesSquare, Smartphone, Eye, EyeOff } from "lucide-react";
 import { StyledInput } from "../common/StyledInput";
@@ -776,8 +777,13 @@ export function AgentList({ width }: AgentListProps) {
   };
 
   return (
+    // The pane wears the shared capsule shell (`CAPSULE_PANE_CN`) like
+    // every other view's left column — pm / doc / settings all draw a
+    // full rounded frame here. The chat column used to draw only a right
+    // hairline, so switching views made the frame appear and disappear
+    // and the panes' edges never quite lined up.
     <div
-      className="flex flex-col shrink-0 bg-nav-surface rounded-xl border-r border-agentlist-border"
+      className={cn(CAPSULE_PANE_CN, "shrink-0 bg-nav-surface")}
       style={{ width: width ?? 240 }}
     >
       {/* ADR-087 follow-up: remote mode + signed-in + machine not enrolled

@@ -15,6 +15,7 @@
 
 import type { ReactNode } from "react";
 import { NavButton } from "../common/NavButton";
+import { railWidthClass } from "./layoutGeometry";
 import { OutlineSettingsIcon, FilledSettingsIcon } from "../common/SettingsIcon";
 import { useTranslation } from "../../i18n/useTranslation";
 
@@ -40,7 +41,7 @@ interface ViewSettingsRailProps {
 export function ViewSettingsRail({ expanded, onToggle, tooltipKey, drawerOpen = false, onHoverStart, onHoverEnd, children }: ViewSettingsRailProps) {
   const { t } = useTranslation();
   return (
-    <nav className="flex w-10 shrink-0 flex-col items-center gap-2 py-2 dark:border-zinc-800" onMouseLeave={onHoverEnd}>
+    <nav className={`flex ${railWidthClass} shrink-0 flex-col items-center gap-2 py-2 dark:border-zinc-800`} onMouseLeave={onHoverEnd}>
       <NavButton
         active={expanded || drawerOpen}
         onClick={onToggle}

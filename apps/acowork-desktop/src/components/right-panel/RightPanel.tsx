@@ -1,3 +1,4 @@
+import { paneGutterClass, paneResizeHandleClass, paneResizeHitClass } from "../layout/layoutGeometry";
 import { useState, useEffect, useRef, useCallback } from "react";
 import { useTranslation } from "../../i18n/useTranslation";
 import { invoke } from "@tauri-apps/api/core";
@@ -491,7 +492,7 @@ export function RightPanel({ width, isDebugMode = false, onResizeStart, activeTa
 
   return (
     <div
-      className={cn("relative flex flex-col shrink-0", overlay ? "h-full w-full" : "ml-1")}
+      className={cn("relative flex flex-col shrink-0", overlay ? "h-full w-full" : paneGutterClass)}
       style={overlay ? undefined : { width }}
     >
       {/* Resize handle overlay — sits at the left edge. Only for a pinned
@@ -500,10 +501,10 @@ export function RightPanel({ width, isDebugMode = false, onResizeStart, activeTa
           should. */}
       {!overlay && (
         <div
-          className="absolute -left-1 top-0 bottom-0 w-1 cursor-col-resize z-10 group"
+          className={paneResizeHandleClass}
           onMouseDown={onResizeStart}
         >
-          <div className="absolute inset-y-0 left-0 w-1 group-hover:bg-[var(--color-accent)]/30 group-active:bg-[var(--color-accent)]/60 transition-colors" />
+          <div className={paneResizeHitClass} />
         </div>
       )}
       {/* Clip container — owns the rounded-xl surface + overflow-hidden so the

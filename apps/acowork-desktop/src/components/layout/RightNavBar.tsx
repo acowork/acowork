@@ -1,4 +1,5 @@
 import { NavButton } from "../common/NavButton";
+import { railWidthClass } from "./layoutGeometry";
 import { OutlineSettingsIcon, FilledSettingsIcon } from "../common/SettingsIcon";
 import { OutlineDatabaseIcon, FilledDatabaseIcon } from "../common/DatabaseIcon";
 import { OutlineFolderOpenIcon, FilledFolderOpenIcon } from "../common/FolderOpenIcon";
@@ -111,7 +112,7 @@ export function RightNavBar({ activeTab, onTabChange, agentRunning, collapsed, m
 
   return (
     <nav
-      className="flex w-10 shrink-0 flex-col items-center gap-2 py-2 dark:border-zinc-800"
+      className={`flex ${railWidthClass} shrink-0 flex-col items-center gap-2 py-2 dark:border-zinc-800`}
       onMouseLeave={onHoverEnd}
     >
       {items

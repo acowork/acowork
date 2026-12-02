@@ -7,6 +7,7 @@
  * 作用域把任务装进 `usePmBoardStore`、判断数据是否已经属于本项目。
  */
 
+import { paneGutterClass, paneResizeHandleClass, paneResizeHitClass } from "../layout/layoutGeometry";
 import { useEffect } from "react";
 import { useTranslation } from "../../i18n/useTranslation";
 import { cn } from "../../lib/utils";
@@ -53,15 +54,15 @@ export function GroupTasksPanel({ width, onResizeStart, overlay = false }: Group
 
   return (
     <div
-      className={cn("relative flex shrink-0 flex-col", overlay ? "h-full w-full" : "ml-1")}
+      className={cn("relative flex shrink-0 flex-col", overlay ? "h-full w-full" : paneGutterClass)}
       style={overlay ? undefined : { width }}
     >
       {!overlay && onResizeStart && (
         <div
-          className="group absolute bottom-0 -left-1 top-0 z-10 w-1 cursor-col-resize"
+          className={paneResizeHandleClass}
           onMouseDown={onResizeStart}
         >
-          <div className="absolute inset-y-0 left-0 w-1 rounded-full transition-colors group-hover:bg-[var(--color-accent)]/30 group-active:bg-[var(--color-accent)]/60" />
+          <div className={paneResizeHitClass} />
         </div>
       )}
 
