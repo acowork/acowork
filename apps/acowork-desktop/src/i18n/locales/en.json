@@ -2849,6 +2849,7 @@
     "movedTo": "Moved “{{name}}”",
     "copyPath": "Copy path",
     "saveAsTitle": "Save to document library",
+    "saveAsName": "File name",
     "saveNoAccount": "Sign in to an account to save into My Documents",
     "pathCopied": "Path copied: {{path}}"
   },

@@ -25,6 +25,14 @@ import type { DirMeta, DocTreeNode } from "../../lib/doc-types";
 interface Props {
   /** 浮动提示里显示的文件名（可空：调用方可能一次传多个）。 */
   fileName?: string;
+  /**
+   * 可改的文件名（另存为）：给了 `onNameChange` 就渲染一个输入框。
+   *
+   * 另存为**必须**能改名 —— 只让选目录的话，用户重复另存为同一份文档就只能
+   * 得到 `名字 (2).docx`、`名字 (3).docx`，而他要的是「换一个名字」。复制 /
+   * 移动传文件名只是提示，所以这里是可选的，默认不可改。
+   */
+  editableName?: { value: string; onChange: (next: string) => void };
   /** 标题覆盖：复制 / 移动复用本对话框时换成自己的措辞。 */
   title?: string;
   /**
@@ -60,6 +68,7 @@ function optional<T>(load: () => Promise<T>): Promise<T | null> {
 
 export function DocImportTargetDialog({
   fileName,
+  editableName,
   title,
   blockedIds,
   onCancel,
@@ -208,7 +217,18 @@ export function DocImportTargetDialog({
         </h3>
 
         <div className="flex min-h-0 flex-1 flex-col gap-2 px-3 py-2">
-          {fileName ? (
+          {editableName ? (
+            <label className="flex flex-col gap-1 px-1 pb-1">
+              <span className="text-11 text-text-tertiary">{t("doc.saveAsName")}</span>
+              <input
+                value={editableName.value}
+                onChange={(e) => editableName.onChange(e.target.value)}
+                spellCheck={false}
+                aria-label={t("doc.saveAsName")}
+                className="w-full rounded-md border border-border-outer bg-page-bg px-2 py-1 text-xs text-text outline-none focus:border-[var(--color-accent)]"
+              />
+            </label>
+          ) : fileName ? (
             <p className="truncate px-1 text-11 text-text-tertiary">
               {t("doc.importTarget.file", { name: fileName })}
             </p>
@@ -307,7 +327,7 @@ export function DocImportTargetDialog({
           </button>
           <button
             type="button"
-            disabled={!targetDirId}
+            disabled={!targetDirId || (editableName ? !editableName.value.trim() : false)}
             onClick={() => targetDirId && onConfirm(targetDirId)}
             className="btn-accent rounded-md px-3 py-1.5 text-xs font-medium disabled:opacity-40"
           >

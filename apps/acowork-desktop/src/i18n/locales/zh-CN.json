@@ -2860,6 +2860,7 @@
     "movedTo": "已移动「{{name}}」",
     "copyPath": "复制路径",
     "saveAsTitle": "保存到在线文档",
+    "saveAsName": "文件名",
     "saveNoAccount": "需要登录账号才能保存到「我的文档」",
     "pathCopied": "已复制路径：{{path}}"
   },

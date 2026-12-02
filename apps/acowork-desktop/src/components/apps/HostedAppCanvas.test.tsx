@@ -125,25 +125,23 @@ describe("HostedAppCanvas", () => {
         expect(h.pickDir).not.toHaveBeenCalled();
     });
 
-    it("asks for a directory only when the app asked for Save As", async () => {
-        h.pickDir.mockResolvedValue("dir-other");
-        h.importDoc.mockResolvedValue({ doc_id: "doc-2", name: "导出", ext: "figcraft" });
+    it("never asks on a first save, even when the app calls it Save As", async () => {
+        // gridcraft 的文档在宿主里没有文件路径，File › Save 每次都会走它自己的
+        // 「Save As」页面。首次保存问了位置，就是「保存一直弹框」。
+        const pickDir = h.pickDir;
         render(<HostedAppCanvas app={app} />);
         await waitFor(() => expect(h.save).toBeTruthy());
 
         await act(async () => {
-            await h.save!({ name: "导出.figcraft", bytes: bytes(1), saveAs: true });
+            await h.save!({ name: "Book1.xlsx", bytes: bytes(1), saveAs: true });
         });
 
-        expect(h.pickDir).toHaveBeenCalledWith({
-            fileName: "导出.figcraft",
-            preferredDirId: "dir-home",
-        });
-        expect(h.importDoc.mock.calls[0][0]).toBe("dir-other");
+        expect(pickDir).not.toHaveBeenCalled();
+        expect(h.importDoc.mock.calls[0][0]).toBe("dir-home");
     });
 
     it("Save As after a Save starts a new entry and rebinds the canvas to it", async () => {
-        h.pickDir.mockResolvedValue("dir-home");
+        h.pickDir.mockResolvedValue({ dirId: "dir-home", fileName: "副本.figcraft" });
         // 另存为把同一个工作簿存成它的新名字：binding 用 app 自己交上来的名字，
         // 所以下一次 Save 认得它。
         h.importDoc

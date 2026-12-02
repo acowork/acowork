@@ -311,7 +311,7 @@ describe("VisualAppPreview", () => {
     });
     it("asks the doc target picker for Save As, defaulting to 我的文档", async () => {
         h.listApps.mockResolvedValue([{ ...figcraftApp, canvas_extensions: ["docx"] }]);
-        h.pickDir.mockResolvedValue("dir-other");
+        h.pickDir.mockResolvedValue({ dirId: "dir-other", fileName: "导出.docx" });
         render(
             <VisualAppPreview
                 file={{ agentId: "__doc__", workspaceId: "doc-7", relPath: "季度报告.docx", fileName: "季度报告.docx" }}
@@ -341,14 +341,21 @@ describe("VisualAppPreview", () => {
     });
 
     it("writes nothing when the target picker is cancelled", async () => {
+        h.listApps.mockResolvedValue([{ ...figcraftApp, canvas_extensions: ["docx"] }]);
         h.pickDir.mockResolvedValue(null);
-        render(<VisualAppPreview file={file()} />);
+        // 一个 doc 条目已经是一份文档（面板打开的就是它），所以另存为会问落点；
+        // 没有绑定的工作区文件不问 —— 那是首次保存，直接落 `我的文档`。
+        render(
+            <VisualAppPreview
+                file={{ agentId: "__doc__", workspaceId: "doc-7", relPath: "季度报告.docx", fileName: "季度报告.docx" }}
+            />,
+        );
         await waitFor(() => expect(h.frames[h.frames.length - 1]?.onSaveFile).toBeTruthy());
 
         await act(async () => {
             await expect(
                 h.frames[h.frames.length - 1].onSaveFile!({
-                    name: "home.figcraft",
+                    name: "季度报告.docx",
                     bytes: new Uint8Array([4]),
                     saveAs: true,
                 }),

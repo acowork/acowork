@@ -214,10 +214,26 @@ describe("saveAppFileToDoc", () => {
         });
     });
 
-    it("asks for a directory on Save As, offering 我的文档 as the default", async () => {
-        const pickDir = vi.fn().mockResolvedValue("dir-other");
+    it("does not ask on a FIRST save even when the app calls it Save As", async () => {
+        // gridcraft 的文档在宿主里没有文件路径，于是它每一次 File › Save 都走自己的
+        // 「Save As」页面、都报 saveAs。按 flag 弹框就是「保存一直被问位置」。
+        const pickDir = vi.fn();
         const out = await saveAppFileToDoc({
             binding: null,
+            name: "Book1.xlsx",
+            bytes: new Uint8Array([1]),
+            saveAs: true,
+            pickDir,
+        });
+        expect(pickDir).not.toHaveBeenCalled();
+        expect(mocks.importDoc.mock.calls[0][0]).toBe("dir-home");
+        expect(out.action).toBe("created");
+    });
+
+    it("asks for a directory AND a name on Save As, defaulting to 我的文档", async () => {
+        const pickDir = vi.fn().mockResolvedValue({ dirId: "dir-other", fileName: "改名了.figcraft" });
+        const out = await saveAppFileToDoc({
+            binding: { docId: "doc-9", fileName: "草图.figcraft" },
             name: "草图.figcraft",
             bytes: new Uint8Array([1]),
             saveAs: true,
@@ -228,7 +244,12 @@ describe("saveAppFileToDoc", () => {
             preferredDirId: "dir-home",
         });
         expect(mocks.importDoc.mock.calls[0][0]).toBe("dir-other");
-        expect(out.action).toBe("created");
+        expect(mocks.importDoc.mock.calls[0][1].name).toBe("改名了.figcraft");
+        // 绑定跟着新条目与新名字走，下一次 Save 才认得出是同一个文档。
+        expect(out).toEqual({
+            binding: { docId: "doc-9", fileName: "改名了.figcraft", dirId: "dir-other" },
+            action: "created",
+        });
     });
 
     it("Save As from a bound entry makes a new file instead of overwriting it", async () => {
@@ -237,7 +258,7 @@ describe("saveAppFileToDoc", () => {
             name: "草图.figcraft",
             bytes: new Uint8Array([3]),
             saveAs: true,
-            pickDir: async () => "dir-home",
+            pickDir: async () => ({ dirId: "dir-home", fileName: "草图.figcraft" }),
         });
         expect(out.action).toBe("created");
         expect(mocks.saveDocFile).not.toHaveBeenCalled();
@@ -338,7 +359,7 @@ describe("saveAppFileToDoc", () => {
     it("refuses Save As with no picker instead of guessing a target", async () => {
         await expect(
             saveAppFileToDoc({
-                binding: null,
+                binding: { docId: "doc-9", fileName: "a.figcraft" },
                 name: "a.figcraft",
                 bytes: new Uint8Array(),
                 saveAs: true,
@@ -351,7 +372,7 @@ describe("saveAppFileToDoc", () => {
         const { SaveCancelled } = await import("./workspaceFileSave");
         await expect(
             saveAppFileToDoc({
-                binding: null,
+                binding: { docId: "doc-9", fileName: "a.figcraft" },
                 name: "a.figcraft",
                 bytes: new Uint8Array(),
                 saveAs: true,

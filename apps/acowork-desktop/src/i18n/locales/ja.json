@@ -2324,6 +2324,7 @@
     "movedTo": "「{{name}}」を移動しました",
     "copyPath": "パスをコピー",
     "saveAsTitle": "オンライン文書に保存",
+    "saveAsName": "ファイル名",
     "saveNoAccount": "「マイ文書」に保存するにはアカウントでログインしてください",
     "pathCopied": "パスをコピーしました：{{path}}"
   },

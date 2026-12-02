@@ -186,15 +186,18 @@ export interface DocAppSaveOutcome {
  * 1. **有绑定、app 没要另存为** → 原位覆盖。不弹框、不查重名、不产生第二个
  *    文件；这就是「保存」。扩展名变了（同一个通道导出 PDF / 另存为别的格式）
  *    则落在同目录当一个新条目，绑定不动 —— 覆盖会把 xlsx 写成 PDF。
- * 2. **app 明确要另存为** → 选目录（默认 `我的文档`），新建，交给调用方 rebind。
- * 3. **还没有绑定**（画布第一次保存）→ 静默建在 `我的文档`：新建文件的默认
- *    落点不该用一个对话框来问。
+ * 2. **还没有绑定**（画布第一次保存）→ 静默建在 `我的文档`，**不问**，即使
+ *    app 报的是 `saveAs`：一个带 `saveAs` 的首次保存不是「另存到哪」，而是
+ *    「这个文档还没有名字」。`gridcraft` 就是如此 —— 它的文档在宿主里永远没有
+ *    文件路径，于是每一次 File › Save 都走它自己的「Save As」页面，全都报
+ *    `saveAs`。按 flag 弹框的话，用户每按一次保存就被问一次位置。
+ * 3. **有绑定、app 明确要另存为** → 选目录**并改名**（默认 `我的文档`），新建，
+ *    交给调用方 rebind。
  *
- * 宿主不从文件名推断另存为：`gridcraft` 的桥把 `saveAs` 恒写成 false（
- * `gridcraft-web/src/host.rs` 的 `set("saveAs", JsValue::FALSE)`），而它的
- * Save As 与 PDF 导出都是「换个名字再发一次同一个 save」。拿名字当判据，普通
- * 保存也会因为名字对不上而每按一次弹一次目录 —— 这个推断已经删掉，另存为靠
- * app 修好桥（`SaveMessage.save_as`）之后如实报上来。
+ * 宿主不从文件名推断另存为：`gridcraft` 旧桥把 `saveAs` 恒写成 false，另存为与
+ * PDF 导出都是「换个名字再发一次同一个 save」。拿名字当判据，普通保存也会因为
+ * 名字对不上而每按一次弹一次目录 —— 这个推断已经删掉，另存为靠 app 修好桥
+ * （`SaveMessage.save_as`）之后如实报上来。
  *
  * `pickDir` 由调用方注入而不是本模块自己弹窗：这个模块是**业务层**，UI 是
  * middleware（编辑器面板与左栏画布两个宿主共用 `stores/docSaveAsStore`）。
@@ -206,11 +209,11 @@ export async function saveAppFileToDoc(input: {
     bytes: Uint8Array;
     /** app 明确要求另存为。 */
     saveAs: boolean;
-    /** 询问目标目录；`null` = 用户取消。需要问却没给 = 调用方的 bug。 */
+    /** 询问落点（目录 + 可改的名字）；`null` = 用户取消。需要问却没给 = 调用方的 bug。 */
     pickDir?: (defaults: {
         fileName: string;
         preferredDirId: string;
-    }) => Promise<string | null>;
+    }) => Promise<{ dirId: string; fileName: string } | null>;
 }): Promise<DocAppSaveOutcome> {
     const { binding, name, bytes, saveAs, pickDir } = input;
     const fileName = baseName(name);
@@ -233,17 +236,19 @@ export async function saveAppFileToDoc(input: {
         // 不悄悄退回 agent 工作区。
         throw new Error(`${NO_USER_DOCS_HOME}: sign in to save into 我的文档`);
     }
-    // 只有另存为才问目录；第一次保存直接落 `我的文档`。
+    // 只有「已经有文档、又要另存为」才问：那才是「存成哪个名字、放到哪」的问题。
     let dirId = homeDirId;
-    if (saveAs) {
+    let entryName = fileName;
+    if (saveAs && binding) {
         if (!pickDir) throw new Error("Save As needs pickDir: refusing to guess a target");
         const picked = await pickDir({ fileName, preferredDirId: homeDirId });
         if (!picked) throw new SaveCancelled();
-        dirId = picked;
+        dirId = picked.dirId;
+        entryName = baseName(picked.fileName);
     }
-    const { doc } = await saveAppBytesToDoc({ dirId, name: fileName, bytes });
+    const { doc } = await saveAppBytesToDoc({ dirId, name: entryName, bytes });
     // 绑定里记的是 **app 交上来的名字**，不是条目最终落盘的名字：去重可能把它
     // 变成 `草图 (2).figcraft`，而 app 那边仍然叫它 `草图.figcraft` —— 下一次
     // Save 必须被认成同一个文档，否则每存一次就多一个文件。
-    return { binding: { docId: doc.doc_id, fileName, dirId }, action: "created" };
+    return { binding: { docId: doc.doc_id, fileName: entryName, dirId }, action: "created" };
 }
