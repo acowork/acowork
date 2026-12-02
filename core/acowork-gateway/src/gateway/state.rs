@@ -394,7 +394,7 @@ pub struct GatewayState {
     pub memory_mcp_url: Option<String>,
     /// ADR-116: declarative registry of hosted applications. Built-in PM /
     /// DOC declarations are compiled in; user-installed manifests are layered
-    /// from `{data_dir}/apps/*.toml`. The std lock (not tokio) is intentional:
+    /// from `{apps_root}/apps/*.toml`. The std lock (not tokio) is intentional:
     /// `build_available_mcps` is synchronous and must read the registry
     /// without an await point.
     pub app_registry: Arc<std::sync::RwLock<acowork_core::app::AppRegistry>>,
@@ -407,19 +407,21 @@ pub struct GatewayState {
 impl GatewayState {
     /// Create new empty state with vault at the given directory.
     ///
-    /// Convenience for tests that share one temp directory for vault + data.
+    /// Convenience for tests that share one temp directory for vault + apps.
     /// Production boot must use [`Self::with_dirs`] so the app registry reads
-    /// `{data_dir}/apps` (ADR-116), not the vault tree.
+    /// the app root (ADR-116), not the vault tree.
     pub fn new(vault_dir: &str) -> Self {
         Self::with_dirs(vault_dir, vault_dir)
     }
 
-    /// Create state with distinct vault and data directories.
+    /// Create state with distinct vault and app-root directories.
     ///
-    /// `AppRegistry` loads installed packages from `{data_dir}/apps` — the same
-    /// tree `app::install` writes. Loading from `vault_dir` leaves installed
-    /// apps invisible to `/api/apps` and the generic supervisor after restart.
-    pub fn with_dirs(vault_dir: &str, data_dir: &str) -> Self {
+    /// `AppRegistry` loads installed packages from `{apps_root}/apps` — the same
+    /// tree `app::install` writes. `apps_root` is NOT the Gateway data dir:
+    /// hosted apps and their data live in their own directory
+    /// (`acowork-apps`), so loading the registry from the vault or the data dir
+    /// leaves installed apps invisible to `/api/apps` after a restart.
+    pub fn with_dirs(vault_dir: &str, apps_root: &str) -> Self {
         Self {
             installed_agents: HashMap::new(),
             agent_identity: HashMap::new(),
@@ -455,7 +457,7 @@ impl GatewayState {
             memory_process: None,
             memory_mcp_url: None,
             app_registry: Arc::new(std::sync::RwLock::new(
-                acowork_core::app::AppRegistry::load(std::path::Path::new(data_dir)),
+                acowork_core::app::AppRegistry::load(std::path::Path::new(apps_root)),
             )),
             app_processes: std::collections::HashMap::new(),
         }
@@ -776,11 +778,12 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
-    /// Production vault_dir ≠ data_dir. Registry must read installed packages
-    /// from data_dir; loading from vault left Gallery stuck on "Install" and
-    /// hid hosted-app nav slots after Gateway restart.
+    /// Production vault_dir ≠ data_dir ≠ apps_root. Registry must read
+    /// installed packages from the app root; loading from vault or from the
+    /// Gateway data dir left Gallery stuck on "Install" and hid hosted-app nav
+    /// slots after Gateway restart.
     #[test]
-    fn with_dirs_loads_app_registry_from_data_dir_not_vault() {
+    fn with_dirs_loads_app_registry_from_apps_root_not_vault() {
         let vault = temp_vault_dir("apps-vault");
         let data = temp_vault_dir("apps-data");
         let app_dir = std::path::Path::new(&data).join("apps").join("figcraft");

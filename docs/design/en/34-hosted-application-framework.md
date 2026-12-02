@@ -47,7 +47,7 @@ Agent Runtime ── {mcp.gateway_path} ──►│  *_proxy (aliases)   │
 | `[activation]` | `events` | `onStartup` / `onNavigate` / `onMcpCall` (currently hints only; built-ins start with the Gateway) |
 | `[permissions]` | `platform[]` | Default deny; allowed values: `identity.read` / `context.read` / `agents.read` / `notify` |
 
-Built-in declarations are compiled into `core/acowork-core/src/app.rs` (`PM_APP_TOML` / `DOC_APP_TOML`). User-installed declarations are layered from `{data_dir}/apps/*.toml`; invalid declarations are skipped with a warning. `AppRegistry::load()` is called from `GatewayState::new()`.
+Built-in declarations are compiled into `core/acowork-core/src/app.rs` (`PM_APP_TOML` / `DOC_APP_TOML`). User-installed declarations are layered from `{apps_root}/apps/*.toml`; invalid declarations are skipped with a warning. `AppRegistry::load()` is called from `GatewayState::with_dirs()` with `apps_root`.
 
 ---
 
@@ -167,10 +167,12 @@ entry = "bin/acowork-pm"
 
 ### 6.4 On-disk layout: packages and data must be separate
 
-This is a **breaking correction** to the current implementation. `app::supervisor::config_from_manifest` computes the app data directory as `{data_dir}/apps/{id}` today, while packages would also land under `apps/` — the two collide, and upgrades cannot tell "package content" from "user data".
+This is a **breaking correction** to the current implementation. `app::supervisor::config_from_manifest` used to compute the app data directory as `{data_dir}/apps/{id}`, while packages would also land under `apps/` — the two collide, and upgrades cannot tell "package content" from "user data".
+
+Hosted apps are **not Gateway state**, so the whole tree lives in its own root `{apps_root}` (default `~/.acowork/acowork-apps`, a sibling of `acowork-gateway`), not inside `{data_dir}` — otherwise every install drops `apps/`, `app-data/` and `*.port` files into the Gateway data dir, and upgrades and uninstalls tangle with the Gateway's own state.
 
 ```
-{data_dir}/
+{apps_root}/                       # default acowork-apps/, sibling of acowork-gateway/
 ├── apps/                          # platform install ledger + package content (read-only to the app)
 │   ├── .staging/{uuid}/           # install scratch; deleted on failure
 │   ├── .trash/{id}.{ts}/          # uninstall, kept 7 days
@@ -179,13 +181,18 @@ This is a **breaking correction** to the current implementation. `app::superviso
 │       └── versions/
 │           ├── 1.0.0/             # package content, extracted verbatim
 │           └── 1.0.1/
-└── app-data/
-    └── {id}/                      # app-private data; upgrade / rollback / reinstall leave it alone
+├── app-data/
+│   └── {id}/                      # app-private data; upgrade / rollback / reinstall leave it alone
+├── app-secrets/{id}/{name}        # secrets the platform hands to an app
+├── apps_disabled.json             # enable state
+├── {id}.port / {id}.pid           # runtime files, recreated on every start
+└── logs/{id}.log                  # app stdout/stderr
 ```
 
 - `apps/{id}/state.json` is the **platform ledger**; the app may neither read nor write it. `versions/*/` is package content and is semantically read-only.
 - `app-data/{id}/` is created by the Gateway and passed to the process as `ACOWORK_APP_DATA_DIR`; the Gateway **never reads its contents** (ADR-009 red line).
-- Constants: `APPS_DIR_NAME = "apps"` stays, `APP_DATA_DIR_NAME = "app-data"` is added, and `config_from_manifest` switches its `data_dir` to `{data_dir}/app-data/{id}`.
+- Constants: `APPS_ROOT_DIR_NAME = "acowork-apps"`, `APPS_DIR_NAME = "apps"`, `APP_DATA_DIR_NAME = "app-data"`, `APP_SECRETS_DIR_NAME = "app-secrets"`; `config_from_manifest`'s `data_dir` is still `{apps_root}/app-data/{id}` — only the root moved.
+- The root is configurable (`GatewayConfig.apps_dir`); unset, `apps_root()` resolves to the sibling directory of the Gateway home.
 
 `AppRegistry::load()` must understand both layouts:
 
@@ -202,8 +209,8 @@ Keeping the flat TOML is deliberate: built-in apps and local development can sti
 
 Resolution becomes three tiers, first hit wins:
 
-1. `{data_dir}/apps/{id}/versions/{current}/{package.entry}`
-2. `{data_dir}/apps/{id}/{process.binary}` (flat-TOML local development)
+1. `{apps_root}/apps/{id}/versions/{current}/{package.entry}`
+2. `{apps_root}/apps/{id}/{process.binary}` (flat-TOML local development)
 3. `sibling_binary(&bin_name)` (built-in / shipped-with-the-Gateway legacy behaviour)
 
 A hit that resolves outside the allowed directory, or is not executable, means the app **refuses to start** (`503`, absolute path in the log) and does **not** fall through to the next tier. Falling through would make "the wrong version got installed but an old one is running" impossible to diagnose.
@@ -236,7 +243,7 @@ Signing identities stay the two kinds used by `.bot` (Developer self-signed / Pl
 Hard requirement: no failure may leave a half-installed state, and no failure may disturb other running apps.
 
 ```
-1  receive   → {data_dir}/apps/.staging/{uuid}.app (streamed, size counted as it arrives, aborted on overflow)
+1  receive   → {apps_root}/apps/.staging/{uuid}.app (streamed, size counted as it arrives, aborted on overflow)
 2  structure → entry allowlist; no .., no absolute path, no symlink, no encrypted/nested entries
 3  verify    → verify_package() → certificate fingerprint + identity kind
 4  extract   → .staging/{uuid}/ (paths and sizes re-checked per entry)

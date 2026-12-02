@@ -41,6 +41,10 @@ fn test_state(port: u16) -> AppState {
     // into this temp dir, never into a `./data` folder under the CWD.
     let cfg = crate::config::GatewayConfig {
         data_dir: dir.to_string_lossy().to_string(),
+        // The app root is config-driven and defaults to the real user
+        // directory — pin it inside the temp dir so a test install never
+        // escapes into a developer's machine.
+        apps_dir: Some(dir.join("app-root").to_string_lossy().to_string()),
         ..Default::default()
     };
     gw.config = Some(cfg);

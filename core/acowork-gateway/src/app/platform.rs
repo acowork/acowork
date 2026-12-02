@@ -247,19 +247,23 @@ async fn secret(
         )
             .into_response();
     }
-    // App secrets live under `{data_dir}/app-secrets/{app_id}/{name}`. The
-    // Gateway never crosses into another app's directory. Full Vault-backed
-    // encryption can replace this file store without changing the HTTP shape.
+    // App secrets live under `{apps_root}/app-secrets/{app_id}/{name}` — inside
+    // the app tree, not the Gateway data dir. The Gateway never crosses into
+    // another app's directory. Full Vault-backed encryption can replace this
+    // file store without changing the HTTP shape.
     let gw = state.gateway_state.read().await;
-    let Some(data_dir) = gw.config.as_ref().map(|c| std::path::PathBuf::from(&c.data_dir)) else {
+    let Some(apps_root) = gw.config.as_ref().map(|c| c.apps_root()) else {
         return (
             StatusCode::SERVICE_UNAVAILABLE,
-            Json(serde_json::json!({ "error": "data_dir unavailable" })),
+            Json(serde_json::json!({ "error": "app root unavailable" })),
         )
             .into_response();
     };
     drop(gw);
-    let path = data_dir.join("app-secrets").join(&app_id).join(&name);
+    let path = apps_root
+        .join(acowork_core::app::APP_SECRETS_DIR_NAME)
+        .join(&app_id)
+        .join(&name);
     match std::fs::read_to_string(&path) {
         Ok(value) => Json(serde_json::json!({ "name": name, "value": value })).into_response(),
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => (

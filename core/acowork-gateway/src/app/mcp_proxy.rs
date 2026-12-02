@@ -217,6 +217,7 @@ mod tests {
         let mut gw = GatewayState::new(&dir.to_string_lossy());
         let cfg = crate::config::GatewayConfig {
             data_dir: dir.to_string_lossy().to_string(),
+            apps_dir: Some(dir.join("app-root").to_string_lossy().to_string()),
             ..Default::default()
         };
         gw.config = Some(cfg);

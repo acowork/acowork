@@ -113,10 +113,7 @@ fn to_dto(
         .config
         .as_ref()
         .and_then(|c| {
-            acowork_core::app::AppRegistry::read_install_state(
-                std::path::Path::new(&c.data_dir),
-                &manifest.id,
-            )
+            acowork_core::app::AppRegistry::read_install_state(&c.apps_root(), &manifest.id)
         });
     AppDto {
         id: manifest.id.clone(),
@@ -149,9 +146,11 @@ fn to_dto(
     }
 }
 
-async fn data_dir_async(state: &AppState) -> Option<PathBuf> {
+/// The hosted-app root (`acowork-apps/`), never the Gateway data dir: install
+/// ledgers, packages, app data and enable state all live under it.
+async fn apps_root_async(state: &AppState) -> Option<PathBuf> {
     let gw = state.gateway_state.read().await;
-    gw.config.as_ref().map(|c| PathBuf::from(&c.data_dir))
+    gw.config.as_ref().map(|c| c.apps_root())
 }
 
 async fn allow_unsigned(state: &AppState) -> bool {
@@ -207,7 +206,7 @@ fn republish_catalog(state: &AppState) {
 }
 
 async fn reload_and_maybe_start(state: &AppState, app_id: &str) {
-    let Some(dir) = data_dir_async(state).await else {
+    let Some(dir) = apps_root_async(state).await else {
         return;
     };
     {
@@ -294,7 +293,7 @@ async fn set_enabled(
     }
     let (dir, disabled) = {
         let gw = state.gateway_state.read().await;
-        let dir = gw.config.as_ref().map(|c| PathBuf::from(&c.data_dir));
+        let dir = gw.config.as_ref().map(|c| c.apps_root());
         let disabled = gw
             .app_registry
             .read()
@@ -384,10 +383,10 @@ async fn install_upload(
     Query(query): Query<InstallHintQuery>,
     body: Bytes,
 ) -> impl IntoResponse {
-    let Some(dir) = data_dir_async(&state).await else {
+    let Some(dir) = apps_root_async(&state).await else {
         return (
             StatusCode::SERVICE_UNAVAILABLE,
-            Json(serde_json::json!({ "error": "gateway data_dir unavailable" })),
+            Json(serde_json::json!({ "error": "gateway app root unavailable" })),
         )
             .into_response();
     };
@@ -547,11 +546,11 @@ async fn download_and_install(
     use crate::app::install_jobs::InstallPhase;
     use sha2::{Digest, Sha256};
 
-    let Some(dir) = data_dir_async(state).await else {
+    let Some(dir) = apps_root_async(state).await else {
         return Err(InstallError::new(
             "gateway_unavailable",
             503,
-            "gateway data_dir unavailable",
+            "gateway app root unavailable",
         ));
     };
     // No overall deadline tight enough to kill a legitimately slow download
@@ -643,10 +642,10 @@ async fn get_versions(
     State(state): State<AppState>,
     Path(id): Path<String>,
 ) -> impl IntoResponse {
-    let Some(dir) = data_dir_async(&state).await else {
+    let Some(dir) = apps_root_async(&state).await else {
         return (
             StatusCode::SERVICE_UNAVAILABLE,
-            Json(serde_json::json!({ "error": "gateway data_dir unavailable" })),
+            Json(serde_json::json!({ "error": "gateway app root unavailable" })),
         )
             .into_response();
     };
@@ -670,10 +669,10 @@ async fn rollback(
     Path(id): Path<String>,
     Json(body): Json<RollbackBody>,
 ) -> impl IntoResponse {
-    let Some(dir) = data_dir_async(&state).await else {
+    let Some(dir) = apps_root_async(&state).await else {
         return (
             StatusCode::SERVICE_UNAVAILABLE,
-            Json(serde_json::json!({ "error": "gateway data_dir unavailable" })),
+            Json(serde_json::json!({ "error": "gateway app root unavailable" })),
         )
             .into_response();
     };
@@ -701,10 +700,10 @@ async fn delete_app(
     Path(id): Path<String>,
     Query(q): Query<DeleteQuery>,
 ) -> impl IntoResponse {
-    let Some(dir) = data_dir_async(&state).await else {
+    let Some(dir) = apps_root_async(&state).await else {
         return (
             StatusCode::SERVICE_UNAVAILABLE,
-            Json(serde_json::json!({ "error": "gateway data_dir unavailable" })),
+            Json(serde_json::json!({ "error": "gateway app root unavailable" })),
         )
             .into_response();
     };

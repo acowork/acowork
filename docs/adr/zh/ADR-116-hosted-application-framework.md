@@ -27,7 +27,7 @@
 |---|---|---|
 | 1 | 定位 | **应用，不是插件**。应用拥有自己的 UI / 数据 / 业务逻辑；平台拥有契约与准入。禁止"往宿主 UI 注入菜单/命令/状态栏"的贡献点，禁止宿主 API 修改 agent 配置、停 Runtime、改写 catalog |
 | 2 | 首批范围 | **PM + DOC**。二者已是 ADR-064/070 的独立进程，作为蓝本与首批注册应用完成端到端验证。**memory 排除**：它的 UI 是右侧导航栏嵌入面板，属于另一类 UI 契约，本轮不动其 supervisor / proxy / catalog 路径 |
-| 3 | 声明层 | 新增 `acowork-core::app`：`app.toml`（`AppManifest`）+ `AppRegistry`。内置 PM/DOC 声明编译进 core；用户安装声明从 `{data_dir}/apps/*.toml` 叠加；启停状态持久化到 `apps_disabled.json`。id / 路径 / binary 在信任边界强校验 |
+| 3 | 声明层 | 新增 `acowork-core::app`：`app.toml`（`AppManifest`）+ `AppRegistry`。内置 PM/DOC 声明编译进 core；用户安装声明从 `{apps_root}/apps/*.toml` 叠加（`apps_root` 为与 Gateway home 平级的 `acowork-apps` 目录，不在 Gateway data 目录内）；启停状态持久化到 `apps_disabled.json`。id / 路径 / binary 在信任边界强校验 |
 | 4 | 进程 | `runtime = "legacy"`（PM/DOC）沿用已验证的 ADR-064 supervisor（含 `--gateway-url`、token env、身份注入测试套件）；`runtime = "generic"` 走框架配置驱动 supervisor（`app::supervisor`）。两者统一投影到 `resolve_app_port()`，禁止每个应用各写一套 Rust supervisor |
 | 5 | 网络 | 应用只监听 `127.0.0.1`，桌面端与 Agent **一律经 Gateway**：`/api/apps/{id}/ui/*`（静态 bundle）、`/api/apps/{id}/api/*`（应用 REST）、`{mcp.gateway_path}`（MCP）。`/api/pm\|doc/*` 保留为字节级兼容别名，Desktop 与 agent manifest 零改动 |
 | 6 | MCP | 仍以 HTTP（Streamable HTTP 无状态子集，单 `POST /mcp`）为主。`build_available_mcps()` 中 pm/doc 两处硬编码改为遍历 registry：禁用应用立即从 catalog 消失，新应用声明 `auto_inject` 即自动进入 catalog，无需改代码。memory 保持 ADR-101 原路径不动 |
@@ -36,7 +36,7 @@
 | 9 | 身份 | 反代剥离客户端自报的 `X-Actor` / `x-actor-admin` / `x-app-id` / `Authorization` / cookie，注入 `X-App-Id` / `X-App-User` / `X-Actor` / `x-actor-admin=false` / `X-App-Platform-Url`。延续 ADR-064 Phase 3 的反伪造语义 |
 | 10 | 平台接口 | `/api/platform/{identity,context,agents,notify}` 最小集合，按 `app.toml` 声明的 `permissions.platform` **默认拒绝**。应用后端凭 supervisor 注入的 internal service token + `X-App-Id` 调用；webview 永远拿不到平台凭证 |
 | 11 | 失败隔离 | 应用无进程 / 重启中 → `503 + Retry-After: 2`（与现有 proxy 契约一致）；应用崩溃不影响 Gateway / Runtime；启用状态变更触发 `acowork/global/mcps` hot push |
-| 12 | 回滚 | 禁用应用（平台侧准入）或从 `{data_dir}/apps/` 移除声明即回滚；`/api/pm\|doc/*` 兼容别名保证存量契约不受影响 |
+| 12 | 回滚 | 禁用应用（平台侧准入）或从 `{apps_root}/apps/` 移除声明即回滚；`/api/pm\|doc/*` 兼容别名保证存量契约不受影响 |
 
 ### 1.3 不变量（红线，建议加入 `AGENTS.md`）
 

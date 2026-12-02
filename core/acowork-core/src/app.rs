@@ -17,15 +17,26 @@ use std::path::Path;
 
 use serde::{Deserialize, Serialize};
 
-/// Directory under the Gateway data dir holding install ledgers + package
-/// contents (and, for local development, flat `*.toml` overlays).
+/// Top-level directory holding the whole hosted-app tree: `apps/`,
+/// `app-data/`, `app-secrets/`, `apps_disabled.json` and per-app runtime
+/// files. A sibling of the Gateway home (`acowork-apps`), NOT inside the
+/// Gateway data dir — installed packages and their data are not Gateway state
+/// and must not pollute it.
+pub const APPS_ROOT_DIR_NAME: &str = "acowork-apps";
+
+/// Directory under the app root holding install ledgers + package contents
+/// (and, for local development, flat `*.toml` overlays).
 pub const APPS_DIR_NAME: &str = "apps";
 
-/// Directory under the Gateway data dir holding per-app private data.
+/// Directory under the app root holding per-app private data.
 /// Separated from `APPS_DIR_NAME` so upgrades never collide with user data
 /// (design doc 34 §6.4). The Gateway creates the directory and passes it via
 /// `ACOWORK_APP_DATA_DIR`; it never reads the contents.
 pub const APP_DATA_DIR_NAME: &str = "app-data";
+
+/// Directory under the app root holding per-app secret files, addressed as
+/// `app-secrets/{app_id}/{name}`. The Gateway never crosses between app ids.
+pub const APP_SECRETS_DIR_NAME: &str = "app-secrets";
 
 /// Host contract version currently supported by the Gateway. Packages with a
 /// higher `app_api` are rejected at install time.
@@ -516,15 +527,15 @@ impl AppRegistry {
     }
 
     /// Load built-ins, then overlay installed package ledgers and flat
-    /// `{data_dir}/apps/*.toml` development manifests, plus the persisted
+    /// `{apps_root}/apps/*.toml` development manifests, plus the persisted
     /// disabled set. Invalid user manifests are skipped with a warning rather
     /// than taking the Gateway down.
     ///
     /// Priority (design doc 34 §6.4): installed `apps/{id}/versions/{current}`
     /// wins over a flat `apps/{id}.toml` of the same id.
-    pub fn load(data_dir: &Path) -> Self {
+    pub fn load(apps_root: &Path) -> Self {
         let mut registry = Self::builtin();
-        let dir = data_dir.join(APPS_DIR_NAME);
+        let dir = apps_root.join(APPS_DIR_NAME);
 
         // 1) Installed packages (high priority).
         if let Ok(entries) = std::fs::read_dir(&dir) {
@@ -609,22 +620,22 @@ impl AppRegistry {
                 }
             }
         }
-        registry.disabled = Self::load_disabled(data_dir);
+        registry.disabled = Self::load_disabled(apps_root);
         registry
     }
 
     /// Re-read disk and replace this registry in place (design doc 34 §6.10).
     /// Preserves nothing from the previous in-memory view except what is
     /// still on disk — callers must re-project process state separately.
-    pub fn reload(&mut self, data_dir: &Path) {
-        let next = Self::load(data_dir);
+    pub fn reload(&mut self, apps_root: &Path) {
+        let next = Self::load(apps_root);
         self.apps = next.apps;
         self.disabled = next.disabled;
     }
 
     /// Read the install ledger for one app id, if present.
-    pub fn read_install_state(data_dir: &Path, app_id: &str) -> Option<AppInstallState> {
-        let path = data_dir
+    pub fn read_install_state(apps_root: &Path, app_id: &str) -> Option<AppInstallState> {
+        let path = apps_root
             .join(APPS_DIR_NAME)
             .join(app_id)
             .join(APP_STATE_FILE);
@@ -638,16 +649,16 @@ impl AppRegistry {
         Self { apps, disabled }
     }
 
-    pub fn load_disabled(data_dir: &Path) -> BTreeSet<String> {
-        std::fs::read_to_string(data_dir.join(DISABLED_STATE_FILE))
+    pub fn load_disabled(apps_root: &Path) -> BTreeSet<String> {
+        std::fs::read_to_string(apps_root.join(DISABLED_STATE_FILE))
             .ok()
             .and_then(|text| serde_json::from_str::<Vec<String>>(&text).ok())
             .map(|ids| ids.into_iter().filter(|id| is_valid_app_id(id)).collect())
             .unwrap_or_default()
     }
 
-    pub fn save_disabled(data_dir: &Path, disabled: &BTreeSet<String>) -> Result<(), String> {
-        let path = data_dir.join(DISABLED_STATE_FILE);
+    pub fn save_disabled(apps_root: &Path, disabled: &BTreeSet<String>) -> Result<(), String> {
+        let path = apps_root.join(DISABLED_STATE_FILE);
         let ids: Vec<&String> = disabled.iter().collect();
         let text = serde_json::to_string_pretty(&ids)
             .map_err(|e| format!("failed to serialize app state: {e}"))?;
