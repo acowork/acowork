@@ -531,6 +531,7 @@ mod tests {
             acl: None,
             icon: Some("icon-07".into()),
             description: Some("工程文档".into()),
+            kind: LibraryKind::Standard,
         };
         let json = serde_json::to_string(&idx).unwrap();
         let back: LibraryIndex = serde_json::from_str(&json).unwrap();
@@ -575,6 +576,7 @@ mod tests {
             acl: None,
             icon: None,
             description: None,
+            kind: LibraryKind::Standard,
         };
         let json = serde_json::to_string(&idx).unwrap();
         let back: LibraryIndex = serde_json::from_str(&json).unwrap();

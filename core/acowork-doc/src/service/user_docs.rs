@@ -158,9 +158,9 @@ impl UserDocsService {
         user_ids: &[String],
     ) -> Result<Vec<HomeEntry>> {
         if !actor.is_admin {
-            return Err(DocError::Forbidden(
+            return Err(DocError::Forbidden(Some(
                 "only an administrator may provision user document directories".into(),
-            ));
+            )));
         }
         let container = self.ensure_container().await?;
         let mut out = Vec::with_capacity(user_ids.len());
@@ -333,7 +333,7 @@ mod tests {
     struct Harness {
         _tmp: TempDir,
         svc: UserDocsService,
-        dirs: LibraryDirectoryService,
+        dirs: Arc<LibraryDirectoryService>,
         acl: Arc<AclService>,
     }
 
@@ -341,9 +341,9 @@ mod tests {
         let tmp = TempDir::new().unwrap();
         let store = LibraryStore::new(tmp.path().to_path_buf());
         store.ensure_root().await.unwrap();
-        let dirs = LibraryDirectoryService::new(store.clone());
+        let dirs = Arc::new(LibraryDirectoryService::new(store.clone()));
         let acl = Arc::new(AclService::new(store));
-        let svc = UserDocsService::new(Arc::new(dirs.clone()), acl.clone());
+        let svc = UserDocsService::new(dirs.clone(), acl.clone());
         Harness {
             _tmp: tmp,
             svc,

@@ -301,6 +301,7 @@ mod tests {
         
             icon: None,
             description: None,
+            kind: crate::types::LibraryKind::Standard,
         };
         sub_idx.files.push(crate::types::DocMeta::new(
             "doc-111111111111".into(),
@@ -360,6 +361,7 @@ mod tests {
         
             icon: None,
             description: None,
+            kind: crate::types::LibraryKind::Standard,
         };
         store.save(&sub_idx).await.unwrap();
 

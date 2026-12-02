@@ -78,6 +78,14 @@ pub async fn copy_dir_tree(
     suffix: &str,
     creator: Option<&str>,
 ) -> Result<DirMeta> {
+    // A copy of a personal home would be a second directory carrying the
+    // same owner's ACL — the platform's "one home per account" invariant
+    // would hold only by luck. Refused at the source, for every caller.
+    if dirs.read(source).await?.kind.is_platform() {
+        return Err(crate::error::DocError::Forbidden(Some(
+            "a platform-owned user-docs node cannot be copied".into(),
+        )));
+    }
     let tree = dirs.list_tree(source).await?;
     let desired = format!("{} {suffix}", tree.name);
     let copy_name = free_name_in(&dirs.list_tree(target_parent_dir_id).await?, &desired);
