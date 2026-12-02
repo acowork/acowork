@@ -181,6 +181,17 @@ pub trait PmStore: PmMaintenance + Send + Sync {
         id: &WorkflowId,
         definition: crate::types::WorkflowDefinition,
     ) -> Result<Workflow>;
+    /// Apply **one** incremental canvas edit atomically (design 36 §6).
+    ///
+    /// The read and the write happen under the same lock, which is the whole
+    /// point: an agent issuing two `workflow_add_node` calls in parallel must
+    /// not lose one of them to a read-modify-write race. Whole-graph replace
+    /// above stays the bulk path (paste a designed graph, canvas debounce).
+    async fn apply_workflow_definition_edit(
+        &self,
+        id: &WorkflowId,
+        edit: crate::types::DefinitionEdit,
+    ) -> Result<Workflow>;
     async fn delete_workflow(&self, id: &WorkflowId, cascade: bool) -> Result<()>;
     /// Per-workflow tallies; M1 may return empty/zero until runs exist.
     async fn workflow_counts(&self) -> Result<Vec<crate::types::WorkflowCounts>>;

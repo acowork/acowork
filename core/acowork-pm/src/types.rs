@@ -583,6 +583,68 @@ pub struct WorkflowDefinition {
     pub edges: Vec<WorkflowEdge>,
 }
 
+/// Partial update of **one** instance node — the field set the canvas editor
+/// can change without replacing the node (design 36 §7.3).
+///
+/// Three-state like every other clearable field in this crate: absent = leave
+/// alone, `null` = clear (`assignee` / `template_id` only), a value =
+/// overwrite. `x` / `y` are the canvas position — carrying them here is what
+/// lets an agent move a node the same way a drag does.
+#[derive(Debug, Clone, Default, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct NodePatch {
+    #[serde(default)]
+    pub title: Option<String>,
+    #[serde(default)]
+    pub description: Option<String>,
+    #[serde(rename = "type", default)]
+    pub task_type: Option<TaskType>,
+    #[serde(default)]
+    pub priority: Option<Priority>,
+    #[serde(default, deserialize_with = "deserialize_clearable")]
+    pub assignee: Option<Option<String>>,
+    #[serde(default)]
+    pub approval: Option<NodeApproval>,
+    /// Unlink from the template (the node keeps its copied fields).
+    #[serde(default, deserialize_with = "deserialize_clearable")]
+    pub template_id: Option<Option<NodeTemplateId>>,
+    #[serde(default)]
+    pub x: Option<f64>,
+    #[serde(default)]
+    pub y: Option<f64>,
+}
+
+/// One incremental edit of a workflow canvas.
+///
+/// **Why an edit enum instead of "read the definition, mutate it, write it
+/// back"**: the write-back path is [`PmStore::replace_workflow_definition`],
+/// which replaces the whole graph. Two concurrent edits (an agent issuing
+/// parallel tool calls is the normal case, not the exotic one) would silently
+/// lose one of them — last writer wins, no error, and the caller believes both
+/// landed. The store therefore applies an edit inside a single locked
+/// load → mutate → save, so the read and the write cannot be split.
+///
+/// Node / edge ids arrive here already minted (`n-…` / `e-…`): id generation
+/// is a business decision that belongs to the layer that returns the id to the
+/// caller, not to the storage layer.
+#[derive(Debug, Clone)]
+pub enum DefinitionEdit {
+    AddNode(WorkflowInstanceNode),
+    UpdateNode {
+        node_id: String,
+        patch: NodePatch,
+    },
+    /// Removing a node removes every edge incident to it — a dangling edge is
+    /// not a valid graph (design 36 §2.3).
+    DeleteNode {
+        node_id: String,
+    },
+    AddEdge(WorkflowEdge),
+    DeleteEdge {
+        edge_id: String,
+    },
+}
+
 /// Workflow member — same shape as a project member (design 36 §2.2).
 pub type WorkflowMember = ProjectMember;
 
@@ -1458,7 +1520,10 @@ mod tests {
     #[test]
     fn legacy_dependency_kinds_still_deserialize() {
         for (json, expected) in [
-            (r#"{"task_id":"t-abc123","kind":"relates"}"#, DependencyKind::Relates),
+            (
+                r#"{"task_id":"t-abc123","kind":"relates"}"#,
+                DependencyKind::Relates,
+            ),
             (
                 r#"{"task_id":"t-abc123","kind":"duplicates"}"#,
                 DependencyKind::Duplicates,

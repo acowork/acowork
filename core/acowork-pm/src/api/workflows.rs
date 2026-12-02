@@ -80,8 +80,14 @@ pub(crate) fn sync_group_chat(gateway: &Option<(String, Option<String>)>, workfl
     });
 }
 
-fn mark_group_deleted(state: &ApiState, wid: &WorkflowId) {
-    let Some((gw_url, token)) = &state.gateway else {
+/// Tell the Gateway to drop the group chat of a deleted workflow.
+///
+/// Takes the `gateway` handle rather than `&ApiState` so the workflow MCP face
+/// (`workflow_delete`) can share it: both delete paths must leave the same
+/// state behind — a group chat attached to a workflow that no longer exists is
+/// owner-undeletable, and only the Gateway can remove it.
+pub(crate) fn mark_group_deleted(gateway: &Option<(String, Option<String>)>, wid: &WorkflowId) {
+    let Some((gw_url, token)) = gateway else {
         return;
     };
     let client = crate::gateway_client::GatewayClient::new(gw_url.clone(), token.clone());
@@ -172,7 +178,7 @@ pub async fn delete(
         .ok_or_else(|| crate::error::PmError::WorkflowNotFound(wid.to_string()))?;
     require_governance(&headers, &workflow, "delete the workflow")?;
     state.store.delete_workflow(&wid, query.cascade).await?;
-    mark_group_deleted(&state, &wid);
+    mark_group_deleted(&state.gateway, &wid);
     Ok(axum::http::StatusCode::NO_CONTENT)
 }
 
@@ -265,10 +271,7 @@ pub async fn put_definition(
         .await?
         .ok_or_else(|| crate::error::PmError::WorkflowNotFound(wid.to_string()))?;
     require_governance(&headers, &before, "edit the workflow canvas")?;
-    let workflow = state
-        .store
-        .replace_workflow_definition(&wid, input)
-        .await?;
+    let workflow = state.store.replace_workflow_definition(&wid, input).await?;
     Ok(Json(workflow.definition))
 }
 

@@ -35,9 +35,7 @@ use crate::types::{
 };
 use indexmap::IndexMap;
 
-use super::{
-    SqlitePmStore, db_err, load_task_from, update_task_row, validate_dependency_graph,
-};
+use super::{SqlitePmStore, db_err, load_task_from, update_task_row, validate_dependency_graph};
 use crate::store::contract::PmStore;
 use crate::store::rules::{
     CascadeAction, cascade_action, dependency_satisfied, normalize_dependencies, parse_task_id,
@@ -510,7 +508,9 @@ impl PmStore for SqlitePmStore {
 
     async fn list_workflows(&self) -> Result<Vec<Workflow>> {
         let mut result = self.with_conn(|conn| {
-            let mut stmt = conn.prepare("SELECT props FROM workflows").map_err(db_err)?;
+            let mut stmt = conn
+                .prepare("SELECT props FROM workflows")
+                .map_err(db_err)?;
             let rows = stmt
                 .query_map([], |row| row.get::<_, String>(0))
                 .map_err(db_err)?
@@ -569,6 +569,14 @@ impl PmStore for SqlitePmStore {
         Ok(workflow)
     }
 
+    async fn apply_workflow_definition_edit(
+        &self,
+        id: &WorkflowId,
+        edit: crate::types::DefinitionEdit,
+    ) -> Result<Workflow> {
+        self.apply_definition_edit(id, edit)
+    }
+
     async fn workflow_counts(&self) -> Result<Vec<crate::types::WorkflowCounts>> {
         let mut tallies: HashMap<WorkflowId, (usize, usize)> = HashMap::new();
         for task in self.every_task()? {
@@ -587,11 +595,13 @@ impl PmStore for SqlitePmStore {
         }
         let mut out: Vec<crate::types::WorkflowCounts> = tallies
             .into_iter()
-            .map(|(workflow_id, (total, submitted))| crate::types::WorkflowCounts {
-                workflow_id,
-                total,
-                submitted,
-            })
+            .map(
+                |(workflow_id, (total, submitted))| crate::types::WorkflowCounts {
+                    workflow_id,
+                    total,
+                    submitted,
+                },
+            )
             .collect();
         out.sort_by(|a, b| a.workflow_id.as_str().cmp(b.workflow_id.as_str()));
         Ok(out)
@@ -845,12 +855,8 @@ impl PmStore for SqlitePmStore {
                 claimed_at: None,
                 submitted_at: None,
             };
-            let rel_dir = self.new_task_asset_dir(
-                None,
-                Some(workflow_id),
-                Some(&run_id),
-                &task_id,
-            )?;
+            let rel_dir =
+                self.new_task_asset_dir(None, Some(workflow_id), Some(&run_id), &task_id)?;
             let asset_root = self.asset_base(&rel_dir);
             std::fs::create_dir_all(asset_root.join("attachments"))?;
             if let Err(e) = self.insert_task(&task, None, 0, &rel_dir) {
@@ -862,8 +868,11 @@ impl PmStore for SqlitePmStore {
         }
 
         // Pass 2: edges → depends_on with ADR-125 unblocks_on mapping.
-        let nodes_by_id: HashMap<&str, &WorkflowInstanceNode> =
-            definition.nodes.iter().map(|n| (n.id.as_str(), n)).collect();
+        let nodes_by_id: HashMap<&str, &WorkflowInstanceNode> = definition
+            .nodes
+            .iter()
+            .map(|n| (n.id.as_str(), n))
+            .collect();
         for edge in &definition.edges {
             let Some(upstream_tid) = node_task_map.get(&edge.from).cloned() else {
                 continue;
@@ -969,10 +978,7 @@ impl PmStore for SqlitePmStore {
             let Some(mut task) = self.load_task(tid)? else {
                 continue;
             };
-            if matches!(
-                task.status,
-                TaskStatus::Done | TaskStatus::Cancelled
-            ) {
+            if matches!(task.status, TaskStatus::Done | TaskStatus::Cancelled) {
                 continue;
             }
             // Administrative cancel: force unfinished (incl. submitted) to
@@ -1099,9 +1105,7 @@ impl PmStore for SqlitePmStore {
                     finished_at: Some(now),
                     definition_snapshot: Default::default(),
                     node_task_map: IndexMap::new(),
-                    skip_reason: Some(
-                        "previous run still running; period tick skipped".into(),
-                    ),
+                    skip_reason: Some("previous run still running; period tick skipped".into()),
                     created_at: now,
                 };
                 self.insert_workflow_run(&skipped)?;
@@ -1897,11 +1901,7 @@ impl PmStore for SqlitePmStore {
                 "comment text must not be empty".to_string(),
             ));
         }
-        crate::store::rules::ensure_text_len(
-            "text",
-            trimmed,
-            crate::store::rules::NOTE_MAX_CHARS,
-        )?;
+        crate::store::rules::ensure_text_len("text", trimmed, crate::store::rules::NOTE_MAX_CHARS)?;
         if self.load_task(task_id)?.is_none() {
             return Err(PmError::TaskNotFound(task_id.to_string()));
         }
@@ -2170,7 +2170,11 @@ impl SqlitePmStore {
         let mut work: Vec<TaskId> = vec![root.clone()];
         let mut touched = Vec::new();
         while let Some(upstream) = work.pop() {
-            for &idx in consumers.get(&upstream).map(Vec::as_slice).unwrap_or_default() {
+            for &idx in consumers
+                .get(&upstream)
+                .map(Vec::as_slice)
+                .unwrap_or_default()
+            {
                 let candidate = &all[idx];
                 if seen.contains(&candidate.id) {
                     continue;
@@ -2268,9 +2272,11 @@ impl SqlitePmStore {
             {
                 continue;
             }
-            if !candidate.depends_on.iter().any(|d| {
-                &d.task_id == upstream && d.unblocks_on == DependencyGate::Submitted
-            }) {
+            if !candidate
+                .depends_on
+                .iter()
+                .any(|d| &d.task_id == upstream && d.unblocks_on == DependencyGate::Submitted)
+            {
                 continue;
             }
             let mut task = candidate.clone();
@@ -2872,10 +2878,7 @@ mod tests {
             kind: DependencyKind::Blocks,
             unblocks_on: DependencyGate::Submitted,
         }];
-        let err = db
-            .create_task(&pid, strict, "human")
-            .await
-            .unwrap_err();
+        let err = db.create_task(&pid, strict, "human").await.unwrap_err();
         assert_eq!(err.error_code(), "dependency_gate_not_allowed");
 
         // 同一形状指向普通任务 → 允许（D2 的缺省闸门）。
@@ -2936,7 +2939,14 @@ mod tests {
         assert_eq!(err.http_status(), 409);
 
         // 拒绝之后图必须原样不动（不能留半条边）。
-        assert!(db.get_task(&a.id).await.unwrap().unwrap().depends_on.is_empty());
+        assert!(
+            db.get_task(&a.id)
+                .await
+                .unwrap()
+                .unwrap()
+                .depends_on
+                .is_empty()
+        );
     }
 
     /// 悬挂依赖 = 打不开的锁：`dispatch_blocked` 对读不到的前置是 fail-closed，
@@ -2984,7 +2994,10 @@ mod tests {
             .unwrap();
 
         // 无依赖时：到点、已批准、已指派 → 在派发候选里。
-        assert_eq!(db.dispatch_due_ids(Utc::now(), 10), vec![dependent.id.clone()]);
+        assert_eq!(
+            db.dispatch_due_ids(Utc::now(), 10),
+            vec![dependent.id.clone()]
+        );
 
         // 造出"存量"形状（`relates`），绕过写入校验 —— 正是旧数据的落库方式。
         let mut legacy = dependent.clone();
@@ -3040,7 +3053,12 @@ mod tests {
 
         assert_eq!(db.migrate_dependency_kinds().await.unwrap(), 1);
         assert_eq!(
-            db.get_task(&dependent.id).await.unwrap().unwrap().depends_on[0].kind,
+            db.get_task(&dependent.id)
+                .await
+                .unwrap()
+                .unwrap()
+                .depends_on[0]
+                .kind,
             DependencyKind::Blocks
         );
 
@@ -3054,7 +3072,12 @@ mod tests {
         db.save_task(&dirty_again).unwrap();
         assert_eq!(db.migrate_dependency_kinds().await.unwrap(), 0);
         assert_eq!(
-            db.get_task(&dependent.id).await.unwrap().unwrap().depends_on[0].kind,
+            db.get_task(&dependent.id)
+                .await
+                .unwrap()
+                .unwrap()
+                .depends_on[0]
+                .kind,
             DependencyKind::Relates,
             "the marker makes the rewrite one-shot — enforcement does not depend on it"
         );
@@ -3285,9 +3308,9 @@ mod tests {
         // D12：影响面写在人刚点过的那张卡上，下一个人不必逐张点开。
         let root_activity = db.list_activity(&up.id).await.unwrap();
         assert!(
-            root_activity
-                .iter()
-                .any(|a| a.text.contains("downstream task(s) consumed this submission")),
+            root_activity.iter().any(|a| a
+                .text
+                .contains("downstream task(s) consumed this submission")),
             "the blast radius must be visible on the rejected card: {root_activity:?}"
         );
 
@@ -3333,7 +3356,9 @@ mod tests {
         assert!(running.basis_invalid.is_some());
         let activity = db.list_activity(&down.id).await.unwrap();
         assert!(
-            activity.iter().any(|a| a.text.contains("was rejected after")),
+            activity
+                .iter()
+                .any(|a| a.text.contains("was rejected after")),
             "the mark must be visible in the activity stream: {activity:?}"
         );
     }
@@ -3458,9 +3483,27 @@ mod tests {
         // Diamond: A → B, A → C, B → D, C → D (cycle-free).
         let def = WorkflowDefinition {
             nodes: vec![
-                instance_node("n-aaaaaaa1", "gather", TaskType::Chore, agent, NodeApproval::Auto),
-                instance_node("n-bbbbbbb2", "left", TaskType::Task, agent, NodeApproval::Auto),
-                instance_node("n-ccccccc3", "right", TaskType::Task, agent, NodeApproval::Human),
+                instance_node(
+                    "n-aaaaaaa1",
+                    "gather",
+                    TaskType::Chore,
+                    agent,
+                    NodeApproval::Auto,
+                ),
+                instance_node(
+                    "n-bbbbbbb2",
+                    "left",
+                    TaskType::Task,
+                    agent,
+                    NodeApproval::Auto,
+                ),
+                instance_node(
+                    "n-ccccccc3",
+                    "right",
+                    TaskType::Task,
+                    agent,
+                    NodeApproval::Human,
+                ),
                 instance_node(
                     "n-ddddddd4",
                     "merge",
@@ -3494,10 +3537,7 @@ mod tests {
         };
         db.replace_workflow_definition(&wf.id, def).await.unwrap();
 
-        let run = db
-            .spawn_workflow_run(&wf.id, Utc::now())
-            .await
-            .unwrap();
+        let run = db.spawn_workflow_run(&wf.id, Utc::now()).await.unwrap();
         assert_eq!(run.status, WorkflowRunStatus::Running);
         assert_eq!(run.node_task_map.len(), 4);
 
@@ -3659,10 +3699,7 @@ mod tests {
         };
         db.replace_workflow_definition(&wf.id, def).await.unwrap();
 
-        let running = db
-            .spawn_workflow_run(&wf.id, due_at)
-            .await
-            .unwrap();
+        let running = db.spawn_workflow_run(&wf.id, due_at).await.unwrap();
         assert_eq!(running.status, WorkflowRunStatus::Running);
         let tasks_before = db
             .find_tasks(&TaskFilter {
@@ -3683,7 +3720,11 @@ mod tests {
             .find(|r| r.status == WorkflowRunStatus::Skipped)
             .expect("skipped run inserted");
         assert!(
-            skipped.skip_reason.as_deref().unwrap_or("").contains("still running"),
+            skipped
+                .skip_reason
+                .as_deref()
+                .unwrap_or("")
+                .contains("still running"),
             "skip reason recorded: {:?}",
             skipped.skip_reason
         );
@@ -3700,11 +3741,7 @@ mod tests {
             })
             .await
             .unwrap();
-        assert_eq!(
-            tasks_after.len(),
-            1,
-            "overlap tick must not clone tasks"
-        );
+        assert_eq!(tasks_after.len(), 1, "overlap tick must not clone tasks");
 
         let refreshed = db.get_workflow(&wf.id).await.unwrap().unwrap();
         let next = refreshed

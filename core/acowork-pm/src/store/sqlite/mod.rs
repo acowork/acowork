@@ -65,11 +65,7 @@ pub(super) fn task_asset_rel(project_id: &str, task_id: &str) -> String {
 
 /// Canonical asset root for a workflow-run task (design 36 §3.1):
 /// `assets/workflows/{wid}/runs/{rid}/tasks/{tid}`.
-pub(super) fn workflow_task_asset_rel(
-    workflow_id: &str,
-    run_id: &str,
-    task_id: &str,
-) -> String {
+pub(super) fn workflow_task_asset_rel(workflow_id: &str, run_id: &str, task_id: &str) -> String {
     format!("assets/workflows/{workflow_id}/runs/{run_id}/tasks/{task_id}")
 }
 
@@ -158,10 +154,7 @@ impl SqlitePmStore {
         self.with_conn(|c| load_workflow_run_from(c, id))
     }
 
-    pub(super) fn load_node_template(
-        &self,
-        id: &NodeTemplateId,
-    ) -> Result<Option<NodeTemplate>> {
+    pub(super) fn load_node_template(&self, id: &NodeTemplateId) -> Result<Option<NodeTemplate>> {
         self.with_conn(|c| load_node_template_from(c, id))
     }
 
@@ -169,6 +162,22 @@ impl SqlitePmStore {
     /// Clears dangling `template_id`s; rejects non-member assignees and cycles.
     pub(super) fn prepare_workflow_definition(
         &self,
+        workflow: &Workflow,
+        definition: crate::types::WorkflowDefinition,
+    ) -> Result<crate::types::WorkflowDefinition> {
+        self.with_conn(|conn| self.prepare_workflow_definition_conn(conn, workflow, definition))
+    }
+
+    /// [`Self::prepare_workflow_definition`] against an already-held
+    /// connection.
+    ///
+    /// Exists so the incremental canvas edit can validate **inside** the same
+    /// lock as its load → mutate → save: calling the public variant from there
+    /// would take the connection lock a second time (a non-reentrant mutex —
+    /// it deadlocks, it does not retry).
+    pub(super) fn prepare_workflow_definition_conn(
+        &self,
+        conn: &Connection,
         workflow: &Workflow,
         mut definition: crate::types::WorkflowDefinition,
     ) -> Result<crate::types::WorkflowDefinition> {
@@ -178,14 +187,14 @@ impl SqlitePmStore {
                 && !workflow.has_member(assignee)
             {
                 return Err(PmError::BadRequest(format!(
-                    "assignee `{assignee}` on node {} is not a member of workflow {}",
+                    "assignee `{assignee}` on node {} is not a member of workflow {}; call workflow_add_member first",
                     node.id, workflow.id
                 )));
             }
         }
         for node in &mut definition.nodes {
             if let Some(tid) = &node.template_id
-                && self.load_node_template(tid)?.is_none()
+                && load_node_template_from(conn, tid)?.is_none()
             {
                 node.template_id = None;
             }
@@ -220,22 +229,31 @@ impl SqlitePmStore {
     }
 
     pub(super) fn save_workflow(&self, workflow: &Workflow) -> Result<()> {
+        self.with_conn(|conn| update_workflow_row(conn, workflow))
+    }
+
+    /// Apply one incremental canvas edit under a **single** connection lock.
+    ///
+    /// load → mutate (pure rules) → validate (member/template IO) → save. The
+    /// three steps must not be split across two `with_conn` calls: that is the
+    /// read-modify-write race this method exists to remove (design 36 §6).
+    pub(super) fn apply_definition_edit(
+        &self,
+        id: &WorkflowId,
+        edit: crate::types::DefinitionEdit,
+    ) -> Result<Workflow> {
         self.with_conn(|conn| {
-            let affected = conn
-                .execute(
-                    "UPDATE workflows SET status = ?2, updated_at = ?3, props = ?4 WHERE id = ?1",
-                    params![
-                        workflow.id.as_str(),
-                        enum_text(&workflow.status)?,
-                        workflow.updated_at.to_rfc3339(),
-                        serde_json::to_string(workflow)?,
-                    ],
-                )
-                .map_err(db_err)?;
-            if affected == 0 {
-                return Err(PmError::WorkflowNotFound(workflow.id.to_string()));
-            }
-            Ok(())
+            let mut workflow = load_workflow_from(conn, id)?
+                .ok_or_else(|| PmError::WorkflowNotFound(id.to_string()))?;
+            crate::store::rules::apply_definition_edit(&mut workflow.definition, edit)?;
+            workflow.definition = self.prepare_workflow_definition_conn(
+                conn,
+                &workflow,
+                workflow.definition.clone(),
+            )?;
+            workflow.updated_at = Utc::now();
+            update_workflow_row(conn, &workflow)?;
+            Ok(workflow)
         })
     }
 
@@ -600,9 +618,7 @@ fn validate_dependency_graph(
 ) -> Result<()> {
     for dep in deps {
         let Some(upstream) = load_task_from(conn, &dep.task_id)? else {
-            return Err(PmError::DependencyTargetNotFound(
-                dep.task_id.to_string(),
-            ));
+            return Err(PmError::DependencyTargetNotFound(dep.task_id.to_string()));
         };
         // ADR-125 D7: `checkpoint` / `bug` exist because a human must look at
         // them, so no edge may release a consumer on their raw submission.
@@ -667,6 +683,28 @@ fn load_workflow_from(conn: &Connection, id: &WorkflowId) -> Result<Option<Workf
     json.map(|j| Ok(serde_json::from_str(&j)?)).transpose()
 }
 
+/// Project a workflow back to its row (`props` + the two projected columns).
+///
+/// Split out of [`SqlitePmStore::save_workflow`] so the incremental canvas edit
+/// can persist inside the connection lock it already holds.
+fn update_workflow_row(conn: &Connection, workflow: &Workflow) -> Result<()> {
+    let affected = conn
+        .execute(
+            "UPDATE workflows SET status = ?2, updated_at = ?3, props = ?4 WHERE id = ?1",
+            params![
+                workflow.id.as_str(),
+                enum_text(&workflow.status)?,
+                workflow.updated_at.to_rfc3339(),
+                serde_json::to_string(workflow)?,
+            ],
+        )
+        .map_err(db_err)?;
+    if affected == 0 {
+        return Err(PmError::WorkflowNotFound(workflow.id.to_string()));
+    }
+    Ok(())
+}
+
 fn load_workflow_run_from(conn: &Connection, id: &WorkflowRunId) -> Result<Option<WorkflowRun>> {
     let json: Option<String> = conn
         .query_row(
@@ -679,10 +717,7 @@ fn load_workflow_run_from(conn: &Connection, id: &WorkflowRunId) -> Result<Optio
     json.map(|j| Ok(serde_json::from_str(&j)?)).transpose()
 }
 
-fn load_node_template_from(
-    conn: &Connection,
-    id: &NodeTemplateId,
-) -> Result<Option<NodeTemplate>> {
+fn load_node_template_from(conn: &Connection, id: &NodeTemplateId) -> Result<Option<NodeTemplate>> {
     let json: Option<String> = conn
         .query_row(
             "SELECT props FROM node_templates WHERE id = ?1",
@@ -881,9 +916,7 @@ impl PmMaintenance for SqlitePmStore {
             if done.as_deref() == Some("done") {
                 return Ok(0);
             }
-            let mut stmt = tx
-                .prepare("SELECT id, props FROM tasks")
-                .map_err(db_err)?;
+            let mut stmt = tx.prepare("SELECT id, props FROM tasks").map_err(db_err)?;
             let rows = stmt
                 .query_map([], |row| {
                     Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
@@ -1318,9 +1351,12 @@ mod tests {
         let cfg = test_config(tmp.path());
         {
             let store = SqlitePmStore::open(cfg.clone()).unwrap();
+            // Assert the *current* version, not a literal: the literal drifted
+            // (this test kept demanding 1 long after schema v2 landed) and a
+            // stale expectation here reads exactly like a migration failure.
             assert_eq!(
                 schema::user_version(&store.conn.lock().unwrap()).unwrap(),
-                1
+                schema::SCHEMA_VERSION
             );
             assert_eq!(
                 store.storage_diagnostics()["rows"]["projects"],
