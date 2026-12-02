@@ -1999,7 +1999,13 @@ input[type="radio"]:checked {
  * `.fixed-radius` marker — an unmarked `<button>` wrapping an `<img>`
  * would still be pill-ified by the rule above. */
 :root.radius-pill
-  :is(button, .control-surface):not(textarea, .list-row, .flat-surface, .monaco-editor *):has(
+  :is(button, .control-surface):not(
+    textarea,
+    .list-row,
+    .flat-surface,
+    .fixed-radius,
+    .monaco-editor *
+  ):has(
     > img
   ) {
   border-radius: var(--radius-md);

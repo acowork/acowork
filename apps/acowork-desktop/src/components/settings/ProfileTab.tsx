@@ -312,7 +312,7 @@ export function ProfileTab() {
                 if (!avatarPopupOpen) computeAvatarPopupPos();
                 setAvatarPopupOpen((v) => !v);
               }}
-              className="relative block rounded-full ring-1 ring-border-strong/60 transition hover:ring-border-strong"
+              className="fixed-radius relative block rounded-full ring-1 ring-border-strong/60 transition hover:ring-border-strong"
             >
               <UserAvatar
                 size={64}
