@@ -86,11 +86,11 @@ describe("fitPanesToViewport", () => {
     // Agent list at its 400px max is the widest pane here; the 300px file pane
     // pays first (down to its 200 minimum), and any remaining deficit comes
     // out of the right pane. The split tracks MIN_CHAT_WIDTH (288 → 338):
-    // 1300 - chrome - MIN_CHAT_WIDTH - 400 - 300 - 300 = -132 deficit, 100
-    // from the file pane, 32 from the right pane.
+    // 1300 - chrome - MIN_CHAT_WIDTH - 400 - 300 - 300 = -138 deficit, 100
+    // from the file pane, 38 from the right pane.
     const r = fitPanesToViewport({ windowWidth: 1300, sidebarWidth: 400, fileWidth: 300, rightWidth: 300 });
     expect(r.fileWidth).toBe(200);
-    expect(r.rightWidth).toBe(268);
+    expect(r.rightWidth).toBe(262);
   });
 
   it("is idempotent", () => {
@@ -214,9 +214,9 @@ describe("sharedFilePaneWidth", () => {
   // was subtracted and the REMAINDER halved, so the chat pane stayed wider
   // than the file pane by exactly 338px — a split that was not a split.
   it("splits the row evenly between the file pane and the chat pane", () => {
-    // 1920 - 94 chrome - 240 sidebar - 340 right = 1246 shared → 623 each.
+    // 1920 - 100 chrome - 240 sidebar - 340 right = 1240 shared → 620 each.
     const w = sharedFilePaneWidth({ windowWidth: 1920, sidebarWidth: 240, rightWidth: 340 });
-    expect(w).toBe(623);
+    expect(w).toBe(620);
   });
 
   it("leaves the chat pane exactly as wide as the file pane", () => {
@@ -231,13 +231,13 @@ describe("sharedFilePaneWidth", () => {
   });
 
   it("keeps the chat pane readable when half would starve it", () => {
-    // 1280 - 94 - 240 - 340 = 606 shared; half is 303, which is below the
+    // 1280 - 100 - 240 - 340 = 600 shared; half is 300, which is below the
     // chat pane's 338 floor. The floor wins: the chat pane stays readable
     // and the file pane takes what is left.
     const w = sharedFilePaneWidth({ windowWidth: 1280, sidebarWidth: 240, rightWidth: 340 });
     const chat = 1280 - CHROME_WIDTH - 240 - 340 - w;
     expect(chat).toBe(MIN_CHAT_WIDTH);
-    expect(w).toBe(606 - MIN_CHAT_WIDTH);
+    expect(w).toBe(600 - MIN_CHAT_WIDTH);
   });
 
   it("does not charge the chat pane's floor to the file pane", () => {

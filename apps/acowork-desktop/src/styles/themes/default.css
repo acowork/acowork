@@ -119,25 +119,17 @@
   --shadow-menu-dark: 0 4px 6px -1px rgb(0 0 0 / 0.5), 0 2px 4px -2px rgb(0 0 0 / 0.5);
 }
 
-/* Not a token, but pack-specific all the same: the default chat pane needs an
-   explicit outline to reach the contrast the tinted packs get from their
-   coloured plane. It lives here because a theme scope declared in globals.css
-   is what dev/ci.sh's CSS theme-pack red line exists to prevent — every rule
-   that only makes sense for one palette belongs to that palette's file.
+/* The chat row's capsules wear the SAME `--color-border-outer` outline as
+   every other view's capsules (pm / docs / apps). It used to be a darker
+   `hsl(0 0% 75%)` for the chat row only, which made the chat panes' frame
+   read thicker and shifted the whole right-hand layout by the frame's
+   extra weight when switching between chat and pm / docs / apps. One
+   outline for every capsule in the app is the fix; the contrast the tinted
+   packs get comes from their coloured plane, not from a second border.
 
-   The `.right-drawer` branch is the hover preview of the very same panel
-   (components/layout/RightPanelDrawer.tsx): it is not a child of the row but
-   a sibling that floats over it, so it needs its own selector — and without
-   it the previewed panel would draw a lighter outline than the pinned one,
-   which reads as two different surfaces. */
-:root.theme-default .chat-pane-row > :is(.bg-nav-surface, .bg-chat-body, .bg-right-panel),
-:root.theme-default .chat-pane-row > .relative > .bg-right-panel,
-:root.theme-default .right-drawer > .relative > .bg-right-panel {
-  border-color: hsl(0 0% 75%);
-}
-
-:root.theme-default.dark .chat-pane-row > :is(.bg-nav-surface, .bg-chat-body, .bg-right-panel),
-:root.theme-default.dark .chat-pane-row > .relative > .bg-right-panel,
-:root.theme-default.dark .right-drawer > .relative > .bg-right-panel {
-  border-color: var(--color-border-outer);
-}
+   The `.right-drawer` branch was the hover preview of the very same panel
+   (components/layout/RightPanelDrawer.tsx): it is not a child of the row
+   but a sibling that floats over it, so it needed its own selector — and
+   without it the previewed panel drew a lighter outline than the pinned
+   one, which read as two different surfaces. With the chat-only override
+   gone, both sides wear the pack's own token and need no extra rule. */

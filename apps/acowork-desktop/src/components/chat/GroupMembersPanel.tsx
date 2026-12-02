@@ -143,12 +143,12 @@ function ProjectGroupMembersPanel({ width, onResizeStart, overlay = false }: Gro
 
   return (
     <div
-      className={cn("relative flex shrink-0 flex-col", overlay ? "h-full w-full" : "ml-0.5")}
+      className={cn("relative flex shrink-0 flex-col", overlay ? "h-full w-full" : "ml-1")}
       style={overlay ? undefined : { width }}
     >
       {!overlay && onResizeStart && (
         <div
-          className="group absolute -left-[3px] top-0 bottom-0 z-10 w-1 cursor-col-resize"
+          className="group absolute -left-1 top-0 bottom-0 z-10 w-1 cursor-col-resize"
           onMouseDown={onResizeStart}
         >
           <div className="absolute inset-y-0 left-0 w-1 rounded-full transition-colors group-hover:bg-[var(--color-accent)]/30 group-active:bg-[var(--color-accent)]/60" />

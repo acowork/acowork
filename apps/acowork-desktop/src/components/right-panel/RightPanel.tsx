@@ -491,7 +491,7 @@ export function RightPanel({ width, isDebugMode = false, onResizeStart, activeTa
 
   return (
     <div
-      className={cn("relative flex flex-col shrink-0", overlay ? "h-full w-full" : "ml-0.5")}
+      className={cn("relative flex flex-col shrink-0", overlay ? "h-full w-full" : "ml-1")}
       style={overlay ? undefined : { width }}
     >
       {/* Resize handle overlay — sits at the left edge. Only for a pinned
@@ -500,7 +500,7 @@ export function RightPanel({ width, isDebugMode = false, onResizeStart, activeTa
           should. */}
       {!overlay && (
         <div
-          className="absolute -left-[3px] top-0 bottom-0 w-1 cursor-col-resize z-10 group"
+          className="absolute -left-1 top-0 bottom-0 w-1 cursor-col-resize z-10 group"
           onMouseDown={onResizeStart}
         >
           <div className="absolute inset-y-0 left-0 w-1 group-hover:bg-[var(--color-accent)]/30 group-active:bg-[var(--color-accent)]/60 transition-colors" />
