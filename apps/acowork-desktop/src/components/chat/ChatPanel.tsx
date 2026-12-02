@@ -2270,7 +2270,7 @@ export function ChatPanel({ embedded = false }: { embedded?: boolean }) {
           <div className="mx-[62px] mb-0 rounded-t-md border border-b-0 border-border-outer bg-surface-subtle/80 overflow-hidden">
             <button
               className={cn(
-                "flex items-center w-full px-2.5 py-1.5 hover:bg-[var(--color-accent)]/10 dark:hover:bg-[var(--color-accent)]/15 transition-colors",
+                "fixed-radius flex items-center w-full px-2.5 py-1.5 hover:bg-[var(--color-accent)]/10 dark:hover:bg-[var(--color-accent)]/15 transition-colors",
                 !session.todosCollapsed && "border-b border-border-divider"
               )}
               onClick={() => session.setTodosCollapsed(!session.todosCollapsed)}

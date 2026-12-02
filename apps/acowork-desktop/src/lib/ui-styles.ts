@@ -372,7 +372,7 @@ export const chatCardShell = "overflow-hidden border border-chat-border";
 /** The title banner's own seam, parameterized because the muted variant wears a
  *  fainter one (see `chatCardTitleBarMuted`). */
 const chatCardTitleBarBase = (border: string) =>
-  `flex w-full items-center gap-[7px] border-b ${border} px-3 py-[7px] text-left text-xs font-medium text-text`;
+  `fixed-radius flex w-full items-center gap-[7px] border-b ${border} px-3 py-[7px] text-left text-xs font-medium text-text`;
 export const chatCardTitleBar = `${chatCardTitleBarBase("border-border-divider")} bg-chat-title`;
 /** The banner's seam is the divider at half opacity: the run's title bar sits
  *  above its own answer on the SAME fill, and the full-strength line read as a

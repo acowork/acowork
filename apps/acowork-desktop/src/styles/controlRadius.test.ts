@@ -170,6 +170,14 @@ describe("control radius pill mode", () => {
         "fixed-radius",
       );
     }
+    // A section header is not a control: the todo banner and the card
+    // title bar keep their square seam with the body below.
+    expect(read("lib", "ui-styles.ts")).toMatch(
+      /chatCardTitleBarBase = \(border: string\) =>\s*\n?\s*`fixed-radius /,
+    );
+    expect(read("components", "chat", "ChatPanel.tsx")).toContain(
+      '"fixed-radius flex items-center w-full px-2.5 py-1.5',
+    );
   });
 
   it("is applied and persisted by the settings store", () => {
