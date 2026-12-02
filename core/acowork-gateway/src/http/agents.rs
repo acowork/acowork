@@ -71,6 +71,11 @@ pub fn agent_routes() -> Router<AppState> {
         .route("/api/agents/{id}/visibility", patch(patch_agent_visibility))
         .route("/api/agents/{id}/guests", patch(patch_agent_guests))
         .route("/api/agents/{id}/owner", patch(patch_agent_owner))
+        // "自启动" — starts with its node (default on). It sits with the
+        // attribution routes because that is the per-instance row it is
+        // stored on; `classify()` default-denies an unknown agent sub-path to
+        // Agent-manage, so no permission.rs entry is needed.
+        .route("/api/agents/{id}/autostart", patch(patch_agent_autostart))
         .route("/api/agents/{id}/claim", post(claim_agent))
         // ADR-034: `PUT /api/agents/{id}/config` is a pure reverse-proxy to
         // Runtime's `PUT /agents/{id}/config`.  The route itself is
@@ -920,6 +925,11 @@ async fn get_agent_permissions(
         // rejected. Ship the data-state answer alongside it.
         "can_set_visibility": ownership::can_publish(rec, local),
         "ownerless": ownership::is_ownerless(rec),
+        // "自启动": starts with the node, default on. Shipped in this
+        // payload rather than behind its own GET so the Desktop needs no
+        // second round-trip and no separate "the read failed" state — the
+        // permission dialog / Setup card already load exactly this.
+        "auto_start": rec.map(|r| r.auto_start).unwrap_or(true),
     })))
 }
 
@@ -1001,6 +1011,30 @@ async fn patch_agent_guests(
     edit_agent_owner(&state, &id, |rec| rec.guests = guests.clone())
         .await?;
     Ok(Json(serde_json::json!({ "guests": guests })))
+}
+
+/// `PATCH /api/agents/{id}/autostart` — `{ "enabled": bool }`.
+///
+/// "自启动": with the default `true` this instance is started by
+/// [`crate::lifecycle::agent_autostart`] every time its hosting node announces
+/// `NodeReady`. Stored on the same per-instance ownership row the rest of this
+/// dialog edits, so it is pruned together with the instance and needs no
+/// second store.
+///
+/// Gated by `classify()`'s default-deny for unknown agent sub-paths
+/// (Agent-manage: owner ∨ admin) — the same `can_attribute` the dialog
+/// already disables the form on.
+async fn patch_agent_autostart(
+    State(state): State<AppState>,
+    Path(id): Path<String>,
+    Json(body): Json<serde_json::Value>,
+) -> Result<Json<serde_json::Value>, ApiError> {
+    let enabled = body
+        .get("enabled")
+        .and_then(|v| v.as_bool())
+        .ok_or_else(|| ApiError::bad_request("missing `enabled` boolean"))?;
+    edit_agent_owner(&state, &id, |rec| rec.auto_start = enabled).await?;
+    Ok(Json(serde_json::json!({ "enabled": enabled })))
 }
 
 /// `PATCH /api/agents/{id}/owner` — `{ "owner_user_id": "..." }` transfer
@@ -2938,6 +2972,7 @@ mod tests {
                 visibility: Visibility::Shared,
                 created_at: chrono::Utc::now(),
                 node_id: Some(node_id.into()),
+                auto_start: true,
             },
         );
         state
@@ -2952,6 +2987,7 @@ mod tests {
                 visibility,
                 created_at: chrono::Utc::now(),
                 node_id: None,
+                auto_start: true,
             },
         );
     }
@@ -3040,6 +3076,7 @@ mod tests {
                 visibility: Visibility::Private,
                 created_at: chrono::Utc::now(),
                 node_id: None,
+                auto_start: true,
             },
         );
         let ctx = Extension(AuthContext {
@@ -3104,6 +3141,7 @@ mod tests {
                 visibility: Visibility::Shared,
                 created_at: chrono::Utc::now(),
                 node_id: None,
+                auto_start: true,
             },
         );
         let ctx = Extension(AuthContext {
@@ -3133,6 +3171,7 @@ mod tests {
                 visibility: Visibility::Private,
                 created_at: chrono::Utc::now(),
                 node_id: None,
+                auto_start: true,
             },
         );
         let ctx = Extension(AuthContext {
@@ -3188,6 +3227,7 @@ mod tests {
                 visibility: Visibility::Private,
                 created_at: chrono::Utc::now(),
                 node_id: None,
+                auto_start: true,
             },
         );
         let err = patch_agent_visibility(
@@ -3220,6 +3260,7 @@ mod tests {
                 visibility: Visibility::Private,
                 created_at: chrono::Utc::now(),
                 node_id: None,
+                auto_start: true,
             },
         );
         let _ = patch_agent_visibility(
@@ -3251,6 +3292,7 @@ mod tests {
                 visibility: Visibility::Private,
                 created_at: chrono::Utc::now(),
                 node_id: None,
+                auto_start: true,
             },
         );
         // 1. admin claims ownership (D7).
@@ -3293,6 +3335,7 @@ mod tests {
                 visibility: Visibility::Private,
                 created_at: chrono::Utc::now(),
                 node_id: None,
+                auto_start: true,
             },
         );
         // multi_user with an admin caller — the mode where the ownerless
@@ -3325,6 +3368,7 @@ mod tests {
                 visibility: Visibility::Private,
                 created_at: chrono::Utc::now(),
                 node_id: None,
+                auto_start: true,
             },
         );
         let admin = Extension(AuthContext {

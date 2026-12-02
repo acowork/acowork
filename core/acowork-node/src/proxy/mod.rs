@@ -126,11 +126,10 @@ async fn proxy_agent(
         return denied;
     }
 
-    // Resolve the agent's loopback HTTP port from the node process table.
-    let http_port = {
-        let node = state.node.read().await;
-        node.agents.get(&id).map(|slot| slot.http_port)
-    };
+    // Resolve the agent's loopback HTTP port from the node unit table.
+    // Only a committed `Running` unit is routable — a `Starting` or
+    // `Stopping` one would forward into a socket that is not there yet.
+    let http_port = state.node.read().await.slot(&id).map(|slot| slot.http_port);
 
     let Some(http_port) = http_port else {
         // ADR-055 §6.17: Node-known error (Runtime not started) → 503,

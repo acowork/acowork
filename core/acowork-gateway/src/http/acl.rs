@@ -358,6 +358,7 @@ mod tests {
             visibility: vis,
             created_at: chrono::Utc::now(),
             node_id: None,
+            auto_start: true,
         }
     }
 

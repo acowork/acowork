@@ -1245,6 +1245,12 @@ impl Gateway {
                         bootstrap_registry: Some(bootstrap_registry_for_cb),
                         operation_store: Some(operation_store_for_cb),
                         node_replay_guard: node_replay_guard_for_cb,
+                        // One ledger per Gateway process: it answers "which
+                        // node boots have had their autostart pass" for the
+                        // lifetime of this dispatch context.
+                        node_boot_ledger: std::sync::Arc::new(
+                            crate::mqtt::dispatch::NodeBootLedger::default(),
+                        ),
                         // Inventory trigger is cloned from the slot at
                         // dispatch time (see `inventory_trigger` above).
                         // The slot starts `None` and gets populated

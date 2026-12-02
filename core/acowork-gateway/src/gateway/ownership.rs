@@ -109,6 +109,21 @@ pub struct OwnerRecord {
     /// migration and its failure mode (admin-only, fail-closed).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub node_id: Option<String>,
+    /// Does this instance start with its node ("自启动")?
+    ///
+    /// `true` is the default: a bot the user never touched comes up with the
+    /// node, and a row written before this field existed keeps that default
+    /// through `#[serde(default)]` instead of needing a migration. Applied by
+    /// [`crate::lifecycle::agent_autostart`] when the hosting node announces
+    /// `NodeReady` — the node itself only executes a plain `start` command
+    /// and holds no policy (ADR-055 §6.20).
+    #[serde(default = "default_true")]
+    pub auto_start: bool,
+}
+
+/// The autostart default — on (`#[serde(default)]` cannot spell `true`).
+fn default_true() -> bool {
+    true
 }
 
 impl OwnerRecord {
@@ -119,6 +134,7 @@ impl OwnerRecord {
             visibility: Visibility::Private,
             created_at: Utc::now(),
             node_id: None,
+            auto_start: true,
         }
     }
 
@@ -525,6 +541,7 @@ mod tests {
             visibility: vis,
             created_at: Utc::now(),
             node_id: None,
+            auto_start: true,
         }
     }
 

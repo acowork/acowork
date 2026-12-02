@@ -33,30 +33,29 @@ impl AgentChild {
     }
 }
 
-/// Remove a reaped agent from the node process table and release its
+/// Remove a reaped agent from the node unit table and release its
 /// reserved ports (spawn-time reservation, TOCTOU fix).
 ///
-/// Lock discipline: the write guard is scoped to one synchronous
-/// block. tokio RwLock is not reentrant — the 261a8f77 regression
-/// self-deadlocked here by re-acquiring a read lock inside a
-/// `match state.write().await ...` scrutinee (the guard lives for the
-/// whole match expression), freezing every state reader (run_loop
-/// heartbeat, proxy, supervisor) until the node was killed.
-async fn reap_agent(state: &SharedNodeState, instance_id: &str) -> Option<AgentSlot> {
-    let mut s = state.write().await;
-    // ADR-073: the process table is keyed by instance id, NOT package
-    // id. The pre-fix `remove_agent(agent_id)` call looked up by
-    // package id, missed every time, and left dead slots forever —
-    // the port allocator never released and `agents list` reported
-    // a stopped Runtime as "running".
-    let removed = s.remove_agent(instance_id);
-    // The allocator is an Arc with its own internal lock, so
-    // releasing under the state guard is safe and keeps removal +
-    // release atomic; no await happens under the guard.
+/// The removal is **fenced**, not keyed: a child exit only clears the
+/// slot when the exiting pid is still the recorded one and (when the
+/// spawner passed it) the generation matches. A duplicate process that
+/// nobody tracked — the exact failure mode of the pre-unit-table code —
+/// can therefore no longer delete the live slot and invite a third start.
+///
+/// Lock discipline: no `NodeState` guard is held here at all. The unit
+/// table has its own lock and the `PortAllocator` is an `Arc` with its
+/// own; the 261a8f77 regression (re-acquiring a read lock inside
+/// `state.write().await` scrutinee, freezing every reader) cannot recur.
+async fn reap_agent(state: &SharedNodeState, instance_id: &str, generation: Option<u64>, pid: u32) -> Option<AgentSlot> {
+    let units = state.read().await.units();
+    let removed = units.fence_reap(instance_id, generation, pid);
+    // The allocator is separate from the table lock, so removal +
+    // release stay atomic from the caller's point of view.
     if let Some(r) = &removed {
-        s.port_allocator.release(r.http_port);
+        let allocator = state.read().await.port_allocator.clone();
+        allocator.release(r.http_port);
         if let Some(dp) = r.debug_port {
-            s.port_allocator.release(dp);
+            allocator.release(dp);
         }
     }
     removed
@@ -106,6 +105,9 @@ pub async fn spawn_agent_process(
     http_advertise_endpoint: Option<&str>,
     node_token: Option<&str>,
     shared_state: Option<SharedNodeState>,
+    // The unit generation this spawn was granted (`state::unit`).
+    // Carried into the reaper so an exit can only clear *its own* slot.
+    spawn_generation: Option<u64>,
 ) -> Result<AgentChild> {
     // Locate the acowork-runtime binary (sibling of current executable)
     let runtime_bin = std::env::current_exe()
@@ -238,10 +240,11 @@ pub async fn spawn_agent_process(
     // process-table key), not by package id.
     let instance_id_owned = instance_id.to_string();
     let agent_id_owned = agent_id.to_string();
+    let reaped_pid = pid;
     tokio::spawn(async move {
         let exit_status = child.wait().await;
         if let Some(state) = shared_state {
-            match reap_agent(&state, &instance_id_owned).await {
+            match reap_agent(&state, &instance_id_owned, spawn_generation, reaped_pid).await {
                 Some(removed) => {
                     tracing::info!(
                         instance_id = %instance_id_owned,
@@ -256,7 +259,8 @@ pub async fn spawn_agent_process(
                         instance_id = %instance_id_owned,
                         agent_id = %agent_id_owned,
                         exit_status = ?exit_status,
-                        "Runtime process exited but was not tracked in node process table"
+                        "Runtime process exited but its slot was not current — \
+                         nothing removed (duplicate or already accounted for)"
                     );
                 }
             }
@@ -462,7 +466,7 @@ mod tests {
         let http_port = acowork_core::node::NODE_HTTP_PORT_BASE;
         let debug_port = http_port + 1;
         let instance_id = "550e8400-e29b-41d4-a716-446655440000";
-        state.write().await.add_agent(AgentSlot {
+        assert!(state.write().await.track_running(AgentSlot {
             instance_id: instance_id.to_string(),
             agent_id: "com.test.reap".to_string(),
             pid: 424242,
@@ -471,17 +475,52 @@ mod tests {
             dev_mode: true,
             debug_port: Some(debug_port),
             http_port,
-        });
+        }));
 
         // Regression guard for 261a8f77: re-acquiring a read lock
         // under the write guard would hang reap_agent forever.
-        let removed = timeout(Duration::from_secs(5), reap_agent(&state, instance_id))
-            .await
-            .expect("reap_agent must not deadlock")
-            .expect("agent slot must be removed");
+        let removed = timeout(
+            Duration::from_secs(5),
+            reap_agent(&state, instance_id, None, 424242),
+        )
+        .await
+        .expect("reap_agent must not deadlock")
+        .expect("agent slot must be removed");
 
         assert_eq!(removed.http_port, http_port);
         assert_eq!(removed.debug_port, Some(debug_port));
+        assert!(!state.read().await.is_running(instance_id));
+    }
+
+    /// The duplicate-process regression: an exit that is NOT the tracked
+    /// pid must leave the live slot alone. Deleting it would make the
+    /// next `start` spawn a third process (the 2026-12-02 storm).
+    #[tokio::test]
+    async fn reap_of_a_duplicate_process_keeps_the_live_slot() {
+        use crate::state::NodeState;
+        use std::sync::Arc;
+        use tokio::sync::RwLock;
+
+        let state: SharedNodeState = Arc::new(RwLock::new(NodeState::new(8)));
+        let instance_id = "550e8400-e29b-41d4-a716-446655440010";
+        let port = acowork_core::node::NODE_HTTP_PORT_BASE + 300;
+        assert!(state.write().await.track_running(AgentSlot {
+            instance_id: instance_id.to_string(),
+            agent_id: "com.test.dup".to_string(),
+            pid: 1111,
+            started_at: chrono::Utc::now(),
+            workspace: "/tmp".to_string(),
+            dev_mode: false,
+            debug_port: None,
+            http_port: port,
+        }));
+
+        // The loser of a start race exits with a different pid.
+        assert!(reap_agent(&state, instance_id, None, 2222).await.is_none());
+        assert!(state.read().await.is_running(instance_id));
+
+        // The tracked process itself exiting does clear it.
+        assert!(reap_agent(&state, instance_id, None, 1111).await.is_some());
         assert!(!state.read().await.is_running(instance_id));
     }
 
@@ -536,6 +575,7 @@ mod tests {
             "127.0.0.1",
             "test-node",
             acowork_core::node::NODE_HTTP_PORT_BASE,
+            None,
             None,
             None,
             None,

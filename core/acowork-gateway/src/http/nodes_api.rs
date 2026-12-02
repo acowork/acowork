@@ -999,6 +999,7 @@ mod tests {
                 visibility,
                 created_at: chrono::Utc::now(),
                 node_id: None,
+                auto_start: true,
             },
         );
         state.node_owners = Some(store);
@@ -1102,6 +1103,7 @@ mod tests {
                 visibility: ownership::Visibility::Private,
                 created_at: chrono::Utc::now(),
                 node_id: None,
+                auto_start: true,
             },
         );
         state.node_owners = Some(store);
@@ -1668,6 +1670,7 @@ mod tests {
                     visibility: Visibility::Private,
                     created_at: chrono::Utc::now(),
                     node_id: Some("gpu-1".to_string()),
+                    auto_start: true,
                 },
             );
         }

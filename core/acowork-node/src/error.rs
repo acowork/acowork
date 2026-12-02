@@ -49,6 +49,22 @@ pub enum NodeError {
     #[error("Agent not running: {0}")]
     AgentNotRunning(String),
 
+    /// A start for this instance is already between its reservation and
+    /// its commit. NOT an error for the caller's purposes: the instance
+    /// is coming up, it just must not be started twice.
+    #[error("Agent start already in flight: {0}")]
+    AgentStartInFlight(String),
+
+    /// A stop for this instance is in flight; starting now would race the
+    /// kill and leave two processes claiming one instance identity.
+    #[error("Agent stop already in flight: {0}")]
+    AgentStopInFlight(String),
+
+    /// The start was superseded before it could commit (a stop landed in
+    /// between). The spawned process has been terminated.
+    #[error("Agent start superseded before commit: {0}")]
+    AgentStartSuperseded(String),
+
     /// Runtime process lifecycle failure (spawn/kill/health).
     #[error("Lifecycle error: {0}")]
     Lifecycle(String),

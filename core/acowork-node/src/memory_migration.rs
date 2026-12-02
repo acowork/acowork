@@ -667,7 +667,7 @@ mod tests {
                 .unwrap(),
             });
         }
-        state.add_agent(slot("aaa"));
+        assert!(state.track_running(slot("aaa")));
 
         let targets = plan(&state);
         assert_eq!(

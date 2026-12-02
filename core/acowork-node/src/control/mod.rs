@@ -81,13 +81,19 @@ const PRESENCE_FIRST_DELAY: std::time::Duration = std::time::Duration::from_secs
 
 /// The retained NodeReady envelope. Shared by the ConnAck bootstrap path
 /// and the periodic presence re-assert so the two can never drift.
-fn node_ready_envelope(node_id: &str) -> DataEnvelope {
+///
+/// `boot_epoch` is the discriminator between those two callers' meanings:
+/// the ConnAck publish is a boot announcement, the periodic one is a
+/// presence heartbeat of the SAME boot. Consumers that owe boot-scoped
+/// work (autostart) key on the value, not on the message count.
+fn node_ready_envelope(node_id: &str, boot_epoch: u64) -> DataEnvelope {
     DataEnvelope {
         version: 1,
         payload: Some(data_envelope::Payload::NodeReady(
             acowork_core::mqtt_proto::NodeReady {
                 node_id: node_id.to_string(),
                 protocol_version: 1,
+                boot_epoch: u32::try_from(boot_epoch).unwrap_or(u32::MAX),
             },
         )),
     }
@@ -98,7 +104,7 @@ fn node_ready_envelope(node_id: &str) -> DataEnvelope {
 /// `NodeMqttClient` (rather than the ConnAck's captured `AsyncClient`) is
 /// used deliberately: it resolves the live connection handle, so a
 /// soft-restart / sleep-wake reconnect is covered by the same loop.
-async fn reassert_presence(client: &NodeMqttClient, node_id: &str) {
+async fn reassert_presence(client: &NodeMqttClient, node_id: &str, boot_epoch: u64) {
     if let Err(e) = client
         .publish_text(
             &node_status_topic(node_id),
@@ -113,7 +119,7 @@ async fn reassert_presence(client: &NodeMqttClient, node_id: &str) {
     if let Err(e) = client
         .publish_envelope(
             &node_ready_topic(node_id),
-            &node_ready_envelope(node_id),
+            &node_ready_envelope(node_id, boot_epoch),
             QoS::AtLeastOnce,
             true,
         )
@@ -196,7 +202,8 @@ fn refresh_live_advertise_host<S: std::ops::Deref<Target = NodeState>>(
 }
 
 /// Extract the instance id from an agent-scoped control command
-/// (ADR-073). Returns `None` for the node-scoped `Ping`.
+/// (ADR-073). Returns `None` for the node-scoped commands (`Ping`,
+/// `EnsureAgents`).
 fn agent_lifecycle_instance_id(command: Option<&node_control_command::Command>) -> Option<&str> {
     use node_control_command::Command;
     Some(match command? {
@@ -209,8 +216,42 @@ fn agent_lifecycle_instance_id(command: Option<&node_control_command::Command>) 
         Command::Upgrade(c) => &c.instance_id,
         Command::PublishPrepare(c) => &c.instance_id,
         Command::PublishBuild(c) => &c.instance_id,
+        // Node-scoped: no single instance to scope the UUID gate to. Each
+        // entry in the set is validated by the start path itself.
+        Command::EnsureAgents(_) => return None,
         Command::Ping(_) => return None,
     })
+}
+
+/// The [`ProcessManager`] a lifecycle command runs through.
+///
+/// One construction site, because its arguments are facts that must agree:
+/// the log rotation policy, the broker address the Runtime is told to
+/// connect to, and the **current** proxy advertise endpoint (§6.3.3 — the
+/// machine may have changed networks since boot). `start`, `stop` and the
+/// declarative `ensure` all act through it, so three copies would be three
+/// chances for one of them to keep a stale endpoint.
+///
+/// The manager is a command-scoped executor holding no state of its own —
+/// the state is the unit table's (`state::unit`) — which is why
+/// constructing one per command cannot lose anything, and why cross-command
+/// exclusion belongs to the table rather than to a long-lived manager.
+async fn process_manager(
+    state: &SharedNodeState,
+    config: &NodeConfig,
+    command: &NodeControlCommand,
+    node_token: Option<&str>,
+) -> ProcessManager {
+    let live = refresh_live_advertise_host(state.read().await, config);
+    ProcessManager::new(
+        config.log_file_size_mb,
+        config.log_file_count,
+        Some(config.gateway_mqtt_port),
+        config.gateway_host.clone(),
+        command.node_id.clone(),
+        Some(config.proxy_advertise_endpoint_for(&live)),
+        node_token.map(str::to_string),
+    )
 }
 
 /// Decode an incoming envelope and dispatch a command to its handler.
@@ -268,30 +309,33 @@ async fn handle_command(
     match command.command.as_ref() {
         Some(Command::Ping(_)) => reply("ok", "pong".to_string()),
         Some(Command::Start(cmd)) => {
-            // §6.3.3: pass the CURRENT proxy endpoint to the spawned
-            // Runtime so its retained `http_endpoint` reflects the live
-            // LAN IP even if the machine just changed networks.
-            let live = refresh_live_advertise_host(state.read().await, config);
-            let mut mgr = ProcessManager::new(
-                config.log_file_size_mb,
-                config.log_file_count,
-                Some(config.gateway_mqtt_port),
-                config.gateway_host.clone(),
-                command.node_id.clone(),
-                Some(config.proxy_advertise_endpoint_for(&live)),
-                node_token.map(str::to_string),
-            );
+            let mgr = process_manager(state, config, command, node_token).await;
+            // Reply vocabulary (ADR-055 §6.2 idempotency discipline). A
+            // start is idempotent, so the three "somebody already has
+            // this instance" answers are NOT errors — but they must stay
+            // distinguishable, otherwise a caller counting "started"
+            // reports work it never did (that lie hid the 2026-12-02
+            // duplicate-Runtime storm).
             match mgr
                 .start_agent(&cmd.instance_id, &cmd.agent_id, state, cmd.dev_mode, true)
                 .await
             {
-                Ok(()) => {
+                Ok(generation) => {
                     state.read().await.save_snapshot(&config.home);
-                    reply("ok", format!("started '{}'", cmd.instance_id))
+                    reply(
+                        "started",
+                        format!("started '{}' (generation {generation})", cmd.instance_id),
+                    )
                 }
                 Err(NodeError::AgentAlreadyRunning(id)) => {
-                    // Idempotent: start on a running agent succeeds.
-                    reply("ok", format!("'{}' already running", id))
+                    // A committed, running unit — the intent is satisfied.
+                    reply("already_running", format!("'{id}' already running"))
+                }
+                Err(NodeError::AgentStartInFlight(id)) => {
+                    // Another start owns this instance right now. Not an
+                    // error for the caller: it is coming up, and spawning
+                    // a second process would break the instance identity.
+                    reply("in_flight", format!("'{id}' is already starting"))
                 }
                 Err(e) => reply(
                     "error",
@@ -300,34 +344,107 @@ async fn handle_command(
             }
         }
         Some(Command::Stop(cmd)) => {
-            // Same live endpoint as Start — the Runtime is told where
-            // its reverse proxy lives when it (re)connects.
-            let live = refresh_live_advertise_host(state.read().await, config);
-            let mut mgr = ProcessManager::new(
-                config.log_file_size_mb,
-                config.log_file_count,
-                Some(config.gateway_mqtt_port),
-                config.gateway_host.clone(),
-                command.node_id.clone(),
-                Some(config.proxy_advertise_endpoint_for(&live)),
-                node_token.map(str::to_string),
-            );
+            let mgr = process_manager(state, config, command, node_token).await;
             match mgr
                 .stop_agent(&cmd.instance_id, &cmd.agent_id, state)
                 .await
             {
                 Ok(()) => {
                     state.read().await.save_snapshot(&config.home);
-                    reply("ok", format!("stopped '{}'", cmd.instance_id))
+                    reply("stopped", format!("stopped '{}'", cmd.instance_id))
                 }
                 Err(NodeError::AgentNotRunning(id)) => {
-                    // Idempotent: stop on an exited agent succeeds.
-                    reply("ok", format!("'{}' already stopped", id))
+                    // A stop is idempotent, but say which case it was.
+                    reply("already_stopped", format!("'{id}' already stopped"))
+                }
+                Err(NodeError::AgentStopInFlight(id)) => {
+                    reply("in_flight", format!("'{id}' is already stopping"))
                 }
                 Err(e) => reply(
                     "error",
                     format!("stop '{}' failed: {}", cmd.instance_id, e),
                 ),
+            }
+        }
+        // ADR-055 §6.20: declarative bring-up. The Gateway sends the SET
+        // of instances whose preference is "start with the node" and this
+        // handler applies it against the node's own unit table — the only
+        // view that is authoritative. Level-triggered, so a replayed or
+        // repeated command (retained topic replay, presence heartbeat,
+        // Gateway retry) is a no-op instead of a second spawn.
+        //
+        // Deliberately additive: an instance missing from the set is left
+        // alone. The set is "ensure these are up", not "make exactly these
+        // the running set", so a user-started bot or a System Agent that
+        // no auto-start preference covers is never stopped by a pass.
+        Some(Command::EnsureAgents(cmd)) => {
+            let mgr = process_manager(state, config, command, node_token).await;
+
+            let mut started = 0usize;
+            let mut already_running = 0usize;
+            let mut failed: Vec<serde_json::Value> = Vec::new();
+            for instance_id in &cmd.instance_ids {
+                // Cheap pre-check against the authoritative table; the
+                // real gate is the single-flight start below, so a
+                // racing per-instance `start` still cannot double-spawn.
+                if state.read().await.is_running(instance_id) {
+                    already_running += 1;
+                    continue;
+                }
+                let agent_id = match state
+                    .read()
+                    .await
+                    .installed_agents
+                    .get(instance_id)
+                    .map(|info| info.agent_id.clone())
+                {
+                    Some(agent_id) => agent_id,
+                    None => {
+                        failed.push(serde_json::json!({
+                            "instance_id": instance_id,
+                            "error": "not installed on this node",
+                        }));
+                        continue;
+                    }
+                };
+                match mgr
+                    .start_agent(instance_id, &agent_id, state, cmd.dev_mode, true)
+                    .await
+                {
+                    Ok(_generation) => started += 1,
+                    Err(NodeError::AgentAlreadyRunning(_))
+                    | Err(NodeError::AgentStartInFlight(_)) => already_running += 1,
+                    Err(e) => failed.push(serde_json::json!({
+                        "instance_id": instance_id,
+                        "error": e.to_string(),
+                    })),
+                }
+            }
+            if started > 0 {
+                state.read().await.save_snapshot(&config.home);
+            }
+            tracing::info!(
+                requested = cmd.instance_ids.len(),
+                started,
+                already_running,
+                failed = failed.len(),
+                "ensure_agents applied against the node unit table"
+            );
+            let result = serde_json::json!({
+                "started": started,
+                "already_running": already_running,
+                "failed": failed,
+            })
+            .to_string();
+            NodeEvent {
+                node_id: command.node_id.clone(),
+                request_id: command.request_id.clone(),
+                status: if failed.is_empty() { "ok" } else { "partial" }.to_string(),
+                message: format!(
+                    "ensure_agents: {started} started, {already_running} already running, {} failed",
+                    failed.len()
+                ),
+                result_json: Some(result),
             }
         }
         Some(Command::Uninstall(cmd)) => {
@@ -899,6 +1016,11 @@ impl NodeControlPlane {
 
         let node_state = {
             let mut s = crate::state::NodeState::new(config.max_agents);
+            // ADR-059 §7.2: stamp this boot. Before the install table is
+            // rebuilt so `state.json` always carries the counter even if
+            // the rebuild fails, and before the control plane exists so
+            // the first `NodeReady` already reports the new value.
+            s.begin_boot(&config.home);
             // Rebuild the local install table from the packages dir so a
             // restart re-discovers installed agents (ADR-055 §6.5).
             crate::package::restore_installed_agents(&mut s, &config.packages_dir());
@@ -994,7 +1116,7 @@ impl NodeControlPlane {
                 // publish NodeInfo with the CURRENT address (a Wi-Fi
                 // hotspot switch is healed here without a restart).
                 let live_host = refresh_live_advertise_host(state.read().await, &config);
-                let agent_count = state.read().await.agents.len() as u32;
+                let agent_count = state.read().await.agent_count() as u32;
                 let info = build_node_info(
                     &identity.read().await.clone(),
                     &config,
@@ -1110,7 +1232,8 @@ impl NodeControlPlane {
                 let ready_topic = acowork_core::node::node_ready_topic(&node_id);
                 // Same envelope as the periodic presence re-assert below —
                 // see `node_ready_envelope` / `reassert_presence`.
-                let ready_envelope = node_ready_envelope(&node_id);
+                let boot_epoch = state.read().await.boot_epoch();
+                let ready_envelope = node_ready_envelope(&node_id, boot_epoch);
                 if let Err(e) = client
                     .publish(
                         ready_topic,
@@ -1518,9 +1641,13 @@ impl NodeControlPlane {
                     // Bind the bool, not the guard: an `RwLock` read guard
                     // living across the awaited publish would stall the
                     // identity/state writers (261a8f77 lock-discipline).
-                    let connected = self.state.read().await.snapshot().connected;
+                    let (connected, boot_epoch) = {
+                        let st = self.state.read().await;
+                        (st.snapshot().connected, st.boot_epoch())
+                    };
                     if connected {
-                        reassert_presence(&self.client, &self.identity.node_id).await;
+                        reassert_presence(&self.client, &self.identity.node_id, boot_epoch)
+                            .await;
                     }
                 }
                 _ = heartbeat.tick() => {
@@ -1541,7 +1668,7 @@ impl NodeControlPlane {
                     // a network change converges within one interval.
                     let live_host =
                         refresh_live_advertise_host(self.state.read().await, &self.config);
-                    let agent_count = self.state.read().await.agents.len() as u32;
+                    let agent_count = self.state.read().await.agent_count() as u32;
                     let info = build_node_info(
                         &self.identity,
                         &self.config,
@@ -1579,15 +1706,14 @@ impl NodeControlPlane {
         // lets each Runtime perform its own graceful exit (idle-sleep
         // bookkeeping, LWT); the broker emits their retained "offline"
         // on disconnect.
-        let pids: Vec<u32> = {
-            self.state
-                .read()
-                .await
-                .agents
-                .values()
-                .map(|s| s.pid)
-                .collect()
-        };
+        let pids: Vec<u32> = self
+            .state
+            .read()
+            .await
+            .running_slots()
+            .iter()
+            .map(|s| s.pid)
+            .collect();
         for pid in pids {
             if let Err(e) = kill_agent_process(pid).await {
                 tracing::warn!(
@@ -1597,9 +1723,9 @@ impl NodeControlPlane {
                 );
             }
         }
-        // Clear the process table so the persisted snapshot does not
+        // Clear the unit table so the persisted snapshot does not
         // record running agents that we just terminated.
-        self.state.write().await.agents.clear();
+        self.state.read().await.units().clear();
 
         // ADR-055 §6.7: terminate the node-local LSP relay sidecar and
         // clear its retained state (the relay would otherwise linger
@@ -2318,12 +2444,16 @@ mod tests {
     /// announcements), silently restoring the cold-start bug.
     #[test]
     fn node_ready_envelope_carries_the_announcing_node_id() {
-        let bytes = prost::Message::encode_to_vec(&node_ready_envelope("node-113"));
+        let bytes = prost::Message::encode_to_vec(&node_ready_envelope("node-113", 7));
         let decoded = DataEnvelope::decode(bytes.as_slice()).expect("NodeReady envelope decodes");
         match decoded.payload {
             Some(data_envelope::Payload::NodeReady(ready)) => {
                 assert_eq!(ready.node_id, "node-113");
                 assert_eq!(ready.protocol_version, 1);
+                // The boot epoch is what separates a boot announcement
+                // from the 5 s presence re-assert of the same boot — a
+                // re-assert that lost it would read as a new boot.
+                assert_eq!(ready.boot_epoch, 7);
             }
             other => panic!("unexpected payload: {other:?}"),
         }
@@ -2605,6 +2735,88 @@ mod tests {
         let gate = state.read().await.install_gate().unwrap();
         assert_eq!(gate.pending_len().await, 0);
         assert!(gate.is_idle().await);
+    }
+
+    fn ensure_command(instance_ids: &[String]) -> NodeControlCommand {
+        NodeControlCommand {
+            node_id: "local".to_string(),
+            request_id: uuid::Uuid::new_v4().to_string(),
+            command: Some(node_control_command::Command::EnsureAgents(
+                acowork_core::mqtt_proto::NodeEnsureAgents {
+                    instance_ids: instance_ids.to_vec(),
+                    dev_mode: false,
+                },
+            )),
+        }
+    }
+
+    /// A slot for an instance this node is not spawning (adopted / fixture).
+    fn running_slot(instance_id: &str) -> crate::state::AgentSlot {
+        crate::state::AgentSlot {
+            instance_id: instance_id.to_string(),
+            agent_id: "com.test.agent".to_string(),
+            pid: 4242,
+            started_at: chrono::Utc::now(),
+            workspace: "D:/tmp/ws".to_string(),
+            dev_mode: false,
+            debug_port: None,
+            http_port: 19_900,
+        }
+    }
+
+    /// The declarative command answers from the node's OWN table, and the
+    /// answer is a report, not a verdict: an instance already tracked is
+    /// `already_running` (not a second spawn), an untracked one that is not
+    /// installed is a per-instance `failed` entry rather than a command
+    /// failure, and replaying the same set changes nothing. That report is
+    /// what the Gateway logs on a boot pass, so its shape is a contract.
+    #[tokio::test]
+    async fn ensure_agents_converges_against_the_nodes_own_table() {
+        let state = test_state();
+        let config = test_config();
+        let up = uuid::Uuid::new_v4().to_string();
+        let absent = uuid::Uuid::new_v4().to_string();
+        assert!(
+            state.read().await.track_running(running_slot(&up)),
+            "fixture: the instance must be tracked before the command"
+        );
+
+        let reply = handle_command(
+            &state,
+            &config,
+            &ensure_command(&[up.clone(), absent.clone()]),
+            None,
+        )
+        .await;
+
+        assert_eq!(reply.status, "partial");
+        let result: serde_json::Value =
+            serde_json::from_str(reply.result_json.as_deref().expect("result_json"))
+                .expect("result_json is JSON");
+        assert_eq!(result["already_running"], 1, "{result}");
+        assert_eq!(result["started"], 0, "{result}");
+        assert_eq!(result["failed"].as_array().expect("failed[]").len(), 1, "{result}");
+        assert_eq!(result["failed"][0]["instance_id"], absent.as_str());
+        assert!(
+            result["failed"][0]["error"]
+                .as_str()
+                .unwrap_or_default()
+                .contains("not installed"),
+            "{result}"
+        );
+
+        // Level-triggered: the same command again is the same answer, and
+        // the tracked instance is still the one tracked instance.
+        let again =
+            handle_command(&state, &config, &ensure_command(std::slice::from_ref(&up)), None).await;
+        assert_eq!(again.status, "ok");
+        assert_eq!(
+            serde_json::from_str::<serde_json::Value>(again.result_json.as_deref().unwrap())
+                .unwrap()["already_running"],
+            1
+        );
+        assert_eq!(state.read().await.agent_count(), 1);
+        assert_eq!(state.read().await.slot(&up).map(|s| s.pid), Some(4242));
     }
 
     /// One instance id is one install: a replayed command coalesces into

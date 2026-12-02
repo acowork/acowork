@@ -209,6 +209,7 @@ fn ready_envelope(node_id: &str) -> Vec<u8> {
             acowork_core::mqtt_proto::NodeReady {
                 node_id: node_id.to_string(),
                 protocol_version: 1,
+                boot_epoch: 1,
             },
         )),
     };

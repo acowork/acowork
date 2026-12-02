@@ -776,12 +776,12 @@ core/acowork-node/
 ├── src/
 │   ├── identity/     # identity.json + the enrollment state machine (§6.12)
 │   ├── control/      # the MQTT node control plane (command parsing / request_id dedup / receipts, §6.2)
-│   ├── process/      # the Runtime process table + spawn/kill/reap + re-adopt (migrated from lifecycle/, §6.19)
+│   ├── process/      # spawn/kill/reap + re-adopt (migrated from lifecycle/, §6.19); the process STATE is state/unit.rs
 │   ├── package/      # local install/uninstall/clone/skills/avatar operations (migrated from package_manager/)
 │   ├── proxy/        # the :19900 node reverse proxy + node token auth + hop-by-hop stripping (§6.4/§6.17)
 │   ├── sidecar/      # the LSP relay supervisor (migrated in Phase 4, the template is lsp_relay_supervisor.rs)
 │   ├── fs_browse.rs  # node filesystem browsing (L7-1)
-│   ├── state.rs      # NodeState (process table / install table / capacity) - the replacement for the Gateway's state
+│   ├── state/        # the data-model layer: NodeState (install table / capacity / snapshot) + unit.rs (the process unit table, §6.21)
 │   └── cli.rs        # the §6.13.2 command surface (a thin shell orchestrating the modules above, no business logic)
 ```
 
@@ -789,6 +789,26 @@ Each module can be unit tested independently; the module boundary is the migrati
 
 
 ---
+
+### 6.21 Single-flight ownership of Runtime processes, and declarative convergence
+
+**Invariant**: for a given `instance_id` (ADR-073 instance identity) there is at most one live Runtime process at any instant; the "at most one" is held and committed by **the party entitled to arbitrate it**, not inferred independently by every party.
+
+**Incident facts (2026-12-02)**: autostart used to send one `start` per instance on every `NodeReady`. But `NodeReady` is retained presence state, re-published every 5 s (ADR-059 §7.2.1), so "one boot" became "a full start sweep every 5 s". When two passes landed inside one spawn window, both read "not running" truthfully and both spawned → two processes for one instance, one MQTT client id, the broker kicking them alternately → the kicked one republished retained OFFLINE → the Gateway dropped the `running_agents` entry → the next pass started it again: a self-sustaining loop. The Desktop received several agent-status events per second and re-fetched the agent list, workspace and conversation list each time.
+
+**The root cause is missing ownership, not merely "check-then-act races"**: three parties each hold a non-authoritative view and none owns a commit point — the Gateway's `running_agents` is an MQTT projection lagging a whole spawn-and-connect, the Node's process table is written only **after** the spawn completes, and the kernel's process table is the only truth nobody consults. `ProcessManager` is constructed per command and `&mut self` is not cross-command mutual exclusion; `PortAllocator` even accommodates concurrent starts (making a duplicate start **survivable** rather than **impossible**); `request_id` deduplication is transport-layer — a redelivery with a fresh `request_id` walks around it.
+
+**Three-layer remedy (data model → control plane → policy)**:
+
+1. **Data model (ownership)**: `node::state::unit::UnitTable` is the **single writer** of "one process per instance" — a per-instance single-flight lock plus a state machine (`Stopped`/`Starting`/`Running`/`Stopping`/`Failed`) and a generation fencing token. `Starting` is claimed inside the same critical section that precedes the spawn, `Running` (pid + generation) is committed after it, and a failure rolls back; `Stop` claims `Stopping` before touching the process. The reaper matches on the `(instance_id, generation, pid)` triple and leaves the slot alone on a mismatch — otherwise the first of two duplicate processes to die deletes the live record. A second concurrent start gets `StartRefusal::InFlight` on that same lock instead of a second spawn.
+2. **Control plane (command semantics)**: a node-level `NodeEnsureAgents` carrying the desired instance set; the node converges it against its own `UnitTable` as the only authority, so redelivery is idempotent by construction. `start` / `stop` replies become three-state — `started` / `already_running` / `in_flight` (and `stopped` / `already_stopped` / `in_flight`) — so "someone else already started it" and "failed" are distinguishable on the wire; the old two-state reply reported it as an error, pushing the caller into a retry that re-entered the race.
+3. **Policy (trigger)**: autostart publishes a desired set instead of issuing per-instance starts, and its trigger moves from "a `NodeReady` arrived" to "the node's `boot_epoch` changed" (ADR-059 §7.2.1); the presence heartbeat no longer triggers it.
+
+**Why the node must be the one to adjudicate the desired set**: a Gateway precondition can only read a projection, and a projection always lags. Handing the set to the node puts the decision and the action in the same critical section — the difference between "idempotent" and "looks idempotent", and idempotent semantics belong at that layer.
+
+**Degraded path**: with `boot_epoch == 0` (an older node) the Gateway falls back to inferring boot rounds from an observed offline edge; that inference misses a crash-and-fast-restart completing inside the retained replay window, so it is a compatibility path, not the normal one.
+
+**Same-family issue (registered, not changed here)**: the Gateway-side `reconcile_running_agents` still aligns the `running_agents` projection against broker retained state. It no longer triggers spawns (autostart is declarative now), so it does not participate in this invariant, but its `2 × RECONCILE_INTERVAL` grace window belongs to the same "projection as truth" family.
 
 ## 7. Phased Implementation Plan
 

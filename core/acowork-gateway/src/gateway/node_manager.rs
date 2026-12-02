@@ -44,15 +44,15 @@
 //! Phase 2a: the local node manages no Runtimes yet — this module
 //! only establishes the residency and the supervision lifecycle.
 
-use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
 use tokio::process::{Child, Command};
 use tokio::sync::RwLock;
 
 use crate::mqtt::node_control::{NodeControlClient, NodeInstallDispatch, NodePackageSource};
-use crate::mqtt::node_registry::{local_node_id, SharedNodeRegistry};
+use crate::mqtt::node_registry::{SharedNodeRegistry, local_node_id};
 
 /// URL host a package-dispatch download must target: a node on the
 /// Gateway's own machine dials the (normalized) HTTP bind host — a
@@ -327,10 +327,7 @@ fn read_node_identity_id(identity_path: &std::path::Path) -> Option<String> {
 /// Learn the spawned child's node_id from its identity file (written
 /// at startup, before the MQTT connect) and record it as the anchor:
 /// in-memory on the registry + persisted to `{data_dir}/local_node.json`.
-async fn learn_and_persist_local_node_id(
-    node_registry: SharedNodeRegistry,
-    data_dir: String,
-) {
+async fn learn_and_persist_local_node_id(node_registry: SharedNodeRegistry, data_dir: String) {
     // The child writes identity.json — possibly reusing the existing
     // file — within milliseconds of spawn; poll briefly to cover a
     // cold first boot and torn writes.
@@ -385,10 +382,7 @@ pub async fn ensure_local_node(
     // Step 0: pin the persisted own-machine node id so the reuse
     // window below matches the exact node this launcher saw last.
     if let Some(anchor) = load_persisted_local_node_id(data_dir) {
-        node_registry
-            .write()
-            .await
-            .set_local_node_anchor(&anchor);
+        node_registry.write().await.set_local_node_anchor(&anchor);
     }
 
     // Step 1: kill orphans from a previous Gateway run (they carry our
@@ -507,7 +501,15 @@ async fn spawn_and_supervise(
                 return;
             }
 
-            match spawn_node_child(&bin, mqtt_port, &supervise_packages_dir, supervise_token.as_deref(), proxy_port, lsp_relay_port, max_upload_bytes) {
+            match spawn_node_child(
+                &bin,
+                mqtt_port,
+                &supervise_packages_dir,
+                supervise_token.as_deref(),
+                proxy_port,
+                lsp_relay_port,
+                max_upload_bytes,
+            ) {
                 Ok(new_child) => {
                     child = new_child;
                     tracing::info!(pid = child.id(), "Local node agent respawned");
@@ -528,7 +530,15 @@ async fn spawn_and_supervise(
                             );
                             return;
                         }
-                        if let Ok(new_child) = spawn_node_child(&bin, mqtt_port, &supervise_packages_dir, supervise_token.as_deref(), proxy_port, lsp_relay_port, max_upload_bytes) {
+                        if let Ok(new_child) = spawn_node_child(
+                            &bin,
+                            mqtt_port,
+                            &supervise_packages_dir,
+                            supervise_token.as_deref(),
+                            proxy_port,
+                            lsp_relay_port,
+                            max_upload_bytes,
+                        ) {
                             child = new_child;
                             tracing::info!(pid = child.id(), "Local node agent respawned");
                             break;
@@ -594,10 +604,7 @@ fn spawn_node_child(
     // machine through the same `acowork_core::upload::max_file_bytes` reader.
     // Ceiling: a remote (BYO) node's Runtimes keep their own env/default —
     // the Gateway does not own their process tree.
-    cmd.env(
-        "ACOWORK_MAX_UPLOAD_BYTES",
-        max_upload_bytes.to_string(),
-    );
+    cmd.env("ACOWORK_MAX_UPLOAD_BYTES", max_upload_bytes.to_string());
     // The Gateway-spawned node is a daemon, never an interactive CLI:
     // all three std handles must be explicitly null. The previous
     // `stderr(inherit)` + default stdin inherit leaked the *launcher
@@ -797,8 +804,10 @@ pub async fn list_nodes_via_mqtt(mqtt_host: &str, mqtt_port: u16) -> crate::erro
             if node.online { "yes" } else { "no" },
             info.map(|i| i.agent_count.to_string())
                 .unwrap_or_else(|| "-".to_string()),
-            info.map(|i| i.os.clone()).unwrap_or_else(|| "-".to_string()),
-            info.map(|i| i.arch.clone()).unwrap_or_else(|| "-".to_string()),
+            info.map(|i| i.os.clone())
+                .unwrap_or_else(|| "-".to_string()),
+            info.map(|i| i.arch.clone())
+                .unwrap_or_else(|| "-".to_string()),
             info.map(|i| i.node_version.clone())
                 .unwrap_or_else(|| "-".to_string()),
             info.map(|i| i.hostname.clone())
@@ -838,7 +847,7 @@ pub async fn drain_node_via_mqtt(
     use std::collections::HashSet;
     use std::sync::OnceLock;
 
-    use acowork_core::mqtt_proto::{data_envelope, DataEnvelope};
+    use acowork_core::mqtt_proto::{DataEnvelope, data_envelope};
     use prost::Message;
     use tokio::sync::Mutex;
 
@@ -896,10 +905,7 @@ pub async fn drain_node_via_mqtt(
         .await;
 
     let agents: Vec<String> = installed.lock().await.iter().cloned().collect();
-    let control = control_slot
-        .get()
-        .cloned()
-        .expect("control slot set above");
+    let control = control_slot.get().cloned().expect("control slot set above");
 
     if agents.is_empty() {
         println!("Node '{node_id}' has no installed agents to drain.");
@@ -910,10 +916,15 @@ pub async fn drain_node_via_mqtt(
         // ADR-073: the `installed` topic variable is the INSTANCE
         // identity — pass it as such (agent_id falls back to the same
         // string for legacy node inventory entries).
-        match control.stop_agent(node_id, agent_id, agent_id, "drain").await {
+        match control
+            .stop_agent(node_id, agent_id, agent_id, "drain")
+            .await
+        {
             Ok(event) => {
                 if event.status == "ok" {
                     println!("stopped {agent_id}");
+                } else if crate::mqtt::node_control::reply_satisfied(&event) {
+                    println!("{agent_id}: {} ({})", event.message, event.status);
                 } else {
                     println!("{agent_id}: {}", event.message);
                 }
@@ -954,7 +965,7 @@ pub async fn package_agent_via_mqtt(
     sign: bool,
     key_dir: &str,
 ) -> crate::error::Result<()> {
-    use acowork_core::mqtt_proto::{data_envelope, DataEnvelope, InstalledAgentInfo};
+    use acowork_core::mqtt_proto::{DataEnvelope, InstalledAgentInfo, data_envelope};
     use prost::Message;
     use std::sync::OnceLock;
     use tokio::sync::Mutex;
@@ -1020,7 +1031,7 @@ pub async fn package_agent_via_mqtt(
         0 => {
             return Err(crate::error::GatewayError::Package(format!(
                 "Agent '{agent_id}' is not installed on any online node (retained inventory was empty — is the Node Agent running?)"
-            )))
+            )));
         }
         1 => (matches[0].0.clone(), matches[0].1.clone()),
         n => {
@@ -1037,7 +1048,14 @@ pub async fn package_agent_via_mqtt(
 
     let control = control_slot.get().cloned().expect("control slot set above");
     let event = control
-        .publish_build(&node_id, &info.instance_id, &info.agent_id, output_dir, sign, key_dir)
+        .publish_build(
+            &node_id,
+            &info.instance_id,
+            &info.agent_id,
+            output_dir,
+            sign,
+            key_dir,
+        )
         .await
         .map_err(|e| crate::error::GatewayError::Lifecycle(e.to_string()))?;
     NodeControlClient::check_reply(&info.instance_id, &event)
@@ -1110,7 +1128,7 @@ async fn cli_control_client(
 ) -> crate::error::Result<Arc<NodeControlClient>> {
     use std::sync::OnceLock;
 
-    use acowork_core::mqtt_proto::{data_envelope, DataEnvelope};
+    use acowork_core::mqtt_proto::{DataEnvelope, data_envelope};
     use prost::Message;
 
     use crate::mqtt::client::{GatewayMqttClient, MqttMessageCallback};
@@ -1186,7 +1204,12 @@ pub async fn install_agent_via_mqtt(
     // the advertise host (ADR-055 D3). CLI dispatch has no registry —
     // the local-node resolution is not available here, so a CLI-named
     // node always gets the advertise host (ADR-075 D5 boundary).
-    let url_host = dispatch_url_host(None, dispatch.node_id, dispatch.http_host, dispatch.advertise_host);
+    let url_host = dispatch_url_host(
+        None,
+        dispatch.node_id,
+        dispatch.http_host,
+        dispatch.advertise_host,
+    );
     let url = format!(
         "http://{url_host}:{}/api/packages/{agent_id}/download",
         dispatch.http_port
@@ -1214,7 +1237,10 @@ pub async fn install_agent_via_mqtt(
         .await
         .map_err(|e| crate::error::GatewayError::Lifecycle(e.to_string()))?;
 
-    println!("Install dispatched to node '{}': {agent_id} (instance {instance_id})", dispatch.node_id);
+    println!(
+        "Install dispatched to node '{}': {agent_id} (instance {instance_id})",
+        dispatch.node_id
+    );
     Ok(())
 }
 
@@ -1240,7 +1266,12 @@ pub async fn upgrade_agent_via_mqtt(
     // Same host selection as install: the local node dials the bind
     // host, remote nodes the advertise host (ADR-055 D3). No registry
     // on the CLI path (ADR-075 D5) → advertise host.
-    let url_host = dispatch_url_host(None, dispatch.node_id, dispatch.http_host, dispatch.advertise_host);
+    let url_host = dispatch_url_host(
+        None,
+        dispatch.node_id,
+        dispatch.http_host,
+        dispatch.advertise_host,
+    );
     let url = format!(
         "http://{url_host}:{}/api/packages/{agent_id}/download",
         dispatch.http_port
@@ -1252,11 +1283,20 @@ pub async fn upgrade_agent_via_mqtt(
     // instance_id first, falling back to the package id for legacy
     // installs.
     control
-        .upgrade_agent_by_url(dispatch.node_id, agent_id, agent_id, &url, dispatch.dev_mode)
+        .upgrade_agent_by_url(
+            dispatch.node_id,
+            agent_id,
+            agent_id,
+            &url,
+            dispatch.dev_mode,
+        )
         .await
         .map_err(|e| crate::error::GatewayError::Lifecycle(e.to_string()))?;
 
-    println!("Upgrade dispatched to node '{}': {agent_id}", dispatch.node_id);
+    println!(
+        "Upgrade dispatched to node '{}': {agent_id}",
+        dispatch.node_id
+    );
     Ok(())
 }
 
@@ -1270,7 +1310,7 @@ pub async fn uninstall_agent_via_mqtt(
 ) -> crate::error::Result<()> {
     let control = cli_control_client(mqtt_host, mqtt_port).await?;
     match control.uninstall_agent(node_id, agent_id, agent_id).await {
-        Ok(event) if event.status == "ok" => {
+        Ok(event) if crate::mqtt::node_control::reply_satisfied(&event) => {
             println!("Uninstalled '{agent_id}' on node '{node_id}'");
             Ok(())
         }
@@ -1288,9 +1328,19 @@ pub async fn start_agent_via_mqtt(
     agent_id: &str,
 ) -> crate::error::Result<()> {
     let control = cli_control_client(mqtt_host, mqtt_port).await?;
-    match control.start_agent(node_id, agent_id, agent_id, false).await {
-        Ok(event) if event.status == "ok" => {
-            println!("Started '{agent_id}' on node '{node_id}'");
+    match control
+        .start_agent(node_id, agent_id, agent_id, false)
+        .await
+    {
+        Ok(event) if crate::mqtt::node_control::reply_satisfied(&event) => {
+            // `already_running` / `in_flight` satisfy the same intent —
+            // printing "Started" for them would claim a spawn that did
+            // not happen here, so report the node's own answer.
+            if event.status == "ok" {
+                println!("Started '{agent_id}' on node '{node_id}'");
+            } else {
+                println!("'{agent_id}' on node '{node_id}': {} ({})", event.message, event.status);
+            }
             Ok(())
         }
         Ok(event) => Err(crate::error::GatewayError::Lifecycle(event.message)),
@@ -1308,8 +1358,12 @@ pub async fn stop_agent_via_mqtt(
 ) -> crate::error::Result<()> {
     let control = cli_control_client(mqtt_host, mqtt_port).await?;
     match control.stop_agent(node_id, agent_id, agent_id, "cli").await {
-        Ok(event) if event.status == "ok" => {
-            println!("Stopped '{agent_id}' on node '{node_id}'");
+        Ok(event) if crate::mqtt::node_control::reply_satisfied(&event) => {
+            if event.status == "ok" {
+                println!("Stopped '{agent_id}' on node '{node_id}'");
+            } else {
+                println!("'{agent_id}' on node '{node_id}': {} ({})", event.message, event.status);
+            }
             Ok(())
         }
         Ok(event) => Err(crate::error::GatewayError::Lifecycle(event.message)),
@@ -1324,14 +1378,31 @@ mod tests {
     #[test]
     fn split_installed_topic_parses_node_and_instance() {
         assert_eq!(
-            split_installed_topic("acowork/nodes/gpu-1/agents/0f1e2d3c-4b5a-4671-9992-8589a917451c/installed"),
-            Some(("gpu-1".to_string(), "0f1e2d3c-4b5a-4671-9992-8589a917451c".to_string()))
+            split_installed_topic(
+                "acowork/nodes/gpu-1/agents/0f1e2d3c-4b5a-4671-9992-8589a917451c/installed"
+            ),
+            Some((
+                "gpu-1".to_string(),
+                "0f1e2d3c-4b5a-4671-9992-8589a917451c".to_string()
+            ))
         );
         // Not an installed topic / malformed shapes → None.
-        assert_eq!(split_installed_topic("acowork/nodes/gpu-1/agents/x/status"), None);
-        assert_eq!(split_installed_topic("acowork/nodes//agents/x/installed"), None);
-        assert_eq!(split_installed_topic("acowork/nodes/n/agents//installed"), None);
-        assert_eq!(split_installed_topic("acowork/nodes/n/agents/a/b/installed"), None);
+        assert_eq!(
+            split_installed_topic("acowork/nodes/gpu-1/agents/x/status"),
+            None
+        );
+        assert_eq!(
+            split_installed_topic("acowork/nodes//agents/x/installed"),
+            None
+        );
+        assert_eq!(
+            split_installed_topic("acowork/nodes/n/agents//installed"),
+            None
+        );
+        assert_eq!(
+            split_installed_topic("acowork/nodes/n/agents/a/b/installed"),
+            None
+        );
     }
 
     #[test]
@@ -1375,7 +1446,11 @@ mod tests {
     #[test]
     fn extract_installed_agent_id() {
         assert_eq!(
-            extract_node_agent_id("acowork/nodes/gpu-1/agents/com.example/installed", "gpu-1", "installed"),
+            extract_node_agent_id(
+                "acowork/nodes/gpu-1/agents/com.example/installed",
+                "gpu-1",
+                "installed"
+            ),
             Some("com.example".to_string())
         );
     }
@@ -1383,7 +1458,11 @@ mod tests {
     #[test]
     fn extract_events_agent_id() {
         assert_eq!(
-            extract_node_agent_id("acowork/nodes/gpu-1/agents/com.example/events", "gpu-1", "events"),
+            extract_node_agent_id(
+                "acowork/nodes/gpu-1/agents/com.example/events",
+                "gpu-1",
+                "events"
+            ),
             Some("com.example".to_string())
         );
     }
@@ -1391,7 +1470,11 @@ mod tests {
     #[test]
     fn extract_wrong_node_is_none() {
         assert_eq!(
-            extract_node_agent_id("acowork/nodes/gpu-2/agents/com.example/installed", "gpu-1", "installed"),
+            extract_node_agent_id(
+                "acowork/nodes/gpu-2/agents/com.example/installed",
+                "gpu-1",
+                "installed"
+            ),
             None
         );
     }
@@ -1399,14 +1482,21 @@ mod tests {
     #[test]
     fn extract_wrong_kind_is_none() {
         assert_eq!(
-            extract_node_agent_id("acowork/nodes/gpu-1/agents/com.example/status", "gpu-1", "installed"),
+            extract_node_agent_id(
+                "acowork/nodes/gpu-1/agents/com.example/status",
+                "gpu-1",
+                "installed"
+            ),
             None
         );
     }
 
     #[test]
     fn extract_malformed_is_none() {
-        assert_eq!(extract_node_agent_id("acowork/nodes/gpu-1", "gpu-1", "installed"), None);
+        assert_eq!(
+            extract_node_agent_id("acowork/nodes/gpu-1", "gpu-1", "installed"),
+            None
+        );
         assert_eq!(extract_node_agent_id("", "gpu-1", "installed"), None);
     }
 
@@ -1493,7 +1583,9 @@ mod tests {
             )
             .await;
         let _ = stop.send(true);
-        assert!(started.elapsed() < Duration::from_secs(2), "cap must bound the wait");
+        assert!(
+            started.elapsed() < Duration::from_secs(2),
+            "cap must bound the wait"
+        );
     }
-
 }

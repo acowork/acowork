@@ -163,6 +163,14 @@ pub fn classify(method: &Method, rest: &str) -> (Op, Tier) {
     if head == "debug" {
         return (Op::Manage, Tier::Agent);
     }
+    // "自启动" — whether the Gateway starts this bot whenever its node
+    // comes up. Machine policy on the instance, not a use/attribution
+    // question: owner ∨ admin, exactly the `can_attribute` the permission
+    // dialog gates the whole form on. Spelled out instead of leaning on the
+    // default-deny bucket so the tier is reviewable here.
+    if method == Method::PATCH && head == "autostart" {
+        return (Op::Manage, Tier::Agent);
+    }
     // Agent lifecycle. `stop` / `upgrade` / `clone` / `publish` mutate or
     // replace the running agent -> manage. `start` is deliberately `use`:
     // a guest who meets a stopped agent should wake it rather than hunt an

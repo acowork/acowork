@@ -770,18 +770,38 @@ core/acowork-node/
 ├── src/
 │   ├── identity/     # identity.json + enrollment 状态机（§6.12）
 │   ├── control/      # MQTT 节点控制面（指令解析 / request_id 去重 / 回执，§6.2）
-│   ├── process/      # Runtime 进程表 + spawn/kill/reap + re-adopt（迁自 lifecycle/，§6.19）
+│   ├── process/      # spawn/kill/reap + re-adopt（迁自 lifecycle/，§6.19）；进程状态在 state/unit.rs
 │   ├── package/      # install/uninstall/clone/skills/avatar 本机操作（迁自 package_manager/）
 │   ├── proxy/        # :19900 节点反代 + node token 鉴权 + hop-by-hop 剥离（§6.4/§6.17）
 │   ├── sidecar/      # LSP relay supervisor（Phase 4 迁入，母版 lsp_relay_supervisor.rs）
 │   ├── fs_browse.rs  # 节点文件系统浏览（L7-1）
-│   ├── state.rs      # NodeState（进程表/安装表/容量）——Gateway 状态的替代物
+│   ├── state/        # 数据模型层：NodeState（安装表/容量/snapshot）+ unit.rs（进程单元表，§6.21）
 │   └── cli.rs        # §6.13.2 命令面（薄壳，仅编排上述模块，不含业务逻辑）
 ```
 
 各模块可独立单测；模块边界即迁移落点（`lifecycle/` → `process/`，`package_manager/` → `package/`），后续 LSP 迁入有唯一去处（`sidecar/`）。
 
 ---
+
+### 6.21 Runtime 进程单飞所有权与声明式收敛
+
+**不变式**：同一个 `instance_id`（ADR-073 实例身份）在任意时刻最多一个存活 Runtime 进程；“最多一个”由**有权仲裁的一方**持有并提交，而不是由各方各自推断。
+
+**事故事实（2026-12-02）**：自启动曾在每条 `NodeReady` 上逐条发 `start`。而 `NodeReady` 是 retained presence 状态，每 5s 重发一次（ADR-059 §7.2.1），于是“一次开机”变成“每 5s 一轮全量启动”；两轮 pass 落在同一个 spawn 窗口内并发时，两侧读到的“未运行”都是真的，各 spawn 一次 → 同一实例两个进程、同一 MQTT client_id、broker 交替踢线 → 被踢方重发 retained OFFLINE → Gateway 删掉 `running_agents` 项 → 下一轮 pass 再补一次，形成自持循环。桌面端每秒多次收到 agent 状态事件，agentlist / 工作区 / 会话列表被反复重拉。
+
+**根因是所有权缺失，不是“check-then-act 有竞态”这一句**：三方各持一份非权威视图，且都不拥有提交点——Gateway 的 `running_agents` 是 MQTT 投影（滞后一整个 spawn + connect），Node 的进程表在 spawn **完成后**才写入，内核进程表是唯一真相但没人问它。`ProcessManager` 每条指令现场构造、`&mut self` 不构成跨指令互斥，`PortAllocator` 甚至把“并发启动”当正常情况兼容（让重复启动**可存活**而非**不可能**）；`request_id` 去重是传输层语义，重复投递换一个 `request_id` 就绕过了。
+
+**三层修复（数据模型 → 控制面 → 策略）**：
+
+1. **数据模型层（所有权）**：`node::state::unit::UnitTable` 是“一实例一进程”的**唯一写者**——per-instance 单飞锁 + 状态机（`Stopped`/`Starting`/`Running`/`Stopping`/`Failed`）+ generation fencing token。spawn 前在同一临界区内占位 `Starting`，spawn 后提交 `Running`（PID + generation），失败回滚；`Stop` 先占位 `Stopping` 再动进程。reaper 按 `(instance_id, generation, pid)` 三元组匹配，不匹配则**不动**槽位——否则重复进程中最先死掉的那个会删掉活着的记录。并发 start 的第二个请求在同一把锁上得到 `StartRefusal::InFlight`，而不是再 spawn 一次。
+2. **控制面层（指令语义）**：新增 node 级 `NodeEnsureAgents`（携带 desired 实例集合），node 以自身 `UnitTable` 为唯一权威做收敛，重复投递天然幂等；`start` / `stop` 回复改为三态 `started` / `already_running` / `in_flight`（stop 对应 `stopped` / `already_stopped` / `in_flight`），让“已被别人启动”与“失败”在协议上可区分——旧的二态把它报成错误，逼调用方去重试，重试又回到竞态。
+3. **策略层（触发条件）**：自启动从“逐条 start”改为发布一份 desired 集合；触发条件从“收到 NodeReady”改为 node 的 `boot_epoch` 跳变（ADR-059 §7.2.1），presence 心跳不再触发。
+
+**为什么 desired 集合必须由 node 裁决**：Gateway 做前置判断只能读投影，投影必然滞后；把集合交给 node，判断与动作在同一临界区内完成。这是“幂等”与“看起来幂等”的区别，也是幂等语义该待的层。
+
+**降级路径**：`boot_epoch == 0`（旧版 node）时 Gateway 回退到“观测到 offline 边沿”推断启动轮次；该推断会漏掉在 retained 重放窗口内完成的崩溃快速重启，是兼容路径而非正常路径。
+
+**同源问题（本轮不改，登记在案）**：Gateway 侧 `reconcile_running_agents` 仍以 `running_agents` 投影对照 broker retained 做对齐。它不再触发 spawn（自启动已改为声明式），因此不参与本不变式，但它的 `2 × RECONCILE_INTERVAL` 宽限窗口与本节同属“投影当真相”的家族。
 
 ## 7. 分阶段实施计划
 

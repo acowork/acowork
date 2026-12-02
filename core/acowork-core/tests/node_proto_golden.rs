@@ -423,21 +423,24 @@ fn node_event_result_json_round_trip() {
 
 #[test]
 fn golden_node_ready_envelope() {
-    // ADR-059 §7.2: control-plane readiness — the Node publishes a
-    // retained DataEnvelope<NodeReady> after CONNECT + control
-    // subscriptions. The message carries EXACTLY two protocol fields
-    // (node_id + protocol_version) per the OCP boundary; the golden
-    // bytes pin that shape so an accidental third field or a
-    // renumbering breaks the build instead of silently drifting the
-    // Gateway ↔ Node readiness contract.
+    // ADR-059 §7.2 / §7.2.1: control-plane readiness — the Node publishes
+    // a retained DataEnvelope<NodeReady> after CONNECT + control
+    // subscriptions. The message carries EXACTLY the three protocol fields
+    // (node_id + protocol_version + boot_epoch) and nothing else — the
+    // Gateway-internal control_gen must never appear here. The golden
+    // bytes pin that shape, so an accidental extra field, a renumbering or
+    // a dropped `boot_epoch` breaks the build instead of silently
+    // re-opening the boot-vs-heartbeat ambiguity (a dropped epoch reads as
+    // "no epoch", which is the legacy fallback path).
     let envelope = envelope_with(data_envelope::Payload::NodeReady(
         acowork_core::mqtt_proto::NodeReady {
             node_id: "local".to_string(),
             protocol_version: 1,
+            boot_epoch: 1,
         },
     ));
     let bytes = envelope.encode_to_vec();
-    let expected = "08 01 92 02 09 0a 05 6c 6f 63 61 6c 10 01";
+    let expected = "08 01 92 02 0b 0a 05 6c 6f 63 61 6c 10 01 18 01";
     assert_eq!(hex(&bytes), expected.replace(' ', ""));
 
     // Round-trip contract: the golden bytes must decode back to the
@@ -450,6 +453,7 @@ fn golden_node_ready_envelope() {
     };
     assert_eq!(ready.node_id, "local");
     assert_eq!(ready.protocol_version, 1);
+    assert_eq!(ready.boot_epoch, 1);
     assert_eq!(
         hex(&envelope_with(data_envelope::Payload::NodeReady(ready)).encode_to_vec()),
         expected.replace(' ', "")

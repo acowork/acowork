@@ -981,6 +981,16 @@ message RecordCompletePayload {
   // means "a Runtime that predates this field" — a closed block is sent as an
   // explicit `false`, so a receiver can tell "finished" from "not stamped".
   optional bool block_open = 11;
+  // The stored row's timestamp (`ts` in the JSONL, RFC 3339 with ms), verbatim.
+  //
+  // A surface places rows in log order, and the page already returns this value
+  // for every row; without it on the live path the receiver had to stamp the row
+  // with its own clock, so a record committed late (the tail of a run that was
+  // still working when the user typed) sorted AFTER the user's next message —
+  // and rendered as a second block under the new turn. One clock for the whole
+  // transcript. ABSENT means "a Runtime that predates the field" (fall back, as
+  // before, to a locally stamped monotonic timestamp). Additive field.
+  optional string ts = 12;
 }
 
 // ── Workspace FS events (ADR-058, Runtime → Desktop, QoS 1, non-retained) ──
@@ -1366,6 +1376,8 @@ message SectionMeta {
 //   envelope, QoS 1 (node-level results: pong, diagnostics).
 //   acowork/nodes/{node_id}/agents/{agent_id}/control/{cmd} NodeControlCommand
 //   envelope, QoS 1 (Gateway → Node lifecycle commands).
+//   acowork/nodes/{node_id}/control/{cmd}          NodeControlCommand
+//   envelope, QoS 1 (node-scoped commands: ping, ensure_agents).
 //   acowork/nodes/{node_id}/agents/{agent_id}/events        NodeEvent
 //   envelope, QoS 1 (per-agent execution results).
 //
@@ -1497,6 +1509,12 @@ message NodeControlCommand {
     NodeUpgrade       upgrade        = 10;  // Phase 3b (package upgrade)
     NodePublishPrepare publish_prepare = 11; // Phase 3b (publish prepare)
     NodePublishBuild  publish_build  = 12;  // Phase 3b (publish build/sign)
+    // ADR-055 §6.20: declarative "these instances should be up". One
+    // node-scoped command instead of N per-instance `start`s, applied by
+    // the node against its OWN process table — the Gateway's view of what
+    // is running is an eventually-consistent projection and must never be
+    // the precondition of a state mutation.
+    NodeEnsureAgents  ensure_agents  = 13;
   }
 }
 
@@ -1513,6 +1531,29 @@ message NodeStart {
   /// ADR-073: instance identity — spawned Runtime gets
   /// `--agent-instance-id {instance_id}`.
   string instance_id = 3;
+}
+
+/// Declarative bring-up: "every instance in this set should be running".
+/// Topic: acowork/nodes/{node_id}/control/ensure.
+///
+/// Level-triggered on purpose. The Gateway owns the POLICY (which bots come
+/// up with their node — `OwnerRecord::auto_start`); the node owns the
+/// PROCESS TRUTH and applies the set to it. So:
+///
+///   * re-sending the same set is a no-op (the intent is already
+///     satisfied) — a retry, a retained-topic replay or a presence
+///     heartbeat can never spawn a second Runtime;
+///   * an instance the set does not mention is never stopped (the set is
+///     "ensure up", not "make exactly these the running set"), so a
+///     user-started bot or a System Agent outside the set is untouched;
+///   * the Gateway never needs to know what is running in order to ask.
+///
+/// Reply: one NodeEvent, `status="ok"`, `result_json` carrying
+/// `{"started":N,"already_running":N,"failed":[{"instance_id":...,
+/// "error":...}]}`.
+message NodeEnsureAgents {
+  repeated string instance_ids = 1;
+  bool dev_mode = 2;
 }
 
 /// Stop an agent Runtime (idempotent: already-exited returns success
@@ -1796,4 +1837,19 @@ message NodeReady {
   /// Protocol version of the Node control plane (mirrors
   /// `NodeInfo.protocol_version`). Currently `2`.
   uint32 protocol_version = 2;
+  /// Which boot of the node process produced this message.
+  ///
+  /// A counter the NODE owns: incremented once per daemon start and
+  /// persisted, so it separates the two things a consumer cannot tell
+  /// apart from the topic alone — a fresh boot (state changed; a
+  /// declarative pass over the node's process table is owed) from the
+  /// 5 s presence re-assert of the same boot (nothing changed; the
+  /// message exists to repair a missed retained snapshot).
+  ///
+  /// Distinct from `control_gen` in ADR-059 §7.2, which stays internal
+  /// to the Gateway: that one is a Gateway-side subscription epoch,
+  /// this one is the node's own identity. `0` means "the sender does
+  /// not report one" (protocol-1 node) and consumers fall back to
+  /// deriving the edge themselves.
+  uint32 boot_epoch = 3;
 }

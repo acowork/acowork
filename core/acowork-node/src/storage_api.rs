@@ -61,14 +61,14 @@ const KNOWN_ITEMS: &[&str] = &[
     ITEM_RUNTIME_DATA,
 ];
 
-/// Loopback ports of every Runtime currently in the process table.
+/// Loopback ports of every Runtime currently running on this node.
 async fn runtime_ports(state: &NodeHttpState) -> Vec<u16> {
     state
         .node
         .read()
         .await
-        .agents
-        .values()
+        .running_slots()
+        .iter()
         .map(|slot| slot.http_port)
         .collect()
 }

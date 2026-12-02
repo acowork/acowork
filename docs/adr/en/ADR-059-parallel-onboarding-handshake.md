@@ -420,13 +420,28 @@ The NodeReady event carries **only protocol-level fields**:
 message NodeReady {
   string node_id = 1;
   uint32 protocol_version = 2;
-  // does not carry control_gen / generation / sub-states:
+  // the node's own boot epoch (§7.2.1): +1 per daemon start, persisted.
+  uint32 boot_epoch = 3;
+  // does not carry control_gen / sub-states:
   // the Gateway maintains that mapping internally; the external protocol
   // does not need to consume it.
 }
 ```
 
 The control-subscription generation is part of the Gateway-internal concurrency primitives; the external protocol only cares about phase changes. `status=online` may continue to serve as a diagnostic field; it no longer singly bears the protocol responsibility of "the install precondition has been satisfied".
+
+#### 7.2.1 boot_epoch: the node declares "this is the same boot"
+
+`acowork/nodes/{id}/ready` is **retained state**, re-published every 5 s as a presence heartbeat (`PRESENCE_REASSERT_INTERVAL`, introduced to repair a cold start that missed the retained snapshot). The message alone therefore cannot separate two completely different meanings:
+
+- **a new boot**: the node's process table is new, so any "comes up with the node" convergence work (autostart) owes a pass;
+- **a heartbeat of the same boot**: nothing changed; the message exists only to repair a missed retained snapshot.
+
+Treating the heartbeat as a boot signal re-runs the whole autostart set every 5 s; that was the direct trigger of the 2026-12-02 incident (one instance spawned twice concurrently → two processes sharing one MQTT client id kicking each other off → a self-sustaining loop).
+
+`boot_epoch` is a node-owned counter, monotonic across restarts (persisted in `{node_home}/state.json`, `prev + 1` at start, written to disk before any `NodeReady` is published). A consumer decides "do I owe a pass?" from whether the epoch changed, not from an offline edge it observed — edge inference misses a crash-and-fast-restart that completes inside the Gateway's retained replay window, and "misses a pass" and "a pass every 5 s" are two directions of the same design flaw.
+
+Distinct from the `control_gen` excluded in §7.2: `control_gen` is the **Gateway-side** control-subscription epoch, and exposing it would couple external clients to a Gateway-internal concurrency implementation; `boot_epoch` is the **node's own identity**, in the same class as `node_id` and `protocol_version` — a protocol-level fact. An absent field (`0`) means an older node, and the consumer falls back to edge inference.
 
 ### 7.3 The Provider-Key Write Handshake
 
@@ -744,7 +759,7 @@ After the cold-start handshake lands, hot-start paths must use the same protocol
 - The subsystem readiness signal is a `tokio::sync::Notify` / `watch::channel` / `Stream`, and no subsystem is given an exclusive phase (§5.4.5).
 - The mutation ack carries `resource_version` but does not carry internal capability / subsystem generation.
 - Pending operations are deduplicated by `operation_id`, and a duplicated completed/failed is idempotent.
-- The `NodeReady` protocol fields are only `node_id` + `protocol_version`, with no control_gen (see §7.2).
+- The `NodeReady` protocol fields are `node_id` + `protocol_version` + `boot_epoch` (the node's self-declared boot generation, §7.2.1), with no control_gen (see §7.2).
 - The HTTP `/api/bootstrap` projection and the MQTT protobuf snapshot use the same `instance_id` / `version` / `phase`.
 - A resource mutation `expected_version` conflict returns a stable error code.
 - The `dependency_not_ready` error code carries no capability list, only `current_phase` / `phase_detail` / `retry_hint` (§5.4.4).

@@ -18,7 +18,7 @@ use std::time::Duration;
 use acowork_core::mqtt_proto::{
     data_envelope, node_control_command, DataEnvelope, NodeControlCommand, NodeEvent,
 };
-use acowork_core::node::{node_agent_control_topic, node_agent_events_topic};
+use acowork_core::node::{node_agent_control_topic, node_control_topic};
 use tokio::sync::{Mutex, oneshot};
 use uuid::Uuid;
 
@@ -119,14 +119,35 @@ impl NodeControlClient {
         }
     }
 
-    /// Publish a command and await the correlated NodeEvent reply.
+    /// Publish an agent-scoped command and await the correlated reply.
     async fn send(&self, node_id: &str, instance_id: &str, command: NodeControlCommand) -> Result<NodeEvent, NodeControlError> {
-        let request_id = command.request_id.clone();
         let cmd_name = command_name(&command);
         // ADR-073: control-plane topics are scoped to the INSTANCE
         // identity (`nodes/{node}/agents/{instance_id}/control/{cmd}`).
-        let topic = node_agent_control_topic(node_id, instance_id, &cmd_name);
-        let reply_topic = node_agent_events_topic(node_id, instance_id);
+        self.send_on(
+            node_agent_control_topic(node_id, instance_id, &cmd_name),
+            command,
+        )
+        .await
+    }
+
+    /// Publish a NODE-scoped command and await the correlated reply.
+    ///
+    /// Same correlation machinery, different address: commands that name a
+    /// set of instances rather than one coherent `(node, instance)` target
+    /// travel on `acowork/nodes/{node}/control/{cmd}`.
+    async fn send_node_scoped(&self, node_id: &str, command: NodeControlCommand) -> Result<NodeEvent, NodeControlError> {
+        let cmd_name = command_name(&command);
+        self.send_on(node_control_topic(node_id, &cmd_name), command)
+            .await
+    }
+
+    /// Publish `command` on `topic` and await the NodeEvent reply that
+    /// echoes its `request_id`. The reply is delivered by
+    /// [`Self::handle_event`] regardless of which events topic it arrives
+    /// on, so the address is the only thing the two callers differ in.
+    async fn send_on(&self, topic: String, command: NodeControlCommand) -> Result<NodeEvent, NodeControlError> {
+        let request_id = command.request_id.clone();
 
         let (tx, rx) = oneshot::channel();
         self.pending.lock().await.insert(request_id.clone(), tx);
@@ -143,7 +164,7 @@ impl NodeControlClient {
             self.pending.lock().await.remove(&request_id);
             return Err(NodeControlError::Publish(e.to_string()));
         }
-        tracing::debug!(topic = %topic, reply_topic = %reply_topic, request_id = %request_id, "Published node control command");
+        tracing::debug!(topic = %topic, request_id = %request_id, "Published node control command");
 
         match tokio::time::timeout(COMMAND_TIMEOUT, rx).await {
             Ok(Ok(event)) => Ok(event),
@@ -165,6 +186,36 @@ impl NodeControlClient {
         if let Some(tx) = self.pending.lock().await.remove(&event.request_id) {
             let _ = tx.send(event);
         }
+    }
+
+    /// Declarative bring-up (ADR-055 §6.20): "every instance in this set
+    /// should be running on this node".
+    ///
+    /// One command instead of N `start`s, applied by the node against its
+    /// own process table. This is what a caller that only knows POLICY
+    /// ("these bots come up with their node") must use — it never needs to
+    /// know what is currently running, so it cannot act on a stale view,
+    /// and re-sending the same set is a no-op.
+    pub async fn ensure_agents(
+        &self,
+        node_id: &str,
+        instance_ids: Vec<String>,
+        dev_mode: bool,
+    ) -> Result<NodeEvent, NodeControlError> {
+        self.send_node_scoped(
+            node_id,
+            NodeControlCommand {
+                node_id: node_id.to_string(),
+                request_id: Uuid::new_v4().to_string(),
+                command: Some(node_control_command::Command::EnsureAgents(
+                    acowork_core::mqtt_proto::NodeEnsureAgents {
+                        instance_ids,
+                        dev_mode,
+                    },
+                )),
+            },
+        )
+        .await
     }
 
     /// Start an agent Runtime on a node.
@@ -462,15 +513,43 @@ impl NodeControlClient {
         }
     }
 
-    /// Check a node command reply. `ok` is the only success status —
-    /// commands that can legitimately answer `in_progress` use
-    /// [`Self::check_install_reply`] instead.
+    /// Check a node command reply.
+    ///
+    /// Beyond `ok`, the idempotent lifecycle answers count as success —
+    /// they say "your intent already holds", which is not a failure:
+    ///
+    /// * `already_running` / `already_stopped` — the requested state is
+    ///   already the actual state;
+    /// * `in_flight` — another transition owns the instance and is
+    ///   applying exactly this intent (a start racing a start used to be
+    ///   answered `ok` too, which is how a duplicate Runtime went
+    ///   unnoticed: the reply could not distinguish "started" from
+    ///   "somebody else is starting it").
+    ///
+    /// `partial` (ensure_agents applied some, rejected others) is NOT a
+    /// blanket success — the caller inspects `result_json`.
     pub fn check_reply(agent_id: &str, event: &NodeEvent) -> Result<(), NodeControlError> {
-        match event.status.as_str() {
-            "ok" => Ok(()),
-            _ => Err(reply_failure(agent_id, event)),
+        if reply_satisfied(event) {
+            Ok(())
+        } else {
+            Err(reply_failure(agent_id, event))
         }
     }
+}
+
+/// Whether a node reply says the caller's intent already holds.
+///
+/// The single definition of "success" for lifecycle replies, shared by
+/// [`NodeControlClient::check_reply`] and the CLI paths that only print
+/// their outcome. Three-state replies made a bare `event.status == "ok"`
+/// wrong: it reported the idempotent answers (`already_running`,
+/// `in_flight`, …) as failures, which is how a duplicate start used to
+/// look like a success and an idempotent one like an error.
+pub fn reply_satisfied(event: &NodeEvent) -> bool {
+    matches!(
+        event.status.as_str(),
+        "ok" | "already_running" | "already_stopped" | "in_flight"
+    )
 }
 
 /// Failure for a non-success `NodeEvent` reply.
@@ -509,6 +588,7 @@ fn command_name(command: &NodeControlCommand) -> String {
         Some(node_control_command::Command::Upgrade(_)) => "upgrade",
         Some(node_control_command::Command::PublishPrepare(_)) => "publish_prepare",
         Some(node_control_command::Command::PublishBuild(_)) => "publish_build",
+        Some(node_control_command::Command::EnsureAgents(_)) => "ensure",
         None => "unknown",
     }
     .to_string()

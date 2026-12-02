@@ -511,12 +511,27 @@ NodeReady 事件仅携带**协议级字段**：
 message NodeReady {
   string node_id = 1;
   uint32 protocol_version = 2;
-  // 不携带 control_gen / generation / 子状态：
+  // node 自述的启动世代（§7.2.1）：每次 node 守护进程启动 +1 并持久化。
+  uint32 boot_epoch = 3;
+  // 不携带 control_gen / 子状态：
   // Gateway 内部维护该映射，外部协议不需消费。
 }
 ```
 
 控制订阅 generation 是 Gateway 内部并发原语的一部分，外部协议只关心 phase 变化。`status=online` 可以继续作为诊断字段；它不再单独承担“安装前置条件已满足”的协议职责。
+
+#### 7.2.1 boot_epoch：把“这是同一次启动”交给 node 自己声明
+
+`acowork/nodes/{id}/ready` 是 **retained 状态**，每 5s 以 presence 心跳重发一次（`PRESENCE_REASSERT_INTERVAL`，为修复“冷启动漏订阅 retained”而设）。因此单看这条消息无法区分两件语义完全不同的事：
+
+- **一次新的启动**：node 的进程表是新的，任何“随 node 起”的收敛工作（自启动）欠一轮；
+- **同一次启动的心跳**：什么都没变，消息存在的目的只是修复漏掉的 retained 快照。
+
+把心跳当启动信号，等于每 5s 重跑一轮全量自启动；这是 2026-12-02 事故的直接触发条件（同一 instance 被并发 spawn 两次 → 同一 MQTT client_id 互踢 → 自愈循环）。
+
+`boot_epoch` 是 node 自述的、跨重启单调的计数器（`{node_home}/state.json` 持久化，启动时 `prev + 1` 并在发布任何 `NodeReady` 之前落盘）。消费者以“epoch 是否变化”决定是否欠一轮，而不是靠自己观测到的 offline 边沿去推断——边沿推断会漏掉在 Gateway 的 retained 重放窗口内完成的崩溃快速重启，而“漏一轮”与“每 5s 一轮”是同一处设计缺陷的两个方向。
+
+与 §7.2 排除的 `control_gen` 区别：`control_gen` 是 **Gateway 侧**控制订阅的内部世代，暴露它会让外部客户端对 Gateway 内部并发实现产生耦合；`boot_epoch` 是 **node 自己的身份**，与 `node_id`、`protocol_version` 同类，属于协议级事实。字段缺失（`0`）表示旧版 node，消费者回退到边沿推断。
 
 ### 7.3 provider key 写入握手
 
@@ -846,7 +861,7 @@ gate 会 latch false 导致死等）。
 - 子系统 readiness signal 是 `tokio::sync::Notify` / `watch::channel` / `Stream`，不为任何子系统保留独享阶段（§5.4.5）。
 - mutation ack 携带 `resource_version`，但不携带内部 capability / 子系统 generation。
 - pending operation 按 `operation_id` 去重，重复 completed/failed 幂等。
-- `NodeReady` 协议字段仅 `node_id` + `protocol_version`，不携带 control_gen（见 §7.2）。
+- `NodeReady` 协议字段为 `node_id` + `protocol_version` + `boot_epoch`（node 自述启动世代，§7.2.1），不携带 control_gen（见 §7.2）。
 - HTTP `/api/bootstrap` 投影与 MQTT protobuf snapshot 使用相同 `instance_id` / `version` / `phase`。
 - 资源 mutation `expected_version` 冲突返回稳定错误码。
 - `dependency_not_ready` 错误码不携带 capability 列表，仅携带 `current_phase` / `phase_detail` / `retry_hint`（§5.4.4）。

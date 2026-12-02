@@ -17,6 +17,7 @@ use crate::error::{NodeError, Result};
 use crate::process::spawn::{
     check_health, kill_agent_process, spawn_agent_process, PortAllocator,
 };
+use crate::state::unit::{StartRefusal, StartedRuntime, StopRefusal};
 use crate::state::{AgentSlot, InstalledAgent, SharedNodeState};
 
 /// Runtime process manager — spawn/kill/reap/health for agent Runtime
@@ -67,34 +68,66 @@ impl ProcessManager {
     /// Start an agent Runtime process.
     ///
     /// `wire_reaper` controls whether the spawned child's exit-handler
-    /// removes the agent from the node process table. Pass `true` for
+    /// removes the agent from the node unit table. Pass `true` for
     /// the long-lived daemon path.
+    ///
+    /// # Atomicity
+    ///
+    /// "At most one live process per instance" is enforced by
+    /// [`UnitTable`], not by a check a caller can lose a race on:
+    ///
+    /// 1. [`UnitTable::exclusive`] serialises start/stop for THIS
+    ///    instance (different instances still start in parallel).
+    /// 2. [`UnitTable::begin_start`] writes `Starting` before any process
+    ///    exists, so a concurrent start is refused by construction.
+    /// 3. The spawn result is committed with the granted generation; if
+    ///    the grant was superseded (a stop landed meanwhile) the freshly
+    ///    created process is killed instead of being adopted silently.
+    ///
+    /// Takes `&self`: the manager is immutable configuration plus an
+    /// executor, and cross-command exclusion lives in the unit table
+    /// ([`crate::state::unit`]), not in a mutable borrow. `&mut self` used
+    /// to *look* like the thing serialising starts, which is exactly the
+    /// misreading that let two of them race.
+    ///
+    /// Returns the generation the unit was committed under.
     pub async fn start_agent(
-        &mut self,
+        &self,
         instance_id: &str,
         agent_id: &str,
         state: &SharedNodeState,
         dev_mode: bool,
         wire_reaper: bool,
-    ) -> Result<()> {
+    ) -> Result<u64> {
         // ADR-073: the process table is keyed by instance identity.
         let key = instance_id.to_string();
+        let units = state.read().await.units();
 
-        // Check if already running
-        {
-            let node = state.read().await;
-            if node.is_running(&key) {
-                return Err(NodeError::AgentAlreadyRunning(key.clone()));
-            }
-        }
+        // Single-flight: nothing else may start or stop this instance
+        // until the process exists and is committed. Held across the
+        // spawn (an async wait well past the old check-then-act window),
+        // which is why the gate is per instance rather than global.
+        let _gate = units.exclusive(&key).await;
+
+        // Reservation: from here on, "not running" is no longer a fact a
+        // second caller can observe.
+        let grant = match units.begin_start(&key, agent_id) {
+            Ok(grant) => grant,
+            Err(StartRefusal::Running) => return Err(NodeError::AgentAlreadyRunning(key)),
+            Err(StartRefusal::Starting) => return Err(NodeError::AgentStartInFlight(key)),
+            Err(StartRefusal::Stopping) => return Err(NodeError::AgentStopInFlight(key)),
+        };
 
         // Check if installed
         let info = {
             let node = state.read().await;
-            node.installed_agents
-                .get(&key)
-                .ok_or_else(|| NodeError::AgentNotFound(key.clone()))?
-                .clone()
+            match node.installed_agents.get(&key) {
+                Some(info) => info.clone(),
+                None => {
+                    units.abort_start(&grant);
+                    return Err(NodeError::AgentNotFound(key));
+                }
+            }
         };
 
         // Determine workspace directory (the Runtime's work dir)
@@ -103,9 +136,8 @@ impl ProcessManager {
         // ADR-055 §6.4: the Node allocates a concrete loopback HTTP
         // port so its reverse proxy has a stable `{id} → port` mapping.
         // Allocation goes through the shared PortAllocator (probe +
-        // reserve under one lock), so two concurrent `start` commands
-        // can never receive the same port — the loser used to crash
-        // with "Address already in use" and stay HTTP-less.
+        // reserve under one lock), so a concurrent start of a DIFFERENT
+        // instance can never receive the same port.
         let port_allocator: std::sync::Arc<PortAllocator> =
             state.read().await.port_allocator.clone();
 
@@ -138,6 +170,7 @@ impl ProcessManager {
             self.http_advertise_endpoint.as_deref(),
             self.node_token.as_deref(),
             reaper_state,
+            Some(grant.generation),
         )
         .await
         {
@@ -145,79 +178,107 @@ impl ProcessManager {
             Err(e) => {
                 // Free the reservations on spawn failure so a retry can
                 // reuse the ports immediately (otherwise they leak
-                // until the node exits).
+                // until the node exits), and drop the `Starting` unit so
+                // the instance is not blocked forever.
                 port_allocator.release(http_port);
                 if let Some(dp) = debug_port {
                     port_allocator.release(dp);
                 }
+                units.abort_start(&grant);
                 return Err(e);
             }
         };
 
         let pid = child.id();
-
-        state.write().await.add_agent(AgentSlot {
-            instance_id: key.clone(),
-            agent_id: agent_id.to_string(),
-            pid,
-            started_at: chrono::Utc::now(),
-            workspace: workspace.to_string_lossy().to_string(),
-            dev_mode,
-            debug_port,
-            http_port,
-        });
+        let committed = units.commit_running(
+            &grant,
+            StartedRuntime {
+                pid,
+                http_port,
+                debug_port,
+                workspace: workspace.to_string_lossy().to_string(),
+                dev_mode,
+            },
+        );
+        if !committed {
+            // A stop (or another transition) superseded this start. The
+            // table does not claim the process, so it must not survive —
+            // an untracked Runtime shares the instance's MQTT client id
+            // and flaps the whole control plane.
+            tracing::warn!(
+                instance_id = %key,
+                pid,
+                "start superseded before commit — terminating the untracked Runtime"
+            );
+            let _ = kill_agent_process(pid).await;
+            port_allocator.release(http_port);
+            if let Some(dp) = debug_port {
+                port_allocator.release(dp);
+            }
+            return Err(NodeError::AgentStartSuperseded(key));
+        }
 
         tracing::info!(
-            "Started agent instance: {} ({}, PID: {}, http_port: {})",
+            "Started agent instance: {} ({}, PID: {}, http_port: {}, generation: {})",
             key,
             agent_id,
             pid,
-            http_port
+            http_port,
+            grant.generation
         );
-        Ok(())
+        Ok(grant.generation)
     }
 
     /// Stop a running agent Runtime process.
+    ///
+    /// Same single-flight discipline as [`Self::start_agent`]: the stop
+    /// takes the instance gate and moves the unit to `Stopping` first, so
+    /// a start cannot slip in between the kill and the table update.
     pub async fn stop_agent(
-        &mut self,
+        &self,
         instance_id: &str,
         agent_id: &str,
         state: &SharedNodeState,
     ) -> Result<()> {
         let key = instance_id.to_string();
-        let running = {
-            let node = state.read().await;
-            node.agents
-                .get(&key)
-                .ok_or_else(|| NodeError::AgentNotRunning(key.clone()))?
-                .clone()
-        };
+        let units = state.read().await.units();
+        let _gate = units.exclusive(&key).await;
 
-        // Pre-emptively remove the entry so a subsequent kill failure
-        // (e.g. PID already gone via idle auto-sleep) does NOT leave a
-        // stale record. The reaper will find nothing and quietly exit.
-        state.write().await.remove_agent(&key);
+        let grant = match units.begin_stop(&key) {
+            Ok(grant) => grant,
+            Err(StopRefusal::NotRunning) => return Err(NodeError::AgentNotRunning(key)),
+            Err(StopRefusal::Stopping) => return Err(NodeError::AgentStopInFlight(key)),
+        };
+        let pid = grant.pid;
+
+        // Commit the removal BEFORE the kill: a kill failure (e.g. PID
+        // already gone via idle auto-sleep) must not leave a stale
+        // record. The generation fence means a later reaper for this pid
+        // finds nothing and quietly exits.
+        let stopped = units.commit_stopped(&grant);
 
         // Release the reserved ports so later starts can reuse them.
         // If the process survives a failed kill, the bind probe in
         // `PortAllocator::allocate` still skips the occupied port.
         let port_allocator = state.read().await.port_allocator.clone();
-        port_allocator.release(running.http_port);
-        if let Some(dp) = running.debug_port {
-            port_allocator.release(dp);
+        if let Some(slot) = &stopped {
+            port_allocator.release(slot.http_port);
+            if let Some(dp) = slot.debug_port {
+                port_allocator.release(dp);
+            }
         }
 
-        if let Err(e) = kill_agent_process(running.pid).await {
+        if let Err(e) = kill_agent_process(pid).await {
             tracing::warn!(
                 agent_id,
-                pid = running.pid,
+                pid,
                 error = %e,
-                "kill_agent_process failed during stop_agent; \
-                 process likely already exited (state already cleaned)"
+                "kill_agent_process failed during stop_agent; process likely \
+                 already exited (state already cleaned)"
             );
         }
 
-        tracing::info!("Stopped agent: {} (was PID: {})", key, running.pid);
+        tracing::info!("Stopped agent: {} (was PID: {})", key, pid);
         Ok(())
     }
 
@@ -228,9 +289,9 @@ impl ProcessManager {
         // agent id. The loop variable name reflects that — previously
         // called `agent_id` it shadowed the slot field and made
         // multi-instance of the same package indistinguishable.
-        for (instance_id, slot) in &state.agents {
+        for slot in state.running_slots() {
             let healthy = check_health(slot.pid).await;
-            results.push((instance_id.clone(), healthy));
+            results.push((slot.instance_id, healthy));
         }
         results
     }
@@ -294,7 +355,12 @@ impl ProcessManager {
                 .map(|info| acowork_core::workspace::workspace_dir(&info.install_path))
                 .map(|p| p.to_string_lossy().to_string())
                 .unwrap_or_default();
-            state.write().await.add_agent(AgentSlot {
+            // Reservation-first: a process the table already tracks (a
+            // legitimately started one, or a second orphan for the same
+            // instance) is never double-booked. Adopting over a live slot
+            // is exactly how a duplicate process used to become
+            // invisible to the table.
+            let adopted_ok = state.read().await.track_running(AgentSlot {
                 instance_id: key.clone(),
                 agent_id: c.agent_id.clone(),
                 pid: c.pid,
@@ -304,6 +370,15 @@ impl ProcessManager {
                 debug_port: None,
                 http_port: c.http_port,
             });
+            if !adopted_ok {
+                tracing::warn!(
+                    instance_id = %key,
+                    agent_id = %c.agent_id,
+                    pid = c.pid,
+                    "Re-adopt: instance already tracked — leaving the residual process alone"
+                );
+                continue;
+            }
             tracing::info!(
                 instance_id = %key,
                 agent_id = %c.agent_id,
@@ -340,7 +415,7 @@ mod tests {
 
     #[tokio::test]
     async fn test_start_agent_not_installed() {
-        let mut mgr = ProcessManager::new(
+        let mgr = ProcessManager::new(
             10,
             20,
             None,
@@ -358,7 +433,7 @@ mod tests {
 
     #[tokio::test]
     async fn test_stop_agent_not_running() {
-        let mut mgr = ProcessManager::new(
+        let mgr = ProcessManager::new(
             10,
             20,
             None,

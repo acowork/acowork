@@ -78,6 +78,12 @@ pub fn node_events_topic(node_id: &str) -> String {
     format!("acowork/nodes/{node_id}/events")
 }
 
+/// Topic: `acowork/nodes/{node_id}/control/{cmd}`
+/// (Gateway → Node node-scoped command: `ping`, `ensure_agents`).
+pub fn node_control_topic(node_id: &str, cmd: &str) -> String {
+    format!("acowork/nodes/{node_id}/control/{cmd}")
+}
+
 /// Topic: `acowork/nodes/{node_id}/agents/{instance_id}/control/{cmd}`
 /// (Gateway → Node lifecycle command).
 ///

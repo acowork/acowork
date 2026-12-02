@@ -100,7 +100,7 @@ async fn rename_node(
         }
         tracing::info!(node_id = %identity.node_id, node_name = %new_name, "Node display name renamed over HTTP");
         let snapshot = identity.clone();
-        let count = state.node.read().await.agents.len() as u32;
+        let count = state.node.read().await.agent_count() as u32;
         (snapshot.node_id.clone(), snapshot, count)
     };
 

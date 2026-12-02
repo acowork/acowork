@@ -10,6 +10,11 @@
 //! table against the broker's retained `acowork/agents/{id}/status` and
 //! the machine's process list (PID start-time guard against PID reuse).
 
+//!
+//! The process **state** these modules act on lives in
+//! [`crate::state::unit`] (the data-model layer): spawn/kill/reap read and
+//! commit through it, they never keep a process map of their own.
+
 pub mod manager;
 pub mod reap;
 pub mod spawn;
