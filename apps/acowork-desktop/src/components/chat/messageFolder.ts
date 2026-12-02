@@ -11,6 +11,7 @@
  */
 
 import type { ChatMessage, ExploreStubMeta } from "../../lib/types";
+import { log } from "../../lib/logger";
 import { isExploreRunRow, isUserTurnPart } from "./messageParts";
 
 /** The part registry lives in `messageParts` because the JSONL loader needs the
@@ -135,9 +136,6 @@ export function foldMessages(messages: ChatMessage[]): MessageBlock[] {
     items: ChatMessage[];
     stub?: ExploreStubMeta;
     stubId?: string;
-    /** The Runtime's block identity for this run — a LABEL, never the cut. See
-     *  the note at the run-row branch. `undefined` until a row carries one. */
-    blockKey?: string;
   } | null = null;
   /** Block ids already rendered as a lazy stub in this pass. */
   const collapsedBlocks = new Set<string>();
@@ -272,21 +270,23 @@ export function foldMessages(messages: ChatMessage[]): MessageBlock[] {
     if (isExploreRunRow(msg.type)) {
       // Already expressed by a stub above: one record, one representation.
       if (msg.blockId && collapsedBlocks.has(msg.blockId)) continue;
-      // Where a run ends: at a BARRIER (a row that is not an explore row), and
-      // at a run whose identity is KNOWN and differs. An unknown identity
-      // (`undefined` — a live row that arrived before its persisted twin, or a
-      // Runtime that predates the field) is not evidence of a new run: treating
-      // it as one flushed the accumulator in the middle of a run, and the
-      // reader saw a 1-step chip beside the rest of the same run (the reported
-      // "explore block split in two"). The identity LABELS the block; only two
-      // contradicting labels cut it.
-      const run = startExplore(i);
-      if (run.blockKey === undefined) {
-        run.blockKey = msg.blockId;
-      } else if (msg.blockId !== undefined && run.blockKey !== msg.blockId) {
-        flushExplore();
-        startExplore(i).blockKey = msg.blockId;
-      }
+      // Where a run ends: at a BARRIER — a row that is not an explore row.
+      // Never at a change of `blockId`.
+      //
+      // `blockId` LABELS a run (it is what lets a stub and its rows be matched
+      // up); it must not CUT one. The transcript's taxonomy is explicit about
+      // this: a run ends only at a barrier row, so two contiguous
+      // thought/tool_call/tool_result rows are one run by definition, and a
+      // differing label between them means the two PATHS that derive the label
+      // disagree — the live stream's rolling tracker versus the page's
+      // projection over the same log. Cutting there is what rendered one run as
+      // a step-less chip plus the rest of the same run beneath it, every time
+      // the live rows arrived with an identity the page did not share. The page
+      // is authoritative and the reader cannot tell two adjacent explore blocks
+      // apart anyway, so the fold keeps one block and takes its liveness from
+      // the LAST row (second pass) — a disagreement in the data layer can then
+      // never reach the surface as a split.
+      startExplore(i);
       explore!.items.push(msg);
     } else {
       flushExplore();
@@ -352,6 +352,37 @@ export function foldMessages(messages: ChatMessage[]): MessageBlock[] {
       ? false
       : isLast && (known ? lastRow?.blockOpen === true : true);
     blocks[i] = { ...cur, open };
+  }
+
+  // Invariant: two explore blocks can never be adjacent in this list. An
+  // explore run ends at a barrier row, and a barrier row IS a block, so a pair
+  // of neighbouring explore blocks means the run was cut by something that left
+  // no row behind — i.e. one run reached the client in two representations (a
+  // stub over part of it plus the rest as raw rows, or two different `blockId`
+  // labels for one run). The reader sees exactly that as "an execution block
+  // split in two". Report the identities: without them the shape is
+  // indistinguishable from a legitimate transcript.
+  for (let i = 1; i < blocks.length; i++) {
+    const prev = blocks[i - 1];
+    const cur = blocks[i];
+    if (prev.type !== "explore_group" || cur.type !== "explore_group") continue;
+    const describe = (b: MessageBlock): string => {
+      const ids = Array.from(new Set(b.items.map((m) => m.blockId ?? "(none)")));
+      return [
+        b.lazy ? "stub" : "raw",
+        `blockId=${b.blockId}`,
+        `items=${b.items.length}`,
+        `rawCount=${b.rawCount}`,
+        b.stub ? `span=[${b.stub.start},${b.stub.end})` : "",
+        `rowIds=${ids.slice(0, 4).join(",")}${ids.length > 4 ? ",…" : ""}`,
+      ]
+        .filter(Boolean)
+        .join(" ");
+    };
+    log.warn(
+      `foldMessages: two adjacent explore blocks at ${i - 1}/${i} — ` +
+        `${describe(prev)} || ${describe(cur)}`,
+    );
   }
 
   return blocks;
