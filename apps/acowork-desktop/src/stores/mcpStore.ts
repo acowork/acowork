@@ -104,6 +104,17 @@ interface McpEnsureActions {
 interface McpActivationState {
   /** Active MCP server names per agent (agentId -> server names) */
   activeServers: Record<string, string[]>;
+  /**
+   * Names inside `activeServers` this machine cannot reach right now — the
+   * owning app is disabled or the server was uninstalled (agentId -> names).
+   *
+   * They stay active because they record the user's choice, and the choice is
+   * what should come back when the app does. They are tracked separately so
+   * the panel can say so: a name that silently disappears from the catalog
+   * with no row to un-tick is how "doc app disabled" surfaced as an error on
+   * an unrelated server's toggle.
+   */
+  unavailableServers: Record<string, string[]>;
   /** Loading state per agent */
   activationLoading: Record<string, boolean>;
   /**
@@ -167,6 +178,7 @@ export const useMcpStore = create<McpStore>((set, get) => ({
 
   // ── Activation state ──
   activeServers: {},
+  unavailableServers: {},
   activationLoading: {},
   perServerLoading: {},
 
@@ -378,9 +390,16 @@ export const useMcpStore = create<McpStore>((set, get) => ({
         { tag: `McpStore.loadActiveServers(${agentId})`, logger: log },
       );
       if (!resp.ok) throw new Error(`HTTP ${resp.status}`);
-      const data = await resp.json() as { mcp_servers?: string[] };
+      const data = await resp.json() as {
+        mcp_servers?: string[];
+        unavailable_servers?: string[];
+      };
       set((s) => ({
         activeServers: { ...s.activeServers, [agentId]: data.mcp_servers ?? [] },
+        unavailableServers: {
+          ...s.unavailableServers,
+          [agentId]: data.unavailable_servers ?? [],
+        },
         activationLoading: { ...s.activationLoading, [agentId]: false },
       }));
     } catch (e: unknown) {
@@ -426,22 +445,44 @@ export const useMcpStore = create<McpStore>((set, get) => ({
       );
       if (!resp.ok) {
         const err = await resp.json().catch(() => ({ error: `HTTP ${resp.status}` }));
-        throw new Error(err.error || `HTTP ${resp.status}`);
+        // The backend names the rejected servers in `unknown`; dropping that
+        // field left the user with a generic message and no way to tell which
+        // name was the problem ("unknown MCP server names" on a card they had
+        // not even touched).
+        const rejected: string[] = Array.isArray(err.unknown) ? err.unknown : [];
+        const base = err.error || `HTTP ${resp.status}`;
+        throw new Error(rejected.length > 0 ? `${base}: ${rejected.join(", ")}` : base);
       }
       // Clear the in-flight marker only if it's still ours; a newer
       // call may have replaced it while we were awaiting.
       if (inflightMcpPuts.get(agentId) === controller) {
         inflightMcpPuts.delete(agentId);
       }
-      set((s) => ({
-        activeServers: { ...s.activeServers, [agentId]: serverNames },
-        activationLoading: { ...s.activationLoading, [agentId]: false },
-      }));
       // ADR-090: the Runtime reports which newly-enabled servers it began
       // ensuring on this machine. Watch each to its terminal state; servers
       // that toggle OFF get their stale status dropped (retry = reopen).
       try {
-        const ack = (await resp.json()) as { ensuring?: string[] };
+        const ack = (await resp.json()) as {
+          ensuring?: string[];
+          active_servers?: string[];
+          unavailable_servers?: string[];
+        };
+        // Write back what the server recorded instead of the request we sent:
+        // the two differ exactly when the request carried state the server
+        // knows better (a name whose app was disabled stays active as intent
+        // and comes back in `unavailable_servers`). Echoing the local request
+        // is what makes the next toggle resend the stale name forever.
+        set((s) => ({
+          activeServers: {
+            ...s.activeServers,
+            [agentId]: ack.active_servers ?? serverNames,
+          },
+          unavailableServers: {
+            ...s.unavailableServers,
+            [agentId]: ack.unavailable_servers ?? [],
+          },
+          activationLoading: { ...s.activationLoading, [agentId]: false },
+        }));
         const ensuring = ack.ensuring ?? [];
         // Servers the user just switched OFF: drop their stale status so a
         // later re-open starts clean (D6). Servers ON but not being ensured
