@@ -131,6 +131,22 @@ describe("AppsHome shelves", () => {
         expect(installedGrid!.className).toContain("grid-cols-1");
     });
 
+    it("hugs its content instead of stretching into an empty pane", () => {
+        // A capsule that keeps its border and fill all the way down an empty
+        // area reads as "there is more here, keep scrolling" when the last app
+        // is already on screen. Neither shelf stretches or caps its own
+        // height, and the home owns exactly one scroll surface so the two do
+        // not fight each other.
+        const cards = mergeGalleryCards([RECOMMENDED_ONE], [app({ id: "wordcraft", name: "WordCraft" })]);
+        const { container } = render(
+            <AppsHome {...makeProps({ recommended: cards, installed: cards })} />,
+        );
+
+        expect(installedShelf().className).not.toContain("flex-1");
+        expect(recommendedShelf().className).not.toContain("max-h-");
+        expect(container.querySelectorAll(".overlay-scrollbar")).toHaveLength(1);
+    });
+
     it("says so instead of drawing an empty box on a cold machine", () => {
         render(<AppsHome {...makeProps()} />);
         expect(within(installedShelf()).getByText("extensions.installedEmpty")).toBeTruthy();

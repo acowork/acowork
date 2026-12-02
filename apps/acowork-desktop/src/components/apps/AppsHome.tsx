@@ -72,30 +72,35 @@ export interface AppsHomeProps {
 }
 
 /**
- * One shelf: the shared capsule shell plus a head band, a scrolling body and
- * an optional footer. Local to this module — the two shelves here are the
+ * One shelf: the shared capsule shell plus a head band, a content-sized body
+ * and an optional footer. Local to this module — the two shelves here are the
  * only consumers, and a third would need a say in the shape rather than a
  * copy of it.
+ *
+ * The body deliberately does NOT scroll and does NOT stretch: a capsule that
+ * fills the pane keeps its border and fill down to the bottom of an empty
+ * area, which reads as "there is more here, keep scrolling" when there is
+ * nothing below the last app. Scrolling belongs to the home as a whole (see
+ * the viewport in `AppsHome`), so each capsule is exactly as tall as its
+ * content.
  */
 function CapsuleShelf({
     label,
     title,
     subtitle,
-    className,
     footer,
     children,
 }: {
     label: string;
     title: string;
     subtitle: string;
-    className?: string;
     footer?: ReactNode;
     children: ReactNode;
 }) {
     return (
         <section
             aria-label={label}
-            className={cn(CAPSULE_PANE_CN, SURFACE_PANEL_CN, "min-w-0", className)}
+            className={cn(CAPSULE_PANE_CN, SURFACE_PANEL_CN, "min-w-0")}
         >
             <header
                 className={cn(
@@ -106,9 +111,7 @@ function CapsuleShelf({
                 <h2 className="text-base font-medium text-text-primary">{title}</h2>
                 <p className="mt-0.5 text-xs text-text-tertiary">{subtitle}</p>
             </header>
-            <OverlayScrollbar fill="flex" className="px-3 py-3">
-                {children}
-            </OverlayScrollbar>
+            <div className="px-3 py-3">{children}</div>
             {footer && (
                 <div
                     className={cn(
@@ -200,169 +203,171 @@ export function AppsHome({
     );
 
     return (
-        <div className="flex h-full min-h-0 flex-col gap-3 p-3">
-            <CapsuleShelf
-                label={t("extensions.recommendedTitle")}
-                title={t("extensions.recommendedTitle")}
-                subtitle={t("extensions.recommendedSubtitle")}
-                /* The curated shelf is four tiles — it must never eat the
-                   installed shelf's room, and on a short window it scrolls
-                   itself rather than pushing the second capsule off-screen. */
-                className="max-h-[45%] shrink-0"
-                footer={recommendedFooter}
-            >
-                <div className={SHELF_GRID_CN}>
-                    {recommended.map((card) => {
-                        const job = jobsByCard.get(card.id);
-                        const installedApp = card.installed;
-                        const downloadable = !!card.package;
-                        return (
-                            <div
-                                key={card.id}
-                                className={cn(
-                                    "rounded-lg border border-border-divider p-3",
-                                    SURFACE_CONTENT_CN,
-                                )}
-                            >
-                                <div className="flex gap-3">
-                                    <AppIcon card={card} size="lg" />
-                                    <div className="min-w-0 flex-1">
-                                        <div className="flex items-center gap-2">
-                                            <span className="truncate text-xs font-medium text-text-primary">
-                                                {card.name}
-                                            </span>
-                                            <span
-                                                role="img"
-                                                title={t(statusLabelKey(installedApp))}
-                                                aria-label={t(statusLabelKey(installedApp))}
-                                                className={cn(
-                                                    "h-1.5 w-1.5 shrink-0 rounded-full",
-                                                    statusDot(installedApp),
-                                                )}
-                                            />
+        /* One scroll surface for the whole home: the two capsules plus their
+           gaps, so a short list leaves no bordered empty box and a long one
+           scrolls the page rather than fighting a nested scroller. */
+        <div className="flex h-full min-h-0 flex-col">
+            <OverlayScrollbar fill="flex" className="p-3">
+                <div className="space-y-3">
+                    <CapsuleShelf
+                        label={t("extensions.recommendedTitle")}
+                        title={t("extensions.recommendedTitle")}
+                        subtitle={t("extensions.recommendedSubtitle")}
+                        footer={recommendedFooter}
+                    >
+                        <div className={SHELF_GRID_CN}>
+                            {recommended.map((card) => {
+                                const job = jobsByCard.get(card.id);
+                                const installedApp = card.installed;
+                                const downloadable = !!card.package;
+                                return (
+                                    <div
+                                        key={card.id}
+                                        className={cn(
+                                            "rounded-lg border border-border-divider p-3",
+                                            SURFACE_CONTENT_CN,
+                                        )}
+                                    >
+                                        <div className="flex gap-3">
+                                            <AppIcon card={card} size="lg" />
+                                            <div className="min-w-0 flex-1">
+                                                <div className="flex items-center gap-2">
+                                                    <span className="truncate text-xs font-medium text-text-primary">
+                                                        {card.name}
+                                                    </span>
+                                                    <span
+                                                        role="img"
+                                                        title={t(statusLabelKey(installedApp))}
+                                                        aria-label={t(statusLabelKey(installedApp))}
+                                                        className={cn(
+                                                            "h-1.5 w-1.5 shrink-0 rounded-full",
+                                                            statusDot(installedApp),
+                                                        )}
+                                                    />
+                                                </div>
+                                                <div className="mt-0.5 line-clamp-2 text-11 text-text-tertiary">
+                                                    {card.summary}
+                                                </div>
+                                            </div>
                                         </div>
-                                        <div className="mt-0.5 line-clamp-2 text-11 text-text-tertiary">
-                                            {card.summary}
+
+                                        <div className="mt-2 flex items-center gap-2">
+                                            {job ? (
+                                                <InstallProgress job={job} />
+                                            ) : installedApp ? (
+                                                <>
+                                                    <span
+                                                        className={cn(
+                                                            "rounded px-1.5 py-0.5 text-10",
+                                                            badgeClass(card.badge),
+                                                        )}
+                                                    >
+                                                        {installBadgeLabel(card.badge, t)}
+                                                    </span>
+                                                    <button
+                                                        type="button"
+                                                        disabled={
+                                                            !installedApp.enabled ||
+                                                            installedApp.status !== "ready"
+                                                        }
+                                                        onClick={() => actions.onOpen(installedApp)}
+                                                        className="rounded-md btn-accent px-2.5 py-1 text-11 text-white disabled:opacity-50"
+                                                    >
+                                                        {t("extensions.open")}
+                                                    </button>
+                                                </>
+                                            ) : (
+                                                <span
+                                                    className={cn(
+                                                        "rounded px-1.5 py-0.5 text-10",
+                                                        badgeClass(
+                                                            downloadable ? "available" : "catalog_only",
+                                                        ),
+                                                    )}
+                                                >
+                                                    {downloadable
+                                                        ? t("extensions.statusNotInstalled")
+                                                        : t("extensions.recommendedNoPackage")}
+                                                </span>
+                                            )}
                                         </div>
                                     </div>
-                                </div>
+                                );
+                            })}
+                        </div>
+                    </CapsuleShelf>
 
-                                <div className="mt-2 flex items-center gap-2">
-                                    {job ? (
-                                        <InstallProgress job={job} />
-                                    ) : installedApp ? (
-                                        <>
-                                            <span
-                                                className={cn(
-                                                    "rounded px-1.5 py-0.5 text-10",
-                                                    badgeClass(card.badge),
-                                                )}
-                                            >
-                                                {installBadgeLabel(card.badge, t)}
-                                            </span>
+                    <CapsuleShelf
+                        label={t("extensions.installedTitle")}
+                        title={t("extensions.installedTitle")}
+                        subtitle={t("extensions.installedSubtitle")}
+                    >
+                        {installed.length === 0 ? (
+                            <div className="px-1 py-6 text-center text-xs text-text-tertiary">
+                                {t("extensions.installedEmpty")}
+                            </div>
+                        ) : (
+                            <ul className={SHELF_GRID_CN}>
+                                {installed.map((card) => {
+                                    const app = card.installed!;
+                                    return (
+                                        <li
+                                            key={card.id}
+                                            className={cn(
+                                                "flex items-center gap-2 rounded-lg border border-border-divider p-2",
+                                                SURFACE_CONTENT_CN,
+                                            )}
+                                        >
+                                            {/* The row body selects (the detail page
+                                                carries versions, permissions and
+                                                uninstall); the verb on the right acts.
+                                                Two buttons, never nested. */}
                                             <button
                                                 type="button"
-                                                disabled={
-                                                    !installedApp.enabled ||
-                                                    installedApp.status !== "ready"
-                                                }
-                                                onClick={() => actions.onOpen(installedApp)}
-                                                className="rounded-md btn-accent px-2.5 py-1 text-11 text-white disabled:opacity-50"
+                                                onClick={() => actions.onSelect(card.id)}
+                                                className="flex min-w-0 flex-1 items-center gap-3 rounded-md px-1 py-1 text-left transition-colors duration-150 hover:bg-page-bg/60"
+                                            >
+                                                <AppIcon card={card} size="sm" />
+                                                <span className="min-w-0 flex-1">
+                                                    <span className="flex items-center gap-2">
+                                                        <span className="truncate text-xs font-medium text-text-primary">
+                                                            {card.name}
+                                                        </span>
+                                                        <span
+                                                            aria-hidden="true"
+                                                            className={cn(
+                                                                "h-1.5 w-1.5 shrink-0 rounded-full",
+                                                                statusDot(app),
+                                                            )}
+                                                        />
+                                                        <span className="shrink-0 text-10 text-text-tertiary">
+                                                            {t(statusLabelKey(app))}
+                                                        </span>
+                                                    </span>
+                                                    <span className="mt-0.5 block truncate text-11 text-text-tertiary">
+                                                        {card.publisherLabel}
+                                                        {card.versionLabel && card.versionLabel !== "—"
+                                                            ? ` · ${card.versionLabel}`
+                                                            : ""}
+                                                    </span>
+                                                </span>
+                                            </button>
+                                            <button
+                                                type="button"
+                                                disabled={!app.enabled || app.status !== "ready"}
+                                                onClick={() => actions.onOpen(app)}
+                                                className="shrink-0 rounded-md btn-accent px-2.5 py-1 text-11 text-white disabled:opacity-50"
                                             >
                                                 {t("extensions.open")}
                                             </button>
-                                        </>
-                                    ) : (
-                                        <span
-                                            className={cn(
-                                                "rounded px-1.5 py-0.5 text-10",
-                                                badgeClass(
-                                                    downloadable ? "available" : "catalog_only",
-                                                ),
-                                            )}
-                                        >
-                                            {downloadable
-                                                ? t("extensions.statusNotInstalled")
-                                                : t("extensions.recommendedNoPackage")}
-                                        </span>
-                                    )}
-                                </div>
-                            </div>
-                        );
-                    })}
+                                        </li>
+                                    );
+                                })}
+                            </ul>
+                        )}
+                    </CapsuleShelf>
                 </div>
-            </CapsuleShelf>
-
-            <CapsuleShelf
-                label={t("extensions.installedTitle")}
-                title={t("extensions.installedTitle")}
-                subtitle={t("extensions.installedSubtitle")}
-                className="min-h-0 flex-1"
-            >
-                {installed.length === 0 ? (
-                    <div className="px-1 py-6 text-center text-xs text-text-tertiary">
-                        {t("extensions.installedEmpty")}
-                    </div>
-                ) : (
-                    <ul className={SHELF_GRID_CN}>
-                        {installed.map((card) => {
-                            const app = card.installed!;
-                            return (
-                                <li
-                                    key={card.id}
-                                    className={cn(
-                                        "flex items-center gap-2 rounded-lg border border-border-divider p-2",
-                                        SURFACE_CONTENT_CN,
-                                    )}
-                                >
-                                    {/* The row body selects (the detail page
-                                        carries versions, permissions and
-                                        uninstall); the verb on the right acts.
-                                        Two buttons, never nested. */}
-                                    <button
-                                        type="button"
-                                        onClick={() => actions.onSelect(card.id)}
-                                        className="flex min-w-0 flex-1 items-center gap-3 rounded-md px-1 py-1 text-left transition-colors duration-150 hover:bg-page-bg/60"
-                                    >
-                                        <AppIcon card={card} size="sm" />
-                                        <span className="min-w-0 flex-1">
-                                            <span className="flex items-center gap-2">
-                                                <span className="truncate text-xs font-medium text-text-primary">
-                                                    {card.name}
-                                                </span>
-                                                <span
-                                                    aria-hidden="true"
-                                                    className={cn(
-                                                        "h-1.5 w-1.5 shrink-0 rounded-full",
-                                                        statusDot(app),
-                                                    )}
-                                                />
-                                                <span className="shrink-0 text-10 text-text-tertiary">
-                                                    {t(statusLabelKey(app))}
-                                                </span>
-                                            </span>
-                                            <span className="mt-0.5 block truncate text-11 text-text-tertiary">
-                                                {card.publisherLabel}
-                                                {card.versionLabel && card.versionLabel !== "—"
-                                                    ? ` · ${card.versionLabel}`
-                                                    : ""}
-                                            </span>
-                                        </span>
-                                    </button>
-                                    <button
-                                        type="button"
-                                        disabled={!app.enabled || app.status !== "ready"}
-                                        onClick={() => actions.onOpen(app)}
-                                        className="shrink-0 rounded-md btn-accent px-2.5 py-1 text-11 text-white disabled:opacity-50"
-                                    >
-                                        {t("extensions.open")}
-                                    </button>
-                                </li>
-                            );
-                        })}
-                    </ul>
-                )}
-            </CapsuleShelf>
+            </OverlayScrollbar>
         </div>
     );
 }
