@@ -1191,6 +1191,7 @@ fn record_complete_metadata_json_round_trips() {
                     metadata_json: Some(metadata_json.clone()),
                     block_id: Some("tc-1".into()),
                     block_open: Some(true),
+                    ts: Some("2026-12-02T03:30:19.742Z".into()),
                 })),
             })),
         };
@@ -1258,6 +1259,7 @@ fn record_complete_without_metadata_json_decodes_none() {
         metadata_json: None,
         block_id: None,
         block_open: None,
+        ts: None,
     };
     let bytes = prost::Message::encode_to_vec(&payload);
     let decoded: RecordCompletePayload = prost::Message::decode(bytes.as_slice()).unwrap();
@@ -1267,4 +1269,7 @@ fn record_complete_without_metadata_json_decodes_none() {
     // (an older Runtime), never an error and never a false block id.
     assert!(decoded.block_id.is_none());
     assert!(decoded.block_open.is_none());
+    // `ts` is additive too: absent means "a Runtime that predates the field",
+    // and the receiver falls back to its own monotonic stamp.
+    assert!(decoded.ts.is_none());
 }

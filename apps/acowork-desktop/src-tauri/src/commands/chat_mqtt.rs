@@ -1702,6 +1702,14 @@ fn session_message_to_flat(
             if let Some(open) = p.block_open {
                 m.insert("block_open".into(), serde_json::Value::Bool(open));
             }
+            // The row's own `ts`, straight from the log. A live row must take
+            // its place in log order, not at "now": a record committed late
+            // (the tail of a run that was still working when the user typed)
+            // otherwise lands after the user's next message and renders as a
+            // second block under the new turn.
+            if let Some(ref ts) = p.ts {
+                m.insert("ts".into(), serde_json::Value::String(ts.clone()));
+            }
             Some(serde_json::Value::Object(m))
         }
         session_message::Event::ToolProgress(p) => {

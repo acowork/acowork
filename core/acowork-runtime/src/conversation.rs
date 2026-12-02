@@ -243,6 +243,24 @@ pub struct RecordIdentity {
     pub open: bool,
 }
 
+/// What the log now holds for a row that was just appended: its block identity
+/// plus the row's OWN timestamp.
+///
+/// Both are facts of the stored row, not of the process that wrote it. A live
+/// `record_complete` carries them verbatim so a surface can place the row where
+/// the log put it — the previous behaviour (stamping a live row with the
+/// reader's own clock) let the tail of one run sort AFTER a message the user had
+/// already sent, which renders that tail as a second chip under the new turn.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AppendedRow {
+    /// Which block (record) the row belongs to, and whether it is still open.
+    pub identity: RecordIdentity,
+    /// The row's `ts` exactly as the JSONL stores it (RFC 3339, ms). This is the
+    /// same value the page returns for the row, so the two representations sort
+    /// identically — one clock for the whole transcript.
+    pub ts: String,
+}
+
 /// Stateful application of [`transcript_row`] in log order — the ONE place that
 /// decides where a record begins.
 ///
@@ -2334,8 +2352,8 @@ impl ConversationSession {
     /// path that skips this call would let the live stream disagree with the
     /// page projection about where a block ends, which is the defect class this
     /// whole mechanism removes. Route it through here instead.
-    fn observe_record(&self, entry: &ConversationEntry) -> RecordIdentity {
-        match self.records.lock() {
+    fn observe_record(&self, entry: &ConversationEntry) -> AppendedRow {
+        let identity = match self.records.lock() {
             Ok(mut t) => t.observe(entry),
             // A poisoned tracker must not fail an append (the row is still
             // going to the log): degrade to "this row is its own closed record",
@@ -2344,6 +2362,10 @@ impl ConversationSession {
                 block_id: entry.id.clone(),
                 open: false,
             },
+        };
+        AppendedRow {
+            identity,
+            ts: entry.ts.clone(),
         }
     }
 
@@ -2355,18 +2377,18 @@ impl ConversationSession {
     /// via `message_id` — the backend stores it as-is so the frontend
     /// can deduplicate by ID when polling session messages.
     ///
-    /// Returns the row's [`RecordIdentity`]: the source of truth for which
-    /// block the row belongs to, so a live `record_complete` can carry it and a
-    /// surface never has to reconstruct block structure from array positions or
-    /// clocks. Callers that do not publish live (internal rows, user rows) may
-    /// ignore it.
+    /// Returns the row's [`AppendedRow`]: its block identity and its own `ts` —
+    /// the source of truth for where the row sits and which block it belongs to,
+    /// so a live `record_complete` can carry both and a surface never has to
+    /// reconstruct either from array positions or from its own clock. Callers
+    /// that do not publish live (internal rows, user rows) may ignore it.
     pub fn append_message_with_id(
         &self,
         role: &str,
         content: &str,
         metadata: Option<serde_json::Value>,
         id: Option<String>,
-    ) -> RecordIdentity {
+    ) -> AppendedRow {
         let metadata = self.stamp_active_round(metadata);
         let entry = ConversationEntry {
             id: id.unwrap_or_else(|| uuid::Uuid::new_v4().to_string()),
@@ -2376,7 +2398,7 @@ impl ConversationSession {
             metadata,
             kind: None,
         };
-        let identity = self.observe_record(&entry);
+        let record = self.observe_record(&entry);
         if let Err(e) = self.sender.send(WriterCommand::AppendEntry(entry)) {
             tracing::error!("Failed to send message to conversation writer: {}", e);
         }
@@ -2398,14 +2420,14 @@ impl ConversationSession {
             // Meta file write skipped (cooldown active), but still notify
             // the relay with the latest in-memory snapshot.
             self.notify_state_change();
-            return identity;
+            return record;
         }
         self.write_meta();
         // Hot field — the relay task coalesces these behind a 3 s cooldown
         // (same cadence as the meta write itself, so we never publish more
         // often than we persist).
         self.notify_state_change();
-        identity
+        record
     }
 
     // ── ADR-106 D2/D4: round boundaries ─────────────────────────────────────
@@ -2647,7 +2669,7 @@ impl ConversationSession {
         // close the open run in the live tracker too — this row reaches the log
         // through its own writer command, not `append_message_with_id`, and the
         // live stream and the page must agree about where a block ends.
-        self.observe_record(&entry);
+        drop(self.observe_record(&entry));
         let (done_tx, done_rx) = std::sync::mpsc::sync_channel::<()>(0);
         if let Err(e) = self.sender.send(WriterCommand::AppendCompactionEntry {
             entry,
@@ -5657,12 +5679,11 @@ mod tests {
         )
         .unwrap();
 
-        let mut written: Vec<(String, RecordIdentity)> = Vec::new();
+        let mut written: Vec<(String, AppendedRow)> = Vec::new();
         let mut push = |role: &str, content: &str, meta: Option<serde_json::Value>| {
             let id = uuid::Uuid::new_v4().to_string();
-            let identity =
-                session.append_message_with_id(role, content, meta, Some(id.clone()));
-            written.push((id, identity));
+            let row = session.append_message_with_id(role, content, meta, Some(id.clone()));
+            written.push((id, row));
         };
         let call = |n: &str| {
             Some(serde_json::json!({"tool_name": "bash", "tool_call_id": n}))
@@ -5699,8 +5720,8 @@ mod tests {
             }
             // Path 1: what the live stream told the client when each row landed.
             let mut live: std::collections::HashMap<String, String> = Default::default();
-            for (id, identity) in written.iter() {
-                live.insert(id.clone(), identity.block_id.clone());
+            for (id, row) in written.iter() {
+                live.insert(id.clone(), row.identity.block_id.clone());
             }
             // Path 2: what the page annotates the same rows with.
             let ids = annotate_record_identities(rows.iter().map(|(_, e)| e), true);
@@ -5718,7 +5739,9 @@ mod tests {
             }
             // And the post-insertion run is ONE record: the rows after the
             // second user row all carry the same block id.
-            let after_insert = written[5..].iter().map(|(_, i)| i.block_id.clone());
+            let after_insert = written[5..]
+                .iter()
+                .map(|(_, i)| i.identity.block_id.clone());
             let distinct: std::collections::BTreeSet<String> = after_insert.collect();
             assert_eq!(
                 distinct.len(),
