@@ -7,13 +7,14 @@
  */
 
 import { describe, expect, it } from "vitest";
-import type { DirMeta, DocTreeNode, UserDocsView } from "./doc-types";
+import type { DirMeta, DocTreeNode, ProjectDocsView, UserDocsView } from "./doc-types";
 import {
     MY_DOCS_LABEL,
     composeRootDirs,
     isPlatformNode,
     mergeUserDocsIntoRoot,
     myDocsRootEntry,
+    projectRootEntries,
     realPathOf,
 } from "./userDocs";
 
@@ -42,6 +43,37 @@ const ownLibrary: DirMeta = {
 
 function view(overrides: Partial<UserDocsView> = {}): UserDocsView {
     return { library: null, home, home_path: "用户文档库/u-alice", ...overrides };
+}
+
+const projectContainer: DirMeta = {
+    dir_id: "dir-project-docs",
+    name: "项目管理",
+    updated_at: "2026-01-01T00:00:00Z",
+    deleted: false,
+    kind: "project_docs",
+};
+
+const projectDir: DirMeta = {
+    dir_id: "dir-p-1a2b3c",
+    name: "p-1a2b3c",
+    updated_at: "2026-01-01T00:00:00Z",
+    deleted: false,
+    kind: "project_dir",
+};
+
+function projectView(overrides: Partial<ProjectDocsView> = {}): ProjectDocsView {
+    return {
+        library: null,
+        projects: [
+            {
+                project_id: "p-1a2b3c",
+                // 服务端把 PM 推来的标题存在 `display_name` 上，目录名仍是 id。
+                dir: { ...projectDir, display_name: "ACowork" },
+                path: "项目管理/p-1a2b3c",
+            },
+        ],
+        ...overrides,
+    };
 }
 
 function rootNode(dirs: DirMeta[]): DocTreeNode {
@@ -122,6 +154,36 @@ describe("realPathOf", () => {
     });
 });
 
+describe("projectRootEntries", () => {
+    it("renames the directory to the project title but keeps the real path", () => {
+        const [entry] = projectRootEntries(projectView());
+        expect(entry.name).toBe("ACowork");
+        // 身份与路径都不动：目录名必须还是 project_id，否则已落地的
+        // doc_refs（`项目管理/<id>/...`）全部失效。
+        expect(entry.dir_id).toBe(projectDir.dir_id);
+        expect(realPathOf(entry, view())).toBe("项目管理/p-1a2b3c");
+    });
+
+    it("falls back to the project id when the title is unknown", () => {
+        const [entry] = projectRootEntries(projectView({ projects: [{ project_id: "p-1a2b3c", dir: projectDir, path: "项目管理/p-1a2b3c" }] }));
+        expect(entry.name).toBe("p-1a2b3c");
+    });
+
+    it("composes nothing for an admin (the container is already at root)", () => {
+        expect(projectRootEntries(projectView({ library: projectContainer }))).toEqual([]);
+        expect(projectRootEntries(null)).toEqual([]);
+    });
+
+    it("lands in the root list ahead of the user's own libraries", () => {
+        const dirs = composeRootDirs(
+            [ownLibrary],
+            view(),
+            projectRootEntries(projectView()),
+        );
+        expect(dirs.map((d) => d.name)).toEqual([MY_DOCS_LABEL, "ACowork", "研发"]);
+    });
+});
+
 describe("isPlatformNode", () => {
     it("flags the container and a personal home, nothing else", () => {
         expect(isPlatformNode(container)).toBe(true);
@@ -129,5 +191,10 @@ describe("isPlatformNode", () => {
         expect(isPlatformNode(ownLibrary)).toBe(false);
         expect(isPlatformNode({ kind: null })).toBe(false);
         expect(isPlatformNode(null)).toBe(false);
+    });
+
+    it("flags the project container and a project directory", () => {
+        expect(isPlatformNode(projectContainer)).toBe(true);
+        expect(isPlatformNode(projectDir)).toBe(true);
     });
 });

@@ -76,10 +76,27 @@ export interface DirMeta {
    * - `user_docs` = 平台所有的 `用户文档库` 容器（仅 admin 可见）。
    * - `user_home` = 某账号的个人目录（`我的文档` 的真实节点）。
    *
-   * 这两个平台节点由服务端 provisioning 维护，前端不得对其发起改名/移动/
+   * - `project_docs` = 平台所有的 `项目管理` 容器（仅 admin 可见）。
+   * - `project_dir` = 某个项目的目录（`项目管理/<project_id>`），ACL 是项目
+   *   组成员，目录名恒为 project_id。
+   *
+   * 这些平台节点由服务端 provisioning 维护，前端不得对其发起改名/移动/
    * 复制/删除（服务端 403）。身份识别只认这个字段，不认显示名。
    */
-  kind?: "standard" | "user_docs" | "user_home" | null;
+  kind?: "standard" | "user_docs" | "user_home" | "project_docs" | "project_dir" | null;
+  /**
+   * **合成条目的真实人读路径**（`项目管理/p-1a2b3c`）—— 只有根层合成的项目
+   * 目录会带它：显示名被换成了项目名，复制路径/绑文件必须用真实路径。
+   * 服务端 `DirMeta` 没有这个字段（路径由树的 `path` 给出），普通库恒为
+   * undefined，此时路径就是库名。
+   */
+  path?: string | null;
+  /**
+   * 显示标签（与 `name` 不同时才存在）—— 目前只有项目目录用：目录名恒为
+   * `project_id`（路径要可推导、已落地的 `doc_refs` 不能失效），而人要看的是
+   * 项目名。渲染时优先用它。
+   */
+  display_name?: string | null;
 }
 
 /**
@@ -104,6 +121,27 @@ export interface UserDocsView {
   library: DirMeta | null;
   home: DirMeta | null;
   home_path: string | null;
+}
+
+/**
+ * `GET /api/doc/project-docs` 的结果 —— 当前调用者的项目文档区。
+ *
+ * - `library` 只有 admin 拿得到（`项目管理` 容器本身是 admin-only）；
+ * - `projects` 是调用者**有权 view** 的项目目录，每条带真实 `path`，所以
+ *   非 admin 的根目录用它合成「项目名 + 真实路径」的条目。
+ *
+ * 目录由 PM 在项目创建 / 成员变更时推送创建，前端不负责建目录。
+ */
+export interface ProjectDocsView {
+  library: DirMeta | null;
+  projects: ProjectDocEntry[];
+}
+
+/** 一个项目目录。`path` 是真实人读路径（`项目管理/p-1a2b3c`）。 */
+export interface ProjectDocEntry {
+  project_id: string;
+  dir: DirMeta;
+  path: string;
 }
 
 /** `POST /api/doc/user-docs/homes` 的单条结果（admin 批量建目录）。 */

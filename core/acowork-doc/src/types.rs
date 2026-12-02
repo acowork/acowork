@@ -74,13 +74,17 @@ pub struct Ace {
 
 /// What role a directory plays in the tree.
 ///
-/// The tree is one node type, but two nodes carry a *platform* meaning that
+/// The tree is one node type, but some nodes carry a *platform* meaning that
 /// must survive a rename and must not be re-derived from a display name:
 ///
 /// - [`LibraryKind::UserDocs`] — the single root-level library that holds one
 ///   personal directory per registered account (`用户文档库`).
 /// - [`LibraryKind::UserHome`] — one account's personal directory inside it
 ///   (named by the user id, ADR-076).
+/// - [`LibraryKind::ProjectDocs`] / [`LibraryKind::ProjectDir`] — the same
+///   two-level shape for projects: one container (`项目管理`) plus one
+///   directory per project, named by the `project_id`. The roster comes from
+///   PM (which owns project identity), the ACL is written here.
 ///
 /// Everything else is [`LibraryKind::Standard`]: a library or folder the user
 /// created and may rename freely. `#[serde(default)]` on the field keeps every
@@ -92,6 +96,12 @@ pub enum LibraryKind {
     Standard,
     UserDocs,
     UserHome,
+    /// The root-level library holding one directory per project
+    /// (`项目管理`) — the container PM's project writes provision.
+    ProjectDocs,
+    /// One project's directory inside it, named by the `project_id` so the
+    /// path (`项目管理/p-1a2b3c`) stays derivable from the id alone.
+    ProjectDir,
 }
 
 impl LibraryKind {
@@ -145,6 +155,11 @@ pub struct LibraryIndex {
     /// JSON unless the service set it.
     #[serde(default, skip_serializing_if = "LibraryKind::is_standard")]
     pub kind: LibraryKind,
+    /// Display label when it differs from the directory name — see
+    /// [`DirMeta::display_name`]. `None` for every user-created node, so the
+    /// field stays out of the JSON they already have on disk.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub display_name: Option<String>,
 }
 
 impl LibraryIndex {
@@ -160,6 +175,7 @@ impl LibraryIndex {
             icon: None,
             description: None,
             kind: LibraryKind::Standard,
+            display_name: None,
         }
     }
 }
@@ -317,6 +333,15 @@ pub struct DirMeta {
     /// without a per-child index read.
     #[serde(default, skip_serializing_if = "LibraryKind::is_standard")]
     pub kind: LibraryKind,
+    /// Display label when it differs from the tree segment (`name`).
+    ///
+    /// A project directory is named by its `project_id` — that is what
+    /// `path_of` renders and what `doc_refs` carry, so a retitled project
+    /// must not move it — while a human wants to read the project's *title*.
+    /// The client renders this field when present and keeps publishing `name`
+    /// as the path. Display cache, same scope as `icon` / `description`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub display_name: Option<String>,
 }
 
 impl DirMeta {
@@ -337,6 +362,7 @@ impl DirMeta {
             icon: None,
             description: None,
             kind: LibraryKind::Standard,
+            display_name: None,
         }
     }
 }
@@ -532,15 +558,19 @@ mod tests {
             icon: Some("icon-07".into()),
             description: Some("工程文档".into()),
             kind: LibraryKind::Standard,
+            display_name: Some("ACowork".into()),
         };
         let json = serde_json::to_string(&idx).unwrap();
         let back: LibraryIndex = serde_json::from_str(&json).unwrap();
         assert_eq!(idx, back);
         assert!(json.contains("\"icon\":\"icon-07\""), "{json}");
+        assert!(json.contains("\"display_name\":\"ACowork\""), "{json}");
 
-        // Pre-library indexes (no icon/description keys) still deserialize.
+        // Pre-library indexes (no icon/description/display_name keys) still
+        // deserialize.
         idx.icon = None;
         idx.description = None;
+        idx.display_name = None;
         let json = serde_json::to_string(&idx).unwrap();
         assert!(!json.contains("icon"), "None icon must be omitted: {json}");
         let back: LibraryIndex = serde_json::from_str(&json).unwrap();
@@ -577,6 +607,7 @@ mod tests {
             icon: None,
             description: None,
             kind: LibraryKind::Standard,
+            display_name: None,
         };
         let json = serde_json::to_string(&idx).unwrap();
         let back: LibraryIndex = serde_json::from_str(&json).unwrap();

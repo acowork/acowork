@@ -231,9 +231,10 @@ async fn main() {
         "PM service listening (ADR-064 standalone)"
     );
 
-    // Design 27 Phase 2 follow-up: old projects (created before per-project
-    // group chats existed) get their group chat backfilled, idempotently.
-    service.spawn_group_chat_backfill();
+    // Design 27 Phase 2 / 32 §5.5 follow-ups: old projects (created before
+    // per-project group chats and document directories existed) get both
+    // backfilled, idempotently.
+    service.spawn_project_backfill();
 
     // Graceful shutdown: created before the scanner so it can hand the
     // same flag to the dispatch loop; signals set the flag, main waits,

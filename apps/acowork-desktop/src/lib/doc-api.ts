@@ -22,6 +22,7 @@ import type {
   DocTreeNode,
   MoveDocInput,
   PermissionsView,
+  ProjectDocsView,
   RenameDirInput,
   ReviewInput,
   SearchHit,
@@ -135,6 +136,16 @@ export function listLibraries(): Promise<DirMeta[]> {
  */
 export function getUserDocs(): Promise<UserDocsView> {
   return request<UserDocsView>("/user-docs");
+}
+
+/**
+ * `GET /api/doc/project-docs` — 当前调用者的项目文档区（`项目管理` / 项目目录）。
+ *
+ * 与 `getUserDocs` 同构：服务端按身份 + ACL 回答。admin 拿到容器本体，普通
+ * 成员拿到自己可见的项目目录（带真实路径）。目录由 PM 推送创建，这里只读。
+ */
+export function getProjectDocs(): Promise<ProjectDocsView> {
+  return request<ProjectDocsView>("/project-docs");
 }
 
 /**

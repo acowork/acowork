@@ -235,9 +235,11 @@ pub async fn update_library(
                 icon: body.icon,
                 description: body.description,
                 owner: body.owner,
-                // Platform role is not user-settable: a library created
-                // through this endpoint is always `Standard`.
+                // Platform role and display label are not user-settable: a
+                // library edited through this endpoint stays `Standard` and
+                // keeps whatever label (if any) provisioning gave it.
                 kind: None,
+                display_name: None,
             },
         )
         .await

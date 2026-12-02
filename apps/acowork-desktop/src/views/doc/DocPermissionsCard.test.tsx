@@ -36,6 +36,7 @@ const mocks = vi.hoisted(() => ({
 }));
 
 vi.mock("../../lib/doc-api", () => ({
+  getProjectDocs: () => Promise.resolve({ library: null, projects: [] }),
   getPermissions: (...args: unknown[]) => mocks.getPermissions(...args),
   setPermissions: (...args: unknown[]) => mocks.setPermissions(...args),
 }));

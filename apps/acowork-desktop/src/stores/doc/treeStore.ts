@@ -23,7 +23,7 @@ import type {
   UpdateLibraryInput,
   UserDocsView,
 } from "../../lib/doc-types";
-import { mergeUserDocsIntoRoot } from "../../lib/userDocs";
+import { mergeUserDocsIntoRoot, projectRootEntries } from "../../lib/userDocs";
 import { useDocEditorStore } from "./editorStore";
 
 /** 树中选中的节点（权限卡片的作用对象，设计 §9） */
@@ -53,6 +53,14 @@ interface DocTreeState {
   userDocs: UserDocsView | null;
   /** user-docs 拉取进行中/已完成标记，防重复请求 */
   userDocsLoaded: boolean;
+  /**
+   * 根层合成的项目目录（非 admin 才有）：显示名 = 项目名，`path` = 真实
+   * 路径 `项目管理/<project_id>`。空数组 = 无需合成（admin 看容器本体，或
+   * 该调用者没有任何项目）。
+   */
+  projectRootDirs: DirMeta[];
+  /** project-docs 拉取标记，防重复请求 */
+  projectDocsLoaded: boolean;
   /** `refreshVisible` 进行中（防 30s 轮询与手动点击打架） */
   refreshingVisible: boolean;
   /** 树中最后点击的节点（目录或文档）；权限卡片作用对象 */
@@ -83,6 +91,14 @@ interface DocTreeState {
    * 是两件事；身份变了（登录/退出）只要重跑这一个动作，树不需要整棵重建。
    */
   loadUserDocs: (opts?: { force?: boolean }) => Promise<void>;
+  /**
+   * 拉取 `/project-docs` 并把项目目录合成进根节点（与 `loadUserDocs` 同构，
+   * 同一注入点）。
+   *
+   * 显示名来自服务端的 `display_name`（PM 在项目创建 / 重命名时推送的标题），
+   * 一次请求就够 —— doc 视图不依赖 PM 服务的可用性。
+   */
+  loadProjectDocs: (opts?: { force?: boolean }) => Promise<void>;
   toggleDir: (dirId: string) => Promise<void>;
   expandDir: (dirId: string) => Promise<void>;
   collapseDir: (dirId: string) => void;
@@ -157,6 +173,8 @@ export const useDocTreeStore = create<DocTreeState>((set, get) => ({
   rootReady: false,
   userDocs: null,
   userDocsLoaded: false,
+  projectRootDirs: [],
+  projectDocsLoaded: false,
   refreshingVisible: false,
   selectedNode: null,
   focusedLibraryId: null,
@@ -178,7 +196,12 @@ export const useDocTreeStore = create<DocTreeState>((set, get) => ({
           ...s.nodes,
           // 根节点叠加 `我的文档`（渲染层别名，dir_id 不变）；非根节点原样
           // 返回同一个对象，memo 消费方不会因无关字段变化重渲染。
-          [dirId]: mergeUserDocsIntoRoot(fetched, s.userDocs, DOC_ROOT_DIR_ID),
+          [dirId]: mergeUserDocsIntoRoot(
+            fetched,
+            s.userDocs,
+            DOC_ROOT_DIR_ID,
+            s.projectRootDirs,
+          ),
         },
         loadingDirs: { ...s.loadingDirs, [dirId]: false },
         rootReady: s.rootReady || dirId === DOC_ROOT_DIR_ID,
@@ -207,6 +230,7 @@ export const useDocTreeStore = create<DocTreeState>((set, get) => ({
                   cachedRoot,
                   view,
                   DOC_ROOT_DIR_ID,
+                  s.projectRootDirs,
                 ),
               }
             : s.nodes,
@@ -216,6 +240,36 @@ export const useDocTreeStore = create<DocTreeState>((set, get) => ({
       // 无账号 / 服务未就绪都不是错误：保持无 `我的文档` 的旧形态即可。
       log.warn("[doc:tree] loadUserDocs failed:", e);
       set({ userDocsLoaded: true });
+    }
+  },
+
+  loadProjectDocs: async ({ force = false } = {}) => {
+    if (get().projectDocsLoaded && !force) return;
+    try {
+      const view = await docApi.getProjectDocs();
+      const projectRootDirs = projectRootEntries(view);
+      set((s) => {
+        const cachedRoot = s.nodes[DOC_ROOT_DIR_ID];
+        return {
+          projectRootDirs,
+          projectDocsLoaded: true,
+          nodes: cachedRoot
+            ? {
+                ...s.nodes,
+                [DOC_ROOT_DIR_ID]: mergeUserDocsIntoRoot(
+                  cachedRoot,
+                  s.userDocs,
+                  DOC_ROOT_DIR_ID,
+                  projectRootDirs,
+                ),
+              }
+            : s.nodes,
+        };
+      });
+    } catch (e) {
+      // doc 服务未就绪 / 无账号都不是错误：根目录维持没有项目区的形态。
+      log.warn("[doc:tree] loadProjectDocs failed:", e);
+      set({ projectDocsLoaded: true });
     }
   },
 
@@ -490,6 +544,8 @@ export const useDocTreeStore = create<DocTreeState>((set, get) => ({
       rootReady: false,
       userDocs: null,
       userDocsLoaded: false,
+      projectRootDirs: [],
+      projectDocsLoaded: false,
       refreshingVisible: false,
       selectedNode: null,
       focusedLibraryId: null,

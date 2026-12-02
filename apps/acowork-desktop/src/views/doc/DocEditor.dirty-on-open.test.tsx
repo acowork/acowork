@@ -17,6 +17,7 @@ const mocks = vi.hoisted(() => ({
 }));
 
 vi.mock("../../lib/doc-api", () => ({
+  getProjectDocs: () => Promise.resolve({ library: null, projects: [] }),
   getDoc: vi.fn(async (docId: string) => {
     const d = mocks.docs.get(docId);
     if (!d) throw new Error(`not found: ${docId}`);

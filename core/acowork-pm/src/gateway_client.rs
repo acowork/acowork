@@ -31,6 +31,20 @@ fn dispatch_timeout() -> Duration {
     INTENT_DEFAULT + INTENT_ACCEPT + Duration::from_secs(5)
 }
 
+/// One project in a [`GatewayClient::sync_project_docs`] batch.
+///
+/// `project_id` names the directory (`项目管理/<id>`, so it must never
+/// change), `title` is the human label the doc side stores as the directory's
+/// `display_name`. Keeping them apart is what lets a retitled project keep
+/// its already-published `doc_refs` paths.
+#[derive(Debug, Clone)]
+pub struct ProjectDocPush {
+    pub project_id: String,
+    pub title: String,
+    /// Principals that get `edit`: owner ∪ members.
+    pub members: Vec<String>,
+}
+
 /// Talks to the Gateway's project-group endpoint.
 #[derive(Clone)]
 pub struct GatewayClient {
@@ -190,6 +204,67 @@ impl GatewayClient {
             return;
         }
         tracing::info!(project_id, "project group participants synced");
+    }
+
+    /// Converge the doc domain's project directories (design 32 §5.5):
+    /// `POST /api/doc/project-docs/projects` through the Gateway's doc
+    /// reverse proxy. One request per batch — the startup backfill pushes
+    /// every project at once instead of N round trips.
+    ///
+    /// Each [`ProjectDocPush`] carries one project's id, title and roster; the
+    /// doc side derives the
+    /// directory name and the member ACL from it and provisions whatever is
+    /// missing (a no-op for an already-converged project). The path comes from
+    /// the shared constant both crates read
+    /// ([`acowork_core::doc_layout::DOC_PROJECT_DOCS_GATEWAY_PATH`]) — a
+    /// hand-typed path here is how PM once shipped `/api/doc/api/refs/...`
+    /// and broke every `doc_refs` submission.
+    ///
+    /// Returns whether the doc domain accepted the whole batch. Every caller
+    /// but the backfill ignores it: PM owns the roster, so the next push (or
+    /// the next start) converges a lost one.
+    pub async fn sync_project_docs(&self, projects: &[ProjectDocPush]) -> bool {
+        if projects.is_empty() {
+            return true;
+        }
+        let body = serde_json::json!({
+            "projects": projects
+                .iter()
+                .map(|p| serde_json::json!({
+                    "project_id": p.project_id,
+                    "title": p.title,
+                    "members": p.members,
+                }))
+                .collect::<Vec<_>>(),
+        });
+        let mut req = self.client.post(format!(
+            "{}{}",
+            self.gateway_url,
+            acowork_core::doc_layout::DOC_PROJECT_DOCS_GATEWAY_PATH
+        ));
+        if let Some(token) = &self.auth_token {
+            req = req.bearer_auth(token);
+        }
+        let resp = match req.json(&body).send().await {
+            Ok(r) => r,
+            Err(e) => {
+                tracing::warn!(error = %e, count = projects.len(), "project docs sync unreachable");
+                return false;
+            }
+        };
+        let status = resp.status();
+        if !status.is_success() {
+            let body = resp.text().await.unwrap_or_default();
+            tracing::warn!(
+                %status,
+                body = %body,
+                count = projects.len(),
+                "project docs sync rejected by the doc service"
+            );
+            return false;
+        }
+        tracing::info!(count = projects.len(), "project docs synced");
+        true
     }
 
     /// Tell the chat domain that the project was archived, so its group chat

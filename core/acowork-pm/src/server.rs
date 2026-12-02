@@ -204,23 +204,25 @@ impl PmService {
         self.serve(bind).await
     }
 
-    /// Design 27 Phase 2 follow-up: backfill the unique group chat for
-    /// projects created before per-project group chats existed.
+    /// Startup backfill of a project's two derived artefacts: its unique
+    /// group chat (design 27 Phase 2) and its document directory
+    /// (`项目管理/<project_id>`, design 32 §5.5).
     ///
-    /// `ensure_group` is idempotent on `project_id`, so this is safe to run
-    /// on every start. Retries with backoff because at PM start the
-    /// Gateway/user service may still be warming up (the endpoint answers 503
-    /// and `ensure_group` logs + returns `None`) — on a cold start the user
-    /// service can take well over 30s to become ready, so the window is
-    /// generous. Best-effort like the create-time provisioning: a project
-    /// without its chat still works.
-    pub fn spawn_group_chat_backfill(self: &Arc<Self>) {
+    /// Both pushes are idempotent on `project_id`, so this is safe to run on
+    /// every start — and it is what gives projects created before either
+    /// feature their chat and its doc directory without a migration. Retries
+    /// with backoff because at PM start the Gateway / user service / doc
+    /// service may still be warming up (the endpoints answer 503) — on a cold
+    /// start the user service can take well over 30s to become ready, so the
+    /// window is generous. Best-effort like the create-time provisioning: a
+    /// project without its chat or its document directory still works.
+    pub fn spawn_project_backfill(self: &Arc<Self>) {
         let Some((gw_url, token)) = self.gateway.clone() else {
             return; // standalone/test mode — no Gateway to provision through
         };
         let store = self.store.clone();
         tokio::spawn(async move {
-            let client = crate::gateway_client::GatewayClient::new(gw_url, token);
+            let client = crate::gateway_client::GatewayClient::new(gw_url.clone(), token.clone());
             // Retries at ~0/10/20/40/70/110s — cumulative ~2min warm-up window.
             let backoffs = [0u64, 10, 20, 30, 40];
             for (attempt, &delay) in backoffs.iter().enumerate() {
@@ -235,8 +237,8 @@ impl PmService {
                     }
                 };
                 let mut failed = 0usize;
-                for p in projects {
-                    let participants = crate::api::projects::group_participants(&p);
+                for p in &projects {
+                    let participants = crate::api::projects::group_participants(p);
                     // The owner travels too: `ensure_group` converges it onto
                     // an existing row, so a project group created before the
                     // chat domain carried an owner (or one whose ownership
@@ -251,16 +253,27 @@ impl PmService {
                         failed += 1;
                     }
                 }
+                // One batched push for every project's document directory —
+                // same roster, same convergence rule, so the doc ACL can never
+                // disagree with the group chat's participant set.
+                let specs: Vec<crate::project_docs::ProjectDocsSpec> = projects
+                    .iter()
+                    .map(crate::project_docs::ProjectDocsSpec::for_project)
+                    .collect();
+                if !crate::project_docs::push(&Some((gw_url.clone(), token.clone())), &specs).await
+                {
+                    failed += 1;
+                }
                 if failed == 0 {
                     tracing::info!(
-                        "group chat backfill complete (all projects have their group chat)"
+                        "project backfill complete (all projects have their group chat + doc directory)"
                     );
                     return;
                 }
                 tracing::warn!(
                     failed,
                     attempt,
-                    "group chat backfill: some projects could not be provisioned"
+                    "project backfill: some projects could not be provisioned"
                 );
             }
         });

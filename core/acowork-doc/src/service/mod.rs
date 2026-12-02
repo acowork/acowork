@@ -26,6 +26,8 @@
 //! - `user_docs.rs` — `UserDocsService`: the platform-owned `用户文档库` and
 //!   one personal home per account (ACL + convergent provisioning on top of
 //!   the directory and ACL services).
+//! - `project_docs.rs` — `ProjectDocsService`: the same two-level policy for
+//!   projects (`项目管理/<project_id>`), driven by PM's roster push.
 //! - `path_renderer.rs` — `DocPathRenderer`: the single translation from the
 //!   store's `{dir_id}/{file_name}` layout to the human path (`研发/纪要.md`)
 //!   that REST / MCP / refs all publish.
@@ -43,6 +45,7 @@ pub mod document;
 pub mod document_impl;
 pub mod path_renderer;
 pub mod policy;
+pub mod project_docs;
 pub mod request;
 pub mod request_impl;
 pub mod search;
@@ -58,6 +61,7 @@ pub use document::{CreateDocumentInput, DocumentService, UpdateDocumentInput};
 pub use document_impl::LibraryDocumentService;
 pub use path_renderer::DocPathRenderer;
 pub use policy::{OwnerGate, WriteGate, gate_owner, gate_write};
+pub use project_docs::{ProjectDocsService, ProjectDocsView, ProjectEntry, ProjectSpec};
 pub use request::{ApproveOutcome, RequestService, SubmitRequestInput};
 pub use request_impl::LibraryRequestService;
 pub use search::SearchService;

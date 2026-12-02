@@ -125,6 +125,7 @@ export function DocTreeSidebar({ width }: { width?: number }) {
   // 的根节点缓存里（见 lib/userDocs.ts），组件不感知别名。
   const loadDir = useDocTreeStore((s) => s.loadDir);
   const loadUserDocs = useDocTreeStore((s) => s.loadUserDocs);
+  const loadProjectDocs = useDocTreeStore((s) => s.loadProjectDocs);
   useEffect(() => {
     if (!rootReady && healthy !== false) {
       void loadDir(DOC_ROOT_DIR_ID);
@@ -133,6 +134,10 @@ export function DocTreeSidebar({ width }: { width?: number }) {
   useEffect(() => {
     if (healthy !== false) void loadUserDocs();
   }, [healthy, loadUserDocs]);
+  // 项目文档区：与 user-docs 并行解析，同样合成进根节点缓存。
+  useEffect(() => {
+    if (healthy !== false) void loadProjectDocs();
+  }, [healthy, loadProjectDocs]);
 
   // store 层操作错误 → toast（错误已在 store 记录并 clear）
   useEffect(() => {
@@ -675,10 +680,12 @@ function LibraryRow({
                 key: "copy-path",
                 icon: <Link2 className="h-3.5 w-3.5" />,
                 label: t("doc.copyPath"),
-                // 库恒在根层：库内地址就是它的名字。`我的文档` 是渲染别名，
-                // 复制路径给的是它的真实路径（`用户文档库/u-alice`）。
+                // 库恒在根层：库内地址就是它的名字。两个渲染别名例外 ——
+                // `我的文档`（`用户文档库/u-alice`）与项目目录
+                // （`项目管理/<project_id>`，显示名是项目名），它们带真实
+                // 路径，复制路径必须给真实那条。
                 onSelect: () =>
-                  copyPath(realPathOf({ dir_id: library.dir_id, path: library.name }, userDocs) ?? library.name),
+                  copyPath(realPathOf(library, userDocs) ?? library.name),
               },
               ...(platform
                 ? []

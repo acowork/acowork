@@ -28,6 +28,7 @@ import { showToast } from "../../components/common/ToastProvider";
 import { getFileIcon } from "../../components/workspace/FileTree/fileIcons";
 import { useTranslation } from "../../i18n/useTranslation";
 import { DOC_ROOT_DIR_ID, docFileName, docPathOf } from "../../lib/doc-types";
+import { realPathOf } from "../../lib/userDocs";
 import type { DirMeta, DocMeta, LibraryMeta } from "../../lib/doc-types";
 import { docTopBarRow, listRowHover } from "../../lib/ui-styles";
 import { cn } from "../../lib/utils";
@@ -93,6 +94,7 @@ export function LibraryOverview({ libraryId }: { libraryId: string }) {
   const [uploading, setUploading] = useState(false);
   const uploadInputRef = useRef<HTMLInputElement>(null);
   const copyPath = useCopyPath();
+  const userDocs = useDocTreeStore((s) => s.userDocs);
 
   const library = useMemo<LibraryMeta | null>(
     () => root?.dirs.find((d) => d.dir_id === libraryId) ?? null,
@@ -425,7 +427,12 @@ export function LibraryOverview({ libraryId }: { libraryId: string }) {
                                     key: "copy-path",
                                     icon: <Link2 className="h-3.5 w-3.5" />,
                                     label: t("doc.copyPath"),
-                                    onSelect: () => copyPath(docPathOf(viewPath, dir.name)),
+                                    // `realPathOf` 优先：根层的项目目录显示的是项目名，
+                                    // 真实路径是 `项目管理/<project_id>`（服务端给的 path）。
+                                    onSelect: () =>
+                                      copyPath(
+                                        realPathOf(dir, userDocs) ?? docPathOf(viewPath, dir.name),
+                                      ),
                                   },
                                   {
                                     key: "copy-to",

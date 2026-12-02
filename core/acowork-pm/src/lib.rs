@@ -44,6 +44,7 @@ pub mod gateway_client;
 pub(crate) mod group_chat;
 pub mod health;
 pub mod mcp;
+pub(crate) mod project_docs;
 pub mod server;
 pub mod store;
 pub mod types;

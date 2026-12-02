@@ -61,6 +61,22 @@ pub const DOC_REFS_VALIDATE_ROUTE: &str = "/refs/validate";
 /// route with the Gateway's own `/api/doc` prefix in front of it.
 pub const DOC_REFS_VALIDATE_GATEWAY_PATH: &str = "/api/doc/refs/validate";
 
+/// The doc service's route for **converging one project's document
+/// directory** (`POST /project-docs/projects`) — the endpoint PM pushes after
+/// a project is created, retitled (roster unchanged) or changes membership,
+/// and the one its startup backfill replays for projects that predate this
+/// feature.
+///
+/// Same shape rule as [`DOC_REFS_VALIDATE_ROUTE`]: **no `/api` prefix** (the
+/// doc router mounts bare, the Gateway strips only its own prefix), and the
+/// string lives here rather than in either service so the two cannot drift.
+/// The public form is [`DOC_PROJECT_DOCS_GATEWAY_PATH`].
+pub const DOC_PROJECT_DOCS_ROUTE: &str = "/project-docs/projects";
+
+/// The same endpoint as seen through the Gateway's doc reverse proxy:
+/// `POST /api/doc/project-docs/projects` — what PM actually calls.
+pub const DOC_PROJECT_DOCS_GATEWAY_PATH: &str = "/api/doc/project-docs/projects";
+
 /// `POST /refs/resolve` — 地址解析（不是校验）：一条 ref → 它指向的条目描述
 /// （`doc_id` / 人读 path / `name` / `ext`），或者 `denied` / `not_found` / `invalid`。
 ///
@@ -229,6 +245,11 @@ mod tests {
             DOC_REFS_VALIDATE_GATEWAY_PATH,
             format!("/api/doc{DOC_REFS_VALIDATE_ROUTE}"),
             "the Gateway strips exactly `/api/doc`; the rest reaches the doc service verbatim"
+        );
+        assert_eq!(
+            DOC_PROJECT_DOCS_GATEWAY_PATH,
+            format!("/api/doc{DOC_PROJECT_DOCS_ROUTE}"),
+            "same inversion rule for the project-docs route PM pushes"
         );
     }
 }

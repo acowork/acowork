@@ -85,6 +85,10 @@ pub async fn create(
                 .await;
         });
     }
+    // The project's document directory (`项目管理/<id>`) is as automatic as
+    // its group chat: created here so a member finds `doc_path` usable on the
+    // first task, best-effort for the same reason.
+    crate::project_docs::sync_for(&state.gateway, &project);
     Ok(Json(project))
 }
 
@@ -236,6 +240,10 @@ pub async fn update(
     // the next member churn. Same converge-on-push path as the roster/owner.
     if project.title != before.title {
         sync_group_chat(&state.gateway, &project);
+        // A retitle only moves the doc directory's **display label**
+        // (`项目管理/<id>` keeps the id) — pushed for the same reason as the
+        // chat name: the sidebar must not keep showing the old title.
+        crate::project_docs::sync_for(&state.gateway, &project);
     }
     Ok(Json(project))
 }
@@ -331,6 +339,9 @@ pub async fn add_member(
     // project's current members — the old `ensure_group` call was idempotent
     // on `project_id` but never actually added the newcomer.
     sync_group_chat(&state.gateway, &project);
+    // The newcomer also gets `edit` on the project's document directory — the
+    // two sets are the same roster, so they converge on the same push.
+    crate::project_docs::sync_for(&state.gateway, &project);
     Ok(Json(project))
 }
 
@@ -363,6 +374,9 @@ pub async fn remove_member(
     // too — participant removal is what revokes their read access to the
     // group's execution sessions (the chat history itself is kept).
     sync_group_chat(&state.gateway, &project);
+    // And loses the document ACL: the doc side replaces the roster instead of
+    // merging, so a removed member must not keep write access to deliverables.
+    crate::project_docs::sync_for(&state.gateway, &project);
     Ok(Json(project))
 }
 
@@ -405,6 +419,9 @@ pub async fn transfer_owner(
     // The new owner rides the same call, so the group's `chat.md` governance
     // moves with the project instead of staying on the demoted former owner.
     sync_group_chat(&state.gateway, &project);
+    // The doc ACL reads the same owner ∪ members set, so it follows on the
+    // same push (a demoted owner stays a member, the new owner gains edit).
+    crate::project_docs::sync_for(&state.gateway, &project);
     Ok(Json(project))
 }
 

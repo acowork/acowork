@@ -161,6 +161,9 @@ impl DirectoryService for LibraryDirectoryService {
             // (`UpdateDirectoryMeta::kind`), so an API caller can never mint
             // a node that claims to be another account's home.
             kind: crate::types::LibraryKind::Standard,
+            // Same rule as `kind`: a display label is a provisioning stamp,
+            // never something `POST /dirs` may choose.
+            display_name: None,
         };
         self.store.save(&fresh).await?;
         // Patch parent.
@@ -363,7 +366,32 @@ impl DirectoryService for LibraryDirectoryService {
             validate_library_description(description)?;
         }
         let mut self_idx = self.store.load(dir_id).await?;
-        self.refuse_platform_node(self_idx.kind, "update_meta")?;
+        // A platform node refuses every *structural* edit (rename / move /
+        // delete would break "one directory per account / project" and the
+        // paths already bound to it). A display label is not structural: it is
+        // a provisioning stamp with no reachable HTTP body, and relabelling a
+        // project directory when its project is retitled is exactly what the
+        // service must be able to do without re-creating the node.
+        //
+        // Destructured without `..` on purpose: a new patch field must be
+        // classified here, or this stops compiling — it can never default to
+        // "allowed on a platform node".
+        let UpdateDirectoryMeta {
+            name,
+            icon,
+            description,
+            owner,
+            kind,
+            display_name: _,
+        } = &patch;
+        let structural = name.is_some()
+            || icon.is_some()
+            || description.is_some()
+            || owner.is_some()
+            || kind.is_some();
+        if structural {
+            self.refuse_platform_node(self_idx.kind, "update_meta")?;
+        }
         let parent_id = self_idx
             .parent
             .clone()
@@ -419,6 +447,13 @@ impl DirectoryService for LibraryDirectoryService {
         {
             entry.description = description.clone();
             self_idx.description = description;
+            changed = true;
+        }
+        if let Some(display_name) = patch.display_name
+            && entry.display_name != display_name
+        {
+            entry.display_name = display_name.clone();
+            self_idx.display_name = display_name;
             changed = true;
         }
         if let Some(owner) = patch.owner

@@ -1,5 +1,5 @@
 /**
- * 用户文档区（`我的文档` / `用户文档库`）的显示策略 —— 纯函数，一处实现。
+ * 平台文档区的显示策略 —— 纯函数，一处实现（`我的文档` / 项目目录）。
  *
  * 服务端给出的事实是三个可能为空的节点（`GET /api/doc/user-docs`）：容器
  * 库、个人目录、个人目录的真实路径。**怎么在根目录显示**是前端策略，而策略
@@ -14,8 +14,18 @@
  * 关键约定：`我的文档` 是**渲染层别名**——它的 `dir_id` 就是个人目录的真实
  * id，「复制路径」/绑定文件用的是 `home_path`（`用户文档库/u-alice`），不是
  * UI 文案。所以这里只改显示，不改身份。
+ *
+ * 项目文档库（`GET /api/doc/project-docs`）用的是同一套规则，同一份策略：
+ *
+ * | 身份 | 根目录看到 | 说明 |
+ * |------|-----------|------|
+ * | admin | `项目管理`（真实库） | 容器可见，`<project_id>` 目录在库内 |
+ * | user  | 自己的项目（显示项目名） | 容器 admin-only，项目目录摆到根上 |
+ *
+ * 项目目录的 `path` 恒为真实路径 `项目管理/<project_id>`（目录名就是 id，
+ * 重命名项目不会打破已落地的 `doc_refs`），只有**显示名**换成了项目名。
  */
-import type { DirMeta, DocTreeNode, UserDocsView } from "./doc-types";
+import type { DirMeta, DocTreeNode, ProjectDocsView, UserDocsView } from "./doc-types";
 
 /** 个人目录在根目录的显示名。UI 文案的唯一来源。 */
 export const MY_DOCS_LABEL = "我的文档";
@@ -37,20 +47,45 @@ export function myDocsRootEntry(
 }
 
 /**
- * 根目录的最终条目 = 服务端返回的可见文档库 + 置顶的个人目录。
+ * 项目目录在根层的合成条目。
  *
- * 已经是根子项的目录不再重复插入（admin 的容器库里个人目录在更下一层，
- * 不会命中；但服务端将来若把个人目录直接挂在根上，这里也不会出现两份）。
+ * 只有**看不到** `项目管理` 容器的调用者（非 admin）才需要合成：容器的 ACL
+ * 是 admin-only，普通成员的根层里本没有这一层，于是把他有权访问的项目目录
+ * 直接摆到根上（显示名 = 项目名，`path` = 真实路径 `项目管理/<pid>`），与
+ * `我的文档` 顶替个人目录是同一个套路。
+ *
+ * admin 返回空数组：他能看到容器本体，项目目录老老实实待在库里。
+ *
+ * 显示名取服务端给的 `display_name`（PM 推标题时写的），没有就退回目录名
+ * （即 `project_id`）—— 宁可显示 id，也不显示一个猜出来的名字。
+ */
+export function projectRootEntries(
+    view: ProjectDocsView | null | undefined,
+): DirMeta[] {
+    if (!view || view.library) return [];
+    return view.projects.map(({ dir, path }) => ({
+        ...dir,
+        name: dir.display_name ?? dir.name,
+        path,
+    }));
+}
+
+/**
+ * 根目录的最终条目 = 服务端返回的可见文档库 + 置顶的个人目录 + 项目目录。
+ *
+ * 服务端已经给出的条目（admin 的 `用户文档库` / `项目管理`）一个都不能重复：
+ * 合成只补「服务端因为 ACL 没给、但用户有权进」的那几条。
  */
 export function composeRootDirs(
     serverDirs: readonly DirMeta[],
     view: UserDocsView | null | undefined,
+    projectDirs: readonly DirMeta[] = [],
     label: string = MY_DOCS_LABEL,
 ): DirMeta[] {
-    const mine = myDocsRootEntry(view, label);
-    if (!mine) return [...serverDirs];
-    if (serverDirs.some((d) => d.dir_id === mine.dir_id)) return [...serverDirs];
-    return [mine, ...serverDirs];
+    const extra = [myDocsRootEntry(view, label), ...projectDirs].filter(
+        (d): d is DirMeta => !!d && !serverDirs.some((s) => s.dir_id === d.dir_id),
+    );
+    return extra.length ? [...extra, ...serverDirs] : [...serverDirs];
 }
 
 /**
@@ -63,10 +98,11 @@ export function mergeUserDocsIntoRoot(
     node: DocTreeNode,
     view: UserDocsView | null | undefined,
     rootDirId: string,
+    projectDirs: readonly DirMeta[] = [],
     label: string = MY_DOCS_LABEL,
 ): DocTreeNode {
     if (node.dir_id !== rootDirId) return node;
-    const dirs = composeRootDirs(node.dirs, view, label);
+    const dirs = composeRootDirs(node.dirs, view, projectDirs, label);
     if (dirs.length === node.dirs.length && dirs.every((d, i) => d === node.dirs[i])) {
         // 身份不变 → 不产生新对象：树节点被 memo 消费，无关的 identity
         // 变化会让整棵根列表重渲染（ADR: identity-preserving store updates）。
@@ -80,12 +116,13 @@ export function mergeUserDocsIntoRoot(
  * （`home_path`），其余节点由树的 `path` 字段给出。
  */
 export function realPathOf(
-    entry: { dir_id: string; path?: string },
+    entry: { dir_id: string; path?: string | null },
     view: UserDocsView | null | undefined,
 ): string | null {
     if (view?.home && view.home.dir_id === entry.dir_id && view.home_path) {
         return view.home_path;
     }
+    // 根层的普通库没有 `path`（服务端不为根子项给路径），调用方回退到库名。
     return entry.path ?? null;
 }
 
@@ -96,5 +133,10 @@ export function realPathOf(
  */
 export function isPlatformNode(meta: Pick<DirMeta, "kind"> | null | undefined): boolean {
     const kind = meta?.kind ?? "standard";
-    return kind === "user_docs" || kind === "user_home";
+    return (
+        kind === "user_docs" ||
+        kind === "user_home" ||
+        kind === "project_docs" ||
+        kind === "project_dir"
+    );
 }

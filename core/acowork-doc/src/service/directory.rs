@@ -44,6 +44,11 @@ pub struct UpdateDirectoryMeta {
     /// service stamps it, and it never clears an existing marker (a
     /// downgrade to `Standard` would orphan a personal home).
     pub kind: Option<crate::types::LibraryKind>,
+    /// Display label override ([`crate::types::DirMeta::display_name`]).
+    /// Three-state like the rest: absent = untouched, `Some(None)` = clear,
+    /// `Some(Some(label))` = set. Only the provisioning services write it —
+    /// no HTTP body reaches it, so a user cannot relabel a platform node.
+    pub display_name: Option<Option<String>>,
 }
 
 #[async_trait]

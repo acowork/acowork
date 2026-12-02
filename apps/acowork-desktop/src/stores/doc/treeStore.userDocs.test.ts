@@ -17,6 +17,7 @@ const mocks = vi.hoisted(() => ({
 }));
 
 vi.mock("../../lib/doc-api", () => ({
+  getProjectDocs: () => Promise.resolve({ library: null, projects: [] }),
   getTree: (dirId?: string) => mocks.getTree(dirId),
   getUserDocs: () => mocks.getUserDocs(),
 }));

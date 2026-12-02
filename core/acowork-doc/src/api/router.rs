@@ -39,6 +39,8 @@
 //! - `PUT    /permissions/{kind}/{id}` replace node ACL (creator/admin)
 //! - `GET    /user-docs`      resolve (and provision) 我的文档 / 用户文档库
 //! - `POST   /user-docs/homes` ensure one home per account (admin)
+//! - `GET    /project-docs`   resolve (and provision) 项目管理 / one dir per project
+//! - `POST   /project-docs/projects` converge project dirs (PM push)
 //! - `GET    /libraries`      list top-level libraries
 //! - `POST   /libraries`      create a library (root-level node)
 //! - `PATCH  /libraries/{id}` edit a library (name/icon/description/owner)
@@ -54,6 +56,7 @@ use crate::api::docs as c;
 use crate::api::libraries as lb;
 use crate::api::library_icon as li;
 use crate::api::permissions as p;
+use crate::api::project_docs as pd;
 use crate::api::refs as rf;
 use crate::api::requests as r;
 use crate::api::search as s;
@@ -113,6 +116,14 @@ pub fn doc_router(state: DocState) -> Router {
         // ── user docs (我的文档 / 用户文档库) ───────────────────────
         .route("/user-docs", get(ud::get_user_docs))
         .route("/user-docs/homes", post(ud::ensure_homes))
+        // ── project docs (项目管理/<project_id>) ───────────────────
+        // The push route comes from the shared constant: PM builds its
+        // Gateway URL from the same one (see `acowork_core::doc_layout`).
+        .route("/project-docs", get(pd::get_project_docs))
+        .route(
+            acowork_core::doc_layout::DOC_PROJECT_DOCS_ROUTE,
+            post(pd::sync_projects),
+        )
         // ── tree ────────────────────────────────────────────────────
         .route("/tree", get(d::list_tree))
         // ── update requests (design §5) ─────────────────────────────

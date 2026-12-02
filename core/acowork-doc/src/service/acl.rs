@@ -53,7 +53,7 @@ impl ActorCtx {
     /// Whether ACL enforcement applies to this caller at all. Missing
     /// identity and the `local` `human` constant both mean legacy
     /// allow-all, so a single-machine deployment is never locked out.
-    fn enforce(&self) -> bool {
+    pub(crate) fn enforce(&self) -> bool {
         match &self.id {
             Some(id) => id != LOCAL_HUMAN_ACTOR,
             None => false,

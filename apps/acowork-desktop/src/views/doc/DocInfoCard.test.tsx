@@ -15,6 +15,7 @@ const mocks = vi.hoisted(() => ({
     nodes: {} as Record<string, unknown>,
     loadDir: vi.fn(async () => true),
     loadUserDocs: vi.fn(async () => {}),
+    loadProjectDocs: vi.fn(async () => {}),
     renameDir: vi.fn(async () => true),
     updateLibrary: vi.fn(async () => true),
     renameDoc: vi.fn(async () => true),

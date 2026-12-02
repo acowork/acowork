@@ -1316,6 +1316,12 @@ async fn pm_update_project(state: &McpState, actor: &str, args: Value) -> Result
         .await;
     }
 
+    // A retitle through MCP must reach the doc directory's display label
+    // exactly as it does through REST (two faces, one sync path).
+    if project.title != before.title {
+        crate::project_docs::sync_for(&state.gateway, &project);
+    }
+
     // Same projection as `pm_create_project`: the caller sees the stored
     // record, not an echo of what it sent.
     let cb_meta = if creator_is_user(&project) {
@@ -1917,6 +1923,9 @@ async fn pm_add_project_member(state: &McpState, actor: &str, args: Value) -> Re
     // Converge the project group chat with the roster either way — a no-op
     // push when the member was already there, a join when they are new.
     crate::api::projects::sync_group_chat(&state.gateway, &updated);
+    // Two faces, one sync path: an agent invited through MCP must land in the
+    // project's document ACL exactly as one invited through REST does.
+    crate::project_docs::sync_for(&state.gateway, &updated);
 
     let info = if a.kind == MemberKind::Agent {
         state.agent_dir.agent_info(&a.instance_id).await
