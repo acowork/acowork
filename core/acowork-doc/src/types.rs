@@ -70,6 +70,44 @@ pub struct Ace {
     pub role: AclRole,
 }
 
+// ── Library kind (data-model marker) ──────────────────────────────────────
+
+/// What role a directory plays in the tree.
+///
+/// The tree is one node type, but two nodes carry a *platform* meaning that
+/// must survive a rename and must not be re-derived from a display name:
+///
+/// - [`LibraryKind::UserDocs`] — the single root-level library that holds one
+///   personal directory per registered account (`用户文档库`).
+/// - [`LibraryKind::UserHome`] — one account's personal directory inside it
+///   (named by the user id, ADR-076).
+///
+/// Everything else is [`LibraryKind::Standard`]: a library or folder the user
+/// created and may rename freely. `#[serde(default)]` on the field keeps every
+/// pre-existing `library.json` valid — it simply reads back as `Standard`.
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum LibraryKind {
+    #[default]
+    Standard,
+    UserDocs,
+    UserHome,
+}
+
+impl LibraryKind {
+    /// A platform-owned node: its ACL / placement is decided by the service,
+    /// never by a rename or a user-authored PATCH.
+    pub fn is_platform(self) -> bool {
+        !matches!(self, LibraryKind::Standard)
+    }
+
+    /// Serde `skip_serializing_if` target: `Standard` is the absent value, so
+    /// an existing `library.json` and a freshly created one are byte-identical.
+    pub fn is_standard(&self) -> bool {
+        matches!(self, LibraryKind::Standard)
+    }
+}
+
 // ── `library.json` top-level ──────────────────────────────────────────────
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
@@ -102,6 +140,11 @@ pub struct LibraryIndex {
     /// Free-text library description. Same top-level-only scope as `icon`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub description: Option<String>,
+    /// Which platform role this node plays — see [`LibraryKind`]. `Standard`
+    /// for every user-created library / folder, so the field stays out of the
+    /// JSON unless the service set it.
+    #[serde(default, skip_serializing_if = "LibraryKind::is_standard")]
+    pub kind: LibraryKind,
 }
 
 impl LibraryIndex {
@@ -116,6 +159,7 @@ impl LibraryIndex {
             acl: None,
             icon: None,
             description: None,
+            kind: LibraryKind::Standard,
         }
     }
 }
@@ -267,6 +311,12 @@ pub struct DirMeta {
     /// Library description — display cache, same scope as `icon`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub description: Option<String>,
+    /// Platform role of this node ([`LibraryKind`]) — display cache, the
+    /// canonical copy lives on the dir's own `library.json`. Lets the tree
+    /// response answer "is this the user-docs library / a personal home?"
+    /// without a per-child index read.
+    #[serde(default, skip_serializing_if = "LibraryKind::is_standard")]
+    pub kind: LibraryKind,
 }
 
 impl DirMeta {
@@ -286,6 +336,7 @@ impl DirMeta {
             acl: None,
             icon: None,
             description: None,
+            kind: LibraryKind::Standard,
         }
     }
 }

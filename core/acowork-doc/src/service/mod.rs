@@ -23,6 +23,9 @@
 //!   restore, and 30-day lazy purge.
 //! - `search.rs` / `search_impl.rs` — `SearchService` cross-directory
 //!   keyword scan (no global index, design §3).
+//! - `user_docs.rs` — `UserDocsService`: the platform-owned `用户文档库` and
+//!   one personal home per account (ACL + convergent provisioning on top of
+//!   the directory and ACL services).
 //! - `path_renderer.rs` — `DocPathRenderer`: the single translation from the
 //!   store's `{dir_id}/{file_name}` layout to the human path (`研发/纪要.md`)
 //!   that REST / MCP / refs all publish.
@@ -46,6 +49,7 @@ pub mod search;
 pub mod search_impl;
 pub mod trash;
 pub mod trash_impl;
+pub mod user_docs;
 
 pub use acl::{AclService, AclTarget, ActorCtx, Effective, LOCAL_HUMAN_ACTOR, PermissionsView};
 pub use directory::{CreateDirectoryInput, DirectoryService};
@@ -60,3 +64,4 @@ pub use search::SearchService;
 pub use search_impl::LibrarySearchService;
 pub use trash::TrashService;
 pub use trash_impl::LibraryTrashService;
+pub use user_docs::{HomeEntry, UserDocsService, UserDocsView};

@@ -139,6 +139,11 @@ impl DirectoryService for LibraryDirectoryService {
             acl: None,
             icon: icon.clone(),
             description: description.clone(),
+            // Platform role is not something `POST /dirs` may choose: the
+            // provisioning service stamps it right after creation
+            // (`UpdateDirectoryMeta::kind`), so an API caller can never mint
+            // a node that claims to be another account's home.
+            kind: crate::types::LibraryKind::Standard,
         };
         self.store.save(&fresh).await?;
         // Patch parent.
@@ -402,6 +407,21 @@ impl DirectoryService for LibraryDirectoryService {
         {
             entry.creator = Some(owner.clone());
             self_idx.creator = Some(owner);
+            changed = true;
+        }
+        // Platform role: monotone. `Standard → UserHome/UserDocs` is the
+        // provisioning stamp; the reverse would orphan a personal home or the
+        // user-docs container, so it is refused rather than applied.
+        if let Some(kind) = patch.kind
+            && entry.kind != kind
+        {
+            if entry.kind.is_platform() {
+                return Err(DocError::BadRequest(String::from(
+                    "cannot change the platform role of a user-docs node",
+                )));
+            }
+            entry.kind = kind;
+            self_idx.kind = kind;
             changed = true;
         }
         if !changed {

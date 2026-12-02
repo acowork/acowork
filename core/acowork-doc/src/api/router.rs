@@ -37,6 +37,8 @@
 //! - `POST   /refs/validate`  batch doc-reference validation (G4)
 //! - `GET    /permissions/{kind}/{id}` node ACL view (design §9)
 //! - `PUT    /permissions/{kind}/{id}` replace node ACL (creator/admin)
+//! - `GET    /user-docs`      resolve (and provision) 我的文档 / 用户文档库
+//! - `POST   /user-docs/homes` ensure one home per account (admin)
 //! - `GET    /libraries`      list top-level libraries
 //! - `POST   /libraries`      create a library (root-level node)
 //! - `PATCH  /libraries/{id}` edit a library (name/icon/description/owner)
@@ -56,6 +58,7 @@ use crate::api::refs as rf;
 use crate::api::requests as r;
 use crate::api::search as s;
 use crate::api::trash as t;
+use crate::api::user_docs as ud;
 use crate::state::DocState;
 
 pub fn doc_router(state: DocState) -> Router {
@@ -107,6 +110,9 @@ pub fn doc_router(state: DocState) -> Router {
         )
         .route("/libraries/{dir_id}/icon-assets", get(li::list_assets))
         .route("/libraries/{dir_id}/icon-file", get(li::serve))
+        // ── user docs (我的文档 / 用户文档库) ───────────────────────
+        .route("/user-docs", get(ud::get_user_docs))
+        .route("/user-docs/homes", post(ud::ensure_homes))
         // ── tree ────────────────────────────────────────────────────
         .route("/tree", get(d::list_tree))
         // ── update requests (design §5) ─────────────────────────────
