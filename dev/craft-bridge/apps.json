@@ -1,0 +1,58 @@
+{
+  "appsRootEnv": "CRAFT_APPS_ROOT",
+  "appsRootDefault": "..",
+  "apps": [
+    {
+      "id": "deckcraft",
+      "dir": "deckcraft-app",
+      "upstream": "https://github.com/storytold/deckcraft.git",
+      "package": "deckcraft-acowork",
+      "needsI18n": false,
+      "needsFonts": false
+    },
+    {
+      "id": "wordcraft",
+      "dir": "wordcraft-app",
+      "upstream": "https://github.com/storytold/wordcraft.git",
+      "package": "wordcraft-acowork",
+      "needsI18n": true,
+      "needsFonts": true,
+      "i18nDirEnv": "CRAFT_I18N_DIR",
+      "i18nDefault": "../craft-i18n"
+    },
+    {
+      "id": "gridcraft",
+      "dir": "gridcraft-app",
+      "upstream": "https://github.com/storytold/gridcraft.git",
+      "package": "gridcraft-acowork",
+      "needsI18n": false,
+      "needsFonts": false
+    },
+    {
+      "id": "pdfcraft",
+      "dir": "pdfcraft-app",
+      "upstream": "https://github.com/storytold/pdfcraft.git",
+      "package": "pdfcraft-acowork",
+      "needsI18n": true,
+      "needsFonts": true,
+      "i18nDirEnv": "CRAFT_I18N_DIR",
+      "i18nDefault": "../craft-i18n"
+    },
+    {
+      "id": "vectorcraft",
+      "dir": "vectorcraft-app",
+      "upstream": "https://github.com/storytold/vectorcraft.git",
+      "package": "vectorcraft-acowork",
+      "needsI18n": false,
+      "needsFonts": false
+    },
+    {
+      "id": "figcraft",
+      "dir": "figcraft-app",
+      "upstream": "https://github.com/storytold/figcraft.git",
+      "package": "figcraft-acowork",
+      "needsI18n": false,
+      "needsFonts": false
+    }
+  ]
+}
