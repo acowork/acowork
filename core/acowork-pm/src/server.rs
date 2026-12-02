@@ -110,7 +110,10 @@ impl PmService {
         // accept. Idempotent, marker-guarded.
         match store.migrate_submission_only_review_status().await {
             Ok(n) if n > 0 => {
-                tracing::info!(count = n, "PM realigned legacy review_status to submissions")
+                tracing::info!(
+                    count = n,
+                    "PM realigned legacy review_status to submissions"
+                )
             }
             Ok(_) => {}
             Err(e) => tracing::warn!(error = %e, "PM review_status realignment failed"),
@@ -139,6 +142,14 @@ impl PmService {
             self.gateway.clone(),
         )
         .merge(crate::mcp::mcp_router(
+            self.store.clone(),
+            self.agent_dir.clone(),
+            self.gateway.clone(),
+        ))
+        // Design 36 §6: the workflow tool chain is its own MCP face, so an
+        // agent can be given "build and run workflows" without also being
+        // given the project/task participation surface (and vice versa).
+        .merge(crate::workflow_mcp::router(
             self.store.clone(),
             self.agent_dir.clone(),
             self.gateway.clone(),
@@ -309,7 +320,10 @@ mod tests {
         let cfg = test_config(tmp.path());
         let store = build_store(&cfg).await.unwrap();
         let before = store.storage_diagnostics();
-        assert_eq!(before["schema_version"], 1);
+        assert_eq!(
+            before["schema_version"],
+            crate::store::sqlite::schema::SCHEMA_VERSION
+        );
         assert_eq!(before["integrity"], "ok");
         assert_eq!(before["rows"]["projects"], 0);
         assert_eq!(before["props_decode_failures"], 0);

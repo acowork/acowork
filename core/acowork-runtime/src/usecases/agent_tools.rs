@@ -120,6 +120,15 @@ pub struct McpServersResponse {
     /// `AgentMcpConfig`; falls back to the merged catalog list when the
     /// user has never explicitly chosen).
     pub active_servers: Vec<String>,
+    /// Subset of `active_servers` this machine cannot reach right now —
+    /// the owning app was disabled, or the server was uninstalled. Still
+    /// active as *intent* (it comes back when the app does), but nothing
+    /// will connect it. Reported separately so a client can explain the
+    /// row instead of rendering an active server with no entry behind it;
+    /// silence here is what made "doc app disabled" look like "workflow
+    /// failed to start".
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub unavailable_servers: Vec<String>,
     /// ADR-104: the package's `[[mcp_servers]]` recommendations, each with
     /// the state the Tools panel renders. Derived from `agent_mcp.json`'s
     /// `recommended` + `dismissed`, cross-referenced against the merged
@@ -239,6 +248,12 @@ pub struct MergedToolsResponse {
     /// from the single `/tools` round-trip it already makes.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub recommended: Vec<McpRecommendationView>,
+    /// Subset of `mcp_servers` this machine cannot reach right now (the
+    /// owning app was disabled, or the server was uninstalled). Same field,
+    /// same meaning as [`McpServersResponse::unavailable_servers`] — the panel
+    /// reads the whole card from this one endpoint, so it needs it here too.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub unavailable_servers: Vec<String>,
 }
 
 // ── Trait ──────────────────────────────────────────────────────────────

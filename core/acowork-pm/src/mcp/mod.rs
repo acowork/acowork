@@ -66,8 +66,89 @@ use axum::routing::post;
 use axum::{Json, Router};
 use serde_json::{Value, json};
 
-use crate::error::PmError;
+use crate::error::{PmError, Result};
 use crate::store::contract::PmStore;
+
+/// One MCP **server face** served by this process.
+///
+/// A face is a (server name, tool manifest, tool dispatcher) triple — the
+/// three things that make an MCP server an independent thing rather than a
+/// subset of another. The JSON-RPC plumbing ([`jsonrpc_endpoint`]), the error
+/// mapping and the pagination helpers are shared, because copying them per
+/// face is how two servers drift in their protocol behaviour (a 401 that
+/// becomes a 200, a `[permission]` prefix that only one of them sets).
+///
+/// **Why a separate face instead of more `pm_*` tools** (design 36 §6): the
+/// workflow chain is 20+ tools that build and run a workflow — a different job
+/// from "participate in project tasks". An agent that is handed a workflow
+/// gets the `workflow` server only; an executor never sees canvas-editing
+/// tools it must not use, and enabling one face does not implicitly enable
+/// the other (per-server tool rows in `agent_mcp_tools.json`, ADR-069 D2).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum McpFace {
+    /// `pm` — projects, tasks, membership, participation (design 32).
+    Project,
+    /// `workflow` — node templates, canvas, runs (design 36).
+    Workflow,
+}
+
+impl McpFace {
+    /// Every face this process serves, in router-registration order.
+    ///
+    /// Exhaustive by construction (`[Self; 2]` fails to compile when a variant
+    /// is added), so `path_uniqueness` / `face_paths_follow_the_naming_
+    /// convention` in the tests below cannot be silently skipped for a new
+    /// face — the failure mode they guard (a face the Gateway treats as REST)
+    /// only appears at runtime, as every write tool answering 403.
+    pub const ALL: [McpFace; 2] = [Self::Project, Self::Workflow];
+
+    /// Path (relative to the PM app root) this face is served on.
+    ///
+    /// **Naming convention**: `mcp`, or a `*-mcp` suffix. The Gateway reverse
+    /// proxy has no dependency on this crate (PM is a separate process), so it
+    /// classifies an incoming path as "MCP face" or "REST" by that suffix
+    /// alone — see `is_mcp_face_path` in `acowork-gateway/src/http/
+    /// pm_proxy.rs`. A face that ignores the convention is proxied as REST:
+    /// its `X-MCP-Actor` is stripped and `X-Actor` injected, so it runs with
+    /// anonymous identity and every write answers 403 with no error anywhere.
+    /// The test below enforces the convention from this side.
+    pub const fn path(self) -> &'static str {
+        match self {
+            Self::Project => "/mcp",
+            Self::Workflow => "/workflow-mcp",
+        }
+    }
+
+    /// `serverInfo.name` reported on `initialize`.
+    pub fn server_name(self) -> &'static str {
+        match self {
+            Self::Project => "acowork-pm",
+            Self::Workflow => "acowork-workflow",
+        }
+    }
+
+    /// The face's `tools/list` payload.
+    fn manifest(self) -> Vec<Value> {
+        match self {
+            Self::Project => manifest::manifest_tools(),
+            Self::Workflow => crate::workflow_mcp::manifest::manifest_tools(),
+        }
+    }
+
+    /// The face's `tools/call` dispatcher.
+    async fn dispatch(
+        self,
+        state: &McpState,
+        actor: Option<&str>,
+        name: &str,
+        args: Value,
+    ) -> Result<Value> {
+        match self {
+            Self::Project => tools::dispatch(state, actor, name, args).await,
+            Self::Workflow => crate::workflow_mcp::tools::dispatch(state, actor, name, args).await,
+        }
+    }
+}
 
 // ── 状态与契约 ────────────────────────────────────────────────────────────
 
@@ -213,7 +294,7 @@ pub fn mcp_router(
     gateway: Option<(String, Option<String>)>,
 ) -> Router {
     Router::new()
-        .route("/mcp", post(jsonrpc_endpoint))
+        .route(McpFace::Project.path(), post(jsonrpc_endpoint))
         .with_state(McpState {
             store,
             agent_dir,
@@ -268,7 +349,7 @@ struct JsonRpcRequest {
 
 // ── 端点 handler ──────────────────────────────────────────────────────────
 
-/// `POST /mcp` —— JSON-RPC 单一入口。
+/// `POST /mcp` —— 项目/任务 MCP 面的 JSON-RPC 入口。
 ///
 /// 请求体：`{"jsonrpc":"2.0","id":1,"method":"...","params":{...}}`
 /// 身份：`X-MCP-Actor` header（可选；缺失视为匿名）。
@@ -278,6 +359,25 @@ pub async fn jsonrpc_endpoint(
     headers: HeaderMap,
     body: Bytes,
 ) -> Response {
+    endpoint_for(McpFace::Project, state, headers, body).await
+}
+
+/// `POST /workflow-mcp` —— 工作流 MCP 面的 JSON-RPC 入口（design 36 §6）。
+///
+/// Same protocol, same `X-MCP-Actor` identity contract, different tool
+/// manifest and dispatcher: the two faces share the transport and nothing
+/// else, so enabling one never exposes the other's tools.
+#[tracing::instrument(skip(state, body))]
+pub async fn workflow_jsonrpc_endpoint(
+    State(state): State<McpState>,
+    headers: HeaderMap,
+    body: Bytes,
+) -> Response {
+    endpoint_for(McpFace::Workflow, state, headers, body).await
+}
+
+/// 解析 + 分发（两个面共用的协议实现）。
+async fn endpoint_for(face: McpFace, state: McpState, headers: HeaderMap, body: Bytes) -> Response {
     let actor = extract_actor(&headers);
 
     // 解析失败 → -32700 Parse error
@@ -316,7 +416,7 @@ pub async fn jsonrpc_endpoint(
         );
     }
 
-    handle_request(state, actor, req).await
+    handle_request(face, state, actor, req).await
 }
 
 /// 从 header 提取调用方 agent_id（`X-MCP-Actor`）。缺失 → 匿名（None）。
@@ -328,7 +428,12 @@ fn extract_actor(headers: &HeaderMap) -> Option<String> {
         .filter(|s| !s.is_empty())
 }
 
-async fn handle_request(state: McpState, actor: Option<String>, req: JsonRpcRequest) -> Response {
+async fn handle_request(
+    face: McpFace,
+    state: McpState,
+    actor: Option<String>,
+    req: JsonRpcRequest,
+) -> Response {
     let id = req.id.clone();
 
     match req.method.as_str() {
@@ -337,7 +442,7 @@ async fn handle_request(state: McpState, actor: Option<String>, req: JsonRpcRequ
                 "protocolVersion": MCP_PROTOCOL_VERSION,
                 "capabilities": { "tools": { "listChanged": false } },
                 "serverInfo": {
-                    "name": "acowork-pm",
+                    "name": face.server_name(),
                     "version": env!("CARGO_PKG_VERSION")
                 }
             });
@@ -348,7 +453,7 @@ async fn handle_request(state: McpState, actor: Option<String>, req: JsonRpcRequ
         "notifications/initialized" => StatusCode::ACCEPTED.into_response(),
 
         "tools/list" => {
-            let tools = manifest::manifest_tools();
+            let tools = face.manifest();
             rpc_result(id, json!({ "tools": tools }))
         }
 
@@ -368,7 +473,7 @@ async fn handle_request(state: McpState, actor: Option<String>, req: JsonRpcRequ
                 );
             };
 
-            match tools::dispatch(&state, actor.as_deref(), &name, args).await {
+            match face.dispatch(&state, actor.as_deref(), &name, args).await {
                 Ok(result) => {
                     // 规范化 MCP content 块：数据序列化为 JSON 文本
                     let text =
@@ -1754,7 +1859,10 @@ mod tests {
         )
         .await;
         let (_, prefix, msg) = assert_rpc_error(&v);
-        assert_eq!(prefix, "dependency_not_satisfied", "update bypass msg: {msg}");
+        assert_eq!(
+            prefix, "dependency_not_satisfied",
+            "update bypass msg: {msg}"
+        );
 
         // 改 title + priority + status（pending → in_progress 合法）
         let v = call_tool(
@@ -5728,5 +5836,49 @@ mod tests {
                 .len(),
             0
         );
+    }
+}
+
+/// The Gateway classification convention (see `McpFace::path`'s doc): a face
+/// path is `mcp` or ends in `-mcp`. Asserted here because the proxy that
+/// depends on it lives in another crate and cannot import this list.
+#[cfg(test)]
+mod face_path_tests {
+    use super::McpFace;
+
+    fn classifies_as_mcp_path(path: &str) -> bool {
+        let first = path
+            .trim_start_matches('/')
+            .split('/')
+            .next()
+            .unwrap_or_default();
+        first == "mcp" || first.ends_with("-mcp")
+    }
+
+    #[test]
+    fn face_paths_follow_the_naming_convention() {
+        for face in McpFace::ALL {
+            assert!(
+                classifies_as_mcp_path(face.path()),
+                "{}: face path {:?} must be \"mcp\" or end in \"-mcp\", else the                  Gateway reverse proxy classifies it as REST, strips X-MCP-Actor                  and every write tool 403s with anonymous identity",
+                face.server_name(),
+                face.path()
+            );
+        }
+    }
+
+    #[test]
+    fn face_paths_and_server_names_are_unique() {
+        let mut paths: Vec<&str> = McpFace::ALL.iter().map(|f| f.path()).collect();
+        paths.sort_unstable();
+        let unique = paths.len();
+        paths.dedup();
+        assert_eq!(paths.len(), unique, "two faces share one path");
+
+        let mut names: Vec<&str> = McpFace::ALL.iter().map(|f| f.server_name()).collect();
+        names.sort_unstable();
+        let unique = names.len();
+        names.dedup();
+        assert_eq!(names.len(), unique, "two faces share one serverInfo.name");
     }
 }

@@ -35,9 +35,7 @@ use crate::types::{
 };
 use indexmap::IndexMap;
 
-use super::{
-    SqlitePmStore, db_err, load_task_from, update_task_row, validate_dependency_graph,
-};
+use super::{SqlitePmStore, db_err, load_task_from, update_task_row, validate_dependency_graph};
 use crate::store::contract::PmStore;
 use crate::store::rules::{
     CascadeAction, cascade_action, dependency_satisfied, normalize_dependencies, parse_task_id,
@@ -510,7 +508,9 @@ impl PmStore for SqlitePmStore {
 
     async fn list_workflows(&self) -> Result<Vec<Workflow>> {
         let mut result = self.with_conn(|conn| {
-            let mut stmt = conn.prepare("SELECT props FROM workflows").map_err(db_err)?;
+            let mut stmt = conn
+                .prepare("SELECT props FROM workflows")
+                .map_err(db_err)?;
             let rows = stmt
                 .query_map([], |row| row.get::<_, String>(0))
                 .map_err(db_err)?
@@ -569,6 +569,28 @@ impl PmStore for SqlitePmStore {
         Ok(workflow)
     }
 
+    async fn apply_workflow_definition_edit(
+        &self,
+        id: &WorkflowId,
+        edit: crate::types::DefinitionEdit,
+    ) -> Result<Workflow> {
+        self.apply_definition_edit(id, edit)
+    }
+
+    async fn workflow_task_counts(&self, workflow_id: &WorkflowId) -> Result<(usize, usize)> {
+        // One indexed read: `tasks(workflow_id, status)` is what the row
+        // projects, so the badge total and the submitted tally come from the
+        // same query and cannot disagree.
+        self.with_conn(|conn| {
+            conn.query_row(
+                "SELECT COUNT(*), COALESCE(SUM(CASE WHEN status = 'submitted' THEN 1 ELSE 0 END), 0)                  FROM tasks WHERE workflow_id = ?1",
+                params![workflow_id.as_str()],
+                |r| Ok((r.get::<_, i64>(0)? as usize, r.get::<_, i64>(1)? as usize)),
+            )
+            .map_err(db_err)
+        })
+    }
+
     async fn workflow_counts(&self) -> Result<Vec<crate::types::WorkflowCounts>> {
         let mut tallies: HashMap<WorkflowId, (usize, usize)> = HashMap::new();
         for task in self.every_task()? {
@@ -587,11 +609,13 @@ impl PmStore for SqlitePmStore {
         }
         let mut out: Vec<crate::types::WorkflowCounts> = tallies
             .into_iter()
-            .map(|(workflow_id, (total, submitted))| crate::types::WorkflowCounts {
-                workflow_id,
-                total,
-                submitted,
-            })
+            .map(
+                |(workflow_id, (total, submitted))| crate::types::WorkflowCounts {
+                    workflow_id,
+                    total,
+                    submitted,
+                },
+            )
             .collect();
         out.sort_by(|a, b| a.workflow_id.as_str().cmp(b.workflow_id.as_str()));
         Ok(out)
@@ -845,12 +869,8 @@ impl PmStore for SqlitePmStore {
                 claimed_at: None,
                 submitted_at: None,
             };
-            let rel_dir = self.new_task_asset_dir(
-                None,
-                Some(workflow_id),
-                Some(&run_id),
-                &task_id,
-            )?;
+            let rel_dir =
+                self.new_task_asset_dir(None, Some(workflow_id), Some(&run_id), &task_id)?;
             let asset_root = self.asset_base(&rel_dir);
             std::fs::create_dir_all(asset_root.join("attachments"))?;
             if let Err(e) = self.insert_task(&task, None, 0, &rel_dir) {
@@ -862,8 +882,11 @@ impl PmStore for SqlitePmStore {
         }
 
         // Pass 2: edges → depends_on with ADR-125 unblocks_on mapping.
-        let nodes_by_id: HashMap<&str, &WorkflowInstanceNode> =
-            definition.nodes.iter().map(|n| (n.id.as_str(), n)).collect();
+        let nodes_by_id: HashMap<&str, &WorkflowInstanceNode> = definition
+            .nodes
+            .iter()
+            .map(|n| (n.id.as_str(), n))
+            .collect();
         for edge in &definition.edges {
             let Some(upstream_tid) = node_task_map.get(&edge.from).cloned() else {
                 continue;
@@ -969,10 +992,7 @@ impl PmStore for SqlitePmStore {
             let Some(mut task) = self.load_task(tid)? else {
                 continue;
             };
-            if matches!(
-                task.status,
-                TaskStatus::Done | TaskStatus::Cancelled
-            ) {
+            if matches!(task.status, TaskStatus::Done | TaskStatus::Cancelled) {
                 continue;
             }
             // Administrative cancel: force unfinished (incl. submitted) to
@@ -1099,9 +1119,7 @@ impl PmStore for SqlitePmStore {
                     finished_at: Some(now),
                     definition_snapshot: Default::default(),
                     node_task_map: IndexMap::new(),
-                    skip_reason: Some(
-                        "previous run still running; period tick skipped".into(),
-                    ),
+                    skip_reason: Some("previous run still running; period tick skipped".into()),
                     created_at: now,
                 };
                 self.insert_workflow_run(&skipped)?;
@@ -1897,11 +1915,7 @@ impl PmStore for SqlitePmStore {
                 "comment text must not be empty".to_string(),
             ));
         }
-        crate::store::rules::ensure_text_len(
-            "text",
-            trimmed,
-            crate::store::rules::NOTE_MAX_CHARS,
-        )?;
+        crate::store::rules::ensure_text_len("text", trimmed, crate::store::rules::NOTE_MAX_CHARS)?;
         if self.load_task(task_id)?.is_none() {
             return Err(PmError::TaskNotFound(task_id.to_string()));
         }
@@ -2170,7 +2184,11 @@ impl SqlitePmStore {
         let mut work: Vec<TaskId> = vec![root.clone()];
         let mut touched = Vec::new();
         while let Some(upstream) = work.pop() {
-            for &idx in consumers.get(&upstream).map(Vec::as_slice).unwrap_or_default() {
+            for &idx in consumers
+                .get(&upstream)
+                .map(Vec::as_slice)
+                .unwrap_or_default()
+            {
                 let candidate = &all[idx];
                 if seen.contains(&candidate.id) {
                     continue;
@@ -2268,9 +2286,11 @@ impl SqlitePmStore {
             {
                 continue;
             }
-            if !candidate.depends_on.iter().any(|d| {
-                &d.task_id == upstream && d.unblocks_on == DependencyGate::Submitted
-            }) {
+            if !candidate
+                .depends_on
+                .iter()
+                .any(|d| &d.task_id == upstream && d.unblocks_on == DependencyGate::Submitted)
+            {
                 continue;
             }
             let mut task = candidate.clone();
@@ -2872,10 +2892,7 @@ mod tests {
             kind: DependencyKind::Blocks,
             unblocks_on: DependencyGate::Submitted,
         }];
-        let err = db
-            .create_task(&pid, strict, "human")
-            .await
-            .unwrap_err();
+        let err = db.create_task(&pid, strict, "human").await.unwrap_err();
         assert_eq!(err.error_code(), "dependency_gate_not_allowed");
 
         // 同一形状指向普通任务 → 允许（D2 的缺省闸门）。
@@ -2936,7 +2953,14 @@ mod tests {
         assert_eq!(err.http_status(), 409);
 
         // 拒绝之后图必须原样不动（不能留半条边）。
-        assert!(db.get_task(&a.id).await.unwrap().unwrap().depends_on.is_empty());
+        assert!(
+            db.get_task(&a.id)
+                .await
+                .unwrap()
+                .unwrap()
+                .depends_on
+                .is_empty()
+        );
     }
 
     /// 悬挂依赖 = 打不开的锁：`dispatch_blocked` 对读不到的前置是 fail-closed，
@@ -2984,7 +3008,10 @@ mod tests {
             .unwrap();
 
         // 无依赖时：到点、已批准、已指派 → 在派发候选里。
-        assert_eq!(db.dispatch_due_ids(Utc::now(), 10), vec![dependent.id.clone()]);
+        assert_eq!(
+            db.dispatch_due_ids(Utc::now(), 10),
+            vec![dependent.id.clone()]
+        );
 
         // 造出"存量"形状（`relates`），绕过写入校验 —— 正是旧数据的落库方式。
         let mut legacy = dependent.clone();
@@ -3040,7 +3067,12 @@ mod tests {
 
         assert_eq!(db.migrate_dependency_kinds().await.unwrap(), 1);
         assert_eq!(
-            db.get_task(&dependent.id).await.unwrap().unwrap().depends_on[0].kind,
+            db.get_task(&dependent.id)
+                .await
+                .unwrap()
+                .unwrap()
+                .depends_on[0]
+                .kind,
             DependencyKind::Blocks
         );
 
@@ -3054,7 +3086,12 @@ mod tests {
         db.save_task(&dirty_again).unwrap();
         assert_eq!(db.migrate_dependency_kinds().await.unwrap(), 0);
         assert_eq!(
-            db.get_task(&dependent.id).await.unwrap().unwrap().depends_on[0].kind,
+            db.get_task(&dependent.id)
+                .await
+                .unwrap()
+                .unwrap()
+                .depends_on[0]
+                .kind,
             DependencyKind::Relates,
             "the marker makes the rewrite one-shot — enforcement does not depend on it"
         );
@@ -3285,9 +3322,9 @@ mod tests {
         // D12：影响面写在人刚点过的那张卡上，下一个人不必逐张点开。
         let root_activity = db.list_activity(&up.id).await.unwrap();
         assert!(
-            root_activity
-                .iter()
-                .any(|a| a.text.contains("downstream task(s) consumed this submission")),
+            root_activity.iter().any(|a| a
+                .text
+                .contains("downstream task(s) consumed this submission")),
             "the blast radius must be visible on the rejected card: {root_activity:?}"
         );
 
@@ -3333,7 +3370,9 @@ mod tests {
         assert!(running.basis_invalid.is_some());
         let activity = db.list_activity(&down.id).await.unwrap();
         assert!(
-            activity.iter().any(|a| a.text.contains("was rejected after")),
+            activity
+                .iter()
+                .any(|a| a.text.contains("was rejected after")),
             "the mark must be visible in the activity stream: {activity:?}"
         );
     }
@@ -3412,6 +3451,201 @@ mod tests {
     /// Design 36 M3: spawn materialises instance nodes into tasks with
     /// depends_on edges; entry nodes get `start_at`, downstream stay unscheduled
     /// until the advancer sees an unlocked dependency.
+    /// The scalar count and the whole-table count must agree — otherwise the
+    /// badge route and `workflow_get` would report different numbers for the
+    /// same workflow.
+    #[tokio::test]
+    async fn workflow_task_counts_matches_the_aggregate_view() {
+        use crate::types::{
+            CreateWorkflow, NodeApproval, TaskFilter, UpdateWorkflow, WorkflowDefinition,
+            WorkflowInstanceNode, WorkflowStatus,
+        };
+
+        let tmp = tempfile::tempdir().unwrap();
+        let db = new_store(tmp.path());
+        let wf = db
+            .create_workflow(
+                CreateWorkflow {
+                    title: "counted".into(),
+                    description: String::new(),
+                    metadata: Default::default(),
+                    schedule: None,
+                },
+                "human",
+            )
+            .await
+            .unwrap();
+
+        // A workflow with no tasks still answers (0, 0) rather than an error or
+        // a missing row.
+        assert_eq!(
+            db.workflow_task_counts(&wf.id).await.unwrap(),
+            (0, 0),
+            "an empty workflow must not read as `not found`"
+        );
+
+        let nodes = (1..=3)
+            .map(|i| WorkflowInstanceNode {
+                id: format!("n-node000{i}"),
+                template_id: None,
+                x: 0.0,
+                y: 0.0,
+                title: format!("n{i}"),
+                description: String::new(),
+                task_type: Default::default(),
+                priority: Default::default(),
+                assignee: None,
+                approval: NodeApproval::Auto,
+            })
+            .collect();
+        db.replace_workflow_definition(
+            &wf.id,
+            WorkflowDefinition {
+                nodes,
+                edges: vec![],
+            },
+        )
+        .await
+        .unwrap();
+        db.update_workflow(
+            &wf.id,
+            UpdateWorkflow {
+                title: None,
+                description: None,
+                status: Some(WorkflowStatus::Active),
+                metadata: None,
+                schedule: None,
+                definition: None,
+                doc_path: None,
+            },
+        )
+        .await
+        .unwrap();
+        db.spawn_workflow_run(&wf.id, chrono::Utc::now())
+            .await
+            .unwrap();
+
+        let aggregate = db
+            .workflow_counts()
+            .await
+            .unwrap()
+            .into_iter()
+            .find(|c| c.workflow_id == wf.id)
+            .expect("aggregate row for the workflow");
+        let scalar = db.workflow_task_counts(&wf.id).await.unwrap();
+        assert_eq!(
+            scalar,
+            (aggregate.total, aggregate.submitted),
+            "scalar and aggregate counts must agree"
+        );
+        assert_eq!(scalar.0, 3, "every node materialised one task");
+
+        let listed = db
+            .find_tasks(&TaskFilter {
+                workflow_id: Some(wf.id.clone()),
+                ..Default::default()
+            })
+            .await
+            .unwrap();
+        assert_eq!(scalar.0, listed.len(), "total must match the listing");
+    }
+
+    /// Concurrency regression: 40 simultaneous spawns must produce **one** run.
+    ///
+    /// The `COUNT(*)` pre-check in `spawn_workflow_run` runs in its own
+    /// transaction, so several callers can pass it before any of them inserts;
+    /// before schema v3 nothing stopped them all, and a双击 (two windows, an
+    /// MCP call plus a UI button) started two live runs over the same tasks.
+    /// The partial unique index — and the `Conflict` mapping on top of it — is
+    /// what makes the answer atomic. This test is the reason the index exists,
+    /// so it must fail if the index is dropped.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+    async fn concurrent_spawns_yield_exactly_one_running_run() {
+        use crate::types::{
+            CreateWorkflow, NodeApproval, UpdateWorkflow, WorkflowDefinition, WorkflowStatus,
+        };
+        use std::sync::Arc;
+
+        let tmp = tempfile::tempdir().unwrap();
+        let db = new_store(tmp.path());
+        let agent = "3f8c2a91-7e4b-4d2a-b6f1-1a91b07e4c2d";
+        let wf = db
+            .create_workflow_as(
+                CreateWorkflow {
+                    title: "double-clicked".into(),
+                    description: String::new(),
+                    metadata: Default::default(),
+                    schedule: None,
+                },
+                "human",
+                MemberKind::User,
+            )
+            .await
+            .unwrap();
+        db.add_workflow_member(&wf.id, agent, MemberKind::Agent)
+            .await
+            .unwrap();
+        let wf = db
+            .update_workflow(
+                &wf.id,
+                UpdateWorkflow {
+                    title: None,
+                    description: None,
+                    status: Some(WorkflowStatus::Active),
+                    metadata: None,
+                    schedule: None,
+                    definition: Some(WorkflowDefinition {
+                        nodes: vec![instance_node(
+                            "n-aaaaaaa1",
+                            "only",
+                            TaskType::Task,
+                            agent,
+                            NodeApproval::Auto,
+                        )],
+                        edges: vec![],
+                    }),
+                    doc_path: None,
+                },
+            )
+            .await
+            .unwrap();
+
+        let db = Arc::new(db);
+        let mut set = tokio::task::JoinSet::new();
+        for _ in 0..40 {
+            let db = db.clone();
+            let wid = wf.id.clone();
+            set.spawn(async move { db.spawn_workflow_run(&wid, chrono::Utc::now()).await });
+        }
+        let mut started = 0;
+        let mut refusals = 0;
+        while let Some(joined) = set.join_next().await {
+            match joined.unwrap() {
+                Ok(_) => started += 1,
+                Err(e) => {
+                    let msg = e.to_string();
+                    assert!(
+                        msg.contains("already has a running run"),
+                        "a losing concurrent spawn must be refused as a conflict, got: {msg}"
+                    );
+                    refusals += 1;
+                }
+            }
+        }
+        assert_eq!(started, 1, "exactly one spawn may start a run");
+        assert_eq!(refusals, 39);
+
+        let runs = db.list_workflow_runs(&wf.id).await.unwrap();
+        assert_eq!(
+            runs.iter()
+                .filter(|r| r.status == WorkflowRunStatus::Running)
+                .count(),
+            1,
+            "the database must hold exactly one running run"
+        );
+        assert_eq!(runs.len(), 1);
+    }
+
     #[tokio::test]
     async fn spawn_workflow_run_materialises_diamond_and_advancer_schedules() {
         use crate::types::{
@@ -3458,9 +3692,27 @@ mod tests {
         // Diamond: A → B, A → C, B → D, C → D (cycle-free).
         let def = WorkflowDefinition {
             nodes: vec![
-                instance_node("n-aaaaaaa1", "gather", TaskType::Chore, agent, NodeApproval::Auto),
-                instance_node("n-bbbbbbb2", "left", TaskType::Task, agent, NodeApproval::Auto),
-                instance_node("n-ccccccc3", "right", TaskType::Task, agent, NodeApproval::Human),
+                instance_node(
+                    "n-aaaaaaa1",
+                    "gather",
+                    TaskType::Chore,
+                    agent,
+                    NodeApproval::Auto,
+                ),
+                instance_node(
+                    "n-bbbbbbb2",
+                    "left",
+                    TaskType::Task,
+                    agent,
+                    NodeApproval::Auto,
+                ),
+                instance_node(
+                    "n-ccccccc3",
+                    "right",
+                    TaskType::Task,
+                    agent,
+                    NodeApproval::Human,
+                ),
                 instance_node(
                     "n-ddddddd4",
                     "merge",
@@ -3494,10 +3746,7 @@ mod tests {
         };
         db.replace_workflow_definition(&wf.id, def).await.unwrap();
 
-        let run = db
-            .spawn_workflow_run(&wf.id, Utc::now())
-            .await
-            .unwrap();
+        let run = db.spawn_workflow_run(&wf.id, Utc::now()).await.unwrap();
         assert_eq!(run.status, WorkflowRunStatus::Running);
         assert_eq!(run.node_task_map.len(), 4);
 
@@ -3659,10 +3908,7 @@ mod tests {
         };
         db.replace_workflow_definition(&wf.id, def).await.unwrap();
 
-        let running = db
-            .spawn_workflow_run(&wf.id, due_at)
-            .await
-            .unwrap();
+        let running = db.spawn_workflow_run(&wf.id, due_at).await.unwrap();
         assert_eq!(running.status, WorkflowRunStatus::Running);
         let tasks_before = db
             .find_tasks(&TaskFilter {
@@ -3683,7 +3929,11 @@ mod tests {
             .find(|r| r.status == WorkflowRunStatus::Skipped)
             .expect("skipped run inserted");
         assert!(
-            skipped.skip_reason.as_deref().unwrap_or("").contains("still running"),
+            skipped
+                .skip_reason
+                .as_deref()
+                .unwrap_or("")
+                .contains("still running"),
             "skip reason recorded: {:?}",
             skipped.skip_reason
         );
@@ -3700,11 +3950,7 @@ mod tests {
             })
             .await
             .unwrap();
-        assert_eq!(
-            tasks_after.len(),
-            1,
-            "overlap tick must not clone tasks"
-        );
+        assert_eq!(tasks_after.len(), 1, "overlap tick must not clone tasks");
 
         let refreshed = db.get_workflow(&wf.id).await.unwrap().unwrap();
         let next = refreshed

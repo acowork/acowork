@@ -1323,6 +1323,8 @@
     "noMcpInCatalog": "No MCP servers in catalog. Add servers in Harness > MCP tab.",
     "mcpToggleDesc": "Toggle MCP servers for this bot. Add more in Harness > MCP tab.",
     "mcpToggleError": "Failed to update MCP servers: {{error}}",
+    "mcpUnavailable": "Enabled but currently unavailable: {{names}}. The app that provides them is disabled or was uninstalled — the choice is kept, and re-enabling the app brings it back.",
+    "mcpUnavailableWithdraw": "Withdraw",
     "savingChanges": "Saving {{count}} change(s)...",
     "changesNotSaved": "{{count}} change(s) not saved yet...",
     "allChangesSaved": "All changes saved",

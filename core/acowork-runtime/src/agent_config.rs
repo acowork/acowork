@@ -74,6 +74,21 @@ pub struct AgentMcpConfig {
     pub dismissed: Vec<String>,
 }
 
+/// Result of splitting `active_names` by current availability.
+///
+/// See [`AgentMcpConfig::active_resolution`] for why this split exists.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct ActiveResolution {
+    /// Names that are active **and** reachable right now (`active ∩ merged`).
+    /// This is the set the runtime connects and must connect.
+    pub effective: Vec<String>,
+    /// Names the user asked for that are not reachable right now
+    /// (`active \ merged`) — usually because the owning app was disabled or
+    /// the server was uninstalled. Kept as intent; surfaced so the UI can
+    /// explain it and let the user withdraw it explicitly.
+    pub unavailable: Vec<String>,
+}
+
 impl AgentMcpConfig {
     /// Merge catalog + local into a single flat list for MCP connection.
     /// Local entries take precedence over catalog entries with the same name.
@@ -139,6 +154,47 @@ impl AgentMcpConfig {
             .into_iter()
             .filter(|s| active.contains(s.name.as_str()))
             .collect()
+    }
+
+    /// The two halves of `active_names`, split by **current availability**.
+    ///
+    /// `active_names` records *user intent* ("I want these servers on"), while
+    /// `catalog ∪ local` records what this machine can actually reach right
+    /// now. Those are different facts with different lifetimes, and conflating
+    /// them is what made disabling an app a poison pill:
+    ///
+    /// - disabling an app is a legitimate platform action, and it removes the
+    ///   app's MCP entry from `catalog` (the catalog answers "what is
+    ///   available", not "what did the user once pick");
+    /// - the user's intent for that agent is **not** withdrawn by it — the app
+    ///   may come back, and silently un-ticking a server because its app was
+    ///   briefly off would lose the choice;
+    /// - but nothing may treat the now-unreachable name as a live server, and
+    ///   no unrelated edit may fail because of it.
+    ///
+    /// So: `effective` is what the runtime connects (`active ∩ merged`),
+    /// `unavailable` is the intent kept for later (`active \ merged`). The
+    /// second half must be **surfaced**, never silently dropped and never
+    /// validated against as if the list were all-new — a client that cannot
+    /// see it cannot explain it, and an all-or-nothing check on the whole list
+    /// turns one disabled app into "no MCP switch works for this agent".
+    pub fn active_resolution(&self) -> ActiveResolution {
+        let installed = self.merged();
+        let merged: std::collections::HashSet<&str> =
+            installed.iter().map(|s| s.name.as_str()).collect();
+        let mut effective = Vec::new();
+        let mut unavailable = Vec::new();
+        for name in self.active_server_names() {
+            if merged.contains(name.as_str()) {
+                effective.push(name);
+            } else {
+                unavailable.push(name);
+            }
+        }
+        ActiveResolution {
+            effective,
+            unavailable,
+        }
     }
 
     /// Manifest-declared tool whitelist per recommended server, as
@@ -2056,6 +2112,73 @@ mod tests {
     use acowork_core::protocol::{McpServerConfigDef, McpTransportDef};
 
     // ── ChatRouterConfig (ADR-099) ────────────────────────────────────
+
+    /// A disabled app is a legitimate platform state: it removes the server
+    /// from `catalog` (what is reachable), and must **not** withdraw the
+    /// user's intent for an agent (what was chosen). The two halves come back
+    /// separately so the runtime can connect `effective` and the panel can
+    /// explain `unavailable`.
+    #[test]
+    fn active_resolution_splits_intent_from_availability() {
+        let mut cfg = AgentMcpConfig::default();
+        cfg.catalog.push(mcp_stdio("workflow"));
+        cfg.catalog.push(mcp_stdio("pm"));
+        // `doc` was chosen while the doc app was enabled, then the app was
+        // disabled and its catalog entry went away.
+        cfg.active_names = Some(vec![
+            "pm".to_string(),
+            "doc".to_string(),
+            "workflow".to_string(),
+        ]);
+
+        let res = cfg.active_resolution();
+        assert_eq!(
+            res.effective,
+            vec!["pm".to_string(), "workflow".to_string()],
+            "effective keeps the caller's order and only reachable servers"
+        );
+        assert_eq!(
+            res.unavailable,
+            vec!["doc".to_string()],
+            "the intent for a disabled app is reported, not silently dropped"
+        );
+        // The connection set agrees with `effective` — one definition, two
+        // readers. Order differs by construction (`effective` follows the
+        // intent list, `active_merged` follows the catalog), so compare sets.
+        let mut connected: Vec<String> = cfg.active_merged().into_iter().map(|s| s.name).collect();
+        let mut effective = res.effective.clone();
+        connected.sort();
+        effective.sort();
+        assert_eq!(connected, effective);
+    }
+
+    /// A file that never recorded a choice resolves to nothing active, and
+    /// reports nothing unavailable — absence is not intent.
+    #[test]
+    fn active_resolution_of_an_unset_file_is_empty() {
+        let mut cfg = AgentMcpConfig::default();
+        cfg.catalog.push(mcp_stdio("pm"));
+        let res = cfg.active_resolution();
+        assert!(res.effective.is_empty());
+        assert!(res.unavailable.is_empty());
+    }
+
+    fn mcp_stdio(name: &str) -> McpServerConfigDef {
+        McpServerConfigDef {
+            name: name.to_string(),
+            display_name: None,
+            transport: McpTransportDef::Stdio,
+            url: None,
+            command: "npx".to_string(),
+            args: vec![],
+            env: std::collections::HashMap::new(),
+            headers: std::collections::HashMap::new(),
+            tool_timeout_secs: None,
+            install: None,
+            required_secrets: vec![],
+            origin: None,
+        }
+    }
 
     #[test]
     fn chat_router_config_defaults_are_the_design_values() {

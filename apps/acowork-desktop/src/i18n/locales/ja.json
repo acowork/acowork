@@ -687,6 +687,8 @@
     "noMcpInCatalog": "カタログにMCPサーバーがありません。Harness > MCPタブでサーバーを追加してください。",
     "mcpToggleDesc": "このBotのMCPサーバーを切り替えます。Harness > MCPタブでさらにサーバーを追加できます。",
     "mcpToggleError": "MCPサーバーの更新に失敗しました：{{error}}",
+    "mcpUnavailable": "有効ですが現在利用できません: {{names}}。提供元のアプリが無効化または削除されています。選択は保持され、アプリを再度有効にすると復元されます。",
+    "mcpUnavailableWithdraw": "選択を解除",
     "savingChanges": "{{count}} 件の变更を保存中...",
     "changesNotSaved": "{{count}} 件の変更は未保存です...",
     "allChangesSaved": "すべての変更が保存されました",

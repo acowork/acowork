@@ -197,8 +197,7 @@ pub fn validate_workflow_definition(def: &WorkflowDefinition) -> Result<()> {
     }
 
     let mut seen_edges = std::collections::HashSet::new();
-    let mut outgoing: std::collections::HashMap<&str, Vec<&str>> =
-        std::collections::HashMap::new();
+    let mut outgoing: std::collections::HashMap<&str, Vec<&str>> = std::collections::HashMap::new();
     let mut indegree: std::collections::HashMap<&str, usize> =
         seen_nodes.iter().map(|id| (*id, 0usize)).collect();
 
@@ -225,7 +224,10 @@ pub fn validate_workflow_definition(def: &WorkflowDefinition) -> Result<()> {
                 edge.id, edge.to
             )));
         }
-        outgoing.entry(edge.from.as_str()).or_default().push(edge.to.as_str());
+        outgoing
+            .entry(edge.from.as_str())
+            .or_default()
+            .push(edge.to.as_str());
         *indegree.entry(edge.to.as_str()).or_default() += 1;
     }
 
@@ -253,6 +255,136 @@ pub fn validate_workflow_definition(def: &WorkflowDefinition) -> Result<()> {
         ));
     }
     Ok(())
+}
+
+/// Apply **one** incremental canvas edit, then re-validate the whole graph.
+///
+/// Pure half of [`crate::types::DefinitionEdit`]: no IO, so the interesting
+/// cases (a cycle introduced by one edge, deleting a node that an edge still
+/// points at, a patch on a node that is not there) are unit-testable without a
+/// database. Member / template existence still needs IO and stays on the write
+/// path, which calls this and then [`validate_workflow_definition`] again —
+/// one validator, not a second one that would only cover the delta.
+///
+/// The incremental checks exist to answer the caller **about the field it
+/// sent** (`node n-abc not found`) instead of the whole-graph phrasing
+/// (`duplicate / unknown endpoint`), which is unactionable when the caller
+/// believes the node exists.
+pub fn apply_definition_edit(
+    def: &mut WorkflowDefinition,
+    edit: crate::types::DefinitionEdit,
+) -> Result<()> {
+    use crate::types::DefinitionEdit;
+
+    let has_node = |def: &WorkflowDefinition, id: &str| def.nodes.iter().any(|n| n.id == id);
+
+    match edit {
+        DefinitionEdit::AddNode(node) => {
+            if has_node(def, &node.id) {
+                return Err(PmError::BadRequest(format!(
+                    "workflow already has a node with id {}; omit node_id to let the server mint one",
+                    node.id
+                )));
+            }
+            def.nodes.push(node);
+        }
+        DefinitionEdit::UpdateNode { node_id, patch } => {
+            let node = def
+                .nodes
+                .iter_mut()
+                .find(|n| n.id == node_id)
+                .ok_or_else(|| {
+                    PmError::BadRequest(format!(
+                        "workflow has no node {node_id}; call workflow_get_definition to list node ids"
+                    ))
+                })?;
+            if let Some(title) = patch.title {
+                if title.trim().is_empty() {
+                    return Err(PmError::BadRequest(format!(
+                        "node {node_id}: title must not be empty"
+                    )));
+                }
+                node.title = title;
+            }
+            if let Some(description) = patch.description {
+                node.description = description;
+            }
+            if let Some(t) = patch.task_type {
+                node.task_type = t;
+            }
+            if let Some(p) = patch.priority {
+                node.priority = p;
+            }
+            if let Some(a) = patch.assignee {
+                node.assignee = a;
+            }
+            if let Some(ap) = patch.approval {
+                node.approval = ap;
+            }
+            if let Some(t) = patch.template_id {
+                node.template_id = t;
+            }
+            if let Some(x) = patch.x {
+                node.x = x;
+            }
+            if let Some(y) = patch.y {
+                node.y = y;
+            }
+        }
+        DefinitionEdit::DeleteNode { node_id } => {
+            if !has_node(def, &node_id) {
+                return Err(PmError::BadRequest(format!(
+                    "workflow has no node {node_id}; call workflow_get_definition to list node ids"
+                )));
+            }
+            def.nodes.retain(|n| n.id != node_id);
+            // Edges die with their endpoint: a dangling edge is not a graph.
+            def.edges.retain(|e| e.from != node_id && e.to != node_id);
+        }
+        DefinitionEdit::AddEdge(edge) => {
+            if def.edges.iter().any(|e| e.id == edge.id) {
+                return Err(PmError::BadRequest(format!(
+                    "workflow already has an edge with id {}; omit edge_id to let the server mint one",
+                    edge.id
+                )));
+            }
+            def.edges.push(edge);
+        }
+        DefinitionEdit::DeleteEdge { edge_id } => {
+            if !def.edges.iter().any(|e| e.id == edge_id) {
+                return Err(PmError::BadRequest(format!(
+                    "workflow has no edge {edge_id}; call workflow_get_definition to list edge ids"
+                )));
+            }
+            def.edges.retain(|e| e.id != edge_id);
+        }
+    }
+    Ok(())
+}
+
+/// Deep-copy a shared template into a canvas node (design 36 D3: 拖入画布
+/// 只生成该工作流自己的实例节点，模板本身不变）。
+///
+/// Callers apply explicit overrides on top of the copy — what the caller asked
+/// for beats the template's default, and this function stays a pure mapping.
+pub fn instance_node_from_template(
+    template: &crate::types::NodeTemplate,
+    id: String,
+    x: f64,
+    y: f64,
+) -> crate::types::WorkflowInstanceNode {
+    crate::types::WorkflowInstanceNode {
+        id,
+        template_id: Some(template.id.clone()),
+        x,
+        y,
+        title: template.title.clone(),
+        description: template.description.clone(),
+        task_type: template.task_type,
+        priority: template.priority,
+        assignee: template.default_assignee.clone(),
+        approval: template.approval,
+    }
 }
 
 /// 由 `task.result` 衍生出来的历史条目：提交历史能力上线前的存量任务，
@@ -392,8 +524,14 @@ mod tests {
     /// 一条策略的边界要靠 IO 才看得见，就是分层没站对。
     #[test]
     fn cascade_action_is_the_four_bucket_table() {
-        assert_eq!(cascade_action(TaskStatus::Submitted), CascadeAction::Withdraw);
-        assert_eq!(cascade_action(TaskStatus::InProgress), CascadeAction::MarkOnly);
+        assert_eq!(
+            cascade_action(TaskStatus::Submitted),
+            CascadeAction::Withdraw
+        );
+        assert_eq!(
+            cascade_action(TaskStatus::InProgress),
+            CascadeAction::MarkOnly
+        );
         assert_eq!(cascade_action(TaskStatus::Done), CascadeAction::MarkOnly);
         assert_eq!(cascade_action(TaskStatus::Pending), CascadeAction::None);
         assert_eq!(cascade_action(TaskStatus::Rejected), CascadeAction::None);

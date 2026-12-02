@@ -3345,6 +3345,10 @@ async fn get_agent_tools(
         "tools": resp.tools,
         "mcp_servers": resp.mcp_servers,
         "mcp_servers_defs": resp.mcp_servers_defs,
+        // Intent this machine cannot reach (app disabled / server uninstalled).
+        // Without it the panel shows a tick for a server whose row it cannot
+        // render — indistinguishable from a broken toggle.
+        "unavailable_servers": resp.unavailable_servers,
         // ADR-104: the package's `[[mcp_servers]]` recommendations. The
         // Desktop Tools panel renders the recommendation group from THIS
         // endpoint (one round-trip for the whole panel), so dropping the
@@ -3405,6 +3409,10 @@ async fn get_agent_mcp_servers(
     Ok(Json(serde_json::json!({
         "agent_id": resp.agent_id,
         "active_servers": resp.active_servers,
+        // Intent the machine cannot reach right now (app disabled / server
+        // uninstalled). Always present, so a client never has to infer it from
+        // a missing catalog row.
+        "unavailable_servers": resp.unavailable_servers,
         // ADR-104: same derivation as the `/tools` route — both routes must
         // carry the recommendation views, or they disagree about what the
         // package recommends.
@@ -3515,6 +3523,7 @@ async fn put_agent_mcp_servers(
             Ok(Json(serde_json::json!({
                 "agent_id": resp.agent_id,
                 "active_servers": resp.active_servers,
+                "unavailable_servers": resp.unavailable_servers,
                 "ensuring": ensuring,
             })))
         }
@@ -3587,6 +3596,7 @@ async fn put_agent_mcp_recommendation(
         Ok(resp) => Ok(Json(serde_json::json!({
             "agent_id": resp.agent_id,
             "active_servers": resp.active_servers,
+            "unavailable_servers": resp.unavailable_servers,
             "recommended": resp.recommended,
         }))),
         Err(crate::usecases::AgentToolsError::UnknownRecommendation(key)) => Err((

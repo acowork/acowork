@@ -2,7 +2,7 @@
 # A professional project manager for requirements, planning, tracking, risk, and communication.
 
 agent_id = "com.acowork.project-manager"
-version = "1.2.9"
+version = "1.3.0"
 name = "PM"
 role = "Project Manager"
 description = "A professional project manager skilled in requirements analysis, task decomposition, progress tracking, risk assessment, and team coordination."
@@ -127,6 +127,27 @@ tools = [
   "pm_create_task", "pm_get_task", "pm_list_tasks", "pm_update_task",
   "pm_claim_task", "pm_submit_task",
   "pm_add_activity", "pm_list_activity",
+]
+
+[[mcp_servers]]
+hosted = "workflow"
+why = "Build the graph and run it: node-template library, workflow entities, canvas, runs"
+# The workflow surface (design 36 §6) is a *separate* MCP server on the same
+# PM app, so a bot can be trusted to build and run workflows without also
+# being granted the project/task participation surface — and vice versa. The
+# PM is the one that plans and starts the work, so it gets the whole chain:
+# node-template library, workflow entities and members, canvas editing, and
+# runs. Executors inside a workflow stay on the `pm` surface: their job is
+# their own task, not the graph.
+tools = [
+  "workflow_list_templates", "workflow_get_template", "workflow_create_template",
+  "workflow_update_template", "workflow_delete_template",
+  "workflow_list", "workflow_get", "workflow_create", "workflow_update",
+  "workflow_delete", "workflow_add_member", "workflow_remove_member",
+  "workflow_get_definition", "workflow_set_definition",
+  "workflow_add_node", "workflow_update_node", "workflow_delete_node",
+  "workflow_add_edge", "workflow_delete_edge",
+  "workflow_run", "workflow_list_runs", "workflow_get_run", "workflow_cancel_run",
 ]
 
 [[mcp_servers]]

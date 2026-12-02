@@ -36,7 +36,7 @@
 | D8 | 开跑快照 | Run 按开跑时刻的定义深拷贝。之后改画布 **不影响** 进行中的 Run。 |
 | D9 | 审批 | 节点配置 `approval: auto \| human`，不新增任务状态。人类审批走现有 `POST /tasks/:id/review`。 |
 | D10 | UI 复用 | 图标 = `ProjectIconPicker`；成员 = `MemberManagerSection`；节点表单 = `TaskEditDialog`。定义层无 task id → 隐藏「文件上传 / 提交记录」（与新建任务相同）。 |
-| D11 | MCP | 本版 Bot **只跑 Run 任务**（现有 `pm_claim_task` / `pm_submit_task`）。只读：`pm_list_workflows` / `pm_get_workflow`。**不**暴露改边、建模板。 |
+| D11 | MCP | 工作流侧给**完整工具链**，挂在独立的 `workflow` 服务面（§6）：模板库 / 实体 / 成员 / 画布 / 运行 共 23 个工具。`pm` 面不变。Bot 跑 Run 任务仍走 `pm_claim_task` / `pm_submit_task`。 |
 | D12 | 群聊 / 文档目录 | 工作流创建时同步建群聊（与项目相同），派发仍走 ADR-102。`doc_path` 按工作流 id 预留，brief 沿用现有「没有就说 no doc_path」。 |
 
 ### 1.3 非目标（与产品一致）
@@ -93,7 +93,7 @@ flowchart TB
 
 1. 删模板：所有引用它的实例节点**保留已拷贝字段**，`template_id` 置空；删除前 UI 警告「被 N 个工作流引用」。
 2. 改模板：**不**级联改写已有实例节点（本版不做「同步回实例」）；新拖入才吃新默认值。
-3. 治理：创建 / 编辑 / 删除共享模板 = 与「能创建项目」同级的人类治理动作（本版不给 Bot MCP 写口）。
+3. 治理：**建**模板对 Agent 开放（搭图必须有夹具），**改/删**限模板创建者（`created_by`，§6.2）；人类的模板由人类在 Desktop 改，Agent 想改就复制一份。
 
 ### 2.2 Workflow
 
@@ -279,6 +279,13 @@ sequenceDiagram
 
 `period` 推算用工作流时区 = UTC（与现有 `start_at` 一致）；Desktop 展示本地时间。
 
+「每个工作流至多一个 `running` Run」**是库层不变量，不是应用层检查**：schema v3 的
+部分唯一索引 `idx_wf_runs_single_running`（`workflow_runs(workflow_id) WHERE status = 'running'`）
+让重复的开跑在插入时被数据库拒绝，`insert_workflow_run` 把该冲突映射成同一个 `Conflict`。
+原因：`spawn_workflow_run` 的「查是否有 running」与「插入」不在同一事务里，两个并发调用
+（UI 双击、UI 与 MCP 同时开跑）都能读到「没有 running」——实测 40 次并发双开有 38 次成功。
+扫描器的 `skipped` 分支保留，那是**业务语义**（本轮跳过并记录原因），与互斥是两件事。
+
 ### 4.2 边推进器
 
 每 tick（可与周期扫描同频）：对本进程内 `running` 的 Run，找 `start_at IS NULL` 且 `dependency_satisfied` 全部为真的任务，写成 `start_at=now`。这是「上游提交/验收之后下游才进入派发候选」的唯一写点。
@@ -351,18 +358,60 @@ Desktop 画布防抖 PUT definition；冲突用 `updated_at` 乐观锁，409 后
 
 ---
 
-## 6. MCP
+## 6. MCP：独立的 workflow 服务面
 
-本版只加只读，避免 Bot 改图：
+**修正 §1.2 的「MCP 只读」结论。** 产品要求是「人能在界面上把工作流搭起来并跑起来，Agent 就要能做完同一件事」——否则每次搭图都要人类当执行手，工作流就退化成了 UI 功能。所以工作流侧给**完整工具链**。
 
-| 工具 | 对应 REST |
-|------|-----------|
-| `pm_list_workflows` | `GET /workflows` |
-| `pm_get_workflow` | `GET /workflows/{wid}`（含 members、`doc_path`、当前 Run 摘要） |
+### 6.1 为什么是独立服务面，不是更多 `pm_*` 工具
 
-`pm_list_tasks` / `pm_get_task` / `pm_claim_task` / `pm_submit_task` 已按 task id 工作，**不改签名**。列表需能按 `workflow_id` 过滤（实现加可选参数，manifest 同步，走现有 `manifest_fields` 集合相等测试）。
+同一个进程（Run 物化出的 `Task` 归 PM，见 D1/D4），**两个 MCP 服务面**：
 
-不提供 `pm_create_workflow` / 改 definition。指派与成员仍是治理面，人类在 Desktop 做。
+| 面 | 端点（PM 内部） | 公开路径（经 Gateway） | `serverInfo.name` | 内容 |
+|----|-----------------|------------------------|-------------------|------|
+| `pm` | `/mcp` | `/api/pm/mcp` | `acowork-pm` | 项目 / 任务 / 成员 / 参与（design 32） |
+| `workflow` | `/workflow-mcp` | `/api/pm/workflow-mcp` | `acowork-workflow` | 模板库 / 图 / 边 / 排期 / 轮次（本节） |
+
+理由不是洁癖，是权限面：`agent_mcp_tools.json` 按 **(server, tool)** 逐行授权（ADR-069 D2）。混在一个面里，"给执行者开 5 个运行工具、不给 20 个改图工具"要靠逐行勾选才成立；分成两个面，一句授权就成立，而且被派去执行 Run 任务的 Agent 拿不到改画布的工具。协议侧不复制：JSON-RPC 解析、`X-MCP-Actor` 提取、错误映射、分页共用 `McpFace` + `endpoint_for`，各面只持有自己的 manifest 与 dispatch（复制协议层迟早长成两套行为）。
+
+路径前缀留在 `/api/pm/*` 下，因为数据在 PM 进程里；换进程意味着跨服务改同一份数据。**面独立 ≠ 进程独立**。
+
+### 6.2 工具清单（23）
+
+命名一律 `workflow_*`，与 `pm_*` 不重名（同一个 Agent 可以同时持有两个面而不歧义）。分页信封与 `pm_*` 同构：`{total, offset, limit, returned, has_more, truncated?, notice?, <items>[]}`。
+
+| 组 | 工具 | 语义等价 REST（`/api/pm/*`） |
+|----|------|------------------------------|
+| 模板库 | `workflow_list_templates` / `get_template` / `create_template` / `update_template` / `delete_template` | `/node-templates` |
+| 实体 | `workflow_list` / `get` / `create` / `update` / `delete` | `/workflows` |
+| 成员 | `workflow_add_member` / `workflow_remove_member` | `/workflows/{wid}/members` |
+| 画布 | `workflow_get_definition` / `set_definition` | `/workflows/{wid}/definition` |
+| 画布 | `workflow_add_node` / `update_node` / `delete_node` / `add_edge` / `delete_edge` | 无（见 6.3） |
+| 运行 | `workflow_run` / `list_runs` / `get_run` / `cancel_run` | `/workflows/{wid}/run[s]` |
+
+治理闸复用 `Workflow::can_govern`（localhost `human` / owner / admin），MCP 侧 `is_admin` 恒 `false`：Agent 只能治理自己是 owner 的工作流。模板库另有一条闸：**建**开放，**改/删**限 `created_by == caller`（共享蓝图被第三方悄悄改过，受害者要到下一次拖入才看得见，所以必须在写入口拒绝）。`workflow_get_run` 返回 `node_task_map` 里的 `task_id`，任务的明细仍走 `pm_get_task` / `pm_list_activity`——任务状态机只有一套。
+
+### 6.3 增量画布工具：给 AI 的手势，不是 REST 的影子
+
+REST 只有整图 `PUT definition`，因为人在画布上拖一下就产生一次全量写。AI 不是这样工作的：`workflow_update_node` 若要求「先读回整图、改一个字段、整图写回」，任何一次并行调用都会互相覆盖，而调用方看不出自己丢了更新。
+
+所以 `add_node` / `update_node` / `delete_node` / `add_edge` / `delete_edge` 是**服务端原子操作**：`PmStore::apply_workflow_definition_edit(wid, DefinitionEdit)` 在一次 `with_conn_mut` 锁内完成 load → mutate → validate → save。校验与整图写入共用同一份规则（`store::rules::apply_definition_edit`：节点 id 唯一、边端点存在、Kahn 检环），所以两种入口的非法图都会被同样的理由拒绝。
+
+### 6.4 刻意不提供
+
+| 不提供 | 原因 |
+|--------|------|
+| 图标上传（`POST /workflows/{wid}/icon`） | 二进制上传不是 MCP 的 payload 形状；图标是展示属性，人类在 Desktop 补 |
+| `transfer-owner` | 需要人类 `user_id`，Agent 无法持有用户身份，给了就是伪造入口 |
+| `pm_review_task` 这类审批动作 | 审批闸门是准入控制（ADR-125 D6），Agent 不能给自己放行 |
+| `workflow_delete_run` / 改历史 | 运行记录是审计证据，只追加；中止走 `workflow_cancel_run`（终态不可逆） |
+
+### 6.5 反代身份策略（与 `pm` 面同一条）
+
+Gateway 不依赖 `acowork-pm`（进程边界只有 HTTP），因此靠**路径命名约定**区分 MCP 面与 REST：首段是 `mcp` 或以 `-mcp` 结尾 ⇒ MCP 面（校验并透传 `X-MCP-Actor`，剥离客户端自报的 `X-Actor`）；否则 REST（覆盖 `X-Actor` 为可信身份）。
+
+约定两侧各有一个测试守着：PM 侧断言 `McpFace::ALL` 的每个 `path()` 满足后缀约定，Gateway 侧 `is_mcp_face_path` 有分类用例 + `workflow-mcp` 的可信/不可信透传用例。写错这一处不会报错——请求照样进对的 handler，只是身份变匿名，写工具全 403，反代这一跳看上去一切正常。
+
+静态一致性：`WORKFLOW_TOOL_MANIFEST` 与实现侧 `WF_MANIFEST_FIELDS` 做**集合相等**断言（漏字段测试即红）；`bots/*/manifest.toml` 声明的 `workflow_*` 工具必须是本面工具集的**子集**（写错名字的后果是 `method_not_found`，Agent 会读成"平台没这个工具"）。
 
 ---
 
@@ -439,7 +488,7 @@ E2E 编译仍走 `CARGO_TARGET_DIR=target-e2e`。
 | M1 | Schema v2 + `Workflow` 类型 + REST 实体 CRUD + 图标/成员（无画布） |
 | M2 | 共享 `node_templates` CRUD + definition PUT/GET（仅实例节点）+ Desktop 分段 + 画布编辑 + `TaskEditDialog` 接模板/实例节点 |
 | M3 | spawn Run + 推进器 + 审批映射 + 运行态画布 + 复用 claim/submit/review |
-| M4 | 周期扫描 + skip 策略 + Run 历史 + MCP 只读 + `doc_path` / 群聊 |
+| M4 | 周期扫描 + skip 策略 + Run 历史 + 独立 `workflow` MCP 面（§6，模板/画布/运行全链）+ `doc_path` / 群聊 |
 
 ---
 
@@ -449,7 +498,7 @@ E2E 编译仍走 `CARGO_TARGET_DIR=target-e2e`。
 |------|--------|
 | 设计 21 | 任务「必有 project_id」改为互斥容器；派发候选增加工作流任务 |
 | 设计 22 | IA 增加工作流分段与画布，不新导航图标 |
-| 设计 32 | MCP 表增加 `pm_list_workflows` / `pm_get_workflow`；`pm_list_tasks` 可选 `workflow_id` |
+| 设计 32 | `pm` 面保留 `pm_list_workflows` / `pm_get_workflow` 只读两枚；写操作在独立 `workflow` 面（§6），不进 `pm` 表。`pm_list_tasks` 可选 `workflow_id` |
 | ADR-117 | 附录：schema v2 加法（workflows / runs / tasks 可空 project_id） |
 | ADR-102 | brief 在无 project 时改读 workflow |
 | ADR-125 | 工作流边的 `unblocks_on` 由节点 `approval` 生成，不另发明闸门 |

@@ -686,6 +686,8 @@
     "noMcpInCatalog": "目錄中無 MCP 伺服器。請在 Harness > MCP 標籤頁新增伺服器。",
     "mcpToggleDesc": "切換此 Bot 的 MCP 伺服器。在 Harness > MCP 標籤頁新增更多伺服器。",
     "mcpToggleError": "MCP 伺服器更新失敗：{{error}}",
+    "mcpUnavailable": "已啟用但目前無法使用：{{names}}。提供該服務的應用程式已停用或已解除安裝——選擇會保留，重新啟用應用程式即恢復。",
+    "mcpUnavailableWithdraw": "撤銷該選擇",
     "savingChanges": "正在儲存 {{count}} 項變更...",
     "changesNotSaved": "{{count}} 項變更尚未儲存...",
     "allChangesSaved": "所有變更已儲存",

@@ -110,7 +110,7 @@ pub async fn dispatch(
 // ── 鉴权辅助 ──────────────────────────────────────────────────────────────
 
 /// 要求调用方具备身份（匿名 → 401）。所有状态变更工具必须先过此关。
-fn require_actor(actor: Option<&str>) -> Result<&str> {
+pub(crate) fn require_actor(actor: Option<&str>) -> Result<&str> {
     actor.ok_or_else(|| {
         PmError::Unauthenticated(
             "this tool requires an authenticated agent (send X-MCP-Actor header)".into(),
@@ -132,21 +132,35 @@ fn require_actor(actor: Option<&str>) -> Result<&str> {
 /// 会调用方任何东西。instance id 恒为 UUID，不会与哨兵撞车。
 ///
 /// `None`（调用方没给 assignee）原样透传——它要的就是一张没人领的单。
-fn resolve_assignee_me(
+pub(crate) fn resolve_assignee_me(
     assignee: Option<&str>,
     actor: Option<&str>,
     tool: &str,
 ) -> Result<Option<String>> {
-    let Some(raw) = assignee else { return Ok(None) };
+    match assignee {
+        None => Ok(None),
+        Some(raw) => resolve_instance_me(raw, actor, tool).map(Some),
+    }
+}
+
+/// The `"me"` sentinel for a **required** instance id (`instance_id`,
+/// `assignee` inside a canvas node, a workflow member).
+///
+/// Same rule as [`resolve_assignee_me`], one field instead of an option: an
+/// agent cannot read its own `instance_id` anywhere (identity lives in the
+/// Gateway, ADR-073 §1.2), so `"me"` is the only way it can name itself when
+/// it builds a workflow it must also take part in — adding itself as a member
+/// so a node can be assigned to it.
+pub(crate) fn resolve_instance_me(raw: &str, actor: Option<&str>, tool: &str) -> Result<String> {
     if !raw.trim().eq_ignore_ascii_case("me") {
-        return Ok(Some(raw.to_string()));
+        return Ok(raw.to_string());
     }
     let actor = actor.ok_or_else(|| {
         PmError::Unauthenticated(format!(
-            "{tool}: assignee \"{raw}\" needs an authenticated MCP connection (X-MCP-Actor header)"
+            "{tool}: instance \"{raw}\" needs an authenticated MCP connection (X-MCP-Actor header)"
         ))
     })?;
-    Ok(Some(actor.to_string()))
+    Ok(actor.to_string())
 }
 
 /// 要求调用方 == 任务 assignee（设计 §9.2）。`pm_submit_task` 全程使用，
@@ -186,7 +200,7 @@ fn ensure_assignee(task: &Task, actor: &str) -> Result<()> {
 /// 只会在很久以后以 `forbidden: task has no assignee` 的形式回到调用方。
 /// 取值/类型错误本来就报得清楚，缺的正是“名字”这一维。别名工具的入参翻译先做
 /// （旧名 → 新名，见 [`dispatch`]），所以旧名不会因此报错。
-fn parse_args<T: for<'de> Deserialize<'de>>(name: &str, args: Value) -> Result<T> {
+pub(crate) fn parse_args<T: for<'de> Deserialize<'de>>(name: &str, args: Value) -> Result<T> {
     serde_json::from_value(args)
         .map_err(|e| PmError::BadRequest(format!("invalid arguments for {name}: {e}")))
 }
@@ -632,13 +646,13 @@ const ACTIVITY_TEXT_CHARS: usize = 500;
 /// 保留创建者哨兵值（`types::Project::created_by` / `types::Task::created_by`
 /// 的合法取值之一，见 `types.rs` 文档：`human` 或 agent instance UUID）。
 /// 非 instance_id，不应发起 Gateway 查询。
-const HUMAN_CREATOR: &str = "human";
+pub(crate) const HUMAN_CREATOR: &str = "human";
 
 /// 项目创建者是否为人类账号（ADR-076 §决策 11）。
 ///
 /// 创建者始终自动入 `members` 并带 `kind`；`User` 创建者不在 Agent 目录里，
 /// 不应发起 Gateway `/api/agents/{user_id}` 查询（会 404）。
-fn creator_is_user(p: &crate::types::Project) -> bool {
+pub(crate) fn creator_is_user(p: &crate::types::Project) -> bool {
     p.members
         .iter()
         .any(|m| m.instance_id == p.created_by && m.kind == MemberKind::User)
@@ -652,7 +666,7 @@ fn creator_is_user(p: &crate::types::Project) -> bool {
 /// `"human"`（保留创建者哨兵）直接短路返回 `None`——否则每次
 /// `pm_list_tasks` / `pm_list_projects` 都会对 Gateway 发起一次无谓的
 /// `/api/agents/human` 查询（404）。
-async fn lookup_agent_meta(
+pub(crate) async fn lookup_agent_meta(
     agent_dir: &dyn AgentDirectory,
     instance_id: Option<&str>,
 ) -> Option<AgentInfo> {
@@ -683,7 +697,7 @@ async fn lookup_agent_meta(
 /// 用）；包级 `agent_id` / `role` / `package_name` 属于 [`pm_list_agents`]
 /// 的目录行，不在每条任务/项目上重复——那样做只会把列表吹大。反查一个名字
 /// 走 `pm_list_agents(query=<name>)` 即可，实例名在同一包多份安装里唯一。
-fn agent_name_value(info: Option<&AgentInfo>) -> Value {
+pub(crate) fn agent_name_value(info: Option<&AgentInfo>) -> Value {
     match info {
         Some(info) => json!(info.name),
         None => Value::Null,
@@ -817,7 +831,7 @@ async fn task_summary_value(
 /// 人类创建的项目/任务越多，省下的无谓 HTTP 越多。
 const MAX_META_LOOKUP_CONCURRENCY: usize = 8;
 
-async fn batch_lookup_agent_meta(
+pub(crate) async fn batch_lookup_agent_meta(
     agent_dir: &dyn AgentDirectory,
     ids: Vec<String>,
 ) -> std::collections::HashMap<String, AgentInfo> {
@@ -918,10 +932,7 @@ fn project_to_value(
     })
 }
 
-fn workflow_to_value(
-    w: crate::types::Workflow,
-    created_by_meta: Option<&AgentInfo>,
-) -> Value {
+fn workflow_to_value(w: crate::types::Workflow, created_by_meta: Option<&AgentInfo>) -> Value {
     json!({
         "id": w.id,
         "title": w.title,
@@ -973,7 +984,14 @@ async fn pm_list_projects(state: &McpState, args: Value) -> Result<Value> {
             project_to_value(p, count, cb_meta)
         })
         .collect();
-    Ok(paginate(json!({}), "projects", out, Some(total), a.offset, limit))
+    Ok(paginate(
+        json!({}),
+        "projects",
+        out,
+        Some(total),
+        a.offset,
+        limit,
+    ))
 }
 
 /// `pm_get_project` — 项目详情（含任务数分拆 + 成员元信息）。
@@ -1109,7 +1127,11 @@ async fn pm_get_workflow(state: &McpState, args: Value) -> Result<Value> {
     v["members"] = Value::Array(members);
 
     // Current run summary: prefer a running run, else the newest envelope.
-    let runs = state.store.list_workflow_runs(&w.id).await.unwrap_or_default();
+    let runs = state
+        .store
+        .list_workflow_runs(&w.id)
+        .await
+        .unwrap_or_default();
     let current = runs
         .iter()
         .find(|r| r.status == crate::types::WorkflowRunStatus::Running)
@@ -1191,7 +1213,14 @@ async fn pm_list_tasks(state: &McpState, actor: Option<&str>, args: Value) -> Re
     let out = tasks_to_values(&state.store, agent_dir, page, limit).await?;
     // An object envelope, not a bare array: `offset` is only usable if the
     // caller can see how much is left, and a capped page must say so.
-    Ok(paginate(json!({}), "tasks", out, Some(total), offset, limit))
+    Ok(paginate(
+        json!({}),
+        "tasks",
+        out,
+        Some(total),
+        offset,
+        limit,
+    ))
 }
 
 /// `pm_get_task` — 任务详情（含 is_blocked / blocked_by / depth / parent_id）。
@@ -1496,9 +1525,10 @@ async fn pm_claim_task(state: &McpState, actor: &str, args: Value) -> Result<Val
         // (`Project::has_member`, shared with `ensure_assignee_is_member`); the
         // store re-checks it and performs the atomic assignee write.
         None => {
-            let project_id = task.project_id.as_ref().ok_or_else(|| {
-                PmError::BadRequest("claim requires a project-owned task".into())
-            })?;
+            let project_id = task
+                .project_id
+                .as_ref()
+                .ok_or_else(|| PmError::BadRequest("claim requires a project-owned task".into()))?;
             let project = state
                 .store
                 .get_project(project_id)
@@ -1810,7 +1840,14 @@ async fn pm_list_agents(state: &McpState, _actor: &str, args: Value) -> Result<V
         // conclusion an agent can draw from this result by accident.
         "human_member_count": (human_member_count > 0).then_some(human_member_count),
     });
-    Ok(paginate(base, "agents", agents, Some(total), a.offset, limit))
+    Ok(paginate(
+        base,
+        "agents",
+        agents,
+        Some(total),
+        a.offset,
+        limit,
+    ))
 }
 
 /// `pm_add_project_member` — invite an agent instance or a human account into

@@ -4,6 +4,8 @@
 //!
 //! - **REST API**（axum）—— Gateway 反向代理到本服务（公开路径 `/api/pm/projects/*`、`/api/pm/tasks/*`、`/api/pm/attachments/*`，内部路径不带 `/api` 前缀）
 //! - **MCP tools**（HTTP Server）—— Agent 通过 MCP 协议调用 `pm_*` 工具
+//!   （项目/任务面，`/mcp`）与 `workflow_*` 工具（工作流面，`/workflow-mcp`，
+//!   见 [`workflow_mcp`]；两面共用协议中间件，工具集互不重叠）
 //!
 //! ## 存储模型：SQLite 权威（ADR-117）
 //!
@@ -37,12 +39,16 @@ pub mod config;
 pub mod dispatch;
 pub mod error;
 pub mod gateway_client;
+/// 群聊同步中间件：项目 / 工作流共用一条同步路径，`api` 与两个 MCP 面都
+/// 向它收敛（依赖方向 业务 → 中间件，见模块文档）。
+pub(crate) mod group_chat;
 pub mod health;
 pub mod mcp;
 pub mod server;
 pub mod store;
 pub mod types;
 pub mod ui;
+pub mod workflow_mcp;
 
 // ────────────────────────────────────────────────────────────────────────────
 // Re-exports: core types (crate-level public API)

@@ -11,6 +11,7 @@
 //! | `/api/pm/projects` | `/projects` |
 //! | `/api/pm/tasks/{tid}` | `/tasks/{tid}` |
 //! | `/api/pm/mcp` | `/mcp` |
+//! | `/api/pm/workflow-mcp` | `/workflow-mcp`（design 36 §6，独立 MCP 面） |
 //!
 //! PM router 内部路径**不带** `/api` 前缀；本代理剥离 `/api/pm` 前缀后转发。
 //!
@@ -27,7 +28,7 @@
 //! | 路径 | 策略 |
 //! |------|------|
 //! | `/api/pm/*`（REST，Desktop） | **覆盖** `X-Actor` 为可信身份。`multi_user` 下 = token 身份（`AuthContext.effective_user_id`）；`local` 下回退常量 `human`。客户端自报的 `X-Actor`（如伪造 `agent:xxx`）被丢弃 |
-//! | `/api/pm/mcp`（MCP，Agent） | **校验** `X-MCP-Actor`：agent_id ∈ Gateway `installed_agents` → 透传（可信）；否则**剥离**（→ 匿名，仅只读工具，设计 §9.3）。客户端自报的 `X-Actor` 同样**剥离**（不注入替代值） |
+//! | `/api/pm/mcp`、`/api/pm/workflow-mcp`（MCP，Agent） | **校验** `X-MCP-Actor`：agent_id ∈ Gateway `installed_agents` → 透传（可信）；否则**剥离**（→ 匿名，仅只读工具，设计 §9.3）。客户端自报的 `X-Actor` 同样**剥离**（不注入替代值） |
 //!
 //! 安全语义：REST 面只允许人类操作（`created_by`/reviewer = 真实 user_id）；
 //! Agent 身份只能经 MCP `X-MCP-Actor` 表达，且必须通过 Gateway Agent 目录校验。
@@ -77,7 +78,7 @@ async fn pm_proxy_handler(
     let (port, trusted_headers) = {
         let gw = state.gateway_state.read().await;
         let port = gw.pm_process.as_ref().map(|p| p.port);
-        let is_mcp = rest == "mcp" || rest.starts_with("mcp/");
+        let is_mcp = is_mcp_face_path(&rest);
         let trusted = build_trusted_headers(&headers, is_mcp, &gw, &actor, actor_admin);
         (port, trusted)
     };
@@ -146,6 +147,31 @@ async fn pm_proxy_handler(
                 .into_response()
         }
     }
+}
+
+/// Is `rest` (the `/api/pm`-stripped path) an MCP **face** endpoint?
+///
+/// PM serves more than one MCP face — `pm` on `/mcp` and the workflow face on
+/// `/workflow-mcp` (design 36 §6). The identity policy differs by *kind of*
+/// path, not by which face it is: an MCP call carries `X-MCP-Actor` and must
+/// have it validated; a REST call carries `X-Actor` and must have it
+/// overwritten. So this answers the class question, and the class is spelled
+/// by a **naming convention**: a path is `mcp`, or ends in `-mcp`, because the
+/// Gateway deliberately does not link `acowork-pm` (separate process, HTTP
+/// boundary only) and therefore cannot import the face list.
+///
+/// The convention is guarded from both sides: the tests below assert it holds
+/// for the paths this proxy is given, and `acowork_pm::mcp::McpFace::path`
+/// asserts every face it declares satisfies it. A third face added there that
+/// skipped the suffix would reach this proxy as "REST", have its
+/// `X-MCP-Actor` stripped, and every write tool would 403 — a silent failure,
+/// with nothing wrong at the proxy hop to look at.
+fn is_mcp_face_path(rest: &str) -> bool {
+    let trimmed = rest.trim_end_matches('/');
+    // `rest` may carry a sub-path after the face (`mcp/handshake`) — only the
+    // first segment decides the class.
+    let first = trimmed.split('/').next().unwrap_or_default();
+    first == "mcp" || first.ends_with("-mcp")
 }
 
 /// Construct the forwarding headers (ADR-064 Phase 3 identity injection).
@@ -230,6 +256,7 @@ mod tests {
     use tokio::sync::RwLock;
     use tower::ServiceExt;
 
+    use super::is_mcp_face_path;
     use crate::gateway::state::GatewayState;
     use crate::http::auth::HttpAuth;
     use crate::http::routes::{AppState, build_router};
@@ -487,9 +514,14 @@ mod tests {
             }
             axum::Json(serde_json::Value::Object(map))
         };
+        // One echo route per PM endpoint the forwarding tests exercise — the
+        // mock answers exactly the paths PM really serves, so a test that
+        // types a wrong path fails as a 404 instead of quietly passing on a
+        // catch-all.
         let app = axum::Router::new()
             .route("/echo-headers", get(echo))
-            .route("/mcp", get(echo));
+            .route("/mcp", get(echo))
+            .route("/workflow-mcp", get(echo));
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
             .await
             .expect("bind echo PM server");
@@ -751,6 +783,86 @@ mod tests {
         assert!(
             echoed.get("x-acowork-node-token").is_none(),
             "node credential must be stripped at the reverse proxy, got: {echoed}"
+        );
+    }
+
+    /// A classifier test, not a routing test: it pins the naming convention
+    /// the PM side also asserts (`McpFace::path`), so a new face cannot reach
+    /// this proxy under a name that silently downgrades it to REST identity
+    /// handling.
+    #[test]
+    fn mcp_face_paths_are_recognised_by_convention() {
+        for mcp in [
+            "mcp",
+            "mcp/",
+            "workflow-mcp",
+            "workflow-mcp/",
+            "mcp/handshake",
+        ] {
+            assert!(is_mcp_face_path(mcp), "{mcp} must classify as an MCP face");
+        }
+        for rest in [
+            "projects",
+            "workflows",
+            "workflows/w-1/definition",
+            "node-templates",
+            // not a face: it ends in `-admin`, not `-mcp`
+            "mcp-admin",
+            "",
+        ] {
+            assert!(!is_mcp_face_path(rest), "{rest} must classify as REST");
+        }
+    }
+
+    /// Design 36 §6: `/api/pm/workflow-mcp` is the **workflow face**, an MCP
+    /// endpoint exactly like `/api/pm/mcp` — so a trusted agent's
+    /// `X-MCP-Actor` must survive the hop. Getting this wrong is invisible:
+    /// the request still reaches the right handler, but with anonymous
+    /// identity, so `tools/list` answers and every write answers 403.
+    #[tokio::test]
+    async fn workflow_face_path_keeps_trusted_agent_identity() {
+        let state = test_app_state();
+        add_installed_agent(&state, "com.acowork.architect").await;
+        let port = start_echo_pm_server().await;
+        set_pm_process(&state, port).await;
+
+        let echoed = proxy_echo_headers(
+            state,
+            "/api/pm/workflow-mcp",
+            &[("X-MCP-Actor", "com.acowork.architect")],
+        )
+        .await;
+
+        assert_eq!(
+            echoed["x-mcp-actor"],
+            serde_json::json!("com.acowork.architect"),
+            "trusted X-MCP-Actor must pass through on the workflow face, got: {echoed}"
+        );
+        // And it is still an MCP call: no REST `X-Actor` gets injected.
+        assert!(
+            echoed.get("x-actor").is_none(),
+            "workflow face must not receive a REST X-Actor, got: {echoed}"
+        );
+    }
+
+    /// The same hop must NOT launder an uninstalled agent id on the workflow
+    /// face (→ anonymous, read-only tools at most).
+    #[tokio::test]
+    async fn workflow_face_path_strips_untrusted_agent_identity() {
+        let state = test_app_state();
+        let port = start_echo_pm_server().await;
+        set_pm_process(&state, port).await;
+
+        let echoed = proxy_echo_headers(
+            state,
+            "/api/pm/workflow-mcp",
+            &[("X-MCP-Actor", "com.evil.ghost")],
+        )
+        .await;
+
+        assert!(
+            echoed.get("x-mcp-actor").is_none(),
+            "untrusted X-MCP-Actor must be stripped on the workflow face, got: {echoed}"
         );
     }
 

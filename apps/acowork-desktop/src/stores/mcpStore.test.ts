@@ -13,6 +13,7 @@ describe("mcpStore perServerLoading", () => {
     // Reset the slice under test; other fields keep their defaults.
     useMcpStore.setState({
       activeServers: {},
+      unavailableServers: {},
       activationLoading: {},
       perServerLoading: {},
       error: null,
@@ -175,5 +176,118 @@ describe("mcpStore perServerLoading identity", () => {
     const after = useMcpStore.getState().perServerLoading;
     expect(after).toBe(before);
     expect(after[AGENT]).toBe(before[AGENT]);
+  });
+});
+
+//! Intent vs. availability: `active_names` records what the user chose, and an
+//! app being disabled only removes the server from what this machine can reach.
+//! The two must reach the panel separately — the reported bug was a disabled
+//! doc app turning every toggle on an agent into "unknown MCP server names",
+//! with no card left to un-tick.
+describe("mcpStore intent vs availability", () => {
+  beforeEach(() => {
+    useMcpStore.setState({
+      activeServers: {},
+      unavailableServers: {},
+      activationLoading: {},
+      perServerLoading: {},
+      error: null,
+    } as never);
+    vi.restoreAllMocks();
+  });
+
+  it("keeps an unreachable choice and reports it separately", async () => {
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(() =>
+        Promise.resolve({
+          ok: true,
+          status: 200,
+          json: () =>
+            Promise.resolve({
+              active_servers: ["doc", "workflow"],
+              unavailable_servers: ["doc"],
+              ensuring: [],
+            }),
+        }),
+      ),
+    );
+
+    await useMcpStore.getState().setActiveServers(AGENT, ["doc", "workflow"]);
+
+    expect(useMcpStore.getState().activeServers[AGENT]).toEqual([
+      "doc",
+      "workflow",
+    ]);
+    expect(useMcpStore.getState().unavailableServers[AGENT]).toEqual(["doc"]);
+  });
+
+  it("trusts the server's list over the echoed request", async () => {
+    // The server is the authority on what got recorded; replaying our own
+    // request would resend a name it already resolved away, forever.
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(() =>
+        Promise.resolve({
+          ok: true,
+          status: 200,
+          json: () =>
+            Promise.resolve({
+              active_servers: ["workflow"],
+              unavailable_servers: [],
+              ensuring: [],
+            }),
+        }),
+      ),
+    );
+
+    await useMcpStore.getState().setActiveServers(AGENT, ["doc", "workflow"]);
+
+    expect(useMcpStore.getState().activeServers[AGENT]).toEqual(["workflow"]);
+  });
+
+  it("puts the rejected names in the error message", async () => {
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(() =>
+        Promise.resolve({
+          ok: false,
+          status: 400,
+          json: () =>
+            Promise.resolve({
+              error: "unknown MCP server names (not in catalog+local)",
+              unknown: ["workfow"],
+            }),
+        }),
+      ),
+    );
+
+    await useMcpStore.getState().setActiveServers(AGENT, ["workfow"]);
+
+    const message = useMcpStore.getState().error ?? "";
+    expect(message).toContain("unknown MCP server names");
+    expect(message).toContain("workfow");
+  });
+
+  it("loads the unavailable set from the /tools round-trip", async () => {
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(() =>
+        Promise.resolve({
+          ok: true,
+          status: 200,
+          json: () =>
+            Promise.resolve({
+              mcp_servers: ["doc", "workflow"],
+              unavailable_servers: ["doc"],
+            }),
+        }),
+      ),
+    );
+
+    await useMcpStore.getState().loadActiveServers(AGENT);
+
+    expect(useMcpStore.getState().activeServers[AGENT]).toEqual(["doc", "workflow"]);
+    expect(useMcpStore.getState().unavailableServers[AGENT]).toEqual(["doc"]);
   });
 });

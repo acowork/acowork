@@ -958,6 +958,8 @@
     "noMcpInCatalog": "目录中无 MCP 服务器。请在 Harness > MCP 标签页添加服务器。",
     "mcpToggleDesc": "切换此 Bot 的 MCP 服务器。在 Harness > MCP 标签页添加更多服务器。",
     "mcpToggleError": "MCP 服务器更新失败：{{error}}",
+    "mcpUnavailable": "已启用但当前不可用：{{names}}。提供该服务的应用已被禁用或已卸载——选择会保留，重新启用应用即恢复。",
+    "mcpUnavailableWithdraw": "撤销该选择",
     "savingChanges": "正在保存 {{count}} 项更改...",
     "changesNotSaved": "{{count}} 项更改尚未保存...",
     "allChangesSaved": "所有更改已保存",

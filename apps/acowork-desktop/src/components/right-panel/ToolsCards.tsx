@@ -506,6 +506,11 @@ export function ToolsCards({
   // (pm) servers appear here too — not just gateway-global catalog
   // entries. Checked state comes from `activeServers` (active_names).
   const activeServers = useMcpStore((s) => selectedAgentId ? (s.activeServers[selectedAgentId] ?? EMPTY_ARRAY) : EMPTY_ARRAY);
+  // Active names this machine cannot reach (the owning app is disabled or the
+  // server was uninstalled). Kept as intent, so it has no card of its own —
+  // without this row the user sees a tick they cannot clear and an "unknown
+  // MCP server" error on every unrelated toggle.
+  const unavailableServers = useMcpStore((s) => selectedAgentId ? (s.unavailableServers[selectedAgentId] ?? EMPTY_ARRAY) : EMPTY_ARRAY);
   const activationLoading = useMcpStore((s) => selectedAgentId ? (s.activationLoading[selectedAgentId] ?? false) : false);
   // Per-server reconcile-pending flags keyed by the current agent.
   // Re-evaluated on every store change so a flip in any server's flag
@@ -516,6 +521,7 @@ export function ToolsCards({
   const ensureStatus = useMcpStore((s) => s.ensureStatus);
   const mcpError = useMcpStore((s) => s.error);
   const toggleServer = useMcpStore((s) => s.toggleServer);
+  const setActiveServers = useMcpStore((s) => s.setActiveServers);
   const clearServerLoading = useMcpStore((s) => s.clearServerLoading);
 
   // Resolve each server's friendly alias from the Gateway catalog (the
@@ -1029,6 +1035,30 @@ export function ToolsCards({
                     />
                   );
                 })}
+                {unavailableServers.length > 0 && (
+                  <div className="flex items-start gap-2 border-t border-border-divider px-2 py-1.5">
+                    <span className="flex-1 break-words text-10 text-text-tertiary">
+                      {t("agentSetup.mcpUnavailable", {
+                        names: unavailableServers.join(", "),
+                      })}
+                    </span>
+                    <button
+                      type="button"
+                      className="shrink-0 text-10 underline hover:no-underline"
+                      onClick={() => {
+                        if (!selectedAgentId) return;
+                        void setActiveServers(
+                          selectedAgentId,
+                          activeServers.filter(
+                            (name) => !unavailableServers.includes(name),
+                          ),
+                        );
+                      }}
+                    >
+                      {t("agentSetup.mcpUnavailableWithdraw")}
+                    </button>
+                  </div>
+                )}
               </ListBox>
             )}
           </ExpandableRow>
