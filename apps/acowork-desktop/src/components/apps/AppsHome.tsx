@@ -30,6 +30,15 @@ import type { GalleryCard } from "../../lib/appGallery";
 import { badgeClass, installBadgeLabel, statusDot, statusLabelKey } from "./appBadge";
 import { InstallProgress } from "./InstallProgress";
 
+/**
+ * The shelf grid: two tiles per row on wide panes, one when the pane is
+ * narrow. Both shelves read it, because "推荐 above, 已安装 below" must not
+ * also mean "推荐 in two columns, 已安装 in one" — a single-column installed
+ * list spends half the pane on whitespace and shows a third of the apps the
+ * pane could hold.
+ */
+const SHELF_GRID_CN = "grid grid-cols-1 gap-2 xl:grid-cols-2";
+
 /** Open / select / install — the three verbs the home offers. */
 export interface AppsHomeActions {
     /** Show a card's detail page (same target the left list selects). */
@@ -202,7 +211,7 @@ export function AppsHome({
                 className="max-h-[45%] shrink-0"
                 footer={recommendedFooter}
             >
-                <div className="grid grid-cols-1 gap-2 xl:grid-cols-2">
+                <div className={SHELF_GRID_CN}>
                     {recommended.map((card) => {
                         const job = jobsByCard.get(card.id);
                         const installedApp = card.installed;
@@ -295,14 +304,14 @@ export function AppsHome({
                         {t("extensions.installedEmpty")}
                     </div>
                 ) : (
-                    <ul className="space-y-1.5">
+                    <ul className={SHELF_GRID_CN}>
                         {installed.map((card) => {
                             const app = card.installed!;
                             return (
                                 <li
                                     key={card.id}
                                     className={cn(
-                                        "flex items-center gap-2 rounded-lg border border-border-divider px-2 py-1.5",
+                                        "flex items-center gap-2 rounded-lg border border-border-divider p-2",
                                         SURFACE_CONTENT_CN,
                                     )}
                                 >

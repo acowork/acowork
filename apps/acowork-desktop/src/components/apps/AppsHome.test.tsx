@@ -112,6 +112,25 @@ describe("AppsHome shelves", () => {
         expect(shelf.getByText("extensions.statusStarting")).toBeTruthy();
     });
 
+    it("lays both shelves out on the same two-column grid", () => {
+        // A single-column installed list wasted half the pane: the two
+        // shelves must read as one layout, two columns from `xl` up and one
+        // below it. Pinned by comparing the grids rather than the class
+        // string, so the two cannot drift apart one at a time.
+        const cards = mergeGalleryCards([RECOMMENDED_ONE], [app({ id: "wordcraft", name: "WordCraft" })]);
+        render(<AppsHome {...makeProps({ recommended: cards, installed: cards })} />);
+
+        const grid = (region: HTMLElement) =>
+            region.querySelector<HTMLElement>('[class*="xl:grid-cols-2"]');
+        const recommendedGrid = grid(recommendedShelf());
+        const installedGrid = grid(installedShelf());
+        expect(recommendedGrid).not.toBeNull();
+        expect(installedGrid).not.toBeNull();
+        expect(installedGrid!.className).toBe(recommendedGrid!.className);
+        // …and both stack to a single column when the pane is narrow.
+        expect(installedGrid!.className).toContain("grid-cols-1");
+    });
+
     it("says so instead of drawing an empty box on a cold machine", () => {
         render(<AppsHome {...makeProps()} />);
         expect(within(installedShelf()).getByText("extensions.installedEmpty")).toBeTruthy();
