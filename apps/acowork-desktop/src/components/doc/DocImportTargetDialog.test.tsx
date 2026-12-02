@@ -22,11 +22,13 @@ import { fireEvent, render, screen, waitFor } from "@testing-library/react";
 const mocks = vi.hoisted(() => ({
   listLibraries: vi.fn(),
   getTree: vi.fn(),
+  getUserDocs: vi.fn(),
 }));
 
 vi.mock("../../lib/doc-api", () => ({
   listLibraries: mocks.listLibraries,
   getTree: mocks.getTree,
+  getUserDocs: mocks.getUserDocs,
 }));
 
 vi.mock("../../i18n/useTranslation", () => ({
@@ -51,6 +53,11 @@ const TREES: Record<string, unknown> = {
 beforeEach(() => {
   mocks.listLibraries.mockReset().mockResolvedValue(LIBS);
   mocks.getTree.mockReset().mockImplementation(async (dirId: string) => TREES[dirId]);
+  // Default fixture = no account (local mode): the composed root is exactly
+  // what `listLibraries` answered. The 我的文档 cases override it.
+  mocks.getUserDocs
+    .mockReset()
+    .mockResolvedValue({ library: null, home: null, home_path: null });
 });
 
 describe("DocImportTargetDialog", () => {
@@ -80,6 +87,59 @@ describe("DocImportTargetDialog", () => {
     fireEvent.click(screen.getByText("AlphaSub"));
     fireEvent.click(screen.getByText("doc.importTarget.confirm"));
     expect(onConfirm).toHaveBeenCalledWith("a-sub");
+  });
+
+  it("offers 我的文档 as the target when the user sees no library at root", async () => {
+    // 普通用户在根层看不到 `用户文档库` 容器（服务端按 ACL 隐藏），个人目录
+    // 也不在根层。只拼 `listLibraries()` 会让选择器空着 —— 用户没有任何可写
+    // 目标。合成后默认落点就是自己的目录。
+    mocks.listLibraries.mockResolvedValue([]);
+    mocks.getTree.mockResolvedValue({ dirs: [], files: [] });
+    mocks.getUserDocs.mockResolvedValue({
+      library: null,
+      home: {
+        dir_id: "dir-home-alice",
+        name: "u-alice",
+        updated_at: "2026-01-01T00:00:00Z",
+        deleted: false,
+        kind: "user_home",
+      },
+      home_path: "用户文档库/u-alice",
+    });
+    const onConfirm = vi.fn();
+    render(<DocImportTargetDialog onCancel={() => {}} onConfirm={onConfirm} />);
+    await screen.findByTitle("我的文档");
+    await waitFor(() =>
+      expect(mocks.getTree).toHaveBeenCalledWith("dir-home-alice"),
+    );
+    fireEvent.click(screen.getByText("doc.importTarget.confirm"));
+    // 别名只改显示名：确认的是个人目录的真实 dir_id。
+    expect(onConfirm).toHaveBeenCalledWith("dir-home-alice");
+  });
+
+  it("honours preferredDirId as the preselected target", async () => {
+    mocks.getUserDocs.mockResolvedValue({
+      library: null,
+      home: {
+        dir_id: "dir-home-alice",
+        name: "u-alice",
+        updated_at: "2026-01-01T00:00:00Z",
+        deleted: false,
+        kind: "user_home",
+      },
+      home_path: "用户文档库/u-alice",
+    });
+    const onConfirm = vi.fn();
+    render(
+      <DocImportTargetDialog
+        onCancel={() => {}}
+        onConfirm={onConfirm}
+        preferredDirId="dir-home-alice"
+      />,
+    );
+    await screen.findByTitle("我的文档");
+    fireEvent.click(screen.getByText("doc.importTarget.confirm"));
+    expect(onConfirm).toHaveBeenCalledWith("dir-home-alice");
   });
 
   it("loads a directory's children only when it is expanded", async () => {
