@@ -7,7 +7,6 @@ pub mod chat_mqtt;
 pub mod clipboard;
 pub mod create;
 pub mod debug;
-pub mod doc_convert;
 pub mod effects;
 pub mod gateway;
 pub mod hosted_app_file;

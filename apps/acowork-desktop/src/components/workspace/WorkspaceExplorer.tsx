@@ -20,6 +20,7 @@ import { listRowHover, listRowSelected } from "../../lib/ui-styles";
 import { log } from "../../lib/logger";
 import { useToast } from "../common/ToastProvider";
 import { isWorkspacePreviewable } from "../editor/filePreview";
+import { ensureCraftThenOpen } from "../../lib/craftOpenGate";
 import { GitStatusBar } from "./git/GitStatusBar";
 import { GitStatusPanel } from "./git/GitStatusPanel";
 import { useGitStore } from "../../stores/gitStore";
@@ -674,8 +675,12 @@ export function WorkspaceExplorer() {
         // Previewable files (images, SVG, Markdown, HTML) open in preview;
         // everything else opens in Monaco. Single rule shared with
         // `handleFileDoubleClick` so both entry points can't drift.
+        // Office formats that need a craft app go through the install gate
+        // before openPreview — no local Office→PDF convert path.
         if (isWorkspacePreviewable(relPath)) {
-            void openPreview(selectedAgentId, currentWorkspaceId, relPath);
+            void ensureCraftThenOpen(relPath, () =>
+                openPreview(selectedAgentId, currentWorkspaceId, relPath),
+            );
         } else {
             void openFile(selectedAgentId, currentWorkspaceId, relPath);
         }
@@ -862,8 +867,12 @@ export function WorkspaceExplorer() {
         // shared with `handleSearchSelect` and `FileTreeNode.isPreviewable`
         // via `isWorkspacePreviewable` so the right-click menu, the search
         // picker and the double-click handler can't drift apart.
+        // Office formats that need a craft app go through the install gate
+        // before openPreview — no local Office→PDF convert path.
         if (isWorkspacePreviewable(relPath)) {
-            void openPreview(selectedAgentId, currentWorkspaceId, relPath);
+            void ensureCraftThenOpen(relPath, () =>
+                openPreview(selectedAgentId, currentWorkspaceId, relPath),
+            );
         } else {
             void openFile(selectedAgentId, currentWorkspaceId, relPath);
         }
@@ -1009,7 +1018,7 @@ export function WorkspaceExplorer() {
     }
 
     return (
-        <div className="flex min-h-0 flex-1 flex-col overflow-hidden bg-right-panel">
+        <div className="flat-surface flex min-h-0 flex-1 flex-col overflow-hidden bg-right-panel">
             {/* Workspace selector + action buttons */}
             <div className="flex items-center gap-0.5 border-b border-border-divider px-1.5 py-1.5">
                 {/* On the Chat surface the panel mirrors the Chat session's

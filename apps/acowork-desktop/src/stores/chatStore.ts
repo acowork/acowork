@@ -136,6 +136,94 @@ export interface MergedMessageWindow {
   messages: ChatMessage[];
 }
 
+/**
+ * "One block, one representation" — nothing may render an explore block twice.
+ *
+ * The rule is direction-free and idempotent: a block that a stub speaks for is
+ * rendered BY THAT STUB, and the block's raw rows are dropped, whether they were
+ * cached from an earlier page or arrived afterwards on a live `record_complete`.
+ *
+ * Why the stub wins and the rows go, in both paths:
+ *  - The server only collapses runs that are COMPLETE (`collapse_explore_runs`
+ *    leaves the trailing run raw when the page reaches the log tail, for exactly
+ *    this reason), so a stub's `[start, end)` already covers every row of the
+ *    block — a "surviving" row is a duplicate of content the stub speaks for,
+ *    never extra content. Expanding the stub re-reads the whole run from the
+ *    detail endpoint.
+ *  - Two writers feed `messages[]` (a page merge and a live `record_complete`).
+ *    When only the merge path applied the rule, a live row appended beside a
+ *    stub of its own block rendered the run twice — the reported "Explored
+ *    (0 steps)" chip with a running chip of the same turn directly beneath it,
+ *    and the top chip (being followed by another explore block) reading as
+ *    "exploring…" forever. One rule, called by both writers, is what makes that
+ *    impossible rather than unlikely.
+ *
+ * Identity is `blockId` (the Runtime's `block_id`; a stub carries it as its own
+ * `id`) with the stub's server-side `[start, end)` range as a second,
+ * independent answer for rows that also report `dataIndex`. Neither is derived
+ * from array position, so the rule cannot be half-applied the way the removed
+ * `rowCoordinates` walk was.
+ */
+export function dropRowsSpokenFor(rows: ChatMessage[]): ChatMessage[] {
+  const stubBlocks = new Set(
+    rows.filter((m) => m.type === "explore_stub").map((m) => m.blockId ?? m.id),
+  );
+  const spans = rows
+    .filter((m) => m.type === "explore_stub" && m.exploreStub)
+    .map((m) => ({ start: m.exploreStub!.start, end: m.exploreStub!.end }));
+  if (stubBlocks.size === 0) return rows;
+
+  const kept = rows.filter((m) => {
+    if (!isExploreRunRow(m.type)) return true;
+    if (
+      typeof m.dataIndex === "number" &&
+      spans.some((s) => m.dataIndex! >= s.start && m.dataIndex! < s.end)
+    ) {
+      return false;
+    }
+    // No block id (a Runtime that predates the field) — nothing to test
+    // against, so keep the row. Version skew must never delete content.
+    if (!m.blockId) return true;
+    return !stubBlocks.has(m.blockId);
+  });
+
+  // Invariant, not a behaviour: after this step no explore row may sit beside
+  // the stub that speaks for its block. If one does, the shape the user
+  // reported is back and the cause is upstream (a projection that split a run)
+  // — name the block, that is the only useful thing left to do here.
+  const leaked = kept.filter(
+    (m) => isExploreRunRow(m.type) && !!m.blockId && stubBlocks.has(m.blockId),
+  );
+  if (leaked.length > 0) {
+    log.warn(
+      `dropRowsSpokenFor: ${leaked.length} row(s) survived beside the stub of their own block ` +
+        `(${leaked.map((m) => `${m.type}:${m.blockId}`).join(", ")}) — ` +
+        "a run reached the client in two representations; the page projection split it",
+    );
+  }
+  return kept;
+}
+
+/**
+ * Place a row by its own `timestamp` — the Runtime's stored `ts` — instead of
+ * by arrival order, so a record committed LATE lands where it sits in the log,
+ * above the user message that was typed while the run was still working. The
+ * page merge already sorts by `timestamp`; this is the same key on the live
+ * path, which is why the two paths agree on the array's order.
+ *
+ * The scan starts at the end, so an in-order stream stays an append (O(1)); a
+ * late row pays only for the distance it travels.
+ */
+export function insertRowInOrder(
+  rows: ChatMessage[],
+  row: ChatMessage,
+): ChatMessage[] {
+  let i = rows.length;
+  while (i > 0 && rows[i - 1]!.timestamp > row.timestamp) i -= 1;
+  if (i === rows.length) return [...rows, row];
+  return [...rows.slice(0, i), row, ...rows.slice(i)];
+}
+
 export function mergeMessageWindow(
   cache: ChatMessage[],
   server: ChatMessage[],
@@ -170,14 +258,10 @@ export function mergeMessageWindow(
     (a, b) => a.timestamp - b.timestamp,
   );
 
-  // Step 4: one record, one representation — decided by BLOCK IDENTITY, which
-  // is a string the Runtime stamped on both sides (a stub's `id` IS the block
-  // id of the rows it folds).
-  //
-  // This is the ordinary live path: `record_complete` writes a run's rows raw
-  // while it streams (the trailing run is never collapsed), and a later page —
-  // the run now interior — projects those same rows as one stub. Without this
-  // step the window holds both and the reader sees the run twice.
+  // Step 4: one record, one representation — decided by BLOCK IDENTITY (see
+  // `oneRepresentationPerBlock`, which the live `record_complete` path calls
+  // too; keeping the rule in ONE function is what stops the two paths from
+  // disagreeing).
   //
   // Why identity and not coordinates: the previous version walked the array
   // with `rowCoordinates(cache, messageOffset)` and dropped cached rows whose
@@ -187,64 +271,7 @@ export function mergeMessageWindow(
   // half-way, the leftover rows rendered as a SECOND explore chip beneath the
   // stub, and the first chip (being followed by another explore block) read as
   // "exploring…" forever. An identity test has no order assumption at all.
-  const stubBlocks = new Set(
-    server
-      .filter((m) => m.type === "explore_stub")
-      .map((m) => m.blockId ?? m.id),
-  );
-  // The SECOND, producer-independent answer to the same question: a row whose
-  // log coordinate falls inside a stub's `[start, end)` IS a row that stub
-  // folds. Both numbers are server facts (`data_index` on the row, `start`/`end`
-  // on the stub), so this test cannot be wrong about a run the way an id
-  // comparison can — and the id is precisely what the reported double chip
-  // disagreed about: a live row and the persisted stub named one run two
-  // different ways, the id test found no match, and the run rendered twice.
-  const stubSpans = server
-    .filter((m) => m.type === "explore_stub" && m.exploreStub)
-    .map((m) => ({ start: m.exploreStub!.start, end: m.exploreStub!.end }));
-  let merged = messages;
-  if (stubBlocks.size > 0) {
-    const serverIds = new Set(server.map((m) => m.id));
-    merged = messages.filter((m) => {
-      // A row the server also carries is already resolved by id — the server's
-      // stub IS that row's representation, so dropping it here would delete the
-      // stub and leave the run with no block at all.
-      if (serverIds.has(m.id)) return true;
-      if (m.type === "explore_stub") return true;
-      if (!isExploreRunRow(m.type)) return true;
-      const block = m.blockId;
-      // Coordinates first: they come from the server on both sides, so they
-      // answer "does a stub already speak for this row?" without trusting an
-      // id that the two representations may spell differently.
-      if (typeof m.dataIndex === "number") {
-        const covered = stubSpans.some(
-          (s) => m.dataIndex! >= s.start && m.dataIndex! < s.end,
-        );
-        if (covered) return false;
-      }
-      // No block id (a Runtime that predates the field) — nothing left to test
-      // against, so keep the row. Version skew must never delete content.
-      if (!block) return true;
-      return !stubBlocks.has(block);
-    });
-    // Invariant, not a behaviour: after this step no explore row may survive
-    // beside the stub that speaks for its block. If one does, the shape the
-    // user reported ("two consecutive explore blocks, the running one on top")
-    // is back, and the only useful thing left to do is name the block, because
-    // the cause is then upstream (a page that split a run) — not here.
-    const leaked = merged.filter(
-      (m) => isExploreRunRow(m.type) && !!m.blockId && stubBlocks.has(m.blockId),
-    );
-    if (leaked.length > 0) {
-      log.warn(
-        `mergeMessageWindow: ${leaked.length} row(s) survived beside the stub of their own block ` +
-          `(${leaked.map((m) => `${m.type}:${m.blockId}`).join(", ")}) — ` +
-          "a run reached the client in two representations; the page projection split it",
-      );
-    }
-  }
-
-  return { messages: merged };
+  return { messages: dropRowsSpokenFor(messages) };
 }
 
 /**
@@ -4104,14 +4131,29 @@ function convertRecordCompleteToChatMessage(
   const seq = data.seq as number | undefined;
 
   const agentInfo = getAgentSenderInfo(agentId);
+  // The stored row's timestamp, when the Runtime stamped the event with it.
+  const rawTs = data.ts;
+  const parsedTs = typeof rawTs === "string" ? Date.parse(rawTs) : NaN;
+  const serverTs = Number.isFinite(parsedTs) ? parsedTs : undefined;
 
   const msg: ChatMessage = {
     id: msgId,
     type: (role === "think" ? "thought" : role) as ChatMessage["type"],
     content,
-    // Clamp to lastTimestamp + 1 so the new entry sorts AFTER every
-    // cached message in foldMessages' timestamp-ascending sort.
-    timestamp: Math.max(Date.now(), lastTimestamp + 1),
+    // Where the ROW sits, not where the reader is: the Runtime sends the stored
+    // row's own `ts`, so a live row takes the same place in the
+    // timestamp-ascending sort as the page row for it would.
+    //
+    // This is the whole reason the field exists. A record committed LATE — the
+    // tail of a run that was still working when the user typed — used to be
+    // stamped `Date.now()`, so it sorted AFTER the user's next message and
+    // rendered as a second, step-less explore chip above the new turn. Clamping
+    // to `lastTimestamp + 1` (the old rule) made that guaranteed instead of
+    // rare, because "now" is always later than every cached row.
+    //
+    // Without the field (older Runtime) the old monotonic stamp is the only
+    // thing left to do, so it stays as the fallback.
+    timestamp: serverTs ?? Math.max(Date.now(), lastTimestamp + 1),
     senderDisplayName: agentInfo.senderDisplayName,
     senderRole: agentInfo.senderRole,
     // The block this row belongs to, decided by the Runtime at append time.
@@ -4534,8 +4576,24 @@ export function handleMessageEvent(
             // Dedup: if the id is already in messages[] (e.g. MQTT QoS 1
             // duplicate delivery, or HTTP refresh already landed), skip.
             if (ss2.messages.some(m => m.id === msgId)) return {};
+            // The SAME two data-model rules the page merge applies, because a
+            // live row is a second writer into the same list:
+            //   1. `insertRowInOrder` — order by the row's own `timestamp`, not
+            //      arrival order, so a late record lands above the message the
+            //      user typed while the run was still working;
+            //   2. `dropRowsSpokenFor` — one representation per block. A row
+            //      whose block a stub already speaks for is dropped, not
+            //      appended: appending it is the reported second explore chip,
+            //      and its content is already inside the stub's range (the
+            //      server only collapses COMPLETE runs).
+            const messages = dropRowsSpokenFor(
+              insertRowInOrder(ss2.messages, chatMsg),
+            );
             return updateSessionState(state, agentId, sid!, {
-              messages: [...ss2.messages, chatMsg],
+              messages,
+              // Window counters are LOG ENTRY counts, not array rows: one
+              // record committed is +1 either way, and the stub the row
+              // replaced already stood for log entries that remain counted.
               messageTotal: ss2.messageTotal + 1,
               messageLimit: ss2.messageLimit + 1,
             });

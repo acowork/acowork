@@ -441,13 +441,14 @@ async fn close_task_context_if_terminal(
     if before.status == after.status {
         return;
     }
+    let Some(pid) = after.project_id.clone() else {
+        return;
+    };
     if matches!(
         after.status,
         TaskStatus::Done | TaskStatus::Rejected | TaskStatus::Cancelled
     ) {
-        if let Some(pid) = after.project_id.clone() {
-            close_task_contexts(gateway, [(pid, after.clone())]).await;
-        }
+        close_task_contexts(gateway, [(pid, after.clone())]).await;
     }
 }
 

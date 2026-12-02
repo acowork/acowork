@@ -5,19 +5,17 @@
  *
  *   1. document tabs (pdf / docx / pptx / xlsx / xls, plus legacy doc/ppt
  *      and csv *in preview mode*) are intercepted by the document branch
- *      and route to their lazy viewer — never to Monaco / MarkdownPreview /
- *      the image viewer, which would render the deliberately-empty
- *      `content` buffer;
- *   1b. every Office format (including the legacy pair) reaches the
- *      PDF-conversion wrapper with its previous renderer passed as the
- *      `fallback` — the conversion is an upgrade, never a dead end; PDF
- *      and CSV tabs are untouched by it;
+ *      and route to their viewer / install panel — never to Monaco /
+ *      MarkdownPreview / the image viewer, which would render the
+ *      deliberately-empty `content` buffer;
+ *   1b. Office formats without a craft app show CraftInstallPanel (no
+ *      Office→PDF convert path); PDF and CSV keep their built-in viewers;
  *   2. document tabs carry no Monaco path at all: .pdf in EDIT mode still
  *      reaches the viewer (DOC_SOURCE_HIDDEN_RE), while csv in edit mode
  *      stays in Monaco (its content is real text);
- *   3. the viewer receives the five-prop `ViewerFileProps` triple-plus-
- *      meta (agentId / workspaceId / relPath / fileName / previewSeq) so
- *      it can fetch bytes itself and react to fs-watch bumps.
+ *   3. the PDF viewer receives the five-prop `ViewerFileProps`
+ *      (agentId / workspaceId / relPath / fileName / previewSeq) so it can
+ *      fetch bytes itself and react to fs-watch bumps.
  *
  * Everything heavy is stubbed exactly as in
  * `FileEditorPanel.imagePreview.test.tsx`.
@@ -25,7 +23,6 @@
 
 import { describe, it, expect, vi, beforeEach } from "vitest";
 import { render, screen, cleanup } from "@testing-library/react";
-import type { ReactElement } from "react";
 
 const h = vi.hoisted(() => ({
   viewerProps: [] as Array<{ testid: string; props: Record<string, unknown> }>,
@@ -51,7 +48,7 @@ const h = vi.hoisted(() => ({
   },
   agentState: { selectedAgentId: null as string | null, agents: {} as Record<string, unknown> },
   workspaceState: { sessionWorkspaceMap: {} as Record<string, string>, requestLocate: vi.fn() },
-  layoutState: { requestShowWorkspacePanel: vi.fn() },
+  layoutState: { requestShowWorkspacePanel: vi.fn(), hostedAppsEpoch: 0, bumpHostedAppsEpoch: vi.fn() },
   settingsState: { theme: "light" as string, fontSize: 14, osTheme: "light" as string },
   gitState: { isExpanded: vi.fn(() => false) },
   editorStatusState: {
@@ -177,31 +174,16 @@ vi.mock("./SheetViewer", () => ({
     return <div data-testid="sheet-viewer" />;
   },
 }));
-vi.mock("./DocxViewer", () => ({
-  default: (props: Record<string, unknown>) => {
-    h.viewerProps.push({ testid: "docx-viewer", props });
-    return <div data-testid="docx-viewer" />;
-  },
-}));
-vi.mock("./PptxViewer", () => ({
-  default: (props: Record<string, unknown>) => {
-    h.viewerProps.push({ testid: "pptx-viewer", props });
-    return <div data-testid="pptx-viewer" />;
-  },
-}));
 vi.mock("./UnsupportedDocViewer", () => ({
   default: (props: Record<string, unknown>) => {
     h.viewerProps.push({ testid: "unsupported-viewer", props });
     return <div data-testid="unsupported-viewer" />;
   },
 }));
-// The Office→PDF wrapper renders its `fallback` prop when it reports the
-// degraded states, so mounting it here also mounts (and records) the
-// viewer the tab would fall back to — which is the wiring under test.
-vi.mock("./OfficePdfViewer", () => ({
-  default: (props: Record<string, unknown>) => {
-    h.viewerProps.push({ testid: "office-pdf-viewer", props });
-    return <div data-testid="office-pdf-viewer">{props.fallback as ReactElement}</div>;
+vi.mock("./CraftInstallPanel", () => ({
+  CraftInstallPanel: (props: { fileName: string }) => {
+    h.viewerProps.push({ testid: "craft-install-panel", props });
+    return <div data-testid="craft-install-panel">{props.fileName}</div>;
   },
 }));
 
@@ -278,26 +260,16 @@ describe("FileEditorPanel document preview branch", () => {
     expect(await screen.findByTestId("pdf-viewer")).toBeTruthy();
   });
 
-  it("routes xlsx and xls through the PDF wrapper, falling back to the sheet viewer", async () => {
-    renderWith(docFile("budget.xlsx", "docs/budget.xlsx", { previewSize: 2048, previewMtimeMs: 99 }));
-    expect(await screen.findByTestId("office-pdf-viewer")).toBeTruthy();
-    // `latest()` would be the fallback the wrapper mounted right after.
-    const office = h.viewerProps.find((v) => v.testid === "office-pdf-viewer")!;
-    expect(office.props).toMatchObject({
-      relPath: "docs/budget.xlsx",
-      fileName: "budget.xlsx",
-      previewSeq: 3,
-      // The version pair the converter's cache key is built from.
-      size: 2048,
-      mtimeMs: 99,
-    });
-    // The JS renderer is still handed over as the degraded fallback.
-    expect(await screen.findByTestId("sheet-viewer")).toBeTruthy();
+  it("routes xlsx and xls to the craft install panel when GridCraft is missing", async () => {
+    renderWith(docFile("budget.xlsx", "docs/budget.xlsx"));
+    expect(await screen.findByTestId("craft-install-panel")).toBeTruthy();
+    expect(latest().props).toMatchObject({ fileName: "budget.xlsx" });
+    expect(screen.queryByTestId("sheet-viewer")).toBeNull();
     cleanup();
     h.viewerProps.length = 0;
     renderWith(docFile("legacy.xls", "docs/legacy.xls", { mode: "edit" }));
-    expect(await screen.findByTestId("office-pdf-viewer")).toBeTruthy();
-    expect(await screen.findByTestId("sheet-viewer")).toBeTruthy();
+    expect(await screen.findByTestId("craft-install-panel")).toBeTruthy();
+    expect(screen.queryByTestId("sheet-viewer")).toBeNull();
   });
 
   it("routes csv to the sheet viewer in preview mode only — edit mode stays Monaco", async () => {
@@ -316,33 +288,29 @@ describe("FileEditorPanel document preview branch", () => {
     expect(h.viewerProps).toHaveLength(0);
   });
 
-  it("routes docx and pptx through the PDF wrapper with their own fallback", async () => {
+  it("routes docx and pptx to the craft install panel when the app is missing", async () => {
     renderWith(docFile("paper.docx", "docs/paper.docx"));
-    expect(await screen.findByTestId("office-pdf-viewer")).toBeTruthy();
-    expect(await screen.findByTestId("docx-viewer")).toBeTruthy();
+    expect(await screen.findByTestId("craft-install-panel")).toBeTruthy();
+    expect(latest().props).toMatchObject({ fileName: "paper.docx" });
     h.viewerProps.length = 0;
     renderWith(docFile("deck.pptx", "docs/deck.pptx"));
-    expect(await screen.findByTestId("office-pdf-viewer")).toBeTruthy();
-    expect(await screen.findByTestId("pptx-viewer")).toBeTruthy();
+    expect(await screen.findByTestId("craft-install-panel")).toBeTruthy();
+    expect(latest().props).toMatchObject({ fileName: "deck.pptx" });
   });
 
-  it("routes legacy .doc / .ppt through the wrapper too, with the card as fallback", async () => {
-    // The engine converts binary formats natively, so these gain an
-    // in-app preview; the card is only what a bare machine keeps showing.
+  it("routes legacy .doc / .ppt to the craft install panel too", async () => {
     renderWith(docFile("old.doc", "docs/old.doc"));
-    expect(await screen.findByTestId("office-pdf-viewer")).toBeTruthy();
-    expect(screen.getByTestId("unsupported-viewer")).toBeTruthy();
+    expect(await screen.findByTestId("craft-install-panel")).toBeTruthy();
     cleanup();
     h.viewerProps.length = 0;
     renderWith(docFile("old.ppt", "docs/old.ppt"));
-    expect(await screen.findByTestId("office-pdf-viewer")).toBeTruthy();
-    expect(screen.getByTestId("unsupported-viewer")).toBeTruthy();
+    expect(await screen.findByTestId("craft-install-panel")).toBeTruthy();
   });
 
-  it("leaves a plain PDF tab on the native viewer (no conversion involved)", async () => {
+  it("leaves a plain PDF tab on the native viewer (no craft install gate)", async () => {
     renderWith(docFile("report.pdf", "docs/report.pdf", { mimeType: "application/pdf" }));
     expect(await screen.findByTestId("pdf-viewer")).toBeTruthy();
-    expect(screen.queryByTestId("office-pdf-viewer")).toBeNull();
+    expect(screen.queryByTestId("craft-install-panel")).toBeNull();
   });
 });
 

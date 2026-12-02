@@ -13,6 +13,7 @@
 import { useEffect, useState } from "react";
 import { listApps, type AppDto } from "../../lib/apps-api";
 import type { ChatMessage } from "../../lib/types";
+import { useLayoutStore } from "../../stores/layoutStore";
 import { HOSTED_PREVIEW_EXT_RE, NATIVE_CRAFT_EXTS, previewExtRe } from "./filePreview";
 
 /**
@@ -194,8 +195,15 @@ export function pickVisualApp(apps: AppDto[], fileName: string): AppDto | null {
  */
 export function useHostedApps(): AppDto[] | null {
     const [apps, setApps] = useState<AppDto[] | null>(null);
+    // Re-fetch after install / uninstall so a just-installed craft app
+    // takes over Office / visual previews without remounting the panel.
+    const hostedAppsEpoch = useLayoutStore((s) => s.hostedAppsEpoch);
     useEffect(() => {
         let cancelled = false;
+        // Drop the stale list while refreshing — otherwise a just-finished
+        // craft install opens the tab against `[]` and paints the install
+        // panel for a tick (or forever if the race sticks).
+        setApps(null);
         void listApps()
             .then((list) => {
                 if (!cancelled) setApps(list);
@@ -208,6 +216,6 @@ export function useHostedApps(): AppDto[] | null {
         return () => {
             cancelled = true;
         };
-    }, []);
+    }, [hostedAppsEpoch]);
     return apps;
 }

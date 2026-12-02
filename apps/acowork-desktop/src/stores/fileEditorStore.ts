@@ -3,7 +3,6 @@ import { useSettingsStore } from "./settingsStore";
 import { useAuthStore } from "./authStore";
 import { DEFAULT_GATEWAY_URL } from "../lib/config";
 import { invalidateWorkspaceFileBlob } from "../lib/workspaceFileBlob";
-import { getCachedFileVersion } from "./fileTree";
 import { HOSTED_PREVIEW_EXT_RE } from "../components/editor/filePreview";
 import { log } from "../lib/logger";
 import { getDoc } from "../lib/doc-api";
@@ -232,16 +231,6 @@ export interface OpenFile {
      *  invalidated the cached bytes — viewers add it to their fetch effect
      *  deps so the tab re-reads the file without a content round-trip. */
     previewSeq?: number;
-    /** Source size / mtime (epoch ms) captured from the cached file-tree
-     *  entry when a document-preview tab was opened, and re-captured on
-     *  refresh. The Office→PDF converter uses them as its cache version
-     *  key (`lib/docConvert.ts`): an edited file means a new key, so the
-     *  next open converts again instead of replaying the old PDF.
-     *  Undefined when the tree node was not loaded yet — the converter
-     *  then re-runs per open, which is slower but never stale. */
-    previewSize?: number;
-    /** See `previewSize`. Second-resolution, like the wire value. */
-    previewMtimeMs?: number;
     // ── ADR-058: external-modification conflict tracking ──
     /** Disk mtime (RFC3339 string) as of the last read/save — used to
      *  distinguish real external writes from touch/chmod noise. */
@@ -513,26 +502,6 @@ function inferDocMimeType(fileName: string): string {
     return DOC_MIME_MAP[ext] ?? "application/octet-stream";
 }
 
-/**
- * The `previewSize` / `previewMtimeMs` patch for a document tab.
- *
- * Reads the already-cached file-tree entry (`getCachedFileVersion`) — no
- * network, no await, because opening a preview must not wait on a tree
- * fetch. When the directory is not cached the fields stay unset and the
- * converter treats every open as a new version: correct, just uncached.
- */
-function docVersionPatch(
-    agentId: string,
-    workspaceId: string,
-    relPath: string,
-): Pick<OpenFile, "previewSize" | "previewMtimeMs"> {
-    const version = getCachedFileVersion(agentId, workspaceId, relPath);
-    return {
-        ...(version?.size !== undefined ? { previewSize: version.size } : {}),
-        ...(version?.mtimeMs !== undefined ? { previewMtimeMs: version.mtimeMs } : {}),
-    };
-}
-
 export const useFileEditorStore = create<FileEditorState>((set, get) => ({
     openFiles: [],
     activeFileId: null,
@@ -595,7 +564,6 @@ export const useFileEditorStore = create<FileEditorState>((set, get) => ({
                             ...f,
                             loading: false,
                             mimeType: inferDocMimeType(fileName),
-                            ...docVersionPatch(agentId, workspaceId, relPath),
                         }
                         : f,
                 ),
@@ -683,7 +651,6 @@ export const useFileEditorStore = create<FileEditorState>((set, get) => ({
                             ...f,
                             loading: false,
                             mimeType: inferDocMimeType(fileName),
-                            ...docVersionPatch(agentId, workspaceId, relPath),
                         }
                         : f,
                 ),
@@ -1186,11 +1153,6 @@ export const useFileEditorStore = create<FileEditorState>((set, get) => ({
                             previewSeq: (f.previewSeq ?? 0) + 1,
                             diskConflict: undefined,
                             diskDeleted: undefined,
-                            // Re-read the version pair: the tree refresh
-                            // that the same fs event triggered usually
-                            // landed by now, and the new mtime is what
-                            // makes the converter drop its cached PDF.
-                            ...docVersionPatch(f.agentId, f.workspaceId, f.relPath),
                         }
                         : f,
                 ),

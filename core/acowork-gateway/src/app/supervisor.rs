@@ -146,10 +146,12 @@ pub async fn wait_process_gone(pid: u32, timeout: Duration) {
 }
 
 /// Resolve binary + start a generic app declared in the registry.
+/// `apps_root` is the hosted-app root (`acowork-apps/`), not the Gateway data
+/// dir: packages, private data, logs and the port file all live under it.
 /// Returns an error string when the binary cannot be resolved; the caller
 /// should surface `status=error` without rolling back an install.
 pub fn start_app(
-    data_dir: &Path,
+    apps_root: &Path,
     manifest: &acowork_core::app::AppManifest,
     state: SharedState,
     gateway_url: String,
@@ -160,8 +162,8 @@ pub fn start_app(
     if manifest.process.runtime != acowork_core::app::AppRuntime::Generic {
         return Err("start_app only applies to generic runtime apps".into());
     }
-    let binary = resolve_app_binary(data_dir, manifest)?;
-    let app_data = data_dir
+    let binary = resolve_app_binary(apps_root, manifest)?;
+    let app_data = apps_root
         .join(acowork_core::app::APP_DATA_DIR_NAME)
         .join(&manifest.id);
     std::fs::create_dir_all(&app_data)
@@ -169,8 +171,8 @@ pub fn start_app(
     let cfg = config_from_manifest(
         manifest,
         binary,
-        data_dir.to_path_buf(),
-        data_dir.join("logs"),
+        apps_root.to_path_buf(),
+        apps_root.join("logs"),
         gateway_url,
         gateway_health_url,
         internal_service_token,
@@ -182,7 +184,7 @@ pub fn start_app(
 
 /// Restart = stop then start (used after install / rollback).
 pub async fn restart_app(
-    data_dir: &Path,
+    apps_root: &Path,
     manifest: &acowork_core::app::AppManifest,
     state: SharedState,
     gateway_url: String,
@@ -192,7 +194,7 @@ pub async fn restart_app(
 ) -> Result<(), String> {
     stop_app(&manifest.id, &state).await;
     start_app(
-        data_dir,
+        apps_root,
         manifest,
         state,
         gateway_url,
@@ -450,14 +452,14 @@ async fn clear_state(app_id: &str, state: &SharedState) {
 pub fn config_from_manifest(
     manifest: &acowork_core::app::AppManifest,
     binary: PathBuf,
-    data_dir: PathBuf,
+    apps_root: PathBuf,
     log_dir: PathBuf,
     gateway_url: String,
     gateway_health_url: String,
     internal_service_token: Option<String>,
     publisher_token: Option<String>,
 ) -> GenericAppConfig {
-    let port_file = data_dir.join(
+    let port_file = apps_root.join(
         manifest
             .process
             .port_file
@@ -475,7 +477,7 @@ pub fn config_from_manifest(
         gateway_url,
         // Design doc 34 §6.4: private data lives under app-data/{id}, never
         // under apps/{id} (that tree holds the install ledger + package).
-        data_dir: data_dir
+        data_dir: apps_root
             .join(acowork_core::app::APP_DATA_DIR_NAME)
             .join(&manifest.id),
         extra_args: manifest.process.extra_args.clone(),
@@ -502,15 +504,15 @@ mod tests {
         let cfg = config_from_manifest(
             &manifest,
             PathBuf::from("bin"),
-            PathBuf::from("/data"),
-            PathBuf::from("/data/logs"),
+            PathBuf::from("/apps"),
+            PathBuf::from("/apps/logs"),
             "http://127.0.0.1:19876".into(),
             "http://127.0.0.1:19876/health".into(),
             Some("secret-token".into()),
             None,
         );
-        assert_eq!(cfg.port_file, PathBuf::from("/data/pm.port"));
-        assert_eq!(cfg.data_dir, PathBuf::from("/data/app-data/pm"));
+        assert_eq!(cfg.port_file, PathBuf::from("/apps/pm.port"));
+        assert_eq!(cfg.data_dir, PathBuf::from("/apps/app-data/pm"));
         assert_eq!(expand("{gateway_url}", &cfg), "http://127.0.0.1:19876");
         assert_eq!(
             expand("{internal_service_token}", &cfg),

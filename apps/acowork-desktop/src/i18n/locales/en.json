@@ -1732,11 +1732,17 @@
       "documentPrompt": "This is {{path}}, added as a PDF shown the way it prints. Any change still belongs in the {{path}} file in the workspace.",
       "rasterizeFailed": "Could not read this PDF"
     },
-    "officePdf": {
-      "converting": "Preparing file for preview…",
-      "engineMissing": "No Office or LibreOffice found — this is an approximate layout preview",
-      "convertFailed": "Conversion to PDF failed — showing the approximate layout instead",
-      "installHint": "Install LibreOffice or Microsoft Office to preview this exactly as it prints"
+    "craftInstall": {
+      "title": "Install {{app}}",
+      "message": "Opening {{file}} needs {{app}}. Install it to preview and edit this file.",
+      "confirm": "Install",
+      "retry": "Retry",
+      "installing": "Installing…",
+      "background": "Background",
+      "capsuleFailed": "Install failed",
+      "capsuleTip": "{{phase}} — {{app}}. Click to show details.",
+      "panelTitle": "Install {{app}} to open this file",
+      "panelMessage": "{{file}} is opened by {{app}}. Install the app to preview and edit it here."
     },
     "sheetViewer": {
       "tooLarge": "Sheet too large — showing the first {{rows}} rows only",

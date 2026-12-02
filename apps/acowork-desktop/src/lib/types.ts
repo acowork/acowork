@@ -955,10 +955,12 @@ export interface ChatMessage {
   timestamp: number;
   /** Per-session monotonic seq assigned by the Runtime's `next_seq()`
    *  counter. Set on entries received live via `stream_delta` /
-   *  `record_complete`; absent on entries loaded from JSONL history. The
-   *  Desktop uses it to place live frames at the correct position in
-   *  `messages[]` (`insertBySeq`) even if MQTT delivers them out of
-   *  order. See `acowork_data.proto::StreamDeltaPayload.seq` and
+   *  `record_complete`; absent on entries loaded from JSONL history. It
+   *  detects a gap / duplicate in the live stream; it is NOT the ordering
+   *  key of `messages[]` — that is `timestamp`, applied by
+   *  `insertRowInOrder` (chatStore) on the live path and by
+   *  `mergeMessageWindow`'s sort on the page path, so both paths agree.
+   *  See `acowork_data.proto::StreamDeltaPayload.seq` and
    *  `RecordCompletePayload.seq`. */
   seq?: number;
   /** Sender display name for chat bubble (e.g. "PM", "我") */

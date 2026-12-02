@@ -32,6 +32,8 @@ import urllib.request
 ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 HOME = os.path.join(ROOT, ".smoke-doc-clone")
 NODE_HOME = os.path.join(ROOT, ".smoke-doc-clone-node")
+# Hosted apps live beside the Gateway home, not in its data dir.
+APPS_ROOT = os.path.join(os.path.dirname(HOME), "acowork-apps")
 APP_PATH = os.path.join(ROOT, "build", "doc-clone-1.0.0.unsigned.app")
 
 HTTP_PORT = 29976
@@ -299,6 +301,7 @@ def main() -> int:
     kill_smoke_orphans()
     wipe(HOME)
     wipe(NODE_HOME)
+    wipe(APPS_ROOT)
     cfg = write_config()
     gateway = find_gateway()
 
@@ -410,7 +413,7 @@ def main() -> int:
         if status == 409:
             http("DELETE", "/api/apps/doc-clone?purge=1", token=token)
             # Also wipe on-disk ledger in case registry never loaded it.
-            leftover = os.path.join(HOME, "data", "apps", "doc-clone")
+            leftover = os.path.join(APPS_ROOT, "apps", "doc-clone")
             if os.path.isdir(leftover):
                 shutil.rmtree(leftover, ignore_errors=True)
             status, inst = http(
@@ -488,7 +491,7 @@ def main() -> int:
         )
 
         # Data isolation
-        app_data = os.path.join(HOME, "data", "app-data", "doc-clone")
+        app_data = os.path.join(APPS_ROOT, "app-data", "doc-clone")
         builtin_doc = os.path.join(os.path.expanduser("~"), ".acowork", "acowork-doc")
         # After ready, supervisor should have created the app-data dir (or DOC will on first write).
         # Touch a marker only under app-data and assert builtin home is not that path.

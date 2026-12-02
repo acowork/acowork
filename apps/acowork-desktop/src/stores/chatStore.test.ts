@@ -833,6 +833,27 @@ function clearTestState() {
   releaseAdapterSession(AGENT, SESSION);
 }
 
+/**
+ * The real DEFAULT_SESSION_STATE always carries `toolProgress`; the minimal
+ * `seedSessionState` helper omits it, and the tool_result record_complete path
+ * reads it. Tests that drive `handleMessageEvent` with a tool_result need this.
+ */
+function ensureToolProgress(): void {
+  useChatStore.setState((s) => ({
+    ...s,
+    agentStates: {
+      ...s.agentStates,
+      [AGENT]: {
+        ...s.agentStates[AGENT]!,
+        sessionStates: {
+          ...s.agentStates[AGENT]!.sessionStates,
+          [SESSION]: { ...s.agentStates[AGENT]!.sessionStates[SESSION]!, toolProgress: {} },
+        },
+      },
+    },
+  }));
+}
+
 describe("thought timing: startTime/endTime", () => {
   beforeEach(() => {
     clearTestState();
@@ -921,6 +942,133 @@ describe("thought timing: startTime/endTime", () => {
     expect(row).toBeDefined();
     expect(row!.toolCallId).toBe("call-1");
     expect(row!.toolData?.produced).toEqual(produced);
+  });
+
+  it("record_complete stamps the row with the server ts so it sorts before a later user row", () => {
+    // Regression: a turn's explore rows were stamped with the client clock at
+    // arrival time. Reloading a history session and then sending a message
+    // re-arrives the *earlier* part of that turn after the user row it
+    // produced, so the turn rendered as two chips — the live one on top, the
+    // server-complete one below. The server `ts` is the only coordinate that
+    // does not depend on arrival order, so the live projection must use it the
+    // same way the JSONL projection does.
+    seedSessionState([{ id: "u2", type: "user", content: "second", timestamp: 5000 }], { total: 1 });
+    ensureToolProgress();
+
+    handleMessageEvent(
+      {
+        type: "record_complete",
+        session_id: SESSION,
+        message_id: "tr-old",
+        role: "tool_result",
+        content: "old result",
+        tool_name: "bash",
+        tool_call_id: "call-old",
+        is_error: false,
+        // The Runtime's convention: the stored row's own RFC 3339 `ts`.
+        ts: "1970-01-01T00:00:01.000Z",
+      },
+      useChatStore.setState,
+      useChatStore.getState,
+      AGENT,
+    );
+
+    const ss = useChatStore.getState().agentStates[AGENT]!.sessionStates[SESSION]!;
+    const rowIdx = ss.messages.findIndex((m) => m.id === "tr-old");
+    const userIdx = ss.messages.findIndex((m) => m.id === "u2");
+    expect(rowIdx).toBeGreaterThanOrEqual(0);
+    expect(rowIdx).toBeLessThan(userIdx);
+  });
+
+  it("a live row of a block a stub already speaks for is dropped, not appended", () => {
+    // The reported shape: reload a history session, send a message — the page
+    // fetched at that moment already collapsed the finished run into a stub,
+    // and the run's `record_complete` rows then arrived (in flight when the
+    // page was built) and were appended beside it. The reader saw "Explored
+    // (0 steps)" with a second explore chip of the same turn directly beneath
+    // it. The merge path dropped such rows; the live path did not — that
+    // asymmetry was the bug. The row's content is inside the stub's range by
+    // construction (the server collapses only COMPLETE runs) and expand
+    // re-reads it from the detail endpoint, so dropping loses nothing.
+    const stub: ChatMessage = {
+      id: "tc-run",
+      type: "explore_stub",
+      content: "",
+      timestamp: 1000,
+      blockId: "tc-run",
+      exploreStub: { start: 3, end: 4, steps: 0 },
+    } as ChatMessage;
+    seedSessionState([{ id: "u1", type: "user", content: "hi", timestamp: 500 }], {
+      limit: 2,
+      total: 2,
+    });
+    useChatStore.setState((s) => ({
+      ...s,
+      agentStates: {
+        ...s.agentStates,
+        [AGENT]: {
+          ...s.agentStates[AGENT]!,
+          sessionStates: {
+            ...s.agentStates[AGENT]!.sessionStates,
+            [SESSION]: {
+              ...s.agentStates[AGENT]!.sessionStates[SESSION]!,
+              messages: [useChatStore.getState().agentStates[AGENT]!.sessionStates[SESSION]!.messages[0]!, stub],
+              toolProgress: {},
+            },
+          },
+        },
+      },
+    }));
+
+    handleMessageEvent(
+      {
+        type: "record_complete",
+        session_id: SESSION,
+        message_id: "tr-live",
+        role: "tool_result",
+        content: "done",
+        tool_name: "bash",
+        tool_call_id: "call-live",
+        is_error: false,
+        ts: "1970-01-01T00:00:02.000Z",
+        block_id: "tc-run",
+        block_open: true,
+      },
+      useChatStore.setState,
+      useChatStore.getState,
+      AGENT,
+    );
+
+    const ss = useChatStore.getState().agentStates[AGENT]!.sessionStates[SESSION]!;
+    expect(ss.messages.some((m) => m.type === "explore_stub")).toBe(true);
+    expect(ss.messages.some((m) => m.id === "tr-live")).toBe(false);
+    // One block, one chip: the folded list has a single explore block.
+    const blocks = foldMessages(ss.messages);
+    expect(blocks.filter((b) => b.type === "explore_group")).toHaveLength(1);
+  });
+
+  it("record_complete without ts still lands at the end of the stream", () => {
+    // Fallback path: a payload without `ts` (a row the Runtime never stamped)
+    // keeps the old live behaviour — append at the end of the array.
+    seedSessionState([{ id: "u1", type: "user", content: "hi", timestamp: 1000 }], { total: 1 });
+    ensureToolProgress();
+    handleMessageEvent(
+      {
+        type: "record_complete",
+        session_id: SESSION,
+        message_id: "tr-2",
+        role: "tool_result",
+        content: "r",
+        tool_name: "bash",
+        tool_call_id: "c2",
+        is_error: false,
+      },
+      useChatStore.setState,
+      useChatStore.getState,
+      AGENT,
+    );
+    const ss = useChatStore.getState().agentStates[AGENT]!.sessionStates[SESSION]!;
+    expect(ss.messages[ss.messages.length - 1]!.id).toBe("tr-2");
   });
 
   it("record_complete resets thinkingStartTime so it cannot leak to the next thought", () => {

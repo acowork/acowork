@@ -4,6 +4,8 @@
 //! - Any failure before the package is committed leaves no half-installed state.
 //! - The Gateway never reads `app-data/{id}` contents.
 //! - Builtin ids cannot be overwritten.
+//! - Everything here lives under the app root (`acowork-apps/`), never under
+//!   the Gateway data dir.
 
 use std::fs::{self, File};
 use std::io::{self, Read, Write};
@@ -64,9 +66,9 @@ impl Default for InstallOptions {
     }
 }
 
-/// Install a `.app` package from a file on disk into `{data_dir}/apps/{id}`.
+/// Install a `.app` package from a file on disk into `{apps_root}/apps/{id}`.
 pub fn install_app_package(
-    data_dir: &Path,
+    apps_root: &Path,
     package_path: &Path,
     opts: &InstallOptions,
 ) -> Result<InstallOutcome, InstallError> {
@@ -84,8 +86,8 @@ pub fn install_app_package(
         ));
     }
 
-    let apps_root = data_dir.join(APPS_DIR_NAME);
-    let staging_root = apps_root.join(".staging");
+    let apps_dir = apps_root.join(APPS_DIR_NAME);
+    let staging_root = apps_dir.join(".staging");
     fs::create_dir_all(&staging_root).map_err(|e| {
         InstallError::new(
             "package_malformed",
@@ -158,7 +160,7 @@ pub fn install_app_package(
             ));
         }
 
-        let app_dir = apps_root.join(&manifest.id);
+        let app_dir = apps_dir.join(&manifest.id);
         let existing = read_state(&app_dir);
         if let Some(ref state) = existing {
             if let (Some(prev), Some(next)) = (&state.fingerprint, &fingerprint)
@@ -224,7 +226,7 @@ pub fn install_app_package(
         write_state_atomic(&app_dir, &state)?;
 
         // Ensure private data dir exists; never touch its contents.
-        let _ = fs::create_dir_all(data_dir.join(APP_DATA_DIR_NAME).join(&manifest.id));
+        let _ = fs::create_dir_all(apps_root.join(APP_DATA_DIR_NAME).join(&manifest.id));
 
         Ok(InstallOutcome {
             app_id: manifest.id,
@@ -245,10 +247,10 @@ pub fn install_app_package(
 
 /// Stream a request body into a staging `.app` file with a size cap.
 pub fn write_upload_with_limit(
-    data_dir: &Path,
+    apps_root: &Path,
     mut body: impl Read,
 ) -> Result<PathBuf, InstallError> {
-    let staging = data_dir
+    let staging = apps_root
         .join(APPS_DIR_NAME)
         .join(".staging")
         .join(format!("{}.app", Uuid::new_v4()));
@@ -287,11 +289,11 @@ pub fn write_upload_with_limit(
 }
 
 /// List installed versions for one app id.
-pub fn list_versions(data_dir: &Path, app_id: &str) -> Result<(String, Vec<VersionInfo>), InstallError> {
+pub fn list_versions(apps_root: &Path, app_id: &str) -> Result<(String, Vec<VersionInfo>), InstallError> {
     if !is_valid_app_id(app_id) {
         return Err(InstallError::new("package_malformed", 400, "invalid app id"));
     }
-    let app_dir = data_dir.join(APPS_DIR_NAME).join(app_id);
+    let app_dir = apps_root.join(APPS_DIR_NAME).join(app_id);
     let state = read_state(&app_dir).ok_or_else(|| {
         InstallError::new("package_malformed", 404, "app is not an installed package")
     })?;
@@ -325,14 +327,14 @@ pub struct VersionInfo {
 
 /// Switch `current` to an already-installed version.
 pub fn rollback_app(
-    data_dir: &Path,
+    apps_root: &Path,
     app_id: &str,
     version: &str,
 ) -> Result<AppInstallState, InstallError> {
     if !is_valid_app_id(app_id) || version.contains("..") || version.contains('/') {
         return Err(InstallError::new("package_malformed", 400, "invalid id/version"));
     }
-    let app_dir = data_dir.join(APPS_DIR_NAME).join(app_id);
+    let app_dir = apps_root.join(APPS_DIR_NAME).join(app_id);
     let mut state = read_state(&app_dir).ok_or_else(|| {
         InstallError::new("package_malformed", 404, "app is not an installed package")
     })?;
@@ -351,7 +353,7 @@ pub fn rollback_app(
 
 /// Move `apps/{id}` into `.trash` and optionally purge `app-data/{id}`.
 pub fn uninstall_app(
-    data_dir: &Path,
+    apps_root: &Path,
     app_id: &str,
     purge_data: bool,
 ) -> Result<(), InstallError> {
@@ -365,11 +367,11 @@ pub fn uninstall_app(
             "cannot uninstall a builtin app",
         ));
     }
-    let app_dir = data_dir.join(APPS_DIR_NAME).join(app_id);
+    let app_dir = apps_root.join(APPS_DIR_NAME).join(app_id);
     if !app_dir.exists() {
         return Err(InstallError::new("app_not_installed", 404, "app not installed"));
     }
-    let trash = data_dir
+    let trash = apps_root
         .join(APPS_DIR_NAME)
         .join(".trash")
         .join(format!("{app_id}.{}", now_unix()));
@@ -386,7 +388,7 @@ pub fn uninstall_app(
         InstallError::new("uninstall_failed", 500, format!("move to trash: {e}"))
     })?;
     if purge_data {
-        let data = data_dir.join(APP_DATA_DIR_NAME).join(app_id);
+        let data = apps_root.join(APP_DATA_DIR_NAME).join(app_id);
         let _ = fs::remove_dir_all(data);
     }
     Ok(())
@@ -448,8 +450,8 @@ fn move_dir_windows(src: &Path, dst: &Path) -> io::Result<()> {
 }
 
 /// Drop trash directories older than 7 days.
-pub fn cleanup_trash(data_dir: &Path) {
-    let trash_root = data_dir.join(APPS_DIR_NAME).join(".trash");
+pub fn cleanup_trash(apps_root: &Path) {
+    let trash_root = apps_root.join(APPS_DIR_NAME).join(".trash");
     let Ok(entries) = fs::read_dir(&trash_root) else {
         return;
     };

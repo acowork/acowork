@@ -63,6 +63,13 @@ pub struct GatewayConfig {
     pub packages_dir: String,
     /// Data directory for agent workspaces and the memory service
     pub data_dir: String,
+    /// Root of the hosted-app tree (`apps/`, `app-data/`, `app-secrets/`, …).
+    /// `None` (the default) resolves to a sibling of this Gateway's home
+    /// directory, `acowork-apps` — deliberately NOT inside [`Self::data_dir`],
+    /// because installed packages and their private data are not Gateway
+    /// state. See [`GatewayConfig::apps_root`].
+    #[serde(default)]
+    pub apps_dir: Option<String>,
     /// Log level (trace/debug/info/warn/error)
     #[serde(default = "default_log_level")]
     pub log_level: String,
@@ -935,6 +942,24 @@ impl GatewayConfig {
         project_root().join("data")
     }
 
+    /// Resolve the hosted-app root (ADR-116): `apps_dir` when configured,
+    /// otherwise the sibling directory `acowork-apps` next to this Gateway's
+    /// home (`acowork-gateway`) — never inside [`Self::data_dir`].
+    pub fn apps_root(&self) -> std::path::PathBuf {
+        match &self.apps_dir {
+            Some(dir) if !dir.is_empty() => std::path::PathBuf::from(dir),
+            _ => Self::default_apps_root(),
+        }
+    }
+
+    /// Default app root: the sibling directory `acowork-apps`.
+    pub(crate) fn default_apps_root() -> std::path::PathBuf {
+        project_root()
+            .parent()
+            .map(|platform_root| platform_root.join(acowork_core::app::APPS_ROOT_DIR_NAME))
+            .unwrap_or_else(|| std::path::PathBuf::from(acowork_core::app::APPS_ROOT_DIR_NAME))
+    }
+
     /// Create config from CLI arguments
     pub fn from_cli(cli: &Cli) -> Result<Self, GatewayError> {
         // Try loading from config file first
@@ -991,6 +1016,7 @@ impl GatewayConfig {
                 .as_ref()
                 .map(|c| c.data_dir.clone())
                 .unwrap_or(default_data),
+            apps_dir: file_config.as_ref().and_then(|c| c.apps_dir.clone()),
             log_level: if cli.log_level != "info" {
                 cli.log_level.clone()
             } else {
@@ -1254,6 +1280,7 @@ impl Default for GatewayConfig {
             vault_dir: base_dir.join("vault").to_string_lossy().to_string(),
             packages_dir: base_dir.join("packages").to_string_lossy().to_string(),
             data_dir: data_dir.to_string_lossy().to_string(),
+            apps_dir: None,
             log_level: default_log_level(),
             log_file_size_mb: default_log_file_size_mb(),
             log_file_count: default_log_file_count(),
@@ -1455,6 +1482,40 @@ data_dir = "/tmp/test-data"
             Some(v) => unsafe { std::env::set_var("ACOWORK_NODE_HOME", v) },
             None => unsafe { std::env::remove_var("ACOWORK_NODE_HOME") },
         }
+    }
+
+    /// ADR-116: the hosted-app tree gets its own root next to the Gateway home.
+    /// Installing an app must never write into `acowork-gateway/data`.
+    #[test]
+    fn apps_root_defaults_to_a_sibling_of_the_gateway_home() {
+        let _lock = ENV_LOCK.lock().unwrap();
+        let prev_home = std::env::var_os("ACOWORK_HOME");
+        let tmp = crate::test_support::unique_temp_dir("apps-root");
+        let gateway_home = tmp.join("acowork").join("acowork-gateway");
+        let _ = std::fs::create_dir_all(&gateway_home);
+        unsafe { std::env::set_var("ACOWORK_HOME", &gateway_home) };
+
+        let cli = Cli::parse_from(["acowork-gateway"]);
+        let config = GatewayConfig::from_cli(&cli).unwrap();
+        assert_eq!(
+            std::path::PathBuf::from(&config.data_dir),
+            gateway_home.join("data")
+        );
+        assert_eq!(
+            config.apps_root(),
+            tmp.join("acowork").join(acowork_core::app::APPS_ROOT_DIR_NAME)
+        );
+
+        // An explicit `apps_dir` wins over the default.
+        let mut overridden = config.clone();
+        overridden.apps_dir = Some(tmp.join("custom-apps").to_string_lossy().to_string());
+        assert_eq!(overridden.apps_root(), tmp.join("custom-apps"));
+
+        match prev_home {
+            Some(v) => unsafe { std::env::set_var("ACOWORK_HOME", v) },
+            None => unsafe { std::env::remove_var("ACOWORK_HOME") },
+        }
+        let _ = std::fs::remove_dir_all(&tmp);
     }
 
     #[test]

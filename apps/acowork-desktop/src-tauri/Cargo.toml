@@ -26,14 +26,13 @@ tauri-plugin-updater = "2"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 reqwest = { version = "0.12", default-features = false, features = ["json", "rustls-tls", "multipart"] }
-tokio = { version = "1", features = ["rt-multi-thread", "macros", "sync", "time", "net", "process"] }
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "sync", "time", "net"] }
 thiserror = "2"
 anyhow = "1"
 acowork-core = { path = "../../../core/acowork-core" }
 # ADR-039 Phase 2: shared MQTT session lifecycle
 acowork-mqtt-session = { path = "../../../core/acowork-mqtt-session" }
 async-trait = "0.1"
-directories = "6"
 tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["env-filter", "local-time"] }
 # Local interface enumeration for the frontend connectivity guard

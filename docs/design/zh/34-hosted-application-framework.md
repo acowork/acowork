@@ -48,7 +48,7 @@ Agent Runtime ── {mcp.gateway_path} ──►│  *_proxy (兼容别名)  �
 | `[activation]` | `events` | `onStartup` / `onNavigate` / `onMcpCall`（当前为提示，built-in 随 Gateway 启动） |
 | `[permissions]` | `platform[]` | 默认拒绝；可选 `identity.read` / `context.read` / `agents.read` / `notify` |
 
-内置声明编译在 `core/acowork-core/src/app.rs`（`PM_APP_TOML` / `DOC_APP_TOML`）；用户声明从 `{data_dir}/apps/*.toml` 叠加，非法声明跳过并告警。`AppRegistry::load()` 在 `GatewayState::new()` 中调用。
+内置声明编译在 `core/acowork-core/src/app.rs`（`PM_APP_TOML` / `DOC_APP_TOML`）；用户声明从 `{apps_root}/apps/*.toml` 叠加，非法声明跳过并告警。`AppRegistry::load()` 在 `GatewayState::with_dirs()` 中按 `apps_root` 调用。
 
 ---
 
@@ -168,10 +168,12 @@ entry = "bin/acowork-pm"
 
 ### 6.4 磁盘布局：包与数据必须分开
 
-这是对当前实现的一处**破坏性修正**。现在 `app::supervisor::config_from_manifest` 把应用数据目录算成 `{data_dir}/apps/{id}`，而包也会落在 `apps/` 下——两者会撞，且升级时无法区分「包内容」与「用户数据」。
+这是对当前实现的一处**破坏性修正**。此前 `app::supervisor::config_from_manifest` 把应用数据目录算成 `{data_dir}/apps/{id}`，而包也会落在 `apps/` 下——两者会撞，且升级时无法区分「包内容」与「用户数据」。
+
+宿主应用**不属于 Gateway 的状态**，整棵树因此放在独立根 `{apps_root}`（默认 `~/.acowork/acowork-apps`，与 `acowork-gateway` 平级），不在 `{data_dir}` 里——否则每装一个应用就往 Gateway 数据目录塞 `apps/`、`app-data/`、`*.port`，升级与卸载还会和 Gateway 自身状态纠缠在一起。
 
 ```
-{data_dir}/
+{apps_root}/                       # 默认 acowork-apps/，与 acowork-gateway/ 平级
 ├── apps/                          # 平台侧安装账本 + 包内容（应用只读）
 │   ├── .staging/{uuid}/           # 安装中转，失败即删
 │   ├── .trash/{id}.{ts}/          # 卸载保留 7 天
@@ -180,13 +182,18 @@ entry = "bin/acowork-pm"
 │       └── versions/
 │           ├── 1.0.0/             # 包内容原样解压（app.toml / bin/ / ui/）
 │           └── 1.0.1/
-└── app-data/
-    └── {id}/                      # 应用私有数据；升级 / 回滚 / 重装都不动
+├── app-data/
+│   └── {id}/                      # 应用私有数据；升级 / 回滚 / 重装都不动
+├── app-secrets/{id}/{name}        # 平台注入给应用的密钥
+├── apps_disabled.json             # 启停状态
+├── {id}.port / {id}.pid           # 进程运行期文件（每次启动重建）
+└── logs/{id}.log                  # 应用 stdout/stderr
 ```
 
 - `apps/{id}/state.json` 是**平台账本**，应用不可读写；`versions/*/` 是包内容，语义上只读。
 - `app-data/{id}/` 由 Gateway 创建目录、以 `ACOWORK_APP_DATA_DIR` 传给进程，**从不读取内容**（ADR-009 红线）。
-- 常量：`APPS_DIR_NAME = "apps"` 保留，新增 `APP_DATA_DIR_NAME = "app-data"`；`config_from_manifest` 的 `data_dir` 改为 `{data_dir}/app-data/{id}`。
+- 常量：`APPS_ROOT_DIR_NAME = "acowork-apps"`、`APPS_DIR_NAME = "apps"`、`APP_DATA_DIR_NAME = "app-data"`、`APP_SECRETS_DIR_NAME = "app-secrets"`；`config_from_manifest` 的 `data_dir` 仍为 `{apps_root}/app-data/{id}`，只是根变了。
+- 根可配置：`GatewayConfig.apps_dir`；缺省由 `apps_root()` 解析为 Gateway home 的兄弟目录（默认 `~/.acowork/acowork-apps`）。
 
 `AppRegistry::load()` 需同时理解两种布局：
 
@@ -203,8 +210,8 @@ entry = "bin/acowork-pm"
 
 改为三级解析，命中即停：
 
-1. `{data_dir}/apps/{id}/versions/{current}/{package.entry}`
-2. `{data_dir}/apps/{id}/{process.binary}`（平铺 toml 的手工开发布局）
+1. `{apps_root}/apps/{id}/versions/{current}/{package.entry}`
+2. `{apps_root}/apps/{id}/{process.binary}`（平铺 toml 的手工开发布局）
 3. `sibling_binary(&bin_name)`（内置 / 随 Gateway 分发的旧行为）
 
 命中但不在允许目录内、或不可执行 → **拒绝启动该应用**（`503`，日志给绝对路径），且**不回退**到下一级。回退会让「装错了版本却跑起来一个旧的」这种故障无法定位。
@@ -237,7 +244,7 @@ entry = "bin/acowork-pm"
 硬约束：任一步失败都不留半装状态，且不影响已在运行的其他应用。
 
 ```
-1  收包     → {data_dir}/apps/.staging/{uuid}.app（流式写，边写边计大小，超限即断）
+1  收包     → {apps_root}/apps/.staging/{uuid}.app（流式写，边写边计大小，超限即断）
 2  结构校验 → 条目白名单、无 ..、无绝对路径、无符号链接、无加密/嵌套
 3  验签     → verify_package() → 证书指纹 + 身份类型
 4  解压     → .staging/{uuid}/（逐条目再校验一次路径与大小）

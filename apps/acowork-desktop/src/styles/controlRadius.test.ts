@@ -80,6 +80,9 @@ describe("control radius pill mode", () => {
     // Non-interactive chrome that must stay concentric with its pill
     // children (segmented frames) opts in with the marker.
     expect(sel).toContain(".control-surface");
+    // Surfaces that follow the setting without being controls (the
+    // sidebar group bands) opt in with their own marker.
+    expect(sel).toContain(".radius-follow");
   });
 
   it("excludes the row vocabulary and native widget geometry", () => {
@@ -88,6 +91,7 @@ describe("control radius pill mode", () => {
     for (const ex of [
       "textarea",
       ".list-row",
+      ".flat-surface",
       '[role="option"]',
       '[role="menuitem"]',
       '[role="menuitemradio"]',

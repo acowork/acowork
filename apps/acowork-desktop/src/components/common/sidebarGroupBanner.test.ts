@@ -63,6 +63,9 @@ describe("sidebar group banners are capsules", () => {
     // One semantic token flips both themes — no `dark:` twin may come
     // back, or the two modes drift from the constant by definition.
     expect(SIDEBAR_GROUP_BANNER_CN).not.toContain("dark:");
+    // The band follows the radius setting: in capsule mode it is a
+    // capsule like the chat composer, in rounded mode the 6px band.
+    expect(SIDEBAR_GROUP_BANNER_CN).toContain("radius-follow");
   });
 
   it("insets 1px from the pane edge, so its corners are not clipped", () => {

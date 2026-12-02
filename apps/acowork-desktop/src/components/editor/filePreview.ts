@@ -22,10 +22,11 @@
 //   - A hosted craft app claims the file when it is installed and enabled
 //     and declared the extension in `ui.canvas.extensions` (ADR-121): the
 //     preview is that app's iframe in the editor pane, never a chat bubble.
-//     Office documents (docx / xlsx / pptx / pdf) keep their built-in
-//     viewers until an office craft app is enabled; camera raw, HEIF/JXL/
-//     PSD photos and vector interchange files (ai / eps / dxf / …) have no
-//     built-in viewer, so a craft app is their only in-app renderer.
+//     Office documents (docx / xlsx / pptx) require the matching craft app
+//     (wordcraft / gridcraft / deckcraft) — there is no built-in convert
+//     path; pdf keeps the built-in PdfViewer until pdfcraft takes over.
+//     Camera raw, HEIF/JXL/PSD photos and vector interchange files
+//     (ai / eps / dxf / …) have no built-in viewer either.
 //   - Everything else (JSON, source code, configs) → Monaco source editor.
 //
 // NB: the table below is the **workspace-panel** rule; `pickOpenActionForPath`
@@ -101,7 +102,7 @@ export const HOSTED_ONLY_EXTS: readonly string[] = [
     "wmf",
 ];
 
-/** Office / PDF documents: built-in viewers exist, a craft app may take them over. */
+/** Office / PDF documents: pdf has a built-in viewer; Office needs a craft app. */
 export const OFFICE_EXTS: readonly string[] = [
     "pdf",
     "docx",
@@ -111,6 +112,30 @@ export const OFFICE_EXTS: readonly string[] = [
     "pptx",
     "ppt",
 ];
+
+/**
+ * Recommended craft app that owns an Office extension.
+ *
+ * Opening these formats without the matching enabled visual app prompts an
+ * install (see `lib/craftOpenGate.ts`) instead of a local convert/preview.
+ * `pdf` is intentionally absent — PdfViewer stays the built-in path.
+ */
+const CRAFT_GATED_OFFICE: Readonly<Record<string, string>> = {
+    docx: "wordcraft",
+    doc: "wordcraft",
+    xlsx: "gridcraft",
+    xls: "gridcraft",
+    pptx: "deckcraft",
+    ppt: "deckcraft",
+};
+
+/** Recommended craft app id for `name`, or `null` when no install gate applies. */
+export function requiredCraftAppId(name: string): string | null {
+    const base = name.replace(/\\/g, "/").split("/").pop() ?? "";
+    const i = base.lastIndexOf(".");
+    if (i <= 0 || i === base.length - 1) return null;
+    return CRAFT_GATED_OFFICE[base.slice(i + 1).toLowerCase()] ?? null;
+}
 
 /** `\.(?:a|b)$` for a list of bare extensions. */
 export function previewExtRe(exts: readonly string[]): RegExp {

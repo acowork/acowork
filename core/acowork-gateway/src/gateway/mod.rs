@@ -60,8 +60,11 @@ impl Gateway {
         // timestamps survive agent stop/restart. Loaded eagerly so the
         // /api/agents sort order is correct from the first request.
         let interaction_store = InteractionStore::new(std::path::Path::new(&data_dir));
-        // ADR-116: vault holds secrets; installed apps live under data_dir.
-        let mut state = GatewayState::with_dirs(&vault_dir, &data_dir);
+        // ADR-116: vault holds secrets; hosted apps live in their own root —
+        // a sibling of this Gateway's home, never inside `data_dir`, so app
+        // packages and app data cannot mix with Gateway state.
+        let apps_root = config.apps_root();
+        let mut state = GatewayState::with_dirs(&vault_dir, &apps_root.to_string_lossy());
         state.interaction_store = Some(interaction_store.clone());
         state.last_interactions = interaction_store.load();
 
@@ -504,6 +507,7 @@ impl Gateway {
         // Clone HTTP config before moving into the task
         let http_config = self.config.http.clone();
         let data_dir_path = std::path::PathBuf::from(&self.config.data_dir);
+        let apps_root_path = self.config.apps_root();
 
         // Internal-service HTTP credential (ADR-064 Phase 3). Generated before
         // any supervisor so `auth_middleware` can compare against it from the
@@ -785,10 +789,10 @@ impl Gateway {
                 })
                 .unwrap_or_default()
         };
-        crate::app::install::cleanup_trash(&data_dir_path);
+        crate::app::install::cleanup_trash(&apps_root_path);
         for manifest in generic_apps {
             if let Err(e) = crate::app::supervisor::start_app(
-                &data_dir_path,
+                &apps_root_path,
                 &manifest,
                 shared_state.clone(),
                 format!("http://127.0.0.1:{}", http_config.port),
@@ -1936,6 +1940,12 @@ mod tests {
                 .join("acowork-test-data")
                 .to_string_lossy()
                 .to_string(),
+            apps_dir: Some(
+                std::env::temp_dir()
+                    .join("acowork-test-apps")
+                    .to_string_lossy()
+                    .to_string(),
+            ),
             log_level: "info".to_string(),
             log_file_size_mb: 10,
             log_file_count: 20,

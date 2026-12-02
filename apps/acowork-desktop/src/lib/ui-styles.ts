@@ -36,6 +36,20 @@ export const interactiveHover =
 export const CONTROL_SURFACE_CLASS = "control-surface";
 
 /**
+ * Marker class worn by a surface that FOLLOWS the radius setting but is
+ * not an interactive control — the sidebar group bands (node / groups /
+ * users). They are plain `<div>`s, so the pill rule (which matches
+ * interactive elements) skips them; the band is a labelled surface, and
+ * the user asked for it to be a capsule in pill mode.
+ *
+ * Distinct from CONTROL_SURFACE_CLASS: that marker means "round with the
+ * mode AND keep concentric with pill children"; this one only carries the
+ * radius. Both are opted IN — the pill rule's polarity is
+ * round-by-default, exclude-the-exceptions.
+ */
+export const RADIUS_FOLLOW_CLASS = "radius-follow";
+
+/**
  * Marker class worn by the LIST-ROW chrome — the selection/hover bar of a
  * list item, menu option, tree row, sidebar entity row or card row. It
  * carries no styling of its own; it exists so the pill radius mode

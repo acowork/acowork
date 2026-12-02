@@ -292,10 +292,19 @@ export async function openFirstResolved(
         if (!exists) continue;
         if (action === "openFile") {
             await store.openFile(agentId, c.workspaceId, c.relPath, line);
-        } else {
-            await store.openPreview(agentId, c.workspaceId, c.relPath);
+            return { opened: true, workspaceId: c.workspaceId };
         }
-        return { opened: true, workspaceId: c.workspaceId };
+        // Office formats without their craft app prompt to install first
+        // (same gate as the workspace tree double-click). Cancel leaves
+        // the file closed, so we only report opened after openPreview runs.
+        let didOpen = false;
+        const { ensureCraftThenOpen } = await import("../../lib/craftOpenGate");
+        await ensureCraftThenOpen(c.relPath, async () => {
+            await store.openPreview(agentId, c.workspaceId, c.relPath);
+            didOpen = true;
+        });
+        if (didOpen) return { opened: true, workspaceId: c.workspaceId };
+        return { opened: false, tried: candidates.length };
     }
     return { opened: false, tried: candidates.length };
 }

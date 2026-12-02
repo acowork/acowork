@@ -79,9 +79,9 @@ pub fn app_mcp_url(gw: &GatewayState, manifest: &AppManifest) -> Option<String> 
 /// Three-tier binary resolution (design doc 34 §6.5). Hit-and-stop: a path
 /// that exists but is outside the allowed roots or not executable is a hard
 /// failure — we do **not** fall through to the next tier.
-pub fn resolve_app_binary(data_dir: &Path, manifest: &AppManifest) -> Result<PathBuf, String> {
-    let apps_root = data_dir.join(APPS_DIR_NAME);
-    let app_root = apps_root.join(&manifest.id);
+pub fn resolve_app_binary(apps_root: &Path, manifest: &AppManifest) -> Result<PathBuf, String> {
+    let apps_dir = apps_root.join(APPS_DIR_NAME);
+    let app_root = apps_dir.join(&manifest.id);
 
     // Tier 1: installed package entry under versions/{current}/.
     if let Some(state) = read_install_state(&app_root) {
@@ -103,7 +103,7 @@ pub fn resolve_app_binary(data_dir: &Path, manifest: &AppManifest) -> Result<Pat
         }
         for candidate in candidates {
             if candidate.exists() {
-                return accept_binary(&candidate, &[apps_root.as_path()]);
+                return accept_binary(&candidate, &[apps_dir.as_path()]);
             }
         }
     }
@@ -116,14 +116,14 @@ pub fn resolve_app_binary(data_dir: &Path, manifest: &AppManifest) -> Result<Pat
     };
     let flat = app_root.join(&flat_name);
     if flat.exists() {
-        return accept_binary(&flat, &[apps_root.as_path()]);
+        return accept_binary(&flat, &[apps_dir.as_path()]);
     }
 
     // Tier 3: sibling of the Gateway binary (built-ins).
     let sibling = sibling_binary(&manifest.process.binary);
     if sibling.exists() {
         // Sibling lives next to the Gateway exe — not under apps/. Allowed
-        // by design for built-in / shipped binaries; no apps_root check.
+        // by design for built-in / shipped binaries; no apps/ check.
         if !is_executable_file(&sibling) {
             return Err(format!(
                 "app binary at {} is not executable",

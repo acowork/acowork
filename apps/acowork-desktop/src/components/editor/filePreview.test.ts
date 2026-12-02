@@ -1,5 +1,29 @@
 import { describe, expect, it } from "vitest";
-import { isWorkspacePreviewable, pickOpenActionForPath } from "./filePreview";
+import {
+    isWorkspacePreviewable,
+    pickOpenActionForPath,
+    requiredCraftAppId,
+} from "./filePreview";
+
+describe("requiredCraftAppId", () => {
+    it("maps Office extensions to the recommended craft apps", () => {
+        expect(requiredCraftAppId("a.docx")).toBe("wordcraft");
+        expect(requiredCraftAppId("a.DOC")).toBe("wordcraft");
+        expect(requiredCraftAppId("sheet.xlsx")).toBe("gridcraft");
+        expect(requiredCraftAppId("legacy.xls")).toBe("gridcraft");
+        expect(requiredCraftAppId("deck.pptx")).toBe("deckcraft");
+        expect(requiredCraftAppId("old.ppt")).toBe("deckcraft");
+        expect(requiredCraftAppId("docs/nested/报告.docx")).toBe("wordcraft");
+    });
+
+    it("leaves pdf and non-Office formats ungated", () => {
+        expect(requiredCraftAppId("a.pdf")).toBeNull();
+        expect(requiredCraftAppId("a.csv")).toBeNull();
+        expect(requiredCraftAppId("a.png")).toBeNull();
+        expect(requiredCraftAppId("a.figcraft")).toBeNull();
+        expect(requiredCraftAppId("noext")).toBeNull();
+    });
+});
 
 describe("isWorkspacePreviewable", () => {
     it("includes figcraft visual-canvas files (ADR-121)", () => {

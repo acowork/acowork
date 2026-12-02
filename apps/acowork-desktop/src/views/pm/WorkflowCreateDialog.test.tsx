@@ -147,6 +147,8 @@ describe("WorkflowCreateDialog — one-shot draft", () => {
       title: "nightly",
       description: "runs every night",
       iconFile: file,
+      // a picked file wins; the builtin id is sent as null so it cannot win
+      iconBuiltinId: null,
       members: [{ instance_id: AGENT, kind: "agent" }],
       ownerId: PEER,
     });
