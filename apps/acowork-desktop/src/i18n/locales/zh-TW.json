@@ -505,6 +505,8 @@
     "contextPermissions": "權限",
     "nodePermissions": "節點權限",
     "noAccess": "無存取權限",
+    "chatGroupsBanner": "自建群",
+    "workflowGroupsBanner": "工作流程群組",
     "projectGroupsBanner": "專案群組",
     "showInactiveNodes_one": "顯示 {{count}} 個不活躍節點",
     "showInactiveNodes_other": "顯示 {{count}} 個不活躍節點",

@@ -101,6 +101,27 @@ export function useActiveGroupProjectId(): string | undefined {
   );
 }
 
+/** The sidebar's three group buckets — `chat` = 自建群 (`user_group`),
+ *  `project` = 项目群, `workflow` = 工作流群.
+ *
+ *  A workflow's chat is NOT a session kind of its own: PM provisions it through
+ *  the same `project-group` intent (`core/acowork-pm/src/group_chat.rs`), so the
+ *  session's `project_id` is the container id and only its prefix tells the two
+ *  apart — `w-…` workflow, `p-…` project (`define_id!` in pm `types.rs`). */
+export type GroupBucket = "chat" | "project" | "workflow";
+
+export function splitGroupsByKind(
+  groups: ChatSessionInfo[],
+): Record<GroupBucket, ChatSessionInfo[]> {
+  const out: Record<GroupBucket, ChatSessionInfo[]> = { chat: [], project: [], workflow: [] };
+  for (const g of groups) {
+    out[
+      g.kind === "user_group" ? "chat" : g.project_id?.startsWith("w-") ? "workflow" : "project"
+    ].push(g);
+  }
+  return out;
+}
+
 interface ProjectGroupStore {
   /** The caller's group chats — `project_group` AND user-created `user_group`
    *  rows — newest activity first. Rendered by the same `GroupChatPanel`. */

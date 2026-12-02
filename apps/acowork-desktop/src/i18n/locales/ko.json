@@ -505,6 +505,8 @@
     "contextPermissions": "권한",
     "nodePermissions": "노드 권한",
     "noAccess": "접근 권한 없음",
+    "chatGroupsBanner": "직접 만든 그룹",
+    "workflowGroupsBanner": "워크플로 그룹",
     "projectGroupsBanner": "프로젝트 그룹",
     "showInactiveNodes_one": "비활성 노드 {{count}}개 표시",
     "showInactiveNodes_other": "비활성 노드 {{count}}개 표시",

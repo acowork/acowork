@@ -506,6 +506,8 @@
     "contextPermissions": "権限",
     "nodePermissions": "ノードの権限",
     "noAccess": "アクセス権がありません",
+    "chatGroupsBanner": "作成したグループ",
+    "workflowGroupsBanner": "ワークフローグループ",
     "projectGroupsBanner": "プロジェクトグループ",
     "showInactiveNodes_one": "非アクティブなノード {{count}} 件を表示",
     "showInactiveNodes_other": "非アクティブなノード {{count}} 件を表示",

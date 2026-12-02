@@ -27,7 +27,7 @@ vi.mock("./chatSessionStore", () => ({
   useChatSessionStore: { getState: () => ({ openGroup }) },
 }));
 
-import { useProjectGroupStore, dmPeerOf } from "./projectGroupStore";
+import { useProjectGroupStore, dmPeerOf, splitGroupsByKind } from "./projectGroupStore";
 import { useAuthStore } from "./authStore";
 import type { ChatSessionInfo } from "./chatSessionStore";
 
@@ -93,6 +93,20 @@ describe("fetchGroups classification (ADR-098)", () => {
     useProjectGroupStore.setState({ groups: [session({ session_id: "x", kind: "user_group" })], dms: [] });
     await useProjectGroupStore.getState().fetchGroups();
     expect(useProjectGroupStore.getState().groups).toEqual([]);
+  });
+});
+
+describe("splitGroupsByKind", () => {
+  it("buckets user_group as chat and project_group by container-id prefix", () => {
+    const out = splitGroupsByKind([
+      session({ session_id: "ug-1", kind: "user_group" }),
+      session({ session_id: "pg-1", kind: "project_group", project_id: "p-abc" }),
+      session({ session_id: "pg-2", kind: "project_group", project_id: "w-abc" }),
+      session({ session_id: "pg-3", kind: "project_group" }),
+    ]);
+    expect(out.chat.map((g) => g.session_id)).toEqual(["ug-1"]);
+    expect(out.project.map((g) => g.session_id)).toEqual(["pg-1", "pg-3"]);
+    expect(out.workflow.map((g) => g.session_id)).toEqual(["pg-2"]);
   });
 });
 

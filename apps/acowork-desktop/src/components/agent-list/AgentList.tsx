@@ -2,7 +2,7 @@ import { useEffect, useState, useRef, useMemo, useCallback, Fragment } from "rea
 import { useAgentStore } from "../../stores/agentStore";
 import { isStaleOfflineNode, usableNodesOf } from "../nodes/nodeAvailability";
 import { useChatStore } from "../../stores/chatStore";
-import { useProjectGroupStore } from "../../stores/projectGroupStore";
+import { splitGroupsByKind, useProjectGroupStore, type GroupBucket } from "../../stores/projectGroupStore";
 import { useSettingsStore } from "../../stores/settingsStore";
 import { useToast } from "../common/ToastProvider";
 import { ConfirmDialog } from "../common/ConfirmDialog";
@@ -27,7 +27,7 @@ import {
 import { COUNT_BADGE_NEUTRAL_CN } from "../common/sidebarCountBadge";
 import { CAPSULE_PANE_CN } from "../common/capsule";
 import { SIDEBAR_GROUP_BANNER_CN } from "../common/sidebarGroupBanner";
-import { Play, Square, Trash2, Info, Copy, Plus, Search, Package, Sparkles, Bug, ChevronRight, UserCog, Settings, Server, Monitor, MessagesSquare, Smartphone, Eye, EyeOff } from "lucide-react";
+import { Play, Square, Trash2, Info, Copy, Plus, Search, Package, Sparkles, Bug, ChevronRight, UserCog, Settings, Server, Monitor, MessagesSquare, FolderKanban, Workflow, Smartphone, Eye, EyeOff } from "lucide-react";
 import { StyledInput } from "../common/StyledInput";
 import { invoke } from "@tauri-apps/api/core";
 import { isProcessing, instanceIdOf, type AgentInfo, type CloneResponse } from "../../lib/types";
@@ -554,7 +554,7 @@ export function AgentList({ width }: AgentListProps) {
   const fetchGroups = useProjectGroupStore((s) => s.fetchGroups);
   const selectGroup = useProjectGroupStore((s) => s.selectGroup);
   const selfUserId = useAuthStore((s) => s.account?.user_id ?? "");
-  const [groupsCollapsed, setGroupsCollapsed] = useState(false);
+  const [collapsedSections, setCollapsedSections] = useState<Partial<Record<GroupBucket, boolean>>>({});
   const [newGroupOpen, setNewGroupOpen] = useState(false);
   useEffect(() => {
     void fetchGroups();
@@ -571,6 +571,10 @@ export function AgentList({ width }: AgentListProps) {
       ? projectGroups.filter((g) => g.title.toLowerCase().includes(q))
       : projectGroups;
   }, [projectGroups, searchQuery]);
+  // Three separate banners (自建群 / 项目群 / 工作流群) instead of one mixed
+  // "Groups" band — they were indistinguishable to scan once a user had a few
+  // of each. The bucket rule lives in `splitGroupsByKind`.
+  const groupBuckets = useMemo(() => splitGroupsByKind(visibleGroupsChats), [visibleGroupsChats]);
 
   // ADR-073 §4: partition agents by `node_id` so each
   // group renders below a collapsible 1/3-height header. Groups are
@@ -776,6 +780,113 @@ export function AgentList({ width }: AgentListProps) {
     );
   };
 
+  /** One group row — the same two-line IM row for all three buckets. */
+  const renderGroupRow = (g: (typeof projectGroups)[number]) => {
+    const unread = selfUserId ? (g.unread?.[selfUserId] ?? 0) : 0;
+    const active = activeGroupId === g.session_id;
+    return (
+      <div
+        key={g.session_id}
+        role="listitem"
+        data-testid="group-row"
+        title={g.title}
+        onClick={() => {
+          // Middle-pane exclusivity (see projectGroupStore docs):
+          // drop any agent selection first — `activeGroupId` is the
+          // single active chat session (group or DM), so selecting a
+          // group replaces any open DM underneath it.
+          if (selectedAgentId) selectAgent(null);
+          selectGroup(g.session_id);
+        }}
+        className={cn(
+          "relative flex cursor-pointer items-center rounded-md px-3 py-2 transition-colors duration-150",
+          isCollapsed ? "gap-0" : "gap-3",
+          active ? "bg-accent-strong/90 text-white" : listRowHover,
+        )}
+      >
+        {/* Member composite at the agent / user 40px footprint —
+            the same square the rows above and below it carry, which
+            is what makes the three lists read as one inbox. */}
+        <span className={cn("relative shrink-0", isCollapsed && "mx-auto")}>
+          <GroupAvatarStack participants={g.participants} />
+          {/* Unread count on the avatar's top-right corner, the IM
+              position the user rows use for the same signal. */}
+          {unread > 0 && (
+            <span className="absolute -right-1.5 -top-1.5 rounded-full bg-danger-solid px-1.5 text-10 font-medium leading-4 text-white">
+              {unread > 99 ? "99+" : unread}
+            </span>
+          )}
+        </span>
+        {/* Two-line content — mirrors the agent row. A group has no
+            topic, so the meta line is the tail of the chat. */}
+        <div className={cn("min-w-0 overflow-hidden", isCollapsed ? "w-0" : "flex-1")}>
+          <div className="flex items-center justify-between gap-2">
+            <span
+              className={cn(
+                "truncate font-medium text-xs",
+                active ? "text-white" : "text-text",
+              )}
+            >
+              {g.title || g.session_id.slice(0, 8)}
+            </span>
+          </div>
+          {/* min-height locks the row height even when the group
+              has no messages yet, so an empty meta line does not
+              make the row shorter than its neighbours. */}
+          <div
+            className="mt-0.5 flex items-center text-[length:var(--ui-text-meta)]"
+            style={{
+              minHeight: "calc(var(--ui-font-size, 0.875rem) * 0.85 * 1.5)",
+            }}
+          >
+            <span
+              className={cn(
+                "block truncate",
+                active ? "text-white/70" : "text-text-tertiary",
+              )}
+            >
+              {g.last_message_preview ?? ""}
+            </span>
+          </div>
+        </div>
+      </div>
+    );
+  };
+
+  /** One collapsible banner + its rows. Same band as the node band and the
+   *  Users band — see `sidebarGroupBanner.ts`, which owns the 1px inset on all
+   *  sides. No `w-full`: the band plus a margin would overflow the scroll
+   *  viewport and get clipped. */
+  const renderGroupSection = (
+    bucket: GroupBucket,
+    rows: (typeof projectGroups),
+    Icon: typeof MessagesSquare,
+  ) => {
+    const collapsed = collapsedSections[bucket] ?? false;
+    return (
+      <div data-testid={`group-section-${bucket}`}>
+        <div className={SIDEBAR_GROUP_BANNER_CN}>
+          <button
+            type="button"
+            onClick={() => setCollapsedSections((c) => ({ ...c, [bucket]: !collapsed }))}
+            aria-expanded={!collapsed}
+            aria-label={t(`agentList.${bucket}GroupsBanner`)}
+            data-testid={`group-header-${bucket}`}
+            className="flex h-6 min-w-0 flex-1 items-center gap-1.5 px-3 text-left text-xs font-medium text-text-tertiary transition-colors duration-150 hover:text-text-tertiary"
+          >
+            <ChevronRight
+              className={cn("h-3 w-3 shrink-0 transition-transform duration-150", !collapsed && "rotate-90")}
+            />
+            <Icon className="h-3 w-3 shrink-0 opacity-70" aria-hidden />
+            <span className="truncate">{t(`agentList.${bucket}GroupsBanner`)}</span>
+            <span className={cn("ml-auto", COUNT_BADGE_NEUTRAL_CN)}>{rows.length}</span>
+          </button>
+        </div>
+        {!collapsed && rows.map(renderGroupRow)}
+      </div>
+    );
+  };
+
   return (
     // The pane wears the shared capsule shell (`CAPSULE_PANE_CN`) like
     // every other view's left column — pm / doc / settings all draw a
@@ -939,108 +1050,24 @@ export function AgentList({ width }: AgentListProps) {
           </button>
         )}
 
-        {/* Project group chats + user-created `user_group`s (design 27 §4.4,
-            ADR-098 P1): one row per group session. Creating a group lives in
-            the bottom `+` menu (entry unification) — the banner itself is
-            just the collapse toggle + count.
-            Shown whenever an account is present (multi-user) — including when
-            the list is empty, so the first group can be created. Local mode
-            (no account) hides the whole section. */}
+        {/* Three group banners, one per kind of group (design 27 §4.4, ADR-098
+            P1): 自建群 (`user_group`), 项目群 and 工作流群 (both `project_group`,
+            split on their container-id prefix by `splitGroupsByKind`). They used
+            to share ONE band, which stopped being scannable once a user had a
+            few of each. Creating a group stays in the bottom `+` menu — a
+            banner is only the collapse toggle + count.
+            An empty 项目群 / 工作流群 bucket is hidden: its first member is
+            created in PM, so an empty band here is pure noise. 自建群 always
+            shows, so the section does not vanish on a fresh account. Local mode
+            (no account) hides all three. */}
         {selfUserId && (
-          <div data-testid="project-group-section">
-            {/* Same band as the node band and the Users band — see
-                `sidebarGroupBanner.ts`, which owns the 1px inset on all
-                sides. No `w-full` here: the band plus a margin would
-                overflow the scroll viewport and get clipped. */}
-            <div className={SIDEBAR_GROUP_BANNER_CN}>
-              <button
-                type="button"
-                onClick={() => setGroupsCollapsed((c) => !c)}
-                aria-expanded={!groupsCollapsed}
-                aria-label={t("agentList.projectGroupsBanner")}
-                data-testid="project-group-header"
-                className="flex h-6 min-w-0 flex-1 items-center gap-1.5 px-3 text-left text-xs font-medium text-text-tertiary transition-colors duration-150 hover:text-text-tertiary"
-              >
-                <ChevronRight
-                  className={cn("h-3 w-3 shrink-0 transition-transform duration-150", !groupsCollapsed && "rotate-90")}
-                />
-                <MessagesSquare className="h-3 w-3 shrink-0 opacity-70" aria-hidden />
-                <span className="truncate">{t("agentList.projectGroupsBanner")}</span>
-                <span className={cn("ml-auto", COUNT_BADGE_NEUTRAL_CN)}>{visibleGroupsChats.length}</span>
-              </button>
-            </div>
-            {!groupsCollapsed && visibleGroupsChats.map((g) => {
-              const unread = selfUserId ? (g.unread?.[selfUserId] ?? 0) : 0;
-              const active = activeGroupId === g.session_id;
-              return (
-                <div
-                  key={g.session_id}
-                  role="listitem"
-                  data-testid="project-group-row"
-                  title={g.title}
-                  onClick={() => {
-                    // Middle-pane exclusivity (see projectGroupStore docs):
-                    // drop any agent selection first — `activeGroupId` is the
-                    // single active chat session (group or DM), so selecting a
-                    // group replaces any open DM underneath it.
-                    if (selectedAgentId) selectAgent(null);
-                    selectGroup(g.session_id);
-                  }}
-                  className={cn(
-                    "relative flex cursor-pointer items-center rounded-md px-3 py-2 transition-colors duration-150",
-                    isCollapsed ? "gap-0" : "gap-3",
-                    active ? "bg-accent-strong/90 text-white" : listRowHover,
-                  )}
-                >
-                  {/* Member composite at the agent / user 40px footprint —
-                      the same square the rows above and below it carry, which
-                      is what makes the three lists read as one inbox. */}
-                  <span className={cn("relative shrink-0", isCollapsed && "mx-auto")}>
-                    <GroupAvatarStack participants={g.participants} />
-                    {/* Unread count on the avatar's top-right corner, the IM
-                        position the user rows use for the same signal. */}
-                    {unread > 0 && (
-                      <span className="absolute -right-1.5 -top-1.5 rounded-full bg-danger-solid px-1.5 text-10 font-medium leading-4 text-white">
-                        {unread > 99 ? "99+" : unread}
-                      </span>
-                    )}
-                  </span>
-                  {/* Two-line content — mirrors the agent row. A group has no
-                      topic, so the meta line is the tail of the chat. */}
-                  <div className={cn("min-w-0 overflow-hidden", isCollapsed ? "w-0" : "flex-1")}>
-                    <div className="flex items-center justify-between gap-2">
-                      <span
-                        className={cn(
-                          "truncate font-medium text-xs",
-                          active ? "text-white" : "text-text",
-                        )}
-                      >
-                        {g.title || g.session_id.slice(0, 8)}
-                      </span>
-                    </div>
-                    {/* min-height locks the row height even when the group
-                        has no messages yet, so an empty meta line does not
-                        make the row shorter than its neighbours. */}
-                    <div
-                      className="mt-0.5 flex items-center text-[length:var(--ui-text-meta)]"
-                      style={{
-                        minHeight: "calc(var(--ui-font-size, 0.875rem) * 0.85 * 1.5)",
-                      }}
-                    >
-                      <span
-                        className={cn(
-                          "block truncate",
-                          active ? "text-white/70" : "text-text-tertiary",
-                        )}
-                      >
-                        {g.last_message_preview ?? ""}
-                      </span>
-                    </div>
-                  </div>
-                </div>
-              );
-            })}
-          </div>
+          <>
+            {renderGroupSection("chat", groupBuckets.chat, MessagesSquare)}
+            {groupBuckets.project.length > 0 &&
+              renderGroupSection("project", groupBuckets.project, FolderKanban)}
+            {groupBuckets.workflow.length > 0 &&
+              renderGroupSection("workflow", groupBuckets.workflow, Workflow)}
+          </>
         )}
 
         {newGroupOpen && <NewGroupDialog onClose={() => setNewGroupOpen(false)} />}
