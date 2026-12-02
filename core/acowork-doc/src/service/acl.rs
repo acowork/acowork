@@ -401,6 +401,27 @@ impl AclService {
         acl: Option<Vec<Ace>>,
     ) -> Result<()> {
         self.check_manage(actor, target).await?;
+        self.write(target, acl).await
+    }
+
+    /// Replace a node's explicit ACL **without** an actor gate.
+    ///
+    /// Reserved for the service's own bootstrap: the user-docs provisioning
+    /// pass stamps the container's and each personal home's ACL on behalf of
+    /// the platform, at a moment when no privileged actor is in the request
+    /// (a plain user's first `GET /user-docs`). Every path that reacts to a
+    /// *user* decision still goes through [`Self::set`] — one write routine,
+    /// two gate policies, so the two can never drift in what they write.
+    pub(crate) async fn write_system(
+        &self,
+        target: AclTarget<'_>,
+        acl: Option<Vec<Ace>>,
+    ) -> Result<()> {
+        self.write(target, acl).await
+    }
+
+    /// The single ACL write routine both gates above delegate to.
+    async fn write(&self, target: AclTarget<'_>, acl: Option<Vec<Ace>>) -> Result<()> {
         if let Some(list) = &acl {
             for ace in list {
                 if ace.principal.trim().is_empty() {

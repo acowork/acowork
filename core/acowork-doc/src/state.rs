@@ -16,6 +16,7 @@ use crate::service::{
     AclService, DirectoryService, DocumentService, LibraryDirectoryService,
     LibraryDocumentService,
     LibraryRequestService, LibrarySearchService, LibraryTrashService, TrashService,
+    UserDocsService,
 };
 use crate::store::library::LibraryStore;
 use crate::store::requests::RequestsStore;
@@ -43,6 +44,8 @@ pub struct DocState {
     pub search: Arc<LibrarySearchService>,
     /// Node-level view/edit permissions + ACL management (design §9).
     pub acl: Arc<AclService>,
+    /// The platform-owned 用户文档库 + one personal home per account.
+    pub user_docs: Arc<UserDocsService>,
     /// Gateway HTTP endpoint for the review receipt push (plan §7 G5).
     /// `None` = standalone doc without a Gateway — receipts are dropped
     /// (warn-logged), the `doc_check_request` poll remains the fallback.
@@ -87,6 +90,12 @@ impl DocState {
         ));
         let search = Arc::new(LibrarySearchService::new(store.clone()));
         let acl = Arc::new(AclService::new(store.clone()));
+        // User-docs provisioning reuses the directory + ACL services; it owns
+        // no storage of its own (see `service::user_docs`).
+        let user_docs = Arc::new(UserDocsService::new(
+            dirs.clone() as Arc<dyn DirectoryService>,
+            acl.clone(),
+        ));
         trash.purge_expired().await?;
         // Gateway HTTP endpoint for the review receipt push (plan §7 G5).
         // The token arrives via env `ACOWORK_DOC_GATEWAY_TOKEN` (never
@@ -109,6 +118,7 @@ impl DocState {
             trash,
             search,
             acl,
+            user_docs,
             gateway,
         })
     }

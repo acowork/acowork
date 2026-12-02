@@ -2438,7 +2438,7 @@ export function ChatPanel({ embedded = false }: { embedded?: boolean }) {
                     return (
                       <div
                         key={p.tempId}
-                        className="group relative h-14 w-14 shrink-0 overflow-hidden rounded-md border border-border-outer"
+                        className="fixed-radius group relative h-14 w-14 shrink-0 overflow-hidden rounded-md border border-border-outer"
                       >
                         <img
                           src={p.localUrl ?? `/api/agents/${selectedAgentId ?? ""}/files/${item.documentId}`}
@@ -2461,7 +2461,7 @@ export function ChatPanel({ embedded = false }: { embedded?: boolean }) {
                     return (
                       <div
                         key={p.tempId}
-                        className="group relative h-14 w-14 shrink-0 overflow-hidden rounded-md border border-border-outer"
+                        className="fixed-radius group relative h-14 w-14 shrink-0 overflow-hidden rounded-md border border-border-outer"
                       >
                         <img
                           src={p.localUrl}

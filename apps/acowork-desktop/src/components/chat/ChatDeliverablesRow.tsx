@@ -325,7 +325,7 @@ function DeliverableThumbnail({
       title={`${name} · ${formatDeliverableSize(file.bytes)}`}
       aria-label={t("deliverables.imageAlt", { filename: name })}
       className={cn(
-        "group relative h-14 w-14 shrink-0 cursor-zoom-in overflow-hidden rounded-md",
+        "fixed-radius group relative h-14 w-14 shrink-0 cursor-zoom-in overflow-hidden rounded-md",
         "border border-border-outer bg-surface",
       )}
     >
@@ -361,7 +361,7 @@ function DeliverableChip({
       title={title ?? `${name} · ${formatDeliverableSize(file.bytes)}`}
       aria-label={name}
       className={cn(
-        "inline-flex max-w-64 items-center gap-1.5 rounded-md border border-border-outer",
+        "fixed-radius inline-flex max-w-64 items-center gap-1.5 rounded-md border border-border-outer",
         "bg-surface px-2 py-1.5 text-left text-xs text-text-primary",
         "hover:bg-surface-hover",
       )}
@@ -389,7 +389,7 @@ function DeliverableDocCard({
       onClick={() => onOpen(doc)}
       title={doc.path}
       className={cn(
-        "inline-flex max-w-64 items-center gap-1.5 rounded-md border border-border-outer",
+        "fixed-radius inline-flex max-w-64 items-center gap-1.5 rounded-md border border-border-outer",
         "bg-surface px-2 py-1.5 text-left text-xs text-text-primary",
         "hover:bg-surface-hover",
       )}

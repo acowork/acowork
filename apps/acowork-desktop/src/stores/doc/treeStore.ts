@@ -21,7 +21,9 @@ import type {
   DocMeta,
   DocTreeNode,
   UpdateLibraryInput,
+  UserDocsView,
 } from "../../lib/doc-types";
+import { mergeUserDocsIntoRoot } from "../../lib/userDocs";
 import { useDocEditorStore } from "./editorStore";
 
 /** 树中选中的节点（权限卡片的作用对象，设计 §9） */
@@ -44,6 +46,13 @@ interface DocTreeState {
   error: string | null;
   /** 根是否加载过 */
   rootReady: boolean;
+  /**
+   * 当前调用者的用户文档区（`GET /user-docs`）。`null` = 尚无账号身份
+   * （本地单用户模式）或还没拉过 —— 两种都不显示 `我的文档`。
+   */
+  userDocs: UserDocsView | null;
+  /** user-docs 拉取进行中/已完成标记，防重复请求 */
+  userDocsLoaded: boolean;
   /** `refreshVisible` 进行中（防 30s 轮询与手动点击打架） */
   refreshingVisible: boolean;
   /** 树中最后点击的节点（目录或文档）；权限卡片作用对象 */
@@ -67,6 +76,13 @@ interface DocTreeState {
   setFocusedDir: (dirId: string | null) => void;
 
   loadDir: (dirId: string, opts?: { force?: boolean }) => Promise<boolean>;
+  /**
+   * 拉取 `/user-docs` 并把 `我的文档` 合成进根节点。
+   *
+   * 单独一个动作而不是塞进 `loadDir`：它回答的是「谁在看」，与「根里有什么」
+   * 是两件事；身份变了（登录/退出）只要重跑这一个动作，树不需要整棵重建。
+   */
+  loadUserDocs: (opts?: { force?: boolean }) => Promise<void>;
   toggleDir: (dirId: string) => Promise<void>;
   expandDir: (dirId: string) => Promise<void>;
   collapseDir: (dirId: string) => void;
@@ -139,6 +155,8 @@ export const useDocTreeStore = create<DocTreeState>((set, get) => ({
   loadingDirs: {},
   error: null,
   rootReady: false,
+  userDocs: null,
+  userDocsLoaded: false,
   refreshingVisible: false,
   selectedNode: null,
   focusedLibraryId: null,
@@ -154,9 +172,14 @@ export const useDocTreeStore = create<DocTreeState>((set, get) => ({
     if (get().loadingDirs[dirId]) return false;
     set((s) => ({ loadingDirs: { ...s.loadingDirs, [dirId]: true } }));
     try {
-      const node = await docApi.getTree(dirId);
+      const fetched = await docApi.getTree(dirId);
       set((s) => ({
-        nodes: { ...s.nodes, [dirId]: node },
+        nodes: {
+          ...s.nodes,
+          // 根节点叠加 `我的文档`（渲染层别名，dir_id 不变）；非根节点原样
+          // 返回同一个对象，memo 消费方不会因无关字段变化重渲染。
+          [dirId]: mergeUserDocsIntoRoot(fetched, s.userDocs, DOC_ROOT_DIR_ID),
+        },
         loadingDirs: { ...s.loadingDirs, [dirId]: false },
         rootReady: s.rootReady || dirId === DOC_ROOT_DIR_ID,
       }));
@@ -165,6 +188,34 @@ export const useDocTreeStore = create<DocTreeState>((set, get) => ({
       set((s) => ({ loadingDirs: { ...s.loadingDirs, [dirId]: false } }));
       log.warn(`[doc:tree] loadDir ${dirId} failed:`, e);
       return false;
+    }
+  },
+
+  loadUserDocs: async ({ force = false } = {}) => {
+    if (get().userDocsLoaded && !force) return;
+    try {
+      const view = await docApi.getUserDocs();
+      set((s) => {
+        const cachedRoot = s.nodes[DOC_ROOT_DIR_ID];
+        return {
+          userDocs: view,
+          userDocsLoaded: true,
+          nodes: cachedRoot
+            ? {
+                ...s.nodes,
+                [DOC_ROOT_DIR_ID]: mergeUserDocsIntoRoot(
+                  cachedRoot,
+                  view,
+                  DOC_ROOT_DIR_ID,
+                ),
+              }
+            : s.nodes,
+        };
+      });
+    } catch (e) {
+      // 无账号 / 服务未就绪都不是错误：保持无 `我的文档` 的旧形态即可。
+      log.warn("[doc:tree] loadUserDocs failed:", e);
+      set({ userDocsLoaded: true });
     }
   },
 
@@ -432,6 +483,8 @@ export const useDocTreeStore = create<DocTreeState>((set, get) => ({
       loadingDirs: {},
       error: null,
       rootReady: false,
+      userDocs: null,
+      userDocsLoaded: false,
       refreshingVisible: false,
       selectedNode: null,
       focusedLibraryId: null,

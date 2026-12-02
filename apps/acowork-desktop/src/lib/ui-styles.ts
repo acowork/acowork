@@ -50,6 +50,19 @@ export const CONTROL_SURFACE_CLASS = "control-surface";
 export const RADIUS_FOLLOW_CLASS = "radius-follow";
 
 /**
+ * Marker class worn by a surface that KEEPS ITS OWN SHAPE in every radius
+ * mode — image thumbnails and the turn's deliverable file banners. Their
+ * geometry is the content's, not a control's: a 56×56 preview is a square
+ * tile, and a file banner is a rectangle with a name in it. Pill-ifying
+ * them turns a thumbnail into a circle and a file banner into a stadium.
+ *
+ * Distinct from CONTROL_SURFACE_CLASS (round with the mode) and
+ * RADIUS_FOLLOW_CLASS (round with the mode, non-interactive): this one
+ * says "my shape is my own".
+ */
+export const FIXED_RADIUS_CLASS = "fixed-radius";
+
+/**
  * Marker class worn by the LIST-ROW chrome — the selection/hover bar of a
  * list item, menu option, tree row, sidebar entity row or card row. It
  * carries no styling of its own; it exists so the pill radius mode

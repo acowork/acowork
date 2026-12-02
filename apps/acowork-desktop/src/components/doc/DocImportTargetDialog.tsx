@@ -17,7 +17,8 @@ import { useEffect, useState } from "react";
 import { ChevronRight, Folder, Loader2 } from "lucide-react";
 import { useTranslation } from "../../i18n/useTranslation";
 import { cn } from "../../lib/utils";
-import { listLibraries, getTree } from "../../lib/doc-api";
+import { getUserDocs, listLibraries, getTree } from "../../lib/doc-api";
+import { composeRootDirs } from "../../lib/userDocs";
 import { OverlayScrollbar } from "../common/OverlayScrollbar";
 import type { DirMeta, DocTreeNode } from "../../lib/doc-types";
 
@@ -34,6 +35,11 @@ interface Props {
   onCancel: () => void;
   /** 选定的目标目录 id（document library 本身即合法目标）。 */
   onConfirm: (dirId: string) => void;
+  /**
+   * 首选目标（可选）。宿主 app 的「另存为 / 新文件」传 `我的文档`，让默认落点
+   * 是用户自己的目录而不是列表里碰巧排第一的库。
+   */
+  preferredDirId?: string | null;
 }
 
 export function DocImportTargetDialog({
@@ -42,6 +48,7 @@ export function DocImportTargetDialog({
   blockedIds,
   onCancel,
   onConfirm,
+  preferredDirId,
 }: Props) {
   const { t } = useTranslation();
   const [libraries, setLibraries] = useState<DirMeta[] | null>(null);
@@ -56,10 +63,14 @@ export function DocImportTargetDialog({
     let cancelled = false;
     void (async () => {
       try {
-        const list = await listLibraries();
+        // 普通用户在根层看不到 `用户文档库` 容器（服务端按 ACL 隐藏），个人
+        // 目录也不在根层 —— 只取 `listLibraries()` 会让选择器空着，用户没有
+        // 任何可写目标。所以根列表按同一份显示策略合成：置顶 `我的文档`。
+        const [list, view] = await Promise.all([listLibraries(), getUserDocs().catch(() => null)]);
         if (cancelled) return;
-        setLibraries(list);
-        const first = list[0];
+        const composed = composeRootDirs(list, view);
+        setLibraries(composed);
+        const first = composed[0];
         if (first) {
           setLibraryId(first.dir_id);
           setTargetDirId(first.dir_id);
@@ -68,6 +79,17 @@ export function DocImportTargetDialog({
           // 看起来像这个库是空的，用户得先点一下根行才看到目录。
           const node = await getTree(first.dir_id);
           if (!cancelled) setNodes({ [first.dir_id]: node });
+          // 首选目标只影响选中项，不改变「首个库即默认」的兜底。
+          const preferred = preferredDirId
+            ? composed.find((d) => d.dir_id === preferredDirId)
+            : undefined;
+          if (preferred && !cancelled) {
+            setLibraryId(preferred.dir_id);
+            setTargetDirId(preferred.dir_id);
+            setExpanded({ [preferred.dir_id]: true });
+            const node = await getTree(preferred.dir_id);
+            if (!cancelled) setNodes((n) => ({ ...n, [preferred.dir_id]: node }));
+          }
         }
       } catch (e) {
         if (!cancelled) setError(e instanceof Error ? e.message : String(e));
@@ -76,7 +98,7 @@ export function DocImportTargetDialog({
     return () => {
       cancelled = true;
     };
-  }, []);
+  }, [preferredDirId]);
 
   const loadDir = async (dirId: string) => {
     if (nodes[dirId]) return;

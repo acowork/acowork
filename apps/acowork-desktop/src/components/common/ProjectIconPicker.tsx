@@ -247,7 +247,7 @@ export function ProjectIconPicker(props: ProjectIconPickerProps) {
           setOpen((v) => !v);
         }}
         aria-label={t("pm.iconPicker.title")}
-        className="relative block rounded-lg ring-1 ring-border-strong/60 transition hover:ring-border-strong disabled:cursor-not-allowed disabled:opacity-50"
+        className="fixed-radius relative block rounded-lg ring-1 ring-border-strong/60 transition hover:ring-border-strong disabled:cursor-not-allowed disabled:opacity-50"
       >
         {draft ? (
           draft.builtinId && !draft.previewUrl ? (

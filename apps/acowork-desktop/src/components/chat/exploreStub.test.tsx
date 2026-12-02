@@ -117,17 +117,41 @@ describe("one block per run — the reported double-chip shape", () => {
   const anonymised = (rows: ChatMessage[], tag: string): ChatMessage[] =>
     rows.map((m) => ({ ...m, id: `${m.id}-${tag}`, blockId: undefined }));
 
-  it("cuts only where two KNOWN block identities contradict", () => {
-    // Contiguity stays a hard constraint (a block is a contiguous span of the
-    // array — `blockIndexOfRawMessage` relies on it). A label that is present
-    // on both sides and disagrees with itself is the one thing that cuts a run;
-    // getting this half wrong is the other face of the bug: two runs fused into
-    // one chip.
+  it("never cuts a run on a change of block id — only a barrier cuts", () => {
+    // Measured on a live session log: the rows after a mid-run user message all
+    // belong to ONE run (contiguous thought / tool_call / tool_result, no
+    // barrier between them), yet the live stream and the page named that run
+    // differently — the live stream's rolling tracker had a different
+    // `run_start` than a fresh pass over the same log. Cutting on the label
+    // change rendered the run as a one-step chip with the rest of the same run
+    // beneath it, which is the reported shape. The label is for matching a stub
+    // to its rows; the taxonomy (a run ends at a barrier) decides boundaries.
     const blocks = foldMessages([...run("b1"), ...run("b2")]);
     const explores = blocks.filter((b) => b.type === "explore_group");
+    expect(explores).toHaveLength(1);
+    expect(explores[0].items.map((m) => m.id)).toEqual([
+      "t-b1",
+      "c-b1",
+      "r-b1",
+      "t-b2",
+      "c-b2",
+      "r-b2",
+    ]);
+    // Liveness is the LAST row's fact, so a merged run reports the newest one.
+    expect(foldMessages([...run("b1", false), ...run("b2", true)])[0].open).toBe(true);
+    expect(foldMessages([...run("b1", true), ...run("b2", false)])[0].open).toBe(false);
+  });
+
+  it("still cuts where a barrier row sits between two runs", () => {
+    // The other face of the bug: two runs fused into one chip. A barrier row is
+    // the ONLY thing that separates them, so it must keep cutting.
+    const blocks = foldMessages([
+      ...run("b1"),
+      { id: "u2", type: "user", content: "next", timestamp: 1050 },
+      ...run("b2"),
+    ]);
+    const explores = blocks.filter((b) => b.type === "explore_group");
     expect(explores).toHaveLength(2);
-    expect(explores[0].items.map((m) => m.id)).toEqual(["t-b1", "c-b1", "r-b1"]);
-    expect(explores[1].items.map((m) => m.id)).toEqual(["t-b2", "c-b2", "r-b2"]);
   });
 
   it("does not cut a run because one of its rows lost the identity", () => {

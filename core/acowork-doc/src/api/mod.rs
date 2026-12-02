@@ -29,6 +29,7 @@ pub mod requests;
 pub mod router;
 pub mod search;
 pub mod trash;
+pub mod user_docs;
 
 /// Application-level error wrapping `DocError` with HTTP status + a
 /// stable JSON error code so the desktop UI / MCP clients can pattern-
@@ -106,6 +107,19 @@ pub type ApiState = axum::extract::State<DocState>;
 /// the authenticated identity (ADR-076 §决策 10) plus `x-auth-role` when
 /// an account token backs the request; anything reaching here unstripped
 /// was set by the Gateway and is therefore trustworthy.
+/// Whether an **account** backs this request, as opposed to an anonymous /
+/// local-mode caller.
+///
+/// The Gateway injects `x-auth-role` only when a verified account token
+/// backs the request (ADR-076 §决策 10), so its presence is the one signal
+/// that separates "a user with a user id" from `human` / a bare dev request.
+/// ACL enforcement deliberately treats both alike (allow-all), which is why
+/// this distinction has to be asked explicitly instead of inferred from
+/// `ActorCtx`.
+pub fn account_backed(headers: &HeaderMap) -> bool {
+    headers.contains_key(acowork_core::auth::AUTH_ROLE_HEADER)
+}
+
 pub fn actor_from(headers: &HeaderMap) -> ActorCtx {
     let id = headers
         .get("x-actor")

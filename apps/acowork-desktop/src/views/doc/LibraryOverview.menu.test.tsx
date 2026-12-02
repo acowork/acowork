@@ -85,6 +85,7 @@ beforeEach(() => {
     loadingDirs: {},
     focusedDirId: null,
     loadDir: vi.fn(async () => true),
+    loadUserDocs: vi.fn(async () => {}),
     createDoc: vi.fn(async () => true),
     renameDir: vi.fn(async () => true),
     renameDoc: vi.fn(async () => true),

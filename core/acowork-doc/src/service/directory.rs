@@ -39,6 +39,11 @@ pub struct UpdateDirectoryMeta {
     /// manage gate trusts. Gated on the current owner / an admin by the
     /// API layer.
     pub owner: Option<String>,
+    /// Set the platform role ([`crate::types::LibraryKind`]). Deliberately
+    /// **not** reachable from any HTTP body: only the user-docs provisioning
+    /// service stamps it, and it never clears an existing marker (a
+    /// downgrade to `Standard` would orphan a personal home).
+    pub kind: Option<crate::types::LibraryKind>,
 }
 
 #[async_trait]

@@ -1,0 +1,133 @@
+/**
+ * 用户文档区显示策略的四条不变量。
+ *
+ * 这些断言保护的不是「有没有渲染」，而是三处容易漂移的语义：`我的文档` 是
+ * 别名不是新节点（dir_id 必须是真实的）、复制路径必须给真实路径、平台节点
+ * 不允许结构操作、以及合成不改变无关节点的对象身份（树被 memo 消费）。
+ */
+
+import { describe, expect, it } from "vitest";
+import type { DirMeta, DocTreeNode, UserDocsView } from "./doc-types";
+import {
+    MY_DOCS_LABEL,
+    composeRootDirs,
+    isPlatformNode,
+    mergeUserDocsIntoRoot,
+    myDocsRootEntry,
+    realPathOf,
+} from "./userDocs";
+
+const home: DirMeta = {
+    dir_id: "dir-home-alice",
+    name: "u-alice",
+    updated_at: "2026-01-01T00:00:00Z",
+    deleted: false,
+    kind: "user_home",
+};
+
+const container: DirMeta = {
+    dir_id: "dir-user-docs",
+    name: "用户文档库",
+    updated_at: "2026-01-01T00:00:00Z",
+    deleted: false,
+    kind: "user_docs",
+};
+
+const ownLibrary: DirMeta = {
+    dir_id: "dir-team",
+    name: "研发",
+    updated_at: "2026-01-01T00:00:00Z",
+    deleted: false,
+};
+
+function view(overrides: Partial<UserDocsView> = {}): UserDocsView {
+    return { library: null, home, home_path: "用户文档库/u-alice", ...overrides };
+}
+
+function rootNode(dirs: DirMeta[]): DocTreeNode {
+    return { dir_id: "root", name: "root", path: "", files: [], dirs };
+}
+
+describe("myDocsRootEntry", () => {
+    it("keeps the real dir_id and only renames the display label", () => {
+        const entry = myDocsRootEntry(view());
+        expect(entry?.dir_id).toBe(home.dir_id);
+        expect(entry?.name).toBe(MY_DOCS_LABEL);
+        // 真实节点不被改写：容器内那份仍然叫 u-alice。
+        expect(home.name).toBe("u-alice");
+    });
+
+    it("is absent when the caller has no account", () => {
+        expect(myDocsRootEntry({ library: null, home: null, home_path: null })).toBeNull();
+        expect(myDocsRootEntry(null)).toBeNull();
+    });
+});
+
+describe("composeRootDirs", () => {
+    it("pins 我的文档 above the user's own libraries", () => {
+        const dirs = composeRootDirs([ownLibrary], view());
+        expect(dirs.map((d) => d.name)).toEqual([MY_DOCS_LABEL, "研发"]);
+    });
+
+    it("keeps the container for an admin, with 我的文档 still pinned first", () => {
+        // 管理员也是用户：容器作为服务端返回的库留在列表里，位置在置顶项之后。
+        const admin = composeRootDirs([container], view({ library: container }));
+        expect(admin.map((d) => d.name)).toEqual([MY_DOCS_LABEL, "用户文档库"]);
+    });
+
+    it("never duplicates a personal directory already present at root", () => {
+        const dirs = composeRootDirs([home, ownLibrary], view());
+        expect(dirs.filter((d) => d.dir_id === home.dir_id)).toHaveLength(1);
+    });
+});
+
+describe("mergeUserDocsIntoRoot", () => {
+    it("returns the same object when nothing changes (identity-preserving)", () => {
+        const node = rootNode([ownLibrary]);
+        const merged = mergeUserDocsIntoRoot(
+            node,
+            { library: null, home: null, home_path: null },
+            "root",
+        );
+        expect(merged).toBe(node);
+    });
+
+    it("leaves non-root nodes untouched", () => {
+        const inner: DocTreeNode = {
+            dir_id: "dir-team",
+            name: "研发",
+            path: "研发",
+            files: [],
+            dirs: [],
+        };
+        expect(mergeUserDocsIntoRoot(inner, view(), "root")).toBe(inner);
+    });
+
+    it("injects the pinned entry into the root node", () => {
+        const merged = mergeUserDocsIntoRoot(rootNode([ownLibrary]), view(), "root");
+        expect(merged.dirs[0].name).toBe(MY_DOCS_LABEL);
+        expect(merged.dirs[0].dir_id).toBe(home.dir_id);
+        expect(merged.dirs).toHaveLength(2);
+    });
+});
+
+describe("realPathOf", () => {
+    it("answers the真实 path for 我的文档, the tree path for everything else", () => {
+        expect(realPathOf({ dir_id: home.dir_id }, view())).toBe("用户文档库/u-alice");
+        expect(realPathOf({ dir_id: ownLibrary.dir_id, path: "研发" }, view())).toBe("研发");
+    });
+
+    it("is null when the node has no path at all", () => {
+        expect(realPathOf({ dir_id: "dir-x" }, view())).toBeNull();
+    });
+});
+
+describe("isPlatformNode", () => {
+    it("flags the container and a personal home, nothing else", () => {
+        expect(isPlatformNode(container)).toBe(true);
+        expect(isPlatformNode(home)).toBe(true);
+        expect(isPlatformNode(ownLibrary)).toBe(false);
+        expect(isPlatformNode({ kind: null })).toBe(false);
+        expect(isPlatformNode(null)).toBe(false);
+    });
+});

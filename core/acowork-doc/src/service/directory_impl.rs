@@ -89,6 +89,23 @@ impl LibraryDirectoryService {
         }
         Ok(())
     }
+
+    /// Platform nodes (`LibraryKind::{UserDocs, UserHome}`) are placed, named
+    /// and ACL'd by `UserDocsService`; the identity it converges on is
+    /// `kind + name`. Renaming, moving, copying or deleting one would break
+    /// that identity (and, for a home, every path an app has already bound a
+    /// file to), so all four are refused — for admins too. "Who may edit this
+    /// tree" and "what this node means" are different questions, and an admin
+    /// reorganising the tree is exactly when the second one gets broken by
+    /// accident.
+    fn refuse_platform_node(&self, kind: crate::types::LibraryKind, op: &str) -> Result<()> {
+        if kind.is_platform() {
+            return Err(DocError::Forbidden(Some(format!(
+                "operation `{op}` is not allowed on a platform-owned user-docs node"
+            ))));
+        }
+        Ok(())
+    }
 }
 
 #[async_trait]
@@ -139,6 +156,11 @@ impl DirectoryService for LibraryDirectoryService {
             acl: None,
             icon: icon.clone(),
             description: description.clone(),
+            // Platform role is not something `POST /dirs` may choose: the
+            // provisioning service stamps it right after creation
+            // (`UpdateDirectoryMeta::kind`), so an API caller can never mint
+            // a node that claims to be another account's home.
+            kind: crate::types::LibraryKind::Standard,
         };
         self.store.save(&fresh).await?;
         // Patch parent.
@@ -223,6 +245,7 @@ impl DirectoryService for LibraryDirectoryService {
             )));
         }
         let mut self_idx = self.store.load(dir_id).await?;
+        self.refuse_platform_node(self_idx.kind, "move")?;
         let source_parent_id = self_idx
             .parent
             .clone()
@@ -340,6 +363,7 @@ impl DirectoryService for LibraryDirectoryService {
             validate_library_description(description)?;
         }
         let mut self_idx = self.store.load(dir_id).await?;
+        self.refuse_platform_node(self_idx.kind, "update_meta")?;
         let parent_id = self_idx
             .parent
             .clone()
@@ -404,6 +428,21 @@ impl DirectoryService for LibraryDirectoryService {
             self_idx.creator = Some(owner);
             changed = true;
         }
+        // Platform role: monotone. `Standard → UserHome/UserDocs` is the
+        // provisioning stamp; the reverse would orphan a personal home or the
+        // user-docs container, so it is refused rather than applied.
+        if let Some(kind) = patch.kind
+            && entry.kind != kind
+        {
+            if entry.kind.is_platform() {
+                return Err(DocError::BadRequest(String::from(
+                    "cannot change the platform role of a user-docs node",
+                )));
+            }
+            entry.kind = kind;
+            self_idx.kind = kind;
+            changed = true;
+        }
         if !changed {
             return Ok(entry.clone());
         }
@@ -425,6 +464,7 @@ impl DirectoryService for LibraryDirectoryService {
                 "cannot delete root directory",
             )));
         }
+        self.refuse_platform_node(self.store.load(dir_id).await?.kind, "delete")?;
         // Two-pass: first gather every (doc_id, dir_id, name) inside the
         // subtree, then record each into `.trash/` with a TrashEntry
         // sidecar (content is copied in), then remove the original file

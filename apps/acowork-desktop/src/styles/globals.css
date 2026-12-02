@@ -1985,11 +1985,24 @@ input[type="radio"]:checked {
     [role="menuitemradio"],
     [role="treeitem"],
     .list-row,
+    .fixed-radius,
+    .fixed-radius *,
     .flat-surface,
     .flat-surface *,
     .monaco-editor *
   ) {
   border-radius: var(--radius-pill);
+}
+
+/* A control whose content IS an image keeps the content's shape: a
+ * thumbnail is a tile, not a capsule. Belt and braces for the
+ * `.fixed-radius` marker — an unmarked `<button>` wrapping an `<img>`
+ * would still be pill-ified by the rule above. */
+:root.radius-pill
+  :is(button, .control-surface):not(textarea, .list-row, .flat-surface, .monaco-editor *):has(
+    > img
+  ) {
+  border-radius: var(--radius-md);
 }
 
 /* ── Thinking shimmer animation ── */

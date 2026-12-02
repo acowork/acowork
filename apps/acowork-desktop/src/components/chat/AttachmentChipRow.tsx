@@ -239,7 +239,7 @@ function ImageAttachmentThumbnail({
 
   return (
     <div
-      className={"group relative h-14 w-14 shrink-0 overflow-hidden rounded-md border border-border-outer bg-surface" + (pending ? " opacity-60" : "")}
+      className={"fixed-radius group relative h-14 w-14 shrink-0 overflow-hidden rounded-md border border-border-outer bg-surface" + (pending ? " opacity-60" : "")}
       title={pending ? "等待服务器确认..." : `${item.filename} (${item.format})`}
       style={aspectRatio ? { aspectRatio } : undefined}
     >
