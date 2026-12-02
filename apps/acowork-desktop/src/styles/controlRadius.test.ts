@@ -60,9 +60,13 @@ describe("control radius pill mode", () => {
     expect(m![1].trim()).toBe("9999px");
   });
 
-  it("has exactly one radius-pill rule", () => {
+  it("has exactly two radius-pill rules: the pill rule and the image guard", () => {
     const rules = css.match(/:root\.radius-pill/g) ?? [];
-    expect(rules.length, "the pill mode must be one centralized rule").toBe(1);
+    // One rule sets the pill radius; one guard keeps image tiles square.
+    // A third one would mean the vocabulary forked again.
+    expect(rules.length, "the pill mode must be one rule plus one image guard").toBe(
+      2,
+    );
   });
 
   it("rounds every interactive element by default", () => {
@@ -91,6 +95,7 @@ describe("control radius pill mode", () => {
     for (const ex of [
       "textarea",
       ".list-row",
+      ".fixed-radius",
       ".flat-surface",
       '[role="option"]',
       '[role="menuitem"]',
@@ -143,6 +148,28 @@ describe("control radius pill mode", () => {
     const rootBlock = css.match(/:root \{([\s\S]*?)\n\}/);
     expect(rootBlock, "no :root block").not.toBeNull();
     expect(rootBlock![1]).not.toMatch(/--radius(-sm|-md)?:\s*9999px/);
+  });
+
+  it("keeps image tiles and file banners at their own shape", () => {
+    // A thumbnail is a tile and a deliverable banner is a rectangle — the
+    // pill rule must not turn them into a circle / a stadium.
+    const notBlock = rule()[1].slice(rule()[1].indexOf(":not("));
+    expect(notBlock).toContain(".fixed-radius");
+    // Belt and braces: an unmarked button wrapping an <img> keeps the
+    // content's shape too.
+    const hasImg = css.match(/:root\.radius-pill[\s\S]*?:has\([\s\S]*?\)\s*\{[^}]*\}/);
+    expect(hasImg, "the :has(> img) guard is missing").not.toBeNull();
+    expect(hasImg![0]).toContain("> img");
+    // The marker is on the surfaces that own their shape.
+    for (const rel of [
+      ["components", "chat", "ChatDeliverablesRow.tsx"],
+      ["components", "chat", "ChatAttachmentChip.tsx"],
+      ["components", "chat", "AttachmentChipRow.tsx"],
+    ]) {
+      expect(read(...rel), `${rel.join("/")} must keep its own shape`).toContain(
+        "fixed-radius",
+      );
+    }
   });
 
   it("is applied and persisted by the settings store", () => {
