@@ -400,6 +400,21 @@ describe("ExtensionsView recommendations (the Apps home state)", () => {
     expect(installed.getAllByRole("button", { name: "extensions.open" })).toHaveLength(4);
   });
 
+  it("a selected card hands the pane back to the home shelves", async () => {
+    mount([...RECOMMENDED_APP_IDS]);
+
+    // Entry state is the home: 推荐 above, 已安装 below.
+    expect(await screen.findByRole("region", { name: "extensions.installedTitle" })).toBeTruthy();
+
+    fireEvent.click(await screen.findByRole("option", { name: /wordcraft/ }));
+    // Selecting a card replaces the home…
+    expect(screen.queryByRole("region", { name: "extensions.installedTitle" })).toBeNull();
+    // …and the detail page hands it back. It used to be a one-way door: no
+    // back and no close, so the only route home was leaving the view.
+    fireEvent.click(screen.getByRole("button", { name: "extensions.back" }));
+    expect(screen.getByRole("region", { name: "extensions.installedTitle" })).toBeTruthy();
+  });
+
   it("a batch in flight disables the button instead of starting the downloads twice", async () => {
     mount(["wordcraft", "pdfcraft"]);
 

@@ -10,7 +10,7 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import ReactMarkdown from "react-markdown";
 import remarkGfm from "remark-gfm";
-import { ExternalLink, Loader2, Search } from "lucide-react";
+import { ArrowLeft, ExternalLink, Loader2, Search } from "lucide-react";
 import { AppsHome } from "../components/apps/AppsHome";
 import { badgeClass, installBadgeLabel, statusDot, statusLabelKey } from "../components/apps/appBadge";
 import { InstallProgress } from "../components/apps/InstallProgress";
@@ -513,6 +513,21 @@ export function ExtensionsView() {
         requestOpenHostedApp(app.id);
     };
 
+    /**
+     * Back to the home shelves.
+     *
+     * Selecting a card replaces the home in the right pane, and until now
+     * nothing un-selected one: the detail page had no dismiss affordance at
+     * all, so the only way back to 推荐 / 已安装 was to leave the Apps view and
+     * re-enter it (which remounts the view and resets the selection). The
+     * detail's own "uninstall confirm" state goes with it — leaving it armed
+     * would greet the next selected card with someone else's dialog.
+     */
+    const backToHome = () => {
+        setSelectedId(null);
+        setConfirmUninstall(false);
+    };
+
     return (
         <div className="flex h-full min-h-0 w-full flex-1">
             <aside
@@ -709,6 +724,16 @@ export function ExtensionsView() {
                                     </div>
                                     <div className="mt-2 text-xs text-text-secondary">{selected.summary}</div>
                                 </div>
+                                {/* The way home. Without it the detail page
+                                    was a one-way door — see backToHome. */}
+                                <button
+                                    type="button"
+                                    onClick={backToHome}
+                                    className="inline-flex shrink-0 items-center gap-1 self-start rounded-md border border-border-divider px-2.5 py-1 text-xs text-text-secondary transition-colors duration-150 hover:bg-page-bg/80"
+                                >
+                                    <ArrowLeft className="h-3.5 w-3.5" aria-hidden="true" />
+                                    {t("extensions.back")}
+                                </button>
                             </div>
 
                             {selectedJob && (
