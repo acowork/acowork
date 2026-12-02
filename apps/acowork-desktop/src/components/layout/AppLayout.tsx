@@ -71,7 +71,9 @@ import { log } from "../../lib/logger";
 // ceiling, the effect below and the tests all rank the same numbers.
 import { MIN_FILE_WIDTH, MIN_RIGHT_WIDTH, clampFileWidth, filePaneCeiling, fitPanesToViewport, initialFileWidth, sharedFilePaneWidth } from "./panelClamp";
 import { initFilePanelAutoState, reduceFilePanelAuto } from "./filePanelAutoCollapse";
-import { saveHostedAppFile as saveAppFile } from "../../lib/workspaceFileSave";
+import { saveAppFileToDoc, NO_USER_DOCS_HOME } from "../../lib/docAppSave";
+import { openDocSaveAs } from "../../stores/docSaveAsStore";
+import { DocSaveAsHost } from "../doc/DocSaveAsHost";
 import { SaveAsDialog } from "../apps/SaveAsDialog";
 import { DiskAlarmDialog } from "../common/DiskAlarmDialog";
 
@@ -573,15 +575,26 @@ export function AppLayout() {
   const { t } = useTranslation();
 
   /**
-   * Save from a hosted app opened on its own (the left-nav canvas): no workspace
-   * file is bound to the tab, so every save asks where the file goes. Without a
+   * Save from a hosted app opened on its own (the left-nav canvas): no file is
+   * bound to the tab, so every save asks where the file goes — and that place is
+   * the document library (default 我的文档), not the agent workspace. Without a
    * handler the app's Save reaches an `AppFrame` that answers "this surface does
    * not store files".
    */
   const onSaveHostedApp = useCallback(
-    ({ name, bytes }: AppFrameSaveFile) =>
-      saveAppFile({ bound: null, saveAs: true, name, bytes }),
-    [],
+    async ({ name, bytes }: AppFrameSaveFile) => {
+      try {
+        await saveAppFileToDoc({ name, bytes, saveAs: true, pickDir: openDocSaveAs });
+      } catch (e) {
+        // 「没有账号」是唯一需要本地化措辞的失败：剩下的原样发给 app，
+        // 由它决定怎么显示（`AppFrame` 会把 message 回给 iframe）。
+        if (e instanceof Error && e.message.startsWith(NO_USER_DOCS_HOME)) {
+          throw new Error(t("doc.saveNoAccount"));
+        }
+        throw e;
+      }
+    },
+    [t],
   );
 
   // ── Glass tint color ──────────────────────────────────────────────
@@ -1649,6 +1662,8 @@ export function AppLayout() {
           Mounted once here; both the editor preview and the app canvas open it
           through `saveAsStore`. */}
       <SaveAsDialog />
+      {/* app 的另存为落在 doc：选择器挂一次，两个 app 画布共用。 */}
+      <DocSaveAsHost />
 
       {/* ADR-123 D5/D7: disk-watermark alarm. Mounted once here because
           AppLayout owns the view/tab state the "go clean" button has to
