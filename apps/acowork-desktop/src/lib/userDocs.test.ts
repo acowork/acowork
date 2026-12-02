@@ -14,6 +14,7 @@ import {
     isPlatformNode,
     mergeUserDocsIntoRoot,
     myDocsRootEntry,
+    dirLabel,
     projectRootEntries,
     realPathOf,
 } from "./userDocs";
@@ -167,6 +168,14 @@ describe("projectRootEntries", () => {
     it("falls back to the project id when the title is unknown", () => {
         const [entry] = projectRootEntries(projectView({ projects: [{ project_id: "p-1a2b3c", dir: projectDir, path: "项目管理/p-1a2b3c" }] }));
         expect(entry.name).toBe("p-1a2b3c");
+    });
+
+    // admin 看到的是服务端给的子目录，`name` 仍是 project_id —— 行 / 面包屑
+    // 的显示标签统一走 dirLabel，合成路径与树内路径不会出现两种口径。
+    it("dirLabel prefers the title and never the id", () => {
+        expect(dirLabel({ name: "p-1a2b3c", display_name: "ACowork" })).toBe("ACowork");
+        expect(dirLabel({ name: "p-1a2b3c", display_name: null })).toBe("p-1a2b3c");
+        expect(dirLabel({ name: "研发" })).toBe("研发");
     });
 
     it("composes nothing for an admin (the container is already at root)", () => {

@@ -28,7 +28,7 @@ import { showToast } from "../../components/common/ToastProvider";
 import { getFileIcon } from "../../components/workspace/FileTree/fileIcons";
 import { useTranslation } from "../../i18n/useTranslation";
 import { DOC_ROOT_DIR_ID, docFileName, docPathOf } from "../../lib/doc-types";
-import { realPathOf } from "../../lib/userDocs";
+import { dirLabel, realPathOf } from "../../lib/userDocs";
 import type { DirMeta, DocMeta, LibraryMeta } from "../../lib/doc-types";
 import { docTopBarRow, listRowHover } from "../../lib/ui-styles";
 import { cn } from "../../lib/utils";
@@ -405,7 +405,7 @@ export function LibraryOverview({ libraryId }: { libraryId: string }) {
                                 className="h-3.5 w-3.5 shrink-0 text-text-tertiary"
                                 aria-hidden
                               />
-                              <span className="min-w-0 flex-1 truncate">{dir.name}</span>
+                              <span className="min-w-0 flex-1 truncate">{dirLabel(dir)}</span>
                             </button>
                             <div className="shrink-0 opacity-0 transition-opacity group-hover:opacity-100 group-focus-within:opacity-100">
                               <RowActionsMenu

@@ -49,7 +49,7 @@ import { getFileIcon } from "../../components/workspace/FileTree/fileIcons";
 import { SetiIcon } from "../../components/common/SetiIcon";
 import { DocLibraryDialog } from "./DocLibraryDialog";
 import { DOC_IMPORT_ACCEPT } from "../../lib/doc-api";
-import { isPlatformNode, realPathOf } from "../../lib/userDocs";
+import { dirLabel, isPlatformNode, realPathOf } from "../../lib/userDocs";
 
 import {
   enterFolder,
@@ -870,7 +870,8 @@ function DirRow({
           )}
           {/* `font-medium` 与 chat 侧边栏的 agent 名一致（见 SectionPane）——
               行高比 pm/harness/settings 密一档，字重保持同档才不会显轻。 */}
-          <span className="truncate font-medium">{dir.name}</span>
+          {/* 项目目录的 `name` 是 `project_id`（路径要可推导），显示用项目名。 */}
+          <span className="truncate font-medium">{dirLabel(dir)}</span>
           {/* 数字属于名称一侧：放进右侧簇的话，`⋯` 一出现就被夹到中间。 */}
           {isOpen && childCount > 0 && (
             <span className="shrink-0 text-10 text-text-secondary">{childCount}</span>

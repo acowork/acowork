@@ -15,6 +15,7 @@ import { DOC_ROOT_DIR_ID } from "../../lib/doc-types";
 import type { DocTreeNode } from "../../lib/doc-types";
 import { useDocEditorStore } from "../../stores/doc/editorStore";
 import { useDocTreeStore } from "../../stores/doc/treeStore";
+import { dirLabel } from "../../lib/userDocs";
 
 export type DocPendingNav =
   | { kind: "home" }
@@ -85,11 +86,11 @@ export function dirBreadcrumbPath(
   chain.reverse();
   return chain.map((id) => {
     const parent = parentDirIdOf(id, nodes);
-    const name =
-      (parent ? nodes[parent]?.dirs.find((d) => d.dir_id === id)?.name : null) ??
-      nodes[DOC_ROOT_DIR_ID]?.dirs.find((d) => d.dir_id === id)?.name ??
-      id;
-    return { id, name };
+    const entry =
+      (parent ? nodes[parent]?.dirs.find((d) => d.dir_id === id) : null) ??
+      nodes[DOC_ROOT_DIR_ID]?.dirs.find((d) => d.dir_id === id);
+    // 只影响显示：面包屑的 `name` 从不参与拼路径（路径靠 `id`）。
+    return { id, name: entry ? dirLabel(entry) : id };
   });
 }
 

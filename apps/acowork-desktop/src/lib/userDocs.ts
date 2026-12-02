@@ -59,13 +59,17 @@ export function myDocsRootEntry(
  * 显示名取服务端给的 `display_name`（PM 推标题时写的），没有就退回目录名
  * （即 `project_id`）—— 宁可显示 id，也不显示一个猜出来的名字。
  */
+export function dirLabel(dir: Pick<DirMeta, "name" | "display_name">): string {
+    return dir.display_name ?? dir.name;
+}
+
 export function projectRootEntries(
     view: ProjectDocsView | null | undefined,
 ): DirMeta[] {
     if (!view || view.library) return [];
     return view.projects.map(({ dir, path }) => ({
         ...dir,
-        name: dir.display_name ?? dir.name,
+        name: dirLabel(dir),
         path,
     }));
 }

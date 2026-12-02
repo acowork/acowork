@@ -18,7 +18,7 @@ import { ChevronRight, Folder, Loader2 } from "lucide-react";
 import { useTranslation } from "../../i18n/useTranslation";
 import { cn } from "../../lib/utils";
 import { getProjectDocs, getUserDocs, listLibraries, getTree } from "../../lib/doc-api";
-import { composeRootDirs, projectRootEntries } from "../../lib/userDocs";
+import { composeRootDirs, dirLabel, projectRootEntries } from "../../lib/userDocs";
 import { OverlayScrollbar } from "../common/OverlayScrollbar";
 import type { DirMeta, DocTreeNode } from "../../lib/doc-types";
 
@@ -183,7 +183,7 @@ export function DocImportTargetDialog({
                 onDoubleClick={() => toggleDir(d.dir_id)}
               >
                 <Folder className="h-3 w-3 shrink-0 text-text-tertiary" aria-hidden />
-                <span className="truncate">{d.name}</span>
+                <span className="truncate">{dirLabel(d)}</span>
               </button>
             </div>
             {open ? renderDirRows(d.dir_id, depth + 1) : null}
