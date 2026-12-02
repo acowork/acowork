@@ -1973,7 +1973,7 @@ input[type="radio"]:checked {
    - non-interactive surfaces (panels, dialogs, containers) are not
      matched at all. */
 :root.radius-pill
-  :is(input, select, button, [role="combobox"], [role="spinbutton"], .control-surface):not(
+  :is(input, select, button, [role="combobox"], [role="spinbutton"], .control-surface, .radius-follow):not(
     textarea,
     [type="checkbox"],
     [type="radio"],

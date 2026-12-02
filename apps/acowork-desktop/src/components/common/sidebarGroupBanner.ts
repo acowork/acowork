@@ -41,4 +41,4 @@
  * drift apart on geometry, and nothing but a shared constant stops them.
  */
 export const SIDEBAR_GROUP_BANNER_CN =
-  "m-px flex h-6 items-center rounded-md bg-panel-block";
+  "m-px flex h-6 items-center rounded-md bg-panel-block radius-follow";
