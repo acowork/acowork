@@ -48,6 +48,30 @@ pub(super) fn db_err(err: rusqlite::Error) -> PmError {
     PmError::Internal(format!("sqlite: {err}"))
 }
 
+/// Translate a violation of [`super::schema::SINGLE_RUNNING_RUN_INDEX`] into
+/// the same `Conflict` the spawn path returns for "already running".
+///
+/// `workflow_runs` has exactly two unique constraints — the `id` primary key
+/// (a fresh UUID, so a collision is not a business outcome) and the partial
+/// index on `(workflow_id) WHERE status = 'running'`. A plain `UNIQUE` failure
+/// naming `workflow_runs` is therefore the running-run invariant.
+///
+/// This is what makes the invariant hold: `spawn_workflow_run`'s `COUNT(*)`
+/// pre-check runs in its own transaction, so two concurrent spawns can both
+/// pass it — the index is the only place the decision is atomic.
+fn single_running_run_conflict(workflow_id: &WorkflowId, err: rusqlite::Error) -> PmError {
+    if let rusqlite::Error::SqliteFailure(e, Some(msg)) = &err
+        && e.code == rusqlite::ErrorCode::ConstraintViolation
+        && e.extended_code == 2067 // SQLITE_CONSTRAINT_UNIQUE
+        && msg.contains("workflow_runs")
+    {
+        return PmError::Conflict(format!(
+            "workflow {workflow_id} already has a running run"
+        ));
+    }
+    db_err(err)
+}
+
 /// Canonical asset root for a project-owned task:
 /// `assets/projects/{pid}/tasks/{tid}`.
 ///
@@ -187,7 +211,7 @@ impl SqlitePmStore {
                 && !workflow.has_member(assignee)
             {
                 return Err(PmError::BadRequest(format!(
-                    "assignee `{assignee}` on node {} is not a member of workflow {}; call workflow_add_member first",
+                    "assignee `{assignee}` on node {} is not a member of workflow {}",
                     node.id, workflow.id
                 )));
             }
@@ -346,7 +370,7 @@ impl SqlitePmStore {
                     serde_json::to_string(run)?,
                 ],
             )
-            .map_err(db_err)?;
+            .map_err(|e| single_running_run_conflict(&run.workflow_id, e))?;
             Ok(())
         })
     }

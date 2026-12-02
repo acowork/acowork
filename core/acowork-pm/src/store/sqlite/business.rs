@@ -577,6 +577,20 @@ impl PmStore for SqlitePmStore {
         self.apply_definition_edit(id, edit)
     }
 
+    async fn workflow_task_counts(&self, workflow_id: &WorkflowId) -> Result<(usize, usize)> {
+        // One indexed read: `tasks(workflow_id, status)` is what the row
+        // projects, so the badge total and the submitted tally come from the
+        // same query and cannot disagree.
+        self.with_conn(|conn| {
+            conn.query_row(
+                "SELECT COUNT(*), COALESCE(SUM(CASE WHEN status = 'submitted' THEN 1 ELSE 0 END), 0)                  FROM tasks WHERE workflow_id = ?1",
+                params![workflow_id.as_str()],
+                |r| Ok((r.get::<_, i64>(0)? as usize, r.get::<_, i64>(1)? as usize)),
+            )
+            .map_err(db_err)
+        })
+    }
+
     async fn workflow_counts(&self) -> Result<Vec<crate::types::WorkflowCounts>> {
         let mut tallies: HashMap<WorkflowId, (usize, usize)> = HashMap::new();
         for task in self.every_task()? {
@@ -3437,6 +3451,201 @@ mod tests {
     /// Design 36 M3: spawn materialises instance nodes into tasks with
     /// depends_on edges; entry nodes get `start_at`, downstream stay unscheduled
     /// until the advancer sees an unlocked dependency.
+    /// The scalar count and the whole-table count must agree — otherwise the
+    /// badge route and `workflow_get` would report different numbers for the
+    /// same workflow.
+    #[tokio::test]
+    async fn workflow_task_counts_matches_the_aggregate_view() {
+        use crate::types::{
+            CreateWorkflow, NodeApproval, TaskFilter, UpdateWorkflow, WorkflowDefinition,
+            WorkflowInstanceNode, WorkflowStatus,
+        };
+
+        let tmp = tempfile::tempdir().unwrap();
+        let db = new_store(tmp.path());
+        let wf = db
+            .create_workflow(
+                CreateWorkflow {
+                    title: "counted".into(),
+                    description: String::new(),
+                    metadata: Default::default(),
+                    schedule: None,
+                },
+                "human",
+            )
+            .await
+            .unwrap();
+
+        // A workflow with no tasks still answers (0, 0) rather than an error or
+        // a missing row.
+        assert_eq!(
+            db.workflow_task_counts(&wf.id).await.unwrap(),
+            (0, 0),
+            "an empty workflow must not read as `not found`"
+        );
+
+        let nodes = (1..=3)
+            .map(|i| WorkflowInstanceNode {
+                id: format!("n-node000{i}"),
+                template_id: None,
+                x: 0.0,
+                y: 0.0,
+                title: format!("n{i}"),
+                description: String::new(),
+                task_type: Default::default(),
+                priority: Default::default(),
+                assignee: None,
+                approval: NodeApproval::Auto,
+            })
+            .collect();
+        db.replace_workflow_definition(
+            &wf.id,
+            WorkflowDefinition {
+                nodes,
+                edges: vec![],
+            },
+        )
+        .await
+        .unwrap();
+        db.update_workflow(
+            &wf.id,
+            UpdateWorkflow {
+                title: None,
+                description: None,
+                status: Some(WorkflowStatus::Active),
+                metadata: None,
+                schedule: None,
+                definition: None,
+                doc_path: None,
+            },
+        )
+        .await
+        .unwrap();
+        db.spawn_workflow_run(&wf.id, chrono::Utc::now())
+            .await
+            .unwrap();
+
+        let aggregate = db
+            .workflow_counts()
+            .await
+            .unwrap()
+            .into_iter()
+            .find(|c| c.workflow_id == wf.id)
+            .expect("aggregate row for the workflow");
+        let scalar = db.workflow_task_counts(&wf.id).await.unwrap();
+        assert_eq!(
+            scalar,
+            (aggregate.total, aggregate.submitted),
+            "scalar and aggregate counts must agree"
+        );
+        assert_eq!(scalar.0, 3, "every node materialised one task");
+
+        let listed = db
+            .find_tasks(&TaskFilter {
+                workflow_id: Some(wf.id.clone()),
+                ..Default::default()
+            })
+            .await
+            .unwrap();
+        assert_eq!(scalar.0, listed.len(), "total must match the listing");
+    }
+
+    /// Concurrency regression: 40 simultaneous spawns must produce **one** run.
+    ///
+    /// The `COUNT(*)` pre-check in `spawn_workflow_run` runs in its own
+    /// transaction, so several callers can pass it before any of them inserts;
+    /// before schema v3 nothing stopped them all, and a双击 (two windows, an
+    /// MCP call plus a UI button) started two live runs over the same tasks.
+    /// The partial unique index — and the `Conflict` mapping on top of it — is
+    /// what makes the answer atomic. This test is the reason the index exists,
+    /// so it must fail if the index is dropped.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+    async fn concurrent_spawns_yield_exactly_one_running_run() {
+        use crate::types::{
+            CreateWorkflow, NodeApproval, UpdateWorkflow, WorkflowDefinition, WorkflowStatus,
+        };
+        use std::sync::Arc;
+
+        let tmp = tempfile::tempdir().unwrap();
+        let db = new_store(tmp.path());
+        let agent = "3f8c2a91-7e4b-4d2a-b6f1-1a91b07e4c2d";
+        let wf = db
+            .create_workflow_as(
+                CreateWorkflow {
+                    title: "double-clicked".into(),
+                    description: String::new(),
+                    metadata: Default::default(),
+                    schedule: None,
+                },
+                "human",
+                MemberKind::User,
+            )
+            .await
+            .unwrap();
+        db.add_workflow_member(&wf.id, agent, MemberKind::Agent)
+            .await
+            .unwrap();
+        let wf = db
+            .update_workflow(
+                &wf.id,
+                UpdateWorkflow {
+                    title: None,
+                    description: None,
+                    status: Some(WorkflowStatus::Active),
+                    metadata: None,
+                    schedule: None,
+                    definition: Some(WorkflowDefinition {
+                        nodes: vec![instance_node(
+                            "n-aaaaaaa1",
+                            "only",
+                            TaskType::Task,
+                            agent,
+                            NodeApproval::Auto,
+                        )],
+                        edges: vec![],
+                    }),
+                    doc_path: None,
+                },
+            )
+            .await
+            .unwrap();
+
+        let db = Arc::new(db);
+        let mut set = tokio::task::JoinSet::new();
+        for _ in 0..40 {
+            let db = db.clone();
+            let wid = wf.id.clone();
+            set.spawn(async move { db.spawn_workflow_run(&wid, chrono::Utc::now()).await });
+        }
+        let mut started = 0;
+        let mut refusals = 0;
+        while let Some(joined) = set.join_next().await {
+            match joined.unwrap() {
+                Ok(_) => started += 1,
+                Err(e) => {
+                    let msg = e.to_string();
+                    assert!(
+                        msg.contains("already has a running run"),
+                        "a losing concurrent spawn must be refused as a conflict, got: {msg}"
+                    );
+                    refusals += 1;
+                }
+            }
+        }
+        assert_eq!(started, 1, "exactly one spawn may start a run");
+        assert_eq!(refusals, 39);
+
+        let runs = db.list_workflow_runs(&wf.id).await.unwrap();
+        assert_eq!(
+            runs.iter()
+                .filter(|r| r.status == WorkflowRunStatus::Running)
+                .count(),
+            1,
+            "the database must hold exactly one running run"
+        );
+        assert_eq!(runs.len(), 1);
+    }
+
     #[tokio::test]
     async fn spawn_workflow_run_materialises_diamond_and_advancer_schedules() {
         use crate::types::{

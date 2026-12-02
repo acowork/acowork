@@ -196,6 +196,15 @@ pub trait PmStore: PmMaintenance + Send + Sync {
     /// Per-workflow tallies; M1 may return empty/zero until runs exist.
     async fn workflow_counts(&self) -> Result<Vec<crate::types::WorkflowCounts>>;
 
+    /// `(total, submitted)` task counts for **one** workflow.
+    ///
+    /// Separate from [`Self::workflow_counts`] because the two callers want
+    /// different shapes: the badge route needs every workflow at once, while
+    /// reads of a single workflow (`workflow_get`, the run payload) would
+    /// otherwise pay a whole-table scan each time they refresh — the MCP face
+    /// polls exactly like that.
+    async fn workflow_task_counts(&self, workflow_id: &WorkflowId) -> Result<(usize, usize)>;
+
     async fn add_workflow_member(
         &self,
         workflow_id: &WorkflowId,

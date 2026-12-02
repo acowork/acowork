@@ -16,9 +16,20 @@
 //! Schema v2 (design 36) adds workflows as a peer of projects: shared
 //! `node_templates`, `workflows`, `workflow_runs`, and a nullable
 //! `tasks.project_id` with a mutual-exclusion CHECK against
-//! `workflow_id` + `run_id`. Opening a v1 database migrates once inside a
-//! transaction and stamps `user_version = 2`; a version this binary does not
-//! understand is refused before any write.
+//! `workflow_id` + `run_id`.
+//!
+//! Schema v3 makes "at most one running run per workflow" a **database
+//! invariant** (`idx_wf_runs_single_running`, a partial unique index) instead
+//! of a read-then-write in `spawn_workflow_run`: the check and the insert were
+//! separate transactions, so two concurrent spawns could both observe "no
+//! running run" and both proceed. A migration is needed, not just new DDL,
+//! because opening a v2 database must first collapse any duplicate `running`
+//! rows it already contains — the index cannot be created over them, and
+//! keeping both is exactly the state the invariant forbids.
+//!
+//! Opening an older database migrates once inside a transaction and stamps
+//! `user_version = SCHEMA_VERSION`; a version this binary does not understand
+//! is refused before any write.
 
 use std::path::Path;
 
@@ -29,8 +40,22 @@ use crate::error::{PmError, Result};
 use super::db_err;
 
 /// Bump when adding a migration step. Opening a DB whose `user_version` is
-/// neither 0 (fresh), 1 (migratable), nor this value is refused.
-pub const SCHEMA_VERSION: u32 = 2;
+/// neither 0 (fresh), 1 or 2 (both migratable), nor this value is refused.
+pub const SCHEMA_VERSION: u32 = 3;
+
+/// Partial unique index: a workflow has at most one `running` run.
+///
+/// Named once and referenced from the fresh DDL, the v2→v3 migration and the
+/// insert path's conflict mapping, so a rename cannot leave the invariant
+/// enforced in one place and assumed in another.
+pub const SINGLE_RUNNING_RUN_INDEX: &str = "idx_wf_runs_single_running";
+
+/// The index DDL. `IF NOT EXISTS` keeps it idempotent: fresh databases get it
+/// from here, migrated ones from the same statement.
+pub const SINGLE_RUNNING_RUN_INDEX_SQL: &str = r#"
+CREATE UNIQUE INDEX IF NOT EXISTS idx_wf_runs_single_running
+    ON workflow_runs(workflow_id) WHERE status = 'running';
+"#;
 
 /// Schema v1 DDL — used only by migration tests that seed a pre-v2 database.
 #[cfg(test)]
@@ -128,6 +153,9 @@ CREATE TABLE IF NOT EXISTS workflow_runs (
     props         JSON NOT NULL
 );
 CREATE INDEX IF NOT EXISTS idx_wf_runs_wf ON workflow_runs(workflow_id, scheduled_for);
+-- v3: at most one `running` run per workflow (see SCHEMA_VERSION).
+CREATE UNIQUE INDEX IF NOT EXISTS idx_wf_runs_single_running
+    ON workflow_runs(workflow_id) WHERE status = 'running';
 
 CREATE TABLE IF NOT EXISTS tasks (
     id                 TEXT PRIMARY KEY,
@@ -302,11 +330,16 @@ pub fn open(path: &Path) -> Result<Connection> {
                 )));
             }
         }
-        1 => {
+        1 | 2 => {
             // Migrate before WAL / SCHEMA_SQL so a failed migration leaves the
-            // file at v1 with no journal-mode side effects from this open.
+            // file at its recorded version with no journal-mode side effects
+            // from this open. Steps run in order and each one's `user_version`
+            // is only stamped after the whole chain succeeds.
             let tx = conn.unchecked_transaction().map_err(db_err)?;
-            migrate_v1_to_v2(&tx)?;
+            if current == 1 {
+                migrate_v1_to_v2(&tx)?;
+            }
+            migrate_v2_to_v3(&tx)?;
             tx.pragma_update(None, "user_version", SCHEMA_VERSION)
                 .map_err(db_err)?;
             tx.commit().map_err(db_err)?;
@@ -330,6 +363,55 @@ pub fn open(path: &Path) -> Result<Connection> {
             .map_err(db_err)?;
     }
     Ok(conn)
+}
+
+/// Migrate a v2 database to v3: refuse duplicate `running` runs, then enforce
+/// the single-running invariant in the database.
+///
+/// Existing duplicates are **collapsed, not rejected**: refusing to open would
+/// strand a database that a pre-v3 build could legitimately produce. The newest
+/// run per workflow is kept (the one the group chat is following, and the only
+/// one whose tasks are still meaningful) and every older `running` row becomes
+/// `cancelled` with a `skip_reason` naming the reason, so the run history
+/// explains itself instead of silently losing entries.
+fn migrate_v2_to_v3(conn: &Connection) -> Result<()> {
+    let mut stmt = conn
+        .prepare(
+            "SELECT id, workflow_id, props FROM workflow_runs
+             WHERE status = 'running'
+             ORDER BY workflow_id, created_at DESC, id DESC",
+        )
+        .map_err(db_err)?;
+    let rows: Vec<(String, String, String)> = stmt
+        .query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))
+        .map_err(db_err)?
+        .collect::<std::result::Result<_, _>>()
+        .map_err(db_err)?;
+    drop(stmt);
+
+    let now = chrono::Utc::now();
+    let mut seen_workflows: std::collections::HashSet<String> = std::collections::HashSet::new();
+    for (id, workflow_id, props) in rows {
+        if seen_workflows.insert(workflow_id) {
+            continue; // newest run per workflow keeps `running`
+        }
+        let mut run: crate::types::WorkflowRun = serde_json::from_str(&props)?;
+        run.status = crate::types::WorkflowRunStatus::Cancelled;
+        run.finished_at = Some(now);
+        run.skip_reason = Some(
+            "cancelled by the schema v3 migration: a workflow may have at most one running run"
+                .to_string(),
+        );
+        conn.execute(
+            "UPDATE workflow_runs SET status = 'cancelled', props = ?2 WHERE id = ?1",
+            rusqlite::params![id, serde_json::to_string(&run)?],
+        )
+        .map_err(db_err)?;
+    }
+
+    conn.execute_batch(SINGLE_RUNNING_RUN_INDEX_SQL)
+        .map_err(db_err)?;
+    Ok(())
 }
 
 /// Whether any PM-owned table already exists (regardless of `user_version`).
@@ -481,6 +563,95 @@ mod tests {
         let conn = open(&path).unwrap();
         assert_eq!(user_version(&conn).unwrap(), SCHEMA_VERSION);
         verify(&conn).unwrap();
+    }
+
+    /// v2 → v3: duplicate `running` runs are collapsed to one and the partial
+    /// unique index is in place afterwards.
+    ///
+    /// A pre-v3 build could produce this state (the check and the insert were
+    /// separate transactions), so the migration must repair it rather than
+    /// refuse to open — and it must keep the *newest* run, which is the one the
+    /// group chat is following.
+    #[test]
+    fn open_migrates_v2_duplicate_running_runs_to_a_single_one() {
+        let tmp = tempfile::tempdir().unwrap();
+        let path = tmp.path().join("pm.sqlite");
+        let wf = "w-aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee";
+        {
+            // Fresh v3 schema, then rewound to look like a v2 database: no
+            // index, two running rows, `user_version = 2`.
+            let conn = open(&path).unwrap();
+            conn.execute_batch(&format!("DROP INDEX {SINGLE_RUNNING_RUN_INDEX}"))
+                .unwrap();
+            conn.execute(
+                "INSERT INTO workflows (id, status, created_at, updated_at, props)
+                 VALUES (?1, 'active', '2020-01-01T00:00:00Z', '2020-01-01T00:00:00Z', '{}')",
+                [wf],
+            )
+            .unwrap();
+            for (run_id, created_at) in [
+                ("r-old00000-0000-4000-8000-000000000000", "2020-01-01T00:00:00Z"),
+                ("r-new00000-0000-4000-8000-000000000000", "2020-02-02T00:00:00Z"),
+            ] {
+                let props = serde_json::json!({
+                    "id": run_id,
+                    "workflow_id": wf,
+                    "status": "running",
+                    "scheduled_for": created_at,
+                    "definition_snapshot": { "nodes": [], "edges": [] },
+                    "node_task_map": {},
+                    "created_at": created_at,
+                })
+                .to_string();
+                conn.execute(
+                    "INSERT INTO workflow_runs (id, workflow_id, status, scheduled_for, created_at, props)
+                     VALUES (?1, ?2, 'running', ?3, ?3, ?4)",
+                    rusqlite::params![run_id, wf, created_at, props],
+                )
+                .unwrap();
+            }
+            conn.pragma_update(None, "user_version", 2u32).unwrap();
+        }
+
+        let conn = open(&path).unwrap();
+        assert_eq!(user_version(&conn).unwrap(), SCHEMA_VERSION);
+        let running: i64 = conn
+            .query_row(
+                "SELECT COUNT(*) FROM workflow_runs WHERE status = 'running'",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(running, 1, "duplicate running runs must collapse to one");
+        let survivor: String = conn
+            .query_row(
+                "SELECT id FROM workflow_runs WHERE status = 'running'",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(survivor, "r-new00000-0000-4000-8000-000000000000");
+        let cancelled: (String, String) = conn
+            .query_row(
+                "SELECT id, props FROM workflow_runs WHERE status = 'cancelled'",
+                [],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
+            .unwrap();
+        let moved: crate::types::WorkflowRun = serde_json::from_str(&cancelled.1).unwrap();
+        assert_eq!(moved.status, crate::types::WorkflowRunStatus::Cancelled);
+        assert!(
+            moved.skip_reason.unwrap_or_default().contains("schema v3"),
+            "a collapsed run must explain itself in its props"
+        );
+        // The invariant is enforced from now on, not merely repaired once.
+        let dup = conn.execute(
+            "INSERT INTO workflow_runs (id, workflow_id, status, scheduled_for, created_at, props)
+             VALUES ('r-dup00000-0000-4000-8000-000000000000', ?1, 'running',
+                     '2020-03-03T00:00:00Z', '2020-03-03T00:00:00Z', '{}')",
+            [wf],
+        );
+        assert!(dup.is_err(), "a second running run must be refused by the DB");
     }
 
     /// A v1 database with a project task must open under this binary, stamp
