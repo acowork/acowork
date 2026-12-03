@@ -1198,6 +1198,15 @@ impl Gateway {
             // would otherwise consume the original, which must stay
             // available for `set_replay_guard` after connect.
             let node_replay_guard_for_cb = node_replay_guard.clone();
+            // One autostart ledger per Gateway PROCESS — the `DispatchContext`
+            // below is rebuilt for every message, so process-scoped state has
+            // to be created out here and cloned in (same reason as
+            // `node_replay_guard`). Building it inline made every NodeReady
+            // heartbeat (5 s) look like a fresh node boot, so the autostart
+            // pass re-fired and re-sent `ensure_agents` forever.
+            let node_boot_ledger_for_cb = std::sync::Arc::new(
+                crate::mqtt::dispatch::NodeBootLedger::default(),
+            );
             let inventory_trigger_for_cb = inventory_trigger_slot.clone();
             let callback: crate::mqtt::MqttMessageCallback = Arc::new(move |topic, payload| {
                 // Plain-text dispatch (http_port, status, ready, …)
@@ -1217,6 +1226,7 @@ impl Gateway {
                 let bootstrap_registry_for_cb = bootstrap_registry_for_dispatch.clone();
                 let operation_store_for_cb = operation_store_for_dispatch.clone();
                 let node_replay_guard_for_cb = node_replay_guard_for_cb.clone();
+                let node_boot_ledger_for_cb = node_boot_ledger_for_cb.clone();
                 let inventory_trigger_for_cb = inventory_trigger_for_cb.clone();
                 let default_owner_for_cb = default_owner_for_dispatch.clone();
                 tokio::spawn(async move {
@@ -1245,12 +1255,10 @@ impl Gateway {
                         bootstrap_registry: Some(bootstrap_registry_for_cb),
                         operation_store: Some(operation_store_for_cb),
                         node_replay_guard: node_replay_guard_for_cb,
-                        // One ledger per Gateway process: it answers "which
-                        // node boots have had their autostart pass" for the
-                        // lifetime of this dispatch context.
-                        node_boot_ledger: std::sync::Arc::new(
-                            crate::mqtt::dispatch::NodeBootLedger::default(),
-                        ),
+                        // One ledger per Gateway process (cloned in from the
+                        // callback scope above — NOT built here: this context
+                        // is per message).
+                        node_boot_ledger: node_boot_ledger_for_cb.clone(),
                         // Inventory trigger is cloned from the slot at
                         // dispatch time (see `inventory_trigger` above).
                         // The slot starts `None` and gets populated
