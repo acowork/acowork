@@ -317,6 +317,13 @@ acowork/nodes/{node_id}/agents/{id}/control/{cmd}   QoS1            Gateway → 
                                                                             avatar_update, ...}
 acowork/nodes/{node_id}/agents/{id}/events          QoS1            Node → Gateway 的执行结果上报
                                                                     （安装进度、启动结果、退出原因、探活心跳）
+acowork/nodes/{node_id}/control/{cmd}               QoS1            Gateway → Node 的**节点级**指令（不指名单个实例）：
+                                                                    cmd ∈ {ensure, ping}——§6.20 声明式 bring-up 的
+                                                                    "这些实例该起来"，由 Node 对自己的进程表施加
+acowork/nodes/{node_id}/events                      QoS1            Node → Gateway 的节点级执行结果上报
+                                                                    （`ensure` / `ping` 的应答，按 request_id 关联；
+                                                                     node 级指令没有实例 id，无法落到上面那条
+                                                                     agents/{id}/events）
 acowork/nodes/{node_id}/lsps                        QoS1 Retained   节点本地 LSP relay endpoint（替代全局
                                                                     acowork/global/lsps，见 §6.7）
 ```

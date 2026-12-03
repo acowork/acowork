@@ -58,6 +58,12 @@ const PERSISTENT_SUBSCRIPTIONS: &[(&str, QoS)] = &[
     // QoS 1) — the Gateway correlates these against in-flight control
     // commands by request_id (NodeControlClient).
     ("acowork/nodes/+/agents/+/events", QoS::AtLeastOnce),
+    // ADR-055 §6.2/§6.20: NODE-scoped NodeEvent results. A command naming a
+    // set of instances (`ensure_agents`) or the node itself (`ping`) has no
+    // instance id to address a reply to, so the node answers on
+    // `acowork_core::node::node_events_topic`. Without this filter the broker
+    // dropped those replies and every node-scoped command timed out.
+    ("acowork/nodes/+/events", QoS::AtLeastOnce),
     // ADR-055 §6.5: per-agent installed-package inventory (Retained).
     // The Gateway aggregates these into its installed_agents view,
     // replacing the pre-hard-cut on-disk packages scan (L2-9). An empty
@@ -513,6 +519,23 @@ pub type SharedGatewayMqttClient = Arc<Mutex<GatewayMqttClient>>;
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A NODE-scoped command (`ensure_agents`, `ping`) names no single
+    /// instance, so the node answers on `acowork/nodes/{id}/events` instead of
+    /// the per-agent events topic. While nothing subscribed to that topic the
+    /// broker dropped every reply and each command burned the full
+    /// `COMMAND_TIMEOUT` — the node had done the work, the Gateway just never
+    /// heard back.
+    #[test]
+    fn node_scoped_event_topic_is_subscribed_exactly_once() {
+        let topic = acowork_core::node::node_events_topic("n-1");
+        let matching: Vec<&str> = PERSISTENT_SUBSCRIPTIONS
+            .iter()
+            .map(|(filter, _)| *filter)
+            .filter(|filter| crate::mqtt::dispatch::topic_matches(filter, &topic))
+            .collect();
+        assert_eq!(matching, vec!["acowork/nodes/+/events"]);
+    }
 
     #[tokio::test]
     async fn test_gateway_client_connects_to_broker() {

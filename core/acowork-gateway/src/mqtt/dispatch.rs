@@ -909,6 +909,34 @@ pub fn handle_plaintext_message(topic: &str, payload: &[u8], ctx: &DispatchConte
                 }
             }
         });
+    } else if topic_matches("acowork/nodes/+/events", topic) {
+        // ADR-055 §6.2: NODE-scoped NodeEvent result (protobuf envelope,
+        // QoS 1). Same correlation table as the per-agent channel above —
+        // the node addresses a reply there precisely when the command names
+        // no single instance (`ensure_agents`, `ping`), so only the
+        // request_id correlation applies: the operation/install bookkeeping
+        // of the agent channel is keyed by instance id and has nothing to
+        // attribute here. Without this branch (and the matching subscription
+        // filter) those replies were dropped at the broker and every
+        // node-scoped command timed out after `COMMAND_TIMEOUT`.
+        let Some(control) = ctx.node_control.clone() else {
+            tracing::debug!(topic, "Node event received but no NodeControlClient wired — dropping");
+            return;
+        };
+        let payload_owned = payload.to_vec();
+        let topic_owned = topic.to_string();
+        tokio::spawn(async move {
+            match DataEnvelope::decode(payload_owned.as_slice()) {
+                Ok(envelope) => {
+                    if let Some(data_envelope::Payload::NodeEvent(event)) = envelope.payload {
+                        control.handle_event(event).await;
+                    }
+                }
+                Err(e) => {
+                    tracing::warn!(topic = %topic_owned, error = %e, "Bad NodeEvent envelope on node events topic");
+                }
+            }
+        });
     } else if topic_matches("acowork/nodes/+/agents/+/installed", topic) {
         // ADR-055 §6.5: per-agent installed-package inventory (retained).
         // Aggregates into GatewayState::installed_agents, replacing the

@@ -317,6 +317,14 @@ acowork/nodes/{node_id}/agents/{id}/control/{cmd}   QoS1            Gateway → 
                                                                             avatar_update, ...}
 acowork/nodes/{node_id}/agents/{id}/events          QoS1            Node → Gateway execution result reporting
                                                                     (install progress, start result, exit reason, liveness heartbeat)
+acowork/nodes/{node_id}/control/{cmd}               QoS1            Gateway → Node **node-scoped** commands (no single
+                                                                    instance named): cmd ∈ {ensure, ping} — the §6.20
+                                                                    declarative bring-up set ("these instances should be
+                                                                    up"), applied by the Node against its own process table
+acowork/nodes/{node_id}/events                      QoS1            Node → Gateway node-scoped execution result reporting
+                                                                    (the reply to `ensure` / `ping`, correlated by
+                                                                    request_id; a node-scoped command has no instance id,
+                                                                    so its reply cannot ride agents/{id}/events above)
 acowork/nodes/{node_id}/lsps                        QoS1 Retained   Node-local LSP relay endpoint (replaces the global
                                                                     acowork/global/lsps, see §6.7)
 ```
