@@ -782,6 +782,7 @@ impl ConversationWriter {
         offset: u64,
         len: u64,
         record_continues: bool,
+        starts_turn: bool,
     ) -> Option<u64> {
         let mut idx = match self.log.lock() {
             Ok(g) => g,
@@ -806,6 +807,7 @@ impl ConversationWriter {
             // empty). `record_continues.len()` is therefore an invariant of
             // the index, not a hint.
             idx.record_continues.push(record_continues);
+            idx.turn_starts.push(starts_turn);
             idx.end = offset + len;
             Some(data_index)
         } else {
@@ -931,7 +933,12 @@ impl ConversationWriter {
                             // ahead of the actual file contents, and the index always
                             // backs a count a reader resolves against it.
                             let data_index = self
-                                .commit_appended_line(start, len, continues_record(&entry));
+                                .commit_appended_line(
+                                    start,
+                                    len,
+                                    continues_record(&entry),
+                                    starts_turn(&entry),
+                                );
                             self.committed_lines.fetch_add(1, Ordering::Relaxed);
                             // ADR-106 D4: record the round coordinate of the line we
                             // just committed while its position is exactly known.
@@ -968,7 +975,12 @@ impl ConversationWriter {
                             // A compaction marker is never part of a round (D4: the
                             // projection reads user / assistant rows only), so the
                             // returned coordinate is deliberately not folded.
-                            let _ = self.commit_appended_line(start, len, continues_record(&entry));
+                            let _ = self.commit_appended_line(
+                                start,
+                                len,
+                                continues_record(&entry),
+                                starts_turn(&entry),
+                            );
                             self.committed_lines.fetch_add(1, Ordering::Relaxed);
                             if let Some(abs) = abs_offset {
                                 if let Ok(mut guard) = self.last_compaction_offset.lock() {
@@ -1193,6 +1205,13 @@ struct LogIndex {
     /// window a caller happened to ask for. One bool per row, appended
     /// incrementally like `spans`.
     record_continues: Vec<bool>,
+    /// `turn_starts[i]` — does the data row at coordinate `i` OPEN a turn (a
+    /// human `user` row)? One bool per row, appended in the same breath as
+    /// `record_continues`, so the turn stream is a property of the log and not
+    /// of whatever window a caller asked for. This is what lets
+    /// `GET /sessions/{sid}/turns` answer "how many turns are there" and "which
+    /// coordinates is turn N" without re-reading the file per request.
+    turn_starts: Vec<bool>,
     /// Byte length of the file at the last scan; equal to the file size when
     /// the index is up to date.
     end: u64,
@@ -1272,6 +1291,7 @@ fn reconcile_log(path: &Path, idx: &mut LogIndex) -> std::io::Result<()> {
         if last.kind == LogLineKind::Data {
             idx.total_data -= 1;
             idx.record_continues.pop();
+            idx.turn_starts.pop();
         }
         scan_from = last.offset;
     }
@@ -1309,6 +1329,9 @@ fn reconcile_log(path: &Path, idx: &mut LogIndex) -> std::io::Result<()> {
             // coordinates are two views of one pass, so they cannot disagree
             // about where a run begins.
             idx.record_continues.push(continues_record_log_row(body));
+            // …and the turn map, in the same pass for the same reason: a turn
+            // boundary is a property of the row, not of a page read later.
+            idx.turn_starts.push(starts_turn_log_row(body));
             Some(i)
         } else {
             None
@@ -1401,6 +1424,7 @@ fn calibrate_open(path: &Path) -> std::io::Result<usize> {
         if last.kind == LogLineKind::Data {
             idx.total_data -= 1;
             idx.record_continues.pop();
+            idx.turn_starts.pop();
         }
         idx.end = last.offset;
         tracing::warn!(
@@ -4941,6 +4965,148 @@ fn continues_record_log_row(body: &[u8]) -> bool {
     transcript_row(&probe.role, hidden_flag(probe.metadata.as_ref())) != TranscriptRow::Barrier
 }
 
+// ── Turns (transcript navigation unit) ────────────────────────────────
+
+/// One turn, in the SAME data coordinates `offset` / `limit` / `total` use.
+///
+/// A turn is one human message plus everything the agent did before the next
+/// human message — the unit a reader navigates a transcript by, and the unit
+/// `GET /sessions/{sid}/turns` paginates in. `end` is exclusive, so
+/// `end - start` is the turn's raw row count (`message_count` on the wire).
+///
+/// Rows BEFORE the first `user` row are not lost: they belong to turn 0, which
+/// then starts at coordinate 0 (a log may open with an assistant row or a
+/// system banner, and the reader still needs a turn to point at).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct TurnSpan {
+    /// Position in the session's turn sequence (0 = oldest).
+    pub index: u64,
+    /// First raw row coordinate of the turn (inclusive).
+    pub start: u64,
+    /// One past the last raw row coordinate of the turn (exclusive).
+    pub end: u64,
+}
+
+impl TurnSpan {
+    /// Raw rows in this turn (`end - start`).
+    pub fn message_count(&self) -> u64 {
+        self.end.saturating_sub(self.start)
+    }
+}
+
+/// Does this entry OPEN a turn? A message a PERSON sent does; nothing else does.
+///
+/// The rule is on the log's own markers, not on `role` alone. The Runtime wakes
+/// the model by appending a `user` row — a shell-job completion notice, a budget
+/// warning — and tags it `metadata.name = "system"`, the same field
+/// `agent::loop_session::count_output_budget_nudges` uses to tell an injection
+/// from a genuine turn. Counting those rows as boundaries invented a phantom turn
+/// between two real messages: one extra rail mark, and every position below it
+/// off by one, which is exactly the reported "I clicked a user message and the
+/// marker sits on the wrong exchange".
+///
+/// Kept server-side so the turn sequence has exactly one definition and does not
+/// depend on which rows a client happens to have loaded.
+pub fn starts_turn(entry: &ConversationEntry) -> bool {
+    opens_turn_row(&entry.role, entry.metadata.as_ref())
+}
+
+/// Metadata key naming WHO spoke a `user`-role row. `"system"` marks a row the
+/// Runtime wrote to wake or steer the model — never a person typing.
+const META_KEY_SPEAKER_NAME: &str = "name";
+/// The speaker name that marks an injected wake-up rather than a human message.
+const INJECTED_SPEAKER_NAME: &str = "system";
+
+/// The turn-boundary rule, over the two facts it actually uses.
+///
+/// Split out because the index scan cannot afford to materialise a whole entry
+/// per row, and the rule must not exist twice (see [`hidden_flag`] for the same
+/// argument about the record map).
+fn opens_turn_row(role: &str, metadata: Option<&serde_json::Value>) -> bool {
+    if role != "user" {
+        return false;
+    }
+    // A row the transcript never shows cannot open an exchange the reader can
+    // navigate to.
+    if hidden_flag(metadata) {
+        return false;
+    }
+    metadata
+        .and_then(|m| m.get(META_KEY_SPEAKER_NAME))
+        .and_then(|v| v.as_str())
+        != Some(INJECTED_SPEAKER_NAME)
+}
+
+/// [`starts_turn`] over a raw log line, for the index scan.
+///
+/// A line that does not parse is never a boundary: the page readers skip it
+/// too, and treating a corrupt line as "a turn of its own" would invent turns
+/// nobody can navigate to.
+fn starts_turn_log_row(body: &[u8]) -> bool {
+    #[derive(serde::Deserialize)]
+    struct RowProbe {
+        #[serde(default)]
+        role: String,
+        #[serde(default)]
+        metadata: Option<serde_json::Value>,
+    }
+    match serde_json::from_slice::<RowProbe>(body) {
+        Ok(probe) => opens_turn_row(&probe.role, probe.metadata.as_ref()),
+        Err(_) => false,
+    }
+}
+
+/// Fold the per-row turn map into spans.
+///
+/// Pure: the bitmap in, the turn sequence out. Split out from the index read so
+/// the boundary rule can be asserted without a file — including the cases the
+/// file cannot easily produce on demand (no user row at all, an opening
+/// assistant row, two user rows in a row).
+pub fn turn_spans_from_flags(turn_starts: &[bool]) -> Vec<TurnSpan> {
+    if turn_starts.is_empty() {
+        return Vec::new();
+    }
+    let mut spans: Vec<TurnSpan> = Vec::new();
+    // The first turn always opens at coordinate 0: a leading assistant row (or a
+    // row written before user rows were classified) still has to belong to a
+    // turn, or the transcript's oldest screen would be unreachable.
+    spans.push(TurnSpan { index: 0, start: 0, end: 0 });
+    for (i, starts) in turn_starts.iter().enumerate() {
+        if *starts && i > 0 {
+            if let Some(last) = spans.last_mut() {
+                last.end = i as u64;
+            }
+            spans.push(TurnSpan { index: spans.len() as u64, start: i as u64, end: 0 });
+        }
+    }
+    if let Some(last) = spans.last_mut() {
+        last.end = turn_starts.len() as u64;
+    }
+    spans
+}
+
+/// The session's turn sequence, from the shared log index (no per-request file
+/// pass: the map is built by the same scan that assigns the pagination
+/// coordinates and is reconciled incrementally as the writer appends).
+pub fn turn_spans(path: &Path) -> Result<Vec<TurnSpan>> {
+    let index = log_index_for(path);
+    let mut idx = index.lock().unwrap();
+    reconcile_log(path, &mut idx)?;
+    if idx.turn_starts.len() as u64 != idx.total_data {
+        // A desync here is the same class of bug as the record map's: a writer
+        // path that advanced the coordinates without the classification. The
+        // consequence would be turns silently drifting off their rows, so say
+        // it loudly and fall back to "every row is its own boundary-free turn".
+        tracing::warn!(
+            total = idx.total_data,
+            turn_starts = idx.turn_starts.len(),
+            "log index: turn map out of sync with coordinates"
+        );
+        return Ok(turn_spans_from_flags(&vec![false; idx.total_data as usize]));
+    }
+    Ok(turn_spans_from_flags(&idx.turn_starts))
+}
+
 /// Collapse contiguous explore runs in a page into lightweight stub rows
 /// (`kind = ` [`ENTRY_KIND_EXPLORE_STUB`]), the `groups=stub` projection.
 ///
@@ -5577,6 +5743,139 @@ pub fn read_messages_since_cursor(
 mod tests {
     use super::*;
     use tempfile::TempDir;
+
+    #[test]
+    fn turns_open_on_human_rows_and_cover_every_row() {
+        // A turn is one human message plus the agent's response. The bitmap is
+        // one bool per row (`starts_turn`), and the spans must tile the log with
+        // no gaps: a reader that cannot place a row inside a turn cannot restore
+        // to it.
+        let flags = [true, false, false, true, false];
+        let spans = turn_spans_from_flags(&flags);
+        assert_eq!(
+            spans,
+            vec![
+                TurnSpan { index: 0, start: 0, end: 3 },
+                TurnSpan { index: 1, start: 3, end: 5 },
+            ]
+        );
+        assert_eq!(spans[0].message_count(), 3);
+    }
+
+    #[test]
+    fn leading_rows_before_the_first_human_row_belong_to_turn_zero() {
+        // A log may open with an assistant row or a system banner. Dropping those
+        // rows would leave the oldest screen unreachable, so they join turn 0.
+        let spans = turn_spans_from_flags(&[false, false, true, false]);
+        assert_eq!(spans[0], TurnSpan { index: 0, start: 0, end: 2 });
+        assert_eq!(spans[1], TurnSpan { index: 1, start: 2, end: 4 });
+    }
+
+    #[test]
+    fn a_log_without_a_human_row_is_one_turn() {
+        let spans = turn_spans_from_flags(&[false, false, false]);
+        assert_eq!(spans, vec![TurnSpan { index: 0, start: 0, end: 3 }]);
+        assert!(turn_spans_from_flags(&[]).is_empty());
+    }
+
+    #[test]
+    fn consecutive_human_rows_are_separate_turns() {
+        // Two messages typed back to back (a stop, then a correction) — each one
+        // is its own exchange, so each gets its own turn and its own rail mark.
+        let spans = turn_spans_from_flags(&[true, true, true]);
+        assert_eq!(spans.len(), 3);
+        assert_eq!(spans[1], TurnSpan { index: 1, start: 1, end: 2 });
+    }
+
+    #[test]
+    fn an_injected_user_row_does_not_open_a_turn() {
+        // The Runtime wakes the model by appending a `user` row (a shell-job
+        // completion notice, a budget warning) tagged `metadata.name = "system"`.
+        // Treating it as a boundary invented a phantom turn between two real
+        // exchanges: one extra rail mark, and every position below it off by one —
+        // "I clicked a user message and the marker landed on the wrong exchange".
+        let entry = |role: &str, metadata: Option<serde_json::Value>| ConversationEntry {
+            id: "m1".to_string(),
+            ts: "2026-01-01T00:00:00.000Z".to_string(),
+            role: role.to_string(),
+            content: "x".to_string(),
+            metadata,
+            kind: None,
+        };
+        assert!(starts_turn(&entry("user", None)));
+        assert!(!starts_turn(&entry(
+            "user",
+            Some(serde_json::json!({"name": "system", "type": "shell_job_completed"}))
+        )));
+        // A hidden row is not something a reader can navigate to either.
+        assert!(!starts_turn(&entry(
+            "user",
+            Some(serde_json::json!({"internal": true}))
+        )));
+        assert!(!starts_turn(&entry("assistant", None)));
+    }
+
+    #[test]
+    fn the_index_scan_applies_the_same_boundary_rule() {
+        // The scan cannot afford a full entry per row (see `opens_turn_row`), so
+        // its light probe must reach the SAME verdict — a divergence here is a
+        // turn map that disagrees with the rows it was built from.
+        let human = br#"{"id":"a","role":"user","content":"hi"}"#;
+        let notice =
+            br#"{"id":"b","role":"user","content":"[shell job finished]","metadata":{"name":"system"}}"#;
+        let assistant = br#"{"id":"c","role":"assistant","content":"ok"}"#;
+        assert!(starts_turn_log_row(human));
+        assert!(!starts_turn_log_row(notice));
+        assert!(!starts_turn_log_row(assistant));
+        assert!(!starts_turn_log_row(b"{not json"));
+    }
+
+    #[test]
+    fn the_writer_appends_the_turn_map_with_the_coordinate() {
+        // Same invariant class as `writer_fast_path_keeps_the_record_map_in_sync`:
+        // the coordinate, the record map and the turn map are three views of one
+        // row. A fast path that advances one without the others makes every turn
+        // after it describe the wrong rows.
+        let temp_dir = TempDir::new().unwrap();
+        let work_dir = temp_dir.path();
+        let session_id = generate_session_id();
+        let (session, _cfg, _state) = ConversationSession::new(
+            work_dir,
+            &session_id,
+            SessionConfig {
+                agent_id: "com.test.agent".to_string(),
+                workspace_id: None,
+                model: None,
+                provider: None,
+            },
+            0,
+            Arc::new(AtomicUsize::new(0)),
+        )
+        .unwrap();
+        session.append_message("user", "first", None);
+        session.append_message("assistant", "reply", None);
+        session.append_message("user", "second", None);
+        session.append_message("assistant", "reply 2", None);
+
+        let path = work_dir
+            .join("conversations")
+            .join(format!("{}.jsonl", session_id));
+        // The writer is a thread: wait until every row is on disk AND indexed,
+        // exactly as the record-map test does — otherwise the assertion races the
+        // flush and reads a half-scanned log.
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+        let spans = loop {
+            std::thread::sleep(std::time::Duration::from_millis(20));
+            let spans = turn_spans(&path).unwrap();
+            if spans.last().is_some_and(|s| s.end == 4) || std::time::Instant::now() > deadline {
+                break spans;
+            }
+        };
+        assert_eq!(spans.len(), 2, "two human rows → two turns");
+        assert_eq!(spans[0].start, 0);
+        assert_eq!(spans[1].start, 2);
+        assert_eq!(spans[1].end, 4, "the turn runs to the end of the log");
+    }
 
     #[test]
     fn meta_header_detector_never_matches_a_real_entry() {

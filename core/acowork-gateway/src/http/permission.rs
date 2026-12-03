@@ -732,6 +732,9 @@ mod tests {
             (Method::GET, "sessions"),
             (Method::GET, "latest-session"),
             (Method::GET, "messages"),
+            // The turn sequence is a read of the transcript, so it rides the
+            // same `view` permission as the row page it complements.
+            (Method::GET, "sessions/s1/turns"),
         ] {
             assert_eq!(classify(&method, rest), agent(Op::View), "GET {rest}");
         }

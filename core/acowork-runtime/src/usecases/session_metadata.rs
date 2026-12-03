@@ -217,6 +217,155 @@ impl MessageGroups {
     }
 }
 
+/// One `get_turns` request, as a value.
+///
+/// The switches are FIELDS, not parameters: `offset`/`limit` choose the slice,
+/// and the four flags choose what a turn carries (`rows`, its projection, its
+/// preview text, and whether `limit` counts from the end). They are independent
+/// on purpose — the rail asks for spans+previews of thirty turns it will hover
+/// and for rows of the window it displays, which are different questions on
+/// different occasions. Grouping them keeps the service signature stable as that
+/// list grows and makes a caller state its whole intent in one place.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct TurnsRequest {
+    /// First turn to return, counted from the oldest (0-based). `None` = 0.
+    pub offset: Option<u64>,
+    /// How many CONSECUTIVE turns (0 = envelope only). `None` = the default.
+    pub limit: Option<u32>,
+    /// Anchor `limit` to the END of the sequence instead of `offset`.
+    pub from_tail: bool,
+    /// `false` omits each turn's rows (`rows: []`) and keeps its span + key.
+    pub rows: bool,
+    /// Row projection, used only when `rows` is set.
+    pub groups: MessageGroups,
+    /// `true` adds each turn's [`TurnPreview`] regardless of `rows`.
+    pub previews: bool,
+}
+
+impl Default for TurnsRequest {
+    fn default() -> Self {
+        Self {
+            offset: None,
+            limit: None,
+            from_tail: false,
+            rows: true,
+            groups: MessageGroups::Raw,
+            previews: false,
+        }
+    }
+}
+
+/// Ceiling on how many turns one `get_turns` request may span.
+///
+/// A transport guard, NOT a paging policy: the client decides how many turns it
+/// needs (and how much screen they fill); the server's only interest is that no
+/// single request makes it materialise an unbounded slice of a transcript.
+pub const TURNS_PAGE_MAX: u32 = 50;
+
+/// Default span when the caller does not say (one turn — the "give me exactly
+/// this turn" case a rail click makes).
+pub const TURNS_PAGE_DEFAULT: u32 = 1;
+
+/// Smallest span a caller may ask for. `0` is legal and means **envelope only**:
+/// the response carries `turn_total` / `message_total` and no rows. That is how a
+/// surface sizes its own turn window (how many ticks a rail has) without
+/// downloading a single row — asking for `limit=1` and throwing the rows away
+/// would work too, but it charges the server a disk read for a number it already
+/// has from the index.
+pub const TURNS_PAGE_MIN: u32 = 0;
+
+/// Wire budget for a turn preview's human line. Roughly the two lines a fixed
+/// -size hover bubble shows at its width: long enough to identify an exchange,
+/// short enough that thirty marks cost thirty sentences and not thirty pages.
+pub const TURN_PREVIEW_USER_CHARS: usize = 120;
+
+/// One turn of a session, as `GET /sessions/{sid}/turns` returns it.
+///
+/// The rows are the SAME wire shape `GET /messages` uses (stored row, `display`
+/// and block identity), so a surface has one row model, not two. What is new
+/// here is the envelope: a turn's identity, its raw span, and whether the slice
+/// is whole.
+#[derive(Debug, Clone, Serialize)]
+pub struct TurnResponse {
+    /// Position in the session's turn sequence (0 = oldest).
+    pub turn_index: u64,
+    /// Stable, content-derived identity: the `id` of the turn's first visible
+    /// row (the human message that opened it). A client keys navigation and
+    /// position restoration on this, never on `turn_index` — indices shift when
+    /// older pages are appended, ids do not.
+    pub turn_key: String,
+    /// First raw row coordinate of the turn (inclusive, forward/oldest
+    /// semantics — the same dimension as `/messages` `offset`).
+    pub start: u64,
+    /// One past the turn's last raw row coordinate (exclusive).
+    pub end: u64,
+    /// Raw rows in the turn (`end - start`). This is the number a client uses
+    /// to judge how much transcript a turn covers WITHOUT holding its rows;
+    /// explore runs count as their raw length here, exactly as stored.
+    pub message_count: u64,
+    /// `false` when the turn's rows were cut by the transport ceiling below and
+    /// `rows` is only its opening slice. A client then reads the rest through
+    /// `/messages` (offset paging) or asks for the turn in `groups=stub`, where
+    /// a run collapses and the turn fits. Never used to drive client-side
+    /// chunking of a normal turn.
+    pub complete: bool,
+    /// The turn's rows, projected like a `/messages` page (`groups` decides
+    /// raw vs explore-stub).
+    pub rows: Vec<serde_json::Value>,
+    /// Text a navigation bubble shows for this turn, present exactly when the
+    /// caller asked for it (`previews=true`) — see [`TurnPreview`]. Absence has
+    /// one meaning, "you did not ask", so a client can tell a turn whose text is
+    /// genuinely empty (present, both fields empty) from one it has yet to fetch
+    /// and does not re-request the former on every rail slide.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub preview: Option<TurnPreview>,
+}
+
+/// A turn's identity in words: the message that OPENED it.
+///
+/// The user line and nothing else. A turn is addressed by the human message that
+/// starts it, so that message is what identifies the mark above the pointer; the
+/// reply was only ever a guess at "the last assistant row", which is not where a
+/// turn ends when a notice or a tool row follows it, and a two-line bubble has no
+/// room to explain itself when the guess is wrong.
+///
+/// This is a PROJECTION, not the rows: a rail that offers thirty marks needs
+/// thirty sentences, and fetching thirty turns' rows to find them would cost the
+/// whole transcript for a hover hint. The server is the only place that knows
+/// which stored text is the human's words (`display` wins over `content`, which
+/// for an agent-origin intent is a machine envelope), so the extraction lives
+/// here — a client that re-derived it would be guessing at that rule.
+///
+/// Already clipped to the wire budget ([`TURN_PREVIEW_USER_CHARS`]): the bubble
+/// has a fixed size, so a preview must not grow with its content.
+#[derive(Debug, Clone, Serialize)]
+pub struct TurnPreview {
+    /// The turn's opening human message. Empty when the turn has no readable
+    /// human row in reach (a leading turn of an imported log, say).
+    pub user: String,
+}
+
+/// Response for `get_turns`.
+#[derive(Debug, Clone, Serialize)]
+pub struct TurnsResponse {
+    pub session_id: String,
+    pub turns: Vec<TurnResponse>,
+    /// Echo of the requested first turn index.
+    pub offset: u64,
+    /// Echo of the effective span width, in TURNS.
+    pub limit: u32,
+    /// Number of turns in the whole session. The client needs it to size its
+    /// own window and to know where the history ends; it is NOT a page count.
+    pub turn_total: u64,
+    /// Total raw rows in the session — the same `total` `/messages` reports.
+    pub message_total: u64,
+    /// Turns actually present in `turns`.
+    pub count: usize,
+    /// `true` when the rows were projected through the explore-stub collapse.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub grouped: bool,
+}
+
 /// Response for `get_message_detail` — one explore run's raw rows.
 #[derive(Debug, Clone, Serialize)]
 pub struct MessageDetailResponse {
@@ -361,6 +510,44 @@ pub trait SessionMetadataService: Send + Sync {
         from_tail: bool,
         groups: MessageGroups,
     ) -> Result<MessagesResponse>;
+
+    /// List TURNS of a session: whole turns, `offset`/`limit` counted in turns.
+    ///
+    /// The transcript is navigated by turns (one human message plus the agent's
+    /// response), and a row-window endpoint cannot answer "how many turns",
+    /// "which rows are turn N", or "give me turn N" without the client
+    /// reconstructing the sequence — and a client can only reconstruct what it
+    /// has loaded, which is why the rail's length used to change as pages
+    /// arrived. The turn sequence is a property of the log, so it is served
+    /// here.
+    ///
+    /// Every turn is returned WHOLE (`[start, end)`), so no page boundary ever
+    /// cuts a turn; `message_count` tells a client how much that is before it
+    /// holds the rows. `groups` chooses the row projection only.
+    ///
+    /// `from_tail` anchors the same `limit` to the END of the turn sequence
+    /// (mirroring [`Self::get_messages`] / ADR-050): the caller that wants "the
+    /// newest turns, and how many there are" needs one request, not a probe
+    /// followed by a second one for an index it only learns from the first.
+    ///
+    /// `include_rows = false` returns the envelope and each turn's SPAN without
+    /// its rows. That is the rail's case: it must know how many turns exist and
+    /// where the last few sit, and it already HOLDS the rows of the window it is
+    /// displaying — sending them again would be pure traffic. Metadata and
+    /// content are separate decisions, so they are separate switches.
+    ///
+    /// `previews = true` adds each turn's [`TurnPreview`] — the human line plus
+    /// the opening of the reply — regardless of `include_rows`. That is the
+    /// OTHER rail case: a hover over a mark needs to name an exchange the client
+    /// never loaded, and loading thirty turns' rows to find thirty sentences is
+    /// the whole transcript for a tooltip. Independent of `include_rows` for the
+    /// same reason the two switches are separate: a caller may want the text and
+    /// not the rows.
+    async fn get_turns(&self, _session_id: &str, _request: TurnsRequest) -> Result<TurnsResponse> {
+        Err(RuntimeError::Core(acowork_core::AcoworkError::Memory(
+            "turns not supported by this session-metadata backend".to_string(),
+        )))
+    }
 
     /// Read one explore run's raw rows by the `[start, end)` coordinates an
     /// explore stub advertised (t-01412679).

@@ -14,9 +14,19 @@ use crate::error::{Result, RuntimeError};
 use crate::usecases::agent_token::AgentTokenService;
 use crate::usecases::session_metadata::{
     ChatListingScope, ConversationEntryView, MessageDetailResponse, MessageGroups,
-    MessagesResponse, SessionDetail, SessionMetadataService, SessionSummary,
-    SessionsListResponse, TokenStatsResponse,
+    MessagesResponse, MESSAGES_PAGE_SPAN_MAX, SessionDetail, SessionMetadataService,
+    SessionSummary, SessionsListResponse, TokenStatsResponse, TurnPreview, TurnResponse,
+    TurnsRequest, TurnsResponse, TURN_PREVIEW_USER_CHARS, TURNS_PAGE_DEFAULT, TURNS_PAGE_MAX,
+    TURNS_PAGE_MIN,
 };
+
+/// How far into a turn the metadata-only projection reads to find its key.
+///
+/// A turn OPENS on a human row, so the key is almost always the first row; the
+/// window only has to be wide enough to step over rows a scope filter hides.
+/// Deliberately not the whole turn: `include_rows = false` exists to avoid
+/// reading the turn's content, and reading all of it to name it would defeat it.
+const TURNS_KEY_PROBE_ROWS: u64 = 64;
 
 /// The `Active` set and each resident session's stored status, from ONE read.
 ///
@@ -438,6 +448,171 @@ impl SessionMetadataService for RuntimeSessionMetadataService {
         })
     }
 
+    async fn get_turns(&self, session_id: &str, request: TurnsRequest) -> Result<TurnsResponse> {
+        let TurnsRequest {
+            offset,
+            limit,
+            from_tail,
+            rows: include_rows,
+            groups,
+            previews,
+        } = request;
+        let file_path = self
+            .work_dir
+            .join("conversations")
+            .join(format!("{}.jsonl", session_id));
+
+        // The turn sequence comes from the shared log index — the same scan that
+        // assigns pagination coordinates, so a turn can never describe rows a
+        // `/messages` page numbers differently.
+        let spans = conversation::turn_spans(&file_path)?;
+        let turn_total = spans.len() as u64;
+        let message_total = spans.last().map(|s| s.end).unwrap_or(0);
+        // `limit = 0` is a metadata probe (envelope only), not an error and not a
+        // request for "the default": the caller said it wants no rows and it gets
+        // `turn_total` / `message_total` — see `TURNS_PAGE_MIN`.
+        let lim = limit
+            .unwrap_or(TURNS_PAGE_DEFAULT)
+            .clamp(TURNS_PAGE_MIN, TURNS_PAGE_MAX);
+        // From the tail (ADR-050's rule, in turns): the anchor is the END of the
+        // sequence, so the caller that wants "the newest turns + the count" gets
+        // both from one request. `offset` is meaningless in this mode and is
+        // reported as what was actually used.
+        let off = if from_tail {
+            turn_total.saturating_sub(lim as u64)
+        } else {
+            offset.unwrap_or(0).min(turn_total)
+        };
+        let first = off as usize;
+        let last = (first + lim as usize).min(spans.len());
+
+        let mut turns: Vec<TurnResponse> = Vec::with_capacity(last.saturating_sub(first));
+        for span in &spans[first..last] {
+            // Metadata-only: the caller holds these rows already (it is
+            // displaying that window) and asked for the spans, not the content.
+            // The KEY is still resolved, because a span without its key cannot be
+            // navigated to — but only from the turn's head, which is where the
+            // opening human row is: one short read per turn instead of the whole
+            // width. A turn whose head holds no visible row keeps an empty key;
+            // the client then loads it by index, which is the honest fallback.
+            if !include_rows {
+                let head_end = span.end.min(span.start + TURNS_KEY_PROBE_ROWS);
+                let head = conversation::read_entries_indexed(&file_path, span.start, head_end)?;
+                turns.push(TurnResponse {
+                    turn_index: span.index,
+                    turn_key: head
+                        .iter()
+                        .find(|(_, entry)| visible(entry))
+                        .map(|(_, entry)| entry.id.clone())
+                        .unwrap_or_default(),
+                    start: span.start,
+                    end: span.end,
+                    message_count: span.message_count(),
+                    complete: true,
+                    rows: Vec::new(),
+                    preview: if previews {
+                        // The head read is already in hand (the key came from
+                        // it), and the message that OPENS the turn is all a
+                        // preview carries — no second read, no tail heuristic.
+                        Some(turn_preview(&head))
+                    } else {
+                        None
+                    },
+                });
+                continue;
+            }
+            // Read this turn's OWN coordinate range. A turn is bounded by two
+            // human rows, and a "record" (bubble or explore run) never straddles
+            // one, so the read lands on record boundaries without any snapping —
+            // which is what makes `groups=stub` honest here with no extra work.
+            let entries = conversation::read_entries_indexed(&file_path, span.start, span.end)?;
+            let reaches_tail = span.end >= message_total;
+            // Raw mode is the one that can explode (a turn with a hundred thousand
+            // tool rows); stub mode collapses those into one row each. The ceiling
+            // is a transport guard and says so on the wire (`complete: false`) —
+            // it is never a page size the client has to reproduce.
+            let capped = entries.len() > MESSAGES_PAGE_SPAN_MAX as usize
+                && groups == MessageGroups::Raw;
+            let entries: Vec<(u64, ConversationEntry)> = if capped {
+                entries
+                    .into_iter()
+                    .take(MESSAGES_PAGE_SPAN_MAX as usize)
+                    .collect()
+            } else {
+                entries
+            };
+            // Before the projection consumes `entries`: the preview wants the
+            // rows, not the shape `groups` asked for.
+            let preview = if previews {
+                Some(turn_preview(&entries))
+            } else {
+                None
+            };
+            let rows: Vec<serde_json::Value> = match groups {
+                MessageGroups::Raw => {
+                    let visible_rows: Vec<(u64, ConversationEntry)> = entries
+                        .into_iter()
+                        .filter(|(_, e)| visible(e))
+                        .collect();
+                    let ids = conversation::annotate_record_identities_from(
+                        conversation::record_seed_at(&file_path, span.start),
+                        visible_rows.iter().map(|(_, e)| e),
+                        reaches_tail,
+                    );
+                    visible_rows
+                        .iter()
+                        .zip(ids.iter())
+                        .map(|((di, e), id)| page_entry_view(e, id, Some(*di)))
+                        .collect()
+                }
+                MessageGroups::Stub => {
+                    let stubs = conversation::collapse_explore_runs(entries, reaches_tail);
+                    let visible_rows: Vec<&ConversationEntry> =
+                        stubs.iter().filter(|e| visible(e)).collect();
+                    let ids = conversation::annotate_record_identities(
+                        visible_rows.iter().copied(),
+                        reaches_tail,
+                    );
+                    visible_rows
+                        .iter()
+                        .zip(ids.iter())
+                        .map(|(e, id)| page_entry_view(e, id, None))
+                        .collect()
+                }
+            };
+            // The key must be something a client can navigate to, so it comes
+            // from the first VISIBLE row: a leading hidden row would otherwise
+            // name a block no surface renders.
+            let turn_key = rows
+                .first()
+                .and_then(|row| row.get("id"))
+                .and_then(|id| id.as_str())
+                .unwrap_or_default()
+                .to_string();
+            turns.push(TurnResponse {
+                turn_index: span.index,
+                turn_key,
+                start: span.start,
+                end: span.end,
+                message_count: span.message_count(),
+                complete: !capped,
+                rows,
+                preview,
+            });
+        }
+
+        Ok(TurnsResponse {
+            session_id: session_id.to_string(),
+            count: turns.len(),
+            turns,
+            offset: off,
+            limit: lim,
+            turn_total,
+            message_total,
+            grouped: groups == MessageGroups::Stub,
+        })
+    }
+
     async fn get_message_detail(
         &self,
         session_id: &str,
@@ -516,6 +691,72 @@ fn entry_view(entry: &ConversationEntry) -> serde_json::Value {
 /// correct.
 fn visible(entry: &ConversationEntry) -> bool {
     !entry.is_hidden()
+}
+
+/// The text of one row, as a navigation bubble would show it.
+///
+/// `display` wins over `content` for the same reason the wire projection does:
+/// for an agent-origin intent `content` is the machine envelope, and previewing
+/// that would put JSON in the bubble. Whitespace is collapsed because the bubble
+/// is a fixed two/three lines wide, and a Markdown body's newlines would eat
+/// them.
+fn preview_text(entry: &ConversationEntry, max_chars: usize) -> String {
+    let projected = entry
+        .metadata
+        .as_ref()
+        .and_then(crate::agent::intent_turn::IntentDisplay::from_metadata)
+        .and_then(|display| {
+            if !display.body.trim().is_empty() {
+                Some(display.body)
+            } else if !display.summary.trim().is_empty() {
+                Some(display.summary)
+            } else {
+                None
+            }
+        });
+    let raw = projected.unwrap_or_else(|| entry.content.clone());
+    clip_chars(&raw.split_whitespace().collect::<Vec<_>>().join(" "), max_chars)
+}
+
+/// Truncate to `max` CHARACTERS (not bytes — a CJK preview cut mid-codepoint
+/// would be a corrupt string on the wire) and mark the cut.
+fn clip_chars(text: &str, max: usize) -> String {
+    if text.chars().count() <= max {
+        return text.to_string();
+    }
+    let mut out: String = text.chars().take(max).collect();
+    while out.ends_with(' ') {
+        out.pop();
+    }
+    out.push('…');
+    out
+}
+
+/// The [`TurnPreview`] of one turn, from whatever rows the caller already has.
+///
+/// Just the message that OPENS the turn: a turn is addressed by the human message
+/// that starts it, so that line is what a mark must be identified by. It takes
+/// rows rather than a path deliberately — both callers already hold exactly the
+/// rows they read, and re-reading them here to find one string is how a hover
+/// hint quietly turns into a second disk pass per turn.
+///
+/// An empty value is a FACT ("the rows in hand hold none"), reported rather than
+/// omitted: `preview` present ⇔ the caller asked, so a client does not re-request
+/// a turn whose text is genuinely empty on every rail slide.
+fn turn_preview(entries: &[(u64, ConversationEntry)]) -> TurnPreview {
+    // The row that OPENS the turn (`starts_turn`) when the window holds it —
+    // which is the normal case, since the turn begins with it. A leading turn of
+    // an imported log has no such row, and its first visible row is then the
+    // honest stand-in.
+    let opener = entries
+        .iter()
+        .filter(|(_, entry)| visible(entry))
+        .find(|(_, entry)| conversation::starts_turn(entry))
+        .or_else(|| entries.iter().find(|(_, entry)| visible(entry)));
+    let user = opener
+        .map(|(_, entry)| preview_text(entry, TURN_PREVIEW_USER_CHARS))
+        .unwrap_or_default();
+    TurnPreview { user }
 }
 
 /// `identity` is the row's [`conversation::RecordIdentity`] — the block it

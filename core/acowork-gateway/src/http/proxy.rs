@@ -211,6 +211,13 @@ pub fn proxy_routes() -> Router<AppState> {
             "/api/agents/{id}/sessions/{sid}/messages/detail",
             get(proxy_get_message_detail),
         )
+        // The transcript's turn sequence (whole turns, `offset`/`limit` in
+        // turns). Additive to `messages`, and transparent: what a turn IS is a
+        // property of the session log, so only the Runtime may decide it.
+        .route(
+            "/api/agents/{id}/sessions/{sid}/turns",
+            get(proxy_get_turns),
+        )
         // ADR-106 D4: the round projection read. A Chat block is a reference to
         // one round of an execution session, and this is the only way anything on
         // the chat side can resolve that reference — the Gateway never reads a
@@ -1004,6 +1011,23 @@ async fn proxy_get_message_detail(
     headers: HeaderMap,
 ) -> Response {
     let path = format!("/sessions/{}/messages/detail", sid);
+    let query = build_query_string(&params);
+    proxy_to_runtime(&state, &id, &path, &query, &headers).await
+}
+
+/// Reverse-proxy `GET /api/agents/{id}/sessions/{sid}/turns` to the Runtime's
+/// `GET /sessions/{sid}/turns`.
+///
+/// Transparent like `messages`: turn segmentation, block identity and the
+/// explore-stub projection are the Runtime's, and a client addressing a turn by
+/// index or key is addressing the log, not this proxy.
+async fn proxy_get_turns(
+    State(state): State<AppState>,
+    Path((id, sid)): Path<(String, String)>,
+    Query(params): Query<HashMap<String, String>>,
+    headers: HeaderMap,
+) -> Response {
+    let path = format!("/sessions/{}/turns", sid);
     let query = build_query_string(&params);
     proxy_to_runtime(&state, &id, &path, &query, &headers).await
 }

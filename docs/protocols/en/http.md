@@ -590,6 +590,7 @@ Gateway does not parse the Runtime response body; all reads and writes are verba
 | GET | `/api/agents/{id}/sessions/{sid}/state` | **legacy alias**: forwards to `/sessions/{sid}` (kept for backward compatibility with old callers) | `/sessions/{sid}` |
 | GET | `/api/agents/{id}/sessions/{sid}/messages` | Fetch message history (cursor pagination; `?groups=stub` selects the explore-stub projection, see §5.2.1) | `/sessions/{sid}/messages` |
 | GET | `/api/agents/{id}/sessions/{sid}/messages/detail?start&end` | Lazy coordinate-range read of one explore run's raw rows (t-01412679, see §5.2.1) | `/sessions/{sid}/messages/detail` |
+| GET | `/api/agents/{id}/sessions/{sid}/turns?offset&limit&groups` | Turn-based pagination (whole consecutive turns, see §5.2.2) | `/sessions/{sid}/turns` |
 
 > **`?active=true` (ADR-038)**: returns only the sessions **resident in Runtime memory** right now — the `Active` lifecycle set, entered by `POST .../open` and left by `POST .../close`. It is therefore the authoritative record of "which sessions are currently open", which is why the Desktop does not persist its tab list: after a restart it issues this one query and projects the backend truth onto the tab strip (the frontend projects, it does not own the state). Like the caller-scope filter, this filter runs **before** pagination, so `total_count` / `total_pages` describe the "active and readable" subset and a client can never page into rows it may not see; the two filters intersect. Omitted or `active=false` = the ordinary full history list.
 
@@ -734,6 +735,125 @@ Rationale: expanding an explore block is the rare event, so history pages ship
 bubbles plus block metadata; a single request's disk reads stay bounded to the
 window's byte spans plus the incremental tail scan, independent of session file
 size.
+
+#### 5.2.2 Turn projection and turn-based pagination (`/turns`)
+
+`GET /sessions/{sid}/turns?offset=<turnOffset>&limit=<turnCount>&groups=stub|raw`.
+
+**Why a separate endpoint.** `/messages` paginates over messages, but a *turn* is
+a **span across** messages: a user message opens one, and it runs until the next
+user message. When a surface navigates by turns (a rail of ticks on the right),
+"how many messages fit on this screen" is a display policy that belongs to the
+client, while "which messages does turn k cover" is an objective property of the
+data and belongs to the server. If the client folds turns out of the message
+window it happens to have loaded, every window boundary produces a broken turn —
+which is exactly why "a fresh session shows only a few ticks, scroll a bit and
+more appear". `/turns` has the server deliver **whole turns**; the client only
+chooses `offset` / `limit`.
+
+**Request parameters** (`offset` counts turns, not messages):
+
+| Param | Default | Constraint | Meaning |
+|---|---|---|---|
+| `offset` | `0` | clamped to `[0, turn_total]` | First turn index (0 = oldest) |
+| `limit` | `1` | `0..=50` (clamped) | Number of consecutive turns; `0` = **envelope only** (`turn_total` / `message_total`, no `rows`) |
+| `groups` | `raw` | `stub` / `raw` | Row projection, identical semantics to `/messages` (§5.2.1) |
+| `tail` | `false` | `true` / `false` | Anchor the same `limit` to the **end** (`/messages?tail=`, in turns); `offset` is ignored in this mode and the response echoes the one actually used |
+| `rows` | `true` | `true` / `false` | `false` returns **spans only** (`rows: []`) plus the navigation key |
+| `previews` | `false` | `true` / `false` | `true` adds each turn's `preview` (its human line plus the opening of the reply, already clipped to the wire budget); independent of `rows` |
+
+**Response**:
+
+```json
+{
+  "session_id": "…", "offset": 12, "limit": 1, "count": 1,
+  "turn_total": 137, "message_total": 2064,
+  "turns": [
+    { "turn_index": 12, "turn_key": "msg-abc", "start": 340, "end": 352,
+      "message_count": 12, "complete": true, "rows": [],
+      "preview": { "user": "have a look at this error", "assistant": "that is a dependency conflict…" } }
+  ]
+}
+```
+
+- **There is exactly one boundary rule**: a row a PERSON sent (`role="user"`) that
+  is not a Runtime injection. Injections mark themselves with
+  `metadata.name = "system"` (shell-job completion notices, budget warnings), and
+  hidden rows (`metadata.internal`) do not participate either; both belong to the
+  turn of the human message above them and do **not** open one. Counting them
+  invented a phantom mark between two real messages and shifted every position
+  below it by one.
+- `turn_key` is the `id` of the turn's **first visible row** (the user message
+  that opened it). Clients key all navigation and position restoration on it and
+  **never** on `turn_index` — indices shift when older pages are appended, ids do
+  not. A turn whose messages were all deleted does not appear, so indices may have
+  gaps; that is correct, not a bug.
+- `start` / `end` are the half-open raw span `[start, end)`, the same coordinate
+  system as the parameters of `/messages/detail`, so expanding an explore run
+  inside a turn reuses §5.2.1 untouched — no second coordinate model.
+  `end == message_total` means the turn sits at the log tail, i.e. it is not closed
+  yet and will keep growing; a client must not cache such a turn as a stable
+  anchor.
+- `message_count` is `end - start`, the turn's **raw row count** (an explore run
+  counts at its stored length, not collapsed). It exists so a client can judge how
+  big a turn is **without holding its rows** (whether to ask for `groups=stub`);
+  to judge "how many rows this page renders", use `rows.length` — under the stub
+  projection that is the rendered count.
+- `complete=false` means only that this turn's `rows` were cut to their opening
+  slice by the transport ceiling (500 raw rows, the same value as `/messages`'s
+  page-span ceiling) — it does **not** mean "the turn is still open". A normal turn
+  is always `true`, and a client must not use it to drive chunking (see below).
+- `rows` uses the **byte-identical** row shape of `/messages` (stored row +
+  `display` + block identity), so a surface keeps one row model.
+- `turn_total` is the **full** turn count (before pagination) and, like
+  `message_total`, ignores `offset` / `limit`. Its only purpose is to let a rail
+  know how many ticks exist without knowing anything about the content.
+- With `rows=false` the `turn_key` is **still resolved** (from the turn's head —
+  at most 64 rows are probed): a span with no key is not an address a client can
+  navigate to. The rows themselves are omitted because the caller is already
+  displaying that window — it wants the coordinates, not a second copy of the
+  content.
+- **"How many turns, and where do the last few sit" is one request**:
+  `?tail=true&limit=3&rows=false`. That is a rail's opening request — probing for
+  the count and then asking again for the index would be two round trips for an
+  answer that composes.
+- `preview` is present **exactly when `previews=true`**. Absence has one meaning,
+  "you did not ask", so a client can tell a turn with no readable text (present,
+  `user` empty) from one it has not fetched — and stops re-requesting the former
+  on every window slide. It carries **`user` only**: the human message that opens
+  the turn, which is also what the turn is addressed by, so the preview and the
+  mark can never disagree. The reply is deliberately left out — "the last
+  assistant row" is not where a turn ends once a notice or a tool row follows, and
+  a wrong second line in a fixed-size bubble is worse than none. It costs no
+  extra read: the head is already read (the `turn_key` probe) when `rows=false`,
+  and with `rows=true` the preview comes straight from the rows in hand. The
+  middle of a turn — which can hold a million tool rows — is never read.
+- **`previews` and `rows` are two independent switches** because they answer two
+  different questions: the window the rail displays needs rows, the thirty marks
+  it hovers need thirty sentences. Fetching thirty turns' rows for thirty
+  sentences would be pulling the transcript for a tooltip.
+
+**Boundary semantics**: out-of-range `offset` / `limit` are **clamped**, not
+rejected with 400 — same treatment as `/messages`, so a session that shrinks while
+a client pages just converges; `offset >= turn_total` therefore returns an empty
+`turns` with the real `turn_total`. Authorization follows the same hidden-404 rule
+as `/messages`.
+
+**Two things deliberately not done**:
+
+1. **No page-size policy.** The server does not know the client's viewport
+   height, row heights, or collapse state, and cannot invent numbers like
+   "30 rows a page" — that is a display requirement. It answers exactly "give me
+   n turns starting at k".
+2. **No *display-level* truncation of a turn.** A message explosion inside one turn
+   (a tool storm of hundreds of rows) is not solved by cutting the turn into
+   pieces: a normal turn — which under `groups=stub` is nearly always the case —
+   comes back whole, whichever turn the caller asked for. The single exception is
+   a **transport guard**: under `groups=raw`, a turn wider than 500 raw rows
+   returns only its first 500 with `complete=false`, because a response body must
+   not be unbounded; continue with `/messages` offset paging from `start`. That
+   threshold is a constant, not a "page size" — a caller neither reproduces nor
+   chunks on it.
 
 ### 5.3 Attachments
 

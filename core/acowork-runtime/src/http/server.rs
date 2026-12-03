@@ -17,6 +17,7 @@
 //! GET    /sessions/latest                        // retained
 //! GET    /sessions/{sid}                         // NEW: panel-4 (merges meta + state)
 //! GET    /sessions/{sid}/messages                // retained
+//! GET    /sessions/{sid}/turns                   // NEW: whole turns, turn cursor
 //! POST   /sessions/{sid}/files                   // ADR-046: upload file/image
 //! GET    /files/{document_id}                    // ADR-046: download blob
 //! GET    /files/{id}                             // retained
@@ -698,6 +699,10 @@ impl RuntimeHttpServer {
             )
             .route("/sessions/{sid}/messages", get(get_messages).post(crate::http::session_control::post_send_message))
             // t-01412679: lazy detail read for one explore stub's raw rows.
+            // The transcript's turn sequence: whole turns, `offset`/`limit` in
+            // turns. Additive — `/messages` and its row cursor are untouched,
+            // so existing consumers keep their contract.
+            .route("/sessions/{sid}/turns", get(get_turns))
             .route("/sessions/{sid}/messages/detail", get(get_message_detail))
             // ADR-106 D4: the round projection read. One round by id, or a bounded
             // batch — the reads a Chat block is rendered from. Both resolve off disk,
@@ -1689,6 +1694,107 @@ async fn get_messages(
             Json(serde_json::json!({"error": "serialization failed"})),
         )
     })?))
+}
+
+/// `GET /sessions/{sid}/turns` — the transcript's TURN sequence, one whole turn
+/// per entry, `offset`/`limit` counted in turns.
+///
+/// A thin protocol converter over [`SessionMetadataService::get_turns`], exactly
+/// like `get_messages`: turn segmentation, block identity and the explore-stub
+/// projection all live in the use case, so this handler cannot disagree with
+/// `/messages` about where a turn or a run begins.
+async fn get_turns(
+    State(state): State<HttpState>,
+    Path(sid): Path<String>,
+    headers: HeaderMap,
+    Query(query): Query<GetTurnsQuery>,
+) -> Result<Json<serde_json::Value>, (StatusCode, Json<serde_json::Value>)> {
+    crate::http::session_control::authorize_read(
+        &state,
+        &sid,
+        &crate::http::session_control::scope_from_headers(&headers),
+    )?;
+    let svc = state.session_metadata.lock().await;
+    let svc = svc.as_ref().ok_or((
+        StatusCode::SERVICE_UNAVAILABLE,
+        Json(serde_json::json!({"error": "session metadata service not ready"})),
+    ))?;
+    let resp = svc
+        .get_turns(
+            &sid,
+            crate::usecases::session_metadata::TurnsRequest {
+                offset: query.offset,
+                limit: query.limit,
+                from_tail: query.tail.unwrap_or(false),
+                rows: query.rows.unwrap_or(true),
+                groups: crate::usecases::session_metadata::MessageGroups::from_query(
+                    query.groups.as_deref(),
+                ),
+                previews: query.previews.unwrap_or(false),
+            },
+        )
+        .await
+        .map_err(|e| {
+            tracing::warn!(
+                session_id = %sid,
+                error = %e,
+                "Failed to read session turns"
+            );
+            (
+                StatusCode::INTERNAL_SERVER_ERROR,
+                Json(serde_json::json!({"error": e.to_string()})),
+            )
+        })?;
+    Ok(Json(serde_json::to_value(resp).map_err(|_| {
+        (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(serde_json::json!({"error": "serialization failed"})),
+        )
+    })?))
+}
+
+/// Query parameters for `GET /sessions/{sid}/turns`.
+#[derive(Debug, Deserialize)]
+struct GetTurnsQuery {
+    /// First turn to return, counted from the OLDEST turn (0 = the first
+    /// exchange of the session). Turn indices are a stable function of the log,
+    /// like `/messages` offsets — but unlike them they move as a unit: rows
+    /// appended to a turn never renumber the turns above it.
+    #[serde(default)]
+    offset: Option<u64>,
+    /// How many CONSECUTIVE turns to return (default 1, capped by the service).
+    /// Turns are the unit, not rows: a turn comes back whole, so the row count
+    /// is a property of the history, not of this parameter. A client decides how
+    /// many turns it needs to fill a screen — that judgement is its own.
+    #[serde(default)]
+    limit: Option<u32>,
+    /// Row projection, identical in meaning to `/messages?groups=`: `stub`
+    /// collapses contiguous explore runs into one row each (the shape a
+    /// transcript surface renders), `raw` (default) returns stored rows.
+    /// Pagination is unaffected either way: `turn_index`, `start`, `end` and
+    /// `message_count` are always raw-row coordinates.
+    #[serde(default)]
+    groups: Option<String>,
+    /// Anchor the SAME `limit` to the end of the turn sequence instead of
+    /// `offset` — `/messages?tail=` in turns. One request then answers "the
+    /// newest turns AND how many there are", which is what a rail needs on a
+    /// session it is only just opening.
+    #[serde(default)]
+    tail: Option<bool>,
+    /// `false` returns each turn's span WITHOUT its rows (`rows: []`).
+    /// The caller that already holds those rows — a surface displaying that very
+    /// window — needs the coordinates, not a second copy of the content. The
+    /// navigation key is still resolved (from the turn's head), because a span
+    /// nobody can scroll to is not an address.
+    #[serde(default)]
+    rows: Option<bool>,
+    /// `true` adds each turn's `preview` — its human line plus the opening of
+    /// the reply, already clipped to the wire budget. Independent of `rows`:
+    /// a navigation bubble needs thirty SENTENCES, not thirty turns' rows, and
+    /// a rail asks for both shapes on different occasions (rows for the window
+    /// it is displaying, previews for the marks it is only hovering).
+    #[serde(default)]
+    previews: Option<bool>,
 }
 
 /// Query parameters for `GET /sessions/{sid}/messages/detail`.
@@ -5211,6 +5317,219 @@ name"] {
             reqwest::get(&url).await.unwrap().status(),
             StatusCode::BAD_REQUEST
         );
+
+        std::fs::remove_dir_all(&temp_dir).ok();
+    }
+
+    /// `GET /sessions/{sid}/turns` — the turn sequence over HTTP: whole turns,
+    /// a turn cursor, and `turn_total` known BEFORE any page is read.
+    #[tokio::test]
+    async fn test_http_turns_whole_turns_and_turn_total() {
+        let temp_dir = std::env::temp_dir().join("acowork-test-runtime-http-turns");
+        let _ = std::fs::remove_dir_all(&temp_dir);
+        std::fs::create_dir_all(&temp_dir).unwrap();
+        let conversations_dir = temp_dir.join("conversations");
+        std::fs::create_dir_all(&conversations_dir).unwrap();
+        let session_id = "20260101_120000_turns";
+
+        let mut meta = test_session_meta_minimal();
+        meta.session_id = session_id.to_string();
+        meta.message_count = 7;
+        crate::conversation::write_session_meta(&conversations_dir, &meta).unwrap();
+
+        // Turn 0: user + a 3-row explore run + assistant (rows 0..5).
+        // Turn 1: user + assistant (rows 5..7).
+        std::fs::write(
+            conversations_dir.join(format!("{}.jsonl", session_id)),
+            "{\"id\":\"t1\",\"ts\":\"2026-01-01T12:00:00.000Z\",\"role\":\"user\",\"content\":\"first ask\"}\n\
+             {\"id\":\"t2\",\"ts\":\"2026-01-01T12:00:01.000Z\",\"role\":\"thought\",\"content\":\"thinking\"}\n\
+             {\"id\":\"t3\",\"ts\":\"2026-01-01T12:00:02.000Z\",\"role\":\"tool_call\",\"content\":\"{}\",\"metadata\":{\"tool_name\":\"bash\",\"tool_call_id\":\"c1\"}}\n\
+             {\"id\":\"t4\",\"ts\":\"2026-01-01T12:00:03.000Z\",\"role\":\"tool_result\",\"content\":\"ok\",\"metadata\":{\"tool_name\":\"bash\",\"tool_call_id\":\"c1\"}}\n\
+             {\"id\":\"t5\",\"ts\":\"2026-01-01T12:00:04.000Z\",\"role\":\"assistant\",\"content\":\"first answer\"}\n\
+             {\"id\":\"t6\",\"ts\":\"2026-01-01T12:00:05.000Z\",\"role\":\"user\",\"content\":\"second ask\"}\n\
+             {\"id\":\"t7\",\"ts\":\"2026-01-01T12:00:06.000Z\",\"role\":\"assistant\",\"content\":\"second answer\"}\n",
+        )
+        .unwrap();
+
+        let snapshots: SharedSessionSnapshots =
+            std::sync::Arc::new(std::sync::RwLock::new(std::collections::HashMap::new()));
+        let latest: SharedLatestSession = std::sync::Arc::new(std::sync::RwLock::new(None));
+        let session_metadata =
+            new_test_session_metadata(&temp_dir, snapshots.clone(), latest.clone());
+        let server = RuntimeHttpServer::start(
+            temp_dir.clone(),
+            temp_dir.clone(),
+            "com.test.agent".to_string(),
+            TEST_INSTANCE_ID.to_string(),
+            snapshots,
+            latest,
+            std::sync::Arc::new(tokio::sync::Mutex::new(None)),
+            std::sync::Arc::new(std::sync::RwLock::new(Vec::new())),
+            std::sync::Arc::new(tokio::sync::Mutex::new(None)),
+            Arc::new(tokio::sync::Mutex::new(Some(session_metadata))),
+            std::sync::Arc::new(std::sync::RwLock::new(None)),
+            Arc::new(tokio::sync::Mutex::new(Some(new_test_workspace_query(
+                temp_dir.clone(),
+            )))),
+            Arc::new(tokio::sync::Mutex::new(Some(new_test_workspace_mutation(
+                temp_dir.clone(),
+            )))),
+            Arc::new(tokio::sync::Mutex::new(Some(new_test_git_query(
+                temp_dir.clone(),
+            )))),
+            Arc::new(tokio::sync::Mutex::new(Some(new_test_agent_tools(
+                temp_dir.clone(),
+            )))),
+            Arc::new(tokio::sync::Mutex::new(Some(new_test_agent_config(
+                temp_dir.clone(),
+            )))),
+            Arc::new(tokio::sync::Mutex::new(Some(new_test_attachment(
+                temp_dir.clone(),
+            )))),
+            Arc::new(tokio::sync::Mutex::new(None)),
+            std::sync::Arc::new(std::sync::RwLock::new(None)),
+            std::sync::Arc::new(tokio::sync::Mutex::new(None)),
+            new_test_workspace_resolver(),
+            std::sync::Arc::new(tokio::sync::RwLock::new(None)),
+            std::sync::Arc::new(std::sync::RwLock::new(None)),
+        )
+        .await
+        .unwrap();
+
+        // ── both turns, stub projection ───────────────────────────────
+        let url = format!(
+            "http://127.0.0.1:{}/sessions/{}/turns?offset=0&limit=2&groups=stub",
+            server.port, session_id
+        );
+        let body: serde_json::Value = reqwest::get(&url).await.unwrap().json().await.unwrap();
+        assert_eq!(
+            body["turn_total"], 2,
+            "the turn count is known before any page is read"
+        );
+        assert_eq!(body["message_total"], 7);
+        assert_eq!(body["count"], 2);
+        assert_eq!(body["limit"], 2);
+        assert_eq!(body["grouped"], true);
+        let turns = body["turns"].as_array().unwrap();
+        // Each turn comes back WHOLE: no page boundary may cut one.
+        assert_eq!(turns[0]["turn_index"], 0);
+        assert_eq!(turns[0]["turn_key"], "t1", "key = the human row that opened it");
+        assert_eq!(turns[0]["start"], 0);
+        assert_eq!(turns[0]["end"], 5);
+        assert_eq!(turns[0]["message_count"], 5, "raw rows, run included");
+        assert_eq!(turns[0]["complete"], true);
+        let first_rows = turns[0]["rows"].as_array().unwrap();
+        assert_eq!(first_rows.len(), 3, "user + explore stub + assistant");
+        assert_eq!(first_rows[1]["kind"], "explore_stub");
+        assert_eq!(first_rows[1]["metadata"]["start"], 1);
+        assert_eq!(turns[1]["turn_index"], 1);
+        assert_eq!(turns[1]["turn_key"], "t6");
+        assert_eq!(turns[1]["start"], 5);
+        assert_eq!(turns[1]["end"], 7);
+        assert_eq!(turns[1]["rows"].as_array().unwrap().len(), 2);
+
+        // ── one turn, addressed by index: what a rail click asks for ──
+        let url = format!(
+            "http://127.0.0.1:{}/sessions/{}/turns?offset=1&limit=1",
+            server.port, session_id
+        );
+        let body: serde_json::Value = reqwest::get(&url).await.unwrap().json().await.unwrap();
+        assert_eq!(body["turn_total"], 2);
+        let turns = body["turns"].as_array().unwrap();
+        assert_eq!(turns.len(), 1);
+        assert_eq!(turns[0]["turn_key"], "t6");
+        assert_eq!(body["offset"], 1);
+        assert_eq!(body["limit"], 1);
+        assert!(
+            body.get("grouped").is_none(),
+            "raw wire shape must not drift"
+        );
+        // Raw mode returns every stored row of the turn, in order.
+        assert_eq!(turns[0]["rows"].as_array().unwrap().len(), 2);
+        assert_eq!(turns[0]["rows"][0]["role"], "user");
+
+        // ── past the end: an empty page, never an error ───────────────
+        let url = format!(
+            "http://127.0.0.1:{}/sessions/{}/turns?offset=9&limit=3",
+            server.port, session_id
+        );
+        let body: serde_json::Value = reqwest::get(&url).await.unwrap().json().await.unwrap();
+        assert_eq!(body["count"], 0);
+        assert_eq!(body["turn_total"], 2);
+        assert_eq!(body["offset"], 2, "offset is clamped to turn_total");
+
+        // ── `tail=true&rows=false`: totals + the newest turns' SPANS ──
+        // The rail's opening request: it must know how many turns exist and
+        // where the last few sit, and it already holds those rows. One request,
+        // spans + key, no content.
+        let url = format!(
+            "http://127.0.0.1:{}/sessions/{}/turns?tail=true&limit=1&rows=false",
+            server.port, session_id
+        );
+        let body: serde_json::Value = reqwest::get(&url).await.unwrap().json().await.unwrap();
+        assert_eq!(body["turn_total"], 2);
+        assert_eq!(body["message_total"], 7);
+        assert_eq!(body["offset"], 1, "tail anchors the window to the end");
+        let tail = body["turns"].as_array().unwrap();
+        assert_eq!(tail.len(), 1);
+        assert_eq!(tail[0]["start"], 5);
+        assert_eq!(tail[0]["end"], 7);
+        assert_eq!(tail[0]["message_count"], 2);
+        // The key is still resolved from the turn's head: a span without it
+        // cannot be navigated to.
+        assert_eq!(tail[0]["turn_key"], "t6");
+        assert_eq!(
+            tail[0]["rows"].as_array().unwrap().len(),
+            0,
+            "rows=false must not ship content"
+        );
+
+        // ── `previews=true&rows=false`: the mark's TEXT, no content ────
+        // What a rail hover asks for: thirty marks need thirty sentences. The
+        // preview must come from the file, not from the row projection — a
+        // hover cannot depend on which `groups` the caller happened to want.
+        let url = format!(
+            "http://127.0.0.1:{}/sessions/{}/turns?offset=0&limit=2&rows=false&previews=true",
+            server.port, session_id
+        );
+        let body: serde_json::Value = reqwest::get(&url).await.unwrap().json().await.unwrap();
+        let turns = body["turns"].as_array().unwrap();
+        assert_eq!(turns[0]["preview"]["user"], "first ask");
+        assert_eq!(turns[1]["preview"]["user"], "second ask");
+        assert!(
+            turns[0]["preview"].get("assistant").is_none(),
+            "a preview carries the line that OPENS the turn and nothing else"
+        );
+        assert_eq!(
+            turns[0]["rows"].as_array().unwrap().len(),
+            0,
+            "previews never ship rows"
+        );
+        // Absence is meaningful: a caller that did not ask must not pay for it.
+        let url = format!(
+            "http://127.0.0.1:{}/sessions/{}/turns?offset=0&limit=1&rows=false",
+            server.port, session_id
+        );
+        let body: serde_json::Value = reqwest::get(&url).await.unwrap().json().await.unwrap();
+        assert!(
+            body["turns"][0].get("preview").is_none(),
+            "no previews flag, no preview field"
+        );
+
+        // ── `limit=0`: envelope only, no rows ─────────────────────────
+        // How a surface sizes its turn window (how many ticks to draw) without
+        // downloading a single row. It must still answer the totals — a `0`
+        // that returned an empty envelope would be useless for that.
+        let url = format!(
+            "http://127.0.0.1:{}/sessions/{}/turns?limit=0",
+            server.port, session_id
+        );
+        let body: serde_json::Value = reqwest::get(&url).await.unwrap().json().await.unwrap();
+        assert_eq!(body["turns"].as_array().unwrap().len(), 0);
+        assert_eq!(body["count"], 0);
+        assert_eq!(body["turn_total"], 2);
+        assert_eq!(body["message_total"], 7);
+        assert_eq!(body["limit"], 0, "0 is honoured, not swapped for default");
 
         std::fs::remove_dir_all(&temp_dir).ok();
     }

@@ -811,6 +811,7 @@ Gateway 会校验并把它当作 scope 注入（等同于以该用户身份读�
 | GET | `/api/agents/{id}/sessions/{sid}/state` | **legacy 别名**：转发到 `/sessions/{sid}`（保留以兼容旧调用方） | `/sessions/{sid}` |
 | GET | `/api/agents/{id}/sessions/{sid}/messages` | 拉取消息历史（支持 cursor 分页；`?groups=stub` 走 explore-stub 投影，见 §5.2.1） | `/sessions/{sid}/messages` |
 | GET | `/api/agents/{id}/sessions/{sid}/messages/detail?start&end` | 按坐标区间懒读一条 explore run 的原始行（t-01412679，见 §5.2.1） | `/sessions/{sid}/messages/detail` |
+| GET | `/api/agents/{id}/sessions/{sid}/turns?offset&limit&groups` | 按**轮次**翻页（连续整轮，见 §5.2.2） | `/sessions/{sid}/turns` |
 | GET | `/api/agents/{id}/sessions/{sid}/config` | 读取会话 config 快照（ADR-047） | `/sessions/{sid}/config` |
 | PUT | `/api/agents/{id}/sessions/{sid}/config` | 写会话 config（**owner 或 admin**） | `/sessions/{sid}/config` |
 
@@ -933,6 +934,95 @@ run 结束后（其后跟了气泡行）就不再是尾部 run，下一次读即
 
 设计动机：explore 块展开是小概率事件，历史分页只需气泡 + 块元数据；
 一次请求的磁盘读量恒为"窗口字节 + 增量尾扫"，与 session 文件大小无关。
+
+#### 5.2.2 轮次投影与按轮翻页（`/turns`）
+
+`GET /sessions/{sid}/turns?offset=<turnOffset>&limit=<turnCount>&groups=stub|raw`。
+
+**为什么另开端点。** `/messages` 的分页单元是消息，而"轮"（turn）是**跨消息的跨度**：
+一个用户消息开启一轮，直到下一个用户消息为止。前端做轮次导航（右侧刻度条）时，
+"这一屏该装几条消息"是显示策略，属于前端；"第 k 轮覆盖哪些消息"是数据的客观属性，
+属于后端。若前端在已加载的消息窗口上自行折轮，窗口边界一到，折出来的轮就残缺 ——
+表现为"刚启动只画几条线、滚几下变多"。`/turns` 让后端交付**整轮**，前端只负责
+选 offset/limit。
+
+**请求参数**（`offset` 指轮序号，不是消息序号）：
+
+| 参数 | 默认 | 约束 | 含义 |
+|---|---|---|---|
+| `offset` | `0` | 夹到 `[0, turn_total]` | 起始轮序号（0 = 最旧的轮） |
+| `limit` | `1` | `0..=50`（越界夹紧） | 连续返回的轮数；`0` = **只回信封**（`turn_total`/`message_total`，无 `rows`） |
+| `groups` | `raw` | `stub` / `raw` | 行投影，语义与 `/messages` 完全相同（§5.2.1） |
+| `tail` | `false` | `true` / `false` | 把同一个 `limit` 锚到**末尾**（`/messages?tail=` 的轮次版）；`offset` 在此模式下被忽略，响应里 `offset` 报实际用的值 |
+| `rows` | `true` | `true` / `false` | `false` 只回**跨度**（`rows: []`）+ 导航键，不回行 |
+| `previews` | `false` | `true` / `false` | `true` 额外回每轮的 `preview`（该轮的用户消息行 + 回复开头，已按线缆预算截断）；与 `rows` 相互独立 |
+
+**响应**：
+
+```json
+{
+  "session_id": "…", "offset": 12, "limit": 1, "count": 1,
+  "turn_total": 137, "message_total": 2064,
+  "turns": [
+    { "turn_index": 12, "turn_key": "msg-abc", "start": 340, "end": 352,
+      "message_count": 12, "complete": true, "rows": [],
+      "preview": { "user": "帮我看下这个报错", "assistant": "这是依赖版本冲突…" } }
+  ]
+}
+```
+
+- **轮次边界只有一种**：一条人类（`role="user"`）且**不是 Runtime 注入**的行。注入行的
+  标记是 `metadata.name = "system"`（shell job 完成通知、额度告警都由它写），另有隐藏行
+  （`metadata.internal`）不参与；这些行属于上一条人类消息所在的轮，**不会**另开一轮。
+  否则两个真实消息中间夹一条通知就会多出一格无效刻度，让它下面的每次定位都偏一位。
+- `turn_key` 是这一轮**首个可见行的 `id`**（开轮的用户消息）。客户端所有定位与
+  位置恢复都以它为键，**绝不用 `turn_index`** —— 更旧的页被追加时序号会整体平移，
+  id 不会。轮内消息被删空时该轮不出现，序号因此可能不连续，这是正确行为。
+- `start` / `end` 是 raw 坐标的半开区间 `[start, end)`，与 `/messages/detail` 的
+  同名参数同一套坐标系，因此"某一轮内的 explore run 展开懒读"直接沿用 §5.2.1，
+  不需要为轮另造坐标。`end == message_total` 即"这一轮贴着日志末尾"，也就是还没
+  闭合、还会继续长 —— 客户端不得把这种轮当作稳定锚点缓存。
+- `message_count` 是 `end - start`，即该轮的**原始行数**（explore run 按实际长度
+  计，不折叠）。它的用途是让客户端**不持有行**也能判断一轮有多大（要不要换
+  `groups=stub`）；要判断"这一页显示几行"，用 `rows.length`（stub 投影下即渲染行数）。
+- `complete=false` 只表示这一轮的 `rows` 被传输上限（500 条原始行，与
+  `/messages` 的单页跨度上限同值）截断成了开头一段，不是"轮未闭合"。正常一轮
+  恒为 `true`，客户端不得用它驱动分块（见下）。
+- `rows` 的行形状与 `/messages` **逐字节相同**（存储行 + `display` + 块身份），
+  所以前端只有一套行模型。
+- `turn_total` 是**全量轮数**（分页之前），与 `message_total` 一样不受 `offset`/
+  `limit` 影响。它存在的唯一理由是让轨道在不了解内容的情况下知道"总共有多少格"。
+- `rows=false` 时 `turn_key` **仍然解析**（从该轮的头部行算，最多探 64 行）：没有键的
+  跨度不是一个可导航的地址。行本身不回，因为调用方已经在显示这个窗口，它要的是坐标
+  而不是内容的第二份副本。
+- **"有多少轮 + 最后几轮在哪"是一个请求**：`?tail=true&limit=3&rows=false`。这是轨道
+  打开会话时的第一条请求——先 `limit=0` 拿总数、再拿一次索引去问位置，是两次往返换
+  一次本可以合并的答案。
+- `preview` **出现当且仅当 `previews=true`**。字段缺失只有一种含义："你没要"，因此
+  客户端能区分"这一轮确实没有可读文本"（字段在、`user` 为空）和"还没取过"，不会
+  对前者反复重取。`preview` **只含 `user`**：这一轮的开轮人类消息。轮次就是以人类消息
+  开始的，所以定位与识别用同一句话；回复不进来——"最后一条 assistant 行"在一轮以
+  notice / 工具行收尾时并不是它，固定尺寸气泡里放一句错的第二行比不放更糟。代价是一
+  段读都没有：`rows=false` 时头部那段本来就要读（解析 `turn_key` 用），`rows=true` 时
+  直接从已读到的行里取。单轮中间那部分可能上百万行，永远不读。
+- **`previews` 与 `rows` 是两个独立的开关**，因为它们回答两个不同的问题：轨道要显示的
+  窗口需要行（`rows`），而要悬停的三十个刻度需要三十句话（`previews`）。为了三十句话
+  去取三十轮的行，等于为了一个 tooltip 拉整份会话。
+
+**边界语义**：`offset` / `limit` 越界是**夹紧**而不是 400 —— 与 `/messages` 的处理
+一致，会话在翻页途中变短时客户端只需收敛；`offset >= turn_total` 因此返回空的
+`turns` 加上真实 `turn_total`。授权与 `/messages` 同规则（不可读 = hidden 404）。
+
+**刻意不做的两件事**：
+
+1. **不提供页大小策略。** 后端不知道客户端的视口高度、行高、折叠状态，也不知道
+   "一页 30 条"这种数字从哪来 —— 那是显示需求。后端只回答"要点几轮就给我几轮"。
+2. **不按轮做"显示意义上的"截断。** 单轮消息爆炸（一次工具风暴几百条）不是靠
+   砍成几段解决的：正常一轮（`groups=stub` 下几乎总是）原样返回，调用方要哪一轮
+   就拿到哪一轮。唯一的例外是一条**传输护栏**——`groups=raw` 且该轮原始行超过
+   500 条时只回前 500 条并置 `complete=false`，因为一个响应体不该无上界；要继续读
+   就按 `start` 走 `/messages` 的 offset 分页。护栏的阈值是常量，不是"页大小"，
+   调用方不必复现它，也不该拿它当分块依据。
 
 ### 5.6 会话控制面（ADR-076 §决策 4）
 
