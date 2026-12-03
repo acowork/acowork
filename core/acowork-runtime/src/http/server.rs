@@ -7037,6 +7037,21 @@ name"] {
             std::fs::read_to_string(ws_dir.join("subdir/new.txt")).unwrap(),
             "fresh\n"
         );
+        // The answer names where the file landed: the desktop builds an
+        // "Add to Chat" reference out of an oversize composer text
+        // (composerSpillSend.ts) and cannot derive the absolute path itself —
+        // `__agent_home__` is this side's `work_dir`, and an additional
+        // workspace may be on another drive.
+        let created: serde_json::Value = resp.json().await.unwrap();
+        let abs = created
+            .get("absPath")
+            .and_then(|v| v.as_str())
+            .expect("create-file answers the absolute path it wrote");
+        assert_eq!(
+            std::fs::canonicalize(abs).unwrap(),
+            std::fs::canonicalize(ws_dir.join("subdir/new.txt")).unwrap(),
+            "absPath must address the file that was created"
+        );
 
         // 5) POST /workspaces/file without overwrite — must 409.
         let resp = client

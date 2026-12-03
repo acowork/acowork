@@ -1,4 +1,10 @@
 {
+  "composer": {
+    "oversize": {
+      "spilled": "這則訊息內容較長（{{size}}），已儲存為工作區檔案 {{path}}，請先讀取該檔案再處理。",
+      "toast": "內容較長（{{size}}），已儲存為工作區檔案 {{path}}"
+    }
+  },
   "connection": {
     "serverAddress": "伺服器位址",
     "connect": "連線",

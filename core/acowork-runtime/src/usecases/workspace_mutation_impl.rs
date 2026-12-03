@@ -608,7 +608,17 @@ impl WorkspaceMutationService for RuntimeWorkspaceMutationService {
 
         Ok(WorkspaceMutationResponse {
             ok: true,
-            entry: Some(serde_json::json!({"created": true, "path": rel_path})),
+            entry: Some(serde_json::json!({
+                "created": true,
+                "path": rel_path,
+                // Where the file actually landed. The desktop's composer needs
+                // it to build an "Add to Chat" reference for a text it spilled
+                // out of an oversize message (lib/composerSpillSend.ts), and
+                // only this side knows a workspace's root: `__agent_home__` is
+                // `work_dir`, and an additional workspace may live on another
+                // drive.
+                "absPath": abs_path.to_string_lossy(),
+            })),
         })
     }
 

@@ -1,4 +1,10 @@
 {
+  "composer": {
+    "oversize": {
+      "spilled": "This message was long ({{size}}), so it was saved to the workspace file {{path}} — read that file before handling it.",
+      "toast": "Long message saved to the workspace file {{path}} ({{size}})"
+    }
+  },
   "connection": {
     "serverAddress": "Server address",
     "connect": "Connect",

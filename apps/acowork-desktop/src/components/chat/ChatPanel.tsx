@@ -7,6 +7,10 @@ import { useChatStore, type ConnectionStatus } from "../../stores/chatStore";
 import { useGatewayStore } from "../../stores/gatewayStore";
 import { useSkillStore } from "../../stores/skillStore";
 import { useUserProfileStore } from "../../stores/userProfileStore";
+import {
+  composerSpillWorkspaceId,
+  spillComposerTextIfOversize,
+} from "../../lib/composerSpillSend";
 import { useTranslation } from "../../i18n/useTranslation";
 import type { ToolApprovalNeededEvent, AttachedItem } from "../../lib/types";
 import { isProcessing, getProcessingPhase, type ProcessingPhase } from "../../lib/types";
@@ -1465,8 +1469,29 @@ export function ChatPanel({ embedded = false }: { embedded?: boolean }) {
       }
     }
 
+    // A pasted wall of text does not ride the message: past the threshold it
+    // becomes a workspace file and the send carries the same `attached_file`
+    // reference the workspace panel's "Add to Chat" produces, which the agent
+    // reads with its own tools instead of the model swallowing it whole. Below
+    // the threshold, or if the write fails, the text is sent exactly as typed
+    // (`lib/composerSpillSend` fails open on purpose).
+    // This component IS the execution surface (a spill runs from its own
+    // composer), so the reference lands here — the answer
+    // `pickAddToChatTarget` gives for a writable execution session. A
+    // read-only session has no composer to attach to and no send to make.
+    const spill = await spillComposerTextIfOversize({
+      agentId: selectedAgentId,
+      workspaceId: composerSpillWorkspaceId(selectedAgentId),
+      target:
+        currentSessionId && !readOnlySession
+          ? { surface: "exec", agentId: selectedAgentId, sessionId: currentSessionId }
+          : null,
+      text: content,
+    });
+    if (spill.toast) addToast({ type: "info", message: spill.toast });
+
     void sendMessage(
-      content,
+      spill.text,
       selectedAgentId,
       activeSkill?.name,
       attachedItems.length > 0 ? attachedItems : undefined,

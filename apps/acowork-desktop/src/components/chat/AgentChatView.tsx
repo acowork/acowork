@@ -134,6 +134,11 @@ import { useAuthStore } from "../../stores/authStore";
 import { useGatewayStore } from "../../stores/gatewayStore";
 import { useUserProfileStore } from "../../stores/userProfileStore";
 import { getGatewayUrl } from "../../lib/config";
+import {
+  composerSpillWorkspaceId,
+  spillComposerTextIfOversize,
+  type ComposerSpillOutcome,
+} from "../../lib/composerSpillSend";
 
 // ── Rows ───────────────────────────────────────────────────────────────
 
@@ -595,6 +600,8 @@ export function AgentChatView({ agentId, sessionId }: AgentChatViewProps) {
   // text and uploaded blobs, so the reference-only send — the exact gesture
   // this whole path exists for — could not leave the composer.
   const pendingRefs = useChatSessionStore((s) => s.attachedContext[sessionId] ?? EMPTY_REFS);
+  // One oversize-spill at a time — see `handleSend`'s opening guard.
+  const spillingRef = useRef(false);
   const fileInputRef = useRef<HTMLInputElement>(null);
   const textareaRef = useRef<HTMLTextAreaElement>(null);
   // One line when empty, six at most, then the field scrolls.
@@ -969,7 +976,13 @@ export function AgentChatView({ agentId, sessionId }: AgentChatViewProps) {
     [askBlock, askHandler],
   );
 
-  const handleSend = () => {
+  const handleSend = async () => {
+    // The oversize-spill arm awaits a workspace write before the send, where
+    // the old path had no suspension point at all: a second Enter inside that
+    // window would find the composer empty, the spill's reference already
+    // attached, and the gate open — and send the same message twice. One spill
+    // at a time until the send has started (`composerLocked` takes over then).
+    if (spillingRef.current) return;
     const text = input.trim();
     const attachmentIds = pendingAttachments.map((a) => a.id);
     // Three proofs a turn carries something: words, an uploaded file, a
@@ -1013,9 +1026,34 @@ export function AgentChatView({ agentId, sessionId }: AgentChatViewProps) {
     setAddress(null);
     setPendingAttachments([]);
     stickNow();
+    // A pasted wall of text does not ride the message: past the threshold it
+    // becomes a workspace file and the turn carries an "Add to Chat" reference
+    // to it — the agent reads it with its own tools instead of the model
+    // swallowing it as one turn's input. Below the threshold, with no composer
+    // to attach to, or when the write fails, `text` comes back unchanged and
+    // is sent exactly as typed.
+    spillingRef.current = true;
+    let spill: ComposerSpillOutcome;
+    try {
+      spill = await spillComposerTextIfOversize({
+        agentId,
+        workspaceId: composerSpillWorkspaceId(agentId, draft.workspace ?? null),
+        // This component IS the Chat surface (it only renders in chat mode and
+        // only sends from its own composer), so the reference belongs here —
+        // the answer `pickAddToChatTarget` gives for a mounted Chat session,
+        // without a hook whose only reader is a send handler.
+        target: { surface: "chat", chatSessionId: sessionId },
+        text,
+      });
+    } finally {
+      spillingRef.current = false;
+    }
+    if (spill.relPath) {
+      showToast({ type: "info", message: spill.toast ?? spill.relPath });
+    }
     void sendText(
       sessionId,
-      text,
+      spill.text,
       replyTo,
       sessionConfig,
       attachmentIds,

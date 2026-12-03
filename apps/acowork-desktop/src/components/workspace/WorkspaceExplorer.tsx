@@ -9,6 +9,7 @@ import { useFileEditorStore } from "../../stores/fileEditorStore";
 import { useLayoutStore } from "../../stores/layoutStore";
 import { useSettingsStore } from "../../stores/settingsStore";
 import { useAddToChatTarget, attachWorkspaceRef } from "../../lib/addToChat";
+import { resolveSurfaceWorkspaceId as resolveExplorerWorkspaceId } from "../../lib/workspaceSelection";
 import { FileTree, fileTreeViewKey } from "./FileTree/FileTree";
 import { WorkspaceSelector } from "./WorkspaceSelector";
 import { SetiIcon } from "../common/SetiIcon";
@@ -153,33 +154,14 @@ function abbreviatePath(path: string): string {
 
 /**
  * Workspace the right panel shows. The panel belongs to whichever surface is
- * on screen (same two-composers rule as "Add to Chat", see `lib/addToChat`):
+ * on screen (same two-composers rule as "Add to Chat", see `lib/addToChat`).
  *
- *  - **Chat surface** → the Chat session's OWN workspace: its
- *    `session_config` draft pick, falling back to the execution session's
- *    (as a read-only display default when the chat has never picked) and then
- *    agent home. Picking here writes the Chat session's config and never a
- *    session workspace — an execution session is not re-pointed by a
- *    Chat-surface choice; the pick only seeds a session the router creates.
- *  - **Execution surface** → the active session's workspace (the real working
- *    directory), else agent home.
- *
- * Exported for its own test — the fallback chain is the fix for "closing every
- * exec tab blanks the panel", and the Chat-surface branch is the fix for "the
- * composer chip and the panel show different workspaces".
+ * The rule itself moved to [workspaceSelection](../../lib/workspaceSelection.ts)
+ * when the oversize-text spill needed it too: the panel and the composer must
+ * name the same workspace, and two copies of a fallback chain drift. This
+ * re-export keeps every existing import (and the panel's own test) intact.
  */
-export function resolveExplorerWorkspaceId(
-    activeSessionId: string | null,
-    sessionWorkspaceMap: Record<string, string>,
-    chatDraftWorkspace: string | null | undefined,
-    onChatSurface: boolean,
-): string {
-    const sessionWs = activeSessionId
-        ? (sessionWorkspaceMap[activeSessionId] ?? "__agent_home__")
-        : "__agent_home__";
-    if (onChatSurface) return chatDraftWorkspace ?? sessionWs;
-    return sessionWs;
-}
+export { resolveExplorerWorkspaceId };
 
 export function WorkspaceExplorer() {
     const { t } = useTranslation();

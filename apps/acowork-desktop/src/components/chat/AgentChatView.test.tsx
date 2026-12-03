@@ -30,6 +30,9 @@ let settleTurnMock: ReturnType<typeof vi.fn> = vi.fn();
 let drafts: Record<string, unknown> = {};
 let availableModels: unknown[] = [];
 let sendTextMock: ReturnType<typeof vi.fn> = vi.fn();
+// Pending "Add to Chat" references the spill landed on the composer, in call
+// order (`addAttachedContext(chatSessionId, ref)`).
+let attachedRefCalls: unknown[][] = [];
 
 // The chip's click is the dispatcher under test in the attachment case below;
 // every other case here never clicks one.
@@ -51,6 +54,11 @@ vi.mock("../../stores/chatSessionStore", async (importOriginal) => {
       {
         getState: () => ({
           sendText: (...a: unknown[]) => sendTextMock(...(a as [])),
+          // The oversize-composer spill reads the surface's own attached-ref
+          // list and lands its reference there (`lib/composerSpillSend`);
+          // `byAgent` is the surface/mode lookup that picks the workspace.
+          byAgent: {},
+          addAttachedContext: (...a: unknown[]) => attachedRefCalls.push(a),
           loadOlder: vi.fn().mockResolvedValue(undefined),
           loadNewer: vi.fn().mockResolvedValue(undefined),
           clearLocate: vi.fn(),
@@ -76,6 +84,9 @@ vi.mock("../../stores/chatStore", () => ({
     {
       getState: () => ({
         openSession: (...a: unknown[]) => openSessionMock(...(a as [])),
+        // No execution session in these cases: the spill's workspace falls back
+        // to agent home, which is what a Chat session with no draft pick uses.
+        getActiveSessionId: () => null,
         // Optimistic-title seed (ADR-099): the event-row effect calls this once
         // per resolved exec session; stubbed here — the store's own suite
         // (chatStore.sessionTitle.test.ts) covers its real behaviour.
@@ -1129,5 +1140,102 @@ describe("AgentChatView `@` composer gesture", () => {
       agentId: AGENT,
       currentWorkspaceId: "",
     });
+  });
+});
+
+describe("AgentChatView oversize composer text", () => {
+  // 400 lines of "log line" is ~3.6 KB — a paste, not an instruction. The bug
+  // behind this suite: the composer handed it to the turn verbatim and the
+  // model's context was gone before the agent answered.
+  const big = "log line\n".repeat(400);
+
+  beforeEach(() => {
+    windows = {};
+    drafts = {};
+    availableModels = [];
+    attachedRefCalls = [];
+    setModeMock = vi.fn();
+    openSessionMock = vi.fn().mockResolvedValue(undefined);
+    sendTextMock = vi.fn().mockResolvedValue(undefined);
+    vi.stubGlobal("fetch", vi.fn().mockRejectedValue(new Error("no network in test")));
+  });
+
+  const composer = () =>
+    screen.getByPlaceholderText("chatView.address.composerHint") as HTMLTextAreaElement;
+
+  const send = () =>
+    fireEvent.click(screen.getByRole("button", { name: "chatPanel.sendMessage" }));
+
+  it("sends an ordinary message exactly as typed — no file, no reference", async () => {
+    render(<AgentChatView agentId={AGENT} sessionId={SESSION} />);
+    fireEvent.change(composer(), { target: { value: "跑一下测试" } });
+    send();
+
+    await waitFor(() => expect(sendTextMock).toHaveBeenCalled());
+    expect(sendTextMock.mock.calls[0][1]).toBe("跑一下测试");
+    expect(attachedRefCalls).toHaveLength(0);
+    // No workspace write was attempted. (`fetch` itself is also used by the
+    // usage badge, so the assertion is about THIS route, not the stub.)
+    expect(fetch).not.toHaveBeenCalledWith(
+      expect.stringContaining("/workspaces/file"),
+      expect.anything(),
+    );
+  });
+
+  it("a message past the threshold becomes a .tmp workspace file the turn references", async () => {
+    // Route-aware: only the workspace write answers (the usage badge reads
+    // `fetch` too, and feeding it a create payload breaks its own parser).
+    vi.stubGlobal(
+      "fetch",
+      vi.fn().mockImplementation((url: string) =>
+        String(url).includes("/workspaces/file")
+          ? Promise.resolve({
+              ok: true,
+              status: 200,
+              json: async () => ({ created: true, absPath: "E:/ws/.tmp/chat-input-x.md" }),
+            })
+          : Promise.reject(new Error("no network in test")),
+      ),
+    );
+    render(<AgentChatView agentId={AGENT} sessionId={SESSION} />);
+    fireEvent.change(composer(), { target: { value: big } });
+    send();
+
+    await waitFor(() => expect(sendTextMock).toHaveBeenCalled());
+    // The file carries the words; the turn carries a line telling the agent to
+    // read it. Nothing of the paste rides the message.
+    const sent = sendTextMock.mock.calls[0][1] as string;
+    expect(sent).not.toContain("log line");
+    expect(sent).toContain(".tmp/chat-input-");
+    // ... and the reference is the ordinary "Add to Chat" arm, so the chip on
+    // the row can open the file and the agent can read it with its own tools.
+    expect(attachedRefCalls).toHaveLength(1);
+    const [refSessionId, ref] = attachedRefCalls[0] as [
+      string,
+      { type: string; absPath: string; name: string },
+    ];
+    expect(refSessionId).toBe(SESSION);
+    expect(ref.type).toBe("file");
+    expect(ref.absPath).toBe("E:/ws/.tmp/chat-input-x.md");
+    expect(ref.name).toMatch(/\.md$/);
+  });
+
+  it("fails open: a refused workspace write still sends the human's words", async () => {
+    vi.stubGlobal(
+      "fetch",
+      vi.fn().mockImplementation((url: string) =>
+        String(url).includes("/workspaces/file")
+          ? Promise.resolve({ ok: false, status: 500, text: async () => "boom" })
+          : Promise.reject(new Error("no network in test")),
+      ),
+    );
+    render(<AgentChatView agentId={AGENT} sessionId={SESSION} />);
+    fireEvent.change(composer(), { target: { value: big } });
+    send();
+
+    await waitFor(() => expect(sendTextMock).toHaveBeenCalled());
+    // The composer trims; everything the human typed still arrives.
+    expect(sendTextMock.mock.calls[0][1]).toBe(big.trim());
+    expect(attachedRefCalls).toHaveLength(0);
   });
 });

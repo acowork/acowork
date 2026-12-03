@@ -1,4 +1,10 @@
 {
+  "composer": {
+    "oversize": {
+      "spilled": "이 메시지는 길어서({{size}}) 워크스페이스 파일 {{path}}에 저장했습니다. 해당 파일을 먼저 읽은 뒤 처리하세요.",
+      "toast": "긴 메시지를 워크스페이스 파일 {{path}}에 저장했습니다({{size}})"
+    }
+  },
   "connection": {
     "serverAddress": "서버 주소",
     "connect": "연결",
