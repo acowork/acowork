@@ -18,6 +18,7 @@
 import { useCallback, useEffect, useState } from "react";
 import {
     fetchWorkspaceFileBlob,
+    peekWorkspaceFileBlob,
     fetchWorkspaceFileBlobUrl,
     type WorkspaceFileBytes,
     type WorkspaceFileUrl,
@@ -59,18 +60,42 @@ export function useWorkspaceFileBlob(
 ): WorkspaceFileBlobState {
     const mode = opts?.mode ?? "blob";
     const enabled = opts?.enabled !== false;
-    const [state, setState] = useState<WorkspaceFileBlobState>(IDLE);
+    const { agentId, workspaceId, relPath } = fileRef ?? {};
+    // A warm cache answers the FIRST frame: seeding the initial state is what
+    // keeps a re-mounted chip from painting a placeholder before its content.
+    // (`url` mode cannot be seeded — see peekWorkspaceFileBlob.)
+    const [state, setState] = useState<WorkspaceFileBlobState>(() => {
+        if (!enabled || mode !== "blob" || agentId === undefined || workspaceId === undefined || relPath === undefined) {
+            return IDLE;
+        }
+        const warm = peekWorkspaceFileBlob(agentId, workspaceId, relPath);
+        return warm === null ? IDLE : { ...IDLE, ...warm, retry: () => {} };
+    });
     // Bumped by retry(); part of the effect deps so a failed read can be
     // re-attempted without remounting the component.
     const [nonce, setNonce] = useState(0);
     const retry = useCallback(() => setNonce((n) => n + 1), []);
 
-    const { agentId, workspaceId, relPath } = fileRef ?? {};
-
     useEffect(() => {
         if (!enabled || agentId === undefined || workspaceId === undefined || relPath === undefined) {
             setState(IDLE);
             return;
+        }
+        // The cache is authoritative for the bytes it holds: serve them without
+        // a loading commit and without a round trip, so the mounted component
+        // never downgrades to a placeholder on a re-mount. Identity-preserving
+        // (AGENTS.md store rule): an unchanged blob must not produce a new state
+        // object, or the row re-renders for nothing on every parent commit.
+        if (mode === "blob") {
+            const warm = peekWorkspaceFileBlob(agentId, workspaceId, relPath);
+            if (warm !== null) {
+                setState((prev) =>
+                    prev.blob === warm.blob && prev.loading === false && prev.error === null
+                        ? prev
+                        : { ...IDLE, ...warm, loading: false, error: null, retry: prev.retry },
+                );
+                return;
+            }
         }
         const ctrl = new AbortController();
         let cancelled = false;

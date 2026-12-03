@@ -29,6 +29,8 @@ import {
     fetchWorkspaceFileBlobUrl,
     invalidateWorkspaceFileBlob,
     openWorkspaceFileExternally,
+    peekWorkspaceFileBlob,
+    probeWorkspaceFile,
     primeWorkspaceFileBlob,
     saveWorkspaceFileToDisk,
     workspaceFileUrlForRust,
@@ -153,6 +155,39 @@ describe("cache", () => {
         expect(after.blob.size).toBe(6); // "saved!" — the primed bytes, not the stale fetch
     });
 
+    it("peek answers a mounted component on its first frame — no fetch, no URL", async () => {
+        expect(peekWorkspaceFileBlob("a", "w", "peek.pdf")).toBeNull();
+        const fetched = await fetchWorkspaceFileBlob("a", "w", "peek.pdf");
+        fetchMock.mockClear();
+        createObjectURLMock.mockClear();
+
+        const peeked = peekWorkspaceFileBlob("a", "w", "peek.pdf");
+        expect(peeked?.blob).toBe(fetched.blob);
+        expect(peeked?.mime).toBe(fetched.mime);
+        expect(fetchMock).not.toHaveBeenCalled();
+        expect(createObjectURLMock).not.toHaveBeenCalled();
+    });
+
+    it("peek misses while a read is still in flight (nothing is cached yet)", async () => {
+        let release: () => void;
+        const gate = new Promise<void>((res) => { release = res; });
+        fetchMock.mockImplementation(async () => {
+            await gate;
+            return jsonResponse("bytes");
+        });
+        const pending = fetchWorkspaceFileBlob("a", "w", "cold.pdf");
+        expect(peekWorkspaceFileBlob("a", "w", "cold.pdf")).toBeNull();
+        release!();
+        await pending;
+        expect(peekWorkspaceFileBlob("a", "w", "cold.pdf")).not.toBeNull();
+    });
+
+    it("peek reflects an invalidated entry as a miss", async () => {
+        await fetchWorkspaceFileBlob("a", "w", "gone.pdf");
+        invalidateWorkspaceFileBlob("a", "w", "gone.pdf");
+        expect(peekWorkspaceFileBlob("a", "w", "gone.pdf")).toBeNull();
+    });
+
     it("deduplicates concurrent reads of the same key into one fetch", async () => {
         let release: () => void;
         const gate = new Promise<void>((res) => { release = res; });
@@ -229,6 +264,44 @@ describe("mime", () => {
         });
         const { mime } = await fetchWorkspaceFileBlob("a", "w", "m2.bin");
         expect(mime).toBe("application/octet-stream");
+    });
+});
+
+describe("existence probe", () => {
+    /** A status-only response: the probe must never read the body. */
+    function probeResponse(status: number) {
+        const cancel = vi.fn();
+        return {
+            ok: status >= 200 && status < 300,
+            status,
+            body: { cancel },
+            cancel,
+        };
+    }
+
+    it("answers gone only on a 404, and never touches the cache", async () => {
+        // A cached blob is exactly what cannot tell us a file was deleted:
+        // prime the cache, then probe — the network must be asked anyway.
+        primeWorkspaceFileBlob("a", "w", "doc.md", new Blob(["cached"]), "text/markdown");
+        const gone = probeResponse(404);
+        fetchMock.mockResolvedValueOnce(gone);
+
+        await expect(probeWorkspaceFile("a", "w", "doc.md")).resolves.toBe("missing");
+        expect(fetchMock).toHaveBeenCalledTimes(1);
+        // Bytes are cancelled, not downloaded — a 50 MB PDF costs one round trip.
+        expect(gone.cancel).toHaveBeenCalled();
+    });
+
+    it("answers ok on a 2xx", async () => {
+        fetchMock.mockResolvedValueOnce(probeResponse(200));
+        await expect(probeWorkspaceFile("a", "w", "doc.md")).resolves.toBe("ok");
+    });
+
+    it("answers unknown for a non-404 failure or a network error", async () => {
+        fetchMock.mockResolvedValueOnce(probeResponse(503));
+        await expect(probeWorkspaceFile("a", "w", "doc.md")).resolves.toBe("unknown");
+        fetchMock.mockRejectedValueOnce(new Error("offline"));
+        await expect(probeWorkspaceFile("a", "w", "doc.md")).resolves.toBe("unknown");
     });
 });
 

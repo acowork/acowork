@@ -245,6 +245,36 @@ function invalidate(key: string): void {
 }
 
 /**
+ * Synchronous cache read — the BLOB half only.
+ *
+ * Why it exists: a component that renders the same file a SECOND time (session
+ * switch, virtual-row recycling, a panel reopened) must paint the real content
+ * on its first frame. A promise-based read cannot do that — it paints the
+ * placeholder, at least one commit passes, then the content arrives, and the
+ * swap reads as a flicker on the surface even though nothing moved. Callers
+ * seed their initial state from here and fall back to the async read on a miss.
+ *
+ * The URL half is deliberately NOT peekable: the LRU revokes a `blob:` URL when
+ * it evicts an entry, so a peeked URL could already be dead by the time a
+ * component mounts with it. Only the `Blob` itself is safe to hand out — it is
+ * owned by the cache and stays valid while any reference exists.
+ *
+ * Pure read: it touches the entry's LRU position and never starts a fetch, so a
+ * miss costs one Map lookup and no round trip.
+ */
+export function peekWorkspaceFileBlob(
+    agentId: string,
+    workspaceId: string,
+    relPath: string,
+): WorkspaceFileBytes | null {
+    const key = cacheKey(agentId, workspaceId, relPath);
+    const hit = cache.get(key);
+    if (!hit) return null;
+    touch(key, hit);
+    return { blob: hit.blob, mime: hit.mime };
+}
+
+/**
  * Read one workspace file's bytes through the Gateway raw route.
  *
  * Cached: a second call for the same file returns the same `Blob` without a
@@ -281,6 +311,37 @@ export async function fetchWorkspaceFileBlobUrl(
 ): Promise<WorkspaceFileUrl> {
     const entry = await untilAbort(getOrCreateEntry(agentId, workspaceId, relPath, opts?.force), opts?.signal);
     return { blobUrl: entry.blobUrl, mime: entry.mime };
+}
+
+/** What a probe found: the file is there, it is gone, or we could not tell. */
+export type WorkspaceFileProbe = "ok" | "missing" | "unknown";
+
+/**
+ * Does this file still exist on the node? A **status-only** read: the cache is
+ * never consulted (a cached blob is exactly the thing that cannot tell us a
+ * file was deleted) and the body is cancelled as soon as the response headers
+ * land, so probing a 50 MB PDF costs one round trip and no bytes.
+ *
+ * Three answers, not two: only a `404` means gone. A 503 / 401 / timeout is
+ * `unknown` — the caller keeps the entry, because a flaky Gateway must not
+ * erase what the turn produced (ADR-119).
+ */
+export async function probeWorkspaceFile(
+    agentId: string,
+    workspaceId: string,
+    relPath: string,
+    opts?: { signal?: AbortSignal },
+): Promise<WorkspaceFileProbe> {
+    try {
+        const resp = await fetch(workspaceFileUrl(agentId, workspaceId, relPath), {
+            signal: opts?.signal,
+        });
+        void resp.body?.cancel();
+        if (resp.ok) return "ok";
+        return resp.status === 404 ? "missing" : "unknown";
+    } catch {
+        return "unknown";
+    }
 }
 
 /**

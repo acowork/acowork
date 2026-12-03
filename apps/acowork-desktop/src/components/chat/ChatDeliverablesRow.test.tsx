@@ -26,6 +26,7 @@ import { fireEvent, render, screen, waitFor } from "@testing-library/react";
 
 const fetchWorkspaceFileBlobUrl = vi.fn();
 const fetchWorkspaceFileBlob = vi.fn();
+const probeWorkspaceFile = vi.fn();
 const writeText = vi.fn();
 const openFile = vi.fn(async (..._args: unknown[]) => {});
 const openPreview = vi.fn(async (..._args: unknown[]) => {});
@@ -35,6 +36,12 @@ vi.mock("../../lib/workspaceFileBlob", () => ({
   fetchWorkspaceFileBlobUrl: (...args: unknown[]) =>
     fetchWorkspaceFileBlobUrl(...(args as [])),
   fetchWorkspaceFileBlob: (...args: unknown[]) => fetchWorkspaceFileBlob(...(args as [])),
+  // Existence probe: the entry asks "is this file still there?" on mount, and
+  // the answer — not the cached bytes — decides whether it renders.
+  probeWorkspaceFile: (...args: unknown[]) => probeWorkspaceFile(...(args as [])),
+  // A cold cache in these tests: the row must still work through the async
+  // read, so the synchronous peek answers "nothing cached".
+  peekWorkspaceFileBlob: () => null,
 }));
 vi.mock("../../stores/fileEditorStore", () => ({
   useFileEditorStore: { getState: () => ({ openFile, openPreview, openDocEntry }) },
@@ -119,11 +126,9 @@ beforeEach(() => {
   writeText.mockResolvedValue(undefined);
   Object.assign(navigator, { clipboard: { writeText } });
   mockSignalAwareDownload({ blobUrl: "blob:mock-url", mime: "image/png" });
-  // Non-image chips also probe existence through the blob hook.
-  fetchWorkspaceFileBlob.mockResolvedValue({
-    blob: new Blob(["ok"]),
-    mime: "text/markdown",
-  });
+  // The file is on the node unless a test says otherwise.
+  probeWorkspaceFile.mockReset();
+  probeWorkspaceFile.mockResolvedValue("ok");
 });
 
 afterEach(() => {
@@ -149,7 +154,10 @@ describe("ChatDeliverablesRow", () => {
     // The document is listed by name after its existence probe succeeds.
     await waitFor(() => expect(screen.getByText("report.md")).toBeTruthy());
     expect(fetchWorkspaceFileBlobUrl).toHaveBeenCalledTimes(1);
-    expect(fetchWorkspaceFileBlob).toHaveBeenCalled();
+    // Both entries are probed for existence, and the chip never downloads the
+    // file's bytes (name + size already travel in the row).
+    expect(probeWorkspaceFile).toHaveBeenCalledTimes(2);
+    expect(fetchWorkspaceFileBlob).not.toHaveBeenCalled();
   });
 
   it("fetches a thumbnail exactly once, at the stored coordinates", async () => {
@@ -199,8 +207,12 @@ describe("ChatDeliverablesRow", () => {
     expect(openPreview).toHaveBeenLastCalledWith("a1", "ws-1", "docs/report.md");
   });
 
-  it("hides an entry when the bytes 404", async () => {
-    fetchWorkspaceFileBlobUrl.mockRejectedValueOnce(new Error("workspace file → 404"));
+  it("hides an entry whose file is gone at display time, even if its bytes are cached", async () => {
+    // The bug this pins: the bytes were downloaded while the file still
+    // existed, so the LRU served them forever and a deleted deliverable kept
+    // rendering a chip that failed on click. The probe is the answer, and it
+    // goes to the network.
+    probeWorkspaceFile.mockResolvedValue("missing");
     const { container } = render(<ChatDeliverablesRow message={row([shot])} agentId="a1" />);
 
     // A confirmed miss is not a clickable dead chip — the whole row goes away
@@ -209,18 +221,21 @@ describe("ChatDeliverablesRow", () => {
     expect(screen.queryByText("logo-1a2b3c4d.png")).toBeNull();
   });
 
-  it("hides a non-image chip when its existence probe 404s", async () => {
-    fetchWorkspaceFileBlob.mockRejectedValueOnce(new Error("workspace file → 404"));
+  it("hides a non-image chip when its existence probe says gone", async () => {
+    probeWorkspaceFile.mockResolvedValue("missing");
     const { container } = render(<ChatDeliverablesRow message={row([report])} agentId="a1" />);
     await waitFor(() => expect(container.innerHTML).toBe(""));
     expect(screen.queryByText("report.md")).toBeNull();
   });
 
-  it("keeps a clickable chip on a transient (non-404) fetch error", async () => {
+  it("keeps a clickable chip when the probe cannot tell (transient error)", async () => {
+    probeWorkspaceFile.mockResolvedValue("unknown");
     fetchWorkspaceFileBlobUrl.mockRejectedValueOnce(new Error("workspace file → 503"));
     render(<ChatDeliverablesRow message={row([shot])} agentId="a1" />);
 
-    // 503 must not permanently hide the deliverable — ADR-119 only drops 404.
+    // Only a confirmed 404 drops the deliverable — a flaky Gateway must not
+    // erase what the turn produced. An image whose bytes 503 falls back to a
+    // chip rather than an empty frame.
     await waitFor(() =>
       expect(screen.getByRole("button", { name: /logo-1a2b3c4d\.png/ })).toBeTruthy(),
     );

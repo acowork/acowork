@@ -12,10 +12,11 @@
  * not the hundred steps that produced it.
  *
  * The row is derived from the transcript's tool calls ([deriveDeliverables.ts]),
- * so it survives replay: reopening the session shows the same deliverables,
- * because they describe files / documents that still exist. Entries that the
- * blob fetch proves gone (404 after a later delete) are hidden rather than
- * left as clickable dead chips.
+ * so it survives replay: reopening the session shows the same deliverables. It
+ * is the turn's **settlement**, not a live feed — the transcript surface renders
+ * it only once the turn is idle — and every workspace entry re-proves on mount
+ * that its file is still on the node ([probeWorkspaceFile]), so a file deleted
+ * after the turn is dropped instead of left as a clickable dead chip.
  *
  * ## Why a click opens the editor's viewer
  *
@@ -56,6 +57,7 @@ import {
   type DeliverableDoc,
 } from "../../lib/deliverableDocs";
 import { useWorkspaceFileBlob } from "../../hooks/useWorkspaceFileBlob";
+import { probeWorkspaceFile } from "../../lib/workspaceFileBlob";
 import { useFileEditorStore } from "../../stores/fileEditorStore";
 // Open-mode rule lives in the leaf module (filePreview), not in the markdown
 // renderer that also uses it for `<a>` interception.
@@ -81,19 +83,6 @@ export interface ChatDeliverablesRowProps {
 
 export function ChatDeliverablesRow({ message, agentId }: ChatDeliverablesRowProps) {
   const { t } = useTranslation();
-  // TEMP-FLICKER-PROBE: remove with the flicker diagnosis. Mount/unmount and
-  // render counts answer "is that row remounting, re-rendering or just
-  // repainting?" — the three have different fixes.
-  useEffect(() => {
-    console.warn(`[deliv] mount id=${message.id}`);
-    return () => console.warn(`[deliv] unmount id=${message.id}`);
-  }, [message.id]);
-  // eslint-disable-next-line react-hooks/exhaustive-deps
-  useEffect(() => {
-    console.warn(
-      `[deliv] render id=${message.id} files=${message.deliverables?.files?.length ?? 0} docs=${message.deliverables?.docs?.length ?? 0} agent=${agentId ?? "-"}`,
-    );
-  });
   // One shape to read: the typed payload, filled at ingest for a persisted row
   // and by the derivation for a synthesized one. A renderer that parsed the
   // stored shape instead would silently drop every derived banner — the
@@ -181,17 +170,16 @@ export function ChatDeliverablesRow({ message, agentId }: ChatDeliverablesRowPro
   );
 }
 
-/** True when the blob hook's error is a confirmed missing file (ADR-119).
- *  Other statuses (503 / 401 / timeout) must NOT permanently hide the entry. */
-function isMissingBlobError(error: string | null): boolean {
-  return typeof error === "string" && error.includes("→ 404");
-}
-
 /**
- * One workspace file entry: probes existence through the shared blob hook and
- * hides itself on a confirmed 404 instead of rendering a dead chip. Transient
- * fetch failures keep a clickable chip so a flaky Gateway does not erase the
- * turn's deliverables.
+ * One workspace file entry: proves the file is still on the node **at display
+ * time** and hides itself on a confirmed 404 instead of rendering a dead chip.
+ * Any other failure keeps a clickable chip — a flaky Gateway must not erase
+ * what the turn produced.
+ *
+ * Why the probe is not the blob fetch: bytes come from the shared LRU, and a
+ * cache hit answers without a round trip, so a delivered file that was deleted
+ * afterwards kept rendering a live chip that failed on click. The probe is
+ * status-only and always goes to the network.
  */
 function DeliverableFileEntry({
   file,
@@ -206,35 +194,36 @@ function DeliverableFileEntry({
 }) {
   const { t } = useTranslation();
   const isImage = isImageDeliverable(file);
+  const key = revokedKey(file);
+  const name = deliverableFileName(file);
+  const [gone, setGone] = useState(false);
+
+  // ponytail: one probe per mount, no polling — a file deleted while this row
+  // stays mounted is caught on the next mount (the virtual list recycles rows,
+  // a session switch remounts them) or by the next turn's
+  // `artifact_revocations`. Add a poll only if that proves too stale.
+  useEffect(() => {
+    const ctrl = new AbortController();
+    void probeWorkspaceFile(agentId, file.workspaceId, file.relPath, {
+      signal: ctrl.signal,
+    }).then((state) => {
+      if (state !== "missing") return;
+      setGone(true);
+      onMissing(key);
+    });
+    return () => ctrl.abort();
+  }, [agentId, file.workspaceId, file.relPath, key, onMissing]);
+
+  // Only an image needs the bytes (its thumbnail); a chip shows the name and
+  // size already carried by the transcript row.
   const { blobUrl, error, loading } = useWorkspaceFileBlob(
     { agentId, workspaceId: file.workspaceId, relPath: file.relPath },
-    { mode: isImage ? "url" : "blob" },
+    { mode: "url", enabled: isImage },
   );
-  const key = revokedKey(file);
-  const missing = isMissingBlobError(error);
-  const name = deliverableFileName(file);
 
-  useEffect(() => {
-    if (missing) onMissing(key);
-  }, [missing, key, onMissing]);
+  if (gone) return null;
 
-  if (missing) return null;
-
-  // Non-404 probe failure: keep a clickable chip (image thumbnail falls back
-  // the same way) so a transient Gateway/node error is not a permanent hide.
-  if (error) {
-    return (
-      <DeliverableLinkCopy text={file.relPath}>
-        <DeliverableChip
-          file={file}
-          onOpen={onOpen}
-          title={t("deliverables.openFailed", { filename: name })}
-        />
-      </DeliverableLinkCopy>
-    );
-  }
-
-  if (isImage) {
+  if (isImage && !error) {
     return (
       <DeliverableLinkCopy text={file.relPath}>
         <DeliverableThumbnail
@@ -247,20 +236,13 @@ function DeliverableFileEntry({
     );
   }
 
-  if (loading) {
-    return (
-      <span
-        className="inline-flex h-[30px] items-center gap-1.5 rounded-md border border-border-outer bg-surface px-2 text-xs text-text-tertiary"
-        aria-hidden="true"
-      >
-        <Loader2 className="h-3.5 w-3.5 animate-spin" />
-      </span>
-    );
-  }
-
   return (
     <DeliverableLinkCopy text={file.relPath}>
-      <DeliverableChip file={file} onOpen={onOpen} />
+      <DeliverableChip
+        file={file}
+        onOpen={onOpen}
+        title={error ? t("deliverables.openFailed", { filename: name }) : undefined}
+      />
     </DeliverableLinkCopy>
   );
 }
