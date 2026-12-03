@@ -1,5 +1,7 @@
 import React, { useEffect, useLayoutEffect, useRef, useState, useCallback } from "react";
 import { useVirtualizer } from "@tanstack/react-virtual";
+import { transcriptScrollPolicy } from "./transcriptScrollPolicy";
+import { firstVisibleIndexAt, lastVisibleIndexAt, spansOf, visibleSpanOverlaps, type ScrollAnchor } from "./visibleBlockRange";
 import { clampedScrollToFn } from "../common/VirtualRowList";
 import type { ChatMessage, ExploreStubMeta, ToolApprovalNeededEvent } from "../../lib/types";
 import { AgentAvatar } from "../common/AgentAvatar";
@@ -18,7 +20,6 @@ import { estimateBlockHeight, recordMeasuredHeight } from "./blockHeightEstimato
 import { zeroSizedItems } from "./virtualItemSizes";
 import { StreamingSourceBlock } from "./StreamingSourceBlock";
 import { EmptyState } from "./EmptyState";
-import { decideBottomPin } from "../common/bottomAnchor";
 import type { SpeakerKind } from "./speakerBubble";
 // ADR-050 post-C5 fix: StreamingSourceBlock is used by VML to render
 // isLive assistant blocks (streaming preview).  Thought streaming
@@ -39,12 +40,6 @@ function partsOf(items: ChatMessage[]): ChatMessage[] {
   partsCache.set(items, { len: items.length, parts });
   return parts;
 }
-
-// Bottom-anchor tuning for `scrollToBottom`.  While armed, the viewport is
-// re-pinned to the bottom on every commit until the layout settles
-// (measurements land).  MAX is a safety valve; RELEASE_PX lives in
-// ./bottomAnchor.ts with the disarm rule it feeds.
-const BOTTOM_PIN_MAX_MS = 2000;
 
 // ── Types ────────────────────────────────────────────────────────────
 
@@ -157,10 +152,31 @@ export interface VirtualMessageListHandle {
    */
   getFirstVisibleBlockIndex: () => number | null;
   /**
+   * The window-relative index range the viewport actually shows — the visible
+   * ends, not the rendered ones (the rendered window is padded by `overscan`;
+   * see ./visibleBlockRange.ts). The turn rail and the reading-position
+   * snapshot both read this instead of `getVirtualItems()`.
+   */
+  getVisibleBlockRange: () => { first: number; last: number } | null;
+  /**
+   * How much of each rendered row the viewport actually shows, in pixels — the
+   * input the turn rail needs to name the exchange being READ rather than the
+   * one whose last line is clipped at the top edge (see ./turnIndex.ts
+   * `dominantTurnIndex`).
+   */
+  getVisibleBlockOverlaps: () => { index: number; overlap: number }[] | null;
+  /**
    * Content-derived blockId of the first visible block, or null.
    * Stable across session switches; used for data-driven scroll restoration.
    */
   getFirstVisibleBlockId: () => string | null;
+  /**
+   * The reading position as data: which block the reader is looking at AND how
+   * far into it the viewport sits. `blockId` alone cannot express a position —
+   * a block may be an entire explore run, so aligning its top scrolls the reader
+   * back to the head of the run (see ./visibleBlockRange.ts).
+   */
+  getScrollAnchor: () => ScrollAnchor | null;
   /**
    * Index of the last block currently visible in the viewport, or null.
    */
@@ -197,7 +213,7 @@ export interface VirtualMessageListHandle {
    * false means nothing moved, so the caller must not treat the viewport as
    * positioned.
    */
-  scrollToBlockId: (blockId: string) => boolean;
+  scrollToBlockId: (blockId: string, offsetWithinBlock?: number) => boolean;
 }
 
 // ── Component ───────────────────────────────────────────────────────
@@ -338,6 +354,13 @@ export const VirtualMessageList = React.forwardRef<
     // keyed by index and all measurements shift when items are prepended,
     // making getTotalSize() inaccurate and breaking the scrollHeight delta.
     getItemKey: (index: number) => messageBlocksRef.current[index]?.blockId ?? index,
+    // The chat scroll contract (which edge is stable, when we follow) lives in
+    // ./transcriptScrollPolicy.ts so it can be asserted without rendering a
+    // virtualized transcript.  Following is EXECUTING-only: `sending` is the
+    // canonical `isProcessing(sessionStatus)` signal, never a second notion of
+    // busy — an idle session must not be pulled to the tail by a page load, a
+    // fold rebuild or a late measurement.
+    ...transcriptScrollPolicy(sending),
     // measureElement: read the element, never the cache.
     //
     // virtual-core's DEFAULT measurement (3.17.1, `index.js` measureElement)
@@ -496,36 +519,21 @@ export const VirtualMessageList = React.forwardRef<
     }
   });
 
-  // ── Bottom anchor (event-driven scroll-to-bottom convergence) ─────
-  // While armed, re-pin scrollTop to the (still growing) bottom on every
-  // commit.  The virtualizer re-renders as ResizeObserver measurements land,
-  // so the anchor rides the bottom until the layout settles — no frame-count
-  // guessing.  Disarms when the user scrolls away from the bottom (so it
-  // never fights a deliberate scroll-up) or after BOTTOM_PIN_MAX_MS.
-  const pinToBottomRef = useRef(false);
-  const lastPinTopRef = useRef(0);
-  const pinDeadlineRef = useRef(0);
-  useLayoutEffect(() => {
-    if (!pinToBottomRef.current) return;
-    const el = scrollContainerRef.current;
-    if (!el) return;
-    if (performance.now() > pinDeadlineRef.current) {
-      pinToBottomRef.current = false;
-      return;
-    }
-    const max = el.scrollHeight - el.clientHeight;
-    // See ./bottomAnchor.ts: a layout shrink clamps scrollTop too, and must
-    // not be mistaken for the user scrolling away.
-    if (decideBottomPin({ scrollTop: el.scrollTop, max, lastPinTop: lastPinTopRef.current }) === "disarm") {
-      pinToBottomRef.current = false;
-      return;
-    }
-    // Converge: write only when the pin actually moves. An unconditional
-    // write re-fires scroll events at steady state and feeds the commit
-    // loop (layout changes once; the correction must settle, not oscillate).
-    if (el.scrollTop !== max) el.scrollTop = max;
-    lastPinTopRef.current = max;
-  });
+  // ── No hand-written bottom pin ────────────────────────────────────
+  // This component used to re-write `scrollTop = scrollHeight - clientHeight`
+  // from a commit-time layout effect while "armed" (bottomAnchor.ts).  That
+  // writer raced the virtualizer: the virtualizer computes its visible window
+  // from the offset it holds, and the pin corrected the DOM offset one commit
+  // later — so every content batch committed one frame whose window was
+  // computed at the PREVIOUS offset, that window did not contain the tail, the
+  // tail unmounted, and the next frame mounted it again at the new offset.
+  // Measured: five unmount/mount cycles of the deliverables row per restore.
+  //
+  // The physics now belong to `@tanstack/virtual-core` 3.17: `anchorTo: "end"`
+  // resolves the anchor INSIDE `setOptions`, on the commit the data changed in
+  // (virtual-core 3.16.1), and `followOnAppend` follows appends only while the
+  // session is executing and the viewport was already at the end.  Nothing
+  // here may write `scrollTop` again.
 
   // ── Imperative handle ─────────────────────────────────────
   // Exposes data-derived queries and scroll actions to the parent
@@ -536,17 +544,76 @@ export const VirtualMessageList = React.forwardRef<
     ref,
     () => ({
       getFirstVisibleBlockIndex: () => {
-        const items = virtualizer.getVirtualItems();
-        return items.length > 0 ? items[0].index : null;
-      },
-      getFirstVisibleBlockId: () => {
+        const el = scrollContainerRef.current;
         const items = virtualizer.getVirtualItems();
         if (items.length === 0) return null;
-        return messageBlocksRef.current[items[0].index]?.blockId ?? null;
+        // `items[0]` is the first RENDERED row, and the rendered window is
+        // padded by `overscan` on both sides — so it sits `overscan` blocks
+        // ABOVE the first visible one. Saving that as a reading position and
+        // restoring it scrolls the reader that many blocks up the history.
+        // Visibility is decided against the DOM's own scroll offset.
+        const offset = el ? el.scrollTop : virtualizer.scrollOffset ?? 0;
+        return firstVisibleIndexAt(spansOf(items), offset);
+      },
+      getFirstVisibleBlockId: () => {
+        const el = scrollContainerRef.current;
+        const items = virtualizer.getVirtualItems();
+        if (items.length === 0) return null;
+        const offset = el ? el.scrollTop : virtualizer.scrollOffset ?? 0;
+        const index = firstVisibleIndexAt(spansOf(items), offset);
+        return index === null ? null : messageBlocksRef.current[index]?.blockId ?? null;
+      },
+      getScrollAnchor: () => {
+        // The reading position, expressed so that a restore can land on it: the
+        // block AND how far into it the viewport sits. A block is not a fixed
+        // size — one explore run can hold hundreds of messages and thousands of
+        // pixels — so `blockId` alone only says "somewhere in this run", and
+        // aligning the run's top is exactly how a restore jumps to the head of
+        // the history. Both numbers come from the same measured spans.
+        const el = scrollContainerRef.current;
+        const items = virtualizer.getVirtualItems();
+        if (items.length === 0) return null;
+        const spans = spansOf(items);
+        const offset = el ? el.scrollTop : virtualizer.scrollOffset ?? 0;
+        const index = firstVisibleIndexAt(spans, offset);
+        if (index === null) return null;
+        const blockId = messageBlocksRef.current[index]?.blockId ?? null;
+        const span = spans.find((s) => s.index === index);
+        if (blockId === null || span === undefined) return null;
+        return {
+          blockId,
+          index,
+          offsetWithinBlock: Math.max(0, Math.round(offset - span.start)),
+          blockHeight: Math.max(1, Math.round(span.end - span.start)),
+        };
+      },
+      getVisibleBlockRange: () => {
+        const el = scrollContainerRef.current;
+        const items = virtualizer.getVirtualItems();
+        if (items.length === 0) return null;
+        const spans = spansOf(items);
+        const offset = el ? el.scrollTop : virtualizer.scrollOffset ?? 0;
+        const viewport = el ? el.clientHeight : 0;
+        const first = firstVisibleIndexAt(spans, offset);
+        const last = lastVisibleIndexAt(spans, offset, viewport);
+        if (first === null || last === null) return null;
+        return { first, last };
+      },
+      getVisibleBlockOverlaps: () => {
+        const el = scrollContainerRef.current;
+        const items = virtualizer.getVirtualItems();
+        if (items.length === 0) return null;
+        const offset = el ? el.scrollTop : virtualizer.scrollOffset ?? 0;
+        const viewport = el ? el.clientHeight : 0;
+        return visibleSpanOverlaps(spansOf(items), offset, viewport);
       },
       getLastVisibleBlockIndex: () => {
+        const el = scrollContainerRef.current;
         const items = virtualizer.getVirtualItems();
-        return items.length > 0 ? items[items.length - 1].index : null;
+        if (items.length === 0) return null;
+        const offset = el ? el.scrollTop : virtualizer.scrollOffset ?? 0;
+        const viewport = el ? el.clientHeight : 0;
+        return lastVisibleIndexAt(spansOf(items), offset, viewport);
       },
       isStreamingBlockInViewport: () => {
         // Find the trailing live block index (last block with isLive).
@@ -556,34 +623,29 @@ export const VirtualMessageList = React.forwardRef<
           if (blocks[i].isLive) { liveIdx = i; break; }
         }
         if (liveIdx < 0) return false;
+        const el = scrollContainerRef.current;
         const items = virtualizer.getVirtualItems();
         if (items.length === 0) return false;
-        return liveIdx >= items[0].index && liveIdx <= items[items.length - 1].index;
+        const spans = spansOf(items);
+        const offset = el ? el.scrollTop : virtualizer.scrollOffset ?? 0;
+        const viewport = el ? el.clientHeight : 0;
+        const first = firstVisibleIndexAt(spans, offset);
+        const last = lastVisibleIndexAt(spans, offset, viewport);
+        if (first === null || last === null) return false;
+        return liveIdx >= first && liveIdx <= last;
       },
       scrollToBottom: () => {
         const count = virtualizer.options.count;
         if (count === 0) return false;
-        const el = virtualizer.scrollElement;
-        if (!el) return false;
-        // Mount the last item so the virtualizer starts measuring it.  The
-        // resulting DOM growth is *asynchronous*: scrollToIndex → browser
-        // scroll event → virtualizer re-evaluates visible items → React
-        // commit → ResizeObserver measures new items → measurementsCache +
-        // totalSize update → scrollHeight grows (repeat).  estimateSize
-        // lands short for never-measured blocks (assistant markdown / code
-        // underestimates by hundreds of px), so a single scrollToIndex leaves
-        // a long session above the real bottom.
-        virtualizer.scrollToIndex(count - 1, { align: "end" });
-        // Arm the bottom anchor and pin once now.  The anchor re-pins on
-        // every subsequent commit (see the useLayoutEffect above), riding the
-        // bottom as the async measurements land, then disarms itself.  This
-        // replaces the old fixed-frame rAF loop (2 stable frames / 30
-        // frames), which bailed BEFORE the measurements landed — so each
-        // click of the jump-to-bottom arrow only crept a little closer.
-        pinToBottomRef.current = true;
-        pinDeadlineRef.current = performance.now() + BOTTOM_PIN_MAX_MS;
-        lastPinTopRef.current = el.scrollHeight - el.clientHeight;
-        el.scrollTop = lastPinTopRef.current;
+        // Same precondition as scrollToBlockId: `scrollToEnd` is a silent
+        // no-op while no scroll element is attached, so reporting success
+        // there would tell the caller the viewport is positioned while it is
+        // still at initialOffset.
+        if (!virtualizer.scrollElement) return false;
+        // `scrollToEnd` mounts the tail items, measures them and keeps the
+        // offset pinned to the growth (end anchoring) — the convergence the
+        // deleted pin used to ride on every commit, without a second writer.
+        virtualizer.scrollToEnd({ behavior: "auto" });
         return true;
       },
       scrollToTop: () => {
@@ -600,7 +662,7 @@ export const VirtualMessageList = React.forwardRef<
         const clamped = Math.max(0, Math.min(index, count - 1));
         virtualizer.scrollToIndex(clamped, { align: "start" });
       },
-      scrollToBlockId: (blockId: string) => {
+      scrollToBlockId: (blockId: string, offsetWithinBlock = 0) => {
         const blocks = messageBlocksRef.current;
         const idx = blocks.findIndex((b) => b.blockId === blockId);
         if (idx < 0) return false;
@@ -613,6 +675,13 @@ export const VirtualMessageList = React.forwardRef<
         // exists to prevent.
         if (!virtualizer.scrollElement) return false;
         virtualizer.scrollToIndex(idx, { align: "start" });
+        // Re-add the reader's offset INSIDE the block (see getScrollAnchor).
+        // `scrollToOffset` keeps the virtualizer's own bookkeeping in step;
+        // writing `scrollTop` here would leave it stale.
+        const el = scrollContainerRef.current;
+        if (offsetWithinBlock > 0 && el) {
+          virtualizer.scrollToOffset(Math.max(0, el.scrollTop + offsetWithinBlock));
+        }
         return true;
       },
     }),
@@ -664,22 +733,6 @@ export const VirtualMessageList = React.forwardRef<
       {!loadError && !isLoadingSession && messages.length === 0 && (
         <EmptyState />
       )}
-
-      {/* TEMP-FLICKER-PROBE: remove with the flicker diagnosis. One line per
-          render: the window the virtualizer decided on, and the scroll box it
-          decided it from. A row's own mount/unmount log cannot tell "the
-          window moved over it" from "the blocks were rebuilt underneath it";
-          this line separates the two. */}
-      {(() => {
-        const el = scrollContainerRef.current;
-        const items = virtualizer.getVirtualItems();
-        const first = items.length > 0 ? items[0].index : -1;
-        const last = items.length > 0 ? items[items.length - 1].index : -1;
-        console.warn(
-          `[vml] render blocks=${messageBlocks.length} range=[${first}..${last}] total=${Math.round(virtualizer.getTotalSize())} top=${el ? Math.round(el.scrollTop) : -1} sh=${el ? el.scrollHeight : -1} ch=${el ? el.clientHeight : -1} pin=${pinToBottomRef.current}`,
-        );
-        return null;
-      })()}
 
       {/* Virtualized message list */}
       {messageBlocks.length > 0 && (
@@ -807,10 +860,17 @@ export const VirtualMessageList = React.forwardRef<
                   // is nobody's part — it describes what the turn produced, and
                   // it draws its own line of thumbnails instead of a bubble.
                   if (isDeliverablesRow(msg)) {
-                    // TEMP-FLICKER-PROBE: remove with the flicker diagnosis.
-                    console.warn(
-                      `[vml] deliv idx=${virtualRow.index} last=${messageBlocks.length - 1} key=${String(virtualRow.key)} start=${Math.round(virtualRow.start)}`,
-                    );
+                    // ADR-119: the banner is the turn's END-OF-TURN settlement,
+                    // not a live feed of the turn's writes. Mid-turn it would
+                    // list files the turn is still free to delete (the
+                    // survivorship sweep that removes them only runs when the
+                    // round closes), so it waits for idle. The active turn's
+                    // banner is always the last block — the derivation appends
+                    // it after the turn's last row — so this hides exactly the
+                    // in-progress one and never a finished turn's.
+                    if (sending && virtualRow.index === messageBlocks.length - 1) {
+                      return null;
+                    }
                     // ADR-126: Pending Jobs sits above Deliverables on the
                     // latest turn only (live background shells belong to the
                     // current session tip, not historical turns).

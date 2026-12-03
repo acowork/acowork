@@ -86,6 +86,39 @@ let probeAt = 0;
  * loops forever; an up-to-date offset has nothing to refresh. Either way: no
  * force. One implementation, so a fix here reaches every caller.
  */
+/** One pending "land on the end" retry per scroll element. A second clamped
+ *  request while one is in flight is the same request (the end), so it joins
+ *  the pending frame instead of queueing another — the retry can never loop. */
+const endRetries = new WeakMap<HTMLElement, { id: number; raf: boolean }>();
+
+/** Schedule (once) a write to the element's live end on the next frame. */
+function settleToEnd(element: HTMLElement, axis: "scrollLeft" | "scrollTop"): void {
+  if (endRetries.has(element)) return;
+  const run = () => {
+    endRetries.delete(element);
+    const max = axis === "scrollTop"
+      ? element.scrollHeight - element.clientHeight
+      : element.scrollWidth - element.clientWidth;
+    element[axis] = Math.max(0, max);
+  };
+  const raf = typeof requestAnimationFrame === "function";
+  const id = raf ? requestAnimationFrame(run) : Number(setTimeout(run, 0));
+  endRetries.set(element, { id, raf });
+}
+
+/** A write that the DOM can honour cancels any pending end-retry: the reader
+ *  may have scrolled away in that frame, and the retry must never yank them. */
+function cancelSettleToEnd(element: HTMLElement): void {
+  const pending = endRetries.get(element);
+  if (pending === undefined) return;
+  endRetries.delete(element);
+  if (pending.raf && typeof cancelAnimationFrame === "function") {
+    cancelAnimationFrame(pending.id);
+  } else {
+    clearTimeout(pending.id);
+  }
+}
+
 export function clampedScrollToFn<TScrollElement extends HTMLElement, TItemElement extends Element>(
   offset: number,
   options: { adjustments?: number; behavior?: ScrollBehavior },
@@ -103,6 +136,9 @@ export function clampedScrollToFn<TScrollElement extends HTMLElement, TItemEleme
   }
   const axis = instance.options.horizontal ? "scrollLeft" : "scrollTop";
   const current = element[axis] as number;
+  const maxOffset = instance.options.horizontal
+    ? element.scrollWidth - element.clientWidth
+    : element.scrollHeight - element.clientHeight;
   element[axis] = target;
   const canScroll = instance.options.horizontal
     ? element.scrollWidth > element.clientWidth
@@ -115,6 +151,26 @@ export function clampedScrollToFn<TScrollElement extends HTMLElement, TItemEleme
   ) {
     element[axis] = current + 1;
     element[axis] = target;
+  }
+  // A target PAST the end is not an error, it is a race the DOM loses: the
+  // question ("scroll to the bottom") is answered by a size the browser has
+  // not laid out yet, because the measurement that produced this target and
+  // the commit that applies it are the same commit. The write is clamped, and
+  // a clamped write fires no scroll event — so the virtualizer's own
+  // `scrollOffset` keeps the pre-growth value and its `scrollAdjustments`
+  // accumulator keeps the pre-growth deltas. The next adjustment is then
+  // computed from a stale base and lands a few pixels short of the new end:
+  // the transcript rests slightly above the bottom, and the correction that
+  // follows is the "moves down a few pixels, then up again" beat on every
+  // session restore.
+  //
+  // Landing on the end one frame later breaks that chain: the layout exists,
+  // the write is honoured, and the scroll event it fires resyncs the
+  // virtualizer (it snaps to its intended offset and resets the accumulator).
+  if (target > maxOffset) {
+    settleToEnd(element, axis);
+  } else {
+    cancelSettleToEnd(element);
   }
 }
 

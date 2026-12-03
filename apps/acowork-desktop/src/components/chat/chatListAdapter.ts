@@ -43,6 +43,7 @@ import {
   releaseAdapterSession,
 } from "./chatAdapterStore";
 import { foldMessages, type MessageBlock } from "./messageFolder";
+import { EMPTY_LEDGER, type TurnLedger } from "./turnLedger";
 import { DeliverablesMemo } from "../../lib/deriveDeliverables";
 import type { ChatMessage } from "../../lib/types";
 import { isAtTail } from "../../lib/paginationUtils";
@@ -78,6 +79,16 @@ export interface ChatListAdapterV2 {
   readonly messageOffset: number;
   readonly messageLimit: number;
   readonly messageTotal: number;
+  /**
+   * The turns this client knows about — the rail's only source of turn
+   * identity and count (`GET /turns`).
+   *
+   * Not derivable from `blocks`: that window is a slice of the history, so a
+   * turn the window boundary cuts through would be counted as a turn of its
+   * own and the total would follow the scroll position. Empty is a legitimate
+   * state (bound session, nothing probed yet).
+   */
+  readonly turnLedger: TurnLedger;
   /**
    * Monotonically increasing counter bumped whenever the cache is
    * REPLACED (jump operations: scrollToTop / scrollToBottom /
@@ -121,6 +132,26 @@ export interface ChatListAdapterV2 {
    * scrollToBottom if the block is not found.
    */
   loadPageForBlockId(blockId: string, hintMessageIndex: number): Promise<void>;
+  /**
+   * Learn the session's turn count (`GET /turns?limit=0`, no rows). Called once
+   * per session-open so the rail can draw an index of the whole session.
+   */
+  ensureTurnTotals(): Promise<void>;
+  /**
+   * Make the ledger know turns `[from, to]` — their spans AND their preview
+   * text — in one request for the contiguous part it is missing.
+   *
+   * The rail draws a window of marks and hovers any of them, so the window is
+   * exactly what has to be known. Idempotent and single-flight: a window that is
+   * already known costs no request, and two slides in a row share the one in
+   * flight rather than racing.
+   */
+  ensureTurnWindow(from: number, to: number): Promise<void>;
+  /**
+   * Reposition the transcript onto a turn and return its key (the block to
+   * scroll to), or `null` when there is nothing there.
+   */
+  loadTurnWindow(turnIndex: number): Promise<string | null>;
 
   // ── Scroll primitives ──
   scrollToTop(): Promise<void>;
@@ -150,6 +181,7 @@ interface AdapterStoreState {
 
 interface AdapterSnapshot {
   blocks: readonly MessageBlock[];
+  turnLedger: TurnLedger;
   messageOffset: number;
   messageLimit: number;
   messageTotal: number;
@@ -285,6 +317,34 @@ class AdapterStore {
     }
     // If still not found, leave the last loaded page.  The controller's
     // init-scroll will try scrollToBlockId and fall back to scrollToBottom.
+  };
+
+  ensureTurnTotals = async (): Promise<void> => {
+    const ss = useChatStore.getState();
+    await ss.probeTurnTotal(this.agentId, this.sessionId);
+  };
+
+  /**
+   * Spans + previews only: no rows arrive, so nothing in the rendered window
+   * changes and the controller's `cacheGeneration` must NOT move — this is a
+   * read-ahead for the rail, not a repositioning of the transcript.
+   */
+  ensureTurnWindow = async (from: number, to: number): Promise<void> => {
+    const ss = useChatStore.getState();
+    await ss.ensureTurnWindow(this.agentId, this.sessionId, from, to);
+  };
+
+  /**
+   * A turn jump REPLACES the window, so the controller must treat it like the
+   * other jump operations (`cacheGeneration`) and not like a prepend: there is
+   * no shared prefix to anchor against.
+   */
+  loadTurnWindow = async (turnIndex: number): Promise<string | null> => {
+    const ss = useChatStore.getState();
+    const key = await ss.loadTurnWindow(this.agentId, this.sessionId, turnIndex);
+    if (key === null) return null;
+    this.cacheGeneration++;
+    return key;
   };
 
   /**
@@ -447,6 +507,9 @@ class AdapterStore {
 
     return {
       blocks,
+      // Passed through by identity: `applyTurnsPage` returns the same object
+      // when a probe changes nothing, so an idle probe does not re-render.
+      turnLedger: cur?.turnLedger ?? EMPTY_LEDGER,
       messageOffset: offset,
       messageLimit: limit,
       messageTotal: total,
@@ -567,6 +630,7 @@ function getOrCreateStore(agentId: string, sessionId: string): AdapterStore {
 
 const NOOP_SNAPSHOT: AdapterSnapshot = Object.freeze({
   blocks: EMPTY_BLOCKS,
+  turnLedger: EMPTY_LEDGER,
   messageOffset: 0,
   messageLimit: 0,
   messageTotal: 0,
@@ -628,6 +692,7 @@ const NOOP_ADAPTER: ChatListAdapterV2 = {
   messageOffset: 0,
   messageLimit: 0,
   messageTotal: 0,
+  turnLedger: EMPTY_LEDGER,
   cacheGeneration: 0,
   isAtTail: () => false,
   hasPendingFlush: () => false,
@@ -639,6 +704,9 @@ const NOOP_ADAPTER: ChatListAdapterV2 = {
   loadInitialPage: async () => {},
   loadPageForMessage: async () => {},
   loadPageForBlockId: async () => {},
+  ensureTurnTotals: async () => {},
+  ensureTurnWindow: async () => {},
+  loadTurnWindow: async () => null,
   scrollToTop: async () => {},
   scrollToBottom: async () => {},
   scrollToPosition: async () => {},
@@ -684,6 +752,7 @@ function useAdapterFacade(
       messageOffset: snapshot.messageOffset,
       messageLimit: snapshot.messageLimit,
       messageTotal: snapshot.messageTotal,
+      turnLedger: snapshot.turnLedger,
       cacheGeneration: store.cacheGeneration,
       isAtTail: store.isAtTail,
       hasPendingFlush: store.hasPendingFlush,
@@ -695,6 +764,9 @@ function useAdapterFacade(
       loadInitialPage: store.loadInitialPage,
       loadPageForMessage: store.loadPageForMessage,
       loadPageForBlockId: store.loadPageForBlockId,
+      ensureTurnTotals: store.ensureTurnTotals,
+      ensureTurnWindow: store.ensureTurnWindow,
+      loadTurnWindow: store.loadTurnWindow,
       scrollToTop: store.scrollToTop,
       scrollToBottom: store.scrollToBottom,
       scrollToPosition: store.scrollToPosition,

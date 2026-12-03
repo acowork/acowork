@@ -67,6 +67,8 @@ describe("useScrollController: data-derived flags", () => {
         adapter,
         vmlRef: { current: null },
         sessionKey: "agent:sess",
+        isExecuting: true,
+
       }),
     );
     expect(result.current.showScrollToBottom).toBe(false);
@@ -81,6 +83,8 @@ describe("useScrollController: data-derived flags", () => {
         adapter,
         vmlRef: { current: null },
         sessionKey: "agent:sess",
+        isExecuting: true,
+
       }),
     );
     // jumpToTop exits follow mode (act() flushes the state update so
@@ -99,6 +103,8 @@ describe("useScrollController: data-derived flags", () => {
         adapter,
         vmlRef: { current: null },
         sessionKey: "agent:sess",
+        isExecuting: true,
+
       }),
     );
     expect(result.current.showScrollToBottom).toBe(false);
@@ -112,6 +118,8 @@ describe("useScrollController: data-derived flags", () => {
         adapter,
         vmlRef: { current: null },
         sessionKey: "agent:sess",
+        isExecuting: true,
+
       }),
     );
     expect(result.current.showScrollToBottom).toBe(false);
@@ -125,6 +133,8 @@ describe("useScrollController: data-derived flags", () => {
         adapter,
         vmlRef: { current: null },
         sessionKey: "agent:sess",
+        isExecuting: true,
+
       }),
     );
     expect(result.current.showScrollToBottom).toBe(false);
@@ -140,6 +150,8 @@ describe("useScrollController: data-derived flags", () => {
         adapter: adapter1,
         vmlRef: { current: null },
         sessionKey: "agent:sess",
+        isExecuting: true,
+
       }),
     );
     expect(r1.current.showScrollToTop).toBe(true);
@@ -153,6 +165,8 @@ describe("useScrollController: data-derived flags", () => {
         adapter: adapter2,
         vmlRef: { current: null },
         sessionKey: "agent:sess",
+        isExecuting: true,
+
       }),
     );
     // isNearTop defaults to false → !isNearTop=true → showScrollToTop=true
@@ -167,6 +181,8 @@ describe("useScrollController: data-derived flags", () => {
         adapter,
         vmlRef: { current: null },
         sessionKey: "agent:sess",
+        isExecuting: true,
+
       }),
     );
     expect(result.current.isAtLatest()).toBe(true);
@@ -180,6 +196,8 @@ describe("useScrollController: data-derived flags", () => {
         adapter,
         vmlRef: { current: null },
         sessionKey: "agent:sess",
+        isExecuting: true,
+
       }),
     );
     expect(result.current.isAtLatest()).toBe(false);
@@ -193,6 +211,8 @@ describe("useScrollController: data-derived flags", () => {
         adapter,
         vmlRef: { current: null },
         sessionKey: "agent:sess",
+        isExecuting: true,
+
       }),
     );
     expect(result.current.isAtLatest()).toBe(false);
@@ -209,6 +229,8 @@ describe("useScrollController: jump primitives delegate to adapter", () => {
         adapter,
         vmlRef: { current: null },
         sessionKey: "agent:sess",
+        isExecuting: true,
+
       }),
     );
     act(() => {
@@ -226,6 +248,8 @@ describe("useScrollController: jump primitives delegate to adapter", () => {
         adapter,
         vmlRef: { current: null },
         sessionKey: "agent:sess",
+        isExecuting: true,
+
       }),
     );
     act(() => {
@@ -246,6 +270,8 @@ describe("useScrollController: subscription", () => {
         adapter,
         vmlRef: { current: null },
         sessionKey: "agent:sess",
+        isExecuting: true,
+
       }),
     );
     expect(subscribe).toHaveBeenCalledTimes(1);
@@ -264,6 +290,8 @@ describe("useScrollController: subscription", () => {
           adapter,
           vmlRef: { current: null },
           sessionKey,
+          isExecuting: true,
+
         }),
       { initialProps: { sessionKey: "agent:sess1" } },
     );
@@ -305,6 +333,8 @@ describe("useScrollController: data-driven init scroll", () => {
         adapter,
         vmlRef: vml,
         sessionKey: "agent:sess",
+        isExecuting: true,
+
         initialAtBottom: true,
         initialFirstVisibleBlockId: "block-msg-99",
       }),
@@ -322,12 +352,34 @@ describe("useScrollController: data-driven init scroll", () => {
         adapter,
         vmlRef: vml,
         sessionKey: "agent:sess",
+        isExecuting: true,
+
         initialAtBottom: false,
         initialFirstVisibleBlockId: "block-msg-30",
       }),
     );
-    expect(vml.current.scrollToBlockId).toHaveBeenCalledWith("block-msg-30");
+    expect(vml.current.scrollToBlockId).toHaveBeenCalledWith("block-msg-30", 0);
     expect(vml.current.scrollToBottom).not.toHaveBeenCalled();
+  });
+
+  it("forwards the reader's offset INSIDE the block, not just the block id", () => {
+    // A block can be an entire explore run; aligning its top is how a restore
+    // jumps to the head of the run instead of back to the reader's line.
+    const vml = makeMockVml();
+    renderHook(() =>
+      useScrollController({
+        containerRef: { current: null },
+        adapter: makeMockAdapter(),
+        vmlRef: vml,
+        sessionKey: "agent:sess",
+        isExecuting: true,
+
+        initialAtBottom: false,
+        initialFirstVisibleBlockId: "block-run-of-90",
+        initialBlockOffset: 1240,
+      }),
+    );
+    expect(vml.current.scrollToBlockId).toHaveBeenCalledWith("block-run-of-90", 1240);
   });
 
   it("falls back to scrollToBottom when atBottom=false and no blockId", () => {
@@ -339,6 +391,8 @@ describe("useScrollController: data-driven init scroll", () => {
         adapter,
         vmlRef: vml,
         sessionKey: "agent:sess",
+        isExecuting: true,
+
         initialAtBottom: false,
         initialFirstVisibleBlockId: null,
       }),
@@ -356,6 +410,8 @@ describe("useScrollController: data-driven init scroll", () => {
         adapter,
         vmlRef: vml,
         sessionKey: "agent:sess",
+        isExecuting: true,
+
       }),
     );
     expect(vml.current.scrollToBottom).toHaveBeenCalledTimes(1);
@@ -375,6 +431,8 @@ describe("useScrollController: data-driven init scroll", () => {
           adapter,
           vmlRef: vml,
           sessionKey,
+          isExecuting: true,
+
           initialAtBottom: false,
           initialFirstVisibleBlockId: "block-msg-30",
         }),
@@ -396,11 +454,61 @@ describe("useScrollController: data-driven init scroll", () => {
         adapter,
         vmlRef: vml,
         sessionKey: "agent:sess",
+        isExecuting: true,
+
         initialAtBottom: false,
         initialFirstVisibleBlockId: "block-msg-999",
       }),
     );
-    expect(vml.current.scrollToBlockId).toHaveBeenCalledWith("block-msg-999");
+    expect(vml.current.scrollToBlockId).toHaveBeenCalledWith("block-msg-999", 0);
+    expect(vml.current.scrollToBottom).toHaveBeenCalledTimes(1);
+  });
+
+  it("lands on the fallback block (the turn head) before the tail", () => {
+    // A restore loads the saved turn's window, and the fold may name blocks
+    // differently there. Falling straight to the tail put the reader at the end
+    // of the conversation; the turn head is the honest intermediate target.
+    const vml = makeMockVml();
+    (vml.current.scrollToBlockId as ReturnType<typeof vi.fn>).mockImplementation(
+      (id: string) => id === "block-turn-head",
+    );
+    const adapter = makeMockAdapter();
+    renderHook(() =>
+      useScrollController({
+        containerRef: { current: null },
+        adapter,
+        vmlRef: vml,
+        sessionKey: "agent:sess",
+        isExecuting: false,
+
+        initialAtBottom: false,
+        initialFirstVisibleBlockId: "block-msg-999",
+        resolveFallbackBlockId: () => "block-turn-head",
+      }),
+    );
+    expect(vml.current.scrollToBlockId).toHaveBeenNthCalledWith(1, "block-msg-999", 0);
+    expect(vml.current.scrollToBlockId).toHaveBeenNthCalledWith(2, "block-turn-head", 0);
+    expect(vml.current.scrollToBottom).not.toHaveBeenCalled();
+  });
+
+  it("still reaches the tail when the fallback resolves to nothing", () => {
+    const vml = makeMockVml();
+    (vml.current.scrollToBlockId as ReturnType<typeof vi.fn>).mockReturnValue(false);
+    const adapter = makeMockAdapter();
+    renderHook(() =>
+      useScrollController({
+        containerRef: { current: null },
+        adapter,
+        vmlRef: vml,
+        sessionKey: "agent:sess",
+        isExecuting: false,
+
+        initialAtBottom: false,
+        initialFirstVisibleBlockId: "block-msg-999",
+        resolveFallbackBlockId: () => null,
+      }),
+    );
+    expect(vml.current.scrollToBlockId).toHaveBeenCalledTimes(1);
     expect(vml.current.scrollToBottom).toHaveBeenCalledTimes(1);
   });
 });
@@ -460,6 +568,8 @@ describe("useScrollController: followMode auto-follow", () => {
         adapter,
         vmlRef: { current: null },
         sessionKey: "agent:sess",
+        isExecuting: true,
+
       }),
     );
     expect(result.current.showScrollToBottom).toBe(false);
@@ -474,6 +584,8 @@ describe("useScrollController: followMode auto-follow", () => {
         adapter,
         vmlRef: { current: null },
         sessionKey: "agent:sess",
+        isExecuting: true,
+
       }),
     );
     // Mount effect (contradiction resolver: isAtTail=false + followMode=true)
@@ -505,6 +617,8 @@ describe("useScrollController: followMode auto-follow", () => {
         adapter,
         vmlRef: { current: null },
         sessionKey: "agent:sess",
+        isExecuting: true,
+
       }),
     );
     // Default: button hidden (followMode=true, near bottom)
@@ -525,6 +639,8 @@ describe("useScrollController: followMode auto-follow", () => {
           adapter,
           vmlRef: { current: null },
           sessionKey,
+          isExecuting: true,
+
         }),
       { initialProps: { sessionKey: "agent:sess1" } },
     );
@@ -553,6 +669,8 @@ describe("useScrollController: followMode auto-follow", () => {
         adapter,
         vmlRef: vml,
         sessionKey: "agent:sess",
+        isExecuting: true,
+
       }),
     );
 
@@ -577,6 +695,8 @@ describe("useScrollController: followMode auto-follow", () => {
         adapter,
         vmlRef: vml,
         sessionKey: "agent:sess",
+        isExecuting: true,
+
       }),
     );
 
@@ -610,6 +730,8 @@ describe("useScrollController: followMode auto-follow", () => {
         adapter,
         vmlRef: vml,
         sessionKey: "agent:sess",
+        isExecuting: true,
+
       }),
     );
 
@@ -647,6 +769,8 @@ describe("useScrollController: followMode auto-follow", () => {
         adapter,
         vmlRef: { current: null },
         sessionKey: "agent:sess",
+        isExecuting: true,
+
       }),
     );
 
@@ -670,6 +794,8 @@ describe("useScrollController: followMode auto-follow", () => {
         adapter,
         vmlRef: { current: null },
         sessionKey: "agent:sess",
+        isExecuting: true,
+
       }),
     );
 
@@ -710,6 +836,8 @@ describe("useScrollController: followMode auto-follow", () => {
           adapter,
           vmlRef: vml,
           sessionKey,
+          isExecuting: true,
+
         }),
       { initialProps: { sessionKey: "agent:sess1" } },
     );
@@ -755,6 +883,8 @@ describe("useScrollController: followMode auto-follow", () => {
         adapter,
         vmlRef: vml,
         sessionKey: "agent:sess",
+        isExecuting: true,
+
       }),
     );
 
@@ -805,6 +935,8 @@ describe("useScrollController: followMode auto-follow", () => {
         adapter,
         vmlRef: vml,
         sessionKey: "agent:sess",
+        isExecuting: true,
+
       }),
     );
     await act(async () => {});
@@ -839,6 +971,8 @@ describe("useScrollController: followMode auto-follow", () => {
         adapter,
         vmlRef: { current: null },
         sessionKey: "agent:sess",
+        isExecuting: true,
+
       }),
     );
     // Mount: container.scrollTop=1600, followMode=true.
@@ -856,12 +990,80 @@ describe("useScrollController: followMode auto-follow", () => {
     expect(result.current.showScrollToBottom).toBe(true);
 
     // User scrolls back down into the bottom zone (1590 ≤ 50 from
-    // bottom): followMode re-arms automatically.
+    // bottom): followMode re-arms — because this is INPUT, which is what the
+    // scroll handler requires of a re-arm (a programmatic reposition must not
+    // re-arm it; see the case below).
+    act(() => {
+      result.current.noteViewportInteraction();
+    });
     container.scrollTop = 1590;
     act(() => {
       result.current.handleScroll();
     });
     expect(result.current.showScrollToBottom).toBe(false);
+  });
+
+  it("a PROGRAMMATIC landing near the bottom does not re-arm followMode", () => {
+    // The reported bug: clicking up the rail a few times suddenly scrolled the
+    // transcript to the bottom. A rail click repositions the viewport without the
+    // reader scrolling — the window swap can leave the offset inside the bottom
+    // zone — and re-arming auto-follow there makes the next content event yank
+    // them to the tail of a conversation they were walking back through.
+    const adapter = makeMockAdapter({ isAtTail: () => false });
+    const container = makeScrolledContainer(1600);
+    const { result } = renderHook(() =>
+      useScrollController({
+        containerRef: { current: container },
+        adapter,
+        vmlRef: { current: null },
+        sessionKey: "agent:sess",
+        isExecuting: true,
+      }),
+    );
+    act(() => {
+      result.current.handleScroll();
+    });
+    // The reader leaves the tail.
+    container.scrollTop = 60;
+    act(() => {
+      result.current.handleScroll();
+    });
+    expect(result.current.showScrollToBottom).toBe(true);
+    // … and then a position is chosen for them (no input event).
+    container.scrollTop = 1590;
+    act(() => {
+      result.current.handleScroll();
+    });
+    // Still not following: the arrow stays, and the reader stays put.
+    expect(result.current.showScrollToBottom).toBe(true);
+  });
+
+  it("leaveFollowMode stops following even with the viewport at the bottom", () => {
+    const adapter = makeMockAdapter({ isAtTail: () => false });
+    const container = makeScrolledContainer(1600);
+    const { result } = renderHook(() =>
+      useScrollController({
+        containerRef: { current: container },
+        adapter,
+        vmlRef: { current: null },
+        sessionKey: "agent:sess",
+        isExecuting: true,
+      }),
+    );
+    act(() => {
+      result.current.handleScroll();
+    });
+    expect(result.current.showScrollToBottom).toBe(false);
+    // A rail click: the reader chose a place in the history.
+    act(() => {
+      result.current.leaveFollowMode();
+    });
+    // The click's own scroll events land near the bottom; they must not re-arm.
+    container.scrollTop = 1590;
+    act(() => {
+      result.current.handleScroll();
+    });
+    expect(result.current.showScrollToBottom).toBe(true);
   });
 
   it("scroll-up exactly at threshold (50px) does NOT cancel followMode", () => {
@@ -875,6 +1077,8 @@ describe("useScrollController: followMode auto-follow", () => {
         adapter,
         vmlRef: { current: null },
         sessionKey: "agent:sess",
+        isExecuting: true,
+
       }),
     );
     act(() => {
@@ -904,6 +1108,8 @@ describe("useScrollController: followMode auto-follow", () => {
         adapter,
         vmlRef: { current: null },
         sessionKey: "agent:sess",
+        isExecuting: true,
+
       }),
     );
     // Baseline establishes the prevScrollTopRef.
@@ -941,6 +1147,8 @@ describe("useScrollController: followMode auto-follow", () => {
         adapter,
         vmlRef: vml,
         sessionKey: "agent:sess",
+        isExecuting: true,
+
       }),
     );
 
@@ -957,6 +1165,9 @@ describe("useScrollController: followMode auto-follow", () => {
     vml.current.scrollToBottom.mockClear();
 
     // Scroll back down into bottom zone → arrow hides, followMode on.
+    act(() => {
+      result.current.noteViewportInteraction();
+    });
     container.scrollTop = 1590;
     act(() => {
       result.current.handleScroll();
@@ -967,6 +1178,66 @@ describe("useScrollController: followMode auto-follow", () => {
     fire({ type: "liveUpdate" });
     expect(vml.current.scrollToBottom).toHaveBeenCalledTimes(1);
   });
+
+  describe("useScrollController: following is EXECUTING-only", () => {
+    // The reported bug this gate exists for: an idle session, left scrolled a
+    // few lines up, is re-opened.  The adapter grows the transcript while it
+    // restores (page loads, fold rebuilds, late measurements) and every growth
+    // fired `liveUpdate` -> `scrollToBottom()`, so the reader ended up pinned
+    // to the tail instead of where they left off.  Only an executing session
+    // has output to follow.
+    it("does not follow content growth in an idle session", async () => {
+      const vml = makeAutoFollowVml();
+      const { subscribe, fire } = makeDeferredSubscribe();
+      const adapter = makeMockAdapter({ subscribe });
+      renderHook(() =>
+        useScrollController({
+          containerRef: { current: null },
+          adapter,
+          vmlRef: vml,
+          sessionKey: "agent:sess",
+          isExecuting: false,
+        }),
+      );
+      vml.current.scrollToBottom.mockClear();
+      await Promise.resolve();
+
+      // Three restoration batches, as an idle restore produces.
+      fire({ type: "liveUpdate" });
+      fire({ type: "liveUpdate" });
+      fire({ type: "liveUpdate" });
+
+      expect(vml.current.scrollToBottom).not.toHaveBeenCalled();
+    });
+
+    it("follows again the moment the session starts executing", async () => {
+      const vml = makeAutoFollowVml();
+      const { subscribe, fire } = makeDeferredSubscribe();
+      const adapter = makeMockAdapter({ subscribe });
+      const { rerender } = renderHook(
+        ({ isExecuting }) =>
+          useScrollController({
+            containerRef: { current: null },
+            adapter,
+            vmlRef: vml,
+            sessionKey: "agent:sess",
+            isExecuting,
+          }),
+        { initialProps: { isExecuting: false } },
+      );
+      await Promise.resolve();
+      vml.current.scrollToBottom.mockClear();
+
+      fire({ type: "liveUpdate" });
+      expect(vml.current.scrollToBottom).not.toHaveBeenCalled();
+
+      // The reader sends a message: same session key, now executing.
+      rerender({ isExecuting: true });
+      fire({ type: "liveUpdate" });
+      expect(vml.current.scrollToBottom).toHaveBeenCalledTimes(1);
+    });
+  });
+
 });
 
 describe("useScrollController: viewport fill", () => {
@@ -996,6 +1267,8 @@ describe("useScrollController: viewport fill", () => {
         adapter,
         vmlRef: { current: null },
         sessionKey: "agent:sess",
+        isExecuting: true,
+
       }),
     );
 
@@ -1024,6 +1297,8 @@ describe("useScrollController: viewport fill", () => {
         adapter,
         vmlRef: { current: null },
         sessionKey: "agent:sess",
+        isExecuting: true,
+
       }),
     );
 
@@ -1052,6 +1327,8 @@ describe("useScrollController: viewport fill", () => {
         adapter,
         vmlRef: { current: null },
         sessionKey: "agent:sess",
+        isExecuting: true,
+
       }),
     );
 
@@ -1079,6 +1356,8 @@ describe("useScrollController: viewport fill", () => {
         adapter,
         vmlRef: { current: null },
         sessionKey: "agent:sess",
+        isExecuting: true,
+
       }),
     );
     // Leave follow mode so the fill branch (not follow) is what runs.
@@ -1132,6 +1411,8 @@ describe("useScrollController: viewport fill", () => {
         adapter,
         vmlRef: { current: null },
         sessionKey: "agent:sess",
+        isExecuting: true,
+
       }),
     );
 
@@ -1165,6 +1446,8 @@ describe("useScrollController: viewport fill", () => {
         adapter,
         vmlRef: { current: null },
         sessionKey: "agent:sess",
+        isExecuting: true,
+
       }),
     );
 
@@ -1214,6 +1497,8 @@ describe("useScrollController: isPositioned() reflects real positioning", () => 
         adapter: makeMockAdapter(),
         vmlRef: vml,
         sessionKey: "agent:sess",
+        isExecuting: true,
+
         initialAtBottom: true,
       }),
     );
@@ -1229,6 +1514,8 @@ describe("useScrollController: isPositioned() reflects real positioning", () => 
         adapter: makeMockAdapter(),
         vmlRef: vml,
         sessionKey: "agent:sess",
+        isExecuting: true,
+
         initialAtBottom: true,
       }),
     );
@@ -1246,6 +1533,8 @@ describe("useScrollController: isPositioned() reflects real positioning", () => 
         adapter: makeMockAdapter(),
         vmlRef: vml,
         sessionKey: "agent:sess",
+        isExecuting: true,
+
         initialAtBottom: true,
       }),
     );
@@ -1267,11 +1556,13 @@ describe("useScrollController: isPositioned() reflects real positioning", () => 
         adapter: makeMockAdapter(),
         vmlRef: vml,
         sessionKey: "agent:sess",
+        isExecuting: true,
+
         initialAtBottom: false,
         initialFirstVisibleBlockId: "block-removed",
       }),
     );
-    expect(vml.current.scrollToBlockId).toHaveBeenCalledWith("block-removed");
+    expect(vml.current.scrollToBlockId).toHaveBeenCalledWith("block-removed", 0);
     expect(vml.current.scrollToBottom).toHaveBeenCalledTimes(1);
     expect(result.current.isPositioned()).toBe(true);
   });
@@ -1294,6 +1585,8 @@ describe("useScrollController: isPositioned() reflects real positioning", () => 
         adapter,
         vmlRef: makeVmlReturning(false),
         sessionKey: "agent:sess",
+        isExecuting: true,
+
         initialAtBottom: true,
       }),
     );
@@ -1320,6 +1613,8 @@ describe("useScrollController: isPositioned() reflects real positioning", () => 
         adapter: makeMockAdapter(),
         vmlRef,
         sessionKey: "agent:sess",
+        isExecuting: true,
+
         initialAtBottom: true,
       }),
     );
@@ -1353,6 +1648,8 @@ describe("useScrollController: isPositioned() reflects real positioning", () => 
           }),
           vmlRef: vml,
           sessionKey: "agent:sess",
+          isExecuting: true,
+
           initialAtBottom: true,
         }),
       { initialProps: { count: 1 } },
@@ -1380,6 +1677,8 @@ describe("useScrollController: isPositioned() reflects real positioning", () => 
           adapter: makeMockAdapter(),
           vmlRef: vml,
           sessionKey: "agent:sess",
+          isExecuting: true,
+
           initialAtBottom: true,
         }),
       );
@@ -1414,6 +1713,8 @@ describe("useScrollController: isPositioned() reflects real positioning", () => 
         adapter: makeMockAdapter(),
         vmlRef: vml,
         sessionKey: "agent:sess",
+        isExecuting: true,
+
         initialAtBottom: true,
       }),
     );
@@ -1443,6 +1744,8 @@ describe("useScrollController: isPositioned() reflects real positioning", () => 
         adapter: makeMockAdapter(),
         vmlRef: vml,
         sessionKey: "agent:sess",
+        isExecuting: true,
+
         initialAtBottom: true,
       }),
     );
@@ -1482,6 +1785,8 @@ describe("useScrollController: isPositioned() reflects real positioning", () => 
           }),
           vmlRef: vml,
           sessionKey: "agent:sess",
+          isExecuting: true,
+
           initialAtBottom: true,
         }),
       { initialProps: { count: 0 } },
@@ -1508,6 +1813,8 @@ describe("useScrollController: isPositioned() reflects real positioning", () => 
           adapter: makeMockAdapter(),
           vmlRef: vml,
           sessionKey,
+          isExecuting: true,
+
           initialAtBottom: true,
         }),
       { initialProps: { sessionKey: "agent:sess" } },

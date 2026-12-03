@@ -24,6 +24,50 @@ import { showToast } from "../components/common/ToastProvider";
 import { log } from "../lib/logger";
 import { blockRefOf } from "../lib/chatBlocks";
 import { isExploreRunRow, isTurnPartMeta } from "../components/chat/messageParts";
+import { EMPTY_LEDGER, applyTurnsPage, pageTurnCount, unknownWindows, type TurnLedger } from "../components/chat/turnLedger";
+import { PAGE_TARGET_ROWS, TURN_PROBE_TAIL_TURNS } from "../components/chat/turnLedger";
+
+/**
+ * One `/turns` request may span at most this many turns (`TURNS_PAGE_MAX` on the
+ * runtime). Restated here as the wire ceiling the client must respect: the
+ * server clamps, and a clamped answer would silently leave the tail of a wide
+ * range unknown, so the client splits instead of relying on the clamp.
+ */
+const TURNS_PAGE_MAX_WIRE = 50;
+
+/**
+ * Ranges currently being read, per session (`agent/session` → `"from-to"`).
+ *
+ * `ensureTurnWindow` is driven by scroll events, which run dozens of times a
+ * second, and the ledger only learns a turn when its response LANDS — so every
+ * one of those calls still sees the same gap. Without this set the same read is
+ * issued once per wheel tick; the symptom is a Gateway log flooding with proxy
+ * lines for one session. Entries are removed as each request settles, so the map
+ * is bounded by the requests actually in flight.
+ */
+const turnWindowInFlight = new Map<string, Set<string>>();
+
+/**
+ * Sessions whose full turn index is being read right now (`agent/session`).
+ *
+ * `syncTurnIndex` is fired from more than one place (session open, a new
+ * exchange, a switch back) and each pass issues several requests, so a second
+ * pass running beside the first would duplicate them. One flag per session,
+ * released when the pass ends.
+ */
+const turnIndexSyncInFlight = new Set<string>();
+
+/**
+ * Upper bound on the requests ONE `syncTurnIndex` pass may issue.
+ *
+ * The pass is a background read, not a page load: a session with thousands of
+ * turns must not turn opening it into hundreds of queued requests. Whatever is
+ * left over stays unknown, and the rail's hover/click fallbacks still work on
+ * it — the next pass (new exchange, switch back) continues from there.
+ */
+const TURN_INDEX_SYNC_MAX_REQUESTS = 60;
+import { fetchTurns, type TurnsWireResponse } from "../lib/turns-api";
+import { turnsPageOf } from "../components/chat/turnLedger";
 import { deliverablesFromRow } from "../lib/deliverableFiles";
 import { noteRoundState } from "./chatBlockStore";
 import type { LlmAvailability } from "../lib/llmAvailability";
@@ -612,6 +656,39 @@ interface SessionChatState {
    *  invalidated (the stub rows the keys address are gone with it). */
   exploreDetails: Record<string, ExploreDetailState>;
   pendingQuestions: AskQuestionEvent[];
+  /**
+   * The turns this client knows about (`GET /turns`), for the turn rail.
+   *
+   * Deliberately NOT derived from `messages`: the loaded window is a slice, and
+   * folding turns out of a slice truncates the turn the window boundary cuts
+   * through — which is why a fresh session used to draw only a few marks and
+   * "grow" them as the reader scrolled. The session's turn sequence is the
+   * server's fact (`turn_total` + per-turn spans), so the store keeps the
+   * server's answer and nothing else. `null`-safe default: an empty ledger means
+   * "not probed yet", which the rail renders as no marks at all.
+   */
+  turnLedger: TurnLedger;
+  /**
+   * Whether this Runtime projects turn previews (`/turns?previews=true`).
+   *
+   * A version-skew accommodation, and the thing that keeps the rail from looping:
+   * a Runtime that predates the flag answers `200` with no `preview` fields, so a
+   * client that treats "no preview" as "not fetched yet" re-issues the same
+   * request for as long as the window is open — the observed Gateway log flood of
+   * identical `/turns?offset=76&limit=30` lines. Learned once per session from the
+   * first answer that carries rows but no previews.
+   */
+  turnPreviewsSupported: boolean;
+  /**
+   * Rendered rows per raw row, measured on the last turn window this client
+   * loaded (`rows.length / (end - start)`).
+   *
+   * A display measurement, not a server fact: explore collapse (t-01412679) is
+   * why it drops below 1, and `pageTurnCount` uses it so a turn of 400 tool rows
+   * is not counted as 400 screen rows. Kept next to the ledger because it is
+   * only ever consumed by turn paging.
+   */
+  turnRenderedRatio: number;
   isLoadingSession: boolean;
   /** Owner load-sequence of `isLoadingSession` (0 = no owner). Set when
    *  a load flips `isLoadingSession: true`; every settle point of
@@ -736,6 +813,9 @@ const DEFAULT_SESSION_STATE: SessionChatState = {
   windowAuthoritative: false,
   pendingApproval: {},
   exploreDetails: {},
+  turnLedger: EMPTY_LEDGER,
+  turnPreviewsSupported: true,
+  turnRenderedRatio: 1,
   pendingQuestions: [],
   isLoadingSession: false,
   loadOwnerSeq: 0,
@@ -1435,6 +1515,64 @@ interface ChatStore {
     /** When true, REPLACE the cached window with the fetched page instead of merging. */
     replaceCache?: boolean,
   ) => Promise<{ offset: number; limit: number; total: number } | undefined>;
+  /**
+   * Read the session's turn count without downloading a row
+   * (`GET /turns?limit=0`). Called once when a session opens: it is what the
+   * rail needs to draw an index of the WHOLE session before the reader has
+   * scrolled it. Idempotent and cheap — the server answers from its log index.
+   * Failures are swallowed (logged): no marks is a better outcome than an error
+   * for a navigation affordance.
+   */
+  probeTurnTotal: (agentId: string, sessionId: string) => Promise<void>;
+  /**
+   * Reposition the message window onto a TURN (`GET /turns?offset&limit`).
+   *
+   * This is the only way a rail click loads content, and it is a
+   * *replacement*, not an append: the fetched turns become the window
+   * (`messages` + `messageOffset` / `messageLimit`), because a jump that merged
+   * would leave a hole and every offset in the cache would stop describing the
+   * array. `turns` defaults to the client's own page sizing (`pageTurnCount`),
+   * which is the display policy the server deliberately does not own.
+   *
+   * Resolves to the first turn's key when the window landed (the caller scrolls
+   * to it), or `null` when there was nothing there (past the end) or the
+   * response was discarded as stale.
+   */
+  loadTurnWindow: (
+    agentId: string,
+    sessionId: string,
+    turnIndex: number,
+    turns?: number,
+  ) => Promise<string | null>;
+  /**
+   * Read the SPANS and PREVIEWS of turns `[from, to]` — no rows.
+   *
+   * The rail is an index of the whole session, so it must be able to hover and
+   * navigate turns whose rows this client never loaded. Reading their rows to
+   * find that out would be the transcript; `rows=false&previews=true` is the
+   * projection that answers "where does this turn start and what was said in
+   * it" in one request for the whole window.
+   *
+   * Idempotent + single-flight: only the missing part of the range is asked for
+   * (contiguous runs, see `unknownWindows`), and a request in flight absorbs a
+   * second caller with the same window instead of racing it.
+   */
+  ensureTurnWindow: (agentId: string, sessionId: string, from: number, to: number) => Promise<void>;
+  /**
+   * Read the spans + previews of the WHOLE session's turn sequence.
+   *
+   * The rail is an index of the session, so "which turn does this row belong to"
+   * and "what does this mark say" must be answerable for EVERY turn — not only
+   * for the ones a window happened to cover. A partial index is exactly what
+   * made an early mark hover to nothing and made the marker jump several marks
+   * the moment a backfill landed: the answer changed from "unknown" to a turn far
+   * away instead of from one turn to the next.
+   *
+   * Idempotent (a fully known sequence costs no request) and single-flight per
+   * session, so the several places that need it (session open, a new exchange, a
+   * switch back) cannot stack duplicate reads.
+   */
+  syncTurnIndex: (agentId: string, sessionId: string) => Promise<void>;
   /**
    * Lazy detail read for one explore stub (t-01412679). Fetches the run's raw
    * rows from `GET .../messages/detail?start&end` the FIRST time the block is
@@ -2575,6 +2713,11 @@ export const useChatStore = create<ChatStore>((set, get) => ({
         pendingApproval: {},
         // Stub ids die with the window that addressed them (t-01412679).
         exploreDetails: {},
+        // The ledger is an index OF the loaded window: once the rows are gone,
+        // a mark it calls "loaded" would scroll to a turn this client no longer
+        // holds. Turn indices also belong to one log, so they restart with it.
+        turnLedger: EMPTY_LEDGER,
+        turnPreviewsSupported: true,
         loadError: null,
         hasMoreIncremental: false,
         abortController: null,
@@ -2610,6 +2753,10 @@ export const useChatStore = create<ChatStore>((set, get) => ({
         // Detail caches reset with everything else — half-cleaned fields
         // would keep the stub runs' full text alive after the session is gone.
         exploreDetails: {},
+        // Turn knowledge is per-log: a new session's turn 3 is not this one's.
+        turnLedger: EMPTY_LEDGER,
+        turnPreviewsSupported: true,
+        turnRenderedRatio: 1,
         pendingQuestions: [],
         loadError: null,
         sessionStatus: null,
@@ -3513,6 +3660,12 @@ export const useChatStore = create<ChatStore>((set, get) => ({
           messageOffset: finalOffset,
           messageLimit: finalLimit,
           messageTotal: returnedTotal,
+          // Same measurement `loadTurnWindow` takes: rendered rows per raw row.
+          // Taken here too so the FIRST rail click already sizes its page from
+          // observed data instead of assuming no collapse.
+          ...(returnedLimit > 0
+            ? { turnRenderedRatio: Math.min(1, converted.length / returnedLimit) }
+            : {}),
           // A real HTTP window landed — the cache is authoritative for the
           // fetched window again (see the messagesStale doc).  hasOlder /
           // hasNewer drive any further pagination.
@@ -3666,6 +3819,276 @@ export const useChatStore = create<ChatStore>((set, get) => ({
     return promise;
   },
 
+  /**
+   * Learn the session's turn count and where its newest turns sit, without
+   * downloading any rows: `GET /turns?tail=true&limit=N&rows=false`.
+   *
+   * One request answers both questions, and both are needed:
+   *
+   *   - `turn_total` is how many marks a rail draws — a client must never count
+   *     the turns it happens to have loaded, because that number follows the
+   *     scroll position;
+   *   - the newest turns' SPANS (start/end/key) are what makes the turn the
+   *     reader is currently looking at a first-class mark. Without them the live
+   *     tail turn is unknown, so the rail could not highlight it and a click on
+   *     it would re-fetch rows the client already holds.
+   *
+   * `rows=false` is what makes this cheap: the caller is displaying that window
+   * already, and needs coordinates rather than a second copy of the content.
+   */
+  probeTurnTotal: async (agentId: string, sessionId: string) => {
+    try {
+      const page = await fetchTurns(agentId, sessionId, {
+        tail: true,
+        limit: TURN_PROBE_TAIL_TURNS,
+        rows: false,
+        // Spans for the active-turn resolution AND the text for every mark in
+        // the same window: one request answers both, and the rail then needs no
+        // follow-up before its first hover.
+        previews: true,
+      });
+      set((state) => {
+        const ss = getSessionState(state, agentId, sessionId);
+        const next = applyTurnsPage(ss.turnLedger, turnsPageOf(page));
+        // Same version-skew lesson as `ensureTurnWindow`: this probe asks for
+        // previews too, so an answer without them means the Runtime predates the
+        // flag — recorded here, the FIRST request of a session, so the rail never
+        // asks for something that cannot arrive.
+        const answeredWithoutPreviews =
+          ss.turnPreviewsSupported &&
+          page.turns.length > 0 &&
+          page.turns.every((turn) => turn.preview === undefined);
+        // Identity-preserving: an unchanged probe must not re-render the rail.
+        if (next === ss.turnLedger && !answeredWithoutPreviews) return state;
+        return updateSessionState(state, agentId, sessionId, {
+          turnLedger: next,
+          ...(answeredWithoutPreviews ? { turnPreviewsSupported: false } : {}),
+        });
+      });
+      // The probe knows the END of the sequence; the index of the whole session
+      // is what the rail needs to answer "which turn is this row in" everywhere.
+      // Same event, one cheap read behind it, never awaited: a rail must not hold
+      // up the transcript.
+      void get().syncTurnIndex(agentId, sessionId);
+    } catch (e) {
+      // A navigation affordance must not surface an error banner: no marks is
+      // a usable state, a toast over the transcript is not.
+      log.warn(`[ChatStore] turn_total probe failed for ${agentId}/${sessionId}:`, e);
+    }
+  },
+
+  /**
+   * Reposition the window onto a turn (see the interface doc).
+   *
+   * Shares `loadSequence` / `abortController` with `loadSessionMessages` on
+   * purpose: a turn jump and a page load are the same navigation slot, so
+   * starting one must abandon the other rather than race it into `messages[]`.
+   */
+  ensureTurnWindow: async (agentId, sessionId, from, to) => {
+    if (to < from) return;
+    const ss0 = getSessionState(get(), agentId, sessionId);
+    const gaps = unknownWindows(ss0.turnLedger, from, to, ss0.turnPreviewsSupported).filter(
+      // The server's ceiling is a transport guard, not a page size; a range
+      // wider than it is split here, at the boundary the caller asked for.
+      (gap) => gap.to >= gap.from,
+    );
+    if (gaps.length === 0) return;
+    // Single-flight per RANGE, not per call.
+    //
+    // The ledger only learns a turn when its response LANDS, so until then every
+    // caller still sees the same gap. The callers are scroll events — dozens a
+    // second — so without this the same read is issued once per wheel tick: a
+    // request storm that shows up as a flood of proxy lines in the Gateway log.
+    const sessionKey = `${agentId}/${sessionId}`;
+    let inFlight = turnWindowInFlight.get(sessionKey);
+    if (!inFlight) {
+      inFlight = new Set<string>();
+      turnWindowInFlight.set(sessionKey, inFlight);
+    }
+    // One request per contiguous run, capped at the service ceiling.
+    for (const gap of gaps) {
+      const width = Math.min(gap.to - gap.from + 1, TURNS_PAGE_MAX_WIRE);
+      const rangeKey = `${gap.from}-${gap.to}`;
+      if (inFlight.has(rangeKey)) continue;
+      inFlight.add(rangeKey);
+      try {
+        const page = await fetchTurns(agentId, sessionId, {
+          offset: gap.from,
+          limit: width,
+          rows: false,
+          previews: true,
+        });
+        set((state) => {
+          const ss = getSessionState(state, agentId, sessionId);
+          const next = applyTurnsPage(ss.turnLedger, turnsPageOf(page));
+          // A Runtime that predates `previews` answers 200 with rows and no
+          // `preview`. Learn it here, once: from now on this session asks for
+          // spans only, because a requirement the server cannot satisfy is not a
+          // gap — it is the shape of every answer, and insisting re-issues the
+          // identical request for as long as the window stays open.
+          const answeredWithoutPreviews =
+            ss.turnPreviewsSupported &&
+            page.turns.length > 0 &&
+            page.turns.every((turn) => turn.preview === undefined);
+          if (next === ss.turnLedger && !answeredWithoutPreviews) return state;
+          return updateSessionState(state, agentId, sessionId, {
+            turnLedger: next,
+            ...(answeredWithoutPreviews ? { turnPreviewsSupported: false } : {}),
+          });
+        });
+      } catch (e) {
+        // A navigation affordance must not raise a toast over the transcript:
+        // fewer known turns is a usable state (the marks still navigate, they
+        // just load on click instead of previewing on hover).
+        log.warn(`[ChatStore] turn window read failed (${agentId}/${sessionId} ${gap.from}..${gap.to}):`, e);
+        return;
+      } finally {
+        inFlight.delete(rangeKey);
+        if (inFlight.size === 0) turnWindowInFlight.delete(sessionKey);
+      }
+    }
+  },
+
+  syncTurnIndex: async (agentId, sessionId) => {
+    const sessionKey = `${agentId}/${sessionId}`;
+    if (turnIndexSyncInFlight.has(sessionKey)) return;
+    turnIndexSyncInFlight.add(sessionKey);
+    try {
+      for (let i = 0; i < TURN_INDEX_SYNC_MAX_REQUESTS; i++) {
+        const ss = getSessionState(get(), agentId, sessionId);
+        const total = ss.turnLedger.turnTotal;
+        // Nothing to index yet: the totals probe has not landed, and it is the
+        // only thing that says how far the sequence goes.
+        if (total <= 0) return;
+        // Oldest gap first, so the marks that have been unanswerable longest are
+        // the ones that start working first (the newest window arrives with the
+        // totals probe, which is what a reader looks at on open anyway).
+        const gap = unknownWindows(ss.turnLedger, 0, total - 1, ss.turnPreviewsSupported)[0];
+        if (!gap) return;
+        const width = Math.min(gap.to - gap.from + 1, TURNS_PAGE_MAX_WIRE);
+        const knownBefore = ss.turnLedger.known.size;
+        await get().ensureTurnWindow(agentId, sessionId, gap.from, gap.from + width - 1);
+        // An answer that taught the ledger nothing (the session shrank under us,
+        // or every turn of the range is genuinely unreadable) would be asked for
+        // again for ever — that is a request storm, not progress. Stop the pass.
+        if (getSessionState(get(), agentId, sessionId).turnLedger.known.size <= knownBefore) {
+          return;
+        }
+      }
+    } finally {
+      turnIndexSyncInFlight.delete(sessionKey);
+    }
+  },
+
+  loadTurnWindow: async (
+    agentId: string,
+    sessionId: string,
+    turnIndex: number,
+    turns?: number,
+  ): Promise<string | null> => {
+    const ss0 = getSessionState(get(), agentId, sessionId);
+    const seq = ss0.loadSequence + 1;
+    ss0.abortController?.abort();
+    const controller = new AbortController();
+    set((state) => ({
+      ...updateSessionState(state, agentId, sessionId, {
+        loadSequence: seq,
+        abortController: controller,
+      }),
+    }));
+
+    // How many turns to ask for is a DISPLAY decision, so it is made here from
+    // what this client has observed (turn widths + how much explore collapse
+    // shrank the last window) — never by the server.
+    const count = turns ?? pageTurnCount(ss0.turnLedger, turnIndex, {
+      targetRows: PAGE_TARGET_ROWS,
+      renderedRatio: ss0.turnRenderedRatio,
+    });
+
+    let page: TurnsWireResponse;
+    try {
+      page = await fetchTurns(agentId, sessionId, {
+        offset: turnIndex,
+        limit: count,
+        groups: "stub",
+        // Rows AND previews: this page is what a CLICK lands on, so these are the
+        // turns the reader is about to hover — and a turn learned here without a
+        // preview shows an empty navigation bubble for ever after (the index sync
+        // will not re-ask: the span is known). Skipped when the Runtime does not
+        // project previews at all, where asking would only cost a request.
+        previews: ss0.turnPreviewsSupported,
+        signal: controller.signal,
+      });
+    } catch (e) {
+      if (e instanceof DOMException && e.name === "AbortError") {
+        log.debug(`[ChatStore] loadTurnWindow aborted (seq ${seq})`);
+        return null;
+      }
+      log.warn(`[ChatStore] loadTurnWindow failed (${agentId}/${sessionId}#${turnIndex}):`, e);
+      set((state) => updateSessionState(state, agentId, sessionId, {
+        loadError: e instanceof Error ? e.message : String(e),
+      }));
+      return null;
+    }
+
+    // A newer navigation (page load, another turn click, session switch) won.
+    if (getSessionState(get(), agentId, sessionId).loadSequence !== seq) {
+      log.debug(`[ChatStore] Discarding stale loadTurnWindow response (seq ${seq})`);
+      return null;
+    }
+
+    const first = page.turns[0];
+    const last = page.turns[page.turns.length - 1];
+    if (first === undefined || last === undefined) {
+      // Past the end: the session has fewer turns than the caller thought.
+      // Adopt the corrected totals so the rail stops offering the mark.
+      set((state) => {
+        const ss = getSessionState(state, agentId, sessionId);
+        const next = applyTurnsPage(ss.turnLedger, turnsPageOf(page));
+        return next === ss.turnLedger
+          ? state
+          : updateSessionState(state, agentId, sessionId, { turnLedger: next });
+      });
+      return null;
+    }
+
+    // Rows are the SAME wire shape a `/messages` page row has, so they go
+    // through the identical conversion (attachments, parts, deliverables).
+    const converted = mergeDocumentUploads(
+      page.turns.flatMap((t) => t.rows) as ConversationEntry[],
+      agentId,
+    );
+    const rawWidth = Math.max(0, last.end - first.start);
+
+    set((state) => {
+      const ss = getSessionState(state, agentId, sessionId);
+      return updateSessionState(state, agentId, sessionId, {
+        // REPLACE, never merge: a turn jump is a repositioning, and a union
+        // would leave a hole between the old window and the new one while the
+        // offset/limit cursor kept describing the union (the class of bug that
+        // made a restored position land "a screenful away").
+        messages: converted,
+        messageOffset: first.start,
+        // Raw width, not `converted.length`: under `groups=stub` one row
+        // addresses a whole explore run, so the array is shorter than the span
+        // it covers. Every other cursor field is in raw units too.
+        messageLimit: rawWidth,
+        messageTotal: page.message_total,
+        messagesStale: false,
+        windowAuthoritative: true,
+        // Stub ids address rows of the window that just went away.
+        exploreDetails: {},
+        turnLedger: applyTurnsPage(ss.turnLedger, turnsPageOf(page)),
+        turnRenderedRatio: rawWidth > 0
+          ? Math.min(1, converted.length / rawWidth)
+          : ss.turnRenderedRatio,
+        loadError: null,
+      });
+    });
+
+    return first.turn_key;
+  },
+
   /** ADR-081 §4.2: open a session and locate one message (raw line). */
   locateMessage: async (agentId: string, sessionId: string, messageIndex: number) => {
     await get().openSession(agentId, sessionId);
@@ -3809,6 +4232,11 @@ export const useChatStore = create<ChatStore>((set, get) => ({
       windowAuthoritative: false,
       // Explore-stub detail cache goes with the window (t-01412679).
       exploreDetails: {},
+      // The rail index describes the window this call just released. Keeping
+      // it would draw marks whose turns cannot be scrolled to until refetched,
+      // and `probeTurnTotal` re-establishes the count for free on reopen.
+      turnLedger: EMPTY_LEDGER,
+      turnPreviewsSupported: true,
     }));
   },
 

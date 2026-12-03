@@ -464,6 +464,8 @@
       "connectNow": "连接"
     },
     "ariaLabelChatMessages": "聊天消息",
+    "turnRailLabel": "本轮导航",
+    "turnRailItem": "第 {{index}} 轮",
     "ariaLabelScrollToBottom": "滚动到底部",
     "ariaLabelClearActiveSkill": "清除当前技能",
     "modelFallback": "模型",

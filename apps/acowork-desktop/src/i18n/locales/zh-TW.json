@@ -364,6 +364,8 @@
     "inputMessageInterrupt": "輸入訊息...（傳送將打斷目前回答）",
     "inputGatewayDisconnected": "Gateway 未連線",
     "ariaLabelChatMessages": "聊天訊息",
+    "turnRailLabel": "本輪導覽",
+    "turnRailItem": "第 {{index}} 輪",
     "ariaLabelScrollToBottom": "捲動至底部",
     "ariaLabelClearActiveSkill": "清除目前技能",
     "modelFallback": "模型",

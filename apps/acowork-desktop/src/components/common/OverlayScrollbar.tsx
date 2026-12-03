@@ -64,6 +64,11 @@ interface OverlayScrollbarProps {
   showXThumb?: boolean;
   onContextMenu?: (event: MouseEvent<HTMLDivElement>) => void;
   onViewportWheel?: (event: WheelEvent<HTMLDivElement>) => void;
+  /** Paint the floating thumb. Off for a viewport that has its own navigation
+   *  (the chat transcript's turn rail): two position indicators on the same
+   *  edge compete for the same glance. The viewport, its scroll model and every
+   *  callback stay exactly as they are — only the indicator goes. */
+  showThumb?: boolean;
 }
 
 /** The floating thumb(s) + their tracks. Purely presentational: every bit of
@@ -90,7 +95,7 @@ export function OverlayScrollThumbLayer({ state }: { state: OverlayScrollThumbSt
 }
 
 export const OverlayScrollbar = forwardRef<HTMLDivElement, OverlayScrollbarProps>(function OverlayScrollbar(
-  { children, className, role, "aria-label": ariaLabel, viewportRef, onViewportScroll, onViewportPointerDown, dataTabScroll, containerClassName, maxHeight, fill = "height", showXThumb, onContextMenu, onViewportWheel },
+  { children, className, role, "aria-label": ariaLabel, viewportRef, onViewportScroll, onViewportPointerDown, dataTabScroll, containerClassName, maxHeight, fill = "height", showXThumb, onContextMenu, onViewportWheel, showThumb = true },
   forwardedRef,
 ) {
   const viewportNodeRef = useRef<HTMLDivElement>(null);
@@ -151,7 +156,7 @@ export const OverlayScrollbar = forwardRef<HTMLDivElement, OverlayScrollbarProps
       >
         {children}
       </div>
-      <OverlayScrollThumbLayer state={state} />
+      {showThumb && <OverlayScrollThumbLayer state={state} />}
     </div>
   );
 });

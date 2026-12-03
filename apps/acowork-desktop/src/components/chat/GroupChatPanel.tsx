@@ -104,6 +104,7 @@ import {
   type VirtualRowListHandle,
 } from "../common/VirtualRowList";
 import { TranscriptBottomSpace } from "./TranscriptBottomSpace";
+import { TRANSCRIPT_VIEWPORT_ANCHOR_CLASS } from "./transcriptViewportClass";
 import { useAuthStore } from "../../stores/authStore";
 import { useAgentStore } from "../../stores/agentStore";
 import { useUserProfileStore } from "../../stores/userProfileStore";
@@ -1852,7 +1853,7 @@ export function GroupChatPanel() {
       <div className="relative flex min-h-0 flex-1 flex-col">
         <OverlayScrollbar
           ref={setViewport}
-          className="py-2 [overflow-anchor:none]"
+          className={`py-2 ${TRANSCRIPT_VIEWPORT_ANCHOR_CLASS}`}
           onViewportScroll={handleStreamScroll}
         >
           {hasMoreOlder && (

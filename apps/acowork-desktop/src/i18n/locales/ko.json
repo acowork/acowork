@@ -364,6 +364,8 @@
     "inputMessageInterrupt": "메시지 입력...（전송하면 현재 답변이 중단됩니다）",
     "inputGatewayDisconnected": "Gateway 미연결",
     "ariaLabelChatMessages": "채팅 메시지",
+    "turnRailLabel": "턴 탐색",
+    "turnRailItem": "{{index}}번째 턴",
     "ariaLabelScrollToBottom": "맨 아래로 스크롤",
     "ariaLabelClearActiveSkill": "활성 스킬 지우기",
     "modelFallback": "모델",

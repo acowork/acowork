@@ -96,6 +96,7 @@ import { ChatExecutionBlock } from "./ChatExecutionBlock";
 import { cardAnswerFor, activeAsk, type TranscriptItem } from "./chatTranscriptGroups";
 import { ChatAskDock } from "./ChatAskDock";
 import { TranscriptBottomSpace } from "./TranscriptBottomSpace";
+import { TRANSCRIPT_VIEWPORT_ANCHOR_CLASS } from "./transcriptViewportClass";
 import { useRevealPendingAsk } from "./useRevealPendingAsk";
 import { useTranscriptLayout } from "./useTranscriptLayout";
 import {
@@ -1335,7 +1336,7 @@ export function AgentChatView({ agentId, sessionId }: AgentChatViewProps) {
       <div className="relative flex min-h-0 flex-1 flex-col">
         <OverlayScrollbar
           ref={setViewport}
-          className="py-2 [overflow-anchor:none]"
+          className={`py-2 ${TRANSCRIPT_VIEWPORT_ANCHOR_CLASS}`}
           onViewportScroll={handleStreamScroll}
         >
           {hasMoreOlder && (

@@ -36,6 +36,21 @@ import { useSessionScope } from "./useSessionScope";
 import { composerButtonState } from "./composerButton";
 import { VirtualMessageList, type VirtualMessageListHandle } from "./VirtualMessageList";
 import { TranscriptBottomSpace } from "./TranscriptBottomSpace";
+import { TRANSCRIPT_VIEWPORT_ANCHOR_CLASS } from "./transcriptViewportClass";
+import { RAIL_ROW_PITCH_PX, TurnRail, type TurnRailHandle } from "./TurnRail";
+import { railSlideOffsetPx } from "./railWindow";
+
+/**
+ * How close to the bottom counts as "reading the newest content".
+ *
+ * A few pixels of slack absorb sub-pixel scroll positions and a virtualizer
+ * whose total height is still settling; anything more would call a viewport one
+ * row short of the end "at the bottom", which is the mistake this rule exists to
+ * avoid making in the other direction.
+ */
+const RAIL_BOTTOM_SLACK_PX = 24;
+import { previewOf, railMarks, turnPositionAtRow } from "./turnLedger";
+import { absoluteMessageIndexAt, firstBlockIdOfTurn, fractionalRawRowAt } from "./blockMessageIndex";
 import { OverlayScrollbar, OverlayScrollTarget } from "../common/OverlayScrollbar";
 import { OVERLAY_SCROLL_HOST_CLASS, OVERLAY_SCROLL_VIEWPORT_CLASS } from "../common/overlayScrollThumb";
 import { useLiveStream, getChatAdapterSession, releaseAdapterSession } from "./chatAdapterStore";
@@ -153,10 +168,30 @@ interface ChatScrollSnapshot {
   firstVisibleBlockId: string | null;
   /** Adapter messageOffset at save time. Pagination cursor (data, not pixels). */
   messageOffset: number | null;
-  /** Index of the first visible block in the adapter's blocks array at save time.
-   *  Combined with messageOffset, approximates the absolute message index to
-   *  locate the correct page on restore (merged cache may span multiple pages). */
-  firstVisibleBlockIndex: number | null;
+  /** ABSOLUTE message index of the first visible block at save time — the
+   *  union of `messageOffset` and the block's position inside the window.
+   *  Pagination reads message indexes, so this is the only value a restore may
+   *  hand to `loadPageForBlockId`; adding a BLOCK index to `messageOffset`
+   *  under-counts by however many messages the folds compressed, which loads
+   *  an earlier page and strands the restore at the edge of it
+   *  (./blockMessageIndex.ts has the arithmetic and the failure story). */
+  firstVisibleMessageIndex: number | null;
+  /** Pixels from that block's top to the viewport top — the part of the
+   *  reading position a block id cannot express (a block may be a whole
+   *  explore run, so aligning its top scrolls back to the head of the run). */
+  blockOffset: number | null;
+  /**
+   * The TURN the reader was in — the unit the window is loaded by, so a restore
+   * fetches exactly the turn it needs instead of guessing a page from a message
+   * index (that guess is what landed restores "many records above" the reader).
+   */
+  turnIndex: number | null;
+  /** That turn's content-derived key, used to VERIFY the index still names it:
+   *  indices shift if the log was compacted, keys do not. */
+  turnKey: string | null;
+  /** The session's turn count at save time. When it still matches, the saved
+   *  index needs no verification — nothing was inserted above it. */
+  turnTotal: number | null;
 }
 
 // Bounded LRU: cap snapshot entries to MAX_SCROLL_SNAPSHOTS so a long-lived
@@ -711,8 +746,11 @@ export function ChatPanel({ embedded = false }: { embedded?: boolean }) {
   const lastScrollHeightRef = useRef(0);
   /** Content-derived blockId of the first visible block (data-driven restoration). */
   const lastFirstVisibleBlockIdRef = useRef<string | null>(null);
-  /** Index of the first visible block in the adapter's blocks array (for page hint). */
-  const lastFirstVisibleBlockIdxRef = useRef<number | null>(null);
+  /** Absolute message index of the first visible block (see
+   *  ./blockMessageIndex.ts). Pagination cursor — never a block index. */
+  const lastFirstVisibleMsgIdxRef = useRef<number | null>(null);
+  /** Pixels into that block (see ChatScrollSnapshot.blockOffset). */
+  const lastBlockOffsetRef = useRef<number>(0);
   /** Adapter messageOffset at the time of the last scroll event (for snapshot). */
   const lastMessageOffsetRef = useRef<number | null>(null);
   /**
@@ -729,7 +767,7 @@ export function ChatPanel({ embedded = false }: { embedded?: boolean }) {
     // (data not loaded).  Without this guard, useInsertionEffect (which
     // fires BEFORE useLayoutEffect cleanup) would overwrite the refs with
     // 0/null — causing the snapshot-write cleanup to save garbage
-    // (scrollOffset=0, firstVisibleBlockIndex=null) instead of the old
+    // (scrollOffset=0, firstVisibleMessageIndex=null) instead of the old
     // session's actual position.
     //
     // For small sessions (content fits viewport, no scrollbar), onScroll
@@ -743,10 +781,19 @@ export function ChatPanel({ embedded = false }: { embedded?: boolean }) {
         lastScrollHeightRef.current = container.scrollHeight;
         lastClientHeightRef.current = container.clientHeight;
       }
-      const fvbId = vmlRef.current?.getFirstVisibleBlockId();
-      if (fvbId != null) lastFirstVisibleBlockIdRef.current = fvbId;
-      const fvbIdx = vmlRef.current?.getFirstVisibleBlockIndex();
-      if (fvbIdx != null) lastFirstVisibleBlockIdxRef.current = fvbIdx;
+      // ONE query for the whole reading position: the block, the reader's
+      // offset inside it, and (translated here, where both cursors are in
+      // scope) the absolute message index pagination needs.
+      const anchor = vmlRef.current?.getScrollAnchor();
+      if (anchor) {
+        lastFirstVisibleBlockIdRef.current = anchor.blockId;
+        lastBlockOffsetRef.current = anchor.offsetWithinBlock;
+        lastFirstVisibleMsgIdxRef.current = absoluteMessageIndexAt(
+          adapter.blocks,
+          anchor.index,
+          adapter.messageOffset,
+        );
+      }
       lastMessageOffsetRef.current = adapter.messageOffset;
     }
   });
@@ -779,6 +826,132 @@ export function ChatPanel({ embedded = false }: { embedded?: boolean }) {
   // - the virtualizer count === messageBlocks.length.  Live streaming
   // content is folded into blocks by the adapter (isLive: true).
   const messageBlocks = adapter.blocks;
+  // Turns are the transcript's navigation unit: one mark per exchange instead of
+  // a proportional scroll fraction, and a click target that names content rather
+  // than a pixel.
+  //
+  // WHICH turns exist is the server's answer, kept in the store's ledger
+  // (`GET /turns`) — NOT folded out of `messageBlocks`. That fold truncated every
+  // turn a page boundary cut through, so the rail's length followed the scroll
+  // position: a fresh session drew a handful of marks and "grew" them as the
+  // reader scrolled. The ledger knows `turn_total` from the first request.
+  const turnLedger = adapter.turnLedger;
+  const [activeTurnIndex, setActiveTurnIndex] = useState<number | null>(null);
+  // An explicit click on the rail is AUTHORITATIVE until the reader scrolls
+  // again. The measurement reads the top edge, so a click that lands the chosen
+  // turn's head there agrees with it — but not in the two cases where scrolling
+  // cannot honour the request: the chosen turn is the last one (the viewport hits
+  // the bottom before its head reaches the top) or the window is too short. The
+  // pin states the INTENT, and intent outranks inference; it is released by the
+  // next wheel / pointer-down, i.e. the moment the reader takes over. It never
+  // has to be validated against a window, because a turn index is an address in
+  // the session, not in the cache.
+  const [pinnedTurnIndex, setPinnedTurnIndex] = useState<number | null>(null);
+  const railActiveIndex = pinnedTurnIndex ?? activeTurnIndex;
+  // A pin names a turn of ONE session; carrying it across a switch would leave
+  // the rail parked on a mark of the previous session.
+  useEffect(() => {
+    setPinnedTurnIndex(null);
+    setActiveTurnIndex(null);
+  }, [currentScrollKey]);
+  const ledgerRef = useRef(turnLedger);
+  ledgerRef.current = turnLedger;
+  const railRef = useRef<TurnRailHandle | null>(null);
+  const pinnedTurnIndexRef = useRef<number | null>(null);
+  pinnedTurnIndexRef.current = pinnedTurnIndex;
+  /**
+   * Whether a clicked turn is still IN FLIGHT — its rows being fetched, or its
+   * block not yet scrolled to.
+   *
+   * The pin exists for exactly that window: between the click and the viewport
+   * actually arriving on that turn, the measurement still describes the old
+   * position, so following it would snap the rail back and then forward again.
+   * Once the flight is over the pin has no claim: the mark must describe what
+   * the reader is looking at, and a pin that outlives the flight is the mark
+   * drifting away from the transcript.
+   */
+  const turnFlightRef = useRef(false);
+
+  /**
+   * Whether the viewport shows the NEWEST content — the one case where the
+   * active turn is a fact rather than a measurement.
+   *
+   * Pixel majority is an inference and, at the end of a transcript, a wrong one:
+   * the last exchange is often a short reply under a long one, so the turn being
+   * READ owns fewer pixels than the turn above it and the marker sat one or two
+   * marks off the bottom. "At the newest content" is exactly `scrollTop` at the
+   * bottom AND nothing newer left unloaded (`isAtTail`), and there the active
+   * turn can only be the last one.
+   */
+  const isViewportAtNewest = useCallback((): boolean => {
+    if (!adapter.isAtTail()) return false;
+    const el = messagesContainerRef.current;
+    if (!el) return false;
+    return el.scrollHeight - el.scrollTop - el.clientHeight <= RAIL_BOTTOM_SLACK_PX;
+  }, [adapter]);
+
+  /**
+   * The rail's position, as ONE continuous coordinate.
+   *
+   * The viewport top is a pixel, the session is a list of raw rows, and the rail
+   * is a strip with one row per turn: `fractionalRawRowAt` converts the first into
+   * the second, `turnPositionAtRow` into the third — as a FRACTIONAL turn index.
+   * The integer part is the mark, the fraction is the strip's displacement, so a
+   * scroll of one pixel moves the strip by a fraction of a row and the mark
+   * changes exactly when that row is complete. Nothing is animated and nothing can
+   * get out of step, which is what "the rail should move pixel by pixel" means.
+   *
+   * `null` = no measurement (mid-rebuild, virtualizer empty, a row the ledger does
+   * not cover yet): the caller then leaves the rail as it is rather than blanking
+   * it for a frame.
+   */
+  const measureRail = useCallback((): { mark: number; offsetPx: number } | null => {
+    // At the newest content the answer is a FACT, not a measurement: the last
+    // exchange is often shorter than the viewport, so its own message never
+    // reaches the top edge and the coordinate below would name the turn above
+    // it. Nothing is in flight either — the window is parked at the tail.
+    if (isViewportAtNewest() && ledgerRef.current.turnTotal > 0) {
+      return { mark: ledgerRef.current.turnTotal - 1, offsetPx: 0 };
+    }
+    const anchor = vmlRef.current?.getScrollAnchor();
+    if (!anchor) return null;
+    const row = fractionalRawRowAt(
+      adapter.blocks,
+      anchor.index,
+      adapter.messageOffset,
+      anchor.blockHeight > 0 ? anchor.offsetWithinBlock / anchor.blockHeight : 0,
+    );
+    const position = turnPositionAtRow(ledgerRef.current, row);
+    if (position === null) return null;
+    return {
+      mark: Math.floor(position),
+      offsetPx: railSlideOffsetPx(ledgerRef.current, position, RAIL_ROW_PITCH_PX),
+    };
+  }, [adapter, isViewportAtNewest]);
+
+  // Every turn of the session — NOT a slice. The rail owns its window
+  // (`railWindow`), and handing it a pre-sliced list pins that window to zero
+  // width of travel (see `railMarks`): the column then cannot slide, which is
+  // what "the marks jump instead of moving" looked like. Memoized on the ledger,
+  // so a stream delta (which rebuilds blocks) does not rebuild the list.
+  const railMarkList = useMemo(() => railMarks(turnLedger), [turnLedger]);
+
+  // First measurement of the active turn.
+  //
+  // The rail's highlight otherwise appears on the first SCROLL event, and a
+  // session short enough to fit the viewport never scrolls: the marks arrive,
+  // nothing is highlighted, and the reader sees a rail with no position at all.
+  // Re-measured whenever the ledger gains spans (which is what makes the answer
+  // possible at all), and it stops as soon as a turn is known — after that the
+  // scroll handler owns it.
+  useEffect(() => {
+    if (messageBlocks.length === 0) return;
+    const measured = measureRail();
+    if (measured === null) return;
+    setActiveTurnIndex((prev) => (prev === measured.mark ? prev : measured.mark));
+    railRef.current?.setOffsetPx(measured.offsetPx);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [activeTurnIndex, messageBlocks, adapter.messageOffset, turnLedger, measureRail]);
 
   // ADR-081 §4.2: conversation-hit locate — scroll to + briefly highlight
   // the block containing the target raw message (pendingLocate is set by
@@ -817,8 +990,22 @@ export function ChatPanel({ embedded = false }: { embedded?: boolean }) {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [pendingLocate, currentSessionId, messageBlocks]);
 
-  // ScrollController owns pagination, scroll-arrow visibility, and init-scroll
-  // restoration via the data-driven snapshot { atBottom, firstVisibleBlockId }.
+  // The turn a restore loaded, plus the window it landed in — the controller's
+  // fallback target when the SAVED block id is not in that window (see
+  // `resolveFallbackBlockId`). Refs, not state: the resolver runs at landing
+  // time and must read the window that exists then, not the one this render saw.
+  const restoredTurnRef = useRef<number | null>(null);
+  const fallbackWindowRef = useRef({
+    blocks: adapter.blocks,
+    offset: adapter.messageOffset,
+    ledger: adapter.turnLedger,
+  });
+  fallbackWindowRef.current = {
+    blocks: adapter.blocks,
+    offset: adapter.messageOffset,
+    ledger: adapter.turnLedger,
+  };
+
   const scrollController = useScrollController({
     containerRef: messagesContainerRef,
     adapter,
@@ -826,7 +1013,120 @@ export function ChatPanel({ embedded = false }: { embedded?: boolean }) {
     sessionKey: currentScrollKey,
     initialAtBottom: scrollSnapshot?.atBottom,
     initialFirstVisibleBlockId: scrollSnapshot?.firstVisibleBlockId,
+    initialBlockOffset: scrollSnapshot?.blockOffset ?? undefined,
+    // The saved block may not exist in the restored turn's window (the fold
+    // names blocks from a page boundary), so name the turn's head as the
+    // intermediate target. Without it the restore fell back to the tail, which
+    // reads as "it went somewhere else entirely".
+    resolveFallbackBlockId: () => {
+      const turn = restoredTurnRef.current;
+      if (turn === null) return null;
+      const { blocks, offset, ledger } = fallbackWindowRef.current;
+      const meta = ledger.known.get(turn);
+      if (!meta) return null;
+      return firstBlockIdOfTurn(blocks, offset, meta);
+    },
+    // "Executing" is the same signal the send button reads: an idle session
+    // has no output to follow.
+    isExecuting: sending,
   });
+
+  // ScrollController owns pagination, scroll-arrow visibility, and init-scroll
+  // restoration via the data-driven snapshot { atBottom, firstVisibleBlockId }.
+  /**
+   * The turn a rail click should land on once its window has landed.
+   *
+   * A turn that is not loaded cannot be scrolled to before its rows exist, so
+   * the click records the TURN and an effect below performs it when the blocks
+   * arrive. A turn index — not a block id — because the load rebuilds the block
+   * window, and only the turn survives that rebuild: its block is derived from
+   * the new window when the effect runs.
+   */
+  const [pendingTurnScroll, setPendingTurnScroll] = useState<number | null>(null);
+
+  /**
+   * A rail click: scroll to the turn if it is here, otherwise fetch it and
+   * scroll when it arrives.
+   *
+   * This is the whole point of addressing turns on the server: an unloaded turn
+   * is a known address (`offset = turnIndex`), not a guess at which page holds
+   * it. The old window-based model could only jump within what it had already
+   * loaded, which is why clicking a distant mark did nothing until the reader
+   * had scrolled there by hand.
+   */
+  const handleSelectTurn = useCallback(async (turnIndex: number) => {
+    setPinnedTurnIndex(turnIndex);
+    // The reader chose a place in the history: stop following the tail, and do
+    // NOT stamp this as scroll input — a click whose landing happens to sit near
+    // the bottom must not re-arm auto-follow, or the next content event yanks the
+    // transcript to the end of the conversation.
+    scrollController.leaveFollowMode();
+    scrollController.noteProgrammaticPosition();
+    if (!selectedAgentId || !currentSessionId) return;
+    const meta = useChatStore.getState()
+      .agentStates[selectedAgentId]?.sessionStates[currentSessionId]?.turnLedger.known.get(turnIndex);
+    // Already loaded: a plain block scroll, no request at all. The turn key is a
+    // MESSAGE id, so it must be translated into the block that message sits in —
+    // handing the key to scrollToBlockId never matches a block id, and the click
+    // then silently does nothing.
+    if (meta) {
+      const loadedId = firstBlockIdOfTurn(messageBlocks, adapter.messageOffset, meta);
+      if (loadedId && vmlRef.current?.scrollToBlockId(loadedId, 0)) {
+        // Landed synchronously: the flight is over before the scroll event that
+        // will measure it, so that event releases the pin (see the scroll
+        // handler) and the mark goes back to describing the viewport.
+        turnFlightRef.current = false;
+        return;
+      }
+    }
+    turnFlightRef.current = true;
+    const key = await adapter.loadTurnWindow(turnIndex);
+    if (key === null) {
+      // Past the end (the session is shorter than the mark implied): drop the
+      // pin so the rail returns to following the transcript.
+      turnFlightRef.current = false;
+      setPinnedTurnIndex(null);
+      return;
+    }
+    setPendingTurnScroll(turnIndex);
+  }, [adapter, currentSessionId, messageBlocks, scrollController, selectedAgentId]);
+
+  // Perform a pending turn scroll once its rows are in the block window.
+  useEffect(() => {
+    if (pendingTurnScroll === null) return;
+    const meta = turnLedger.known.get(pendingTurnScroll);
+    if (!meta) return;
+    const blockId = firstBlockIdOfTurn(messageBlocks, adapter.messageOffset, meta);
+    if (blockId === null) return;
+    if (vmlRef.current?.scrollToBlockId(blockId, 0)) {
+      turnFlightRef.current = false;
+      setPendingTurnScroll(null);
+      scrollController.noteProgrammaticPosition();
+    }
+  }, [pendingTurnScroll, messageBlocks, turnLedger, adapter.messageOffset, scrollController]);
+
+  /**
+   * The hover bubble for a turn: its opening human message plus the start of the
+   * reply. `null` when the turn is not loaded (nothing to preview) or carries no
+   * text — the rail then shows no bubble rather than an empty box.
+   */
+  const handleTurnPreview = useCallback(
+    (turnIndex: number) => previewOf(turnLedger, turnIndex),
+    [turnLedger],
+  );
+
+  // A new exchange opens a new turn, which means the ledger's `turn_total` is now
+  // one short — the rail would stop one mark before the turn the reader is
+  // watching, with no active mark at all. Re-probe when the tail block becomes a
+  // human message: that is exactly one event per turn, so this costs one cheap
+  // request per exchange rather than one per streamed row.
+  const tailBlock = messageBlocks[messageBlocks.length - 1];
+  const tailBlockId = tailBlock?.blockId ?? null;
+  const tailOpensTurn = tailBlock?.type === "user" || tailBlock?.type === "user_with_parts";
+  useEffect(() => {
+    if (!tailOpensTurn) return;
+    void adapter.ensureTurnTotals();
+  }, [adapter, tailBlockId, tailOpensTurn]);
 
   // Persist scroll state across top-level navigation.  AppLayout unmounts the
   // whole chat subtree for Settings/Harness/Docs/Projects, so component-local
@@ -885,14 +1185,77 @@ export function ChatPanel({ embedded = false }: { embedded?: boolean }) {
       // row look fully visible and restore at the top.
       const clientHeight = lastClientHeightRef.current;
       const distFromBottom = scrollHeight - scrollOffset - clientHeight;
+      const savedLedger = useChatStore.getState()
+        .agentStates[selectedAgentId ?? ""]?.sessionStates[currentSessionId ?? ""]?.turnLedger;
+      const savedTurn = savedLedger && lastFirstVisibleMsgIdxRef.current != null
+        ? savedLedger.known.get(lastFirstVisibleMsgIdxRef.current) ?? null
+        : null;
       setScrollSnapshot(key, {
         atBottom: isProcessing(status) || distFromBottom <= 120,
         firstVisibleBlockId,
         messageOffset: lastMessageOffsetRef.current,
-        firstVisibleBlockIndex: lastFirstVisibleBlockIdxRef.current,
+        firstVisibleMessageIndex: lastFirstVisibleMsgIdxRef.current,
+        blockOffset: lastBlockOffsetRef.current,
+        turnIndex: savedTurn?.turnIndex ?? null,
+        turnKey: savedTurn?.turnKey || null,
+        turnTotal: savedLedger ? savedLedger.turnTotal : null,
       });
     };
   }, [currentScrollKey]);
+
+  /**
+   * Put the transcript back where the reader left it, in TURN units.
+   *
+   * The order is deliberate:
+   *
+   *   1. Ask the server how many turns the session has (`limit=0`, no rows).
+   *      Without it there is no way to tell whether a saved index still means
+   *      what it meant.
+   *   2. If the saved snapshot names a turn, load THAT TURN — never a guess at a
+   *      page from a message index. A page guess is what used to land restores
+   *      "many records above" the reader: the guess rounds to a page boundary and
+   *      the saved block is not in the page that boundary loaded.
+   *      The saved `turnKey` verifies the index; matching `turnTotal` skips the
+   *      verification, since nothing can have been inserted above it.
+   *   3. Fall back to the message-index path (a snapshot written before turns
+   *      existed, or a log that changed under us), then to the tail.
+   *
+   * The intra-turn position is not lost: the fetched window holds the WHOLE
+   * turn, so the controller's `scrollToBlockId(firstVisibleBlockId, blockOffset)`
+   * — which runs as soon as blocks arrive — lands on the exact row and offset.
+   */
+  const restoreAt = useCallback(
+    async (
+      agentId: string,
+      sessionId: string,
+      snap: ChatScrollSnapshot | undefined,
+    ): Promise<void> => {
+      await adapter.ensureTurnTotals();
+      restoredTurnRef.current = null;
+      if (snap !== undefined && !snap.atBottom) {
+        const wantTurn = snap.turnIndex;
+        if (wantTurn !== null) {
+          const sessionState = useChatStore.getState().agentStates[agentId]?.sessionStates[sessionId];
+          const total = sessionState?.turnLedger.turnTotal ?? 0;
+          // Equal totals ⇒ the turn sequence is as it was, so the saved index is
+          // an exact address and no round trip is wasted verifying it.
+          const trusted = snap.turnTotal !== null && snap.turnTotal === total;
+          // Named before the await so the controller's fallback (the turn head)
+          // is available for the window this load lands.
+          restoredTurnRef.current = wantTurn;
+          const key = await adapter.loadTurnWindow(wantTurn);
+          if (key !== null && (trusted || snap.turnKey === null || key === snap.turnKey)) return;
+          restoredTurnRef.current = null;
+        }
+        if (snap.firstVisibleBlockId && snap.firstVisibleMessageIndex != null) {
+          await adapter.loadPageForBlockId(snap.firstVisibleBlockId, snap.firstVisibleMessageIndex);
+          return;
+        }
+      }
+      await adapter.loadInitialPage();
+    },
+    [adapter],
+  );
 
   // ── Session load coordinator (mount + session switch) ────────────
   // Single effect that restores the active session whenever the selected
@@ -997,13 +1360,7 @@ export function ChatPanel({ embedded = false }: { embedded?: boolean }) {
       // If the user was browsing history, load the page at their saved position
       // so the controller can restore via scrollToBlockId.  Otherwise load tail.
       const mountSnap = chatScrollSnapshots.get(`${selectedAgentId}:${currentSessId}`);
-      const mountHint = (mountSnap && !mountSnap.atBottom && mountSnap.firstVisibleBlockId
-        && mountSnap.messageOffset != null && mountSnap.firstVisibleBlockIndex != null)
-        ? mountSnap.messageOffset + mountSnap.firstVisibleBlockIndex : null;
-      const mountLoad = (mountHint != null && mountSnap)
-        ? adapter.loadPageForBlockId(mountSnap.firstVisibleBlockId!, mountHint)
-        : adapter.loadInitialPage();
-      mountLoad
+      restoreAt(selectedAgentId, currentSessId, mountSnap)
         .then(() => chatStore.loadSession(selectedAgentId, currentSessId))
         .finally(() => {
           log.debug("[ChatPanel:session-load] restore done (full)", {
@@ -1015,6 +1372,10 @@ export function ChatPanel({ embedded = false }: { embedded?: boolean }) {
     } else {
       // 2b. Messages already in store (nav-back: same agent, same session).
       //     No reload needed — messages survive in zustand across unmount.
+      //     The turn ledger may still be empty (it is released with the message
+      //     window), so ask for the count: a rail with no marks is the one thing
+      //     this path must not leave behind.
+      void adapter.ensureTurnTotals();
       chatStore.loadSession(selectedAgentId, currentSessId);
       log.debug("[ChatPanel:session-load] restore done (incremental)", {
         agentId: selectedAgentId,
@@ -1033,15 +1394,8 @@ export function ChatPanel({ embedded = false }: { embedded?: boolean }) {
   const handleRetryLoadSession = useCallback(() => {
     if (!selectedAgentId || !currentSessionId) return;
     const retrySnap = chatScrollSnapshots.get(`${selectedAgentId}:${currentSessionId}`);
-    const retryHint = (retrySnap && !retrySnap.atBottom && retrySnap.firstVisibleBlockId
-      && retrySnap.messageOffset != null && retrySnap.firstVisibleBlockIndex != null)
-      ? retrySnap.messageOffset + retrySnap.firstVisibleBlockIndex : null;
-    if (retryHint != null && retrySnap) {
-      adapter.loadPageForBlockId(retrySnap.firstVisibleBlockId!, retryHint);
-    } else {
-      adapter.loadInitialPage();
-    }
-  }, [selectedAgentId, currentSessionId, adapter]);
+    void restoreAt(selectedAgentId, currentSessionId, retrySnap);
+  }, [selectedAgentId, currentSessionId, restoreAt]);
 
   // ADR-041 C4: Pagination state (hasOlder, hasNewer, isLoading) and
   // actions (loadBefore, loadAfter, jumpToLatest) are now managed by the
@@ -1957,20 +2311,58 @@ export function ChatPanel({ embedded = false }: { embedded?: boolean }) {
           )}
           <OverlayScrollbar
             viewportRef={messagesContainerRef}
-            onViewportPointerDown={() => scrollController.noteViewportInteraction()}
+            // The turn rail IS the transcript's position indicator now; the
+            // floating thumb would paint a second one on the same edge.
+            showThumb={false}
+            onViewportPointerDown={() => {
+              scrollController.noteViewportInteraction();
+              setPinnedTurnIndex(null);
+            }}
+            onViewportWheel={() => setPinnedTurnIndex(null)}
             onViewportScroll={() => {
                               setChatScrolledFromTop((messagesContainerRef.current?.scrollTop ?? 0) > CHAT_TOP_SHADOW_THRESHOLD_PX);
                               lastScrollTopRef.current = (messagesContainerRef.current?.scrollTop ?? 0);
                               lastScrollHeightRef.current = (messagesContainerRef.current?.scrollHeight ?? 0);
                               lastClientHeightRef.current = (messagesContainerRef.current?.clientHeight ?? 0);
-                              const fvbId = vmlRef.current?.getFirstVisibleBlockId();
-                              if (fvbId != null) lastFirstVisibleBlockIdRef.current = fvbId;
-                              const fvbIdx = vmlRef.current?.getFirstVisibleBlockIndex();
-                              if (fvbIdx != null) lastFirstVisibleBlockIdxRef.current = fvbIdx;
+                              const anchor = vmlRef.current?.getScrollAnchor();
+                              if (anchor) {
+                                lastFirstVisibleBlockIdRef.current = anchor.blockId;
+                                lastBlockOffsetRef.current = anchor.offsetWithinBlock;
+                                lastFirstVisibleMsgIdxRef.current = absoluteMessageIndexAt(
+                                  adapter.blocks,
+                                  anchor.index,
+                                  adapter.messageOffset,
+                                );
+                              }
                               lastMessageOffsetRef.current = adapter.messageOffset;
+                              // A click's pin is released the moment its
+                              // flight is over (rows arrived and scrolled to):
+                              // from here on the measurement is the truth about
+                              // where the reader is, and the mark follows it.
+                              const pinReleased =
+                                pinnedTurnIndexRef.current !== null && !turnFlightRef.current;
+                              if (pinReleased) setPinnedTurnIndex(null);
+                              // The rail is drawn from the SCROLL POSITION, so
+                              // it is measured here, on every scroll, and never
+                              // animated — see `measureRail`.
+                              const measured = measureRail();
+                              if (measured !== null) {
+                                setActiveTurnIndex((prev) =>
+                                  prev === measured.mark ? prev : measured.mark,
+                                );
+                                // A click's pin owns the mark until the reader
+                                // takes over; the strip then sits at rest under it
+                                // (the window was re-centred, nothing is in
+                                // flight).
+                                railRef.current?.setOffsetPx(
+                                  pinReleased || pinnedTurnIndexRef.current === null
+                                    ? measured.offsetPx
+                                    : 0,
+                                );
+                              }
                               scrollController.handleScroll();
                             }}
-            className="relative h-full px-4 py-3 select-text cursor-text"
+            className={`relative h-full px-4 py-3 select-text cursor-text ${TRANSCRIPT_VIEWPORT_ANCHOR_CLASS}`}
             role="log"
             aria-label={t("chatPanel.ariaLabelChatMessages")}
           >
@@ -2239,6 +2631,16 @@ export function ChatPanel({ embedded = false }: { embedded?: boolean }) {
                 ./transcriptBottomSpaceRatio.ts. */}
             {messageBlocks.length > 0 && <TranscriptBottomSpace />}
           </OverlayScrollbar>
+          {/* Turn rail — the transcript's own navigation (./TurnRail.tsx).
+              A proportional scrollbar cannot answer "which exchange is this". */}
+          <TurnRail
+            ref={railRef}
+            marks={railMarkList}
+            activeIndex={railActiveIndex}
+            previewOf={handleTurnPreview}
+            onSelectTurn={handleSelectTurn}
+            className="absolute right-1 top-0 bottom-0 z-10 w-7 animate-in fade-in"
+          />
           {/* Scroll-to-top button - visible when scrolled down > 1 screen.
               Default opacity is reduced so the button does not visually crowd
               the chat content; it goes fully opaque on hover/focus for clear

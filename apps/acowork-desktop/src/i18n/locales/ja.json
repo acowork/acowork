@@ -367,6 +367,8 @@
     "inputMessageInterrupt": "メッセージを入力...（送信すると現在の回答を中断します）",
     "inputGatewayDisconnected": "Gateway 未接続",
     "ariaLabelChatMessages": "チャットメッセージ",
+    "turnRailLabel": "ターン案内",
+    "turnRailItem": "第 {{index}} ターン",
     "ariaLabelScrollToBottom": "一番下までスクロール",
     "ariaLabelClearActiveSkill": "アクティブなスキルをクリア",
     "modelFallback": "モデル",

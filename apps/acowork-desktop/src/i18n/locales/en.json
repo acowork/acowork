@@ -369,6 +369,8 @@
     "working": "working ...",
     "compacting": "Context compacting...",
     "ariaLabelChatMessages": "Chat messages",
+    "turnRailLabel": "Turn navigation",
+    "turnRailItem": "Turn {{index}}",
     "ariaLabelScrollToBottom": "Scroll to bottom",
     "ariaLabelClearActiveSkill": "Clear active skill",
     "modelFallback": "Model",
