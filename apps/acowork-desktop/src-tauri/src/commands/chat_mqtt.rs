@@ -615,6 +615,24 @@ pub async fn connect_mqtt(app: tauri::AppHandle, state: tauri::State<'_, AppStat
                     })
                     .collect();
                 m.insert("pending_intents".into(), serde_json::Value::Array(pending));
+                // ADR-126: background shell jobs for the turn-end Pending Jobs strip.
+                let shell_jobs: Vec<serde_json::Value> = state
+                    .background_shell_jobs
+                    .iter()
+                    .map(|j| {
+                        serde_json::json!({
+                            "job_id": j.job_id,
+                            "command": j.command,
+                            "output_path": j.output_path,
+                            "pid": j.pid,
+                            "started_at_ms": j.started_at_ms,
+                        })
+                    })
+                    .collect();
+                m.insert(
+                    "background_shell_jobs".into(),
+                    serde_json::Value::Array(shell_jobs),
+                );
                 if !state.status.is_empty() {
                     match serde_json::from_str::<serde_json::Value>(&state.status) {
                         Ok(val) => { m.insert("status".into(), val); }

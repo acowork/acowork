@@ -278,6 +278,10 @@ impl AgentLoop {
     /// turn was stopped (ADR-100 revision).
     pub(crate) fn mark_turn_aborted(&mut self) {
         self.turn_outcome = crate::agent::intent_turn::TurnOutcome::Aborted;
+        // ADR-126: Stop aborts the *current turn* only. Soft-yielded background
+        // jobs must keep running (completion-notice wake); ForegroundKillGuard
+        // already reaps an in-flight sync shell toolcall. Session teardown
+        // (`close_session_inner`) is what calls `cancel_session`.
     }
 
     /// Handle an `ask_user_question` tool call.

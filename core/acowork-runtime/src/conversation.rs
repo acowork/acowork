@@ -1645,6 +1645,9 @@ pub struct ConversationSession {
     /// into the retained `SessionState` snapshot by
     /// [`Self::build_session_state_snapshot`]. Empty for an idle session.
     pending_intents: std::sync::Mutex<Vec<crate::agent::session_state::PendingIntent>>,
+    /// ADR-126: agent-wide shell job registry — projected into
+    /// `SessionState.background_shell_jobs` for the Desktop Pending Jobs strip.
+    shell_jobs: std::sync::Mutex<Option<std::sync::Arc<crate::tools::shell_jobs::ShellJobManager>>>,
     /// ADR-067: per-section byte sizes from the most recent LLM call.
     ///
     /// Cached as the typed `Vec<ContextUsageSection>` directly — no JSON
@@ -1897,7 +1900,32 @@ impl ConversationSession {
                     from_chat: p.from_chat,
                 })
                 .collect(),
+            background_shell_jobs: self
+                .shell_jobs
+                .lock()
+                .ok()
+                .and_then(|g| {
+                    g.as_ref()
+                        .map(|mgr| mgr.list_running_proto(self.session_id()))
+                })
+                .unwrap_or_default(),
         }
+    }
+
+    /// ADR-126: bind the agent shell-job registry and push SessionState when
+    /// background jobs start/end (Desktop Pending Jobs strip).
+    pub fn attach_shell_jobs(
+        &self,
+        jobs: std::sync::Arc<crate::tools::shell_jobs::ShellJobManager>,
+    ) {
+        if let Ok(mut guard) = self.shell_jobs.lock() {
+            *guard = Some(std::sync::Arc::clone(&jobs));
+        }
+        let sid = self.session_id().to_string();
+        let conv = self.clone();
+        jobs.register_session_ui(&sid, move || {
+            conv.notify_state_change();
+        });
     }
 
     /// Snapshot the current pending-intent queue (ADR-099, design 27 §5.5.5).
@@ -2161,6 +2189,7 @@ impl ConversationSession {
             last_ratio: std::sync::Mutex::new(crate::token::counter::DEFAULT_RATIO),
             last_context_usage: std::sync::Mutex::new(String::new()),
             pending_intents: std::sync::Mutex::new(Vec::new()),
+            shell_jobs: std::sync::Mutex::new(None),
             last_context_usage_sections: std::sync::Mutex::new(None),
             last_compaction_offset,
             meta_owner: true,
@@ -2312,6 +2341,7 @@ impl ConversationSession {
                 last_ratio: std::sync::Mutex::new(crate::token::counter::DEFAULT_RATIO),
                 last_context_usage: std::sync::Mutex::new(String::new()),
                 pending_intents: std::sync::Mutex::new(Vec::new()),
+                shell_jobs: std::sync::Mutex::new(None),
                 last_context_usage_sections: std::sync::Mutex::new(None),
                 last_compaction_offset,
                 meta_owner: true,
@@ -3856,6 +3886,12 @@ impl Clone for ConversationSession {
             ),
             pending_intents: std::sync::Mutex::new(
                 self.pending_intents.lock().ok().map(|p| p.clone()).unwrap_or_default(),
+            ),
+            // Share the job-registry handle so clones can still project
+            // background_shell_jobs into SessionState (UI refresh hooks stay
+            // registered against the owning session id).
+            shell_jobs: std::sync::Mutex::new(
+                self.shell_jobs.lock().ok().and_then(|g| g.clone()),
             ),
             // ADR-067: the sections cache is owned per-session — each clone
             // starts empty and receives its own writes. Sharing it (Arc)

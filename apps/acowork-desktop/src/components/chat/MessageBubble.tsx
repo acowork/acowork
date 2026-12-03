@@ -10,6 +10,10 @@ import { useWorkspaceStore } from "../../stores/workspaceStore";
 import { ThinkBlock } from "./ThinkBlock";
 import { MermaidBlock } from "./MermaidBlock";
 import { CompactionCard } from "./CompactionCard";
+import {
+  ShellJobCompletedCard,
+  shellJobCompletedFromMeta,
+} from "./ShellJobCompletedCard";
 import { UserAvatar } from "../common/UserAvatar";
 import { AgentAvatar } from "../common/AgentAvatar";
 import { AttachmentChipRow } from "./AttachmentChipRow";
@@ -615,6 +619,27 @@ const MessageBubble = React.memo(function MessageBubble({
     // entry is reconstructed into the `AttachedItem` discriminated union.
     if (!meta) {
       return renderSystemNotice();
+    }
+
+    // ADR-126: shell-job completion — folded card, not a raw system dump.
+    if (metaType === "shell_job_completed") {
+      const props = shellJobCompletedFromMeta(meta, message.content ?? "");
+      return (
+        <>
+          <div onContextMenu={onContextMenu}>
+            <ShellJobCompletedCard {...props} />
+          </div>
+          <ContextMenu
+            isOpen={menu.isOpen}
+            menuProps={menu.menuProps}
+            items={items}
+            payload={undefined}
+            selectionAtOpen={menu.selectionAtOpen}
+            onClose={menu.close}
+            compact
+          />
+        </>
+      );
     }
 
     if (metaType === "file_upload") {

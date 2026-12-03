@@ -3043,6 +3043,28 @@
     "size": "{{size}}",
     "copyLink": "Copy link"
   },
+  "pendingJobs": {
+    "title": "Pending jobs ({{count}})",
+    "title_one": "Pending job",
+    "stillRunning": "running…",
+    "openDetail": "Open details for {{id}}",
+    "detailTitle": "Pending job {{id}}",
+    "jobId": "Job ID",
+    "pid": "PID",
+    "runningFor": "Running",
+    "runningForValue": "{{seconds}}s",
+    "command": "Command",
+    "logPath": "Log path",
+    "logHint": "Mid-flight only — discarded after the completion notice.",
+    "copyJobId": "Copy job ID",
+    "copyCommand": "Copy command",
+    "copyLogPath": "Copy log path",
+    "close": "Close",
+    "completedTitle": "Shell job finished · {{id}}",
+    "completedExit": "exit {{code}} ({{reason}})",
+    "completedSummary": "Output summary",
+    "completedEmpty": "No output captured."
+  },
   "saveAs": {
     "title": "Save As",
     "location": "Location",

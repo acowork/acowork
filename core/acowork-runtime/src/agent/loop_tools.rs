@@ -179,6 +179,8 @@ impl AgentLoop {
                         .conversation
                         .as_ref()
                         .and_then(|c| c.initiator()),
+                    // ADR-126: shell soft-yield hard-kill ceiling.
+                    tool_timeout_ms: Some(tool_timeout_ms),
                 };
 
                 // ADR-045: per-tool cancel token. Created BEFORE `spawn`
@@ -276,16 +278,26 @@ impl AgentLoop {
                             None
                         };
 
-                    // ADR-045: tool completion vs. user cancel. When the
-                    // cancel branch wins, the inner `execute_single_tool`
-                    // future is dropped, which drops the `ProcessGuard`
-                    // child process handle and triggers its `Drop` impl
-                    // (`child.kill()` + `child.wait()`) — see
-                    // `tools/builtin/shell.rs` for the Drop semantics.
+                    // ADR-045 / ADR-126: tool completion vs. user cancel.
+                    // Cancelling drops the execute future; shell soft-yield
+                    // uses ForegroundKillGuard so a mid-wait cancel still
+                    // kills the process group. For the shell family the
+                    // outer timeout is tool_timeout+5s so the job manager's
+                    // hard-kill (tool_timeout) wins first and can soft-yield
+                    // instead of surfacing a generic "timed out" error.
+                    let is_shell_family = matches!(
+                        tc.function.name.as_str(),
+                        "shell" | "bash" | "powershell"
+                    );
+                    let effective_timeout = if is_shell_family {
+                        tool_timeout + Duration::from_secs(5)
+                    } else {
+                        tool_timeout
+                    };
                     let mut result = tokio::select! {
                         // Branch A: tool completes (or per-tool timeout fires)
                         res = tokio::time::timeout(
-                            tool_timeout,
+                            effective_timeout,
                             execute_single_tool_output(
                                 &tools,
                                 &tc,

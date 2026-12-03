@@ -3054,6 +3054,28 @@
     "size": "{{size}}",
     "copyLink": "复制链接"
   },
+  "pendingJobs": {
+    "title": "后台任务（{{count}}）",
+    "title_one": "后台任务",
+    "stillRunning": "进行中…",
+    "openDetail": "查看 {{id}} 详情",
+    "detailTitle": "后台任务 {{id}}",
+    "jobId": "任务 ID",
+    "pid": "PID",
+    "runningFor": "已运行",
+    "runningForValue": "{{seconds}} 秒",
+    "command": "命令",
+    "logPath": "日志路径",
+    "logHint": "仅运行中可见 — 完成通知后会删除。",
+    "copyJobId": "复制任务 ID",
+    "copyCommand": "复制命令",
+    "copyLogPath": "复制日志路径",
+    "close": "关闭",
+    "completedTitle": "Shell 任务完成 · {{id}}",
+    "completedExit": "退出码 {{code}}（{{reason}}）",
+    "completedSummary": "输出摘要",
+    "completedEmpty": "没有捕获到输出。"
+  },
   "saveAs": {
     "title": "另存为",
     "location": "位置",

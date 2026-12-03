@@ -81,6 +81,19 @@ export interface ChatDeliverablesRowProps {
 
 export function ChatDeliverablesRow({ message, agentId }: ChatDeliverablesRowProps) {
   const { t } = useTranslation();
+  // TEMP-FLICKER-PROBE: remove with the flicker diagnosis. Mount/unmount and
+  // render counts answer "is that row remounting, re-rendering or just
+  // repainting?" — the three have different fixes.
+  useEffect(() => {
+    console.warn(`[deliv] mount id=${message.id}`);
+    return () => console.warn(`[deliv] unmount id=${message.id}`);
+  }, [message.id]);
+  // eslint-disable-next-line react-hooks/exhaustive-deps
+  useEffect(() => {
+    console.warn(
+      `[deliv] render id=${message.id} files=${message.deliverables?.files?.length ?? 0} docs=${message.deliverables?.docs?.length ?? 0} agent=${agentId ?? "-"}`,
+    );
+  });
   // One shape to read: the typed payload, filled at ingest for a persisted row
   // and by the derivation for a synthesized one. A renderer that parsed the
   // stored shape instead would silently drop every derived banner — the

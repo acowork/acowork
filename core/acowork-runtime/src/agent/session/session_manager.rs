@@ -1267,6 +1267,7 @@ impl SessionManager {
 
         self.sessions.insert(session_id.clone(), handle);
         tracing::info!(session_id = %session_id, "SessionManager: created new session");
+        self.register_shell_job_wake(&session_id);
 
         // Register the session's snapshot Arc in the shared map so the
         // Runtime HTTP server can serve GET /sessions/{sid}/state.
@@ -1361,6 +1362,8 @@ impl SessionManager {
             max_sessions,
             committed_lines.clone(),
         )?;
+        // ADR-126: Pending Jobs strip via SessionState.background_shell_jobs.
+        conv.attach_shell_jobs(std::sync::Arc::clone(&self.core.shell_jobs));
 
         // ADR-076 §决策 4: stamp the owner before the session task starts,
         // so the very first meta write already carries it and a concurrent
@@ -2564,6 +2567,8 @@ impl SessionManager {
         .map_err(|e| {
             RuntimeError::Config(format!("Session not found on disk: {} ({})", session_id, e))
         })?;
+        // ADR-126: Pending Jobs strip via SessionState.background_shell_jobs.
+        conv.attach_shell_jobs(std::sync::Arc::clone(&self.core.shell_jobs));
 
         // ADR-043: Spawn config + state change relays.
         if let Some(chunk_tx) = self.config.chunk_tx.clone() {
@@ -3500,6 +3505,32 @@ impl SessionManager {
     /// Look up a session handle by ID.
     pub fn get_session(&self, session_id: &str) -> Option<&SessionHandle> {
         self.sessions.get(session_id)
+    }
+
+    /// ADR-126 D8: when a background shell job ends, poke the SessionTask.
+    /// Idle → wake turn with completion notices; busy → message sits until
+    /// the turn ends (notices already injected mid-loop, or drained then).
+    fn register_shell_job_wake(&self, session_id: &str) {
+        let Some(handle) = self.sessions.get(session_id) else {
+            return;
+        };
+        let tx = handle.inbound_tx.clone();
+        let sid = session_id.to_string();
+        self.core.shell_jobs.register_session_wake(session_id, move || {
+            let tx = tx.clone();
+            let sid = sid.clone();
+            // Async send so a full channel while the turn is running still
+            // delivers after the turn returns to SessionTask's recv loop.
+            tokio::spawn(async move {
+                if let Err(e) = tx.send(SessionMessage::ShellJobsCompleted).await {
+                    tracing::debug!(
+                        session_id = %sid,
+                        error = %e,
+                        "ShellJobsCompleted wake not delivered (session closed)"
+                    );
+                }
+            });
+        });
     }
 
     /// Get the number of active sessions.

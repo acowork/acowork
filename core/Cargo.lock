@@ -371,6 +371,7 @@ dependencies = [
  "ignore",
  "image",
  "indexmap",
+ "libc",
  "lopdf 0.44.0",
  "mockito",
  "notify",

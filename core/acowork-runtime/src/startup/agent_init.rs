@@ -962,6 +962,11 @@ pub(crate) async fn phase_a_init_agent(config: &RuntimeConfig) -> Result<AgentBo
             .unwrap_or_else(|| "127.0.0.1".to_string()),
         node_token: config.mqtt_password.clone().unwrap_or_default(),
     };
+    // ADR-126: one job registry per agent; shared by shell tools and AgentCore.
+    // Logs live under `{work_dir}/logs/shell-jobs` (ADR-123 Runtime `logs`).
+    let shell_jobs = std::sync::Arc::new(crate::tools::shell_jobs::ShellJobManager::new(
+        &config.work_dir,
+    ));
     for tool in builtin::all_builtin_tools(
         &workspace_resolver,
         config.timeouts.tool_http_timeout_ms,
@@ -982,6 +987,7 @@ pub(crate) async fn phase_a_init_agent(config: &RuntimeConfig) -> Result<AgentBo
             dispatch: http_dispatch_shared.clone(),
             core_slot: agent_core_shared.clone(),
         },
+        std::sync::Arc::clone(&shell_jobs),
     ) {
         registry.register(tool);
     }
@@ -1365,6 +1371,7 @@ pub(crate) async fn phase_a_init_agent(config: &RuntimeConfig) -> Result<AgentBo
         responses_compat_cache,
         anthropic_compat_cache,
         emb_provider,
+        shell_jobs,
         active_tools,
         full_tool_specs,
         system_prompt: prompt_parts.base.clone(),

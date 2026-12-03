@@ -12,7 +12,11 @@
 
 import type { ChatMessage, ExploreStubMeta } from "../../lib/types";
 import { log } from "../../lib/logger";
-import { isExploreRunRow, isUserTurnPart } from "./messageParts";
+import {
+  isExploreRunRow,
+  isShellJobCompletedRow,
+  isUserTurnPart,
+} from "./messageParts";
 
 /** The part registry lives in `messageParts` because the JSONL loader needs the
  *  same definition (it decides which rows keep their `metadata` at all). Keeping
@@ -291,6 +295,23 @@ export function foldMessages(messages: ChatMessage[]): MessageBlock[] {
     } else {
       flushExplore();
 
+      // ADR-126: shell-job completion rides inside the explore that ran the
+      // soft-yield — not as a free-floating capsule between Explored chips.
+      // Walk back past an intervening assistant bubble; stop at a user turn.
+      if (isShellJobCompletedRow(msg)) {
+        let attached = false;
+        for (let j = blocks.length - 1; j >= 0; j--) {
+          const b = blocks[j];
+          if (b.type === "explore_group") {
+            b.items = [...b.items, msg];
+            attached = true;
+            break;
+          }
+          if (b.type === "user" || b.type === "user_with_parts") break;
+        }
+        if (attached) continue;
+      }
+
       // ── user_with_parts folding ──────────────────────────────
       // The user row plus the part rows the pre-pass assigned to it.  The
       // words lead; the parts follow in the order they were logged.
@@ -332,6 +353,44 @@ export function foldMessages(messages: ChatMessage[]): MessageBlock[] {
   }
   flushExplore();
 
+  // ADR-126: a soft-yield completion notice ends the explore run that started
+  // the job; the wake turn's tools then open a *new* explore with nothing
+  // between them in the block list. Merge those adjacent chips so one
+  // continuous soft-yield session reads as one Explored block (completions
+  // stay interleaved in `items` for in-panel rendering).
+  for (let i = 1; i < blocks.length; ) {
+    const prev = blocks[i - 1];
+    const cur = blocks[i];
+    if (
+      prev.type === "explore_group" &&
+      cur.type === "explore_group" &&
+      prev.items.some(isShellJobCompletedRow)
+    ) {
+      prev.items = [...prev.items, ...cur.items];
+      prev.rawCount += cur.rawCount;
+      prev.anchorToLatest = cur.anchorToLatest;
+      // Stub metadata is additive across fused soft-yield wakes so the
+      // collapsed chip keeps a stable step/tool summary.
+      if (prev.stub && cur.stub) {
+        prev.stub = {
+          ...prev.stub,
+          end: cur.stub.end,
+          rawCount: prev.stub.rawCount + cur.stub.rawCount,
+          steps: prev.stub.steps + cur.stub.steps,
+          tools: [...prev.stub.tools, ...cur.stub.tools],
+          toolsTruncated: prev.stub.toolsTruncated || cur.stub.toolsTruncated,
+        };
+      } else if (!prev.stub && cur.stub) {
+        prev.stub = cur.stub;
+        prev.stubId = cur.stubId;
+        prev.lazy = cur.lazy;
+      }
+      blocks.splice(i, 1);
+      continue;
+    }
+    i++;
+  }
+
   // Second pass: liveness of every explore_group.
   //
   // `open` is the Runtime's fact, taken from the block's LAST row (`block_open`
@@ -343,11 +402,18 @@ export function foldMessages(messages: ChatMessage[]): MessageBlock[] {
     const isLast = i === blocks.length - 1;
     // A lazy stub renders from metadata: it is a complete run, so it reports
     // itself as closed no matter where it sits in the window.
-    const lastRow = cur.items[cur.items.length - 1];
+    // ADR-126 completions may trail the run; liveness still comes from the
+    // last explore row (thought / tool_call / tool_result), not the notice.
+    const lastRow = [...cur.items].reverse().find((m) => isExploreRunRow(m.type))
+      ?? cur.items[cur.items.length - 1];
     // Did the Runtime stamp this block's liveness at all? Rows from a Runtime
     // that predates `block_open` carry nothing, and then the old rule (a block
     // with nothing after it is treated as live) is the honest fallback.
-    const known = cur.lazy !== true && cur.items.some((m) => m.blockOpen !== undefined);
+    const known =
+      cur.lazy !== true &&
+      cur.items.some(
+        (m) => isExploreRunRow(m.type) && m.blockOpen !== undefined,
+      );
     const open = cur.lazy === true
       ? false
       : isLast && (known ? lastRow?.blockOpen === true : true);

@@ -132,6 +132,10 @@ pub enum SessionMessage {
     RetryTurn,
     /// Continue execution after tool result or iteration pause
     ContinueExecution,
+    /// ADR-126: one or more background shell jobs finished. If the session is
+    /// Idle, inject completion notices and start a wake turn; if busy, leave
+    /// notices queued for `inject_shell_job_completions` on the next iteration.
+    ShellJobsCompleted,
     /// Apply runtime config overrides from Gateway
     UpdateRuntimeConfig(RuntimeConfigOverrides),
     /// Update workspace context text
@@ -380,6 +384,7 @@ impl std::fmt::Debug for SessionMessage {
                 .finish(),
             SessionMessage::RetryTurn => f.debug_tuple("RetryTurn").finish(),
             SessionMessage::ContinueExecution => f.debug_tuple("ContinueExecution").finish(),
+            SessionMessage::ShellJobsCompleted => f.debug_tuple("ShellJobsCompleted").finish(),
             SessionMessage::UpdateRuntimeConfig(overrides) => f
                 .debug_struct("UpdateRuntimeConfig")
                 .field("max_output_tokens", &overrides.max_output_tokens)
@@ -930,6 +935,49 @@ impl SessionTask {
             // waits in `select!` is picked up BEFORE the next run starts —
             // not after it finishes.
             agent_loop.apply_pending_config_effects(&mut context_builder);
+
+            // ADR-126 D8: job may have finished in the last moments of the
+            // previous turn (after the final inject). If we are Idle with
+            // pending notices, wake immediately — do not wait for another
+            // user message.
+            use crate::agent::session_state::SessionStatus;
+            if matches!(agent_loop.session.status, SessionStatus::Idle)
+                && agent_loop
+                    .core
+                    .shell_jobs
+                    .has_pending_completions(&session_id)
+            {
+                let injected = agent_loop.inject_shell_job_completions();
+                if injected > 0 {
+                    tracing::info!(
+                        session_id = %session_id,
+                        injected,
+                        "ShellJobsCompleted (post-turn drain): waking idle session"
+                    );
+                    let wake_id = format!(
+                        "shell-wake-{}",
+                        std::time::SystemTime::now()
+                            .duration_since(std::time::UNIX_EPOCH)
+                            .map(|d| d.as_millis())
+                            .unwrap_or(0)
+                    );
+                    // Must NOT share the notice body's `[shell job finished]`
+                    // prefix — Desktop keys only on metadata.type, and this
+                    // string is replay-only (not persisted). Keep it distinct.
+                    let wake_hint = "Background shell job(s) completed; see the system notice(s) above and continue.";
+                    if let Err(e) = agent_loop
+                        .replay(wake_hint, &mut context_builder, None, Some(wake_id))
+                        .await
+                    {
+                        tracing::warn!(
+                            session_id = %session_id,
+                            error = %e,
+                            "ShellJobsCompleted post-turn wake failed"
+                        );
+                    }
+                }
+                continue;
+            }
 
             // Use tokio::select! to await inbound messages, rewind
             // notifications, and resume notifications — all sourced
@@ -2011,6 +2059,63 @@ impl SessionTask {
                             reason: "user_requested".to_string(),
                         })
                         .await;
+                }
+                Some(SessionMessage::ShellJobsCompleted) => {
+                    // ADR-126 D8: completion notice for the LLM.
+                    // Busy → leave notices queued; the running loop injects
+                    // them at the next iteration. Idle → inject + wake turn.
+                    use crate::agent::session_state::SessionStatus;
+                    if !matches!(agent_loop.session.status, SessionStatus::Idle) {
+                        tracing::debug!(
+                            session_id = %session_id,
+                            status = ?agent_loop.session.status,
+                            "ShellJobsCompleted while busy; deferring to inject_shell_job_completions"
+                        );
+                        continue;
+                    }
+                    let injected = agent_loop.inject_shell_job_completions();
+                    if injected == 0 {
+                        continue;
+                    }
+                    tracing::info!(
+                        session_id = %session_id,
+                        injected,
+                        "ShellJobsCompleted: waking idle session"
+                    );
+                    agent_loop.apply_pending_config_effects(&mut context_builder);
+                    let wake_id = format!(
+                        "shell-wake-{}",
+                        std::time::SystemTime::now()
+                            .duration_since(std::time::UNIX_EPOCH)
+                            .map(|d| d.as_millis())
+                            .unwrap_or(0)
+                    );
+                    // Notices are already in history — replay so we do not
+                    // append a duplicate user row.
+                    let wake_hint = "Background shell job(s) completed; see the system notice(s) above and continue.";
+                    match agent_loop
+                        .replay(
+                            wake_hint,
+                            &mut context_builder,
+                            None,
+                            Some(wake_id.clone()),
+                        )
+                        .await
+                    {
+                        Ok(_) => {
+                            tracing::info!(
+                                session_id = %session_id,
+                                "ShellJobsCompleted wake turn finished"
+                            );
+                        }
+                        Err(e) => {
+                            tracing::warn!(
+                                session_id = %session_id,
+                                error = %e,
+                                "ShellJobsCompleted wake turn failed"
+                            );
+                        }
+                    }
                 }
                 Some(SessionMessage::UpdateRuntimeConfig(overrides)) => {
                     tracing::info!(

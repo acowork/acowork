@@ -1360,7 +1360,8 @@ mod tests {
             current_user_message: None,
             chat_session_id: Some("cs-1".to_string()),
             initiator: None,
-        };
+            tool_timeout_ms: None,
+};
         let result = tool
             .execute_with_context(serde_json::json!({}), &ctx)
             .await

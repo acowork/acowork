@@ -1152,7 +1152,8 @@ pub fn project_recommended_mcp_servers(
 /// in the dispatch list regardless of the persisted `enabled` flag.
 ///
 /// See [`AgentCore::rebuild_all_tools`] which consumes this list.
-pub const PROTECTED_TOOL_NAMES: &[&str] = &["chat_history_read", "intent_send"];
+pub const PROTECTED_TOOL_NAMES: &[&str] =
+    &["chat_history_read", "intent_send"];
 
 /// Returns `true` when `name` must always be enabled (cannot be turned off
 /// by the user or a manifest omission).

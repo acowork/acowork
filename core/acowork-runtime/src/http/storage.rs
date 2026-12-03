@@ -10,7 +10,7 @@
 //! | id | paths | class | cleanable |
 //! |---|---|---|---|
 //! | `uploads` | `{work_dir}/.uploads` (both chunk stores) | cache | **yes** |
-//! | `logs` | `{work_dir}/logs` | cache | **yes** |
+//! | `logs` | `{work_dir}/logs` (tracing + ADR-126 `shell-jobs/` orphans) | cache | **yes** |
 //! | `data` | everything else in `work_dir` — conversations, config, workspace | data | no |
 //!
 //! `data` is a remainder, not a fresh walk: subtracting the two cache trees

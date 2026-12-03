@@ -808,6 +808,7 @@ impl AgentLoop {
             // Pre-extraction happens before the turn's loop starts, so there is
             // no turn to attribute a produced file to.
             produced_files: None,
+            tool_timeout_ms: Some(self.core.config.timeouts.tool_timeout_ms),
         };
         match tool.execute_with_context(params, &ctx).await {
             Ok(result) if result.ok => Ok(result.content),
@@ -1188,6 +1189,64 @@ impl AgentLoop {
             metadata: Some(metadata),
             record,
         });
+    }
+
+    /// ADR-126 D8: drain pending shell-job completions into history (and the
+    /// durable conversation log) as system-named user rows so the next model
+    /// call — and the Desktop transcript — see `job_id` / exit / summary.
+    ///
+    /// Returns how many notices were injected (0 = nothing to wake on).
+    pub(crate) fn inject_shell_job_completions(&mut self) -> usize {
+        let Some(session_id) = self.session_core.session_id.as_deref() else {
+            return 0;
+        };
+        let notices = self.core.shell_jobs.take_completions(session_id);
+        let n = notices.len();
+        for notice in &notices {
+            let text =
+                crate::tools::shell_jobs::ShellJobManager::format_completion_system_text(notice);
+            self.session.history.append(ChatMessage {
+                role: acowork_core::providers::traits::MessageRole::User,
+                content: text.clone(),
+                name: Some("system".to_string()),
+                ..Default::default()
+            });
+            if let Some(conv) = &self.session.conversation {
+                // Role stays `user` so the model wakes; Desktop remaps solely
+                // on `metadata.type == META_TYPE_SHELL_JOB_COMPLETED`.
+                let meta = serde_json::json!({
+                    "name": "system",
+                    "type": crate::tools::shell_jobs::META_TYPE_SHELL_JOB_COMPLETED,
+                    "job_id": notice.job_id,
+                    "reason": notice.reason.as_str(),
+                    "exit_code": notice.exit_code,
+                    "command": notice.command,
+                    "summary": notice.summary,
+                });
+                let message_id = uuid::Uuid::new_v4().to_string();
+                let record = conv.append_message_with_id(
+                    "user",
+                    &text,
+                    Some(meta.clone()),
+                    Some(message_id.clone()),
+                );
+                let _ = self.session_core.try_send_chunk(ChunkEvent::RecordComplete {
+                    session_id: self.session_core.session_id.clone().unwrap_or_default(),
+                    role: "user".to_string(),
+                    message_id,
+                    content: text,
+                    tool_name: String::new(),
+                    tool_call_id: String::new(),
+                    is_error: false,
+                    seq: self.session_core.next_seq(),
+                    metadata: Some(meta),
+                    record,
+                });
+            }
+        }
+        // Persist first, then drop ephemeral logs (ADR-126 D13).
+        crate::tools::shell_jobs::ShellJobManager::discard_completion_logs(&notices);
+        n
     }
 
     fn close_turn_round(&self, outcome: Result<String>) -> Result<String> {
@@ -1917,6 +1976,10 @@ impl AgentLoop {
                 self.mark_turn_aborted();
                 return Ok(String::new());
             }
+
+            // ADR-126 D8: inject unconsumed shell-job completions into
+            // conversation history so the next LLM call can see them.
+            self.inject_shell_job_completions();
 
             // ①-⑧ Execute single iteration (shared with debug mode)
             // With iteration-level retry for retryable errors, plus a

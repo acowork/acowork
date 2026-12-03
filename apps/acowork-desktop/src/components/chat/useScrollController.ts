@@ -67,6 +67,7 @@ import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react
 import { log } from "../../lib/logger";
 import type { ChatListAdapterV2 } from "./chatListAdapter";
 import type { VirtualMessageListHandle } from "./VirtualMessageList";
+import { TRANSCRIPT_BOTTOM_SPACE_RATIO } from "./transcriptBottomSpaceRatio";
 
 // ── Constants ──────────────────────────────────────────────────────────────
 
@@ -422,6 +423,10 @@ export function useScrollController(config: ScrollControllerConfig): ScrollContr
           landed = cur.scrollToBottom();
         }
       }
+      // TEMP-RESTORE-PROBE
+      console.warn(
+        `[sc] init-attempt landed=${landed} atBottom=${initialAtBottom} anchor=${initialFirstVisibleBlockId ?? "-"} blocks=${blocksLen}`,
+      );
       if (landed) {
         positionedRef.current = true;
         initRetryRef.current = null;
@@ -524,6 +529,10 @@ export function useScrollController(config: ScrollControllerConfig): ScrollContr
     // Prepend detected — shift scrollTop by the height delta so the
     // user's viewport stays anchored to the same content.
     const delta = container.scrollHeight - prevScrollHeightRef.current;
+    // TEMP-RESTORE-PROBE
+    console.warn(
+      `[sc] prepend delta=${Math.round(delta)} top=${Math.round(container.scrollTop)} prevLen=${prevLen} len=${blocksLen}`,
+    );
     if (delta > 0) {
       container.scrollTop += delta;
     }
@@ -589,7 +598,14 @@ export function useScrollController(config: ScrollControllerConfig): ScrollContr
     // height, so the pane cannot fill and the loop keeps going until the
     // window starts on a real turn boundary (a new block appears, which is
     // the only thing that adds height at the head).
-    const range = container.scrollHeight - container.clientHeight;
+    // The blank under the last row is CONTENT to the scroll maths
+    // (TranscriptBottomSpace) but it is not HISTORY: counted here it would
+    // make the pane look a third of a screen fuller than it is, and the
+    // loop would stop one page early — which is exactly the window that
+    // starts mid-turn (see the turn-boundary note above). Subtracting it
+    // keeps the rule measuring what it has always measured: loaded rows.
+    const blank = container.clientHeight * TRANSCRIPT_BOTTOM_SPACE_RATIO;
+    const range = container.scrollHeight - container.clientHeight - blank;
     if (range < container.clientHeight * FILL_MIN_RANGE_VIEWPORTS) {
       // Under-filled: the fill rule owns this state ENTIRELY.  Do not fall
       // through to the edge branches — with no scroll range there is no
@@ -605,6 +621,10 @@ export function useScrollController(config: ScrollControllerConfig): ScrollContr
       const cursor = `${a.messageOffset}:${a.messageLimit}`;
       if (direction && cursor !== fillWindowRef.current) {
         fillWindowRef.current = cursor;
+        // TEMP-RESTORE-PROBE: remove with the restore diagnosis.
+        console.warn(
+          `[sc] load dir=${direction} reason=fill range=${Math.round(range)} ch=${container.clientHeight} off=${a.messageOffset} limit=${a.messageLimit} top=${Math.round(scrollTop)}`,
+        );
         void (direction === "next" ? a.loadNextPage() : a.loadPrevPage());
       }
       return;
@@ -613,11 +633,19 @@ export function useScrollController(config: ScrollControllerConfig): ScrollContr
 
     // near-top → load older
     if (scrollTop <= EDGE_THRESHOLD_PX && a.hasOlder) {
+      // TEMP-RESTORE-PROBE
+      console.warn(
+        `[sc] load dir=prev reason=near-top off=${a.messageOffset} limit=${a.messageLimit} top=${Math.round(scrollTop)}`,
+      );
       void a.loadPrevPage();
       return;
     }
     // near-bottom → load newer
     if (distFromBottom <= EDGE_THRESHOLD_PX && a.hasNewer) {
+      // TEMP-RESTORE-PROBE
+      console.warn(
+        `[sc] load dir=next reason=near-bottom off=${a.messageOffset} limit=${a.messageLimit} d=${Math.round(distFromBottom)}`,
+      );
       void a.loadNextPage();
     }
   }, []);

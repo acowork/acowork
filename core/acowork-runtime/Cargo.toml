@@ -96,6 +96,10 @@ tiktoken-rs.workspace = true
 wasmtime = { workspace = true, optional = true }
 wasmtime-wasi = { workspace = true, optional = true }
 
+# ADR-126: process-group kill on Unix (`setpgid` / `kill(-pgid)`).
+[target.'cfg(unix)'.dependencies]
+libc.workspace = true
+
 [dev-dependencies]
 acowork-core = { workspace = true }
 acowork-gateway = { workspace = true }

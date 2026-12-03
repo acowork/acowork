@@ -372,6 +372,10 @@ impl super::loop_::AgentLoop {
     /// that triggered compaction may land after the compaction marker, and must
     /// still be distilled.
     async fn close_session_inner(&mut self) -> Result<()> {
+        // ADR-126: reap soft-yielded shell jobs bound to this session.
+        if let Some(session_id) = self.session_core.session_id.clone() {
+            self.core.shell_jobs.cancel_session(&session_id);
+        }
         if let Some(ref conversation) = self.session.conversation {
             let session_id = conversation.session_id().to_string();
 

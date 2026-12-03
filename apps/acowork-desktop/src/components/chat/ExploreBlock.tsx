@@ -2,12 +2,16 @@ import React, { useState, useRef, useEffect, useCallback, useMemo } from "react"
 import { ChevronRight, ChevronDown, Search, Wrench, Terminal, Check, X, Square } from "lucide-react";
 import type { ChatMessage, ExploreStubMeta, ToolApprovalNeededEvent } from "../../lib/types";
 import { ThinkBlock } from "./ThinkBlock";
-import { countExploreSteps } from "./messageParts";
+import { countExploreSteps, isShellJobCompletedRow } from "./messageParts";
 import { useTranslation } from "../../i18n/useTranslation";
 import { cardButtonAccent, cardButtonNeutral } from "../../lib/ui-styles";
 import { OverlayScrollbar } from "../common/OverlayScrollbar";
 import { VisualCanvasCard } from "./VisualCanvasCard";
 import { findVisualCanvasRelPath, visualCanvasShotSeq } from "../editor/visualCanvas";
+import {
+  ShellJobCompletedCard,
+  shellJobCompletedFromMeta,
+} from "./ShellJobCompletedCard";
 
 interface ExploreBlockProps {
   items: ChatMessage[];
@@ -390,7 +394,18 @@ export const ExploreBlock = React.memo(function ExploreBlock({ items, isStreamin
   // rows arrive here on expand — never both (the Runtime pages by record, so a
   // stub never coexists with the rows it covers). Hence a plain choice, and no
   // merge to get wrong.
-  const effectiveItems = details ?? items;
+  // ADR-126 completions are folded onto `items` by messageFolder. Lazy-stub
+  // expand swaps in `details` for the run rows — those fetches never include
+  // the completion notice, so completions MUST stay sourced from `items` or
+  // the capsule vanishes the moment the reader opens the chip.
+  const completionItems = useMemo(
+    () => items.filter(isShellJobCompletedRow),
+    [items],
+  );
+  const effectiveItems = useMemo(
+    () => (details ?? items).filter((m) => !isShellJobCompletedRow(m)),
+    [details, items],
+  );
 
   // Locate hit inside a collapsed block = the reader asked for that row:
   // open and fetch without waiting for a click.
@@ -418,7 +433,9 @@ export const ExploreBlock = React.memo(function ExploreBlock({ items, isStreamin
   // a tool-heavy run show ~2x and drop by half on expand; reading
   // `pairedItems.length` instead made the number change the moment the fetched
   // rows landed. This sum is identical collapsed, expanded, and fused.
-  const stepCount = (stub?.steps ?? 0) + countExploreSteps(items);
+  const stepCount =
+    (stub?.steps ?? 0) +
+    countExploreSteps(items.filter((m) => !isShellJobCompletedRow(m)));
   const visualCanvasPath = useMemo(() => findVisualCanvasRelPath(effectiveItems), [effectiveItems]);
   const visualCanvasShotSeqValue = useMemo(() => visualCanvasShotSeq(effectiveItems), [effectiveItems]);
 
@@ -674,6 +691,17 @@ export const ExploreBlock = React.memo(function ExploreBlock({ items, isStreamin
                 startTime={thinkingStartTime ?? undefined}
               />
             )}
+            {/* ADR-126: transparent completion rows at the end of the explore
+                body — same panel, not a gray chip outside the block. */}
+            {completionItems.map((msg) => {
+              const props = shellJobCompletedFromMeta(
+                (msg.metadata ?? {}) as Record<string, unknown>,
+                msg.content ?? "",
+              );
+              return (
+                <ShellJobCompletedCard key={msg.id} {...props} nested />
+              );
+            })}
           </div>
         </OverlayScrollbar>
       )}

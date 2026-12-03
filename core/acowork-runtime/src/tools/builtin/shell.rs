@@ -12,56 +12,8 @@ use acowork_core::tools::traits::{Tool, ToolResult, ToolSpec};
 use async_trait::async_trait;
 use serde_json::Value;
 use std::path::Path;
-use std::sync::Mutex;
-use std::sync::atomic::{AtomicBool, Ordering};
 
 use crate::tools::output;
-
-/// Guard that kills the child process on drop, ensuring cleanup on
-/// timeout, abort, or interrupt — no orphaned shell processes.
-///
-/// # Usage
-/// - **Normal path**: call `guard.take()` → marks completed → takes child
-///   → `wait_with_output()` → `drop(guard)` is a no-op.
-/// - **Abort path**: `spawn_blocking` future is cancelled → `guard` drops
-///   with `completed=false` → `child.kill()` + `child.wait()`.
-struct ProcessGuard {
-    child: Mutex<Option<std::process::Child>>,
-    /// Set to true when the child was explicitly taken for normal completion.
-    /// Prevents Drop from kill+wating an already-finished child.
-    completed: AtomicBool,
-}
-
-impl ProcessGuard {
-    fn new(child: std::process::Child) -> Self {
-        Self {
-            child: Mutex::new(Some(child)),
-            completed: AtomicBool::new(false),
-        }
-    }
-
-    /// Take ownership of the child for normal `wait_with_output`.
-    /// Marks the guard as completed so that Drop becomes a no-op.
-    fn take(&self) -> Option<std::process::Child> {
-        self.completed.store(true, Ordering::Release);
-        self.child.lock().unwrap().take()
-    }
-}
-
-impl Drop for ProcessGuard {
-    fn drop(&mut self) {
-        // If the child was already taken via take() (normal path), skip.
-        if self.completed.load(Ordering::Acquire) {
-            return;
-        }
-        // Abort path: the spawn_blocking future was cancelled before take()
-        // was called. Kill the child to prevent orphaned processes.
-        if let Some(mut child) = self.child.lock().unwrap().take() {
-            let _ = child.kill();
-            let _ = child.wait();
-        }
-    }
-}
 
 /// A concrete shell executor registered as a tool.
 ///
@@ -79,6 +31,8 @@ pub struct ShellTool {
     shell_path: String,
     /// CLI flag for passing a command string (e.g. "-c", "-Command")
     shell_arg: String,
+    /// ADR-126: shared soft-yield / background job registry.
+    jobs: std::sync::Arc<crate::tools::shell_jobs::ShellJobManager>,
 }
 
 impl ShellTool {
@@ -92,6 +46,7 @@ impl ShellTool {
         shell_binary: &str,
         shell_path: &str,
         shell_arg: &str,
+        jobs: std::sync::Arc<crate::tools::shell_jobs::ShellJobManager>,
     ) -> Self {
         Self {
             tool_name: tool_name.to_string(),
@@ -99,6 +54,7 @@ impl ShellTool {
             shell_binary: shell_binary.to_string(),
             shell_path: shell_path.to_string(),
             shell_arg: shell_arg.to_string(),
+            jobs,
         }
     }
 
@@ -121,18 +77,49 @@ impl ShellTool {
             entirely, pre-filter with 'grep', 'head', 'tail', or narrower \
             command flags. To re-query the omitted middle, use 'grep -n' on \
             Unix-like shells or 'Select-String' on PowerShell.";
+        // ADR-126: soft-yield contract (Cursor-style policy in the description).
+        const SOFT_YIELD_HINT: &str = "\
+Sync vs async (ADR-126) — read carefully: \
+DEFAULT: omit block_until_ms or use 30000. Most commands MUST use this sync \
+default. Do NOT set block_until_ms: 0 by habit. \
+(1) SYNC (default 30000): toolcall blocks. Finishes inside the window → NO \
+runtime log — read this tool result only (head 4KB + tail 1KB). No output_path. \
+(2) SYNC→ASYNC: window expires while still running without error → soft-yield; \
+runtime THEN creates an ephemeral mid-flight log at output_path and keeps the \
+process. Prefer this over jumping to 0 when unsure of runtime. \
+(3) ASYNC only when you KNOW it is long-running (multi-minute builds, packaging, \
+deploys, servers/watchers): block_until_ms: 0 — log created immediately. \
+Wrong: short git/npm/ls/echo with 0. Right: default 30s; let soft-yield happen \
+if it overruns. \
+For (2)/(3): end the turn; the completion notice IS the async tool result \
+(head 4KB + tail 1KB, same as sync). file_read(output_path) only mid-flight if \
+the user urges a status check — NEVER after the notice (log is discarded). \
+Do NOT wait on a previous soft-yielded / background shell job by running a \
+delay command — e.g. `sleep N`, `timeout N …`, or `ping` loops. `sleep` is fine \
+as real work; it MUST NOT substitute for the completion notice. Do NOT wrap \
+the job itself in `timeout N`. Do NOT redirect stdout solely to persist \
+output. Command-written workspace logs are unrelated.";
+        // Pipelines without pipefail report the last stage's status — `| tail`
+        // then yields exit_code=0 even when cargo/clippy failed. Teach bash
+        // explicitly; PowerShell does not use POSIX pipefail.
+        const PIPEFAIL_HINT: &str = "Exit codes: if you pipe (`| head`/`| tail`/`| grep`), \
+            start with `set -o pipefail` (or check `${PIPESTATUS[0]}`) so a \
+            failing left-hand command is not masked as exit_code=0. Prefer \
+            narrower flags over `| tail` when you need a trustworthy status.";
         let description = match self.tool_name.as_str() {
             "bash" => format!(
                 "Execute a command in Git Bash (Unix-style shell on Windows). \
-                 {HEAD_TAIL_HINT} \
+                 {HEAD_TAIL_HINT} {SOFT_YIELD_HINT} {PIPEFAIL_HINT} \
                  For absolute paths outside the workspace, prefer Windows format (e.g. 'C:/Users/...'). \
                  {fallback}",
                 fallback = self.fallback_hint()
             ),
             "powershell" => format!(
                 "Execute a command in {shell_name} ({shell_binary}). \
-                 {HEAD_TAIL_HINT} \
+                 {HEAD_TAIL_HINT} {SOFT_YIELD_HINT} \
                  Use this if 'bash' is unavailable or for Windows-specific tasks. \
+                 Prefer Select-Object -First/-Last over piping solely to shrink \
+                 output when you need the process exit code. \
                  {fallback}",
                 shell_name = self.shell_name,
                 shell_binary = self.shell_binary,
@@ -140,7 +127,7 @@ impl ShellTool {
             ),
             _ => format!(
                 "Execute a command in {shell_name} ({shell_binary}). \
-                 {HEAD_TAIL_HINT} \
+                 {HEAD_TAIL_HINT} {SOFT_YIELD_HINT} \
                  Use with caution.",
                 shell_name = self.shell_name,
                 shell_binary = self.shell_binary
@@ -156,6 +143,14 @@ impl ShellTool {
                     "command": {
                         "type": "string",
                         "description": "The shell command to execute"
+                    },
+                    "block_until_ms": {
+                        "type": "number",
+                        "description": "Sync wait window (ms). DEFAULT 30000 — use this for almost all \
+                            commands. Finish in window → inline result, no log. Window expires while \
+                            running → soft-yield + ephemeral mid-flight log. Set 0 ONLY when certain \
+                            the command is long-running (builds/packaging/servers); do not default \
+                            to 0. Not a hard kill."
                     }
                 },
                 "required": ["command"]
@@ -327,6 +322,16 @@ impl Tool for ShellTool {
         params: Value,
         work_dir: Option<&str>,
     ) -> acowork_core::error::Result<ToolResult> {
+        let mut ctx = acowork_core::tools::traits::ToolContext::default();
+        ctx.work_dir = work_dir.map(|s| s.to_string());
+        self.execute_with_context(params, &ctx).await
+    }
+
+    async fn execute_with_context(
+        &self,
+        params: Value,
+        ctx: &acowork_core::tools::traits::ToolContext,
+    ) -> acowork_core::error::Result<ToolResult> {
         let command = params["command"].as_str().unwrap_or("");
 
         if command.is_empty() {
@@ -359,7 +364,6 @@ impl Tool for ShellTool {
             });
         }
 
-        // Runtime existence check — handles post-startup uninstall of Git/PowerShell
         if !self.binary_exists() {
             let hint = self.fallback_hint();
             let error_msg = if hint.is_empty() {
@@ -391,105 +395,126 @@ impl Tool for ShellTool {
             });
         }
 
-        let effective_work_dir = work_dir.unwrap_or(".");
+        let effective_work_dir = ctx.work_dir.as_deref().unwrap_or(".");
+        let block_until_ms = params["block_until_ms"]
+            .as_u64()
+            .or_else(|| params["block_until_ms"].as_f64().map(|f| f as u64))
+            .unwrap_or(crate::tools::shell_jobs::DEFAULT_BLOCK_UNTIL_MS);
+        // ADR-126 D3: hard-kill ceiling from Timeouts.tool_timeout_ms.
+        // Sync window may equal the ceiling (clamped); run_foreground prefers
+        // soft-yield on that boundary so the async path still fires (D2).
+        let hard_kill_ms = ctx.tool_timeout_ms.unwrap_or(600_000).max(1);
+        let block_until =
+            std::time::Duration::from_millis(block_until_ms.min(hard_kill_ms));
+        let hard_kill = std::time::Duration::from_millis(hard_kill_ms);
+        let session_id = ctx
+            .session_id
+            .clone()
+            .unwrap_or_else(|| "no-session".to_string());
+
         tracing::debug!(
             command = %command,
             shell = %self.shell_binary,
             work_dir = %effective_work_dir,
-            "shell: executing command"
+            block_until_ms,
+            hard_kill_ms,
+            "shell: executing command (ADR-126 soft-yield)"
         );
 
-        // Spawn child process synchronously, then wait for completion in a
-        // blocking thread. We use std::process::Command instead of
-        // tokio::process::Command for cross-platform compatibility:
-        //
-        // - On Windows, tokio::process::Command uses async named-pipe I/O
-        //   which is incompatible with MinGW/MSYS2 programs like Git Bash
-        //   (bash.exe), causing the process to hang until timeout.
-        // - On Linux/macOS, std::process::Command is equally reliable and
-        //   avoids an unnecessary dependency on tokio's process layer.
-        //
-        // ProcessGuard wraps the Child with kill-on-drop, so that when the
-        // outer tokio::time::timeout (or handle.abort()) cancels the
-        // spawn_blocking future, the guard drops → kill → wait, preventing
-        // orphaned shell processes.
-        let shell_path = self.shell_path.clone();
-        let shell_arg = self.shell_arg.clone();
-        let command_owned = command.to_string();
-        let work_dir_owned = effective_work_dir.to_string();
-        let tool_name = self.tool_name.clone();
-
-        let output =
-            tokio::task::spawn_blocking(move || -> std::io::Result<std::process::Output> {
-                // Use shell_path (fully-resolved path) instead of shell_binary
-                // (just "bash") to avoid PATH resolution finding WSL bash
-                // instead of Git Bash on Windows.
-                let mut cmd = std::process::Command::new(&shell_path);
-                cmd.arg(&shell_arg)
-                    .arg(&command_owned)
-                    .current_dir(&work_dir_owned)
-                    .stdout(std::process::Stdio::piped())
-                    .stderr(std::process::Stdio::piped());
-
-                // Ensure MSYS2 environment is properly initialized for Git Bash
-                // so drive letter mounts (/c/, /d/) and Unix paths work correctly.
-                if tool_name == "bash" {
-                    cmd.env("MSYSTEM", "MINGW64");
-                    cmd.env("CHERE_INVOKING", "1");
-                }
-
-                let child = cmd.spawn()?;
-
-                // ProcessGuard kills the child on drop — covers timeout,
-                // abort, and interrupt scenarios uniformly.
-                let guard = ProcessGuard::new(child);
-                // Normal path: take() marks guard as completed, then we
-                // wait for the child. Drop is now a no-op.
-                let output = guard.take().unwrap().wait_with_output()?;
-                Ok(output)
+        let outcome = self
+            .jobs
+            .run_foreground(crate::tools::shell_jobs::ShellSpawnRequest {
+                session_id,
+                shell_path: self.shell_path.clone(),
+                shell_arg: self.shell_arg.clone(),
+                command: command.to_string(),
+                work_dir: effective_work_dir.to_string(),
+                tool_name: self.tool_name.clone(),
+                block_until,
+                hard_kill,
             })
             .await;
 
-        match output {
-            Ok(Ok(output)) => {
-                let stdout = String::from_utf8_lossy(&output.stdout).to_string();
-                let stderr = String::from_utf8_lossy(&output.stderr).to_string();
-
-                let content = if stderr.is_empty() {
-                    stdout
-                } else {
-                    format!("STDOUT:\n{stdout}\nSTDERR:\n{stderr}")
-                };
-
-                // Guard against unbounded shell output (e.g. `cat` on a
-                // multi-GB file or `dir /s` in a large tree) that would
-                // exhaust the LLM token budget and crash the session task.
-                //
-                // Use head+tail truncation (DeepSeek-style aggressive):
-                // keep the first 4 KB (command echo + setup) and the last
-                // 1 KB (final result / error message). Diagnostic commands
-                // (cargo / pytest / npm) almost always put the actionable
-                // error at the tail, so this is dramatically more useful
-                // than naive head-only truncation.
+        match outcome {
+            Ok(crate::tools::shell_jobs::ShellRunOutcome::Completed {
+                job_id,
+                pid,
+                exit_code,
+                content,
+                pty,
+                redirect_warning,
+            }) => {
                 let (content, _truncated) = output::truncate_head_tail_output(
                     &content,
                     output::MAX_SHELL_HEAD_BYTES,
                     output::MAX_SHELL_TAIL_BYTES,
                 );
-
+                let ok = exit_code == Some(0);
+                // Sync finish: no durable runtime log — LLM must use this result.
+                let mut content = format!(
+                    "{content}\n\n[sync] job_id={job_id} pid={pid} pty={pty} \
+                     (no runtime log file — output is only in this tool result)"
+                );
+                if redirect_warning {
+                    content.push_str(
+                        "\n[warning] command appears to redirect stdout; capture stream may be empty",
+                    );
+                }
                 Ok(ToolResult {
                     content_parts: None,
-                    ok: output.status.success(),
+                    ok,
                     content,
-                    error: if output.status.success() {
+                    error: if ok {
                         None
                     } else {
-                        Some(format!("Exit code: {}", output.status.code().unwrap_or(-1)))
+                        Some(format!(
+                            "Exit code: {}",
+                            exit_code.unwrap_or(-1)
+                        ))
                     },
                     token_usage: None,
                 })
             }
-            Ok(Err(e)) => {
+            Ok(crate::tools::shell_jobs::ShellRunOutcome::Yielded {
+                job_id,
+                output_path,
+                pid,
+                content,
+                pty,
+                redirect_warning,
+            }) => {
+                let (content, _truncated) = output::truncate_head_tail_output(
+                    &content,
+                    output::MAX_SHELL_HEAD_BYTES,
+                    output::MAX_SHELL_TAIL_BYTES,
+                );
+                let mut body = format!(
+                    "Command still running — moved to background (async).\n\
+                     An ephemeral mid-flight log exists while the job runs:\n\
+                     job_id={job_id}\npid={pid}\noutput_path={}\npty={pty}\n\
+                     End this turn now. The completion notice IS the result \
+                     (log is discarded after that notice). Do NOT poll this job \
+                     with `sleep` / `timeout` / ping-loops — that is not how you \
+                     wait for it; `sleep` remains fine when it is the actual \
+                     work. file_read(output_path) only mid-flight if the user \
+                     urges a status check.\n\n\
+                     --- output so far ---\n{content}",
+                    output_path.display()
+                );
+                if redirect_warning {
+                    body.push_str(
+                        "\n[warning] command appears to redirect stdout; capture stream may be empty",
+                    );
+                }
+                Ok(ToolResult {
+                    content_parts: None,
+                    ok: true, // yield is not failure
+                    content: body,
+                    error: None,
+                    token_usage: None,
+                })
+            }
+            Err(e) => {
                 tracing::warn!(
                     command = %command,
                     error = %e,
@@ -503,20 +528,6 @@ impl Tool for ShellTool {
                     token_usage: None,
                 })
             }
-            Err(join_err) => {
-                tracing::warn!(
-                    command = %command,
-                    error = %join_err,
-                    "shell: spawn_blocking task panicked"
-                );
-                Ok(ToolResult {
-                    content_parts: None,
-                    ok: false,
-                    content: String::new(),
-                    error: Some(format!("Internal error: shell task panicked: {join_err}")),
-                    token_usage: None,
-                })
-            }
         }
     }
 }
@@ -525,8 +536,14 @@ impl Tool for ShellTool {
 mod tests {
     use super::*;
 
+    fn test_jobs() -> std::sync::Arc<crate::tools::shell_jobs::ShellJobManager> {
+        std::sync::Arc::new(crate::tools::shell_jobs::ShellJobManager::new(
+            std::env::temp_dir(),
+        ))
+    }
+
     fn make_tool(name: &str, binary: &str) -> ShellTool {
-        ShellTool::new(name, name, binary, binary, "-c")
+        ShellTool::new(name, name, binary, binary, "-c", test_jobs())
     }
 
     #[test]
@@ -578,7 +595,7 @@ mod tests {
     /// `ACOWORK_PM_HOME` / `ACOWORK_PM_DATA_DIR` installs get no guard at all.
     #[test]
     fn protected_prefix_guard_covers_a_custom_pm_data_dir() {
-        static ENV_LOCK: Mutex<()> = Mutex::new(());
+        static ENV_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
         let _guard = ENV_LOCK.lock().unwrap();
         let custom = "/var/lib/acowork-custom-pm-home-xyz";
         // SAFETY: edition 2024; serialized by ENV_LOCK, and no other test in
@@ -613,6 +630,7 @@ mod tests {
             "definitely_does_not_exist_shell_xyz",
             "/definitely/not/a/real/path/pwsh.exe",
             "-Command",
+            test_jobs(),
         );
         let result = tool
             .execute(
@@ -658,6 +676,7 @@ mod tests {
             "definitely_does_not_exist_shell_xyz",
             "/definitely/not/a/real/path/bash.exe",
             "-c",
+            test_jobs(),
         );
         let result = tool
             .execute(serde_json::json!({"command": "echo hello"}), None)
@@ -696,6 +715,7 @@ mod tests {
             &primary.binary,
             &primary.path,
             &primary.arg,
+            test_jobs(),
         );
         let result = tool
             .execute(
@@ -735,6 +755,7 @@ mod tests {
             &primary.binary,
             &primary.path,
             &primary.arg,
+            test_jobs(),
         )
     }
 
@@ -820,7 +841,8 @@ mod tests {
             result.content.contains(sentinel),
             "stderr tail sentinel must survive truncation (1 KB tail budget)"
         );
-        assert!(result.content.contains("STDERR:"));
+        // ADR-126: stdout/stderr are process-level tee'd into one body stream
+        // (no separate "STDERR:" wrapper). The sentinel above is the contract.
     }
 
     #[tokio::test]

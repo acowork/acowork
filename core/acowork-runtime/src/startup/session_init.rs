@@ -317,6 +317,14 @@ pub(crate) async fn phase_b_init_session(
             mqtt_slot: ctx.mqtt_client_slot.clone(),
             resolver: ctx.workspace_resolver.clone(),
         });
+    // ADR-126: same job registry the shell builtins hold.
+    Arc::get_mut(&mut core)
+        .expect("AgentCore must be unshared at construction")
+        .set_shell_jobs(ctx.shell_jobs.clone());
+    // Project running jobs into SessionState + refresh Desktop on change.
+    if let Some(ref conv) = conversation_session {
+        conv.attach_shell_jobs(ctx.shell_jobs.clone());
+    }
 
     // ADR-061 §13.4: warn (not reject) when the boot model's effective
     // input budget cannot run the 8-level compression loop. Warning only —

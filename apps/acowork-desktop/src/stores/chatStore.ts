@@ -477,6 +477,15 @@ export interface PendingIntent {
   from_chat: boolean;
 }
 
+/** ADR-126: a soft-yielded / async shell job still running for this session. */
+export interface BackgroundShellJob {
+  job_id: string;
+  command: string;
+  output_path: string;
+  pid: number;
+  started_at_ms: number;
+}
+
 /** State of one lazy explore-run detail read (t-01412679).
  *
  *  `rows` is present once the read succeeded — possibly EMPTY (a span whose
@@ -622,6 +631,12 @@ interface SessionChatState {
    * execution pending queue box.
    */
   pendingIntents: PendingIntent[];
+  /**
+   * ADR-126: soft-yielded shell jobs still running. Mirrored from
+   * `session_state.background_shell_jobs`. Turn-end Pending Jobs strip
+   * (above Deliverables) reads this list.
+   */
+  backgroundShellJobs: BackgroundShellJob[];
   /** Per-session selected model */
   model: string | null;
   /** Per-session selected provider */
@@ -729,6 +744,7 @@ const DEFAULT_SESSION_STATE: SessionChatState = {
   lastAccessed: 0,
   todos: [],
   pendingIntents: [],
+  backgroundShellJobs: [],
   model: null,
   provider: null,
   providerAccountId: null,
@@ -2599,6 +2615,7 @@ export const useChatStore = create<ChatStore>((set, get) => ({
         sessionStatus: null,
         todos: [],
         pendingIntents: [],
+        backgroundShellJobs: [],
         model: null,
         provider: null,
         providerAccountId: null,
@@ -4189,15 +4206,23 @@ function convertRecordCompleteToChatMessage(
     }
   }
 
-  // ADR-119: system fact rows (e.g. `artifact_revocations`) carry their
-  // identity entirely in metadata — same rule as convertConversationEntry's
-  // standalone-meta keep path.
-  if (role === "system") {
-    const meta =
-      data.metadata && typeof data.metadata === "object"
-        ? (data.metadata as Record<string, unknown>)
-        : undefined;
-    if (meta) msg.metadata = meta;
+  // ADR-119 / ADR-126: system-fact and shell-job-completion rows carry their
+  // identity in metadata. A completion is stored as role=user for the model
+  // wake path, but the transcript must never paint it as a human bubble.
+  const meta =
+    data.metadata && typeof data.metadata === "object"
+      ? (data.metadata as Record<string, unknown>)
+      : undefined;
+  if (role === "system" && meta) {
+    msg.metadata = meta;
+  }
+  // ADR-126: sole discriminator is metadata.type (Runtime
+  // META_TYPE_SHELL_JOB_COMPLETED). No content-prefix sniff.
+  if (meta?.type === "shell_job_completed") {
+    msg.type = "system";
+    msg.metadata = meta;
+    msg.senderDisplayName = undefined;
+    msg.senderRole = undefined;
   }
 
   // ADR-050 post-C5 fix: stamp startTime/endTime on completed thoughts so
@@ -4281,6 +4306,18 @@ export function convertConversationEntry(
           ? (meta.facts.filter((f) => !!f && typeof f === "object") as Record<string, unknown>[])
           : undefined,
       },
+    };
+  }
+
+  // ADR-126: sole discriminator is metadata.type (Runtime
+  // META_TYPE_SHELL_JOB_COMPLETED). Role stays user for the model; UI remaps.
+  if (entry.metadata?.type === "shell_job_completed") {
+    return {
+      id: entry.id,
+      type: "system",
+      content: entry.content,
+      timestamp: new Date(entry.ts).getTime(),
+      metadata: entry.metadata as Record<string, unknown>,
     };
   }
 
@@ -5203,6 +5240,12 @@ export function handleMessageEvent(
             sessionPatch.pendingIntents = Array.isArray(data.pending_intents)
               ? (data.pending_intents as PendingIntent[])
               : [];
+            // Only patch when the payload carries the field — omit → keep prior
+            // list (partial/legacy session_state must not flash-clear Pending Jobs).
+            if (Array.isArray(data.background_shell_jobs)) {
+              sessionPatch.backgroundShellJobs =
+                data.background_shell_jobs as BackgroundShellJob[];
+            }
 
             // ADR-021: Start/stop polling based on status transitions.
             const prev = getSessionState(state, agentId, sid);

@@ -140,13 +140,25 @@ pub struct ToolContext {
     /// `None` when the caller has no turn to attribute to (debug replay, the
     /// chat router's pre-extraction calls): a tool then simply records nothing.
     pub produced_files: Option<ProducedFileSink>,
+    /// ADR-126: per-tool hard-kill ceiling in milliseconds (`Timeouts.tool_timeout_ms`).
+    /// Shell soft-yield uses this as job lifetime, not as the foreground wait.
+    /// `None` = tool ignores (non-shell) or falls back to its own default.
+    pub tool_timeout_ms: Option<u64>,
 }
 
 impl Default for ToolContext {
     fn default() -> Self {
-        Self { supports_image_input: true, image_read_budget: None, work_dir: None,
-            session_id: None, current_user_message: None, chat_session_id: None, initiator: None,
-            produced_files: None }
+        Self {
+            supports_image_input: true,
+            image_read_budget: None,
+            work_dir: None,
+            session_id: None,
+            current_user_message: None,
+            chat_session_id: None,
+            initiator: None,
+            produced_files: None,
+            tool_timeout_ms: None,
+        }
     }
 }
 

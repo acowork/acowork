@@ -2498,6 +2498,28 @@
     "size": "{{size}}",
     "copyLink": "複製連結"
   },
+  "pendingJobs": {
+    "title": "後台任務（{{count}}）",
+    "title_one": "後台任務",
+    "stillRunning": "進行中…",
+    "openDetail": "查看 {{id}} 詳情",
+    "detailTitle": "後台任務 {{id}}",
+    "jobId": "任務 ID",
+    "pid": "PID",
+    "runningFor": "已執行",
+    "runningForValue": "{{seconds}} 秒",
+    "command": "命令",
+    "logPath": "日誌路徑",
+    "logHint": "僅執行中可見 — 完成通知後會刪除。",
+    "copyJobId": "複製任務 ID",
+    "copyCommand": "複製命令",
+    "copyLogPath": "複製日誌路徑",
+    "close": "關閉",
+    "completedTitle": "Shell 任務完成 · {{id}}",
+    "completedExit": "結束碼 {{code}}（{{reason}}）",
+    "completedSummary": "輸出摘要",
+    "completedEmpty": "沒有擷取到輸出。"
+  },
   "saveAs": {
     "title": "另存新檔",
     "location": "位置",

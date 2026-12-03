@@ -344,6 +344,9 @@ pub struct AgentCore {
     /// `new_with_observer` would touch every construction site (tests
     /// included) for no ordering benefit.
     pub(crate) git_nudge: Option<crate::agent::git_nudge::GitNudgeSlots>,
+    /// ADR-126: soft-yield shell job registry shared by shell tools and the
+    /// agent loop (completion injection / session teardown).
+    pub(crate) shell_jobs: std::sync::Arc<crate::tools::shell_jobs::ShellJobManager>,
     /// Embedding provider for vector-based memory retrieval.
     ///
     /// This field is the *private* view of the provider. Anything outside this
@@ -567,6 +570,9 @@ impl AgentCore {
             // Bound by Phase B via `set_git_nudge` once the MQTT client
             // slot and the workspace resolver are both available.
             git_nudge: None,
+            shell_jobs: std::sync::Arc::new(crate::tools::shell_jobs::ShellJobManager::new(
+                &config.work_dir,
+            )),
             embedding_provider: None,
             embedding_provider_shared: Arc::new(std::sync::RwLock::new(None)),
             // ADR-046: blob store slot is empty by default; Phase B
@@ -1590,6 +1596,15 @@ impl AgentCore {
         self.git_nudge = Some(slots);
     }
 
+    /// ADR-126: bind the shell soft-yield job registry that the builtin
+    /// shell tools were constructed with (must be the same `Arc`).
+    pub(crate) fn set_shell_jobs(
+        &mut self,
+        jobs: std::sync::Arc<crate::tools::shell_jobs::ShellJobManager>,
+    ) {
+        self.shell_jobs = jobs;
+    }
+
     /// The shared workspace-directory resolver, when the runtime bound one.
     ///
     /// `git_nudge` carries it (both handles are bound at the same startup point
@@ -1737,6 +1752,7 @@ impl Clone for AgentCore {
             // Agent-scoped: every session clone shares the same handles,
             // so a nudge from one session is published exactly once.
             git_nudge: self.git_nudge.clone(),
+            shell_jobs: Arc::clone(&self.shell_jobs),
             embedding_provider: self.embedding_provider.clone(),
             // Deliberately `Arc::clone`, not a fresh cell: the published
             // snapshot and the session's working copy must see one provider,

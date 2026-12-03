@@ -7,6 +7,7 @@ pub mod output;
 pub mod path_utils;
 pub mod rag;
 pub mod registry;
+pub mod shell_jobs;
 pub mod workspace_resolver;
 pub mod wrappers;
 

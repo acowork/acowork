@@ -133,6 +133,19 @@ export function isExploreBlockRow(type: string | undefined | null): boolean {
   return isExploreRunRow(type) || type === "explore_stub";
 }
 
+/** ADR-126 completion notice — attaches to the preceding explore_group in the
+ *  folder (rendered inside the Explore chip), not as its own transcript row. */
+export function isShellJobCompletedRow(msg: {
+  type?: string | null;
+  metadata?: Record<string, unknown> | null;
+}): boolean {
+  return (
+    msg.type === "system" &&
+    msg.metadata != null &&
+    msg.metadata.type === "shell_job_completed"
+  );
+}
+
 /**
  * How many entries a set of explore rows RENDERS as: one per thought, one per
  * tool invocation. A `tool_result` renders inside its call (see

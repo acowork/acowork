@@ -7,7 +7,9 @@ import { ExploreBlock } from "./ExploreBlock";
 import { MessageBubble } from "./MessageBubble";
 import { UserWithAttachmentsBubble } from "./UserWithAttachmentsBubble";
 import { ChatDeliverablesRow } from "./ChatDeliverablesRow";
+import { ChatPendingJobsRow } from "./ChatPendingJobsRow";
 import { isDeliverablesRow, isRevocationsRow } from "../../lib/deliverableFiles";
+import type { BackgroundShellJob } from "../../stores/chatStore";
 import type { MessageBlock } from "./messageFolder";
 import { shouldShowAgentAvatar, shouldShowTrailingAgentHeader } from "./avatarAnchor";
 import type { ChatListAdapterV2 } from "./chatListAdapter";
@@ -129,6 +131,11 @@ interface VirtualMessageListProps {
   messages: ChatMessage[];
   /** Called when user clicks retry after session load failure. */
   onRetryLoadSession?: () => void;
+  /**
+   * ADR-126: still-running background shell jobs for this session.
+   * Rendered above the latest turn's Deliverables row (Pending Jobs strip).
+   */
+  backgroundShellJobs?: BackgroundShellJob[];
 }
 
 // ── Imperative handle ─────────────────────────────────────────────────────
@@ -241,7 +248,9 @@ export const VirtualMessageList = React.forwardRef<
     messages,
     onRetryLoadSession,
     highlightBlockIndex,
+    backgroundShellJobs,
   } = props;
+  const pendingJobs = backgroundShellJobs ?? [];
 
   // ── Refs ────────────────────────────────────────────────────────
 
@@ -656,6 +665,22 @@ export const VirtualMessageList = React.forwardRef<
         <EmptyState />
       )}
 
+      {/* TEMP-FLICKER-PROBE: remove with the flicker diagnosis. One line per
+          render: the window the virtualizer decided on, and the scroll box it
+          decided it from. A row's own mount/unmount log cannot tell "the
+          window moved over it" from "the blocks were rebuilt underneath it";
+          this line separates the two. */}
+      {(() => {
+        const el = scrollContainerRef.current;
+        const items = virtualizer.getVirtualItems();
+        const first = items.length > 0 ? items[0].index : -1;
+        const last = items.length > 0 ? items[items.length - 1].index : -1;
+        console.warn(
+          `[vml] render blocks=${messageBlocks.length} range=[${first}..${last}] total=${Math.round(virtualizer.getTotalSize())} top=${el ? Math.round(el.scrollTop) : -1} sh=${el ? el.scrollHeight : -1} ch=${el ? el.clientHeight : -1} pin=${pinToBottomRef.current}`,
+        );
+        return null;
+      })()}
+
       {/* Virtualized message list */}
       {messageBlocks.length > 0 && (
         <div
@@ -782,11 +807,37 @@ export const VirtualMessageList = React.forwardRef<
                   // is nobody's part — it describes what the turn produced, and
                   // it draws its own line of thumbnails instead of a bubble.
                   if (isDeliverablesRow(msg)) {
+                    // TEMP-FLICKER-PROBE: remove with the flicker diagnosis.
+                    console.warn(
+                      `[vml] deliv idx=${virtualRow.index} last=${messageBlocks.length - 1} key=${String(virtualRow.key)} start=${Math.round(virtualRow.start)}`,
+                    );
+                    // ADR-126: Pending Jobs sits above Deliverables on the
+                    // latest turn only (live background shells belong to the
+                    // current session tip, not historical turns).
+                    const isLatestDeliverables = (() => {
+                      for (let i = messageBlocks.length - 1; i >= 0; i--) {
+                        const b = messageBlocks[i];
+                        if (b?.items?.[0] && isDeliverablesRow(b.items[0])) {
+                          return i === virtualRow.index;
+                        }
+                      }
+                      return false;
+                    })();
                     return (
-                      <ChatDeliverablesRow
-                        message={msg}
-                        agentId={selectedAgentId as string | undefined}
-                      />
+                      <>
+                        {/* Pending Jobs only when the turn is idle — mid-turn
+                            soft-yields that finish before idle would otherwise
+                            flash a Pending chip like a bug. */}
+                        {isLatestDeliverables &&
+                        !sending &&
+                        pendingJobs.length > 0 ? (
+                          <ChatPendingJobsRow jobs={pendingJobs} />
+                        ) : null}
+                        <ChatDeliverablesRow
+                          message={msg}
+                          agentId={selectedAgentId as string | undefined}
+                        />
+                      </>
                     );
                   }
                   // ADR-119 survivorship: revocation facts are consumed by
@@ -795,31 +846,43 @@ export const VirtualMessageList = React.forwardRef<
                   if (isRevocationsRow(msg)) {
                     return null;
                   }
+                  // Tip of the transcript with background shells but no
+                  // Deliverables banner yet — still show Pending Jobs.
+                  const tipPending =
+                    !sending &&
+                    pendingJobs.length > 0 &&
+                    virtualRow.index === messageBlocks.length - 1;
                   // ADR-050 post-C5 fix: isLive assistant block -> streaming preview
                   if (item.isLive && msg.type === "assistant") {
                     return (
-                      <div className="ml-12">
-                        <StreamingSourceBlock
-                          content={msg.content}
-                          isStreaming={true}
-                          startTime={msg.timestamp}
-                          variant="assistant"
-                        />
-                      </div>
+                      <>
+                        <div className="ml-12">
+                          <StreamingSourceBlock
+                            content={msg.content}
+                            isStreaming={true}
+                            startTime={msg.timestamp}
+                            variant="assistant"
+                          />
+                        </div>
+                        {tipPending ? <ChatPendingJobsRow jobs={pendingJobs} /> : null}
+                      </>
                     );
                   }
                   // Normal message (history or non-streaming)
                   return (
-                    <MessageBubble
-                      message={msg}
-                      currentSessionId={currentSessionId ?? ""}
-                      liveUserName={userDisplayName}
-                      liveUserAvatarUrl={userAvatarUrl}
-                      liveUserBuiltinAvatarId={userBuiltinAvatarId}
-                      speakerKind={userSpeakerKind}
-                      senderAgentId={userAgentId}
-                      senderAgentVersion={userAgentVersion}
-                    />
+                    <>
+                      <MessageBubble
+                        message={msg}
+                        currentSessionId={currentSessionId ?? ""}
+                        liveUserName={userDisplayName}
+                        liveUserAvatarUrl={userAvatarUrl}
+                        liveUserBuiltinAvatarId={userBuiltinAvatarId}
+                        speakerKind={userSpeakerKind}
+                        senderAgentId={userAgentId}
+                        senderAgentVersion={userAgentVersion}
+                      />
+                      {tipPending ? <ChatPendingJobsRow jobs={pendingJobs} /> : null}
+                    </>
                   );
                 })()}
 

@@ -1735,7 +1735,8 @@ async fn execute_info_tool(
         // rev.). The chat's own human participants are the visibility
         // surface here, not a per-session awareness list.
         initiator: None,
-    };
+        tool_timeout_ms: None,
+};
     let outcome = tokio::time::timeout(
         Duration::from_millis(timeout_ms),
         tool.execute_with_context(params, &ctx),

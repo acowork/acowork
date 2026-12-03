@@ -2083,6 +2083,23 @@ input[type="radio"]:checked {
   animation: dot-breathe 1.8s ease-in-out infinite;
 }
 
+/* Pending Jobs status label — soft opacity pulse so the turn-end strip
+ * does not read as "session finished" while shells are still running. */
+@keyframes pending-jobs-status-pulse {
+  0%,
+  100% {
+    opacity: 0.55;
+  }
+
+  50% {
+    opacity: 1;
+  }
+}
+
+.pending-jobs-status-pulse {
+  animation: pending-jobs-status-pulse 2.2s ease-in-out infinite;
+}
+
 /* ── Indeterminate progress line — while a document opens ─────────────
  * The 2px line the doc editor pins to its header's bottom edge
  * (views/doc/DocEditor.tsx, `OpeningBar`). The pane deliberately keeps the

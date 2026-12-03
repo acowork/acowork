@@ -662,6 +662,19 @@ message SessionState {
   // excerpt only — never a full body (ADR-096). Empty when the session is idle
   // or has nothing queued.
   repeated PendingIntent pending_intents = 12;
+  // ADR-126: soft-yielded / async shell jobs still running for this session.
+  // Desktop renders a turn-end "Pending Jobs" strip (terminal icon + count)
+  // above Deliverables. Empty when nothing is backgrounded.
+  repeated BackgroundShellJob background_shell_jobs = 13;
+}
+
+/// One still-running background shell job (ADR-126).
+message BackgroundShellJob {
+  string job_id = 1;
+  string command = 2;
+  string output_path = 3;
+  uint32 pid = 4;
+  uint64 started_at_ms = 5;
 }
 
 /// One queued inbound intent shown in the execution pending queue.

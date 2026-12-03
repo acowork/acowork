@@ -136,6 +136,8 @@ pub fn all_builtin_tools(
     intent_send_config: crate::tools::builtin::intent_send::IntentSendConfig,
     package_dir: PathBuf,
     self_evolve: self_evolve::SelfEvolveDeps,
+    // ADR-126: shared soft-yield job registry (also stored on AgentCore).
+    shell_jobs: Arc<crate::tools::shell_jobs::ShellJobManager>,
 ) -> Vec<Arc<dyn Tool>> {
     // Register shell tools based on platform detection
     let shell_tools: Vec<Arc<dyn Tool>> = crate::platform::detected_shells()
@@ -147,6 +149,7 @@ pub fn all_builtin_tools(
                 &s.binary,
                 &s.path,
                 &s.arg,
+                Arc::clone(&shell_jobs),
             )) as Arc<dyn Tool>
         })
         .collect();
@@ -221,6 +224,7 @@ mod tests {
                 dispatch: std::sync::Arc::new(tokio::sync::Mutex::new(None)),
                 core_slot: std::sync::Arc::new(std::sync::RwLock::new(None)),
             },
+            Arc::new(crate::tools::shell_jobs::ShellJobManager::new(dir.path())),
         )
     }
 

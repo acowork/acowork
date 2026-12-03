@@ -91,6 +91,8 @@ pub(crate) struct AgentBootContext {
     pub emb_provider: Option<Arc<dyn crate::embedding::EmbeddingProvider>>,
 
     // Tools
+    /// ADR-126: soft-yield job registry shared by shell builtins and AgentCore.
+    pub shell_jobs: std::sync::Arc<crate::tools::shell_jobs::ShellJobManager>,
     /// ADR-029: builtin tools as `BuiltinToolEntry` (each carries its
     /// `enabled` flag). Phase B reads this directly to seed
     /// [`crate::agent::AgentCore::builtin_tools`] via

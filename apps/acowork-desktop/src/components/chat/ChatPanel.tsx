@@ -35,6 +35,7 @@ import { PlaceholderBar } from "./PlaceholderBar";
 import { useSessionScope } from "./useSessionScope";
 import { composerButtonState } from "./composerButton";
 import { VirtualMessageList, type VirtualMessageListHandle } from "./VirtualMessageList";
+import { TranscriptBottomSpace } from "./TranscriptBottomSpace";
 import { OverlayScrollbar, OverlayScrollTarget } from "../common/OverlayScrollbar";
 import { OVERLAY_SCROLL_HOST_CLASS, OVERLAY_SCROLL_VIEWPORT_CLASS } from "../common/overlayScrollThumb";
 import { useLiveStream, getChatAdapterSession, releaseAdapterSession } from "./chatAdapterStore";
@@ -431,6 +432,7 @@ export function ChatPanel({ embedded = false }: { embedded?: boolean }) {
   /** ADR-099 (design 27 §5.5.5): intents routed into this session while it was
    *  busy (e.g. chat-forwarded messages), mirrored from the backend push. */
   const pendingIntents = sessionState?.pendingIntents ?? [];
+  const backgroundShellJobs = sessionState?.backgroundShellJobs ?? [];
   // ADR-050 C5: isAssistantReplying no longer drives a trailing virtual
   // item; the v2 adapter folds the live assistant stream into blocks.
   const isThinking = liveState.isThinking;
@@ -2019,6 +2021,7 @@ export function ChatPanel({ embedded = false }: { embedded?: boolean }) {
               isLoadingSession={isLoadingSession}
               loadError={loadError}
               messages={messages}
+              backgroundShellJobs={backgroundShellJobs}
             />
             {/* ADR-050 C5: Working indicator removed.  The v2 adapter folds
                 live streaming content into blocks (isLive: true); the trailing
@@ -2230,6 +2233,11 @@ export function ChatPanel({ embedded = false }: { embedded?: boolean }) {
                 />
               </div>
             )}
+            {/* The blank below the last row — the LAST content of the scroll
+                container, so the bottom every anchor writes to is the bottom
+                of the blank, not the bottom of the last bubble. See
+                ./transcriptBottomSpaceRatio.ts. */}
+            {messageBlocks.length > 0 && <TranscriptBottomSpace />}
           </OverlayScrollbar>
           {/* Scroll-to-top button - visible when scrolled down > 1 screen.
               Default opacity is reduced so the button does not visually crowd
