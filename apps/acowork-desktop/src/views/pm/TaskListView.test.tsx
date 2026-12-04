@@ -120,7 +120,8 @@ function view(props: { pageSize?: number; onPageSizeChange?: (n: number) => void
   const onPageSizeChange = props.onPageSizeChange ?? vi.fn();
   const utils = render(
     <TaskListView
-      project={PROJECT}
+      projectId={PROJECT.id}
+      roster={[]}
       columns={DEFAULT_PM_LIST_COLUMNS.slice()}
       onColumnsChange={() => {}}
       pageSize={props.pageSize ?? 50}
@@ -356,7 +357,8 @@ describe("inline create", () => {
 
     const element = (
       <TaskListView
-        project={PROJECT}
+        projectId={PROJECT.id}
+        roster={[]}
         columns={DEFAULT_PM_LIST_COLUMNS.slice()}
         onColumnsChange={() => {}}
         pageSize={2}

@@ -452,6 +452,28 @@ export function canGovernWorkflow(
 export type PmMemberContainer = PmGovernable &
   Pick<PmProject, "created_at" | "members"> & { id: string };
 
+/**
+ * 多个容器的成员并集（按 `instance_id` 去重，先出现的先留）。
+ *
+ * 用途：「我的待办」是跨容器视图 —— 一张卡可能属于 A 项目、下一张属于 B
+ * 项目，列表视图要用**一份**名单解析负责人头像，所以名单也得是并集。
+ * 不能只取当前选中的容器：那样一半的负责人会掉回裸 id。
+ */
+export function unionMembers(
+  containers: ReadonlyArray<PmMemberContainer | null | undefined>,
+): PmProjectMember[] {
+  const seen = new Set<string>();
+  const out: PmProjectMember[] = [];
+  for (const container of containers) {
+    for (const member of withOwner(container)) {
+      if (seen.has(member.instance_id)) continue;
+      seen.add(member.instance_id);
+      out.push(member);
+    }
+  }
+  return out;
+}
+
 export function withOwner(
   container: PmMemberContainer | null | undefined,
 ): PmProjectMember[] {

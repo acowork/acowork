@@ -26,7 +26,7 @@
  * 分段关系不变。
  */
 
-import { useState } from "react";
+import { useMemo, useState } from "react";
 import { useDraggable, useDroppable } from "@dnd-kit/core";
 import { usePmBoardStore } from "../../stores/pm/boardStore";
 import { usePmHealthStore } from "../../stores/pm/healthStore";
@@ -39,6 +39,9 @@ import { RejectDialog } from "./RejectDialog";
 import { SURFACE_CONTENT_CN, SURFACE_HEAD_CN } from "../../components/common/capsule";
 import { cn } from "../../lib/utils";
 import { needsHumanReview } from "../../lib/pm-types";
+import { taskOrigin } from "../../lib/pm-my-todo";
+import { usePmProjectStore } from "../../stores/pm/projectStore";
+import { usePmWorkflowStore } from "../../stores/pm/workflowStore";
 import type { PmTaskResponse } from "../../lib/pm-types";
 import { useActorLabel } from "./pmMembers";
 
@@ -103,6 +106,17 @@ export function TaskCard({
   // 派生量 —— 每张卡自己去扫一遍整块看板，等于把 O(N·E) 的活乘以卡片数，还让
   // 卡片无法被 memo（任何一次 store 写入都会让所有卡重算）。层级上，派生属于
   // 拥有那份数组的地方。
+
+  // 来源徽章：只在**跨容器**的看板（「我的待办」，`assignee` 作用域）里画。
+  // 项目/工作流的 container 是它自己的看板，每张卡都写一遍名字是噪声。
+  const boardScope = usePmBoardStore((s) => s.scope);
+  const projects = usePmProjectStore((s) => s.projects);
+  const workflows = usePmWorkflowStore((s) => s.workflows);
+  const origin = useMemo(
+    () =>
+      boardScope?.kind === "assignee" ? taskOrigin(task, projects, workflows) : null,
+    [boardScope, task, projects, workflows],
+  );
 
   // 截止日期格式化：MM-DD（跨年带年份），逾期红色
   const dueLabel = task.due_at ? formatDue(task.due_at) : null;
@@ -191,6 +205,17 @@ export function TaskCard({
             SURFACE_CONTENT_CN,
           )}
         >
+          {origin && (
+            <span
+              className="inline-flex min-w-0 items-center gap-0.5"
+              title={origin.label}
+              data-testid="task-origin"
+            >
+              <span aria-hidden>{origin.kind === "workflow" ? "⚙" : "📁"}</span>
+              <span className="max-w-24 truncate">{origin.label}</span>
+            </span>
+          )}
+
           <PriorityBadge priority={task.priority} />
 
           {task.is_blocked && (
@@ -230,7 +255,9 @@ export function TaskCard({
               干了什么"。三态都出（进行中 / 待审核 / 已完成）—— 这三种状态
               背后都有一个或多个执行 session；pending / rejected / cancelled
               上没有可看的东西，就不摆一颗点了会报"未找到"的按钮。 */}
-          {canViewExecSession(task.status) && (
+          {/* 工作流节点任务没有项目（`project_id` 为空），执行 session 是按项目
+              群聊找的 —— 没有项目就没有可看的地方，按钮不出。 */}
+          {canViewExecSession(task.status) && task.project_id && (
             <button
               type="button"
               disabled={draggableDisabled || openingExec}

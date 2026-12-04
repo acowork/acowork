@@ -46,6 +46,7 @@ import {
 import type { PmListColumnKey } from "../../lib/pm-list-columns";
 import { ProjectHeader } from "./ProjectHeader";
 import { KanbanBoard } from "./KanbanBoard";
+import { withOwner } from "./pmMembers";
 import { TaskListView } from "./TaskListView";
 import type { PmProject } from "../../lib/pm-types";
 
@@ -90,6 +91,9 @@ export function ProjectBoard({
   const [pendingPageSize, setPendingPageSize] = useState<PrefMirror<number>>(null);
 
   const projectId = project?.id;
+  // 成员名单（含 owner）由这一层算一次：`TaskListView` 只收名单，不再收整个
+  // 项目实体 —— 跨容器的「我的待办」列表用的是同一份组件的另一份名单。
+  const ownerRoster = useMemo(() => withOwner(project), [project]);
   // 列配置每次解析都会产生新数组身份，不 memo 的话 `TaskListView` 里所有
   // 依赖 `columns` 的 memo 每帧重算、memo 化子组件跟着重渲染。
   const persistedColumns = useMemo(
@@ -221,7 +225,8 @@ export function ProjectBoard({
       <div className={cn("min-h-0 flex-1", view === "list" && "p-3")}>
         {view === "list" ? (
           <TaskListView
-            project={project}
+            projectId={project.id}
+            roster={ownerRoster}
             columns={columns}
             onColumnsChange={changeColumns}
             pageSize={pageSize}

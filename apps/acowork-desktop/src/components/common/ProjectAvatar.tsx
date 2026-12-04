@@ -101,7 +101,11 @@ export function ProjectAvatar({
   return <DefaultIcon scope={scope} size={size} className={className} />;
 }
 
-function DefaultIcon({
+/**
+ * 默认容器图标（项目 / 工作流各一张 artwork）。导出给没有容器实体的场景
+ * 复用同一副圆角方形语法：「我的待办」下的两行与两行头部的图标。
+ */
+export function DefaultIcon({
   scope,
   size,
   className,

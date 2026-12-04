@@ -23,6 +23,7 @@ import { usePmHealthStore } from "../stores/pm/healthStore";
 import { PmSidebar } from "./pm/PmSidebar";
 import { ProjectBoard } from "./pm/ProjectBoard";
 import { WorkflowView } from "./pm/WorkflowView";
+import { MyTasksPane } from "./pm/MyTasksPane";
 import { TaskEditDialog } from "./pm/TaskEditDialog";
 import { ServiceOfflineBanner } from "./pm/ServiceOfflineBanner";
 import { useTranslation } from "../i18n/useTranslation";
@@ -128,15 +129,20 @@ export function ProjectsView() {
     return () => clearInterval(timer);
   }, [checkHealth]);
 
-  // 选中项目变化 → 加载该看板任务（清空 Drawer）
+  // 选中项目变化 → 加载该看板任务（清空 Drawer）。
+  //
+  // `activePane` 也在依赖里：store 里同一时刻只装一份任务（boardStore 的
+  // `scope`），「我的待办」把它换成 assignee 作用域，回到同一个项目时
+  // `selected?.id` 没变 —— 少了这一条，项目看板会画出别人的待办。
   useEffect(() => {
+    if (activePane !== "projects") return;
     if (selected) {
       loadTasks(selected.id, { silent: true });
     } else {
       clearBoard();
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [selected?.id]);
+  }, [selected?.id, activePane]);
 
   const handleRetry = useCallback(() => {
     loadProjects({ silent: false });
@@ -206,7 +212,12 @@ export function ProjectsView() {
   const leftSidebar = <PmSidebar width={sidebar.width} />;
 
   const rightPane =
-    activePane === "workflows" ? (
+    activePane === "todoProjects" || activePane === "todoWorkflows" ? (
+      <MyTasksPane
+        kind={activePane === "todoWorkflows" ? "workflow" : "project"}
+        onOpenTask={handleOpenTask}
+      />
+    ) : activePane === "workflows" ? (
       <WorkflowView />
     ) : projects.length === 0 && !loadingProjects ? (
       // 空状态：还没有项目 → 鼓励创建。左侧 Sidebar 仍渲染，让 "+" 可见可点。

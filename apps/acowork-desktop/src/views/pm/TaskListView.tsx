@@ -64,7 +64,6 @@ import {
   MemberAvatar,
   usePmDirectoryUsers,
   useSelfAccount,
-  withOwner,
 } from "./pmMembers";
 import { STATUS_TRANSITIONS } from "./TaskStatusMove";
 import { PriorityBadge } from "./PriorityBadge";
@@ -102,7 +101,7 @@ import {
   type PmListValueCtx,
 } from "../../lib/pm-list-columns";
 import type {
-  PmProject,
+  PmProjectMember,
   PmTaskResponse,
   Priority,
   TaskStatus,
@@ -110,7 +109,18 @@ import type {
 } from "../../lib/pm-types";
 
 interface TaskListViewProps {
-  project: PmProject;
+  /**
+   * 任务所属容器的 id —— 只用于**行内新建**（`POST /projects/{id}/tasks`）。
+   *
+   * 以前这个 prop 是整个 `PmProject`，但本组件真正用到的只有 id 和成员名单；
+   * 拆开之后「我的待办」（跨容器、没有项目实体）也能复用这份列表，而不是照着
+   * 画第二套表格。
+   */
+  projectId: string;
+  /** 成员名单（负责人头像 / 筛选项解析），调用方算好传进来。 */
+  roster: PmProjectMember[];
+  /** 行尾「新建任务」行。跨容器面板没有可建的地方时传 false。 */
+  canCreate?: boolean;
   /** 显示列（`metadata.pmListColumns`，数组顺序即列顺序）。 */
   columns: PmListColumnKey[];
   /** 列配置变更（字段弹层的增删 / 上下移 / 重置）。 */
@@ -142,7 +152,9 @@ type OpenPopoverSpec =
 type OpenPopover = OpenPopoverSpec & { anchor: HTMLElement };
 
 export function TaskListView({
-  project,
+  projectId,
+  roster,
+  canCreate = true,
   columns,
   onColumnsChange,
   pageSize,
@@ -186,7 +198,7 @@ export function TaskListView({
     setOpen(null);
     setCreating(false);
     setCreateTitle("");
-  }, [project.id]);
+  }, [projectId]);
 
   /**
    * 结果集变了就回到第一页：筛选、排序、分组都会重排行，停在第 3 页的用户
@@ -202,9 +214,7 @@ export function TaskListView({
   const self = useSelfAccount();
   const localProfile = useUserProfileStore((s) => s.profile);
   const directory = usePmDirectoryUsers();
-  // `withOwner` 每次返回新数组，按 project 身份 memo 一次：`memberById` 与
-  // `assigneeOptions` 都依赖它的引用稳定性。
-  const roster = useMemo(() => withOwner(project), [project]);
+  // `memberById` 与 `assigneeOptions` 依赖 roster 的引用稳定性 —— 由调用方 memo。
   const memberById = useMemo(
     () =>
       new Map(
@@ -518,7 +528,7 @@ export function TaskListView({
     if (!title || savingRow) return;
     setSavingRow(true);
     try {
-      const created = await createTask(project.id, {
+      const created = await createTask(projectId, {
         title,
         type: "task",
         priority: "normal",
@@ -548,7 +558,7 @@ export function TaskListView({
     } finally {
       setSavingRow(false);
     }
-  }, [createTitle, filters, project.id, savingRow, sort.key, t, upsertTask]);
+  }, [createTitle, filters, projectId, savingRow, sort.key, t, upsertTask]);
 
   const filtersActive = hasActivePmListFilters(filters);
   const allSelected = rows.length > 0 && rows.every((r) => selected.has(r.task.id));
@@ -765,6 +775,7 @@ export function TaskListView({
               ))
             )}
 
+            {canCreate && (
             <tr>
               <td colSpan={colCount} className="border-b border-border-divider px-3 py-0.5">
                 {creating ? (
@@ -800,6 +811,7 @@ export function TaskListView({
                 )}
               </td>
             </tr>
+            )}
           </tbody>
         </table>
       </OverlayScrollbar>

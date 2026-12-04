@@ -23,6 +23,7 @@ import { create } from "zustand";
 import * as pmApi from "../../lib/pm-api";
 import { showToast } from "../../components/common/ToastProvider";
 import { log } from "../../lib/logger";
+import { todoTaskKind } from "../../lib/pm-my-todo";
 import type { PmTaskResponse, TaskStatus } from "../../lib/pm-types";
 
 /** 看板树节点：任务 + 其直接子任务列表 */
@@ -49,16 +50,34 @@ export interface PmBoardTree {
  */
 export type PmBoardScope =
   | { readonly kind: "project"; readonly id: string }
-  | { readonly kind: "assignee"; readonly id: string };
+  | { readonly kind: "assignee"; readonly id: string; readonly taskKind: AssigneeTaskKind };
+
+/**
+ * `assignee` 作用域里装哪一类任务：
+ *
+ * - `all`：两类都要 —— bot 单聊右侧的任务面板（"这个 bot 的活"不分容器）；
+ * - `project` / `workflow`：只要其中一类 —— PM 左侧「我的待办」下的两个条目
+ *   （项目任务 / 工作流任务）。
+ *
+ * 放在**作用域**里而不是渲染层的过滤谓词：`columnRoots` / `moveTask` /
+ * `reload` / 分页全部按"store 里那份 `tasks`"工作，过滤发生在装数据那一步，
+ * 这条链一行都不用改。代价是切换两个条目会各取一次（10s 缓存按作用域分开）。
+ */
+export type AssigneeTaskKind = "all" | "project" | "workflow";
 
 export const projectScope = (id: string): PmBoardScope => ({ kind: "project", id });
-export const assigneeScope = (id: string): PmBoardScope => ({ kind: "assignee", id });
+export const assigneeScope = (
+  id: string,
+  taskKind: AssigneeTaskKind = "all",
+): PmBoardScope => ({ kind: "assignee", id, taskKind });
 
 /** 两个作用域是不是同一份数据（按值比，不按引用）。 */
 export function sameScope(a: PmBoardScope | null, b: PmBoardScope | null): boolean {
   if (a === b) return true;
   if (!a || !b) return false;
-  return a.kind === b.kind && a.id === b.id;
+  if (a.id !== b.id) return false;
+  if (a.kind === "project") return b.kind === "project";
+  return b.kind === "assignee" && a.taskKind === b.taskKind;
 }
 
 interface PmBoardState {
@@ -70,8 +89,14 @@ interface PmBoardState {
   updatedAt: number | null;
 
   loadTasks: (pid: string, opts?: { silent?: boolean }) => Promise<void>;
-  /** 只装某个 agent（`task.assignee`）的任务，跨项目聚合。 */
-  loadAssigned: (assignee: string, opts?: { silent?: boolean }) => Promise<void>;
+  /**
+   * 只装某个 agent（`task.assignee`）的任务，跨项目聚合。
+   * `taskKind` 决定装哪一类（见 [`AssigneeTaskKind`]）。
+   */
+  loadAssigned: (
+    assignee: string,
+    opts?: { silent?: boolean; taskKind?: AssigneeTaskKind },
+  ) => Promise<void>;
   /** 按状态分组的扁平任务列表（主看板 4 列） */
   tasksByStatus: (status: TaskStatus) => PmTaskResponse[];
   /** 根任务（parent_id=null）按列分组 */
@@ -172,8 +197,11 @@ export const usePmBoardStore = create<PmBoardState>((set, get) => {
     loadTasks: (pid, { silent = false } = {}) =>
       load(projectScope(pid), () => pmApi.listProjectTasks(pid), silent),
 
-    loadAssigned: (assignee, { silent = false } = {}) =>
-      load(assigneeScope(assignee), () => pmApi.listAssignedTasks(assignee), silent),
+    loadAssigned: (assignee, { silent = false, taskKind = "all" } = {}) =>
+      load(assigneeScope(assignee, taskKind), async () => {
+        const tasks = await pmApi.listAssignedTasks(assignee);
+        return taskKind === "all" ? tasks : tasks.filter((t) => todoTaskKind(t) === taskKind);
+      }, silent),
 
     tasksByStatus: (status) => get().tasks.filter((t) => t.status === status),
 
@@ -312,7 +340,7 @@ export const usePmBoardStore = create<PmBoardState>((set, get) => {
       const { scope } = get();
       if (!scope) return;
       if (scope.kind === "project") await get().loadTasks(scope.id, { silent: true });
-      else await get().loadAssigned(scope.id, { silent: true });
+      else await get().loadAssigned(scope.id, { silent: true, taskKind: scope.taskKind });
     },
 
     clear: () => {

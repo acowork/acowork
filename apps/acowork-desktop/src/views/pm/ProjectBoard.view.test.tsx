@@ -77,6 +77,7 @@ function project(metadata: Record<string, unknown> | null, id = "p-1"): PmProjec
     description: "",
     status: "active",
     metadata,
+    members: [],
     created_at: "2026-10-01T00:00:00Z",
     updated_at: "2026-10-01T00:00:00Z",
   };

@@ -28,14 +28,14 @@
  */
 
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { ChevronRight, FolderKanban, Plus, Search, Workflow } from "lucide-react";
+import { ChevronRight, FolderKanban, ListTodo, Plus, Search, Workflow } from "lucide-react";
 import { usePmProjectStore } from "../../stores/pm/projectStore";
 import { usePmWorkflowStore } from "../../stores/pm/workflowStore";
 import { usePmHealthStore } from "../../stores/pm/healthStore";
 import { ConfirmDialog } from "../../components/common/ConfirmDialog";
 import { OverlayScrollbar } from "../../components/common/OverlayScrollbar";
 import { StyledInput } from "../../components/common/StyledInput";
-import { ProjectAvatar } from "../../components/common/ProjectAvatar";
+import { DefaultIcon, ProjectAvatar } from "../../components/common/ProjectAvatar";
 import { SidebarEntityRow } from "../../components/common/SidebarEntityRow";
 import { showToast } from "../../components/common/ToastProvider";
 import { SIDEBAR_GROUP_BANNER_CN } from "../../components/common/sidebarGroupBanner";
@@ -86,9 +86,10 @@ export function PmSidebar({ width }: { width?: number }) {
 
   const healthy = usePmHealthStore((s) => s.healthy);
 
-  // 两条 band 默认展开（与 chat 的 group band 一致：折叠是用户的动作）。
+  // 三条 band 默认展开（与 chat 的 group band 一致：折叠是用户的动作）。
   const [projectsCollapsed, setProjectsCollapsed] = useState(false);
   const [workflowsCollapsed, setWorkflowsCollapsed] = useState(false);
+  const [todoCollapsed, setTodoCollapsed] = useState(false);
 
   // 「焦点」的唯一来源：右侧面板当前跟谁走。
   //
@@ -102,6 +103,12 @@ export function PmSidebar({ width }: { width?: number }) {
   const activePane = usePmWorkflowStore((s) => s.activePane);
   const projectsFocused = activePane === "projects";
   const workflowsFocused = activePane === "workflows";
+  // 「我的待办」和另两组同一副骨架：band 折叠子行，子行决定右侧看谁。
+  const todoFocused = activePane === "todoProjects" || activePane === "todoWorkflows";
+  const TODO_ROWS = [
+    { pane: "todoProjects", label: "pm.myTodoProjects", scope: "project" },
+    { pane: "todoWorkflows", label: "pm.myTodoWorkflows", scope: "workflow" },
+  ] as const;
 
   const [searchQuery, setSearchQuery] = useState("");
   const [deletingProject, setDeletingProject] = useState<PmProject | null>(null);
@@ -202,6 +209,69 @@ export function PmSidebar({ width }: { width?: number }) {
       </div>
 
       <OverlayScrollbar fill="flex" className="px-1.5 py-1">
+        {/* ── 我的待办 band ───────────────────────────────────────
+            与另两条 band 同一副骨架：band 只负责折叠，子行才是导航 ——
+            「项目任务」和「工作流任务」是两类不同的容器，各自一块四列看板
+            （不是一块里混着两种来源：同一个列表里放两个语义不同的行本身
+            就已说明它们分开看）。 */}
+        <div className={SIDEBAR_GROUP_BANNER_CN}>
+          <button
+            type="button"
+            onClick={() => setTodoCollapsed((c) => !c)}
+            aria-expanded={!todoCollapsed}
+            aria-label={t("pm.myTodo")}
+            aria-describedby={todoFocused ? "pm-todo-focused-hint" : undefined}
+            data-testid="pm-todo-banner"
+            data-focused={todoFocused ? "true" : "false"}
+            className={cn(
+              "flex h-6 min-w-0 flex-1 items-center gap-1.5 px-3 text-left text-xs font-medium transition-colors duration-150",
+              todoFocused
+                ? "text-text-secondary"
+                : "text-text-tertiary hover:text-text-secondary",
+            )}
+          >
+            <ChevronRight
+              className={cn(
+                "h-3 w-3 shrink-0 transition-transform duration-150",
+                !todoCollapsed && "rotate-90",
+              )}
+            />
+            <ListTodo className="h-3 w-3 shrink-0 opacity-70" aria-hidden />
+            <span className="truncate">{t("pm.myTodo")}</span>
+          </button>
+          {todoFocused && (
+            <span id="pm-todo-focused-hint" className="sr-only">
+              {t("pm.focusedPaneHint")}
+            </span>
+          )}
+        </div>
+
+        {!todoCollapsed &&
+          TODO_ROWS.map((row) => {
+            const active = activePane === row.pane;
+            return (
+              <SidebarEntityRow
+                key={row.pane}
+                selected={active}
+                onClick={() => setActivePane(row.pane)}
+                ariaCurrent={active ? "page" : undefined}
+                testId={`pm-todo-row-${row.pane}`}
+                avatar={
+                  // 图标与"项目行 / 工作流行"的图标同源：项目用默认项目图标、
+                  // 工作流用默认工作流图标（`ProjectAvatar` 的兜底那一张是同一
+                  // 张 artwork）。不另画一套 lucide 字形 —— 同一个东西在列表里
+                  // 不该有两种长相。
+                  <DefaultIcon
+                    scope={row.scope}
+                    size={SIDEBAR_ROW_AVATAR_PX}
+                    className="shrink-0"
+                  />
+                }
+                title={t(row.label)}
+              />
+            );
+          })}
+
         {/* ── 项目 band ─────────────────────────────────────────── */}
         <div className={SIDEBAR_GROUP_BANNER_CN}>
           <button

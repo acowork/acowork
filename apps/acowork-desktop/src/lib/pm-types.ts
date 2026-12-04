@@ -138,7 +138,17 @@ export interface PmProject {
 /** 任务实体（不含派生字段） */
 export interface PmTask {
   id: string;
+  /**
+   * 项目任务用它定位容器。⚠️ 工作流节点任务在服务端没有项目（`project_id`
+   * 存 NULL，容器是 `workflow_id`），所以这个值运行时可能是 null —— 类型保持
+   * `string` 是因为 4 处调用点（执行 session / 新建子任务）都假定有项目，
+   * 「我的待办」混排时才需要判断，判断走 `taskOrigin`。
+   */
   project_id: string;
+  /** 工作流节点任务才有（项目任务三者皆 null）；见 `taskOrigin`。 */
+  workflow_id?: string | null;
+  run_id?: string | null;
+  definition_node_id?: string | null;
   title: string;
   description: string;
   type: TaskType;

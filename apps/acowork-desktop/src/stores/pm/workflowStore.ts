@@ -48,9 +48,9 @@ interface PmWorkflowState {
    * 分段控件。现在左侧两组同屏（两条 banner），这条状态只剩一件事：
    * **右 pane 跟谁**。点哪一组的行就切到哪一组。
    */
-  activePane: "projects" | "workflows";
+  activePane: PmActivePane;
 
-  setActivePane: (pane: "projects" | "workflows") => void;
+  setActivePane: (pane: PmActivePane) => void;
   openCreate: () => void;
   closeCreate: () => void;
   loadWorkflows: (opts?: { silent?: boolean }) => Promise<void>;
@@ -64,6 +64,18 @@ interface PmWorkflowState {
   refreshCounts: () => Promise<void>;
   clear: () => void;
 }
+
+/**
+ * 右侧面板看谁。两个 `todo*` = 「我的待办」下的两个条目：跨容器的
+ * `assignee` 作用域看板，一类任务一块（项目任务 / 工作流节点任务）。
+ */
+export type PmActivePane =
+  | "projects"
+  | "workflows"
+  /** 「我的待办 › 项目任务」 */
+  | "todoProjects"
+  /** 「我的待办 › 工作流任务」 */
+  | "todoWorkflows";
 
 const CACHE_MS = 30_000;
 

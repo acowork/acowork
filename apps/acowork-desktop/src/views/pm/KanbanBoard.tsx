@@ -37,7 +37,13 @@ import type { Coordinates } from "@dnd-kit/utilities";
 import type { PmTaskResponse, TaskStatus } from "../../lib/pm-types";
 
 interface KanbanBoardProps {
+  /** 作用域 key：项目 id，或「我的待办」的负责人 id。只用于列重建与页脚文案。 */
   projectId: string;
+  /**
+   * 页脚显示的作用域名。缺省 = `projectId`；「我的待办」传人类可读的标题，
+   * 否则页脚会印一串 UUID。
+   */
+  scopeLabel?: string;
   /** 单页显示的列根任务数（项目 metadata.boardPageSize） */
   pageSize: number;
   onOpenTask: (taskId: string) => void;
@@ -77,7 +83,7 @@ const boardKeyboardCoordinates: KeyboardCoordinateGetter = (event, { currentCoor
   return next;
 };
 
-export function KanbanBoard({ projectId, pageSize, onOpenTask }: KanbanBoardProps) {
+export function KanbanBoard({ projectId, scopeLabel, pageSize, onOpenTask }: KanbanBoardProps) {
   const { t } = useTranslation();
   const columnRoots = usePmBoardStore((s) => s.columnRoots);
   // ⚠️ 不能在 selector 里建新对象 — React 18 + zustand v5 的
@@ -282,7 +288,7 @@ export function KanbanBoard({ projectId, pageSize, onOpenTask }: KanbanBoardProp
           ))}
         </div>
         <p className="px-3 pb-2 text-10 text-text-tertiary ">
-          {t("pm.board.dragHint")} · {projectId}
+          {t("pm.board.dragHint")} · {scopeLabel ?? projectId}
         </p>
       </div>
 

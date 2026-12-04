@@ -50,6 +50,7 @@ import { SettingsPage } from "../settings/SettingsPage";
 import { useLocalNodeAutoStart } from "../../hooks/useLocalNodeAutoStart";
 import { ProjectsView } from "../../views/ProjectsView";
 import { PmSettingsPanel } from "../../views/pm/PmSettingsPanel";
+import { usePmWorkflowStore } from "../../stores/pm/workflowStore";
 
 import { DocsView } from "../../views/DocsView";
 import { DocSettingsPanel } from "../../views/doc/DocSettingsPanel";
@@ -156,6 +157,13 @@ export function AppLayout() {
   const [groupPanelTab, setGroupPanelTab] = useState<GroupPanelTab>("members");
   const pmPanelOpen = useLayoutStore((s) => s.pmPanelOpen);
   const setPmPanelOpen = useLayoutStore((s) => s.setPmPanelOpen);
+  const pmActivePane = usePmWorkflowStore((s) => s.activePane);
+  /**
+   * 「我的待办」下没有容器可配置：那个右面板是**项目设置**（负责人 / 成员 /
+   * 删除项目），跟着上一次打开的项目走。留着它，屏幕右边会一直挂着一个和
+   * 当前内容无关的项目 —— 齿轮轨和面板一起收起来。
+   */
+  const pmTodoPane = pmActivePane === "todoProjects" || pmActivePane === "todoWorkflows";
   const docPanelOpen = useLayoutStore((s) => s.docPanelOpen);
   const setDocPanelOpen = useLayoutStore((s) => s.setDocPanelOpen);
   // docs 视图里选中「文档库 / 目录」= 在问「这是什么」：那一类点击此前在右侧
@@ -514,7 +522,7 @@ export function AppLayout() {
     (currentView === "chat" &&
       rightPanelCollapsed &&
       (!!selectedAgentId || (!!activeGroupId && !activeIsDm))) ||
-    (currentView === "projects" && !pmPanelOpen) ||
+    (currentView === "projects" && !pmPanelOpen && !pmTodoPane) ||
     (currentView === "docs" && !docPanelOpen);
   // The peek belongs to a view AND its subject: peeking the workspace tree of
   // one agent must not survive a switch to another agent or to the pm view.
@@ -1552,7 +1560,7 @@ export function AppLayout() {
             <ProjectsView />
             {/* PM 右面板 — 与群聊 GroupMembersPanel 同槽位：齿轮轨唤出，
                 宽度 / 拖拽复用 chat 的 rightWidth。面板自带空态（未选项目）。 */}
-            {pmPanelOpen && (
+            {pmPanelOpen && !pmTodoPane && (
               <PmSettingsPanel
                 width={rightWidth}
                 onResizeStart={handleMouseDownRight}
@@ -1562,7 +1570,7 @@ export function AppLayout() {
           </div>
         )}
 
-        {currentView === "projects" && (
+        {currentView === "projects" && !pmTodoPane && (
           <ViewSettingsRail
             expanded={pmPanelOpen}
             onToggle={() => setPmPanelOpen((v) => !v)}

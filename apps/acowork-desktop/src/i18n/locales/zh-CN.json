@@ -2283,6 +2283,9 @@
       "serviceUnknown": "正在检查服务状态…"
     },
     "projects": "项目",
+    "myTodo": "我的待办",
+    "myTodoProjects": "项目任务",
+    "myTodoWorkflows": "工作流任务",
     "workflows": "工作流",
     "emptyTitle": "还没有项目",
     "emptyDesc": "创建你的第一个项目，开始使用看板。",

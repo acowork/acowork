@@ -24,10 +24,10 @@ const mocks = vi.hoisted(() => ({
   selectedWorkflow: null as Record<string, unknown> | null,
   projectCounts: {} as Record<string, { total: number; submitted: number }>,
   workflowCounts: {} as Record<string, { total: number; submitted: number }>,
-  activePane: "projects" as "projects" | "workflows",
+  activePane: "projects" as "projects" | "workflows" | "todoProjects" | "todoWorkflows",
   loadingWorkflows: false,
   workflowError: null as string | null,
-  setActivePane: vi.fn<(p: "projects" | "workflows") => void>(),
+  setActivePane: vi.fn<(p: "projects" | "workflows" | "todoProjects" | "todoWorkflows") => void>(),
   selectProject: vi.fn(),
   selectWorkflow: vi.fn(),
   deleteProject: vi.fn(async () => true),
@@ -168,6 +168,26 @@ describe("PmSidebar — two banners", () => {
     ).toBe("true");
 
     fireEvent.click(screen.getByTestId("pm-project-banner"));
+    expect(screen.getByTestId("pm-project-row-p-1")).toBeTruthy();
+  });
+
+  it("treats 我的待办 as a third band: it collapses and its rows move the pane", () => {
+    render(<PmSidebar />);
+    // 与另两条 band 同一副骨架 —— band 折叠，子行导航。
+    const banner = screen.getByTestId("pm-todo-banner");
+    expect(banner.getAttribute("aria-expanded")).toBe("true");
+    expect(screen.getByTestId("pm-todo-row-todoProjects")).toBeTruthy();
+    expect(screen.getByTestId("pm-todo-row-todoWorkflows")).toBeTruthy();
+
+    fireEvent.click(screen.getByTestId("pm-todo-row-todoWorkflows"));
+    expect(mocks.setActivePane).toHaveBeenCalledWith("todoWorkflows");
+    fireEvent.click(screen.getByTestId("pm-todo-row-todoProjects"));
+    expect(mocks.setActivePane).toHaveBeenCalledWith("todoProjects");
+
+    fireEvent.click(banner);
+    expect(banner.getAttribute("aria-expanded")).toBe("false");
+    expect(screen.queryByTestId("pm-todo-row-todoProjects")).toBeNull();
+    // 另两组不受影响。
     expect(screen.getByTestId("pm-project-row-p-1")).toBeTruthy();
   });
 
