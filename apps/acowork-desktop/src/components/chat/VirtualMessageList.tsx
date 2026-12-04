@@ -17,6 +17,7 @@ import { shouldShowAgentAvatar, shouldShowTrailingAgentHeader } from "./avatarAn
 import type { ChatListAdapterV2 } from "./chatListAdapter";
 import type { ExploreDetailState } from "../../stores/chatStore";
 import { estimateBlockHeight, recordMeasuredHeight } from "./blockHeightEstimator";
+import { rowDrawsNothing } from "./messageParts";
 import { zeroSizedItems } from "./virtualItemSizes";
 import { StreamingSourceBlock } from "./StreamingSourceBlock";
 import { EmptyState } from "./EmptyState";
@@ -331,14 +332,29 @@ export const VirtualMessageList = React.forwardRef<
   messageBlocksRef.current = messageBlocks;
   const containerWidthRef = useRef(containerWidth);
   containerWidthRef.current = containerWidth;
+  // `estimateSize` is created once (empty deps), so it reads `sending` through
+  // a ref — same reason the two above are refs.
+  const sendingRef = useRef(sending);
+  sendingRef.current = sending;
 
   const estimateSize = React.useCallback(
-    (index: number) =>
-      estimateBlockHeight(
-        index,
-        messageBlocksRef.current,
-        containerWidthRef.current,
-      ),
+    (index: number) => {
+      // A row that draws NOTHING must estimate as nothing — see
+      // `rowDrawsNothing`. Its estimate would otherwise stay in the
+      // virtualizer's total (the scroll content) forever, because a null row is
+      // 0px tall and a 0px element is never measured back to the truth.
+      const blocks = messageBlocksRef.current;
+      if (
+        rowDrawsNothing(
+          blocks[index]?.items?.[0],
+          index === blocks.length - 1,
+          sendingRef.current,
+        )
+      ) {
+        return 0;
+      }
+      return estimateBlockHeight(index, blocks, containerWidthRef.current);
+    },
     [], // eslint-disable-line react-hooks/exhaustive-deps
   );
 
@@ -867,8 +883,18 @@ export const VirtualMessageList = React.forwardRef<
                     // round closes), so it waits for idle. The active turn's
                     // banner is always the last block — the derivation appends
                     // it after the turn's last row — so this hides exactly the
-                    // in-progress one and never a finished turn's.
-                    if (sending && virtualRow.index === messageBlocks.length - 1) {
+                    // in-progress one and never a finished turn's. The test is
+                    // `rowDrawsNothing` — the SAME rule the estimator reads, so
+                    // a row that draws nothing also estimates as nothing (the
+                    // blank below the last row came from exactly that
+                    // disagreement).
+                    if (
+                      rowDrawsNothing(
+                        msg,
+                        virtualRow.index === messageBlocks.length - 1,
+                        sending,
+                      )
+                    ) {
                       return null;
                     }
                     // ADR-126: Pending Jobs sits above Deliverables on the
