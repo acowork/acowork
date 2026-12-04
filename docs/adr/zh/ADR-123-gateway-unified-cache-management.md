@@ -68,7 +68,7 @@ graph LR
 
 | 服务 | 缓存类（可清理） | 数据类（仅展示 / 受控清理） | 报告通道 |
 |---|---|---|---|
-| Gateway 自身 | `data/logs`（超保留期的日志文件） | `package-registry`；宿主应用树在 `acowork-apps/`（Gateway data 目录之外） | 本地（红线 1 唯一例外） |
+| Gateway 自身 | `data/logs`（超保留期的日志文件）；`apps-trash`（`acowork-apps/apps/.trash` 里已卸载的应用树：常驻进程在每次成功卸载后按 7 天保留期清扫，用户点「清理」则全清） | `package-registry`；`apps` 宿主应用树在 `acowork-apps/`（Gateway data 目录之外，统计时扣除 `.trash`） | 本地（红线 1 唯一例外） |
 | user 服务 | 已过期中转件（`transfers-expired`，配合 ADR-122 D10 TTL）、`uploads` 分块残留 | chat `files/` 附件、在途 transfer 件 | user `GET /internal/storage-report` / `POST /internal/storage-cleanup` |
 | embed 服务 | 已下载模型（非当前加载）、`.downloading` 残留 | —（当前加载的模型不计入可清理） | embed `GET /storage/report` / `POST /storage/cleanup` |
 | node 服务（每 Node） | Node 日志 | 已安装包（`packages`） | node `GET /storage/report` / `POST /storage/cleanup` |

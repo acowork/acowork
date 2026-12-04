@@ -790,7 +790,10 @@ impl Gateway {
                 })
                 .unwrap_or_default()
         };
-        crate::app::install::cleanup_trash(&apps_root_path);
+        crate::app::install::cleanup_trash(
+            &apps_root_path,
+            crate::app::install::TRASH_RETENTION_SECS,
+        );
         for manifest in generic_apps {
             if let Err(e) = crate::app::supervisor::start_app(
                 &apps_root_path,

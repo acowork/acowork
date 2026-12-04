@@ -899,6 +899,7 @@
         "logs": "日志",
         "package-registry": "包注册表",
         "apps": "托管应用",
+        "apps-trash": "已卸载应用残留",
         "app-ui": "托管应用界面缓存",
         "chat-files": "聊天附件",
         "transfers-active": "进行中的传输",

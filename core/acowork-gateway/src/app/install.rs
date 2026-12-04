@@ -371,10 +371,7 @@ pub fn uninstall_app(
     if !app_dir.exists() {
         return Err(InstallError::new("app_not_installed", 404, "app not installed"));
     }
-    let trash = apps_root
-        .join(APPS_DIR_NAME)
-        .join(".trash")
-        .join(format!("{app_id}.{}", now_unix()));
+    let trash = trash_root(apps_root).join(format!("{app_id}.{}", now_unix()));
     if let Some(parent) = trash.parent() {
         fs::create_dir_all(parent).map_err(|e| {
             InstallError::new("uninstall_failed", 500, format!("trash: {e}"))
@@ -391,6 +388,10 @@ pub fn uninstall_app(
         let data = apps_root.join(APP_DATA_DIR_NAME).join(app_id);
         let _ = fs::remove_dir_all(data);
     }
+    // The Gateway is a long-lived process and the startup sweep
+    // (`gateway::run`) is its only other trigger, so without a sweep here an
+    // uninstall spree accumulates in `.trash` until the next restart.
+    cleanup_trash(apps_root, TRASH_RETENTION_SECS);
     Ok(())
 }
 
@@ -449,21 +450,43 @@ fn move_dir_windows(src: &Path, dst: &Path) -> io::Result<()> {
     }
 }
 
-/// Drop trash directories older than 7 days.
-pub fn cleanup_trash(apps_root: &Path) {
-    let trash_root = apps_root.join(APPS_DIR_NAME).join(".trash");
-    let Ok(entries) = fs::read_dir(&trash_root) else {
+/// How long an uninstalled app tree lingers in `.trash` before a sweep drops it.
+///
+/// The move — not the delete — is what uninstall needs: an app process that is
+/// still exiting holds its own files open on Windows, so the removal is
+/// retried on a later sweep instead of failing the uninstall itself.
+pub const TRASH_RETENTION_SECS: u64 = 7 * 24 * 3600;
+
+/// `{apps_root}/apps/.trash` — the pending-delete bucket uninstall moves into.
+pub fn trash_root(apps_root: &Path) -> PathBuf {
+    apps_root.join(APPS_DIR_NAME).join(".trash")
+}
+
+/// Drop trash entries older than `max_age_secs` (0 = all of them).
+///
+/// The age is the unix stamp in the entry name (`{app_id}.{unix_secs}`), not
+/// the directory mtime: a copy or a restore resets mtime, and the name is what
+/// uninstall wrote. A still-locked tree fails `remove_dir_all` and simply stays
+/// for the next sweep — that retry is the reason the move exists.
+pub fn cleanup_trash(apps_root: &Path, max_age_secs: u64) {
+    let root = trash_root(apps_root);
+    let Ok(entries) = fs::read_dir(&root) else {
         return;
     };
-    let cutoff = now_unix().saturating_sub(7 * 24 * 3600);
+    let cutoff = now_unix().saturating_sub(max_age_secs);
+    let mut dropped = 0;
     for entry in entries.flatten() {
         let name = entry.file_name();
         let name = name.to_string_lossy();
         if let Some(ts) = name.rsplit('.').next().and_then(|s| s.parse::<u64>().ok())
-            && ts < cutoff
+            && (max_age_secs == 0 || ts < cutoff)
+            && fs::remove_dir_all(entry.path()).is_ok()
         {
-            let _ = fs::remove_dir_all(entry.path());
+            dropped += 1;
         }
+    }
+    if dropped > 0 {
+        tracing::info!(dropped, trash = %root.display(), "app trash swept");
     }
 }
 
@@ -795,6 +818,35 @@ entry = "{entry}"
         fs::create_dir_all(&data).unwrap();
         let err = install_app_package(&data, &pkg, &InstallOptions::default()).unwrap_err();
         assert_eq!(err.code, "unsigned_package");
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn trash_sweep_is_age_bounded_and_can_be_forced() {
+        let root = std::env::temp_dir().join(format!(
+            "acowork-app-trash-sweep-{}-{}",
+            std::process::id(),
+            now_unix()
+        ));
+        let _ = fs::remove_dir_all(&root);
+        let trash = trash_root(&root);
+        let now = now_unix();
+        for (name, stamp) in [
+            ("stale", now - TRASH_RETENTION_SECS - 60),
+            ("fresh", now),
+        ] {
+            fs::create_dir_all(trash.join(format!("{name}.{stamp}"))).unwrap();
+        }
+        fs::write(trash.join(format!("garbage.{}", now - 10)), b"x").unwrap();
+
+        // Retention keeps the fresh tree and leaves the non-directory entry alone.
+        cleanup_trash(&root, TRASH_RETENTION_SECS);
+        assert!(trash.join(format!("fresh.{now}")).is_dir());
+        assert!(!trash.join(format!("stale.{}", now - TRASH_RETENTION_SECS - 60)).exists());
+
+        // 0 = an explicit "drop it all now".
+        cleanup_trash(&root, 0);
+        assert!(!trash.join(format!("fresh.{now}")).exists());
         let _ = fs::remove_dir_all(&root);
     }
 

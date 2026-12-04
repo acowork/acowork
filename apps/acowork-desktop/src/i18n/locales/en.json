@@ -1264,6 +1264,7 @@
         "logs": "Logs",
         "package-registry": "Package registry",
         "apps": "Hosted apps",
+        "apps-trash": "Uninstalled app leftovers",
         "app-ui": "Hosted app interfaces",
         "chat-files": "Chat attachments",
         "transfers-active": "In-flight transfers",

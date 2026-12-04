@@ -68,7 +68,7 @@ graph LR
 
 | Service | Cache class (cleanable) | Data class (display / controlled cleanup only) | Report channel |
 |---|---|---|---|
-| Gateway itself | `data/logs` (files past the retention window) | `package-registry`; the hosted-app tree lives in `acowork-apps/` (outside the Gateway data dir) | local (the sole red-line-1 exception) |
+| Gateway itself | `data/logs` (files past the retention window); `apps-trash` (uninstalled app trees under `acowork-apps/apps/.trash` — the long-lived process sweeps them on a 7-day retention after every successful uninstall, and an explicit "clean" drops them all) | `package-registry`; the `apps` hosted-app tree lives in `acowork-apps/` (outside the Gateway data dir; reported net of `.trash`) | local (the sole red-line-1 exception) |
 | user service | expired transfer entries (`transfers-expired`, paired with ADR-122 D10 TTL), `uploads` chunk leftovers | chat `files/` attachments, in-flight transfers | user `GET /internal/storage-report` / `POST /internal/storage-cleanup` |
 | embed service | downloaded models other than the loaded one, `.downloading` leftovers | — (the loaded model is not offered for cleanup) | embed `GET /storage/report` / `POST /storage/cleanup` |
 | node service (per Node) | node logs | installed packages (`packages`) | node `GET /storage/report` / `POST /storage/cleanup` |

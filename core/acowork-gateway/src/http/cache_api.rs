@@ -13,9 +13,11 @@
 //! ADR-123 §1.3, all four red lines:
 //!
 //! 1. It does not walk any service's data directory. Every byte figure in the
-//!    report came from the owner over HTTP. The one local scan is the Gateway's
-//!    own `data_dir` (row `gateway`) — plus the volume-level watermark, which
-//!    reads no directory at all.
+//!    report came from the owner over HTTP. The only local scans are the
+//!    Gateway's *own* managed trees — its `data_dir` (`logs`,
+//!    `package-registry`) and the hosted-app root `apps_root()` (`apps` +
+//!    `apps-trash`, ADR-116) — plus the volume-level watermark, which reads no
+//!    directory at all.
 //! 2. It never offers a delete for a data-class row (the owners mark those
 //!    `cleanable: false`, and the forwarder refuses them anyway).
 //! 3. It carries no "how much" semantics: [`CleanupBody::ids`] names categories
@@ -354,13 +356,22 @@ async fn node_endpoint_and_token(
 /// The Gateway's own rows — the **only** local directory scan in this protocol
 /// (ADR-123 §1.3 red line 1's exception for the Gateway's own data).
 ///
-/// `logs` is the one cleanable row. The other two are data-class: the package
-/// registry is the `.bot` distribution source every node install downloads from
-/// (deleting it turns installs into 404s, so it is *not* a "download cache" —
-/// ADR-123 §3.1's wording is corrected here), and `apps` holds installed hosted
-/// applications.
+/// The rows: `logs` is cleanable; `package-registry` and `apps` are data-class.
+/// The package registry is the `.bot` distribution source every node install
+/// downloads from (deleting it turns installs into 404s, so it is *not* a
+/// "download cache" — ADR-123 §3.1's wording is corrected here), and `apps`
+/// holds installed hosted applications. `apps-trash` is the uninstall bucket
+/// (`.trash`): already-uninstalled trees waiting for the retention sweep, so it
+/// is cache-class and cleanable — and `apps` is reported *net of it* so the two
+/// rows never claim the same bytes twice.
 async fn gateway_self_items(config: &GatewayConfig) -> Vec<StorageItem> {
     let data_dir = std::path::PathBuf::from(&config.data_dir);
+    let apps_root = config.apps_root();
+    let trash = crate::app::install::trash_root(&apps_root);
+    let trash_bytes = dir_bytes(&trash).await;
+    let apps_bytes = dir_bytes(&apps_root.join(acowork_core::app::APPS_DIR_NAME))
+        .await
+        .saturating_sub(trash_bytes);
     vec![
         StorageItem {
             id: "logs".to_string(),
@@ -377,8 +388,14 @@ async fn gateway_self_items(config: &GatewayConfig) -> Vec<StorageItem> {
         StorageItem {
             id: "apps".to_string(),
             kind: StorageKind::Data,
-            bytes: dir_bytes(&data_dir.join("apps")).await,
+            bytes: apps_bytes,
             cleanable: false,
+        },
+        StorageItem {
+            id: "apps-trash".to_string(),
+            kind: StorageKind::Cache,
+            bytes: trash_bytes,
+            cleanable: true,
         },
     ]
 }
@@ -387,27 +404,43 @@ async fn gateway_self_cleanup(
     state: &AppState,
     req: &CleanupRequest,
 ) -> Result<CleanupResult, ApiError> {
-    let data_dir = {
+    let config = {
         let gw = state.gateway_state.read().await;
-        gw.config.as_ref().map(|c| c.data_dir.clone())
+        gw.config.clone()
     };
-    let Some(data_dir) = data_dir else {
+    let Some(config) = config else {
         return Err(ApiError::service_unavailable("gateway config unavailable"));
     };
 
+    // ADR-123 §1.3 rule 1: validate the whole list before touching the disk, or
+    // one bogus id leaves the sweep half-done and the answer a lie.
+    const CLEANABLE: [&str; 2] = ["logs", "apps-trash"];
+    for id in &req.ids {
+        if !CLEANABLE.contains(&id.as_str()) {
+            return Err(ApiError::bad_request(&format!(
+                "'{id}' is not a cleanable gateway category"
+            )));
+        }
+    }
+
+    let data_dir = std::path::PathBuf::from(&config.data_dir);
+    let apps_root = config.apps_root();
     let mut freed_bytes = 0u64;
     for id in &req.ids {
         match id.as_str() {
             "logs" => {
                 freed_bytes +=
-                    purge_files_older_than(&std::path::PathBuf::from(&data_dir).join("logs"), LOG_RETENTION_SECS)
-                        .await
+                    purge_files_older_than(&data_dir.join("logs"), LOG_RETENTION_SECS).await
             }
-            other => {
-                return Err(ApiError::bad_request(&format!(
-                    "'{other}' is not a cleanable gateway category"
-                )));
+            // The retention window belongs to the unattended sweeps; a click on
+            // the trash row means "drop it now".
+            "apps-trash" => {
+                let trash = crate::app::install::trash_root(&apps_root);
+                let before = dir_bytes(&trash).await;
+                crate::app::install::cleanup_trash(&apps_root, 0);
+                freed_bytes += before.saturating_sub(dir_bytes(&trash).await);
             }
+            _ => {}
         }
     }
     tracing::info!(freed_bytes, ids = ?req.ids, "gateway storage cleanup ran");
@@ -438,6 +471,9 @@ mod tests {
 
         let config = crate::config::GatewayConfig {
             data_dir: dir.to_string_lossy().to_string(),
+            // Hermetic app root: the default one is a sibling of the real
+            // Gateway home, and a report must never scan that from a test.
+            apps_dir: Some(dir.join("apps-root").to_string_lossy().to_string()),
             ..Default::default()
         };
         let mut gw = crate::gateway::state::GatewayState::new(&config.data_dir.clone());
@@ -450,18 +486,26 @@ mod tests {
         (state, dir)
     }
 
-    /// The Gateway's own rows: `logs` is the only cleanable one, and the
+    /// The Gateway's own rows: `logs` and `apps-trash` are cleanable, the
     /// package registry is **data** — it is the `.bot` distribution source
     /// every node install downloads from, so a "clean it" button would turn
     /// installs into 404s (ADR-123 §3.1's "download cache" wording was wrong).
+    /// The installed-app row is net of the trash it physically contains, or the
+    /// two rows would report the same bytes twice.
     #[tokio::test]
-    async fn package_registry_is_data_and_logs_is_the_only_cleanable_row() {
+    async fn package_registry_is_data_and_trash_is_the_second_cleanable_row() {
         let (state, dir) = state_with_data_dir().await;
         std::fs::create_dir_all(dir.join("logs")).unwrap();
         std::fs::write(dir.join("logs").join("gateway.log"), b"0123456789").unwrap();
         std::fs::create_dir_all(dir.join("package-registry")).unwrap();
         std::fs::write(dir.join("package-registry").join("a.agent"), b"abc").unwrap();
-        std::fs::create_dir_all(dir.join("apps")).unwrap();
+
+        let apps = dir.join("apps-root").join(acowork_core::app::APPS_DIR_NAME);
+        std::fs::create_dir_all(apps.join("wordcraft")).unwrap();
+        std::fs::write(apps.join("wordcraft").join("app.toml"), b"12345").unwrap();
+        let trashed = apps.join(".trash").join("deckcraft.1");
+        std::fs::create_dir_all(&trashed).unwrap();
+        std::fs::write(trashed.join("f"), b"1234567").unwrap();
 
         let Json(resp) = cache_report(State(state)).await;
         let gateway = resp
@@ -480,19 +524,70 @@ mod tests {
         assert_eq!(row("package-registry").bytes, 3);
         assert_eq!(row("apps").kind, StorageKind::Data);
         assert!(!row("apps").cleanable);
-        assert_eq!(gateway.items.iter().filter(|i| i.cleanable).count(), 1);
+        assert_eq!(row("apps").bytes, 5, "apps is net of .trash");
+        assert_eq!(row("apps-trash").kind, StorageKind::Cache);
+        assert!(row("apps-trash").cleanable);
+        assert_eq!(row("apps-trash").bytes, 7);
+        assert_eq!(gateway.items.iter().filter(|i| i.cleanable).count(), 2);
     }
 
     /// A data-class or unknown category is refused instead of silently
-    /// "succeeding" with 0 bytes (ADR-123 §1.3 red line 2).
+    /// "succeeding" with 0 bytes (ADR-123 §1.3 red line 2) — and the refusal
+    /// comes before any delete, so naming one bogus id frees nothing at all
+    /// (rule 1).
     #[tokio::test]
     async fn cleanup_refuses_a_non_cleanable_category() {
-        let (state, _dir) = state_with_data_dir().await;
+        let (state, dir) = state_with_data_dir().await;
         let err = gateway_self_cleanup(&state, &CleanupRequest { ids: vec!["apps".into()] })
             .await
             .expect_err("data-class id must be refused");
         assert_eq!(err.code, 400);
         assert!(err.error.contains("not a cleanable"));
+
+        std::fs::create_dir_all(dir.join("logs")).unwrap();
+        let old = dir.join("logs").join("old.log");
+        std::fs::write(&old, b"x").unwrap();
+        let mtime = std::time::SystemTime::now()
+            - std::time::Duration::from_secs(LOG_RETENTION_SECS + 3600);
+        std::fs::File::options()
+            .write(true)
+            .open(&old)
+            .unwrap()
+            .set_modified(mtime)
+            .unwrap();
+        let err = gateway_self_cleanup(
+            &state,
+            &CleanupRequest { ids: vec!["apps".into(), "logs".into()] },
+        )
+        .await
+        .expect_err("one bogus id refuses the whole request");
+        assert_eq!(err.code, 400);
+        assert!(old.exists(), "a refused request must delete nothing");
+    }
+
+    /// A click on the trash row drops every tree in `.trash` — the 7-day window
+    /// belongs to the unattended sweeps, not to an explicit user request.
+    #[tokio::test]
+    async fn cleanup_empties_the_app_trash() {
+        let (state, dir) = state_with_data_dir().await;
+        let trash = dir
+            .join("apps-root")
+            .join(acowork_core::app::APPS_DIR_NAME)
+            .join(".trash");
+        for (name, body) in [
+            ("wordcraft.1", b"0123456789".as_slice()),
+            ("gridcraft.2", b"abc".as_slice()),
+        ] {
+            std::fs::create_dir_all(trash.join(name)).unwrap();
+            std::fs::write(trash.join(name).join("f"), body).unwrap();
+        }
+
+        let result =
+            gateway_self_cleanup(&state, &CleanupRequest { ids: vec!["apps-trash".into()] })
+                .await
+                .expect("apps-trash is cleanable");
+        assert_eq!(result.freed_bytes, 13);
+        assert_eq!(dir_bytes(&trash).await, 0);
     }
 
     /// The cleanable sweep frees exactly what the retention rule collects —
