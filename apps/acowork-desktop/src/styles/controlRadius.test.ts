@@ -125,6 +125,12 @@ describe("control radius pill mode", () => {
     expect(read("views", "doc", "DocPermissionsCard.tsx")).toContain(
       '"dialog-radius rounded-md border border-border-divider"',
     );
+    // The task columns of the chat right panel (the `card` variant of
+    // KanbanColumn) are setting cards too: same frame, same step up. The
+    // task card INSIDE them already wears it (`TaskCard.tsx`).
+    expect(read("views", "pm", "KanbanColumn.tsx")).toContain(
+      '"dialog-radius flex min-h-0 flex-col overflow-hidden rounded-md border border-border-outer bg-panel-block"',
+    );
     // The one modal with no `role="dialog"` carries the marker instead.
     expect(read("components", "agent-list", "PermissionDialog.tsx")).toContain(
       '"dialog-radius relative z-10 w-full max-w-md rounded-md border border-border-outer',

@@ -55,6 +55,8 @@ interface KanbanColumnProps {
    * `pane`（默认）= 看板的列：整列一片 `bg-right-panel`。
    * `card` = 设置卡片语法：`rounded-md` 外壳 + 标题条 `panel-block` +
    * 正文 `panel-inset`，落在 `bg-right-panel` 的面板上才有层次。
+   * 外壳带 `dialog-radius`：胶囊模式下它就是一张设置卡片，跟着其他卡片
+   * 一起升到 dialog 那一档圆角（否则窄侧栏里只有它还是 6px）。
    */
   variant?: "pane" | "card";
   /** 给了就变可折叠列：列头成为展开/收起按钮。 */
@@ -172,7 +174,7 @@ export function KanbanColumn({
         // 底色；里面的任务才是 ListBox 卡片（panel-block + panel-inset 正文）。
         // card（窄侧栏）：列自己就是那张设置卡片，标题条那一层当外壳。
         card
-          ? "flex min-h-0 flex-col overflow-hidden rounded-md border border-border-outer bg-panel-block"
+          ? "dialog-radius flex min-h-0 flex-col overflow-hidden rounded-md border border-border-outer bg-panel-block"
           : cn(CAPSULE_PANE_CN, SURFACE_PANEL_CN),
         // 可折叠列在纵向容器里都按内容高度排（`flex-none`）：折叠 = 只剩列头，
         // 展开 = 列头 + 内容，超过上限的那部分由正文自己的滚动区吃掉 ——
