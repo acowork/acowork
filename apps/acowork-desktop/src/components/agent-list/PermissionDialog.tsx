@@ -557,7 +557,10 @@ export function PermissionDialog({
         className={
           inline
             ? "w-full"
-            : "relative z-10 w-full max-w-md rounded-md border border-border-outer bg-modal-surface shadow-xl"
+            : // `dialog-radius`: unlike every other modal this one renders
+              // no `role="dialog"`, so the pill mode's frame rule (which
+              // matches by role) needs the marker to find it.
+              "dialog-radius relative z-10 w-full max-w-md rounded-md border border-border-outer bg-modal-surface shadow-xl"
         }
       >
         {/* Header — the card's own `ExpandableRow` title replaces it. */}

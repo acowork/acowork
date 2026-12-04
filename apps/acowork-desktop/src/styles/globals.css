@@ -2051,14 +2051,15 @@ input[type="radio"]:checked {
  * floating surfaces, and 12px is visibly softer without turning a
  * 72px-tall footer into a stadium.
  *
- * Matched by ROLE first, because that is what "a dialog" means here, with
- * the modal surface class as the net: `PermissionDialog` (the agent / node
- * permissions card) renders no role at all, yet wears the same
- * `bg-modal-surface` frame as every modal. Inline cards sharing that class
- * (WorkspaceManager) warm up by the same 6px — harmless, they are floating
- * cards too. */
+ * Matched by ROLE, because that is what "a dialog" means here — plus the
+ * `.dialog-radius` marker for the one modal that renders no role
+ * (`PermissionDialog`). Deliberately NOT keyed on the `bg-modal-surface`
+ * token that dialogs share with every popover and menu: a 12px popup frame
+ * clips the capsule buttons inset 12px inside it, which is exactly how the
+ * model / workspace menus lost their buttons' rounded ends. A menu is not a
+ * dialog and keeps its own corner. */
 :root.radius-pill
-  :is([role="dialog"], [role="alertdialog"], .bg-modal-surface) {
+  :is([role="dialog"], [role="alertdialog"], .dialog-radius) {
   border-radius: var(--radius-xl);
 }
 
@@ -2074,13 +2075,12 @@ input[type="radio"]:checked {
  *     ones); excluded from the pill rule, caught here instead.
  *   - `pre` — code blocks and any pre-wrapped text block, including
  *     `.prose pre` (which declares 6px of its own).
- *   - `.dialog-radius` — the marker for a frame that holds several lines
- *     and therefore cannot be found by element: a read-only multi-line
- *     panel (the task activity box) or a framed row list (the model
- *     picker). The marker says exactly what it does — "round me like a
- *     dialog". */
+ * Everything else in this family is a frame rather than an element and
+ * wears `.dialog-radius` (the rule above) — a read-only multi-line panel
+ * (the task activity box), a framed row list (the model picker), a card,
+ * a task or workflow node. */
 :root.radius-pill
-  :is(textarea, pre, .dialog-radius) {
+  :is(textarea, pre) {
   border-radius: var(--radius-xl);
 }
 
@@ -2131,7 +2131,7 @@ input[type="radio"]:checked {
  * `bodyClassName="rounded-b-md …"` call sites do not each need a second
  * radius to keep in sync. */
 :root.radius-pill
-  :is(.dialog-radius, .pane-radius, [role="dialog"], [role="alertdialog"], .bg-modal-surface)
+  :is(.dialog-radius, .pane-radius, [role="dialog"], [role="alertdialog"])
   > :last-child {
   border-bottom-left-radius: inherit;
   border-bottom-right-radius: inherit;

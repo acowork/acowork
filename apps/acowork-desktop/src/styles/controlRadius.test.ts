@@ -92,15 +92,18 @@ describe("control radius pill mode", () => {
     // The dialog frame keeps a token radius, never the capsule: a
     // stadium-shaped panel is not a dialog.
     const dialog = css.match(
-      /:root\.radius-pill\s+:is\(\[role="dialog"\], \[role="alertdialog"\], \.bg-modal-surface\)\s*\{([^}]*)\}/,
+      /:root\.radius-pill\s+:is\(\[role="dialog"\], \[role="alertdialog"\], \.dialog-radius\)\s*\{([^}]*)\}/,
     );
     expect(dialog, "no pill-mode dialog frame rule").not.toBeNull();
     expect(dialog![1]).toContain("var(--radius-xl)");
     expect(dialog![1]).not.toContain("--radius-pill");
+    // Not keyed on the modal-surface token either: menus and popovers share
+    // it, and a 12px menu frame clips the capsule buttons inset inside it.
+    expect(dialog![0]).not.toContain(".bg-modal-surface");
     // Multi-line text frames wear the SAME radius as the dialog: a tall
     // box and a panel must not disagree about the vocabulary.
     const multiline = css.match(
-      /:root\.radius-pill\s+:is\(textarea, pre, \.dialog-radius\)\s*\{([^}]*)\}/,
+      /:root\.radius-pill\s+:is\(textarea, pre\)\s*\{([^}]*)\}/,
     );
     expect(multiline, "no pill-mode multi-line frame rule").not.toBeNull();
     expect(multiline![1]).toContain("var(--radius-xl)");
@@ -122,6 +125,10 @@ describe("control radius pill mode", () => {
     expect(read("views", "doc", "DocPermissionsCard.tsx")).toContain(
       '"dialog-radius rounded-md border border-border-divider"',
     );
+    // The one modal with no `role="dialog"` carries the marker instead.
+    expect(read("components", "agent-list", "PermissionDialog.tsx")).toContain(
+      '"dialog-radius relative z-10 w-full max-w-md rounded-md border border-border-outer',
+    );
     // pm task cards and workflow nodes are cards, not controls.
     expect(read("views", "pm", "TaskCard.tsx")).toContain(
       '"group dialog-radius w-full overflow-hidden rounded-md border border-border-outer',
@@ -135,6 +142,20 @@ describe("control radius pill mode", () => {
     const node = read("views", "pm", "workflow", "WorkflowCanvas.tsx");
     expect(node).toContain("rounded-[inherit]");
     expect(node).not.toContain("rounded-[5px]");
+    // A menu's footer action ("Add Model" / "Add Workspace" / compress
+    // summary) KEEPS the capsule: it is a full-width button, and the pill is
+    // the shape it is supposed to wear. It must not be marked as a row — and
+    // no menu panel may be keyed on the modal-surface token, or its 12px
+    // frame clips the capsule's rounded end.
+    for (const rel of [
+      ["components", "chat", "ChatPanel.tsx"],
+      ["components", "chat", "ContextUsageIcon.tsx"],
+      ["components", "workspace", "WorkspaceSelector.tsx"],
+    ]) {
+      expect(read(...rel), `${rel.join("/")} footer action must stay a capsule`).not.toContain(
+        "list-row mx-3",
+      );
+    }
     expect(read("components", "harness", "ModelMultiSelect.tsx")).toContain(
       '"dialog-radius mt-1 overflow-hidden rounded border border-border-outer"',
     );
