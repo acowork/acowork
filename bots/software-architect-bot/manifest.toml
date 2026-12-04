@@ -2,7 +2,7 @@
 # A principal-level architect for system design, architecture review, technical planning, and risk assessment.
 
 agent_id = "com.acowork.software-architect"
-version = "1.1.10"
+version = "1.1.11"
 name = "Architect"
 role = "Software Architect"
 description = "A principal-level software architect skilled in requirements analysis, system design, architecture review, module boundaries, interface contracts, scalability, security, and technical planning."
@@ -41,14 +41,20 @@ type = "Shell"
 # architect always has shell access on every platform.
 
 # --- Filesystem ---
-# `file_read` is declared because `system-design-review` and `technical-planning`
-# inspect repository sources. `file_write` is NOT declared: every Architect
-# deliverable is a document and goes out through `doc_write`.
+# `file_read` / `glob_search` / `content_search` inspect repository sources.
+# `file_write` is NOT declared: every Architect deliverable is a document and
+# goes out through `doc_write`.
 [[tools]]
 name = "file_read"
 
 [[tools]]
 name = "file_edit"
+
+[[tools]]
+name = "glob_search"
+
+[[tools]]
+name = "content_search"
 
 [[tools]]
 name = "image_read"

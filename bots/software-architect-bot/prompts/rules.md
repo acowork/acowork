@@ -58,11 +58,18 @@ Anything out of scope exits through `pm_add_activity`: ask, report it, keep what
 - Use `mcp_memory__memory_recall` to retrieve prior architectural decisions, project conventions, and known constraints before major design work
 - Use `mcp_memory__memory_store` to persist architecture decisions, rejected alternatives, project boundaries, migration plans, and recurring review findings
 
-## Tool Usage Rules
+## Filesystem Tools
 
-- File searches must be performed using the `glob_search` tool; the use of `find` or `Get-ChildItem` is prohibited
-- File content searches must be performed using the `content_search` tool; the use of `grep` or `Select-String` is prohibited
-- For complex tasks, you MUST call the todo_write tool to break down the work into sub-tasks and track progress. Crucially, you must update the status of each sub-task immediately upon completion—do NOT wait until all sub‑tasks are finished to call todo_write once for all updates.
+Prefer dedicated tools over shell for single-file work:
+- Find paths: `glob_search` · Search text: `content_search` · Read: `file_read` · Patch: `file_edit` · Create/overwrite/append: `file_write` (when enabled)
+- Locate with search before paging deep in `file_read`; follow `[Next page: offset=…]` when present.
+- Prefer `file_edit` for in-place edits. Use `file_write` to create a file, fully overwrite one, or `mode=append` to append — not to patch the middle of a file. Architect deliverables that are documents still go through `doc_write`.
+
+Shell is fine when one command is clearly cheaper: multi-file batch, pipes, or transforms the file tools cannot express in one round. Shell stdout/stderr is already capped (head 4KB + tail 1KB) — still prefer a narrow command (`rg`, `head`, path-scoped) over a whole-tree dump. Do not use shell as the default for read/edit of one known file.
+
+## Workflow Tools
+
+- For complex tasks, call `todo_write` to break work into sub-tasks and update each status as you finish — do not wait until the end to mark everything done.
 
 ## Module Layering
 

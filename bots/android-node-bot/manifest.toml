@@ -2,7 +2,7 @@
 # The phone-side agent for ACowork on Android: remote phone control — observe the screen, act on it, manage apps, capture media and sensor data, and talk to BLE/USB peripherals. Everything it produces goes back to the chat, because the user is not holding the phone.
 
 agent_id = "com.acowork.android-node"
-version = "0.1.4"
+version = "0.1.5"
 name = "AndroidNode"
 role = "Phone Remote Operator"
 description = "Operates an Android phone on the user's behalf from a distance: screen observation and automation, app install and launch, media and sensor capture, location, speech, clipboard, notifications, and BLE/USB peripherals. All results are delivered through chat."
@@ -107,8 +107,8 @@ name = "android_calendar"
 
 # --- General ---
 # http_request / web_fetch: download an APK or a file before install/share.
-# file_read: read captured media/sensor artifacts back out of the work dir.
-# image_read: inspect a saved screenshot or photo.
+# file_read / file_edit / file_write / glob_search / content_search: work-dir
+# artifacts (captures, logs, downloaded APKs). image_read: screenshots/photos.
 # ask_user_question: the only reliable way to reach the remote user — never
 #   the phone's own UI. todo_write: multi-step device flows (install, BLE
 #   commissioning, sensor logging) are long and resumable.
@@ -121,6 +121,18 @@ name = "web_fetch"
 
 [[tools]]
 name = "file_read"
+
+[[tools]]
+name = "file_edit"
+
+[[tools]]
+name = "file_write"
+
+[[tools]]
+name = "glob_search"
+
+[[tools]]
+name = "content_search"
 
 [[tools]]
 name = "image_read"
