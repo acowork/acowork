@@ -170,7 +170,7 @@ let prompt = core.title_prompt
 
 理由：
 - 22 个工具的 description 多为"功能说明"而非"任务指令"，与 ADR-053 同构度低。
-- 部分工具的 description 嵌入了跨字段引用（如 file_read 强调"先 content_search 定位行号"），改写风险大于收益。
+- 部分工具的 description 仍可能嵌入跨字段引用；`file_read` 已改为 offset/limit 主流形态，其余工具改写仍按需评估。
 - 留作未来扩展点：若出现明确的"agent 自定义工具行为"需求，再单独 ADR（候选文件命名如 `tools/<tool_name>.md`，但需重新评估）。
 
 **c. 协议格式（`episode_distill.rs::format_messages` 行模板、`output.rs` TRUNCATED marker）**

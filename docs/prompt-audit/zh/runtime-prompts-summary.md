@@ -67,11 +67,11 @@ graph LR
 | 工具 | 文件 | description 要点 |
 | --- | --- | --- |
 | `shell` | `shell.rs` | "Execute a shell command..." |
-| `file_read` | `file_read.rs` | 强调先 `content_search` 定位行号、≤100 行/次 |
-| `file_write` | `file_write.rs` | `overwrite` / `append` 模式说明 |
-| `file_edit` | `file_edit.rs` | 强调"exact match / CRLF / byte-by-byte" |
-| `content_search` | `content_search.rs` | 强调 "use `include` glob + focused regex"，限制 1000 条 |
-| `glob_search` | `glob_search.rs` | 单行 glob 模式说明 |
+| `file_read` | `file_read.rs` | `path` + 可选 `offset`/`limit`（默认前 100 行，超限软截断 + Next page hint） |
+| `file_write` | `file_write.rs` | 整文件写入；`overwrite`/`append` |
+| `file_edit` | `file_edit.rs` | `old_string`→`new_string`；可选 `replace_all`（兼容旧 `old_text`/`new_text`） |
+| `content_search` | `content_search.rs` | Grep 形态：`glob`/`head_limit`（兼容 `include`/`max_results`） |
+| `glob_search` | `glob_search.rs` | glob 找文件；可选 `path` 限定目录 |
 | `http_request` | `http_request.rs` | GET/POST/PUT/DELETE + 自动 JSON 解析 + 需 network 权限 |
 | `web_fetch` | `web_fetch.rs` | URL 抓取 + 剥标签 |
 | `doc_reader` | `doc_reader/mod.rs` | PDF / DOCX / PPTX / XLSX + 纯文本 |
@@ -120,7 +120,7 @@ ADR-063 把"包级文件名覆盖"推广到全部指令性 prompt，但**以下�
 
 | 工具组 | 为什么不覆盖 |
 | --- | --- |
-| 内置工具的 `description` 字段 | 多数为"功能说明"而非"任务指令"，与 ADR-053 / ADR-063 同构度低；部分 description 嵌入跨字段引用（如 `file_read` 强调"先 content_search 定位行号"），改写风险大于收益。留作未来按需扩展。 |
+| 内置工具的 `description` 字段 | 多数为"功能说明"而非"任务指令"，与 ADR-053 / ADR-063 同构度低；`file_read` 已改为行业主流的 offset/limit + 软截断说明。其余跨字段引用改写风险仍大于收益，留作未来按需扩展。 |
 
 ### 7.3 协议格式（`format_messages` 行模板 / `output.rs` 截断 marker）
 

@@ -132,9 +132,9 @@ function formatDuration(ms: number): string {
  * Per-tool rules — derived from the Rust builtin schemas under
  * `core/acowork-runtime/src/tools/builtin/*.rs`:
  *  - shell              : command (whitespace folded, clipped at SUMMARY_MAX_CHARS)
- *  - file_read          : path (L{start_line}–L{end_line})
+ *  - file_read          : path (L{offset}–…, limit=N) — legacy start_line/end_line still rendered
  *  - file_write         : path [mode=append]
- *  - file_edit          : path (N chars)
+ *  - file_edit          : path (N chars)  — new_string, legacy new_text
  *  - doc_reader         : path [P{a}-{b}]   (pages/sheets/slides)
  *  - http_request       : METHOD url
  *  - web_fetch          : url
@@ -176,8 +176,18 @@ export function summarizeToolCall(
   switch (toolName) {
     case "file_read": {
       const path = asString(params.path);
+      const offset = params.offset as number | undefined;
+      const limit = params.limit as number | undefined;
+      // Legacy start_line/end_line: keep rendering historical tool_call rows.
       const sl = params.start_line as number | undefined;
       const el = params.end_line as number | undefined;
+      if (offset != null || limit != null) {
+        const start = offset ?? 1;
+        if (limit != null) {
+          return `${path} (L${start}–L${start + Math.max(limit, 1) - 1})`;
+        }
+        return `${path} (L${start}–…)`;
+      }
       return sl != null || el != null
         ? `${path} (L${sl ?? "?"}–L${el ?? "?"})`
         : path;
@@ -189,7 +199,8 @@ export function summarizeToolCall(
     }
     case "file_edit": {
       const path = asString(params.path);
-      const newText = asString(params.new_text);
+      const newText =
+        asString(params.new_string) || asString(params.new_text);
       const sz = newText.length;
       return sz > 0 ? `${path} (${sz} chars)` : path;
     }

@@ -1,4 +1,9 @@
-//! File read tool — reads a line range (fragment) from a file within the workspace
+//! File read tool — page through a workspace text file with offset/limit.
+//!
+//! Industry-standard shape (Claude Code / Cursor / Cline / swe-agent):
+//! required `path`, optional 1-based `offset`, optional `limit`. Defaults
+//! read the first [`super::MAX_LINES_PER_CALL`] lines. Oversized `limit`
+//! is clamped — never rejected — and a next-page hint trains pagination.
 
 use acowork_core::tools::traits::{Tool, ToolResult, ToolSpec};
 use async_trait::async_trait;
@@ -6,7 +11,7 @@ use serde_json::Value;
 
 const MAX_FILE_SIZE_BYTES: u64 = 10 * 1024 * 1024; // 10 MB
 
-/// File read tool — fragment reader, not a whole-file reader
+/// File read tool — fragment reader with offset/limit paging
 pub struct FileReadTool;
 
 impl Default for FileReadTool {
@@ -21,17 +26,43 @@ impl FileReadTool {
     }
 
     pub fn spec_value() -> ToolSpec {
+        let max = super::MAX_LINES_PER_CALL;
         ToolSpec {
             name: "file_read".to_string(),
-            description: "Read up to 100 lines of a file (start_line..end_line, 1-based, inclusive). Hard limit: 100 lines per call — a range one line over is silently clamped to 100, anything larger is REJECTED with a paginate hint, wasting a round-trip. Safe pattern when you don't know file length: request start_line=N, end_line=N+99 (a sliding 100-line window). For longer reads, paginate across multiple calls. Always use content_search FIRST to anchor start_line at the relevant code; never guess a large end_line to \"read the whole file\". start_line and end_line are both required.".to_string(),
+            description: format!(
+                "Read a text file and return numbered lines (`N: …`). \
+                 By default reads the first {max} lines from the start. \
+                 For large files, pass offset (1-based start line) and optionally limit \
+                 (lines to return, max {max}; larger values are clamped). \
+                 When more content remains, the response includes \
+                 `[Next page: offset=…]`. Use content_search to locate a section \
+                 before paging deep into a file. Not for raster images — use image_read."
+            ),
             input_schema: serde_json::json!({
                 "type": "object",
                 "properties": {
-                    "path": { "type": "string", "description": "Relative path to the file" },
-                    "start_line": { "type": "integer", "description": "Starting line number (1-based). Required. Must be > 0." },
-                    "end_line": { "type": "integer", "description": "Ending line number (inclusive). Required. Must be >= start_line. At most 100 lines per call — paginate if you need more." }
+                    "path": {
+                        "type": "string",
+                        "description": "Path to the file (workspace-relative or absolute)"
+                    },
+                    "offset": {
+                        "type": "integer",
+                        "description": format!(
+                            "1-based line to start reading from. Defaults to 1. \
+                             Only needed for large files or pagination."
+                        )
+                    },
+                    "limit": {
+                        "type": "integer",
+                        "minimum": 1,
+                        "maximum": max,
+                        "description": format!(
+                            "Number of lines to return. Defaults to {max}. \
+                             Values above {max} are clamped to {max}."
+                        )
+                    }
                 },
-                "required": ["path", "start_line", "end_line"]
+                "required": ["path"]
             }),
         }
     }
@@ -59,74 +90,49 @@ impl Tool for FileReadTool {
             });
         }
 
-        // start_line and end_line are required
-        let start_line_raw = match params["start_line"].as_u64() {
-            Some(v) => v,
-            None => {
-                return Ok(ToolResult {
-                    content_parts: None,
-                    ok: false,
-                    content: String::new(),
-                    error: Some("Missing required 'start_line' parameter. Use content_search first to locate line numbers, then request a specific range (≤100 lines).".to_string()),
-                    token_usage: None,
-                });
-            }
-        };
-        let end_line_raw = match params["end_line"].as_u64() {
-            Some(v) => v,
-            None => {
-                return Ok(ToolResult {
-                    content_parts: None,
-                    ok: false,
-                    content: String::new(),
-                    error: Some("Missing required 'end_line' parameter".to_string()),
-                    token_usage: None,
-                });
-            }
+        // offset: optional, 1-based. Models sometimes pass 0 (0-based
+        // prior) — clamp to 1 instead of rejecting.
+        let offset = match params.get("offset") {
+            None | Some(Value::Null) => 1u64,
+            Some(v) => match v.as_u64().or_else(|| v.as_i64().map(|n| n.max(0) as u64)) {
+                Some(n) => n.max(1),
+                None => {
+                    return Ok(ToolResult {
+                        content_parts: None,
+                        ok: false,
+                        content: String::new(),
+                        error: Some(
+                            "Invalid 'offset': expected a positive integer (1-based line number)"
+                                .to_string(),
+                        ),
+                        token_usage: None,
+                    });
+                }
+            },
         };
 
-        // Validate range.
-        //
-        // Tolerance: models routinely misread "lines 1..100 inclusive"
-        // as start_line=0 (0-based) — one line off. Clamp it to 1
-        // instead of rejecting: a rejected call burns a round-trip to
-        // fix an off-by-one.
-        let start_line_raw = start_line_raw.max(1);
-        if end_line_raw < start_line_raw {
-            return Ok(ToolResult {
-                content_parts: None,
-                ok: false,
-                content: String::new(),
-                error: Some(format!(
-                    "end_line ({end_line_raw}) must be >= start_line ({start_line_raw})"
-                )),
-                token_usage: None,
-            });
-        }
-        let requested = (end_line_raw - start_line_raw + 1) as usize;
-        // One line over the cap is the classic off-by-one ("up to 100
-        // lines" read as 101). Clamp to the capped window instead of
-        // rejecting — the next-page hint points at the remainder.
-        // Anything larger stays an error with the paginate template.
-        let end_line_raw = if requested == super::MAX_LINES_PER_CALL + 1 {
-            start_line_raw + super::MAX_LINES_PER_CALL as u64 - 1
-        } else if requested > super::MAX_LINES_PER_CALL {
-            return Ok(ToolResult {
-                content_parts: None,
-                ok: false,
-                content: String::new(),
-                error: Some(format!(
-                    "Range too large: {requested} lines requested, max {max} per call. Paginate across multiple calls (e.g. start_line: {s}, end_line: {e1}, then start_line: {e1p1}, end_line: {e2}...)",
-                    max = super::MAX_LINES_PER_CALL,
-                    s = start_line_raw,
-                    e1 = start_line_raw + super::MAX_LINES_PER_CALL as u64 - 1,
-                    e1p1 = start_line_raw + super::MAX_LINES_PER_CALL as u64,
-                    e2 = end_line_raw,
-                )),
-                token_usage: None,
-            });
-        } else {
-            end_line_raw
+        // limit: optional, default MAX. Soft-clamp above the cap — never
+        // reject. Rejecting oversized ranges burned a round-trip and the
+        // old paginate error even suggested a still-illegal next window.
+        let max = super::MAX_LINES_PER_CALL as u64;
+        let limit = match params.get("limit") {
+            None | Some(Value::Null) => max,
+            Some(v) => match v.as_u64().or_else(|| v.as_i64().map(|n| n.max(0) as u64)) {
+                Some(0) => max, // treat 0 as "use default"
+                Some(n) => n.min(max).max(1),
+                None => {
+                    return Ok(ToolResult {
+                        content_parts: None,
+                        ok: false,
+                        content: String::new(),
+                        error: Some(
+                            "Invalid 'limit': expected a positive integer (lines to return)"
+                                .to_string(),
+                        ),
+                        token_usage: None,
+                    });
+                }
+            },
         };
 
         let full_path = acowork_core::path_utils::resolve(path, work_dir);
@@ -180,10 +186,10 @@ impl Tool for FileReadTool {
                     });
                 }
 
-                let s = (start_line_raw as usize).saturating_sub(1).min(total);
-                let e = (end_line_raw as usize).min(total);
+                let start_idx = (offset as usize).saturating_sub(1).min(total);
+                let end_idx = (start_idx + limit as usize).min(total);
 
-                if s >= e {
+                if start_idx >= end_idx {
                     return Ok(ToolResult {
                         content_parts: None,
                         ok: true,
@@ -193,43 +199,33 @@ impl Tool for FileReadTool {
                     });
                 }
 
-                let numbered: String = lines[s..e]
+                let numbered: String = lines[start_idx..end_idx]
                     .iter()
                     .enumerate()
-                    .map(|(i, line)| format!("{}: {}", s + i + 1, line))
+                    .map(|(i, line)| format!("{}: {}", start_idx + i + 1, line))
                     .collect::<Vec<_>>()
                     .join("\n");
 
-                // Next-page hint: when the response fills the cap AND
-                // the file has more lines after `e`, tell the caller
-                // exactly what the next call should look like. This is
-                // positive-feedback pagination training — without it,
-                // an LLM that just hit the 100-line cap has to guess
-                // the next start_line, which is exactly the failure
-                // mode this tool exists to prevent. The hint only
-                // fires when (a) the cap was hit (so it's relevant to
-                // paginating callers, not single-shot reads) and (b)
-                // there's actually more content (so we never dangle a
-                // bogus hint at the end of a complete read).
-                let next_page_hint = if e - s == super::MAX_LINES_PER_CALL && e < total {
-                    format!(
-                        "\n[Next page: start_line={}, end_line={}]",
-                        e + 1,
-                        e + super::MAX_LINES_PER_CALL
-                    )
+                // Next-page hint when the returned window is full AND
+                // more lines remain. Positive-feedback pagination —
+                // give the exact next offset so the model does not
+                // invent an end_line / oversized limit.
+                let returned = end_idx - start_idx;
+                let next_page_hint = if returned == limit as usize && end_idx < total {
+                    format!("\n[Next page: offset={}]", end_idx + 1)
                 } else {
                     String::new()
                 };
 
-                let summary = format!("\n[Lines {}-{} of {total}]{}", s + 1, e, next_page_hint);
+                let summary = format!(
+                    "\n[Lines {}-{} of {total}]{next_page_hint}",
+                    start_idx + 1,
+                    end_idx
+                );
 
                 let content = format!("{numbered}{summary}");
                 // No truncate_output here: the OutputBoundedTool wrapper
-                // is the single source of truth for the 32 KB cap. Per-
-                // tool truncation stays in tools that own a more useful
-                // recovery hint (head+tail for shell, array-cap for
-                // search, fail-fast for doc_reader); file_read just emits
-                // numbered lines and lets the wrapper enforce the cap.
+                // is the single source of truth for the 32 KB cap.
 
                 Ok(ToolResult {
                     content_parts: None,
@@ -260,10 +256,6 @@ impl Tool for FileReadTool {
 }
 
 // ── E2E ─────────────────────────────────────────────────────────
-//
-// file_read previously had zero integration coverage. These tests go
-// through `Tool::execute()` (the LLM-facing entry point) and verify
-// every error path the LLM could hit, plus the happy path.
 
 #[cfg(test)]
 mod tests {
@@ -290,31 +282,52 @@ mod tests {
     // ── Happy path ─────────────────────────────────────────────
 
     #[tokio::test]
-    async fn e2e_reads_middle_range_of_100_line_file() {
+    async fn e2e_default_reads_first_max_lines() {
+        let (_dir, p) = build_lines_file(250);
+        let result = FileReadTool::new()
+            .execute(
+                serde_json::json!({ "path": p.to_string_lossy() }),
+                None,
+            )
+            .await
+            .unwrap();
+        assert!(result.ok, "{:?}", result.error);
+        assert!(result.content.contains("1: line 1"));
+        assert!(result.content.contains(&format!("{MAX_LINES_PER_CALL}: line {MAX_LINES_PER_CALL}")));
+        assert!(!result.content.contains(&format!("{}: line {}", MAX_LINES_PER_CALL + 1, MAX_LINES_PER_CALL + 1)));
+        assert!(
+            result.content.contains(&format!("[Lines 1-{MAX_LINES_PER_CALL} of 250]")),
+            "got: {}",
+            result.content
+        );
+        assert!(
+            result
+                .content
+                .contains(&format!("[Next page: offset={}]", MAX_LINES_PER_CALL + 1)),
+            "got: {}",
+            result.content
+        );
+    }
+
+    #[tokio::test]
+    async fn e2e_reads_middle_window_with_offset_and_limit() {
         let (_dir, p) = build_lines_file(100);
         let result = FileReadTool::new()
             .execute(
                 serde_json::json!({
                     "path": p.to_string_lossy(),
-                    "start_line": 10,
-                    "end_line": 20
+                    "offset": 10,
+                    "limit": 11
                 }),
                 None,
             )
             .await
             .unwrap();
-        assert!(result.ok, "happy path must succeed: {:?}", result.error);
-        // Numbered output: line 10 starts at column 1, etc.
-        assert!(
-            result.content.contains("10: line 10"),
-            "got: {}",
-            result.content
-        );
+        assert!(result.ok, "{:?}", result.error);
+        assert!(result.content.contains("10: line 10"));
         assert!(result.content.contains("20: line 20"));
-        // Lines outside the requested range must NOT appear
         assert!(!result.content.contains("9: line 9"));
         assert!(!result.content.contains("21: line 21"));
-        // Summary marker
         assert!(
             result.content.contains("[Lines 10-20 of 100]"),
             "got: {}",
@@ -323,14 +336,14 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn e2e_single_line_range() {
+    async fn e2e_single_line_with_limit_one() {
         let (_dir, p) = build_lines_file(10);
         let result = FileReadTool::new()
             .execute(
                 serde_json::json!({
                     "path": p.to_string_lossy(),
-                    "start_line": 5,
-                    "end_line": 5
+                    "offset": 5,
+                    "limit": 1
                 }),
                 None,
             )
@@ -346,61 +359,12 @@ mod tests {
     // ── Required-parameter errors ──────────────────────────────
 
     #[tokio::test]
-    async fn e2e_missing_start_line_errors() {
-        let (_dir, p) = build_lines_file(10);
-        let result = FileReadTool::new()
-            .execute(
-                serde_json::json!({
-                    "path": p.to_string_lossy(),
-                    "end_line": 5
-                }),
-                None,
-            )
-            .await
-            .unwrap();
-        assert!(!result.ok);
-        assert!(
-            result
-                .error
-                .as_deref()
-                .unwrap_or_default()
-                .contains("start_line"),
-            "error must name the missing field; got: {:?}",
-            result.error
-        );
-    }
-
-    #[tokio::test]
-    async fn e2e_missing_end_line_errors() {
-        let (_dir, p) = build_lines_file(10);
-        let result = FileReadTool::new()
-            .execute(
-                serde_json::json!({
-                    "path": p.to_string_lossy(),
-                    "start_line": 1
-                }),
-                None,
-            )
-            .await
-            .unwrap();
-        assert!(!result.ok);
-        assert!(
-            result
-                .error
-                .as_deref()
-                .unwrap_or_default()
-                .contains("end_line"),
-            "error must name the missing field"
-        );
-    }
-
-    #[tokio::test]
     async fn e2e_missing_path_errors() {
         let result = FileReadTool::new()
             .execute(
                 serde_json::json!({
-                    "start_line": 1,
-                    "end_line": 5
+                    "offset": 1,
+                    "limit": 5
                 }),
                 None,
             )
@@ -410,19 +374,38 @@ mod tests {
         assert!(result.error.as_deref().unwrap().contains("path"));
     }
 
-    // ── Parameter validation ────────────────────────────────────
+    #[tokio::test]
+    async fn e2e_offset_and_limit_are_optional() {
+        let (_dir, p) = build_lines_file(10);
+        let result = FileReadTool::new()
+            .execute(
+                serde_json::json!({ "path": p.to_string_lossy() }),
+                None,
+            )
+            .await
+            .unwrap();
+        assert!(result.ok, "{:?}", result.error);
+        assert!(result.content.contains("1: line 1"));
+        assert!(result.content.contains("10: line 10"));
+        assert!(result.content.contains("[Lines 1-10 of 10]"));
+        assert!(
+            !result.content.contains("Next page"),
+            "short file must not hint: {}",
+            result.content
+        );
+    }
+
+    // ── Parameter validation / clamping ────────────────────────
 
     #[tokio::test]
-    async fn e2e_start_line_zero_is_clamped_to_one_based() {
-        // start_line=0 is a 0-based off-by-one, not a real error: clamp
-        // it to 1 instead of burning a round-trip.
+    async fn e2e_offset_zero_is_clamped_to_one_based() {
         let (_dir, p) = build_lines_file(10);
         let result = FileReadTool::new()
             .execute(
                 serde_json::json!({
                     "path": p.to_string_lossy(),
-                    "start_line": 0,
-                    "end_line": 5
+                    "offset": 0,
+                    "limit": 5
                 }),
                 None,
             )
@@ -434,120 +417,81 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn e2e_end_less_than_start_errors() {
-        let (_dir, p) = build_lines_file(10);
-        let result = FileReadTool::new()
-            .execute(
-                serde_json::json!({
-                    "path": p.to_string_lossy(),
-                    "start_line": 5,
-                    "end_line": 3
-                }),
-                None,
-            )
-            .await
-            .unwrap();
-        assert!(!result.ok);
-        let err = result.error.as_deref().unwrap();
-        assert!(err.contains("end_line"), "got: {err}");
-        assert!(err.contains("start_line"), "got: {err}");
-    }
-
-    #[tokio::test]
-    async fn e2e_range_over_max_lines_per_call_errors_with_paginate_template() {
-        // MAX_LINES_PER_CALL is 100. Request 500 → must error AND
-        // include the explicit paginate template so the LLM can fix
-        // its call without trial-and-error.
+    async fn e2e_oversized_limit_is_clamped_not_rejected() {
+        // Asking for 500 lines must succeed with the first MAX window —
+        // never burn a round-trip on a range error.
         let (_dir, p) = build_lines_file(1000);
         let result = FileReadTool::new()
             .execute(
                 serde_json::json!({
                     "path": p.to_string_lossy(),
-                    "start_line": 1,
-                    "end_line": 500
-                }),
-                None,
-            )
-            .await
-            .unwrap();
-        assert!(!result.ok);
-        let err = result.error.as_deref().unwrap();
-        assert!(err.contains("Range too large"), "got: {err}");
-        assert!(
-            err.contains("100"),
-            "must mention MAX_LINES_PER_CALL: {err}"
-        );
-        assert!(
-            err.contains("Paginate"),
-            "must offer paginate template: {err}"
-        );
-    }
-
-    #[tokio::test]
-    async fn e2e_range_exactly_at_max_lines_succeeds() {
-        // Boundary: exactly MAX_LINES_PER_CALL lines must work.
-        let (_dir, p) = build_lines_file(MAX_LINES_PER_CALL);
-        let result = FileReadTool::new()
-            .execute(
-                serde_json::json!({
-                    "path": p.to_string_lossy(),
-                    "start_line": 1,
-                    "end_line": MAX_LINES_PER_CALL
-                }),
-                None,
-            )
-            .await
-            .unwrap();
-        assert!(
-            result.ok,
-            "exact MAX_LINES_PER_CALL must succeed: {:?}",
-            result.error
-        );
-    }
-
-    #[tokio::test]
-    async fn e2e_range_one_over_max_lines_is_clamped() {
-        // "up to 100 lines" misread as 101 → clamp to the capped window
-        // instead of rejecting the call.
-        let (_dir, p) = build_lines_file(MAX_LINES_PER_CALL + 1);
-        let result = FileReadTool::new()
-            .execute(
-                serde_json::json!({
-                    "path": p.to_string_lossy(),
-                    "start_line": 1,
-                    "end_line": MAX_LINES_PER_CALL + 1
+                    "offset": 1,
+                    "limit": 500
                 }),
                 None,
             )
             .await
             .unwrap();
         assert!(result.ok, "{:?}", result.error);
+        assert!(result.content.contains("1: line 1"));
+        assert!(result.content.contains(&format!("{MAX_LINES_PER_CALL}: line {MAX_LINES_PER_CALL}")));
+        assert!(!result.content.contains(&format!("{}: line {}", MAX_LINES_PER_CALL + 1, MAX_LINES_PER_CALL + 1)));
         assert!(
-            result.content.contains(&format!("{MAX_LINES_PER_CALL}: ")),
+            result
+                .content
+                .contains(&format!("[Next page: offset={}]", MAX_LINES_PER_CALL + 1)),
             "got: {}",
             result.content
         );
-        assert!(
-            !result.content.contains(&format!("{}: ", MAX_LINES_PER_CALL + 1)),
-            "must stop at the cap: {}",
-            result.content
-        );
+    }
+
+    #[tokio::test]
+    async fn e2e_limit_exactly_at_max_succeeds() {
+        let (_dir, p) = build_lines_file(MAX_LINES_PER_CALL);
+        let result = FileReadTool::new()
+            .execute(
+                serde_json::json!({
+                    "path": p.to_string_lossy(),
+                    "offset": 1,
+                    "limit": MAX_LINES_PER_CALL
+                }),
+                None,
+            )
+            .await
+            .unwrap();
+        assert!(result.ok, "{:?}", result.error);
+        assert!(!result.content.contains("Next page"));
+    }
+
+    #[tokio::test]
+    async fn e2e_limit_zero_uses_default_max() {
+        let (_dir, p) = build_lines_file(50);
+        let result = FileReadTool::new()
+            .execute(
+                serde_json::json!({
+                    "path": p.to_string_lossy(),
+                    "limit": 0
+                }),
+                None,
+            )
+            .await
+            .unwrap();
+        assert!(result.ok, "{:?}", result.error);
+        assert!(result.content.contains("1: line 1"));
+        assert!(result.content.contains("50: line 50"));
     }
 
     // ── Out-of-range handling ───────────────────────────────────
 
     #[tokio::test]
-    async fn e2e_start_beyond_file_length_returns_informative_marker() {
-        // file_read's contract: start > total → returns ok=true with
-        // a "[No lines in range, file has N lines]" marker. The LLM
-        // can recover by re-issuing with a smaller range.
+    async fn e2e_offset_beyond_file_length_returns_informative_marker() {
         let (_dir, p) = build_lines_file(5);
         let result = FileReadTool::new()
             .execute(
                 serde_json::json!({
                     "path": p.to_string_lossy(),
-                    "start_line": 100,
-                    "end_line": 105
+                    "offset": 100,
+                    "limit": 5
                 }),
                 None,
             )
@@ -567,34 +511,25 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn e2e_end_clamped_to_file_length() {
-        // file_read clamps `end` to total silently. The LLM gets
-        // back everything from start_line to EOF.
-        //
-        // Important: end must stay under MAX_LINES_PER_CALL (100),
-        // otherwise the range-size check rejects before the clamp can
-        // happen. We pick end=15 so the range size (15-8+1 = 8 lines)
-        // is well under the cap, while end (15) is still beyond
-        // the file length (10) — this is the actual clamp path we
-        // want to exercise.
+    async fn e2e_limit_past_eof_returns_through_end() {
         let (_dir, p) = build_lines_file(10);
         let result = FileReadTool::new()
             .execute(
                 serde_json::json!({
                     "path": p.to_string_lossy(),
-                    "start_line": 8,
-                    "end_line": 15
+                    "offset": 8,
+                    "limit": 20
                 }),
                 None,
             )
             .await
             .unwrap();
-        assert!(result.ok, "result.ok: {:?}", result.error);
+        assert!(result.ok, "{:?}", result.error);
         assert!(result.content.contains("8: line 8"));
         assert!(result.content.contains("10: line 10"));
         assert!(result.content.contains("[Lines 8-10 of 10]"));
-        // And no line beyond the file's end should leak.
         assert!(!result.content.contains("11: "));
+        assert!(!result.content.contains("Next page"));
     }
 
     // ── I/O errors ──────────────────────────────────────────────
@@ -605,8 +540,8 @@ mod tests {
             .execute(
                 serde_json::json!({
                     "path": "/this/path/should/never/exist/in/the/test/xyz123.txt",
-                    "start_line": 1,
-                    "end_line": 5
+                    "offset": 1,
+                    "limit": 5
                 }),
                 None,
             )
@@ -622,11 +557,7 @@ mod tests {
         let (_dir, p) = with_temp_file(b"", "empty.txt");
         let result = FileReadTool::new()
             .execute(
-                serde_json::json!({
-                    "path": p.to_string_lossy(),
-                    "start_line": 1,
-                    "end_line": 1
-                }),
+                serde_json::json!({ "path": p.to_string_lossy() }),
                 None,
             )
             .await
@@ -639,8 +570,6 @@ mod tests {
 
     #[tokio::test]
     async fn e2e_utf8_cjk_content_preserved_byte_intact() {
-        // CJK is the testbed for UTF-8 safety — each character is 3
-        // bytes and file_read must not corrupt mid-character boundaries.
         let lines = ["中文第一行", "中文第二行", "中文第三行", "中文第四行"];
         let mut buf = Vec::new();
         for l in &lines {
@@ -652,8 +581,8 @@ mod tests {
             .execute(
                 serde_json::json!({
                     "path": p.to_string_lossy(),
-                    "start_line": 2,
-                    "end_line": 3
+                    "offset": 2,
+                    "limit": 2
                 }),
                 None,
             )
@@ -673,9 +602,7 @@ mod tests {
     // ── Spec exposure ───────────────────────────────────────────
 
     #[test]
-    fn e2e_spec_requires_start_line_and_end_line() {
-        // LLM sees this schema. If start_line / end_line are NOT
-        // listed as required, every model will forget to pass them.
+    fn e2e_spec_requires_only_path() {
         let spec = FileReadTool::spec_value();
         let required: Vec<&str> = spec.input_schema["required"]
             .as_array()
@@ -683,54 +610,59 @@ mod tests {
             .iter()
             .filter_map(|v| v.as_str())
             .collect();
-        assert!(required.contains(&"path"), "required: {required:?}");
-        assert!(required.contains(&"start_line"), "required: {required:?}");
-        assert!(required.contains(&"end_line"), "required: {required:?}");
+        assert_eq!(required, vec!["path"], "required: {required:?}");
+        let props = spec.input_schema["properties"].as_object().unwrap();
+        assert!(props.contains_key("offset"), "missing offset");
+        assert!(props.contains_key("limit"), "missing limit");
+        assert_eq!(props["limit"]["maximum"], MAX_LINES_PER_CALL);
+        assert!(!props.contains_key("start_line"));
+        assert!(!props.contains_key("end_line"));
     }
 
     #[test]
-    fn e2e_spec_description_advertises_max_lines_per_call() {
-        // The spec description is the only place the LLM learns about
-        // the 100-line cap. If this drifts, models will request huge
-        // ranges and waste a round-trip on the error.
+    fn e2e_spec_description_advertises_default_and_max() {
         let desc = FileReadTool::spec_value().description;
         assert!(
-            desc.contains("100"),
-            "must mention the 100-line cap: {desc}"
+            desc.contains(&MAX_LINES_PER_CALL.to_string()),
+            "must mention the line cap: {desc}"
         );
-        assert!(desc.contains("paginate"), "must teach pagination: {desc}");
+        assert!(
+            desc.contains("offset") && desc.contains("limit"),
+            "must name offset/limit: {desc}"
+        );
+        assert!(
+            !desc.contains("start_line") && !desc.contains("end_line"),
+            "legacy params must be gone: {desc}"
+        );
+        assert!(
+            !desc.contains("REJECTED") && !desc.contains("Hard limit"),
+            "must not threaten hard rejection: {desc}"
+        );
     }
 
     #[test]
-    fn e2e_spec_description_opens_with_the_cap_as_primacy_anchor() {
-        // The cap message must appear in the FIRST sentence so an LLM
-        // scanning the description (primacy bias) sees the constraint
-        // before reading the rest. If this drifts past the first
-        // period, models that skim the description will miss it.
+    fn e2e_spec_description_opens_with_read_capability() {
+        // Lead with what the tool does; paging details follow. Models
+        // skim tool catalogs — a soft default is clearer than a hard ban.
         let desc = FileReadTool::spec_value().description;
         let first_sentence = desc.split('.').next().unwrap_or("");
         assert!(
-            first_sentence.contains("100"),
-            "first sentence must lead with the cap: {desc}"
+            first_sentence.to_ascii_lowercase().contains("read"),
+            "first sentence must lead with the capability: {desc}"
         );
     }
 
-    // ── Next-page hint (positive-feedback pagination) ───────────
+    // ── Next-page hint ──────────────────────────────────────────
 
     #[tokio::test]
-    async fn e2e_response_at_max_with_more_after_emits_next_page_hint() {
-        // File has 250 lines, request 1-100 (exactly the cap). Response
-        // MUST include the next-page hint so an LLM that just hit the
-        // cap knows the exact start_line/end_line for the next call.
-        // This is the positive-feedback mechanism that prevents the
-        // "guess a large range" failure mode.
+    async fn e2e_full_window_with_more_after_emits_next_page_hint() {
         let (_dir, p) = build_lines_file(250);
         let result = FileReadTool::new()
             .execute(
                 serde_json::json!({
                     "path": p.to_string_lossy(),
-                    "start_line": 1,
-                    "end_line": MAX_LINES_PER_CALL
+                    "offset": 1,
+                    "limit": MAX_LINES_PER_CALL
                 }),
                 None,
             )
@@ -740,23 +672,21 @@ mod tests {
         assert!(
             result
                 .content
-                .contains("[Next page: start_line=101, end_line=200]"),
-            "must hint the exact next call: {}",
+                .contains(&format!("[Next page: offset={}]", MAX_LINES_PER_CALL + 1)),
+            "must hint the exact next offset: {}",
             result.content
         );
     }
 
     #[tokio::test]
-    async fn e2e_response_at_max_at_file_end_omits_next_page_hint() {
-        // File has exactly 100 lines, request 1-100. Hit the cap but
-        // there's nothing after — the hint would dangle. Must NOT emit.
+    async fn e2e_full_window_at_eof_omits_next_page_hint() {
         let (_dir, p) = build_lines_file(MAX_LINES_PER_CALL);
         let result = FileReadTool::new()
             .execute(
                 serde_json::json!({
                     "path": p.to_string_lossy(),
-                    "start_line": 1,
-                    "end_line": MAX_LINES_PER_CALL
+                    "offset": 1,
+                    "limit": MAX_LINES_PER_CALL
                 }),
                 None,
             )
@@ -771,16 +701,17 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn e2e_response_below_max_omits_next_page_hint() {
-        // Single-shot read of 10 lines from a 100-line file. No hint
-        // expected — the LLM isn't paginating.
+    async fn e2e_requested_window_full_with_more_after_emits_next_page_hint() {
+        // limit=10 on a 100-line file: the returned window is full and
+        // more remains → hint the next offset (Cline/Claude-style
+        // continuation), not only when hitting MAX_LINES_PER_CALL.
         let (_dir, p) = build_lines_file(100);
         let result = FileReadTool::new()
             .execute(
                 serde_json::json!({
                     "path": p.to_string_lossy(),
-                    "start_line": 1,
-                    "end_line": 10
+                    "offset": 1,
+                    "limit": 10
                 }),
                 None,
             )
@@ -788,9 +719,36 @@ mod tests {
             .unwrap();
         assert!(result.ok);
         assert!(
-            !result.content.contains("Next page"),
-            "single-shot read must not hint: {}",
+            result.content.contains("[Next page: offset=11]"),
+            "full requested window with more after must hint: {}",
             result.content
         );
+    }
+
+    #[tokio::test]
+    async fn e2e_paginated_second_page_continues_cleanly() {
+        let (_dir, p) = build_lines_file(150);
+        let result = FileReadTool::new()
+            .execute(
+                serde_json::json!({
+                    "path": p.to_string_lossy(),
+                    "offset": MAX_LINES_PER_CALL + 1
+                }),
+                None,
+            )
+            .await
+            .unwrap();
+        assert!(result.ok, "{:?}", result.error);
+        assert!(result.content.contains(&format!("{}: line {}", MAX_LINES_PER_CALL + 1, MAX_LINES_PER_CALL + 1)));
+        assert!(result.content.contains("150: line 150"));
+        assert!(
+            result.content.contains(&format!(
+                "[Lines {}-150 of 150]",
+                MAX_LINES_PER_CALL + 1
+            )),
+            "got: {}",
+            result.content
+        );
+        assert!(!result.content.contains("Next page"));
     }
 }

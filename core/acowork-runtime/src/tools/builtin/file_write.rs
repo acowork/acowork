@@ -20,17 +20,17 @@ impl FileWriteTool {
     pub fn spec_value() -> ToolSpec {
         ToolSpec {
             name: "file_write".to_string(),
-            description: "Write content to a file. Use mode='overwrite' to create or replace a file, mode='append' to add content to the end of an existing file for chunked writes.".to_string(),
+            description: "Write a file (create or overwrite). Use mode=append to append to an existing file. For partial edits, use file_edit.".to_string(),
             input_schema: serde_json::json!({
                 "type": "object",
                 "properties": {
-                    "path": { "type": "string", "description": "Relative path to the file" },
+                    "path": { "type": "string", "description": "File path (workspace-relative or absolute)" },
                     "content": { "type": "string", "description": "Content to write" },
                     "mode": {
                         "type": "string",
                         "enum": ["overwrite", "append"],
                         "default": "overwrite",
-                        "description": "Write mode: 'overwrite' creates or replaces entire file, 'append' adds content to end of existing file"
+                        "description": "overwrite (default) or append"
                     }
                 },
                 "required": ["path", "content"]
