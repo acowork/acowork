@@ -266,10 +266,7 @@ export function AppsHome({
                                                     </span>
                                                     <button
                                                         type="button"
-                                                        disabled={
-                                                            !installedApp.enabled ||
-                                                            installedApp.status !== "ready"
-                                                        }
+                                                        disabled={installedApp.status !== "ready"}
                                                         onClick={() => actions.onOpen(installedApp)}
                                                         className="rounded-md btn-accent px-2.5 py-1 text-11 text-white disabled:opacity-50"
                                                     >
@@ -354,7 +351,7 @@ export function AppsHome({
                                             </button>
                                             <button
                                                 type="button"
-                                                disabled={!app.enabled || app.status !== "ready"}
+                                                disabled={app.status !== "ready"}
                                                 onClick={() => actions.onOpen(app)}
                                                 className="shrink-0 rounded-md btn-accent px-2.5 py-1 text-11 text-white disabled:opacity-50"
                                             >

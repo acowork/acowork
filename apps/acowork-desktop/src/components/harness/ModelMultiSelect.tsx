@@ -302,7 +302,7 @@ export function ModelMultiSelect({
       {/* Model list */}
       <OverlayScrollbar
         maxHeight={160}
-        containerClassName="mt-1 overflow-hidden rounded border border-border-outer"
+        containerClassName="dialog-radius mt-1 overflow-hidden rounded border border-border-outer"
       >
         {loading ? (
           <div className="px-3 py-2 text-xs text-text-tertiary">{t("harness.loadingModels")}</div>

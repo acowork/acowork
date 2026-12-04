@@ -83,12 +83,12 @@ pub const CONDITIONALLY_REGISTERED_TOOL_NAMES: &[&str] = &["rag_query"];
 
 /// Maximum number of lines any single fragment-reader call may return.
 ///
-/// Shared by [`file_read`] (mandatory `start_line` / `end_line`) and
-/// [`doc_reader`] plain-text fallback (optional `start_line` /
-/// `end_line`).  The cap prevents one tool call from dumping megabytes of
-/// source text into the LLM context — when more is needed, paginate
-/// across multiple calls (the file_read error message gives the LLM an
-/// explicit paginate template).
+/// Shared by [`file_read`] (optional `offset` / `limit`, default =
+/// this cap) and [`doc_reader`] plain-text fallback (optional
+/// `start_line` / `end_line`). The cap prevents one tool call from
+/// dumping megabytes of source text into the LLM context — when more
+/// is needed, paginate (`file_read` soft-clamps oversized `limit` and
+/// emits a `[Next page: offset=…]` hint).
 ///
 /// Set high enough (100 lines ≈ 2-4 KB of typical source) to keep most
 /// real-world reads in one round-trip, low enough that two concurrent

@@ -109,7 +109,7 @@ export function ProviderPicker({ providers, keys, onConnect, onAddCustom, onCata
           "Content-Type": "application/json",
           Accept: "text/event-stream",
         },
-        body: JSON.stringify({ timeout_secs: 30 }),
+        body: JSON.stringify({}),
         signal: controller.signal,
       });
 

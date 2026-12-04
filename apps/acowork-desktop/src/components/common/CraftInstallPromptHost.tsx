@@ -45,19 +45,26 @@ export function CraftInstallPromptHost() {
     if (!open || !session || !dialogId) return null;
 
     const appName = session.info.appName;
-    const title = t("fileEditor.craftInstall.title", { app: appName });
+    const purpose = session.info.purpose ?? "craft";
+    const title =
+        purpose === "ui"
+            ? t("extensions.uiInstallNeededTitle")
+            : t("fileEditor.craftInstall.title", { app: appName });
     const message = error
         ? error
-        : t("fileEditor.craftInstall.message", {
-              app: appName,
-              file: session.info.fileName,
-          });
+        : purpose === "ui"
+          ? t("extensions.uiInstallNeededMessage", { app: appName })
+          : t("fileEditor.craftInstall.message", {
+                app: appName,
+                file: session.info.fileName,
+            });
     const confirmLabel = installing
         ? jobPhaseLabel(session.job?.phase, t)
         : error
           ? t("fileEditor.craftInstall.retry")
           : t("fileEditor.craftInstall.confirm");
     const pct = session.job ? installJobPct(session.job) : null;
+    const showBackground = purpose !== "ui" || installing || !!error;
 
     return (
         <div className="fixed inset-0 z-50 flex items-center justify-center">
@@ -69,7 +76,12 @@ export function CraftInstallPromptHost() {
                 }}
             />
             <div
-                className="relative z-10 flex w-full max-w-sm flex-col rounded-md border border-border-outer bg-modal-surface shadow-xl"
+                className={cn(
+                    "relative z-10 flex flex-col rounded-md border border-border-outer bg-modal-surface shadow-xl",
+                    purpose === "ui"
+                        ? "w-[min(36rem,calc(100vw-2rem))]"
+                        : "w-full max-w-sm",
+                )}
                 role="alertdialog"
                 aria-modal="true"
                 aria-labelledby="craft-install-title"
@@ -127,27 +139,59 @@ export function CraftInstallPromptHost() {
                     >
                         {t("common.cancel")}
                     </button>
-                    <button
-                        type="button"
-                        onClick={() => background(dialogId)}
-                        className="rounded-md px-3 py-1.5 text-xs font-medium text-text-secondary hover:bg-[var(--color-accent)]/10 dark:hover:bg-[var(--color-accent)]/15"
-                    >
-                        {t("fileEditor.craftInstall.background")}
-                    </button>
-                    <button
-                        type="button"
-                        disabled={installing}
-                        onClick={() => accept(dialogId)}
-                        className={cn(
-                            "inline-flex items-center gap-1.5 rounded-md px-3 py-1.5 text-xs font-medium btn-accent",
-                            installing && "opacity-70",
-                        )}
-                    >
-                        {installing ? (
-                            <Loader2 className="h-3.5 w-3.5 animate-spin" aria-hidden />
-                        ) : null}
-                        {confirmLabel}
-                    </button>
+                    {showBackground ? (
+                        <button
+                            type="button"
+                            onClick={() => background(dialogId)}
+                            className="rounded-md px-3 py-1.5 text-xs font-medium text-text-secondary hover:bg-[var(--color-accent)]/10 dark:hover:bg-[var(--color-accent)]/15"
+                        >
+                            {t("fileEditor.craftInstall.background")}
+                        </button>
+                    ) : null}
+                    {purpose === "ui" && !installing ? (
+                        <>
+                            {/* Short labels — title already says "Install interface". */}
+                            <button
+                                type="button"
+                                title={t("extensions.installUiLocalHint")}
+                                onClick={() => accept(dialogId, "local")}
+                                className={cn(
+                                    "inline-flex h-8 shrink-0 items-center whitespace-nowrap rounded-md px-3 text-xs font-medium",
+                                    session.info.galleryPackageAvailable
+                                        ? "btn-solid"
+                                        : "btn-accent",
+                                )}
+                            >
+                                {t("extensions.installLocal")}
+                            </button>
+                            {session.info.galleryPackageAvailable ? (
+                                <button
+                                    type="button"
+                                    onClick={() => accept(dialogId, "gallery")}
+                                    className="inline-flex h-8 shrink-0 items-center whitespace-nowrap rounded-md px-3 text-xs font-medium btn-accent"
+                                >
+                                    {error
+                                        ? t("extensions.uiInstallRetry")
+                                        : t("extensions.installUiGallery")}
+                                </button>
+                            ) : null}
+                        </>
+                    ) : (
+                        <button
+                            type="button"
+                            disabled={installing}
+                            onClick={() => accept(dialogId)}
+                            className={cn(
+                                "inline-flex items-center gap-1.5 rounded-md px-3 py-1.5 text-xs font-medium btn-accent",
+                                installing && "opacity-70",
+                            )}
+                        >
+                            {installing ? (
+                                <Loader2 className="h-3.5 w-3.5 animate-spin" aria-hidden />
+                            ) : null}
+                            {confirmLabel}
+                        </button>
+                    )}
                 </div>
             </div>
         </div>

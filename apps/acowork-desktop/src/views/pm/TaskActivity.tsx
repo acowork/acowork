@@ -80,7 +80,7 @@ export function TaskActivitySection({
       ) : (
         <OverlayScrollbar
           maxHeight="18rem"
-          containerClassName="rounded-md border border-border-outer"
+          containerClassName="dialog-radius rounded-md border border-border-outer"
           className="divide-y divide-border-divider"
         >
           {activity.map((entry) => (

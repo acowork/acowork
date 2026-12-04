@@ -697,11 +697,15 @@ impl AppRegistry {
         &self.disabled
     }
 
-    /// Enabled apps with MCP auto-injection, in stable id order.
+    /// Apps with MCP auto-injection, in stable id order.
+    ///
+    /// ADR-127: host `disabled` is no longer a gate — MCP availability is
+    /// `mcp.auto_inject` alone (plus the process being up). Hide-the-UI is a
+    /// Desktop-local flag and must not drop the server from the catalog.
     pub fn catalog_apps(&self) -> Vec<&AppManifest> {
         self.apps
             .values()
-            .filter(|m| self.is_enabled(&m.id) && m.mcp.auto_inject)
+            .filter(|m| m.mcp.auto_inject)
             .collect()
     }
 }
@@ -954,7 +958,8 @@ extensions = ["docx", "doc"]
         assert!(registry.is_enabled("pm"));
         assert!(registry.set_enabled("pm", false));
         assert!(!registry.is_enabled("pm"));
-        assert_eq!(registry.catalog_apps().len(), 1);
+        // ADR-127: catalog is gated by auto_inject alone, not host disabled.
+        assert_eq!(registry.catalog_apps().len(), 2);
         assert!(registry.set_enabled("pm", true));
         assert!(registry.is_enabled("pm"));
         assert!(!registry.set_enabled("ghost", true));

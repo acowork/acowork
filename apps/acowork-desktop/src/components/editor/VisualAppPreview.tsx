@@ -16,6 +16,7 @@ import { useDocEditorStore } from "../../stores/doc/editorStore";
 import { DOC_FILE_AGENT_ID } from "../../lib/doc-api";
 import { primeDocFileBlobFromFileName } from "../../lib/docFileBlob";
 import { useWorkspaceFileBlob } from "../../hooks/useWorkspaceFileBlob";
+import { ensureAppUiReady } from "../../lib/ensureAppUi";
 import { useLayoutStore } from "../../stores/layoutStore";
 import { AppFrame } from "../apps/AppFrame";
 import { pickVisualApp, visualPreviewSearch } from "./visualCanvas";
@@ -42,6 +43,8 @@ export function VisualAppPreview({ file }: { file: VisualPreviewFile }) {
     const { t } = useTranslation();
     const [app, setApp] = useState<AppDto | null>(null);
     const [appError, setAppError] = useState<string | null>(null);
+    /** null = checking / prompting; true = local ui/ ready; false = user cancelled. */
+    const [uiReady, setUiReady] = useState<boolean | null>(null);
     // Bytes live in a REF, not state: React's dev performance track walks every
     // state/prop value, and a large PDF's Uint8Array would be iterated index by
     // index on every render (20s+ freeze). A version counter re-renders when
@@ -119,6 +122,7 @@ export function VisualAppPreview({ file }: { file: VisualPreviewFile }) {
     useEffect(() => {
         let cancelled = false;
         setAppError(null);
+        setUiReady(null);
         void listApps()
             .then((apps) => {
                 if (cancelled) return;
@@ -132,6 +136,24 @@ export function VisualAppPreview({ file }: { file: VisualPreviewFile }) {
             cancelled = true;
         };
     }, [file.fileName, hostedAppsEpoch]);
+
+    // ADR-127: file preview needs local ui/ — prompt install before AppFrame.
+    useEffect(() => {
+        if (!app) {
+            setUiReady(null);
+            return;
+        }
+        let cancelled = false;
+        setUiReady(null);
+        void ensureAppUiReady(app).then((ok) => {
+            if (!cancelled) setUiReady(ok);
+        });
+        return () => {
+            cancelled = true;
+        };
+        // app object identity churns on listApps; gate on id + epoch only.
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- intentional
+    }, [app?.id, hostedAppsEpoch]);
 
     useEffect(() => {
         if (!blobState.blob) {
@@ -185,11 +207,33 @@ export function VisualAppPreview({ file }: { file: VisualPreviewFile }) {
             </div>
         );
     }
-    if (!app || blobState.loading) {
+    if (!app || blobState.loading || uiReady === null) {
         return (
             <div className="flex h-full items-center justify-center gap-2 text-xs text-text-tertiary">
                 <Loader2 className="h-4 w-4 animate-spin" />
                 {t("fileEditor.previewLoading")}
+            </div>
+        );
+    }
+
+    if (!uiReady) {
+        const name = app.nav_label || app.name || app.id;
+        return (
+            <div className="flex h-full flex-col items-center justify-center gap-3 p-6 text-xs text-text-tertiary">
+                <AlertCircle className="h-4 w-4" />
+                <span className="max-w-sm text-center">
+                    {t("extensions.uiInstallNeededMessage", { app: name })}
+                </span>
+                <button
+                    type="button"
+                    className="rounded-md btn-accent px-3 py-1.5 text-xs text-white"
+                    onClick={() => {
+                        setUiReady(null);
+                        void ensureAppUiReady(app).then(setUiReady);
+                    }}
+                >
+                    {t("extensions.installUi")}
+                </button>
             </div>
         );
     }

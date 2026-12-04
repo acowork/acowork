@@ -405,6 +405,9 @@ export function estimateBlockHeight(
       // was estimated as a 26px notice (the "generic system notification"
       // fallthrough below) while it rendered 90–250px, and the rows below
       // were laid out on top of its chips.
+      // A row that is NOT DRAWN at all (the mid-turn banner, which waits for
+      // idle) must estimate 0 instead — that is `rowDrawsNothing`, applied by
+      // the caller, because turn state is not a fact about the block.
       if (metaType === "deliverables") {
         const payload = msg?.deliverables;
         const files = payload?.files ?? [];

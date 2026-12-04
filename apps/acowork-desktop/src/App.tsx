@@ -9,6 +9,7 @@ import { SetupRequiredView } from "./components/account/SetupRequiredView";
 import { ToastProvider } from "./components/common/ToastProvider";
 import { ImageLightboxHost } from "./components/common/ImageLightbox";
 import { CraftInstallPromptHost } from "./components/common/CraftInstallPromptHost";
+import { HostedAppQuitPromptHost } from "./components/common/HostedAppQuitPromptHost";
 import { ErrorBoundary } from "./components/common/ErrorBoundary";
 import { useAuthStore } from "./stores/authStore";
 import { initMqttListener } from "./stores/chatStore";
@@ -153,6 +154,7 @@ function App() {
             the shell instead of inside a virtualized chat row. */}
         <ImageLightboxHost />
         <CraftInstallPromptHost />
+        <HostedAppQuitPromptHost />
         {authStatus === "logged_out" ? (
           <LoginView />
         ) : authStatus === "setup_required" ? (

@@ -11,14 +11,13 @@
  *
  * 「用哪个渲染器」也和工作区同一条规则、同一个顺序：先问装了的 craft app
  * （wordcraft / deckcraft / gridcraft / pdfcraft 这类声明了 docx / xlsx / pptx
- * / pdf 的），命中就挂 app 的 iframe（`VisualAppPreview`，与编辑器 tab 同一个
- * 组件），没命中才回落到内置 viewer 或安装引导。`pickVisualApp` +
- * `useHostedApps` 是两侧共用的那份判定。
+ * / pdf 的），命中则**投递到左侧导航保活 iframe**（单文档替换 + 脏确认），
+ * 不再在 DOC 栏内嵌 `VisualAppPreview`——chat 工作区预览仍用原组件。没命中
+ * 才回落到内置 viewer 或安装引导。`pickVisualApp` + `useHostedApps` 共用。
  *
  * 唯一的差别是「加入对话」那一组手势：文档库条目没有工作区路径可交给 agent，
  * 所以在 ImageViewer 上禁用（带原因 tooltip），文档类 viewer 拿到空的 chat
- * hand-off —— 与工作区里一个没有 composer 的会话表现一致。app 的保存回写同理：
- * 导入条目在服务端只读，所以不接 `onSaveFile`。
+ * hand-off —— 与工作区里一个没有 composer 的会话表现一致。
  */
 import { Suspense } from "react";
 import { Loader2 } from "lucide-react";
@@ -28,13 +27,20 @@ import { docFileRef } from "../../lib/docFileBlob";
 import { docEntryExt, type DocEntryRef } from "../../lib/docEntry";
 import { renderDocumentViewer } from "../../components/editor/documentViewer";
 import { ImageViewer } from "../../components/editor/ImageViewer";
-import { VisualAppPreview } from "../../components/editor/VisualAppPreview";
 import { isHostedPreviewCandidate, pickVisualApp, useHostedApps } from "../../components/editor/visualCanvas";
+import { DocOpenInHostedApp } from "./DocOpenInHostedApp";
 
 /** 文档库预览没有工作区路径，所以图像 viewer 的对话手势不可用。 */
 const IMAGE_EXT_RE = /^(?:png|jpe?g|gif|webp|bmp|svg)$/;
 
-export function DocFilePreview({ entry }: { entry: DocEntryRef }) {
+export function DocFilePreview({
+  entry,
+  /** Docs panel: after craft handoff, clear selection and stay on the folder. */
+  dismissDocSelection = false,
+}: {
+  entry: DocEntryRef;
+  dismissDocSelection?: boolean;
+}) {
   const { t } = useTranslation();
   const file = docFileRef(entry);
   const ext = (docEntryExt(entry) ?? "").toLowerCase();
@@ -51,13 +57,10 @@ export function DocFilePreview({ entry }: { entry: DocEntryRef }) {
 
   if (visualApp) {
     return (
-      <VisualAppPreview
-        file={{
-          agentId: file.agentId,
-          workspaceId: file.workspaceId,
-          relPath: file.relPath,
-          fileName: file.fileName,
-        }}
+      <DocOpenInHostedApp
+        app={visualApp}
+        entry={entry}
+        dismissDocSelection={dismissDocSelection}
       />
     );
   }

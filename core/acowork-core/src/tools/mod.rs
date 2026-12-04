@@ -71,11 +71,11 @@ pub const BUILTIN_TOOLS: &[BuiltinToolInfo] = &[
     // read the bound chat, ask the user, track a todo list, load a skill.
     // Everything else (search, network, doc reader, MCP management, RAG) is a
     // per-agent decision the author opts into.
-    BuiltinToolInfo { name: "file_read",       description: "Read file contents (with line range)",                     group: Some("Filesystem"),    default_enabled: false },
+    BuiltinToolInfo { name: "file_read",       description: "Read file contents (offset/limit paging)",                 group: Some("Filesystem"),    default_enabled: false },
     BuiltinToolInfo { name: "file_write",      description: "Create or overwrite files",                                group: Some("Filesystem"),    default_enabled: true  },
-    BuiltinToolInfo { name: "file_edit",       description: "Edit files via line-based patches",                        group: Some("Filesystem"),    default_enabled: true  },
-    BuiltinToolInfo { name: "glob_search",     description: "Find files matching a glob pattern",                       group: Some("Filesystem"),    default_enabled: false },
-    BuiltinToolInfo { name: "content_search",  description: "Search file contents by regex",                             group: Some("Filesystem"),    default_enabled: false },
+    BuiltinToolInfo { name: "file_edit",       description: "Replace text in a file (old_string → new_string)",         group: Some("Filesystem"),    default_enabled: true  },
+    BuiltinToolInfo { name: "glob_search",     description: "Find files by glob pattern (optional path)",               group: Some("Filesystem"),    default_enabled: false },
+    BuiltinToolInfo { name: "content_search",  description: "Regex search in file contents (Grep-style)",               group: Some("Filesystem"),    default_enabled: false },
     BuiltinToolInfo { name: "doc_reader",      description: "Read structured documents (PDF, DOCX, ...)",              group: Some("Filesystem"),    default_enabled: false },
     BuiltinToolInfo { name: "image_read",      description: "Read an image file (png/jpeg/gif/webp) as a picture the model can see", group: Some("Filesystem"), default_enabled: true },
     BuiltinToolInfo { name: "http_request",    description: "Make raw HTTP requests",                                    group: Some("Network"),       default_enabled: false },

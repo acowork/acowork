@@ -26,7 +26,12 @@
  * a `ChatMessage`.
  */
 import type { ChatMessage } from "../../lib/types";
-import { DELIVERABLES_META_TYPE, REVOCATIONS_META_TYPE } from "../../lib/deliverableFiles";
+import {
+  DELIVERABLES_META_TYPE,
+  REVOCATIONS_META_TYPE,
+  isDeliverablesRow,
+  isRevocationsRow,
+} from "../../lib/deliverableFiles";
 
 /** `metadata.type` of an attachment entry (ADR-046 §2.5) — the backend
  *  `AttachmentMeta` serde tag. */
@@ -166,4 +171,29 @@ export function countExploreSteps(
     if (row.type === "thought" || row.type === "tool_call") steps += 1;
   }
   return steps;
+}
+
+/**
+ * A transcript row that draws NOTHING — the one definition, read by both the
+ * renderer and the height estimator.
+ *
+ * Two rows: the deliverables banner (ADR-119 — it waits for idle so it cannot
+ * list a file the survivorship sweep may still delete) and a survivorship
+ * revocation row (its fact is consumed by `deriveDeliverables`).
+ *
+ * Why one definition and not two: the two used to disagree. The renderer
+ * returned null for the mid-turn banner, the estimator still reserved a
+ * deliverables row's height for it, and that height could never be measured
+ * back — a row that draws nothing is 0px tall, and `measureIfSized` refuses to
+ * report 0px. The reservation stayed in the scroll content as a blank between
+ * the last visible row and the phase line for as long as the turn ran.
+ */
+export function rowDrawsNothing(
+  head: { type?: string; metadata?: Record<string, unknown> } | undefined,
+  isLastRow: boolean,
+  sending: boolean,
+): boolean {
+  if (!head) return false;
+  if (isRevocationsRow(head)) return true;
+  return sending && isLastRow && isDeliverablesRow(head);
 }

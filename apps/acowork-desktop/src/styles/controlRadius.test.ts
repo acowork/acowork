@@ -60,13 +60,122 @@ describe("control radius pill mode", () => {
     expect(m![1].trim()).toBe("9999px");
   });
 
-  it("has exactly two radius-pill rules: the pill rule and the image guard", () => {
+  it("has exactly nine radius-pill rules: pill, image guard, dialog, multi-line, pane, rows, loose rows, divided rows, frame child", () => {
     const rules = css.match(/:root\.radius-pill/g) ?? [];
-    // One rule sets the pill radius; one guard keeps image tiles square.
-    // A third one would mean the vocabulary forked again.
-    expect(rules.length, "the pill mode must be one rule plus one image guard").toBe(
-      2,
+    // One rule sets the pill radius; one guard keeps image tiles square;
+    // one steps the dialog frame up a rung; one does the same for the tall
+    // multi-line text frames; one gives the app's top-level panes another
+    // step on top of that; one lifts dense row fills to 8px; one lifts the
+    // roomy entity rows to the frame corner; one squares the rows of a
+    // divided list back off; one makes a stepped-up frame's last child
+    // inherit its bottom corners. A tenth means the vocabulary forked.
+    expect(rules.length, "pill + image guard + dialog + multi-line + pane + rows + loose rows + divided rows + frame child").toBe(9);
+    // A row inside a divided list keeps square edges: the outer frame owns
+    // the corner, the hairline between rows stays straight.
+    const divided = css.match(
+      /:root\.radius-pill\s+\.divide-y\s+>\s+:is\([^)]*\)\s*\{([^}]*)\}/,
     );
+    expect(divided, "no pill-mode divided-row rule").not.toBeNull();
+    expect(divided![1]).toContain("border-radius: 0");
+    // Rows stop at --radius-lg: a 24px tree row cannot wear a 12px corner.
+    const rows = css.match(
+      /:root\.radius-pill\s+:is\(\.list-row, \[role="option"\][^)]*\)\s*\{([^}]*)\}/,
+    );
+    expect(rows, "no pill-mode row rule").not.toBeNull();
+    expect(rows![1]).toContain("var(--radius-lg)");
+    expect(rows![1]).not.toContain("--radius-pill");
+    // …while the entity rows (40px avatar ⇒ ~56px tall) take the frame step.
+    const loose = css.match(/:root\.radius-pill \.list-row-loose\s*\{([^}]*)\}/);
+    expect(loose, "no pill-mode loose-row rule").not.toBeNull();
+    expect(loose![1]).toContain("var(--radius-xl)");
+    expect(uiStyles).toMatch(/export const sidebarRowCn =\s*\n?\s*"list-row list-row-loose /);
+    // The dialog frame keeps a token radius, never the capsule: a
+    // stadium-shaped panel is not a dialog.
+    const dialog = css.match(
+      /:root\.radius-pill\s+:is\(\[role="dialog"\], \[role="alertdialog"\], \.bg-modal-surface\)\s*\{([^}]*)\}/,
+    );
+    expect(dialog, "no pill-mode dialog frame rule").not.toBeNull();
+    expect(dialog![1]).toContain("var(--radius-xl)");
+    expect(dialog![1]).not.toContain("--radius-pill");
+    // Multi-line text frames wear the SAME radius as the dialog: a tall
+    // box and a panel must not disagree about the vocabulary.
+    const multiline = css.match(
+      /:root\.radius-pill\s+:is\(textarea, pre, \.dialog-radius\)\s*\{([^}]*)\}/,
+    );
+    expect(multiline, "no pill-mode multi-line frame rule").not.toBeNull();
+    expect(multiline![1]).toContain("var(--radius-xl)");
+    expect(multiline![1]).not.toContain("--radius-pill");
+    // The frames that cannot be found by element wear the marker: the
+    // read-only multi-line panel and the model picker's row list.
+    expect(read("views", "pm", "TaskActivity.tsx")).toContain(
+      '"dialog-radius rounded-md border border-border-outer"',
+    );
+    // The doc library's CONTENTS card — the list's own frame, not its rows.
+    expect(read("views", "doc", "LibraryOverview.tsx")).toContain(
+      '"dialog-radius overflow-hidden rounded-md border border-border-outer"',
+    );
+    // The doc settings panel's inner boxes (the Details fact list, the
+    // custom-permission member list and its read-only hint) are frames too.
+    expect(read("views", "doc", "DocInfoCard.tsx")).toContain(
+      '"dialog-radius space-y-0.5 rounded-md border border-border-outer',
+    );
+    expect(read("views", "doc", "DocPermissionsCard.tsx")).toContain(
+      '"dialog-radius rounded-md border border-border-divider"',
+    );
+    // pm task cards and workflow nodes are cards, not controls.
+    expect(read("views", "pm", "TaskCard.tsx")).toContain(
+      '"group dialog-radius w-full overflow-hidden rounded-md border border-border-outer',
+    );
+    expect(read("views", "pm", "workflow", "WorkflowCanvas.tsx")).toContain(
+      '"dialog-radius absolute flex flex-col select-none rounded-md border bg-panel-block',
+    );
+    // The node's inner clip must follow the card's corner in BOTH modes — a
+    // literal 5px (the old 6px-minus-hairline) let the accent strip poke out
+    // once the card stepped up to 12px.
+    const node = read("views", "pm", "workflow", "WorkflowCanvas.tsx");
+    expect(node).toContain("rounded-[inherit]");
+    expect(node).not.toContain("rounded-[5px]");
+    expect(read("components", "harness", "ModelMultiSelect.tsx")).toContain(
+      '"dialog-radius mt-1 overflow-hidden rounded border border-border-outer"',
+    );
+    // The per-model capability card inside that list is the same frame.
+    expect(read("components", "harness", "ModelCapEditor.tsx")).toContain(
+      '"dialog-radius rounded border border-border-outer"',
+    );
+    // …as is the collapsible JSON-import box in the Add Custom Provider
+    // flow.
+    expect(read("components", "harness", "AddProviderFlow.tsx")).toContain(
+      '"dialog-radius rounded-md border border-border-divider"',
+    );
+    // Floating panels too: the title bar's Gateway / Appearance popovers
+    // share one surface token, so one marker covers both.
+    expect(read("components", "layout", "titleBarMenu.ts")).toContain(
+      '"dialog-radius absolute right-0 z-40 mt-1 w-80 rounded-lg',
+    );
+    // The app's top-level panes (chat / pm / doc / apps) wear one step MORE
+    // than a dialog, and the marker rides the one shared constant so every
+    // pane moves together.
+    const pane = css.match(/:root\.radius-pill \.pane-radius\s*\{([^}]*)\}/);
+    expect(pane, "no pill-mode pane rule").not.toBeNull();
+    expect(pane![1]).toContain("var(--radius-2xl)");
+    // …and the token it names is declared in BOTH radius scales (the
+    // Tailwind @theme block and the :root mirror), or one of them wins with
+    // no value at all.
+    expect(css.match(/--radius-2xl:\s*16px;/g) ?? []).toHaveLength(2);
+    expect(read("components", "common", "capsule.ts")).toMatch(
+      /"pane-radius flex min-h-0 flex-col overflow-hidden rounded-xl/,
+    );
+    // Settings / right-panel cards are the same frame family: the one
+    // `ListBox` box variant is what both of them mount.
+    expect(read("components", "common", "list", "ListBox.tsx")).toContain(
+      '"dialog-radius overflow-hidden rounded-md border border-border-outer bg-panel-block"',
+    );
+    // …and a stepped-up frame's last child must not cut its corner short.
+    const child = css.match(
+      /:root\.radius-pill\s+:is\([^)]*\.dialog-radius[^)]*\)\s*>\s*:last-child\s*\{([^}]*)\}/,
+    );
+    expect(child, "no frame-child corner rule").not.toBeNull();
+    expect(child![1]).toContain("border-bottom-left-radius: inherit");
   });
 
   it("rounds every interactive element by default", () => {
@@ -124,6 +233,19 @@ describe("control radius pill mode", () => {
     }
     expect(uiStyles).toMatch(/export const sidebarRowCn =\s*"list-row /);
     expect(dropdownTheme).toMatch(/DROPDOWN_ITEM_CLASS =\s*`\$\{LIST_ROW_CLASS\}/);
+    // Rows that hand-copy the geometry instead of composing a fill must
+    // wear the marker on their BASE class. They used to get it only from
+    // the hover branch, so the SELECTED branch — the solid accent wash,
+    // which is not a row fill — pill-ified: the settings list's active
+    // section came back as a capsule while every other list stayed square.
+    for (const rel of [
+      ["components", "common", "SectionPane.tsx"],
+      ["components", "agent-list", "AgentList.tsx"],
+    ]) {
+      expect(read(...rel), `${rel.join("/")} rows must wear list-row`).toMatch(
+        /"list-row relative flex .*rounded-md/,
+      );
+    }
   });
 
   it("keeps the marker out of the control vocabulary", () => {
@@ -177,6 +299,22 @@ describe("control radius pill mode", () => {
     );
     expect(read("components", "chat", "ChatPanel.tsx")).toContain(
       '"fixed-radius flex items-center w-full px-2.5 py-1.5',
+    );
+    // The title bar's 32px glyph buttons are window chrome, not controls:
+    // a circle next to the OS window buttons reads as a bug.
+    const titleBar = read("components", "layout", "TitleBar.tsx");
+    for (const m of titleBar.match(/className="[^"]*h-8 w-8[^"]*"/g) ?? []) {
+      expect(m, "every title-bar glyph button keeps its own square shape").toContain(
+        "fixed-radius",
+      );
+    }
+    expect(read("components", "layout", "titleBarMenu.ts")).toMatch(
+      /"fixed-radius flex h-8 w-8 items-center justify-center rounded transition-colors"/,
+    );
+    // The nav rails' 40×40 icon tiles (left + right) are rail slots, not
+    // capsules: one shared marker in NavButton covers both rails.
+    expect(read("components", "common", "NavButton.tsx")).toMatch(
+      /"fixed-radius group relative flex h-10 w-10/,
     );
   });
 

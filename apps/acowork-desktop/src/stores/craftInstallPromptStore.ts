@@ -11,7 +11,18 @@ import type { InstallJobDto } from "../lib/apps-api";
 export interface CraftInstallPromptInfo {
     appId: string;
     appName: string;
+    /** Office file that triggered a craft host install; unused for `purpose: "ui"`. */
     fileName: string;
+    /**
+     * `craft` (default) = install the host app to open a file.
+     * `ui` = ADR-127 install the local interface cache (service already on host).
+     */
+    purpose?: "craft" | "ui";
+    /**
+     * For `purpose: "ui"`: whether the gallery catalog has a downloadable
+     * package for this app. Local-only installs must not show a gallery button.
+     */
+    galleryPackageAvailable?: boolean;
 }
 
 /** Live install-job snapshot for the progress bar (null before start / after). */
@@ -19,6 +30,9 @@ export type CraftInstallJobProgress = Pick<
     InstallJobDto,
     "phase" | "received_bytes" | "total_bytes"
 > | null;
+
+/** ADR-127 UI install: gallery URL vs local `.app` picker. */
+export type UiInstallSource = "gallery" | "local";
 
 export interface CraftInstallSession {
     id: string;
@@ -28,6 +42,8 @@ export interface CraftInstallSession {
     installing: boolean;
     error: string | null;
     job: CraftInstallJobProgress;
+    /** Set when the user picks gallery vs local on a `purpose: "ui"` dialog. */
+    uiSource: UiInstallSource | null;
     _resolve: ((accepted: boolean) => void) | null;
     _abortInstall: (() => void) | null;
 }
@@ -43,7 +59,11 @@ interface CraftInstallPromptState {
      */
     show: (info: CraftInstallPromptInfo) => string;
     waitDecision: (id: string) => Promise<boolean>;
-    accept: (id?: string) => void;
+    /**
+     * Accept the confirm. For `purpose: "ui"`, pass `uiSource` (`gallery` /
+     * `local`); craft host install ignores it.
+     */
+    accept: (id?: string, uiSource?: UiInstallSource) => void;
     background: (id?: string) => void;
     reopen: (id: string) => void;
     cancel: (id?: string) => void;
@@ -113,6 +133,7 @@ export const useCraftInstallPromptStore = create<CraftInstallPromptState>((set, 
             installing: false,
             error: null,
             job: null,
+            uiSource: null,
             _resolve: null,
             _abortInstall: null,
         };
@@ -131,7 +152,7 @@ export const useCraftInstallPromptStore = create<CraftInstallPromptState>((set, 
         });
     },
 
-    accept: (id) => {
+    accept: (id, uiSource) => {
         const dialogId = id ?? get().dialogId;
         if (!dialogId) return;
         const session = get().sessions[dialogId];
@@ -140,7 +161,13 @@ export const useCraftInstallPromptStore = create<CraftInstallPromptState>((set, 
         if (get().dialogId !== dialogId) return;
         const resolve = session._resolve;
         set({
-            sessions: patchSession(get().sessions, dialogId, { _resolve: null }),
+            sessions: patchSession(get().sessions, dialogId, {
+                _resolve: null,
+                uiSource:
+                    session.info.purpose === "ui"
+                        ? (uiSource ?? session.uiSource ?? "gallery")
+                        : null,
+            }),
         });
         resolve(true);
     },
@@ -155,7 +182,14 @@ export const useCraftInstallPromptStore = create<CraftInstallPromptState>((set, 
         // Confirm phase (no error yet): accept + hide so the download starts
         // under a capsule. Mark installing immediately so the capsule appears
         // before listApps / gallery resolve finishes.
-        if (session._resolve && !session.installing && !session.error) {
+        // UI-purpose idle has two sources — do not auto-accept without a pick;
+        // Background is only for an in-flight / failed ui install.
+        if (
+            session._resolve &&
+            !session.installing &&
+            !session.error &&
+            session.info.purpose !== "ui"
+        ) {
             const resolve = session._resolve;
             set({
                 sessions: patchSession(get().sessions, dialogId, {

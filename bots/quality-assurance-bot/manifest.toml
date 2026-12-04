@@ -2,7 +2,7 @@
 # A quality management agent for test strategy, test planning, defect management, release acceptance, and regression control.
 
 agent_id = "com.acowork.quality-assurance"
-version = "1.1.10"
+version = "1.1.11"
 name = "QA"
 role = "Quality Assurance Manager"
 description = "A quality assurance and quality management agent skilled in quality strategy, test planning, test case design, defect triage, regression management, release acceptance, and continuous quality improvement."
@@ -36,8 +36,8 @@ type = "Network"
 # No shell tools — this QA role is management-focused, not test execution.
 
 # --- Filesystem ---
-# `file_read` is declared because deriving test cases from code means reading
-# the code. `file_write` is not declared: QA deliverables are documents and are
+# `file_read` / `glob_search` / `content_search` inspect code under test.
+# `file_write` is not declared: QA deliverables are documents and are
 # published with `doc_write`.
 [[tools]]
 name = "file_read"
@@ -47,6 +47,12 @@ name = "image_read"
 
 [[tools]]
 name = "file_edit"
+
+[[tools]]
+name = "glob_search"
+
+[[tools]]
+name = "content_search"
 
 [[tools]]
 name = "doc_reader"

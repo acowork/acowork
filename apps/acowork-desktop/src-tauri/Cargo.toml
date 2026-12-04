@@ -25,7 +25,7 @@ tauri-plugin-notification = "=2.4.0"
 tauri-plugin-updater = "2"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
-reqwest = { version = "0.12", default-features = false, features = ["json", "rustls-tls", "multipart"] }
+reqwest = { version = "0.12", default-features = false, features = ["json", "rustls-tls", "multipart", "stream"] }
 tokio = { version = "1", features = ["rt-multi-thread", "macros", "sync", "time", "net"] }
 thiserror = "2"
 anyhow = "1"
@@ -115,6 +115,7 @@ tokio-stream = { version = "0.1", features = ["sync"] }
 # same crate the updater itself verifies with, so the check cannot pass on a
 # signature the plugin would reject.
 minisign-verify = "0.3"
+tempfile = "3"
 
 [features]
 default = ["custom-protocol"]

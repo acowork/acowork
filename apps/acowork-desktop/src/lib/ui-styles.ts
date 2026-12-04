@@ -55,6 +55,9 @@ export const RADIUS_FOLLOW_CLASS = "radius-follow";
  * geometry is the content's, not a control's: a 56×56 preview is a square
  * tile, and a file banner is a rectangle with a name in it. Pill-ifying
  * them turns a thumbnail into a circle and a file banner into a stadium.
+ * Same for the title bar's 32px glyph buttons (window chrome, the Gateway /
+ * Appearance triggers) and the nav rails' 40×40 icon tiles (NavButton): a
+ * circle among OS window controls or rail slots reads as a bug.
  *
  * Distinct from CONTROL_SURFACE_CLASS (round with the mode) and
  * RADIUS_FOLLOW_CLASS (round with the mode, non-interactive): this one
@@ -277,7 +280,7 @@ export const listRowSelectedInset =
  * purpose, because indentation — not an avatar — carries their structure.
  */
 export const sidebarRowCn =
-  "list-row relative flex items-center gap-3 rounded-md px-3 py-2 transition-colors duration-150";
+  "list-row list-row-loose relative flex items-center gap-3 rounded-md px-3 py-2 transition-colors duration-150";
 
 /** Selection for `sidebarRowCn`: the solid accent wash every list uses. */
 export const sidebarRowSelectedCn = "bg-accent-strong/90 text-white";

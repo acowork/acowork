@@ -2,6 +2,7 @@
 
 pub mod agent;
 pub mod agent_library;
+pub mod app_ui;
 pub mod chat;
 pub mod chat_mqtt;
 pub mod clipboard;

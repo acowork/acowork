@@ -1,4 +1,5 @@
 import { useEffect, useState } from "react";
+import { X } from "lucide-react";
 import type { NavView } from "../../lib/types";
 import { listApps, readCachedInstalledApps, type AppDto } from "../../lib/apps-api";
 import {
@@ -12,11 +13,14 @@ import {
   hostedAppLetter,
   hostedNavApps,
 } from "../../lib/hostedNavApps";
+import { listHiddenAppIds } from "../../lib/appUiCache";
+import { openHostedAppGuarded } from "../../lib/ensureAppUi";
 import { NavButton } from "../common/NavButton";
 import { RemoteArtwork } from "../common/RemoteArtwork";
 import { AccountMenu } from "../account/AccountMenu";
 import { useAuthStore } from "../../stores/authStore";
 import { useProjectGroupStore } from "../../stores/projectGroupStore";
+import { useHostedAppDocumentStore } from "../../stores/hostedAppDocumentStore";
 import { useLayoutStore } from "../../stores/layoutStore";
 import { useTranslation } from "../../i18n/useTranslation";
 import { cn } from "../../lib/utils";
@@ -106,9 +110,11 @@ export function NavBar({ currentView, onViewChange, onAvatarClick }: NavBarProps
     [...s.groups, ...s.dms].reduce((n, g) => n + ((me ? g.unread?.[me] : 0) ?? 0), 0),
   );
   const hostedAppId = useLayoutStore((s) => s.hostedAppId);
+  const aliveHostedAppIds = useLayoutStore((s) => s.aliveHostedAppIds);
   const hostedAppsEpoch = useLayoutStore((s) => s.hostedAppsEpoch);
   const dockedAppIds = useLayoutStore((s) => s.dockedAppIds);
-  const requestOpenHostedApp = useLayoutStore((s) => s.requestOpenHostedApp);
+  const quitHostedApp = useLayoutStore((s) => s.quitHostedApp);
+  const requestQuitHostedDoc = useHostedAppDocumentStore((s) => s.requestQuit);
   // Optimistic first paint: both lists are seeded synchronously from the
   // last successful fetch (catalogCache.ts), so a restart shows the real
   // hosted-app artwork on frame one instead of letter tiles that flip
@@ -125,6 +131,8 @@ export function NavBar({ currentView, onViewChange, onAvatarClick }: NavBarProps
   const [galleryIcons, setGalleryIcons] = useState<Record<string, string>>(() =>
     galleryIconMap(readCachedGalleryIndex()),
   );
+  /** ADR-127: local hide list — never host `enabled`. */
+  const [hiddenAppIds, setHiddenAppIds] = useState<string[]>([]);
 
   useEffect(() => {
     let cancelled = false;
@@ -149,6 +157,11 @@ export function NavBar({ currentView, onViewChange, onAvatarClick }: NavBarProps
           /* catalog offline — the seeded icons (or letter marks on a cold
              machine) stay until the next focus */
         });
+      void listHiddenAppIds()
+        .then((ids) => {
+          if (!cancelled) setHiddenAppIds(ids);
+        })
+        .catch(() => {});
     };
     load();
     const onFocus = () => load();
@@ -159,10 +172,14 @@ export function NavBar({ currentView, onViewChange, onAvatarClick }: NavBarProps
     };
   }, [hostedAppsEpoch]);
 
-  // Only docked apps earn a rail slot, plus whatever app is on screen right
-  // now — opening a non-docked app from the gallery must not leave the rail
-  // with no active item and no way back to it.
-  const hostedApps = hostedNavApps(installedApps, dockedAppIds, hostedAppId);
+  // Docked apps plus keep-alive / focused sessions — an undocked app stays on
+  // the rail until Quit so leaving chat and coming back still has a target.
+  const hostedApps = hostedNavApps(
+    installedApps,
+    dockedAppIds,
+    aliveHostedAppIds.length > 0 ? aliveHostedAppIds : hostedAppId,
+    hiddenAppIds,
+  );
 
   return (
     <nav
@@ -204,29 +221,54 @@ export function NavBar({ currentView, onViewChange, onAvatarClick }: NavBarProps
           the bottom of the list. */}
       {hostedApps.map((app) => {
         const active = currentView === "app" && hostedAppId === app.id;
+        const alive = aliveHostedAppIds.includes(app.id);
         const src = hostedAppIconSrc(app, galleryIcons);
         return (
-          <NavButton
-            key={app.id}
-            active={active}
-            onClick={() => requestOpenHostedApp(app.id)}
-            tooltip={app.nav_label || app.name}
-            tooltipPosition="right"
-          >
-            {src ? (
-              <RemoteArtwork
-                src={src}
-                className={
-                  active
-                    ? `${NAV_ARTWORK_CLASS} rounded-md object-cover`
-                    : `${NAV_ARTWORK_CLASS} rounded-md object-cover grayscale group-hover:grayscale-0`
-                }
-                fallback={<LetterMark app={app} active={active} />}
-              />
-            ) : (
-              <LetterMark app={app} active={active} />
-            )}
-          </NavButton>
+          <div key={app.id} className="group/hosted relative">
+            <NavButton
+              active={active}
+              onClick={() => void openHostedAppGuarded(app)}
+              tooltip={app.nav_label || app.name}
+              tooltipPosition="right"
+            >
+              {src ? (
+                <RemoteArtwork
+                  src={src}
+                  className={
+                    active
+                      ? `${NAV_ARTWORK_CLASS} rounded-md object-cover`
+                      : `${NAV_ARTWORK_CLASS} rounded-md object-cover grayscale group-hover:grayscale-0`
+                  }
+                  fallback={<LetterMark app={app} active={active} />}
+                />
+              ) : (
+                <LetterMark app={app} active={active} />
+              )}
+            </NavButton>
+            {/* Quit on the rail icon — no chrome row over the app UI. */}
+            {alive ? (
+              <button
+                type="button"
+                aria-label={t("extensions.quitApp")}
+                title={t("extensions.quitApp")}
+                onClick={(e) => {
+                  e.preventDefault();
+                  e.stopPropagation();
+                  if (requestQuitHostedDoc(app.id) === "ok") {
+                    quitHostedApp(app.id);
+                  }
+                }}
+                className={cn(
+                  "absolute -right-0.5 -top-0.5 z-10 flex h-3.5 w-3.5 items-center justify-center",
+                  "rounded-full bg-page-bg text-text-secondary ring-1 ring-border-divider",
+                  "opacity-0 group-hover/hosted:opacity-100 focus-visible:opacity-100",
+                  "hover:bg-[var(--color-destructive)] hover:text-white hover:ring-[var(--color-destructive)]",
+                )}
+              >
+                <X className="h-2.5 w-2.5" strokeWidth={2.5} aria-hidden />
+              </button>
+            ) : null}
+          </div>
         );
       })}
 

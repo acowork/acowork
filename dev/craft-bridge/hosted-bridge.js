@@ -2,7 +2,7 @@
 (function(){
   var APP="__APP__";
   var PAGE=(window.parent&&window.parent!==window)?window.parent:null;
-  var TAGGED="data-acowork-canvas",observed=null,appReady=false;
+  var TAGGED="data-acowork-canvas",observed=null,appReady=false,saidHello=false;
   var pending=null,opened=null,lastDark=null,applied=null,themeTimer=null,seen={};
   var MAX_TRIES=6;
 
@@ -10,9 +10,27 @@
   function api(){try{return window[APP]||null;}catch(e){return null;}}
   function stopTimer(){if(themeTimer){clearInterval(themeTimer);themeTimer=null;}}
 
+  // Drop Craft's static "Loading …" node if weave left one — Desktop splash
+  // owns boot (icon + light bar). Ids like `wordcraft_loading`.
+  function dropLoading(){
+    try{
+      var list=document.querySelectorAll("[id$=\"_loading\"]");
+      for(var i=0;i<list.length;i++){
+        var n=list[i];
+        if(n&&n.parentNode)n.parentNode.removeChild(n);
+      }
+    }catch(e){}
+  }
+  dropLoading();
+
   // The host learns the app is up from `hello` (bridge 2), and an old host from
   // `ready`. Both, because a package outlives the Desktop build hosting it.
+  // Only fire once the wasm canvas is listening — earlier and the host splash
+  // lifts onto a blank/boot frame for ~1s (ADR-127).
   function hello(){
+    if(saidHello)return;
+    saidHello=true;
+    dropLoading();
     post({channel:"acowork",type:"hello",bridge:2,app:APP});
     post({channel:"acowork",type:"ready"});
   }
@@ -25,6 +43,54 @@
   window.addEventListener("unhandledrejection",function(e){
     post({channel:"acowork",type:"error",message:String((e&&e.reason)||"unhandled rejection")});
   });
+
+  // Craft "Download" / Help / doc links call egui `open_url` → eframe
+  // `window.open` (or FigCraft in-place `location.set_href`). Inside a Tauri
+  // webview those are denied or would navigate the iframe away. Hand off
+  // external http(s)/mailto to the Desktop host (`shell.open`). Same-origin
+  // URLs stay local (DeckCraft presenter popup, in-app hashes).
+  function isExternalUrl(u){
+    u=String(u||"");
+    if(/^mailto:/i.test(u))return true;
+    if(!/^https?:\/\//i.test(u))return false;
+    try{
+      var a=document.createElement("a");
+      a.href=u;
+      return a.origin!==location.origin;
+    }catch(e){return true;}
+  }
+  function handOffUrl(u){
+    if(!PAGE||!isExternalUrl(u))return false;
+    post({channel:"acowork",type:"openUrl",url:String(u)});
+    return true;
+  }
+  var nativeOpen=window.open;
+  window.open=function(url,target,features){
+    if(handOffUrl(url)){
+      // eframe treats a null return as failure; stub is enough.
+      return {closed:false,close:function(){},focus:function(){}};
+    }
+    return nativeOpen?nativeOpen.call(window,url,target,features):null;
+  };
+  // FigCraft prototype "Open link" in-place uses location.set_href — without
+  // this the iframe navigates off the app (or fails) instead of the OS browser.
+  try{
+    var loc=window.location;
+    var nativeAssign=loc.assign.bind(loc);
+    var nativeReplace=loc.replace.bind(loc);
+    loc.assign=function(u){if(handOffUrl(u))return;return nativeAssign(u);};
+    loc.replace=function(u){if(handOffUrl(u))return;return nativeReplace(u);};
+    var hrefDesc=Object.getOwnPropertyDescriptor(Location.prototype,"href")
+      ||Object.getOwnPropertyDescriptor(loc,"href");
+    if(hrefDesc&&hrefDesc.set){
+      Object.defineProperty(loc,"href",{
+        configurable:true,
+        enumerable:true,
+        get:hrefDesc.get?hrefDesc.get.bind(loc):function(){return String(loc);},
+        set:function(u){if(handOffUrl(u))return;hrefDesc.set.call(loc,u);}
+      });
+    }
+  }catch(e){}
 
   // The app's own light/dark command, over its page API.
   function themeCommand(dark){__THEME__}
@@ -224,7 +290,7 @@
       var el=list[i];
       if(el.hasAttribute(TAGGED))continue;
       el.setAttribute(TAGGED,"1");
-      el.addEventListener(APP+":ready",function(){appReady=true;flush();});
+      el.addEventListener(APP+":ready",function(){appReady=true;flush();hello();});
       el.addEventListener(APP+":save",function(e){
         var d=e.detail||{};
         // The app hands save bytes over as a transferred ArrayBuffer; the host writes a
@@ -233,6 +299,12 @@
         var b=d.bytes;
         var bytes=b?(b instanceof Uint8Array?b:new Uint8Array(b)):b;
         post({channel:"acowork",type:"saveFile",name:d.name||"",saveAs:!!d.saveAs,bytes:bytes,id:d.id});
+      });
+      // Craft host protocol: `wordcraft:dirty` / `gridcraft:dirty` / … when
+      // unsaved edits appear or clear. Forward so the shell can guard quit.
+      el.addEventListener(APP+":dirty",function(e){
+        var d=e.detail||{};
+        post({channel:"acowork",type:"dirty",dirty:!!d.dirty});
       });
       el.addEventListener(APP+":failed",function(e){
         post({channel:"acowork",type:"notify",message:String((e.detail||{}).error||"the app reported a failure")});
@@ -435,7 +507,7 @@ __CAPTURE__
   function flush(){if(pending)attempt(pending);}
 
   try{
-    observed=new MutationObserver(function(){watch();takeover();});
+    observed=new MutationObserver(function(){dropLoading();watch();takeover();});
     observed.observe(document.documentElement,{childList:true,subtree:true});
   }catch(e){}
   watch();
@@ -464,6 +536,8 @@ __CAPTURE__
     else if(d.type==="saveFailed")fire("failed",{error:d.error||"save failed",id:d.id});
   });
 
-  hello();
+  // Safety net: never leave the host splash forever if an app never signals.
+  // Do not hello on TrunkApplicationStarted — that is still before the UI paints.
+  setTimeout(function(){hello();},25000);
 })();
 </script>

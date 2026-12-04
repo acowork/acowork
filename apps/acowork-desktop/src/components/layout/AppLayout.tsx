@@ -1113,13 +1113,11 @@ export function AppLayout() {
     setCurrentView("settings");
   }, []);
 
-  // Navigate via nav bar — reset settings tab to default
+  // Navigate via nav bar — reset settings tab to default.
+  // Leaving "app" does NOT quit the hosted session (keep-alive until Quit).
   const handleViewChange = useCallback((view: NavView) => {
     if (view === "settings") {
       setSettingsInitialTab("profile");
-    }
-    if (view !== "app") {
-      useLayoutStore.getState().setHostedAppId(null);
     }
     setCurrentView(view);
   }, []);
@@ -1139,25 +1137,61 @@ export function AppLayout() {
   }, [navViewRequestSeq]);
 
   const hostedAppId = useLayoutStore((s) => s.hostedAppId);
-  const [hostedAppDto, setHostedAppDto] = useState<AppDto | null>(null);
+  const aliveHostedAppIds = useLayoutStore((s) => s.aliveHostedAppIds);
+  const hostedAppsEpoch = useLayoutStore((s) => s.hostedAppsEpoch);
+  const quitHostedApp = useLayoutStore((s) => s.quitHostedApp);
+  /** DTOs for keep-alive sessions — mount pool survives leaving the app view. */
+  const [aliveAppDtos, setAliveAppDtos] = useState<AppDto[]>([]);
   useEffect(() => {
-    if (currentView !== "app" || !hostedAppId) {
-      setHostedAppDto(null);
+    if (aliveHostedAppIds.length === 0) {
+      setAliveAppDtos([]);
       return;
     }
     let cancelled = false;
+    // Snapshot ids — store keeps stable mount order; focus must not reorder
+    // this list (moved iframes reload in Chromium/WebView2).
+    const mountIds = aliveHostedAppIds;
     void listApps()
       .then((apps) => {
         if (cancelled) return;
-        setHostedAppDto(apps.find((a) => a.id === hostedAppId) ?? null);
+        const byId = new Map(apps.map((a) => [a.id, a]));
+        setAliveAppDtos((prev) => {
+          // Preserve previous mount order for survivors; append new ids only.
+          // Never reshuffle to MRU — that moves iframe DOM nodes and reloads them.
+          const mountSet = new Set(mountIds);
+          const surviving = prev.filter((a) => mountSet.has(a.id));
+          const survivingIds = new Set(surviving.map((a) => a.id));
+          const next: AppDto[] = [];
+          for (const app of surviving) {
+            const dto = byId.get(app.id);
+            if (dto) next.push(dto);
+            else quitHostedApp(app.id); // uninstalled under us
+          }
+          for (const id of mountIds) {
+            if (survivingIds.has(id)) continue;
+            const dto = byId.get(id);
+            if (dto) next.push(dto);
+            else quitHostedApp(id);
+          }
+          if (
+            next.length === prev.length &&
+            next.every((a, i) => a.id === prev[i]?.id)
+          ) {
+            // Mount order unchanged — keep prev identity when DTOs match so we
+            // do not churn; fresher DTOs still OK (React will not move iframes).
+            if (next.every((a, i) => a === prev[i])) return prev;
+            return next;
+          }
+          return next;
+        });
       })
       .catch(() => {
-        if (!cancelled) setHostedAppDto(null);
+        /* keep last good DTOs — Gateway blip must not drop the pool */
       });
     return () => {
       cancelled = true;
     };
-  }, [currentView, hostedAppId]);
+  }, [aliveHostedAppIds, hostedAppsEpoch, quitHostedApp]);
 
   // Sidebar resize handlers
   const handleMouseMove = useCallback((e: MouseEvent) => {
@@ -1611,15 +1645,44 @@ export function AppLayout() {
           </div>
         )}
 
-        {currentView === "app" && (
-          <div className="flex flex-1 overflow-hidden rounded-xl">
-            <div className={cn(CAPSULE_PANE_CN, "min-w-0 flex-1 overflow-hidden")}>
-              {hostedAppDto ? (
-                // key = app id: 换 app 就是新画布，上一个文档的绑定不该跟过来。
-                <HostedAppCanvas key={hostedAppDto.id} app={hostedAppDto} />
-              ) : (
+        {/* Hosted-app keep-alive pool: stay mounted while `aliveHostedAppIds`
+            has entries, even when the user is on chat/settings. CSS `hidden`
+            (not conditional unmount) so Wasm sessions survive nav leave;
+            Quit / LRU eviction removes the id and finally unmounts. */}
+        {(currentView === "app" || aliveHostedAppIds.length > 0) && (
+          <div
+            className={cn(
+              "overflow-hidden rounded-xl",
+              currentView === "app" ? "flex flex-1" : "hidden",
+            )}
+            aria-hidden={currentView !== "app"}
+          >
+            <div className={cn(CAPSULE_PANE_CN, "relative min-w-0 flex-1 overflow-hidden")}>
+              {aliveAppDtos.map((app) => {
+                const focused = currentView === "app" && hostedAppId === app.id;
+                return (
+                  <div
+                    key={app.id}
+                    className={cn(
+                      "absolute inset-0",
+                      focused ? "z-10" : "invisible pointer-events-none z-0",
+                    )}
+                    aria-hidden={!focused}
+                  >
+                    <HostedAppCanvas app={app} />
+                  </div>
+                );
+              })}
+              {currentView === "app" &&
+                hostedAppId &&
+                !aliveAppDtos.some((a) => a.id === hostedAppId) && (
+                  <div className="flex h-full items-center justify-center text-xs text-text-tertiary">
+                    {`Opening ${hostedAppId}…`}
+                  </div>
+                )}
+              {currentView === "app" && !hostedAppId && aliveAppDtos.length === 0 && (
                 <div className="flex h-full items-center justify-center text-xs text-text-tertiary">
-                  {hostedAppId ? `Opening ${hostedAppId}…` : "No app selected"}
+                  No app selected
                 </div>
               )}
             </div>

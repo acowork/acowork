@@ -88,3 +88,27 @@ describe("summarizeToolCall — self_evolve (ADR-124, six actions)", () => {
     expect(summarizeToolCall("mcp_uninstall", { name: "docling" })).toBe("docling");
   });
 });
+
+describe("summarizeToolCall — file_read (offset/limit)", () => {
+  it("renders offset+limit as an inclusive line window", () => {
+    expect(
+      summarizeToolCall("file_read", { path: "src/foo.rs", offset: 10, limit: 20 }),
+    ).toBe("src/foo.rs (L10–L29)");
+  });
+
+  it("renders offset alone as an open-ended window", () => {
+    expect(summarizeToolCall("file_read", { path: "a.rs", offset: 101 })).toBe(
+      "a.rs (L101–…)",
+    );
+  });
+
+  it("path-only shows just the path", () => {
+    expect(summarizeToolCall("file_read", { path: "README.md" })).toBe("README.md");
+  });
+
+  it("still renders legacy start_line/end_line rows", () => {
+    expect(
+      summarizeToolCall("file_read", { path: "old.rs", start_line: 1, end_line: 50 }),
+    ).toBe("old.rs (L1–L50)");
+  });
+});

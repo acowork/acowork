@@ -151,7 +151,7 @@ Rationale:
 
 Rationale:
 - The 22 tools' descriptions are mostly "capability explanations" rather than "task directives", with low isomorphism to ADR-053.
-- Some tool descriptions embed cross-field references (e.g. file_read emphasises "locate the line number with content_search first"), so the rewrite risk outweighs the benefit.
+- Some tool descriptions may still embed cross-field references; `file_read` now follows the mainstream offset/limit shape, and other tools are rewritten only when needed.
 - Left as a future extension point: if a clear "agent customises tool behaviour" requirement appears, open a separate ADR (candidate file naming such as `tools/<tool_name>.md`, but requiring re-evaluation).
 
 **c. Protocol formats (the line template in `episode_distill.rs::format_messages`, the TRUNCATED marker in `output.rs`)**

@@ -393,7 +393,7 @@ export function DocPermissionsCard({ kind, id, name }: DocPermissionsCardProps) 
           </div>
 
           {mode === "custom" && (
-            <div className="rounded-md border border-border-divider">
+            <div className="dialog-radius rounded-md border border-border-divider">
               {listed.length === 0 ? (
                 <div className="px-3 py-2 text-text-tertiary">{t("doc.permissions.noUsers")}</div>
               ) : (
@@ -471,7 +471,7 @@ export function DocPermissionsCard({ kind, id, name }: DocPermissionsCardProps) 
           )}
 
           {!canManage ? (
-            <div className="rounded-md border border-border-divider bg-nav-item-hover px-3 py-2 text-10 text-text-tertiary">
+            <div className="dialog-radius rounded-md border border-border-divider bg-nav-item-hover px-3 py-2 text-10 text-text-tertiary">
               {t("doc.permissions.readOnlyHint")}
             </div>
           ) : (

@@ -27,49 +27,46 @@ impl ContentSearchTool {
     pub fn spec_value() -> ToolSpec {
         ToolSpec {
             name: "content_search".to_string(),
-            description: "Search file contents using a regex pattern. Returns matching lines with file paths, context, and summary. \
-                 IMPORTANT: Use specific 'include' glob (e.g. '*.rs', '*.tsx') to limit scanned files \
-                 and a focused regex pattern to avoid oversized results. Results default to 1000 max; \
-                 use 'output_mode': 'files_with_matches' for a compact file list when exploring broadly.".to_string(),
+            description: "Regex search in file contents (ripgrep-style). Default output is matching lines; use output_mode=files_with_matches for a compact path list. Results capped at 1000.".to_string(),
             input_schema: serde_json::json!({
                 "type": "object",
                 "properties": {
                     "pattern": {
                         "type": "string",
-                        "description": "Regex pattern to search for"
+                        "description": "Regex pattern"
                     },
                     "path": {
                         "type": "string",
-                        "description": "Optional subdirectory to search in (relative to workspace)"
+                        "description": "Optional directory to search (relative to workspace)"
                     },
                     "output_mode": {
                         "type": "string",
-                        "description": "Output format: 'content' (matching lines), 'files_with_matches' (paths only), 'count' (match counts per file)",
+                        "description": "content (default), files_with_matches, or count",
                         "enum": ["content", "files_with_matches", "count"],
                         "default": "content"
                     },
-                    "include": {
+                    "glob": {
                         "type": "string",
-                        "description": "File glob filter, e.g. '*.rs', '*.{ts,tsx}'"
+                        "description": "Optional file glob filter, e.g. *.rs or *.{ts,tsx}"
                     },
                     "case_sensitive": {
                         "type": "boolean",
-                        "description": "Case-sensitive matching. Defaults to true",
+                        "description": "Case-sensitive match (default true)",
                         "default": true
                     },
                     "context_before": {
                         "type": "integer",
-                        "description": "Lines of context before each match (content mode only)",
+                        "description": "Context lines before each match (content mode)",
                         "default": 0
                     },
                     "context_after": {
                         "type": "integer",
-                        "description": "Lines of context after each match (content mode only)",
+                        "description": "Context lines after each match (content mode)",
                         "default": 0
                     },
-                    "max_results": {
+                    "head_limit": {
                         "type": "integer",
-                        "description": "Maximum number of results. Defaults to 1000",
+                        "description": "Max results (default 1000)",
                         "default": 1000
                     }
                 },
@@ -152,15 +149,21 @@ impl Tool for ContentSearchTool {
         let context_before = params["context_before"].as_u64().unwrap_or(0) as usize;
         let context_after = params["context_after"].as_u64().unwrap_or(0) as usize;
 
-        let max_results = params["max_results"]
-            .as_u64()
+        // Mainstream name is head_limit (Claude/Cursor Grep); max_results kept as alias.
+        let max_results = params
+            .get("head_limit")
+            .and_then(|v| v.as_u64())
+            .or_else(|| params.get("max_results").and_then(|v| v.as_u64()))
             .map(|v| v as usize)
             .unwrap_or(DEFAULT_MAX_RESULTS)
             .min(DEFAULT_MAX_RESULTS);
 
-        // Build file filter glob if specified
-        let include_glob = params["include"].as_str();
-        let file_filter = match include_glob {
+        // Mainstream name is glob; include kept as legacy alias.
+        let file_glob = params
+            .get("glob")
+            .and_then(|v| v.as_str())
+            .or_else(|| params.get("include").and_then(|v| v.as_str()));
+        let file_filter = match file_glob {
             Some(glob_str) if !glob_str.is_empty() => {
                 match path_utils::build_glob_set(glob_str, true) {
                     Ok(gs) => Some(gs),
@@ -169,7 +172,7 @@ impl Tool for ContentSearchTool {
                             content_parts: None,
                             ok: false,
                             content: String::new(),
-                            error: Some(format!("Invalid 'include' glob: {e}")),
+                            error: Some(format!("Invalid 'glob' filter: {e}")),
                             token_usage: None,
                         });
                     }
@@ -221,7 +224,7 @@ impl Tool for ContentSearchTool {
             current_dir = %effective_work_dir,
             user_path = ?user_path,
             search_roots = ?search_roots.iter().map(|p| p.display().to_string()).collect::<Vec<_>>(),
-            include = ?include_glob,
+            glob = ?file_glob,
             pattern = %pattern,
             case_sensitive = case_sensitive,
             "content_search: starting walk"
@@ -258,9 +261,9 @@ impl Tool for ContentSearchTool {
                     path_utils::normalize_separators(&path_utils::relative_path(path, search_root));
                 files_scanned += 1;
 
-                // Apply file filter if specified
+                // Apply file filter if specified.
                 // Match against the file name only, not the full relative path.
-                // This way `include="*.rs"` matches `src/main.rs` — users mean
+                // This way `glob="*.rs"` matches `src/main.rs` — users mean
                 // "any .rs file", not ".rs files in the root only".
                 if let Some(ref filter) = file_filter {
                     let file_name = path
@@ -274,7 +277,7 @@ impl Tool for ContentSearchTool {
                                 path = %path.display(),
                                 rel = %rel_str,
                                 file_name = %file_name,
-                                "content_search: file skipped by include glob"
+                                "content_search: file skipped by glob filter"
                             );
                         }
                         continue;

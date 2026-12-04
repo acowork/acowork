@@ -545,10 +545,17 @@ impl NodeControlClient {
 /// wrong: it reported the idempotent answers (`already_running`,
 /// `in_flight`, …) as failures, which is how a duplicate start used to
 /// look like a success and an idempotent one like an error.
+///
+/// Terminal transition successes (`started` / `stopped`) are what the
+/// Node emits on a real start/stop that just applied — they MUST count
+/// as satisfied. Omitting them made Local Upgrade's "stop before
+/// upgrade" fail with `unexpected status 'stopped'` even though the
+/// Node had already stopped the instance (mapped to HTTP 422 /
+/// `OperationExpired`).
 pub fn reply_satisfied(event: &NodeEvent) -> bool {
     matches!(
         event.status.as_str(),
-        "ok" | "already_running" | "already_stopped" | "in_flight"
+        "ok" | "started" | "stopped" | "already_running" | "already_stopped" | "in_flight"
     )
 }
 
@@ -669,6 +676,19 @@ mod tests {
             result_json: None,
         };
         assert!(NodeControlClient::check_reply("a", &ev).is_ok());
+    }
+
+    #[test]
+    fn check_reply_accepts_terminal_start_and_stop() {
+        // Node control emits these on a successful transition (see
+        // acowork-node control::handle stop/start Ok arms). Gateway must
+        // treat them as success — the Local Upgrade "stop before upgrade"
+        // path failed when `stopped` was classified as unexpected.
+        assert!(NodeControlClient::check_reply("a", &event("started")).is_ok());
+        assert!(NodeControlClient::check_reply("a", &event("stopped")).is_ok());
+        assert!(NodeControlClient::check_reply("a", &event("already_running")).is_ok());
+        assert!(NodeControlClient::check_reply("a", &event("already_stopped")).is_ok());
+        assert!(NodeControlClient::check_reply("a", &event("in_flight")).is_ok());
     }
 
     #[test]

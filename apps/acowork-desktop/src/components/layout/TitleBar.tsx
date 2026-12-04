@@ -161,7 +161,7 @@ export function TitleBar({
         <AppearanceMenu />
         <Tooltip content={t("titleBar.globalSearch")} position="bottom">
           <button
-            className="flex h-8 w-8 items-center justify-center rounded text-text-secondary hover:bg-[var(--color-accent)]/10  dark:hover:bg-[var(--color-accent)]/15"
+            className="fixed-radius flex h-8 w-8 items-center justify-center rounded text-text-secondary hover:bg-[var(--color-accent)]/10  dark:hover:bg-[var(--color-accent)]/15"
             onClick={openSearch}
             aria-label={t("titleBar.globalSearch")}
           >
@@ -177,7 +177,7 @@ export function TitleBar({
             // OS chrome — it must stay on the last toggle, not on the
             // window-controls group, or the two clusters fuse back into
             // one row of undifferentiated buttons.
-            className="mr-2 flex h-8 w-8 items-center justify-center rounded text-text-secondary hover:bg-[var(--color-accent)]/10  dark:hover:bg-[var(--color-accent)]/15"
+            className="mr-2 fixed-radius flex h-8 w-8 items-center justify-center rounded text-text-secondary hover:bg-[var(--color-accent)]/10  dark:hover:bg-[var(--color-accent)]/15"
             onClick={() => setRightPanelCollapsed((prev) => !prev)}
             aria-pressed={!rightPanelCollapsed}
             aria-label={rightPanelCollapsed ? t("titleBar.expandRightPanel") : t("titleBar.collapseRightPanel")}
@@ -193,19 +193,19 @@ export function TitleBar({
         {!isMacOS && (
           <>
             <button
-              className="flex h-8 w-8 items-center justify-center rounded text-text-secondary hover:bg-[var(--color-accent)]/10  dark:hover:bg-[var(--color-accent)]/15"
+              className="fixed-radius flex h-8 w-8 items-center justify-center rounded text-text-secondary hover:bg-[var(--color-accent)]/10  dark:hover:bg-[var(--color-accent)]/15"
               onClick={handleMinimize}
             >
               <Minus className="h-3.5 w-3.5" />
             </button>
             <button
-              className="flex h-8 w-8 items-center justify-center rounded text-text-secondary hover:bg-[var(--color-accent)]/10  dark:hover:bg-[var(--color-accent)]/15"
+              className="fixed-radius flex h-8 w-8 items-center justify-center rounded text-text-secondary hover:bg-[var(--color-accent)]/10  dark:hover:bg-[var(--color-accent)]/15"
               onClick={handleMaximize}
             >
               <Square className="h-3 w-3" />
             </button>
             <button
-              className="flex h-8 w-8 items-center justify-center rounded text-text-secondary hover:bg-danger-solid hover:text-white "
+              className="fixed-radius flex h-8 w-8 items-center justify-center rounded text-text-secondary hover:bg-danger-solid hover:text-white "
               onClick={handleClose}
             >
               <X className="h-3.5 w-3.5" />

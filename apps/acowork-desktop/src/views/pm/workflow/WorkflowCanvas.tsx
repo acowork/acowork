@@ -694,7 +694,7 @@ export function WorkflowCanvas({ workflow }: { workflow: PmWorkflow }) {
               key={tpl.id}
               onPointerDown={(e) => onPalettePointerDown(e, tpl)}
               onDoubleClick={() => addInstanceFromTemplate(tpl)}
-              className="group mb-1 flex cursor-grab items-start gap-1.5 overflow-hidden rounded-md border border-border-outer bg-panel-block px-1.5 py-1.5 active:cursor-grabbing hover:border-[var(--color-accent)]/40"
+              className="dialog-radius group mb-1 flex cursor-grab items-start gap-1.5 overflow-hidden rounded-md border border-border-outer bg-panel-block px-1.5 py-1.5 active:cursor-grabbing hover:border-[var(--color-accent)]/40"
               title="拖入画布或双击添加；用右侧图标编辑 / 删除模板"
             >
               <span
@@ -848,7 +848,7 @@ export function WorkflowCanvas({ workflow }: { workflow: PmWorkflow }) {
                   className={cn(
                     // No overflow-hidden on the card: ports must sit half outside
                     // as full rings (prototype `.port`). Clip only the inner face.
-                    "absolute flex flex-col select-none rounded-md border bg-panel-block shadow-md",
+                    "dialog-radius absolute flex flex-col select-none rounded-md border bg-panel-block shadow-md",
                     selected
                       ? "border-[var(--color-accent)] ring-1 ring-[var(--color-accent)]/50"
                       : "border-border-outer hover:border-[var(--color-accent)]/40",
@@ -866,7 +866,11 @@ export function WorkflowCanvas({ workflow }: { workflow: PmWorkflow }) {
                     nodeMenu.openAt(e, { id: node.id });
                   }}
                 >
-                  <div className="flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden rounded-[5px]">
+                  {/* The inner face is clipped by the card's own corner, whatever the
+                      radius mode made it — `inherit`, not a literal 5px, which
+                      is what let the accent strip poke out once the card's
+                      radius stepped up in capsule mode. */}
+                  <div className="flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden rounded-[inherit]">
                     {/* Type accent — top strip (design 36 / prototype `.node .bar`) */}
                     <span
                       className="h-1 w-full shrink-0"

@@ -734,7 +734,7 @@ export function AddProviderFlow({
               {/* Manual JSON import — fallback when the upstream base URL
                   has no /models endpoint. Mirrors offline_providers.json's
                   model-spec shape so the user can paste vendor docs verbatim. */}
-              <details className="rounded-md border border-border-divider">
+              <details className="dialog-radius rounded-md border border-border-divider">
                 <summary className="cursor-pointer select-none px-3 py-1.5 text-xs text-text-tertiary hover:text-text-primary">
                   {t("harness.customJsonInputLabel", { defaultValue: "Or import model JSON" })}
                 </summary>

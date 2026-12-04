@@ -24,11 +24,15 @@ impl GlobSearchTool {
     pub fn spec_value() -> ToolSpec {
         ToolSpec {
             name: "glob_search".to_string(),
-            description: "Search for files matching a glob pattern (e.g., '**/*.rs')".to_string(),
+            description: "Find files by glob pattern (e.g. **/*.rs). Optional path scopes the search to a subdirectory. Respects .gitignore; results are capped.".to_string(),
             input_schema: serde_json::json!({
                 "type": "object",
                 "properties": {
-                    "pattern": { "type": "string", "description": "Glob pattern to match files" }
+                    "pattern": { "type": "string", "description": "Glob pattern, e.g. **/*.rs or src/**/*.ts" },
+                    "path": {
+                        "type": "string",
+                        "description": "Optional directory to search in (relative to workspace). Defaults to workspace root."
+                    }
                 },
                 "required": ["pattern"]
             }),
@@ -80,9 +84,26 @@ impl Tool for GlobSearchTool {
         let mut results = Vec::new();
         let mut truncated = false;
 
-        // Search current workspace only (respecting workspace setting)
+        // Search current workspace (or an optional subdirectory).
         let resolver_ref = self.resolver.read().unwrap();
-        let search_base = Path::new(work_dir.unwrap_or(resolver_ref.agent_home()));
+        let workspace_root = Path::new(work_dir.unwrap_or(resolver_ref.agent_home()));
+        let user_path = params["path"].as_str().filter(|p| !p.is_empty());
+        let search_base = if let Some(p) = user_path {
+            let resolved = workspace_root.join(p);
+            if !resolved.exists() {
+                return Ok(ToolResult {
+                    content_parts: None,
+                    ok: true,
+                    content: "No files matched the pattern".to_string(),
+                    error: None,
+                    token_usage: None,
+                });
+            }
+            resolved
+        } else {
+            workspace_root.to_path_buf()
+        };
+
         if !search_base.exists() {
             return Ok(ToolResult {
                 content_parts: None,
@@ -93,7 +114,11 @@ impl Tool for GlobSearchTool {
             });
         }
 
-        let walker = WalkBuilder::new(search_base)
+        // Paths in the result are relative to the workspace root when possible,
+        // so a scoped search still returns usable workspace-relative paths.
+        let report_root = workspace_root;
+
+        let walker = WalkBuilder::new(&search_base)
             .hidden(true)
             .git_ignore(true)
             .git_global(true)
@@ -105,21 +130,27 @@ impl Tool for GlobSearchTool {
                 Ok(e) => {
                     if e.file_type().is_some_and(|ft| ft.is_file()) {
                         let path = e.path();
-                        let rel_str = path_utils::normalize_separators(&path_utils::relative_path(
-                            path,
-                            search_base,
-                        ));
-                        if glob_set.is_match(&rel_str) {
-                            if results.len() >= output::MAX_RESULT_COUNT {
-                                truncated = true;
-                                break;
-                            }
-                            if !results
-                                .iter()
-                                .any(|r: &String| r.eq_ignore_ascii_case(&rel_str))
-                            {
-                                results.push(rel_str);
-                            }
+                        // Match relative to the search root so `path=src` +
+                        // `pattern=*.rs` still works (basename-level globs).
+                        let match_rel = path_utils::normalize_separators(
+                            &path_utils::relative_path(path, &search_base),
+                        );
+                        if !glob_set.is_match(&match_rel) {
+                            continue;
+                        }
+                        // Report workspace-relative paths for callers.
+                        let report_rel = path_utils::normalize_separators(
+                            &path_utils::relative_path(path, report_root),
+                        );
+                        if results.len() >= output::MAX_RESULT_COUNT {
+                            truncated = true;
+                            break;
+                        }
+                        if !results
+                            .iter()
+                            .any(|r: &String| r.eq_ignore_ascii_case(&report_rel))
+                        {
+                            results.push(report_rel);
                         }
                     }
                 }

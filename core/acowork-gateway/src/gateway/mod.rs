@@ -779,10 +779,11 @@ impl Gateway {
             gw.app_registry
                 .read()
                 .map(|r| {
+                    // ADR-127: start every registered generic app. Host
+                    // `disabled` no longer means "don't run the process".
                     r.all()
                         .filter(|m| {
                             m.process.runtime == acowork_core::app::AppRuntime::Generic
-                                && r.is_enabled(&m.id)
                         })
                         .cloned()
                         .collect()

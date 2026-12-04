@@ -16,6 +16,12 @@
  *
  *   <div className={cn(CAPSULE_PANE_CN, "bg-chat-body")}>
  *
+ * `pane-radius` is a marker, not a radius: it names these top-level panes so
+ * the pill mode can give the app's largest surfaces one step MORE than a
+ * dialog (see the `radius-pill` rules in styles/globals.css). 12px reads as
+ * soft on a 480px dialog and as square on a full-height pane — the bigger the
+ * surface, the more corner it needs before the eye registers it at all.
+ *
  * `min-h-0` is load-bearing: a flex child with `flex-col` and overflow
  * content must be able to shrink below its content height, or inner
  * scroll roots get pushed out of the panel instead of scrolling.
@@ -25,7 +31,7 @@
  * full class list. A `@utility` would have to hardcode one background.
  */
 export const CAPSULE_PANE_CN =
-  "flex min-h-0 flex-col overflow-hidden rounded-xl border border-border-outer";
+  "pane-radius flex min-h-0 flex-col overflow-hidden rounded-xl border border-border-outer";
 
 /**
  * The surface ladder every pane in the app walks — four steps, no fifth.

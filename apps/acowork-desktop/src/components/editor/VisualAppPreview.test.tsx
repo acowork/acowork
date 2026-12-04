@@ -57,6 +57,10 @@ vi.mock("../../lib/apps-api", () => ({
     listApps: () => h.listApps(),
 }));
 
+vi.mock("../../lib/ensureAppUi", () => ({
+    ensureAppUiReady: vi.fn(async () => true),
+}));
+
 vi.mock("../../lib/workspaceFileSave", async () => {
     const actual = await vi.importActual<typeof import("../../lib/workspaceFileSave")>(
         "../../lib/workspaceFileSave",

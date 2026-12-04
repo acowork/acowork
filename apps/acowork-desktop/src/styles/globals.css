@@ -296,16 +296,21 @@
      that happen to need this grey. */
   --color-nav-divider: var(--color-nav-divider);
   /* = #C8C8C8 — list separator (light) */
-  /* Border radius — 4-tier unified scale
+  /* Border radius — 5-tier unified scale
      sm (4px): buttons, inputs, labels, badges
      md (6px): card containers, dialogs, message boxes
-     lg (8px): popovers, banners (small floating UI)
-     xl (12px): panel containers, layout wrappers */
+     lg (8px): popovers, banners (small floating UI), dense list rows
+     xl (12px): panel containers, layout wrappers, dialogs & cards in
+                capsule mode
+     2xl (16px): the app's TOP-LEVEL panes (chat / pm / doc / apps
+                columns) in capsule mode — the largest surface needs one
+                more step before the eye registers any corner at all */
   --radius: 4px;
   --radius-sm: 4px;
   --radius-md: 6px;
   --radius-lg: 8px;
   --radius-xl: 12px;
+  --radius-2xl: 16px;
   /* capsule: radius = half the control height (Settings ▸ Appearance ▸
      control radius = pill). 9999px is the clamp idiom — the browser
      shrinks it to height/2, so it tracks any control size. */
@@ -649,15 +654,17 @@
   --container-lg: calc(var(--ui-font-size, 0.875rem) * 36.57);
   --container-2xl: calc(var(--ui-font-size, 0.875rem) * 48);
 
-  /* Border radius — 3-tier design tokens (mirrors @theme above) */
+  /* Border radius — design tokens (mirrors @theme above) */
   --radius-sm: 4px;
   /* small: buttons, inputs, labels */
   --radius-md: 6px;
   /* medium: card containers, dialogs */
   --radius-lg: 8px;
-  /* large: panel containers */
+  /* large: panel containers, dense list rows */
   --radius-xl: 12px;
-  /* reserved */
+  /* extra large: dialogs / cards / entity rows in capsule mode */
+  --radius-2xl: 16px;
+  /* the app's top-level panes in capsule mode */
   --radius-pill: 9999px;
   /* capsule: radius = half the control height (pill radius mode) */
 
@@ -2037,6 +2044,99 @@ input[type="radio"]:checked {
   border-radius: var(--radius-md);
 }
 
+/* Dialog frames step UP one rung in pill mode. The capsule vocabulary
+ * rounds every control fully, so a 6px dialog frame beside it reads as
+ * square — the panel itself was the one surface the mode never touched.
+ * `--radius-xl` (12px), a token that already exists: dialogs are large
+ * floating surfaces, and 12px is visibly softer without turning a
+ * 72px-tall footer into a stadium.
+ *
+ * Matched by ROLE first, because that is what "a dialog" means here, with
+ * the modal surface class as the net: `PermissionDialog` (the agent / node
+ * permissions card) renders no role at all, yet wears the same
+ * `bg-modal-surface` frame as every modal. Inline cards sharing that class
+ * (WorkspaceManager) warm up by the same 6px — harmless, they are floating
+ * cards too. */
+:root.radius-pill
+  :is([role="dialog"], [role="alertdialog"], .bg-modal-surface) {
+  border-radius: var(--radius-xl);
+}
+
+/* Multi-line text surfaces step up to the SAME radius as the dialog frame
+ * (--radius-xl, 12px) in pill mode. The capsule vocabulary has nothing
+ * useful to say about a tall box — a half-height radius on a 6-row
+ * textarea is a stadium — so these were excluded from the pill rule and
+ * kept their 6px, which next to a 12px dialog reads as a different, older
+ * frame. A 12px corner is the compromise both shapes agree on.
+ *
+ * Covered by element, because the elements ARE the contract:
+ *   - `textarea` — every multi-line input (StyledTextarea and the raw
+ *     ones); excluded from the pill rule, caught here instead.
+ *   - `pre` — code blocks and any pre-wrapped text block, including
+ *     `.prose pre` (which declares 6px of its own).
+ *   - `.dialog-radius` — the marker for a frame that holds several lines
+ *     and therefore cannot be found by element: a read-only multi-line
+ *     panel (the task activity box) or a framed row list (the model
+ *     picker). The marker says exactly what it does — "round me like a
+ *     dialog". */
+:root.radius-pill
+  :is(textarea, pre, .dialog-radius) {
+  border-radius: var(--radius-xl);
+}
+
+/* The app's top-level panes — the chat reader, the agent list, the pm /
+ * doc / apps columns — get one step MORE than a dialog: `--radius-2xl`
+ * (16px) against the dialog's 12. Same reason the dialog itself stepped
+ * up: the radius that makes a 480px panel feel soft is invisible on a
+ * full-height pane, so the largest surface in the app must not wear the
+ * same number as the smallest floating one. */
+:root.radius-pill .pane-radius {
+  border-radius: var(--radius-2xl);
+}
+
+/* Row fills step up ONE rung (8px) from the 6px default: a `.list-row` can
+ * be 24px tall (a doc tree row), and both the capsule (9999px) and the 12px
+ * frame corner clamp to a leaf/stadium on it. 8px is the largest corner a
+ * dense tree row still reads as a row. The marker family is reused as-is —
+ * every row excluded from the capsule rule gets this step.
+ *
+ * `list-row-loose` rows (the 40px-avatar entity rows — bots, users, pm
+ * projects, doc libraries) are ~56px tall, so they take the full frame
+ * step: same list, but the geometry has the room. */
+:root.radius-pill
+  :is(.list-row, [role="option"], [role="menuitem"], [role="menuitemradio"], [role="treeitem"]) {
+  border-radius: var(--radius-lg);
+}
+
+:root.radius-pill .list-row-loose {
+  border-radius: var(--radius-xl);
+}
+
+/* …EXCEPT inside a divided list. There the outer frame owns the corner and
+ * the hairline between two rows is a straight rule: a rounded fill on either
+ * side of it curls the ends of that rule, so the list reads as a stack of
+ * little cards instead of one table. Every divider is a `divide-y` on the
+ * container (the doc library's CONTENTS list), so one descendant rule takes
+ * the corner back off the rows. */
+:root.radius-pill
+  .divide-y
+  > :is(.list-row, .list-row-loose, [role="option"], [role="menuitem"], [role="menuitemradio"], [role="treeitem"]) {
+  border-radius: 0;
+}
+
+/* A frame that stepped up must not keep a 6px-cornered child inside it: the
+ * child's own `rounded-b-md` (every expandable card body wears one) peeks
+ * through the bigger corner as a wedge of the frame colour. The last child
+ * inherits the frame's bottom corners instead — one rule, so the ~30
+ * `bodyClassName="rounded-b-md …"` call sites do not each need a second
+ * radius to keep in sync. */
+:root.radius-pill
+  :is(.dialog-radius, .pane-radius, [role="dialog"], [role="alertdialog"], .bg-modal-surface)
+  > :last-child {
+  border-bottom-left-radius: inherit;
+  border-bottom-right-radius: inherit;
+}
+
 /* ── Thinking shimmer animation ── */
 @keyframes shimmer {
   from {
@@ -2062,6 +2162,50 @@ input[type="radio"]:checked {
   animation: shimmer 3.5s ease-in-out infinite;
   font-weight: 400;
   letter-spacing: 0.04em;
+}
+
+/* Hosted-app splash: a light bar that sweeps across a track. */
+@keyframes app-splash-shimmer {
+  0% {
+    transform: translateX(-120%);
+  }
+
+  100% {
+    transform: translateX(220%);
+  }
+}
+
+.app-splash-track {
+  position: relative;
+  height: 0.2rem;
+  width: 7rem;
+  overflow: hidden;
+  border-radius: 9999px;
+  background: color-mix(in srgb, var(--color-border-divider, #e4e4e7) 80%, transparent);
+}
+
+.app-splash-bar {
+  position: absolute;
+  inset: 0 auto 0 0;
+  width: 40%;
+  border-radius: inherit;
+  background: linear-gradient(
+    90deg,
+    transparent 0%,
+    color-mix(in srgb, var(--color-accent, #3b82f6) 55%, white) 45%,
+    var(--color-accent, #3b82f6) 50%,
+    color-mix(in srgb, var(--color-accent, #3b82f6) 55%, white) 55%,
+    transparent 100%
+  );
+  animation: app-splash-shimmer 1.15s ease-in-out infinite;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .app-splash-bar {
+    animation: none;
+    left: 30%;
+    opacity: 0.7;
+  }
 }
 
 /* ── Agent working-status dot breathing (AgentList sidebar) ──

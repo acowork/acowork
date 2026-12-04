@@ -35,7 +35,7 @@ use std::time::Instant;
 /// the inner tool — the wrapper is the final safety net, not a
 /// replacement. Each tool owns its own truncation strategy because
 /// different output shapes call for different recovery hints ("use
-/// grep" vs "use start_line/end_line" vs "showing first 1000 results").
+/// grep" vs "use offset/limit" vs "showing first 1000 results").
 ///
 /// This is the **single source of truth** for how builtin tools are
 /// decorated, used by both:
@@ -72,7 +72,7 @@ pub(crate) fn wrap_with_security_decorators(
 /// - **Catches every tool** without per-tool audit, including future
 ///   sidecar tools added via ADR-030.
 /// - **Separates concerns**: tools own *semantic* truncation (which
-///   knows how to advise the LLM to recover — `grep`, `start_line`,
+///   knows how to advise the LLM to recover — `grep`, `offset`/`limit`,
 ///   narrower query), the wrapper owns the *byte-level* safety net.
 /// - **Single point of change**: if the global cap ever shifts (e.g.
 ///   to 64 KB for agents with larger context), one constant edit
@@ -1641,8 +1641,8 @@ mod tests {
             .execute(
                 serde_json::json!({
                     "path": file_path.to_string_lossy(),
-                    "start_line": 1,
-                    "end_line": 100,
+                    "offset": 1,
+                    "limit": 100,
                 }),
                 None,
             )

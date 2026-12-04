@@ -4,7 +4,7 @@
 //! 1. Exact string match — fast path, preferred.
 //! 2. Whitespace-flexible line matching — normalizes whitespace differences
 //!    (indentation, trailing spaces, tab/space mixing) to handle LLM-generated
-//!    `old_text` that doesn't exactly match file content.
+//!    `old_string` that doesn't exactly match file content.
 //!
 //! Concurrency
 //! -----------
@@ -23,8 +23,8 @@
 //! ------------
 //! CRLF normalization is automatic. `detect_line_ending` inspects the file
 //! content; if the file uses CRLF uniformly (or predominantly), both
-//! `old_text` and `new_text` are upgraded LF→CRLF before matching and
-//! splicing. Callers may therefore pass LF-only `old_text` against a CRLF
+//! `old_string` and `new_string` are upgraded LF→CRLF before matching and
+//! splicing. Callers may therefore pass LF-only `old_string` against a CRLF
 //! repository without rewriting their input. The replacement byte range
 //! stays in raw file coordinates, so the file's existing line endings are
 //! preserved byte-for-byte outside the replaced region.
@@ -86,18 +86,32 @@ impl FileEditTool {
     pub fn spec_value() -> ToolSpec {
         ToolSpec {
             name: "file_edit".to_string(),
-            description: "Edit a file by replacing an exact string match with new content. Exact matching is preferred; Ensure that before calling, use file_read to re-read the target area; Strictly copy old_text byte-by-byte: indentation, CRLF, and trailing whitespace must exactly match the actual file.".to_string(),
+            description: "Replace text in a file (old_string → new_string). old_string must uniquely match unless replace_all=true. Prefer file_read on the target first. Use file_write to create or overwrite whole files.".to_string(),
             input_schema: serde_json::json!({
                 "type": "object",
                 "properties": {
-                    "path": { "type": "string", "description": "Relative path" },
-                    "old_text": { "type": "string", "description": "The exact text to find and replace. Strictly copy old_text byte-by-byte: indentation, CRLF, and trailing whitespace must exactly match the actual file. CRLF is common in Windows repositories." },
-                    "new_text": { "type": "string", "description": "The replacement text" }
+                    "path": { "type": "string", "description": "File path (workspace-relative or absolute)" },
+                    "old_string": { "type": "string", "description": "Exact text to find" },
+                    "new_string": { "type": "string", "description": "Replacement text" },
+                    "replace_all": {
+                        "type": "boolean",
+                        "default": false,
+                        "description": "Replace every occurrence of old_string (default false; requires a unique match when false)"
+                    }
                 },
-                "required": ["path", "old_text", "new_text"]
+                "required": ["path", "old_string", "new_string"]
             }),
         }
     }
+}
+
+/// Read a string param under the mainstream name, falling back to a legacy alias.
+fn param_str<'a>(params: &'a Value, primary: &str, legacy: &str) -> &'a str {
+    params
+        .get(primary)
+        .and_then(|v| v.as_str())
+        .or_else(|| params.get(legacy).and_then(|v| v.as_str()))
+        .unwrap_or("")
 }
 
 /// Get (or lazily create) the per-path mutex for `full_path`.
@@ -266,12 +280,12 @@ fn try_flexible_line_match(content: &str, old_string: &str) -> Result<MatchOutco
     let old_spans = compute_line_spans(old_string);
 
     if old_spans.is_empty() || content_spans.len() < old_spans.len() {
-        return Err("old_text not found in file".into());
+        return Err("old_string not found in file".into());
     }
 
     // Refuse to match across mismatched line endings. `compute_line_spans`
     // strips `\r` from each line's content, so the flexible matcher would
-    // otherwise happily match CRLF `old_text` against LF file content (or
+    // otherwise happily match CRLF `old_string` against LF file content (or
     // vice versa) and produce a mixed file. Catch it explicitly so the
     // caller sees a clear error rather than silently corrupting the file.
     let file_ending = detect_line_ending(content);
@@ -281,7 +295,7 @@ fn try_flexible_line_match(content: &str, old_string: &str) -> Result<MatchOutco
         && old_ending != LineEnding::Mixed
     {
         return Err(format!(
-            "old_text line ending does not match file line ending (old={old_ending:?}, file={file_ending:?}); refusing to mix line endings"
+            "old_string line ending does not match file line ending (old={old_ending:?}, file={file_ending:?}); refusing to mix line endings"
         ));
     }
 
@@ -318,12 +332,12 @@ fn try_flexible_line_match(content: &str, old_string: &str) -> Result<MatchOutco
     }
 
     if match_count == 0 {
-        return Err("old_text not found in file".into());
+        return Err("old_string not found in file".into());
     }
 
     if match_count > 1 {
         return Err(format!(
-            "old_text matches {match_count} times with whitespace flexibility; must match exactly once"
+            "old_string matches {match_count} times with whitespace flexibility; must match exactly once (or set replace_all=true for exact matches)"
         ));
     }
 
@@ -360,7 +374,7 @@ fn resolve_match(content: &str, old_string: &str) -> Result<MatchOutcome, String
         if exact_matches.next().is_some() {
             let match_count = 2 + exact_matches.count();
             return Err(format!(
-                "old_text matches {match_count} times; must match exactly once"
+                "old_string matches {match_count} times; must match exactly once (or set replace_all=true)"
             ));
         }
         return Ok(MatchOutcome {
@@ -386,15 +400,20 @@ impl Tool for FileEditTool {
         work_dir: Option<&str>,
     ) -> acowork_core::error::Result<ToolResult> {
         let path = params["path"].as_str().unwrap_or("");
-        let old_text = params["old_text"].as_str().unwrap_or("");
-        let new_text = params["new_text"].as_str().unwrap_or("");
+        // Mainstream names (Claude Code / Cursor); legacy old_text/new_text still accepted.
+        let old_string = param_str(&params, "old_string", "old_text");
+        let new_string = param_str(&params, "new_string", "new_text");
+        let replace_all = params
+            .get("replace_all")
+            .and_then(|v| v.as_bool())
+            .unwrap_or(false);
 
-        if path.is_empty() || old_text.is_empty() {
+        if path.is_empty() || old_string.is_empty() {
             return Ok(ToolResult {
                 content_parts: None,
                 ok: false,
                 content: String::new(),
-                error: Some("Missing required parameters".to_string()),
+                error: Some("Missing required parameters (path, old_string)".to_string()),
                 token_usage: None,
             });
         }
@@ -405,6 +424,7 @@ impl Tool for FileEditTool {
             input_path = %path,
             full_path = %full_path.display(),
             exists = full_path.exists(),
+            replace_all,
             "file_edit: resolving path"
         );
 
@@ -434,58 +454,78 @@ impl Tool for FileEditTool {
             }
         };
 
-        // Auto-upgrade `new_text` to the file's line ending so CRLF files stay
-        // CRLF even when the caller passes LF-only `new_text`. `resolve_match`
-        // performs the same upgrade internally on `old_text`; we re-detect
-        // here rather than threading the value through the match return to
-        // keep `MatchOutcome` a plain `(start, end, used_whitespace_flex)`
-        // triple. Detection is O(n) on `content`, which is bounded.
+        // Auto-upgrade `new_string` to the file's line ending so CRLF files stay
+        // CRLF even when the caller passes LF-only input. `resolve_match`
+        // performs the same upgrade internally on `old_string`.
         let ending = detect_line_ending(&content);
-        let final_new_text = upgrade_to_target_line_ending(new_text, ending);
+        let final_new_string = upgrade_to_target_line_ending(new_string, ending);
+        let normalized_old = upgrade_to_target_line_ending(old_string, ending);
 
-        // Resolve the match — exact first, then whitespace-flexible fallback
-        let match_outcome = match resolve_match(&content, old_text) {
-            Ok(outcome) => outcome,
-            Err(error) => {
+        let (new_content, replaced_count, flex_note) = if replace_all {
+            // Exact replace-all only (Claude Code / Cursor prior). Whitespace-
+            // flexible matching is intentionally skipped: multi-site flex
+            // replaces are ambiguous about which bytes to splice.
+            let count = content.matches(normalized_old.as_str()).count();
+            if count == 0 {
                 return Ok(ToolResult {
                     content_parts: None,
                     ok: false,
                     content: String::new(),
-                    error: Some(error),
+                    error: Some("old_string not found in file".to_string()),
                     token_usage: None,
                 });
             }
+            (
+                content.replace(normalized_old.as_str(), final_new_string.as_str()),
+                count,
+                "",
+            )
+        } else {
+            let match_outcome = match resolve_match(&content, old_string) {
+                Ok(outcome) => outcome,
+                Err(error) => {
+                    return Ok(ToolResult {
+                        content_parts: None,
+                        ok: false,
+                        content: String::new(),
+                        error: Some(error),
+                        token_usage: None,
+                    });
+                }
+            };
+
+            if match_outcome.end < match_outcome.start || match_outcome.end > content.len() {
+                return Ok(ToolResult {
+                    content_parts: None,
+                    ok: false,
+                    content: String::new(),
+                    error: Some("Internal matching error: invalid replacement range".into()),
+                    token_usage: None,
+                });
+            }
+
+            let mut rebuilt = String::with_capacity(
+                content.len() - (match_outcome.end - match_outcome.start) + final_new_string.len(),
+            );
+            rebuilt.push_str(&content[..match_outcome.start]);
+            rebuilt.push_str(&final_new_string);
+            rebuilt.push_str(&content[match_outcome.end..]);
+            let note = if match_outcome.used_whitespace_flex {
+                " (matched with whitespace flexibility)"
+            } else {
+                ""
+            };
+            (rebuilt, 1usize, note)
         };
-
-        if match_outcome.end < match_outcome.start || match_outcome.end > content.len() {
-            return Ok(ToolResult {
-                content_parts: None,
-                ok: false,
-                content: String::new(),
-                error: Some("Internal matching error: invalid replacement range".into()),
-                token_usage: None,
-            });
-        }
-
-        let mut new_content = String::with_capacity(
-            content.len() - (match_outcome.end - match_outcome.start) + new_text.len(),
-        );
-        new_content.push_str(&content[..match_outcome.start]);
-        new_content.push_str(&final_new_text);
-        new_content.push_str(&content[match_outcome.end..]);
 
         match tokio::fs::write(&full_path, &new_content).await {
             Ok(()) => Ok(ToolResult {
                 content_parts: None,
                 ok: true,
                 content: format!(
-                    "Edited {path}: replaced 1 occurrence ({} bytes){}",
+                    "Edited {path}: replaced {replaced_count} occurrence{} ({} bytes){flex_note}",
+                    if replaced_count == 1 { "" } else { "s" },
                     new_content.len(),
-                    if match_outcome.used_whitespace_flex {
-                        " (matched with whitespace flexibility)"
-                    } else {
-                        ""
-                    }
                 ),
                 error: None,
                 token_usage: None,
@@ -556,8 +596,8 @@ mod tests {
                     .execute(
                         serde_json::json!({
                             "path": path.to_str().unwrap(),
-                            "old_text": target,
-                            "new_text": format!("{target}_x"),
+                            "old_string": target,
+                            "new_string": format!("{target}_x"),
                         }),
                         None,
                     )
@@ -582,9 +622,9 @@ mod tests {
         assert_eq!(final_content, expected);
     }
 
-    /// Multiple concurrent edits on the SAME `old_text`: serialization means
+    /// Multiple concurrent edits on the SAME `old_string`: serialization means
     /// exactly one wins; the others see the already-transformed content and
-    /// correctly report `old_text not found`. This pins down the serializable
+    /// correctly report `old_string not found`. This pins down the serializable
     /// contract that the lock provides.
     #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
     async fn concurrent_edits_same_target_only_one_succeeds() {
@@ -600,8 +640,8 @@ mod tests {
                 tool.execute(
                     serde_json::json!({
                         "path": path.to_str().unwrap(),
-                        "old_text": "Y\n",
-                        "new_text": "Y_replaced\n",
+                        "old_string": "Y\n",
+                        "new_string": "Y_replaced\n",
                     }),
                     None,
                 )
@@ -645,8 +685,8 @@ mod tests {
             t.execute(
                 serde_json::json!({
                     "path": pa.to_str().unwrap(),
-                    "old_text": "alpha",
-                    "new_text": "ALPHA",
+                    "old_string": "alpha",
+                    "new_string": "ALPHA",
                 }),
                 None,
             )
@@ -658,8 +698,8 @@ mod tests {
             t.execute(
                 serde_json::json!({
                     "path": pb.to_str().unwrap(),
-                    "old_text": "beta",
-                    "new_text": "BETA",
+                    "old_string": "beta",
+                    "new_string": "BETA",
                 }),
                 None,
             )
@@ -705,17 +745,17 @@ mod tests {
         drop(guard);
     }
 
-    /// CRLF round-trip: an LF-only `old_text` must replace correctly in a
+    /// CRLF round-trip: an LF-only `old_string` must replace correctly in a
     /// CRLF file without losing any `\r` on the trailing line terminator.
     /// Exercises the whitespace-flexible fallback path with CRLF content.
     /// CRLF round-trip: when editing a CRLF file, callers MUST supply CRLF
-    /// line terminators in both `old_text` and `new_text`. Otherwise the
+    /// line terminators in both `old_string` and `new_string`. Otherwise the
     /// replacement range (computed from `compute_line_spans`) consumes the
-    /// `\r` and the user's LF-only `new_text` drops it — producing a mixed
+    /// `\r` and the user's LF-only `new_string` drops it — producing a mixed
     /// LF/CRLF file. This test pins down the supported (CRLF-explicit) usage.
     /// See module-level docs "Line endings" for the full contract.
     #[tokio::test]
-    async fn crlf_file_crlf_old_text_round_trip() {
+    async fn crlf_file_crlf_old_string_round_trip() {
         let path = unique_tmp("crlf");
         let initial = "AAA\r\nBBB\r\nCCC\r\n";
         tokio::fs::write(&path, initial).await.unwrap();
@@ -725,8 +765,8 @@ mod tests {
             .execute(
                 serde_json::json!({
                     "path": path.to_str().unwrap(),
-                    "old_text": "AAA\r\nBBB",
-                    "new_text": "AAA_replaced\r\nBBB_replaced",
+                    "old_string": "AAA\r\nBBB",
+                    "new_string": "AAA_replaced\r\nBBB_replaced",
                 }),
                 None,
             )
@@ -741,13 +781,13 @@ mod tests {
         assert_eq!(final_content, "AAA_replaced\r\nBBB_replaced\r\nCCC\r\n");
     }
 
-    /// LF-only `old_text` against a CRLF file must match AND the file must
+    /// LF-only `old_string` against a CRLF file must match AND the file must
     /// remain CRLF end-to-end. This is the regression that motivated the
     /// auto-upgrade: prior to this change, matching worked via the
-    /// whitespace-flexible fallback but the spliced `new_text` (LF) caused
+    /// whitespace-flexible fallback but the spliced `new_string` (LF) caused
     /// the replaced lines to lose their `\r`, producing a mixed file.
     #[tokio::test]
-    async fn crlf_file_lf_old_text_upgraded() {
+    async fn crlf_file_lf_old_string_upgraded() {
         let path = unique_tmp("lf_old");
         let initial = "AAA\r\nBBB\r\nCCC\r\n";
         tokio::fs::write(&path, initial).await.unwrap();
@@ -757,8 +797,8 @@ mod tests {
             .execute(
                 serde_json::json!({
                     "path": path.to_str().unwrap(),
-                    "old_text": "AAA\nBBB",
-                    "new_text": "AAA_replaced\nBBB_replaced",
+                    "old_string": "AAA\nBBB",
+                    "new_string": "AAA_replaced\nBBB_replaced",
                 }),
                 None,
             )
@@ -782,10 +822,10 @@ mod tests {
         );
     }
 
-    /// Trailing-newline variant: `old_text` ends with `\n`. CRLF upgrade
+    /// Trailing-newline variant: `old_string` ends with `\n`. CRLF upgrade
     /// must still cover the trailing `\n`.
     #[tokio::test]
-    async fn crlf_file_lf_old_text_with_trailing_newline() {
+    async fn crlf_file_lf_old_string_with_trailing_newline() {
         let path = unique_tmp("lf_old_trail");
         let initial = "AAA\r\nBBB\r\nCCC\r\n";
         tokio::fs::write(&path, initial).await.unwrap();
@@ -795,8 +835,8 @@ mod tests {
             .execute(
                 serde_json::json!({
                     "path": path.to_str().unwrap(),
-                    "old_text": "AAA\nBBB\n",
-                    "new_text": "AAA_replaced\nBBB_replaced\n",
+                    "old_string": "AAA\nBBB\n",
+                    "new_string": "AAA_replaced\nBBB_replaced\n",
                 }),
                 None,
             )
@@ -810,11 +850,11 @@ mod tests {
         assert_eq!(final_content, "AAA_replaced\r\nBBB_replaced\r\nCCC\r\n");
     }
 
-    /// LF files must NOT be upgraded. Passing CRLF `old_text` against an LF
+    /// LF files must NOT be upgraded. Passing CRLF `old_string` against an LF
     /// file should error out clearly (rather than silently creating a mixed
     /// file via the whitespace-flexible fallback).
     #[tokio::test]
-    async fn lf_file_crlf_old_text_does_not_upgrade() {
+    async fn lf_file_crlf_old_string_does_not_upgrade() {
         let path = unique_tmp("lf_file");
         let initial = "AAA\nBBB\nCCC\n";
         tokio::fs::write(&path, initial).await.unwrap();
@@ -824,8 +864,8 @@ mod tests {
             .execute(
                 serde_json::json!({
                     "path": path.to_str().unwrap(),
-                    "old_text": "AAA\r\nBBB",
-                    "new_text": "AAA_replaced\r\nBBB_replaced",
+                    "old_string": "AAA\r\nBBB",
+                    "new_string": "AAA_replaced\r\nBBB_replaced",
                 }),
                 None,
             )
@@ -833,7 +873,7 @@ mod tests {
             .unwrap();
         assert!(
             !r.ok,
-            "should not have matched CRLF old_text against LF file"
+            "should not have matched CRLF old_string against LF file"
         );
         let err = r.error.as_deref().unwrap_or("");
         assert!(
@@ -845,6 +885,75 @@ mod tests {
         let _ = tokio::fs::remove_file(&path).await;
         // File must be unchanged — no partial write, no mixed line endings.
         assert_eq!(final_content, initial);
+    }
+
+    #[tokio::test]
+    async fn replace_all_replaces_every_exact_occurrence() {
+        let path = unique_tmp("replace_all");
+        tokio::fs::write(&path, "foo bar foo baz foo\n").await.unwrap();
+        let tool = FileEditTool::new();
+        let result = tool
+            .execute(
+                serde_json::json!({
+                    "path": path.to_string_lossy(),
+                    "old_string": "foo",
+                    "new_string": "qux",
+                    "replace_all": true
+                }),
+                None,
+            )
+            .await
+            .unwrap();
+        assert!(result.ok, "{:?}", result.error);
+        assert!(
+            result.content.contains("replaced 3 occurrences"),
+            "got: {}",
+            result.content
+        );
+        let final_content = tokio::fs::read_to_string(&path).await.unwrap();
+        let _ = tokio::fs::remove_file(&path).await;
+        assert_eq!(final_content, "qux bar qux baz qux\n");
+    }
+
+    #[tokio::test]
+    async fn legacy_old_text_new_text_aliases_still_work() {
+        let path = unique_tmp("legacy_alias");
+        tokio::fs::write(&path, "hello world\n").await.unwrap();
+        let tool = FileEditTool::new();
+        let result = tool
+            .execute(
+                serde_json::json!({
+                    "path": path.to_string_lossy(),
+                    "old_text": "world",
+                    "new_text": "acowork"
+                }),
+                None,
+            )
+            .await
+            .unwrap();
+        assert!(result.ok, "{:?}", result.error);
+        let final_content = tokio::fs::read_to_string(&path).await.unwrap();
+        let _ = tokio::fs::remove_file(&path).await;
+        assert_eq!(final_content, "hello acowork\n");
+    }
+
+    #[test]
+    fn spec_exposes_mainstream_edit_params() {
+        let spec = FileEditTool::spec_value();
+        let props = spec.input_schema["properties"].as_object().unwrap();
+        assert!(props.contains_key("old_string"));
+        assert!(props.contains_key("new_string"));
+        assert!(props.contains_key("replace_all"));
+        assert!(!props.contains_key("old_text"));
+        assert!(!props.contains_key("new_text"));
+        let required: Vec<&str> = spec.input_schema["required"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter_map(|v| v.as_str())
+            .collect();
+        assert!(required.contains(&"old_string"));
+        assert!(required.contains(&"new_string"));
     }
 
     /// Pure unit tests for `detect_line_ending` and the upgrader. These don't

@@ -313,7 +313,9 @@ fn catalog_source_url() -> String {
 struct RefreshCatalogRequest {
     /// Override the catalog source URL for this call (env var wins if unset).
     url: Option<String>,
-    /// Hard cap on overall request duration in seconds (server-side, 1..=60).
+    /// Overall wall-clock cap in seconds (default 600, clamped 10..=1800).
+    /// Per-attempt stalls are caught separately (`CATALOG_STALL_SECS`) and
+    /// retried, so this is only the budget for the whole retry sequence.
     timeout_secs: Option<u64>,
 }
 
@@ -343,12 +345,17 @@ async fn refresh_catalog(
         .url
         .filter(|s| !s.is_empty())
         .unwrap_or_else(catalog_source_url);
-    let timeout_secs = req.timeout_secs.unwrap_or(30).clamp(1, 120);
+    let budget = std::time::Duration::from_secs(req.timeout_secs.unwrap_or(600).clamp(10, 1800));
     let sse = wants_sse(&headers);
 
+    // Timeouts are split on purpose. A dead connect or a stalled socket is
+    // caught by `connect_timeout` / `read_timeout` and retried, so the old
+    // single client-wide `.timeout()` — which aborted a slow but perfectly
+    // alive body read halfway through and forced the next attempt to start
+    // from zero — is gone. `budget` now only caps the total wall clock.
     let client = match reqwest::Client::builder()
-        .timeout(std::time::Duration::from_secs(timeout_secs))
         .connect_timeout(std::time::Duration::from_secs(10))
+        .read_timeout(std::time::Duration::from_secs(CATALOG_STALL_SECS))
         .build()
     {
         Ok(c) => c,
@@ -360,38 +367,16 @@ async fn refresh_catalog(
         }
     };
 
-    let resp = match client.get(&url).send().await {
-        Ok(r) => r,
-        Err(e) => {
-            return error_response(
-                StatusCode::BAD_GATEWAY,
-                format!("fetch catalog failed: {e}"),
-            );
-        }
-    };
-
-    if !resp.status().is_success() {
-        return error_response(
-            StatusCode::BAD_GATEWAY,
-            format!("upstream returned HTTP {}", resp.status()),
-        );
-    }
-
-    let total = resp.content_length();
-
     if sse {
-        return refresh_catalog_sse(state, url, resp, total).await;
+        return refresh_catalog_sse(state, client, url, budget).await;
     }
 
-    let bytes = match resp.bytes().await {
-        Ok(b) => b.to_vec(),
-        Err(e) => {
-            return error_response(StatusCode::BAD_GATEWAY, format!("read body: {e}"));
-        }
-    };
-    match finalize_refresh(state, url, bytes).await {
-        Ok(summary) => Json(summary).into_response(),
-        Err((code, msg)) => error_response(code, msg),
+    match download_catalog(&client, &url, budget, None).await {
+        Ok(bytes) => match finalize_refresh(state, url, bytes).await {
+            Ok(summary) => Json(summary).into_response(),
+            Err((code, msg)) => error_response(code, msg),
+        },
+        Err(msg) => error_response(StatusCode::BAD_GATEWAY, msg),
     }
 }
 
@@ -412,97 +397,242 @@ fn error_response(code: StatusCode, message: impl Into<String>) -> Response {
         .into_response()
 }
 
-/// Streaming variant of the refresh — drives `resp.bytes_stream()`,
-/// accumulates into a `Vec<u8>`, emits `progress` events (≥256 KiB or
-/// ≥200 ms cadence), then persists + swaps cache and emits `done`.
-///
-/// Returns an SSE response. The producer task drains the chunk stream
-/// in the background; the consumer stream forwards events to the client.
-/// On disconnect the producer is cleaned up via the trailing `.chain`
-/// join.
-async fn refresh_catalog_sse(
-    state: AppState,
-    url: String,
-    resp: reqwest::Response,
+/// Attempts per refresh (first try + retries) before the refresh is failed.
+const CATALOG_MAX_ATTEMPTS: u32 = 5;
+/// A single attempt that receives no bytes for this long is abandoned and
+/// retried.
+const CATALOG_STALL_SECS: u64 = 20;
+
+/// Backoff before attempt `attempt` (2-based): 0.5s, 1s, 2s, 4s.
+fn catalog_backoff(attempt: u32) -> std::time::Duration {
+    std::time::Duration::from_millis(500 * (1 << (attempt.saturating_sub(2)).min(4)))
+}
+
+/// Progress tick pushed to a listener while the catalog body streams in.
+/// `bytes` counts what arrived on the wire (compressed when the origin gzips).
+struct CatalogProgress {
+    bytes: u64,
     total: Option<u64>,
-) -> Response {
-    use axum::response::sse::{Event, KeepAlive, Sse};
+}
+
+/// Download the catalog, retrying a broken transfer from scratch.
+///
+/// There is deliberately NO byte-level resume: `models.dev` answers every
+/// `Range` request with `200` and the whole body (verified — no `206`, no
+/// `Content-Range`, with `If-Range` or without), so a partial can never be
+/// continued against the default origin. What actually makes a refresh finish
+/// over a slow link is `Accept-Encoding: gzip` — the catalog is 7.3 MB of JSON
+/// but 765 KB on the wire, and the same link that could not deliver 7.3 MB in
+/// two minutes delivers the compressed form in ~11 s. A retry is therefore
+/// cheap enough to simply start over.
+///
+/// `budget` caps the total wall clock across all attempts; `progress` (when
+/// given) receives a tick per chunk and a closed channel cancels the download.
+///
+/// ponytail: an attempt always starts from byte 0, so a failure at 90% pays for
+/// the transfer again (compressed, so ~11 s). Ceiling accepted because the
+/// origin cannot resume; the upgrade path is a partial persisted next to
+/// `offline_providers.json` plus `Range`/`If-Range`, which only pays off behind
+/// a Range-capable mirror set through `ACOWORK_CATALOG_URL`.
+async fn download_catalog(
+    client: &reqwest::Client,
+    url: &str,
+    budget: std::time::Duration,
+    progress: Option<tokio::sync::mpsc::UnboundedSender<CatalogProgress>>,
+) -> Result<Vec<u8>, String> {
+    match tokio::time::timeout(budget, download_catalog_inner(client, url, progress)).await {
+        Ok(r) => r,
+        Err(_) => Err(format!(
+            "catalog download timed out after {}s",
+            budget.as_secs()
+        )),
+    }
+}
+
+/// `{e}` on a transport error only says "error sending request", so the
+/// source chain is appended — it carries the actual cause (DNS, TLS,
+/// connection refused, reset) that makes a refresh failure diagnosable.
+fn error_chain(e: &(dyn std::error::Error + 'static)) -> String {
+    let mut s = e.to_string();
+    let mut cur = e.source();
+    while let Some(c) = cur {
+        s.push_str(": ");
+        s.push_str(&c.to_string());
+        cur = c.source();
+    }
+    s
+}
+
+async fn download_catalog_inner(
+    client: &reqwest::Client,
+    url: &str,
+    progress: Option<tokio::sync::mpsc::UnboundedSender<CatalogProgress>>,
+) -> Result<Vec<u8>, String> {
     use futures_util::stream::StreamExt;
-    use std::time::{Duration, Instant};
-    use tokio::sync::mpsc;
 
-    let (tx, rx) = mpsc::channel::<Result<Event, std::convert::Infallible>>(32);
+    let mut last_err = String::from("catalog download failed");
 
-    let producer = tokio::spawn(async move {
-        let mut byte_stream = resp.bytes_stream();
-        let mut buf: Vec<u8> =
-            Vec::with_capacity(total.unwrap_or(5 * 1024 * 1024) as usize);
-        let mut last_emit = Instant::now();
-        let mut last_bytes: u64 = 0;
+    for attempt in 1..=CATALOG_MAX_ATTEMPTS {
+        if attempt > 1 {
+            tokio::time::sleep(catalog_backoff(attempt)).await;
+        }
 
-        while let Some(chunk_result) = byte_stream.next().await {
-            match chunk_result {
-                Ok(chunk) => {
-                    buf.extend_from_slice(&chunk);
-                    let now = buf.len() as u64;
-                    let delta = now - last_bytes;
-                    let elapsed = last_emit.elapsed();
-                    if delta >= 256 * 1024 || elapsed >= Duration::from_millis(200) {
-                        last_bytes = now;
-                        last_emit = Instant::now();
-                        let payload = serde_json::json!({
-                            "bytes": now,
-                            "total": total,
-                        });
-                        let event = Event::default()
-                            .event("progress")
-                            .json_data(payload)
-                            .unwrap_or_else(|_| {
-                                Event::default().event("progress").data("{}")
-                            });
-                        if tx.send(Ok(event)).await.is_err() {
-                            return; // client disconnected
+        let resp = match client
+            .get(url)
+            .header(reqwest::header::ACCEPT_ENCODING, "gzip")
+            .send()
+            .await
+        {
+            Ok(r) => r,
+            Err(e) => {
+                last_err = format!("fetch catalog failed: {}", error_chain(&e));
+                continue;
+            }
+        };
+
+        let status = resp.status();
+        if !status.is_success() {
+            last_err = format!("upstream returned HTTP {status}");
+            let retryable = status.is_server_error() || status == StatusCode::TOO_MANY_REQUESTS;
+            if !retryable {
+                return Err(last_err);
+            }
+            continue;
+        }
+
+        let total = resp.content_length();
+        let gzipped = resp
+            .headers()
+            .get(reqwest::header::CONTENT_ENCODING)
+            .and_then(|v| v.to_str().ok())
+            .map(|v| v.contains("gzip"))
+            .unwrap_or(false);
+
+        let mut raw: Vec<u8> = Vec::with_capacity(total.unwrap_or(1 << 20) as usize);
+        let mut body = resp.bytes_stream();
+        let mut clean_eof = true;
+        while let Some(chunk) = body.next().await {
+            match chunk {
+                Ok(bytes) => {
+                    raw.extend_from_slice(&bytes);
+                    if let Some(tx) = &progress {
+                        let tick = CatalogProgress {
+                            bytes: raw.len() as u64,
+                            total,
+                        };
+                        if tx.send(tick).is_err() {
+                            return Err("catalog download cancelled".to_string());
                         }
                     }
                 }
                 Err(e) => {
-                    let payload = serde_json::json!({ "error": format!("read body: {e}") });
-                    let event = Event::default()
-                        .event("error")
-                        .json_data(payload)
-                        .unwrap_or_else(|_| Event::default().event("error").data("{}"));
-                    let _ = tx.send(Ok(event)).await;
-                    let _ = tx
-                        .send(Ok(Event::default()
-                            .event("done")
-                            .json_data(serde_json::json!({ "ok": false }))
-                            .unwrap_or_else(|_| Event::default().event("done").data("{}"))))
-                        .await;
-                    return;
+                    last_err = format!("read body: {}", error_chain(&e));
+                    clean_eof = false;
+                    break;
                 }
             }
         }
+        if !clean_eof {
+            continue;
+        }
+        if let Some(expected) = total
+            && (raw.len() as u64) < expected
+        {
+            last_err = format!("truncated body: {} of {expected} bytes", raw.len());
+            continue;
+        }
+        if !gzipped {
+            return Ok(raw);
+        }
+        // A transfer cut short surfaces here rather than at the socket: the
+        // gzip stream ends mid-symbol, which is why a decode failure is
+        // retryable and not a final error.
+        match gunzip(&raw) {
+            Ok(json) => return Ok(json),
+            Err(e) => {
+                last_err = format!("{} ({} compressed bytes)", e, raw.len());
+                continue;
+            }
+        }
+    }
 
-        match finalize_refresh(state, url.clone(), buf).await {
+    Err(format!(
+        "{last_err} (after {CATALOG_MAX_ATTEMPTS} attempts)"
+    ))
+}
+
+/// Inflate the catalog body.
+///
+/// `reqwest`'s own `gzip` feature is not enabled in this crate — it is a
+/// crate-wide switch that would also change how every proxy path here talks to
+/// its upstream — so the one request that asks for gzip decodes it explicitly.
+fn gunzip(raw: &[u8]) -> Result<Vec<u8>, String> {
+    use std::io::Read;
+    let mut out = Vec::with_capacity(raw.len() * 8);
+    flate2::read::GzDecoder::new(raw)
+        .read_to_end(&mut out)
+        .map_err(|e| format!("gunzip catalog: {e}"))?;
+    Ok(out)
+}
+
+/// Streaming variant of the refresh — runs `download_catalog` and forwards its
+/// progress ticks as `progress` events, then persists + swaps the cache
+/// (`done`) or reports the failure (`error` + `done {ok:false}`).
+///
+/// The producer task drives the whole download; the consumer stream forwards
+/// events to the client, and on disconnect the producer is dropped via the
+/// trailing `.chain` join.
+async fn refresh_catalog_sse(
+    state: AppState,
+    client: reqwest::Client,
+    url: String,
+    budget: std::time::Duration,
+) -> Response {
+    use axum::response::sse::{Event, KeepAlive, Sse};
+    use futures_util::stream::StreamExt;
+    use tokio::sync::mpsc;
+
+    fn event(name: &'static str, data: serde_json::Value) -> Event {
+        Event::default()
+            .event(name)
+            .json_data(data)
+            .unwrap_or_else(|_| Event::default().event(name).data("{}"))
+    }
+
+    let (tx, rx) = mpsc::channel::<Result<Event, std::convert::Infallible>>(32);
+
+    let producer = tokio::spawn(async move {
+        let (ptx, mut prx) = mpsc::unbounded_channel::<CatalogProgress>();
+        let download_url = url.clone();
+        let download = tokio::spawn(async move {
+            download_catalog(&client, &download_url, budget, Some(ptx)).await
+        });
+
+        while let Some(tick) = prx.recv().await {
+            let payload = serde_json::json!({ "bytes": tick.bytes, "total": tick.total });
+            if tx.send(Ok(event("progress", payload))).await.is_err() {
+                download.abort();
+                return; // client disconnected
+            }
+        }
+
+        let outcome = match download.await {
+            Ok(r) => r,
+            Err(e) => Err(format!("download task failed: {e}")),
+        };
+        let result = match outcome {
+            Ok(bytes) => finalize_refresh(state, url, bytes).await,
+            Err(msg) => Err((StatusCode::BAD_GATEWAY, msg)),
+        };
+        match result {
             Ok(summary) => {
-                let event = Event::default()
-                    .event("done")
-                    .json_data(summary)
-                    .unwrap_or_else(|_| Event::default().event("done").data("{}"));
-                let _ = tx.send(Ok(event)).await;
+                let _ = tx.send(Ok(event("done", serde_json::json!(summary)))).await;
             }
             Err((code, msg)) => {
                 let payload = serde_json::json!({ "error": msg, "status": code.as_u16() });
-                let event = Event::default()
-                    .event("error")
-                    .json_data(payload)
-                    .unwrap_or_else(|_| Event::default().event("error").data("{}"));
-                let _ = tx.send(Ok(event)).await;
+                let _ = tx.send(Ok(event("error", payload))).await;
                 let _ = tx
-                    .send(Ok(Event::default()
-                        .event("done")
-                        .json_data(serde_json::json!({ "ok": false }))
-                        .unwrap_or_else(|_| Event::default().event("done").data("{}"))))
+                    .send(Ok(event("done", serde_json::json!({ "ok": false }))))
                     .await;
             }
         }
@@ -3086,5 +3216,102 @@ mod catalog_resolution_tests {
         let proxied = lookup_model_capabilities_from_data(&cat, "custom-qwen", "qwen3.8-max").unwrap();
         assert_eq!(proxied.context_window, 1_000_000, "model facts still travel");
         assert_eq!(proxied.reasoning_efforts, None);
+    }
+
+    /// Regression: a body that dies mid-stream used to fail the whole refresh
+    /// with "read body: error decoding response body", and every retry started
+    /// over. The refresh now retries, and the body arrives gzipped (that is
+    /// what makes the retry cheap: 765 KB instead of 7.3 MB).
+    #[tokio::test]
+    async fn catalog_download_retries_a_broken_gzip_transfer() {
+        use super::download_catalog;
+        use axum::http::StatusCode;
+        use axum::response::{IntoResponse, Response};
+        use axum::routing::get;
+        use std::sync::{Arc, Mutex};
+
+        let payload: Vec<u8> = (0..64 * 1024).map(|i| (i % 251) as u8).collect();
+        let gz = {
+            use flate2::{Compression, write::GzEncoder};
+            use std::io::Write;
+            let mut enc = GzEncoder::new(Vec::new(), Compression::default());
+            enc.write_all(&payload).unwrap();
+            enc.finish().unwrap()
+        };
+        let cut = gz.len() / 2;
+        let attempts: Arc<Mutex<Vec<Option<String>>>> = Arc::new(Mutex::new(Vec::new()));
+
+        let app = axum::Router::new().route(
+            "/catalog.json",
+            get({
+                let gz = gz.clone();
+                let attempts = attempts.clone();
+                move |headers: axum::http::HeaderMap| {
+                    let gz = gz.clone();
+                    let attempts = attempts.clone();
+                    async move {
+                        let encoding = headers
+                            .get(axum::http::header::ACCEPT_ENCODING)
+                            .and_then(|v| v.to_str().ok())
+                            .map(str::to_owned);
+                        let first = attempts.lock().unwrap().is_empty();
+                        attempts.lock().unwrap().push(encoding);
+                        let gzip_header = [("content-encoding", "gzip")];
+                        if !first {
+                            return (StatusCode::OK, gzip_header, gz).into_response();
+                        }
+                        // First attempt: hand over half the compressed body,
+                        // then kill the connection — the shape of the models.dev
+                        // failure this guards against.
+                        use futures_util::stream::StreamExt;
+                        let head = futures_util::stream::once({
+                            let head = gz[..cut].to_vec();
+                            async move { Ok::<_, std::io::Error>(axum::body::Bytes::from(head)) }
+                        });
+                        let tail = futures_util::stream::once(async move {
+                            // Let the head chunk reach the socket first.
+                            tokio::time::sleep(std::time::Duration::from_millis(150)).await;
+                            Err(std::io::Error::new(
+                                std::io::ErrorKind::ConnectionReset,
+                                "connection reset",
+                            ))
+                        });
+                        let mut resp = Response::new(axum::body::Body::from_stream(
+                            head.chain(tail),
+                        ));
+                        resp.headers_mut().insert("content-encoding", "gzip".parse().unwrap());
+                        resp
+                    }
+                }
+            }),
+        );
+
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        tokio::spawn(async move {
+            let _ = axum::serve(listener, app).await;
+        });
+
+        let client = reqwest::Client::builder()
+            .read_timeout(std::time::Duration::from_secs(5))
+            .build()
+            .unwrap();
+        let bytes = download_catalog(
+            &client,
+            &format!("http://{addr}/catalog.json"),
+            std::time::Duration::from_secs(20),
+            None,
+        )
+        .await
+        .expect("the retry finishes the download");
+
+        assert_eq!(bytes, payload, "the gzip body must inflate to the catalog");
+        let attempts = attempts.lock().unwrap();
+        assert_eq!(attempts.len(), 2, "a broken first transfer is retried once");
+        assert_eq!(
+            attempts[0].as_deref(),
+            Some("gzip"),
+            "the catalog is asked for gzipped"
+        );
     }
 }

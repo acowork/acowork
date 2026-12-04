@@ -67,11 +67,11 @@ Every LLM call carries tool schemas, whose `description` field is read by the mo
 | Tool | File | description gist |
 | --- | --- | --- |
 | `shell` | `shell.rs` | "Execute a shell command..." |
-| `file_read` | `file_read.rs` | Insists on pre-locating line ranges via `content_search`, ≤100 lines/call |
-| `file_write` | `file_write.rs` | `overwrite` / `append` mode notes |
-| `file_edit` | `file_edit.rs` | "exact match / CRLF / byte-by-byte" |
-| `content_search` | `content_search.rs` | "use `include` glob + focused regex", capped at 1000 hits |
-| `glob_search` | `glob_search.rs` | Single-line glob pattern notes |
+| `file_read` | `file_read.rs` | `path` + optional `offset`/`limit` (default first 100 lines; soft-clamp + Next page hint) |
+| `file_write` | `file_write.rs` | Whole-file write; `overwrite`/`append` |
+| `file_edit` | `file_edit.rs` | `old_string`→`new_string`; optional `replace_all` (legacy `old_text`/`new_text`) |
+| `content_search` | `content_search.rs` | Grep-shaped: `glob`/`head_limit` (legacy `include`/`max_results`) |
+| `glob_search` | `glob_search.rs` | Glob find files; optional `path` scope |
 | `http_request` | `http_request.rs` | GET / POST / PUT / DELETE + auto JSON parsing + network permission required |
 | `web_fetch` | `web_fetch.rs` | URL fetch + HTML stripping |
 | `doc_reader` | `doc_reader/mod.rs` | PDF / DOCX / PPTX / XLSX + plain text |

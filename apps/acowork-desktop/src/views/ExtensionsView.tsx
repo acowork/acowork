@@ -49,7 +49,6 @@ import {
     listInstallJobs,
     readCachedInstalledApps,
     rollbackApp,
-    setAppEnabled,
     startAppInstallFromPackage,
     startAppInstallFromUrl,
     uninstallApp,
@@ -57,6 +56,19 @@ import {
     type AppVersionInfo,
     type InstallJobDto,
 } from "../lib/apps-api";
+import {
+    deriveHostedUiState,
+    fetchAppUiCacheReport,
+    getAppUiStatus,
+    hasAppUiVersion,
+    hostVersion,
+    installAppUiFromPath,
+    installAppUiFromUrl,
+    readLocalAppPackage,
+    uninstallAppUi,
+    type AppUiStatus,
+} from "../lib/appUiCache";
+import { openHostedAppGuarded } from "../lib/ensureAppUi";
 import { useLayoutStore } from "../stores/layoutStore";
 import { useSettingsStore } from "../stores/settingsStore";
 import { cn } from "../lib/utils";
@@ -111,7 +123,12 @@ function attributionKey(kind: GalleryAttributionKind): string {
 
 export function ExtensionsView() {
     const { t } = useTranslation();
-    const fileRef = useRef<HTMLInputElement>(null);
+    /** Local `.app` paths awaiting host-job `done` so we can `ui_install` the same file. */
+    const localPackagePathByJob = useRef<Map<string, string>>(new Map());
+    /** Dedup gate for `ui_install` (auto + manual must not overlap). */
+    const uiInstallInFlight = useRef<Set<string>>(new Set());
+    /** React-visible `ui_install` progress — drives the detail-pane button. */
+    const [uiInstallingById, setUiInstallingById] = useState<Record<string, true>>({});
     const [query, setQuery] = useState("");
     const [selectedId, setSelectedId] = useState<string | null>(null);
     // Optimistic first paint (catalogCache.ts): the view remounts on every
@@ -129,7 +146,6 @@ export function ExtensionsView() {
     // "fresh data is on the way" instead of looking frozen.
     const [syncing, setSyncing] = useState(true);
     const [busy, setBusy] = useState(false);
-    const requestOpenHostedApp = useLayoutStore((s) => s.requestOpenHostedApp);
     const bumpHostedAppsEpoch = useLayoutStore((s) => s.bumpHostedAppsEpoch);
     const dockedAppIds = useLayoutStore((s) => s.dockedAppIds);
     const setAppDocked = useLayoutStore((s) => s.setAppDocked);
@@ -149,6 +165,8 @@ export function ExtensionsView() {
     // the one thing that can be decided before a byte is downloaded. The token
     // comes from the Gateway, which is where the app will actually run.
     const [platformToken, setPlatformToken] = useState<string | null>(null);
+    /** ADR-127: per-app client UI cache + local hide flag. */
+    const [uiStatusById, setUiStatusById] = useState<Record<string, AppUiStatus>>({});
     const gatewayMode = useSettingsStore((s) => s.gatewayMode);
     // The initial catalog request can outlive the platform lookup. Keep its
     // completion path on the latest verdict instead of the null token captured
@@ -284,7 +302,27 @@ export function ExtensionsView() {
                 setVersions([]);
                 setCurrentVersion(null);
             });
+        void refreshUiStatus(selectedId);
     }, [selectedId, apps]);
+
+    // Seed local UI statuses for every installed app so `ui_stale` can refresh
+    // without waiting for the detail pane to open.
+    useEffect(() => {
+        let cancelled = false;
+        void fetchAppUiCacheReport()
+            .then((report) => {
+                if (cancelled) return;
+                const next: Record<string, AppUiStatus> = {};
+                for (const row of report.apps) next[row.appId] = row;
+                // Merge — never wipe a just-fetched empty status for an app
+                // that has no cache dir yet (report only lists existing trees).
+                setUiStatusById((prev) => ({ ...prev, ...next }));
+            })
+            .catch(() => {});
+        return () => {
+            cancelled = true;
+        };
+    }, [apps]);
 
     const sidebar = useDragResize({
         storageKey: "acowork-extensions-list-width",
@@ -333,13 +371,33 @@ export function ExtensionsView() {
     const batchActive = installable.some((c) => jobsByCard.has(c.id));
     const polling = useMemo(() => jobs.some(installJobActive), [jobs]);
 
+    /** After the first jobs snapshot, terminal jobs may drive UI side effects. */
+    const [jobsBootstrapped, setJobsBootstrapped] = useState(false);
+    const settledRef = useRef<ReadonlySet<string>>(new Set());
+
     // Reattach on entry: the Gateway, not this component, knows what is
     // running. Without this the panel came back showing a fresh Install
     // button while the download was still going.
+    //
+    // Seed `settledRef` from that first snapshot so already-done jobs do NOT
+    // replay `ui_install` / selection side effects on every Extensions remount.
     useEffect(() => {
+        let cancelled = false;
         void listInstallJobs()
-            .then((next) => setJobs((prev) => (sameJobs(prev, next) ? prev : next)))
-            .catch(() => {});
+            .then((next) => {
+                if (cancelled) return;
+                settledRef.current = new Set(
+                    next.filter((j) => !installJobActive(j)).map((j) => j.job_id),
+                );
+                setJobs((prev) => (sameJobs(prev, next) ? prev : next));
+            })
+            .catch(() => {})
+            .finally(() => {
+                if (!cancelled) setJobsBootstrapped(true);
+            });
+        return () => {
+            cancelled = true;
+        };
     }, []);
 
     // Poll only while something is actually moving.
@@ -353,10 +411,68 @@ export function ExtensionsView() {
         return () => clearInterval(timer);
     }, [polling]);
 
+    const moveSelection = (key: string) => {
+        if (visible.length === 0) return;
+        const at = visible.findIndex((e) => e.id === selectedId);
+        const next = key === "ArrowDown"
+            ? Math.min(at < 0 ? 0 : at + 1, visible.length - 1)
+            : Math.max(at < 0 ? 0 : at - 1, 0);
+        setSelectedId(visible[next]?.id ?? visible[0].id);
+    };
+
+    const refreshUiStatus = async (appId: string) => {
+        try {
+            const status = await getAppUiStatus(appId);
+            setUiStatusById((prev) => ({ ...prev, [appId]: status }));
+        } catch {
+            /* Tauri / browser-dev without the command — leave unset. */
+        }
+    };
+
+    /**
+     * Single flight for `ui_install` (host-job follow-up, manual, or
+     * `ui_stale` refresh). Surfaces progress on the detail pane so the
+     * Install interface button cannot be clicked mid-flight.
+     */
+    const runUiInstall = async (
+        appId: string,
+        work: () => Promise<unknown>,
+        opts?: { silent?: boolean },
+    ): Promise<boolean> => {
+        if (uiInstallInFlight.current.has(appId)) return false;
+        uiInstallInFlight.current.add(appId);
+        setUiInstallingById((prev) => ({ ...prev, [appId]: true }));
+        if (!opts?.silent) setActionError(null);
+        // Let React paint the spinner before heavy IPC / extract work runs on
+        // the same turn (otherwise the UI freezes for seconds with no feedback).
+        await new Promise<void>((resolve) => {
+            requestAnimationFrame(() => requestAnimationFrame(() => resolve()));
+        });
+        try {
+            await work();
+            await refreshUiStatus(appId);
+            bumpHostedAppsEpoch();
+            return true;
+        } catch (e) {
+            if (!opts?.silent) {
+                setActionError(e instanceof Error ? e.message : String(e));
+            }
+            return false;
+        } finally {
+            uiInstallInFlight.current.delete(appId);
+            setUiInstallingById((prev) => {
+                if (!prev[appId]) return prev;
+                const next = { ...prev };
+                delete next[appId];
+                return next;
+            });
+        }
+    };
+
     // One place where a job's terminal state becomes a UI effect, however the
     // job got here (started in this panel, or reattached on entry).
-    const settledRef = useRef<ReadonlySet<string>>(new Set());
     useEffect(() => {
+        if (!jobsBootstrapped) return;
         const settled = jobs.filter((job) => !installJobActive(job));
         const fresh = settled.filter((job) => !settledRef.current.has(job.job_id));
         if (fresh.length === 0) return;
@@ -368,6 +484,33 @@ export function ExtensionsView() {
             bumpHostedAppsEpoch();
             const last = done[done.length - 1];
             if (last.app_id) setSelectedId(last.app_id);
+            // ADR-127: after host install, pull the same package for the local
+            // ui/ cache — gallery URL when known, else the stashed local `.app`.
+            // `runUiInstall` owns the in-flight button state so the user cannot
+            // click Install interface while this is still extracting.
+            for (const job of done) {
+                if (!job.app_id || !job.installed_version) continue;
+                const appId = job.app_id;
+                const version = job.installed_version;
+                const localPath = localPackagePathByJob.current.get(job.job_id);
+                localPackagePathByJob.current.delete(job.job_id);
+                const card = cards.find((c) => c.id === appId || c.id === job.hint_id);
+                const pkg = card?.package;
+                if (!localPath && !pkg) continue;
+                void (async () => {
+                    // Remount must not show "Installing…" for an already-cached UI.
+                    try {
+                        if (await hasAppUiVersion(appId, version)) return;
+                    } catch {
+                        /* command missing in browser-dev — try install anyway */
+                    }
+                    await runUiInstall(appId, () =>
+                        localPath
+                            ? installAppUiFromPath(appId, version, localPath)
+                            : installAppUiFromUrl(appId, version, pkg!.url, pkg!.sha256),
+                    );
+                })();
+            }
         }
         if (failed.length > 0) {
             const last = failed[failed.length - 1];
@@ -376,23 +519,84 @@ export function ExtensionsView() {
             // card into view — otherwise the click just left a dead button.
             if (last.hint_id && last.hint_id !== LOCAL_INSTALL) setSelectedId(last.hint_id);
         }
-    }, [jobs]);
+    }, [jobs, jobsBootstrapped]);
 
-    const moveSelection = (key: string) => {
-        if (visible.length === 0) return;
-        const at = visible.findIndex((e) => e.id === selectedId);
-        const next = key === "ArrowDown"
-            ? Math.min(at < 0 ? 0 : at + 1, visible.length - 1)
-            : Math.max(at < 0 ? 0 : at - 1, 0);
-        setSelectedId(visible[next]?.id ?? visible[0].id);
+    // ADR-127 §3.2: when local UI lags the host version, keep the old tree and
+    // refresh in the background whenever a package URL is still known.
+    useEffect(() => {
+        for (const app of apps) {
+            if (app.builtin) continue;
+            const local = uiStatusById[app.id];
+            if (!local) continue;
+            if (deriveHostedUiState(app, local) !== "ui_stale") continue;
+            if (uiInstallInFlight.current.has(app.id)) continue;
+            const card = cards.find((c) => c.id === app.id);
+            const pkg = card?.package;
+            const version = hostVersion(app);
+            if (!pkg || !version) continue;
+            void (async () => {
+                try {
+                    if (await hasAppUiVersion(app.id, version)) return;
+                } catch {
+                    /* fall through */
+                }
+                await runUiInstall(
+                    app.id,
+                    () => installAppUiFromUrl(app.id, version, pkg.url, pkg.sha256),
+                    { silent: true },
+                );
+            })();
+        }
+    }, [apps, cards, uiStatusById]);
+
+    /** ADR-127: download the same complete `.app`, keep only `ui/`. */
+    const onInstallUi = async (card: GalleryCard, app: AppDto) => {
+        if (uiInstallInFlight.current.has(app.id)) return;
+        const token = await resolveHostToken();
+        const pkg = card.gallery ? pickPackage(card.gallery, token) : card.package;
+        if (!pkg) {
+            setActionError(t("extensions.uiInstallNeedPackage"));
+            return;
+        }
+        const version = hostVersion(app);
+        if (!version) {
+            setActionError(t("extensions.uiInstallNeedPackage"));
+            return;
+        }
+        await runUiInstall(app.id, () =>
+            installAppUiFromUrl(app.id, version, pkg.url, pkg.sha256),
+        );
     };
 
-    const toggle = async (app: AppDto) => {
+    /**
+     * ADR-127: ui_install from the same local `.app` the host used — avoids
+     * pulling a gallery Release that may not match `installed_version`.
+     * Native dialog → path → Rust `fs::read` (no plugin-fs temp write).
+     */
+    const onInstallUiLocal = async () => {
+        const app = selected?.installed;
+        if (!app || uiInstallInFlight.current.has(app.id)) return;
+        const version = hostVersion(app);
+        if (!version) {
+            setActionError(t("extensions.uiInstallNeedPackage"));
+            return;
+        }
+        const { open } = await import("@tauri-apps/plugin-dialog");
+        const picked = await open({
+            multiple: false,
+            filters: [{ name: "App package", extensions: ["app"] }],
+        });
+        if (!picked || Array.isArray(picked)) return;
+        await runUiInstall(app.id, () => installAppUiFromPath(app.id, version, picked));
+    };
+
+    const onUninstallUi = async (app: AppDto) => {
+        if (uiInstallInFlight.current.has(app.id)) return;
         setBusy(true);
         setActionError(null);
         try {
-            await setAppEnabled(app.id, !app.enabled);
-            await reloadLocal();
+            await uninstallAppUi(app.id);
+            await refreshUiStatus(app.id);
             bumpHostedAppsEpoch();
         } catch (e) {
             setActionError(e instanceof Error ? e.message : String(e));
@@ -403,16 +607,26 @@ export function ExtensionsView() {
 
     // Both starters only ACCEPT the work: the Gateway answers with the job it
     // now owns, and the polling effect above carries it from there.
-    const onInstallFile = async (file: File | undefined) => {
-        if (!file) return;
+    /** Local `.app`: dialog path → host upload → stash path for `ui_install` (no base64). */
+    const onInstallLocalApp = async () => {
         setActionError(null);
         try {
-            const job = await startAppInstallFromPackage(file, LOCAL_INSTALL);
+            const { open } = await import("@tauri-apps/plugin-dialog");
+            const path = await open({
+                multiple: false,
+                filters: [{ name: "App package", extensions: ["app"] }],
+            });
+            if (!path || Array.isArray(path)) return;
+            setBusy(true);
+            const bytes = await readLocalAppPackage(path);
+            const job = await startAppInstallFromPackage(new Blob([bytes]), LOCAL_INSTALL);
+            // Same complete `.app` for the UI half once the host job lands.
+            localPackagePathByJob.current.set(job.job_id, path);
             setJobs((prev) => upsertJob(prev, job));
         } catch (e) {
             setActionError(installErrorMessage(e));
         } finally {
-            if (fileRef.current) fileRef.current.value = "";
+            setBusy(false);
         }
     };
 
@@ -487,7 +701,18 @@ export function ExtensionsView() {
         setBusy(true);
         setActionError(null);
         try {
-            await uninstallApp(selected.installed.id, purgeData);
+            const id = selected.installed.id;
+            // Drop keep-alive canvas before host uninstall tears the process down.
+            useLayoutStore.getState().quitHostedApp(id);
+            await uninstallApp(id, purgeData);
+            // Host uninstall is independent of other machines' UI caches, but
+            // this machine's own ui/ is cleared with the host verb the user just
+            // confirmed (ADR-127 §3.1 cross effects — local half of the pair).
+            try {
+                await uninstallAppUi(id);
+            } catch {
+                /* best-effort local clear */
+            }
             setConfirmUninstall(false);
             setPurgeData(false);
             // Stay on the card: after the reload it is a plain catalog entry,
@@ -510,7 +735,8 @@ export function ExtensionsView() {
             else if (app.id === "doc") useLayoutStore.getState().requestNavView("docs");
             return;
         }
-        requestOpenHostedApp(app.id);
+        // ADR-127: no local ui/ → prompt install; do not mount an empty canvas.
+        void openHostedAppGuarded(app);
     };
 
     /**
@@ -552,7 +778,7 @@ export function ExtensionsView() {
                     <button
                         type="button"
                         disabled={busy}
-                        onClick={() => fileRef.current?.click()}
+                        onClick={() => void onInstallLocalApp()}
                         className="inline-flex shrink-0 items-center gap-1 rounded-md btn-solid px-2 py-1 text-[11px] disabled:opacity-50"
                         title={t("extensions.installLocal")}
                     >
@@ -561,13 +787,6 @@ export function ExtensionsView() {
                         )}
                         {t("extensions.installLocal")}
                     </button>
-                    <input
-                        ref={fileRef}
-                        type="file"
-                        accept=".app,application/octet-stream"
-                        className="hidden"
-                        onChange={(e) => void onInstallFile(e.target.files?.[0])}
-                    />
                 </div>
 
                 {galleryError && (
@@ -809,20 +1028,128 @@ export function ExtensionsView() {
 
                                 {selected.installed && (
                                     <>
-                                        <button
-                                            type="button"
-                                            disabled={busy}
-                                            onClick={() => void toggle(selected.installed!)}
-                                            className="rounded-md btn-solid px-3 py-1.5 text-xs disabled:opacity-50"
-                                        >
-                                            {selected.installed.enabled
-                                                ? t("extensions.disable")
-                                                : t("extensions.enable")}
-                                        </button>
+                                        {/* Hide/show-on-this-client parked for now — little use. */}
+                                        {(() => {
+                                            const appId = selected.installed.id;
+                                            if (uiInstallingById[appId]) {
+                                                return (
+                                                    <button
+                                                        type="button"
+                                                        disabled
+                                                        className="inline-flex items-center gap-1.5 rounded-md btn-solid px-3 py-1.5 text-xs opacity-70"
+                                                    >
+                                                        <Loader2
+                                                            className="h-3.5 w-3.5 animate-spin"
+                                                            aria-hidden="true"
+                                                        />
+                                                        {t("extensions.installingUi")}
+                                                    </button>
+                                                );
+                                            }
+                                            const uiState = deriveHostedUiState(
+                                                selected.installed,
+                                                uiStatusById[appId],
+                                            );
+                                            const localUiBtn = (
+                                                <button
+                                                    type="button"
+                                                    disabled={busy}
+                                                    onClick={() => void onInstallUiLocal()}
+                                                    className="rounded-md btn-solid px-3 py-1.5 text-xs disabled:opacity-50"
+                                                    title={t("extensions.installUiLocalHint")}
+                                                >
+                                                    {uiState === "ui_stale"
+                                                        ? t("extensions.updateUiLocal")
+                                                        : t("extensions.installUiLocal")}
+                                                </button>
+                                            );
+                                            // Gallery UI install only when the catalog has a
+                                            // package for this app — local-only installs must
+                                            // not show a dead gallery button.
+                                            const canGalleryUi = !!selected.package;
+                                            if (uiState === "backend_only") {
+                                                return (
+                                                    <>
+                                                        {canGalleryUi ? (
+                                                            <button
+                                                                type="button"
+                                                                disabled={busy}
+                                                                onClick={() =>
+                                                                    void onInstallUi(
+                                                                        selected,
+                                                                        selected.installed!,
+                                                                    )
+                                                                }
+                                                                className="rounded-md btn-solid px-3 py-1.5 text-xs disabled:opacity-50"
+                                                            >
+                                                                {t("extensions.installUi")}
+                                                            </button>
+                                                        ) : null}
+                                                        {localUiBtn}
+                                                    </>
+                                                );
+                                            }
+                                            if (uiState === "ui_stale") {
+                                                return (
+                                                    <>
+                                                        {canGalleryUi ? (
+                                                            <button
+                                                                type="button"
+                                                                disabled={busy}
+                                                                onClick={() =>
+                                                                    void onInstallUi(
+                                                                        selected,
+                                                                        selected.installed!,
+                                                                    )
+                                                                }
+                                                                className="rounded-md btn-solid px-3 py-1.5 text-xs disabled:opacity-50"
+                                                            >
+                                                                {t("extensions.updateUi")}
+                                                            </button>
+                                                        ) : null}
+                                                        {localUiBtn}
+                                                        <button
+                                                            type="button"
+                                                            disabled={busy}
+                                                            onClick={() =>
+                                                                void onUninstallUi(
+                                                                    selected.installed!,
+                                                                )
+                                                            }
+                                                            className="rounded-md btn-solid px-3 py-1.5 text-xs disabled:opacity-50"
+                                                        >
+                                                            {t("extensions.uninstallUi")}
+                                                        </button>
+                                                    </>
+                                                );
+                                            }
+                                            if (
+                                                uiState === "ready" ||
+                                                uiState === "hidden"
+                                            ) {
+                                                return (
+                                                    <button
+                                                        type="button"
+                                                        disabled={busy}
+                                                        onClick={() =>
+                                                            void onUninstallUi(
+                                                                selected.installed!,
+                                                            )
+                                                        }
+                                                        className="rounded-md btn-solid px-3 py-1.5 text-xs disabled:opacity-50"
+                                                    >
+                                                        {t("extensions.uninstallUi")}
+                                                    </button>
+                                                );
+                                            }
+                                            return null;
+                                        })()}
                                         <button
                                             type="button"
                                             disabled={
-                                                !selected.installed.enabled ||
+                                                !!uiInstallingById[selected.installed.id] ||
+                                                (uiStatusById[selected.installed.id]?.hidden ??
+                                                    false) ||
                                                 selected.installed.status !== "ready"
                                             }
                                             onClick={() => openInstalled(selected.installed!)}

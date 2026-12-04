@@ -427,6 +427,24 @@ export const TurnRail = forwardRef<TurnRailHandle, TurnRailProps>(function TurnR
             data-turn-index={turn.turnIndex}
             data-turn-loaded={turn.loaded ? "true" : "false"}
           >
+            {/* The match head: the active turn gets a dot at its dash's left end,
+                so "which exchange am I in" is answered by a SHAPE and not only by
+                contrast — a 2px dash one step brighter is easy to lose in a
+                column of 30. Accent-coloured, because it is a position marker,
+                not text. Its gap absorbs the dash's magnification (the dash
+                scales leftwards from a right anchor), so the head stays at the
+                tip instead of being covered by its own line. */}
+            {active && (
+              <span
+                aria-hidden
+                data-testid="turn-rail-head"
+                className="h-[3px] w-[3px] shrink-0 rounded-full bg-[var(--color-accent)]"
+                style={{
+                  marginRight: 2 + 7 * (scale - 1),
+                  transition: "margin-right 90ms ease-out",
+                }}
+              />
+            )}
             {/* The visible dash. Colour comes from the THEME's text tokens and is
                 painted with `currentColor`: a hard-coded grey is invisible in one
                 of the two modes, and the rail's only job is legible in both. */}

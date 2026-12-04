@@ -36,14 +36,14 @@ import {
  *  the open panel. One rung above the scrollbar, one below the dialogs'
  *  `z-50`. */
 export const titleBarMenuPanel =
-  "absolute right-0 z-40 mt-1 w-80 rounded-lg border border-border-outer bg-page-bg p-2 shadow-lg";
+  "dialog-radius absolute right-0 z-40 mt-1 w-80 rounded-lg border border-border-outer bg-page-bg p-2 shadow-lg";
 
 /** Glyph-button chrome for a title-bar trigger. `open` switches the
  *  button from "idle" to "pressed" so the user can see which popover is
  *  up. */
 export function titleBarMenuTrigger(open: boolean): string {
   return cn(
-    "flex h-8 w-8 items-center justify-center rounded transition-colors",
+    "fixed-radius flex h-8 w-8 items-center justify-center rounded transition-colors",
     open
       ? DROPDOWN_TRIGGER_ACTIVE_CLASS
       : cn("text-text-secondary", DROPDOWN_ITEM_HOVER_CLASS),
