@@ -51,14 +51,8 @@ async fn app_mcp_handler(
             )
                 .into_response();
         };
-        let enabled = gw
-            .app_registry
-            .read()
-            .map(|r| r.is_enabled(&id))
-            .unwrap_or(false);
-        if !enabled {
-            return service_unavailable("app disabled");
-        }
+        // ADR-127: MCP stays up regardless of host `disabled` — that flag no
+        // longer carries UI (or MCP) semantics. Process readiness alone gates.
         let port = resolve_app_port(&gw, &manifest);
         let trusted = build_mcp_headers(&headers, &gw);
         (port, manifest.mcp.path.clone(), trusted)
@@ -461,14 +455,16 @@ label = "Clone"
         assert!(body.get("x-acowork-node-token").is_none());
     }
 
+    /// ADR-127: host `disabled` no longer gates MCP — process readiness alone does.
     #[tokio::test]
-    async fn disabled_app_returns_503() {
+    async fn disabled_app_still_proxies_when_process_ready() {
         let state = test_state();
+        add_agent(&state, AGENT).await;
         let port = start_echo_mcp().await;
         register_clone(&state, Some(port), false).await;
         let (status, body) = call(state, "/api/apps/doc-clone/mcp", &[]).await;
-        assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE);
-        assert_eq!(body["error"], "app mcp not ready");
+        assert_eq!(status, StatusCode::OK);
+        assert!(body.get("error").is_none());
     }
 
     #[tokio::test]

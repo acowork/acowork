@@ -31,21 +31,20 @@ describe("hostedNavApps", () => {
     /** Dock every id in the list — what the old implicit behaviour was. */
     const dockAll = (apps: AppDto[]) => apps.map((a) => a.id);
 
-    it("keeps enabled non-builtin webview apps and sorts by nav_order", () => {
+    it("keeps non-builtin webview apps and sorts by nav_order", () => {
         const apps = [
             app({ id: "zed", nav_order: 50 }),
             app({ id: "figcraft", nav_order: 40, nav_label: "FigCraft" }),
             app({ id: "pm", builtin: true, nav_order: 10 }),
-            app({ id: "off", enabled: false, nav_order: 5 }),
             app({ id: "native", ui_mode: "native", nav_order: 1 }),
         ];
         const slots = hostedNavApps(apps, dockAll(apps));
         expect(slots.map((a) => a.id)).toEqual(["figcraft", "zed"]);
     });
 
-    it("drops disabled status", () => {
-        const apps = [app({ id: "x", status: "disabled" })];
-        expect(hostedNavApps(apps, dockAll(apps))).toEqual([]);
+    it("drops locally hidden apps (ADR-127)", () => {
+        const apps = [app({ id: "x" })];
+        expect(hostedNavApps(apps, dockAll(apps), null, ["x"])).toEqual([]);
     });
 
     it("orders by install time so a new install is appended last", () => {
@@ -83,9 +82,20 @@ describe("hostedNavApps", () => {
         ]);
     });
 
-    it("does not resurrect a docked-but-disabled app", () => {
-        const apps = [app({ id: "off", enabled: false })];
-        expect(hostedNavApps(apps, ["off"], "off")).toEqual([]);
+    it("keeps every keep-alive session on the rail even when undocked", () => {
+        const apps = [
+            app({ id: "figcraft", installed_at: "1700000001" }),
+            app({ id: "wordcraft", installed_at: "1700000002" }),
+            app({ id: "deckcraft", installed_at: "1700000003" }),
+        ];
+        expect(
+            hostedNavApps(apps, ["deckcraft"], ["figcraft", "wordcraft"]).map((a) => a.id),
+        ).toEqual(["figcraft", "wordcraft", "deckcraft"]);
+    });
+
+    it("does not resurrect a docked-but-hidden app", () => {
+        const apps = [app({ id: "off" })];
+        expect(hostedNavApps(apps, ["off"], "off", ["off"])).toEqual([]);
     });
 });
 

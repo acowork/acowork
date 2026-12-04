@@ -25,9 +25,18 @@
  * `openFile` channel. The host only advertises it (`caps`) because an app must
  * not hand its picker over to a shell that would never answer.
  */
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { getGatewayUrl } from "../../lib/config";
 import { mintAppTicket, type AppDto } from "../../lib/apps-api";
+import {
+    getAppUiEntryUrl,
+    getAppUiLatestVersion,
+    hasAppUiVersion,
+    hostVersion,
+} from "../../lib/appUiCache";
+import { galleryIconMap, readCachedGalleryIndex } from "../../lib/appGallery";
+import { hostedAppIconSrc, hostedAppLetter } from "../../lib/hostedNavApps";
+import { RemoteArtwork } from "../common/RemoteArtwork";
 import { pickHostFile } from "../../lib/hostFilePicker";
 
 interface BridgeMessage {
@@ -144,12 +153,31 @@ export function AppFrame({
             try {
                 const ticket = await mintAppTicket(app.id);
                 if (cancelled) return;
-                const base = `${getGatewayUrl()}/api/apps/${encodeURIComponent(app.id)}${app.ui_path}`;
-                const extra = withControlParam(search, bootLocale());
-                // Version-key the entry URL: a heuristic-cached index from an older install
-                // keeps requesting superseded hashed assets, which the SPA fallback answers
-                // with HTML ("expected magic word … found 3c 21 64 6f").
-                setSrc(`${base}${extra}&v=${entryCacheKey(app)}#ticket=${encodeURIComponent(ticket)}`);
+                const extra = withControlParam(search, bootLocale()); // `?control=1&lang=…`
+                // ADR-127: prefer the local ui/ cache (same complete .app, ui/ only,
+                // with hosted-bridge woven into index.html — the zip entry has none).
+                // Fall back to the Gateway channel so a machine that has not run
+                // ui_install yet still opens (and benefits from streaming/brotli).
+                const version = hostVersion(app);
+                let entry: string | null = null;
+                // Prefer the Gateway's current installed_version; on `ui_stale`
+                // keep the newest bridged local tree usable (ADR-127 §3.2).
+                if (version && (await hasAppUiVersion(app.id, version))) {
+                    entry = await getAppUiEntryUrl(app.id, version);
+                } else {
+                    const latest = await getAppUiLatestVersion(app.id);
+                    if (latest) entry = await getAppUiEntryUrl(app.id, latest);
+                }
+                let page: string;
+                if (entry) {
+                    page = mergeQuery(entry, extra);
+                } else {
+                    const gatewayBase = `${getGatewayUrl()}/api/apps/${encodeURIComponent(app.id)}${app.ui_path}`;
+                    // Version-key the Gateway entry URL: a heuristic-cached index from an
+                    // older install keeps requesting superseded hashed assets.
+                    page = mergeQuery(gatewayBase, `${extra}&v=${entryCacheKey(app)}`);
+                }
+                setSrc(`${page}#ticket=${encodeURIComponent(ticket)}`);
             } catch (e) {
                 if (!cancelled) setError(e instanceof Error ? e.message : String(e));
             }
@@ -353,6 +381,16 @@ export function AppFrame({
         pushOpenFile();
     }, [openFile, src]);
 
+    const galleryIcons = useMemo(
+        () => galleryIconMap(readCachedGalleryIndex()),
+        [app.id, app.icon, app.nav_icon],
+    );
+    const iconSrc = hostedAppIconSrc(app, galleryIcons);
+    const letter = hostedAppLetter(app);
+    const splashLabel = docInFlight
+        ? `Opening ${openFile?.name ?? "document"}…`
+        : `Opening ${app.name}…`;
+
     if (error) {
         return (
             <div className="flex h-full flex-col items-center justify-center gap-2 p-6 text-xs text-text-tertiary">
@@ -363,9 +401,11 @@ export function AppFrame({
     }
     if (!src) {
         return (
-            <div className="flex h-full items-center justify-center text-xs text-text-tertiary">
-                Opening {app.name}…
-            </div>
+            <AppSplash
+                iconSrc={iconSrc}
+                letter={letter}
+                label={splashLabel}
+            />
         );
     }
 
@@ -392,9 +432,9 @@ export function AppFrame({
                     className="h-full w-full border-0 bg-page-bg"
                 />
                 {(!painted || docInFlight) && (
-                    <div className="absolute inset-0 flex flex-col items-center justify-center gap-2 bg-page-bg px-6 text-center text-xs text-text-tertiary">
+                    <div className="absolute inset-0 bg-page-bg">
                         {bootError ? (
-                            <>
+                            <div className="flex h-full flex-col items-center justify-center gap-2 px-6 text-center text-xs text-text-tertiary">
                                 <span>{bootError}</span>
                                 <button
                                     type="button"
@@ -403,20 +443,58 @@ export function AppFrame({
                                 >
                                     Try again
                                 </button>
-                            </>
+                            </div>
                         ) : (
-                            <>
-                                <div className="h-5 w-5 animate-spin rounded-full border-2 border-border-strong border-t-zinc-600 dark:border-t-zinc-300" />
-                                <span>
-                                    {docInFlight
-                                        ? `Opening ${openFile?.name ?? "document"}…`
-                                        : `Opening ${app.name}…`}
-                                </span>
-                            </>
+                            <AppSplash
+                                iconSrc={iconSrc}
+                                letter={letter}
+                                label={splashLabel}
+                            />
                         )}
                     </div>
                 )}
             </div>
+        </div>
+    );
+}
+
+/** Centered app glyph + sweeping light bar — sole boot splash (package Loading is stripped). */
+function AppSplash({
+    iconSrc,
+    letter,
+    label,
+}: {
+    iconSrc: string | null;
+    letter: string;
+    label: string;
+}) {
+    const tile = (
+        <div
+            aria-hidden
+            className="flex h-16 w-16 items-center justify-center rounded-2xl bg-surface-hover text-2xl font-semibold text-text-secondary"
+        >
+            {letter}
+        </div>
+    );
+    return (
+        <div
+            role="status"
+            aria-live="polite"
+            className="flex h-full flex-col items-center justify-center gap-5"
+        >
+            {iconSrc ? (
+                <RemoteArtwork
+                    src={iconSrc}
+                    className="h-16 w-16 rounded-2xl object-cover shadow-sm"
+                    fallback={tile}
+                />
+            ) : (
+                tile
+            )}
+            <div className="app-splash-track" aria-hidden>
+                <div className="app-splash-bar" />
+            </div>
+            <span className="sr-only">{label}</span>
         </div>
     );
 }
@@ -457,6 +535,15 @@ function normalizeSearch(search?: string): string {
     const trimmed = search.trim();
     if (!trimmed) return "";
     return trimmed.startsWith("?") ? trimmed : `?${trimmed}`;
+}
+
+/** Append `?a=1` / `&a=1` style params onto a base URL that may already have a query. */
+function mergeQuery(base: string, query: string): string {
+    const q = query.trim();
+    if (!q || q === "?") return base;
+    const params = q.startsWith("?") || q.startsWith("&") ? q.slice(1) : q;
+    if (!params) return base;
+    return base.includes("?") ? `${base}&${params}` : `${base}?${params}`;
 }
 
 /** FigCraft's `window.figcraft` control API is opt-in via `?control`. The

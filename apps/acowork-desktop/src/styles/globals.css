@@ -2064,6 +2064,50 @@ input[type="radio"]:checked {
   letter-spacing: 0.04em;
 }
 
+/* Hosted-app splash: a light bar that sweeps across a track. */
+@keyframes app-splash-shimmer {
+  0% {
+    transform: translateX(-120%);
+  }
+
+  100% {
+    transform: translateX(220%);
+  }
+}
+
+.app-splash-track {
+  position: relative;
+  height: 0.2rem;
+  width: 7rem;
+  overflow: hidden;
+  border-radius: 9999px;
+  background: color-mix(in srgb, var(--color-border-divider, #e4e4e7) 80%, transparent);
+}
+
+.app-splash-bar {
+  position: absolute;
+  inset: 0 auto 0 0;
+  width: 40%;
+  border-radius: inherit;
+  background: linear-gradient(
+    90deg,
+    transparent 0%,
+    color-mix(in srgb, var(--color-accent, #3b82f6) 55%, white) 45%,
+    var(--color-accent, #3b82f6) 50%,
+    color-mix(in srgb, var(--color-accent, #3b82f6) 55%, white) 55%,
+    transparent 100%
+  );
+  animation: app-splash-shimmer 1.15s ease-in-out infinite;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .app-splash-bar {
+    animation: none;
+    left: 30%;
+    opacity: 0.7;
+  }
+}
+
 /* ── Agent working-status dot breathing (AgentList sidebar) ──
  * The online+working dot breathes between solid and 10% opacity.
  * Keyframes start/end at opacity 1 so the global prefers-reduced-motion

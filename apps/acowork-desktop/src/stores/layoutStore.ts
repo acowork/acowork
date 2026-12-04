@@ -104,11 +104,20 @@ interface LayoutState {
     requestNavView: (view: NavView) => void;
 
     /**
-     * Active hosted-app id when `NavView === "app"` (ADR-116 webview slot).
-     * Cleared when switching to a built-in nav target.
+     * Focused hosted-app id (ADR-116 left-nav user canvas). Stays set when the
+     * user leaves to chat/settings/etc. so the keep-alive session can resume;
+     * only `quitHostedApp` (or LRU eviction) clears the iframe.
      */
     hostedAppId: string | null;
     setHostedAppId: (id: string | null) => void;
+    /**
+     * Hosted apps whose `HostedAppCanvas` stays mounted (hidden when not
+     * focused). Cap: `MAX_ALIVE_HOSTED_APPS` — Wasm/fonts are large.
+     * Order = LRU (oldest first); open moves an id to the end.
+     */
+    aliveHostedAppIds: string[];
+    /** Tear down one keep-alive session; focus another alive app or leave the slot. */
+    quitHostedApp: (id: string) => void;
     /**
      * Open a hosted app in the main shell (left-nav slot), not an inline
      * panel inside Extensions. Same consume-once seq as `requestNavView`.
@@ -149,6 +158,19 @@ interface LayoutState {
 }
 
 const DOCKED_APPS_KEY = "acowork.dockedAppIds";
+
+/** Concurrent keep-alive hosted webviews (each holds a large Wasm + fonts). */
+export const MAX_ALIVE_HOSTED_APPS = 2;
+
+/** MRU-touch `id` onto `alive`, then drop the oldest until within the cap. */
+function touchAlive(alive: readonly string[], id: string): string[] {
+    const next = alive.filter((x) => x !== id);
+    next.push(id);
+    while (next.length > MAX_ALIVE_HOSTED_APPS) {
+        next.shift();
+    }
+    return next;
+}
 
 /** Read the docked app ids under the current account scope (ADR-076: which
  *  apps are in *my* rail is a user-level preference, so the next person to
@@ -215,12 +237,31 @@ export const useLayoutStore = create<LayoutState>((set) => ({
         set((state) => ({
             navViewRequest: view,
             navViewRequestSeq: state.navViewRequestSeq + 1,
-            // Leaving a hosted-app slot when peers request a built-in view.
-            ...(view !== "app" ? { hostedAppId: null } : {}),
         })),
 
     hostedAppId: null,
     setHostedAppId: (id) => set({ hostedAppId: id }),
+    aliveHostedAppIds: [],
+    quitHostedApp: (id) =>
+        set((state) => {
+            if (!state.aliveHostedAppIds.includes(id) && state.hostedAppId !== id) {
+                return {};
+            }
+            const alive = state.aliveHostedAppIds.filter((x) => x !== id);
+            const wasFocused = state.hostedAppId === id;
+            const nextFocus = wasFocused ? (alive[alive.length - 1] ?? null) : state.hostedAppId;
+            return {
+                aliveHostedAppIds: alive,
+                hostedAppId: nextFocus,
+                // Quit while viewing this app and nothing left → leave the slot.
+                ...(wasFocused && !nextFocus
+                    ? {
+                          navViewRequest: "extensions" as const,
+                          navViewRequestSeq: state.navViewRequestSeq + 1,
+                      }
+                    : {}),
+            };
+        }),
     openHostedAppRequestSeq: 0,
     openHostedAppRequestId: null,
     requestOpenHostedApp: (id) =>
@@ -228,6 +269,7 @@ export const useLayoutStore = create<LayoutState>((set) => ({
             openHostedAppRequestId: id,
             openHostedAppRequestSeq: state.openHostedAppRequestSeq + 1,
             hostedAppId: id,
+            aliveHostedAppIds: touchAlive(state.aliveHostedAppIds, id),
             navViewRequest: "app",
             navViewRequestSeq: state.navViewRequestSeq + 1,
         })),

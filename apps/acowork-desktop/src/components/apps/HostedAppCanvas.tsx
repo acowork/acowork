@@ -2,9 +2,9 @@
  * 左栏单独打开的 app 画布（不是编辑器 tab 里的预览）。
  *
  * 它唯一负责的事：**这个画布保存到哪**。app 交回字节时不带位置，画布自己知道
- * 「我已经存成哪个条目」—— 记在这个组件的 ref 里，随挂载一起生灭：换 app、
- * 卸载后重开都是新画布，不该沿用上一个文档的绑定，否则「保存」会静默盖掉
- * 一个用户没在看的文件。
+ * 「我已经存成哪个条目」—— 记在这个组件的 ref 里，随 **会话挂载** 一起生灭：
+ * 显式退出 / LRU 淘汰 / 换到另一个 keep-alive 实例才卸；切到聊天等导航
+ * **不**卸（见 `aliveHostedAppIds`）。否则「保存」会静默盖掉一个用户没在看的文件。
  *
  * 保存语义（`lib/docAppSave`）：
  * - Save（第一次）：静默新建在 `我的文档`，不弹框 —— 保存不是另存为，没有要问
@@ -50,5 +50,6 @@ export function HostedAppCanvas({ app }: { app: AppDto }) {
         },
         [t],
     );
+    // Quit lives on the left-nav icon (no chrome row over the app ribbon).
     return <AppFrame app={app} onSaveFile={onSaveFile} />;
 }

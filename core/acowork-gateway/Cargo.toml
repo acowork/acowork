@@ -54,7 +54,7 @@ futures-util.workspace = true
 rand.workspace = true
 fs2 = "0.4"
 libc.workspace = true
-reqwest = { workspace = true, features = ["blocking", "json", "rustls-tls"] }
+reqwest = { workspace = true, features = ["blocking", "json", "rustls-tls", "stream"] }
 rumqttc.workspace = true
 rumqttd.workspace = true
 prost.workspace = true

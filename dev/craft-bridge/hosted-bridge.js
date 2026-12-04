@@ -2,7 +2,7 @@
 (function(){
   var APP="__APP__";
   var PAGE=(window.parent&&window.parent!==window)?window.parent:null;
-  var TAGGED="data-acowork-canvas",observed=null,appReady=false;
+  var TAGGED="data-acowork-canvas",observed=null,appReady=false,saidHello=false;
   var pending=null,opened=null,lastDark=null,applied=null,themeTimer=null,seen={};
   var MAX_TRIES=6;
 
@@ -10,9 +10,27 @@
   function api(){try{return window[APP]||null;}catch(e){return null;}}
   function stopTimer(){if(themeTimer){clearInterval(themeTimer);themeTimer=null;}}
 
+  // Drop Craft's static "Loading …" node if weave left one — Desktop splash
+  // owns boot (icon + light bar). Ids like `wordcraft_loading`.
+  function dropLoading(){
+    try{
+      var list=document.querySelectorAll("[id$=\"_loading\"]");
+      for(var i=0;i<list.length;i++){
+        var n=list[i];
+        if(n&&n.parentNode)n.parentNode.removeChild(n);
+      }
+    }catch(e){}
+  }
+  dropLoading();
+
   // The host learns the app is up from `hello` (bridge 2), and an old host from
   // `ready`. Both, because a package outlives the Desktop build hosting it.
+  // Only fire once the wasm canvas is listening — earlier and the host splash
+  // lifts onto a blank/boot frame for ~1s (ADR-127).
   function hello(){
+    if(saidHello)return;
+    saidHello=true;
+    dropLoading();
     post({channel:"acowork",type:"hello",bridge:2,app:APP});
     post({channel:"acowork",type:"ready"});
   }
@@ -224,7 +242,7 @@
       var el=list[i];
       if(el.hasAttribute(TAGGED))continue;
       el.setAttribute(TAGGED,"1");
-      el.addEventListener(APP+":ready",function(){appReady=true;flush();});
+      el.addEventListener(APP+":ready",function(){appReady=true;flush();hello();});
       el.addEventListener(APP+":save",function(e){
         var d=e.detail||{};
         // The app hands save bytes over as a transferred ArrayBuffer; the host writes a
@@ -435,7 +453,7 @@ __CAPTURE__
   function flush(){if(pending)attempt(pending);}
 
   try{
-    observed=new MutationObserver(function(){watch();takeover();});
+    observed=new MutationObserver(function(){dropLoading();watch();takeover();});
     observed.observe(document.documentElement,{childList:true,subtree:true});
   }catch(e){}
   watch();
@@ -464,6 +482,8 @@ __CAPTURE__
     else if(d.type==="saveFailed")fire("failed",{error:d.error||"save failed",id:d.id});
   });
 
-  hello();
+  // Safety net: never leave the host splash forever if an app never signals.
+  // Do not hello on TrunkApplicationStarted — that is still before the UI paints.
+  setTimeout(function(){hello();},25000);
 })();
 </script>

@@ -234,18 +234,8 @@ async fn reload_and_maybe_start(state: &AppState, app_id: &str) {
         republish_catalog(state);
         return;
     }
-    let enabled = {
-        let gw = state.gateway_state.read().await;
-        gw.app_registry
-            .read()
-            .map(|r| r.is_enabled(&manifest.id))
-            .unwrap_or(false)
-    };
-    if !enabled {
-        crate::app::supervisor::stop_app(&manifest.id, &state.gateway_state).await;
-        republish_catalog(state);
-        return;
-    }
+    // ADR-127: install/reload always (re)starts the process. Hide-the-UI is
+    // client-local; host `disabled` must not stop a freshly installed app.
     let (token, http_port) = tokens;
     let gateway_url = format!("http://127.0.0.1:{http_port}");
     let health = format!("{gateway_url}/health");
@@ -338,18 +328,20 @@ async fn session_ticket(
     Path(id): Path<String>,
     auth: Option<Extension<AuthContext>>,
 ) -> impl IntoResponse {
+    // ADR-127: ticket minting only needs the app to be registered. Host
+    // `disabled` no longer blocks the iframe session (hide is client-local).
     let known = state
         .gateway_state
         .read()
         .await
         .app_registry
         .read()
-        .map(|r| r.is_enabled(&id))
+        .map(|r| r.get(&id).is_some())
         .unwrap_or(false);
     if !known {
         return (
             StatusCode::NOT_FOUND,
-            Json(serde_json::json!({ "error": "app not found or disabled" })),
+            Json(serde_json::json!({ "error": "app not found" })),
         )
             .into_response();
     }

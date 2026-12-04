@@ -7,9 +7,10 @@
  * (`dockedAppIds`, persisted per device). Installing an app no longer takes a
  * slot on its own: the rail is user-owned.
  *
- * `openAppId` is the app currently on screen in the main shell. It keeps its
- * slot while it is open even when it is not docked, so opening an app from the
- * gallery never leaves the rail with no active item and no way back.
+ * `sessionAppIds` are keep-alive / focused sessions (may be a single open id).
+ * They keep a rail slot even when not docked, so opening an app from the
+ * gallery — or leaving it alive in the background — never strands the user
+ * without a way back until they quit.
  *
  * Order is install time (oldest first) so a freshly docked app is appended
  * at the bottom of the list and never reshuffles the existing icons. Apps
@@ -27,16 +28,26 @@ function installStamp(app: AppDto): number {
 export function hostedNavApps(
     apps: AppDto[],
     dockedAppIds: readonly string[],
-    openAppId: string | null = null,
+    /** Focused id, or all keep-alive session ids. */
+    sessionAppIds: string | readonly string[] | null = null,
+    /** ADR-127: local `hidden` ids — never the host `enabled` flag. */
+    hiddenAppIds: ReadonlySet<string> | readonly string[] = [],
 ): AppDto[] {
+    const hidden = hiddenAppIds instanceof Set ? hiddenAppIds : new Set(hiddenAppIds);
+    const sessions = new Set(
+        sessionAppIds == null
+            ? []
+            : typeof sessionAppIds === "string"
+              ? [sessionAppIds]
+              : sessionAppIds,
+    );
     return apps
         .filter(
             (a) =>
-                a.enabled &&
+                !hidden.has(a.id) &&
                 !a.builtin &&
                 a.ui_mode === "webview" &&
-                a.status !== "disabled" &&
-                (a.id === openAppId || dockedAppIds.includes(a.id)),
+                (sessions.has(a.id) || dockedAppIds.includes(a.id)),
         )
         .slice()
         .sort((a, b) => {

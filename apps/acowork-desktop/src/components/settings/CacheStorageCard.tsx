@@ -21,6 +21,7 @@ import { log } from "../../lib/logger";
 import { formatSizeBytes } from "../../lib/agentHub";
 import { useToast } from "../common/ToastProvider";
 import { cleanupCache, fetchCacheReport, type CacheReport, type CacheServiceRow } from "../../lib/cacheApi";
+import { clearAllAppUiCache, fetchAppUiCacheReport } from "../../lib/appUiCache";
 
 /** i18n label for a service key; unknown keys fall back to the raw id so a new
  *  service can appear without a frontend release (ADR-123 D2). */
@@ -38,6 +39,8 @@ export function CacheStorageCard() {
   const [pending, setPending] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
 
+  const [desktopUiBytes, setDesktopUiBytes] = useState<number | null>(null);
+
   const load = useCallback(async () => {
     setLoading(true);
     try {
@@ -47,6 +50,15 @@ export function CacheStorageCard() {
       log.warn("[CacheStorageCard] report failed:", e);
       const message = e instanceof Error ? e.message : String(e);
       setError(message);
+    }
+    // ADR-127 / ADR-123 D8: client UI cache is Desktop-owned, never Gateway-
+    // reported. Failure here must not blank the Gateway section.
+    try {
+      const local = await fetchAppUiCacheReport();
+      setDesktopUiBytes(local.bytes);
+    } catch (e) {
+      log.warn("[CacheStorageCard] app-ui report failed:", e);
+      setDesktopUiBytes(null);
     } finally {
       setLoading(false);
     }
@@ -78,6 +90,23 @@ export function CacheStorageCard() {
     },
     [addToast, load, t],
   );
+
+  const cleanDesktopUi = useCallback(async () => {
+    setPending("desktop:app-ui");
+    try {
+      const freed = await clearAllAppUiCache();
+      addToast({
+        type: "success",
+        message: t("settings.cache.cleaned", { size: formatSizeBytes(freed) }),
+      });
+      await load();
+    } catch (e) {
+      log.warn("[CacheStorageCard] app-ui cleanup failed:", e);
+      addToast({ type: "error", message: e instanceof Error ? e.message : String(e) });
+    } finally {
+      setPending(null);
+    }
+  }, [addToast, load, t]);
 
   const disk = report?.disk;
   const diskPct = disk ? Math.round(disk.used_percent) : 0;
@@ -125,6 +154,40 @@ export function CacheStorageCard() {
         <div className="rounded-md border border-danger-border/60 bg-danger-surface px-3 py-2 text-xs text-danger-text-strong">
           {t("settings.cache.reportFailed", { message: error })}
         </div>
+      )}
+
+      {desktopUiBytes !== null && (
+        <section className="space-y-1">
+          <h4 className="text-10 font-medium uppercase tracking-wider text-text-tertiary">
+            {t("settings.cache.service.desktop")}
+          </h4>
+          <ul className="divide-y divide-border-divider overflow-hidden rounded-md border border-border-outer">
+            <li className="flex items-center gap-3 px-3 py-2">
+              <span className="min-w-0 flex-1 truncate text-xs text-text">
+                {t("settings.cache.item.app-ui")}
+              </span>
+              <span className="shrink-0 font-mono text-xs text-text-secondary">
+                {formatSizeBytes(desktopUiBytes)}
+              </span>
+              <button
+                type="button"
+                onClick={() => void cleanDesktopUi()}
+                disabled={pending !== null || desktopUiBytes === 0}
+                className={cn(
+                  "inline-flex shrink-0 items-center gap-1 rounded px-2 py-1 text-xs transition-colors text-danger-text hover:bg-danger-surface disabled:cursor-not-allowed disabled:opacity-50",
+                )}
+                aria-label={t("settings.cache.clean")}
+              >
+                {pending === "desktop:app-ui" ? (
+                  <Loader className="h-3 w-3 animate-spin" aria-hidden="true" />
+                ) : (
+                  <Trash2 className="h-3 w-3" aria-hidden="true" />
+                )}
+                {t("settings.cache.clean")}
+              </button>
+            </li>
+          </ul>
+        </section>
       )}
 
       {services.map((row) => (

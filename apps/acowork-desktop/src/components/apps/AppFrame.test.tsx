@@ -12,6 +12,14 @@ import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
 import { act, render, screen, waitFor } from "@testing-library/react";
 import { AppFrame } from "./AppFrame";
 import { mintAppTicket, type AppDto } from "../../lib/apps-api";
+
+vi.mock("../../lib/appUiCache", () => ({
+    hostVersion: (app: { installed_version?: string | null; version: string }) =>
+        (app.installed_version ?? app.version ?? "").trim(),
+    hasAppUiVersion: vi.fn(async () => false),
+    getAppUiLatestVersion: vi.fn(async () => null),
+    getAppUiEntryUrl: vi.fn(async () => null),
+}));
 import { pickHostFile, type PickedHostFile } from "../../lib/hostFilePicker";
 
 vi.mock("../../lib/config", () => ({

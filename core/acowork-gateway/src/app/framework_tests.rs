@@ -217,10 +217,11 @@ async fn session_is_bound_to_one_app_and_required() {
     assert_eq!(status, StatusCode::UNAUTHORIZED, "missing session must fail");
 }
 
-/// Disabling an app is a platform admission decision, and the control plane
-/// stays behind the bearer gate.
+/// The enable/disable control plane stays behind the bearer gate. ADR-127:
+/// host `disabled` is a residual ledger flag and no longer gates the UI proxy
+/// or `resolve_app_port` — hide-the-UI is Desktop-local.
 #[tokio::test]
-async fn disable_changes_admission_and_control_plane_is_gated() {
+async fn disable_control_plane_is_gated_but_no_longer_blocks_ui() {
     let port = start_mock_app().await;
     let state = test_state(port);
 
@@ -250,11 +251,18 @@ async fn disable_changes_admission_and_control_plane_is_gated() {
         .find(|a| a["id"] == "doc")
         .unwrap();
     assert_eq!(doc["enabled"], false);
-    assert_eq!(doc["status"], "disabled");
-    assert!(doc["port"].is_null(), "disabled app resolves to no port");
+    // `doc` has no legacy process in this fixture → starting, not "disabled".
+    assert_eq!(doc["status"], "starting");
 
-    let (status, _, _) = call(state, "GET", "/api/apps/doc/ui/", &[]).await;
+    // UI channel must not answer "app is disabled" anymore. Without a doc
+    // process the proxy still 503s for unreadiness — that is process readiness,
+    // not the hide flag.
+    let (status, body, _) = call(state, "GET", "/api/apps/doc/ui/", &[]).await;
     assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE);
+    assert!(
+        !body.to_string().contains("disabled"),
+        "ADR-127: UI must not be gated by host disabled; body={body}"
+    );
 }
 
 /// Declared capabilities are enforced; an undeclared one is default-denied.

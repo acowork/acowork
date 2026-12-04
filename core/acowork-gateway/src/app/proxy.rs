@@ -22,12 +22,14 @@
 
 use axum::{
     Router,
-    body::Bytes,
+    body::{Body, Bytes},
     extract::{Path, RawQuery, State},
     http::{HeaderMap, HeaderValue, Method, StatusCode, header},
     response::{IntoResponse, Response},
     routing::any,
 };
+use futures_util::TryStreamExt;
+use tower_http::compression::CompressionLayer;
 
 use crate::app::registry::resolve_app_port;
 use crate::app::ticket::{
@@ -38,8 +40,13 @@ use crate::http::proxy::{is_hop_by_hop_header, runtime_http_client};
 use crate::http::routes::AppState;
 use crate::http::workspace_preview::now_unix;
 
+/// ADR-127: the `ui` channel is cacheable static bytes. Brotli is applied by
+/// `CompressionLayer` from `Accept-Encoding` (streaming — never re-buffers).
 pub fn app_proxy_routes() -> Router<AppState> {
-    Router::new().route("/api/apps/{id}/{*rest}", any(app_proxy_handler))
+    Router::new()
+        .route("/api/apps/{id}/{*rest}", any(app_proxy_handler))
+        // Feature `compression-br` only — brotli alone, no gzip/deflate.
+        .layer(CompressionLayer::new())
 }
 
 /// Headers a client must never be allowed to assert into an app process.
@@ -64,12 +71,12 @@ async fn app_proxy_handler(
     method: Method,
     body: Bytes,
 ) -> Response {
+    // ADR-127 D6: host `disabled` no longer gates the proxy. Availability is
+    // "is the process ready" (`resolve_app_port`), not a per-user hide flag.
     let manifest = {
         let gw = state.gateway_state.read().await;
-        let manifest = gw.app_registry.read().ok().and_then(|r| r.get(&id).cloned());
-        match manifest {
-            Some(m) if gw.app_registry.read().map(|r| r.is_enabled(&id)).unwrap_or(false) => m,
-            Some(_) => return service_unavailable("app is disabled"),
+        match gw.app_registry.read().ok().and_then(|r| r.get(&id).cloned()) {
+            Some(m) => m,
             None => {
                 return (
                     StatusCode::NOT_FOUND,
@@ -158,18 +165,34 @@ async fn app_proxy_handler(
                 if is_hop_by_hop_header(name) || name == header::SET_COOKIE {
                     continue;
                 }
+                // Length is wrong once we stream (and again once CompressionLayer
+                // rewrites the body); drop it so hyper uses chunked encoding.
+                if name == header::CONTENT_LENGTH {
+                    continue;
+                }
                 builder = builder.header(name, value);
             }
-            let bytes = upstream.bytes().await.unwrap_or_default();
-            builder
-                .body(axum::body::Body::from(bytes))
-                .unwrap_or_else(|_| {
-                    (
-                        StatusCode::INTERNAL_SERVER_ERROR,
-                        "failed to build proxy response",
-                    )
-                        .into_response()
-                })
+            // Bundle bytes only — machine fonts under `/fonts` are not content-
+            // hashed and must not be frozen as `immutable`.
+            if channel == "ui" && !upstream_path.trim_start_matches('/').starts_with("fonts") {
+                builder = builder.header(header::CACHE_CONTROL, ui_cache_control(&upstream_path));
+            }
+            // ADR-127: local UI iframe is `http://127.0.0.1:<ui-static>/…` and
+            // still fetches fonts from the Gateway — allow that cross-origin GET.
+            if channel == "ui" {
+                builder = builder.header(header::ACCESS_CONTROL_ALLOW_ORIGIN, "*");
+            }
+            // ADR-127 D7: never buffer the upstream body — stream it through.
+            let stream = upstream
+                .bytes_stream()
+                .map_err(|e| std::io::Error::other(e));
+            builder.body(Body::from_stream(stream)).unwrap_or_else(|_| {
+                (
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                    "failed to build proxy response",
+                )
+                    .into_response()
+            })
         }
         Err(e) => {
             tracing::warn!(app = %id, error = %e, url = %target_url, "failed to proxy to app");
@@ -182,6 +205,22 @@ async fn app_proxy_handler(
             )
                 .into_response()
         }
+    }
+}
+
+/// ADR-127 §3.3: hashed assets are immutable; the entry document is not.
+fn ui_cache_control(upstream_path: &str) -> &'static str {
+    let leaf = upstream_path
+        .rsplit('/')
+        .next()
+        .unwrap_or(upstream_path)
+        .trim();
+    // `/ui/` and `/ui` resolve to a directory index; bare names without a
+    // dotted extension are treated the same (SPA fallbacks).
+    if leaf.is_empty() || leaf.eq_ignore_ascii_case("index.html") || !leaf.contains('.') {
+        "no-cache"
+    } else {
+        "public, max-age=31536000, immutable"
     }
 }
 
@@ -383,6 +422,21 @@ mod tests {
         assert_eq!(normalize_ui_path("ui", "/ui/"), "/ui/");
         assert_eq!(normalize_ui_path("ui/app.css", "/ui/"), "/ui/app.css");
         assert_eq!(normalize_ui_path("ui/index.html", "/panel/"), "/panel/index.html");
+    }
+
+    #[test]
+    fn ui_cache_control_marks_entry_no_cache_and_assets_immutable() {
+        assert_eq!(ui_cache_control("/ui/"), "no-cache");
+        assert_eq!(ui_cache_control("/ui/index.html"), "no-cache");
+        assert_eq!(ui_cache_control("/ui/INDEX.HTML"), "no-cache");
+        assert_eq!(
+            ui_cache_control("/ui/figcraft-web-abc_bg.wasm"),
+            "public, max-age=31536000, immutable"
+        );
+        assert_eq!(
+            ui_cache_control("/ui/app.css"),
+            "public, max-age=31536000, immutable"
+        );
     }
 
     #[test]
