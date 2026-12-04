@@ -131,6 +131,15 @@ describe("control radius pill mode", () => {
     expect(read("views", "pm", "KanbanColumn.tsx")).toContain(
       '"dialog-radius flex min-h-0 flex-col overflow-hidden rounded-md border border-border-outer bg-panel-block"',
     );
+    // The sign-in / setup cards are modals without a role too.
+    for (const rel of [
+      ["components", "account", "LoginView.tsx"],
+      ["components", "account", "SetupRequiredView.tsx"],
+    ]) {
+      expect(read(...rel), `${rel.join("/")} must step up in pill mode`).toContain(
+        '"dialog-radius flex w-full max-w-',
+      );
+    }
     // The one modal with no `role="dialog"` carries the marker instead.
     expect(read("components", "agent-list", "PermissionDialog.tsx")).toContain(
       '"dialog-radius relative z-10 w-full max-w-md rounded-md border border-border-outer',

@@ -80,7 +80,7 @@ export function LoginView() {
     <div className="flex h-screen w-screen flex-col items-center justify-center bg-page-bg">
       <form
         onSubmit={submit}
-        className="flex w-full max-w-xs flex-col gap-3 rounded-md border border-border-outer bg-modal-surface p-6 shadow-xl"
+        className="dialog-radius flex w-full max-w-xs flex-col gap-3 rounded-md border border-border-outer bg-modal-surface p-6 shadow-xl"
       >
         {/* Brand mark — same SVG as SplashScreen / README, so the login
             dialog visually matches the rest of the app's identity. 177 keeps the

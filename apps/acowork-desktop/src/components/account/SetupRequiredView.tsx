@@ -111,7 +111,7 @@ export function SetupRequiredView() {
     <div className="flex h-screen w-screen flex-col items-center justify-center bg-page-bg">
       <form
         onSubmit={submit}
-        className="flex w-full max-w-sm flex-col gap-3 rounded-md border border-border-outer bg-modal-surface p-6 shadow-xl"
+        className="dialog-radius flex w-full max-w-sm flex-col gap-3 rounded-md border border-border-outer bg-modal-surface p-6 shadow-xl"
       >
         <img
           src={brandMark}
