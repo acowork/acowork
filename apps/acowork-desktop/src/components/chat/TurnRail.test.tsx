@@ -57,6 +57,20 @@ describe("TurnRail", () => {
         expect(marks[0]!.getAttribute("aria-current")).toBeNull();
     });
 
+    it("puts a match head on the ACTIVE mark only", () => {
+        // Focus is a shape, not only a contrast step: the active dash grows a
+        // dot on its left. A plain colour difference was easy to lose in a
+        // column of thirty 2px dashes.
+        const { container } = render(
+            <TurnRail marks={marksFor(3)} activeIndex={1} onSelectTurn={() => {}} />,
+        );
+        const heads = container.querySelectorAll('[data-testid="turn-rail-head"]');
+        expect(heads).toHaveLength(1);
+        const row = container.querySelector('[data-turn-index="1"]') as HTMLElement;
+        // The head is the row's FIRST child, i.e. left of the dash.
+        expect(row.firstElementChild).toBe(heads[0]);
+    });
+
     it("reports the clicked TURN INDEX, which is a real address even when unloaded", () => {
         const onSelectTurn = vi.fn();
         const { container } = render(
@@ -142,7 +156,7 @@ describe("TurnRail", () => {
             <TurnRail marks={marksFor(60)} activeIndex={null} onSelectTurn={() => {}} />,
         );
         const dashOf = (turnIndex: number) =>
-            (container.querySelector(`[data-turn-index="${turnIndex}"] span`) as HTMLElement).style.transform;
+            (container.querySelector(`[data-turn-index="${turnIndex}"] span:last-child`) as HTMLElement).style.transform;
         // A mark inside the parked window (the tail half of the history).
         const clickedIndex = 60 - RAIL_MAX_MARKS + 4;
         fireEvent.click(container.querySelector(`[data-turn-index="${clickedIndex}"]`) as HTMLElement);
