@@ -147,19 +147,18 @@ describe("DocOpenInHostedApp auto-nav latch", () => {
 });
 
 describe("DocOpenInHostedApp dismissDocSelection (Docs folder)", () => {
-    it("closes the Docs selection after handoff and hides the placeholder", async () => {
+    it("closes the Docs selection before switching view and hides the placeholder", async () => {
         render(<DocOpenInHostedApp app={APP} entry={ENTRY} dismissDocSelection />);
         await waitFor(() => {
-            expect(h.openHostedAppGuarded).toHaveBeenCalledTimes(1);
-        });
-        await waitFor(() => {
             expect(h.closeDoc).toHaveBeenCalled();
+            expect(h.openHostedAppGuarded).toHaveBeenCalledTimes(1);
         });
         expect(screen.queryByText(/doc\.openedInHostedApp/)).toBeNull();
         expect(screen.queryByRole("button", { name: /doc\.showHostedApp/ })).toBeNull();
     });
 
-    it("on latch remount, closes selection without re-opening the app", async () => {
+    it("re-click of a latched doc still focuses the app (same docId)", async () => {
+        // Same file opened earlier this session — latch set, handoff still live.
         useHostedAppDocumentStore.getState().markAutoNavDone("wordcraft", "doc-7");
         useHostedAppDocumentStore.getState().setDocument({
             appId: "wordcraft",
@@ -168,12 +167,27 @@ describe("DocOpenInHostedApp dismissDocSelection (Docs folder)", () => {
             bytes: new Uint8Array([1, 2, 3]),
             binding: { docId: "doc-7", fileName: "季度报告.docx" },
         });
+        const seqBefore = useHostedAppDocumentStore.getState().byAppId.wordcraft!.seq;
 
         render(<DocOpenInHostedApp app={APP} entry={ENTRY} dismissDocSelection />);
         await waitFor(() => {
+            expect(h.openHostedAppGuarded).toHaveBeenCalledTimes(1);
             expect(h.closeDoc).toHaveBeenCalled();
         });
-        expect(h.openHostedAppGuarded).not.toHaveBeenCalled();
+        // Focus only — do not re-push bytes / bump seq.
+        expect(useHostedAppDocumentStore.getState().byAppId.wordcraft!.seq).toBe(seqBefore);
         expect(screen.queryByText(/doc\.openedInHostedApp/)).toBeNull();
+    });
+
+    it("re-click after quit re-handoffs the same latched doc", async () => {
+        useHostedAppDocumentStore.getState().markAutoNavDone("wordcraft", "doc-7");
+        useHostedAppDocumentStore.getState().clear("wordcraft");
+
+        render(<DocOpenInHostedApp app={APP} entry={ENTRY} dismissDocSelection />);
+        await waitFor(() => {
+            expect(h.openHostedAppGuarded).toHaveBeenCalledTimes(1);
+        });
+        expect(useHostedAppDocumentStore.getState().byAppId.wordcraft?.key).toBe("doc-7");
+        expect(h.closeDoc).toHaveBeenCalled();
     });
 });

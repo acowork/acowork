@@ -278,12 +278,88 @@ const STOCK_FONT_URL: &str = concat!(
     "  }"
 );
 
+/// Per-app `themeCommand(dark){…}` bodies — must match `<app>-acowork/src/ui.rs`
+/// (same slots `apply-bridge.py` preserves). Local cache used to weave
+/// `return null;` for every app, so egui never got `view.dark` / `ui.theme`.
+fn bridge_theme_slot(app_id: &str) -> &'static str {
+    match app_id {
+        "deckcraft" => "return [\"view.dark\",{on:dark}];",
+        "wordcraft" => "return [\"ui.theme\",{value:dark?\"dark\":\"light\"}];",
+        "gridcraft" => "return [\"view.darkMode\",{on:dark}];",
+        "pdfcraft" => "return [\"view.theme.\"+(dark?\"dark\":\"light\"),{}];",
+        "figcraft" => {
+            "if(document.body)document.body.style.background=dark?\"#2c2c2c\":\"#f5f5f5\";\n    return [dark?\"view.themeDark\":\"view.themeLight\",{}];"
+        }
+        // VectorCraft follows CSS colorScheme only (no page API theme command).
+        _ => "return null;",
+    }
+}
+
+/// Per-app `langCommand(tag){…}` bodies — same source as [`bridge_theme_slot`].
+fn bridge_lang_slot(app_id: &str) -> &'static str {
+    match app_id {
+        "wordcraft" | "pdfcraft" => {
+            "var L={\"en\":\"en\",\"ja\":\"ja\",\"ko\":\"ko\",\"zh-CN\":\"zh-hans\",\"zh-SG\":\"zh-hans\",\"zh-Hans\":\"zh-hans\",\"zh-TW\":\"zh-hant\",\"zh-HK\":\"zh-hant\",\"zh-Hant\":\"zh-hant\"};\n    var c=L[tag]||L[String(tag).split(\"-\")[0]];\n    return c?[\"ui.language\",{value:c}]:null;"
+        }
+        "vectorcraft" => {
+            "var L={\"en\":\"en\",\"zh-CN\":\"zh-hans\",\"zh-SG\":\"zh-hans\",\"zh-Hans\":\"zh-hans\",\"zh-TW\":\"zh-hant\",\"zh-HK\":\"zh-hant\",\"zh-Hant\":\"zh-hant\",\"ja\":\"ja\",\"ko\":\"ko\"};\n    var c=L[tag]||L[String(tag).split(\"-\")[0]];\n    return c?[\"app.language\",{lang:c}]:null;"
+        }
+        "gridcraft" => "return tag?[\"app.language.set\",{language:tag}]:null;",
+        "figcraft" => "return tag?[\"pref.language\",{language:tag}]:null;",
+        // DeckCraft has no wasm language command yet — `?lang=` is the boot channel.
+        _ => "return null;",
+    }
+}
+
+/// Drop every previously woven bridge script so reinstall / upgrade can replace slots.
+fn strip_woven_bridge(html: &str) -> String {
+    let mut s = html.to_string();
+    let mut guard = 0;
+    while guard < 8 {
+        guard += 1;
+        let lower = s.to_ascii_lowercase();
+        let Some(mark) = lower.find("data-acowork-bridge") else {
+            break;
+        };
+        let Some(script_open) = s[..mark].rfind("<script") else {
+            break;
+        };
+        let close = "</script>";
+        let Some(rel) = lower[mark..].find(close) else {
+            break;
+        };
+        let end = mark + rel + close.len();
+        s.replace_range(script_open..end, "");
+    }
+    s
+}
+
+/// True when a woven bridge is missing, has the ADR-127 no-op theme stub, or
+/// still holds the host loader until fonts finish (slow open).
+fn bridge_needs_theme_slots(html: &str, app_id: &str) -> bool {
+    if !html.contains("data-acowork-bridge") {
+        return true;
+    }
+    // Pre–finish-first bridge: `opened` waited on multi-MB TTCs.
+    if html.contains("settleFonts(a,function(){finish(p);})") {
+        return true;
+    }
+    let theme = bridge_theme_slot(app_id);
+    if theme == "return null;" {
+        // VectorCraft etc. — only the slow-open check above applies.
+        return false;
+    }
+    // Old local weave stubbed every app; also catch a partial/corrupt inject.
+    html.contains("function themeCommand(dark){return null;}")
+        || !html.contains(theme.split('\n').next().unwrap_or(theme))
+}
+
 /// Render the Craft bridge template for `app_id` and inject it into the entry
-/// HTML. Theme/lang slots are no-ops here: `?lang=` still reaches boot, and the
-/// host re-pushes theme over postMessage (colorScheme is applied either way).
+/// HTML. Theme/lang slots come from [`bridge_theme_slot`] / [`bridge_lang_slot`]
+/// so a local-origin iframe runs the same commands as the Gateway inject path.
 fn weave_bridge(app_id: &str, index_html: &Path, fonts_base: &str) -> Result<(), String> {
     let raw = fs::read_to_string(index_html).map_err(|e| format!("read index.html: {e}"))?;
-    if raw.contains("data-acowork-bridge") {
+    if !bridge_needs_theme_slots(&raw, app_id) {
         return Ok(());
     }
     let base = fonts_base.trim().trim_end_matches('/');
@@ -297,8 +373,8 @@ fn weave_bridge(app_id: &str, index_html: &Path, fonts_base: &str) -> Result<(),
     );
     let script = BRIDGE_TEMPLATE
         .replace("__APP__", app_id)
-        .replace("__THEME__", "return null;")
-        .replace("__LANG__", "return null;")
+        .replace("__THEME__", bridge_theme_slot(app_id))
+        .replace("__LANG__", bridge_lang_slot(app_id))
         .replace("__CAPTURE__", "  function captureDownloads(){}")
         .replace(STOCK_FONT_URL, &local_font_url);
     if script.contains(STOCK_FONT_URL) || !script.contains(&format!("return {base_js}+\"/fonts/\""))
@@ -307,7 +383,7 @@ fn weave_bridge(app_id: &str, index_html: &Path, fonts_base: &str) -> Result<(),
         return Err("hosted-bridge.js fontUrl shape changed; update STOCK_FONT_URL".into());
     }
     // Drop Craft's static "Loading …" node — Desktop owns the boot splash.
-    let cleaned = strip_package_loading(&raw);
+    let cleaned = strip_package_loading(&strip_woven_bridge(&raw));
     let woven = inject_before_closing_tag(&cleaned, "head", &script)
         .or_else(|| inject_before_closing_tag(&cleaned, "body", &script))
         .unwrap_or_else(|| format!("{cleaned}\n{script}\n"));
@@ -479,12 +555,45 @@ pub fn app_ui_entry_path(app_id: String, version: String) -> Result<Option<Strin
     }
 }
 
+/// Recover `{gateway}/api/apps/{id}` from a previously woven local bridge.
+fn fonts_base_from_woven(html: &str) -> Option<String> {
+    let marker = "+\"/fonts/\"+encodeURIComponent(family)";
+    let at = html.find(marker)?;
+    let before = &html[..at];
+    let end_quote = before.rfind('"')?;
+    let start_quote = before[..end_quote].rfind('"')?;
+    let base = before[start_quote + 1..end_quote].trim();
+    (!base.is_empty()).then(|| base.to_string())
+}
+
+/// Re-weave theme/lang slots when an older local cache still has the no-op stubs.
+fn upgrade_bridge_slots(app_id: &str, dir: &Path) -> Result<(), String> {
+    let index = dir.join("index.html");
+    let Ok(html) = fs::read_to_string(&index) else {
+        return Ok(());
+    };
+    if !bridge_needs_theme_slots(&html, app_id) {
+        return Ok(());
+    }
+    let Some(fonts_base) = fonts_base_from_woven(&html) else {
+        // Unrecoverable — treat as unbridged so AppFrame falls back to Gateway.
+        return Ok(());
+    };
+    weave_bridge(app_id, &index, &fonts_base)
+}
+
 /// HTTP entry URL for a bridged cache tree (loopback static server).
 #[tauri::command]
 pub fn app_ui_entry_url(app_id: String, version: String) -> Result<Option<String>, String> {
     validate_segment(&app_id, "app_id")?;
     validate_segment(&version, "version")?;
     let dir = version_dir(&app_id, &version)?;
+    if !index_is_bridged(&dir) {
+        return Ok(None);
+    }
+    // In-place upgrade: caches woven before theme/lang slots were filled still
+    // answer hello but never run view.dark / ui.theme.
+    upgrade_bridge_slots(&app_id, &dir)?;
     if !index_is_bridged(&dir) {
         return Ok(None);
     }
@@ -883,6 +992,41 @@ mod tests {
         assert!(html.contains("http://127.0.0.1:19876/api/apps/demo/fonts/"));
         assert!(!html.contains("indexOf(\"/ui/\")"));
         assert!(index_is_bridged(&dest));
+    }
+
+    #[test]
+    fn weave_fills_deckcraft_theme_slot_and_upgrades_noop_stub() {
+        let tmp = tempfile::tempdir().unwrap();
+        let dest = tmp.path().join("1.0.0");
+        fs::create_dir_all(&dest).unwrap();
+        let index = dest.join("index.html");
+        let fonts = "http://127.0.0.1:19876/api/apps/deckcraft";
+        // Simulate the old ADR-127 local weave (theme/lang stubbed to null).
+        let stub = BRIDGE_TEMPLATE
+            .replace("__APP__", "deckcraft")
+            .replace("__THEME__", "return null;")
+            .replace("__LANG__", "return null;")
+            .replace("__CAPTURE__", "  function captureDownloads(){}")
+            .replace(
+                STOCK_FONT_URL,
+                &format!(
+                    "  function fontUrl(family){{\n    return \"{fonts}\"+\"/fonts/\"+encodeURIComponent(family);\n  }}"
+                ),
+            );
+        fs::write(&index, format!("<html><head></head><body>{stub}</body></html>")).unwrap();
+        assert!(bridge_needs_theme_slots(
+            &fs::read_to_string(&index).unwrap(),
+            "deckcraft"
+        ));
+        upgrade_bridge_slots("deckcraft", &dest).unwrap();
+        let html = fs::read_to_string(&index).unwrap();
+        assert!(html.contains("view.dark"));
+        assert!(!html.contains("function themeCommand(dark){return null;}"));
+        assert!(!bridge_needs_theme_slots(&html, "deckcraft"));
+        assert_eq!(
+            fonts_base_from_woven(&html).as_deref(),
+            Some("http://127.0.0.1:19876/api/apps/deckcraft")
+        );
     }
 
     #[test]

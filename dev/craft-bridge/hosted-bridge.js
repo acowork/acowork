@@ -200,51 +200,68 @@
     return base+"/fonts/"+encodeURIComponent(family);
   }
 
-  // A face that could not be fetched is the reason a document still draws tofu and still
-  // says "isn't installed". Say so on the host's notice bar instead of failing silently:
-  // the URL and the status are the whole diagnosis.
+  // A face that could not be fetched still draws tofu; HTTP 404 is expected for
+  // faces this machine lacks — stay quiet on the host bar (console only). Real
+  // transport / font.add failures still notify once.
   var fontFails={};
-  function fontFail(family,why){
+  function fontFail(family,why,noisy){
     if(fontFails[family])return;
     fontFails[family]=1;
-    post({channel:"acowork",type:"notify",message:"font "+family+": "+why});
+    try{console.warn("[acowork fonts]",family,why);}catch(e){}
+    if(noisy)post({channel:"acowork",type:"notify",message:"font "+family+": "+why});
+  }
+
+  // One in-flight fetch per family: 微软雅黑 + Microsoft YaHei both hit the same TTC.
+  var fontLoads={};
+  function fetchAndAdd(family){
+    var url=fontUrl(family);
+    return fetch(url).then(function(r){
+      if(!r.ok){
+        fontFail(family,url+" -> HTTP "+r.status,r.status!==404);
+        return false;
+      }
+      return r.text().then(function(b64){
+        var f={family:family,name:family,data:b64};
+        return addFont(f).then(function(ok){
+          if(ok)remember(f);else fontFail(family,"font.add refused "+family,true);
+          return ok;
+        });
+      });
+    }).catch(function(e){fontFail(family,url+" -> "+String(e&&e.message||e),true);return false;});
   }
 
   // One family: the local copy first (a page reload keeps nothing in wasm, so
   // the bytes are re-added here), then this app's own `/fonts/<family>`.
   function loadFamily(family){
-    return fontStore("readonly",function(s){return s.get(family);}).catch(function(){return null;})
+    if(fontLoads[family])return fontLoads[family];
+    var job=fontStore("readonly",function(s){return s.get(family);}).catch(function(){return null;})
       .then(function(row){
-        if(row&&row.data)return addFont(row);
-        var url=fontUrl(family);
-        return fetch(url).then(function(r){
-          if(!r.ok){fontFail(family,url+" -> HTTP "+r.status);return false;}
-          return r.text().then(function(b64){
-            var f={family:family,name:family,data:b64};
-            return addFont(f).then(function(ok){
-              if(ok)remember(f);else fontFail(family,"font.add refused "+family);
-              return ok;
-            });
-          });
-        }).catch(function(e){fontFail(family,url+" -> "+String(e&&e.message||e));return false;});
-      });
+        if(row&&row.data){
+          return addFont(row).then(function(ok){return ok?true:fetchAndAdd(family);});
+        }
+        return fetchAndAdd(family);
+      })
+      .then(function(ok){delete fontLoads[family];return ok;},function(e){delete fontLoads[family];throw e;});
+    fontLoads[family]=job;
+    return job;
   }
 
+  // Parallel — serial 404 waits were a large share of cold-open time.
   function loadMissing(a,want){
-    var i=0,loaded=0;
-    return new Promise(function(res){
-      (function next(){
-        if(i>=want.length)return res(loaded);
-        loadFamily(want[i++]).then(function(ok){if(ok)loaded++;}).then(next,next);
-      })();
+    return Promise.all(want.map(function(family){return loadFamily(family);})).then(function(results){
+      var loaded=0;
+      for(var i=0;i<results.length;i++)if(results[i])loaded++;
+      return loaded;
     });
   }
 
   // The fonts of the document just handed over. `done` always runs: a face this
-  // machine does not have must never hold the document hostage.
+  // machine does not have must never hold the document hostage. Each family is
+  // attempted at most once (a 404 is final) so missing designer faces cannot
+  // burn the whole settle window.
   function settleFonts(a,done){
     if(!a||typeof a.execute!=="function")return done();
-    var deadline=Date.now()+4000,quiet=0,QUIET_POLLS=3;
+    var deadline=Date.now()+2500,quiet=0,QUIET_POLLS=3,tried={};
     function poll(){
       if(Date.now()>deadline)return done();
       Promise.resolve().then(function(){return a.execute("font.missing",{});})
@@ -253,13 +270,13 @@
           // its empty list is "nothing to say", not "no fonts needed". An app
           // without the flag gets the benefit of the doubt after a second look.
           var undecided=(r&&r.ready===false)||(r&&r.ready===undefined&&!missingNames(r).length&&++quiet<QUIET_POLLS);
-          if(undecided)return setTimeout(poll,100);
-          var want=missingNames(r);
+          if(undecided)return setTimeout(poll,80);
+          var want=missingNames(r).filter(function(f){return !tried[f];});
           if(!want.length)return done();
           quiet=0;
+          for(var i=0;i<want.length;i++)tried[want[i]]=1;
           return loadMissing(a,want).then(function(loaded){
-            // Nothing loadable: a face this machine lacks is no reason to keep
-            // the document waiting.
+            // A successful add can clear aliases from `font.missing` — look again.
             if(loaded)return setTimeout(poll,0);
             return done();
           });
@@ -441,9 +458,11 @@ __CAPTURE__
     if(a&&typeof a.openFile==="function"){
       try{
         a.openFile(p.name,p.bytes);
-        // Acknowledged only once the document's fonts are in, so the host keeps
-        // its loader up and the file is painted once, with the right glyphs.
-        settleFonts(a,function(){finish(p);});
+        // Ack the host immediately — waiting on multi‑MB system TTCs (微软雅黑)
+        // held the splash for seconds. Faces still load in the background; text
+        // redraws once they arrive (font.add refreshes missing_fonts).
+        finish(p);
+        settleFonts(a,function(){});
         return;
       }catch(e){}
     }
@@ -452,7 +471,8 @@ __CAPTURE__
     // Sent anyway past the third try: an app that is up but missed the signal
     // still opens the document, and one that is not says `openFailed`.
     dispatchOpen(p);
-    settleFonts(a,function(){finish(p);});
+    finish(p);
+    settleFonts(a,function(){});
   }
 
   function finish(p){

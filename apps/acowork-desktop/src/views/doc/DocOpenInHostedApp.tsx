@@ -2,12 +2,10 @@
  * DOC imported craft-file → left-nav hosted canvas (single-doc replace).
  * Stays out of the doc pane's own iframe so chat/workspace previews are untouched.
  *
- * Auto-nav to the hosted app runs once per app+doc per session (store latch).
- * Remounting Docs or quitting the app must not steal the view back.
- *
- * When `dismissDocSelection` is set (Docs panel), clear the open doc after
- * handoff / latch / replace-cancel so the right pane returns to the folder
- * listing — no “opened in …” placeholder.
+ * Auto-nav latch (session): workspace remount must not steal focus again.
+ * Docs (`dismissDocSelection`): clear the open doc as soon as handoff starts so
+ * the folder listing stays put — and a later click of the same file still
+ * focuses / re-opens the app (latch must not become a no-op).
  */
 import { useEffect, useRef, useState } from "react";
 import { Loader2 } from "lucide-react";
@@ -62,19 +60,22 @@ export function DocOpenInHostedApp({
         });
         markAutoNavDone(app.id, entry.docId);
         setError(null);
+        // Clear Docs selection before switching view so a remount cannot bounce
+        // back through this pane while openHostedAppGuarded is in flight.
+        leaveDirectory();
         try {
             await openHostedAppGuarded(app);
             setPhase("ready");
-            leaveDirectory();
         } catch (e) {
             setError(e instanceof Error ? e.message : String(e));
             setPhase("error");
         }
     };
 
-    /** Show/Open: re-handoff bytes if quit cleared the store; else just focus the app. */
+    /** Focus app if handoff still live; otherwise re-push bytes. */
     const showOrReopen = () => {
         if (handoff?.key === entry.docId) {
+            leaveDirectory();
             void openHostedAppGuarded(app);
             return;
         }
@@ -96,11 +97,17 @@ export function DocOpenInHostedApp({
         if (!blobState.blob) return;
         if (ranForDoc.current === entry.docId) return;
 
-        // Already auto-nav'd this session (Docs remount or post-quit).
+        // Already auto-nav'd this session.
         if (wasAutoNavDone(app.id, entry.docId)) {
             ranForDoc.current = entry.docId;
+            if (dismissDocSelection) {
+                // Docs re-click (selection was cleared after the first open) —
+                // still open/focus the app. Do not no-op + closeDoc only.
+                showOrReopen();
+                return;
+            }
+            // Workspace preview: keep the placeholder, do not steal focus.
             setPhase("ready");
-            leaveDirectory();
             return;
         }
 
@@ -132,7 +139,7 @@ export function DocOpenInHostedApp({
         );
     }
 
-    // Docs: after handoff / latch we closeDoc — nothing to show while unmounting.
+    // Docs: after handoff we closeDoc — nothing to show while unmounting.
     // Keep loading + confirm + error only.
     const hidePlaceholder = dismissDocSelection && (phase === "ready" || phase === "kept");
 
