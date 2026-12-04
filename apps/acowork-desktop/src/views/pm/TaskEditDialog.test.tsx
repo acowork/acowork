@@ -17,7 +17,7 @@
  * 4. One dirty-form guard for every way out (cancel, ESC, backdrop, ×,
  *    navigating to a child), which the old form never had.
  */
-import { describe, expect, it, vi, beforeEach } from "vitest";
+import { describe, expect, it, vi, beforeEach, afterEach } from "vitest";
 import { render, screen, fireEvent, waitFor } from "@testing-library/react";
 import type { PmAttachmentMeta, PmTaskActivity, PmTaskResponse } from "../../lib/pm-types";
 
@@ -220,6 +220,8 @@ vi.mock("../../i18n/useTranslation", () => ({
 }));
 
 import { TaskEditDialog } from "./TaskEditDialog";
+import { usePmProjectStore } from "../../stores/pm/projectStore";
+import { usePmWorkflowStore } from "../../stores/pm/workflowStore";
 import type { TaskEditTab } from "./taskEditTabs";
 
 /** Click a tab and prove it opened — every tab's content is one click in. */
@@ -426,6 +428,33 @@ describe("chrome — the box the user asked to keep", () => {
     const column = cell?.parentElement?.className ?? "";
     expect(column).toContain("flex-col");
     expect(column).not.toContain("grid-cols");
+  });
+});
+
+describe("归属 — the container a task lives in", () => {
+  // 「我的待办」里打开的行没有容器上下文（项目 / 工作流的列表和看板各自带着
+  // 自己的名字），所以在对话框里说一次：项目任务给项目名，工作流节点任务给
+  // 工作流名。查不到容器就不印（不画 UUID）。
+  afterEach(() => {
+    usePmProjectStore.setState({ projects: [] });
+    usePmWorkflowStore.setState({ workflows: [] });
+  });
+
+  it("names the project a project task belongs to", () => {
+    usePmProjectStore.setState({
+      projects: [{ id: "p-1", title: "ACoWork" }] as never,
+    });
+    render(<TaskEditDialog onClose={() => {}} />);
+    expect(screen.getByTestId("task-origin").textContent).toContain("ACoWork");
+  });
+
+  it("names the workflow a node task belongs to", () => {
+    usePmWorkflowStore.setState({
+      workflows: [{ id: "w-1", title: "发布流水线" }] as never,
+    });
+    mocks.detail = row({ project_id: null, workflow_id: "w-1" });
+    render(<TaskEditDialog onClose={() => {}} />);
+    expect(screen.getByTestId("task-origin").textContent).toContain("发布流水线");
   });
 });
 

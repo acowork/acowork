@@ -17,7 +17,10 @@ import { TaskListView } from "./TaskListView";
 import { showToast } from "../../components/common/ToastProvider";
 import { CAPSULE_PANE_CN } from "../../components/common/capsule";
 import { createTask, deleteTask, updateTask } from "../../lib/pm-api";
-import { DEFAULT_PM_LIST_COLUMNS } from "../../lib/pm-list-columns";
+import {
+  DEFAULT_PM_LIST_COLUMNS,
+  type PmListColumnKey,
+} from "../../lib/pm-list-columns";
 import type { PmProject, PmTaskResponse, TaskStatus } from "../../lib/pm-types";
 
 /** Mutable fixtures the store mocks read at render time (mocks are hoisted). */
@@ -115,14 +118,22 @@ function task(id: string, overrides: Partial<PmTaskResponse> = {}): PmTaskRespon
   };
 }
 
-function view(props: { pageSize?: number; onPageSizeChange?: (n: number) => void } = {}) {
+function view(
+  props: {
+    pageSize?: number;
+    onPageSizeChange?: (n: number) => void;
+    columns?: PmListColumnKey[];
+    originOf?: (t: PmTaskResponse) => { kind: "project" | "workflow"; label: string } | null;
+  } = {},
+) {
   const onOpenTask = vi.fn();
   const onPageSizeChange = props.onPageSizeChange ?? vi.fn();
   const utils = render(
     <TaskListView
       projectId={PROJECT.id}
       roster={[]}
-      columns={DEFAULT_PM_LIST_COLUMNS.slice()}
+      originOf={props.originOf}
+      columns={props.columns ?? DEFAULT_PM_LIST_COLUMNS.slice()}
       onColumnsChange={() => {}}
       pageSize={props.pageSize ?? 50}
       onPageSizeChange={onPageSizeChange}
@@ -158,6 +169,27 @@ beforeEach(() => {
   // 否则实现会漏给后面的用例（`clearAllMocks` 只清调用记录，不清实现）。
   state.moveTask = vi.fn();
   vi.clearAllMocks();
+});
+
+describe("container column — 归属 in a cross-container list", () => {
+  // 「我的待办」的列表跨容器：一张卡不说明属于哪个项目 / 哪条工作流就没法干活。
+  // `origin` 不在默认列里（项目自己的列表不需要），由调用方加进列数组。
+  it("prints the container name when the caller can resolve it", () => {
+    state.tasks = [task("t-1", { workflow_id: "w-1", project_id: null })];
+    const { container } = view({
+      columns: [...DEFAULT_PM_LIST_COLUMNS, "origin"],
+      originOf: () => ({ kind: "workflow", label: "发布流水线" }),
+    });
+    expect(container.textContent).toContain("⚙");
+    expect(container.textContent).toContain("发布流水线");
+  });
+
+  it("falls back to a dash instead of a uuid", () => {
+    state.tasks = [task("t-1")];
+    const { container } = view({ columns: [...DEFAULT_PM_LIST_COLUMNS, "origin"] });
+    const rowEl = container.querySelector("[data-task-id]") as HTMLElement;
+    expect(rowEl.textContent).not.toContain("p-1");
+  });
 });
 
 describe("capsule shell", () => {

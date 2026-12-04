@@ -37,6 +37,7 @@ import { cn } from "../../lib/utils";
 import type { ResolvedMember } from "./pmMembers";
 import type { PmListColumn, PmListRow } from "../../lib/pm-list-columns";
 import { needsHumanReview } from "../../lib/pm-types";
+import type { TaskOrigin } from "../../lib/pm-my-todo";
 import type { PmTaskResponse, TaskStatus } from "../../lib/pm-types";
 
 interface TaskListRowProps {
@@ -51,6 +52,8 @@ interface TaskListRowProps {
   member?: ResolvedMember;
   assigneeLabel: string;
   creatorLabel: string;
+  /** 容器归属（只给跨容器列表传：项目自己的列表里容器就是它自己）。 */
+  origin?: TaskOrigin | null;
   /** 离线只读：状态胶囊不再打开菜单（与看板卡片的只读语义一致）。 */
   offline: boolean;
   onOpenTask: (taskId: string) => void;
@@ -74,6 +77,7 @@ export function TaskListRow({
   member,
   assigneeLabel,
   creatorLabel,
+  origin = null,
   offline,
   onOpenTask,
   onToggleSelect,
@@ -144,6 +148,7 @@ export function TaskListRow({
               member={member}
               assigneeLabel={assigneeLabel}
               creatorLabel={creatorLabel}
+              origin={origin}
               offline={offline}
               onOpenPriority={onOpenPriority}
               onOpenAssignee={onOpenAssignee}
@@ -270,6 +275,7 @@ function PlainCell({
   member,
   assigneeLabel,
   creatorLabel,
+  origin = null,
   offline,
   onOpenPriority,
   onOpenAssignee,
@@ -281,6 +287,7 @@ function PlainCell({
   member?: ResolvedMember;
   assigneeLabel: string;
   creatorLabel: string;
+  origin?: TaskOrigin | null;
   /** 离线只读：行内改值的入口全部禁用。 */
   offline: boolean;
   onOpenPriority: (e: React.MouseEvent<HTMLElement>) => void;
@@ -357,6 +364,17 @@ function PlainCell({
     }
     case "type":
       return <span className="truncate">{t(`pm.taskType.${task.type}`)}</span>;
+    case "origin":
+      // 与看板卡片上那枚来源徽章同一副字形（📁 项目 / ⚙ 工作流），同一个事实
+      // 在两种投影里不该有两种长相。容器还没加载出来 → 破折号，不画 UUID。
+      return origin ? (
+        <span className="flex min-w-0 items-center gap-1" title={origin.label}>
+          <span aria-hidden>{origin.kind === "workflow" ? "⚙" : "📁"}</span>
+          <span className="min-w-0 truncate">{origin.label}</span>
+        </span>
+      ) : (
+        dash
+      );
     case "review_status":
       return <span className="truncate">{t(REVIEW_LABEL_KEY[task.review_status])}</span>;
     case "start_at":

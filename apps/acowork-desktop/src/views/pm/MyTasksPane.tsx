@@ -27,8 +27,11 @@ import { usePmWorkflowStore } from "../../stores/pm/workflowStore";
 import { useUserProfileStore } from "../../stores/userProfileStore";
 import { DEFAULT_BOARD_PAGE_SIZE } from "../../lib/pm-board-settings";
 import { DEFAULT_PM_LIST_PAGE_SIZE, type PmViewMode } from "../../lib/pm-view-settings";
-import { DEFAULT_PM_LIST_COLUMNS } from "../../lib/pm-list-columns";
-import { myTodoAssignee } from "../../lib/pm-my-todo";
+import {
+  DEFAULT_PM_LIST_COLUMNS,
+  type PmListColumnKey,
+} from "../../lib/pm-list-columns";
+import { myTodoAssignee, taskOrigin } from "../../lib/pm-my-todo";
 import { DefaultIcon } from "../../components/common/ProjectAvatar";
 import { CAPSULE_PANE_CN } from "../../components/common/capsule";
 import { cn } from "../../lib/utils";
@@ -39,6 +42,15 @@ import { TaskListView } from "./TaskListView";
 import { TaskStats, TaskViewSwitch } from "./TaskPaneChrome";
 
 const VIEW_STORAGE_PREFIX = "acowork-pm-todo-view:";
+
+/**
+ * 待办列表的列：默认那 5 列 + `origin`。
+ *
+ * 待办是**跨容器**的，一张卡不说清属于哪个项目 / 哪条工作流就没法干活；项目
+ * 自己的列表不需要这一列（容器就是它自己），所以 `origin` 在注册表里
+ * `defaultVisible: false`，只有这里显式加进来。
+ */
+const TODO_LIST_COLUMNS: PmListColumnKey[] = [...DEFAULT_PM_LIST_COLUMNS, "origin"];
 
 function readStoredView(kind: "project" | "workflow"): PmViewMode {
   try {
@@ -75,6 +87,13 @@ export function MyTasksPane({
   const roster = useMemo(
     () => unionMembers(kind === "project" ? projects : workflows),
     [kind, projects, workflows],
+  );
+
+  // 列表视图的「归属」列：同一份 projects / workflows 索引，与卡片徽章同源。
+  const originOf = useCallback(
+    (task: { project_id?: string | null; workflow_id?: string | null }) =>
+      taskOrigin(task, projects, workflows),
+    [projects, workflows],
   );
 
   const [view, setView] = useState<PmViewMode>(() => readStoredView(kind));
@@ -137,7 +156,8 @@ export function MyTasksPane({
             projectId={selfId}
             roster={roster}
             canCreate={false}
-            columns={DEFAULT_PM_LIST_COLUMNS}
+            originOf={originOf}
+            columns={TODO_LIST_COLUMNS}
             // 待办没有容器 metadata 可写：列配置 / 每页行数按默认走，改不动。
             onColumnsChange={() => {}}
             pageSize={DEFAULT_PM_LIST_PAGE_SIZE}

@@ -41,7 +41,8 @@ export type PmListColumnKey =
   | "updated_at"
   | "dispatch"
   | "id"
-  | "description";
+  | "description"
+  | "origin";
 
 /**
  * 派生链取值时要读的关联信息。
@@ -165,6 +166,19 @@ export const PM_LIST_COLUMNS: PmListColumn[] = [
     defaultVisible: false,
     required: false,
     sortVal: (t) => TYPE_ORDER.indexOf(t.type),
+  },
+  {
+    key: "origin",
+    labelKey: "pm.list.col.origin",
+    width: 150,
+    align: "left",
+    defaultVisible: false,
+    required: false,
+    // 容器标题不在 task 上（只有 `project_id` / `workflow_id`），本模块拿不到
+    // 标题，所以按容器 id 排 —— 同一容器的行仍然聚在一起，但组间顺序不是字母序。
+    // ponytail: 要按标题排就得把标题注入进来（`PmListValueCtx` 多一个回调）；跨容器
+    // 列表真的需要"按项目名排序"时再加。
+    sortVal: (t) => t.workflow_id ?? t.project_id ?? "￿",
   },
   {
     key: "review_status",

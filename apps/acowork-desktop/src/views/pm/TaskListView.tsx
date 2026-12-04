@@ -100,6 +100,7 @@ import {
   type PmListSort,
   type PmListValueCtx,
 } from "../../lib/pm-list-columns";
+import type { TaskOrigin } from "../../lib/pm-my-todo";
 import type {
   PmProjectMember,
   PmTaskResponse,
@@ -121,6 +122,11 @@ interface TaskListViewProps {
   roster: PmProjectMember[];
   /** 行尾「新建任务」行。跨容器面板没有可建的地方时传 false。 */
   canCreate?: boolean;
+  /**
+   * 容器归属解析（`origin` 列 / 跨容器列表用）。项目自己的列表不传 —— 那里的
+   * 容器就是它自己，逐行重复同一个项目名没有信息量。
+   */
+  originOf?: (task: PmTaskResponse) => TaskOrigin | null;
   /** 显示列（`metadata.pmListColumns`，数组顺序即列顺序）。 */
   columns: PmListColumnKey[];
   /** 列配置变更（字段弹层的增删 / 上下移 / 重置）。 */
@@ -155,6 +161,7 @@ export function TaskListView({
   projectId,
   roster,
   canCreate = true,
+  originOf,
   columns,
   onColumnsChange,
   pageSize,
@@ -761,6 +768,7 @@ export function TaskListView({
                         member={task.assignee ? memberById.get(task.assignee) : undefined}
                         assigneeLabel={labelOf(task.assignee)}
                         creatorLabel={labelOf(task.created_by)}
+                        origin={originOf?.(task) ?? null}
                         offline={offline}
                         onOpenTask={onOpenTask}
                         onToggleSelect={toggleSelected}
