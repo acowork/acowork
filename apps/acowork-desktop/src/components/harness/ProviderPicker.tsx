@@ -23,6 +23,12 @@ import { ProviderLogo } from "../common/ProviderLogo";
  *  would show 2 rows at XXL and 4 at S. */
 const GROUP_BODY_MAX_HEIGHT = "calc(var(--ui-font-size, 0.875rem) * 10.2)";
 
+/** How long the catalog refresh tolerates *no* progress event before it gives
+ *  up on the download. Must stay above the Gateway's own silence window — a
+ *  stalled attempt is abandoned after 20s and retried after ≤4s of backoff —
+ *  because aborting inside that window cancels the retry, not just the stall. */
+const CATALOG_SILENCE_MS = 45_000;
+
 interface ProviderPickerProps {
   providers: ProviderListEntry[];
   keys: VaultKeyEntry[];
@@ -50,7 +56,8 @@ export function ProviderPicker({ providers, keys, onConnect, onAddCustom, onCata
   // Catalog-refresh state machine. Drives the refresh-button icon, the
   // status pip next to the search box, the progress bar, and the timeout
   // guard. `downloading` carries cumulative bytes from the SSE `progress`
-  // events so the user sees a live fill as the ~5MB body streams in.
+  // events so the user sees a live fill as the body streams in (~765 KB over
+  // the wire when the origin gzips it, ~7.3 MB decoded).
   type RefreshStatus =
     | { kind: "idle" }
     | { kind: "loading"; bytes: number; total: number | null }
@@ -62,13 +69,18 @@ export function ProviderPicker({ providers, keys, onConnect, onAddCustom, onCata
     if (refreshStatus.kind === "loading") return; // re-entry guard
     setRefreshStatus({ kind: "loading", bytes: 0, total: null });
 
-    // 60s hard timeout — the server's default is 30s but a slow CDN +
-    // 5MB payload + cold TLS handshake can stretch further. We bound
-    // it client-side too so a hung connection doesn't pin the spinner
-    // forever. This is intentionally > server default so the server's
-    // own 502 path triggers first on real network failures.
+    // No fixed client timeout: the server owns the wall clock (5 attempts, a
+    // 20s per-attempt stall ceiling, 600s overall budget), so any client
+    // deadline below that aborts a healthy download mid-retry and defeats the
+    // retries. Watch for *silence* instead — the server ticks `progress` per
+    // received chunk, so a quiet spell longer than its stall+backoff window
+    // (20s + 4s) means the connection is dead and the spinner would never end.
     const controller = new AbortController();
-    const timer = window.setTimeout(() => controller.abort(), 60_000);
+    let timer = window.setTimeout(() => controller.abort(), CATALOG_SILENCE_MS);
+    const noteProgress = () => {
+      window.clearTimeout(timer);
+      timer = window.setTimeout(() => controller.abort(), CATALOG_SILENCE_MS);
+    };
 
     // Parse one SSE event from a buffer. SSE format:
     //   event: <name>\n
@@ -139,6 +151,7 @@ export function ProviderPicker({ providers, keys, onConnect, onAddCustom, onCata
           try {
             const payload = JSON.parse(evt.data) as { bytes: number; total: number | null };
             setRefreshStatus({ kind: "loading", bytes: payload.bytes, total: payload.total });
+            noteProgress();
           } catch {
             /* malformed event — ignore */
           }
@@ -349,8 +362,9 @@ export function ProviderPicker({ providers, keys, onConnect, onAddCustom, onCata
               <span onClick={(e) => e.stopPropagation()} className="flex items-center gap-1.5">
                 {/* Catalog refresh — fetches the latest models.dev catalog,
                     persists it to data_dir/offline_providers.json, and
-                    swaps the in-memory cache. 15s client-side timeout
-                    (AbortController) prevents an indefinite spinner. */}
+                    swaps the in-memory cache. A per-progress-event silence
+                    watchdog (AbortController) prevents a spinner that never
+                    ends without capping a slow download. */}
                 <button
                   type="button"
                   onClick={handleRefreshCatalog}
