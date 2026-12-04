@@ -9,7 +9,7 @@ import { useFileEditorStore } from "../../stores/fileEditorStore";
 import { useLayoutStore } from "../../stores/layoutStore";
 import { useSettingsStore } from "../../stores/settingsStore";
 import { useAddToChatTarget, attachWorkspaceRef } from "../../lib/addToChat";
-import { resolveSurfaceWorkspaceId as resolveExplorerWorkspaceId } from "../../lib/workspaceSelection";
+import { resolveSurfaceWorkspaceId as resolveExplorerWorkspaceId, AGENT_HOME_WORKSPACE_ID } from "../../lib/workspaceSelection";
 import { FileTree, fileTreeViewKey } from "./FileTree/FileTree";
 import { WorkspaceSelector } from "./WorkspaceSelector";
 import { SetiIcon } from "../common/SetiIcon";
@@ -43,7 +43,10 @@ export interface SearchRow {
     text?: string;
 }
 
-const AGENT_HOME_WORKSPACE = "__agent_home__";
+/** Agent home, the workspace id the Runtime maps to its own `work_dir`. The
+ *  value lives in `lib/workspaceSelection` with the rule that falls back to it,
+ *  so the panel cannot name a home the composer does not spill into. */
+const AGENT_HOME_WORKSPACE = AGENT_HOME_WORKSPACE_ID;
 
 /** The search box's radio pair: file name vs content. Icons only — the row
  *  already carries a placeholder and a mode-dependent tooltip. */

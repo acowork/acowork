@@ -7,10 +7,7 @@ import { useChatStore, type ConnectionStatus } from "../../stores/chatStore";
 import { useGatewayStore } from "../../stores/gatewayStore";
 import { useSkillStore } from "../../stores/skillStore";
 import { useUserProfileStore } from "../../stores/userProfileStore";
-import {
-  composerSpillWorkspaceId,
-  spillComposerTextIfOversize,
-} from "../../lib/composerSpillSend";
+import { useComposerSpill } from "./useComposerSpill";
 import { useTranslation } from "../../i18n/useTranslation";
 import type { ToolApprovalNeededEvent, AttachedItem } from "../../lib/types";
 import { isProcessing, getProcessingPhase, type ProcessingPhase } from "../../lib/types";
@@ -344,6 +341,14 @@ export function ChatPanel({ embedded = false }: { embedded?: boolean }) {
   const { t } = useTranslation();
   const { addToast } = useToast();
   const { selectedAgentId } = useAgentStore();
+  // An oversize paste becomes a workspace file and the send carries a reference
+  // to it instead of the words (`useComposerSpill` owns the one-spill-at-a-time
+  // gate, the same one the Chat composer uses).
+  const notifySpill = useCallback(
+    (message: string) => addToast({ type: "info", message }),
+    [addToast],
+  );
+  const spillComposerText = useComposerSpill(selectedAgentId ?? "", notifySpill);
   const selectedAgent = useAgentStore((s) => selectedAgentId ? s.agents[selectedAgentId]?.meta : undefined);
   // Ponytail bug-fix (2026-09): button mash inside the 1-3s MQTT-online
   // window previously hit the Gateway "already running" branch and
@@ -1474,21 +1479,19 @@ export function ChatPanel({ embedded = false }: { embedded?: boolean }) {
     // reference the workspace panel's "Add to Chat" produces, which the agent
     // reads with its own tools instead of the model swallowing it whole. Below
     // the threshold, or if the write fails, the text is sent exactly as typed
-    // (`lib/composerSpillSend` fails open on purpose).
+    // (`lib/composerSpillSend` fails open on purpose). `null` = a spill is
+    // already in flight; this send is the duplicate the gate exists to drop.
     // This component IS the execution surface (a spill runs from its own
     // composer), so the reference lands here — the answer
     // `pickAddToChatTarget` gives for a writable execution session. A
     // read-only session has no composer to attach to and no send to make.
-    const spill = await spillComposerTextIfOversize({
-      agentId: selectedAgentId,
-      workspaceId: composerSpillWorkspaceId(selectedAgentId),
-      target:
-        currentSessionId && !readOnlySession
-          ? { surface: "exec", agentId: selectedAgentId, sessionId: currentSessionId }
-          : null,
-      text: content,
-    });
-    if (spill.toast) addToast({ type: "info", message: spill.toast });
+    const spill = await spillComposerText(
+      content,
+      currentSessionId && !readOnlySession
+        ? { surface: "exec", agentId: selectedAgentId, sessionId: currentSessionId }
+        : null,
+    );
+    if (!spill) return;
 
     void sendMessage(
       spill.text,
