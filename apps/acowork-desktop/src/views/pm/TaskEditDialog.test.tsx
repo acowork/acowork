@@ -18,7 +18,7 @@
  *    navigating to a child), which the old form never had.
  */
 import { describe, expect, it, vi, beforeEach, afterEach } from "vitest";
-import { render, screen, fireEvent, waitFor } from "@testing-library/react";
+import { render, screen, fireEvent, waitFor, within } from "@testing-library/react";
 import type { PmAttachmentMeta, PmTaskActivity, PmTaskResponse } from "../../lib/pm-types";
 
 const mocks = vi.hoisted(() => ({
@@ -38,6 +38,8 @@ const mocks = vi.hoisted(() => ({
   dirty: false,
   saving: false,
   hasMembers: true,
+  reviewerOptions: [] as Array<{ value: string; label: string }>,
+  reviewerId: "",
   values: {} as Record<string, unknown>,
   openTask: vi.fn(async () => {}),
   openCreate: vi.fn(),
@@ -56,6 +58,7 @@ const mocks = vi.hoisted(() => ({
   retryTaskDispatch: vi.fn(async () => ({})),
   save: vi.fn(async () => ({ ok: true, taskId: "t-new" })),
   reset: vi.fn(),
+  setReviewer: vi.fn(),
   setStartAt: vi.fn(),
   setDueAt: vi.fn(),
 }));
@@ -182,7 +185,7 @@ vi.mock("./useTaskForm", () => ({
       priority: "normal",
       description: "",
       assignee: "",
-      reviewerId: "",
+      reviewerId: mocks.reviewerId,
       dueAt: "",
       startAt: "",
       parentId: "",
@@ -194,13 +197,13 @@ vi.mock("./useTaskForm", () => ({
     setPriority: vi.fn(),
     setDescription: vi.fn(),
     setAssignee: vi.fn(),
-    setReviewer: vi.fn(),
+    setReviewer: mocks.setReviewer,
     setDueAt: mocks.setDueAt,
     setStartAt: mocks.setStartAt,
     setParentId: vi.fn(),
     toggleDependency: vi.fn(),
     assigneeOptions: [],
-    reviewerOptions: [],
+    reviewerOptions: mocks.reviewerOptions,
     parentOptions: [],
     dependencyOptions: [],
     hasMembers: mocks.hasMembers,
@@ -277,6 +280,9 @@ beforeEach(() => {
   mocks.dirty = false;
   mocks.saving = false;
   mocks.hasMembers = true;
+  mocks.reviewerOptions = [];
+  mocks.reviewerId = "";
+  mocks.setReviewer.mockClear();
   mocks.values = {};
   mocks.openTask.mockClear();
   mocks.openCreate.mockClear();
@@ -943,5 +949,40 @@ describe("audit line", () => {
     mocks.detail = null;
     render(<TaskEditDialog onClose={() => {}} />);
     expect(screen.queryByText("pm.task.createdBy")).toBeNull();
+  });
+});
+
+describe("审批人下拉（reviewer）", () => {
+  beforeEach(() => {
+    mocks.reviewerOptions = [{ value: "u-2", label: "李四" }];
+  });
+
+  /// 回归：`placeholder` 只是**显示**占位，不进菜单 —— 用它承载默认值时，
+  /// 一旦选了显式审批人，"跟随 owner"这个状态就再也回不去了。默认值必须是
+  /// 菜单里的一行（`selectable: true`），与 PermissionDialog 的"未指派"同一条规则。
+  it("把「默认」本身列成一个可选项，选过显式审批人后还能回来", async () => {
+    mocks.reviewerId = "u-2";
+    render(<TaskEditDialog onClose={() => {}} />);
+
+    const trigger = screen
+      .getByTestId("row-reviewer")
+      .querySelector('[data-testid="dropdown-trigger"]') as HTMLButtonElement;
+    fireEvent.click(trigger);
+
+    const menu = screen.getByTestId("dropdown-menu");
+    const label = await within(menu).findByText("pm.task.reviewerDefault");
+    fireEvent.click(label);
+
+    expect(mocks.setReviewer).toHaveBeenCalledWith("");
+  });
+
+  /// 候选为空时给的是说明，不是一个必然被服务端拒掉的下拉框。
+  it("没有人类成员时说明原因，不渲染下拉框", () => {
+    mocks.reviewerOptions = [];
+    render(<TaskEditDialog onClose={() => {}} />);
+    expect(screen.getByText("pm.task.reviewerNoHumansHint")).toBeTruthy();
+    expect(
+      screen.getByTestId("row-reviewer").querySelector('[data-testid="dropdown-trigger"]'),
+    ).toBeNull();
   });
 });

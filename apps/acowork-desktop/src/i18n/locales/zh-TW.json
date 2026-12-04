@@ -2022,7 +2022,7 @@
       "startDate": "開始時間",
       "assignee": "負責人",
       "reviewer": "審批人",
-      "reviewerDefault": "預設（跟隨 owner）",
+      "reviewerDefault": "預設（owner）",
       "reviewerNoHumansHint": "請先在專案裡加入人類成員，再指定審批人",
       "priority": "優先級",
       "type": "類型",

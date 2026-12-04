@@ -904,7 +904,9 @@ function BasicInfoTab({
               value={form.values.assignee}
               onChange={form.setAssignee}
               options={form.assigneeOptions}
-              placeholder={{ value: "", label: t("pm.task.unassigned") }}
+              // 空值必须**可再选**：一旦指派了负责人，没有这一行就再也回不到
+              // 未指派 —— 服务端 `assignee: null` 明明是可表达的合法状态。
+              placeholder={{ value: "", label: t("pm.task.unassigned"), selectable: true }}
             />
           ) : (
             <p className="rounded-md border border-dashed border-border-strong px-2 py-1.5 text-11 text-text-tertiary">
@@ -934,7 +936,9 @@ function BasicInfoTab({
               value={form.values.reviewerId}
               onChange={form.setReviewer}
               options={form.reviewerOptions}
-              placeholder={{ value: "", label: t("pm.task.reviewerDefault") }}
+              // 同上，而且这一行是**默认值本身**：清空 = 跟随容器 owner。
+              // 做成不可选就等于"选过一次显式审批人后，默认值再不可达"。
+              placeholder={{ value: "", label: t("pm.task.reviewerDefault"), selectable: true }}
             />
           ) : (
             <p className="rounded-md border border-dashed border-border-strong px-2 py-1.5 text-11 text-text-tertiary">

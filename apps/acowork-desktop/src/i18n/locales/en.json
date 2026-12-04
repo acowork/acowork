@@ -2509,7 +2509,7 @@
       "startDate": "Start time",
       "assignee": "Assignee",
       "reviewer": "Reviewer",
-      "reviewerDefault": "Default (follows the owner)",
+      "reviewerDefault": "Default (owner)",
       "reviewerNoHumansHint": "Add a human member first before choosing a reviewer",
       "priority": "Priority",
       "type": "Type",

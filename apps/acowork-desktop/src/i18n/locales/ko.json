@@ -2032,7 +2032,7 @@
       "startDate": "시작 시각",
       "assignee": "담당자",
       "reviewer": "승인자",
-      "reviewerDefault": "기본값(owner 를 따름)",
+      "reviewerDefault": "기본값(owner)",
       "reviewerNoHumansHint": "승인자를 지정하기 전에 프로젝트에 사람 멤버를 추가하세요",
       "priority": "우선순위",
       "type": "유형",

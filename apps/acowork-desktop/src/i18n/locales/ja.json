@@ -2031,7 +2031,7 @@
       "startDate": "開始時刻",
       "assignee": "担当者",
       "reviewer": "承認者",
-      "reviewerDefault": "デフォルト（owner に従う）",
+      "reviewerDefault": "デフォルト（owner）",
       "reviewerNoHumansHint": "承認者を指定する前に、プロジェクトへ人間のメンバーを追加してください",
       "priority": "優先度",
       "type": "種別",

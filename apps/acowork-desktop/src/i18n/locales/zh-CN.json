@@ -2520,7 +2520,7 @@
       "startDate": "开始时间",
       "assignee": "负责人",
       "reviewer": "审批人",
-      "reviewerDefault": "默认（跟随 owner）",
+      "reviewerDefault": "默认（owner）",
       "reviewerNoHumansHint": "请先在项目里添加人类成员，再指定审批人",
       "priority": "优先级",
       "type": "类型",
