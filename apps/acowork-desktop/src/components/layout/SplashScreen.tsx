@@ -638,7 +638,7 @@ export function SplashScreen({ onReady }: SplashScreenProps) {
                         wide tracking suits a short wordmark (ACOWORK),
                         not a 48-character sentence. */}
                     <p className="text-sm font-medium uppercase tracking-[0.12em] text-text-tertiary ">
-                        Collaborate with your colleagues and AI Bots
+                        Collaborate with your colleagues and Bots
                     </p>
                 </div>
 
