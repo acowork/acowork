@@ -18,6 +18,11 @@ export interface CraftInstallPromptInfo {
      * `ui` = ADR-127 install the local interface cache (service already on host).
      */
     purpose?: "craft" | "ui";
+    /**
+     * For `purpose: "ui"`: whether the gallery catalog has a downloadable
+     * package for this app. Local-only installs must not show a gallery button.
+     */
+    galleryPackageAvailable?: boolean;
 }
 
 /** Live install-job snapshot for the progress bar (null before start / after). */

@@ -42,12 +42,14 @@ export async function ensureAppUiReady(app: AppDto): Promise<boolean> {
     if (state === "hidden" || state === "not_installed") return false;
 
     const appName = (app.nav_label || app.name || app.id).trim() || app.id;
+    const galleryPackageAvailable = (await resolveGalleryPackage(app.id)) !== null;
     const prompt = useCraftInstallPromptStore.getState();
     const sessionId = prompt.show({
         appId: app.id,
         appName,
         fileName: "",
         purpose: "ui",
+        galleryPackageAvailable,
     });
 
     for (;;) {

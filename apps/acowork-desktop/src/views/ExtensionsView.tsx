@@ -65,7 +65,6 @@ import {
     installAppUiFromPath,
     installAppUiFromUrl,
     readLocalAppPackage,
-    setAppUiHidden,
     uninstallAppUi,
     type AppUiStatus,
 } from "../lib/appUiCache";
@@ -550,22 +549,6 @@ export function ExtensionsView() {
         }
     }, [apps, cards, uiStatusById]);
 
-    /** ADR-127: disable → local `hidden` (never host `/disable`). */
-    const toggleHidden = async (app: AppDto) => {
-        setBusy(true);
-        setActionError(null);
-        try {
-            const currentlyHidden = uiStatusById[app.id]?.hidden ?? false;
-            await setAppUiHidden(app.id, !currentlyHidden);
-            await refreshUiStatus(app.id);
-            bumpHostedAppsEpoch();
-        } catch (e) {
-            setActionError(e instanceof Error ? e.message : String(e));
-        } finally {
-            setBusy(false);
-        }
-    };
-
     /** ADR-127: download the same complete `.app`, keep only `ui/`. */
     const onInstallUi = async (card: GalleryCard, app: AppDto) => {
         if (uiInstallInFlight.current.has(app.id)) return;
@@ -1045,16 +1028,7 @@ export function ExtensionsView() {
 
                                 {selected.installed && (
                                     <>
-                                        <button
-                                            type="button"
-                                            disabled={busy}
-                                            onClick={() => void toggleHidden(selected.installed!)}
-                                            className="rounded-md btn-solid px-3 py-1.5 text-xs disabled:opacity-50"
-                                        >
-                                            {(uiStatusById[selected.installed.id]?.hidden ?? false)
-                                                ? t("extensions.enable")
-                                                : t("extensions.disable")}
-                                        </button>
+                                        {/* Hide/show-on-this-client parked for now — little use. */}
                                         {(() => {
                                             const appId = selected.installed.id;
                                             if (uiInstallingById[appId]) {
@@ -1089,22 +1063,28 @@ export function ExtensionsView() {
                                                         : t("extensions.installUiLocal")}
                                                 </button>
                                             );
+                                            // Gallery UI install only when the catalog has a
+                                            // package for this app — local-only installs must
+                                            // not show a dead gallery button.
+                                            const canGalleryUi = !!selected.package;
                                             if (uiState === "backend_only") {
                                                 return (
                                                     <>
-                                                        <button
-                                                            type="button"
-                                                            disabled={busy || !selected.package}
-                                                            onClick={() =>
-                                                                void onInstallUi(
-                                                                    selected,
-                                                                    selected.installed!,
-                                                                )
-                                                            }
-                                                            className="rounded-md btn-solid px-3 py-1.5 text-xs disabled:opacity-50"
-                                                        >
-                                                            {t("extensions.installUi")}
-                                                        </button>
+                                                        {canGalleryUi ? (
+                                                            <button
+                                                                type="button"
+                                                                disabled={busy}
+                                                                onClick={() =>
+                                                                    void onInstallUi(
+                                                                        selected,
+                                                                        selected.installed!,
+                                                                    )
+                                                                }
+                                                                className="rounded-md btn-solid px-3 py-1.5 text-xs disabled:opacity-50"
+                                                            >
+                                                                {t("extensions.installUi")}
+                                                            </button>
+                                                        ) : null}
                                                         {localUiBtn}
                                                     </>
                                                 );
@@ -1112,19 +1092,21 @@ export function ExtensionsView() {
                                             if (uiState === "ui_stale") {
                                                 return (
                                                     <>
-                                                        <button
-                                                            type="button"
-                                                            disabled={busy || !selected.package}
-                                                            onClick={() =>
-                                                                void onInstallUi(
-                                                                    selected,
-                                                                    selected.installed!,
-                                                                )
-                                                            }
-                                                            className="rounded-md btn-solid px-3 py-1.5 text-xs disabled:opacity-50"
-                                                        >
-                                                            {t("extensions.updateUi")}
-                                                        </button>
+                                                        {canGalleryUi ? (
+                                                            <button
+                                                                type="button"
+                                                                disabled={busy}
+                                                                onClick={() =>
+                                                                    void onInstallUi(
+                                                                        selected,
+                                                                        selected.installed!,
+                                                                    )
+                                                                }
+                                                                className="rounded-md btn-solid px-3 py-1.5 text-xs disabled:opacity-50"
+                                                            >
+                                                                {t("extensions.updateUi")}
+                                                            </button>
+                                                        ) : null}
                                                         {localUiBtn}
                                                         <button
                                                             type="button"

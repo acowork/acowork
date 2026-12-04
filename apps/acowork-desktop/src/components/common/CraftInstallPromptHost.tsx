@@ -76,7 +76,12 @@ export function CraftInstallPromptHost() {
                 }}
             />
             <div
-                className="relative z-10 flex w-full max-w-sm flex-col rounded-md border border-border-outer bg-modal-surface shadow-xl"
+                className={cn(
+                    "relative z-10 flex flex-col rounded-md border border-border-outer bg-modal-surface shadow-xl",
+                    purpose === "ui"
+                        ? "w-[min(36rem,calc(100vw-2rem))]"
+                        : "w-full max-w-sm",
+                )}
                 role="alertdialog"
                 aria-modal="true"
                 aria-labelledby="craft-install-title"
@@ -125,7 +130,7 @@ export function CraftInstallPromptHost() {
                         </div>
                     ) : null}
                 </div>
-                <div className="flex flex-wrap items-center justify-end gap-2 border-t border-border-divider px-5 py-2 min-h-[var(--ui-dialog-zone-h)]">
+                <div className="flex items-center justify-end gap-2 border-t border-border-divider px-5 min-h-[var(--ui-dialog-zone-h)]">
                     <button
                         ref={cancelRef}
                         type="button"
@@ -145,23 +150,31 @@ export function CraftInstallPromptHost() {
                     ) : null}
                     {purpose === "ui" && !installing ? (
                         <>
+                            {/* Short labels — title already says "Install interface". */}
                             <button
                                 type="button"
                                 title={t("extensions.installUiLocalHint")}
                                 onClick={() => accept(dialogId, "local")}
-                                className="rounded-md px-3 py-1.5 text-xs font-medium btn-solid"
+                                className={cn(
+                                    "inline-flex h-8 shrink-0 items-center whitespace-nowrap rounded-md px-3 text-xs font-medium",
+                                    session.info.galleryPackageAvailable
+                                        ? "btn-solid"
+                                        : "btn-accent",
+                                )}
                             >
-                                {t("extensions.installUiLocal")}
+                                {t("extensions.installLocal")}
                             </button>
-                            <button
-                                type="button"
-                                onClick={() => accept(dialogId, "gallery")}
-                                className="rounded-md px-3 py-1.5 text-xs font-medium btn-accent"
-                            >
-                                {error
-                                    ? t("extensions.uiInstallRetry")
-                                    : t("extensions.installUi")}
-                            </button>
+                            {session.info.galleryPackageAvailable ? (
+                                <button
+                                    type="button"
+                                    onClick={() => accept(dialogId, "gallery")}
+                                    className="inline-flex h-8 shrink-0 items-center whitespace-nowrap rounded-md px-3 text-xs font-medium btn-accent"
+                                >
+                                    {error
+                                        ? t("extensions.uiInstallRetry")
+                                        : t("extensions.installUiGallery")}
+                                </button>
+                            ) : null}
                         </>
                     ) : (
                         <button
