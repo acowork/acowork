@@ -332,7 +332,7 @@ export function DocInfoCard() {
           </div>
         </div>
 
-        <dl className="space-y-0.5 rounded-md border border-border-outer bg-surface/60 px-2 py-1 text-10 leading-4">
+        <dl className="dialog-radius space-y-0.5 rounded-md border border-border-outer bg-surface/60 px-2 py-1 text-10 leading-4">
           {facts.map((f) => (
             <div key={f.k} className="flex gap-2">
               <dt className="shrink-0 text-text-tertiary">{f.k}</dt>

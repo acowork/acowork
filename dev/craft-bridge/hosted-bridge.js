@@ -44,6 +44,54 @@
     post({channel:"acowork",type:"error",message:String((e&&e.reason)||"unhandled rejection")});
   });
 
+  // Craft "Download" / Help / doc links call egui `open_url` → eframe
+  // `window.open` (or FigCraft in-place `location.set_href`). Inside a Tauri
+  // webview those are denied or would navigate the iframe away. Hand off
+  // external http(s)/mailto to the Desktop host (`shell.open`). Same-origin
+  // URLs stay local (DeckCraft presenter popup, in-app hashes).
+  function isExternalUrl(u){
+    u=String(u||"");
+    if(/^mailto:/i.test(u))return true;
+    if(!/^https?:\/\//i.test(u))return false;
+    try{
+      var a=document.createElement("a");
+      a.href=u;
+      return a.origin!==location.origin;
+    }catch(e){return true;}
+  }
+  function handOffUrl(u){
+    if(!PAGE||!isExternalUrl(u))return false;
+    post({channel:"acowork",type:"openUrl",url:String(u)});
+    return true;
+  }
+  var nativeOpen=window.open;
+  window.open=function(url,target,features){
+    if(handOffUrl(url)){
+      // eframe treats a null return as failure; stub is enough.
+      return {closed:false,close:function(){},focus:function(){}};
+    }
+    return nativeOpen?nativeOpen.call(window,url,target,features):null;
+  };
+  // FigCraft prototype "Open link" in-place uses location.set_href — without
+  // this the iframe navigates off the app (or fails) instead of the OS browser.
+  try{
+    var loc=window.location;
+    var nativeAssign=loc.assign.bind(loc);
+    var nativeReplace=loc.replace.bind(loc);
+    loc.assign=function(u){if(handOffUrl(u))return;return nativeAssign(u);};
+    loc.replace=function(u){if(handOffUrl(u))return;return nativeReplace(u);};
+    var hrefDesc=Object.getOwnPropertyDescriptor(Location.prototype,"href")
+      ||Object.getOwnPropertyDescriptor(loc,"href");
+    if(hrefDesc&&hrefDesc.set){
+      Object.defineProperty(loc,"href",{
+        configurable:true,
+        enumerable:true,
+        get:hrefDesc.get?hrefDesc.get.bind(loc):function(){return String(loc);},
+        set:function(u){if(handOffUrl(u))return;hrefDesc.set.call(loc,u);}
+      });
+    }
+  }catch(e){}
+
   // The app's own light/dark command, over its page API.
   function themeCommand(dark){__THEME__}
 
@@ -251,6 +299,12 @@
         var b=d.bytes;
         var bytes=b?(b instanceof Uint8Array?b:new Uint8Array(b)):b;
         post({channel:"acowork",type:"saveFile",name:d.name||"",saveAs:!!d.saveAs,bytes:bytes,id:d.id});
+      });
+      // Craft host protocol: `wordcraft:dirty` / `gridcraft:dirty` / … when
+      // unsaved edits appear or clear. Forward so the shell can guard quit.
+      el.addEventListener(APP+":dirty",function(e){
+        var d=e.detail||{};
+        post({channel:"acowork",type:"dirty",dirty:!!d.dirty});
       });
       el.addEventListener(APP+":failed",function(e){
         post({channel:"acowork",type:"notify",message:String((e.detail||{}).error||"the app reported a failure")});

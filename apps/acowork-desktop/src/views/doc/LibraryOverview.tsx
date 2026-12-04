@@ -365,7 +365,7 @@ export function LibraryOverview({ libraryId }: { libraryId: string }) {
               <p className="max-w-sm text-11">{t("doc.library.overviewEmptyHint")}</p>
             </div>
           ) : (
-            <section className="overflow-hidden rounded-md border border-border-outer">
+            <section className="dialog-radius overflow-hidden rounded-md border border-border-outer">
               <div className="flex items-center justify-between border-b border-border-divider px-3 py-1.5">
                 <h3 className="text-10 font-medium uppercase tracking-wide text-text-tertiary">
                   {t("doc.library.contents")}

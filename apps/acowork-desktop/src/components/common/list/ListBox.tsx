@@ -43,7 +43,11 @@ export function ListBox({
           // square hover/selected fills of the first/last row (e.g. the
           // collapsible title row) would paint over the card's top/bottom
           // rounded corners and turn them into right angles on hover.
-          "overflow-hidden rounded-md border border-border-outer bg-panel-block",
+          //
+          // `dialog-radius`: a card is a frame, not a control. In capsule
+          // mode it takes the dialog's corner (12px) — a 6px card beside a
+          // 12px dialog reads as an older panel.
+          "dialog-radius overflow-hidden rounded-md border border-border-outer bg-panel-block",
         dividers && "divide-y divide-border-divider",
         className,
       )}

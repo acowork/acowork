@@ -54,7 +54,10 @@ export function NavButton({ active, onClick, tooltip, tooltipPosition = "right",
             className={cn(
                 // `group` so children can react to the tile's hover state
                 // (the artwork icon drops its grayscale on hover).
-                "group relative flex h-10 w-10 items-center justify-center rounded-md transition-colors duration-150",
+                // `fixed-radius`: a 40×40 rail tile is a rounded square in
+                // every radius mode. Capsule mode turned it into a circle,
+                // which reads as a floating dot rather than a rail slot.
+                "fixed-radius group relative flex h-10 w-10 items-center justify-center rounded-md transition-colors duration-150",
                 active
                     ? "hover:bg-[var(--color-accent)]/10"
                     : "text-text-tertiary hover:text-text-tertiary hover:bg-[var(--color-accent)]/10 ",

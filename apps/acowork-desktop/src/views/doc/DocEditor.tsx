@@ -162,7 +162,7 @@ export function DocEditor() {
           )}
           inert={opening}
         >
-          <DocFilePreview entry={docEntryFromRead(doc)} />
+          <DocFilePreview entry={docEntryFromRead(doc)} dismissDocSelection />
         </div>
         <ConfirmDialog
           open={pendingOpenDocId !== null || pendingNav !== null}

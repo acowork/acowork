@@ -2,6 +2,7 @@ import { create } from "zustand";
 
 import { onScopeChange, readPref, writePref } from "../lib/prefsScope";
 import type { NavView } from "../lib/types";
+import { useHostedAppDocumentStore } from "./hostedAppDocumentStore";
 
 /**
  * Right panel tabs — THE definition. `RightNavBar` (which tiles to draw),
@@ -113,9 +114,17 @@ interface LayoutState {
     /**
      * Hosted apps whose `HostedAppCanvas` stays mounted (hidden when not
      * focused). Cap: `MAX_ALIVE_HOSTED_APPS` — Wasm/fonts are large.
-     * Order = LRU (oldest first); open moves an id to the end.
+     *
+     * Order = **stable mount order** (append on first open, remove on quit /
+     * eviction). Never reorder on focus — Chromium reloads moved `<iframe>`s.
+     * Recency for the cap lives in `aliveHostedAppMru`.
      */
     aliveHostedAppIds: string[];
+    /**
+     * MRU of alive hosted apps (oldest first, newest last). Used only to pick
+     * the eviction victim when the pool exceeds `MAX_ALIVE_HOSTED_APPS`.
+     */
+    aliveHostedAppMru: string[];
     /** Tear down one keep-alive session; focus another alive app or leave the slot. */
     quitHostedApp: (id: string) => void;
     /**
@@ -162,14 +171,38 @@ const DOCKED_APPS_KEY = "acowork.dockedAppIds";
 /** Concurrent keep-alive hosted webviews (each holds a large Wasm + fonts). */
 export const MAX_ALIVE_HOSTED_APPS = 2;
 
-/** MRU-touch `id` onto `alive`, then drop the oldest until within the cap. */
-function touchAlive(alive: readonly string[], id: string): string[] {
-    const next = alive.filter((x) => x !== id);
-    next.push(id);
-    while (next.length > MAX_ALIVE_HOSTED_APPS) {
-        next.shift();
+/**
+ * Open / focus `id` in the keep-alive pool.
+ *
+ * - `alive` stays in **mount order** (append if new) so React never moves
+ *   iframe DOM nodes on a pure focus switch.
+ * - `mru` tracks recency; when over cap, evict the least-recently-used id
+ *   that is not the one just opened.
+ */
+export function openAlivePool(
+    alive: readonly string[],
+    mru: readonly string[],
+    id: string,
+): { alive: string[]; mru: string[]; evicted: string[] } {
+    const mruNext = [...mru.filter((x) => x !== id), id];
+    let aliveNext = alive.includes(id) ? alive.slice() : [...alive, id];
+    const evicted: string[] = [];
+    while (aliveNext.length > MAX_ALIVE_HOSTED_APPS) {
+        const victim = mruNext.find((x) => x !== id && aliveNext.includes(x));
+        if (!victim) break;
+        aliveNext = aliveNext.filter((x) => x !== victim);
+        evicted.push(victim);
     }
-    return next;
+    const aliveSet = new Set(aliveNext);
+    return {
+        alive: aliveNext,
+        mru: mruNext.filter((x) => aliveSet.has(x)),
+        evicted,
+    };
+}
+
+function sameIdList(a: readonly string[], b: readonly string[]): boolean {
+    return a.length === b.length && a.every((id, i) => id === b[i]);
 }
 
 /** Read the docked app ids under the current account scope (ADR-076: which
@@ -242,16 +275,23 @@ export const useLayoutStore = create<LayoutState>((set) => ({
     hostedAppId: null,
     setHostedAppId: (id) => set({ hostedAppId: id }),
     aliveHostedAppIds: [],
-    quitHostedApp: (id) =>
+    aliveHostedAppMru: [],
+    quitHostedApp: (id) => {
+        useHostedAppDocumentStore.getState().clear(id);
         set((state) => {
             if (!state.aliveHostedAppIds.includes(id) && state.hostedAppId !== id) {
                 return {};
             }
             const alive = state.aliveHostedAppIds.filter((x) => x !== id);
+            const mru = state.aliveHostedAppMru.filter((x) => x !== id);
             const wasFocused = state.hostedAppId === id;
-            const nextFocus = wasFocused ? (alive[alive.length - 1] ?? null) : state.hostedAppId;
+            // Prefer the most-recently focused remaining app (MRU end).
+            const nextFocus = wasFocused
+                ? (mru[mru.length - 1] ?? alive[alive.length - 1] ?? null)
+                : state.hostedAppId;
             return {
                 aliveHostedAppIds: alive,
+                aliveHostedAppMru: mru,
                 hostedAppId: nextFocus,
                 // Quit while viewing this app and nothing left → leave the slot.
                 ...(wasFocused && !nextFocus
@@ -261,18 +301,38 @@ export const useLayoutStore = create<LayoutState>((set) => ({
                       }
                     : {}),
             };
-        }),
+        });
+    },
     openHostedAppRequestSeq: 0,
     openHostedAppRequestId: null,
     requestOpenHostedApp: (id) =>
-        set((state) => ({
-            openHostedAppRequestId: id,
-            openHostedAppRequestSeq: state.openHostedAppRequestSeq + 1,
-            hostedAppId: id,
-            aliveHostedAppIds: touchAlive(state.aliveHostedAppIds, id),
-            navViewRequest: "app",
-            navViewRequestSeq: state.navViewRequestSeq + 1,
-        })),
+        set((state) => {
+            const { alive, mru, evicted } = openAlivePool(
+                state.aliveHostedAppIds,
+                state.aliveHostedAppMru,
+                id,
+            );
+            for (const victim of evicted) {
+                useHostedAppDocumentStore.getState().clear(victim);
+            }
+            // Identity-preserving: pure focus switches keep the same mount
+            // array so AppLayout's pool effect does not rebuild / reorder.
+            const aliveIds = sameIdList(alive, state.aliveHostedAppIds)
+                ? state.aliveHostedAppIds
+                : alive;
+            const mruIds = sameIdList(mru, state.aliveHostedAppMru)
+                ? state.aliveHostedAppMru
+                : mru;
+            return {
+                openHostedAppRequestId: id,
+                openHostedAppRequestSeq: state.openHostedAppRequestSeq + 1,
+                hostedAppId: id,
+                aliveHostedAppIds: aliveIds,
+                aliveHostedAppMru: mruIds,
+                navViewRequest: "app",
+                navViewRequestSeq: state.navViewRequestSeq + 1,
+            };
+        }),
     hostedAppsEpoch: 0,
     bumpHostedAppsEpoch: () =>
         set((state) => ({ hostedAppsEpoch: state.hostedAppsEpoch + 1 })),

@@ -38,6 +38,7 @@ import { galleryIconMap, readCachedGalleryIndex } from "../../lib/appGallery";
 import { hostedAppIconSrc, hostedAppLetter } from "../../lib/hostedNavApps";
 import { RemoteArtwork } from "../common/RemoteArtwork";
 import { pickHostFile } from "../../lib/hostFilePicker";
+import { openExternal } from "../../lib/openExternal";
 
 interface BridgeMessage {
     channel?: string;
@@ -49,6 +50,10 @@ interface BridgeMessage {
     bytes?: Uint8Array;
     saveAs?: boolean;
     error?: string;
+    /** Craft `*:dirty` — unsaved edits appeared or cleared. */
+    dirty?: boolean;
+    /** Publisher download / help link (`window.open` → host `shell.open`). */
+    url?: string;
     /** `<input accept>` the app's own file chooser would have carried. */
     accept?: string;
 }
@@ -88,6 +93,7 @@ export function AppFrame({
     search,
     openFile,
     onSaveFile,
+    onDirtyChange,
 }: {
     app: AppDto;
     /** Extra query string (ticket stays in the fragment). */
@@ -99,6 +105,8 @@ export function AppFrame({
      *  entry's final name — the library may have de-duplicated it, and a Save As
      *  may have renamed it — so the app can retitle its own document. */
     onSaveFile?: (file: AppFrameSaveFile) => Promise<{ name?: string } | void>;
+    /** Craft host `*:dirty` — left-nav uses this to guard quit/replace. */
+    onDirtyChange?: (dirty: boolean) => void;
 }) {
     const frameRef = useRef<HTMLIFrameElement>(null);
     const [src, setSrc] = useState<string | null>(null);
@@ -115,6 +123,8 @@ export function AppFrame({
     openFileRef.current = openFile;
     const onSaveFileRef = useRef(onSaveFile);
     onSaveFileRef.current = onSaveFile;
+    const onDirtyChangeRef = useRef(onDirtyChange);
+    onDirtyChangeRef.current = onDirtyChange;
     /** The app answered the host: it is up and can be handed a document. */
     const bootedRef = useRef(false);
     /** Bridge version the app announced (`hello` = 2; `ready` alone = 1). */
@@ -343,6 +353,18 @@ export function AppFrame({
                 setNotice(String(data.message ?? ""));
             }
             if (data.type === "notify") setNotice(String(data.message ?? ""));
+            if (data.type === "openUrl") {
+                const url = String(data.url ?? "");
+                // http(s) downloads/help; mailto: from Craft doc/prototype links.
+                if (/^(https?:|mailto:)/i.test(url)) {
+                    void openExternal(url).catch((e) => {
+                        console.error(`[app ${app.id}] openUrl failed:`, e);
+                    });
+                }
+            }
+            if (data.type === "dirty") {
+                onDirtyChangeRef.current?.(Boolean(data.dirty));
+            }
             if (data.type === "saveFile") {
                 const save = onSaveFileRef.current;
                 const id = data.id;

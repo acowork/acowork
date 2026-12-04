@@ -1,15 +1,8 @@
 /**
  * Self-check for `DocFilePreview` — 文档库导入条目的预览分派。
  *
- * The requirement this pins is a *tie* between two surfaces: an imported
- * docx / xlsx / pptx / pdf must render the same way the workspace renders it,
- * which means the installed craft app (wordcraft / deckcraft / gridcraft /
- * pdfcraft) wins when it declares the extension, and the built-in viewer is
- * the fallback. Both halves are asserted here because a doc pane that ignored
- * the app would look "fine" — just different from the tab next to it.
- *
- * The viewers themselves are stubbed: what is under test is the decision, not
- * pdf.js.
+ * Craft-claimed formats open in the left-nav hosted app (not an embedded
+ * VisualAppPreview). Built-in viewers remain the fallback.
  */
 import { describe, it, expect, vi, beforeEach } from "vitest";
 import { render, screen } from "@testing-library/react";
@@ -23,13 +16,18 @@ vi.mock("../../i18n/useTranslation", () => ({
   useTranslation: () => ({ t: (key: string) => key }),
 }));
 vi.mock("../../hooks/useWorkspaceFileBlob", () => ({
-  useWorkspaceFileBlob: () => ({ blob: null, blobUrl: null, mime: null, loading: false, error: null, retry: vi.fn() }),
+  useWorkspaceFileBlob: () => ({
+    blob: null,
+    blobUrl: null,
+    mime: null,
+    loading: false,
+    error: null,
+    retry: vi.fn(),
+  }),
 }));
-// The app pane fetches its own bytes through AppFrame; only the fact that it was
-// chosen (and what it was told) matters here.
-vi.mock("../../components/editor/VisualAppPreview", () => ({
-  VisualAppPreview: ({ file }: { file: Record<string, string> }) => (
-    <div data-testid="visual-app">{`${file.agentId}|${file.workspaceId}|${file.relPath}`}</div>
+vi.mock("./DocOpenInHostedApp", () => ({
+  DocOpenInHostedApp: ({ app, entry }: { app: { id: string }; entry: { docId: string } }) => (
+    <div data-testid="open-in-hosted">{`${app.id}|${entry.docId}`}</div>
   ),
 }));
 vi.mock("../../components/editor/documentViewer", () => ({
@@ -38,7 +36,6 @@ vi.mock("../../components/editor/documentViewer", () => ({
 
 import { DocFilePreview } from "./DocFilePreview";
 
-/** An installed visual app that declares `docx`. */
 const WORDCRAFT = {
   id: "wordcraft",
   name: "WordCraft",
@@ -60,13 +57,11 @@ beforeEach(() => {
 });
 
 describe("DocFilePreview", () => {
-  it("hands a docx to the craft app that declares it — the workspace rule", async () => {
+  it("hands a docx to the left-nav hosted app — not an embedded preview", async () => {
     h.listApps.mockResolvedValue([WORDCRAFT]);
     render(<DocFilePreview entry={ENTRY} />);
-    const app = await screen.findByTestId("visual-app");
-    // The doc entry reaches the app through the same triple the viewers use:
-    // the `__doc__` sentinel address its own bytes.
-    expect(app.textContent).toBe("__doc__|doc-7|季度报告.docx");
+    const pane = await screen.findByTestId("open-in-hosted");
+    expect(pane.textContent).toBe("wordcraft|doc-7");
     expect(screen.queryByTestId("builtin-viewer")).toBeNull();
   });
 
@@ -74,13 +69,13 @@ describe("DocFilePreview", () => {
     h.listApps.mockResolvedValue([]);
     render(<DocFilePreview entry={ENTRY} />);
     expect(await screen.findByTestId("builtin-viewer")).toBeTruthy();
-    expect(screen.queryByTestId("visual-app")).toBeNull();
+    expect(screen.queryByTestId("open-in-hosted")).toBeNull();
   });
 
   it("ignores a disabled app, even with the extension declared", async () => {
     h.listApps.mockResolvedValue([{ ...WORDCRAFT, enabled: false }]);
     render(<DocFilePreview entry={ENTRY} />);
     expect(await screen.findByTestId("builtin-viewer")).toBeTruthy();
-    expect(screen.queryByTestId("visual-app")).toBeNull();
+    expect(screen.queryByTestId("open-in-hosted")).toBeNull();
   });
 });

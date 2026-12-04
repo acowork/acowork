@@ -157,7 +157,7 @@ export function TaskCard({
           // 外壳 = 卡片的标题带（`SURFACE_HEAD_CN`）：圆角 + 外发丝线，标题条
           // 透出这一层；正文是下面一档（`SURFACE_CONTENT_CN`）。overflow-hidden
           // 让两段共用外圆角，与设置面板的卡片同一副骨架。
-          "group w-full overflow-hidden rounded-md border border-border-outer text-left transition-colors",
+          "group dialog-radius w-full overflow-hidden rounded-md border border-border-outer text-left transition-colors",
           SURFACE_HEAD_CN,
           "hover:border-border-strong",
           "focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--color-accent)]",

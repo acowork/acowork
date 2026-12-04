@@ -799,7 +799,7 @@ export function AgentList({ width }: AgentListProps) {
           selectGroup(g.session_id);
         }}
         className={cn(
-          "relative flex cursor-pointer items-center rounded-md px-3 py-2 transition-colors duration-150",
+          "list-row relative flex cursor-pointer items-center rounded-md px-3 py-2 transition-colors duration-150",
           isCollapsed ? "gap-0" : "gap-3",
           active ? "bg-accent-strong/90 text-white" : listRowHover,
         )}

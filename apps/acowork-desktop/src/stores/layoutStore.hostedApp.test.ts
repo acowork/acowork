@@ -1,11 +1,16 @@
 import { beforeEach, describe, expect, it } from "vitest";
-import { MAX_ALIVE_HOSTED_APPS, useLayoutStore } from "./layoutStore";
+import {
+    MAX_ALIVE_HOSTED_APPS,
+    openAlivePool,
+    useLayoutStore,
+} from "./layoutStore";
 
 describe("layoutStore hosted app navigation", () => {
     beforeEach(() => {
         useLayoutStore.setState({
             hostedAppId: null,
             aliveHostedAppIds: [],
+            aliveHostedAppMru: [],
             openHostedAppRequestSeq: 0,
             openHostedAppRequestId: null,
             navViewRequestSeq: 0,
@@ -21,6 +26,7 @@ describe("layoutStore hosted app navigation", () => {
         const s = useLayoutStore.getState();
         expect(s.hostedAppId).toBe("figcraft");
         expect(s.aliveHostedAppIds).toEqual(["figcraft"]);
+        expect(s.aliveHostedAppMru).toEqual(["figcraft"]);
         expect(s.openHostedAppRequestId).toBe("figcraft");
         expect(s.openHostedAppRequestSeq).toBe(1);
         expect(s.navViewRequest).toBe("app");
@@ -43,6 +49,7 @@ describe("layoutStore hosted app navigation", () => {
         const s = useLayoutStore.getState();
         expect(s.hostedAppId).toBeNull();
         expect(s.aliveHostedAppIds).toEqual([]);
+        expect(s.aliveHostedAppMru).toEqual([]);
         expect(s.navViewRequest).toBe("extensions");
         expect(s.navViewRequestSeq).toBe(seq + 1);
     });
@@ -57,11 +64,39 @@ describe("layoutStore hosted app navigation", () => {
         expect(s.navViewRequest).toBe("app"); // last open request, not extensions
     });
 
-    it(`evicts the oldest alive app beyond ${MAX_ALIVE_HOSTED_APPS}`, () => {
+    it(`evicts the least-recently-used alive app beyond ${MAX_ALIVE_HOSTED_APPS}`, () => {
         useLayoutStore.getState().requestOpenHostedApp("a");
         useLayoutStore.getState().requestOpenHostedApp("b");
         useLayoutStore.getState().requestOpenHostedApp("c");
+        // Mount order was [a,b]; a is LRU → drop a, keep [b,c]
         expect(useLayoutStore.getState().aliveHostedAppIds).toEqual(["b", "c"]);
+        expect(useLayoutStore.getState().aliveHostedAppMru).toEqual(["b", "c"]);
+        expect(useLayoutStore.getState().hostedAppId).toBe("c");
+    });
+
+    it("focus switch does not reorder mount list or replace its identity", () => {
+        useLayoutStore.getState().requestOpenHostedApp("wordcraft");
+        useLayoutStore.getState().requestOpenHostedApp("deckcraft");
+        const mountBefore = useLayoutStore.getState().aliveHostedAppIds;
+        expect(mountBefore).toEqual(["wordcraft", "deckcraft"]);
+
+        useLayoutStore.getState().requestOpenHostedApp("wordcraft");
+        const after = useLayoutStore.getState();
+        expect(after.hostedAppId).toBe("wordcraft");
+        expect(after.aliveHostedAppIds).toEqual(["wordcraft", "deckcraft"]);
+        // Same array identity → AppLayout pool effect must not re-fire.
+        expect(after.aliveHostedAppIds).toBe(mountBefore);
+        expect(after.aliveHostedAppMru).toEqual(["deckcraft", "wordcraft"]);
+    });
+
+    it("evicts by MRU after a focus touch, not by mount order", () => {
+        useLayoutStore.getState().requestOpenHostedApp("a");
+        useLayoutStore.getState().requestOpenHostedApp("b");
+        // Touch a → a becomes MRU; b is LRU despite still first in mount order.
+        useLayoutStore.getState().requestOpenHostedApp("a");
+        useLayoutStore.getState().requestOpenHostedApp("c");
+        expect(useLayoutStore.getState().aliveHostedAppIds).toEqual(["a", "c"]);
+        expect(useLayoutStore.getState().aliveHostedAppMru).toEqual(["a", "c"]);
         expect(useLayoutStore.getState().hostedAppId).toBe("c");
     });
 
@@ -82,5 +117,22 @@ describe("layoutStore hosted app navigation", () => {
     it("bumpHostedAppsEpoch increments", () => {
         useLayoutStore.getState().bumpHostedAppsEpoch();
         expect(useLayoutStore.getState().hostedAppsEpoch).toBe(1);
+    });
+});
+
+describe("openAlivePool", () => {
+    it("appends new ids and leaves existing mount order alone on re-focus", () => {
+        const first = openAlivePool([], [], "wordcraft");
+        expect(first).toEqual({
+            alive: ["wordcraft"],
+            mru: ["wordcraft"],
+            evicted: [],
+        });
+        const second = openAlivePool(first.alive, first.mru, "deckcraft");
+        expect(second.alive).toEqual(["wordcraft", "deckcraft"]);
+        const refocus = openAlivePool(second.alive, second.mru, "wordcraft");
+        expect(refocus.alive).toEqual(["wordcraft", "deckcraft"]);
+        expect(refocus.mru).toEqual(["deckcraft", "wordcraft"]);
+        expect(refocus.evicted).toEqual([]);
     });
 });

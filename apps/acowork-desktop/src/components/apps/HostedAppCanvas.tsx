@@ -3,27 +3,40 @@
  *
  * 它唯一负责的事：**这个画布保存到哪**。app 交回字节时不带位置，画布自己知道
  * 「我已经存成哪个条目」—— 记在这个组件的 ref 里，随 **会话挂载** 一起生灭：
- * 显式退出 / LRU 淘汰 / 换到另一个 keep-alive 实例才卸；切到聊天等导航
- * **不**卸（见 `aliveHostedAppIds`）。否则「保存」会静默盖掉一个用户没在看的文件。
+ * 显式退出 / LRU 淘汰才卸；切到聊天等导航 **不**卸（见 `aliveHostedAppIds`）。
+ *
+ * DOC 投递的文档走 `hostedAppDocumentStore`：带 `openFile` + 预绑 doc 条目，
+ * 单文档替换（脏确认在投递方 / 退出方）。
  *
  * 保存语义（`lib/docAppSave`）：
- * - Save（第一次）：静默新建在 `我的文档`，不弹框 —— 保存不是另存为，没有要问
- *   的东西；新建文件默认落点就是这里。
- * - Save（之后）：原地覆盖刚建的那个条目，不再新建、不报重名、不问目录。
- * - Save As（app 明确 `saveAs`）：走 doc 目录选择器（`DocSaveAsHost`），新建，
- *   并重新绑定。宿主不从文件名推断另存为 —— `gridcraft` 的桥要靠自己报上来。
+ * - Save（第一次）：静默新建在 `我的文档`，不弹框。
+ * - Save（之后）：原地覆盖绑定条目。
+ * - Save As：走 doc 目录选择器并重新绑定。
  */
-import { useCallback, useRef } from "react";
+import { useCallback, useEffect, useMemo, useRef } from "react";
 import { useTranslation } from "../../i18n/useTranslation";
 import { NO_USER_DOCS_HOME, saveAppFileToDoc } from "../../lib/docAppSave";
 import type { DocAppBinding } from "../../lib/docAppSave";
 import { openDocSaveAs } from "../../stores/docSaveAsStore";
+import { useHostedAppDocumentStore } from "../../stores/hostedAppDocumentStore";
 import type { AppDto } from "../../lib/apps-api";
 import { AppFrame, type AppFrameSaveFile } from "./AppFrame";
 
 export function HostedAppCanvas({ app }: { app: AppDto }) {
     const { t } = useTranslation();
     const boundRef = useRef<DocAppBinding | null>(null);
+    const handoff = useHostedAppDocumentStore((s) => s.byAppId[app.id] ?? null);
+    const getBytes = useHostedAppDocumentStore((s) => s.getBytes);
+    const setDirtyFromApp = useHostedAppDocumentStore((s) => s.setDirtyFromApp);
+    const markSaved = useHostedAppDocumentStore((s) => s.markSaved);
+
+    // DOC (or other) handoff pre-binds the save target for this document.
+    // Slot clear lives in `quitHostedApp` / LRU — do not clear on canvas effect
+    // teardown (that wiped handoffs while the keep-alive session was still up).
+    useEffect(() => {
+        if (handoff?.binding) boundRef.current = handoff.binding;
+    }, [handoff?.seq, handoff?.binding]);
+
     const onSaveFile = useCallback(
         async ({ name, bytes, saveAs }: AppFrameSaveFile) => {
             try {
@@ -34,22 +47,41 @@ export function HostedAppCanvas({ app }: { app: AppDto }) {
                     saveAs,
                     pickDir: openDocSaveAs,
                 });
-                // 绑定 = 画布现在拥有的文档；覆盖时它是同一个条目（名字也没变）。
                 boundRef.current = binding;
-                // 回执带上条目真正的名字：Save As 之后 app 要改自己的标题栏，
-                // 否则它还显示另存为之前的那个文档。
+                markSaved(app.id);
                 return { name: docName };
             } catch (e) {
-                // 「没有账号」是唯一需要本地化措辞的失败：剩下的原样交给 app，
-                // 它自己决定怎么显示（`AppFrame` 会把 message 回给 iframe）。
                 if (e instanceof Error && e.message.startsWith(NO_USER_DOCS_HOME)) {
                     throw new Error(t("doc.saveNoAccount"));
                 }
                 throw e;
             }
         },
-        [t],
+        [app.id, markSaved, t],
     );
-    // Quit lives on the left-nav icon (no chrome row over the app ribbon).
-    return <AppFrame app={app} onSaveFile={onSaveFile} />;
+
+    const onDirtyChange = useCallback(
+        (dirty: boolean) => {
+            setDirtyFromApp(app.id, dirty);
+        },
+        [app.id, setDirtyFromApp],
+    );
+
+    const openFile = useMemo(() => {
+        if (!handoff) return null;
+        const bytes = getBytes(app.id);
+        if (!bytes) return null;
+        // seq in deps so a replace re-pushes even when name stays similar.
+        void handoff.seq;
+        return { name: handoff.name, getBytes: () => getBytes(app.id) ?? bytes };
+    }, [app.id, handoff, getBytes]);
+
+    return (
+        <AppFrame
+            app={app}
+            openFile={openFile}
+            onSaveFile={onSaveFile}
+            onDirtyChange={onDirtyChange}
+        />
+    );
 }

@@ -39,7 +39,7 @@ export function ModelCapEditor({
   };
 
   return (
-    <div className="rounded border border-border-outer">
+    <div className="dialog-radius rounded border border-border-outer">
       <button
         type="button"
         onClick={onToggle}

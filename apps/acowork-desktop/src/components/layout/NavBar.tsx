@@ -20,6 +20,7 @@ import { RemoteArtwork } from "../common/RemoteArtwork";
 import { AccountMenu } from "../account/AccountMenu";
 import { useAuthStore } from "../../stores/authStore";
 import { useProjectGroupStore } from "../../stores/projectGroupStore";
+import { useHostedAppDocumentStore } from "../../stores/hostedAppDocumentStore";
 import { useLayoutStore } from "../../stores/layoutStore";
 import { useTranslation } from "../../i18n/useTranslation";
 import { cn } from "../../lib/utils";
@@ -113,6 +114,7 @@ export function NavBar({ currentView, onViewChange, onAvatarClick }: NavBarProps
   const hostedAppsEpoch = useLayoutStore((s) => s.hostedAppsEpoch);
   const dockedAppIds = useLayoutStore((s) => s.dockedAppIds);
   const quitHostedApp = useLayoutStore((s) => s.quitHostedApp);
+  const requestQuitHostedDoc = useHostedAppDocumentStore((s) => s.requestQuit);
   // Optimistic first paint: both lists are seeded synchronously from the
   // last successful fetch (catalogCache.ts), so a restart shows the real
   // hosted-app artwork on frame one instead of letter tiles that flip
@@ -252,7 +254,9 @@ export function NavBar({ currentView, onViewChange, onAvatarClick }: NavBarProps
                 onClick={(e) => {
                   e.preventDefault();
                   e.stopPropagation();
-                  quitHostedApp(app.id);
+                  if (requestQuitHostedDoc(app.id) === "ok") {
+                    quitHostedApp(app.id);
+                  }
                 }}
                 className={cn(
                   "absolute -right-0.5 -top-0.5 z-10 flex h-3.5 w-3.5 items-center justify-center",

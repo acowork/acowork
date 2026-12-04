@@ -1140,17 +1140,42 @@ export function AppLayout() {
       return;
     }
     let cancelled = false;
+    // Snapshot ids — store keeps stable mount order; focus must not reorder
+    // this list (moved iframes reload in Chromium/WebView2).
+    const mountIds = aliveHostedAppIds;
     void listApps()
       .then((apps) => {
         if (cancelled) return;
         const byId = new Map(apps.map((a) => [a.id, a]));
-        const next: AppDto[] = [];
-        for (const id of aliveHostedAppIds) {
-          const dto = byId.get(id);
-          if (dto) next.push(dto);
-          else quitHostedApp(id); // uninstalled under us
-        }
-        setAliveAppDtos(next);
+        setAliveAppDtos((prev) => {
+          // Preserve previous mount order for survivors; append new ids only.
+          // Never reshuffle to MRU — that moves iframe DOM nodes and reloads them.
+          const mountSet = new Set(mountIds);
+          const surviving = prev.filter((a) => mountSet.has(a.id));
+          const survivingIds = new Set(surviving.map((a) => a.id));
+          const next: AppDto[] = [];
+          for (const app of surviving) {
+            const dto = byId.get(app.id);
+            if (dto) next.push(dto);
+            else quitHostedApp(app.id); // uninstalled under us
+          }
+          for (const id of mountIds) {
+            if (survivingIds.has(id)) continue;
+            const dto = byId.get(id);
+            if (dto) next.push(dto);
+            else quitHostedApp(id);
+          }
+          if (
+            next.length === prev.length &&
+            next.every((a, i) => a.id === prev[i]?.id)
+          ) {
+            // Mount order unchanged — keep prev identity when DTOs match so we
+            // do not churn; fresher DTOs still OK (React will not move iframes).
+            if (next.every((a, i) => a === prev[i])) return prev;
+            return next;
+          }
+          return next;
+        });
       })
       .catch(() => {
         /* keep last good DTOs — Gateway blip must not drop the pool */
