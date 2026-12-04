@@ -39,6 +39,9 @@ tracing-appender.workspace = true
 chrono.workspace = true
 anyhow.workspace = true
 zip.workspace = true
+# Catalog refresh inflates its own gzip body (reqwest's gzip feature is
+# crate-wide; see `http::models_api::gunzip`). Already in the lock via zip.
+flate2 = "1"
 # Fixed seed for the token-gate test fixture (`http::test_support`).
 ed25519-dalek.workspace = true
 parking_lot.workspace = true
