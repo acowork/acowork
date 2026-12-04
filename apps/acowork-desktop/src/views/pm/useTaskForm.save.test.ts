@@ -58,6 +58,7 @@ vi.mock("../../stores/userProfileStore", () => ({
 
 vi.mock("./pmMembers", () => ({
   memberOptions: () => [{ value: "u-1", label: "admin" }],
+  reviewerOptions: () => [{ value: "u-1", label: "admin" }],
   useSelfAccount: () => ({ user_id: "u-1", username: "admin", display_name: "admin" }),
   usePmDirectoryUsers: () => [],
 }));
@@ -104,6 +105,7 @@ describe("useTaskForm save path", () => {
 
     act(() => result.current.setTitle("新任务"));
     act(() => result.current.setAssignee("u-1"));
+    act(() => result.current.setReviewer("u-1"));
     act(() => result.current.setDueAt("2026-10-30T08:30"));
     act(() => result.current.setStartAt("2026-10-20T08:30"));
 
@@ -120,6 +122,7 @@ describe("useTaskForm save path", () => {
       type: "task",
       priority: "normal",
       assignee: "u-1",
+      reviewer_id: "u-1",
       due_at: localDateTimeToIso("2026-10-30T08:30"),
       start_at: localDateTimeToIso("2026-10-20T08:30"),
       parent_task_id: null,
@@ -128,6 +131,22 @@ describe("useTaskForm save path", () => {
     // The regression: no follow-up PATCH.
     expect(updateTask).not.toHaveBeenCalled();
     expect(stores.reload).toHaveBeenCalledTimes(1);
+  });
+
+  /// 审批人没选时发的是 `null` —— 服务端把它读作"跟随容器 owner"。
+  /// 这一条防的是把默认值当空白：发 undefined 会让三态字段读成"不修改"，
+  /// 编辑一个已有显式审批人的任务时就永远清不掉。
+  it("sends reviewer_id: null when the approver is left on the default", async () => {
+    const { result } = renderHook(() => useTaskForm({ projectId: "p-1" }));
+
+    act(() => result.current.setTitle("新任务"));
+
+    await act(async () => {
+      await result.current.save();
+    });
+
+    expect(createTask).toHaveBeenCalledTimes(1);
+    expect(vi.mocked(createTask).mock.calls[0][1].reviewer_id).toBeNull();
   });
 
   it("defaults the start time to now — a task with no start time is never dispatched", async () => {

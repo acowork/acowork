@@ -156,6 +156,12 @@ export interface PmTask {
   review_status: ReviewStatus;
   priority: Priority;
   assignee: string | null;
+  /**
+   * 审批人（人类账号 id）。`null` = **跟随容器 owner**（项目/工作流的
+   * `owner_id ?? created_by`），所有权转让后自动跟着走 —— 这不是"没设置"，
+   * 而是一种设置。
+   */
+  reviewer_id?: string | null;
   due_at: string | null;
   /** 开始时间：PM 派发扫描器到期后向 assignee 推送 intent；null = 立即 */
   start_at: string | null;
@@ -181,6 +187,11 @@ export interface PmTaskResponse extends PmTask {
   blocked_by: string[];
   depth: number;
   parent_id: string | null;
+  /**
+   * 生效审批人 = `reviewer_id ?? 容器 owner`（服务端算，见
+   * `crate::reviewer::effective_for`）。界面只渲染它，不再自己算一遍。
+   */
+  reviewer?: string | null;
 }
 
 /** 依赖声明 */
@@ -438,6 +449,12 @@ export interface CreateTaskInput {
    * orphan row when the second call failed.
    */
   assignee?: string | null;
+  /**
+   * Approver (a **human** member id). Absent/null = follow the container owner.
+   * A non-null value the server cannot resolve to a human member is refused
+   * with `reviewer_not_member` / `reviewer_not_human`.
+   */
+  reviewer_id?: string | null;
   /** Due time (RFC3339). Same story as `assignee`: server-side supported. */
   due_at?: string | null;
 }
@@ -449,6 +466,8 @@ export interface UpdateTaskInput {
   status?: TaskStatus;
   priority?: Priority;
   assignee?: string | null;
+  /** `null` = **reset to the default** (follow the container owner). */
+  reviewer_id?: string | null;
   due_at?: string | null;
   start_at?: string | null;
   depends_on?: PmDependency[];

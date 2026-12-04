@@ -45,6 +45,9 @@ pub(crate) mod group_chat;
 pub mod health;
 pub mod mcp;
 pub(crate) mod project_docs;
+/// 审批人规则中间件：默认值（容器 owner）与显式值校验的唯一实现，
+/// store / REST / MCP 三面向它收敛（见模块文档）。
+pub(crate) mod reviewer;
 pub mod server;
 pub mod store;
 pub mod types;

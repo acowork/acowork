@@ -74,6 +74,23 @@ pub enum PmError {
     #[error("author `{author}` is not a member of project {project_id}")]
     AuthorNotProjectMember { author: String, project_id: String },
 
+    /// 审批人必须是**该容器**（项目或工作流）的成员。与
+    /// [`Self::AssigneeNotProjectMember`] 同一条联动指派不变量的一半：
+    /// 审批人要能在群里看到这条提交、并在卡片上点到"验收"，才不是一个
+    /// 只在数据库里存在的人。
+    #[error("reviewer `{reviewer}` is not a member of {container_id}")]
+    ReviewerNotContainerMember {
+        reviewer: String,
+        container_id: String,
+    },
+
+    /// 审批人必须是**人类**账号（`MemberKind::User`）。验收是一道人工闸
+    /// （ADR-125 D6）：一个 agent 身份既没有界面点"批准"，`review_task` 的
+    /// 授权模型也不为它存在。这条闸只判**显式**指定的值 —— 默认值（容器
+    /// owner）是用户的选择，不做猜测性改写。
+    #[error("reviewer `{reviewer}` is not a human account")]
+    ReviewerNotHuman { reviewer: String },
+
     // ── 结构冲突 ──────────────────────────────────────────────────────
     #[error("cycle detected: cannot move {task_id} under {parent_id} (would create cycle)")]
     CycleDetected { task_id: String, parent_id: String },
@@ -258,7 +275,9 @@ impl PmError {
             | PmError::AttachmentMimeRejected(_)
             | PmError::InvalidStateTransition { .. }
             | PmError::AssigneeNotProjectMember { .. }
-            | PmError::AssigneeNotFound { .. } => 400,
+            | PmError::AssigneeNotFound { .. }
+            | PmError::ReviewerNotContainerMember { .. }
+            | PmError::ReviewerNotHuman { .. } => 400,
 
             // 作者身份是**访问控制**，不是请求形状：指派错了一个人，调用者改
             // 参数就能过；作者不在项目里，参数怎么改都过不了，只能去申请成员
@@ -312,6 +331,8 @@ impl PmError {
             PmError::AssigneeNotProjectMember { .. } => "assignee_not_project_member",
             PmError::AssigneeNotFound { .. } => "assignee_not_found",
             PmError::AuthorNotProjectMember { .. } => "author_not_project_member",
+            PmError::ReviewerNotContainerMember { .. } => "reviewer_not_member",
+            PmError::ReviewerNotHuman { .. } => "reviewer_not_human",
             PmError::CycleDetected { .. } => "cycle_detected",
             PmError::MaxDepthExceeded { .. } => "max_depth_exceeded",
             PmError::TooManyChildren(_) => "too_many_children",
@@ -469,6 +490,21 @@ mod tests {
                 400,
                 "assignee_not_found",
             ),
+            (
+                PmError::ReviewerNotContainerMember {
+                    reviewer: "u-bob".into(),
+                    container_id: "p-x".into(),
+                },
+                400,
+                "reviewer_not_member",
+            ),
+            (
+                PmError::ReviewerNotHuman {
+                    reviewer: "inst-9".into(),
+                },
+                400,
+                "reviewer_not_human",
+            ),
             // ── 403 access control ────────────────────────────────────
             (
                 PmError::AuthorNotProjectMember {
@@ -595,9 +631,9 @@ mod tests {
                 expected_code
             );
         }
-        // 37 error codes (prior 34 + workflow_not_found /
-        // node_template_not_found / workflow_run_not_found).
-        assert_eq!(seen_codes.len(), 37);
+        // 39 error codes (prior 37 + reviewer_not_member /
+        // reviewer_not_human).
+        assert_eq!(seen_codes.len(), 39);
     }
 
     /// `IntoResponse` 生成的 JSON body 包含 code 与 message。
@@ -639,6 +675,13 @@ mod tests {
             },
             PmError::AssigneeNotFound {
                 assignee: "x".into(),
+            },
+            PmError::ReviewerNotContainerMember {
+                reviewer: "x".into(),
+                container_id: "p".into(),
+            },
+            PmError::ReviewerNotHuman {
+                reviewer: "x".into(),
             },
             PmError::CycleDetected {
                 task_id: "a".into(),

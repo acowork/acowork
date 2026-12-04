@@ -852,6 +852,11 @@ impl PmStore for SqlitePmStore {
                 review_status: ReviewStatus::NotRequired,
                 priority: node.priority,
                 assignee: node.assignee.clone(),
+                // 节点不单独指定审批人：工作流里每个节点的验收人默认是工作流
+                // owner（`reviewer::effective`），与项目任务同一条规则。节点上的
+                // `NodeApproval::Human` 说的是"这一关要不要人过"，不是"由谁过"
+                // —— 把两件事塞进一个字段，就会出现"改了指派顺手改掉了审批人"。
+                reviewer_id: None,
                 due_at: None,
                 start_at: if is_entry { Some(now) } else { None },
                 dispatched_at: None,
@@ -1291,6 +1296,13 @@ impl PmStore for SqlitePmStore {
                 project_id: project_id.to_string(),
             });
         }
+        // 审批人：空的显式值 == 跟随 owner（`reviewer::normalize`），非空值必须
+        // 是该项目的**人类**成员。校验点在 store，REST 与 MCP 共用这一条路径
+        // ——「谁能验收」不是某一个面的礼貌。
+        let reviewer_id = crate::reviewer::normalize(input.reviewer_id.take());
+        if let Some(reviewer) = &reviewer_id {
+            self.ensure_project_reviewer(&project, reviewer)?;
+        }
         // ADR-125 D11 — the brake that replaces the removed creation gate (D5).
         // Only Agent-authored tasks count: a 7x24 loop is what needs a ceiling,
         // a human typing cards is not. `0` disables the check.
@@ -1393,6 +1405,7 @@ impl PmStore for SqlitePmStore {
             review_status,
             priority: input.priority,
             assignee: input.assignee,
+            reviewer_id,
             due_at: input.due_at,
             start_at: Some(input.start_at.unwrap_or(now)),
             dispatched_at: None,
@@ -1557,6 +1570,15 @@ impl PmStore for SqlitePmStore {
         }
         if input.due_at.is_some() {
             task.due_at = input.due_at.flatten();
+        }
+        if input.reviewer_id.is_some() {
+            // 三态（`types::deserialize_clearable`）：缺字段 = 不动，`null` =
+            // 恢复默认（跟随容器 owner），值 = 显式指定并过同一道成员闸。
+            let reviewer = crate::reviewer::normalize(input.reviewer_id.flatten());
+            if let Some(reviewer) = &reviewer {
+                self.ensure_task_reviewer_member(&task, reviewer)?;
+            }
+            task.reviewer_id = reviewer;
         }
         if input.start_at.is_some() {
             task.start_at = input.start_at.flatten();
@@ -2146,6 +2168,47 @@ impl SqlitePmStore {
         ))
     }
 
+    /// Reviewer gate, project shape: the explicit approver must be a **human**
+    /// member of the project. The rule itself lives in [`crate::reviewer`] — this
+    /// only supplies the facts (the member table), so the REST and MCP faces
+    /// cannot drift from each other.
+    fn ensure_project_reviewer(&self, project: &Project, reviewer: &str) -> Result<()> {
+        crate::reviewer::ensure_assignable(reviewer, project.id.as_str(), |id| {
+            project
+                .members
+                .iter()
+                .find(|m| m.instance_id == id)
+                .map(|m| m.kind)
+        })
+    }
+
+    /// Reviewer gate for an existing task: resolves the task's own container
+    /// (project or workflow run) exactly like [`Self::ensure_task_container_member`]
+    /// does for the assignee.
+    fn ensure_task_reviewer_member(&self, task: &Task, reviewer: &str) -> Result<()> {
+        if let Some(project_id) = &task.project_id {
+            let project = self
+                .load_project(project_id)?
+                .ok_or_else(|| PmError::ProjectNotFound(project_id.to_string()))?;
+            return self.ensure_project_reviewer(&project, reviewer);
+        }
+        if let Some(workflow_id) = &task.workflow_id {
+            let workflow = self
+                .load_workflow(workflow_id)?
+                .ok_or_else(|| PmError::WorkflowNotFound(workflow_id.to_string()))?;
+            return crate::reviewer::ensure_assignable(reviewer, workflow.id.as_str(), |id| {
+                workflow
+                    .members
+                    .iter()
+                    .find(|m| m.instance_id == id)
+                    .map(|m| m.kind)
+            });
+        }
+        Err(PmError::BadRequest(
+            "task has neither project_id nor workflow_id".into(),
+        ))
+    }
+
     /// ADR-125 D9 — mark every consumer that was released by `root`'s
     /// submission as built on a withdrawn basis, transitively.
     ///
@@ -2343,6 +2406,7 @@ mod tests {
             depends_on: Vec::<Dependency>::new(),
             attachment_ids: Vec::new(),
             assignee: None,
+            reviewer_id: None,
             due_at: None,
             start_at: None,
         }
@@ -3985,4 +4049,221 @@ mod tests {
             approval,
         }
     }
+    // ── 审批人（reviewer）写路径 ─────────────────────────────────────
+
+    /// 没给显式审批人 → 存 `None`，生效值随容器 owner。这一条是"默认值不
+    /// 物化"的存储侧证明：任务行里没有 owner 的副本，转让后它自动跟着走。
+    #[tokio::test]
+    async fn absent_reviewer_stays_unset_and_follows_the_owner() {
+        let tmp = tempfile::tempdir().unwrap();
+        let db = new_store(tmp.path());
+        let project = db
+            .create_project_as(
+                CreateProject {
+                    title: "reviewer default".into(),
+                    description: String::new(),
+                    metadata: Default::default(),
+                },
+                "human",
+                MemberKind::User,
+            )
+            .await
+            .unwrap();
+        let task = db
+            .create_task_as(
+                &project.id,
+                task_input("fallback", None),
+                "human",
+                MemberKind::User,
+            )
+            .await
+            .unwrap();
+        assert_eq!(task.reviewer_id, None);
+        let effective = crate::reviewer::effective_for(&db, &task).await.unwrap();
+        assert_eq!(effective.as_deref(), Some(project.owner()));
+    }
+
+    /// 显式指定一个**人类成员**：存下来，且生效值就是他。
+    #[tokio::test]
+    async fn explicit_human_reviewer_is_stored() {
+        let tmp = tempfile::tempdir().unwrap();
+        let db = new_store(tmp.path());
+        let project = db
+            .create_project_as(
+                CreateProject {
+                    title: "explicit reviewer".into(),
+                    description: String::new(),
+                    metadata: Default::default(),
+                },
+                "human",
+                MemberKind::User,
+            )
+            .await
+            .unwrap();
+        db.add_project_member(&project.id, "u-accept", MemberKind::User)
+            .await
+            .unwrap();
+        let mut input = task_input("with reviewer", None);
+        input.reviewer_id = Some("u-accept".into());
+        let task = db
+            .create_task_as(&project.id, input, "human", MemberKind::User)
+            .await
+            .unwrap();
+        assert_eq!(task.reviewer_id.as_deref(), Some("u-accept"));
+        let effective = crate::reviewer::effective_for(&db, &task).await.unwrap();
+        assert_eq!(effective.as_deref(), Some("u-accept"));
+    }
+
+    /// agent 成员不能当审批人：验收是人工闸，错误码要能让调用方看懂。
+    #[tokio::test]
+    async fn agent_reviewer_is_refused() {
+        let tmp = tempfile::tempdir().unwrap();
+        let db = new_store(tmp.path());
+        let project = db
+            .create_project_as(
+                CreateProject {
+                    title: "agent reviewer".into(),
+                    description: String::new(),
+                    metadata: Default::default(),
+                },
+                "human",
+                MemberKind::User,
+            )
+            .await
+            .unwrap();
+        db.add_project_member(&project.id, "inst-1", MemberKind::Agent)
+            .await
+            .unwrap();
+        let mut input = task_input("bad reviewer", None);
+        input.reviewer_id = Some("inst-1".into());
+        let err = db
+            .create_task_as(&project.id, input, "human", MemberKind::User)
+            .await
+            .unwrap_err();
+        assert_eq!(err.error_code(), "reviewer_not_human");
+    }
+
+    /// 不在册的 id：`reviewer_not_member`，与"不是人"分开，用户才知道是去
+    /// 邀请成员还是换了个人。
+    #[tokio::test]
+    async fn non_member_reviewer_is_refused() {
+        let tmp = tempfile::tempdir().unwrap();
+        let db = new_store(tmp.path());
+        let project = db
+            .create_project_as(
+                CreateProject {
+                    title: "outsider reviewer".into(),
+                    description: String::new(),
+                    metadata: Default::default(),
+                },
+                "human",
+                MemberKind::User,
+            )
+            .await
+            .unwrap();
+        let mut input = task_input("outsider", None);
+        input.reviewer_id = Some("u-outsider".into());
+        let err = db
+            .create_task_as(&project.id, input, "human", MemberKind::User)
+            .await
+            .unwrap_err();
+        assert_eq!(err.error_code(), "reviewer_not_member");
+    }
+
+    /// 更新三态：缺字段不动、`null` 恢复默认（跟随 owner）、值 = 显式。
+    #[tokio::test]
+    async fn update_reviewer_is_three_state() {
+        let tmp = tempfile::tempdir().unwrap();
+        let db = new_store(tmp.path());
+        let project = db
+            .create_project_as(
+                CreateProject {
+                    title: "reviewer patch".into(),
+                    description: String::new(),
+                    metadata: Default::default(),
+                },
+                "human",
+                MemberKind::User,
+            )
+            .await
+            .unwrap();
+        db.add_project_member(&project.id, "u-accept", MemberKind::User)
+            .await
+            .unwrap();
+        let task = db
+            .create_task_as(
+                &project.id,
+                task_input("patch me", None),
+                "human",
+                MemberKind::User,
+            )
+            .await
+            .unwrap();
+
+        // absent → untouched
+        let untouched = db
+            .update_task(
+                &task.id,
+                UpdateTask {
+                    title: None,
+                    description: None,
+                    task_type: None,
+                    status: None,
+                    priority: None,
+                    assignee: None,
+                    reviewer_id: None,
+                    due_at: None,
+                    start_at: None,
+                    depends_on: None,
+                },
+            )
+            .await
+            .unwrap();
+        assert_eq!(untouched.reviewer_id, None);
+
+        // value → explicit
+        let explicit = db
+            .update_task(
+                &task.id,
+                UpdateTask {
+                    title: None,
+                    description: None,
+                    task_type: None,
+                    status: None,
+                    priority: None,
+                    assignee: None,
+                    reviewer_id: Some(Some("u-accept".into())),
+                    due_at: None,
+                    start_at: None,
+                    depends_on: None,
+                },
+            )
+            .await
+            .unwrap();
+        assert_eq!(explicit.reviewer_id.as_deref(), Some("u-accept"));
+
+        // null → back to the default
+        let reset = db
+            .update_task(
+                &task.id,
+                UpdateTask {
+                    title: None,
+                    description: None,
+                    task_type: None,
+                    status: None,
+                    priority: None,
+                    assignee: None,
+                    reviewer_id: Some(None),
+                    due_at: None,
+                    start_at: None,
+                    depends_on: None,
+                },
+            )
+            .await
+            .unwrap();
+        assert_eq!(reset.reviewer_id, None);
+        let effective = crate::reviewer::effective_for(&db, &reset).await.unwrap();
+        assert_eq!(effective.as_deref(), Some(project.owner()));
+    }
+
 }

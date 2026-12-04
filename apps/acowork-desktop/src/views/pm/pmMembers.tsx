@@ -168,6 +168,28 @@ export function memberOptions(
 }
 
 /**
+ * 审批人下拉选项：只列**人类**成员。
+ *
+ * 验收是一道人工闸（ADR-125 D6）。agent 成员出现在这里只会让人选到一个
+ * 服务端必然拒绝的值（`reviewer_not_human`）—— 过滤是给人省一次报错，
+ * 不是授权：真正的闸在 store 写路径，REST 与 MCP 共用。
+ *
+ * 「默认（跟随项目 owner）」不是这里的选项，它是**空值**：默认值不物化，
+ * 转让后要自动跟着走（见 `crate::reviewer`）。
+ */
+export function reviewerOptions(
+  members: ReadonlyArray<PmProjectMember>,
+  agents: AgentMap,
+  self: AccountLike | null,
+  localProfile?: { displayName: string; backendAvatarUrl?: string | null; backendBuiltinAvatarId?: string | null } | null,
+  directory: ReadonlyArray<DirectoryUser> = [],
+): Array<{ value: string; label: string }> {
+  return resolveMembers(members, agents, self, localProfile, directory)
+    .filter((m) => m.kind === "user")
+    .map((m) => ({ value: m.instance_id, label: m.displayName ?? m.instance_id }));
+}
+
+/**
  * 成员头像：Agent 与人类走不同组件（字节分别来自 agent avatar-file 与
  * user avatar-file 端点），解析不出名字时退回问号占位。
  *

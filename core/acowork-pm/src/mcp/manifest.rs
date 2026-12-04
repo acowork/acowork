@@ -166,7 +166,7 @@ pub const PM_TOOL_MANIFEST: &str = r#"{
     },
     {
       "name": "pm_get_task",
-      "description": "Full record of ONE task: description, the last submission result (text + doc_refs + submitted_by/at), attachments, depends_on, dispatch state, plus derived dependency status and depth. `is_blocked` / `blocked_by` are OMITTED when the task is not blocked — absence means unblocked, not unknown.",
+      "description": "Full record of ONE task: description, the last submission result (text + doc_refs + submitted_by/at), attachments, depends_on, dispatch state, plus derived dependency status and depth. `is_blocked` / `blocked_by` are OMITTED when the task is not blocked — absence means unblocked, not unknown. `reviewer` is the EFFECTIVE approver (the explicit `reviewer_id` if one was set, otherwise the container owner) — read it, do not recompute it; `reviewer_id` on the task is only the override.",
       "inputSchema": {
         "type": "object",
         "required": ["task_id"],
@@ -199,6 +199,10 @@ pub const PM_TOOL_MANIFEST: &str = r#"{
           "assignee": {
             "type": "string",
             "description": "agent_instance_id (UUID v4, ADR-073 §1.2) to assign, or \"me\" for yourself (resolved server-side; both gates below apply unchanged). TWO gates must both pass or the call is rejected: (1) the instance must exist in the Gateway agent directory — `assignee_not_found`; (2) it must already be a MEMBER of this project — `assignee_not_project_member`, enforced by the store. Read the roster with pm_get_project (members[].instance_id), discover installable agents with pm_list_agents, and invite with pm_add_project_member (project owner only). Never pass a package id like com.acowork.foo. An agent-created task needs no human approval to start: it is dispatchable and claimable as soon as start_at is reached and its dependencies are released. The dispatch scanner (not your polling) wakes the assignee."
+          },
+          "reviewer_id": {
+            "type": "string",
+            "description": "Who accepts the result: a USER account id, never an agent instance. Omit to follow the container owner (project owner / workflow owner) — that default tracks an ownership transfer, so it is the right answer in almost every case. An explicit value must be a human member of the project (`reviewer_not_member` / `reviewer_not_human` otherwise). Acceptance is a human gate: an agent cannot approve, and passing an agent id here is refused."
           },
           "due_at": {
             "type": "string",
@@ -263,6 +267,10 @@ pub const PM_TOOL_MANIFEST: &str = r#"{
           "assignee": {
             "type": ["string", "null"],
             "description": "agent_instance_id (UUID v4) or null to unassign. Changing it is a project-owner action (G1-c adoption of an unassigned or orphaned task); the assignee themselves may also hand the task over. The new assignee must exist in the agent directory (`assignee_not_found`) AND already be a member of the task's project (`assignee_not_project_member`) — adoption is not an inspection exemption. Check with pm_get_project (members[]), invite with pm_add_project_member. Do NOT pass the package id like com.acowork.foo."
+          },
+          "reviewer_id": {
+            "type": ["string", "null"],
+            "description": "Who accepts the result: a USER account id (human member), or null to reset to the default (follow the container owner). Same gates as pm_create_task: `reviewer_not_member` / `reviewer_not_human`."
           },
           "due_at": {
             "type": ["string", "null"],

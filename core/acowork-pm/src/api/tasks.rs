@@ -17,6 +17,10 @@ use super::ApiState;
 
 /// `Task` → `TaskResponse`：派生字段（is_blocked / blocked_by / depth /
 /// parent_id）由 store 补齐。两个列表口子共用这一份，别再抄第二遍。
+///
+/// `reviewer`（生效审批人）也在这里派生，规则本体在 [`crate::reviewer`]：
+/// 存储只留"显式覆盖"，默认值随容器 owner 现算 —— 前端与 MCP 都读这个值，
+/// 谁也不再自己算一遍。
 async fn respond(
     state: &ApiState,
     tasks: Vec<Task>,
@@ -27,12 +31,14 @@ async fn respond(
         let depth = state.store.task_depth(&tid);
         let parent_id = state.store.parent_of(&tid);
         let blocked_by = state.store.compute_blocked_by(&tid).await?;
+        let reviewer = crate::reviewer::effective_for(state.store.as_ref(), &task).await?;
         out.push(crate::types::TaskResponse {
             task,
             is_blocked: !blocked_by.is_empty(),
             blocked_by,
             depth,
             parent_id,
+            reviewer,
         });
     }
     Ok(Json(out))
@@ -122,6 +128,7 @@ pub async fn get(
     let depth = state.store.task_depth(&tid);
     let parent_id = state.store.parent_of(&tid);
     let blocked_by = state.store.compute_blocked_by(&tid).await?;
+    let reviewer = crate::reviewer::effective_for(state.store.as_ref(), &task).await?;
 
     Ok(Json(crate::types::TaskResponse {
         task,
@@ -129,6 +136,7 @@ pub async fn get(
         blocked_by,
         depth,
         parent_id,
+        reviewer,
     }))
 }
 
@@ -505,6 +513,7 @@ mod tests {
                         depends_on: vec![],
                         attachment_ids: vec![],
                         assignee: Some(assignee.into()),
+                        reviewer_id: None,
                         due_at: None,
                         start_at: None,
                     },

@@ -58,6 +58,8 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Trash2, Play } from "lucide-react";
 import { usePmTaskDetailStore, type TaskFrame } from "../../stores/pm/taskDetailStore";
 import { usePmBoardStore } from "../../stores/pm/boardStore";
+import { usePmProjectStore } from "../../stores/pm/projectStore";
+import { usePmWorkflowStore } from "../../stores/pm/workflowStore";
 import { useTranslation } from "../../i18n/useTranslation";
 import { cn } from "../../lib/utils";
 import { SubtaskTree } from "./SubtaskTree";
@@ -71,6 +73,7 @@ import { Dropdown } from "../../components/common/Dropdown";
 import { showToast } from "../../components/common/ToastProvider";
 import { attachmentUrl, deleteTask, retryTaskDispatch } from "../../lib/pm-api";
 import { canViewExecSession, openTaskExecSession } from "../../lib/pmTaskExecSession";
+import { taskOrigin } from "../../lib/pm-my-todo";
 import { useActorLabel } from "./pmMembers";
 import { TaskActivitySection } from "./TaskActivity";
 import { RejectDialog } from "./RejectDialog";
@@ -726,6 +729,15 @@ function BasicInfoTab({
   onReject: () => void;
 }) {
   const { t } = useTranslation();
+  // 任务属于哪个项目 / 哪条工作流：待办里打开的行没有容器上下文（列表和卡片
+  // 上那枚徽章是列表的事），所以这个事实也得在对话框里说一次。查不到（索引
+  // 没加载 / 容器已删）就不印，不画 UUID。
+  const projects = usePmProjectStore((s) => s.projects);
+  const workflows = usePmWorkflowStore((s) => s.workflows);
+  const origin = useMemo(
+    () => (row ? taskOrigin(row, projects, workflows) : null),
+    [row, projects, workflows],
+  );
   const [retrying, setRetrying] = useState(false);
   // 放弃派发后的人工出口：只重置派发代次，任务仍是 pending，扫描器下一个
   // tick 会重新投递。以前唯一的解封办法是把状态改出去再改回来（改状态确实
@@ -762,6 +774,16 @@ function BasicInfoTab({
           className="rounded-md bg-surface-subtle px-3 py-2 text-11 text-text-tertiary"
         >
           <div className="flex flex-wrap items-center gap-x-2.5 gap-y-1">
+            {origin && (
+              <>
+                <span data-testid="task-origin">
+                  {t("pm.task.origin")}{" "}
+                  <span aria-hidden>{origin.kind === "workflow" ? "⚙" : "📁"}</span>{" "}
+                  {origin.label}
+                </span>
+                <span aria-hidden>·</span>
+              </>
+            )}
             <span>
               {t("pm.task.createdBy")} {creatorName ?? "—"}
             </span>
@@ -899,6 +921,26 @@ function BasicInfoTab({
         </Field>
         <Field label={t("pm.task.dueDate")}>
           <DateTimePicker value={form.values.dueAt} onChange={form.setDueAt} />
+        </Field>
+      </div>
+
+      {/* 审批人：谁验收这个任务的提交。空值 = 跟随容器 owner，所以它和负责人
+          同一行语义、不同一行排版（这一行只有它一格，是为了和上面那一行的
+          负责人对齐，而不是留白给未来的字段）。 */}
+      <div data-testid="row-reviewer" className="grid grid-cols-3 gap-3">
+        <Field label={t("pm.task.reviewer")}>
+          {form.reviewerOptions.length > 0 ? (
+            <Dropdown
+              value={form.values.reviewerId}
+              onChange={form.setReviewer}
+              options={form.reviewerOptions}
+              placeholder={{ value: "", label: t("pm.task.reviewerDefault") }}
+            />
+          ) : (
+            <p className="rounded-md border border-dashed border-border-strong px-2 py-1.5 text-11 text-text-tertiary">
+              {t("pm.task.reviewerNoHumansHint")}
+            </p>
+          )}
         </Field>
       </div>
 

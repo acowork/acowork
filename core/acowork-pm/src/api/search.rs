@@ -206,6 +206,7 @@ mod tests {
                     depends_on: vec![],
                     attachment_ids: vec![],
                     assignee: Some("agent-1".into()),
+                    reviewer_id: None,
                     due_at: None,
                     start_at: None,
                 },

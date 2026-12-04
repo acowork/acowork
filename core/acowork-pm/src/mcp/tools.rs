@@ -243,6 +243,11 @@ struct CreateTaskArgs {
     depends_on: Vec<Dependency>,
     #[serde(default)]
     assignee: Option<String>,
+    /// Approver (`user_id` — a **human** member). Absent = follow the
+    /// container owner (see `CreateTask::reviewer_id`). A value that is not a
+    /// human member answers `reviewer_not_member` / `reviewer_not_human`.
+    #[serde(default)]
+    reviewer_id: Option<String>,
     #[serde(default)]
     due_at: Option<chrono::DateTime<chrono::Utc>>,
     /// Start time: the PM dispatch scanner pushes the intent once it is due;
@@ -262,6 +267,7 @@ impl CreateTaskArgs {
         "parent_task_id",
         "depends_on",
         "assignee",
+        "reviewer_id",
         "due_at",
         "start_at",
     ];
@@ -284,6 +290,10 @@ struct UpdateTaskArgs {
     priority: Option<Priority>,
     #[serde(default, deserialize_with = "deserialize_clearable")]
     assignee: Option<Option<String>>,
+    /// Three-state like `assignee`: absent = leave alone, `null` = **reset to
+    /// the default** (follow the container owner), a `user_id` = explicit.
+    #[serde(default, deserialize_with = "deserialize_clearable")]
+    reviewer_id: Option<Option<String>>,
     #[serde(default, deserialize_with = "deserialize_clearable")]
     due_at: Option<Option<chrono::DateTime<chrono::Utc>>>,
     #[serde(default, deserialize_with = "deserialize_clearable")]
@@ -311,6 +321,7 @@ impl UpdateTaskArgs {
         "status",
         "priority",
         "assignee",
+        "reviewer_id",
         "due_at",
         "start_at",
         "depends_on",
@@ -744,13 +755,18 @@ struct TaskDerived {
     depth: u8,
     parent_id: Option<TaskId>,
     blocked_by: Vec<TaskId>,
+    /// 生效审批人（显式值 ?? 容器 owner）。规则与 REST 面共用
+    /// [`crate::reviewer::effective_for`]，两个投影不会各算一套。
+    reviewer: Option<String>,
 }
 
-async fn task_derived(store: &Arc<dyn PmStore>, id: &TaskId) -> Result<TaskDerived> {
+async fn task_derived(store: &Arc<dyn PmStore>, task: &Task) -> Result<TaskDerived> {
+    let id = &task.id;
     Ok(TaskDerived {
         depth: store.task_depth(id),
         parent_id: store.parent_of(id),
         blocked_by: store.compute_blocked_by(id).await?,
+        reviewer: crate::reviewer::effective_for(store.as_ref(), task).await?,
     })
 }
 
@@ -763,7 +779,7 @@ async fn task_to_value_with_meta(
     assignee_meta: Option<&AgentInfo>,
     created_by_meta: Option<&AgentInfo>,
 ) -> Result<Value> {
-    let derived = task_derived(store, &task.id).await?;
+    let derived = task_derived(store, &task).await?;
 
     let resp = TaskResponse {
         task,
@@ -771,6 +787,7 @@ async fn task_to_value_with_meta(
         blocked_by: derived.blocked_by,
         depth: derived.depth,
         parent_id: derived.parent_id,
+        reviewer: derived.reviewer,
     };
     let mut v = serde_json::to_value(resp).map_err(PmError::from)?;
     v["assignee_name"] = agent_name_value(assignee_meta);
@@ -793,7 +810,7 @@ async fn task_summary_value(
     assignee_meta: Option<&AgentInfo>,
     created_by_meta: Option<&AgentInfo>,
 ) -> Result<Value> {
-    let derived = task_derived(store, &task.id).await?;
+    let derived = task_derived(store, &task).await?;
     // 先算 meta 值再 move 字段：`json!` 顺序求值，借用不能打架。
     let assignee_meta_v = agent_name_value(assignee_meta);
     let created_by_meta_v = agent_name_value(created_by_meta);
@@ -807,6 +824,7 @@ async fn task_summary_value(
         "priority": task.priority,
         "assignee": task.assignee,
         "assignee_name": assignee_meta_v,
+        "reviewer": derived.reviewer,
         "created_by": task.created_by,
         "created_by_name": created_by_meta_v,
         "due_at": task.due_at,
@@ -1364,6 +1382,7 @@ async fn pm_create_task(state: &McpState, actor: &str, args: Value) -> Result<Va
         depends_on: a.depends_on,
         attachment_ids: vec![],
         assignee,
+        reviewer_id: a.reviewer_id,
         due_at: a.due_at,
         start_at: a.start_at,
     };
@@ -1448,6 +1467,7 @@ async fn pm_update_task(state: &McpState, actor: &str, args: Value) -> Result<Va
         status: a.status,
         priority: a.priority,
         assignee: a.assignee,
+        reviewer_id: a.reviewer_id,
         due_at: a.due_at,
         start_at: a.start_at,
         depends_on: a.depends_on,

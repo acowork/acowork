@@ -889,6 +889,18 @@ pub struct Task {
     /// （实例名，ADR-111）；`meta.package_name` 是包名，两者不可互相 fallback。
     #[serde(default)]
     pub assignee: Option<String>,
+    /// 审批人：`user_id`（人类账号 —— `MemberKind::User`，ADR-076 §决策 11）。
+    ///
+    /// `None` = **跟随容器 owner**（`Project::owner()` / `Workflow::owner()`），
+    /// 这条默认值刻意**不物化**：把 owner 抄进每个任务，一次所有权转让就会
+    /// 留下整批还指向旧 owner 的任务。`Some(id)` 才是显式指定，且必须是容器
+    /// 的**人类**成员 —— 由 store 写路径强制（REST + MCP 共用同一条写路径）。
+    ///
+    /// 生效值（`reviewer_id` ?? 容器 owner）只有一处实现：
+    /// [`crate::reviewer::effective`]；API 响应层把它作为派生字段
+    /// [`TaskResponse::reviewer`] 返回，前端不再自己算一遍。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reviewer_id: Option<String>,
     /// 截止时间（可选）。
     #[serde(default)]
     pub due_at: Option<DateTime<Utc>>,
@@ -1190,6 +1202,11 @@ pub struct CreateTask {
     /// 由 store 层统一强制（REST + MCP 共用同一写路径）。
     #[serde(default)]
     pub assignee: Option<String>,
+    /// 审批人（可选）：人类账号 id。不填 = 跟随容器 owner（见
+    /// [`Task::reviewer_id`]）。非空时由 store 校验"是容器的**人类**成员"，
+    /// 与 `assignee` 走同一条写路径、同一套 REST/MCP 强制点。
+    #[serde(default)]
+    pub reviewer_id: Option<String>,
     /// 截止时间（可选；`pm_create_task` 的 `due` 参数）。
     #[serde(default)]
     pub due_at: Option<DateTime<Utc>>,
@@ -1262,6 +1279,10 @@ pub struct UpdateTask {
     pub priority: Option<Priority>,
     #[serde(default, deserialize_with = "deserialize_clearable")]
     pub assignee: Option<Option<String>>, // `null` 表示清空
+    /// 审批人三态：缺字段 = 不修改，`null` = **恢复默认**（跟随容器 owner），
+    /// 值 = 显式指定（必须是容器的人类成员，store 写路径强制）。
+    #[serde(default, deserialize_with = "deserialize_clearable")]
+    pub reviewer_id: Option<Option<String>>,
     #[serde(default, deserialize_with = "deserialize_clearable")]
     pub due_at: Option<Option<DateTime<Utc>>>,
     /// `null` 表示清空（清空 = **未排期 = 不派发**，等人类重新排期）。
@@ -1451,6 +1472,13 @@ pub struct TaskResponse {
     /// 无需逐个调用 `/tasks/:tid/children`。
     #[serde(skip_serializing_if = "Option::is_none")]
     pub parent_id: Option<TaskId>,
+    /// 生效审批人 = `reviewer_id` ?? 容器 owner（[`crate::reviewer::effective`]）。
+    ///
+    /// 派生字段：存储里只有"显式覆盖"，这里的值随 owner 转让自动变。前端
+    /// 只渲染它、不再自己算一遍 —— 两处实现必然在"owner 是 agent"这类边界
+    /// 上各说各话。
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub reviewer: Option<String>,
 }
 
 fn is_false(b: &bool) -> bool {
@@ -1558,6 +1586,7 @@ mod tests {
             review_status: ReviewStatus::NotRequired,
             priority: Priority::Normal,
             assignee: None,
+            reviewer_id: None,
             due_at: None,
             start_at: None,
             dispatched_at: None,

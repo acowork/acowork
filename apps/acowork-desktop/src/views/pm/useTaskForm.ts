@@ -26,7 +26,12 @@ import { useAgentStore } from "../../stores/agentStore";
 import { usePmBoardStore } from "../../stores/pm/boardStore";
 import { usePmProjectStore } from "../../stores/pm/projectStore";
 import { useUserProfileStore } from "../../stores/userProfileStore";
-import { memberOptions, usePmDirectoryUsers, useSelfAccount } from "./pmMembers";
+import {
+  memberOptions,
+  reviewerOptions as reviewerOptionsOf,
+  usePmDirectoryUsers,
+  useSelfAccount,
+} from "./pmMembers";
 import type { PmDependencyGate, PmTaskResponse, Priority, TaskType } from "../../lib/pm-types";
 import { forcedApprovedGate } from "../../lib/taskTree";
 
@@ -66,6 +71,11 @@ export interface TaskFormValues {
   description: string;
   /** `""` = unassigned. Value is an `instance_id` / `user_id` (ADR-073). */
   assignee: string;
+  /**
+   * 审批人（`user_id`）。`""` = **跟随容器 owner** —— 这不是"没设置"，而是
+   * 默认设置本身：服务端的 `reviewer_id: null` 就是它，转让后自动跟着走。
+   */
+  reviewerId: string;
   /** Local wall clock (`YYYY-MM-DDTHH:mm`) or `""`. */
   dueAt: string;
   startAt: string;
@@ -113,6 +123,7 @@ export interface TaskForm {
   setPriority: (v: Priority) => void;
   setDescription: (v: string) => void;
   setAssignee: (v: string) => void;
+  setReviewer: (v: string) => void;
   setDueAt: (v: string) => void;
   setStartAt: (v: string) => void;
   setParentId: (v: string) => void;
@@ -126,6 +137,11 @@ export interface TaskForm {
   setDependencyGate: (id: string, gate: PmDependencyGate) => void;
   /** Assignee candidates = project members (server enforces the membership). */
   assigneeOptions: Array<{ value: string; label: string }>;
+  /**
+   * 审批人候选 = 项目的**人类**成员。空数组时界面说明原因（与负责人同一套
+   * 提示语），而不是给一个必然被服务端拒绝的下拉框。
+   */
+  reviewerOptions: Array<{ value: string; label: string }>;
   /** False when the project has no members at all — the assignee row says why. */
   hasMembers: boolean;
   saving: boolean;
@@ -163,6 +179,9 @@ export function useTaskForm({
       priority: initial?.priority ?? "normal",
       description: initial?.description ?? "",
       assignee: initial?.assignee ?? "",
+      // 空串 = 跟随 owner。读回的是**存储值**（`reviewer_id`），不是派生值
+      // `reviewer` —— 否则一次"跟随 owner"的保存会被固化成显式指派。
+      reviewerId: initial?.reviewer_id ?? "",
       dueAt: isoToLocalDateTime(initial?.due_at),
       // 创建时默认"现在"：当前的本地分钟 ≤ now → 到期即派发。服务端的缺省
       // 也是 `now`（没给就填当前时刻），这里预填只是让**显示的**与**存的**
@@ -226,6 +245,13 @@ export function useTaskForm({
     [project?.members, agents, selfAccount, localProfile, directory],
   );
 
+  // 审批人只列人类成员：验收是一道人工闸（ADR-125 D6），agent 出现在这里
+  // 只是个必然 400 的选项。判据在服务端 store，这里是给人省一次报错。
+  const reviewerOptions = useMemo(
+    () => reviewerOptionsOf(project?.members ?? [], agents, selfAccount, localProfile, directory),
+    [project?.members, agents, selfAccount, localProfile, directory],
+  );
+
   // 父任务 / 依赖的候选集不再在表单层摊平：候选是一棵树里的一块，排除规则
   // （自己的子树、传递依赖自己的那些）在 `lib/taskTree`，由选择器直接读
   // `boardStore.tasks` 自己算。表单只持有值（`parentId` / `dependsOn`），
@@ -279,6 +305,8 @@ export function useTaskForm({
           type: values.type,
           priority: values.priority,
           assignee: values.assignee || null,
+          // `null` = 恢复默认（跟随 owner）；服务端三态字段把它读作"清空覆盖"。
+          reviewer_id: values.reviewerId || null,
           due_at: dueIso,
           start_at: startIso,
           depends_on: dependsOn,
@@ -296,6 +324,7 @@ export function useTaskForm({
         type: values.type,
         priority: values.priority,
         assignee: values.assignee || null,
+        reviewer_id: values.reviewerId || null,
         due_at: dueIso,
         start_at: startIso,
         parent_task_id: values.parentId || null,
@@ -337,6 +366,7 @@ export function useTaskForm({
     setPriority: (v) => patch({ priority: v }),
     setDescription: (v) => patch({ description: v }),
     setAssignee: (v) => patch({ assignee: v }),
+    setReviewer: (v) => patch({ reviewerId: v }),
     setDueAt: (v) => patch({ dueAt: v }),
     setStartAt: (v) => patch({ startAt: v }),
     setParentId: (v) => patch({ parentId: v }),
@@ -376,6 +406,7 @@ export function useTaskForm({
         ),
       })),
     assigneeOptions,
+    reviewerOptions,
     hasMembers: (project?.members.length ?? 0) > 0,
     saving,
     dirty,
