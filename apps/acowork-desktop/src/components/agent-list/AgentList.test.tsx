@@ -19,6 +19,8 @@ import { AgentList } from "./AgentList";
 import { useAgentStore, type AgentStorage } from "../../stores/agentStore";
 import { useSettingsStore } from "../../stores/settingsStore";
 import { useProjectGroupStore } from "../../stores/projectGroupStore";
+import { useChatStore } from "../../stores/chatStore";
+import { useAgentInboxStore } from "../../stores/agentInboxStore";
 import type { AgentInfo, NodeInfo } from "../../lib/types";
 
 const node = (id: string): NodeInfo => ({ node_id: id, node_name: id, online: true, capabilities: [] });
@@ -39,6 +41,8 @@ beforeEach(() => {
     fetchNodes: vi.fn().mockResolvedValue(undefined),
   });
   useProjectGroupStore.setState({ fetchGroups: vi.fn().mockResolvedValue(undefined) });
+  useChatStore.setState({ agentStates: {} });
+  useAgentInboxStore.setState({ unread: {}, visibleAgentId: null });
 });
 afterEach(cleanup);
 
@@ -70,5 +74,42 @@ describe("AgentList node groups", () => {
     fireEvent.change(screen.getByLabelText("agentList.searchPlaceholder"), { target: { value: "Alice" } });
     expect(screen.getAllByTestId("node-group-header")).toHaveLength(1);
     expect(screen.queryByText("Server")).toBeNull();
+  });
+});
+
+describe("AgentList chat avatar strip", () => {
+  it("shows an avatar only for the bots that are mid-turn", () => {
+    useSettingsStore.setState({ gatewayMode: "local" });
+    useAgentStore.setState({
+      nodes: [node("Workstation")],
+      agents: {
+        Busy: storage(agent("Busy", "Workstation")),
+        Idle: storage(agent("Idle", "Workstation")),
+      },
+    });
+    // Idle keeps the default (no) status; Busy holds a live one.
+    useChatStore.getState().updateSessionStatus("Busy", "s1", { status: "thinking" });
+    render(<AgentList />);
+    const strip = screen.getByTestId("tree-section-running");
+    const avatars = within(strip).getAllByTestId("chat-strip-bot");
+    expect(avatars).toHaveLength(1);
+    // AgentAvatar is mocked away here, so the name rides the aria-label.
+    expect(avatars[0].getAttribute("aria-label")).toContain("Busy");
+  });
+});describe("AgentList L1 section focus", () => {
+  it("lights exactly one L1 section header on the chat view", () => {
+    useSettingsStore.setState({ gatewayMode: "local" });
+    useAgentStore.setState({
+      nodes: [node("Workstation")],
+      agents: { Alice: storage(agent("Alice", "Workstation")) },
+    });
+    render(<AgentList currentView="chat" />);
+    // The running list and "Bots & Users" both route to the chat pane; only the
+    // one that owns the view may carry the active fill.
+    const lit = screen
+      .getAllByTestId("tree-section-header")
+      .filter((el) => el.className.includes("bg-black/[0.06]"));
+    expect(lit).toHaveLength(1);
+    expect(lit[0].textContent).toContain("agentList.botsAndUsers");
   });
 });

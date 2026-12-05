@@ -650,6 +650,7 @@
     "contextPermissions": "Permissions",
     "nodePermissions": "Node permissions",
     "noAccess": "No access",
+"botsAndUsers": "Bots & Users",
     "chatGroupsBanner": "Chat groups",
     "workflowGroupsBanner": "Workflow groups",
     "projectGroupsBanner": "Project groups",

@@ -514,6 +514,7 @@
     "contextPermissions": "権限",
     "nodePermissions": "ノードの権限",
     "noAccess": "アクセス権がありません",
+"botsAndUsers": "ボットとユーザー",
     "chatGroupsBanner": "作成したグループ",
     "workflowGroupsBanner": "ワークフローグループ",
     "projectGroupsBanner": "プロジェクトグループ",

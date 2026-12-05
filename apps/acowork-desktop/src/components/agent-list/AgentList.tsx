@@ -33,7 +33,7 @@ import {
   SIDEBAR_GROUP_HEADER_ICON_CN,
   TREE_NEST_CN,
 } from "../common/sidebarGroupBanner";
-import { Play, Square, Trash2, Info, Copy, Plus, Search, Package, Sparkles, Bug, ChevronRight, UserCog, Settings, Server, Monitor, MessagesSquare, FolderKanban, Workflow, Eye, EyeOff, FileText, AppWindow, ListTodo, type LucideIcon } from "lucide-react";
+import { Play, Square, Trash2, Info, Copy, Plus, Search, Package, Bug, ChevronRight, UserCog, Settings, Server, Monitor, MessagesSquare, FolderKanban, Workflow, Eye, EyeOff, FileText, AppWindow, ListTodo, Activity, type LucideIcon } from "lucide-react";
 import { invoke } from "@tauri-apps/api/core";
 import { isProcessing, instanceIdOf, type AgentInfo, type CloneResponse, type NavView } from "../../lib/types";
 import { startAgentAndSyncUI } from "../../lib/agent-start";
@@ -43,6 +43,7 @@ import { UserList, type UserListHandle } from "../user-list/UserList";
 import { GroupAvatarStack } from "../chat/GroupAvatarStack";
 import { NewGroupDialog } from "../chat/NewGroupDialog";
 import { OverlayScrollbar } from "../common/OverlayScrollbar";
+import { useAgentInboxStore } from "../../stores/agentInboxStore";
 import { useAuthStore } from "../../stores/authStore";
 import { useUserProfileStore } from "../../stores/userProfileStore";
 import { UserAvatar } from "../common/UserAvatar";
@@ -63,7 +64,7 @@ import { DocLibraryDialog } from "../../views/doc/DocLibraryDialog";
 import { AppsTreeLeaves } from "./AppsTreeLeaves";
 
 /** L1 tree sections in the clean-style left shell (prototype `tree-section`). */
-type TreeL1 = "chat" | "todos" | "projects" | "workflows" | "docs" | "apps";
+type TreeL1 = "running" | "chat" | "todos" | "projects" | "workflows" | "docs" | "apps";
 
 interface AgentListProps {
   width?: number;
@@ -142,6 +143,8 @@ export function AgentList({ width, currentView = "chat", onViewChange, onOpenSet
   }, [sessionStatesByAgent, selectedAgentId, agentsMap]);
 
   const agentsList = useMemo(() => Object.values(agentsMap).map((s) => s.meta), [agentsMap]);
+  const unreadAgentIds = useAgentInboxStore((s) => s.unread);
+  const setVisibleAgent = useAgentInboxStore((s) => s.setVisibleAgent);
 
   // Connection mode still controls the local-node enrollment prompt.
   const gatewayMode = useSettingsStore((s) => s.gatewayMode);
@@ -578,6 +581,7 @@ export function AgentList({ width, currentView = "chat", onViewChange, onOpenSet
   });
   // Prototype left tree: Chat expanded by default; sibling L1s start collapsed.
   const [collapsedL1, setCollapsedL1] = useState<Record<TreeL1, boolean>>({
+    running: false,
     chat: false,
     todos: true,
     projects: true,
@@ -622,7 +626,7 @@ export function AgentList({ width, currentView = "chat", onViewChange, onOpenSet
   const activateL1 = useCallback(
     (section: TreeL1, pane?: PmActivePane) => {
       const target: NavView =
-        section === "chat"
+        section === "chat" || section === "running"
           ? "chat"
           : section === "docs"
             ? "docs"
@@ -675,6 +679,32 @@ export function AgentList({ width, currentView = "chat", onViewChange, onOpenSet
   // "Groups" band — they were indistinguishable to scan once a user had a few
   // of each. The bucket rule lives in `splitGroupsByKind`.
   const groupBuckets = useMemo(() => splitGroupsByKind(visibleGroupsChats), [visibleGroupsChats]);
+
+  /** The top "Chat" L1 is an avatar strip, not a list: one circle per
+   *  conversation that wants the reader right now — a bot mid-turn (its avatar
+   *  spins), a bot whose last turn ended out of view (red dot), a group with
+   *  unread messages (red dot). Rows would repeat identity the "Bots & Users"
+   *  section below already lists in full; the strip answers "anything for me?".
+   *  Working bots come first: a turn in flight is the one thing that cannot
+   *  wait for a scroll. */
+  const inbox = useMemo(() => {
+    const active = agentsList.filter((a) => {
+      const id = instanceIdOf(a);
+      return busyAgentIds.has(id) || unreadAgentIds[id] === true;
+    });
+    const working = active.filter((a) => busyAgentIds.has(instanceIdOf(a)));
+    const unread = active.filter((a) => !busyAgentIds.has(instanceIdOf(a)));
+    return {
+      bots: [...working, ...unread],
+      groups: visibleGroupsChats.filter((g) => selfUserId && (g.unread?.[selfUserId] ?? 0) > 0),
+    };
+  }, [agentsList, busyAgentIds, unreadAgentIds, visibleGroupsChats, selfUserId]);
+
+  // Read == "its chat is on screen". Publishing that here is also what clears
+  // the dot: the inbox never keeps a state the user cannot see the end of.
+  useEffect(() => {
+    setVisibleAgent(currentView === "chat" ? selectedAgentId : null);
+  }, [currentView, selectedAgentId, setVisibleAgent]);
 
   // ADR-073 §4: partition agents by `node_id` so each
   // group renders below a collapsible 1/3-height header. Groups are
@@ -810,7 +840,7 @@ export function AgentList({ width, currentView = "chat", onViewChange, onOpenSet
                     renders its row name at `text-xs`, and the agent name was
                     the lone 14px outlier, so the chat column read as a
                     different scale from the rest of the nav. */}
-                <span className={cn(sidebarRowTitleCn, selectedAgentId === id ? "text-white" : agent.alive ? "text-text " : "text-text-secondary ")}>{agent.name}</span>
+                <span className={cn(sidebarRowTitleCn, agent.alive ? "text-text " : "text-text-secondary ")}>{agent.name}</span>
                 <span
                   title={busyAgentIds.has(id) && agent.alive ? t("agentList.dotBusy") : agent.alive ? t("agentList.dotOnline") : t("agentList.dotOffline")}
                   aria-label={busyAgentIds.has(id) && agent.alive ? t("agentList.dotBusy") : agent.alive ? t("agentList.dotOnline") : t("agentList.dotOffline")}
@@ -842,12 +872,7 @@ export function AgentList({ width, currentView = "chat", onViewChange, onOpenSet
                   // indistinguishable from "still loading" — the row
                   // animated forever while nothing could ever arrive.
                   <span
-                    className={cn(
-                      "block truncate",
-                      selectedAgentId === id
-                        ? "text-white/50"
-                        : "text-text-tertiary/70",
-                    )}
+                    className="block truncate text-text-tertiary/70"
                   >
                     {t("agentList.noAccess")}
                   </span>
@@ -862,14 +887,7 @@ export function AgentList({ width, currentView = "chat", onViewChange, onOpenSet
                     )}
                   />
                 ) : (
-                  <span
-                    className={cn(
-                      "block truncate",
-                      selectedAgentId === id
-                        ? "text-white/70"
-                        : "text-text-tertiary ",
-                    )}
-                  >
+                  <span className="block truncate text-text-tertiary">
                     {sessionTitle === null ? null : (sessionTitle || t("sessionTabBar.untitled"))}
                   </span>
                 )
@@ -1029,11 +1047,99 @@ export function AgentList({ width, currentView = "chat", onViewChange, onOpenSet
 
       {/* clean-style left tree: L1 sections (Chat / MyTodos / Projects / …) */}
       <OverlayScrollbar role="list" aria-label={t("agentList.ariaLabelAgentList")}>
-        {/* ── Chat ── */}
+        {/* ── Chat (what is running right now) ── */}
+        <div data-testid="tree-section-running" className="mb-px">
+          <TreeSectionHeader
+            icon={Activity}
+            label={t("navBar.chat")}
+            count={inbox.bots.length + inbox.groups.length}
+            collapsed={collapsedL1.running}
+            // No `active`: the strip is a filtered view of the same chat pane
+            // (its avatars call the same `showChatPane(); selectAgent()`), so
+            // "Bots & Users" is the one L1 that owns the chat view — two lit
+            // L1s at once is what made the sidebar look multi-selected.
+            onToggle={() => activateL1("running")}
+          />
+          {!collapsedL1.running && (inbox.bots.length > 0 || inbox.groups.length > 0) && (
+            <div className={cn(TREE_NEST_CN, "flex flex-wrap items-center gap-1.5 py-1")}>
+              {inbox.bots.map((agent) => {
+                const id = instanceIdOf(agent);
+                const working = busyAgentIds.has(id);
+                const label = `${agent.name} — ${t(working ? "agentList.dotBusy" : "navBar.unreadMessages")}`;
+                return (
+                  <Tooltip key={id} content={label} variant="plain" position="right" delayMs={0}>
+                    <button
+                      type="button"
+                      data-testid="chat-strip-bot"
+                      aria-label={label}
+                      onClick={() => {
+                        showChatPane();
+                        selectAgent(id);
+                      }}
+                      className="relative inline-flex shrink-0 items-center justify-center rounded-full"
+                    >
+                      {/* Working = the avatar turns. `motion-reduce` keeps it
+                          still for readers who asked for less motion — the
+                          green dot on the full rows still says "alive". */}
+                      <span
+                        className={cn(
+                          "block",
+                          working && "animate-[spin_2.5s_linear_infinite] motion-reduce:animate-none",
+                        )}
+                      >
+                        <AgentAvatar
+                          agentId={id}
+                          displayName={agent.name}
+                          avatarUrl={agent.avatar}
+                          version={agent.version}
+                          builtinAvatarId={agent.builtin_avatar}
+                          size={SIDEBAR_ROW_AVATAR_PX}
+                        />
+                      </span>
+                      {!working && (
+                        <span
+                          aria-hidden
+                          className="absolute -right-0.5 -top-0.5 h-2 w-2 rounded-full bg-[var(--color-destructive)]"
+                        />
+                      )}
+                    </button>
+                  </Tooltip>
+                );
+              })}
+              {inbox.groups.map((g) => {
+                const label = `${g.title || g.session_id.slice(0, 8)} — ${t("navBar.unreadMessages")}`;
+                return (
+                  <Tooltip key={g.session_id} content={label} variant="plain" position="right" delayMs={0}>
+                    <button
+                      type="button"
+                      data-testid="chat-strip-group"
+                      aria-label={label}
+                      onClick={() => {
+                        showChatPane();
+                        // Middle-pane exclusivity (see projectGroupStore docs).
+                        if (selectedAgentId) selectAgent(null);
+                        selectGroup(g.session_id);
+                      }}
+                      className="relative inline-flex shrink-0 items-center justify-center rounded-full"
+                    >
+                      <GroupAvatarStack participants={g.participants} size={SIDEBAR_ROW_AVATAR_PX} />
+                      <span
+                        aria-hidden
+                        className="absolute -right-0.5 -top-0.5 h-2 w-2 rounded-full bg-[var(--color-destructive)]"
+                      />
+                    </button>
+                  </Tooltip>
+                );
+              })}
+            </div>
+          )}
+        </div>
+
+        {/* ── Bots & Users ── */}
         <div data-testid="tree-section-chat" className="mb-px">
           <TreeSectionHeader
             icon={MessagesSquare}
-            label={t("navBar.chat")}
+            label={t("agentList.botsAndUsers")}
             count={agentsList.length + visibleGroupsChats.length}
             collapsed={collapsedL1.chat}
             active={currentView === "chat"}

@@ -650,6 +650,7 @@
     "contextPermissions": "权限",
     "nodePermissions": "节点权限",
     "noAccess": "无访问权限",
+"botsAndUsers": "Bot 与用户",
     "chatGroupsBanner": "自建群",
     "workflowGroupsBanner": "工作流群",
     "projectGroupsBanner": "项目群",
