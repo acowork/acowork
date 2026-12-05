@@ -37,7 +37,6 @@ export function AccentSwatches({
   customColor,
   onChange,
   className,
-  columns = 12,
 }: {
   /** The active accent as `#rrggbb`. */
   value: string;
@@ -49,11 +48,6 @@ export function AccentSwatches({
   /** Layout classes for the row; the two hosts space their grids alike
    *  today but own different containers. */
   className?: string;
-  /** How many swatches fit on one line. The count is TWELVE (eleven presets
-   *  plus the custom slot) and the two hosts have different widths, so they
-   *  split it differently: Settings ▸ Appearance is wide enough for one line
-   *  of twelve, the title-bar popover is not — it takes two lines of six. */
-  columns?: 6 | 12;
 }) {
   const { t } = useTranslation();
   const inputRef = useRef<HTMLInputElement>(null);
@@ -76,7 +70,12 @@ export function AccentSwatches({
         // default, which would left-align the swatch inside a cell wider
         // than the swatch and space the row unevenly.
         "relative grid justify-items-center gap-x-1 gap-y-2",
-        columns === 6 ? "grid-cols-6" : "grid-cols-12",
+        // `auto-fit` + `minmax(2rem, 1fr)`: the row fits the column it is
+        // given and wraps when the column is narrow. A fixed column count
+        // overflowed the Settings column and clipped its last swatch — the
+        // count was a guess about the host's width, and the host's width
+        // changes with the window.
+        "grid-cols-[repeat(auto-fit,minmax(2rem,1fr))]",
         className,
       )}
     >
