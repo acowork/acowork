@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useEffect, useMemo, useRef } from "react";
 import { useMemoryStore } from "../../stores/memoryStore";
 import { useAgentStore } from "../../stores/agentStore";
 import { useLayoutStore } from "../../stores/layoutStore";
@@ -12,11 +12,10 @@ import { useTranslation } from "../../i18n/useTranslation";
 import { StyledInput } from "../common/StyledInput";
 import { ErrorBox } from "../common/ErrorBox";
 import { Dropdown } from "../common/Dropdown";
-import { ListBox, ExpandableRow } from "../common/list";
+import { OverlayScrollbar } from "../common/OverlayScrollbar";
 import { subTypeOptions } from "./nodeTypeI18n";
 import { indexHealthBanner } from "./indexHealth";
 import { visiblePanelTab } from "../layout/rightPanelGate";
-import { cn } from "../../lib/utils";
 
 export function MemoryPanel() {
   const { t } = useTranslation();
@@ -60,17 +59,6 @@ export function MemoryPanel() {
     setSelectedNodeId,
     clearMemory,
   } = useMemoryStore();
-
-  // Collapse state for the "记忆搜索" (Memory Search) card body. The
-  // card itself is the master-detail region: when collapsed, both the
-  // filter row and the list / detail body vanish together (the user is
-  // saying "I'm done browsing for now"). We re-open it automatically
-  // when a node is selected, otherwise selecting a row from a collapsed
-  // card would silently drop the user into a blank detail view.
-  const [searchOpen, setSearchOpen] = useState(true);
-  useEffect(() => {
-    if (selectedNodeId !== null) setSearchOpen(true);
-  }, [selectedNodeId]);
 
   // Sub-filter dropdown is meaningful for Knowledge / Autobiographical /
   // Episodic nodes — those are the labels that carry a sub_type.
@@ -237,35 +225,23 @@ export function MemoryPanel() {
     );
   }
 
+  // Document-flow scroll like Setup (`AgentSetupTab`): stats / distill /
+  // forget / search stack naturally; the panel owns the scrollbar so
+  // Memory Search is not squeezed into leftover flex height.
   return (
-    <div className="flex min-h-0 flex-1 flex-col overflow-hidden bg-right-panel">
-      {/* 1. Stats cards — moved to the top of the panel so the four
-          status indicators are the first thing the user sees on entry.
-          They are part of the overview strip, paired with the
-          health-degradation banner immediately below. */}
+    <OverlayScrollbar dataTabScroll className="flex-1 bg-right-panel px-3 pb-6 pt-1">
       {stats && (
-        <div className="grid grid-cols-2 gap-2 border-b border-border-divider px-panel-gutter py-2 sm:grid-cols-4">
+        <div className="mb-[22px] grid grid-cols-2 gap-2 pt-2 sm:grid-cols-4">
           <StatCard label={t("memoryPanel.totalNodes")} value={stats.total_nodes} />
-          {/* Optional chain on by_status defends against any future wire-format
-              drift on the stats endpoint — the panel must render zeros rather
-              than crash the entire panel tree if a contract field is missing
-              (see MemoryStatsResponse in acowork-gateway). */}
           <StatCard label={t("memoryPanel.active")} value={stats.by_status?.["Active"] ?? 0} />
           <StatCard label={t("memoryPanel.dormant")} value={stats.by_status?.["Dormant"] ?? 0} />
-          <StatCard
-            label={t("memoryPanel.version")}
-            value={stats.schema_version}
-          />
+          <StatCard label={t("memoryPanel.version")} value={stats.schema_version} />
         </div>
       )}
 
-      {/* Index-health banner: dimension mismatch, vectors left at a foreign
-          width, or memory nodes without embeddings. The button triggers the
-          same /api/embedding-models/{id}/start-migration flow the Harness tab
-          uses. */}
       {healthBanner && stats && (
         <div
-          className="flex items-center gap-2 border-b border-warning-border bg-warning-surface px-panel-gutter py-2 text-warning-quiet"
+          className="mb-[22px] flex items-center gap-2 rounded-[14px] bg-warning-surface px-3 py-2 text-warning-quiet"
           role="alert"
           data-testid="index-health-banner"
         >
@@ -291,214 +267,155 @@ export function MemoryPanel() {
         </div>
       )}
 
-      {/* ADR-071 D3/D5: memory distiller settings card (enabled switch,
-          model pick, periodic trigger tuning). Reads/writes the memory
-          service's policy via GET/PUT
-          /agents/{id}/memory/consolidation/status (ADR-101 P1e).
-          Sits between the overview strip (stats + health banner) and the
-          main search workflow — the distiller is a control surface, not
-          part of the search row. */}
       <MemoryDistillSettings
         agentId={selectedAgentId}
         running={isAgentRunning}
         distillerStatus={distillerStatus}
       />
 
-      {/* ADR-057 §5.3 redesign: episodic forgetting settings card
-          (enabled switch + half-life / dormant / archive tuning).
-          Reads/writes the `forgetting` half of the same consolidation
-          policy. Sits right below the distill card — both are memory
-          lifecycle control surfaces. */}
       <MemoryForgettingSettings
         agentId={selectedAgentId}
         running={isAgentRunning}
       />
 
-      {/* Error banner */}
       {error && (
-        <div className="border-b border-danger-border">
-          <ErrorBox message={error} className="!rounded-none !border-0" />
+        <div className="mb-[22px]">
+          <ErrorBox message={error} />
         </div>
       )}
 
-      {/* Consolidate feedback banner */}
       {consolidateMessage && (
-        <div className="flex items-center gap-1.5 border-b border-[var(--color-accent)]/30 bg-[var(--color-accent)]/10 px-panel-gutter py-1.5">
+        <div className="mb-[22px] flex items-center gap-1.5 rounded-[14px] bg-[var(--color-accent)]/10 px-3 py-2">
           <Info className="h-3 w-3 shrink-0 text-[var(--color-accent)]" />
           <span className="text-11 text-[var(--color-accent)]">{consolidateMessage}</span>
         </div>
       )}
 
-      {/* Memory Search card — wraps the search row, the type / time /
-          sub_type filters, and the master-detail body in a single
-          level-1 collapsible card. The card collapses as one (same
-          grammar as Snapshot / Distill cards). A useEffect at the top
-          of this component re-opens the card automatically when a node
-          is selected, so collapsing the search row never strands the
-          user with a hidden detail view.
-
-          Height contract: when OPEN the body claims the remaining
-          flex-1 height (so the master-detail list / detail fills the
-          panel). When COLLAPSED the ListBox drops `flex-1` and shrinks
-          back to the header row's natural height — otherwise the
-          title row keeps claiming `flex-1` and the card stays the
-          same size with an empty body, which is the bug we just fixed.
-      */}
-      <div
-        className={cn(
-          "flex min-h-0 flex-col p-3",
-          searchOpen ? "flex-1" : "shrink-0",
-        )}
-      >
-        <ListBox
-          dividers={false}
-          className={cn(
-            "flex min-h-0 flex-col overflow-hidden",
-            searchOpen && "flex-1",
-          )}
-        >
-          <ExpandableRow
-            open={searchOpen}
-            onToggle={() => setSearchOpen((v) => !v)}
-            title={t("memoryPanel.searchSectionTitle")}
-            ariaLabel={t("memoryPanel.searchSectionTitle")}
-            bodyClassName="flex min-h-0 flex-1 flex-col overflow-hidden rounded-b-md border-t border-border-divider bg-panel-inset"
-          >
-            {/* Search row + filters. shrink-0 so the flex-1 master-detail
-                below always claims the remaining height regardless of how
-                many filter controls are visible (sub_type only shows for
-                Knowledge / Autobiographical). border-b separates the
-                control strip from the list region below so the two
-                surfaces read as distinct blocks on the inset body. */}
-            <div className="flex shrink-0 flex-col gap-2 border-b border-border-divider px-3 py-2">
-              {/* Search input — Search icon pinned to the left edge,
-                  input gets `pl-7` so the placeholder text never sits
-                  under the icon. Mirrors the Session-tab search row at
-                  SessionTabBar.tsx:127 so all search inputs share the
-                  same affordance. */}
-              <div className="relative">
-                <Search className="pointer-events-none absolute left-2 top-1/2 h-3 w-3 -translate-y-1/2 text-text-tertiary " />
-                <StyledInput
-                  type="text"
-                  value={filters.keyword}
-                  onChange={(e) => setFilters({ keyword: e.target.value })}
-                  placeholder={t("memoryPanel.searchNodes")}
-                  className="rounded-md py-1.5 pl-7 pr-2.5"
-                />
-              </div>
-              <div className="flex gap-2">
-                <Dropdown
-                  className="min-w-0 flex-1"
-                  value={filters.type}
-                  onChange={(v) => {
-                    const nextType = v as
-                      | "All"
-                      | "Knowledge"
-                      | "Episodic"
-                      | "Procedural"
-                      | "Autobiographical";
-                    // When the user moves off a label that supports sub_type, the
-                    // previous sub-filter becomes meaningless. Clearing it here
-                    // keeps the URL state honest and avoids sending a stale
-                    // `sub_type=` param on subsequent fetches. Episodic joins
-                    // Knowledge / Autobiographical in carrying a sub_type
-                    // (`knowledge_subtype`, ADR-068 §3.4.2) so its filter is
-                    // preserved across type switches.
-                    setFilters({
-                      type: nextType,
-                      subType: supportsSubFilter(nextType) ? filters.subType : "",
-                    });
-                  }}
-                  options={[
-                    { value: "All", label: t("memoryPanel.allTypes") },
-                    { value: "Knowledge", label: t("memoryPanel.typeKnowledge") },
-                    { value: "Episodic", label: t("memoryPanel.typeEpisodic") },
-                    { value: "Procedural", label: t("memoryPanel.typeProcedural") },
-                    { value: "Autobiographical", label: t("memoryPanel.typeAutobiographical") },
-                  ]}
-                />
-                <Dropdown
-                  className="min-w-0 flex-1"
-                  value={filters.timeRange}
-                  onChange={(v) =>
-                    setFilters({
-                      timeRange: v as "1h" | "1d" | "7d" | "30d" | "all",
-                    })
-                  }
-                  options={[
-                    { value: "all", label: t("memoryPanel.allTime") },
-                    { value: "1h", label: t("memoryPanel.lastHour") },
-                    { value: "1d", label: t("memoryPanel.lastDay") },
-                    { value: "7d", label: t("memoryPanel.last7Days") },
-                    { value: "30d", label: t("memoryPanel.last30Days") },
-                  ]}
-                />
-              </div>
-              {subFilterVisible && subTypeChoices.length > 0 && (
-                <Dropdown
-                  className="w-full"
-                  value={filters.subType}
-                  onChange={(v) => setFilters({ subType: v })}
-                  aria-label={t("memoryPanel.subTypeAriaLabel")}
-                  data-testid="memory-sub-type-filter"
-                  options={[
-                    { value: "", label: t("memoryPanel.allSubTypes") },
-                    ...subTypeChoices.map((opt) => ({ value: opt.value, label: opt.label })),
-                  ]}
-                />
-              )}
+      {/* Memory Search — soft body sized to content; the result list caps
+          its own height (~5-6 rows) and scrolls inside, so the section
+          never reserves the whole panel. */}
+      <section className="mb-[22px]">
+        <div className="mb-2 flex items-center justify-between gap-2 px-0.5">
+          <h3 className="text-[length:var(--ui-text-size)] font-semibold text-text-tertiary">
+            {t("memoryPanel.searchSectionTitle")}
+          </h3>
+        </div>
+        <div className="overflow-hidden rounded-[14px] bg-black/[0.04] dark:bg-white/[0.07]">
+          <div className="flex flex-col gap-2 border-b border-black/[0.04] px-3 py-2 dark:border-white/[0.06]">
+            <div className="relative">
+              <Search className="pointer-events-none absolute left-2 top-1/2 h-3 w-3 -translate-y-1/2 text-text-tertiary " />
+              <StyledInput
+                type="text"
+                value={filters.keyword}
+                onChange={(e) => setFilters({ keyword: e.target.value })}
+                placeholder={t("memoryPanel.searchNodes")}
+                className="rounded-full bg-black/[0.045] py-1.5 pl-7 pr-2.5 dark:bg-white/[0.08]"
+              />
             </div>
-
-            {/* Master-detail body: list when no node is selected, detail
-                otherwise. Both children live inside the same expand
-                region so the collapse animation stays consistent. */}
-            <div className="flex min-h-0 flex-1 overflow-hidden">
-              {!selectedNode ? (
-                <MemoryNodeList
-                  nodes={nodes}
-                  total={total}
-                  page={page}
-                  pageSize={pageSize}
-                  totalPages={totalPages}
-                  loading={loading}
-                  selectedNodeId={selectedNodeId}
-                  onSelectNode={setSelectedNodeId}
-                  onPageChange={setPage}
-                />
-              ) : (
-                <MemoryNodeDetail
-                  node={selectedNode}
-                  onClose={() => setSelectedNodeId(null)}
-                  onDelete={(nodeId) => {
-                    if (!selectedAgentId) return;
-                    void useMemoryStore.getState().deleteNode(selectedAgentId, nodeId);
-                  }}
-                />
-              )}
+            <div className="flex gap-2">
+              <Dropdown
+                className="min-w-0 flex-1"
+                value={filters.type}
+                onChange={(v) => {
+                  const nextType = v as
+                    | "All"
+                    | "Knowledge"
+                    | "Episodic"
+                    | "Procedural"
+                    | "Autobiographical";
+                  setFilters({
+                    type: nextType,
+                    subType: supportsSubFilter(nextType) ? filters.subType : "",
+                  });
+                }}
+                options={[
+                  { value: "All", label: t("memoryPanel.allTypes") },
+                  { value: "Knowledge", label: t("memoryPanel.typeKnowledge") },
+                  { value: "Episodic", label: t("memoryPanel.typeEpisodic") },
+                  { value: "Procedural", label: t("memoryPanel.typeProcedural") },
+                  { value: "Autobiographical", label: t("memoryPanel.typeAutobiographical") },
+                ]}
+              />
+              <Dropdown
+                className="min-w-0 flex-1"
+                value={filters.timeRange}
+                onChange={(v) =>
+                  setFilters({
+                    timeRange: v as "1h" | "1d" | "7d" | "30d" | "all",
+                  })
+                }
+                options={[
+                  { value: "all", label: t("memoryPanel.allTime") },
+                  { value: "1h", label: t("memoryPanel.lastHour") },
+                  { value: "1d", label: t("memoryPanel.lastDay") },
+                  { value: "7d", label: t("memoryPanel.last7Days") },
+                  { value: "30d", label: t("memoryPanel.last30Days") },
+                ]}
+              />
             </div>
-          </ExpandableRow>
-        </ListBox>
-      </div>
+            {subFilterVisible && subTypeChoices.length > 0 && (
+              <Dropdown
+                className="w-full"
+                value={filters.subType}
+                onChange={(v) => setFilters({ subType: v })}
+                aria-label={t("memoryPanel.subTypeAriaLabel")}
+                data-testid="memory-sub-type-filter"
+                options={[
+                  { value: "", label: t("memoryPanel.allSubTypes") },
+                  ...subTypeChoices.map((opt) => ({ value: opt.value, label: opt.label })),
+                ]}
+              />
+            )}
+          </div>
 
-      {/* Bottom actions */}
-      <div className="flex gap-3 border-t border-border-divider px-panel-gutter py-2">
+          {/* No reserved min-height: the search body sizes to its content.
+              The result list caps itself (see MemoryNodeList) so the
+              section never reserves more than a handful of rows. */}
+          <div className="flex flex-col">
+            {!selectedNode ? (
+              <MemoryNodeList
+                nodes={nodes}
+                total={total}
+                page={page}
+                pageSize={pageSize}
+                totalPages={totalPages}
+                loading={loading}
+                selectedNodeId={selectedNodeId}
+                onSelectNode={setSelectedNodeId}
+                onPageChange={setPage}
+              />
+            ) : (
+              <MemoryNodeDetail
+                node={selectedNode}
+                onClose={() => setSelectedNodeId(null)}
+                onDelete={(nodeId) => {
+                  if (!selectedAgentId) return;
+                  void useMemoryStore.getState().deleteNode(selectedAgentId, nodeId);
+                }}
+              />
+            )}
+          </div>
+        </div>
+      </section>
+
+      <div className="flex gap-3 px-0.5">
         <button
           onClick={handleDistill}
           disabled={loading}
           data-testid="distill-now-button"
-          className="flex-1 rounded btn-solid px-3 py-1.5 text-xs font-medium disabled:opacity-50"
+          className="flex-1 rounded-full bg-black/[0.04] px-3 py-1.5 text-xs font-medium text-text-secondary transition-colors hover:bg-black/[0.06] disabled:opacity-50 dark:bg-white/[0.07] dark:hover:bg-white/[0.09]"
         >
           {t("memoryPanel.distillNow")}
         </button>
         <button
           onClick={handleRefresh}
           disabled={loading}
-          className="flex-1 rounded btn-solid px-3 py-1.5 text-xs font-medium disabled:opacity-50"
+          className="flex-1 rounded-full bg-black/[0.04] px-3 py-1.5 text-xs font-medium text-text-secondary transition-colors hover:bg-black/[0.06] disabled:opacity-50 dark:bg-white/[0.07] dark:hover:bg-white/[0.09]"
         >
           {t("memoryPanel.refresh")}
         </button>
       </div>
-    </div>
+    </OverlayScrollbar>
   );
 }
 
@@ -510,7 +427,7 @@ function StatCard({
   value: string | number;
 }) {
   return (
-    <div className="min-w-0 overflow-hidden rounded border border-border-outer bg-panel-block p-2">
+    <div className="min-w-0 overflow-hidden rounded-[14px] bg-black/[0.04] p-2.5 dark:bg-white/[0.07]">
       <p className="truncate text-10 text-text-tertiary " title={label}>{label}</p>
       <p
         className="mt-0.5 truncate text-xs font-semibold text-text-secondary "

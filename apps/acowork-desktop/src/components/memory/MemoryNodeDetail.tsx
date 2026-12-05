@@ -11,7 +11,6 @@ import {
 } from "../common/ContextMenu";
 import { copySelectionOrFallback, copyText } from "../../lib/clipboard";
 import { Badge } from "../common/list";
-import { OverlayScrollbar } from "../common/OverlayScrollbar";
 
 interface MemoryNodeDetailProps {
   node: MemoryNodeResponse;
@@ -161,13 +160,11 @@ export function MemoryNodeDetail({ node, onClose, onDelete }: MemoryNodeDetailPr
     }
   };
 
+  // Document flow under MemoryPanel's OverlayScrollbar — no nested
+  // flex clamp so long node content scrolls with the panel.
   return (
-    <div
-      className="flex flex-1 flex-col overflow-hidden rounded-md border border-border-strong/70 bg-panel-inset-2"
-      onContextMenu={onContextMenu}
-    >
-      {/* Header */}
-      <div className="flex items-center justify-between border-b border-border-divider px-3 py-2">
+    <div className="flex min-h-full flex-col" onContextMenu={onContextMenu}>
+      <div className="flex items-center justify-between border-b border-black/[0.04] px-3 py-2 dark:border-white/[0.06]">
         <button
           onClick={onClose}
           className="inline-flex items-center gap-1 rounded p-0.5 text-11 text-text-tertiary hover:bg-[var(--color-accent)]/10  dark:hover:bg-[var(--color-accent)]/15"
@@ -177,9 +174,6 @@ export function MemoryNodeDetail({ node, onClose, onDelete }: MemoryNodeDetailPr
           {t("common.back")}
         </button>
         <div className="flex items-center gap-1.5">
-          {/* Shared Badge (kills the hand-rolled pill + the uppercase /
-              tracking-wider), on `text-11` — same step as the list rows,
-              i.e. the card-title size and never above it. */}
           <Badge
             tone="accent"
             className="text-11"
@@ -201,18 +195,12 @@ export function MemoryNodeDetail({ node, onClose, onDelete }: MemoryNodeDetailPr
         </div>
       </div>
 
-      {/* Content */}
-      <OverlayScrollbar dataTabScroll className="flex-1 p-3">
-        {/* Full content */}
+      <div className="flex-1 p-3">
         <div className="mb-3">
           <h3 className="mb-1 text-11 font-medium text-text-tertiary ">{t("memoryNodeDetail.content")}</h3>
           <p className="whitespace-pre-wrap text-xs text-text ">{node.content}</p>
         </div>
 
-        {/* Metadata grid.
-            Episodic nodes carry `importance` (重要程度) but no `confidence`;
-            the other three types carry `confidence` (置信度). Knowledge is
-            the only type that carries BOTH, so it shows both verbatim. */}
         <div className="mb-3 grid grid-cols-2 gap-2">
           <MetaItem label={t("memoryNodeDetail.labelStatus")} value={node.status} />
           {node.node_type === "Episodic" ? (
@@ -237,16 +225,10 @@ export function MemoryNodeDetail({ node, onClose, onDelete }: MemoryNodeDetailPr
           <MetaItem label={t("memoryNodeDetail.labelLastAccessed")} value={formatDate(node.last_accessed_at)} />
         </div>
 
-        {/* Decay score visualization */}
         <div className="mb-3">
           <div className="mb-1 flex items-center justify-between">
             <h3 className="text-11 font-medium text-text-tertiary ">Decay Score</h3>
-            <span
-              className={cn(
-                "text-11 font-medium",
-                accentText,
-              )}
-            >
+            <span className={cn("text-11 font-medium", accentText)}>
               {decayLabel}
             </span>
           </div>
@@ -260,13 +242,12 @@ export function MemoryNodeDetail({ node, onClose, onDelete }: MemoryNodeDetailPr
             {node.decay_score.toFixed(3)}
           </p>
         </div>
-      </OverlayScrollbar>
+      </div>
 
-      {/* Actions footer */}
-      <div className="border-t border-border-divider p-3">
+      <div className="border-t border-black/[0.04] p-3 dark:border-white/[0.06]">
         <button
           onClick={handleDelete}
-          className="inline-flex w-full items-center justify-center gap-1 rounded border border-danger-border bg-danger-surface px-2 py-1.5 text-11 font-medium text-danger-text hover:bg-danger-surface-hover"
+          className="inline-flex w-full items-center justify-center gap-1 rounded-full border border-danger-border bg-danger-surface px-2 py-1.5 text-11 font-medium text-danger-text hover:bg-danger-surface-hover"
         >
           <Trash2 className="h-3 w-3" />
           Delete Node

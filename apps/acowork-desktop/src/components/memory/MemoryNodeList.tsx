@@ -1,23 +1,15 @@
-//! Memory node master list — bare scroll container for the rows that the
-//! "记忆搜索" (Memory Search) card renders in its body. The chrome
-//! (ListBox + ExpandableRow title row) used to live here in v1, but
-//! nesting it inside the new "Memory Search" card body produced a
-//! card-within-a-card layout — the two chevrons fought each other and
-//! the inner title was redundant with the outer one. This component
-//! now owns only: the inner ListBox of ListRow, the loading/empty
-//! states, and the pager strip at the bottom. The outer card (title,
-//! collapse, surface) is owned by MemoryPanel.
+//! Memory node master list — document-flow rows for the Memory Search
+//! soft body. Owns ListBox rows, loading/empty states, and the pager.
+//! The panel owns the page scrollbar (Setup grammar); this list only
+//! scrolls inside its own capped result box, never a flex-1 scrollbar.
 //!
-//! Clicking a row drills into the MemoryNodeDetail view (master-detail;
-//! intentionally NOT an inline expansion — the detail pane carries
-//! edit/delete controls).
+//! Clicking a row drills into MemoryNodeDetail (master-detail).
 import type { MemoryNodeResponse } from "../../lib/types";
 import { cn } from "../../lib/utils";
 import { Loader2, ChevronLeft, ChevronRight } from "lucide-react";
 import { useTranslation } from "../../i18n/useTranslation";
 import { useNodeTypeLabel, useSubTypeLabel } from "./nodeTypeI18n";
 import { ListBox, ListRow, Badge, EmptyState } from "../common/list";
-import { OverlayScrollbar } from "../common/OverlayScrollbar";
 
 interface MemoryNodeListProps {
   nodes: MemoryNodeResponse[];
@@ -99,103 +91,109 @@ export function MemoryNodeList({
       </div>
     ) : null;
 
+  // Document flow inside MemoryPanel's OverlayScrollbar — the panel keeps
+  // the single page scrollbar. The result box itself is capped (see the
+  // ListBox below) and scrolls on its own; the empty/loading states keep
+  // their own min-height so the Search soft body stays usable with zero
+  // hits.
   return (
-    <div className="flex min-h-0 flex-1 flex-col overflow-hidden">
+    <div className="flex min-h-full flex-col">
       {loading && nodes.length === 0 ? (
-        <div className="flex flex-1 items-center justify-center py-10">
+        <div className="flex min-h-[280px] flex-1 items-center justify-center py-10">
           <Loader2 className="h-5 w-5 animate-spin text-text-tertiary " />
         </div>
       ) : !loading && nodes.length === 0 ? (
         <EmptyState
           message={t("memoryPanel.emptyNodes")}
-          className="flex-1 items-center justify-center"
+          className="min-h-[280px] flex-1 items-center justify-center"
         />
       ) : (
         <>
-          <OverlayScrollbar dataTabScroll className="min-h-0 flex-1">
-            <ListBox variant="plain">
-              {nodes.map((node) => {
-                  const isSelected = node.node_id === selectedNodeId;
+          {/* The result list scrolls inside a capped box (~5-6 rows of
+              cards); without the cap a long result set reserved the
+              whole panel and pushed the footer actions off-screen. */}
+          <ListBox variant="plain" maxHeight="min(560px, 50vh)">
+            {nodes.map((node) => {
+              const isSelected = node.node_id === selectedNodeId;
 
-                  return (
-                    <ListRow
-                      key={node.node_id}
-                      selected={isSelected}
-                      surface="inset"
-                      onClick={() => onSelectNode(node.node_id)}
-                    >
-                      <div className="flex flex-col gap-1">
-                        {/* Top row: type + status, both on `text-11` — the
-                            card-title step. The shared Badge default is
-                            `text-9`, which reads as too small next to the
-                            12px content line, so this row opts up; it must
-                            never sit above the card title. No `uppercase` /
-                            `tracking-wider` on either badge and no bold on
-                            the status — same call as the sidebar node
-                            header, which had the same combination. */}
-                        <div className="flex items-center gap-2">
-                          <Badge
-                            tone="accent"
-                            className="text-11"
-                            data-node-type={node.node_type}
-                          >
-                            {labelOf(node.node_type)}
-                          </Badge>
-                          {node.sub_type && (
-                            <Badge
-                              tone="neutral"
-                              className="text-11"
-                              data-sub-type={node.sub_type}
-                              title={node.sub_type}
-                            >
-                              {subLabelOf(node.node_type, node.sub_type)}
-                            </Badge>
-                          )}
-                          <span
-                            className={cn(
-                              "text-11",
-                              node.status === "active"
-                                ? accentText
-                                : "text-text-tertiary ",
-                            )}
-                          >
-                            {node.status}
-                          </span>
-                        </div>
+              return (
+                <ListRow
+                  key={node.node_id}
+                  selected={isSelected}
+                  surface="inset"
+                  onClick={() => onSelectNode(node.node_id)}
+                >
+                  <div className="flex flex-col gap-1">
+                    {/* Top row: type + status, both on `text-11` — the
+                        card-title step. The shared Badge default is
+                        `text-9`, which reads as too small next to the
+                        12px content line, so this row opts up; it must
+                        never sit above the card title. No `uppercase` /
+                        `tracking-wider` on either badge and no bold on
+                        the status — same call as the sidebar node
+                        header, which had the same combination. */}
+                    <div className="flex items-center gap-2">
+                      <Badge
+                        tone="accent"
+                        className="text-11"
+                        data-node-type={node.node_type}
+                      >
+                        {labelOf(node.node_type)}
+                      </Badge>
+                      {node.sub_type && (
+                        <Badge
+                          tone="neutral"
+                          className="text-11"
+                          data-sub-type={node.sub_type}
+                          title={node.sub_type}
+                        >
+                          {subLabelOf(node.node_type, node.sub_type)}
+                        </Badge>
+                      )}
+                      <span
+                        className={cn(
+                          "text-11",
+                          node.status === "active"
+                            ? accentText
+                            : "text-text-tertiary ",
+                        )}
+                      >
+                        {node.status}
+                      </span>
+                    </div>
 
-                        {/* Content summary */}
-                        <p className="text-xs text-text-secondary ">
-                          {truncateContent(node.content)}
-                        </p>
+                    {/* Content summary */}
+                    <p className="text-xs text-text-secondary ">
+                      {truncateContent(node.content)}
+                    </p>
 
-                        {/* Bottom row: score + decay + date.
-                            Episodic nodes carry `importance` (重要程度) but no
-                            `confidence`; the other three types carry `confidence`
-                            (置信度) but no `importance`. Each is shown verbatim —
-                            the backend never derives one from the other. */}
-                        <div className="flex items-center gap-2 text-11 text-text-tertiary ">
-                          {node.node_type === "Episodic" ? (
-                            <span>
-                              {t("memoryNodeDetail.labelImportance")}:{" "}
-                              {(node.importance * 100).toFixed(0)}%
-                            </span>
-                          ) : (
-                            <span>
-                              {t("memoryNodeDetail.labelConfidence")}:{" "}
-                              {(node.confidence * 100).toFixed(0)}%
-                            </span>
-                          )}
+                    {/* Bottom row: score + decay + date.
+                        Episodic nodes carry `importance` (重要程度) but no
+                        `confidence`; the other three types carry `confidence`
+                        (置信度) but no `importance`. Each is shown verbatim —
+                        the backend never derives one from the other. */}
+                    <div className="flex items-center gap-2 text-11 text-text-tertiary ">
+                      {node.node_type === "Episodic" ? (
+                        <span>
+                          {t("memoryNodeDetail.labelImportance")}:{" "}
+                          {(node.importance * 100).toFixed(0)}%
+                        </span>
+                      ) : (
+                        <span>
+                          {t("memoryNodeDetail.labelConfidence")}:{" "}
+                          {(node.confidence * 100).toFixed(0)}%
+                        </span>
+                      )}
 
-                          <span>Decay: {node.decay_score.toFixed(2)}</span>
+                      <span>Decay: {node.decay_score.toFixed(2)}</span>
 
-                          <span className="ml-auto">{formatDate(node.created_at)}</span>
-                        </div>
-                      </div>
-                    </ListRow>
-                  );
-                })}
-              </ListBox>
-            </OverlayScrollbar>
+                      <span className="ml-auto">{formatDate(node.created_at)}</span>
+                    </div>
+                  </div>
+                </ListRow>
+              );
+            })}
+          </ListBox>
           {pager}
         </>
       )}

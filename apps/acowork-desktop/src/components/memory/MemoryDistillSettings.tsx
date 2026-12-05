@@ -14,7 +14,10 @@ import { useToast } from "../common/ToastProvider";
 import { Switch } from "../common/Switch";
 import { ModelPriorityList } from "../common/ModelPriorityList";
 import { StyledInput } from "../common/StyledInput";
-import { ListBox, ExpandableRow } from "../common/list";
+import {
+  SettingsBlock,
+  SettingsSection,
+} from "../settings/SettingsSection";
 import { log } from "../../lib/logger";
 import { with503Retry, WRITE_503_RETRY } from "../../lib/httpRetry";
 import {
@@ -89,7 +92,6 @@ export function MemoryDistillSettings({
   const [intervalInput, setIntervalInput] = useState("");
   const [accInput, setAccInput] = useState("");
   const [idleInput, setIdleInput] = useState("");
-  const [expanded, setExpanded] = useState(false);
   const [savingField, setSavingField] = useState<string | null>(null);
 
   // Bumped whenever the selected agent changes. In-flight loads and saves
@@ -202,12 +204,6 @@ export function MemoryDistillSettings({
 
   const handleToggle = (v: boolean) => {
     setEnabled(v);
-    // Switch owns the enable bit, so it should also own the affordance
-    // of showing / hiding the configuration body: enabling auto-expands
-    // so the user lands on the controls they just turned on; disabling
-    // auto-collapses because the body becomes inert (all inputs are
-    // disabled when `!enabled` anyway).
-    setExpanded(v);
     void patchDistiller("distiller_enabled", { enabled: v });
   };
 
@@ -302,46 +298,21 @@ export function MemoryDistillSettings({
     ) : null;
 
   return (
-    // Level-1 collapsible card in the same grammar as Session Status /
-    // Builtin Tools / Context Snapshots / Memory Nodes: `ListBox` shell
-    // + `ExpandableRow`. The title row stays clean (chevron + title +
-    // trailing Switch) so it visually matches every other level-1
-    // card on the right panel. The trailing Switch owns enable AND the
-    // auto expand/collapse (see `handleToggle`), so the user never has
-    // to first enable then click the title row.
-    //
-    // `border-b` on the wrapper is the shared vertical hairline that
-    // separates this card from the 记忆遗忘 card below — same zinc-200 /
-    // zinc-800 tone as the stats-grid hairline at the top of the panel
-    // and the hairline between 记忆遗忘 and 记忆搜索. The wrapper owns
-    // its own border (not the inner ListBox) so the line spans the
-    // full panel width and the spacing above / below the hairline is
-    // always the wrapper's `p-3` on each side — uniform across the
-    // three cards.
-    <div className="border-b border-border-divider p-3">
-      <ListBox dividers={false}>
-        <ExpandableRow
-          open={expanded}
-          onToggle={() => setExpanded((v) => !v)}
-          title={t("memoryPanel.distillerTitle")}
-          ariaLabel={t("memoryPanel.distillerTitle")}
-          trailing={
-            // The Switch component does not stop propagation itself;
-            // ExpandableRow's contract requires trailing interactive
-            // elements to swallow the click so toggling does not also
-            // collapse/expand the card.
-            <span onClick={(e) => e.stopPropagation()}>
-              <Switch
-                checked={enabled}
-                onChange={handleToggle}
-                disabled={!running || savingField === "distiller_enabled"}
-                size="sm"
-                aria-label={t("memoryPanel.distillerEnabled")}
-              />
-            </span>
-          }
-          bodyClassName="rounded-b-md border-t border-border-divider bg-panel-inset px-3 py-2"
-        >
+    // clean-style: SettingsSection + trailing Switch (Setup grammar).
+    // Body always visible; inputs disable when the switch is off.
+    <SettingsSection
+        title={t("memoryPanel.distillerTitle")}
+        trailing={
+          <Switch
+            checked={enabled}
+            onChange={handleToggle}
+            disabled={!running || savingField === "distiller_enabled"}
+            size="sm"
+            aria-label={t("memoryPanel.distillerEnabled")}
+          />
+        }
+      >
+        <SettingsBlock>
           <div className="flex flex-col gap-2">
             {runtimeHint}
             <label className="flex flex-col gap-1">
@@ -436,9 +407,8 @@ export function MemoryDistillSettings({
               </p>
             )}
           </div>
-        </ExpandableRow>
-      </ListBox>
-    </div>
+        </SettingsBlock>
+      </SettingsSection>
   );
 }
 

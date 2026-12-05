@@ -33,6 +33,10 @@ import { CompressionHistoryCard } from "../debug/CompressionHistoryCard";
 import { ListBox, ExpandableRow } from "../common/list";
 import { CAPSULE_PANE_CN } from "../common/capsule";
 import { Switch } from "../common/Switch";
+import {
+  SettingsBlock,
+  SettingsSection,
+} from "../settings/SettingsSection";
 import { getGatewayUrl } from "../../lib/config";
 import { ModelTokenDonut } from "./ModelTokenDonut";
 import { fetchAgentTokenStats, computeAgentTotals, formatTokenStatCost } from "../../lib/tokenStats";
@@ -116,7 +120,6 @@ export function RightPanel({ width, isDebugMode = false, onResizeStart, activeTa
     chatForegroundId ? s.windows[chatForegroundId]?.total ?? 0 : 0,
   );
   const [chatUsage, setChatUsage] = useState<ChatUsageSummary | null>(null);
-  const [chatUsageOpen, setChatUsageOpen] = useState(true);
   useEffect(() => {
     if (!chatForegroundId || !selectedAgentId) {
       setChatUsage(null);
@@ -441,11 +444,6 @@ export function RightPanel({ width, isDebugMode = false, onResizeStart, activeTa
   // card header — the grammar every panel card uses). Default open: it is
   // one of only two cards left in this tab, and the tab exists to show it.
   const [snapshotsOpen, setSnapshotsOpen] = useState(true);
-  // Status-tab level-1 collapsible cards (Session Status / Agent
-  // Status) — same grammar as the Setup-panel "Builtin Tools" list:
-  // the header row toggles the whole body; default open.
-  const [sessionStatusOpen, setSessionStatusOpen] = useState(true);
-  const [agentStatusOpen, setAgentStatusOpen] = useState(true);
   // Context snapshots are paged (like the memory list) so a long session
   // with dozens of iterations cannot push the compression-history card
   // out of the visible area. Page controls live in the empty right side
@@ -468,8 +466,8 @@ export function RightPanel({ width, isDebugMode = false, onResizeStart, activeTa
   // direct gateway read of the runtime's `token_stats` aggregate; the
   // `contextUsage.agent_total_*` push values are ONLY an invalidation
   // signal — their changes debounce (≥1s) a re-fetch, never a projection.
-  // No client-side cache of the stats: every agent switch / card expand /
-  // invalidation re-reads the server.
+  // No client-side cache of the stats: every agent switch / Status-tab
+  // visit / invalidation re-reads the server.
   const [tokenStats, setTokenStats] = useState<TokenStatsResponse | null>(null);
   const agentTotals = tokenStats ? computeAgentTotals(tokenStats.items) : null;
   const agentTotalSignal = contextUsage
@@ -482,13 +480,13 @@ export function RightPanel({ width, isDebugMode = false, onResizeStart, activeTa
     });
   }, []);
   useEffect(() => {
-    if (!selectedAgentId || !selectedAgent?.alive || !agentStatusOpen) {
+    if (!selectedAgentId || !selectedAgent?.alive || activeTab !== "status") {
       setTokenStats(null);
       return;
     }
     const timer = setTimeout(() => refetchTokenStats(selectedAgentId), agentTotalSignal ? 1000 : 0);
     return () => clearTimeout(timer);
-  }, [selectedAgentId, selectedAgent?.alive, agentStatusOpen, agentTotalSignal, refetchTokenStats]);
+  }, [selectedAgentId, selectedAgent?.alive, activeTab, agentTotalSignal, refetchTokenStats]);
 
   return (
     <div
@@ -543,7 +541,7 @@ export function RightPanel({ width, isDebugMode = false, onResizeStart, activeTa
                 className={cn(
                   "rounded-full px-2.5 py-1 text-[11.5px] font-semibold leading-none transition-colors",
                   activeTab === tab
-                    ? "bg-panel-block text-text-primary shadow-sm"
+                    ? "bg-panel-block text-text-primary"
                     : "text-text-tertiary hover:text-text-secondary",
                 )}
               >
@@ -890,73 +888,48 @@ export function RightPanel({ width, isDebugMode = false, onResizeStart, activeTa
       {/* ── Status tab content ───────────────────────────────────── */}
       {activeTab === "status" && (
         <OverlayScrollbar dataTabScroll className="flex-1 bg-right-panel p-3">
-          {/* Chat usage — same card grammar as Session Status below (the
-              two surfaces are mutually exclusive foregrounds, so the
-              chat card sits on top when the chat tab owns the pane).
-              Renders only when the ledger has rows: an agent that never
-              routed this chat has nothing to show, and "—" rows next to
-              an all-zero donut would read as a bug.
-
-              Scope is THIS agent (`fetchChatUsage([selectedAgentId], …)`),
-              unlike the composer's `ChatUsageIcon`, which merges the whole
-              roster — hence the distinct title: a group chat must not show
-              the same label for two different numbers. */}
+          {/* Chat usage — SettingsSection soft body (same as Setup).
+              Renders only when the ledger has rows. Scope is THIS agent
+              (`fetchChatUsage([selectedAgentId], …)`), unlike the
+              composer's `ChatUsageIcon`. */}
           {chatForegroundId && chatUsage && chatUsage.llmCallCount > 0 && (
-            <div className="mb-2">
-              <ListBox dividers={false}>
-                <ExpandableRow
-                  open={chatUsageOpen}
-                  onToggle={() => setChatUsageOpen((v) => !v)}
-                  title={t("chatUsage.titleAgent")}
-                  ariaLabel={t("chatUsage.titleAgent")}
-                  bodyClassName="rounded-b-md border-t border-border-divider bg-panel-inset px-3 py-2 text-xs"
-                >
+            <SettingsSection title={t("chatUsage.titleAgent")}>
+              <SettingsBlock className="text-xs">
+                <StatRow
+                  label={t("chatUsage.llmCalls")}
+                  value={String(chatUsage.llmCallCount)}
+                />
+                <StatRow
+                  label={t("chatUsage.totalInput")}
+                  value={chatUsage.totalInput.toLocaleString()}
+                />
+                <StatRow
+                  label={t("chatUsage.totalOutput")}
+                  value={chatUsage.totalOutput.toLocaleString()}
+                />
+                {chatUsage.totalCacheRead > 0 && (
                   <StatRow
-                    label={t("chatUsage.llmCalls")}
-                    value={String(chatUsage.llmCallCount)}
+                    label={t("chatUsage.cacheRead")}
+                    value={chatUsage.totalCacheRead.toLocaleString()}
                   />
+                )}
+                {chatUsage.totalCacheWrite > 0 && (
                   <StatRow
-                    label={t("chatUsage.totalInput")}
-                    value={chatUsage.totalInput.toLocaleString()}
+                    label={t("chatUsage.cacheWrite")}
+                    value={chatUsage.totalCacheWrite.toLocaleString()}
                   />
-                  <StatRow
-                    label={t("chatUsage.totalOutput")}
-                    value={chatUsage.totalOutput.toLocaleString()}
-                  />
-                  {chatUsage.totalCacheRead > 0 && (
-                    <StatRow
-                      label={t("chatUsage.cacheRead")}
-                      value={chatUsage.totalCacheRead.toLocaleString()}
-                    />
-                  )}
-                  {chatUsage.totalCacheWrite > 0 && (
-                    <StatRow
-                      label={t("chatUsage.cacheWrite")}
-                      value={chatUsage.totalCacheWrite.toLocaleString()}
-                    />
-                  )}
-                  <StatRow
-                    label={t("chatUsage.estCost")}
-                    value={formatTokenStatCost(chatUsage.totalCost)}
-                  />
-                  <div className="border-t border-border-divider mb-2 mt-1" />
-                  <ModelTokenDonut items={chatUsage.modelItems} consistent />
-                </ExpandableRow>
-              </ListBox>
-            </div>
+                )}
+                <StatRow
+                  label={t("chatUsage.estCost")}
+                  value={formatTokenStatCost(chatUsage.totalCost)}
+                />
+                <div className="mb-2 mt-1 border-t border-black/[0.04] dark:border-white/[0.06]" />
+                <ModelTokenDonut items={chatUsage.modelItems} consistent />
+              </SettingsBlock>
+            </SettingsSection>
           )}
-          {/* Session Status — level-1 collapsible card matching the
-              Setup-panel "Builtin Tools" grammar: the clickable header
-              row (chevron + title) toggles the whole stats body, which
-              sits on the inset surface below a hairline. Default open. */}
-          <ListBox dividers={false}>
-            <ExpandableRow
-              open={sessionStatusOpen}
-              onToggle={() => setSessionStatusOpen((v) => !v)}
-              title={t("rightPanel.sessionStatus")}
-              ariaLabel={t("rightPanel.sessionStatus")}
-              bodyClassName="rounded-b-md border-t border-border-divider bg-panel-inset px-3 py-2 text-xs"
-            >
+          <SettingsSection title={t("rightPanel.sessionStatus")}>
+            <SettingsBlock className="text-xs">
               {/* Context usage progress bar */}
               {contextUsage ? (
                 <div className="mb-3">
@@ -1020,15 +993,11 @@ export function RightPanel({ width, isDebugMode = false, onResizeStart, activeTa
                   </div>
                 </div>
               )}
-              {/* Divider */}
-              {contextUsage && <div className="border-t border-border-divider mb-2" />}
+              {contextUsage && (
+                <div className="mb-2 border-t border-black/[0.04] dark:border-white/[0.06]" />
+              )}
               <StatRow label={t("rightPanel.promptTokens")} value={(tokenUsage?.prompt_tokens ?? contextUsage?.input_tokens)?.toLocaleString()} />
               <StatRow label={t("rightPanel.completionTokens")} value={(tokenUsage?.completion_tokens ?? contextUsage?.output_tokens)?.toLocaleString()} />
-              {/* Cumulative session totals — sourced from SessionTokens via the
-                  context_usage WebSocket event. Distinct from the per-turn
-                  Prompt / Completion rows above (which use the `last_` value
-                  from the most recent LLM call). Rendered only when the runtime
-                  has reported at least one LLM call for this session. */}
               <StatRow
                 label={t("rightPanel.totalInputTokens")}
                 value={contextUsage?.total_input_tokens?.toLocaleString()}
@@ -1037,19 +1006,7 @@ export function RightPanel({ width, isDebugMode = false, onResizeStart, activeTa
                 label={t("rightPanel.totalOutputTokens")}
                 value={contextUsage?.total_output_tokens?.toLocaleString()}
               />
-              {/* 字符/token — kept next to the token rows above so all
-                  token-related counters read as one block. A divider
-                  below separates this token cluster from the runtime
-                  / model / status fields that follow. */}
               <StatRow label={t("rightPanel.labelCharactersPerToken")} value={modelRatio != null ? modelRatio.toFixed(2) : undefined} />
-              {/* Speed / responsiveness — session-level means the Runtime
-                  samples once per LLM response and persists in the session
-                  meta, so a resumed session shows the same figures. The two
-                  are sampled independently (a call can yield a latency
-                  sample without a speed one), so each has its own sample
-                  count behind it. `—` until the first measurement, never a
-                  fake 0; the unit lives in the label, matching
-                  `labelCharactersPerToken`. */}
               <StatRow
                 label={t("rightPanel.labelAvgOutputSpeed")}
                 value={contextUsage?.avg_tps != null ? contextUsage.avg_tps.toFixed(1) : undefined}
@@ -1062,13 +1019,7 @@ export function RightPanel({ width, isDebugMode = false, onResizeStart, activeTa
                     : undefined
                 }
               />
-              {/* Divider — separates the token-count cluster above from
-                  the runtime / model / status fields below. Uses `my-2`
-                  (not `mb-2`) so the gap above and below the line is
-                  symmetric — `StatRow` already has `py-1`, so an
-                  asymmetric `mb-2` makes the line look glued to the
-                  text above and far from the text below. */}
-              <div className="my-2 border-t border-border-divider" />
+              <div className="my-2 border-t border-black/[0.04] dark:border-white/[0.06]" />
               <StatRow label={t("rightPanel.iterations")} value={iterations ? String(iterations) : undefined} />
               {sessionModel && (
                 <StatRow label={t("rightPanel.labelModel")} value={sessionModel} />
@@ -1076,11 +1027,6 @@ export function RightPanel({ width, isDebugMode = false, onResizeStart, activeTa
               {sessionProvider && (
                 <StatRow label={t("rightPanel.labelProvider")} value={sessionProvider} />
               )}
-              {/* Multi-account alias row — only when the current provider
-                  actually has more than one account. Single-account
-                  providers hide this row so existing sessions don't gain
-                  a redundant line. The alias is what the model-menu
-                  highlights as the session's apikey pick. */}
               {sessionProviderAlias && (
                 <StatRow
                   label={t("rightPanel.labelApiKeyAlias")}
@@ -1097,11 +1043,6 @@ export function RightPanel({ width, isDebugMode = false, onResizeStart, activeTa
                   <span
                     className={cn(
                       "inline-block h-2 w-2 rounded-full",
-                      // ADR-049: 6-state color map. Each phase gets its own
-                      // visual cue so the operator can distinguish "waiting"
-                      // (gray), "streaming" (accent), "tool_executing"
-                      // (blue), "waiting_approval" (yellow), "paused"
-                      // (amber), and "idle" / unknown (zinc).
                       getProcessingPhase(sessionStatus) === "thinking" && "bg-purple-500",
                       getProcessingPhase(sessionStatus) === "streaming" && "bg-[var(--color-accent)]",
                       getProcessingPhase(sessionStatus) === "waiting" && "bg-loading",
@@ -1114,24 +1055,11 @@ export function RightPanel({ width, isDebugMode = false, onResizeStart, activeTa
                   {sessionStatus ? sessionStatus.status.replace(/_/g, " ") : "\u2014"}
                 </span>
               </div>
-            </ExpandableRow>
-          </ListBox>
+            </SettingsBlock>
+          </SettingsSection>
 
-          {/* Divider — full panel-width hairline separating the Session
-              Status card (above) from the Agent Status card (below).
-              Matches the workspace/memory panel divider style. */}
-          <div className="-mx-3 my-2 border-t border-border-divider" />
-
-          {/* Agent Status — level-1 collapsible card, same grammar as
-              the Session Status card above. */}
-          <ListBox dividers={false}>
-            <ExpandableRow
-              open={agentStatusOpen}
-              onToggle={() => setAgentStatusOpen((v) => !v)}
-              title={t("rightPanel.agentStatus")}
-              ariaLabel={t("rightPanel.agentStatus")}
-              bodyClassName="rounded-b-md border-t border-border-divider bg-panel-inset px-3 py-2 text-xs"
-            >
+          <SettingsSection title={t("rightPanel.agentStatus")}>
+            <SettingsBlock className="text-xs">
               {selectedAgent ? (
                 <>
                   <div className="flex justify-between py-1">
@@ -1164,31 +1092,10 @@ export function RightPanel({ width, isDebugMode = false, onResizeStart, activeTa
                     <span className="text-text-tertiary">{t("rightPanel.totalSessions")}</span>
                     <span className="text-text-secondary ">{totalSessionCount}</span>
                   </div>
-                  {/* Divider — separates the identity / session-count
-                      cluster above from the agent-scoped token totals
-                      below. Mirrors the divider style used in the
-                      Session Status panel above the prompt/completion
-                      token rows. Uses `my-2` so the gap above and
-                      below the line is symmetric (the surrounding rows
-                      use `py-1`, so an asymmetric `mb-2` would make the
-                      line look glued to the row above). */}
-                  <div className="my-2 border-t border-border-divider" />
-                  {/* Per-model token share — direct read of the runtime's
-                      agent-scoped `token_stats` derived index (gateway
-                      transparent proxy). Empty for agents that never made
-                      an LLM call — the component hides itself. */}
+                  <div className="my-2 border-t border-black/[0.04] dark:border-white/[0.06]" />
                   {tokenStats && tokenStats.items.length > 0 && (
                     <ModelTokenDonut items={tokenStats.items} consistent={tokenStats.consistent} />
                   )}
-                  {/* Per-agent cumulative totals — sourced from the
-                      runtime's `token_stats` aggregate (agent-scoped,
-                      no visibility filter), NOT from the MQTT push
-                      `agent_total_*` fields. The push values are
-                      affected by `scan_sessions_async`'s visibility
-                      filtering and atomic-MAX merge, so they can
-                      drift far below the true agent total. The
-                      pie above and these rows share the same
-                      data source. */}
                   <div className="flex justify-between py-1">
                     <span className="text-text-tertiary">{t("rightPanel.agentTotalInputTokens")}</span>
                     <span className="font-mono text-text-secondary ">
@@ -1201,26 +1108,12 @@ export function RightPanel({ width, isDebugMode = false, onResizeStart, activeTa
                       {agentTotals ? agentTotals.totalOutput.toLocaleString() : "—"}
                     </span>
                   </div>
-                  {/* ADR-066: agent-level cumulative cache totals. These are
-                      agent-scoped (across every LLM call for this agent), so
-                      they live in the Agent Status panel. The session-level
-                      real-time cache hit rate lives in the Session Status
-                      block above — it is NOT duplicated here. Same single-
-                      data-source rule as the input/output rows above. */}
                   <div className="flex justify-between py-1">
                     <span className="text-text-tertiary">{t("rightPanel.agentTotalCacheReadTokens")}</span>
                     <span className="font-mono text-text-secondary ">
                       {agentTotals ? agentTotals.totalCacheRead.toLocaleString() : "—"}
                     </span>
                   </div>
-                  {/* ADR-066 §6: cache-write is an Anthropic-only concept.
-                      OpenAI Chat Completions has no cache-write event
-                      (caching is automatic and not surfaced as a per-
-                      call write token), and the Runtime hard-wires this
-                      counter to 0 for OpenAI-protocol providers. Showing
-                      "0 累计缓存写入" next to a live cache-READ value
-                      reads as a bug — better to hide the row entirely
-                      for non-Anthropic sessions. */}
                   {cacheProtocol === "anthropic" && (
                     <div className="flex justify-between py-1">
                       <span className="text-text-tertiary">{t("rightPanel.agentTotalCacheWriteTokens")}</span>
@@ -1233,8 +1126,8 @@ export function RightPanel({ width, isDebugMode = false, onResizeStart, activeTa
               ) : (
                 <div className="py-1 text-text-tertiary ">{t("rightPanel.noAgentSelected")}</div>
               )}
-            </ExpandableRow>
-          </ListBox>
+            </SettingsBlock>
+          </SettingsSection>
         </OverlayScrollbar>
       )}
 
@@ -1247,11 +1140,16 @@ export function RightPanel({ width, isDebugMode = false, onResizeStart, activeTa
       </div>
 
       {/* ── Setup tab content ─────────────────────────────────────── */}
-      {activeTab === "setup" && (
-        <div className="flex min-h-0 flex-1 flex-col overflow-hidden">
-          <AgentSetupTab />
-        </div>
-      )}
+      {/* CSS visibility (not conditional mount): remounting AgentSetupTab
+          re-ran PermissionDialog's guests/directory fetch and the
+          Permissions card height jumped every time the user left Setup
+          (e.g. Status) and came back. Same keep-alive as Memory/Workspace. */}
+      <div
+        className="flex min-h-0 flex-1 flex-col overflow-hidden"
+        style={{ display: activeTab === "setup" ? "flex" : "none" }}
+      >
+        <AgentSetupTab />
+      </div>
 
       {/* ── Tasks tab content ─────────────────────────────────────── */}
       {/* 同一个 bot 的任务面板：界面与项目群聊右侧的那份同一组件
