@@ -1196,7 +1196,6 @@ export function AppearanceTab() {
             value={activePack}
             options={themePackOptions}
             onChange={setThemePack}
-            noWrap
           />
         </SettingsBlock>
       </SettingsSection>

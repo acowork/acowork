@@ -31,9 +31,14 @@ export function RadioGroup<T>({
     return (
         <div className={"flex gap-[var(--ui-radio-gap)] " + (noWrap ? "flex-nowrap" : "flex-wrap")}>
             {options.map((opt) => (
+                /* `whitespace-nowrap` + `shrink-0`: a label that breaks
+                   mid-word ("默" / "认" on two lines) is worse than a
+                   wrapped row, and a label that is squeezed instead of
+                   wrapped overflows its box and gets clipped. The option
+                   keeps its own width; the ROW wraps. */
                 <label
                     key={String(opt.value)}
-                    className="flex cursor-pointer items-center gap-[var(--ui-radio-label-gap)] text-xs"
+                    className="flex shrink-0 cursor-pointer items-center gap-[var(--ui-radio-label-gap)] whitespace-nowrap text-xs"
                 >
                     <span className="relative flex items-center justify-center">
                         <input
