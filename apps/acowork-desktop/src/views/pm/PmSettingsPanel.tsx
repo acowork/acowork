@@ -1,31 +1,41 @@
 /**
- * PmSettingsPanel — pm 视图右侧设置面板（40px 齿轮轨唤出）。
+ * PmSettingsPanel — pm 视图右侧设置面板。
  *
- * 布局镜像群聊的 `GroupMembersPanel`：capsule 外壳 + 左侧拖拽把手，
- * 宽度与 chat 右面板共享（AppLayout 的 rightWidth）。内容按功能分区
- * 卡片（`ListBox` + `ExpandableRow`，与 chat 右侧面板同一卡片语法），
- * 滚动条统一 `OverlayScrollbar`。全局设置仍走 SettingsPage nav 视图。
+ * Shell: RightSettingsShell（与 Docs 同构）。内容分区用 Settings dialog
+ * 的 SettingsSection / SettingsBlock / SettingsRow，不再用 ExpandableRow
+ * 手风琴卡。
  *
  * `usePmWorkflowStore.activePane` 决定面板面向：
  * - `projects`：项目信息 / 显示设置 / 成员 / 删除
  * - `workflows`：工作流信息（含图标）/ 周期与状态 / 成员 / 删除
  *
- * 服务状态是一个全局动作，放在标题栏右上角的色点上（颜色是健康，点击重试），
- * 不跟每张设置卡片重复。
- *
+ * 服务状态是一个全局动作，放在标题栏右上角的色点上（颜色是健康，点击重试）。
  * 离线（healthy === false）时禁用全部写操作，与视图其余部分一致。
  */
 
-import { paneGutterClass, paneResizeHandleClass, paneResizeHitClass } from "../../components/layout/layoutGeometry";
 import { useCallback, useEffect, useState } from "react";
 import { useTranslation } from "../../i18n/useTranslation";
 import { cn } from "../../lib/utils";
-import { CAPSULE_PANE_CN } from "../../components/common/capsule";
-import { ExpandableRow, ListBox } from "../../components/common/list";
+import {
+  DIALOG_GHOST_BTN_CLASS,
+  DIALOG_PRIMARY_BTN_CLASS,
+} from "../../lib/dialogChrome";
 import { Dropdown } from "../../components/common/Dropdown";
-import { OverlayScrollbar } from "../../components/common/OverlayScrollbar";
 import { ConfirmDialog } from "../../components/common/ConfirmDialog";
 import { ProjectIconPicker } from "../../components/common/ProjectIconPicker";
+import { StyledInput } from "../../components/common/StyledInput";
+import { RightSettingsShell } from "../../components/layout/RightSettingsShell";
+import {
+  SettingsBlock,
+  SettingsRow,
+  SettingsSection,
+} from "../../components/settings/SettingsSection";
+import { CONTROL_SURFACE_CLASS } from "../../lib/ui-styles";
+
+/** Right-rail row control — fills the SettingsRow controlGrow column. */
+const ROW_CONTROL =
+  `${CONTROL_SURFACE_CLASS} w-full rounded-full py-1.5 text-[length:var(--ui-text-chrome)]`;
+const ROW_DROPDOWN = "w-full";
 import { parseProjectIcon, type ProjectIconRef } from "../../lib/projectIcon";
 import { withProjectIcon } from "../../lib/pm-icon-settings";
 import {
@@ -78,118 +88,69 @@ export function PmSettingsPanel({ width, onResizeStart, onClose, overlay = false
   const canGovern = canGovernContainer(container, self);
 
   return (
-    <div
-      className={cn("relative flex shrink-0 flex-col", overlay ? "h-full w-full" : paneGutterClass)}
-      style={overlay ? undefined : { width }}
-    >
-      {!overlay && onResizeStart && (
-        <div
-          className={paneResizeHandleClass}
-          onMouseDown={onResizeStart}
-        >
-          <div className={paneResizeHitClass} />
-        </div>
-      )}
-
-      <div className={cn(CAPSULE_PANE_CN, "flex-1 bg-right-panel")}>
-        {/* Header — 与 GroupMembersPanel 同一 line-box 高度契约，发丝线
-            与中间内容列的头部横线对齐。 */}
-        <div className="flex min-h-[var(--ui-list-header-h)] shrink-0 items-center justify-between border-b border-border-divider px-[var(--tab-px)] text-[length:var(--tab-font-size)] font-medium leading-[var(--tab-line-height)] text-text-tertiary">
-          <span>
-            {isWorkflow ? t("pm.settingsPanel.workflowTitle") : t("pm.settingsPanel.title")}
-          </span>
-          <div className="flex items-center gap-0.5">
-            <ServiceStatusButton />
-            {/* The close affordance belongs to a pinned panel. In the hover
-                drawer the dismissal contract is "move the pointer away", and a
-                × that dismissed on click would immediately re-open under the
-                still-inside pointer — so there is no × to offer. */}
-            {!overlay && (
-              <button
-                type="button"
-                onClick={onClose}
-                aria-label={t("common.close")}
-                className="rounded px-1.5 text-sm text-text-tertiary hover:bg-[var(--color-accent)]/10 hover:text-text-secondary dark:hover:bg-[var(--color-accent)]/15"
-              >
-                ×
-              </button>
-            )}
-          </div>
-        </div>
-
-        {!container ? (
+    <RightSettingsShell
+      width={width}
+      title={
+        isWorkflow ? t("pm.settingsPanel.workflowTitle") : t("pm.settingsPanel.title")
+      }
+      trailing={<ServiceStatusButton />}
+      onClose={onClose}
+      onResizeStart={onResizeStart}
+      overlay={overlay}
+      empty={
+        !container ? (
           <div className="flex h-full flex-col items-center justify-center gap-2 p-6 text-center">
-            <p className="text-xs text-text-tertiary">
+            <p className="text-[length:var(--ui-text-size)] text-text-tertiary">
               {isWorkflow ? t("pm.settingsPanel.noWorkflow") : t("pm.settingsPanel.noProject")}
             </p>
           </div>
-        ) : (
-          <OverlayScrollbar fill="flex" className="p-3">
-            <div className="space-y-2">
-              {isWorkflow && workflow ? (
-                <>
-                  <SettingsCard title={t("pm.settingsPanel.workflowInfo")}>
-                    <WorkflowInfoSection workflow={workflow} canGovern={canGovern} />
-                  </SettingsCard>
-                  <SettingsCard title={t("pm.settingsPanel.workflowSchedule")}>
-                    <WorkflowScheduleSection workflow={workflow} canGovern={canGovern} />
-                  </SettingsCard>
-                  <SettingsCard title={t("pm.settingsPanel.members")}>
-                    <MemberManagerSection kind="workflow" container={workflow} />
-                  </SettingsCard>
-                  {canGovern && (
-                    <SettingsCard title={t("pm.settingsPanel.workflowActions")}>
-                      <WorkflowActionsSection workflow={workflow} />
-                    </SettingsCard>
-                  )}
-                </>
-              ) : project ? (
-                <>
-                  <SettingsCard title={t("pm.settingsPanel.info")}>
-                    <ProjectInfoSection project={project} canGovern={canGovern} />
-                  </SettingsCard>
-                  <SettingsCard title={t("pm.settingsPanel.display")}>
-                    <DisplaySettingsSection project={project} canGovern={canGovern} />
-                  </SettingsCard>
-                  <SettingsCard title={t("pm.settingsPanel.members")}>
-                    <MemberManagerSection kind="project" container={project} />
-                  </SettingsCard>
-                  {canGovern && (
-                    <SettingsCard title={t("pm.settingsPanel.actions")}>
-                      <ProjectActionsSection project={project} />
-                    </SettingsCard>
-                  )}
-                </>
-              ) : null}
-            </div>
-          </OverlayScrollbar>
-        )}
-      </div>
-    </div>
-  );
-}
-
-/** 统一卡片外壳：ListBox + 默认展开的 ExpandableRow（与 DocSettingsPanel 同一语法）。 */
-function SettingsCard({
-  title,
-  children,
-}: {
-  title: string;
-  children: React.ReactNode;
-}) {
-  const [open, setOpen] = useState(true);
-  return (
-    <ListBox dividers={false}>
-      <ExpandableRow
-        open={open}
-        onToggle={() => setOpen((v) => !v)}
-        title={title}
-        ariaLabel={title}
-        bodyClassName="rounded-b-md border-t border-border-divider bg-panel-inset px-3 py-3"
-      >
-        {children}
-      </ExpandableRow>
-    </ListBox>
+        ) : undefined
+      }
+    >
+      {isWorkflow && workflow ? (
+        <>
+          <SettingsSection title={t("pm.settingsPanel.workflowInfo")}>
+            <WorkflowInfoSection workflow={workflow} canGovern={canGovern} />
+          </SettingsSection>
+          <SettingsSection title={t("pm.settingsPanel.workflowSchedule")}>
+            <WorkflowScheduleSection workflow={workflow} canGovern={canGovern} />
+          </SettingsSection>
+          <SettingsSection title={t("pm.settingsPanel.members")}>
+            <SettingsBlock>
+              <MemberManagerSection kind="workflow" container={workflow} />
+            </SettingsBlock>
+          </SettingsSection>
+          {canGovern && (
+            <SettingsSection title={t("pm.settingsPanel.workflowActions")}>
+              <SettingsBlock>
+                <WorkflowActionsSection workflow={workflow} />
+              </SettingsBlock>
+            </SettingsSection>
+          )}
+        </>
+      ) : project ? (
+        <>
+          <SettingsSection title={t("pm.settingsPanel.info")}>
+            <ProjectInfoSection project={project} canGovern={canGovern} />
+          </SettingsSection>
+          <SettingsSection title={t("pm.settingsPanel.display")}>
+            <DisplaySettingsSection project={project} canGovern={canGovern} />
+          </SettingsSection>
+          <SettingsSection title={t("pm.settingsPanel.members")}>
+            <SettingsBlock>
+              <MemberManagerSection kind="project" container={project} />
+            </SettingsBlock>
+          </SettingsSection>
+          {canGovern && (
+            <SettingsSection title={t("pm.settingsPanel.actions")}>
+              <SettingsBlock>
+                <ProjectActionsSection project={project} />
+              </SettingsBlock>
+            </SettingsSection>
+          )}
+        </>
+      ) : null}
+    </RightSettingsShell>
   );
 }
 
@@ -243,58 +204,68 @@ function ProjectInfoSection({ project, canGovern }: { project: PmProject; canGov
   );
 
   return (
-    <div className="space-y-2.5 text-xs">
-      {/* 图标行（对标头像设置）：点击图标弹出选择器；旁边显示项目名 + ID */}
-      <div className="flex items-center gap-4">
-        <ProjectIconPicker
-          mode="project"
-          project={project}
-          value={currentIcon}
-          disabled={blocked}
-          onChange={(ref) => void saveIcon(ref)}
-        />
-        <div className="min-w-0">
-          <p className="truncate text-sm font-medium text-text">{project.title}</p>
-          <p className="mt-0.5 truncate text-10 text-text-tertiary" title={project.id}>
-            ID: {project.id}
-          </p>
+    <>
+      <SettingsBlock>
+        <div className="flex items-center gap-4">
+          <ProjectIconPicker
+            mode="project"
+            project={project}
+            value={currentIcon}
+            disabled={blocked}
+            onChange={(ref) => void saveIcon(ref)}
+          />
+          <div className="min-w-0">
+            <p className="truncate text-[length:var(--ui-font-size)] font-medium text-text-primary">
+              {project.title}
+            </p>
+            <p
+              className="mt-0.5 truncate text-[length:var(--ui-text-chrome)] text-text-tertiary"
+              title={project.id}
+            >
+              ID: {project.id}
+            </p>
+          </div>
         </div>
-      </div>
-
-      {/* 名字：常驻单行输入，失焦 / Enter 保存 */}
-      <div className="space-y-1">
-        <label className="block text-xs font-medium text-text-secondary">{t("pm.projectName")}</label>
-        <input
-          value={titleDraft}
-          disabled={blocked}
-          onChange={(e) => setTitleDraft(e.target.value)}
-          onBlur={saveTitle}
-          onKeyDown={(e) => {
-            if (e.key === "Enter") {
-              e.preventDefault();
-              (e.target as HTMLInputElement).blur();
-            }
-          }}
-          className="w-full rounded border border-input-border bg-input-bg px-2 py-1 text-sm font-semibold text-text outline-none focus:border-[var(--color-accent)] disabled:cursor-not-allowed disabled:opacity-50"
-          aria-label={t("pm.projectName")}
-        />
-      </div>
-
-      {/* 备注：常驻多行输入，失焦保存 */}
-      <div className="space-y-1">
-        <label className="block text-xs font-medium text-text-secondary">{t("pm.projectRemark")}</label>
-        <textarea
-          value={descDraft}
-          disabled={blocked}
-          onChange={(e) => setDescDraft(e.target.value)}
-          onBlur={saveDesc}
-          className="w-full resize-y rounded border border-input-border bg-input-bg px-2 py-1 text-xs text-text-tertiary outline-none focus:border-[var(--color-accent)] disabled:cursor-not-allowed disabled:opacity-50"
-          rows={3}
-          placeholder={t("pm.noDescription")}
-          aria-label={t("pm.projectRemark")}
-        />
-      </div>
-    </div>
+      </SettingsBlock>
+      <SettingsRow
+        controlGrow
+        title={t("pm.projectName")}
+        control={
+          <StyledInput
+            value={titleDraft}
+            disabled={blocked}
+            onChange={(e) => setTitleDraft(e.target.value)}
+            onBlur={saveTitle}
+            onKeyDown={(e) => {
+              if (e.key === "Enter") {
+                e.preventDefault();
+                (e.target as HTMLInputElement).blur();
+              }
+            }}
+            className={cn(ROW_CONTROL, "disabled:cursor-not-allowed disabled:opacity-50")}
+            aria-label={t("pm.projectName")}
+          />
+        }
+      />
+      <SettingsRow
+        controlGrow
+        title={t("pm.projectRemark")}
+        control={
+          <StyledInput
+            value={descDraft}
+            disabled={blocked}
+            onChange={(e) => setDescDraft(e.target.value)}
+            onBlur={saveDesc}
+            className={cn(
+              ROW_CONTROL,
+              "text-text-tertiary disabled:cursor-not-allowed disabled:opacity-50",
+            )}
+            placeholder={t("pm.noDescription")}
+            aria-label={t("pm.projectRemark")}
+          />
+        }
+      />
+    </>
   );
 }
 
@@ -348,55 +319,68 @@ function WorkflowInfoSection({
   );
 
   return (
-    <div className="space-y-2.5 text-xs">
-      <div className="flex items-center gap-4">
-        <ProjectIconPicker
-          mode="workflow"
-          workflow={workflow}
-          value={currentIcon}
-          disabled={blocked}
-          onChange={(ref) => void saveIcon(ref)}
-        />
-        <div className="min-w-0">
-          <p className="truncate text-sm font-medium text-text">{workflow.title}</p>
-          <p className="mt-0.5 truncate text-10 text-text-tertiary" title={workflow.id}>
-            ID: {workflow.id}
-          </p>
+    <>
+      <SettingsBlock>
+        <div className="flex items-center gap-4">
+          <ProjectIconPicker
+            mode="workflow"
+            workflow={workflow}
+            value={currentIcon}
+            disabled={blocked}
+            onChange={(ref) => void saveIcon(ref)}
+          />
+          <div className="min-w-0">
+            <p className="truncate text-[length:var(--ui-font-size)] font-medium text-text-primary">
+              {workflow.title}
+            </p>
+            <p
+              className="mt-0.5 truncate text-[length:var(--ui-text-chrome)] text-text-tertiary"
+              title={workflow.id}
+            >
+              ID: {workflow.id}
+            </p>
+          </div>
         </div>
-      </div>
-
-      <div className="space-y-1">
-        <label className="block text-xs font-medium text-text-secondary">{t("pm.projectName")}</label>
-        <input
-          value={titleDraft}
-          disabled={blocked}
-          onChange={(e) => setTitleDraft(e.target.value)}
-          onBlur={saveTitle}
-          onKeyDown={(e) => {
-            if (e.key === "Enter") {
-              e.preventDefault();
-              (e.target as HTMLInputElement).blur();
-            }
-          }}
-          className="w-full rounded border border-input-border bg-input-bg px-2 py-1 text-sm font-semibold text-text outline-none focus:border-[var(--color-accent)] disabled:cursor-not-allowed disabled:opacity-50"
-          aria-label={t("pm.projectName")}
-        />
-      </div>
-
-      <div className="space-y-1">
-        <label className="block text-xs font-medium text-text-secondary">{t("pm.projectRemark")}</label>
-        <textarea
-          value={descDraft}
-          disabled={blocked}
-          onChange={(e) => setDescDraft(e.target.value)}
-          onBlur={saveDesc}
-          className="w-full resize-y rounded border border-input-border bg-input-bg px-2 py-1 text-xs text-text-tertiary outline-none focus:border-[var(--color-accent)] disabled:cursor-not-allowed disabled:opacity-50"
-          rows={3}
-          placeholder={t("pm.noDescription")}
-          aria-label={t("pm.projectRemark")}
-        />
-      </div>
-    </div>
+      </SettingsBlock>
+      <SettingsRow
+        controlGrow
+        title={t("pm.projectName")}
+        control={
+          <StyledInput
+            value={titleDraft}
+            disabled={blocked}
+            onChange={(e) => setTitleDraft(e.target.value)}
+            onBlur={saveTitle}
+            onKeyDown={(e) => {
+              if (e.key === "Enter") {
+                e.preventDefault();
+                (e.target as HTMLInputElement).blur();
+              }
+            }}
+            className={cn(ROW_CONTROL, "disabled:cursor-not-allowed disabled:opacity-50")}
+            aria-label={t("pm.projectName")}
+          />
+        }
+      />
+      <SettingsRow
+        controlGrow
+        title={t("pm.projectRemark")}
+        control={
+          <StyledInput
+            value={descDraft}
+            disabled={blocked}
+            onChange={(e) => setDescDraft(e.target.value)}
+            onBlur={saveDesc}
+            className={cn(
+              ROW_CONTROL,
+              "text-text-tertiary disabled:cursor-not-allowed disabled:opacity-50",
+            )}
+            placeholder={t("pm.noDescription")}
+            aria-label={t("pm.projectRemark")}
+          />
+        }
+      />
+    </>
   );
 }
 
@@ -449,80 +433,80 @@ function WorkflowScheduleSection({
   }, [period, startAt, status, workflow, updateWorkflowMeta, t]);
 
   return (
-    <div className="space-y-2.5 text-xs">
-      <div className="space-y-1">
-        <label
-          htmlFor="pm-workflow-status"
-          className="block text-xs font-medium text-text-secondary"
-        >
-          {t("pm.workflowStatusLabel")}
-        </label>
-        <Dropdown
-          id="pm-workflow-status"
-          value={status}
-          onChange={(v) => setStatus(v as WorkflowStatus)}
-          disabled={blocked || saving}
-          aria-label={t("pm.workflowStatusLabel")}
-          options={WORKFLOW_STATUSES.map((s) => ({
-            value: s,
-            label: t(`pm.workflowStatus_${s}`),
-          }))}
-        />
-      </div>
-
-      <div className="space-y-1">
-        <label
-          htmlFor="pm-workflow-period"
-          className="block text-xs font-medium text-text-secondary"
-        >
-          {t("pm.workflowPeriodLabel")}
-        </label>
-        <Dropdown
-          id="pm-workflow-period"
-          value={period}
-          onChange={(v) => setPeriod(v as WorkflowPeriod)}
-          disabled={blocked || saving}
-          aria-label={t("pm.workflowPeriodLabel")}
-          options={WORKFLOW_PERIODS.map((p) => ({
-            value: p,
-            label: t(`pm.workflowPeriod_${p}`),
-          }))}
-        />
-      </div>
-
-      <div className="space-y-1">
-        <label
-          htmlFor="pm-workflow-start-at"
-          className="block text-xs font-medium text-text-secondary"
-        >
-          {t("pm.workflowStartAt")}
-        </label>
-        <input
-          id="pm-workflow-start-at"
-          type="datetime-local"
-          value={startAt}
-          disabled={blocked || saving}
-          onChange={(e) => setStartAt(e.target.value)}
-          className="w-full rounded border border-input-border bg-input-bg px-2 py-1 text-xs text-text outline-none focus:border-[var(--color-accent)] disabled:cursor-not-allowed disabled:opacity-50"
-          aria-label={t("pm.workflowStartAt")}
-        />
-      </div>
-
+    <>
+      <SettingsRow
+        controlGrow
+        title={t("pm.workflowStatusLabel")}
+        control={
+          <Dropdown
+            id="pm-workflow-status"
+            value={status}
+            onChange={(v) => setStatus(v as WorkflowStatus)}
+            disabled={blocked || saving}
+            aria-label={t("pm.workflowStatusLabel")}
+            className={ROW_DROPDOWN}
+            options={WORKFLOW_STATUSES.map((s) => ({
+              value: s,
+              label: t(`pm.workflowStatus_${s}`),
+            }))}
+          />
+        }
+      />
+      <SettingsRow
+        controlGrow
+        title={t("pm.workflowPeriodLabel")}
+        control={
+          <Dropdown
+            id="pm-workflow-period"
+            value={period}
+            onChange={(v) => setPeriod(v as WorkflowPeriod)}
+            disabled={blocked || saving}
+            aria-label={t("pm.workflowPeriodLabel")}
+            className={ROW_DROPDOWN}
+            options={WORKFLOW_PERIODS.map((p) => ({
+              value: p,
+              label: t(`pm.workflowPeriod_${p}`),
+            }))}
+          />
+        }
+      />
+      <SettingsRow
+        controlGrow
+        title={t("pm.workflowStartAt")}
+        control={
+          <StyledInput
+            id="pm-workflow-start-at"
+            type="datetime-local"
+            value={startAt}
+            disabled={blocked || saving}
+            onChange={(e) => setStartAt(e.target.value)}
+            className={cn(ROW_CONTROL, "disabled:cursor-not-allowed disabled:opacity-50")}
+            aria-label={t("pm.workflowStartAt")}
+          />
+        }
+      />
       {workflow.schedule?.next_run_at && (
-        <p className="text-10 text-text-tertiary">
-          {t("pm.workflowNextRun")}: {isoToLocalDateTime(workflow.schedule.next_run_at)}
-        </p>
+        <SettingsRow
+          controlGrow
+          title={t("pm.workflowNextRun")}
+          control={
+            <span className="block w-full truncate text-right text-[length:var(--ui-text-chrome)] text-text-tertiary">
+              {isoToLocalDateTime(workflow.schedule.next_run_at)}
+            </span>
+          }
+        />
       )}
-
-      <button
-        type="button"
-        disabled={blocked || saving}
-        onClick={() => void handleSave()}
-        className="w-full rounded-md border border-border-divider px-3 py-1.5 text-xs font-medium text-text-secondary transition-colors hover:bg-[var(--color-accent)]/10 disabled:cursor-not-allowed disabled:opacity-40 dark:hover:bg-[var(--color-accent)]/15"
-      >
-        {t("pm.workflowScheduleSave")}
-      </button>
-    </div>
+      <SettingsBlock>
+        <button
+          type="button"
+          disabled={blocked || saving}
+          onClick={() => void handleSave()}
+          className={cn(DIALOG_PRIMARY_BTN_CLASS, "w-full disabled:cursor-not-allowed")}
+        >
+          {t("pm.workflowScheduleSave")}
+        </button>
+      </SettingsBlock>
+    </>
   );
 }
 
@@ -570,28 +554,25 @@ function DisplaySettingsSection({ project, canGovern }: { project: PmProject; ca
   );
 
   return (
-    <div className="space-y-1.5">
-      <label
-        htmlFor="pm-board-page-size"
-        className="block text-xs font-medium text-text-secondary"
-      >
-        {t("pm.settingsPanel.tasksPerPage")}
-      </label>
-      <Dropdown
-        id="pm-board-page-size"
-        value={String(draft)}
-        onChange={(v) => void handleChange(v)}
-        disabled={blocked || saving}
-        aria-label={t("pm.settingsPanel.tasksPerPage")}
-        options={BOARD_PAGE_SIZE_OPTIONS.map((n) => ({
-          value: String(n),
-          label: String(n),
-        }))}
-      />
-      <p className="text-10 text-text-tertiary">
-        {t("pm.settingsPanel.tasksPerPageHint")}
-      </p>
-    </div>
+    <SettingsRow
+      controlGrow
+      title={t("pm.settingsPanel.tasksPerPage")}
+      description={t("pm.settingsPanel.tasksPerPageHint")}
+      control={
+        <Dropdown
+          id="pm-board-page-size"
+          value={String(draft)}
+          onChange={(v) => void handleChange(v)}
+          disabled={blocked || saving}
+          aria-label={t("pm.settingsPanel.tasksPerPage")}
+          className={ROW_DROPDOWN}
+          options={BOARD_PAGE_SIZE_OPTIONS.map((n) => ({
+            value: String(n),
+            label: String(n),
+          }))}
+        />
+      }
+    />
   );
 }
 
@@ -615,7 +596,10 @@ function ProjectActionsSection({ project }: { project: PmProject }) {
         type="button"
         disabled={offline}
         onClick={() => setConfirmDelete(true)}
-        className="w-full rounded-md border border-danger-border/70 px-3 py-1.5 text-xs font-medium text-danger-text transition-colors hover:bg-danger-surface disabled:cursor-not-allowed disabled:opacity-40"
+        className={cn(
+          DIALOG_GHOST_BTN_CLASS,
+          "w-full border border-danger-border/70 text-danger-text hover:bg-danger-surface disabled:cursor-not-allowed disabled:opacity-40",
+        )}
       >
         {t("common.deleteProject")}
       </button>
@@ -653,7 +637,10 @@ function WorkflowActionsSection({ workflow }: { workflow: PmWorkflow }) {
         type="button"
         disabled={offline}
         onClick={() => setConfirmDelete(true)}
-        className="w-full rounded-md border border-danger-border/70 px-3 py-1.5 text-xs font-medium text-danger-text transition-colors hover:bg-danger-surface disabled:cursor-not-allowed disabled:opacity-40"
+        className={cn(
+          DIALOG_GHOST_BTN_CLASS,
+          "w-full border border-danger-border/70 text-danger-text hover:bg-danger-surface disabled:cursor-not-allowed disabled:opacity-40",
+        )}
       >
         {t("pm.deleteWorkflow")}
       </button>
@@ -692,7 +679,7 @@ function ServiceStatusButton() {
       onClick={() => void check()}
       title={state.label}
       aria-label={`${t("pm.settingsPanel.service")}: ${state.label}`}
-      className="flex h-6 w-6 items-center justify-center rounded hover:bg-[var(--color-accent)]/10 disabled:opacity-40 dark:hover:bg-[var(--color-accent)]/15"
+      className="flex h-8 w-8 items-center justify-center rounded-lg hover:bg-black/[0.045] disabled:opacity-40 dark:hover:bg-white/[0.06]"
     >
       <span
         className={cn("h-2 w-2 rounded-full", state.dot, checking && "animate-pulse")}

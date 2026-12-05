@@ -1,14 +1,15 @@
 /**
  * ProjectsView — 顶级项目管理视图（T2-1 布局壳）。
  *
- * 对齐 UX 设计 §2.1/§3.1：左侧 ProjectSidebar（可拖动宽度，默认 240px）+ 右侧 ProjectBoard。
+ * 对齐 UX 设计 §2.1/§3.1：左侧 ProjectSidebar（可拖动宽度，默认 240px）+ 右侧内容。
  * 职责：
  * - 进入视图时加载项目列表 + 健康检查
- * - 组合 Sidebar / Board / TaskEditDialog（任务的唯一表面：edit / create 两态）
- * - 三态：加载骨架 / 空状态（创建第一个项目）/ 错误 banner + 重试
+ * - 右 pane：ProjectsHome / ProjectBoard / WorkflowsHome / WorkflowView / MyTasksPane
+ * - 组合 TaskEditDialog + Project/Workflow create dialogs
  *
  * 注意：Desktop 无 react-router，路由由 AppLayout 的 NavView state 驱动；
- * 本项目内选中项由 usePmProjectStore.selected 维护。
+ * 选中项由 usePmProjectStore.selected / usePmWorkflowStore.selected 维护；
+ * null selection = 对应 L1 的 home。
  */
 
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
@@ -22,7 +23,11 @@ import { usePmTaskDetailStore } from "../stores/pm/taskDetailStore";
 import { usePmHealthStore } from "../stores/pm/healthStore";
 import { PmSidebar } from "./pm/PmSidebar";
 import { ProjectBoard } from "./pm/ProjectBoard";
+import { ProjectsHome } from "./pm/ProjectsHome";
+import { ProjectCreateDialog } from "./pm/ProjectCreateDialog";
+import { WorkflowCreateDialog } from "./pm/WorkflowCreateDialog";
 import { WorkflowView } from "./pm/WorkflowView";
+import { WorkflowsHome } from "./pm/WorkflowsHome";
 import { MyTasksPane } from "./pm/MyTasksPane";
 import { TaskEditDialog } from "./pm/TaskEditDialog";
 import { ServiceOfflineBanner } from "./pm/ServiceOfflineBanner";
@@ -39,9 +44,8 @@ export function ProjectsView({ hideSidebar = false }: { hideSidebar?: boolean } 
     maxWidth: 400,
   });
   const activePane = usePmWorkflowStore((s) => s.activePane);
-  const projects = usePmProjectStore((s) => s.projects);
+  const selectedWorkflow = usePmWorkflowStore((s) => s.selected);
   const selected = usePmProjectStore((s) => s.selected);
-  const loadingProjects = usePmProjectStore((s) => s.loading);
   const loadProjects = usePmProjectStore((s) => s.loadProjects);
   const projectsUpdatedAt = usePmProjectStore((s) => s.updatedAt);
   const projectError = usePmProjectStore((s) => s.error);
@@ -62,6 +66,14 @@ export function ProjectsView({ hideSidebar = false }: { hideSidebar?: boolean } 
   const openTask = usePmTaskDetailStore((s) => s.openTask);
   const openCreate = usePmTaskDetailStore((s) => s.openCreate);
   const clearDetail = usePmTaskDetailStore((s) => s.clear);
+
+  // Create dialogs live here (not in PmSidebar): clean-style mounts
+  // ProjectsView with `hideSidebar`, so a sidebar-only host never painted
+  // and palette "New project" only jumped into the first project's board.
+  const projectCreating = usePmProjectStore((s) => s.creating);
+  const closeProjectCreate = usePmProjectStore((s) => s.closeCreate);
+  const workflowCreating = usePmWorkflowStore((s) => s.creating);
+  const closeWorkflowCreate = usePmWorkflowStore((s) => s.closeCreate);
 
   // T2-14：记录打开 Drawer 的触发元素，关闭后恢复焦点
   const lastTriggerRef = useRef<HTMLElement | null>(null);
@@ -220,34 +232,9 @@ export function ProjectsView({ hideSidebar = false }: { hideSidebar?: boolean } 
         onOpenTask={handleOpenTask}
       />
     ) : activePane === "workflows" ? (
-      <WorkflowView />
-    ) : projects.length === 0 && !loadingProjects ? (
-      // 空状态：还没有项目 → 鼓励创建。左侧 Sidebar 仍渲染，让 "+" 可见可点。
-      <main
-        className={cn(
-          CAPSULE_PANE_CN,
-          "min-w-0 flex-1 items-center justify-center bg-page-bg",
-        )}
-      >
-        <div className="flex flex-col items-center justify-center gap-4 p-8">
-          <div className="flex h-16 w-16 items-center justify-center rounded-full bg-surface text-3xl">
-            📋
-          </div>
-          <h2 className="text-base font-semibold text-text-secondary ">
-            {t("pm.emptyTitle")}
-          </h2>
-          <p className="max-w-sm text-center text-xs text-text-tertiary ">
-            {t("pm.emptyDesc")}
-          </p>
-          <button
-            type="button"
-            className="rounded-md bg-btn-solid px-4 py-1.5 text-xs font-medium text-white hover:bg-btn-solid-hover hover:ring-2 hover:ring-inset hover:ring-[var(--color-accent)]/70 disabled:opacity-50"
-            onClick={() => usePmProjectStore.getState().openCreate()}
-          >
-            {t("pm.newProject")}
-          </button>
-        </div>
-      </main>
+      selectedWorkflow ? <WorkflowView /> : <WorkflowsHome />
+    ) : !selected ? (
+      <ProjectsHome />
     ) : (
       <ProjectBoard
         project={selected}
@@ -258,15 +245,14 @@ export function ProjectsView({ hideSidebar = false }: { hideSidebar?: boolean } 
         // this project yet" as loading.
         loading={
           boardLoading ||
-          (selected !== null &&
-            (!sameScope(boardScope, projectScope(selected.id)) ||
-              boardUpdatedAt === null))
+          (!sameScope(boardScope, projectScope(selected.id)) ||
+            boardUpdatedAt === null)
         }
         error={boardError}
         onRetry={handleRetry}
         onOpenTask={handleOpenTask}
         onNewTask={() => {
-          if (selected) openCreate({ projectId: selected.id });
+          openCreate({ projectId: selected.id });
         }}
       />
     );
@@ -291,6 +277,8 @@ export function ProjectsView({ hideSidebar = false }: { hideSidebar?: boolean } 
           app; pm's 40px right rail belongs to the project settings panel
           (PmSettingsPanel), not to tasks. */}
       {dialogOpen && <TaskEditDialog onClose={handleCloseDetail} />}
+      {projectCreating && <ProjectCreateDialog onClose={closeProjectCreate} />}
+      {workflowCreating && <WorkflowCreateDialog onClose={closeWorkflowCreate} />}
     </div>
   );
 }

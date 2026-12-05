@@ -17,13 +17,9 @@
  * overflow-hidden 裁掉。over 还是自己时比值恰好是 1，所以“没离开源卡片时
  * 看起来正常”。源卡片留在原位、只降不透明度，跟随的那份交给 DragOverlay。
  *
- * 卡片造型跟随全应用 ListBox 卡片语法（与右侧设置面板同一套）：
- *   外壳  rounded-md + border-outer + bg-panel-block + overflow-hidden
- *   标题条 panel-block 上的 header 行
- *   正文  border-t border-border-divider + bg-panel-inset
- * 标题与正文是两段（发丝线 + 一档底色差），不是一整块平铺 —— 只对齐底色
- * 而不对齐分段，看上去就是两种卡片。待审核态把琥珀色放在边框 + 标题条上，
- * 分段关系不变。
+ * clean-style：单层软表面（SettingsSection 同级），不再用 ListBox 两段
+ * panel-block / panel-inset。标题 / 元信息 / 审核条用发丝分隔，Approve /
+ * Reject 走 pill CTA。
  */
 
 import { useMemo, useState } from "react";
@@ -36,7 +32,6 @@ import { useTranslation } from "../../i18n/useTranslation";
 import { PriorityBadge } from "./PriorityBadge";
 import { TaskTypeIcon } from "./TaskTypeIcon";
 import { RejectDialog } from "./RejectDialog";
-import { SURFACE_CONTENT_CN, SURFACE_HEAD_CN } from "../../components/common/capsule";
 import { cn } from "../../lib/utils";
 import { needsHumanReview } from "../../lib/pm-types";
 import { taskOrigin } from "../../lib/pm-my-todo";
@@ -168,43 +163,34 @@ export function TaskCard({
           }
         }}
         className={cn(
-          // 外壳 = 卡片的标题带（`SURFACE_HEAD_CN`）：圆角 + 外发丝线，标题条
-          // 透出这一层；正文是下面一档（`SURFACE_CONTENT_CN`）。overflow-hidden
-          // 让两段共用外圆角，与设置面板的卡片同一副骨架。
-          "group dialog-radius w-full overflow-hidden rounded-md border border-border-outer text-left transition-colors",
-          SURFACE_HEAD_CN,
-          "hover:border-border-strong",
+          // clean-style soft card — one fill, no hairline shell / two-tone bands.
+          "group w-full overflow-hidden rounded-[14px] bg-black/[0.04] text-left transition-colors dark:bg-white/[0.07]",
+          "hover:bg-black/[0.06] dark:hover:bg-white/[0.09]",
           "focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--color-accent)]",
-          needsReview && "border-warning-border",
+          // Inset ring so overflow parents never clip the review outline.
+          needsReview && "ring-1 ring-inset ring-warning-border/80",
           isDragging && "opacity-40",
-          dropOver && "ring-2 ring-[var(--color-accent)]",
+          dropOver && "ring-2 ring-inset ring-[var(--color-accent)]",
           depth > 0 && "ml-4",
           className,
         )}
         aria-label={task.title}
       >
-        {/* 标题条 —— 对应 ListBox 卡片 header 行；待审核时整条撑琥珀底色，
-            at-a-glance 的语义不变。 */}
+        {/* Title row — soft warning tint when awaiting human review. */}
         <div
           className={cn(
-            "flex items-start gap-1.5 px-2.5 py-1.5",
-            needsReview && "bg-warning-surface/70",
+            "flex items-start gap-1.5 px-3 py-2",
+            needsReview && "bg-warning-surface/50",
           )}
         >
           <TaskTypeIcon type={task.type} className="mt-0.5 text-xs leading-none" />
-          <span className="min-w-0 flex-1 text-xs font-medium leading-snug text-text ">
+          <span className="min-w-0 flex-1 text-xs font-medium leading-snug text-text-primary">
             {task.title}
           </span>
         </div>
 
-        {/* 正文 —— border-t 发丝线 + `SURFACE_CONTENT_CN`：与设置面板卡片的
-            展开体完全同一关系（两段之间是线 + 一档明度差）。 */}
-        <div
-          className={cn(
-            "flex flex-wrap items-center gap-x-2 gap-y-1 border-t border-border-divider px-2.5 py-1.5 text-10 text-text-tertiary ",
-            SURFACE_CONTENT_CN,
-          )}
-        >
+        {/* Meta row — SettingsRow-style soft divider, same soft fill (no inset). */}
+        <div className="flex flex-wrap items-center gap-x-2 gap-y-1 border-t border-black/[0.04] px-3 py-1.5 text-10 text-text-tertiary dark:border-white/[0.06]">
           {origin && (
             <span
               className="inline-flex min-w-0 items-center gap-0.5"
@@ -266,29 +252,26 @@ export function TaskCard({
                 void handleOpenExec();
               }}
               onKeyDown={(e) => e.stopPropagation()}
-              className="inline-flex items-center gap-0.5 rounded px-1 py-0.5 text-10 font-medium text-text-tertiary transition-colors hover:bg-[var(--color-accent)]/10 hover:text-text-secondary disabled:cursor-not-allowed disabled:opacity-40 dark:hover:bg-[var(--color-accent)]/15"
+              className="inline-flex items-center gap-0.5 rounded-full px-1.5 py-0.5 text-10 font-medium text-text-tertiary transition-colors hover:bg-black/[0.06] hover:text-text-secondary disabled:cursor-not-allowed disabled:opacity-40 dark:hover:bg-white/10"
             >
               ▶ {t("pm.review.openExec")}
             </button>
           )}
         </div>
 
-        {/* 待审核卡片 —— 创建者 + 批准/拒绝 inline 操作。两种形态：
-            submitted = Agent 交活等验收；pending + review_status=pending =
-            Agent 刚建的任务等人类批准开工（批准后 status 仍留在待办列，
-            由 Agent 自己 pm_claim_task 推进）。第三段同样是发丝线分隔。 */}
+        {/* Review strip — soft divider + pill CTAs (clean-style). */}
         {needsReview && (
-          <div className="border-t border-warning-border/70 bg-panel-inset px-2.5 py-1.5">
+          <div className="border-t border-warning-border/50 bg-warning-surface/35 px-3 py-2">
             {blastRadius > 0 && (
               <p
                 data-testid="rejection-blast-radius"
-                className="mb-1 rounded bg-warning-surface/60 px-1.5 py-0.5 text-10 text-warning-quiet"
+                className="mb-1.5 rounded-full bg-warning-surface/70 px-2 py-0.5 text-10 text-warning-quiet"
               >
                 {t("pm.review.blastRadius", { count: blastRadius })}
               </p>
             )}
             {creatorName && (
-              <p className="mb-1.5 text-10 text-text-tertiary ">
+              <p className="mb-1.5 text-10 text-text-tertiary">
                 {t("pm.review.createdByLabel")}{" "}
                 <span className="font-medium text-warning-quiet">{creatorName}</span>
               </p>
@@ -302,7 +285,7 @@ export function TaskCard({
                   void handleApprove();
                 }}
                 onKeyDown={(e) => e.stopPropagation()}
-                className="rounded bg-accent-strong px-2 py-0.5 text-10 font-medium text-white transition-[filter] hover:brightness-90 disabled:cursor-not-allowed disabled:opacity-40"
+                className="rounded-full bg-accent-strong px-2.5 py-1 text-10 font-medium text-white transition-[filter] hover:brightness-90 disabled:cursor-not-allowed disabled:opacity-40"
               >
                 ✓ {t("pm.review.approve")}
               </button>
@@ -314,7 +297,7 @@ export function TaskCard({
                   setRejecting(true);
                 }}
                 onKeyDown={(e) => e.stopPropagation()}
-                className="rounded bg-danger-solid px-2 py-0.5 text-10 font-medium text-white hover:bg-danger-solid"
+                className="rounded-full bg-danger-solid px-2.5 py-1 text-10 font-medium text-white hover:brightness-95"
               >
                 ✗ {t("pm.review.reject")}
               </button>

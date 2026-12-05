@@ -102,9 +102,11 @@ export const usePmWorkflowStore = create<PmWorkflowState>((set, get) => ({
     set({ loading: !silent, error: null, errorStatus: null });
     try {
       const workflows = await pmApi.listWorkflows();
+      // Keep prior selection if still present; otherwise stay on home (null).
       const selectedId = get().selected?.id;
-      const selected =
-        workflows.find((w) => w.id === selectedId) ?? workflows[0] ?? null;
+      const selected = selectedId
+        ? (workflows.find((w) => w.id === selectedId) ?? null)
+        : null;
       set({
         workflows,
         selected,
@@ -282,8 +284,8 @@ export const usePmWorkflowStore = create<PmWorkflowState>((set, get) => ({
       await pmApi.deleteWorkflow(wid);
       set((s) => {
         const workflows = s.workflows.filter((w) => w.id !== wid);
-        const selected =
-          s.selected?.id === wid ? (workflows[0] ?? null) : s.selected;
+        // Deleting the focused workflow returns to Workflows home (null).
+        const selected = s.selected?.id === wid ? null : s.selected;
         return { workflows, selected, updatedAt: Date.now() };
       });
       void get().refreshCounts();

@@ -6,37 +6,32 @@
  */
 
 import { useState } from "react";
-import { Settings2 } from "lucide-react";
 import { cn } from "../../lib/utils";
 import { CAPSULE_PANE_CN } from "../../components/common/capsule";
 import { ProjectAvatar } from "../../components/common/ProjectAvatar";
+import { Tooltip } from "../../components/common/Tooltip";
+import {
+  FilledSettingsIcon,
+  OutlineSettingsIcon,
+} from "../../components/common/SettingsIcon";
 import { usePmWorkflowStore } from "../../stores/pm/workflowStore";
 import { useLayoutStore } from "../../stores/layoutStore";
+import { useTranslation } from "../../i18n/useTranslation";
 import { WorkflowCanvas } from "./workflow/WorkflowCanvas";
 import { WorkflowRunView } from "./workflow/WorkflowRunView";
 
 type Mode = "edit" | "run";
 
 export function WorkflowView() {
+  const { t } = useTranslation();
   const selected = usePmWorkflowStore((s) => s.selected);
+  const pmPanelOpen = useLayoutStore((s) => s.pmPanelOpen);
   const setPmPanelOpen = useLayoutStore((s) => s.setPmPanelOpen);
   const [mode, setMode] = useState<Mode>("edit");
 
-  if (!selected) {
-    return (
-      <main
-        className={cn(
-          CAPSULE_PANE_CN,
-          "flex min-w-0 flex-1 items-center justify-center bg-page-bg",
-        )}
-      >
-        <div className="flex flex-col items-center gap-3 p-8 text-text-tertiary">
-          <div className="text-3xl opacity-40">🔀</div>
-          <p className="text-sm">选择或新建一个工作流</p>
-        </div>
-      </main>
-    );
-  }
+  // Null selection is routed to WorkflowsHome by ProjectsView; keep a
+  // defensive guard so this detail pane never paints an orphan placeholder.
+  if (!selected) return null;
 
   const nodeCount = selected.definition?.nodes?.length ?? 0;
   const edgeCount = selected.definition?.edges?.length ?? 0;
@@ -44,7 +39,7 @@ export function WorkflowView() {
 
   return (
     <main className={cn(CAPSULE_PANE_CN, "flex min-w-0 flex-1 flex-col bg-page-bg")}>
-      <header className="flex shrink-0 items-center gap-3 border-b border-border-divider px-4 py-2.5">
+      <header className="flex shrink-0 items-center gap-3 border-b border-black/[0.04] px-4 py-2.5 dark:border-white/[0.06]">
         <ProjectAvatar project={selected} scope="workflow" size={26} />
         <div className="min-w-0 flex-1">
           <h1 className="truncate text-sm font-semibold text-text-primary">
@@ -56,7 +51,7 @@ export function WorkflowView() {
           </p>
         </div>
         <div
-          className="control-surface flex rounded-lg border border-border-divider bg-surface p-0.5"
+          className="inline-flex rounded-full bg-black/5 p-0.5 dark:bg-white/8"
           role="tablist"
           aria-label="编辑或运行"
         >
@@ -65,10 +60,10 @@ export function WorkflowView() {
             role="tab"
             aria-selected={mode === "edit"}
             className={cn(
-              "h-7 rounded-md px-3 text-xs",
+              "h-7 rounded-full px-3 text-xs font-semibold transition-colors",
               mode === "edit"
-                ? "bg-page-bg font-medium text-text-primary"
-                : "text-text-tertiary",
+                ? "bg-panel-block text-text-primary shadow-sm"
+                : "text-text-tertiary hover:text-text-secondary",
             )}
             onClick={() => setMode("edit")}
           >
@@ -79,25 +74,47 @@ export function WorkflowView() {
             role="tab"
             aria-selected={mode === "run"}
             className={cn(
-              "h-7 rounded-md px-3 text-xs",
+              "h-7 rounded-full px-3 text-xs font-semibold transition-colors",
               mode === "run"
-                ? "bg-page-bg font-medium text-text-primary"
-                : "text-text-tertiary",
+                ? "bg-panel-block text-text-primary shadow-sm"
+                : "text-text-tertiary hover:text-text-secondary",
             )}
             onClick={() => setMode("run")}
           >
             运行
           </button>
         </div>
-        <button
-          type="button"
-          className="flex h-7 items-center gap-1 rounded-md border border-border-divider px-2 text-xs text-text-secondary hover:bg-surface"
-          title="设置"
-          onClick={() => setPmPanelOpen(true)}
+        <Tooltip
+          content={
+            pmPanelOpen
+              ? t("titleBar.collapseRightPanel")
+              : t("pm.settingsPanel.workflowTitle")
+          }
+          variant="plain"
         >
-          <Settings2 className="h-3.5 w-3.5" />
-          设置
-        </button>
+          <button
+            type="button"
+            data-testid="pm-settings-panel-toggle"
+            aria-pressed={pmPanelOpen}
+            aria-label={
+              pmPanelOpen
+                ? t("titleBar.collapseRightPanel")
+                : t("pm.settingsPanel.workflowTitle")
+            }
+            onClick={() => setPmPanelOpen((open) => !open)}
+            className={cn(
+              "flex h-7 w-7 items-center justify-center rounded text-text-tertiary transition-colors",
+              "hover:bg-[var(--color-accent)]/10 hover:text-text-secondary",
+              pmPanelOpen && "text-text-secondary",
+            )}
+          >
+            {pmPanelOpen ? (
+              <FilledSettingsIcon className="h-3.5 w-3.5" />
+            ) : (
+              <OutlineSettingsIcon className="h-3.5 w-3.5" />
+            )}
+          </button>
+        </Tooltip>
       </header>
 
       <div className="relative min-h-0 flex-1 overflow-hidden">

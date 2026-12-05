@@ -81,8 +81,7 @@ describe("split geometry", () => {
       "components/chat/GroupMembersPanel.tsx",
       "components/chat/GroupTasksPanel.tsx",
       "components/chat/UserGroupMembersPanel.tsx",
-      "views/pm/PmSettingsPanel.tsx",
-      "views/doc/DocSettingsPanel.tsx",
+      "components/layout/RightSettingsShell.tsx",
     ];
     for (const file of consumers) {
       const text = src(file);

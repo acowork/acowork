@@ -106,3 +106,13 @@ describe("view switch", () => {
     expect(newTaskButton().disabled).toBe(false);
   });
 });
+
+describe("settings panel toggle", () => {
+  it("exposes a settings gear control to open project settings", () => {
+    header();
+    const toggle = screen.getByTestId("pm-settings-panel-toggle");
+    expect(toggle.getAttribute("aria-pressed")).toBe("false");
+    fireEvent.click(toggle);
+    expect(toggle.getAttribute("aria-pressed")).toBe("true");
+  });
+});

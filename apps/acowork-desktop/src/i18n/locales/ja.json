@@ -1969,8 +1969,12 @@
   "pm": {
     "projects": "プロジェクト",
     "workflows": "ワークフロー",
+    "projectsHomeTitle": "すべてのプロジェクト",
+    "workflowsHomeTitle": "すべてのワークフロー",
     "emptyTitle": "プロジェクトがまだありません",
     "emptyDesc": "最初のプロジェクトを作成して始めましょう。",
+    "workflowsEmptyTitle": "ワークフローがまだありません",
+    "workflowsEmptyDesc": "最初のワークフローを作成して始めましょう。",
     "newProject": "新規プロジェクト",
     "newProjectTitleRequired": "プロジェクト名を入力してください",
     "newProjectPlaceholder": "プロジェクト名",

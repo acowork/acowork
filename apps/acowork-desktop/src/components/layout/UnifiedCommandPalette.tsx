@@ -2,7 +2,7 @@
  * clean-style unified Search / Create palette (prototype `#palette`).
  *
  * Search: bots / groups / projects / apps + section jumps.
- * Create (+): new bot / install bot / group / project / doc library / apps.
+ * Create (+): new bot / install bot / group / project / workflow / doc library / apps.
  */
 
 import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
@@ -14,9 +14,13 @@ import {
   MessageSquare,
   MessagesSquare,
   PackagePlus,
+  Plus,
   Search,
+  Server,
+  Smartphone,
   Sparkles,
   Users,
+  Workflow,
 } from "lucide-react";
 import { cn } from "../../lib/utils";
 import { DIALOG_PALETTE_SHEET_CLASS } from "../../lib/dialogChrome";
@@ -41,6 +45,14 @@ interface UnifiedCommandPaletteProps {
   onInstallAgent?: () => void;
   onCreateGroup?: () => void;
   onCreateLibrary?: () => void;
+  /** Open the App Gallery install dialog (do not navigate to Apps home). */
+  onBrowseGallery?: () => void;
+  /** Start / enroll a local Node on this machine (ADR-087). */
+  onCreateLocalNode?: () => void;
+  /** Open the remote-node enroll QR / link flow. */
+  onEnrollRemoteNode?: () => void;
+  /** Admin (or open registration) create-account modal — ADR-076. */
+  onCreateAccount?: () => void;
   onPickAgent?: (agentId: string) => void;
   onPickGroup?: (sessionId: string) => void;
 }
@@ -72,6 +84,10 @@ export function UnifiedCommandPalette({
   onInstallAgent,
   onCreateGroup,
   onCreateLibrary,
+  onBrowseGallery,
+  onCreateLocalNode,
+  onEnrollRemoteNode,
+  onCreateAccount,
   onPickAgent,
   onPickGroup,
 }: UnifiedCommandPaletteProps) {
@@ -85,6 +101,7 @@ export function UnifiedCommandPalette({
   const projects = usePmProjectStore((s) => s.projects);
   const selectProject = usePmProjectStore((s) => s.selectProject);
   const openProjectCreate = usePmProjectStore((s) => s.openCreate);
+  const openWorkflowCreate = usePmWorkflowStore((s) => s.openCreate);
   const setActivePane = usePmWorkflowStore((s) => s.setActivePane);
 
   useEffect(() => {
@@ -157,8 +174,23 @@ export function UnifiedCommandPalette({
         icon: <FolderKanban className="h-4 w-4" />,
         createOnly: true,
         run: () => {
+          // ProjectsView (even with hideSidebar) hosts ProjectCreateDialog;
+          // open the flag first, then land on projects so the host mounts.
           setActivePane("projects");
           openProjectCreate();
+          jump("projects");
+        },
+      },
+      {
+        id: "new-workflow",
+        title: t("pm.newWorkflow"),
+        subtitle: t("common.create"),
+        icon: <Workflow className="h-4 w-4" />,
+        createOnly: true,
+        run: () => {
+          // Same host as new-project: ProjectsView mounts WorkflowCreateDialog.
+          setActivePane("workflows");
+          openWorkflowCreate();
           jump("projects");
         },
       },
@@ -179,7 +211,43 @@ export function UnifiedCommandPalette({
         subtitle: t("extensions.browseGalleryHint"),
         icon: <AppWindow className="h-4 w-4" />,
         createOnly: true,
-        run: () => jump("extensions"),
+        run: () => {
+          onBrowseGallery?.();
+          onClose();
+        },
+      },
+      {
+        id: "start-local-node",
+        title: t("agentList.createLocalNode"),
+        subtitle: t("agentList.node"),
+        icon: <Server className="h-4 w-4" />,
+        createOnly: true,
+        run: () => {
+          onCreateLocalNode?.();
+          onClose();
+        },
+      },
+      {
+        id: "enroll-remote-node",
+        title: t("agentList.enrollRemoteNode"),
+        subtitle: t("agentList.node"),
+        icon: <Smartphone className="h-4 w-4" />,
+        createOnly: true,
+        run: () => {
+          onEnrollRemoteNode?.();
+          onClose();
+        },
+      },
+      {
+        id: "create-account",
+        title: t("account.createAccount"),
+        subtitle: t("common.create"),
+        icon: <Plus className="h-4 w-4" />,
+        createOnly: true,
+        run: () => {
+          onCreateAccount?.();
+          onClose();
+        },
       },
       {
         id: "goto-chat",
@@ -286,6 +354,10 @@ export function UnifiedCommandPalette({
       if (it.id === "new-bot" && !onCreateAgent) return false;
       if (it.id === "install-bot" && !onInstallAgent) return false;
       if (it.id === "new-doclib" && !onCreateLibrary) return false;
+      if (it.id === "install-app" && !onBrowseGallery) return false;
+      if (it.id === "start-local-node" && !onCreateLocalNode) return false;
+      if (it.id === "enroll-remote-node" && !onEnrollRemoteNode) return false;
+      if (it.id === "create-account" && !onCreateAccount) return false;
       return matchQuery(q, it.title, it.subtitle);
     };
 
@@ -306,9 +378,14 @@ export function UnifiedCommandPalette({
     onInstallAgent,
     onCreateGroup,
     onCreateLibrary,
+    onBrowseGallery,
+    onCreateLocalNode,
+    onEnrollRemoteNode,
+    onCreateAccount,
     onPickAgent,
     onPickGroup,
     openProjectCreate,
+    openWorkflowCreate,
     setActivePane,
     selectProject,
   ]);

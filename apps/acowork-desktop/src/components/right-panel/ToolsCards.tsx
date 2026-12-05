@@ -9,6 +9,11 @@ import { log } from "../../lib/logger";
 import { useTranslation } from "../../i18n/useTranslation";
 import { Switch } from "../common/Switch";
 import { ListBox, ListRow, ExpandableRow, Badge, EmptyState } from "../common/list";
+import {
+  SettingsBlock,
+  SettingsRow,
+  SettingsSection,
+} from "../settings/SettingsSection";
 import type {
   McpServerView,
   AgentMcpToolItem,
@@ -485,19 +490,10 @@ export function EnsureLogsDialog({ serverName, logs, hint, onClose }: EnsureLogs
  * below are therefore `-mx-3`-based, exactly like the Setup panel's own
  * inter-card hairlines, so the block reads as part of that column.
  *
- * `builtinDefaultOpen` / `mcpDefaultOpen` exist because the initial expand
- * state is a property of *where the card sits in the host panel*, not of the
- * card itself: see `agentSetupCards.ts`, where only the first three Setup
- * cards start expanded and these two (positions 6 and 7) start collapsed.
- * Anything else hosting them keeps the historical default-open behaviour.
+ * Level-1 chrome is SettingsSection (Settings dialog grammar); nested
+ * McpServerCard rows may still use ExpandableRow for per-server tool lists.
  */
-export function ToolsCards({
-  builtinDefaultOpen = true,
-  mcpDefaultOpen = true,
-}: {
-  builtinDefaultOpen?: boolean;
-  mcpDefaultOpen?: boolean;
-} = {}) {
+export function ToolsCards() {
   const { t } = useTranslation();
   const { selectedAgentId } = useAgentStore();
 
@@ -567,13 +563,6 @@ export function ToolsCards({
   // `connecting` state takes over as soon as the background pass starts.
   const [mcpRetrying, setMcpRetrying] = useState<Record<string, boolean>>({});
   const [mcpToolsSaving, setMcpToolsSaving] = useState(false);
-
-  // Group-level collapse state for the two tool cards (Builtin Tools /
-  // MCP). Each card keeps the level-1 collapsible grammar of every other
-  // panel card; the initial value comes from the host panel (see the
-  // component doc above) and the user owns it from then on.
-  const [builtinOpen, setBuiltinOpen] = useState(builtinDefaultOpen);
-  const [mcpOpen, setMcpOpen] = useState(mcpDefaultOpen);
 
   // ADR-104: the package's `[[mcp_servers]]` recommendations, with the
   // lifecycle state the Runtime derived. Rendered in its own group above the
@@ -915,183 +904,130 @@ export function ToolsCards({
 
   return (
     <>
-      {/* ── Builtin Tools card ─────────────────────────────────────
-          Level-1 collapsible card in the same language as the
-          other panel cards: chevron on the left,
-          title + count Badge on the right of it, click to expand the
-          tool rows (ADR-029). Row contract: name + activation Switch. */}
-      <div>
-        <ListBox dividers={false}>
-          <ExpandableRow
-            open={builtinOpen}
-            onToggle={() => setBuiltinOpen((v) => !v)}
-            title={t("agentSetup.builtinTools", { count: builtinToolsAll.length })}
-            ariaLabel={t("agentSetup.builtinTools", { count: builtinToolsAll.length })}
-            bodyClassName="rounded-b-md border-t border-border-divider bg-panel-inset"
-          >
-            {builtinToolsAll.length === 0 ? (
-              <EmptyState message={t("agentSetup.noBuiltinTools")} />
-            ) : (
-              /* Every tool is listed in full — no inner scroll cap. This list
-                 used to be a nine-row scroll box because it owned the whole
-                 Tools tab; in the Setup panel the card is one block in a single
-                 scrolling column, so a nested scrollbar would only hide rows
-                 behind a second scroll position. */
-              <ListBox variant="plain">
-                {builtinToolsAll.map((entry) => (
-                  <ListRow
-                    key={entry.name}
-                    surface="inset"
-                    trailing={
-                      <Switch
-                        checked={entry.enabled}
-                        onChange={() => toggleBuiltinTool(entry.name)}
-                        disabled={builtinSaving || !selectedAgentId}
-                        size="sm"
-                        aria-label={entry.name}
-                      />
-                    }
-                  >
-                    <span className="truncate text-11 font-medium text-text-secondary ">
-                      {entry.name}
-                    </span>
-                  </ListRow>
-                ))}
-              </ListBox>
-            )}
-          </ExpandableRow>
-        </ListBox>
-        <p className="mt-1 text-9 text-text-tertiary ">
-          {t("agentSetup.builtinToolsDesc")}
-        </p>
-      </div>
+      <SettingsSection
+        title={t("agentSetup.builtinTools", { count: builtinToolsAll.length })}
+      >
+        {builtinToolsAll.length === 0 ? (
+          <SettingsBlock>
+            <EmptyState message={t("agentSetup.noBuiltinTools")} />
+          </SettingsBlock>
+        ) : (
+          builtinToolsAll.map((entry) => (
+            <SettingsRow
+              key={entry.name}
+              title={entry.name}
+              control={
+                <Switch
+                  checked={entry.enabled}
+                  onChange={() => toggleBuiltinTool(entry.name)}
+                  disabled={builtinSaving || !selectedAgentId}
+                  size="sm"
+                  aria-label={entry.name}
+                />
+              }
+            />
+          ))
+        )}
+      </SettingsSection>
+      <p className="-mt-4 mb-[22px] px-0.5 text-[length:var(--ui-text-chrome)] text-text-tertiary">
+        {t("agentSetup.builtinToolsDesc")}
+      </p>
 
-      {/* Divider — full panel-width hairline separating the functional
-          blocks (Builtin Tools / MCP). Same `-mx-3` hairline the host
-          panel draws between its own cards, so the tools block reads as
-          one more part of that column. */}
-      <div className="-mx-3 my-2 border-t border-border-divider" />
-
-      {/* ADR-104: the package's MCP recommendations. Sits directly above the
-          MCP switch list because installing one moves a row *into* that list —
-          cause and effect have to be on screen together. Renders nothing when
-          the package declares none (see the component). */}
+      {/* ADR-104: MCP recommendations sit above the MCP switch list. */}
       <McpRecommendationGroup
         agentId={selectedAgentId}
         recommendations={recommendations}
         onReload={reloadTools}
       />
 
-      {recommendations.length > 0 && (
-        <div className="-mx-3 my-2 border-t border-border-divider" />
-      )}
-
-      {/* MCP Servers card — the group is a level-1 collapsible card
-          like every other panel card; each server renders as a
-          collapsible row inside the card body, and each server row
-          expands to its per-tool list (ADR-068 UX / ADR-069 data). */}
-      <div>
-        <ListBox dividers={false}>
-          <ExpandableRow
-            open={mcpOpen}
-            onToggle={() => setMcpOpen((v) => !v)}
-            title={t("agentSetup.mcpServers", { count: mcpServerDefs.length })}
-            ariaLabel={t("agentSetup.mcpServers", { count: mcpServerDefs.length })}
-            bodyClassName="rounded-b-md border-t border-border-divider bg-panel-inset"
-          >
-            {mcpServerDefs.length === 0 ? (
-              <EmptyState message={t("agentSetup.noMcpInCatalog")} />
-            ) : (
-              <ListBox variant="plain">
-                {mcpServerDefs.map((server) => {
-                  const isChecked = activeServers.includes(server.name);
-                  // ADR-069: the per-tool list comes entirely from
-                  // `GET /agents/{id}/mcp-tools` — the backend provides
-                  // the complete list (name + enabled + description)
-                  // reconciled against the live MCP `tools/list`. The
-                  // frontend renders it directly and never maintains a
-                  // hardcoded tool list.
-                  const tools: AgentMcpToolItem[] = mcpToolsConfig[server.name] ?? [];
-                  return (
-                    <McpServerCard
-                      key={server.name}
-                      server={server}
-                      displayName={displayNameByName.get(server.name)}
-                      isChecked={isChecked}
-                      tools={tools}
-                      loading={!!perServerLoading[server.name]}
-                      onToggleTool={(tool) => toggleMcpTool(server.name, tool)}
-                      onToggleServer={() =>
-                        selectedAgentId && toggleServer(selectedAgentId, server.name)
-                      }
-                      switchDisabled={activationLoading || !selectedAgentId}
-                      toolSwitchDisabled={mcpToolsSaving || !selectedAgentId}
-                      ensure={
-                        selectedAgentId
-                          ? ensureStatus[mcpEnsureKey(selectedAgentId, server.name)]
-                          : undefined
-                      }
-                      status={mcpServerStatus[server.name]}
-                      retrying={!!mcpRetrying[server.name]}
-                      onRetry={() => void retryMcpServer(server.name)}
-                    />
-                  );
-                })}
-                {unavailableServers.length > 0 && (
-                  <div className="flex items-start gap-2 border-t border-border-divider px-2 py-1.5">
-                    <span className="flex-1 break-words text-10 text-text-tertiary">
-                      {t("agentSetup.mcpUnavailable", {
-                        names: unavailableServers.join(", "),
-                      })}
-                    </span>
-                    <button
-                      type="button"
-                      className="shrink-0 text-10 underline hover:no-underline"
-                      onClick={() => {
-                        if (!selectedAgentId) return;
-                        void setActiveServers(
-                          selectedAgentId,
-                          activeServers.filter(
-                            (name) => !unavailableServers.includes(name),
-                          ),
-                        );
-                      }}
-                    >
-                      {t("agentSetup.mcpUnavailableWithdraw")}
-                    </button>
-                  </div>
-                )}
-              </ListBox>
-            )}
-          </ExpandableRow>
-        </ListBox>
-        <p className="mt-1 text-9 text-text-tertiary ">
-          {t("agentSetup.mcpToggleDesc")}
-        </p>
-        {/* Surface MCP PUT errors that the store would otherwise swallow.
-            The setActiveServers action optimistically updates the UI and
-            rolls back on failure; this banner makes the rollback visible
-            to the user instead of leaving the checkbox mysteriously
-            unchecked. */}
-        {mcpError && (
-          <div
-            role="alert"
-            className="mt-1 flex items-start gap-1.5 rounded-md border border-[var(--color-destructive)]/30 bg-[var(--color-destructive)]/10 px-2 py-1 text-10 text-[var(--color-destructive)] dark:border-[var(--color-destructive)]/40 dark:bg-[var(--color-destructive)]/15"
-          >
-            <span className="flex-1 break-words">
-              {t("agentSetup.mcpToggleError", { error: mcpError })}
-            </span>
-            <button
-              type="button"
-              onClick={() => useMcpStore.setState({ error: null })}
-              className="shrink-0 text-10 underline hover:no-underline"
-              aria-label="Dismiss error"
-            >
-              ×
-            </button>
-          </div>
+      <SettingsSection
+        title={t("agentSetup.mcpServers", { count: mcpServerDefs.length })}
+      >
+        {mcpServerDefs.length === 0 ? (
+          <SettingsBlock>
+            <EmptyState message={t("agentSetup.noMcpInCatalog")} />
+          </SettingsBlock>
+        ) : (
+          <SettingsBlock className="!px-0 !py-0">
+            <ListBox variant="plain">
+              {mcpServerDefs.map((server) => {
+                const isChecked = activeServers.includes(server.name);
+                const tools: AgentMcpToolItem[] = mcpToolsConfig[server.name] ?? [];
+                return (
+                  <McpServerCard
+                    key={server.name}
+                    server={server}
+                    displayName={displayNameByName.get(server.name)}
+                    isChecked={isChecked}
+                    tools={tools}
+                    loading={!!perServerLoading[server.name]}
+                    onToggleTool={(tool) => toggleMcpTool(server.name, tool)}
+                    onToggleServer={() =>
+                      selectedAgentId && toggleServer(selectedAgentId, server.name)
+                    }
+                    switchDisabled={activationLoading || !selectedAgentId}
+                    toolSwitchDisabled={mcpToolsSaving || !selectedAgentId}
+                    ensure={
+                      selectedAgentId
+                        ? ensureStatus[mcpEnsureKey(selectedAgentId, server.name)]
+                        : undefined
+                    }
+                    status={mcpServerStatus[server.name]}
+                    retrying={!!mcpRetrying[server.name]}
+                    onRetry={() => void retryMcpServer(server.name)}
+                  />
+                );
+              })}
+              {unavailableServers.length > 0 && (
+                <div className="flex items-start gap-2 border-t border-border-divider px-4 py-1.5">
+                  <span className="flex-1 break-words text-[length:var(--ui-text-chrome)] text-text-tertiary">
+                    {t("agentSetup.mcpUnavailable", {
+                      names: unavailableServers.join(", "),
+                    })}
+                  </span>
+                  <button
+                    type="button"
+                    className="shrink-0 text-[length:var(--ui-text-chrome)] underline hover:no-underline"
+                    onClick={() => {
+                      if (!selectedAgentId) return;
+                      void setActiveServers(
+                        selectedAgentId,
+                        activeServers.filter(
+                          (name) => !unavailableServers.includes(name),
+                        ),
+                      );
+                    }}
+                  >
+                    {t("agentSetup.mcpUnavailableWithdraw")}
+                  </button>
+                </div>
+              )}
+            </ListBox>
+          </SettingsBlock>
         )}
-      </div>
+      </SettingsSection>
+      <p className="-mt-4 mb-2 px-0.5 text-[length:var(--ui-text-chrome)] text-text-tertiary">
+        {t("agentSetup.mcpToggleDesc")}
+      </p>
+      {/* Surface MCP PUT errors that the store would otherwise swallow. */}
+      {mcpError && (
+        <div
+          role="alert"
+          className="mb-[22px] flex items-start gap-1.5 rounded-[14px] border border-[var(--color-destructive)]/30 bg-[var(--color-destructive)]/10 px-3 py-2 text-[length:var(--ui-text-chrome)] text-[var(--color-destructive)] dark:border-[var(--color-destructive)]/40 dark:bg-[var(--color-destructive)]/15"
+        >
+          <span className="flex-1 break-words">
+            {t("agentSetup.mcpToggleError", { error: mcpError })}
+          </span>
+          <button
+            type="button"
+            onClick={() => useMcpStore.setState({ error: null })}
+            className="shrink-0 underline hover:no-underline"
+            aria-label="Dismiss error"
+          >
+            ×
+          </button>
+        </div>
+      )}
     </>
   );
 }

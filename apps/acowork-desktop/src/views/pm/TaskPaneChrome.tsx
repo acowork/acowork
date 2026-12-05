@@ -109,7 +109,7 @@ export function TaskViewSwitch({
     <div
       role="group"
       aria-label={t("pm.view.ariaLabel")}
-      className="control-surface mr-1 flex items-center gap-0.5 rounded-md border border-border-outer bg-panel-block p-0.5"
+      className="mr-1 inline-flex items-center rounded-full bg-black/5 p-0.5 dark:bg-white/8"
     >
       {VIEW_OPTIONS.map((opt) => {
         const active = view === opt.key;
@@ -121,10 +121,10 @@ export function TaskViewSwitch({
             onClick={() => onChange(opt.key)}
             title={t(opt.hintKey)}
             className={cn(
-              "control-surface flex h-6 items-center gap-1 rounded px-2 text-11 font-medium transition-colors",
+              "flex h-6 items-center gap-1 rounded-full px-2.5 text-11 font-semibold transition-colors",
               active
-                ? "bg-page-bg text-text shadow-sm"
-                : "text-text-tertiary hover:text-text",
+                ? "bg-panel-block text-text-primary shadow-sm"
+                : "text-text-tertiary hover:text-text-secondary",
             )}
           >
             {opt.icon}

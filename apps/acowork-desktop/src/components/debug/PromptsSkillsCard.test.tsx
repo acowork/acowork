@@ -117,44 +117,28 @@ describe("PromptsSkillsCard", () => {
     vi.unstubAllGlobals();
   });
 
-  it("wears the shared box-card grammar with an inset body", async () => {
+  it("wears SettingsSection clean chrome with a soft rounded body", async () => {
     const { container } = render(<PromptsSkillsCard />);
-    await screen.findByText("Prompts & Skills");
-
-    const card = container.firstElementChild as HTMLElement;
-    // Raised box card — same chrome as every Settings / Status card.
-    expect(card.className).toContain("bg-panel-block");
-    expect(card.className).toContain("rounded-md");
-    expect(card.className).toContain("border");
-
-    // Body sits on the inset sub-surface below a hairline.
+    await screen.findByRole("heading", { level: 3, name: "Prompts & Skills" });
     await screen.findByText("prompts");
-    const body = container.querySelector(".bg-panel-inset") as HTMLElement;
-    expect(body).not.toBeNull();
-    expect(body.className).toContain("border-t");
-    expect(body.className).toContain("rounded-b-md");
-    // Rows live inside that inset body, not on the card surface above it.
-    expect(body.contains(screen.getByText("prompts"))).toBe(true);
+
+    const section = container.querySelector("section");
+    expect(section).not.toBeNull();
+    const body = Array.from(section!.querySelectorAll("div")).find((el) =>
+      el.className.includes("rounded-[14px]"),
+    );
+    expect(body).toBeTruthy();
+    expect(body!.contains(screen.getByText("prompts"))).toBe(true);
   });
 
-  it("collapses the file list from the header row and keeps the reload button inert", async () => {
-    const { container } = render(<PromptsSkillsCard />);
+  it("keeps the reload control independent of the section title", async () => {
+    render(<PromptsSkillsCard />);
     await screen.findByText("prompts");
 
-    const header = screen.getByRole("button", { name: "Prompts & Skills" });
-    expect(header.getAttribute("aria-expanded")).toBe("true");
-    fireEvent.click(header);
-    await waitFor(() =>
-      expect(screen.getByRole("button", { name: "Prompts & Skills" }).getAttribute("aria-expanded")).toBe("false"),
-    );
-    expect(screen.queryByText("prompts")).toBeNull();
-    // Collapsed card must shrink back to the header (ListBox drops flex-1).
-    expect((container.firstElementChild as HTMLElement).className).not.toContain("flex-1");
-
-    // Reload must not double as the collapse toggle.
     await fireEvent.click(screen.getByRole("button", { name: "Reload prompts & skills" }));
     await waitFor(() => expect(globalThis.fetch).toHaveBeenCalled());
-    expect(screen.getByRole("button", { name: "Prompts & Skills" }).getAttribute("aria-expanded")).toBe("false");
+    // Flat section — file list stays visible after reload.
+    expect(screen.getByText("prompts")).toBeTruthy();
   });
 
   it("expands directories on a single click", async () => {

@@ -3,7 +3,9 @@
  *
  * - Transparent section title (no filled accordion header / chevron)
  * - Soft rounded list body
- * - Rows: title (+ optional description) on the left, control on the right
+ * - Rows: title left / control right on one line; optional description
+ *   sits on its own full-width line underneath (never squeezed beside
+ *   the control)
  */
 
 import type { ReactNode } from "react";
@@ -39,28 +41,51 @@ export function SettingsRow({
   description,
   control,
   className,
+  /**
+   * Narrow rails (PM / Docs / Bot Setup): grow the control column so
+   * fields fill leftover width instead of a tiny fixed pill.
+   * Settings dialog keeps the default (shrink-wrap control on the right).
+   */
+  controlGrow = false,
 }: {
   title: ReactNode;
   description?: ReactNode;
   control?: ReactNode;
   className?: string;
+  controlGrow?: boolean;
 }) {
   return (
     <div
       className={cn(
-        "flex items-center justify-between gap-4 border-t border-black/[0.04] px-4 py-3 first:border-t-0 dark:border-white/[0.06]",
+        "border-t border-black/[0.04] px-4 py-3 first:border-t-0 dark:border-white/[0.06]",
         className,
       )}
     >
-      <div className="min-w-0 flex-1">
-        <div className="text-[length:var(--ui-font-size)] font-medium text-text-primary">{title}</div>
-        {description ? (
-          <div className="mt-0.5 text-[length:var(--ui-text-size)] leading-snug text-text-tertiary">
-            {description}
+      <div className="flex items-center justify-between gap-3">
+        <div className={cn("min-w-0", controlGrow ? "shrink" : "flex-1")}>
+          <div className="text-[length:var(--ui-font-size)] font-medium text-text-primary">
+            {title}
+          </div>
+        </div>
+        {control ? (
+          <div
+            className={cn(
+              controlGrow ? "flex min-w-0 flex-1 justify-end" : "shrink-0",
+            )}
+          >
+            {controlGrow ? (
+              <div className="w-full min-w-0 max-w-full">{control}</div>
+            ) : (
+              control
+            )}
           </div>
         ) : null}
       </div>
-      {control ? <div className="shrink-0">{control}</div> : null}
+      {description ? (
+        <div className="mt-1.5 text-[length:var(--ui-text-size)] leading-snug text-text-tertiary">
+          {description}
+        </div>
+      ) : null}
     </div>
   );
 }

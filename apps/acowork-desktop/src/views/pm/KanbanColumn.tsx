@@ -3,8 +3,8 @@
  *
  * 对齐 UX 设计 §3.3：
  * - useDroppable：整列作为拖放目标（拖到列空白 = 状态流转）
- * - 列头：状态名 + 数量徽章（列根数量），下沿发丝线 —— 与右侧设置面板
- *   的 pane 头同一语法（面板外壳 + 头部发丝线 + 卡片流）
+ * - 列头：状态名 + 数量徽章（列根数量）；clean-style 用 SettingsSection 标题
+ *   语法（tertiary / semibold），不再靠硬发丝线撑层次
  * - 父子树：深度优先扁平化为行数组（depth 缩进），用 @tanstack/react-virtual 虚拟化长列表
  * - 分页：按列根任务切页（子任务随父任务整棵展示，不拆散树），
  *   单页数量来自项目 metadata；列底区间 + 上下页仅在有下一页时出现
@@ -12,9 +12,8 @@
  * - 空状态：pm.board.empty
  * - 可折叠（`onToggleCollapsed`）：窄容器里（群聊右侧任务面板）4 列纵向排列，
  *   默认只留列头，点列头展开。不传这两个 props 时渲染与看板完全一致。
- * - `variant="card"`：列本身画成"设置卡片"（`ListBox` box 那一套）——标题条
- *   `panel-block` + 正文 `panel-inset`，圆角 md，而不是整列一片 `right-panel`。
- *   看板的列是铺满列宽的面板，只有一个底色；侧栏里列要和面板撞色时才用 card。
+ * - `variant="card"`：列本身走 Settings 软表面（rounded-[14px] + soft fill），
+ *   看板的列仍是铺满的 pane；侧栏里列要和面板撞色时才用 card。
  */
 
 import { useEffect, useMemo, useRef, useState } from "react";
@@ -26,11 +25,7 @@ import { usePmBoardStore } from "../../stores/pm/boardStore";
 import { usePmHealthStore } from "../../stores/pm/healthStore";
 import { TaskCard } from "./TaskCard";
 import { OverlayScrollbar } from "../../components/common/OverlayScrollbar";
-import {
-  CAPSULE_PANE_CN,
-  SURFACE_CONTENT_CN,
-  SURFACE_PANEL_CN,
-} from "../../components/common/capsule";
+import { SURFACE_PANEL_CN } from "../../components/common/capsule";
 import { cn } from "../../lib/utils";
 import { boardPageBounds, boardPageSlice } from "../../lib/pm-board-settings";
 import { COUNT_BADGE_BASE_CN } from "../../components/common/sidebarCountBadge";
@@ -53,10 +48,8 @@ interface KanbanColumnProps {
   collapsed?: boolean;
   /**
    * `pane`（默认）= 看板的列：整列一片 `bg-right-panel`。
-   * `card` = 设置卡片语法：`rounded-md` 外壳 + 标题条 `panel-block` +
-   * 正文 `panel-inset`，落在 `bg-right-panel` 的面板上才有层次。
-   * 外壳带 `dialog-radius`：胶囊模式下它就是一张设置卡片，跟着其他卡片
-   * 一起升到 dialog 那一档圆角（否则窄侧栏里只有它还是 6px）。
+   * `card` = Settings 软表面：`rounded-[14px]` + soft fill，落在侧栏面板上
+   * 才有层次。
    */
   variant?: "pane" | "card";
   /** 给了就变可折叠列：列头成为展开/收起按钮。 */
@@ -99,10 +92,8 @@ export function KanbanColumn({
   blastRadiusById,
 }: KanbanColumnProps) {
   const { t } = useTranslation();
-  // 设置卡片语法：标题条 = 外壳那一层（`panel-block`），正文下沉一档
-  // （`panel-inset`）+ 顶沿发丝线。与 `ListBox` box / `ExpandableRow` 一致。
+  // clean-style card variant: soft SettingsSection fill (no inset band).
   const card = variant === "card";
-  const bodySurface = card ? SURFACE_CONTENT_CN : "";
   const healthy = usePmHealthStore((s) => s.healthy);
   const childrenOf = usePmBoardStore((s) => s.childrenOf);
   const { setNodeRef, isOver: dropOver } = useDroppable({
@@ -156,7 +147,7 @@ export function KanbanColumn({
   const virtualizer = useVirtualizer({
     count: flatRows.length,
     getScrollElement: () => scrollRef.current,
-    estimateSize: () => 64,
+    estimateSize: () => 72,
     overscan: 6,
     getItemKey: (index) => flatRows[index].task.id,
   });
@@ -169,30 +160,26 @@ export function KanbanColumn({
     <section
       ref={setNodeRef}
       className={cn(
-        // pane（看板）：列 = 面板（不是卡片），复用设置面板同一个 pane 外壳
-        // CAPSULE_PANE_CN（rounded-xl + 外发丝线 + overflow-hidden）+ right-panel
-        // 底色；里面的任务才是 ListBox 卡片（panel-block + panel-inset 正文）。
-        // card（窄侧栏）：列自己就是那张设置卡片，标题条那一层当外壳。
+        // Do NOT use CAPSULE_PANE_CN / `.pane-radius` here: pill mode forces
+        // `.pane-radius { border-radius: 0 }` for flush top-level panes, which
+        // would erase the column's soft corner. Board columns are nested
+        // content panels, not window chrome.
         card
-          ? "dialog-radius flex min-h-0 flex-col overflow-hidden rounded-md border border-border-outer bg-panel-block"
-          : cn(CAPSULE_PANE_CN, SURFACE_PANEL_CN),
+          ? "flex min-h-0 flex-col overflow-hidden rounded-[14px] bg-black/[0.04] dark:bg-white/[0.07]"
+          : cn(
+              "flex min-h-0 flex-col overflow-hidden rounded-[14px]",
+              SURFACE_PANEL_CN,
+            ),
         // 可折叠列在纵向容器里都按内容高度排（`flex-none`）：折叠 = 只剩列头，
         // 展开 = 列头 + 内容，超过上限的那部分由正文自己的滚动区吃掉 ——
         // 不能写 `flex-1`，那会把列撑成均分的高度，内容少时留下一大片空白。
         onToggleCollapsed ? "flex-none" : "min-w-0 flex-1",
-        active && "border-[var(--color-accent)] bg-[var(--color-accent)]/5",
+        active && "bg-[var(--color-accent)]/5 ring-1 ring-[var(--color-accent)]/40",
       )}
       aria-label={t(i18nKey)}
     >
-      {/* 列头 —— 与设置面板头部同一关系：一行标题 + 下沿发丝线。可折叠时整行
-          是按钮（chevron 指示状态，命中区就是标题栏）；折叠时不画那条发丝线，
-          卡片外框本来就在同一行上，两条紧贴会看起来像一根加粗的线。 */}
-      <header
-        className={cn(
-          "flex shrink-0 items-center gap-1.5 px-2.5 py-2",
-          !collapsed && "border-b border-border-divider",
-        )}
-      >
+      {/* Column header — SettingsSection title grammar (tertiary / semibold). */}
+      <header className="flex shrink-0 items-center gap-1.5 px-3 py-2.5">
         {onToggleCollapsed ? (
           <button
             type="button"
@@ -207,7 +194,7 @@ export function KanbanColumn({
               )}
               aria-hidden
             />
-            <h3 className="min-w-0 flex-1 truncate text-11 font-medium text-text-secondary ">
+            <h3 className="min-w-0 flex-1 truncate text-[length:var(--ui-text-size)] font-semibold text-text-tertiary">
               {t(i18nKey)}
             </h3>
             <span className={countBadge}>
@@ -216,7 +203,7 @@ export function KanbanColumn({
           </button>
         ) : (
           <>
-            <h3 className="min-w-0 flex-1 truncate text-11 font-medium text-text-secondary ">
+            <h3 className="min-w-0 flex-1 truncate text-[length:var(--ui-text-size)] font-semibold text-text-tertiary">
               {t(i18nKey)}
             </h3>
             <span className={countBadge}>
@@ -228,10 +215,10 @@ export function KanbanColumn({
 
       {/* 任务列表 */}
       {collapsed ? null : flatRows.length === 0 ? (
-        <div className={cn("min-h-0 flex-1 p-2", bodySurface)}>
+        <div className="min-h-0 flex-1 px-2.5 pb-2.5 pt-0.5">
           <div
             className={cn(
-              "flex h-16 items-center justify-center rounded-md border border-dashed border-border-outer text-10 text-text-tertiary ",
+              "flex h-16 items-center justify-center rounded-[12px] border border-dashed border-black/[0.08] text-10 text-text-tertiary dark:border-white/12",
               active && "border-[var(--color-accent)] text-[var(--color-accent)]",
             )}
           >
@@ -240,12 +227,14 @@ export function KanbanColumn({
         </div>
       ) : isDragging ? (
         // 拖拽中：全量渲染
+        // pt-0.5 keeps card rings (submitted / drop-over) from clipping under
+        // the overflow viewport's top edge.
         <OverlayScrollbar
           fill="flex"
           maxHeight={onToggleCollapsed ? FOLDED_COLUMN_BODY_MAX_HEIGHT : undefined}
-          className={cn("p-2", bodySurface)}
+          className="px-2.5 pb-2.5 pt-0.5"
         >
-          <div className="space-y-1.5">
+          <div className="space-y-2">
             {flatRows.map((row) => (
               <TaskCard
                 key={row.task.id}
@@ -263,7 +252,7 @@ export function KanbanColumn({
           fill="flex"
           viewportRef={scrollRef}
           maxHeight={onToggleCollapsed ? FOLDED_COLUMN_BODY_MAX_HEIGHT : undefined}
-          className={cn("p-2", bodySurface)}
+          className="px-2.5 pb-2.5 pt-0.5"
         >
           <div style={{ height: virtualizer.getTotalSize(), position: "relative" }}>
             {virtualizer.getVirtualItems().map((vi) => {
@@ -276,7 +265,7 @@ export function KanbanColumn({
                   className="absolute left-0 top-0 w-full"
                   style={{ transform: `translateY(${vi.start}px)` }}
                 >
-                  <div className="pb-1.5">
+                  <div className="pb-2">
                     <TaskCard
                       task={row.task}
                       onOpenTask={onOpenTask}
@@ -293,12 +282,7 @@ export function KanbanColumn({
 
       {/* 分页条：只有真的超过一页才出现，避免给短列增加噪音 */}
       {!collapsed && bounds.totalPages > 1 && (
-        <footer
-          className={cn(
-            "flex shrink-0 items-center justify-between gap-2 border-t border-border-divider px-2 py-1 text-10 text-text-tertiary",
-            bodySurface,
-          )}
-        >
+        <footer className="flex shrink-0 items-center justify-between gap-2 border-t border-black/[0.04] px-2.5 py-1.5 text-10 text-text-tertiary dark:border-white/[0.06]">
           <span className="truncate tabular-nums" aria-live="polite">
             {t("pm.board.pageRange", {
               start: bounds.start,

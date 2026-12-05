@@ -660,14 +660,14 @@ export function WorkflowCanvas({ workflow }: { workflow: PmWorkflow }) {
   return (
     <div className="absolute inset-0 flex bg-chat-body">
       {/* ── Shared template palette ──────────────────────────────── */}
-      <aside className="flex h-full w-52 shrink-0 flex-col border-r border-border-divider bg-right-panel">
-        <div className="flex shrink-0 items-center gap-1 border-b border-border-divider px-2 py-2">
-          <span className="min-w-0 flex-1 truncate text-[11px] font-medium text-text-secondary">
+      <aside className="flex h-full w-52 shrink-0 flex-col border-r border-black/[0.04] bg-right-panel dark:border-white/[0.06]">
+        <div className="flex shrink-0 items-center gap-1 px-3 py-2.5">
+          <span className="min-w-0 flex-1 truncate text-[length:var(--ui-text-size)] font-semibold text-text-tertiary">
             节点库
           </span>
           <button
             type="button"
-            className="flex h-6 w-6 shrink-0 items-center justify-center rounded-md text-text-secondary transition-colors hover:bg-[var(--color-accent)]/10 dark:hover:bg-[var(--color-accent)]/15"
+            className="flex h-6 w-6 shrink-0 items-center justify-center rounded-full text-text-secondary transition-colors hover:bg-black/[0.06] dark:hover:bg-white/10"
             onClick={() => void createTemplate()}
             aria-label="新建共享节点模板"
             title="新建共享节点模板"
@@ -675,7 +675,7 @@ export function WorkflowCanvas({ workflow }: { workflow: PmWorkflow }) {
             <Plus className="h-3.5 w-3.5" />
           </button>
         </div>
-        <OverlayScrollbar fill="flex" className="px-1.5 py-1.5" aria-label="节点模板">
+        <OverlayScrollbar fill="flex" className="px-2 pb-2" aria-label="节点模板">
           {templatesLoading && (
             <p className="px-2 py-4 text-center text-[11px] text-text-tertiary">加载中…</p>
           )}
@@ -694,17 +694,17 @@ export function WorkflowCanvas({ workflow }: { workflow: PmWorkflow }) {
               key={tpl.id}
               onPointerDown={(e) => onPalettePointerDown(e, tpl)}
               onDoubleClick={() => addInstanceFromTemplate(tpl)}
-              className="dialog-radius group mb-1 flex cursor-grab items-start gap-1.5 overflow-hidden rounded-md border border-border-outer bg-panel-block px-1.5 py-1.5 active:cursor-grabbing hover:border-[var(--color-accent)]/40"
+              className="group mb-1.5 flex cursor-grab items-start gap-1.5 overflow-hidden rounded-[12px] bg-black/[0.04] px-2 py-1.5 transition-colors active:cursor-grabbing hover:bg-black/[0.06] dark:bg-white/[0.07] dark:hover:bg-white/[0.09]"
               title="拖入画布或双击添加；用右侧图标编辑 / 删除模板"
             >
               <span
-                className="mt-1 h-2 w-2 shrink-0 rounded-sm"
+                className="mt-1.5 h-1.5 w-1.5 shrink-0 rounded-full"
                 style={{ background: NODE_ACCENT }}
               />
               <div className="min-w-0 flex-1">
                 <div className="flex items-center gap-1">
                   <TaskTypeIcon type={tpl.type} className="text-[10px]" />
-                  <span className="truncate text-[11px] text-text">
+                  <span className="truncate text-[11px] font-medium text-text-primary">
                     {tpl.title}
                   </span>
                 </div>
@@ -719,7 +719,7 @@ export function WorkflowCanvas({ workflow }: { workflow: PmWorkflow }) {
               </div>
               <button
                 type="button"
-                className="flex h-6 w-6 shrink-0 items-center justify-center rounded-md text-text-tertiary opacity-0 transition-colors hover:bg-[var(--color-accent)]/10 hover:text-text focus-visible:bg-[var(--color-accent)]/15 focus-visible:opacity-100 group-hover:opacity-100 dark:hover:bg-[var(--color-accent)]/15"
+                className="flex h-6 w-6 shrink-0 items-center justify-center rounded-full text-text-tertiary opacity-0 transition-colors hover:bg-black/[0.06] hover:text-text focus-visible:opacity-100 group-hover:opacity-100 dark:hover:bg-white/10"
                 title="编辑模板"
                 aria-label="编辑模板"
                 onClick={(e) => {
@@ -731,7 +731,7 @@ export function WorkflowCanvas({ workflow }: { workflow: PmWorkflow }) {
               </button>
               <button
                 type="button"
-                className="flex h-6 w-6 shrink-0 items-center justify-center rounded-md text-text-tertiary opacity-0 transition-colors hover:bg-danger-icon/10 hover:text-danger-icon focus-visible:bg-danger-icon/15 focus-visible:opacity-100 group-hover:opacity-100"
+                className="flex h-6 w-6 shrink-0 items-center justify-center rounded-full text-text-tertiary opacity-0 transition-colors hover:bg-danger-icon/10 hover:text-danger-icon focus-visible:opacity-100 group-hover:opacity-100"
                 title="删除模板"
                 aria-label="删除模板"
                 onClick={(e) => {
@@ -759,7 +759,7 @@ export function WorkflowCanvas({ workflow }: { workflow: PmWorkflow }) {
           )}
           style={{
             backgroundImage:
-              "radial-gradient(circle at 1px 1px, color-mix(in srgb, var(--color-text) 12%, transparent) 1px, transparent 0)",
+              "radial-gradient(circle at 1px 1px, color-mix(in srgb, var(--color-text) 7%, transparent) 1px, transparent 0)",
             backgroundSize: `${20 * vp.scale}px ${20 * vp.scale}px`,
             backgroundPosition: `${vp.x}px ${vp.y}px`,
           }}
@@ -847,11 +847,11 @@ export function WorkflowCanvas({ workflow }: { workflow: PmWorkflow }) {
                   data-wf-node={node.id}
                   className={cn(
                     // No overflow-hidden on the card: ports must sit half outside
-                    // as full rings (prototype `.port`). Clip only the inner face.
-                    "dialog-radius absolute flex flex-col select-none rounded-md border bg-panel-block shadow-md",
+                    // as full rings. Clip only the inner face.
+                    "absolute flex flex-col select-none rounded-[14px] bg-black/[0.06] dark:bg-white/[0.09]",
                     selected
-                      ? "border-[var(--color-accent)] ring-1 ring-[var(--color-accent)]/50"
-                      : "border-border-outer hover:border-[var(--color-accent)]/40",
+                      ? "ring-2 ring-[var(--color-accent)]/60"
+                      : "hover:bg-black/[0.08] dark:hover:bg-white/[0.12]",
                   )}
                   style={{
                     left: node.x,
@@ -866,24 +866,20 @@ export function WorkflowCanvas({ workflow }: { workflow: PmWorkflow }) {
                     nodeMenu.openAt(e, { id: node.id });
                   }}
                 >
-                  {/* The inner face is clipped by the card's own corner, whatever the
-                      radius mode made it — `inherit`, not a literal 5px, which
-                      is what let the accent strip poke out once the card's
-                      radius stepped up in capsule mode. */}
                   <div className="flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden rounded-[inherit]">
-                    {/* Type accent — top strip (design 36 / prototype `.node .bar`) */}
-                    <span
-                      className="h-1 w-full shrink-0"
-                      style={{ background: NODE_ACCENT }}
-                    />
-                    <div className="relative flex min-h-0 min-w-0 flex-1 flex-col justify-center px-2.5 py-1.5">
-                      <div className="flex items-center gap-1">
+                    <div className="relative flex min-h-0 min-w-0 flex-1 flex-col justify-center px-3 py-2">
+                      <div className="flex items-center gap-1.5">
+                        <span
+                          className="h-1.5 w-1.5 shrink-0 rounded-full"
+                          style={{ background: NODE_ACCENT }}
+                          aria-hidden
+                        />
                         <TaskTypeIcon type={node.type} className="text-[11px]" />
-                        <span className="truncate text-xs font-medium text-text">
+                        <span className="truncate text-xs font-medium text-text-primary">
                           {node.title}
                         </span>
                       </div>
-                      <div className="mt-1 flex items-center gap-1.5 text-[10px] text-text-tertiary">
+                      <div className="mt-1.5 flex items-center gap-1.5 text-[10px] text-text-tertiary">
                         {assignee ? (
                           <>
                             <MemberAvatar member={assignee} size={14} />
@@ -894,20 +890,19 @@ export function WorkflowCanvas({ workflow }: { workflow: PmWorkflow }) {
                         ) : (
                           <span className="truncate">未指派</span>
                         )}
-                        <span className="ml-auto shrink-0 rounded px-1 py-0.5 text-[9px] uppercase tracking-wide text-text-tertiary ring-1 ring-border-outer">
+                        <span className="ml-auto shrink-0 rounded-full bg-black/[0.06] px-1.5 py-0.5 text-[9px] font-medium uppercase tracking-wide text-text-tertiary dark:bg-white/10">
                           {node.approval === "human" ? "审" : "自"}
                         </span>
                       </div>
                     </div>
                   </div>
 
-                  {/* Hollow ring ports (prototype `.port`) — fill matches card so
-                      only the border reads; hover fills accent. */}
+                  {/* Hollow ring ports — soft fill matches node surface. */}
                   <button
                     type="button"
                     data-wf-port="in"
                     data-wf-node-id={node.id}
-                    className="absolute left-0 top-1/2 z-10 -translate-x-1/2 -translate-y-1/2 rounded-full border-2 border-border-strong bg-panel-block hover:border-[var(--color-accent)] hover:bg-[var(--color-accent)]"
+                    className="absolute left-0 top-1/2 z-10 -translate-x-1/2 -translate-y-1/2 rounded-full border-2 border-border-strong bg-chat-body hover:border-[var(--color-accent)] hover:bg-[var(--color-accent)]"
                     style={{ width: PORT_R * 2, height: PORT_R * 2 }}
                     title="输入桩"
                     onPointerDown={(e) => e.stopPropagation()}
@@ -917,7 +912,7 @@ export function WorkflowCanvas({ workflow }: { workflow: PmWorkflow }) {
                     type="button"
                     data-wf-port="out"
                     data-wf-node-id={node.id}
-                    className="absolute right-0 top-1/2 z-10 -translate-y-1/2 translate-x-1/2 rounded-full border-2 border-border-strong bg-panel-block hover:border-[var(--color-accent)] hover:bg-[var(--color-accent)]"
+                    className="absolute right-0 top-1/2 z-10 -translate-y-1/2 translate-x-1/2 rounded-full border-2 border-border-strong bg-chat-body hover:border-[var(--color-accent)] hover:bg-[var(--color-accent)]"
                     style={{ width: PORT_R * 2, height: PORT_R * 2 }}
                     title="拖出连线"
                     onPointerDown={(e) => onOutPortDown(e, node)}
@@ -953,18 +948,21 @@ export function WorkflowCanvas({ workflow }: { workflow: PmWorkflow }) {
 
       {drag?.kind === "palette" && drag.active && (
         <div
-          className="pointer-events-none fixed z-50 w-[200px] overflow-hidden rounded-md border border-[var(--color-accent)] bg-panel-block shadow-lg opacity-90"
+          className="pointer-events-none fixed z-50 w-[200px] overflow-hidden rounded-[14px] bg-black/[0.08] opacity-95 ring-2 ring-[var(--color-accent)]/50 dark:bg-white/[0.12]"
           style={{ left: drag.clientX + 12, top: drag.clientY + 12 }}
         >
-          <span
-            className="block h-1 w-full"
-            style={{ background: NODE_ACCENT }}
-          />
-          <div className="px-2.5 py-1.5">
-            <div className="truncate text-xs font-medium text-text">
-              {drag.template.title}
+          <div className="px-3 py-2">
+            <div className="flex items-center gap-1.5">
+              <span
+                className="h-1.5 w-1.5 shrink-0 rounded-full"
+                style={{ background: NODE_ACCENT }}
+                aria-hidden
+              />
+              <div className="truncate text-xs font-medium text-text-primary">
+                {drag.template.title}
+              </div>
             </div>
-            <div className="mt-0.5 text-[10px] text-text-tertiary">放到画布松手</div>
+            <div className="mt-1 text-[10px] text-text-tertiary">放到画布松手</div>
           </div>
         </div>
       )}

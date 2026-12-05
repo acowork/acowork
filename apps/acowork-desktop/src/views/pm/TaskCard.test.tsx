@@ -1,9 +1,8 @@
 /**
  * TaskCard — 两条硬约束。
  *
- * 1. 卡片是两段：标题带 + `border-t` 发丝线 + `bg-panel-inset` 正文带（与
- *    右侧设置面板的 ListBox 卡片同一语法）。合成一整块平铺色块就又是另一种
- *    卡片了。
+ * 1. clean-style soft card：单层 `rounded-[14px]` + soft fill；标题 / 元信息
+ *    用发丝分隔，不再走 ListBox 的 panel-block / panel-inset 两段。
  * 2. 源卡片绝不贴 dnd-kit 的 active transform。看板用 `<DragOverlay>` 画跟随
  *    指针的那一份，而 `ActiveDraggableContext` 的 transform 带 scaleX/scaleY
  *    （dnd-kit core `adjustScale` = overRect / activeNodeRect）：指针还在源卡片
@@ -85,28 +84,32 @@ function renderCard(
 }
 
 describe("TaskCard card grammar", () => {
-  it("splits title band from an inset body band", () => {
+  it("uses a single soft clean-style surface", () => {
     renderCard();
     const card = screen.getByLabelText("Task 1");
 
-    // 外壳 = ListBox box：圆角卡片 + 外发丝线 + 裁掉子块自己的圆角
     expect(card.className).toContain("overflow-hidden");
-    expect(card.className).toContain("bg-panel-block");
+    expect(card.className).toContain("rounded-[14px]");
+    expect(card.className).toContain("bg-black/[0.04]");
+    expect(card.className).not.toContain("bg-panel-block");
 
-    // 两段：标题带、正文带（待审核任务才有第三段，这里没有）
+    // Title + meta (review adds a third soft strip).
     expect(card.children).toHaveLength(2);
     const body = card.children[1] as HTMLElement;
     expect(body.className).toContain("border-t");
-    expect(body.className).toContain("bg-panel-inset");
+    expect(body.className).not.toContain("bg-panel-inset");
   });
 
-  it("adds the review band as a third separated segment", () => {
+  it("adds the review band as a third soft segment with pill CTAs", () => {
     renderCard({ status: "submitted" });
     const card = screen.getByLabelText("Task 1");
     expect(card.children).toHaveLength(3);
     const review = card.children[2] as HTMLElement;
     expect(review.className).toContain("border-t");
-    expect(review.className).toContain("bg-panel-inset");
+    expect(review.className).toContain("bg-warning-surface");
+    expect(
+      screen.getByRole("button", { name: "✓ pm.review.approve" }).className,
+    ).toContain("rounded-full");
   });
 });
 

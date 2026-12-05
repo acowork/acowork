@@ -44,8 +44,6 @@ import { cn } from "../../lib/utils";
 import { SIDEBAR_ROW_AVATAR_PX } from "../../lib/ui-styles";
 import { CAPSULE_PANE_CN } from "../../components/common/capsule";
 import { useTranslation } from "../../i18n/useTranslation";
-import { ProjectCreateDialog } from "./ProjectCreateDialog";
-import { WorkflowCreateDialog } from "./WorkflowCreateDialog";
 import type { PmProject, PmWorkflow } from "../../lib/pm-types";
 
 /**
@@ -67,9 +65,7 @@ export function PmSidebar({ width }: { width?: number }) {
   const loadingProjects = usePmProjectStore((s) => s.loading);
   const selectProject = usePmProjectStore((s) => s.selectProject);
   const deleteProject = usePmProjectStore((s) => s.deleteProject);
-  const projectCreating = usePmProjectStore((s) => s.creating);
   const openProjectCreate = usePmProjectStore((s) => s.openCreate);
-  const closeProjectCreate = usePmProjectStore((s) => s.closeCreate);
 
   const workflows = usePmWorkflowStore((s) => s.workflows);
   const selectedWorkflow = usePmWorkflowStore((s) => s.selected);
@@ -78,9 +74,7 @@ export function PmSidebar({ width }: { width?: number }) {
   const workflowError = usePmWorkflowStore((s) => s.error);
   const selectWorkflow = usePmWorkflowStore((s) => s.selectWorkflow);
   const deleteWorkflow = usePmWorkflowStore((s) => s.deleteWorkflow);
-  const workflowCreating = usePmWorkflowStore((s) => s.creating);
   const openWorkflowCreate = usePmWorkflowStore((s) => s.openCreate);
-  const closeWorkflowCreate = usePmWorkflowStore((s) => s.closeCreate);
   const loadWorkflows = usePmWorkflowStore((s) => s.loadWorkflows);
   const setActivePane = usePmWorkflowStore((s) => s.setActivePane);
 
@@ -333,7 +327,7 @@ export function PmSidebar({ width }: { width?: number }) {
                     <ProjectAvatar
                       project={p}
                       size={SIDEBAR_ROW_AVATAR_PX}
-                      className={active ? "ring-white/40" : undefined}
+                      selected={active}
                     />
                   }
                   title={p.title}
@@ -443,7 +437,7 @@ export function PmSidebar({ width }: { width?: number }) {
                       project={w}
                       scope="workflow"
                       size={SIDEBAR_ROW_AVATAR_PX}
-                      className={active ? "ring-white/40" : undefined}
+                      selected={active}
                     />
                   }
                   title={w.title}
@@ -565,11 +559,9 @@ export function PmSidebar({ width }: { width?: number }) {
         )}
       </div>
 
-      {/* 新建项目（图标 / 描述 / 成员 / 群主一步到位） */}
-      {projectCreating && <ProjectCreateDialog onClose={closeProjectCreate} />}
-
-      {/* 新建工作流（标题 / 描述 / 图标 / 成员 / 群主一步到位） */}
-      {workflowCreating && <WorkflowCreateDialog onClose={closeWorkflowCreate} />}
+      {/* Create dialogs mount on ProjectsView — PmSidebar is hidden in
+          clean-style (`hideSidebar`), so hosting them here left palette /
+          empty-state creates with nowhere to paint. */}
 
       {/* 删除确认 */}
       <ConfirmDialog

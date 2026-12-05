@@ -297,26 +297,29 @@ function RunNodeCard({
   const chip = status ? TASK_CHIP[status] : null;
   return (
     <div
-      className="absolute rounded-lg border border-border-outer bg-panel-block text-text shadow"
+      className="absolute rounded-[14px] bg-black/[0.06] text-text dark:bg-white/[0.09]"
       style={{ left: node.x, top: node.y, width: NODE_W, minHeight: NODE_H }}
     >
-      <div
-        className="h-1 rounded-t-lg"
-        style={{ background: "var(--color-accent)" }}
-      />
-      <div className="space-y-1 p-2">
-        <div className="truncate text-xs font-semibold">{node.title}</div>
+      <div className="space-y-1.5 p-3">
+        <div className="flex items-center gap-1.5">
+          <span
+            className="h-1.5 w-1.5 shrink-0 rounded-full"
+            style={{ background: "var(--color-accent)" }}
+            aria-hidden
+          />
+          <div className="truncate text-xs font-semibold text-text-primary">{node.title}</div>
+        </div>
         <div className="flex flex-wrap gap-1">
           {chip ? (
-            <span className={cn("rounded px-1.5 py-0.5 text-[10px]", chip.className)}>
+            <span className={cn("rounded-full px-1.5 py-0.5 text-[10px]", chip.className)}>
               {chip.label}
             </span>
           ) : (
-            <span className="rounded bg-surface-strong px-1.5 py-0.5 text-[10px] text-text-tertiary">
+            <span className="rounded-full bg-black/[0.06] px-1.5 py-0.5 text-[10px] text-text-tertiary dark:bg-white/10">
               未物化
             </span>
           )}
-          <span className="rounded bg-surface-strong px-1.5 py-0.5 text-[10px] text-text-tertiary">
+          <span className="rounded-full bg-black/[0.06] px-1.5 py-0.5 text-[10px] text-text-tertiary dark:bg-white/10">
             {node.approval === "human" ? "人审" : "自动"}
           </span>
         </div>

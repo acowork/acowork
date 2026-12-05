@@ -116,23 +116,21 @@ describe("control radius pill mode", () => {
     expect(read("views", "pm", "TaskActivity.tsx")).toContain(
       '"dialog-radius rounded-md border border-border-outer"',
     );
-    // The doc library's CONTENTS card — the list's own frame, not its rows.
+    // clean-style: doc CONTENTS list uses Settings soft surface (title
+    // outside, soft body) — not a bordered dialog-radius card.
     expect(read("views", "doc", "LibraryOverview.tsx")).toContain(
-      '"dialog-radius overflow-hidden rounded-md border border-border-outer"',
+      'rounded-[14px] bg-black/[0.04] dark:bg-white/[0.07]',
     );
-    // The doc settings panel's inner boxes (the Details fact list, the
-    // custom-permission member list and its read-only hint) are frames too.
-    expect(read("views", "doc", "DocInfoCard.tsx")).toContain(
-      '"dialog-radius space-y-0.5 rounded-md border border-border-outer',
-    );
+    // Doc info migrated to SettingsSection; permissions still keep a
+    // dialog-radius member frame for pill-mode step-up.
+    expect(read("views", "doc", "DocInfoCard.tsx")).toContain("SettingsSection");
     expect(read("views", "doc", "DocPermissionsCard.tsx")).toContain(
       '"dialog-radius rounded-md border border-border-divider"',
     );
-    // The task columns of the chat right panel (the `card` variant of
-    // KanbanColumn) are setting cards too: same frame, same step up. The
-    // task card INSIDE them already wears it (`TaskCard.tsx`).
+    // Board / sidebar columns: soft rounded fill (not CAPSULE pane-radius,
+    // which pill mode forces to 0).
     expect(read("views", "pm", "KanbanColumn.tsx")).toContain(
-      '"dialog-radius flex min-h-0 flex-col overflow-hidden rounded-md border border-border-outer bg-panel-block"',
+      "rounded-[14px]",
     );
     // The sign-in / setup cards share clean dialog chrome (`DIALOG_CARD_CLASS`
     // includes `.dialog-radius` so pill mode still steps the corner).
@@ -150,18 +148,13 @@ describe("control radius pill mode", () => {
     expect(read("components", "agent-list", "PermissionDialog.tsx")).toContain(
       '"dialog-radius relative z-10 w-full max-w-md rounded-[18px] border border-border-outer',
     );
-    // pm task cards and workflow nodes are cards, not controls.
-    expect(read("views", "pm", "TaskCard.tsx")).toContain(
-      '"group dialog-radius w-full overflow-hidden rounded-md border border-border-outer',
-    );
-    expect(read("views", "pm", "workflow", "WorkflowCanvas.tsx")).toContain(
-      '"dialog-radius absolute flex flex-col select-none rounded-md border bg-panel-block',
-    );
-    // The node's inner clip must follow the card's corner in BOTH modes — a
-    // literal 5px (the old 6px-minus-hairline) let the accent strip poke out
-    // once the card stepped up to 12px.
+    // clean-style: task cards + workflow nodes use soft fills, not
+    // dialog-radius bordered shells.
+    expect(read("views", "pm", "TaskCard.tsx")).toContain("rounded-[14px]");
+    expect(read("views", "pm", "TaskCard.tsx")).toContain("bg-black/[0.04]");
     const node = read("views", "pm", "workflow", "WorkflowCanvas.tsx");
-    expect(node).toContain("rounded-[inherit]");
+    expect(node).toContain("rounded-[14px]");
+    expect(node).toContain("bg-black/[0.06]");
     expect(node).not.toContain("rounded-[5px]");
     // A menu's footer action ("Add Model" / "Add Workspace" / compress
     // summary) KEEPS the capsule: it is a full-width button, and the pill is

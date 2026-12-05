@@ -27,18 +27,26 @@ import {
 import type { AvatarAssetEntry, AvatarConfigResponse } from "../../lib/types";
 import { log } from "../../lib/logger";
 import { useToast } from "../common/ToastProvider";
-import { ListBox, ExpandableRow } from "../common/list";
 import { flushPendingWrites } from "./agentSetupPendingWrites";
 import { buildProfilePatchFromServerConfig } from "./agentSetupConfigSync";
 import { resolveEffectiveAvatar } from "./agentSetupAvatar";
-import {
-  initialCardOpenState,
-  type AgentSetupCardId,
-} from "./agentSetupCards";
 import { PromptsSkillsCard } from "../debug/PromptsSkillsCard";
 import { PermissionDialog } from "../agent-list/PermissionDialog";
 import { ToolsCards } from "./ToolsCards";
 import { OverlayScrollbar } from "../common/OverlayScrollbar";
+import {
+  SettingsBlock,
+  SettingsRow,
+  SettingsSection,
+} from "../settings/SettingsSection";
+import { DIALOG_GHOST_BTN_CLASS } from "../../lib/dialogChrome";
+import { CONTROL_SURFACE_CLASS } from "../../lib/ui-styles";
+import { cn } from "../../lib/utils";
+
+/** Right-rail row control — fills the SettingsRow controlGrow column. */
+const ROW_CONTROL =
+  `${CONTROL_SURFACE_CLASS} w-full rounded-full py-1.5 text-[length:var(--ui-text-chrome)]`;
+const ROW_DROPDOWN = "w-full";
 
 // ── Helpers ───────────────────────────────────────────────────────────
 
@@ -234,12 +242,10 @@ export function AgentSetupTab() {
 
   // ── Avatar picker popup positioning ─────────────────────────────
   // The picker popup used to be `absolute` inside the avatar button's
-  // `.relative` wrapper. Once the setup panel became a set of
-  // collapsible `ListBox` cards (each `overflow-hidden`), that absolute
-  // popup got clipped by the card. Fix mirrors the Tooltip /
-  // ContextMenu pattern: render the popup through `createPortal` to
-  // `document.body` with `position: fixed`, anchored to the avatar
-  // button's measured rect.
+  // `.relative` wrapper and got clipped by ancestor overflow. Fix
+  // mirrors the Tooltip / ContextMenu pattern: render through
+  // `createPortal` to `document.body` with `position: fixed`, anchored
+  // to the avatar button's measured rect.
   //   - `avatarAnchorRef`   → the `.relative` wrapper around the button
   //   - `avatarPopupPos`    → { top, left } viewport coords for the popup
   //   - Position is computed synchronously on open (no first-frame
@@ -270,21 +276,6 @@ export function AgentSetupTab() {
       window.removeEventListener("scroll", computeAvatarPopupPos, true);
     };
   }, [avatarPopupOpen, computeAvatarPopupPos]);
-
-  // ── Section collapse state ──────────────────────────────────────
-  // Seven level-1 collapsible cards, all on the one box-card grammar the
-  // Status / Memory panels use. The list got this long when the Tools
-  // panel's Builtin / MCP cards and the Debug panel's Prompts & Skills
-  // card moved in, so the panel shows only the FIRST card expanded and starts
-  // the rest collapsed — one rule, stated once in `agentSetupCards.ts`,
-  // which also owns the render order. The user can open every card; only
-  // the initial value comes from there.
-  const [openCards, setOpenCards] = useState<Record<AgentSetupCardId, boolean>>(
-    initialCardOpenState,
-  );
-  const toggleCard = useCallback((id: AgentSetupCardId) => {
-    setOpenCards((prev) => ({ ...prev, [id]: !prev[id] }));
-  }, []);
 
   // Draft text of the router's history-budget input while it is focused.
   // Committing per keystroke would clamp "8" into "1000" and turn the next
@@ -1013,7 +1004,7 @@ export function AgentSetupTab() {
   }, [defaultReasoningLevels, profile.defaultReasoningEffort, t]);
 
   return (
-    <OverlayScrollbar dataTabScroll className="flex-1 bg-right-panel p-3">
+    <OverlayScrollbar dataTabScroll className="flex-1 bg-right-panel px-3.5 pb-6 pt-1">
       {/* ADR-087: view-only caller — say so up front instead of letting
           each write fail one toast at a time. `can_manage === false` is
           server-computed; `undefined` (Local mode / pre-087 Gateway)
@@ -1021,26 +1012,14 @@ export function AgentSetupTab() {
       {selectedAgent?.can_manage === false && (
         <div
           role="note"
-          className="mb-2 rounded-md border border-[var(--color-warning)]/40 bg-[var(--color-warning)]/10 px-3 py-2 text-11 text-text-secondary"
+          className="mb-[22px] rounded-[14px] border border-[var(--color-warning)]/40 bg-[var(--color-warning)]/10 px-4 py-3 text-[length:var(--ui-text-chrome)] text-text-secondary"
         >
           {t("apiError.readOnlyBanner")}
         </div>
       )}
-      {/* ── Card 1: Agent Info ────────────────────────────────
-          Avatar picker + display name. Level-1 collapsible card
-          matching the Status-tab Session/Agent Status and
-          Setup-panel Builtin/Web Search/MCP cards grammar (same
-          body chrome via `bg-panel-inset` + border-t hairline).
-          Default open so the previous always-visible behavior
-          is preserved. */}
-      <ListBox dividers={false}>
-        <ExpandableRow
-          open={openCards.agentInfo}
-          onToggle={() => toggleCard("agentInfo")}
-          title={t("agentSetup.sectionAgentInfo")}
-          ariaLabel={t("agentSetup.sectionAgentInfo")}
-          bodyClassName="rounded-b-md border-t border-border-divider bg-panel-inset px-3 py-3"
-        >
+      {/* Agent Info — SettingsSection flat block (Settings dialog grammar). */}
+      <SettingsSection title={t("agentSetup.sectionAgentInfo")}>
+        <SettingsBlock>
           <div className="space-y-3">
     {/* Avatar preview — click to open picker popup */}
           <div className="flex items-center gap-3">
@@ -1068,7 +1047,7 @@ export function AgentSetupTab() {
               </button>
 
               {/* Avatar picker popup — rendered via createPortal to
-                  document.body so the ListBox card's overflow-hidden
+                  document.body so any ancestor overflow-hidden
                   does not clip it (same pattern as Tooltip/ContextMenu).
                   `position: fixed` anchors to the avatar button's
                   measured viewport coords (avatarPopupPos). */}
@@ -1194,11 +1173,12 @@ export function AgentSetupTab() {
             </div>
           </div>
 
-    {/* Agent Name */}
-          <div className="space-y-1">
-            <label className="block text-10 font-medium text-text-tertiary ">
-              {t("agentSetup.agentName")}
-            </label>
+          </div>
+        </SettingsBlock>
+        <SettingsRow
+          controlGrow
+          title={t("agentSetup.agentName")}
+          control={
             <StyledInput
               type="text"
               value={nameDraft ?? selectedAgent.name ?? ""}
@@ -1208,31 +1188,16 @@ export function AgentSetupTab() {
                 if (e.key === "Enter") void commitAgentName();
               }}
               placeholder={selectedAgent.name ?? "Agent name"}
-              className="rounded-md bg-panel-block"
+              className={ROW_CONTROL}
             />
-          </div>
-          </div>
-        </ExpandableRow>
-      </ListBox>
+          }
+        />
+      </SettingsSection>
 
-      {/* Divider — full panel-width hairline separating the
-          Agent Info card (above) from the Permissions card (below). */}
-      <div className="-mx-3 my-2 border-t border-border-divider" />
-
-      {/* ── Card 2: Permissions ────────────────────────────────
-          The right-click "Permissions" dialog, hosted inline: same
-          component (`inline` only swaps the modal chrome for this card's
-          ExpandableRow), so the two surfaces cannot drift. Owner / guests /
-          visibility / 自启动 all come from the one Gateway row. */}
-      <ListBox dividers={false}>
-        <ExpandableRow
-          open={openCards.permissions}
-          onToggle={() => toggleCard("permissions")}
-          title={t("agentSetup.sectionPermissions")}
-          ariaLabel={t("agentSetup.sectionPermissions")}
-          bodyClassName="rounded-b-md border-t border-border-divider bg-panel-inset px-3 py-3"
-        >
-          {/* `open` + a no-op `onClose`: the card cannot be dismissed, and the
+      {/* Permissions — same PermissionDialog inline form, SettingsSection chrome. */}
+      <SettingsSection title={t("agentSetup.sectionPermissions")}>
+        <SettingsBlock>
+          {/* `open` + a no-op `onClose`: the section cannot be dismissed, and the
               form only calls it from the (absent) Cancel / post-save path. */}
           <PermissionDialog
             inline
@@ -1244,36 +1209,20 @@ export function AgentSetupTab() {
             }}
             onClose={() => {}}
           />
-        </ExpandableRow>
-      </ListBox>
+        </SettingsBlock>
+      </SettingsSection>
 
-      <div className="-mx-3 my-2 border-t border-border-divider" />
-
-      {/* ── Card 3: Session Parameters ─────────────────────────
-          Iteration / session-count / approval /
-          shell-approval / compression-ratio knobs. Same
-          level-1 collapsible grammar as Card 1. */}
-      <ListBox dividers={false}>
-        <ExpandableRow
-          open={openCards.sessionParams}
-          onToggle={() => toggleCard("sessionParams")}
-          title={t("agentSetup.sectionSessionParams")}
-          ariaLabel={t("agentSetup.sectionSessionParams")}
-          bodyClassName="rounded-b-md border-t border-border-divider bg-panel-inset px-3 py-3"
-        >
-          <div className="space-y-3">
-    {/* Session Language (per-agent LLM language override).
-        Empty value = "follow global UserProfile.language" (the
-        existing default behaviour). The empty option triggers a
-        `null` PUT body thanks to the `value ?? null` shim in
-        `putField`, which the runtime maps to `FieldPatch::Clear`. */}
-          <div className="space-y-1">
-            <label className="block text-10 font-medium text-text-tertiary ">
-              {t("agentSetup.sessionLanguage")}
-            </label>
+      <SettingsSection title={t("agentSetup.sectionSessionParams")}>
+        {/* Session Language — empty = follow global UserProfile.language. */}
+        <SettingsRow
+          controlGrow
+          title={t("agentSetup.sessionLanguage")}
+          description={t("agentSetup.sessionLanguageDesc")}
+          control={
             <Dropdown
               value={profile.sessionLanguage ?? ""}
               onChange={(v) => saveField("sessionLanguage", v === "" ? undefined : v)}
+              className={ROW_DROPDOWN}
               options={[
                 { value: "", label: t("agentSetup.sessionLanguageFollow") },
                 { value: "zh-CN", label: t("language.zhCN") },
@@ -1283,16 +1232,12 @@ export function AgentSetupTab() {
                 { value: "ko", label: t("language.ko") },
               ]}
             />
-            <p className="text-9 text-text-tertiary ">
-              {t("agentSetup.sessionLanguageDesc")}
-            </p>
-          </div>
-
-    {/* Max Iterations */}
-          <div className="space-y-1">
-            <label className="block text-10 font-medium text-text-tertiary ">
-              {t("agentSetup.maxIterations")}
-            </label>
+          }
+        />
+        <SettingsRow
+          controlGrow
+          title={t("agentSetup.maxIterations")}
+          control={
             <StyledInput
               type="number"
               min={0}
@@ -1306,15 +1251,15 @@ export function AgentSetupTab() {
                 );
               }}
               placeholder={t("agentSetup.defaultIterations")}
-              className="rounded-md"
+              className={ROW_CONTROL}
             />
-          </div>
-
-    {/* Max Sessions (ADR-024) */}
-          <div className="space-y-1">
-            <label className="block text-10 font-medium text-text-tertiary ">
-              {t("agentSetup.maxSessions")}
-            </label>
+          }
+        />
+        <SettingsRow
+          controlGrow
+          title={t("agentSetup.maxSessions")}
+          description={t("agentSetup.maxSessionsDesc")}
+          control={
             <StyledInput
               type="number"
               min={0}
@@ -1328,18 +1273,15 @@ export function AgentSetupTab() {
                 );
               }}
               placeholder="2000 (default)"
-              className="rounded-md"
+              className={ROW_CONTROL}
             />
-            <p className="text-9 text-text-tertiary ">
-              {t("agentSetup.maxSessionsDesc")}
-            </p>
-          </div>
-
-    {/* Approval Timeout */}
-          <div className="space-y-1">
-            <label className="block text-10 font-medium text-text-tertiary ">
-              {t("agentSetup.approvalTimeout")}
-            </label>
+          }
+        />
+        <SettingsRow
+          controlGrow
+          title={t("agentSetup.approvalTimeout")}
+          description={t("agentSetup.approvalTimeoutDesc")}
+          control={
             <StyledInput
               type="number"
               min={0}
@@ -1354,28 +1296,54 @@ export function AgentSetupTab() {
                 );
               }}
               placeholder="300 (5 min)"
-              className="rounded-md"
+              className={ROW_CONTROL}
             />
-            <p className="text-9 text-text-tertiary ">
-              {t("agentSetup.approvalTimeoutDesc")}
-            </p>
-          </div>
-
-
-    {/* Shell Command Approval Threshold */}
-          <div className="space-y-1">
-            <label className="block text-10 font-medium text-text-tertiary ">
-              {t("agentSetup.shellCommandApproval")}
-            </label>
+          }
+        />
+        <SettingsRow
+          controlGrow
+          title={t("agentSetup.shellCommandApproval")}
+          description={
+            <>
+              <span>{t("agentSetup.approvalDesc")}</span>{" "}
+              <button
+                type="button"
+                onClick={async () => {
+                  if (!selectedAgentId) return;
+                  const url = `${getGatewayUrl()}/api/agents/${selectedAgentId}/shell-risk-rules`;
+                  try {
+                    const resp = await fetch(url);
+                    if (!resp.ok) {
+                      log.error("[AgentSetupTab] Failed to fetch shell risk rules:", resp.status);
+                      return;
+                    }
+                    const data = (await resp.json()) as { content: string; has_user_override: boolean };
+                    useFileEditorStore.getState().openFileWithContent(
+                      selectedAgentId,
+                      "__agent_home__",
+                      "config/shell_risk_rules.toml",
+                      data.content,
+                      "ini",
+                    );
+                  } catch (e) {
+                    log.error("[AgentSetupTab] Error opening shell risk rules:", e);
+                  }
+                }}
+                className="underline underline-offset-2 transition-colors hover:text-text-secondary"
+              >
+                {t("agentSetup.editRiskRules")}
+              </button>
+            </>
+          }
+          control={
             <Dropdown
               value={
-                // Legacy "never" (pre-rename) is normalized to "auto_approve" so
-                // profiles saved before the rename still show the right option.
                 profile.shellApprovalThreshold === "never"
                   ? "auto_approve"
                   : (profile.shellApprovalThreshold ?? "high")
               }
               onChange={(v) => saveField("shellApprovalThreshold", v)}
+              className={ROW_DROPDOWN}
               options={[
                 { value: "medium", label: t("agentSetup.approvalMedium") },
                 { value: "low", label: t("agentSetup.approvalLow") },
@@ -1383,43 +1351,14 @@ export function AgentSetupTab() {
                 { value: "auto_approve", label: t("agentSetup.approvalAutoApprove") },
               ]}
             />
-            <p className="text-9 text-text-tertiary ">
-              {t("agentSetup.approvalDesc")}
-            </p>
-            <button
-              onClick={async () => {
-                if (!selectedAgentId) return;
-                const url = `${getGatewayUrl()}/api/agents/${selectedAgentId}/shell-risk-rules`;
-                try {
-                  const resp = await fetch(url);
-                  if (!resp.ok) {
-                    log.error("[AgentSetupTab] Failed to fetch shell risk rules:", resp.status);
-                    return;
-                  }
-                  const data = (await resp.json()) as { content: string; has_user_override: boolean };
-                  useFileEditorStore.getState().openFileWithContent(
-                    selectedAgentId,
-                    "__agent_home__",
-                    "config/shell_risk_rules.toml",
-                    data.content,
-                    "ini", // TOML is mapped to "ini" language in the editor
-                  );
-                } catch (e) {
-                  log.error("[AgentSetupTab] Error opening shell risk rules:", e);
-                }
-              }}
-              className="mt-1 text-9 text-text-tertiary hover:text-text-tertiary underline underline-offset-2 transition-colors"
-            >
-              {t("agentSetup.editRiskRules")}
-            </button>
-          </div>
-
-    {/* Compression Ratio Threshold (ADR-061) */}
-          <div className="space-y-1">
-            <label className="block text-10 font-medium text-text-tertiary ">
-              {t("agentSetup.compressionRatioThreshold")}
-            </label>
-            <div className="flex items-center gap-3">
+          }
+        />
+        <SettingsRow
+          controlGrow
+          title={t("agentSetup.compressionRatioThreshold")}
+          description={t("agentSetup.compressionRatioThresholdDesc")}
+          control={
+            <div className="flex w-full items-center gap-2">
               <input
                 type="range"
                 min={50}
@@ -1432,87 +1371,53 @@ export function AgentSetupTab() {
                     parseFloat(e.target.value) / 100,
                   );
                 }}
-                className="flex-1 h-1.5 rounded-full appearance-none cursor-pointer
-                  bg-surface-hover
-                  accent-text-disabled"
+                className="h-1.5 min-w-0 flex-1 cursor-pointer appearance-none rounded-full bg-surface-hover accent-text-disabled"
               />
-              <span className="w-10 text-right text-xs text-text-secondary  tabular-nums">
+              <span className="w-8 shrink-0 text-right text-[length:var(--ui-text-chrome)] tabular-nums text-text-secondary">
                 {ratioPct}%
               </span>
             </div>
-            <p className="text-9 text-text-tertiary ">
-              {t("agentSetup.compressionRatioThresholdDesc")}
-            </p>
-          </div>
+          }
+        />
+      </SettingsSection>
 
-    {/* ADR-094 note: the `skillsAutoLoad` Switch + label block was
-        removed from the Session Parameters card. Skill mode now
-        toggles via the `load_skill` Switch in the Builtin Tools
-        card below — see ADR-094 §4. */}
-          </div>
-        </ExpandableRow>
-      </ListBox>
-
-      {/* Divider — full panel-width hairline separating the
-          Session Parameters card (above) from the Model
-          Parameters card (below). */}
-      <div className="-mx-3 my-2 border-t border-border-divider" />
-
-      {/* ── Card 3: Model Parameters ───────────────────────────
-          default_model / default_reasoning_effort (ADR-110) plus
-          max_output_tokens / context_window / temperature.
-          Same level-1 collapsible grammar as Cards 1 and 2. */}
-      <ListBox dividers={false}>
-        <ExpandableRow
-          open={openCards.modelParams}
-          onToggle={() => toggleCard("modelParams")}
-          title={t("agentSetup.sectionModelParams")}
-          ariaLabel={t("agentSetup.sectionModelParams")}
-          bodyClassName="rounded-b-md border-t border-border-divider bg-panel-inset px-3 py-3"
-        >
-          <div className="space-y-3">
-            {/* Default model for NEW sessions (ADR-110) — the same option
-                list as the composer's model menu, scoped to the agent
-                instead of to one session. */}
-            <div className="space-y-1">
-              <label className="block text-10 font-medium text-text-tertiary ">
-                {t("agentSetup.defaultModel")}
-              </label>
-              <Dropdown
-                value={defaultModelValue}
-                onChange={handleDefaultModelChange}
-                options={defaultModelDropdownOptions}
-              />
-              <p className="text-9 text-text-tertiary ">
-                {t("agentSetup.defaultModelDesc")}
-              </p>
-            </div>
-
-            {/* Default reasoning effort for NEW sessions (ADR-110) */}
-            <div className="space-y-1">
-              <label className="block text-10 font-medium text-text-tertiary ">
-                {t("agentSetup.defaultReasoningEffort")}
-              </label>
-              <Dropdown
-                value={profile.defaultReasoningEffort ?? ""}
-                onChange={(value) =>
-                  saveField(
-                    "defaultReasoningEffort",
-                    value === "" ? undefined : value,
-                  )
-                }
-                options={defaultEffortDropdownOptions}
-              />
-              <p className="text-9 text-text-tertiary ">
-                {t("agentSetup.defaultReasoningEffortDesc")}
-              </p>
-            </div>
-
-            {/* Max Output Tokens */}
-          <div className="space-y-1">
-            <label className="block text-10 font-medium text-text-tertiary ">
-              {t("agentSetup.maxOutputTokens")}
-            </label>
+      <SettingsSection title={t("agentSetup.sectionModelParams")}>
+        <SettingsRow
+          controlGrow
+          title={t("agentSetup.defaultModel")}
+          description={t("agentSetup.defaultModelDesc")}
+          control={
+            <Dropdown
+              value={defaultModelValue}
+              onChange={handleDefaultModelChange}
+              className={ROW_DROPDOWN}
+              options={defaultModelDropdownOptions}
+            />
+          }
+        />
+        <SettingsRow
+          controlGrow
+          title={t("agentSetup.defaultReasoningEffort")}
+          description={t("agentSetup.defaultReasoningEffortDesc")}
+          control={
+            <Dropdown
+              value={profile.defaultReasoningEffort ?? ""}
+              onChange={(value) =>
+                saveField(
+                  "defaultReasoningEffort",
+                  value === "" ? undefined : value,
+                )
+              }
+              className={ROW_DROPDOWN}
+              options={defaultEffortDropdownOptions}
+            />
+          }
+        />
+        <SettingsRow
+          controlGrow
+          title={t("agentSetup.maxOutputTokens")}
+          description={t("agentSetup.leaveEmptyDefault")}
+          control={
             <StyledInput
               type="number"
               min={0}
@@ -1521,66 +1426,49 @@ export function AgentSetupTab() {
               value={profile.maxTokens && profile.maxTokens > 0 ? profile.maxTokens : ""}
               onChange={(e) => {
                 const v = e.target.value;
-                // Empty input → omit the field on the wire (don't clobber
-                // the on-disk value). 0 / non-numeric collapses to 0 by
-                // input convention, which is also omitted by the
-                // `> 0` gate in the old handleApply and matches
-                // the pre-write-through behavior.
                 saveField(
                   "maxTokens",
                   v === "" ? undefined : Math.max(0, parseInt(v, 10) || 0),
                 );
               }}
               placeholder={`${profile.globalMaxTokens ?? 16384} ${t("agentSetup.defaultModelLimit")}`}
-              className="rounded-md"
+              className={ROW_CONTROL}
             />
-            <p className="text-9 text-text-tertiary ">
-              {t("agentSetup.leaveEmptyDefault")}
-            </p>
-          </div>
-
-    {/* Context Window */}
-          <div className="space-y-1">
-            <label className="block text-10 font-medium text-text-tertiary ">
-              {t("agentSetup.contextWindow")}
-            </label>
-            <div className="flex items-center gap-3">
-              <StyledInput
-                type="number"
-                min={0}
-                max={1000000}
-                step={1000}
-                value={profile.contextWindow ?? ""}
-                placeholder={t("agentSetup.contextWindowPlaceholder")}
-                onChange={(e) => {
-                  const raw = e.target.value;
-                  if (raw === "" || raw === "0") {
-                    // 0 = no limit (use model's full window)
-                    saveField("contextWindow", 0);
-                  } else {
-                    const n = parseInt(raw, 10);
-                    if (!isNaN(n) && n >= 0) {
-                      saveField("contextWindow", n);
-                    }
+          }
+        />
+        <SettingsRow
+          controlGrow
+          title={t("agentSetup.contextWindow")}
+          description={t("agentSetup.contextWindowDesc")}
+          control={
+            <StyledInput
+              type="number"
+              min={0}
+              max={1000000}
+              step={1000}
+              value={profile.contextWindow ?? ""}
+              placeholder={t("agentSetup.contextWindowPlaceholder")}
+              onChange={(e) => {
+                const raw = e.target.value;
+                if (raw === "" || raw === "0") {
+                  saveField("contextWindow", 0);
+                } else {
+                  const n = parseInt(raw, 10);
+                  if (!isNaN(n) && n >= 0) {
+                    saveField("contextWindow", n);
                   }
-                }}
-                className="w-32 rounded-md"
-              />
-              <span className="text-10 text-text-tertiary ">
-                {t("agentSetup.tokens")}
-              </span>
-            </div>
-            <p className="text-9 text-text-tertiary ">
-              {t("agentSetup.contextWindowDesc")}
-            </p>
-          </div>
-
-    {/* Temperature slider */}
-          <div className="space-y-1">
-            <label className="block text-10 font-medium text-text-tertiary ">
-              {t("agentSetup.temperature")}
-            </label>
-            <div className="flex items-center gap-3">
+                }
+              }}
+              className={ROW_CONTROL}
+            />
+          }
+        />
+        <SettingsRow
+          controlGrow
+          title={t("agentSetup.temperature")}
+          description={t("agentSetup.temperatureDesc")}
+          control={
+            <div className="flex w-full items-center gap-2">
               <input
                 type="range"
                 min={0}
@@ -1590,169 +1478,101 @@ export function AgentSetupTab() {
                 onChange={(e) => {
                   saveField("temperature", parseFloat(e.target.value));
                 }}
-                className="flex-1 h-1.5 rounded-full appearance-none cursor-pointer
-                  bg-surface-hover
-                  accent-text-disabled"
+                className="h-1.5 min-w-0 flex-1 cursor-pointer appearance-none rounded-full bg-surface-hover accent-text-disabled"
               />
-              <span className="w-10 text-right text-xs text-text-secondary  tabular-nums">
+              <span className="w-9 shrink-0 text-right text-[length:var(--ui-text-chrome)] tabular-nums text-text-secondary">
                 {profile.temperature !== undefined ? profile.temperature.toFixed(2) : "—"}
               </span>
             </div>
-            <p className="text-9 text-text-tertiary ">
-              {t("agentSetup.temperatureDesc")}
-            </p>
-          </div>
-          </div>
-        </ExpandableRow>
-      </ListBox>
-<div className="-mx-3 my-2 border-t border-border-divider" />
+          }
+        />
+      </SettingsSection>
 
-      {/* ── Card 4: Chat Session Router (ADR-099) ───────────────
-          Model override for the router LLM turn. The router does NOT
-          follow the session's chat-model selection — by design it uses
-          the agent's compact-model chain. This card lets the user pin
-          an explicit (provider, model) for it, the call timeout, and the
-          chat-history context budget (tokens — how much of the
-          conversation the router reads before deciding).
+      <SettingsSection title={t("agentSetup.sectionChatRouter")}>
+        <SettingsRow
+          controlGrow
+          title={t("agentSetup.chatRouterModel")}
+          description={t("agentSetup.chatRouterModelDesc")}
+          control={
+            <Dropdown
+              value={routerModelValue}
+              onChange={handleRouterModelChange}
+              className={ROW_DROPDOWN}
+              options={routerModelDropdownOptions}
+            />
+          }
+        />
+        <SettingsRow
+          controlGrow
+          title={t("agentSetup.chatRouterTimeoutMs")}
+          description={t("agentSetup.chatRouterTimeoutMsDesc")}
+          control={
+            <StyledInput
+              type="number"
+              min={1000}
+              max={300000}
+              step={500}
+              value={profile.chatRouterTimeoutMs && profile.chatRouterTimeoutMs > 0 ? profile.chatRouterTimeoutMs : ""}
+              onChange={(e) => {
+                const v = e.target.value;
+                saveField(
+                  "chatRouterTimeoutMs",
+                  v === "" ? undefined : Math.min(300000, Math.max(1000, parseInt(v, 10) || 0)),
+                );
+              }}
+              placeholder="60000 (default)"
+              className={ROW_CONTROL}
+            />
+          }
+        />
+        <SettingsRow
+          controlGrow
+          title={t("agentSetup.chatRouterHistoryMaxTokens")}
+          description={t("agentSetup.chatRouterHistoryMaxTokensDesc")}
+          control={
+            <StyledInput
+              type="number"
+              min={1000}
+              max={64000}
+              step={1000}
+              value={routerHistoryDraft ?? (profile.chatRouterHistoryMaxTokens ?? "")}
+              onFocus={() =>
+                setRouterHistoryDraft(
+                  String(profile.chatRouterHistoryMaxTokens ?? ""),
+                )
+              }
+              onChange={(e) => setRouterHistoryDraft(e.target.value)}
+              onBlur={() => {
+                const raw = routerHistoryDraft;
+                setRouterHistoryDraft(null);
+                if (raw === null) return;
+                const trimmed = raw.trim();
+                const next =
+                  trimmed === ""
+                    ? undefined
+                    : Math.min(
+                        64000,
+                        Math.max(1000, parseInt(trimmed, 10) || 1000),
+                      );
+                if (next !== profile.chatRouterHistoryMaxTokens) {
+                  saveField("chatRouterHistoryMaxTokens", next);
+                }
+              }}
+              placeholder="8000"
+              className={ROW_CONTROL}
+            />
+          }
+        />
+      </SettingsSection>
 
-          The router is always on (ADR-099 D1: `chat_router.enabled`
-          defaults to enabled and the kill switch is not exposed as a
-          product control) — so there is no switch here. The same
-          `chat_router.history_max_tokens` value is edited from the
-          Chat surface's usage popover; both write the one field. */}
-      <ListBox dividers={false}>
-        <ExpandableRow
-          open={openCards.chatRouter}
-          onToggle={() => toggleCard("chatRouter")}
-          title={t("agentSetup.sectionChatRouter")}
-          ariaLabel={t("agentSetup.sectionChatRouter")}
-          bodyClassName="rounded-b-md border-t border-border-divider bg-panel-inset px-3 py-3"
-        >
-          <div className="space-y-3">
-    {/* Router model (auto = compact-model chain) */}
-            <div className="space-y-1">
-              <label className="block text-10 font-medium text-text-tertiary ">
-                {t("agentSetup.chatRouterModel")}
-              </label>
-              <Dropdown
-                value={routerModelValue}
-                onChange={handleRouterModelChange}
-                options={routerModelDropdownOptions}
-              />
-              <p className="text-9 text-text-tertiary ">
-                {t("agentSetup.chatRouterModelDesc")}
-              </p>
-            </div>
+      <PromptsSkillsCard />
 
-    {/* Router call timeout */}
-            <div className="space-y-1">
-              <label className="block text-10 font-medium text-text-tertiary ">
-                {t("agentSetup.chatRouterTimeoutMs")}
-              </label>
-              <StyledInput
-                type="number"
-                min={1000}
-                max={300000}
-                step={500}
-                value={profile.chatRouterTimeoutMs && profile.chatRouterTimeoutMs > 0 ? profile.chatRouterTimeoutMs : ""}
-                onChange={(e) => {
-                  const v = e.target.value;
-                  saveField(
-                    "chatRouterTimeoutMs",
-                    v === "" ? undefined : Math.min(300000, Math.max(1000, parseInt(v, 10) || 0)),
-                  );
-                }}
-                placeholder="60000 (default)"
-                className="rounded-md"
-              />
-              <p className="text-9 text-text-tertiary ">
-                {t("agentSetup.chatRouterTimeoutMsDesc")}
-              </p>
-            </div>
-
-    {/* Chat history context budget — how much conversation the router reads */}
-            <div className="space-y-1">
-              <label className="block text-10 font-medium text-text-tertiary ">
-                {t("agentSetup.chatRouterHistoryMaxTokens")}
-              </label>
-              <div className="flex items-center gap-3">
-                <StyledInput
-                  type="number"
-                  min={1000}
-                  max={64000}
-                  step={1000}
-                  value={routerHistoryDraft ?? (profile.chatRouterHistoryMaxTokens ?? "")}
-                  onFocus={() =>
-                    setRouterHistoryDraft(
-                      String(profile.chatRouterHistoryMaxTokens ?? ""),
-                    )
-                  }
-                  onChange={(e) => setRouterHistoryDraft(e.target.value)}
-                  onBlur={() => {
-                    const raw = routerHistoryDraft;
-                    setRouterHistoryDraft(null);
-                    if (raw === null) return;
-                    const trimmed = raw.trim();
-                    // Empty -> omit the field (= runtime default). Same
-                    // clamp as `ChatRouterConfig::history_max_tokens`, so
-                    // the value committed is the value applied.
-                    const next =
-                      trimmed === ""
-                        ? undefined
-                        : Math.min(
-                            64000,
-                            Math.max(1000, parseInt(trimmed, 10) || 1000),
-                          );
-                    if (next !== profile.chatRouterHistoryMaxTokens) {
-                      saveField("chatRouterHistoryMaxTokens", next);
-                    }
-                  }}
-                  placeholder="8000"
-                  className="w-32 rounded-md"
-                />
-                <span className="text-10 text-text-tertiary ">
-                  {t("agentSetup.tokens")}
-                </span>
-              </div>
-              <p className="text-9 text-text-tertiary ">
-                {t("agentSetup.chatRouterHistoryMaxTokensDesc")}
-              </p>
-            </div>
-          </div>
-        </ExpandableRow>
-      </ListBox>
-<div className="-mx-3 my-2 border-t border-border-divider" />
-
-      {/* ── Card 5: Prompts & Skills ───────────────────────────
-          Moved in from the Debug tab (ADR-063 §3.7), unchanged: the Debug
-          rail entry now carries only the debug switch and the context
-          snapshots, so the package prompt / skill browser lives here with
-          the rest of the agent's own settings. Its card chrome comes from
-          PromptsSkillsCard itself (`ListBox` + `ExpandableRow`), so it
-          needs no separator/wrapper of its own — only the initial expand
-          state, which the panel owns (`openCards`, position 5 → collapsed). */}
-      <PromptsSkillsCard defaultOpen={openCards.promptsSkills} />
-
-      <div className="-mx-3 my-2 border-t border-border-divider" />
-
-      {/* ── Cards 6 + 7: Builtin Tools / MCP Servers ───────────
-          Moved in from the (since removed) Tools panel (ADR-029 / ADR-069 / ADR-090 /
-          ADR-104), which lost its rail entry. Both cards keep their own
-          content, requests and collapse state; only the initial value is
-          injected (positions 6 and 7 → collapsed). The MCP-recommendation
-          group stays between them, as it was in the Tools panel: installing
-          a recommendation moves a row into the switch list below it. */}
-      <ToolsCards
-        builtinDefaultOpen={openCards.builtinTools}
-        mcpDefaultOpen={openCards.mcpServers}
-      />
-
-<div className="-mx-3 my-2 border-t border-border-divider" />
+      <ToolsCards />
 
       {/* Footer: saving indicator + reset (ADR-052 follow-up) */}
-      <div className="flex items-center gap-3">
+      <div className="mb-[22px] flex items-center gap-3 px-0.5">
         <span
-          className="flex-1 text-10 tabular-nums text-text-tertiary "
+          className="flex-1 text-[length:var(--ui-text-chrome)] tabular-nums text-text-tertiary"
           aria-live="polite"
         >
           {pendingFields.size > 0
@@ -1762,8 +1582,9 @@ export function AgentSetupTab() {
               : t("agentSetup.allChangesSaved")}
         </span>
         <button
+          type="button"
           onClick={() => setShowResetConfirm(true)}
-          className="rounded btn-solid px-3 py-1.5 text-xs font-medium"
+          className={cn(DIALOG_GHOST_BTN_CLASS, "bg-black/[0.06] dark:bg-white/10")}
         >
           {t("agentSetup.resetToDefaults")}
         </button>

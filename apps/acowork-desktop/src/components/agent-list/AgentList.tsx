@@ -33,7 +33,7 @@ import {
   SIDEBAR_GROUP_HEADER_ICON_CN,
   TREE_NEST_CN,
 } from "../common/sidebarGroupBanner";
-import { Play, Square, Trash2, Info, Copy, Plus, Search, Package, Sparkles, Bug, ChevronRight, UserCog, Settings, Server, Monitor, MessagesSquare, FolderKanban, Workflow, Smartphone, Eye, EyeOff, FileText, AppWindow, ListTodo, type LucideIcon } from "lucide-react";
+import { Play, Square, Trash2, Info, Copy, Plus, Search, Package, Sparkles, Bug, ChevronRight, UserCog, Settings, Server, Monitor, MessagesSquare, FolderKanban, Workflow, Eye, EyeOff, FileText, AppWindow, ListTodo, type LucideIcon } from "lucide-react";
 import { invoke } from "@tauri-apps/api/core";
 import { isProcessing, instanceIdOf, type AgentInfo, type CloneResponse, type NavView } from "../../lib/types";
 import { startAgentAndSyncUI } from "../../lib/agent-start";
@@ -47,6 +47,7 @@ import { useAuthStore } from "../../stores/authStore";
 import { useUserProfileStore } from "../../stores/userProfileStore";
 import { UserAvatar } from "../common/UserAvatar";
 import { UnifiedCommandPalette, type PaletteMode } from "../layout/UnifiedCommandPalette";
+import { BrowseGalleryDialog } from "../apps/BrowseGalleryDialog";
 import { toolbarIconButton } from "../../lib/ui-styles";
 import { usePmWorkflowStore, type PmActivePane } from "../../stores/pm/workflowStore";
 import { usePmProjectStore } from "../../stores/pm/projectStore";
@@ -167,9 +168,7 @@ export function AgentList({ width, currentView = "chat", onViewChange, onOpenSet
 
   const { addToast } = useToast();
   const agentMenu = useContextMenu<{ agentId: string }>();
-  const addMenuRef = useRef<HTMLDivElement>(null);
-  // Imported for the agent + button → "Create account" menu item. The actual
-  // CreateAccountModal stays inside <UserList>; this ref opens it.
+  // Create-account palette action opens CreateAccountModal via <UserList>.
   const userListRef = useRef<UserListHandle>(null);
   const [searchQuery, setSearchQuery] = useState("");
   const [palette, setPalette] = useState<{ open: boolean; mode: PaletteMode }>({
@@ -178,7 +177,6 @@ export function AgentList({ width, currentView = "chat", onViewChange, onOpenSet
   });
   const profile = useUserProfileStore((s) => s.profile);
   const account = useAuthStore((s) => s.account);
-  const [addMenuOpen, setAddMenuOpen] = useState(false);
   // Agent library dialog. Both install entries — the `+` menu and an empty
   // node group — open the SAME component (PRD REQ-001); the node the empty
   // group represents is only a pre-selection now, because the target picker
@@ -318,18 +316,6 @@ export function AgentList({ width, currentView = "chat", onViewChange, onOpenSet
     }
   }, [agentsNeedingTitle, fetchLatestSession]);
 
-  // Close the "+ add agent" popover on outside click. The agent right-click
-  // menu handles its own close inside `useContextMenu`.
-  useEffect(() => {
-    const handler = (e: MouseEvent) => {
-      if (addMenuRef.current && !addMenuRef.current.contains(e.target as Node)) {
-        setAddMenuOpen(false);
-      }
-    };
-    document.addEventListener("mousedown", handler);
-    return () => document.removeEventListener("mousedown", handler);
-  }, []);
-
   // ADR-087: "Create local Node" — spawns the bundled acowork-node on this
   // machine, bound to the signed-in account. The enrollment token is minted
   // and consumed inside the command; it never surfaces in the UI.
@@ -358,7 +344,6 @@ export function AgentList({ width, currentView = "chat", onViewChange, onOpenSet
   }, [refreshLocalNode]);
 
   const handleCreateLocalNode = async () => {
-    setAddMenuOpen(false);
     setCreatingNode(true);
     try {
       const res = await invoke<{ pid?: number; was_enrolled?: boolean; already_running?: boolean }>(
@@ -611,6 +596,7 @@ export function AgentList({ width, currentView = "chat", onViewChange, onOpenSet
   const selectPmWorkflow = usePmWorkflowStore((s) => s.selectWorkflow);
   const loadPmWorkflows = usePmWorkflowStore((s) => s.loadWorkflows);
   const [newGroupOpen, setNewGroupOpen] = useState(false);
+  const [browseGalleryOpen, setBrowseGalleryOpen] = useState(false);
 
   // Prefetch PM lists once so L1 leaves are ready when expanded.
   useEffect(() => {
@@ -650,9 +636,13 @@ export function AgentList({ width, currentView = "chat", onViewChange, onOpenSet
         [section]: alreadyHere ? !prev[section] : false,
       }));
       if (pane) setPmActivePane(pane);
+      // L1 Projects / Workflows roots land on the home grid (clear selection),
+      // matching Docs goDocHome / Apps selectedId=null.
+      if (pane === "projects") selectPmProject(null);
+      if (pane === "workflows") selectPmWorkflow(null);
       onViewChange?.(target);
     },
-    [currentView, onViewChange, setPmActivePane],
+    [currentView, onViewChange, setPmActivePane, selectPmProject, selectPmWorkflow],
   );
 
   /** Chat-tree leaves (bot / group / DM) must bring the center pane back to
@@ -660,6 +650,11 @@ export function AgentList({ width, currentView = "chat", onViewChange, onOpenSet
    *  Docs/Apps is foreground used to update selection with no visible change. */
   const showChatPane = useCallback(() => {
     onViewChange?.("chat");
+  }, [onViewChange]);
+
+  /** Docs-tree leaves (library / folder / doc) same contract as chat leaves. */
+  const showDocsPane = useCallback(() => {
+    onViewChange?.("docs");
   }, [onViewChange]);
   useEffect(() => {
     void fetchGroups();
@@ -1200,19 +1195,30 @@ export function AgentList({ width, currentView = "chat", onViewChange, onOpenSet
           />
           {!collapsedL1.projects && (
             <div className={TREE_NEST_CN}>
-              {pmProjects.map((p) => (
-                <SidebarEntityRow
-                  key={p.id}
-                  avatar={<ProjectAvatar project={p} size={SIDEBAR_ROW_AVATAR_PX} />}
-                  title={p.title}
-                  selected={selectedPmProject?.id === p.id && pmActivePane === "projects"}
-                  onClick={() => {
-                    setPmActivePane("projects");
-                    selectPmProject(p.id);
-                    onViewChange?.("projects");
-                  }}
-                />
-              ))}
+              {pmProjects.map((p) => {
+                const selected =
+                  selectedPmProject?.id === p.id && pmActivePane === "projects";
+                return (
+                  <SidebarEntityRow
+                    key={p.id}
+                    avatar={
+                      <ProjectAvatar
+                        project={p}
+                        size={SIDEBAR_ROW_AVATAR_PX}
+                        selected={selected}
+                      />
+                    }
+                    title={p.title}
+                    meta={p.description || undefined}
+                    selected={selected}
+                    onClick={() => {
+                      setPmActivePane("projects");
+                      selectPmProject(p.id);
+                      onViewChange?.("projects");
+                    }}
+                  />
+                );
+              })}
               {pmProjects.length === 0 && (
                 <div className="px-2 py-2 text-[11px] text-text-tertiary">{t("pm.emptyTitle")}</div>
               )}
@@ -1230,25 +1236,31 @@ export function AgentList({ width, currentView = "chat", onViewChange, onOpenSet
           />
           {!collapsedL1.workflows && (
             <div className={TREE_NEST_CN}>
-              {pmWorkflows.map((w) => (
-                <SidebarEntityRow
-                  key={w.id}
-                  avatar={
-                    <ProjectAvatar
-                      project={w}
-                      scope="workflow"
-                      size={SIDEBAR_ROW_AVATAR_PX}
-                    />
-                  }
-                  title={w.title}
-                  selected={selectedPmWorkflow?.id === w.id && pmActivePane === "workflows"}
-                  onClick={() => {
-                    setPmActivePane("workflows");
-                    selectPmWorkflow(w.id);
-                    onViewChange?.("projects");
-                  }}
-                />
-              ))}
+              {pmWorkflows.map((w) => {
+                const selected =
+                  selectedPmWorkflow?.id === w.id && pmActivePane === "workflows";
+                return (
+                  <SidebarEntityRow
+                    key={w.id}
+                    avatar={
+                      <ProjectAvatar
+                        project={w}
+                        scope="workflow"
+                        size={SIDEBAR_ROW_AVATAR_PX}
+                        selected={selected}
+                      />
+                    }
+                    title={w.title}
+                    meta={w.description || undefined}
+                    selected={selected}
+                    onClick={() => {
+                      setPmActivePane("workflows");
+                      selectPmWorkflow(w.id);
+                      onViewChange?.("projects");
+                    }}
+                  />
+                );
+              })}
               {pmWorkflows.length === 0 && (
                 <div className="px-2 py-2 text-[11px] text-text-tertiary">{t("pm.noWorkflowsYet")}</div>
               )}
@@ -1265,7 +1277,7 @@ export function AgentList({ width, currentView = "chat", onViewChange, onOpenSet
           />
           {!collapsedL1.docs && (
             <div className={TREE_NEST_CN} data-testid="tree-docs-nest">
-              <DocTreeSidebar embedded />
+              <DocTreeSidebar embedded onActivateView={showDocsPane} />
             </div>
           )}
         </div>
@@ -1279,17 +1291,14 @@ export function AgentList({ width, currentView = "chat", onViewChange, onOpenSet
           />
           {!collapsedL1.apps && (
             <AppsTreeLeaves
-              onBrowseGallery={() => {
-                // L1 Apps home (gallery + shelves), not a random open app tab.
-                onViewChange?.("extensions");
-              }}
+              onBrowseGallery={() => setBrowseGalleryOpen(true)}
             />
           )}
         </div>
       </OverlayScrollbar>
 
       {/* clean-style account: avatar + name only (no email); opens settings. */}
-      <div ref={addMenuRef} className="relative px-1.5 pb-2 pt-1">
+      <div className="relative px-1.5 pb-2 pt-1">
         <button
           type="button"
           onClick={() => onOpenSettings?.()}
@@ -1310,86 +1319,6 @@ export function AgentList({ width, currentView = "chat", onViewChange, onOpenSet
           )}
           <Settings className="h-3.5 w-3.5 shrink-0 text-text-tertiary" />
         </button>
-        {addMenuOpen && (
-          <div className="absolute bottom-full left-1 z-50 mb-1 w-max rounded-md border border-border-outer bg-modal-surface py-1 shadow-lg">
-            <>
-              <button
-                onClick={() => {
-                  setAddMenuOpen(false);
-                  setShowCreateWizard(true);
-                }}
-                className="flex w-full items-center gap-2 px-3 py-1.5 text-xs text-text-secondary transition-colors hover:bg-[var(--color-accent)]/5 dark:hover:bg-[var(--color-accent)]/10"
-              >
-                <Sparkles className="h-3.5 w-3.5" />
-                {t("agentList.createAgent")}
-              </button>
-              <button
-                onClick={() => {
-                  setAddMenuOpen(false);
-                  setLibraryDialog({ open: true });
-                }}
-                className="flex w-full items-center gap-2 px-3 py-1.5 text-xs text-text-secondary transition-colors hover:bg-[var(--color-accent)]/5 dark:hover:bg-[var(--color-accent)]/10"
-              >
-                <Plus className="h-3.5 w-3.5" />
-                {t("agentList.installAgent")}
-              </button>
-              {selfAccount && (
-                <button
-                  onClick={() => {
-                    void handleCreateLocalNode();
-                  }}
-                  disabled={creatingNode}
-                  className="flex w-full items-center gap-2 px-3 py-1.5 text-xs text-text-secondary transition-colors hover:bg-[var(--color-accent)]/5 dark:hover:bg-[var(--color-accent)]/10"
-                >
-                  <Server className="h-3.5 w-3.5" />
-                  {t("agentList.createLocalNode")}
-                </button>
-              )}
-              {selfAccount && (
-                <button
-                  onClick={() => {
-                    setAddMenuOpen(false);
-                    setRemoteEnrollOpen(true);
-                  }}
-                  data-testid="add-menu-remote-node"
-                  className="flex w-full items-center gap-2 px-3 py-1.5 text-xs text-text-secondary transition-colors hover:bg-[var(--color-accent)]/5 dark:hover:bg-[var(--color-accent)]/10"
-                >
-                  <Smartphone className="h-3.5 w-3.5" />
-                  {t("agentList.enrollRemoteNode")}
-                </button>
-              )}
-              {canInviteUser && (
-                <button
-                  onClick={() => {
-                    setAddMenuOpen(false);
-                    userListRef.current?.openCreate();
-                  }}
-                  data-testid="add-menu-create-user"
-                  className="flex w-full items-center gap-2 border-t border-border-divider px-3 py-1.5 text-xs text-text-secondary transition-colors hover:bg-[var(--color-accent)]/5 dark:hover:bg-[var(--color-accent)]/10"
-                >
-                  <Plus className="h-3.5 w-3.5" />
-                  {t("account.createAccount")}
-                </button>
-              )}
-              {/* ADR-098 P1: group creation rides the same `+` menu as the
-                  other creations (agent / account). Multi-user only —
-                  local mode has no groups section at all. */}
-              {selfAccount && (
-                <button
-                  onClick={() => {
-                    setAddMenuOpen(false);
-                    setNewGroupOpen(true);
-                  }}
-                  data-testid="add-menu-new-group"
-                  className="flex w-full items-center gap-2 border-t border-border-divider px-3 py-1.5 text-xs text-text-secondary transition-colors hover:bg-[var(--color-accent)]/5 dark:hover:bg-[var(--color-accent)]/10"
-                >
-                  <MessagesSquare className="h-3.5 w-3.5" />
-                  {t("agentList.newGroup")}
-                </button>
-              )}
-            </>
-          </div>
-        )}
       </div>
 
       {/* Unified context menu — items only depend on the right-clicked agent. */}
@@ -1513,6 +1442,18 @@ export function AgentList({ width, currentView = "chat", onViewChange, onOpenSet
           selfAccount ? () => setNewGroupOpen(true) : undefined
         }
         onCreateLibrary={() => setDocLibraryCreateOpen(true)}
+        onBrowseGallery={() => setBrowseGalleryOpen(true)}
+        onCreateLocalNode={
+          selfAccount && !creatingNode
+            ? () => void handleCreateLocalNode()
+            : undefined
+        }
+        onEnrollRemoteNode={
+          selfAccount ? () => setRemoteEnrollOpen(true) : undefined
+        }
+        onCreateAccount={
+          canInviteUser ? () => userListRef.current?.openCreate() : undefined
+        }
         onPickAgent={(agentId) => {
           showChatPane();
           selectAgent(agentId);
@@ -1529,6 +1470,10 @@ export function AgentList({ width, currentView = "chat", onViewChange, onOpenSet
           mode="create"
           onClose={() => setDocLibraryCreateOpen(false)}
         />
+      )}
+
+      {browseGalleryOpen && (
+        <BrowseGalleryDialog onClose={() => setBrowseGalleryOpen(false)} />
       )}
     </div>
   );

@@ -76,7 +76,7 @@ export function LibraryLanding() {
             disabled={health === false}
             className={cn(
               docTopBarAction,
-              "font-medium text-text-secondary hover:bg-[var(--color-accent)]/10 disabled:cursor-not-allowed disabled:opacity-40",
+              "rounded-full font-medium text-text-secondary hover:bg-black/[0.06] disabled:cursor-not-allowed disabled:opacity-40 dark:hover:bg-white/10",
             )}
           >
             <Plus className="h-3.5 w-3.5" aria-hidden />
@@ -94,7 +94,7 @@ export function LibraryLanding() {
             <button
               type="button"
               onClick={() => setCreating(true)}
-              className="mt-1 rounded-md bg-btn-solid px-3 py-1.5 text-xs font-medium text-white hover:bg-btn-solid-hover"
+              className="mt-1 rounded-full bg-btn-solid px-3.5 py-1.5 text-xs font-medium text-white hover:bg-btn-solid-hover"
             >
               {t("doc.library.newLibrary")}
             </button>
@@ -106,11 +106,11 @@ export function LibraryLanding() {
                 key={lib.dir_id}
                 type="button"
                 onClick={() => enterLibrary(lib.dir_id, lib.name)}
-                className="list-row group flex min-h-[104px] flex-col gap-2 rounded-md border border-border-outer bg-modal-surface p-3 text-left transition-colors hover:border-border-strong hover:bg-surface-hover"
+                className="list-row group flex min-h-[104px] flex-col gap-2 rounded-[14px] bg-black/[0.04] p-3.5 text-left transition-colors hover:bg-black/[0.06] dark:bg-white/[0.07] dark:hover:bg-white/[0.09]"
               >
                 <span className="flex items-center gap-2">
                   <LibraryIcon icon={lib.icon} size={28} />
-                  <span className="min-w-0 flex-1 truncate text-xs font-medium text-text">
+                  <span className="min-w-0 flex-1 truncate text-xs font-medium text-text-primary">
                     {lib.name}
                   </span>
                 </span>

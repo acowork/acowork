@@ -88,15 +88,6 @@ vi.mock("../../i18n/useTranslation", () => ({
   useTranslation: () => ({ t: (key: string) => key }),
 }));
 
-// The create dialogs are their own surfaces (each has its own test file);
-// here they only need to not blow up the render.
-vi.mock("./ProjectCreateDialog", () => ({
-  ProjectCreateDialog: () => <div data-testid="project-create-dialog" />,
-}));
-vi.mock("./WorkflowCreateDialog", () => ({
-  WorkflowCreateDialog: () => <div data-testid="workflow-create-dialog" />,
-}));
-
 import { PmSidebar } from "./PmSidebar";
 
 const PROJECT = {

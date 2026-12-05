@@ -13,26 +13,9 @@
 // is always "which prompt / which skill am I editing?". The `__agent_package__`
 // workspace id stays in the code — that IS the storage fact this card reads.
 //
-// Card grammar: `ListBox` (raised box card) + one `ExpandableRow` header —
-// identical to the Settings / Status-panel cards. The header row is the
-// collapse toggle, the body sits on the `panel-inset` sub-surface below a
-// hairline, and the file rows take the `inset` row fills so the cursor passing
-// over them reads as one list family with every other expanded card body.
-//
-// Two layout rules specific to this card:
-//   - Indent is 12px per level (capped at 3 levels) and the deepest level's
-//     rows have no trailing `pr-3`, so the two subtree roots line up exactly
-//     under each other instead of stair-stepping like a filesystem tree — this
-//     is a two-section browse panel, not an Explorer.
-//   - The body is capped at `max-h-60` (the same cap every other bounded
-//     list in the shell uses) and scrolls on its own, so a deep `skills/`
-//     tree can never push the rest of the host panel off screen.
-//
-// Hosting: the card lives in the Setup panel (it was the top card of the Debug
-// tab until that tab was cut down to the debug switch + snapshots). Its
-// initial expand state therefore belongs to the *host* — Setup opens only its
-// first three cards and this one sits fourth-from-last — so the default is
-// injected via `defaultOpen` (`agentSetupCards.ts`) instead of hardcoded here.
+// Card grammar: SettingsSection (Settings dialog clean style) + inset file
+// rows. Body capped at `max-h-60` so a deep skills/ tree cannot push the rest
+// of Setup off screen.
 import { useCallback, useEffect, useState } from "react";
 import { FileText, Folder, FolderOpen, Loader2, RefreshCw, RotateCcw } from "lucide-react";
 import { useTranslation } from "../../i18n/useTranslation";
@@ -43,8 +26,12 @@ import { fetchTreeNode, useFileTreeStore } from "../../stores/fileTree/fileTreeS
 import type { TreeEntry } from "../../stores/fileTree/types";
 import { getGatewayUrl } from "../../lib/config";
 import { cn } from "../../lib/utils";
-import { ListBox, ExpandableRow, ListRow, EmptyState } from "../common/list";
+import { ListRow, EmptyState } from "../common/list";
 import { ConfirmDialog } from "../common/ConfirmDialog";
+import {
+  SettingsBlock,
+  SettingsSection,
+} from "../settings/SettingsSection";
 
 const PACKAGE_WORKSPACE = "__agent_package__";
 
@@ -191,17 +178,11 @@ function FileNode({
   );
 }
 
-export function PromptsSkillsCard({
-  defaultOpen = true,
-}: {
-  /** Initial expand state — owned by the host panel's card order. */
-  defaultOpen?: boolean;
-} = {}) {
+export function PromptsSkillsCard() {
   const { t } = useTranslation();
   const debugAgentId = useDebugStore((s) => s.debugAgentId);
   const selectedAgentId = useAgentStore((s) => s.selectedAgentId);
   const agentId = debugAgentId ?? selectedAgentId;
-  const [open, setOpen] = useState(defaultOpen);
   const [entries, setEntries] = useState<TreeEntry[]>([]);
   const [loading, setLoading] = useState(false);
   const [reloading, setReloading] = useState(false);
@@ -302,26 +283,14 @@ export function PromptsSkillsCard({
 
   return (
     <>
-    <ListBox dividers={false}>
-      <ExpandableRow
-        open={open}
-        onToggle={() => setOpen((v) => !v)}
+      <SettingsSection
         title={t("debugFiles.title")}
-        ariaLabel={t("debugFiles.title")}
-        bodyClassName="rounded-b-md border-t border-border-divider bg-panel-inset"
         trailing={
-          <>
-            {/* Two directions, two buttons: reset writes the framework default
-                onto disk, reload reads disk into the live agent. A single
-                "refresh" icon for both is what let the panel appear to do
-                nothing when the operator wanted the built-in prompt back. */}
+          <div className="flex items-center gap-0.5">
             <button
               type="button"
               disabled={!agentId || busy}
-              onClick={(e) => {
-                e.stopPropagation();
-                setConfirmReset(true);
-              }}
+              onClick={() => setConfirmReset(true)}
               aria-label={t("debugFiles.reset")}
               title={t("debugFiles.reset")}
               className={ICON_BUTTON_CLASS}
@@ -331,45 +300,46 @@ export function PromptsSkillsCard({
             <button
               type="button"
               disabled={!agentId || busy}
-              onClick={(e) => {
-                e.stopPropagation();
-                void reload();
-              }}
+              onClick={() => void reload()}
               aria-label={t("debugFiles.reload")}
               title={t("debugFiles.reload")}
               className={ICON_BUTTON_CLASS}
             >
               <RefreshCw className={`h-3.5 w-3.5 ${reloading ? "animate-spin" : ""}`} />
             </button>
-          </>
+          </div>
         }
       >
-        <div className="max-h-60 overflow-y-auto py-1">
-          {loading ? (
-            <div className="flex items-center justify-center py-3 text-text-tertiary">
-              <Loader2 className="h-3.5 w-3.5 animate-spin" />
-            </div>
-          ) : error ? (
-            <p className="px-3 py-2 text-10 text-danger-icon">{error}</p>
-          ) : entries.length === 0 ? (
-            <EmptyState message={t("debugFiles.empty")} />
-          ) : (
-            entries.map((entry) => (
-              <FileNode
-                key={entry.name}
-                agentId={agentId ?? ""}
-                entry={entry}
-                parentPath=""
-                depth={0}
-                selectedPath={selectedPath}
-                onSelect={setSelectedPath}
-                onCollapse={collapseUnder}
-                t={t}
-              />
-            ))
-          )}
-        </div>
-      </ExpandableRow>
+        <SettingsBlock className="!px-0 !py-1">
+          <div className="max-h-60 overflow-y-auto">
+            {loading ? (
+              <div className="flex items-center justify-center py-3 text-text-tertiary">
+                <Loader2 className="h-3.5 w-3.5 animate-spin" />
+              </div>
+            ) : error ? (
+              <p className="px-4 py-2 text-[length:var(--ui-text-chrome)] text-danger-icon">
+                {error}
+              </p>
+            ) : entries.length === 0 ? (
+              <EmptyState message={t("debugFiles.empty")} />
+            ) : (
+              entries.map((entry) => (
+                <FileNode
+                  key={entry.name}
+                  agentId={agentId ?? ""}
+                  entry={entry}
+                  parentPath=""
+                  depth={0}
+                  selectedPath={selectedPath}
+                  onSelect={setSelectedPath}
+                  onCollapse={collapseUnder}
+                  t={t}
+                />
+              ))
+            )}
+          </div>
+        </SettingsBlock>
+      </SettingsSection>
       <ConfirmDialog
         open={confirmReset}
         title={t("debugFiles.resetTitle")}
@@ -379,7 +349,6 @@ export function PromptsSkillsCard({
         onConfirm={() => void reset()}
         onCancel={() => setConfirmReset(false)}
       />
-    </ListBox>
     </>
   );
 }

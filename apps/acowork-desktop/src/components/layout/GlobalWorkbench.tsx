@@ -192,8 +192,11 @@ export function GlobalWorkbench({ currentView }: { currentView: NavViewLite }) {
         openApps={openApps}
         galleryIcons={galleryIcons}
         localIcons={localIcons}
-        panelOpen={docPanelOpen}
-        onTogglePanel={() => setDocPanelOpen((open) => !open)}
+        // Docs Settings only — Apps home / hosted apps have no right panel.
+        panelOpen={docsSurface ? docPanelOpen : false}
+        onTogglePanel={
+          docsSurface ? () => setDocPanelOpen((open) => !open) : undefined
+        }
         onSelectDocs={selectDocs}
         onSelectApps={selectApps}
         onSelectFile={selectFile}

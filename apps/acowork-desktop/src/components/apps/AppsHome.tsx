@@ -5,7 +5,6 @@
 import { useEffect, useMemo, useState, type ReactNode } from "react";
 import { ChevronLeft, ChevronRight, FolderOpen, Search } from "lucide-react";
 import { cn } from "../../lib/utils";
-import { SURFACE_CONTENT_CN, SURFACE_HEAD_CN, SURFACE_PANEL_CN } from "../common/capsule";
 import { OverlayScrollbar } from "../common/OverlayScrollbar";
 import { RemoteArtwork } from "../common/RemoteArtwork";
 import { StyledInput } from "../common/StyledInput";
@@ -17,12 +16,16 @@ import { InstallProgress } from "./InstallProgress";
 
 /** Card grid — room for 2-line summaries; Gallery pages 2 rows. */
 const SHELF_GRID_CN =
-  "grid grid-cols-2 gap-2 sm:grid-cols-3 md:grid-cols-4 xl:grid-cols-5";
+  "grid grid-cols-2 gap-2.5 sm:grid-cols-3 md:grid-cols-4 xl:grid-cols-5";
 
 /** Gallery page size: 2 rows × 5 cols at xl (matches SHELF_GRID). */
 export const GALLERY_PAGE_COLS = 5;
 export const GALLERY_PAGE_ROWS = 2;
 export const GALLERY_PAGE_SIZE = GALLERY_PAGE_COLS * GALLERY_PAGE_ROWS;
+
+/** clean-style soft surface — SettingsSection body grammar. */
+const SOFT_SURFACE_CN =
+  "overflow-hidden rounded-[14px] bg-black/[0.04] dark:bg-white/[0.07]";
 
 /** Open / select / install / local — verbs the home offers. */
 export interface AppsHomeActions {
@@ -64,37 +67,28 @@ function CapsuleShelf({
   children: ReactNode;
 }) {
   return (
-    <section
-      aria-label={label}
-      /* Nested shelves — not `.pane-radius` (that marker forces 0 radius in
-         clean/pill mode for flush zone panes). Round to match app tiles. */
-      className={cn(
-        SURFACE_PANEL_CN,
-        "flex min-h-0 min-w-0 flex-col overflow-hidden rounded-xl border border-border-divider",
-      )}
-    >
-      <header className={cn("shrink-0 border-b border-border-divider px-4 py-2.5", SURFACE_HEAD_CN)}>
-        <div className="flex items-center gap-2">
-          <div className="min-w-0 flex-1">
-            <h2 className="text-sm font-medium text-text-primary">{title}</h2>
-            {subtitle ? <p className="mt-0.5 text-xs text-text-tertiary">{subtitle}</p> : null}
-          </div>
-          {headerRight ? <div className="flex shrink-0 items-center gap-2">{headerRight}</div> : null}
+    <section aria-label={label} className="flex min-h-0 min-w-0 flex-col">
+      {/* SettingsSection title grammar — title outside the soft body. */}
+      <header className="mb-2 flex items-center gap-2 px-0.5">
+        <div className="min-w-0 flex-1">
+          <h2 className="text-[length:var(--ui-text-size)] font-semibold text-text-tertiary">
+            {title}
+          </h2>
+          {subtitle ? <p className="mt-0.5 text-xs text-text-tertiary/80">{subtitle}</p> : null}
         </div>
+        {headerRight ? <div className="flex shrink-0 items-center gap-2">{headerRight}</div> : null}
       </header>
-      <div className="px-3 py-3">{children}</div>
-      {footer && (
-        <div className={cn("shrink-0 border-t border-border-divider px-4 py-2", SURFACE_HEAD_CN)}>
-          {footer}
-        </div>
-      )}
+      <div className={cn(SOFT_SURFACE_CN, "px-3 py-3")}>{children}</div>
+      {footer ? (
+        <div className="mt-2 px-0.5">{footer}</div>
+      ) : null}
     </section>
   );
 }
 
 function AppIcon({ card }: { card: GalleryCard }) {
   return (
-    <div className="flex h-9 w-9 shrink-0 items-center justify-center overflow-hidden rounded-lg border border-border-divider bg-nav-surface">
+    <div className="flex h-9 w-9 shrink-0 items-center justify-center overflow-hidden rounded-[10px] bg-black/[0.06] dark:bg-white/10">
       {card.icon ? (
         <RemoteArtwork
           src={card.icon}
@@ -114,10 +108,8 @@ function AppIcon({ card }: { card: GalleryCard }) {
   );
 }
 
-const TILE_CN = cn(
-  "flex min-h-[108px] flex-col gap-2 rounded-xl border border-border-divider p-2.5",
-  SURFACE_CONTENT_CN,
-);
+const TILE_CN =
+  "flex min-h-[108px] flex-col gap-2 rounded-[12px] bg-black/[0.04] p-3 transition-colors hover:bg-black/[0.06] dark:bg-white/[0.07] dark:hover:bg-white/[0.09]";
 
 function CompactAppTile({
   card,
@@ -172,7 +164,7 @@ function CompactAppTile({
           <InstallProgress job={job} />
         ) : installedApp ? (
           <>
-            <span className={cn("rounded px-1.5 py-0.5 text-10", badgeClass(card.badge))}>
+            <span className={cn("rounded-full px-2 py-0.5 text-10", badgeClass(card.badge))}>
               {installBadgeLabel(card.badge, t)}
             </span>
             {onOpen && (
@@ -180,7 +172,7 @@ function CompactAppTile({
                 type="button"
                 disabled={busy || installedApp.status !== "ready"}
                 onClick={() => onOpen(installedApp)}
-                className="ml-auto rounded-md btn-accent px-2 py-1 text-11 text-white disabled:opacity-50"
+                className="ml-auto rounded-full btn-accent px-2.5 py-1 text-11 text-white disabled:opacity-50"
               >
                 {t("extensions.open")}
               </button>
@@ -189,7 +181,7 @@ function CompactAppTile({
         ) : (
           <span
             className={cn(
-              "rounded px-1.5 py-0.5 text-10",
+              "rounded-full px-2 py-0.5 text-10",
               badgeClass(downloadable ? "available" : "catalog_only"),
             )}
           >
@@ -263,7 +255,7 @@ function GalleryShelf({
           onChange={(e) => setQuery(e.target.value)}
           placeholder={t("extensions.search")}
           aria-label={t("extensions.search")}
-          className="rounded-md bg-input-bg py-1.5 pl-7 pr-2 text-xs"
+          className="rounded-full bg-input-bg py-1.5 pl-7 pr-3 text-xs"
         />
       </div>
       <button
@@ -271,7 +263,7 @@ function GalleryShelf({
         disabled={busy}
         onClick={onInstallLocal}
         title={t("extensions.installLocalHint")}
-        className="inline-flex shrink-0 items-center gap-1 rounded-md btn-solid px-2.5 py-1.5 text-11 disabled:opacity-50"
+        className="inline-flex shrink-0 items-center gap-1 rounded-full bg-black/[0.06] px-3 py-1.5 text-11 font-medium disabled:opacity-50 dark:bg-white/10"
       >
         <FolderOpen className="h-3.5 w-3.5" aria-hidden="true" />
         {t("extensions.installLocal")}
@@ -288,13 +280,13 @@ function GalleryShelf({
       <span className="text-11 text-text-tertiary">
         {t("extensions.galleryCount", { count: filtered.length })}
       </span>
-      <div className="flex items-center gap-2">
+      <div className="flex items-center gap-1.5">
         <button
           type="button"
           disabled={pageIndex <= 0}
           aria-label={t("extensions.galleryPrev")}
           onClick={() => setPage((p) => Math.max(0, p - 1))}
-          className="inline-flex h-7 w-7 items-center justify-center rounded-md btn-solid disabled:opacity-40"
+          className="inline-flex h-7 w-7 items-center justify-center rounded-full bg-black/[0.06] disabled:opacity-40 dark:bg-white/10"
         >
           <ChevronLeft className="h-4 w-4" />
         </button>
@@ -306,7 +298,7 @@ function GalleryShelf({
           disabled={pageIndex >= pageCount - 1}
           aria-label={t("extensions.galleryNext")}
           onClick={() => setPage((p) => Math.min(pageCount - 1, p + 1))}
-          className="inline-flex h-7 w-7 items-center justify-center rounded-md btn-solid disabled:opacity-40"
+          className="inline-flex h-7 w-7 items-center justify-center rounded-full bg-black/[0.06] disabled:opacity-40 dark:bg-white/10"
         >
           <ChevronRight className="h-4 w-4" />
         </button>
@@ -370,7 +362,7 @@ export function AppsHome({
           type="button"
           disabled={busy || batchActive}
           onClick={() => actions.onInstallMissing()}
-          className="rounded-md btn-accent px-3 py-1.5 text-xs text-white disabled:opacity-50"
+          className="rounded-full btn-accent px-3.5 py-1.5 text-xs text-white disabled:opacity-50"
         >
           {batchActive
             ? t("extensions.installing")
@@ -387,8 +379,8 @@ export function AppsHome({
 
   return (
     <div className="flex h-full min-h-0 flex-col">
-      <OverlayScrollbar fill="flex" className="p-3">
-        <div className="space-y-3">
+      <OverlayScrollbar fill="flex" className="p-4">
+        <div className="space-y-10">
           <CapsuleShelf
             label={t("extensions.recommendedTitle")}
             title={t("extensions.recommendedTitle")}

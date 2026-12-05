@@ -1,16 +1,8 @@
 /**
- * ProjectIconPicker — 项目 / 工作流图标选择器（Custom | Builtin，对标 bot 头像弹层）。
+ * ProjectIconPicker — 项目 / 工作流图标选择器。
  *
- * 对标头像的自定义图标设置（[AgentSetupTab.tsx]）：**图标预览本身即触发器**
- * （点击弹出选择弹层，右下角铅笔角标提示可编辑），不额外放"更换图标"按钮。
- * 弹层经 portal 渲染到 `document.body`、`position:fixed` 锚定预览 rect，点击
- * 遮罩关闭；选中 / 清除即回调 `onChange(ProjectIconRef | null)` 由父组件持久化
- * 到 `metadata.icon`（`null` → 清除，回落默认图标）。
- *
- * 弹层两页（左 Custom / 右 Builtin，与 bot 头像选择器同形）：
- * - **Custom**：`"+"` 上传（隐藏 `<input type=file>`，复用 PM multipart 端点）
- *   + 已上传资产网格；上传成功后**立即选中**返回的相对路径。
- * - **Builtin**：文档库同源字形集 `LIBRARY_ICONS`（与 doc 图标选择器同一份目录）。
+ * Chrome matches `LibraryIconPicker` (docs), not the bot avatar picker:
+ * preview-as-trigger, single soft ring, pencil badge, Custom | Builtin tabs.
  *
  * 三种数据源（`mode` 判别，视觉同一份 markup）：
  * - `mode="project"`：已有项目，资产列表与上传都走 PM `/projects/:pid/icon*`。
@@ -23,15 +15,16 @@
 
 import { useCallback, useEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
-import { Check } from "lucide-react";
+import { Check, Pencil } from "lucide-react";
 import { AuthedImage } from "./AuthedImage";
-import { ProjectAvatar } from "./ProjectAvatar";
+import { DefaultIcon } from "./ProjectAvatar";
 import {
   defaultIconForScope,
   resolveContainerIconUrl,
   type ProjectIconRef,
 } from "../../lib/projectIcon";
-import { LIBRARY_ICON_IDS } from "../../lib/libraryIcons";
+import { BUILTIN_ICONS } from "../../lib/builtinIcons";
+import { LIBRARY_ICON_IDS, LIBRARY_ICONS } from "../../lib/libraryIcons";
 import {
   fetchProjectIconAssets,
   fetchWorkflowIconAssets,
@@ -70,7 +63,7 @@ export interface DraftIconSource {
 }
 
 type CommonProps = {
-  /** 预览边长（px）。默认 64（与头像设置一致）。 */
+  /** 预览边长（px）。默认 40（与 docs `LibraryIconPicker` 一致）。 */
   size?: number;
   /** 离线等场景禁用。 */
   disabled?: boolean;
@@ -102,7 +95,7 @@ export type ProjectIconPickerProps = CommonProps &
 type PickerTab = "custom" | "builtin";
 
 export function ProjectIconPicker(props: ProjectIconPickerProps) {
-  const { disabled, size = 64 } = props;
+  const { disabled, size = 40 } = props;
   const draft = props.mode === "draft" ? props.draft : null;
   const value =
     props.mode === "project" || props.mode === "workflow" ? props.value : null;
@@ -112,7 +105,7 @@ export function ProjectIconPicker(props: ProjectIconPickerProps) {
   const [assets, setAssets] = useState<PmIconAsset[]>([]);
   const [busy, setBusy] = useState(false);
 
-  const anchorRef = useRef<HTMLDivElement>(null);
+  const anchorRef = useRef<HTMLButtonElement>(null);
   const fileInputRef = useRef<HTMLInputElement>(null);
   const [popupPos, setPopupPos] = useState<{ top: number; left: number } | null>(null);
 
@@ -219,13 +212,6 @@ export function ProjectIconPicker(props: ProjectIconPickerProps) {
         }))
       : [];
 
-  const avatarEntity =
-    props.mode === "project"
-      ? props.project
-      : props.mode === "workflow"
-        ? props.workflow
-        : null;
-
   const selectedBuiltinId =
     value?.kind === "builtin"
       ? value.id
@@ -237,9 +223,57 @@ export function ProjectIconPicker(props: ProjectIconPickerProps) {
     (!draft && value != null) ||
     (!!draft && (!!draft.previewUrl || !!draft.builtinId));
 
+  // Preview content mirrors LibraryIconPicker: one ring on the button only —
+  // never nest ProjectAvatar's tile ring inside another ring (bot double-frame).
+  const preview = (() => {
+    if (draft) {
+      if (draft.builtinId && !draft.previewUrl && LIBRARY_ICONS[draft.builtinId]) {
+        return (
+          <LibraryIcon icon={draft.builtinId} size={size} className="rounded-md" />
+        );
+      }
+      return (
+        <img
+          src={draft.previewUrl ?? defaultIconForScope(iconScope)}
+          alt=""
+          draggable={false}
+          style={{ width: size, height: size }}
+          className="rounded-md object-cover"
+        />
+      );
+    }
+    if (value?.kind === "custom" && containerId) {
+      return (
+        <AuthedImage
+          src={resolveContainerIconUrl(iconScope, containerId, value.path)}
+          alt=""
+          className="rounded-md object-cover"
+          style={{ width: size, height: size }}
+          fallback={<DefaultIcon scope={iconScope} size={size} />}
+        />
+      );
+    }
+    if (value?.kind === "builtin" && LIBRARY_ICONS[value.id]) {
+      return <LibraryIcon icon={value.id} size={size} className="rounded-md" />;
+    }
+    if (value?.kind === "builtin" && BUILTIN_ICONS[value.id]) {
+      return (
+        <img
+          src={BUILTIN_ICONS[value.id]}
+          alt=""
+          draggable={false}
+          style={{ width: size, height: size }}
+          className="rounded-md object-cover"
+        />
+      );
+    }
+    return <DefaultIcon scope={iconScope} size={size} />;
+  })();
+
   return (
-    <div className="relative" ref={anchorRef}>
+    <>
       <button
+        ref={anchorRef}
         type="button"
         disabled={disabled || busy}
         onClick={() => {
@@ -247,35 +281,11 @@ export function ProjectIconPicker(props: ProjectIconPickerProps) {
           setOpen((v) => !v);
         }}
         aria-label={t("pm.iconPicker.title")}
-        className="fixed-radius relative block rounded-lg ring-1 ring-border-strong/60 transition hover:ring-border-strong disabled:cursor-not-allowed disabled:opacity-50"
+        className="relative block rounded-lg ring-1 ring-border-strong/60 transition hover:ring-border-strong disabled:cursor-not-allowed disabled:opacity-50"
       >
-        {draft ? (
-          draft.builtinId && !draft.previewUrl ? (
-            <span
-              className="inline-flex items-center justify-center rounded-md bg-surface text-text"
-              style={{ width: size, height: size }}
-            >
-              <LibraryIcon
-                icon={draft.builtinId}
-                size={Math.max(12, Math.round(size * 0.55))}
-              />
-            </span>
-          ) : (
-            <img
-              src={draft.previewUrl ?? defaultIconForScope(iconScope)}
-              alt=""
-              draggable={false}
-              style={{ width: size, height: size }}
-              className="rounded-md object-cover"
-            />
-          )
-        ) : avatarEntity ? (
-          <ProjectAvatar project={avatarEntity} scope={iconScope} size={size} />
-        ) : null}
+        {preview}
         <span className="absolute -bottom-0.5 -right-0.5 flex h-5 w-5 items-center justify-center rounded-full bg-btn-solid text-white shadow-sm">
-          <svg viewBox="0 0 16 16" className="h-3 w-3 fill-current" xmlns="http://www.w3.org/2000/svg">
-            <path d="M11.013 1.427a1.75 1.75 0 0 1 2.474 0l1.086 1.086a1.75 1.75 0 0 1 0 2.474l-8.61 8.61c-.21.21-.47.364-.756.445l-3.251.93a.75.75 0 0 1-.927-.928l.929-3.25c.081-.286.235-.547.445-.758l8.61-8.61Zm.176 4.823L11.5 7l-3-3-.31.31a.75.75 0 0 0-.177.764l.93 3.251a.75.75 0 0 1-.927.928l-3.251-.93Z" />
-          </svg>
+          <Pencil className="h-3 w-3" />
         </span>
       </button>
 
@@ -417,6 +427,6 @@ export function ProjectIconPicker(props: ProjectIconPickerProps) {
           if (file) void handleUpload(file);
         }}
       />
-    </div>
+    </>
   );
 }

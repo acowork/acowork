@@ -1970,8 +1970,12 @@
   "pm": {
     "projects": "프로젝트",
     "workflows": "워크플로",
+    "projectsHomeTitle": "모든 프로젝트",
+    "workflowsHomeTitle": "모든 워크플로",
     "emptyTitle": "아직 프로젝트가 없습니다",
     "emptyDesc": "첫 번째 프로젝트를 만들어 시작하세요.",
+    "workflowsEmptyTitle": "아직 워크플로가 없습니다",
+    "workflowsEmptyDesc": "첫 번째 워크플로를 만들어 시작하세요.",
     "newProject": "새 프로젝트",
     "newProjectTitleRequired": "프로젝트 이름을 입력하세요",
     "newProjectPlaceholder": "프로젝트 이름",

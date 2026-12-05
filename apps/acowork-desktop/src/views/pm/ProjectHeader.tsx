@@ -13,17 +13,24 @@
  * `ProjectBoard`（它同时持有看板与列表两种视图的挂载点）。写操作（新建
  * 任务）仍按 `healthy === false` 置灰，与看板一致。
  *
- * 成员管理与删除项目已从头部退出：它们迁入右侧 40px 齿轮轨唤出的
- * `PmSettingsPanel`，与 chat 视图的右面板风格统一。
+ * 成员管理与删除项目已从头部退出：它们迁入右侧 `PmSettingsPanel`，
+ * 由头部设置齿轮展开/收起（对齐 Docs / Workflow 同一语义）。
  */
 
 import { useCallback, useEffect, useRef, useState } from "react";
 import { Pencil } from "lucide-react";
 import { usePmProjectStore } from "../../stores/pm/projectStore";
 import { usePmHealthStore } from "../../stores/pm/healthStore";
+import { useLayoutStore } from "../../stores/layoutStore";
 import { showToast } from "../../components/common/ToastProvider";
 import { ProjectAvatar } from "../../components/common/ProjectAvatar";
+import { Tooltip } from "../../components/common/Tooltip";
+import {
+  FilledSettingsIcon,
+  OutlineSettingsIcon,
+} from "../../components/common/SettingsIcon";
 import { useTranslation } from "../../i18n/useTranslation";
+import { cn } from "../../lib/utils";
 import { TaskStats, TaskViewSwitch } from "./TaskPaneChrome";
 import type { PmViewMode } from "../../lib/pm-view-settings";
 import type { PmProject } from "../../lib/pm-types";
@@ -47,6 +54,9 @@ export function ProjectHeader({
   const updateProjectMeta = usePmProjectStore((s) => s.updateProjectMeta);
   const healthy = usePmHealthStore((s) => s.healthy);
   const offline = healthy === false;
+  // Settings panel toggle — gear (not the generic right-pane glyph).
+  const pmPanelOpen = useLayoutStore((s) => s.pmPanelOpen);
+  const setPmPanelOpen = useLayoutStore((s) => s.setPmPanelOpen);
 
   const [editingTitle, setEditingTitle] = useState(false);
   const [titleDraft, setTitleDraft] = useState(project.title);
@@ -78,7 +88,7 @@ export function ProjectHeader({
   }, [descDraft, project, updateProjectMeta, t]);
 
   return (
-    <header className="shrink-0 border-b border-border-divider px-4 py-3">
+    <header className="shrink-0 border-b border-black/[0.04] px-4 py-3 dark:border-white/[0.06]">
       <div className="flex items-start justify-between gap-3">
         <div className="min-w-0 flex-1">
           {/* 标题 inline-edit（前置项目图标） */}
@@ -174,10 +184,41 @@ export function ProjectHeader({
             type="button"
             onClick={onNewTask}
             disabled={offline}
-            className="btn-accent rounded-md px-2.5 py-1 text-xs font-medium disabled:cursor-not-allowed disabled:opacity-40"
+            className="btn-accent rounded-full px-3 py-1 text-xs font-medium disabled:cursor-not-allowed disabled:opacity-40"
           >
             + {t("pm.newTask")}
           </button>
+          <Tooltip
+            content={
+              pmPanelOpen
+                ? t("titleBar.collapseRightPanel")
+                : t("pm.settingsPanel.title")
+            }
+            variant="plain"
+          >
+            <button
+              type="button"
+              data-testid="pm-settings-panel-toggle"
+              aria-pressed={pmPanelOpen}
+              aria-label={
+                pmPanelOpen
+                  ? t("titleBar.collapseRightPanel")
+                  : t("pm.settingsPanel.title")
+              }
+              onClick={() => setPmPanelOpen((open) => !open)}
+              className={cn(
+                "flex h-7 w-7 items-center justify-center rounded text-text-tertiary transition-colors",
+                "hover:bg-[var(--color-accent)]/10 hover:text-text-secondary",
+                pmPanelOpen && "text-text-secondary",
+              )}
+            >
+              {pmPanelOpen ? (
+                <FilledSettingsIcon className="h-3.5 w-3.5" />
+              ) : (
+                <OutlineSettingsIcon className="h-3.5 w-3.5" />
+              )}
+            </button>
+          </Tooltip>
         </div>
       </div>
     </header>

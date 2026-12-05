@@ -95,7 +95,7 @@ export const LIST_ROW_CLASS = "list-row";
  * `docTopBarAction`.
  */
 export const docTopBarRow =
-  "flex shrink-0 items-center justify-between gap-2 border-b border-border-divider px-3 py-1";
+  "flex shrink-0 items-center justify-between gap-2 border-b border-black/[0.04] px-3 py-1 dark:border-white/[0.06]";
 
 /**
  * A compact action living in `docTopBarRow` (review entry, new library).

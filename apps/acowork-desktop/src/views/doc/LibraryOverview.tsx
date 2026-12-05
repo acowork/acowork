@@ -325,7 +325,7 @@ export function LibraryOverview({ libraryId }: { libraryId: string }) {
               type="button"
               disabled={healthy === false || uploading}
               onClick={() => uploadInputRef.current?.click()}
-              className="flex shrink-0 items-center gap-1 rounded-md px-2.5 py-1.5 text-xs font-medium text-text-secondary transition-colors hover:bg-[var(--color-accent)]/10 disabled:cursor-not-allowed disabled:opacity-40 disabled:hover:bg-transparent"
+              className="flex shrink-0 items-center gap-1 rounded-full bg-black/[0.06] px-3 py-1.5 text-xs font-medium text-text-secondary transition-colors hover:bg-black/[0.09] disabled:cursor-not-allowed disabled:opacity-40 disabled:hover:bg-black/[0.06] dark:bg-white/10 dark:hover:bg-white/15"
             >
               {uploading ? (
                 <Loader2 className="h-3.5 w-3.5 animate-spin" aria-hidden />
@@ -338,7 +338,7 @@ export function LibraryOverview({ libraryId }: { libraryId: string }) {
               type="button"
               disabled={healthy === false || creating}
               onClick={() => void handleNewDoc()}
-              className="btn-accent flex shrink-0 items-center gap-1 rounded-md px-2.5 py-1.5 text-xs font-medium disabled:cursor-not-allowed disabled:opacity-40"
+              className="btn-accent flex shrink-0 items-center gap-1 rounded-full px-3 py-1.5 text-xs font-medium disabled:cursor-not-allowed disabled:opacity-40"
             >
               {creating ? (
                 <Loader2 className="h-3.5 w-3.5 animate-spin" aria-hidden />
@@ -357,7 +357,7 @@ export function LibraryOverview({ libraryId }: { libraryId: string }) {
           ) : empty ? (
             // CTA lives in the header only — a second "New document" here
             // doubles the same action in an empty pane.
-            <div className="flex flex-col items-center gap-2 rounded-md border border-dashed border-border-outer px-4 py-10 text-center text-text-tertiary">
+            <div className="flex flex-col items-center gap-2 rounded-[14px] border border-dashed border-black/[0.08] px-4 py-10 text-center text-text-tertiary dark:border-white/12">
               <FileText className="h-8 w-8 opacity-50" aria-hidden />
               <p className="text-xs font-medium text-text-secondary">
                 {t("doc.library.overviewEmptyTitle")}
@@ -365,9 +365,10 @@ export function LibraryOverview({ libraryId }: { libraryId: string }) {
               <p className="max-w-sm text-11">{t("doc.library.overviewEmptyHint")}</p>
             </div>
           ) : (
-            <section className="dialog-radius overflow-hidden rounded-md border border-border-outer">
-              <div className="flex items-center justify-between border-b border-border-divider px-3 py-1.5">
-                <h3 className="text-10 font-medium uppercase tracking-wide text-text-tertiary">
+            <section>
+              {/* SettingsSection title outside soft body. */}
+              <div className="mb-2 flex items-center justify-between gap-2 px-0.5">
+                <h3 className="text-[length:var(--ui-text-size)] font-semibold text-text-tertiary">
                   {t("doc.library.contents")}
                 </h3>
                 <span className="text-10 text-text-tertiary">
@@ -379,7 +380,8 @@ export function LibraryOverview({ libraryId }: { libraryId: string }) {
                 </span>
               </div>
 
-              <ul className="divide-y divide-border-divider">
+              <div className="overflow-hidden rounded-[14px] bg-black/[0.04] dark:bg-white/[0.07]">
+              <ul className="divide-y divide-black/[0.04] dark:divide-white/[0.06]">
                 {pageEntries.map((entry) => {
                   if (entry.kind === "dir") {
                     const { dir } = entry;
@@ -574,13 +576,13 @@ export function LibraryOverview({ libraryId }: { libraryId: string }) {
               </ul>
 
               {totalPages > 1 && (
-                <div className="flex items-center justify-between border-t border-border-divider px-2 py-1.5">
+                <div className="flex items-center justify-between border-t border-black/[0.04] px-2 py-1.5 dark:border-white/[0.06]">
                   <button
                     type="button"
                     onClick={() => setPage((p) => Math.max(1, p - 1))}
                     disabled={currentPage <= 1}
                     aria-label={t("doc.library.prevPage")}
-                    className="inline-flex items-center rounded-md px-1.5 py-0.5 text-text-tertiary hover:bg-[var(--color-accent)]/10 disabled:opacity-30 dark:hover:bg-[var(--color-accent)]/15"
+                    className="inline-flex items-center rounded-full px-1.5 py-0.5 text-text-tertiary hover:bg-black/[0.06] disabled:opacity-30 dark:hover:bg-white/10"
                   >
                     <ChevronLeft className="h-3.5 w-3.5" />
                   </button>
@@ -595,12 +597,13 @@ export function LibraryOverview({ libraryId }: { libraryId: string }) {
                     onClick={() => setPage((p) => Math.min(totalPages, p + 1))}
                     disabled={currentPage >= totalPages}
                     aria-label={t("doc.library.nextPage")}
-                    className="inline-flex items-center rounded-md px-1.5 py-0.5 text-text-tertiary hover:bg-[var(--color-accent)]/10 disabled:opacity-30 dark:hover:bg-[var(--color-accent)]/15"
+                    className="inline-flex items-center rounded-full px-1.5 py-0.5 text-text-tertiary hover:bg-black/[0.06] disabled:opacity-30 dark:hover:bg-white/10"
                   >
                     <ChevronRight className="h-3.5 w-3.5" />
                   </button>
                 </div>
               )}
+              </div>
             </section>
           )}
         </div>

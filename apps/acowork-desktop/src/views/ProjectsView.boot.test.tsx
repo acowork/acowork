@@ -40,11 +40,13 @@ class MockPmApiError extends Error {
 
 let listProjectsImpl: () => Promise<unknown>;
 
+let listProjectTasksImpl: () => Promise<unknown> = () => Promise.resolve([]);
+
 vi.mock("../lib/pm-api", () => ({
   PmApiError: MockPmApiError,
   listProjects: () => listProjectsImpl(),
   listProjectCounts: () => Promise.resolve([]),
-  listProjectTasks: () => Promise.resolve([]),
+  listProjectTasks: () => listProjectTasksImpl(),
 }));
 
 // Keys are asserted verbatim; the point is which branch rendered, not the copy.
@@ -68,6 +70,7 @@ const { usePmBoardStore } = await import("../stores/pm/boardStore");
 
 beforeEach(() => {
   listProjectsImpl = () => Promise.resolve([]);
+  listProjectTasksImpl = () => Promise.resolve([]);
   usePmProjectStore.setState({
     projects: [],
     selected: null,
@@ -78,7 +81,7 @@ beforeEach(() => {
     counts: {},
   } as never);
   usePmBoardStore.setState({
-    projectId: null,
+    scope: null,
     tasks: [],
     loading: false,
     error: null,
@@ -123,24 +126,28 @@ describe("ProjectsView first load", () => {
     listProjectsImpl = () => Promise.resolve([]);
     render(<ProjectsView />);
 
-    await waitFor(() => expect(screen.getByText("pm.emptyTitle")).toBeTruthy());
+    await waitFor(() => expect(screen.getByTestId("projects-home")).toBeTruthy());
+    expect(screen.getByText("pm.emptyTitle")).toBeTruthy();
     expect(screen.queryByRole("status")).toBeNull();
   });
 
   it("marks the board as loading when the selected project has not loaded yet", async () => {
-    listProjectsImpl = () =>
-      Promise.resolve([
-        {
-          id: "p-1",
-          title: "P",
-          description: "",
-          status: "active",
-          created_by: "human",
-          created_at: "2026-11-16T00:00:00Z",
-          updated_at: "2026-11-16T00:00:00Z",
-          members: [],
-        },
-      ]);
+    const project = {
+      id: "p-1",
+      title: "P",
+      description: "",
+      status: "active",
+      created_by: "human",
+      created_at: "2026-11-16T00:00:00Z",
+      updated_at: "2026-11-16T00:00:00Z",
+      members: [],
+      metadata: {},
+    };
+    // Load no longer auto-selects [0]; seed selection so the board path runs.
+    usePmProjectStore.setState({ selected: project as never });
+    listProjectsImpl = () => Promise.resolve([project]);
+    // Keep tasks in-flight so boardUpdatedAt stays null while silent load runs.
+    listProjectTasksImpl = () => new Promise(() => {});
     render(<ProjectsView />);
 
     // `loadTasks` is called with `silent: true`, so `boardLoading` stays false

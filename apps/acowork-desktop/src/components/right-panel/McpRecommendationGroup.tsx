@@ -43,17 +43,35 @@
 //! still unhandled (`hasUnhandledRecommendation`), which is the reminder
 //! without the takeover. The dot disappears once every row is `active` or
 //! `dismissed`.
+//!
+//! Chrome matches Settings clean-style (`SettingsSection` + `SettingsRow`):
+//! soft rounded body, title/control rows — not ListBox ExpandableRow inset cards.
 
 import { useCallback, useMemo, useState } from "react";
-import { AlertTriangle, Check, Download, Loader2, Play, RotateCcw } from "lucide-react";
-import { Badge, EmptyState, ExpandableRow, ListBox, ListRow } from "../common/list";
+import {
+  AlertTriangle,
+  Check,
+  ChevronDown,
+  ChevronRight,
+  Download,
+  Loader2,
+  Play,
+  RotateCcw,
+} from "lucide-react";
+import { EmptyState } from "../common/list";
+import { SettingsBlock, SettingsRow } from "../settings/SettingsSection";
+import {
+  DIALOG_GHOST_BTN_CLASS,
+  DIALOG_PRIMARY_BTN_CLASS,
+} from "../../lib/dialogChrome";
 import { useTranslation } from "../../i18n/useTranslation";
 import { useMcpStore } from "../../stores/mcpStore";
 import { useLayoutStore } from "../../stores/layoutStore";
 import { materializeDeclaration } from "../../lib/mcpPresets";
 import { hasUnhandledRecommendation } from "../../lib/mcpRecommendations";
 import { log } from "../../lib/logger";
-import type { McpRecommendationView, McpRecommendationState } from "../../lib/types";
+import { cn } from "../../lib/utils";
+import type { McpRecommendationView } from "../../lib/types";
 
 /** Per-row transient state owned by this component (never persisted). */
 type RowPhase = "idle" | "installing" | "activating" | "failed";
@@ -114,7 +132,6 @@ export function McpRecommendationGroup({ agentId, recommendations, onReload }: P
  */
 function RecommendationCard({ agentId, recommendations, onReload }: Props) {
   const { t } = useTranslation();
-  // The card is never auto-opened — see the doc above.
   const [open, setOpen] = useState(false);
   const [showDismissed, setShowDismissed] = useState(false);
   const [phases, setPhases] = useState<Record<string, RowPhase>>({});
@@ -142,17 +159,11 @@ function RecommendationCard({ agentId, recommendations, onReload }: Props) {
     });
   }, []);
 
-  /**
-   * Materialize one declaration into the Gateway catalog, then reload so the
-   * state flips to `installed_inactive` from the Runtime rather than from an
-   * optimistic local guess.
-   */
   const install = useCallback(
     async (rec: McpRecommendationView) => {
       setPhase(rec.key, "installing");
       try {
         await materializeDeclaration(declarationBodyFor(rec, agentId));
-        // The catalog changed globally: let every panel re-read it.
         await useMcpStore.getState().loadCatalog();
         onReload();
         setPhase(rec.key, "idle");
@@ -165,14 +176,11 @@ function RecommendationCard({ agentId, recommendations, onReload }: Props) {
     [agentId, onReload, setPhase],
   );
 
-  /** Activate through the same store action the regular server toggle uses. */
   const activate = useCallback(
     async (rec: McpRecommendationView) => {
       setPhase(rec.key, "activating");
       try {
         await toggleServer(agentId, rec.key);
-        // Activation is optimistic in the store; re-read the authoritative
-        // view so this card and the switch list below cannot drift apart.
         onReload();
         setPhase(rec.key, "idle");
       } catch (e: unknown) {
@@ -183,11 +191,10 @@ function RecommendationCard({ agentId, recommendations, onReload }: Props) {
     [agentId, onReload, setPhase, toggleServer],
   );
 
-  /** Persist the dismissal flag (the only user-writable field, ADR-104). */
   const setDismissed = useCallback(
-    async (rec: McpRecommendationView, dismissed: boolean) => {
+    async (rec: McpRecommendationView, dismissedFlag: boolean) => {
       try {
-        await putRecommendation(agentId, rec.key, dismissed);
+        await putRecommendation(agentId, rec.key, dismissedFlag);
         onReload();
       } catch (e: unknown) {
         const message = e instanceof Error ? e.message : String(e);
@@ -197,88 +204,86 @@ function RecommendationCard({ agentId, recommendations, onReload }: Props) {
     [agentId, onReload, putRecommendation, setPhase],
   );
 
-  // Invariant: the gate above only mounts this card with a non-empty list, so
-  // an empty `recommendations` never reaches the body (and never renders the
-  // "all handled" empty state by accident).
-  //
-  // `pending` counts only *installable* gaps, for the description line under
-  // the card. The header carries the full declaration count instead, because
-  // ignored rows are still declared by the package.
   const pending = visible.filter((r) => r.state === "not_installed").length;
-
-  // Header nudge: something is still one click away from being useful.
-  // `aria-hidden` because the count in the title and the description line
-  // under the card already say it in words — the dot is only the attention
-  // marker, not the only carrier of the information.
   const needsAttention = hasUnhandledRecommendation(recommendations);
+  const title = t("agentSetup.mcpRecommended", { count: recommendations.length });
 
   return (
-    <div>
-      <ListBox dividers={false}>
-        <ExpandableRow
-          open={open}
-          onToggle={() => setOpen((v) => !v)}
-          title={t("agentSetup.mcpRecommended", { count: recommendations.length })}
-          meta={
-            needsAttention ? (
-              <span
-                aria-hidden
-                data-testid="mcp-recommendation-dot"
-                className="h-1.5 w-1.5 rounded-full bg-[var(--color-destructive)]"
-              />
-            ) : undefined
-          }
-          ariaLabel={t("agentSetup.mcpRecommended", { count: recommendations.length })}
-          bodyClassName="rounded-b-md border-t border-border-divider bg-panel-inset"
-        >
+    <div className="mb-[22px]">
+      {/* Collapsible section header — same type scale as SettingsSection titles. */}
+      <button
+        type="button"
+        aria-expanded={open}
+        aria-label={title}
+        onClick={() => setOpen((v) => !v)}
+        className="mb-2 flex w-full items-center gap-1 px-0.5 text-left"
+      >
+        <span className="min-w-0 truncate text-[length:var(--ui-text-size)] font-semibold text-text-tertiary">
+          {title}
+        </span>
+        {open ? (
+          <ChevronDown className="h-3.5 w-3.5 shrink-0 text-text-tertiary" aria-hidden />
+        ) : (
+          <ChevronRight className="h-3.5 w-3.5 shrink-0 text-text-tertiary" aria-hidden />
+        )}
+        {needsAttention ? (
+          <span
+            aria-hidden
+            data-testid="mcp-recommendation-dot"
+            className="ml-auto h-1.5 w-1.5 shrink-0 rounded-full bg-[var(--color-destructive)]"
+          />
+        ) : null}
+      </button>
+
+      {open ? (
+        <div className="overflow-hidden rounded-[14px] bg-black/[0.04] py-1 dark:bg-white/[0.07]">
           {visible.length === 0 ? (
-            <EmptyState message={t("agentSetup.mcpRecommendedAllHandled")} />
+            <SettingsBlock>
+              <EmptyState message={t("agentSetup.mcpRecommendedAllHandled")} />
+            </SettingsBlock>
           ) : (
-            <ListBox variant="plain">
-              {visible.map((rec) => (
-                <RecommendationRow
-                  key={rec.key}
-                  rec={rec}
-                  phase={phases[rec.key] ?? "idle"}
-                  error={errors[rec.key]}
-                  onInstall={() => void install(rec)}
-                  onActivate={() => void activate(rec)}
-                  onDismiss={() => void setDismissed(rec, true)}
-                />
-              ))}
-            </ListBox>
+            visible.map((rec) => (
+              <RecommendationRow
+                key={rec.key}
+                rec={rec}
+                phase={phases[rec.key] ?? "idle"}
+                error={errors[rec.key]}
+                onInstall={() => void install(rec)}
+                onActivate={() => void activate(rec)}
+                onDismiss={() => void setDismissed(rec, true)}
+              />
+            ))
           )}
 
-          {/* Dismissed rows stay reachable — "ignore" is not "delete". */}
           {dismissed.length > 0 && (
-            <div className="border-t border-border-divider">
-              <button
-                type="button"
-                onClick={() => setShowDismissed((v) => !v)}
-                className="w-full px-3 py-1.5 text-left text-10 text-text-tertiary hover:text-text-secondary"
-              >
-                {showDismissed
-                  ? t("agentSetup.mcpRecommendedHideIgnored", { count: dismissed.length })
-                  : t("agentSetup.mcpRecommendedShowIgnored", { count: dismissed.length })}
-              </button>
-              {showDismissed && (
-                <ListBox variant="plain">
-                  {dismissed.map((rec) => (
-                    <RecommendationRow
-                      key={rec.key}
-                      rec={rec}
-                      phase={phases[rec.key] ?? "idle"}
-                      error={errors[rec.key]}
-                      onRestore={() => void setDismissed(rec, false)}
-                    />
-                  ))}
-                </ListBox>
-              )}
-            </div>
+            <>
+              <SettingsBlock>
+                <button
+                  type="button"
+                  onClick={() => setShowDismissed((v) => !v)}
+                  className="text-[length:var(--ui-text-chrome)] text-text-tertiary hover:text-text-secondary"
+                >
+                  {showDismissed
+                    ? t("agentSetup.mcpRecommendedHideIgnored", { count: dismissed.length })
+                    : t("agentSetup.mcpRecommendedShowIgnored", { count: dismissed.length })}
+                </button>
+              </SettingsBlock>
+              {showDismissed &&
+                dismissed.map((rec) => (
+                  <RecommendationRow
+                    key={rec.key}
+                    rec={rec}
+                    phase={phases[rec.key] ?? "idle"}
+                    error={errors[rec.key]}
+                    onRestore={() => void setDismissed(rec, false)}
+                  />
+                ))}
+            </>
           )}
-        </ExpandableRow>
-      </ListBox>
-      <p className="mt-1 text-9 text-text-tertiary">
+        </div>
+      ) : null}
+
+      <p className="mt-1 px-0.5 text-[length:var(--ui-text-chrome)] text-text-tertiary">
         {pending > 0
           ? t("agentSetup.mcpRecommendedDescPending", { count: pending })
           : t("agentSetup.mcpRecommendedDesc")}
@@ -300,9 +305,6 @@ function declarationBodyFor(rec: McpRecommendationView, agentId: string) {
       agent_id: agentId,
     };
   }
-  // `hosted` servers are platform-published; they are never materialized by
-  // the client (the card hides install for them), so falling through to the
-  // preset branch is only reachable for `preset`.
   return { key: rec.key, preset_id: rec.preset ?? rec.key, agent_id: agentId };
 }
 
@@ -316,26 +318,9 @@ interface RowProps {
   onRestore?: () => void;
 }
 
-const STATE_TONE: Record<McpRecommendationState, "neutral" | "accent" | "success" | "warning"> = {
-  not_installed: "warning",
-  installed_inactive: "neutral",
-  active: "success",
-  dismissed: "neutral",
-};
-
-const STATE_LABEL: Record<McpRecommendationState, string> = {
-  not_installed: "agentSetup.mcpStateNotInstalled",
-  installed_inactive: "agentSetup.mcpStateInstalledInactive",
-  active: "agentSetup.mcpStateActive",
-  dismissed: "agentSetup.mcpStateDismissed",
-};
-
 /**
- * One recommendation row.
- *
- * The action slot holds exactly one primary action per state, because that is
- * the only thing the state machine is for. "Ignore" is a secondary text
- * action, always available while the row is live.
+ * One recommendation as a SettingsRow: title + action on one line,
+ * why / tools / secrets as full-width description underneath.
  */
 function RecommendationRow({
   rec,
@@ -353,8 +338,8 @@ function RecommendationRow({
   const primary = (() => {
     if (busy) {
       return (
-        <span className="inline-flex shrink-0 items-center gap-1 text-10 text-text-tertiary">
-          <Loader2 className="h-3 w-3 animate-spin" />
+        <span className="inline-flex shrink-0 items-center gap-1 text-[length:var(--ui-text-chrome)] text-text-tertiary">
+          <Loader2 className="h-3.5 w-3.5 animate-spin" />
           {phase === "installing"
             ? t("agentSetup.mcpRecommendInstalling")
             : t("agentSetup.mcpRecommendActivating")}
@@ -363,15 +348,13 @@ function RecommendationRow({
     }
     switch (rec.state) {
       case "not_installed":
-        // A hosted server is published by the platform; there is nothing for
-        // the user to install, so no button is offered rather than a dead one.
         return hosted ? null : (
           <button
             type="button"
             onClick={onInstall}
-            className="inline-flex shrink-0 items-center gap-1 rounded btn-solid px-2 py-1 text-11 font-medium"
+            className={cn(DIALOG_PRIMARY_BTN_CLASS, "inline-flex items-center gap-1")}
           >
-            <Download className="h-3 w-3" />
+            <Download className="h-3.5 w-3.5" />
             {t("agentSetup.mcpRecommendInstall")}
           </button>
         );
@@ -380,16 +363,16 @@ function RecommendationRow({
           <button
             type="button"
             onClick={onActivate}
-            className="inline-flex shrink-0 items-center gap-1 rounded btn-accent px-2 py-1 text-11 font-medium"
+            className={cn(DIALOG_PRIMARY_BTN_CLASS, "inline-flex items-center gap-1")}
           >
-            <Play className="h-3 w-3" />
+            <Play className="h-3.5 w-3.5" />
             {t("agentSetup.mcpRecommendActivate")}
           </button>
         );
       case "active":
         return (
-          <span className="inline-flex shrink-0 items-center gap-1 text-10 text-[var(--color-ok)]">
-            <Check className="h-3.5 w-3.5" />
+          <span className="inline-flex shrink-0 items-center gap-1 text-[length:var(--ui-text-chrome)] text-text-tertiary">
+            <Check className="h-3.5 w-3.5 text-[var(--color-ok)]" />
             {t("agentSetup.mcpRecommendInUse")}
           </span>
         );
@@ -398,58 +381,38 @@ function RecommendationRow({
           <button
             type="button"
             onClick={onRestore}
-            className="inline-flex shrink-0 items-center gap-1 rounded btn-solid px-2 py-1 text-11 font-medium"
+            className={cn(DIALOG_GHOST_BTN_CLASS, "inline-flex items-center gap-1")}
           >
-            <RotateCcw className="h-3 w-3" />
+            <RotateCcw className="h-3.5 w-3.5" />
             {t("agentSetup.mcpRecommendRestore")}
           </button>
         );
     }
   })();
 
-  return (
-    <ListRow
-      testId={`mcp-recommendation-${rec.key}`}
-      surface="inset"
-      trailing={
-        <span className="flex items-center gap-2">
-          {primary}
-          {rec.state !== "dismissed" && rec.state !== "active" && onDismiss && (
-            <button
-              type="button"
-              onClick={onDismiss}
-              className="shrink-0 text-10 text-text-tertiary underline-offset-2 hover:underline"
-            >
-              {t("agentSetup.mcpRecommendIgnore")}
-            </button>
-          )}
-        </span>
-      }
-    >
-      <div className="flex flex-wrap items-center gap-x-1.5 gap-y-0.5">
-        <span className="truncate text-11 font-medium text-text-secondary">{rec.key}</span>
-        <Badge tone="neutral">{rec.source}</Badge>
-        <Badge tone={STATE_TONE[rec.state]}>{t(STATE_LABEL[rec.state])}</Badge>
-        {rec.required && <Badge tone="accent">{t("agentSetup.mcpRecommendRequired")}</Badge>}
-      </div>
-      {/* The author's own words — not paraphrased, so the user judges the
-          suggestion by the reasoning the package author actually gave. */}
-      {rec.why && <p className="mt-0.5 text-10 text-text-tertiary">{rec.why}</p>}
-      {/* "N tools" is the concrete consequence of installing: the package
-          says exactly what it gains. */}
-      {rec.tools.length > 0 && (
-        <p className="mt-0.5 text-10 text-text-tertiary">
-          {t("agentSetup.mcpRecommendTools", { tools: rec.tools.join(", ") })}
-        </p>
-      )}
-      {/* The gap, stated plainly: a server whose key is unset cannot start,
-          and that is invisible everywhere else in the UI. */}
-      {rec.required_secrets.length > 0 && (
-        <p className="mt-0.5 flex items-center gap-1 text-10 text-[var(--color-warning)]">
+  const description = (
+    <div className="space-y-1" data-testid={`mcp-recommendation-${rec.key}`}>
+      <p className="text-[length:var(--ui-text-chrome)] text-text-tertiary">
+        <span className="text-text-secondary">{rec.source}</span>
+        {rec.required ? (
+          <>
+            {" · "}
+            <span>{t("agentSetup.mcpRecommendRequired")}</span>
+          </>
+        ) : null}
+      </p>
+      {rec.why ? <p>{rec.why}</p> : null}
+      {rec.tools.length > 0 ? (
+        <p>{t("agentSetup.mcpRecommendTools", { tools: rec.tools.join(", ") })}</p>
+      ) : null}
+      {rec.required_secrets.length > 0 ? (
+        <p className="flex flex-wrap items-center gap-1 text-[var(--color-warning)]">
           <AlertTriangle className="h-3 w-3 shrink-0" />
-          {t("agentSetup.mcpRecommendNeedsSecrets", {
-            secrets: rec.required_secrets.join(", "),
-          })}
+          <span>
+            {t("agentSetup.mcpRecommendNeedsSecrets", {
+              secrets: rec.required_secrets.join(", "),
+            })}
+          </span>
           <button
             type="button"
             onClick={() => {
@@ -461,13 +424,35 @@ function RecommendationRow({
             {t("agentSetup.mcpRecommendConfigure")}
           </button>
         </p>
-      )}
-      {phase === "failed" && error && (
-        <p className="mt-0.5 text-10 text-[var(--color-destructive)]">
+      ) : null}
+      {phase === "failed" && error ? (
+        <p className="text-[var(--color-destructive)]">
           {t("agentSetup.mcpRecommendActionFailed", { error })}
         </p>
-      )}
-    </ListRow>
+      ) : null}
+    </div>
+  );
+
+  return (
+    <SettingsRow
+      controlGrow
+      title={rec.key}
+      description={description}
+      control={
+        <span className="flex flex-wrap items-center justify-end gap-2">
+          {primary}
+          {rec.state !== "dismissed" && rec.state !== "active" && onDismiss && (
+            <button
+              type="button"
+              onClick={onDismiss}
+              className="shrink-0 text-[length:var(--ui-text-chrome)] text-text-tertiary underline-offset-2 hover:underline"
+            >
+              {t("agentSetup.mcpRecommendIgnore")}
+            </button>
+          )}
+        </span>
+      }
+    />
   );
 }
 

@@ -25,9 +25,14 @@ vi.mock("../../stores/pm/projectStore", () => ({
       openCreate: vi.fn(),
     }),
 }));
+const openWorkflowCreate = vi.fn();
+const setActivePane = vi.fn();
 vi.mock("../../stores/pm/workflowStore", () => ({
-  usePmWorkflowStore: (sel: (s: { setActivePane: () => void }) => unknown) =>
-    sel({ setActivePane: vi.fn() }),
+  usePmWorkflowStore: (sel: (s: {
+    setActivePane: () => void;
+    openCreate: () => void;
+  }) => unknown) =>
+    sel({ setActivePane, openCreate: openWorkflowCreate }),
 }));
 vi.mock("../../lib/apps-api", () => ({
   readCachedInstalledApps: () => [],
@@ -45,6 +50,10 @@ describe("UnifiedCommandPalette", () => {
     const onCreateGroup = vi.fn();
     const onInstallAgent = vi.fn();
     const onCreateLibrary = vi.fn();
+    const onBrowseGallery = vi.fn();
+    const onCreateLocalNode = vi.fn();
+    const onEnrollRemoteNode = vi.fn();
+    const onCreateAccount = vi.fn();
     const onNavigate = vi.fn();
     const onClose = vi.fn();
 
@@ -58,6 +67,10 @@ describe("UnifiedCommandPalette", () => {
         onInstallAgent={onInstallAgent}
         onCreateGroup={onCreateGroup}
         onCreateLibrary={onCreateLibrary}
+        onBrowseGallery={onBrowseGallery}
+        onCreateLocalNode={onCreateLocalNode}
+        onEnrollRemoteNode={onEnrollRemoteNode}
+        onCreateAccount={onCreateAccount}
       />,
     );
 
@@ -68,11 +81,65 @@ describe("UnifiedCommandPalette", () => {
     expect(screen.getByText("agentList.installAgent")).toBeTruthy();
     expect(screen.getByText("agentList.newGroup")).toBeTruthy();
     expect(screen.getByText("pm.newProject")).toBeTruthy();
+    expect(screen.getByText("pm.newWorkflow")).toBeTruthy();
     expect(screen.getByText("doc.library.newLibrary")).toBeTruthy();
     expect(screen.getByText("extensions.browseGallery")).toBeTruthy();
+    expect(screen.getByText("agentList.createLocalNode")).toBeTruthy();
+    expect(screen.getByText("agentList.enrollRemoteNode")).toBeTruthy();
+    expect(screen.getByText("account.createAccount")).toBeTruthy();
 
     fireEvent.click(screen.getByText("agentList.createAgent"));
     expect(onCreateAgent).toHaveBeenCalledTimes(1);
+    expect(onClose).toHaveBeenCalled();
+
+    onClose.mockClear();
+    fireEvent.click(screen.getByText("extensions.browseGallery"));
+    expect(onBrowseGallery).toHaveBeenCalledTimes(1);
+    expect(onNavigate).not.toHaveBeenCalledWith("extensions");
+    expect(onClose).toHaveBeenCalled();
+
+    onClose.mockClear();
+    fireEvent.click(screen.getByText("agentList.createLocalNode"));
+    expect(onCreateLocalNode).toHaveBeenCalledTimes(1);
+    expect(onClose).toHaveBeenCalled();
+  });
+
+  it("new project lands on projects so ProjectsView can host the create dialog", () => {
+    const onNavigate = vi.fn();
+    const onClose = vi.fn();
+    render(
+      <UnifiedCommandPalette
+        open
+        mode="create"
+        onClose={onClose}
+        onNavigate={onNavigate}
+        onBrowseGallery={vi.fn()}
+      />,
+    );
+    fireEvent.click(screen.getByText("pm.newProject"));
+    expect(setActivePane).toHaveBeenCalledWith("projects");
+    expect(onNavigate).toHaveBeenCalledWith("projects");
+    expect(onClose).toHaveBeenCalled();
+  });
+
+  it("new workflow lands on projects so ProjectsView can host the create dialog", () => {
+    openWorkflowCreate.mockClear();
+    setActivePane.mockClear();
+    const onNavigate = vi.fn();
+    const onClose = vi.fn();
+    render(
+      <UnifiedCommandPalette
+        open
+        mode="create"
+        onClose={onClose}
+        onNavigate={onNavigate}
+        onBrowseGallery={vi.fn()}
+      />,
+    );
+    fireEvent.click(screen.getByText("pm.newWorkflow"));
+    expect(setActivePane).toHaveBeenCalledWith("workflows");
+    expect(openWorkflowCreate).toHaveBeenCalledTimes(1);
+    expect(onNavigate).toHaveBeenCalledWith("projects");
     expect(onClose).toHaveBeenCalled();
   });
 

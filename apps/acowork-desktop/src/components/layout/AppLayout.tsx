@@ -1175,10 +1175,8 @@ export function AppLayout() {
       !rightPanelCollapsed &&
       (!!selectedAgentId || (!!activeGroupId && !activeIsDm))) ||
     (currentView === "projects" && pmPanelOpen && !pmTodoPane) ||
-    ((currentView === "docs" ||
-      currentView === "app" ||
-      currentView === "extensions") &&
-      docPanelOpen)
+    // Docs only — Apps home / hosted apps do not own Doc Settings.
+    (currentView === "docs" && docPanelOpen)
       ? rightWidth
       : 0;
 
@@ -1354,8 +1352,8 @@ export function AppLayout() {
               >
                 <div className="flex min-h-0 min-w-0 flex-1 overflow-hidden">
                   <GlobalWorkbench currentView={currentView} />
-                  {/* Doc Settings: Docs / craft app / Apps home (trash+ACL). */}
-                  {docPanelOpen && (
+                  {/* Doc Settings belongs to Docs (and open files), not Apps. */}
+                  {currentView === "docs" && docPanelOpen && (
                     <DocSettingsPanel
                       width={rightWidth}
                       onResizeStart={handleMouseDownRight}

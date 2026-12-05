@@ -85,4 +85,23 @@ describe("GlobalWorkbenchTabBar", () => {
     fireEvent.click(screen.getByTestId("global-workbench-panel-toggle"));
     expect(onTogglePanel).toHaveBeenCalledTimes(1);
   });
+
+  it("hides the Doc Settings toggle when Apps has no panel", () => {
+    render(
+      <GlobalWorkbenchTabBar
+        focus={{ kind: "apps" }}
+        openFiles={[]}
+        openApps={[]}
+        panelOpen={false}
+        onSelectDocs={vi.fn()}
+        onSelectApps={vi.fn()}
+        onSelectFile={vi.fn()}
+        onSelectApp={vi.fn()}
+        onCloseFile={vi.fn()}
+        onCloseApp={vi.fn()}
+      />,
+    );
+
+    expect(screen.queryByTestId("global-workbench-panel-toggle")).toBeNull();
+  });
 });

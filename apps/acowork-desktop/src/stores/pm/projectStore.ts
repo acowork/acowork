@@ -134,10 +134,12 @@ export const usePmProjectStore = create<PmProjectState>((set, get) => ({
     set({ loading: !silent, error: null, errorStatus: null });
     try {
       const projects = await pmApi.listProjects();
-      // 保留选中项（若仍存在）；否则自动选中第一个
+      // Keep prior selection if still present; otherwise stay on home (null).
+      // Do not fall back to projects[0] — that blocked the Projects home page.
       const selectedId = get().selected?.id;
-      const selected =
-        projects.find((p) => p.id === selectedId) ?? projects[0] ?? null;
+      const selected = selectedId
+        ? (projects.find((p) => p.id === selectedId) ?? null)
+        : null;
       set({
         projects,
         selected,
@@ -323,8 +325,8 @@ export const usePmProjectStore = create<PmProjectState>((set, get) => ({
       await pmApi.deleteProject(pid);
       set((s) => {
         const projects = s.projects.filter((p) => p.id !== pid);
-        const selected =
-          s.selected?.id === pid ? (projects[0] ?? null) : s.selected;
+        // Deleting the focused project returns to Projects home (null).
+        const selected = s.selected?.id === pid ? null : s.selected;
         const counts = { ...s.counts };
         delete counts[pid];
         return { projects, selected, counts, updatedAt: Date.now() };

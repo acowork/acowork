@@ -27,8 +27,12 @@ import { useDocTreeStore } from "../../stores/doc/treeStore";
 import { DOC_ROOT_DIR_ID } from "../../lib/doc-types";
 import type { DirMeta, DocMeta, DocTreeNode } from "../../lib/doc-types";
 import { useResolvedMembers } from "../pm/pmMembers";
+import { StyledInput, StyledTextarea } from "../../components/common/StyledInput";
+import {
+  SettingsBlock,
+  SettingsSection,
+} from "../../components/settings/SettingsSection";
 import { LibraryIconPicker } from "./LibraryIconPicker";
-import { SettingsCard } from "./SettingsCard";
 
 /** 卡片作用对象：从已加载的树里查出来的节点 + 它所在的父目录。 */
 type InfoTarget =
@@ -139,9 +143,13 @@ export function DocInfoCard() {
 
   if (!selected) {
     return (
-      <SettingsCard title={t("doc.info.title")}>
-        <p className="text-xs leading-relaxed text-text-tertiary">{t("doc.info.pickHint")}</p>
-      </SettingsCard>
+      <SettingsSection title={t("doc.info.title")}>
+        <SettingsBlock>
+          <p className="text-[length:var(--ui-text-size)] leading-relaxed text-text-tertiary">
+            {t("doc.info.pickHint")}
+          </p>
+        </SettingsBlock>
+      </SettingsSection>
     );
   }
 
@@ -149,9 +157,13 @@ export function DocInfoCard() {
     // 选中了但父目录列表里找不到：要么父目录还没加载完，要么节点刚被删掉。
     // 两种都不该报错，说明状态即可。
     return (
-      <SettingsCard title={t("doc.info.title")}>
-        <p className="text-xs leading-relaxed text-text-tertiary">{t("doc.info.notLoaded")}</p>
-      </SettingsCard>
+      <SettingsSection title={t("doc.info.title")}>
+        <SettingsBlock>
+          <p className="text-[length:var(--ui-text-size)] leading-relaxed text-text-tertiary">
+            {t("doc.info.notLoaded")}
+          </p>
+        </SettingsBlock>
+      </SettingsSection>
     );
   }
 
@@ -248,111 +260,115 @@ export function DocInfoCard() {
   const description = target.kind === "library" ? (target.dir.description ?? "") : null;
 
   return (
-    <SettingsCard title={t("doc.info.title")}>
-      <div className="space-y-2">
-        <div className="flex items-start gap-2">
-          {target.kind === "library" ? (
-            <LibraryIconPicker
-              value={target.dir.icon ?? null}
-              onChange={onIconChange}
-              libraryId={target.dir.dir_id}
-              size={40}
-              disabled={!canManage}
-            />
-          ) : null}
-
-          <div className="min-w-0 flex-1">
-            {editing === "name" ? (
-              <InlineInput
-                value={draft}
-                onChange={setDraft}
-                onSubmit={() => void save()}
-                onCancel={() => setEditing(null)}
-                label={t("doc.info.editName")}
-                busy={saving}
+    <SettingsSection title={t("doc.info.title")}>
+      <SettingsBlock>
+        <div className="space-y-3">
+          <div className="flex items-start gap-2">
+            {target.kind === "library" ? (
+              <LibraryIconPicker
+                value={target.dir.icon ?? null}
+                onChange={onIconChange}
+                libraryId={target.dir.dir_id}
+                size={40}
+                disabled={!canManage}
               />
-            ) : (
-              <div className="flex items-start gap-1">
-                <span
-                  className="min-w-0 flex-1 text-xs font-medium break-words text-text-primary"
-                  title={name}
-                >
-                  {name}
-                </span>
-                {canManage && (
-                  <button
-                    type="button"
-                    onClick={() => startEdit("name")}
-                    aria-label={t("doc.info.editName")}
-                    title={t("doc.info.editName")}
-                    className="shrink-0 rounded p-0.5 text-text-tertiary transition-colors hover:bg-[var(--color-accent)]/10 hover:text-text-secondary"
-                  >
-                    <Pencil className="h-3 w-3" aria-hidden />
-                  </button>
-                )}
-              </div>
-            )}
+            ) : null}
 
-            {description !== null && editing !== "description" && (
-              <div className="mt-1 flex items-start gap-1">
-                <span
-                  className={cn(
-                    "min-w-0 flex-1 text-10 leading-4 break-words",
-                    description ? "text-text-tertiary" : "text-text-tertiary/70 italic",
-                  )}
-                >
-                  {description || t("doc.info.noDescription")}
-                </span>
-                {canManage && (
-                  <button
-                    type="button"
-                    onClick={() => startEdit("description")}
-                    aria-label={t("doc.info.editDescription")}
-                    title={t("doc.info.editDescription")}
-                    className="shrink-0 rounded p-0.5 text-text-tertiary transition-colors hover:bg-[var(--color-accent)]/10 hover:text-text-secondary"
-                  >
-                    <Pencil className="h-3 w-3" aria-hidden />
-                  </button>
-                )}
-              </div>
-            )}
-            {editing === "description" && (
-              <div className="mt-1">
+            <div className="min-w-0 flex-1">
+              {editing === "name" ? (
                 <InlineInput
                   value={draft}
                   onChange={setDraft}
                   onSubmit={() => void save()}
                   onCancel={() => setEditing(null)}
-                  label={t("doc.info.editDescription")}
+                  label={t("doc.info.editName")}
                   busy={saving}
-                  multiline
                 />
-              </div>
-            )}
-          </div>
-        </div>
+              ) : (
+                <div className="flex items-start gap-1">
+                  <span
+                    className="min-w-0 flex-1 break-words text-[length:var(--ui-font-size)] font-medium text-text-primary"
+                    title={name}
+                  >
+                    {name}
+                  </span>
+                  {canManage && (
+                    <button
+                      type="button"
+                      onClick={() => startEdit("name")}
+                      aria-label={t("doc.info.editName")}
+                      title={t("doc.info.editName")}
+                      className="shrink-0 rounded p-0.5 text-text-tertiary transition-colors hover:bg-[var(--color-accent)]/10 hover:text-text-secondary"
+                    >
+                      <Pencil className="h-3 w-3" aria-hidden />
+                    </button>
+                  )}
+                </div>
+              )}
 
-        <dl className="dialog-radius space-y-0.5 rounded-md border border-border-outer bg-surface/60 px-2 py-1 text-10 leading-4">
-          {facts.map((f) => (
-            <div key={f.k} className="flex gap-2">
-              <dt className="shrink-0 text-text-tertiary">{f.k}</dt>
-              <dd className="min-w-0 flex-1 truncate text-text-secondary" title={String(f.v)}>
-                {f.v}
-              </dd>
+              {description !== null && editing !== "description" && (
+                <div className="mt-1 flex items-start gap-1">
+                  <span
+                    className={cn(
+                      "min-w-0 flex-1 break-words text-[length:var(--ui-text-chrome)] leading-4",
+                      description ? "text-text-tertiary" : "text-text-tertiary/70 italic",
+                    )}
+                  >
+                    {description || t("doc.info.noDescription")}
+                  </span>
+                  {canManage && (
+                    <button
+                      type="button"
+                      onClick={() => startEdit("description")}
+                      aria-label={t("doc.info.editDescription")}
+                      title={t("doc.info.editDescription")}
+                      className="shrink-0 rounded p-0.5 text-text-tertiary transition-colors hover:bg-[var(--color-accent)]/10 hover:text-text-secondary"
+                    >
+                      <Pencil className="h-3 w-3" aria-hidden />
+                    </button>
+                  )}
+                </div>
+              )}
+              {editing === "description" && (
+                <div className="mt-1">
+                  <InlineInput
+                    value={draft}
+                    onChange={setDraft}
+                    onSubmit={() => void save()}
+                    onCancel={() => setEditing(null)}
+                    label={t("doc.info.editDescription")}
+                    busy={saving}
+                    multiline
+                  />
+                </div>
+              )}
             </div>
-          ))}
-        </dl>
+          </div>
 
-        {!canManage && (
-          <p className="text-10 leading-4 text-text-tertiary">{t("doc.info.readOnly")}</p>
-        )}
-        {saveError && (
-          <p role="alert" className="text-10 leading-4 text-danger-text">
-            {saveError}
-          </p>
-        )}
-      </div>
-    </SettingsCard>
+          <dl className="space-y-1 text-[length:var(--ui-text-chrome)] leading-4">
+            {facts.map((f) => (
+              <div key={f.k} className="flex gap-2">
+                <dt className="shrink-0 text-text-tertiary">{f.k}</dt>
+                <dd className="min-w-0 flex-1 truncate text-text-secondary" title={String(f.v)}>
+                  {f.v}
+                </dd>
+              </div>
+            ))}
+          </dl>
+
+          {!canManage && (
+            <p className="text-[length:var(--ui-text-chrome)] leading-4 text-text-tertiary">
+              {t("doc.info.readOnly")}
+            </p>
+          )}
+          {saveError && (
+            <p role="alert" className="text-[length:var(--ui-text-chrome)] leading-4 text-danger-text">
+              {saveError}
+            </p>
+          )}
+        </div>
+      </SettingsBlock>
+    </SettingsSection>
   );
 }
 
@@ -374,8 +390,8 @@ function InlineInput({
   busy: boolean;
   multiline?: boolean;
 }) {
-  const common = {
-    autoFocus: true,
+  const handlers = {
+    autoFocus: true as const,
     value,
     disabled: busy,
     "aria-label": label,
@@ -390,13 +406,18 @@ function InlineInput({
       }
     },
     onBlur: onSubmit,
-    className:
-      "w-full rounded border border-[var(--color-accent)] bg-input px-1.5 py-0.5 text-xs outline-none disabled:opacity-60",
+    className: "disabled:opacity-60",
   };
   if (multiline) {
-    return <textarea rows={3} {...common} onChange={(e) => onChange(e.target.value)} />;
+    return (
+      <StyledTextarea
+        rows={3}
+        {...handlers}
+        onChange={(e) => onChange(e.target.value)}
+      />
+    );
   }
-  return <input {...common} onChange={(e) => onChange(e.target.value)} />;
+  return <StyledInput {...handlers} onChange={(e) => onChange(e.target.value)} />;
 }
 
 /** RFC 3339 → 本地 `YYYY-MM-DD HH:mm`；解析失败就原样显示，不吞数据。 */

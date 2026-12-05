@@ -10,7 +10,7 @@
  * a11y：树形结构 role="tree"，行可聚焦；方向键展开/折叠在 D2-7 细化。
  */
 
-import { useEffect, useRef, useState } from "react";
+import { createContext, useContext, useEffect, useRef, useState } from "react";
 import {
   BookOpen,
   ChevronRight,
@@ -55,8 +55,22 @@ import {
   enterFolder,
   enterLibrary,
   goDocHome,
+  libraryIdOwningDir,
   rememberLibraryForDoc,
 } from "./docNav";
+
+/**
+ * When the tree is nested under AgentList's Docs L1, clicking a library /
+ * folder / doc must also bring the center pane to `docs` — same contract as
+ * chat leaves calling `showChatPane`. Standalone (non-embedded) mode leaves
+ * this null: the docs view is already the host.
+ */
+const DocsViewActivateContext = createContext<(() => void) | null>(null);
+
+function useActivateDocsView(): () => void {
+  const activate = useContext(DocsViewActivateContext);
+  return () => activate?.();
+}
 
 /**
  * 树的行缩进几何 —— 只有这两个数字，一处定义。
@@ -93,9 +107,12 @@ export function DocTreeSidebar({
   width,
   /** Nest under the left-tree Docs L1 — no capsule / title band / fixed width. */
   embedded = false,
+  /** Embedded only: switch the workbench center pane to Docs. */
+  onActivateView,
 }: {
   width?: number;
   embedded?: boolean;
+  onActivateView?: () => void;
 }) {
   const { t } = useTranslation();
   const toast = useToast();
@@ -206,6 +223,7 @@ export function DocTreeSidebar({
   };
 
   return (
+    <DocsViewActivateContext.Provider value={onActivateView ?? null}>
     <aside
       className={cn(
         embedded
@@ -362,6 +380,7 @@ export function DocTreeSidebar({
         />
       )}
     </aside>
+    </DocsViewActivateContext.Provider>
   );
 }
 
@@ -589,6 +608,7 @@ function LibraryRow({
 }) {
   const { t } = useTranslation();
   const copyPath = useCopyPath();
+  const activateDocsView = useActivateDocsView();
   // The row's actions are offered but not performed when the doc service is
   // offline — the trigger stays reachable (same rule as the sidebar header).
   const healthy = useDocHealthStore((s) => s.healthy);
@@ -616,9 +636,23 @@ function LibraryRow({
       <SidebarEntityRow
         selected={selected}
         onClick={() => {
-          // Row body = enter library overview (same as home cards). Expand
-          // if collapsed so the tree matches the center pane.
-          enterLibrary(library.dir_id, library.name);
+          // Tree row: each click toggles expand/collapse and focuses the
+          // library overview. Chevron is status-only (too small to hit).
+          activateDocsView();
+          if (isOpen) {
+            const tree = useDocTreeStore.getState();
+            useDocEditorStore.getState().focusExplorer();
+            tree.selectNode({
+              kind: "dir",
+              id: library.dir_id,
+              name: library.name,
+            });
+            tree.setFocusedLibrary(library.dir_id);
+            tree.setFocusedDir(null);
+            tree.collapseDir(library.dir_id);
+          } else {
+            enterLibrary(library.dir_id, library.name);
+          }
         }}
         ariaCurrent={selected ? "page" : undefined}
         titleAttr={library.description ?? undefined}
@@ -642,27 +676,16 @@ function LibraryRow({
           </span>
         }
         meta={library.description}
-        // Chevron only expands/collapses — does not steal "enter library".
+        // Status chevron only — expand/collapse rides the whole row click.
         tail={
-          <button
-            type="button"
-            aria-label={isOpen ? t("doc.collapse") : t("doc.expand")}
-            onClick={(e) => {
-              e.stopPropagation();
-              toggleExpandOnly();
-            }}
+          <ChevronRight
             className={cn(
-              "rounded p-0.5 transition-colors",
-              selected
-                ? "text-white/80 hover:bg-white/10"
-                : "text-text-tertiary hover:bg-[var(--color-accent)]/10",
+              "h-3 w-3 shrink-0 transition-transform",
+              isOpen && "rotate-90",
+              selected ? "text-white/80" : "text-text-tertiary",
             )}
-          >
-            <ChevronRight
-              className={cn("h-3 w-3 shrink-0 transition-transform", isOpen && "rotate-90")}
-              aria-hidden
-            />
-          </button>
+            aria-hidden
+          />
         }
         actions={
           <RowActionsMenu
@@ -780,11 +803,6 @@ function LibraryRow({
       )}
     </div>
   );
-
-  function toggleExpandOnly() {
-    if (isOpen) useDocTreeStore.getState().collapseDir(library.dir_id);
-    else void useDocTreeStore.getState().expandDir(library.dir_id);
-  }
 }
 
 /** 目录行 */
@@ -829,6 +847,7 @@ function DirRow({
 }) {
   const { t } = useTranslation();
   const copyPath = useCopyPath();
+  const activateDocsView = useActivateDocsView();
   const isOpen = !!expanded[dir.dir_id];
   // depth 0 = root 的直接子节点 = 文档库（有图标/描述/所有者）；
   // 再往下才是普通目录，不渲染库语义。
@@ -869,9 +888,10 @@ function DirRow({
           className="flex min-w-0 flex-1 items-center gap-1.5 rounded py-0.5 select-none focus:outline-none focus-visible:ring-1 focus-visible:ring-current"
           onClick={() => void toggle()}
           onKeyDown={(e) => {
-            // → expand (+ Explorer); ← collapse only (body click no longer collapses).
+            // → expand; ← collapse (same as body click toggle).
             if (e.key === "ArrowRight" && !isOpen) {
               e.preventDefault();
+              activateDocsView();
               enterFolder(dir.dir_id, dir.name);
             } else if (e.key === "ArrowLeft" && isOpen) {
               e.preventDefault();
@@ -893,11 +913,19 @@ function DirRow({
           {/* `font-medium` 与 chat 侧边栏的 agent 名一致（见 SectionPane）——
               行高比 pm/harness/settings 密一档，字重保持同档才不会显轻。 */}
           {/* 项目目录的 `name` 是 `project_id`（路径要可推导），显示用项目名。 */}
-          <span className="truncate font-medium">{dirLabel(dir)}</span>
+          <span className="min-w-0 flex-1 truncate font-medium">{dirLabel(dir)}</span>
           {/* 数字属于名称一侧：放进右侧簇的话，`⋯` 一出现就被夹到中间。 */}
           {isOpen && childCount > 0 && (
             <span className="shrink-0 text-10 text-text-secondary">{childCount}</span>
           )}
+          {/* Status chevron only — expand/collapse rides the row click. */}
+          <ChevronRight
+            className={cn(
+              "h-3 w-3 shrink-0 text-text-tertiary transition-transform",
+              isOpen && "rotate-90",
+            )}
+            aria-hidden
+          />
         </span>
         <span className="hidden shrink-0 items-center group-hover:flex group-focus-within:flex has-[.row-menu-open]:flex">
           <RowActionsMenu
@@ -1006,11 +1034,17 @@ function DirRow({
   );
 
   async function toggle() {
-    // Body click = Explorer tab shows this folder (Apps-style). Expand when
-    // collapsed; leave open folders open so collapse stays on ← only —
-    // otherwise "click dir → Explorer" would fight expand/collapse.
-    if (!isOpen) {
-      enterFolder(dir.dir_id, dir.name);
+    // Tree row: each click toggles expand/collapse and focuses the folder
+    // overview in the center pane.
+    activateDocsView();
+    if (isOpen) {
+      const tree = useDocTreeStore.getState();
+      useDocEditorStore.getState().focusExplorer();
+      const libId = libraryIdOwningDir(dir.dir_id, tree.nodes);
+      tree.selectNode({ kind: "dir", id: dir.dir_id, name: dir.name });
+      if (libId) tree.setFocusedLibrary(libId);
+      tree.setFocusedDir(dir.dir_id === libId ? null : dir.dir_id);
+      tree.collapseDir(dir.dir_id);
       return;
     }
     enterFolder(dir.dir_id, dir.name);
@@ -1044,6 +1078,7 @@ function DocRow({
 }) {
   const { t } = useTranslation();
   const copyPath = useCopyPath();
+  const activateDocsView = useActivateDocsView();
   const requestOpen = useDocEditorStore((s) => s.requestOpen);
   // 按行订阅而不是逐层透传：两个选择器都只返回布尔值，`openingDocId` 只在
   // 开档 / 结束各翻转一次，一行最多跟着重渲染两次；透传则要改
@@ -1091,6 +1126,7 @@ function DocRow({
           type="button"
           onClick={() => {
             // 选中跟随打开（权限卡片切到本文档，设计 §9）
+            activateDocsView();
             useDocTreeStore
               .getState()
               .selectNode({ kind: "doc", id: doc.doc_id, name: doc.name });

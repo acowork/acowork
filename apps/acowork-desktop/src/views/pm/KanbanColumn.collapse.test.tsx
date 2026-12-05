@@ -128,10 +128,9 @@ describe("KanbanColumn collapsed", () => {
     expect(screen.queryByLabelText("pm.board.pageNext")).toBeNull();
   });
 
-  // 两个视觉回归（用户实测报过）：
-  //   1. 折叠时列头的下沿发丝线和卡片外框撞在同一条线上，看起来像加粗；
-  //   2. 正文高度上限：内容少按内容高度，超过上限才在卡内滚动。
-  it("drops the head hairline while folded and caps the body height when open", () => {
+  // clean-style: column head has no hairline (folded or open); body still
+  // caps at 60vh so short content sizes to itself and overflow scrolls.
+  it("keeps a hairline-free head and caps the body height when open", () => {
     const { container } = render(fold(true));
     const head = () =>
       screen.getByRole("button", { name: /pm\.board\.pending/ }).closest("header")!;
@@ -139,7 +138,7 @@ describe("KanbanColumn collapsed", () => {
     expect(head().className).not.toContain("border-b");
 
     fireEvent.click(screen.getByRole("button", { name: /pm\.board\.pending/ }));
-    expect(head().className).toContain("border-b");
+    expect(head().className).not.toContain("border-b");
     // 滚动区带上限 → 内容不到上限时按内容高度，超过才滚
     expect(container.querySelector(".overlay-scrollbar")?.getAttribute("style")).toContain(
       "max-height: 60vh",

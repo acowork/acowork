@@ -14,7 +14,10 @@ import { ScrollableTabBar } from "../common/ScrollableTabBar";
 import { TabItem } from "../common/tab";
 import { RemoteArtwork } from "../common/RemoteArtwork";
 import { Tooltip } from "../common/Tooltip";
-import { RightPanelIcon } from "./TitleBar";
+import {
+  FilledSettingsIcon,
+  OutlineSettingsIcon,
+} from "../common/SettingsIcon";
 
 export type GlobalWorkbenchFocus =
   | { kind: "docs" }
@@ -230,7 +233,11 @@ export function GlobalWorkbenchTabBar({
               panelOpen && "text-text-secondary",
             )}
           >
-            <RightPanelIcon className="h-3.5 w-3.5" open={panelOpen} />
+            {panelOpen ? (
+              <FilledSettingsIcon className="h-3.5 w-3.5" />
+            ) : (
+              <OutlineSettingsIcon className="h-3.5 w-3.5" />
+            )}
           </button>
         </Tooltip>
       )}

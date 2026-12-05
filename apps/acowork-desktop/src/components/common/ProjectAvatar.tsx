@@ -1,14 +1,16 @@
 /**
- * ProjectAvatar — 项目图标渲染（custom / builtin / 默认兜底）。
+ * ProjectAvatar — 项目 / 工作流图标（custom / builtin / 默认兜底）。
  *
- * 与 `MemberAvatar`/`AgentAvatar` 同一圆角/描边语法，渲染优先级：
- * 1. custom（`metadata.icon.path`）—— 走 PM `icon-file` 端点，需 bearer → `AuthedImage`
- * 2. builtin（`metadata.icon.id`）—— 优先 `LIBRARY_ICONS`（doc 同源字形），
- *    其次兼容旧的 agent 立绘 `BUILTIN_ICONS`
- * 3. 默认容器图标资源（项目 → `DEFAULT_PROJECT_ICON`，工作流 → `DEFAULT_WORKFLOW_ICON`）
- *    —— 未设置 / 非法时兜底
+ * Shape grammar matches `LibraryAvatar` (docs), not bot/user portraits:
+ * - Line glyphs sit in a rounded-square tile (`bg-surface-strong` + ring)
+ * - Self-framed artwork (default PNG / custom upload) fills the slot — no
+ *   extra mat, or it reads as a frame-in-frame
+ * - Never a circle — that is `AgentAvatar` / `UserAvatar` territory
  *
- * custom 字节加载失败（离线 / 401）时同样落默认图标（`AuthedImage` fallback）。
+ * Render priority:
+ * 1. custom (`metadata.icon.path`) → PM `icon-file` via `AuthedImage`
+ * 2. builtin (`metadata.icon.id`) → `LIBRARY_ICONS`, then legacy `BUILTIN_ICONS`
+ * 3. default artwork (`DEFAULT_PROJECT_ICON` / `DEFAULT_WORKFLOW_ICON`)
  */
 
 import { BUILTIN_ICONS } from "../../lib/builtinIcons";
@@ -29,32 +31,20 @@ export interface ProjectAvatarProps {
   scope?: "project" | "workflow";
   /** 边长（px）。默认 20（列表行 / 头部小尺寸）。 */
   size?: number;
-  /** 追加样式类（合并进根元素的 ring/圆角基础类之外）。 */
+  /** 侧栏选中态：字形底块刷白（与 `LibraryAvatar` 同形）。 */
+  selected?: boolean;
+  /** 追加样式类。 */
   className?: string;
 }
-
-/**
- * A project's identity is a **rounded square, never a circle** — a circle is
- * the bot/user portrait grammar (`AgentAvatar` / `UserAvatar`), and a project
- * that reads as a face in the same list is the confusion this avoids.
- *
- * The radius is a percentage, not a fixed `rounded-md` step: the same icon is
- * rendered at 18px (board rows), 22px (header) and 40px (sidebar row), and a
- * fixed 6px reads as "nearly round" at 18px but as "nearly square" at 40px.
- * A percentage keeps ONE corner ratio at every size, which is what makes the
- * rounded square legible as a shape rather than as an accident of scale.
- */
-const BASE_RING =
-  "rounded-[22%] object-cover ring-1 ring-border-strong/60";
 
 export function ProjectAvatar({
   project,
   scope = "project",
   size = 20,
+  selected = false,
   className,
 }: ProjectAvatarProps) {
   const icon = parseProjectIcon(project.metadata);
-  const cls = className ? `${BASE_RING} ${className}` : BASE_RING;
   const style = { width: size, height: size };
 
   if (icon?.kind === "custom") {
@@ -62,7 +52,7 @@ export function ProjectAvatar({
       <AuthedImage
         src={resolveContainerIconUrl(scope, project.id, icon.path)}
         alt={project.title}
-        className={cls}
+        className={cn("rounded-[22%] object-cover", className)}
         style={style}
         fallback={<DefaultIcon scope={scope} size={size} className={className} />}
       />
@@ -73,8 +63,10 @@ export function ProjectAvatar({
     return (
       <span
         className={cn(
-          "inline-flex items-center justify-center bg-surface text-text ring-1 ring-border-strong/60",
-          "rounded-[22%]",
+          "flex items-center justify-center rounded-[22%] ring-1",
+          selected
+            ? "bg-white/20 text-white ring-white/30"
+            : "bg-surface-strong text-text-secondary ring-border-strong/60",
           className,
         )}
         style={style}
@@ -92,7 +84,7 @@ export function ProjectAvatar({
         src={BUILTIN_ICONS[icon.id]}
         alt={project.title}
         draggable={false}
-        className={cls}
+        className={cn("rounded-[22%] object-cover", className)}
         style={style}
       />
     );
@@ -102,8 +94,8 @@ export function ProjectAvatar({
 }
 
 /**
- * 默认容器图标（项目 / 工作流各一张 artwork）。导出给没有容器实体的场景
- * 复用同一副圆角方形语法：「我的待办」下的两行与两行头部的图标。
+ * 默认容器图标（项目 / 工作流各一张 artwork）。与 docs 缺省图同形：
+ * 成品图自带底色与圆角，直接铺满槽位，不再套 ring 装裱。
  */
 export function DefaultIcon({
   scope,
@@ -119,7 +111,7 @@ export function DefaultIcon({
       src={defaultIconForScope(scope)}
       alt=""
       draggable={false}
-      className={className ? `${BASE_RING} ${className}` : BASE_RING}
+      className={cn("rounded-[22%] object-cover", className)}
       style={{ width: size, height: size }}
     />
   );
