@@ -107,16 +107,17 @@ export function currentScope(): string | null {
  */
 export function readPref(base: string): string | null {
   try {
-    const scoped = localStorage.getItem(prefKey(base));
-    if (scoped !== null) return scoped;
+    // Signed out: this is the login screen after a sign-out reload, and the
+    // last account is the only freshest source. The unscoped key is a
+    // pre-upgrade artifact (and can hold a stale value that would repaint the
+    // login screen), so it is consulted last.
     if (scope === null) {
-      // Login screen: keep the look of the account that was signed in last
-      // (the logout path reloads the page, so this is a boot read).
       const last = lastScope();
       const remembered = last === null ? null : localStorage.getItem(`${base}:${last}`);
-      if (remembered !== null) return remembered;
-      return null;
+      return remembered !== null ? remembered : localStorage.getItem(base);
     }
+    const scoped = localStorage.getItem(prefKey(base));
+    if (scoped !== null) return scoped;
     return localStorage.getItem(base);
   } catch {
     return null;

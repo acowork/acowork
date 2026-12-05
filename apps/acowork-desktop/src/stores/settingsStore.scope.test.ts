@@ -85,6 +85,26 @@ describe("settingsStore per-account isolation", () => {
     expect(useSettingsStore.getState().theme).toBe("dark");
   });
 
+  it("keeps the signed-out appearance on the login screen (no theme flash)", async () => {
+    // Sign in, pick dark through the real write path, then sign out — the
+    // logout path reloads the webview, so the login screen is a *fresh boot*
+    // with no token. It must not come back up on the default (light) theme.
+    const signedIn = await boot("u-a");
+    signedIn.useSettingsStore.getState().setTheme("dark");
+    expect(root().classList.contains("dark")).toBe(true);
+
+    // Sign-out: the token is gone before the reload (lib/session/tokens.ts),
+    // then everything is re-imported against the same storage. The leftover
+    // pre-account key is what actually repainted the login screen light — it
+    // still holds an old value and must lose to the last account's own.
+    localStorage.setItem("acowork-theme", "light");
+    localStorage.removeItem("acowork.auth.tokens");
+    const signedOut = await boot(null);
+    expect(signedOut.scope.currentScope()).toBeNull();
+    expect(signedOut.useSettingsStore.getState().theme).toBe("dark");
+    expect(root().classList.contains("dark")).toBe(true);
+  });
+
   it("leaves machine-level settings out of the namespace", async () => {
     // The Gateway URL is what the login round-trip itself depends on; scoping
     // it would strand a returning user on the wrong server before they sign in.
