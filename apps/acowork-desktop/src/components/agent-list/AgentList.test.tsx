@@ -1,5 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { cleanup, fireEvent, render, screen, within } from "@testing-library/react";
+import { useState } from "react";
 
 vi.mock("../../i18n/useTranslation", () => ({ useTranslation: () => ({ t: (key: string) => key }) }));
 vi.mock("@tauri-apps/api/core", () => ({ invoke: vi.fn().mockResolvedValue({ enrolled: true }) }));
@@ -21,7 +22,7 @@ import { useSettingsStore } from "../../stores/settingsStore";
 import { useProjectGroupStore } from "../../stores/projectGroupStore";
 import { useChatStore } from "../../stores/chatStore";
 import { useAgentInboxStore } from "../../stores/agentInboxStore";
-import type { AgentInfo, NodeInfo } from "../../lib/types";
+import type { AgentInfo, NodeInfo, NavView } from "../../lib/types";
 
 const node = (id: string): NodeInfo => ({ node_id: id, node_name: id, online: true, capabilities: [] });
 const agent = (id: string, nodeId: string): AgentInfo => ({
@@ -111,5 +112,28 @@ describe("AgentList chat avatar strip", () => {
       .filter((el) => el.className.includes("bg-black/[0.06]"));
     expect(lit).toHaveLength(1);
     expect(lit[0].textContent).toContain("agentList.botsAndUsers");
+  });
+});
+
+describe("AgentList PM root sections", () => {
+  // My Todos / Projects / Workflows share one NavView, so the tree must use the
+  // PM pane to tell them apart — otherwise clicking one expands the others.
+  const expanded = (testid: string) =>
+    within(screen.getByTestId(testid)).getByTestId("tree-section-header").getAttribute("aria-expanded");
+
+  it("expands only the clicked PM root", () => {
+    useSettingsStore.setState({ gatewayMode: "local" });
+    function Harness() {
+      const [view, setView] = useState<NavView>("chat");
+      return <AgentList currentView={view} onViewChange={(v) => setView(v)} />;
+    }
+    render(<Harness />);
+
+    fireEvent.click(
+      within(screen.getByTestId("tree-section-workflows")).getByTestId("tree-section-header"),
+    );
+    expect(expanded("tree-section-workflows")).toBe("true");
+    expect(expanded("tree-section-projects")).toBe("false");
+    expect(expanded("tree-section-todos")).toBe("false");
   });
 });

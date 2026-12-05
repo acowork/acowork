@@ -66,6 +66,21 @@ import { AppsTreeLeaves } from "./AppsTreeLeaves";
 /** L1 tree sections in the clean-style left shell (prototype `tree-section`). */
 type TreeL1 = "running" | "chat" | "todos" | "projects" | "workflows" | "docs" | "apps";
 
+/**
+ * PM 的三个根（My Todos / Projects / Workflows）共用同一个 NavView "projects"，
+ * 只能靠 PM 当前面板区分。因此它们互斥展开：打开一个就收起另外两个，
+ * 否则点 Workflows 会把 Projects 一起铺开，看上去像互相联动。
+ */
+const PM_L1_SECTIONS: readonly TreeL1[] = ["todos", "projects", "workflows"];
+
+/** PM 当前面板 → 拥有它的 L1 根。 */
+const PM_PANE_L1: Record<PmActivePane, TreeL1> = {
+  projects: "projects",
+  workflows: "workflows",
+  todoProjects: "todos",
+  todoWorkflows: "todos",
+};
+
 interface AgentListProps {
   width?: number;
   /** clean-style: L1 tree sections drive view switching (no icon rail). */
@@ -608,19 +623,31 @@ export function AgentList({ width, currentView = "chat", onViewChange, onOpenSet
     void loadPmWorkflows({ silent: true });
   }, [loadPmProjects, loadPmWorkflows]);
 
+  /** 展开某个 L1；PM 的三个根互斥（它们共享同一个视图）。 */
+  const expandL1 = useCallback((key: TreeL1) => {
+    setCollapsedL1((prev) => {
+      const next = { ...prev, [key]: false };
+      if (PM_L1_SECTIONS.includes(key)) {
+        for (const s of PM_L1_SECTIONS) if (s !== key) next[s] = true;
+      }
+      return next;
+    });
+  }, []);
+
   // Keep the matching L1 expanded when view changes from outside (palette / deep link).
   useEffect(() => {
     const map: Partial<Record<NavView, TreeL1>> = {
       chat: "chat",
-      projects: "projects",
       docs: "docs",
       extensions: "apps",
       app: "apps",
     };
-    const key = map[currentView];
+    // "projects" 由 PM 的三个根共享：展开哪一个取决于 PM 当前面板，
+    // 只看 currentView 会把 Projects 一起展开（点 Workflows / My Todos 时）。
+    const key = currentView === "projects" ? PM_PANE_L1[pmActivePane] : map[currentView];
     if (!key) return;
-    setCollapsedL1((prev) => (prev[key] ? { ...prev, [key]: false } : prev));
-  }, [currentView]);
+    expandL1(key);
+  }, [currentView, pmActivePane, expandL1]);
 
   /** Toggle L1 expand/collapse and route the center pane (prototype tree). */
   const activateL1 = useCallback(
@@ -634,11 +661,18 @@ export function AgentList({ width, currentView = "chat", onViewChange, onOpenSet
               ? "extensions"
               : "projects";
       const alreadyHere = currentView === target;
-      setCollapsedL1((prev) => ({
-        ...prev,
-        // Same view → toggle; jumping from another view → always expand.
-        [section]: alreadyHere ? !prev[section] : false,
-      }));
+      setCollapsedL1((prev) => {
+        const next = {
+          ...prev,
+          // Same view → toggle; jumping from another view → always expand.
+          [section]: alreadyHere ? !prev[section] : false,
+        };
+        // PM 的三个根互斥：打开一个就收起另外两个。
+        if (PM_L1_SECTIONS.includes(section)) {
+          for (const s of PM_L1_SECTIONS) if (s !== section) next[s] = true;
+        }
+        return next;
+      });
       if (pane) setPmActivePane(pane);
       // L1 Projects / Workflows roots land on the home grid (clear selection),
       // matching Docs goDocHome / Apps selectedId=null.
