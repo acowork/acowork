@@ -49,12 +49,10 @@ const PAGE_SIZE = 100;
 // store is still loading (avoiding an extra render loop on first mount).
 const EMPTY_CHANGES: GitChangeDto[] = [];
 
-/** Inline-friendly sibling of `BUTTON_CLASS` from GitVirtualNav.tsx —
- *  same icon size + zinc-100/border treatment, minus the overlay
- *  decorations (absolute, shadow, animate-in) which would look out
- *  of place inside the flat file-list footer. */
+/** Quiet icon chip — same family as WorkspaceExplorer ws-head actions
+ *  (no bordered capsule; hover wash only). */
 const PAGINATION_BUTTON_CLASS =
-  "inline-flex items-center justify-center rounded-full border border-border-outer bg-surface-hover p-1 text-text-tertiary transition-colors hover:bg-[var(--color-accent)]/10 disabled:cursor-not-allowed disabled:opacity-30  dark:hover:bg-[var(--color-accent)]/15";
+  "inline-flex h-6 w-6 items-center justify-center rounded text-text-tertiary transition-colors hover:bg-[var(--color-accent)]/10 hover:text-text-secondary disabled:cursor-not-allowed disabled:opacity-30 dark:hover:bg-[var(--color-accent)]/15";
 
 interface GitStatusPanelProps {
   agentId: string;
@@ -428,7 +426,7 @@ export function GitStatusPanel({ agentId, workspaceId }: GitStatusPanelProps) {
       {totalPages > 1 && (
         <div
           data-testid="git-status-pagination"
-          className="flex shrink-0 items-center justify-between gap-2 border-t border-border-divider px-2 py-1"
+          className="flex shrink-0 items-center justify-between gap-2 border-t border-black/[0.04] px-2 py-1 dark:border-white/[0.06]"
         >
           <span className="text-10 tabular-nums text-text-tertiary ">
             {pageIndex * PAGE_SIZE + 1}–{Math.min((pageIndex + 1) * PAGE_SIZE, changes.length)} / {changes.length}
@@ -466,7 +464,7 @@ export function GitStatusPanel({ agentId, workspaceId }: GitStatusPanelProps) {
       // bg-right-panel — match WorkspaceExplorer/FileTree so the
       // expanded git list blends into the right panel instead of
       // showing as a darker "page-bg" slab. ADR-078 decision 6.
-      className="flex min-h-0 flex-1 flex-col overflow-hidden border-b border-right-panel-border bg-right-panel"
+      className="flex min-h-0 flex-1 flex-col overflow-hidden bg-right-panel"
       data-testid="git-status-panel"
     >
       {body}

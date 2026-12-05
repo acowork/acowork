@@ -995,9 +995,9 @@ export function WorkspaceExplorer() {
 
     if (!selectedAgent?.alive) {
         return (
-            <div className="flex flex-1 flex-col items-center justify-center gap-2 bg-right-panel p-6 text-xs text-text-tertiary ">
-                <FolderOpen className="h-6 w-6" />
-                <span>{t("workspace.explorer.agentNotRunning")}</span>
+            <div className="flex flex-1 flex-col items-center justify-center gap-2 bg-right-panel p-6 text-text-tertiary">
+                <FolderOpen className="h-8 w-8 opacity-60" strokeWidth={1.5} aria-hidden />
+                <p className="text-xs">{t("workspace.explorer.agentNotRunning")}</p>
             </div>
         );
     }
@@ -1231,9 +1231,9 @@ export function WorkspaceExplorer() {
 
                 {/* Dropdown results */}
                 {showDropdown && (
-                    <div className="absolute left-0 right-0 top-full z-50 mt-1 rounded-lg border border-border-outer bg-modal-surface shadow-lg">
+                    <div className="absolute left-0 right-0 top-full z-50 mt-1 overflow-hidden rounded-xl border border-black/[0.06] bg-modal-surface shadow-[0_16px_48px_rgba(0,0,0,0.18)] dark:border-white/[0.1]">
                         {/* Header with count */}
-                        <div className="flex items-center justify-between border-b border-border-divider px-3 py-1.5 text-11 text-text-tertiary">
+                        <div className="flex items-center justify-between border-b border-black/[0.04] px-3 py-1.5 text-11 text-text-tertiary dark:border-white/[0.06]">
                             {searchLoading ? (
                                 <span>Searching…</span>
                             ) : matchingRows.length > 0 ? (

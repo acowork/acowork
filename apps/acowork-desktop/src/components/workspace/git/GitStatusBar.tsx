@@ -4,7 +4,7 @@
  * matches the workspace-selector toolbar row and the file-search row
  * above), text at the file-tree row step (`--ui-font-size` × 0.857 = 12px at
  * the default base — the size of the rows it labels), no bold, normal case,
- * zinc-400/500, border-y, hover tint, ChevronRight rotation.
+ * zinc-400/500, no hard rule (clean-style), hover tint, ChevronRight rotation.
  *
  * Not bold, not uppercase: a bold uppercase strip read as a foreign,
  * heavier control family next to the panel's other two strips (workspace
@@ -169,24 +169,10 @@ export function GitStatusBar({ agentId, workspaceId }: GitStatusBarProps) {
           "text-[length:var(--ui-text-size)] tracking-wide",
           "text-text-tertiary hover:text-text-secondary",
           "transition-colors duration-150",
-          // `border-b` only, not `border-y`: the strip sits directly under the
-          // workspace-selector row, which already draws its own `border-b`.
-          // A top border here doubled the divider into two hairlines.
-          // `border-border-divider`, the SAME token the workspace-selector row and
-          // the file-search row draw: this strip is a header strip in their
-          // stack, and a hairline at 40% opacity read as a fainter divider
-          // than its two neighbours.
-          "border-b border-border-divider",
-          // Subtle elevation when expanded. Collapsed = transparent so the
-          // banner blends into `bg-right-panel` (the workspace surface);
-          // expanded = `bg-surface-subtle` / `` so the banner
-          // reads as the active "section" header above the file list
-          // (the list itself stays on the workspace surface — no change
-          // there — so the band of contrast sits on the banner only).
-          // Same elevation pair as FileEditorPanel's diff header
-          // (FileEditorPanel.tsx L1531), keeping strip elevations
-          // consistent across panels.
-          isExpanded && "bg-surface-subtle",
+          // clean-style: no hard rule — ws-head above already dropped its
+          // border-b; a lone divider here would read as a leftover hairline.
+          // Expanded wash only (soft homes/settings body grammar).
+          isExpanded && "bg-black/[0.04] dark:bg-white/[0.07]",
         )}
       >
       {/* The git icon takes the folder icon's slot (14px, `gap-1`), so the
