@@ -63,7 +63,7 @@ export function SettingsRow({
     >
       <div className="flex items-center justify-between gap-3">
         <div className={cn("min-w-0", controlGrow ? "shrink" : "flex-1")}>
-          <div className="text-[length:var(--ui-font-size)] font-medium text-text-primary">
+          <div className="text-[length:var(--ui-text-size)] font-medium text-text-primary">
             {title}
           </div>
         </div>
@@ -82,7 +82,7 @@ export function SettingsRow({
         ) : null}
       </div>
       {description ? (
-        <div className="mt-1.5 text-[length:var(--ui-text-size)] leading-snug text-text-tertiary">
+        <div className="mt-1.5 text-[length:var(--ui-text-meta)] leading-snug text-text-tertiary">
           {description}
         </div>
       ) : null}

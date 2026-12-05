@@ -302,11 +302,11 @@ export function McpServerCard({
                 />
               }
             >
-              <span className="block truncate font-mono text-11 font-medium text-text-secondary ">
+              <span className="block truncate font-mono text-[length:var(--ui-text-size)] font-medium text-text-secondary ">
                 {tool.name}
               </span>
               {tool.description && (
-                <span className="block truncate text-9 leading-tight text-text-tertiary ">
+                <span className="block truncate text-[length:var(--ui-text-meta)] leading-tight text-text-tertiary ">
                   {tool.description}
                 </span>
               )}
@@ -466,7 +466,7 @@ export function EnsureLogsDialog({ serverName, logs, hint, onClose }: EnsureLogs
             : t("agentSetup.ensureLogsWaiting")}
         </pre>
         {hint && (
-          <p className="mt-2 text-9 leading-snug text-text-tertiary">{hint}</p>
+          <p className="mt-2 text-[length:var(--ui-text-meta)] leading-snug text-text-tertiary">{hint}</p>
         )}
       </div>
     </div>
