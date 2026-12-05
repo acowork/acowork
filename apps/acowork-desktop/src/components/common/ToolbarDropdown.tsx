@@ -96,12 +96,13 @@ export function ToolbarDropdownTrigger({
                     aria-disabled={disabled || undefined}
                     aria-pressed={ariaPressed}
                     className={cn(
-                        toolbarButton,
+                        // Caller may swap the bordered toolbar chip for a
+                        // clean-style borderless composer pill.
+                        buttonClassName ?? toolbarButton,
                         "min-w-0 max-w-full",
                         // An open dropdown wears the global accent, not a
                         // neutral grey "pressed" state.
                         open && DROPDOWN_TRIGGER_ACTIVE_CLASS,
-                        buttonClassName,
                     )}
                 >
                     <span className="shrink-0">{icon}</span>

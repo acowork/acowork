@@ -20,6 +20,12 @@ import { useTranslation } from "../../i18n/useTranslation";
 import { StyledInput } from "../common/StyledInput";
 import { GatewayAddressPicker } from "../connection/GatewayAddressPicker";
 import { cn } from "../../lib/utils";
+import {
+  DIALOG_CARD_CLASS,
+  DIALOG_META_CLASS,
+  DIALOG_PRIMARY_BTN_CLASS,
+  DIALOG_TITLE_CLASS,
+} from "../../lib/dialogChrome";
 import brandMark from "../../../../../assets/brand-mark.svg";
 
 type Mode = "password" | "invite";
@@ -80,7 +86,7 @@ export function LoginView() {
     <div className="flex h-screen w-screen flex-col items-center justify-center bg-page-bg">
       <form
         onSubmit={submit}
-        className="dialog-radius flex w-full max-w-xs flex-col gap-3 rounded-md border border-border-outer bg-modal-surface p-6 shadow-xl"
+        className={cn(DIALOG_CARD_CLASS, "flex w-full max-w-xs flex-col gap-3 p-6")}
       >
         {/* Brand mark — same SVG as SplashScreen / README, so the login
             dialog visually matches the rest of the app's identity. 177 keeps the
@@ -93,7 +99,7 @@ export function LoginView() {
           width={177}
           className="mx-auto"
         />
-        <h1 className="text-center text-sm font-semibold text-text">
+        <h1 className={cn(DIALOG_TITLE_CLASS, "text-center")}>
           {t(mode === "password" ? "account.loginTitle" : "account.firstLoginTitle")}
         </h1>
         {/* Subtitle — invite mode only. "登录" + "登录后继续使用" restated
@@ -101,14 +107,14 @@ export function LoginView() {
             ("输入管理员给你的邀请码，然后设置密码。") is an actual
             instruction, so it stays. */}
         {mode === "invite" && (
-          <p className="text-center text-xs text-text-tertiary">
+          <p className={cn(DIALOG_META_CLASS, "text-center")}>
             {t("account.firstLoginSubtitle")}
           </p>
         )}
 
         {mode === "password" ? (
           <>
-            <label className="flex flex-col gap-1 text-xs text-text-tertiary">
+            <label className={cn("flex flex-col gap-1", DIALOG_META_CLASS)}>
               {t("account.username")}
               <StyledInput
                 value={username}
@@ -120,7 +126,7 @@ export function LoginView() {
               />
             </label>
 
-            <label className="flex flex-col gap-1 text-xs text-text-tertiary">
+            <label className={cn("flex flex-col gap-1", DIALOG_META_CLASS)}>
               {t("account.password")}
               <StyledInput
                 type="password"
@@ -133,7 +139,7 @@ export function LoginView() {
           </>
         ) : (
           <>
-            <label className="flex flex-col gap-1 text-xs text-text-tertiary">
+            <label className={cn("flex flex-col gap-1", DIALOG_META_CLASS)}>
               {t("account.inviteToken")}
               <StyledInput
                 value={inviteToken}
@@ -144,7 +150,7 @@ export function LoginView() {
               />
             </label>
 
-            <label className="flex flex-col gap-1 text-xs text-text-tertiary">
+            <label className={cn("flex flex-col gap-1", DIALOG_META_CLASS)}>
               {t("account.newPassword")}
               <StyledInput
                 type="password"
@@ -158,16 +164,12 @@ export function LoginView() {
         )}
 
         {error && (
-          <p role="alert" className="text-xs text-danger-icon">
+          <p role="alert" className="text-[length:var(--ui-text-chrome)] text-danger-icon">
             {error}
           </p>
         )}
 
-        <button
-          type="submit"
-          disabled={!canSubmit}
-          className="mt-1 rounded-md bg-accent-strong px-3 py-1.5 text-xs font-medium text-white transition-opacity disabled:opacity-50"
-        >
+        <button type="submit" disabled={!canSubmit} className={cn(DIALOG_PRIMARY_BTN_CLASS, "mt-1")}>
           {busy
             ? t(mode === "password" ? "account.loggingIn" : "account.activating")
             : t(mode === "password" ? "account.login" : "account.activate")}
@@ -180,7 +182,7 @@ export function LoginView() {
             setError(null);
           }}
           disabled={busy}
-          className="text-xs text-[var(--color-accent)] hover:underline disabled:opacity-50"
+          className="text-[length:var(--ui-text-chrome)] text-[var(--color-accent)] hover:underline disabled:opacity-50"
         >
           {t(mode === "password" ? "account.useInvite" : "account.backToLogin")}
         </button>
@@ -194,7 +196,10 @@ export function LoginView() {
             type="button"
             aria-expanded={pickerOpen}
             onClick={() => setPickerOpen((v) => !v)}
-            className="flex w-full items-center gap-2 text-xs text-text-tertiary transition-colors hover:text-text-secondary"
+            className={cn(
+              "flex w-full items-center gap-2 transition-colors hover:text-text-secondary",
+              DIALOG_META_CLASS,
+            )}
           >
             <span className="shrink-0">{t("connection.serverAddress")}</span>
             <span className="min-w-0 flex-1 truncate text-left font-mono text-text-secondary">

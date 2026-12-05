@@ -54,8 +54,10 @@ import type { Components } from "react-markdown";
 import { formatBubbleTime } from "../../lib/formatTime";
 import { BubbleMetaActions } from "./BubbleMetaActions";
 import { cn } from "../../lib/utils";
-import { useAutoGrowTextarea } from "../../hooks/useAutoGrowTextarea";
-import { composerChip, composerPlusButton, composerSendButton, listRowSelected, toolbarIconButton } from "../../lib/ui-styles";
+import { CAPSULE_PANE_CN } from "../common/capsule";
+import { COMPOSER_FIELD_ONE_LINE_PX, useAutoGrowTextarea } from "../../hooks/useAutoGrowTextarea";
+import { COMPOSER_SHELL_CN, COMPOSER_WRAP_CN, composerChip, composerPlusButton, composerSendButton, listRowSelected, toolbarIconButton } from "../../lib/ui-styles";
+import { GroupAvatarStack } from "./GroupAvatarStack";
 import { getGatewayUrl } from "../../lib/config";
 import { fetchDirectory } from "../../lib/auth-api";
 import type { DirectoryUser } from "../../lib/types";
@@ -559,7 +561,7 @@ const GroupRowView = memo(function GroupRowView({
             )) && (
             <div
               className={cn(
-                "max-w-full px-4 py-2.5 leading-relaxed break-words select-text",
+                "max-w-full px-[11px] py-[7px] leading-relaxed break-words select-text",
                 own ? bubbleShapeClass("own") : bubbleShapeClass("peer"),
                 own
                   ? pmDispatch
@@ -1818,21 +1820,47 @@ export function GroupChatPanel() {
 
 
   return (
-    <div className="flex min-w-0 flex-1 flex-col overflow-hidden rounded-xl border border-border-outer bg-chat-body">
-      <header className="flex h-9 shrink-0 items-center gap-2 border-b border-border-divider px-4 text-xs font-semibold text-text-secondary">
-        <span className="truncate">{title}</span>
-        {!isDm && (
-          <span className="shrink-0 font-normal text-text-tertiary">
-            {t("groupChat.members", { count: participants.length })}
-          </span>
-        )}
-        {/* The history tile must sit in the header's TOP-RIGHT corner. The
-            auto-margin belongs on the flex item — and `Tooltip` renders its
-            own `relative inline-flex` wrapper as that flex item, so `ml-auto`
-            on the nested button does nothing. Wrap the tile in a flex-item
-            `div` carrying `ml-auto` (same shape as `SessionTabBar`'s action
-            cluster) to push it to the right edge. */}
-        <div className="ml-auto inline-flex items-center">
+    <div className={cn(CAPSULE_PANE_CN, "min-w-0 flex-1 bg-chat-body")}>
+      {/* clean-style center-header: avatar + name + subtitle, no hard rule. */}
+      <header className="flex min-h-[42px] shrink-0 items-center gap-2 px-3.5">
+        <div className="flex min-w-0 flex-1 items-center gap-2">
+          {isDm && peerId ? (
+            (() => {
+              const who = nameOf(peerId);
+              return who.isAgent ? (
+                <AgentAvatar
+                  agentId={peerId}
+                  displayName={who.name}
+                  avatarUrl={agentsMap[peerId]?.meta?.avatar ?? null}
+                  builtinAvatarId={agentsMap[peerId]?.meta?.builtin_avatar ?? null}
+                  size={24}
+                  className="shrink-0"
+                />
+              ) : (
+                <UserAvatar
+                  displayName={who.name}
+                  avatarUrl={who.avatarUrl}
+                  builtinAvatarId={who.builtinAvatarId}
+                  size={24}
+                  className="shrink-0"
+                />
+              );
+            })()
+          ) : (
+            <GroupAvatarStack participants={participants} size={24} />
+          )}
+          <div className="min-w-0">
+            <span className="block truncate text-[13px] font-semibold leading-tight text-text-primary">
+              {title}
+            </span>
+            <span className="block truncate text-[10.5px] leading-tight text-text-tertiary">
+              {isDm
+                ? t("groupChat.directMessage")
+                : t("groupChat.members", { count: participants.length })}
+            </span>
+          </div>
+        </div>
+        <div className="inline-flex shrink-0 items-center">
           <Tooltip content={t("chatHistory.title")} variant="plain">
             <button
               type="button"
@@ -2030,7 +2058,7 @@ export function GroupChatPanel() {
              below — group chat has no model / reasoning / workspace / read
              visibility to put there, since a turn executes on the participant's
              own session config, so the capsule is the whole composer. */
-          <div className="relative mx-6 mb-3 min-h-[44px] rounded-[22px] border border-chat-input-border bg-chat-input-top px-[5px] py-[5px]">
+          <div className={cn(COMPOSER_WRAP_CN, COMPOSER_SHELL_CN)}>
             <input
               ref={fileInputRef}
               type="file"
@@ -2151,7 +2179,7 @@ export function GroupChatPanel() {
                 chat has no model / reasoning / workspace / visibility to put
                 there (the turn's execution config comes from the participant's
                 own session), so the card is the whole composer. */}
-            <div className="flex items-end gap-1.5 p-0">
+            <div className="flex items-center gap-1.5 p-0">
               <Tooltip content={t("chatPanel.attach")} variant="plain">
                 <button
                   className={cn(toolbarIconButton, composerPlusButton, uploading && "opacity-50")}
@@ -2165,7 +2193,7 @@ export function GroupChatPanel() {
               {/* The textarea is a flex item here, so the overlay host takes
                   over its flex sizing (`min-w-0 flex-1`) — a bare `relative`
                   div would shrink the composer to its content width. */}
-              <div className={cn(OVERLAY_SCROLL_HOST_CLASS, "min-w-0 flex-1")}>
+              <div className={cn(OVERLAY_SCROLL_HOST_CLASS, "min-h-0 min-w-0 flex-1")}>
                 <textarea
                   ref={textareaRef}
                   rows={1}
@@ -2238,10 +2266,10 @@ export function GroupChatPanel() {
                   disabled={composerLocked}
                   onPaste={handlePaste}
                   className={cn(
-                    "block w-full resize-none border-0 bg-transparent py-[5px] px-1.5 leading-[22px] outline-none placeholder:text-text-disabled disabled:cursor-not-allowed disabled:opacity-50 overflow-y-auto",
+                    "block min-h-0 w-full resize-none border-0 bg-transparent py-[5px] px-1.5 leading-[22px] outline-none placeholder:text-text-disabled disabled:cursor-not-allowed disabled:opacity-50 overflow-y-auto",
                     OVERLAY_SCROLL_VIEWPORT_CLASS,
                   )}
-                  style={{ fontSize: "var(--ui-font-size, 0.875rem)" }}
+                  style={{ fontSize: "var(--ui-font-size, 0.875rem)", height: COMPOSER_FIELD_ONE_LINE_PX }}
                 />
                 <OverlayScrollTarget targetRef={textareaRef} />
               </div>

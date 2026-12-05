@@ -134,6 +134,11 @@ export async function fetchAppUiCacheReport(): Promise<AppUiCacheReport> {
     return invoke<AppUiCacheReport>("app_ui_cache_report");
 }
 
+/** Host-package `assets/icon.*` as a data URL (null when missing). */
+export async function fetchHostedAppIconDataUrl(appId: string): Promise<string | null> {
+    return invoke<string | null>("app_host_icon_data_url", { appId });
+}
+
 export async function clearAllAppUiCache(): Promise<number> {
     return invoke<number>("app_ui_clear_all");
 }

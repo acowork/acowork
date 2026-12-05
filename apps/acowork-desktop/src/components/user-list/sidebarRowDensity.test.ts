@@ -2,11 +2,12 @@
  * Every sidebar list of *entities* renders ONE row geometry.
  *
  * Why this file exists:
- *   The bots list (`AgentList`) is the reference: 40px avatar left, name over
- *   meta right, `px-3 py-2`. The PM project list and the doc library rows are
- *   the same kind of thing (a container the user picks and works inside), and
- *   they used to spell their own near-miss — an 18px icon at `py-2.5` with a
- *   hairline divider, which made the three capsules read as three apps.
+ *   The bots list (`AgentList`) is the reference: 28px avatar left, name over
+ *   meta right, `px-2 py-1` (clean-style density). The PM project list and the
+ *   doc library rows are the same kind of thing (a container the user picks
+ *   and works inside), and they used to spell their own near-miss — an 18px
+ *   icon at `py-2.5` with a hairline divider, which made the three capsules
+ *   read as three apps.
  *
  *   The numbers now live in `lib/ui-styles.ts` (`sidebarRow*`) and rows render
  *   through `components/common/SidebarEntityRow`. This test pins that: the
@@ -40,9 +41,9 @@ describe("sidebar entity row geometry", () => {
   it("is declared once, in ui-styles", () => {
     const styles = read(STYLES);
     // Row box, avatar edge and the two text lines.
-    expect(styles).toContain("px-3 py-2");
-    expect(styles).toContain("gap-3");
-    expect(styles).toContain("SIDEBAR_ROW_AVATAR_PX = 40");
+    expect(styles).toContain("px-2 py-1");
+    expect(styles).toContain("gap-2");
+    expect(styles).toContain("SIDEBAR_ROW_AVATAR_PX = 28");
     expect(styles).toContain("SIDEBAR_ROW_META_MIN_HEIGHT");
   });
 

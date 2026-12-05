@@ -21,6 +21,11 @@ import { StyledInput, StyledTextarea } from "../../../components/common/StyledIn
 import { useTranslation } from "../../../i18n/useTranslation";
 import { cn } from "../../../lib/utils";
 import {
+  DIALOG_BACKDROP_CLASS,
+  DIALOG_EDITOR_SIZE_CLASS,
+  DIALOG_SHEET_CLASS,
+} from "../../../lib/dialogChrome";
+import {
   TASK_BRIEF_MAX_CHARS,
   type NodeApproval,
   type PmNodeTemplate,
@@ -207,9 +212,13 @@ export function WorkflowNodeEditor({
       {/* z-30 — below ConfirmDialog (z-50). Same trap as TaskEditDialog: a
           higher stack hid the delete confirm so「删除」looked dead. */}
       <div className="fixed inset-0 z-30 flex items-center justify-center">
-        <div className="absolute inset-0 bg-modal-overlay" onClick={onClose} />
+        <div className={DIALOG_BACKDROP_CLASS} onClick={onClose} />
         <div
-          className="relative z-10 flex h-[560px] max-h-[86vh] w-full max-w-[640px] flex-col overflow-hidden rounded-md border border-border-outer bg-modal-surface shadow-xl outline-none"
+          className={cn(
+            DIALOG_SHEET_CLASS,
+            DIALOG_EDITOR_SIZE_CLASS,
+            "flex w-full max-w-[640px] flex-col overflow-hidden outline-none",
+          )}
           role="dialog"
           aria-modal="true"
           aria-labelledby="wf-node-editor-title"

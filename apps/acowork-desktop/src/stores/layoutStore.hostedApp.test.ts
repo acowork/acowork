@@ -65,13 +65,28 @@ describe("layoutStore hosted app navigation", () => {
     });
 
     it(`evicts the least-recently-used alive app beyond ${MAX_ALIVE_HOSTED_APPS}`, () => {
-        useLayoutStore.getState().requestOpenHostedApp("a");
-        useLayoutStore.getState().requestOpenHostedApp("b");
-        useLayoutStore.getState().requestOpenHostedApp("c");
-        // Mount order was [a,b]; a is LRU → drop a, keep [b,c]
-        expect(useLayoutStore.getState().aliveHostedAppIds).toEqual(["b", "c"]);
-        expect(useLayoutStore.getState().aliveHostedAppMru).toEqual(["b", "c"]);
-        expect(useLayoutStore.getState().hostedAppId).toBe("c");
+        const ids = ["a", "b", "c", "d", "e", "f", "g"];
+        for (const id of ids) {
+            useLayoutStore.getState().requestOpenHostedApp(id);
+        }
+        // Cap is 6: opening g evicts LRU a; mount order drops a, keeps b…g.
+        expect(useLayoutStore.getState().aliveHostedAppIds).toEqual([
+            "b",
+            "c",
+            "d",
+            "e",
+            "f",
+            "g",
+        ]);
+        expect(useLayoutStore.getState().aliveHostedAppMru).toEqual([
+            "b",
+            "c",
+            "d",
+            "e",
+            "f",
+            "g",
+        ]);
+        expect(useLayoutStore.getState().hostedAppId).toBe("g");
     });
 
     it("focus switch does not reorder mount list or replace its identity", () => {
@@ -90,14 +105,30 @@ describe("layoutStore hosted app navigation", () => {
     });
 
     it("evicts by MRU after a focus touch, not by mount order", () => {
-        useLayoutStore.getState().requestOpenHostedApp("a");
-        useLayoutStore.getState().requestOpenHostedApp("b");
+        // Fill the pool, then touch the oldest so a mid-list id becomes LRU.
+        for (const id of ["a", "b", "c", "d", "e", "f"]) {
+            useLayoutStore.getState().requestOpenHostedApp(id);
+        }
         // Touch a → a becomes MRU; b is LRU despite still first in mount order.
         useLayoutStore.getState().requestOpenHostedApp("a");
-        useLayoutStore.getState().requestOpenHostedApp("c");
-        expect(useLayoutStore.getState().aliveHostedAppIds).toEqual(["a", "c"]);
-        expect(useLayoutStore.getState().aliveHostedAppMru).toEqual(["a", "c"]);
-        expect(useLayoutStore.getState().hostedAppId).toBe("c");
+        useLayoutStore.getState().requestOpenHostedApp("g");
+        expect(useLayoutStore.getState().aliveHostedAppIds).toEqual([
+            "a",
+            "c",
+            "d",
+            "e",
+            "f",
+            "g",
+        ]);
+        expect(useLayoutStore.getState().aliveHostedAppMru).toEqual([
+            "c",
+            "d",
+            "e",
+            "f",
+            "a",
+            "g",
+        ]);
+        expect(useLayoutStore.getState().hostedAppId).toBe("g");
     });
 
     it("setAppDocked docks once, undocks, and persists the list", () => {

@@ -10,6 +10,8 @@ import { Dropdown } from "../common/Dropdown";
 import { RemoteFolderPicker } from "./RemoteFolderPicker";
 import { useTranslation } from "../../i18n/useTranslation";
 import { nodeNeedsRemoteBrowse } from "./nodeNeedsRemoteBrowse";
+import { DIALOG_FRAME_CLASS } from "../../lib/dialogChrome";
+import { cn } from "../../lib/utils";
 
 interface WorkspaceDir {
   id: string;
@@ -125,7 +127,7 @@ export function WorkspaceManager({ agentId, onClose }: WorkspaceManagerProps) {
 
   return (
       <div className="fixed inset-0 z-50 flex items-center justify-center bg-modal-overlay">
-      <div className="w-full max-w-2xl rounded-md border border-border-outer bg-modal-surface shadow-xl">
+      <div className={cn(DIALOG_FRAME_CLASS, "w-full max-w-2xl")}>
         {/* Header */}
         <div className="flex items-center justify-between border-b border-border-divider px-6 py-4">
           <h2 className="text-lg font-semibold text-text ">
@@ -140,7 +142,7 @@ export function WorkspaceManager({ agentId, onClose }: WorkspaceManagerProps) {
         </div>
 
         {/* Content */}
-        <div className="max-h-[600px] overflow-y-auto">
+        <div className="max-h-[640px] overflow-y-auto">
           {readWriteCount > 0 && (
             <div className="mx-6 mt-4 flex items-center gap-2 rounded-md bg-warning-surface px-3 py-2 text-xs text-warning-quiet">
               <AlertCircle className="h-4 w-4" />
@@ -312,7 +314,7 @@ function AddWorkspaceDialog({ agentId, onClose, onAdd, recentPaths: _recentPaths
 
   return (
       <div className="fixed inset-0 z-50 flex items-center justify-center bg-modal-overlay">
-      <div className="w-full max-w-lg rounded-md bg-modal-surface shadow-xl">
+      <div className={cn(DIALOG_FRAME_CLASS, "w-full max-w-lg")}>
         <div className="flex items-center justify-between border-b border-border-divider px-6 py-4">
           <h3 className="text-base font-semibold text-text ">Add Workspace</h3>
           <button onClick={onClose} className="rounded-md p-1 text-text-tertiary hover:bg-[var(--color-accent)]/10 dark:hover:bg-[var(--color-accent)]/15">
@@ -468,7 +470,7 @@ function ConfirmPermissionChange({
 }) {
   return (
       <div className="fixed inset-0 z-50 flex items-center justify-center bg-modal-overlay">
-      <div className="w-full max-w-md rounded-md bg-modal-surface shadow-xl">
+      <div className={cn(DIALOG_FRAME_CLASS, "w-full max-w-md")}>
         <div className="flex items-start gap-3 px-6 py-5">
           <div className="flex h-10 w-10 flex-shrink-0 items-center justify-center rounded-full bg-warning-surface-hover">
             <AlertCircle className="h-5 w-5 text-warning-quiet" />

@@ -17,6 +17,8 @@ import {
   summarizeSaveProbes,
   type ProviderSaveResultLike,
 } from "../../lib/saveProbeFeedback";
+import { DIALOG_FRAME_CLASS, DIALOG_STD_MAX_CLASS } from "../../lib/dialogChrome";
+import { cn } from "../../lib/utils";
 
 interface AddProviderFlowProps {
   open: boolean;
@@ -465,7 +467,7 @@ export function AddProviderFlow({
   return (
     <div className="fixed inset-0 z-50 flex items-center justify-center bg-modal-overlay" onClick={onClose}>
       <div
-        className="w-full max-w-lg max-h-[85vh] overflow-hidden rounded-md border border-border-outer bg-modal-surface shadow-xl flex flex-col"
+        className={cn(DIALOG_FRAME_CLASS, DIALOG_STD_MAX_CLASS, "flex w-full max-w-lg flex-col overflow-hidden")}
         onClick={(e) => e.stopPropagation()}
       >
         {/* Header with optional back button */}

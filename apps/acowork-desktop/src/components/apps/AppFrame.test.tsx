@@ -361,6 +361,16 @@ describe("AppFrame", () => {
         expect(screen.getByText(/Cannot read properties of undefined/)).toBeTruthy();
     });
 
+    it("rewrites a wasm unreachable abort into a readable open failure", async () => {
+        render(<AppFrame app={makeApp("figcraft")} />);
+        const frame = await mountedFrame();
+        await act(async () => {
+            fromApp(frame, { type: "error", message: "Uncaught RuntimeError: unreachable" });
+        });
+        expect(screen.getByText(/could not be opened/i)).toBeTruthy();
+        expect(screen.queryByText(/RuntimeError: unreachable/)).toBeNull();
+    });
+
     it("keeps a loading surface over the app until it has the document", async () => {
         render(
             <AppFrame

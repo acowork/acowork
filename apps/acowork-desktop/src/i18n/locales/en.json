@@ -2800,8 +2800,11 @@
     "save": "Save",
     "versionConflict": "This document was updated by someone else (version conflict). Reload to see the latest version; unsaved local changes will be lost.",
     "refreshNow": "Reload",
+    "explorerTab": "Home",
+    "closeFileTab": "Close file",
     "discardTitle": "Discard unsaved changes?",
     "discardSwitchMsg": "This document has unsaved changes that will be lost if you switch away.",
+    "discardCloseTabMsg": "This document has unsaved changes that will be lost if you close the tab.",
     "discard": "Discard changes",
     "openedInHostedApp": "{{file}} is open in {{app}}. Edit it there — this pane no longer embeds the app.",
     "keptPreviousInHostedApp": "Kept the previous document in {{app}}. Open it from the left nav when you want to continue.",
@@ -2915,6 +2918,7 @@
   },
   "groupChat": {
     "members": "{{count}} members",
+    "directMessage": "Direct message",
     "loadEarlier": "Load earlier messages",
     "empty": "No messages yet",
     "placeholder": "Message the project team",
@@ -3050,6 +3054,15 @@
     "cancel": "Cancel",
     "rollback": "Roll back",
     "installLocal": "Local .app",
+    "installLocalHint": "Install from a .app package",
+    "homeTab": "Home",
+    "closeAppTab": "Close app",
+    "galleryTitle": "App Gallery",
+    "gallerySubtitle": "Browse and install more apps.",
+    "galleryCount": "{{count}} apps",
+    "galleryPage": "{{page}} / {{total}}",
+    "galleryPrev": "Previous page",
+    "galleryNext": "Next page",
     "galleryUnavailable": "Gallery unavailable",
     "badgeInstalled": "Installed",
     "badgeUpdate": "Update",
@@ -3071,7 +3084,9 @@
     "recommendedNoPackage": "No package available",
     "installedTitle": "Installed",
     "installedSubtitle": "Apps on this machine — open one, or select it for details.",
-    "installedEmpty": "No apps installed yet."
+    "installedEmpty": "No apps installed yet.",
+    "browseGallery": "Browse Gallery",
+    "browseGalleryHint": "Install more apps"
   },
   "deliverables": {
     "title": "Deliverables from this turn ({{count}})",
@@ -3111,5 +3126,18 @@
     "noSubfolders": "No subfolders",
     "name": "File name",
     "save": "Save"
+  },
+  "workbench": {
+    "docsTab": "Docs",
+    "appsTab": "Apps",
+    "paletteSearchPlaceholder": "Search bots, chats, projects, docs, apps…",
+    "paletteCreatePlaceholder": "Create bot, group, project…",
+    "paletteActions": "Actions",
+    "paletteEmpty": "No matches",
+    "paletteSectionJump": "Go to section",
+    "paletteKindBot": "Chat · Bot",
+    "paletteKindGroup": "Chat · Group",
+    "paletteKindProject": "Project",
+    "paletteKindApp": "Apps"
   }
 }

@@ -55,6 +55,7 @@ import { open as openFilePicker } from "@tauri-apps/plugin-dialog";
 import { invoke } from "@tauri-apps/api/core";
 import { listen, type UnlistenFn } from "@tauri-apps/api/event";
 import { cn } from "../../lib/utils";
+import { DIALOG_BACKDROP_CLASS, DIALOG_SHEET_CLASS, DIALOG_STD_MAX_CLASS } from "../../lib/dialogChrome";
 import { log } from "../../lib/logger";
 import { sameCatalog } from "../../lib/catalogCache";
 import { useTranslation } from "../../i18n/useTranslation";
@@ -812,13 +813,13 @@ export function AgentLibraryDialog({ open, initialNodeId, onClose }: AgentLibrar
 
   return (
     <div className="fixed inset-0 z-50 flex items-center justify-center">
-      <div className="absolute inset-0 bg-modal-overlay" onClick={canDismiss ? onClose : undefined} />
+      <div className={DIALOG_BACKDROP_CLASS} onClick={canDismiss ? onClose : undefined} />
 
       <div
         role="dialog"
         aria-modal="true"
         aria-label={t("agentHub.dialogTitle")}
-        className="relative z-10 flex max-h-[85vh] w-full max-w-4xl flex-col overflow-hidden rounded-md border border-border-outer bg-modal-surface shadow-xl"
+        className={cn(DIALOG_SHEET_CLASS, DIALOG_STD_MAX_CLASS, "flex w-full max-w-4xl flex-col overflow-hidden")}
       >
         {/* Header */}
         <header className="flex items-center justify-between border-b border-border-divider px-5 py-3 min-h-[var(--ui-dialog-zone-h)]">

@@ -8,7 +8,7 @@ import { getDefaultCompactModels, setDefaultCompactModels } from "../../lib/gate
 import { ModelPriorityList } from "../common/ModelPriorityList";
 import { cn } from "../../lib/utils";
 import { useTranslation } from "../../i18n/useTranslation";
-import { ExpandableRow, ListBox } from "../common/list";
+import { SettingsBlock, SettingsSection } from "../settings/SettingsSection";
 import { useToast } from "../common/ToastProvider";
 
 export interface GlobalCompactModelCardProps {
@@ -87,9 +87,6 @@ export function GlobalCompactModelCard({
   const [current, setCurrent] = useState<CompactModelRef[]>([]);
   const [loading, setLoading] = useState(true);
   const [saving, setSaving] = useState(false);
-  // Fold state — default open, same convention as the other collapsible
-  // cards on this page (Configured Providers, Embedding Service Status).
-  const [open, setOpen] = useState(true);
 
   const refresh = useCallback(async () => {
     try {
@@ -141,14 +138,8 @@ export function GlobalCompactModelCard({
   };
 
   return (
-    <ListBox dividers={false}>
-      <ExpandableRow
-        open={open}
-        onToggle={() => setOpen((v) => !v)}
-        title={t("harness.globalCompactModel.title")}
-        ariaLabel={t("harness.globalCompactModel.title")}
-        bodyClassName="rounded-b-md border-t border-border-divider bg-panel-inset p-3"
-      >
+    <SettingsSection title={t("harness.globalCompactModel.title")}>
+      <SettingsBlock>
         <div className="space-y-2">
           <p className="text-11 text-text-tertiary ">
             {t("harness.globalCompactModel.description")}
@@ -162,7 +153,7 @@ export function GlobalCompactModelCard({
             onChange={(next) => void handleChange(next)}
           />
         </div>
-      </ExpandableRow>
-    </ListBox>
+      </SettingsBlock>
+    </SettingsSection>
   );
 }

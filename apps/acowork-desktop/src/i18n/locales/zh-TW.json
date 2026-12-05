@@ -2258,8 +2258,11 @@
     "save": "儲存",
     "versionConflict": "文件已被他人更新（版本衝突）。重新整理將載入最新版本，未儲存的本地修改會遺失。",
     "refreshNow": "重新整理",
+    "explorerTab": "主頁",
+    "closeFileTab": "關閉檔案",
     "discardTitle": "放棄未儲存的修改？",
     "discardSwitchMsg": "目前文件有未儲存的修改，切換後將遺失。",
+    "discardCloseTabMsg": "目前文件有未儲存的修改，關閉分頁後將遺失。",
     "discard": "放棄修改",
     "openedInHostedApp": "{{file}} 已在 {{app}} 中開啟，請在左側應用裡編輯。",
     "keptPreviousInHostedApp": "已保留 {{app}} 中的上一份文件。需要時從左側導覽開啟繼續編輯。",
@@ -2373,6 +2376,7 @@
   },
   "groupChat": {
     "members": "{{count}} 名成員",
+    "directMessage": "私訊",
     "loadEarlier": "載入更早的訊息",
     "empty": "尚無訊息",
     "placeholder": "傳送訊息給專案組",
@@ -2497,6 +2501,15 @@
     "cancel": "取消",
     "rollback": "回溯",
     "installLocal": "本機 .app",
+    "installLocalHint": "從 .app 套件安裝",
+    "homeTab": "主頁",
+    "closeAppTab": "關閉應用",
+    "galleryTitle": "應用庫",
+    "gallerySubtitle": "瀏覽並安裝更多應用。",
+    "galleryCount": "共 {{count}} 個應用",
+    "galleryPage": "{{page}} / {{total}}",
+    "galleryPrev": "上一頁",
+    "galleryNext": "下一頁",
     "galleryUnavailable": "應用目錄無法使用",
     "badgeInstalled": "已安裝",
     "badgeUpdate": "可更新",
@@ -2518,7 +2531,9 @@
     "recommendedNoPackage": "安裝包不可用",
     "installedTitle": "已安裝",
     "installedSubtitle": "本機已安裝的應用程式：可直接開啟，或選取以查看詳情。",
-    "installedEmpty": "還沒有已安裝的應用程式。"
+    "installedEmpty": "還沒有已安裝的應用程式。",
+    "browseGallery": "瀏覽應用庫",
+    "browseGalleryHint": "安裝更多應用"
   },
   "deliverables": {
     "title": "本輪產出（{{count}}）",
@@ -2558,5 +2573,18 @@
     "noSubfolders": "沒有子資料夾",
     "name": "檔案名稱",
     "save": "儲存"
+  },
+  "workbench": {
+    "docsTab": "文件",
+    "appsTab": "應用",
+    "paletteSearchPlaceholder": "搜尋 Bot、聊天、專案、文件、Apps…",
+    "paletteCreatePlaceholder": "新建 Bot、群組、專案…",
+    "paletteActions": "操作",
+    "paletteEmpty": "無符合結果",
+    "paletteSectionJump": "前往分區",
+    "paletteKindBot": "聊天 · Bot",
+    "paletteKindGroup": "聊天 · 群組",
+    "paletteKindProject": "專案",
+    "paletteKindApp": "應用"
   }
 }

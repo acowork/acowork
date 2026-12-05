@@ -89,7 +89,14 @@ type DeleteTarget =
   | { kind: "dir"; dir: DirMeta; parentDirId: string }
   | null;
 
-export function DocTreeSidebar({ width }: { width?: number }) {
+export function DocTreeSidebar({
+  width,
+  /** Nest under the left-tree Docs L1 — no capsule / title band / fixed width. */
+  embedded = false,
+}: {
+  width?: number;
+  embedded?: boolean;
+}) {
   const { t } = useTranslation();
   const toast = useToast();
   const healthy = useDocHealthStore((s) => s.healthy);
@@ -200,10 +207,24 @@ export function DocTreeSidebar({ width }: { width?: number }) {
 
   return (
     <aside
-      className={cn(CAPSULE_PANE_CN, "h-full shrink-0 bg-nav-surface text-xs")}
-      style={{ width: width ?? 240 }}
+      className={cn(
+        embedded
+          ? "flex w-full min-h-0 flex-col text-xs"
+          : cn(CAPSULE_PANE_CN, "h-full shrink-0 bg-nav-surface text-xs"),
+      )}
+      style={embedded ? undefined : { width: width ?? 240 }}
       aria-label={t("doc.sidebarLabel")}
     >
+      {/* Hidden picker always mounted — library/folder `⋯` → upload. */}
+      <input
+        ref={uploadInputRef}
+        type="file"
+        multiple
+        accept={DOC_IMPORT_ACCEPT}
+        className="hidden"
+        aria-label={t("doc.upload.label")}
+        onChange={(e) => void handleUploadFiles(e.target.files)}
+      />
       {/* ── 头部：标题 + 刷新 ─────────────────────────────
           高度绑 --ui-list-header-h，与 pm 搜索栏 / harness、settings
           标题栏同一高度，四个列表胶囊顶边才能横向对齐。
@@ -212,44 +233,45 @@ export function DocTreeSidebar({ width }: { width?: number }) {
           所有库之外的全局上传按钮没有落点（文件属于某个库/目录，不属于
           「文档树」这种东西）。上传收进库行 / 目录行的 `⋯` 菜单，落到那一行
           所指的容器里；新建库保留底部的整宽按钮（与 ProjectSidebar 同一语法），
-          顶部的 + 是它的重复入口，已删。 */}
-      <div className="flex min-h-[var(--ui-list-header-h)] items-center gap-1 border-b border-border-divider px-3">
-        <BookOpen className="mr-1 h-3.5 w-3.5 text-text-tertiary" aria-hidden />
-        <button
-          type="button"
-          onClick={() => goDocHome()}
-          className="flex-1 truncate text-left font-medium text-text-secondary transition-colors hover:text-text"
-          title={t("doc.nav.backHome")}
-        >
-          {t("doc.title")}
-        </button>
-        {/* 隐藏的 picker：库行 / 目录行的 `⋯` →「上传文件」经由它弹选择框，
-            目标目录由 `uploadTargetRef` 记住（没有全局上传入口了）。 */}
-        <input
-          ref={uploadInputRef}
-          type="file"
-          multiple
-          accept={DOC_IMPORT_ACCEPT}
-          className="hidden"
-          aria-label={t("doc.upload.label")}
-          onChange={(e) => void handleUploadFiles(e.target.files)}
-        />
-        <IconBtn
-          label={t("common.refresh")}
-          disabled={healthy === false || refreshingVisible}
-          onClick={() => void refreshVisible()}
-          title={t("common.refresh")}
-        >
-          {refreshingVisible ? (
-            <Loader2 className="h-3.5 w-3.5 animate-spin" aria-hidden />
-          ) : (
-            <RefreshCw className="h-3.5 w-3.5" aria-hidden />
-          )}
-        </IconBtn>
-      </div>
+          顶部的 + 是它的重复入口，已删。
+
+          Embedded under AgentList Docs L1: skip the title band — the L1
+          header already names Docs. */}
+      {!embedded && (
+        <div className="flex min-h-[var(--ui-list-header-h)] items-center gap-1 border-b border-border-divider px-3">
+          <BookOpen className="mr-1 h-3.5 w-3.5 text-text-tertiary" aria-hidden />
+          <button
+            type="button"
+            onClick={() => goDocHome()}
+            className="flex-1 truncate text-left font-medium text-text-secondary transition-colors hover:text-text"
+            title={t("doc.nav.backHome")}
+          >
+            {t("doc.title")}
+          </button>
+          <IconBtn
+            label={t("common.refresh")}
+            disabled={healthy === false || refreshingVisible}
+            onClick={() => void refreshVisible()}
+            title={t("common.refresh")}
+          >
+            {refreshingVisible ? (
+              <Loader2 className="h-3.5 w-3.5 animate-spin" aria-hidden />
+            ) : (
+              <RefreshCw className="h-3.5 w-3.5" aria-hidden />
+            )}
+          </IconBtn>
+        </div>
+      )}
 
       {/* ── 树 ─────────────────────────────────────────────── */}
-      <div className="min-h-0 flex-1 overflow-y-auto px-1 py-1" role="tree" aria-label={t("doc.treeLabel")}>
+      <div
+        className={cn(
+          "min-h-0 overflow-y-auto px-1 py-1",
+          embedded ? "max-h-[min(420px,50vh)]" : "flex-1",
+        )}
+        role="tree"
+        aria-label={t("doc.treeLabel")}
+      >
         <DirContents
           dirId={DOC_ROOT_DIR_ID}
           depth={0}
@@ -847,13 +869,13 @@ function DirRow({
           className="flex min-w-0 flex-1 items-center gap-1.5 rounded py-0.5 select-none focus:outline-none focus-visible:ring-1 focus-visible:ring-current"
           onClick={() => void toggle()}
           onKeyDown={(e) => {
-            // 键盘导航：→ 展开 / ← 折叠
+            // → expand (+ Explorer); ← collapse only (body click no longer collapses).
             if (e.key === "ArrowRight" && !isOpen) {
               e.preventDefault();
-              void toggle();
+              enterFolder(dir.dir_id, dir.name);
             } else if (e.key === "ArrowLeft" && isOpen) {
               e.preventDefault();
-              void toggle();
+              useDocTreeStore.getState().collapseDir(dir.dir_id);
             }
           }}
         >
@@ -984,12 +1006,11 @@ function DirRow({
   );
 
   async function toggle() {
-    // Expand ↔ collapse again. `enterFolder` always expands ancestors, so
-    // calling it on an open row made collapse impossible (the reported bug).
-    if (isOpen) {
-      const store = useDocTreeStore.getState();
-      store.selectNode({ kind: "dir", id: dir.dir_id, name: dir.name });
-      store.collapseDir(dir.dir_id);
+    // Body click = Explorer tab shows this folder (Apps-style). Expand when
+    // collapsed; leave open folders open so collapse stays on ← only —
+    // otherwise "click dir → Explorer" would fight expand/collapse.
+    if (!isOpen) {
+      enterFolder(dir.dir_id, dir.name);
       return;
     }
     enterFolder(dir.dir_id, dir.name);

@@ -190,20 +190,27 @@ function getPersistedContentWidth(): number {
 }
 
 function getPersistedOpacity(): number {
+  // clean-style: opacity slider / frosted glass retired. Force 1 and
+  // rewrite any legacy pref so hydrate never leaves a translucent tint.
   try {
     const stored = readPref(STORAGE_KEY_OPACITY);
-    if (stored) {
-      const val = parseFloat(stored);
-      if (!isNaN(val) && val >= 0.0 && val <= 1.0) return val;
+    if (stored !== String(DEFAULT_OPACITY)) {
+      writePref(STORAGE_KEY_OPACITY, String(DEFAULT_OPACITY));
     }
   } catch { }
   return DEFAULT_OPACITY;
 }
 
 function getPersistedControlRadius(): ControlRadius {
+  // clean-style: capsule-only. Ignore a legacy "rounded" pref so hydrate
+  // always lands on pill (UI no longer offers the dual-mode toggle).
   try {
     const stored = readPref(STORAGE_KEY_CONTROL_RADIUS);
-    if (stored === "rounded" || stored === "pill") return stored;
+    if (stored === "pill") return "pill";
+    if (stored === "rounded") {
+      writePref(STORAGE_KEY_CONTROL_RADIUS, "pill");
+      return "pill";
+    }
   } catch { }
   return DEFAULT_CONTROL_RADIUS;
 }

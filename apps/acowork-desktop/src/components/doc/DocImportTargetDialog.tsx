@@ -17,6 +17,7 @@ import { useEffect, useState } from "react";
 import { ChevronRight, Folder, Loader2 } from "lucide-react";
 import { useTranslation } from "../../i18n/useTranslation";
 import { cn } from "../../lib/utils";
+import { DIALOG_BACKDROP_CLASS, DIALOG_SHEET_CLASS, DIALOG_COMPACT_MAX_CLASS } from "../../lib/dialogChrome";
 import { getProjectDocs, getUserDocs, listLibraries, getTree } from "../../lib/doc-api";
 import { composeRootDirs, dirLabel, projectRootEntries } from "../../lib/userDocs";
 import { OverlayScrollbar } from "../common/OverlayScrollbar";
@@ -205,9 +206,9 @@ export function DocImportTargetDialog({
 
   return (
     <div className="fixed inset-0 z-50 flex items-center justify-center">
-      <div className="absolute inset-0 bg-modal-overlay" onClick={onCancel} />
+      <div className={DIALOG_BACKDROP_CLASS} onClick={onCancel} />
       <div
-        className="relative z-10 flex max-h-[70vh] w-full max-w-lg flex-col rounded-md border border-border-outer bg-modal-surface shadow-xl"
+        className={cn(DIALOG_SHEET_CLASS, DIALOG_COMPACT_MAX_CLASS, "flex w-full max-w-lg flex-col")}
         role="dialog"
         aria-modal="true"
         aria-label={title ?? t("doc.importTarget.title")}

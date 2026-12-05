@@ -2,6 +2,11 @@ import { useState, useEffect, useRef, useCallback } from "react";
 import { Trash2 } from "lucide-react";
 import { useTranslation } from "../../i18n/useTranslation";
 import { cn } from "../../lib/utils";
+import {
+  DIALOG_BACKDROP_CLASS,
+  DIALOG_BODY_MAX_CLASS,
+  DIALOG_SHEET_CLASS,
+} from "../../lib/dialogChrome";
 import { listRowHover } from "../../lib/ui-styles";
 import { getGatewayUrl } from "../../lib/config";
 import { useAuthStore } from "../../stores/authStore";
@@ -549,7 +554,10 @@ export function PermissionDialog({
     >
       {/* Backdrop — modal host only. */}
       {!inline && (
-        <div className="absolute inset-0 bg-modal-overlay" onClick={onClose} />
+        <div
+          className={DIALOG_BACKDROP_CLASS}
+          onClick={onClose}
+        />
       )}
 
       {/* Dialog / card body */}
@@ -559,8 +567,10 @@ export function PermissionDialog({
             ? "w-full"
             : // `dialog-radius`: unlike every other modal this one renders
               // no `role="dialog"`, so the pill mode's frame rule (which
-              // matches by role) needs the marker to find it.
-              "dialog-radius relative z-10 w-full max-w-md rounded-md border border-border-outer bg-modal-surface shadow-xl"
+              // matches by role) needs the marker to find it. Frame
+              // matches Settings / Search / New (`DIALOG_SHEET_CLASS` +
+              // the marker).
+              "dialog-radius relative z-10 w-full max-w-md rounded-[18px] border border-border-outer bg-modal-surface shadow-[0_24px_80px_rgba(0,0,0,0.22)]"
         }
       >
         {/* Header — the card's own `ExpandableRow` title replaces it. */}
@@ -597,7 +607,7 @@ export function PermissionDialog({
           className={
             inline
               ? "space-y-3 text-xs"
-              : "max-h-[60vh] space-y-4 overflow-y-auto px-5 py-4 text-xs"
+              : cn(DIALOG_BODY_MAX_CLASS, "space-y-4 overflow-y-auto px-5 py-4 text-xs")
           }
         >
           {loading && !perms && (

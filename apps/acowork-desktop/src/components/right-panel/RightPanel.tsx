@@ -514,20 +514,43 @@ export function RightPanel({ width, isDebugMode = false, onResizeStart, activeTa
           -left-1), so it must stay outside this clipping box or it would be
           cut off and resizing would break. */}
       <div className={cn(CAPSULE_PANE_CN, "flex-1 bg-right-panel")}>
-      {/* Tab title header.
-          Height MUST come from a fixed line box, not from px padding +
-          the text line box: `pt-[10px] pb-[7px]` + a `text-xs` line meant
-          the band grew with --ui-font-size (the line box scales), so this
-          `border-b` drifted down at font sizes 1/3/4/5 and stopped lining
-          up with the left column's header divider. `--tab-line-height`
-          is the app's existing "tab strip keeps its height, text scales"
-          contract (SessionTabBar / tab.tsx / FileEditorPanel tabs all
-          use it); --ui-list-header-h is the nav-column value the left
-          pane is pinned to. Belt and braces: both are px/rem, so the
-          rule sits on the same baseline as the left column at every
-          font size while the text itself still scales. */}
-      <div className="flex min-h-[var(--ui-list-header-h)] shrink-0 items-center border-b border-border-divider px-[var(--tab-px)] text-[length:var(--tab-font-size)] font-medium leading-[var(--tab-line-height)] text-text-tertiary ">
-        {t(`rightPanel.${activeTab}`)}
+      {/* clean-style 1B: top segment control replaces the far-right icon
+          rail. Same PanelTab values / onTabChange — only chrome moves. */}
+      {/* clean-style: segment control without a hard bottom rule. */}
+      <div className="flex min-h-[42px] shrink-0 items-center gap-1 overflow-x-auto px-2 scrollbar-none">
+        <div
+          className="inline-flex rounded-full bg-black/5 p-0.5 dark:bg-white/8"
+          role="tablist"
+        >
+          {(
+            [
+              { tab: "workspace" as const, show: !!selectedAgent?.alive },
+              { tab: "setup" as const, show: true },
+              { tab: "status" as const, show: true },
+              { tab: "memory" as const, show: true },
+              { tab: "tasks" as const, show: !!selectedAgentId },
+              { tab: "debug" as const, show: !!isDebugMode && !!selectedAgent?.alive },
+            ] as { tab: PanelTab; show: boolean }[]
+          )
+            .filter((x) => x.show)
+            .map(({ tab }) => (
+              <button
+                key={tab}
+                type="button"
+                role="tab"
+                aria-selected={activeTab === tab}
+                onClick={() => onTabChange(tab)}
+                className={cn(
+                  "rounded-full px-2.5 py-1 text-[11.5px] font-semibold leading-none transition-colors",
+                  activeTab === tab
+                    ? "bg-panel-block text-text-primary shadow-sm"
+                    : "text-text-tertiary hover:text-text-secondary",
+                )}
+              >
+                {t(`rightPanel.${tab}`)}
+              </button>
+            ))}
+        </div>
       </div>
 
       {/* Tab content area — relative wrapper owns the Monaco-style top-edge

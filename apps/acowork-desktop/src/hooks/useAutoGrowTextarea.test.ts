@@ -1,5 +1,9 @@
 import { describe, expect, it } from "vitest";
-import { clampFieldHeight } from "./useAutoGrowTextarea";
+import {
+  COMPOSER_FIELD_ONE_LINE_PX,
+  clampFieldHeight,
+  oneLineFieldHeight,
+} from "./useAutoGrowTextarea";
 
 // 14px font, 21px line box, py-2 field (8 + 8).
 const LINE = 21;
@@ -16,5 +20,12 @@ describe("clampFieldHeight", () => {
 
   it("passes the cap through unchanged", () => {
     expect(clampFieldHeight(LINE * 6 + PAD, LINE, PAD, 6)).toBe(LINE * 6 + PAD);
+  });
+});
+
+describe("oneLineFieldHeight", () => {
+  it("is line box + vertical padding (composer empty-state floor)", () => {
+    // Matches the chat field: leading-[22px] + py-[5px]*2 → 32.
+    expect(oneLineFieldHeight(22, 10)).toBe(COMPOSER_FIELD_ONE_LINE_PX);
   });
 });

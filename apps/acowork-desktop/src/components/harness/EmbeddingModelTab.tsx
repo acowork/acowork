@@ -3,6 +3,7 @@ import { useGatewayStore, type MigrationSession } from "../../stores/gatewayStor
 import { useTranslation } from "../../i18n/useTranslation";
 import type { EmbeddingModelWithStatus, CloudEmbeddingProvider, ActiveCloudEmbeddingProvider, CloudEmbeddingProvidersResponse } from "../../lib/types";
 import { cn } from "../../lib/utils";
+import { DIALOG_FRAME_CLASS, DIALOG_STD_MAX_CLASS } from "../../lib/dialogChrome";
 import { ConfirmDialog } from "../common/ConfirmDialog";
 import { ErrorBox } from "../common/ErrorBox";
 import { Dropdown } from "../common/Dropdown";
@@ -10,7 +11,8 @@ import { fetchEmbeddingModels, downloadEmbeddingModel, selectEmbeddingModel, fet
 import { fetchCloudEmbeddingProviders, selectCloudEmbeddingModel, setCloudEmbeddingApiKey, deleteCloudEmbeddingApiKey, testCloudEmbeddingProvider, addCloudEmbeddingProvider } from "../../lib/gateway-api";
 import type { EmbeddingTestResponse } from "../../lib/types";
 import { Download, Check, Loader2, Cpu, Languages, Zap, CheckCircle2, XCircle, Trash2, Cloud, KeyRound, HardDrive, Plus, RefreshCw, ExternalLink } from "lucide-react";
-import { Badge, EmptyState, ExpandableRow, ListBox, ListRow } from "../common/list";
+import { Badge, EmptyState, ListBox, ListRow } from "../common/list";
+import { SettingsBlock, SettingsSection } from "../settings/SettingsSection";
 import { Tooltip } from "../common/Tooltip";
 import { OverlayScrollbar } from "../common/OverlayScrollbar";
 import { openExternal } from "../../lib/openExternal";
@@ -44,10 +46,7 @@ export function EmbeddingModelTab() {
     const [testing, setTesting] = useState(false);
     const [testResult, setTestResult] = useState<EmbeddingTestResponse | null>(null);
     // Setup-panel level-1 collapsible group shells for Local / Cloud, default open.
-    const [localOpen, setLocalOpen] = useState(true);
-    const [cloudOpen, setCloudOpen] = useState(true);
     // Service status card — collapsible, default open.
-    const [serviceStatusOpen, setServiceStatusOpen] = useState(true);
 
     // ── Cloud embedding providers (S1-7) ─────────────────────────────
     const [cloudProviders, setCloudProviders] = useState<CloudEmbeddingProvider[]>([]);
@@ -531,14 +530,8 @@ export function EmbeddingModelTab() {
                 Header holds the title only; status / active model / test
                 action all live in the fold body to keep the header
                 chrome consistent with sibling cards. */}
-            <ListBox dividers={false}>
-                <ExpandableRow
-                    open={serviceStatusOpen}
-                    onToggle={() => setServiceStatusOpen((v) => !v)}
-                    title={t("embedding.serviceStatus")}
-                    ariaLabel={t("embedding.serviceStatus")}
-                    bodyClassName="rounded-b-md border-t border-border-divider bg-panel-inset p-3"
-                >
+            <SettingsSection title={t("embedding.serviceStatus")}>
+                    <SettingsBlock>
                     <div className="space-y-2">
                         <div className="flex items-center gap-2 text-xs">
                             <span className="text-text-tertiary ">{t("embedding.status")}</span>
@@ -601,8 +594,8 @@ export function EmbeddingModelTab() {
                             </div>
                         )}
                     </div>
-                </ExpandableRow>
-            </ListBox>
+                    </SettingsBlock>
+                </SettingsSection>
 
             {/* Error message */}
             {error && (
@@ -628,22 +621,15 @@ export function EmbeddingModelTab() {
             {/* Local models — Setup-panel level-1 collapsible card: title
                 + count in the header, refresh in the trailing slot
                 (same pattern as the LSP card). */}
-            <ListBox dividers={false}>
-                <ExpandableRow
-                    open={localOpen}
-                    onToggle={() => setLocalOpen((v) => !v)}
-                    title={
-                        <span className="inline-flex items-center gap-1.5">
-                            <HardDrive className="h-3.5 w-3.5" />
-                            {t("embedding.localModels", { count: models.length })}
-                        </span>
-                    }
-                    ariaLabel={t("embedding.localModels", { count: models.length })}
-                    trailing={
-                        <span
-                            onClick={(e) => e.stopPropagation()}
-                            className="flex items-center gap-1"
-                        >
+            <SettingsSection
+                title={
+                    <span className="inline-flex items-center gap-1.5">
+                        <HardDrive className="h-3.5 w-3.5" />
+                        {t("embedding.localModels", { count: models.length })}
+                    </span>
+                }
+                trailing={
+                    <div className="flex items-center gap-1">
                             <Tooltip content={t("embedding.addLocalModel")} variant="plain">
                                 <button
                                     aria-label={t("embedding.addLocalModel")}
@@ -670,10 +656,9 @@ export function EmbeddingModelTab() {
                                     )}
                                 </button>
                             </Tooltip>
-                        </span>
-                    }
-                    bodyClassName="rounded-b-md border-t border-border-divider bg-panel-inset"
-                >
+                        </div>
+                }
+            >
                     {loading && models.length === 0 ? (
                         <EmptyState message={t("embedding.loading")} />
                     ) : (
@@ -701,28 +686,20 @@ export function EmbeddingModelTab() {
                             )}
                         </ListBox>
                     )}
-                </ExpandableRow>
-            </ListBox>
+                </SettingsSection>
 
             {/* Cloud Embedding Providers (S1-7) — Setup-panel level-1
                 collapsible card; add / refresh live in the header
                 trailing slot (same pattern as the LSP / MCP cards). */}
-            <ListBox dividers={false}>
-                <ExpandableRow
-                    open={cloudOpen}
-                    onToggle={() => setCloudOpen((v) => !v)}
-                    title={
-                        <span className="inline-flex items-center gap-1.5">
-                            <Cloud className="h-3.5 w-3.5" />
-                            {t("embedding.cloudProviders", { count: cloudProviders.length })}
-                        </span>
-                    }
-                    ariaLabel={t("embedding.cloudProviders", { count: cloudProviders.length })}
-                    trailing={
-                        <span
-                            onClick={(e) => e.stopPropagation()}
-                            className="flex items-center gap-1"
-                        >
+            <SettingsSection
+                title={
+                    <span className="inline-flex items-center gap-1.5">
+                        <Cloud className="h-3.5 w-3.5" />
+                        {t("embedding.cloudProviders", { count: cloudProviders.length })}
+                    </span>
+                }
+                trailing={
+                    <div className="flex items-center gap-1">
                             <Tooltip content={t("embedding.addCustomProvider")} variant="plain">
                                 <button
                                     aria-label={t("embedding.addCustomProvider")}
@@ -749,13 +726,10 @@ export function EmbeddingModelTab() {
                                     )}
                                 </button>
                             </Tooltip>
-                        </span>
-                    }
-                    bodyClassName="rounded-b-md border-t border-border-divider bg-panel-inset"
-                >
-                    {/* Active cloud selection summary — inline status row
-                        (no nested card box; the surrounding ExpandableRow
-                        body is the only surface here). */}
+                        </div>
+                }
+            >
+                    {/* Active cloud selection summary — inline status row */}
                     {cloudActive && (
                         <div className="mx-3 mt-3 flex items-center gap-2 text-11">
                             <Badge tone="accent">{t("embedding.cloudActive")}</Badge>
@@ -832,8 +806,7 @@ export function EmbeddingModelTab() {
                             ))}
                         </ListBox>
                     )}
-                </ExpandableRow>
-            </ListBox>
+                </SettingsSection>
 
             {/* Add custom LOCAL model dialog */}
             <AddLocalEmbeddingModelDialog
@@ -927,22 +900,12 @@ function MigrationPanel({
         });
 
     return (
-        <ListBox dividers={false}>
-            <ExpandableRow
-                open
-                // Collapsing means "cancel" here, which is what the old panel's
-                // Cancel button did, so the chevron takes over that role — but
-                // only before the rebuild starts. Once a job is in flight the
-                // header must not hide live progress over work that keeps
-                // running, so the title switches to the in-progress wording and
-                // the chevron goes inert rather than lying about being clickable.
-                onToggle={started ? () => {} : onCancel}
-                title={started
-                    ? t("embedding.migrationInProgress")
-                    : t("embedding.migrationRequired")}
-                ariaLabel={t("embedding.migrationRequired")}
-                bodyClassName="rounded-b-md border-t border-border-divider bg-panel-inset p-3"
-            >
+        <SettingsSection
+            title={started
+                ? t("embedding.migrationInProgress")
+                : t("embedding.migrationRequired")}
+        >
+            <SettingsBlock>
                 <p className="mb-3 text-11 text-text-secondary">
                     {session.message}
                     {` (Old: ${session.oldDimension ?? "?"}, New: ${session.newDimension})`}
@@ -1057,8 +1020,8 @@ function MigrationPanel({
                     </span>
                 )}
             </div>
-            </ExpandableRow>
-        </ListBox>
+            </SettingsBlock>
+        </SettingsSection>
     );
 }
 
@@ -1616,7 +1579,7 @@ function AddCustomEmbeddingProviderDialog({
             onClick={handleClose}
         >
             <div
-                className="w-[520px] max-h-[85vh] overflow-hidden rounded-md bg-modal-surface shadow-xl flex flex-col"
+                className={cn(DIALOG_FRAME_CLASS, DIALOG_STD_MAX_CLASS, "flex w-[520px] flex-col overflow-hidden")}
                 onClick={(e) => e.stopPropagation()}
             >
                 {/* Header */}
@@ -1928,7 +1891,7 @@ export function AddLocalEmbeddingModelDialog({
             onClick={handleClose}
         >
             <div
-                className="w-[520px] max-h-[85vh] overflow-hidden rounded-md bg-modal-surface shadow-xl flex flex-col"
+                className={cn(DIALOG_FRAME_CLASS, DIALOG_STD_MAX_CLASS, "flex w-[520px] flex-col overflow-hidden")}
                 onClick={(e) => e.stopPropagation()}
             >
                 <div className="shrink-0 flex items-center gap-2 px-6 pt-6 pb-3">

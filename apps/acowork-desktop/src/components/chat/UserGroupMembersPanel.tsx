@@ -26,6 +26,7 @@ import { useEffect, useMemo, useState } from "react";
 import { Check, Crown, LogOut, Pencil, Plus, Search, Trash2, X } from "lucide-react";
 import { useTranslation } from "../../i18n/useTranslation";
 import { cn } from "../../lib/utils";
+import { DIALOG_BACKDROP_CLASS, DIALOG_SHEET_CLASS, DIALOG_STD_MAX_CLASS } from "../../lib/dialogChrome";
 import { CAPSULE_PANE_CN } from "../common/capsule";
 import { OverlayScrollbar } from "../common/OverlayScrollbar";
 import { ConfirmDialog } from "../common/ConfirmDialog";
@@ -466,9 +467,9 @@ function RenameDialog({
 
   return (
     <div className="fixed inset-0 z-50 flex items-center justify-center">
-      <div className="absolute inset-0 bg-modal-overlay" onClick={onClose} />
+      <div className={DIALOG_BACKDROP_CLASS} onClick={onClose} />
       <div
-        className="relative z-10 w-full max-w-sm rounded-md border border-border-outer bg-modal-surface shadow-xl"
+        className={cn(DIALOG_SHEET_CLASS, "w-full max-w-sm")}
         role="dialog"
         aria-modal="true"
         aria-label={t("groupMembers.renameTitle")}
@@ -603,9 +604,9 @@ function InviteDialog({
 
   return (
     <div className="fixed inset-0 z-50 flex items-center justify-center">
-      <div className="absolute inset-0 bg-modal-overlay" onClick={onClose} />
+      <div className={DIALOG_BACKDROP_CLASS} onClick={onClose} />
       <div
-        className="relative z-10 flex max-h-[80vh] w-full max-w-md flex-col overflow-hidden rounded-md border border-border-outer bg-modal-surface shadow-xl"
+        className={cn(DIALOG_SHEET_CLASS, DIALOG_STD_MAX_CLASS, "flex w-full max-w-md flex-col overflow-hidden")}
         role="dialog"
         aria-modal="true"
         aria-label={t("groupMembers.inviteTitle")}

@@ -25,7 +25,7 @@
  *   - <PreviewHeader />  (shrink-0, single line)
  *   - <div flex-1 min-h-0 overflow-auto>  ← all preview bodies. `min-h-0`
  *     lets the container shrink below its content size so the parent
- *     dialog's `max-h-[70vh]` + `overflow-hidden` actually clips, and
+ *     dialog's `max-h-[78vh]` + `overflow-hidden` actually clips, and
  *     content larger than the preview box scrolls instead of overflowing.
  */
 

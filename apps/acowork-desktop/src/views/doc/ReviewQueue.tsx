@@ -25,6 +25,7 @@ import { useDocEditorStore } from "../../stores/doc/editorStore";
 import { useAgentStore } from "../../stores/agentStore";
 import { useToast } from "../../components/common/ToastProvider";
 import { cn } from "../../lib/utils";
+import { DIALOG_SHEET_CLASS } from "../../lib/dialogChrome";
 import { docTopBarAction, listRowHover } from "../../lib/ui-styles";
 import { computeDropdownPlacement } from "../../lib/dropdownPosition";
 import type { UpdateRequest } from "../../lib/doc-types";
@@ -319,7 +320,7 @@ export function ReviewQueue() {
           <div
             role="dialog"
             aria-label={t("doc.reject")}
-            className="relative z-10 w-full max-w-sm rounded-md border border-border-outer bg-modal-surface p-4 shadow-xl"
+            className={cn(DIALOG_SHEET_CLASS, "w-full max-w-sm p-4")}
           >
             <h3 className="text-sm font-medium text-text">
               {t("doc.rejectTitle", { name: noteTarget.path })}

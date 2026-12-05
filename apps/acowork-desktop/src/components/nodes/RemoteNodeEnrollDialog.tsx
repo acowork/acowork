@@ -8,6 +8,8 @@
  */
 import { useTranslation } from "../../i18n/useTranslation";
 import { RemoteNodeEnrollPanel } from "./RemoteNodeEnrollPanel";
+import { DIALOG_BACKDROP_CLASS, DIALOG_SHEET_CLASS } from "../../lib/dialogChrome";
+import { cn } from "../../lib/utils";
 
 export function RemoteNodeEnrollDialog({
   open,
@@ -21,12 +23,12 @@ export function RemoteNodeEnrollDialog({
 
   return (
     <div className="fixed inset-0 z-50 flex items-center justify-center p-4">
-      <div className="absolute inset-0 bg-modal-overlay" onClick={onClose} />
+      <div className={DIALOG_BACKDROP_CLASS} onClick={onClose} />
       <div
         role="dialog"
         aria-modal="true"
         aria-label={t("agentHub.remoteNodeGuide")}
-        className="relative z-10 w-full max-w-sm overflow-hidden rounded-md border border-border-outer bg-modal-surface shadow-xl"
+        className={cn(DIALOG_SHEET_CLASS, "w-full max-w-sm overflow-hidden")}
       >
         <header className="flex items-center justify-between border-b border-border-divider px-5 py-3 min-h-[var(--ui-dialog-zone-h)]">
           <h3 className="text-sm font-semibold text-text">{t("agentHub.remoteNodeGuide")}</h3>

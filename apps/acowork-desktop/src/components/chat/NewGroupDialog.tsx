@@ -19,6 +19,8 @@ import { useEffect, useMemo, useState } from "react";
 import { Loader2, Search } from "lucide-react";
 import { useTranslation } from "../../i18n/useTranslation";
 import { cn } from "../../lib/utils";
+import { DIALOG_BACKDROP_CLASS, DIALOG_SHEET_CLASS } from "../../lib/dialogChrome";
+import { CONTROL_SURFACE_CLASS } from "../../lib/ui-styles";
 import { OverlayScrollbar } from "../common/OverlayScrollbar";
 import { AgentAvatar } from "../common/AgentAvatar";
 import { UserAvatar } from "../common/UserAvatar";
@@ -140,9 +142,9 @@ export function NewGroupDialog({ onClose }: NewGroupDialogProps) {
 
   return (
     <div className="fixed inset-0 z-50 flex items-center justify-center">
-      <div className="absolute inset-0 bg-modal-overlay" onClick={onClose} />
+      <div className={DIALOG_BACKDROP_CLASS} onClick={onClose} />
       <div
-        className="relative z-10 flex max-h-[80vh] w-full max-w-md flex-col overflow-hidden rounded-md border border-border-outer bg-modal-surface shadow-xl"
+        className={cn(DIALOG_SHEET_CLASS, "flex w-full max-w-md flex-col overflow-hidden")}
         role="dialog"
         aria-modal="true"
         aria-label={t("newGroup.title")}
@@ -166,20 +168,30 @@ export function NewGroupDialog({ onClose }: NewGroupDialogProps) {
             onChange={(e) => setName(e.target.value)}
             placeholder={t("newGroup.namePlaceholder")}
             aria-label={t("newGroup.nameLabel")}
-            className="h-9 w-full rounded-md border border-border-outer bg-panel-block px-3 text-xs text-text outline-none placeholder:text-text-disabled focus:border-[var(--color-accent)]/50"
+            className={cn(
+              CONTROL_SURFACE_CLASS,
+              "h-9 w-full rounded-full border border-border-outer bg-panel-block px-3.5 text-xs text-text outline-none placeholder:text-text-disabled focus:border-[var(--color-accent)]/50",
+            )}
           />
-          <div className="flex items-center gap-2 rounded-md border border-border-outer bg-panel-block px-2">
+          <div
+            className={cn(
+              CONTROL_SURFACE_CLASS,
+              "flex h-9 items-center gap-2 rounded-full border border-border-outer bg-panel-block px-3",
+            )}
+          >
             <Search className="h-3.5 w-3.5 shrink-0 text-text-tertiary" />
             <input
               value={query}
               onChange={(e) => setQuery(e.target.value)}
               placeholder={t("newGroup.searchPlaceholder")}
-              className="h-8 w-full min-w-0 bg-transparent text-xs text-text outline-none placeholder:text-text-disabled"
+              className="h-full w-full min-w-0 bg-transparent text-xs text-text outline-none placeholder:text-text-disabled"
             />
           </div>
         </div>
 
-        <OverlayScrollbar fill="flex" className="px-2 py-2">
+        {/* Cap the roster — dialog hugs content; list scrolls when long.
+            Was fill+90vh and towered over the viewport for no reason. */}
+        <OverlayScrollbar maxHeight="min(240px, 36vh)" className="px-2 py-2">
           {candidates.length === 0 ? (
             <p className="px-3 py-6 text-center text-xs italic text-text-tertiary">
               {t("newGroup.empty")}

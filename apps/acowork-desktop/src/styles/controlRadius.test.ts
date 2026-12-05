@@ -90,15 +90,18 @@ describe("control radius pill mode", () => {
     expect(loose![1]).toContain("var(--radius-xl)");
     expect(uiStyles).toMatch(/export const sidebarRowCn =\s*\n?\s*"list-row list-row-loose /);
     // The dialog frame keeps a token radius, never the capsule: a
-    // stadium-shaped panel is not a dialog.
+    // stadium-shaped panel is not a dialog. Clean-style sheets use
+    // `--radius-dialog` (18px); `--radius-xl` stays for dense cards.
     const dialog = css.match(
       /:root\.radius-pill\s+:is\(\[role="dialog"\], \[role="alertdialog"\], \.dialog-radius\)\s*\{([^}]*)\}/,
     );
     expect(dialog, "no pill-mode dialog frame rule").not.toBeNull();
-    expect(dialog![1]).toContain("var(--radius-xl)");
+    expect(dialog![1]).toContain("var(--radius-dialog)");
     expect(dialog![1]).not.toContain("--radius-pill");
+    expect(css).toMatch(/--radius-dialog:\s*18px/);
     // Not keyed on the modal-surface token either: menus and popovers share
-    // it, and a 12px menu frame clips the capsule buttons inset inside it.
+    // it, and a dialog-radius menu frame clips the capsule buttons inset
+    // inside it.
     expect(dialog![0]).not.toContain(".bg-modal-surface");
     // Multi-line text frames wear the SAME radius as the dialog: a tall
     // box and a panel must not disagree about the vocabulary.
@@ -131,18 +134,21 @@ describe("control radius pill mode", () => {
     expect(read("views", "pm", "KanbanColumn.tsx")).toContain(
       '"dialog-radius flex min-h-0 flex-col overflow-hidden rounded-md border border-border-outer bg-panel-block"',
     );
-    // The sign-in / setup cards are modals without a role too.
+    // The sign-in / setup cards share clean dialog chrome (`DIALOG_CARD_CLASS`
+    // includes `.dialog-radius` so pill mode still steps the corner).
+    expect(read("lib", "dialogChrome.ts")).toContain("DIALOG_CARD_CLASS");
+    expect(read("lib", "dialogChrome.ts")).toMatch(/dialog-radius.*rounded-\[18px]/s);
     for (const rel of [
       ["components", "account", "LoginView.tsx"],
       ["components", "account", "SetupRequiredView.tsx"],
     ]) {
-      expect(read(...rel), `${rel.join("/")} must step up in pill mode`).toContain(
-        '"dialog-radius flex w-full max-w-',
-      );
+      const src = read(...rel);
+      expect(src, `${rel.join("/")} must use DIALOG_CARD_CLASS`).toContain("DIALOG_CARD_CLASS");
+      expect(src, `${rel.join("/")} must keep a max-w sizing`).toMatch(/max-w-(xs|sm)/);
     }
     // The one modal with no `role="dialog"` carries the marker instead.
     expect(read("components", "agent-list", "PermissionDialog.tsx")).toContain(
-      '"dialog-radius relative z-10 w-full max-w-md rounded-md border border-border-outer',
+      '"dialog-radius relative z-10 w-full max-w-md rounded-[18px] border border-border-outer',
     );
     // pm task cards and workflow nodes are cards, not controls.
     expect(read("views", "pm", "TaskCard.tsx")).toContain(
@@ -188,18 +194,13 @@ describe("control radius pill mode", () => {
     expect(read("components", "layout", "titleBarMenu.ts")).toContain(
       '"dialog-radius absolute right-0 z-40 mt-1 w-80 rounded-lg',
     );
-    // The app's top-level panes (chat / pm / doc / apps) wear one step MORE
-    // than a dialog, and the marker rides the one shared constant so every
-    // pane moves together.
+    // clean-style: top-level panes stay square even in pill mode — only
+    // controls / dialogs round up. The marker still rides CAPSULE_PANE_CN.
     const pane = css.match(/:root\.radius-pill \.pane-radius\s*\{([^}]*)\}/);
     expect(pane, "no pill-mode pane rule").not.toBeNull();
-    expect(pane![1]).toContain("var(--radius-2xl)");
-    // …and the token it names is declared in BOTH radius scales (the
-    // Tailwind @theme block and the :root mirror), or one of them wins with
-    // no value at all.
-    expect(css.match(/--radius-2xl:\s*16px;/g) ?? []).toHaveLength(2);
+    expect(pane![1]).toContain("border-radius: 0");
     expect(read("components", "common", "capsule.ts")).toMatch(
-      /"pane-radius flex min-h-0 flex-col overflow-hidden rounded-xl/,
+      /"pane-radius flex min-h-0 flex-col overflow-hidden rounded-none/,
     );
     // Settings / right-panel cards are the same frame family: the one
     // `ListBox` box variant is what both of them mount.
@@ -274,14 +275,13 @@ describe("control radius pill mode", () => {
     // the hover branch, so the SELECTED branch — the solid accent wash,
     // which is not a row fill — pill-ified: the settings list's active
     // section came back as a capsule while every other list stayed square.
-    for (const rel of [
-      ["components", "common", "SectionPane.tsx"],
-      ["components", "agent-list", "AgentList.tsx"],
-    ]) {
-      expect(read(...rel), `${rel.join("/")} rows must wear list-row`).toMatch(
-        /"list-row relative flex .*rounded-md/,
-      );
-    }
+    expect(read("components", "common", "SectionPane.tsx")).toMatch(
+      /"list-row relative flex .*rounded-md/,
+    );
+    // AgentList composes the shared entity-row token (`sidebarRowCn`),
+    // which already wears `list-row` — do not require a hand-copied base.
+    expect(read("components", "agent-list", "AgentList.tsx")).toContain("sidebarRowCn");
+    expect(uiStyles).toMatch(/export const sidebarRowCn =\s*"list-row /);
   });
 
   it("keeps the marker out of the control vocabulary", () => {

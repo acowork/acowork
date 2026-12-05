@@ -349,8 +349,13 @@ export function AppFrame({
             if (data.type === "error") {
                 // The app's own exception. It goes to the Desktop log so a
                 // user's report has evidence behind it.
-                console.error(`[app ${app.id}] ${String(data.message ?? "")}`);
-                setNotice(String(data.message ?? ""));
+                const raw = String(data.message ?? "");
+                console.error(`[app ${app.id}] ${raw}`);
+                // Wasm aborts surface as this JS message; say what the user can do.
+                const friendly = /RuntimeError:\s*unreachable/i.test(raw)
+                    ? "The document could not be opened (the viewer hit an internal error). Try another file, or open a smaller PDF first and retry."
+                    : raw;
+                setNotice(friendly);
             }
             if (data.type === "notify") setNotice(String(data.message ?? ""));
             if (data.type === "openUrl") {
@@ -432,15 +437,7 @@ export function AppFrame({
     }
 
     return (
-        <div className="flex h-full min-h-0 flex-col">
-            {notice && (
-                <div className="shrink-0 border-b border-border-divider px-3 py-1.5 text-xs text-text-secondary">
-                    {notice}
-                    <button type="button" onClick={() => setNotice(null)} className="ml-2 text-text-tertiary">
-                        dismiss
-                    </button>
-                </div>
-            )}
+        <div className="relative flex h-full min-h-0 flex-col">
             <div className="relative min-h-0 flex-1">
                 <iframe
                     ref={frameRef}
@@ -473,6 +470,16 @@ export function AppFrame({
                                 label={splashLabel}
                             />
                         )}
+                    </div>
+                )}
+                {/* Overlay — never shrink the iframe. A layout notice reflows the
+                    hosted canvas (egui) and the page looks stretched / wrong-ratio. */}
+                {notice && (
+                    <div className="absolute inset-x-0 top-0 z-10 border-b border-border-divider bg-page-bg/95 px-3 py-1.5 text-xs text-text-secondary backdrop-blur-sm">
+                        {notice}
+                        <button type="button" onClick={() => setNotice(null)} className="ml-2 text-text-tertiary">
+                            dismiss
+                        </button>
                     </div>
                 )}
             </div>

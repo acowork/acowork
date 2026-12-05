@@ -13,15 +13,16 @@ import type { ToolApprovalNeededEvent, AttachedItem } from "../../lib/types";
 import { isProcessing, getProcessingPhase, type ProcessingPhase } from "../../lib/types";
 import { agentActivity } from "../../lib/agentActivity";
 import { cn } from "../../lib/utils";
+import { DIALOG_FRAME_CLASS } from "../../lib/dialogChrome";
 import { reasoningLevelsFor } from "../../lib/reasoningEfforts";
 import { CAPSULE_PANE_CN } from "../common/capsule";
 import { startAgentAndSyncUI } from "../../lib/agent-start";
 import { isFileDropClaimed } from "../../lib/fileDropClaim";
 import { blobToBase64, extensionForFile } from "./clipboardImageExt";
 import { useChatComposerBridge } from "../../hooks/useChatComposerBridge";
-import { useAutoGrowTextarea } from "../../hooks/useAutoGrowTextarea";
+import { COMPOSER_FIELD_ONE_LINE_PX, useAutoGrowTextarea } from "../../hooks/useAutoGrowTextarea";
 import { detectPaste } from "./pasteDetect";
-import { composerChip, composerPlusButton, composerSendButton, listRowHover, menuItemHover, menuItemSelected, toolbarIconButton } from "../../lib/ui-styles";
+import { COMPOSER_SHELL_CN, COMPOSER_WRAP_CN, composerChip, composerPlusButton, composerSendButton, listRowHover, menuItemHover, menuItemSelected, toolbarIconButton } from "../../lib/ui-styles";
 import { AddProviderFlow } from "../harness/AddProviderFlow";
 import * as sessionControl from "../../lib/session-control";
 import { useActiveSessionReadOnly } from "../../lib/session-write-access";
@@ -2825,8 +2826,8 @@ export function ChatPanel({ embedded = false }: { embedded?: boolean }) {
             skill badge, attachment chips, banners, the field, `+` and the three
             icon buttons. Model / reasoning / workspace sit BELOW the capsule on
             the page background, where the responsive fold still owns them. */}
-        <div className="mx-6 mb-0.5">
-          <div className="min-h-[44px] rounded-[22px] border border-chat-input-border bg-chat-input-top px-[5px] py-[5px]">
+        <div className={COMPOSER_WRAP_CN}>
+          <div className={COMPOSER_SHELL_CN}>
             {/* Active skill badge */}
             {activeSkill && (
               <div className="flex items-center gap-1 px-3 pt-2">
@@ -2958,7 +2959,7 @@ export function ChatPanel({ embedded = false }: { embedded?: boolean }) {
                 positioning context and the `:hover` reveal, the viewport class
                 on the textarea hides the OS bar, and `OverlayScrollTarget`
                 paints the same floating thumb the rest of the app uses. */}
-          <div className="flex items-end gap-1.5 p-0">
+          <div className="flex items-center gap-1.5 p-0">
               {/* `+` menu — one trigger for everything the message can carry:
                   skills, MCP server / tool switches, builtin tool switches and
                   attachments (ADR-076: every entry is a session write, so a
@@ -2971,7 +2972,7 @@ export function ChatPanel({ embedded = false }: { embedded?: boolean }) {
                 onCreateSession={handleCreateSession}
                 buttonClassName={cn(toolbarIconButton, composerPlusButton)}
               />
-              <div className={cn(OVERLAY_SCROLL_HOST_CLASS, "min-w-0 flex-1")}>
+              <div className={cn(OVERLAY_SCROLL_HOST_CLASS, "min-h-0 min-w-0 flex-1")}>
                 <textarea
                   ref={textareaRef}
                   rows={1}
@@ -2984,10 +2985,10 @@ export function ChatPanel({ embedded = false }: { embedded?: boolean }) {
                       )}
                   disabled={inputDisabled || readOnlySession}
                   className={cn(
-                    "block w-full resize-none border-0 bg-transparent py-[5px] px-1.5 leading-[22px] outline-none placeholder:text-text-disabled  disabled:cursor-not-allowed disabled:opacity-50 overflow-y-auto",
+                    "block min-h-0 w-full resize-none border-0 bg-transparent py-[5px] px-1.5 leading-[22px] outline-none placeholder:text-text-disabled  disabled:cursor-not-allowed disabled:opacity-50 overflow-y-auto",
                     OVERLAY_SCROLL_VIEWPORT_CLASS,
                   )}
-                  style={{ fontSize: "var(--ui-font-size, 0.875rem)" }}
+                  style={{ fontSize: "var(--ui-font-size, 0.875rem)", height: COMPOSER_FIELD_ONE_LINE_PX }}
                   onKeyDown={(e) => {
                     if (e.key !== "Enter" || e.shiftKey) return;
                     // On macOS, compositionEnd fires before keydown(Enter) when the user
@@ -3169,7 +3170,7 @@ function UnsupportedImageDialog({
   return (
     <div className="fixed inset-0 z-[60] flex items-center justify-center bg-modal-overlay" onClick={onClose}>
       <div
-        className="w-[400px] overflow-hidden rounded-md border border-border-outer bg-modal-surface shadow-xl flex flex-col"
+        className={cn(DIALOG_FRAME_CLASS, "flex w-[400px] flex-col overflow-hidden")}
         onClick={(e) => e.stopPropagation()}
       >
         <h3 className="shrink-0 px-6 pt-6 pb-2 text-sm font-semibold text-text ">
@@ -3278,6 +3279,7 @@ export function ModelMenu({
   btnId,
   readOnly,
   readOnlyTip,
+  buttonClassName,
 }: {
   models: { name: string; provider: string; tool_call?: boolean; reasoning?: boolean; input_modalities?: string[] }[];
   /** Accounts per provider id; provider missing or single-entry = no account level */
@@ -3299,6 +3301,8 @@ export function ModelMenu({
    *  of the agent's config, not shared-session locks), so it passes its
    *  own wording here. */
   readOnlyTip?: string;
+  /** Replaces the default toolbar chip chrome (clean-style composer pills). */
+  buttonClassName?: string;
 }) {
   const { t } = useTranslation();
   const [open, setOpen] = useState(false);
@@ -3497,6 +3501,7 @@ export function ModelMenu({
       wrapperRef={ref}
       textHidden={textHidden}
       btnId={btnId}
+      buttonClassName={buttonClassName}
     >
       {/* Popup menu */}
       {open && (
@@ -3777,6 +3782,7 @@ export function ReasoningEffortMenu({
   btnId,
   readOnly,
   supportedLevels,
+  buttonClassName,
 }: {
   effort: string | null;
   onChange: (effort: string) => void;
@@ -3790,6 +3796,8 @@ export function ReasoningEffortMenu({
   /** The depth levels the current model supports (models.dev
    *  `reasoning_options`). Undefined = unknown -> the generic level set. */
   supportedLevels?: readonly string[];
+  /** Replaces the default toolbar chip chrome (clean-style composer pills). */
+  buttonClassName?: string;
 }) {
   const { t } = useTranslation();
   const [open, setOpen] = useState(false);
@@ -3846,6 +3854,7 @@ export function ReasoningEffortMenu({
       wrapperRef={ref}
       textHidden={textHidden}
       btnId={btnId}
+      buttonClassName={buttonClassName}
     >
       {open && (
         <div

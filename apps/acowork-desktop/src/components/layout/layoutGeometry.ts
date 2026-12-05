@@ -55,9 +55,10 @@ export type GeometryKey = keyof typeof GEOMETRY_TOKENS;
  * fallback (and with it the width math) behind.
  */
 export const GEOMETRY_FALLBACK_PX: Record<GeometryKey, number> = {
-  nav: 52,
-  rail: 40,
-  gap: 2,
+  // clean-style: no left/right icon rails, flush zones — see globals.css.
+  nav: 0,
+  rail: 0,
+  gap: 0,
   hit: 4,
 };
 

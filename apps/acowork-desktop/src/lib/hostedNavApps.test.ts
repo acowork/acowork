@@ -1,6 +1,11 @@
 import { describe, expect, it } from "vitest";
 import type { AppDto } from "./apps-api";
-import { hostedAppIconSrc, hostedAppLetter, hostedNavApps } from "./hostedNavApps";
+import {
+    hostedAppIconSrc,
+    hostedAppLetter,
+    hostedNavApps,
+    isTreeShellNativeApp,
+} from "./hostedNavApps";
 
 function app(partial: Partial<AppDto> & Pick<AppDto, "id">): AppDto {
     return {
@@ -26,6 +31,14 @@ function app(partial: Partial<AppDto> & Pick<AppDto, "id">): AppDto {
         ...partial,
     };
 }
+
+describe("isTreeShellNativeApp", () => {
+    it("flags pm and doc (dedicated Projects / Docs L1)", () => {
+        expect(isTreeShellNativeApp("pm")).toBe(true);
+        expect(isTreeShellNativeApp("doc")).toBe(true);
+        expect(isTreeShellNativeApp("figcraft")).toBe(false);
+    });
+});
 
 describe("hostedNavApps", () => {
     /** Dock every id in the list — what the old implicit behaviour was. */
@@ -122,6 +135,16 @@ describe("hosted app icon helpers", () => {
                 { figcraft: "https://gallery.acowork.ai/apps/acowork/figcraft/assets/icon.png" },
             ),
         ).toBe("https://example.com/a.png");
+    });
+
+    it("prefers a local host-package data URL over the gallery catalog", () => {
+        expect(
+            hostedAppIconSrc(
+                app({ id: "figcraft", icon: "figcraft" }),
+                { figcraft: "https://gallery.acowork.ai/apps/acowork/figcraft/assets/icon.png" },
+                { figcraft: "data:image/png;base64,aaa" },
+            ),
+        ).toBe("data:image/png;base64,aaa");
     });
 
     it("letter comes from nav_label", () => {

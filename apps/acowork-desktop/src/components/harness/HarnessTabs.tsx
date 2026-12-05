@@ -3,6 +3,7 @@ import { invoke } from "@tauri-apps/api/core";
 import { open } from "@tauri-apps/plugin-shell";
 import type { VaultKeyEntry, ModelInfo, ModelCapabilitiesInfo, ProviderListEntry, McpServerConfigDef, McpCatalogEntryResponse, McpTransportDef } from "../../lib/types";
 import { cn } from "../../lib/utils";
+import { DIALOG_FRAME_CLASS, DIALOG_STD_MAX_CLASS } from "../../lib/dialogChrome";
 import { inputBase } from "../../lib/ui-styles";
 import { StyledInput } from "../common/StyledInput";
 import { Dropdown } from "../common/Dropdown";
@@ -23,7 +24,8 @@ import { GlobalCompactModelCard } from "./GlobalCompactModelCard";
 import { useTranslation } from "../../i18n/useTranslation";
 import { Tooltip } from "../common/Tooltip";
 import { ErrorBox } from "../common/ErrorBox";
-import { ExpandableRow, ListBox, ListRow } from "../common/list";
+import { ListBox, ListRow } from "../common/list";
+import { SettingsSection } from "../settings/SettingsSection";
 import { OverlayScrollbar } from "../common/OverlayScrollbar";
 import { useToast } from "../common/ToastProvider";
 import {
@@ -78,7 +80,6 @@ export function ProvidersTab() {
   const [editCompactModel, setEditCompactModel] = useState("");
 
   // Setup-panel style level-1 collapsible groups on this tab (default open).
-  const [configuredOpen, setConfiguredOpen] = useState(true);
 
   // Gateway config for default provider indication
   const [config, setConfig] = useState<GatewayConfig | null>(null);
@@ -346,14 +347,7 @@ export function ProvidersTab() {
       {keysLoading ? (
         <div className="py-3 text-center text-xs text-text-tertiary">{t("harness.loadingKeys")}</div>
       ) : keys.length > 0 && (
-        <ListBox dividers={false}>
-          <ExpandableRow
-            open={configuredOpen}
-            onToggle={() => setConfiguredOpen((v) => !v)}
-            title={t("harness.configuredProviders", { count: keysByProvider.length })}
-            ariaLabel={t("harness.configuredProviders", { count: keysByProvider.length })}
-            bodyClassName="rounded-b-md border-t border-border-divider bg-panel-inset"
-          >
+        <SettingsSection title={t("harness.configuredProviders", { count: keysByProvider.length })}>
             <ListBox variant="plain">
               {keysByProvider.map(({ provider, accounts }) => {
                 const providerMeta = dynamicProviders.find((p) => p.id === provider);
@@ -444,8 +438,7 @@ export function ProvidersTab() {
                 );
               })}
             </ListBox>
-          </ExpandableRow>
-        </ListBox>
+          </SettingsSection>
       )}
 
       {/* Available Providers — shared ProviderPicker renders three level-1
@@ -495,7 +488,7 @@ export function ProvidersTab() {
       {showEditDialog && (
         <div className="fixed inset-0 z-50 flex items-center justify-center bg-modal-overlay" onClick={() => setShowEditDialog(null)}>
           <div
-            className="flex w-[440px] max-h-[85vh] flex-col overflow-hidden rounded-md border border-border-outer bg-modal-surface shadow-xl"
+            className={cn(DIALOG_FRAME_CLASS, DIALOG_STD_MAX_CLASS, "flex w-[440px] flex-col overflow-hidden")}
             onClick={(e) => e.stopPropagation()}
           >
             {/* Header */}
@@ -731,7 +724,6 @@ export function McpTab() {
   // name field is locked and the PUT is keyed by this original name).
   const [editingName, setEditingName] = useState<string | null>(null);
   // Setup-panel style level-1 collapsible groups (default open)
-  const [listOpen, setListOpen] = useState(true);
 
   // New/edit server form state
   const [newName, setNewName] = useState("");
@@ -930,24 +922,17 @@ export function McpTab() {
       {/* MCP Server Catalog — Setup-panel level-1 collapsible card:
           header carries title + count badge + Add button; server rows
           live in the inset body (default open). */}
-      <ListBox dividers={false}>
-        <ExpandableRow
-          open={listOpen}
-          onToggle={() => setListOpen((v) => !v)}
-          title={t("harnessMcp.mcpServers", { count: presets.length + customServers.length })}
-          ariaLabel={t("harnessMcp.mcpServers", { count: presets.length + customServers.length })}
-          trailing={
-            <span onClick={(e) => e.stopPropagation()}>
-              <button
-                type="button"
-                onClick={() => setShowAddForm(true)}
-                className="inline-flex items-center gap-1 rounded btn-solid px-2 py-1 text-11 font-medium"
-              >
-              {t("harnessMcp.addServer")}
-            </button>
-          </span>
+      <SettingsSection
+        title={t("harnessMcp.mcpServers", { count: presets.length + customServers.length })}
+        trailing={
+          <button
+            type="button"
+            onClick={() => setShowAddForm(true)}
+            className="inline-flex items-center gap-1 rounded btn-solid px-2 py-1 text-11 font-medium"
+          >
+            {t("harnessMcp.addServer")}
+          </button>
         }
-        bodyClassName="rounded-b-md border-t border-border-divider bg-panel-inset"
       >
           {error && (
             <div className="px-3 pt-2">
@@ -1066,8 +1051,7 @@ export function McpTab() {
               </ListRow>
             ))}
           </ListBox>
-        </ExpandableRow>
-      </ListBox>
+        </SettingsSection>
 
       {/* Add / edit server dialog — one form, two modes (editingName set
           means edit). Name is the agent-side reference key, so it is
@@ -1077,7 +1061,7 @@ export function McpTab() {
           <OverlayScrollbar
             maxHeight="85vh"
             className="p-6"
-            containerClassName="w-[440px] overflow-hidden rounded-md bg-modal-surface shadow-xl"
+            containerClassName={cn(DIALOG_FRAME_CLASS, "w-[440px] overflow-hidden")}
           >
             <h3 className="mb-1 text-sm font-semibold">
               {editingName ? t("harnessMcp.editCustomMcpServer") : t("harnessMcp.addCustomMcpServer")}

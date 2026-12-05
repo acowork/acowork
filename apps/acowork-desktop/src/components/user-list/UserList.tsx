@@ -29,6 +29,7 @@ import { useAuthStore } from "../../stores/authStore";
 import { useProjectGroupStore, dmPeerOf } from "../../stores/projectGroupStore";
 import { useAgentStore } from "../../stores/agentStore";
 import { useChatStore } from "../../stores/chatStore";
+import { useLayoutStore } from "../../stores/layoutStore";
 import { useTranslation } from "../../i18n/useTranslation";
 import { getGatewayUrl } from "../../lib/config";
 import { log } from "../../lib/logger";
@@ -45,12 +46,18 @@ import type { DirectoryUser, UserAccount } from "../../lib/types";
 import { cn } from "../../lib/utils";
 import {
   listRowHover,
+  SIDEBAR_ROW_AVATAR_PX,
   sidebarRowCn,
   sidebarRowSelectedCn,
   sidebarRowTitleCn,
 } from "../../lib/ui-styles";
 import { COUNT_BADGE_NEUTRAL_CN } from "../common/sidebarCountBadge";
-import { SIDEBAR_GROUP_BANNER_CN } from "../common/sidebarGroupBanner";
+import {
+  SIDEBAR_GROUP_BANNER_CN,
+  SIDEBAR_GROUP_HEADER_BTN_CN,
+  SIDEBAR_GROUP_HEADER_ICON_CN,
+  TREE_NEST_CN,
+} from "../common/sidebarGroupBanner";
 import { UserAvatar } from "../common/UserAvatar";
 import { ConfirmDialog } from "../common/ConfirmDialog";
 import {
@@ -79,9 +86,9 @@ export const UserList = forwardRef<UserListHandle>(function UserList(_props, ref
   // It calls into here via the imperative ref opened at the bottom of the
   // file (`UserListHandle.openCreate`) so the modal + invite flow stays
   // colocated with the rest of the user state.
-  // ADR-076 §决策 7 banner. Default = expanded, same as the agent
-  // node groups in AgentList (empty set = nothing collapsed).
-  const [collapsed, setCollapsed] = useState(false);
+  // ADR-076 §决策 7 banner. Default = collapsed — Chat L1 opens without
+  // dumping every L2 band (nodes / groups / users) at once.
+  const [collapsed, setCollapsed] = useState(true);
   const [accounts, setAccounts] = useState<UserAccount[]>([]);
   const [loadFailed, setLoadFailed] = useState(false);
   const [actionError, setActionError] = useState<string | null>(null);
@@ -208,6 +215,9 @@ export const UserList = forwardRef<UserListHandle>(function UserList(_props, ref
     // selected would set `activeGroupId` underneath the unchanged AgentPage —
     // the user sees "nothing happens" even though the store did the work.
     useAgentStore.getState().selectAgent(null);
+    // Chat L1 stays expanded while Docs/Apps is foreground, so a DM click
+    // must also route the center pane back to chat (same rule as bot/group).
+    useLayoutStore.getState().requestNavView("chat");
     void useProjectGroupStore.getState().openDm(account.user_id);
   };
 
@@ -299,10 +309,7 @@ export const UserList = forwardRef<UserListHandle>(function UserList(_props, ref
 
   return (
     <div data-testid="user-list">
-      {/* Same band as the node band and the project-groups band — see
-          `sidebarGroupBanner.ts`, which owns the 1px inset on all sides.
-          No `w-full` here: the band plus a margin would overflow the
-          scroll viewport and get clipped. */}
+      {/* L2 header — transparent, same geometry as Chat node / group bands. */}
       <div className={SIDEBAR_GROUP_BANNER_CN}>
         <button
           type="button"
@@ -310,34 +317,26 @@ export const UserList = forwardRef<UserListHandle>(function UserList(_props, ref
           aria-expanded={!collapsed}
           aria-label={t("userList.title")}
           data-testid="user-group-header"
-          className={cn(
-            "flex h-6 min-w-0 flex-1 items-center gap-1.5 px-3 text-left",
-            // `text-xs` + normal case, matching the user row names below and
-            // the node header in the agent list — same sidebar, same role.
-            "text-xs font-medium text-text-tertiary",
-            "transition-colors duration-150 hover:text-text-tertiary",
-          )}
+          className={SIDEBAR_GROUP_HEADER_BTN_CN}
         >
+          <span className={SIDEBAR_GROUP_HEADER_ICON_CN}>
+            <Users className="h-3.5 w-3.5 shrink-0" aria-hidden />
+          </span>
+          <span className="min-w-0 truncate leading-none">{t("userList.title")}</span>
           <ChevronRight
             className={cn(
-              "h-3 w-3 shrink-0 transition-transform duration-150",
+              "h-3 w-3 shrink-0 text-text-tertiary transition-transform duration-150",
               !collapsed && "rotate-90",
             )}
           />
-          {/* ponytail: 12px Users glyph, mirroring the node band's Monitor
-              icon (AgentList.tsx NodeGroupHeader) — same role in the same
-              sidebar, so the two bands must read as a family. Decorative:
-              the label beside it already names the group. */}
-          <Users className="h-3 w-3 shrink-0 opacity-70" aria-hidden />
-          <span className="truncate">{t("userList.title")}</span>
-          <span className={cn("ml-auto", COUNT_BADGE_NEUTRAL_CN)}>{rows.length}</span>
+          <span className={cn("ml-auto leading-none", COUNT_BADGE_NEUTRAL_CN)}>{rows.length}</span>
         </button>
       </div>
 
       {!collapsed && (
-        <>
+        <div className={TREE_NEST_CN}>
           {viewingName && (
-            <div className="flex items-center gap-1 px-3 py-1 text-10 text-text-tertiary">
+            <div className="flex items-center gap-1 px-2 py-1 text-10 text-text-tertiary">
               <span className="truncate">{t("userList.viewingAs", { name: viewingName })}</span>
               <button
                 type="button"
@@ -352,7 +351,7 @@ export const UserList = forwardRef<UserListHandle>(function UserList(_props, ref
           )}
 
           {actionError && (
-            <div role="alert" className="px-3 py-1 text-10 text-danger-icon">
+            <div role="alert" className="px-2 py-1 text-10 text-danger-icon">
               {actionError}
             </div>
           )}
@@ -369,11 +368,11 @@ export const UserList = forwardRef<UserListHandle>(function UserList(_props, ref
           ))}
 
           {rows.length === 0 && (
-            <div className="px-3 py-2 text-11 text-text-tertiary">
+            <div className="px-2 py-2 text-11 text-text-tertiary">
               {loadFailed ? t("userList.loadFailed") : t("userList.empty")}
             </div>
           )}
-        </>
+        </div>
       )}
 
       {isAdmin && (
@@ -525,7 +524,7 @@ function UserRow({
           displayName={account.display_name}
           avatarUrl={account.avatar ?? null}
           builtinAvatarId={account.builtin_avatar ?? null}
-          size={40}
+          size={SIDEBAR_ROW_AVATAR_PX}
         />
         {unread > 0 && (
           <span

@@ -82,11 +82,16 @@ beforeEach(() => {
     loading: false,
     openingDocId: null,
     mode: "edit",
-    engine: "rich",
     conflict: false,
     saveError: null,
     lastSavedAt: null,
     pendingOpenDocId: null,
+    pendingNav: null,
+    openTabIds: [],
+    tabLabels: {},
+    tabStash: {},
+    activeTabId: null,
+    pendingCloseTabId: null,
   });
 });
 

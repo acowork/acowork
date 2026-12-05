@@ -42,9 +42,12 @@ import {
   Trash2,
 } from "lucide-react";
 import { ErrorBox } from "../common/ErrorBox";
-import { ExpandableRow, ListBox, ListRow } from "../common/list";
+import { ListBox, ListRow } from "../common/list";
+import { SettingsSection } from "../settings/SettingsSection";
 import { Tooltip } from "../common/Tooltip";
 import { OverlayScrollbar } from "../common/OverlayScrollbar";
+import { DIALOG_FRAME_CLASS } from "../../lib/dialogChrome";
+import { cn } from "../../lib/utils";
 
 /**
  * Module-level cache of LSP install-status results, keyed by relay URL.
@@ -180,7 +183,6 @@ export function LspTab() {
   const [scriptDialog, setScriptDialog] = useState<{ name: string; script: string; filename: string; platform: string } | null>(null);
   const [scriptLoading, setScriptLoading] = useState(false);
   /** LSP list — Setup-panel level-1 collapsible group, default open. */
-  const [serversOpen, setServersOpen] = useState(true);
   /** Custom-server create / edit dialog. `null` = closed. */
   const [form, setForm] = useState<{ mode: "add" } | { mode: "edit"; name: string } | null>(null);
   const [deleteTarget, setDeleteTarget] = useState<string | null>(null);
@@ -558,14 +560,10 @@ export function LspTab() {
           count badge. Node picker, Add and Refresh share the header trailing
           slot (both wrapped in stopPropagation so neither toggles the
           fold). */}
-      <ListBox dividers={false}>
-        <ExpandableRow
-          open={serversOpen}
-          onToggle={() => setServersOpen((v) => !v)}
-          title={t("harnessLsp.lspServerManagement", { count: serverEntries.length })}
-          ariaLabel={t("harnessLsp.lspServerManagement", { count: serverEntries.length })}
-          trailing={
-            <span className="flex items-center gap-1.5" onClick={(e) => e.stopPropagation()}>
+      <SettingsSection
+        title={t("harnessLsp.lspServerManagement", { count: serverEntries.length })}
+        trailing={
+          <div className="flex items-center gap-1.5">
               {nodePicker}
               <Tooltip
                 content={adminUrl ? t("harnessLsp.addServer") : t("harnessLsp.connectToGateway")}
@@ -597,10 +595,9 @@ export function LspTab() {
                   )}
                 </button>
               </Tooltip>
-            </span>
-          }
-          bodyClassName="rounded-b-md border-t border-border-divider bg-panel-inset"
-        >
+            </div>
+        }
+      >
           {/* No online node to talk to — the card stays so the picker remains
               reachable, and the reason replaces the row list. */}
           {!adminUrl && (
@@ -667,8 +664,7 @@ export function LspTab() {
               ))}
             </ListBox>
           )}
-        </ExpandableRow>
-      </ListBox>
+        </SettingsSection>
 
       {/* Create / edit dialog */}
       {form && adminUrl && (
@@ -701,7 +697,7 @@ export function LspTab() {
           <OverlayScrollbar
             maxHeight="85vh"
             className="p-6"
-            containerClassName="w-[600px] overflow-hidden rounded-md bg-modal-surface shadow-xl"
+            containerClassName={cn(DIALOG_FRAME_CLASS, "w-[600px] overflow-hidden")}
           >
             <div className="flex items-center justify-between mb-3">
               <h3 className="text-sm font-semibold">
@@ -738,7 +734,7 @@ export function LspTab() {
       {/* Script loading overlay */}
       {scriptLoading && (
         <div className="fixed inset-0 z-50 flex items-center justify-center bg-modal-overlay">
-          <div className="rounded-md bg-modal-surface p-6 shadow-xl">
+          <div className={cn(DIALOG_FRAME_CLASS, "p-6")}>
             <Loader2 className="mx-auto h-6 w-6 animate-spin text-text-tertiary" />
             <p className="mt-2 text-xs text-text-tertiary">{t("harnessLsp.loading")}</p>
           </div>
@@ -1138,7 +1134,7 @@ function LspServerFormDialog({
       <OverlayScrollbar
         maxHeight="85vh"
         className="p-6"
-        containerClassName="w-[560px] overflow-hidden rounded-md bg-modal-surface shadow-xl"
+        containerClassName={cn(DIALOG_FRAME_CLASS, "w-[560px] overflow-hidden")}
       >
         <h3 className="text-sm font-semibold mb-4">
           {mode === "add" ? t("harnessLsp.addServer") : t("harnessLsp.editServer")}

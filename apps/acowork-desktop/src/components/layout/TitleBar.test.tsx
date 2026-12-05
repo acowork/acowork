@@ -137,10 +137,12 @@ describe("TitleBar layout shape", () => {
 
   it("has exactly two children: title left, one right-aligned cluster", () => {
     const { container } = render(<TitleBar />);
-    const bar = container.firstElementChild as HTMLElement;
-    // `justify-between` means child N sits in slot N: 1 = far left,
-    // 2 = far right, 3 = dead centre. The bar may only ever have two.
-    expect(bar.className).toContain("justify-between");
+    const shell = container.firstElementChild as HTMLElement;
+    // clean-style: outer shell owns zone paint; the content row under it
+    // still uses `justify-between` over exactly two children (wordmark +
+    // controls). A third child would land dead-centre.
+    const bar = shell.querySelector(".justify-between") as HTMLElement;
+    expect(bar).toBeTruthy();
     expect(bar.children).toHaveLength(2);
     // Slot 1 is the wordmark, slot 2 is everything clickable.
     expect(bar.children[0].textContent).toContain("ACowork");
@@ -149,7 +151,8 @@ describe("TitleBar layout shape", () => {
 
   it("keeps app toggles and OS chrome in ONE cluster, toggle-side first", () => {
     const { container } = render(<TitleBar />);
-    const right = container.firstElementChild!.children[1];
+    const row = container.firstElementChild!.querySelector(".justify-between")!;
+    const right = row.children[1];
     const buttons = Array.from(right.querySelectorAll("button"));
     const labels = buttons.map((b) => b.getAttribute("aria-label") ?? "");
     // Order matters: which Gateway am I on is more fundamental than the
@@ -170,7 +173,8 @@ describe("TitleBar layout shape", () => {
     // separate island: the two popovers must read as one cluster. Its
     // position is between the Gateway trigger and the search toggle.
     const { container } = render(<TitleBar />);
-    const right = container.firstElementChild!.children[1];
+    const row = container.firstElementChild!.querySelector(".justify-between")!;
+    const right = row.children[1];
     const labels = Array.from(right.querySelectorAll("button")).map(
       (b) => b.getAttribute("aria-label") ?? "",
     );

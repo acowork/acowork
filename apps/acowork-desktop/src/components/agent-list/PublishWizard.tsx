@@ -2,6 +2,7 @@ import { useState, useEffect, useRef, useCallback, useMemo } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { open as openDialog } from "@tauri-apps/plugin-dialog";
 import { cn } from "../../lib/utils";
+import { DIALOG_BACKDROP_CLASS, DIALOG_SHEET_CLASS, DIALOG_TALL_MAX_CLASS } from "../../lib/dialogChrome";
 import { useTranslation } from "../../i18n/useTranslation";
 import { ErrorBox } from "../common/ErrorBox";
 import { savePublishToLibrary } from "../../lib/agentHub";
@@ -367,12 +368,12 @@ export function PublishWizard({
     <div className="fixed inset-0 z-50 flex items-center justify-center">
       {/* Backdrop */}
       <div
-        className="absolute inset-0 bg-modal-overlay"
+        className={DIALOG_BACKDROP_CLASS}
         onClick={busy ? undefined : onClose}
       />
 
       {/* Dialog */}
-      <div className="relative z-10 flex max-h-[90vh] w-full max-w-2xl flex-col rounded-md border border-border-outer bg-modal-surface shadow-xl">
+      <div className={cn(DIALOG_SHEET_CLASS, DIALOG_TALL_MAX_CLASS, "flex w-full max-w-2xl flex-col")}>
         {/* Header */}
         <div className="flex items-center gap-2 border-b border-border-divider px-5 py-3 min-h-[var(--ui-dialog-zone-h)]">
           <Package className="h-5 w-5 text-text-tertiary " />
@@ -424,13 +425,13 @@ export function PublishWizard({
              (well-known flexbox quirk; see CreateWizard for the
              pattern). */}
         <div className="flex-1 min-h-0 space-y-4 overflow-y-auto px-5 py-4">
-          {/* Check results — `max-h-[360px]` + internal scroll matches
+          {/* Check results — `max-h-[400px]` + internal scroll matches
               CreateWizard's Preview step: a deeply-broken agent can
               produce dozens of check rows, and the dialog itself
               should not grow beyond the viewport. The outer step
               scroll stays as a safety net. */}
           {checkResult && (
-            <div className="max-h-[360px] space-y-2 overflow-y-auto">
+            <div className="max-h-[400px] space-y-2 overflow-y-auto">
               <h3 className="text-xs font-medium text-text-secondary ">
                 Check Results
               </h3>

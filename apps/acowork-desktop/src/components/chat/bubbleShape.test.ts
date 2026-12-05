@@ -38,7 +38,7 @@ describe('bubble shape', () => {
     // `rounded-md` (6px) was the bubble's single radius before this rule; the
     // square corner only reads as a deliberate join when the others are
     // visibly rounder than that.
-    expect(BUBBLE_RADIUS_CLASS).toBe('rounded-xl')
+    expect(BUBBLE_RADIUS_CLASS).toBe('rounded-[14px]')
   })
 
   it('is the only place a chat surface states a bubble corner', () => {

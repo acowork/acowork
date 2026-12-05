@@ -5,6 +5,7 @@ import { useTranslation } from "../../i18n/useTranslation";
 import { ErrorBox } from "../common/ErrorBox";
 import { Switch } from "../common/Switch";
 import { cn } from "../../lib/utils";
+import { DIALOG_FRAME_CLASS, DIALOG_STD_MAX_CLASS } from "../../lib/dialogChrome";
 import { listRowHover, listRowSelected } from "../../lib/ui-styles";
 import { DEFAULT_GATEWAY_URL } from "../../lib/config";
 
@@ -267,7 +268,7 @@ export function RemoteFolderPicker({ onSelect, onCancel, target }: RemoteFolderP
 
     return (
         <div className="fixed inset-0 z-50 flex items-center justify-center bg-modal-overlay">
-            <div className="w-full max-w-lg rounded-md bg-modal-surface shadow-xl flex flex-col max-h-[80vh]">
+            <div className={cn(DIALOG_FRAME_CLASS, DIALOG_STD_MAX_CLASS, "flex w-full max-w-lg flex-col")}>
                 {/* Header */}
                 <div className="flex items-center justify-between border-b border-border-divider px-4 py-3 min-h-[var(--ui-dialog-zone-h)]">
                     <h3 className="text-sm font-semibold text-text ">

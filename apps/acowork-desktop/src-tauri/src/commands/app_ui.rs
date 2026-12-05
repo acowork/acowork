@@ -930,6 +930,69 @@ pub fn app_ui_cache_report(_app: AppHandle) -> Result<AppUiCacheReport, String> 
     Ok(AppUiCacheReport { bytes, apps })
 }
 
+/// Host-package nav icon as a `data:` URL (`assets/icon.png` etc. under the
+/// current install). Manifest `icon` is often a short name (`"wordcraft"`),
+/// so the Desktop list cannot `<img>` it directly — this reads the file the
+/// host install already extracted.
+#[tauri::command]
+pub fn app_host_icon_data_url(app_id: String) -> Result<Option<String>, String> {
+    validate_segment(&app_id, "app_id")?;
+    let app_dir = home_acowork()?
+        .join("acowork-apps")
+        .join("apps")
+        .join(&app_id);
+    let state_path = app_dir.join("state.json");
+    let state_text = match fs::read_to_string(&state_path) {
+        Ok(t) => t,
+        Err(_) => return Ok(None),
+    };
+    let state: serde_json::Value = serde_json::from_str(&state_text)
+        .map_err(|e| format!("parse {}: {e}", state_path.display()))?;
+    let current = state
+        .get("current")
+        .and_then(|v| v.as_str())
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .ok_or_else(|| "state.json missing current".to_string())?;
+    validate_segment(current, "version")?;
+    let assets = app_dir.join("versions").join(current).join("assets");
+    const CANDIDATES: &[&str] = &[
+        "icon.png",
+        "icon.svg",
+        "icon.webp",
+        "icon.ico",
+        "icon.jpg",
+        "icon.jpeg",
+    ];
+    for name in CANDIDATES {
+        let path = assets.join(name);
+        if !path.is_file() {
+            continue;
+        }
+        let bytes = fs::read(&path).map_err(|e| format!("read {}: {e}", path.display()))?;
+        if bytes.is_empty() || bytes.len() > 2 * 1024 * 1024 {
+            continue;
+        }
+        let ext = Path::new(name)
+            .extension()
+            .and_then(|e| e.to_str())
+            .unwrap_or("")
+            .to_ascii_lowercase();
+        let mime = match ext.as_str() {
+            "png" => "image/png",
+            "svg" => "image/svg+xml",
+            "webp" => "image/webp",
+            "ico" => "image/x-icon",
+            "jpg" | "jpeg" => "image/jpeg",
+            _ => continue,
+        };
+        use base64::Engine as _;
+        let encoded = base64::engine::general_purpose::STANDARD.encode(&bytes);
+        return Ok(Some(format!("data:{mime};base64,{encoded}")));
+    }
+    Ok(None)
+}
+
 #[tauri::command]
 pub fn app_ui_clear_all() -> Result<u64, String> {
     let root = cache_root()?;

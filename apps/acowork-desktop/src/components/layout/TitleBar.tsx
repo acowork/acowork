@@ -49,11 +49,22 @@ export function RightPanelIcon({ className, open }: { className?: string; open: 
 
 export function TitleBar({
   onOpenGatewaySettings,
+  leftZoneWidth,
+  rightZoneWidth,
 }: {
   /** Title-bar gateway switcher's "Details" button jumps to SettingsPage
    *  with the Gateway tab focused. AppLayout owns currentView /
    *  settingsInitialTab so the callback originates there. */
   onOpenGatewaySettings?: () => void;
+  /**
+   * clean-style: paint the title bar in the same zone colours as the
+   * panels below (left = nav-surface, centre = chat-body, right =
+   * right-panel) so the bar merges into the flush shell instead of
+   * reading as a separate chrome strip. Omit both for a full
+   * nav-surface bar (settings / hosted-app).
+   */
+  leftZoneWidth?: number;
+  rightZoneWidth?: number;
 } = {}) {
   const isMacOS = navigator.platform.includes("Mac");
   const win = getCurrentWindow();
@@ -65,6 +76,7 @@ export function TitleBar({
   const openSearch = useSearchStore((s) => s.openDialog);
   const rightPanelCollapsed = useLayoutStore((s) => s.rightPanelCollapsed);
   const setRightPanelCollapsed = useLayoutStore((s) => s.setRightPanelCollapsed);
+  const zonePaint = leftZoneWidth != null;
 
   const handleMinimize = async () => {
     try {
@@ -101,10 +113,40 @@ export function TitleBar({
   return (
     <div
       data-tauri-drag-region
-      className={`flex h-8 w-full items-center justify-between select-none ${
-        isMacOS ? "pl-[80px]" : "pl-3"
-      }`}
+      // z-20: title-bar menus (Appearance / Gateway) paint below this bar
+      // into the content area. Apps workbench keep-alive panes also use a
+      // positioned z-index; at equal rank DOM order wins and Home covers
+      // the open menu. Keep the whole title bar one rung above content.
+      className="relative z-20 flex h-8 w-full shrink-0 select-none"
     >
+      {/* Zone paint — same surface tokens as the panels under this bar so
+          the title strip continues the left / centre / right flush shell
+          instead of a flat chrome band. */}
+      <div className="pointer-events-none absolute inset-0 flex" aria-hidden>
+        {zonePaint ? (
+          <>
+            <div
+              className="h-full shrink-0 bg-nav-surface"
+              style={{ width: leftZoneWidth }}
+            />
+            <div className="h-full min-w-0 flex-1 bg-chat-body" />
+            {rightZoneWidth != null && rightZoneWidth > 0 && (
+              <div
+                className="h-full shrink-0 bg-right-panel"
+                style={{ width: rightZoneWidth }}
+              />
+            )}
+          </>
+        ) : (
+          <div className="h-full w-full bg-nav-surface" />
+        )}
+      </div>
+
+      <div
+        className={`relative flex h-full w-full items-center justify-between ${
+          isMacOS ? "pl-[80px]" : "pl-3"
+        }`}
+      >
       {/* Left: App title */}
       <div className="flex items-center gap-2">
         <span className="text-xs font-medium text-text-secondary ">
@@ -212,6 +254,7 @@ export function TitleBar({
             </button>
           </>
         )}
+      </div>
       </div>
     </div>
   );

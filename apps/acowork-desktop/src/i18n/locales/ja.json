@@ -2267,8 +2267,11 @@
     "save": "保存",
     "versionConflict": "このドキュメントは別のユーザーにより更新されています（バージョン競合）。最新版を再読み込みしてください。未保存の変更は失われます。",
     "refreshNow": "再読み込み",
+    "explorerTab": "ホーム",
+    "closeFileTab": "ファイルを閉じる",
     "discardTitle": "未保存の変更を破棄しますか？",
     "discardSwitchMsg": "未保存の変更があります。切り替えると失われます。",
+    "discardCloseTabMsg": "未保存の変更があります。タブを閉じると失われます。",
     "discard": "変更を破棄",
     "openedInHostedApp": "{{file}} は {{app}} で開いています。左側のアプリで編集してください。",
     "keptPreviousInHostedApp": "{{app}} の前の文書を維持しました。続けるときは左ナビから開いてください。",
@@ -2382,6 +2385,7 @@
   },
   "groupChat": {
     "members": "{{count}} 人のメンバー",
+    "directMessage": "ダイレクトメッセージ",
     "loadEarlier": "以前のメッセージを読み込む",
     "empty": "まだメッセージはありません",
     "placeholder": "プロジェクトチームに送信",
@@ -2506,6 +2510,15 @@
     "cancel": "キャンセル",
     "rollback": "ロールバック",
     "installLocal": "ローカル .app",
+    "installLocalHint": ".app パッケージからインストール",
+    "homeTab": "ホーム",
+    "closeAppTab": "アプリを閉じる",
+    "galleryTitle": "アプリギャラリー",
+    "gallerySubtitle": "アプリを閲覧してインストール。",
+    "galleryCount": "{{count}} 件",
+    "galleryPage": "{{page}} / {{total}}",
+    "galleryPrev": "前のページ",
+    "galleryNext": "次のページ",
     "galleryUnavailable": "ギャラリーを取得できません",
     "badgeInstalled": "インストール済み",
     "badgeUpdate": "更新あり",
@@ -2527,7 +2540,9 @@
     "recommendedNoPackage": "パッケージがありません",
     "installedTitle": "インストール済み",
     "installedSubtitle": "このマシンに入っているアプリ。すぐ開けます。選ぶと詳細を表示します。",
-    "installedEmpty": "インストール済みのアプリはまだありません。"
+    "installedEmpty": "インストール済みのアプリはまだありません。",
+    "browseGallery": "ギャラリーを見る",
+    "browseGalleryHint": "アプリを追加インストール"
   },
   "deliverables": {
     "title": "このターンの成果物（{{count}}）",
@@ -2545,5 +2560,18 @@
     "noSubfolders": "サブフォルダーはありません",
     "name": "ファイル名",
     "save": "保存"
+  },
+  "workbench": {
+    "docsTab": "ドキュメント",
+    "appsTab": "アプリ",
+    "paletteSearchPlaceholder": "Bot・チャット・プロジェクト・Docs・Apps を検索…",
+    "paletteCreatePlaceholder": "Bot・グループ・プロジェクトを作成…",
+    "paletteActions": "操作",
+    "paletteEmpty": "一致する結果がありません",
+    "paletteSectionJump": "セクションへ移動",
+    "paletteKindBot": "チャット · Bot",
+    "paletteKindGroup": "チャット · グループ",
+    "paletteKindProject": "プロジェクト",
+    "paletteKindApp": "アプリ"
   }
 }

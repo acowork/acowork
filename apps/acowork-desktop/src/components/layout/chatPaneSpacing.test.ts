@@ -67,7 +67,7 @@ describe("split geometry", () => {
     // The ledger the overflow ladder spends: nav + rail + the three
     // capsule gaps (two split handles + the docked panel's gutter). It
     // used to be a hand-written 100 next to a hand-written 48 for the nav
-    // bar, while the nav bar is really 52px (`--spacing-nav`).
+    // clean-style: nav/rail tokens are 0 — chrome is only the three gaps.
     expect(chromeWidth()).toBe(
       GEOMETRY_FALLBACK_PX.nav + GEOMETRY_FALLBACK_PX.rail + 3 * GEOMETRY_FALLBACK_PX.gap,
     );

@@ -35,6 +35,7 @@ import {
     type GalleryCard,
 } from "../lib/appGallery";
 import { sameCatalog } from "../lib/catalogCache";
+import { isTreeShellNativeApp } from "../lib/hostedNavApps";
 import {
     formatPlatformTokens,
     loadCurrentPlatformToken,
@@ -121,7 +122,7 @@ function attributionKey(kind: GalleryAttributionKind): string {
     return "extensions.repository";
 }
 
-export function ExtensionsView() {
+export function ExtensionsView({ hideSidebar = false }: { hideSidebar?: boolean } = {}) {
     const { t } = useTranslation();
     /** Local `.app` paths awaiting host-job `done` so we can `ui_install` the same file. */
     const localPackagePathByJob = useRef<Map<string, string>>(new Map());
@@ -331,23 +332,28 @@ export function ExtensionsView() {
         maxWidth: 480,
     });
 
-    const visible = useMemo(
-        () => filterGalleryCards(cards, query),
-        [cards, query],
+    // pm/doc already have Projects / Docs L1 entries — keep them out of Apps.
+    const appsCards = useMemo(
+        () => cards.filter((c) => !isTreeShellNativeApp(c.id)),
+        [cards],
     );
-    const selected = visible.find((c) => c.id === selectedId) ?? cards.find((c) => c.id === selectedId) ?? null;
+    const visible = useMemo(
+        () => filterGalleryCards(appsCards, query),
+        [appsCards, query],
+    );
+    const selected = visible.find((c) => c.id === selectedId) ?? appsCards.find((c) => c.id === selectedId) ?? null;
 
     // Home state (nothing selected): the recommended document apps. Derived
     // from `cards`, so icon / version / install state come from the same merge
     // the list uses — no second lookup, and no second truth.
-    const recommended = useMemo(() => recommendedCards(cards), [cards]);
+    const recommended = useMemo(() => recommendedCards(appsCards), [appsCards]);
     /**
      * The home's "installed" shelf. Same merged cards, projected — an app that
      * is installed and recommended is genuinely on both shelves, and the
      * order (built-ins, then name) is the selector's business, not the
      * view's.
      */
-    const installed = useMemo(() => installedCards(cards), [cards]);
+    const installed = useMemo(() => installedCards(appsCards), [appsCards]);
     /** Recommended but not installed AND actually downloadable. */
     const installable = recommended.filter(
         (c) => !c.installed && c.badge !== "unsupported" && !!c.package,
@@ -755,7 +761,8 @@ export function ExtensionsView() {
     };
 
     return (
-        <div className="flex h-full min-h-0 w-full flex-1">
+        <div className={cn("flex h-full min-h-0 flex-1", hideSidebar ? "min-w-0" : "w-full")}>
+            {!hideSidebar && (
             <aside
                 className={cn(CAPSULE_PANE_CN, "h-full shrink-0 bg-nav-surface text-xs")}
                 style={{ width: sidebar.width }}
@@ -906,11 +913,14 @@ export function ExtensionsView() {
                     )}
                 </div>
             </aside>
+            )}
 
+            {!hideSidebar && (
             <SplitHandle
                 onMouseDown={sidebar.onHandleMouseDown}
                 ariaLabel={t("extensions.resizeSidebar")}
             />
+            )}
 
             <div
                 id="extensions-detail"
@@ -1318,13 +1328,11 @@ export function ExtensionsView() {
                         </div>
                     </div>
                 ) : (
-                    /* Home state — the two capsule shelves (推荐 / 已安装).
-                       The composition lives in components/apps/AppsHome; this
-                       view keeps owning the data, the selection and the
-                       install jobs. */
+                    /* Home: Recommended → Installed → Gallery (2 rows, search, page). */
                     <AppsHome
                         recommended={recommended}
                         installed={installed}
+                        catalog={appsCards}
                         jobsByCard={jobsByCard}
                         missingCount={installable.length}
                         allRecommendedInstalled={allRecommendedInstalled}
@@ -1339,6 +1347,7 @@ export function ExtensionsView() {
                             },
                             onOpen: openInstalled,
                             onInstallMissing: () => void onInstallRecommended(),
+                            onInstallLocal: () => void onInstallLocalApp(),
                         }}
                     />
                 )}

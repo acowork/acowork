@@ -191,6 +191,17 @@ export const composerPlusButton =
 export const composerSendButton =
   `h-[32px] w-[32px] rounded-full bg-text text-bg hover:bg-text-secondary hover:text-bg`;
 
+/**
+ * Composer chrome — keep the pre-clean-style capsule exactly (border +
+ * `mx-6`). Visual retunes of this surface are out of scope for the shell
+ * polish; the field's + / send alignment depends on this geometry.
+ */
+export const COMPOSER_SHELL_CN =
+  "min-h-[44px] rounded-[22px] border border-chat-input-border bg-chat-input-top px-[5px] py-[5px]";
+
+/** Outer composer column — same inset as the execution / chat surfaces. */
+export const COMPOSER_WRAP_CN = "relative mx-6 mb-0.5";
+
 // Toolbar "open / active" chrome now lives in
 // `components/common/dropdownTheme.ts` (`DROPDOWN_TRIGGER_ACTIVE_CLASS`).
 // A second literal copy used to sit here as `toolbarButtonActive`; it had no
@@ -279,14 +290,18 @@ export const listRowSelectedInset =
  * Not for *tree* rows (doc dirs/files, file tree): those are denser on
  * purpose, because indentation — not an avatar — carries their structure.
  */
+/** clean-style density: ~32px rows, 28px avatar — matches the prototype
+ *  left tree (`--row-h: 32px`), not the older 40px IM-entity row. */
 export const sidebarRowCn =
-  "list-row list-row-loose relative flex items-center gap-3 rounded-md px-3 py-2 transition-colors duration-150";
+  "list-row list-row-loose relative flex items-center gap-2 rounded-md px-2 py-1 transition-colors duration-150";
 
-/** Selection for `sidebarRowCn`: the solid accent wash every list uses. */
-export const sidebarRowSelectedCn = "bg-accent-strong/90 text-white";
+/** Selection for `sidebarRowCn`: clean-style soft gray wash (not a solid
+ *  accent fill — prototype left tree uses `--bg-row-active`). */
+export const sidebarRowSelectedCn =
+  "bg-black/[0.08] text-text-primary dark:bg-white/10";
 
 /** Avatar (or icon tile) edge, in px, for a `sidebarRowCn` row. */
-export const SIDEBAR_ROW_AVATAR_PX = 40;
+export const SIDEBAR_ROW_AVATAR_PX = 28;
 
 /**
  * Line 1 — the entity's name (12px at the default base).

@@ -17,6 +17,7 @@ import { useWorkspaceStore } from "../../stores/workspaceStore";
 import { fetchTreeNode } from "../../stores/fileTree/fileTreeStore";
 import { saveNameSegment } from "../../lib/workspaceFileSave";
 import { cn } from "../../lib/utils";
+import { DIALOG_BACKDROP_CLASS, DIALOG_SHEET_CLASS } from "../../lib/dialogChrome";
 
 export function SaveAsDialog() {
     const { t } = useTranslation();
@@ -84,9 +85,9 @@ export function SaveAsDialog() {
 
     return (
         <div className="fixed inset-0 z-50 flex items-center justify-center">
-            <div className="absolute inset-0 bg-modal-overlay" onClick={cancel} />
+            <div className={DIALOG_BACKDROP_CLASS} onClick={cancel} />
             <div
-                className="relative z-10 flex w-full max-w-md flex-col rounded-md border border-border-outer bg-modal-surface shadow-xl"
+                className={cn(DIALOG_SHEET_CLASS, "flex w-full max-w-md flex-col")}
                 role="dialog"
                 aria-modal="true"
                 aria-labelledby="save-as-title"

@@ -94,11 +94,13 @@ export function DocEditor() {
   const cancelPendingOpen = useDocEditorStore((s) => s.cancelPendingOpen);
   const clearPendingNav = useDocEditorStore((s) => s.clearPendingNav);
   const focusedLibraryId = useDocTreeStore((s) => s.focusedLibraryId);
+  const activeTabId = useDocEditorStore((s) => s.activeTabId);
   // ADR-073: agentStore.agents 是按 **instance_id** 索引的（UUID）；
   // `doc.meta.import.instance_id` 正好是同一 key，可直接查表解析为
   // 人类可读的 display name（> name > 原始 UUID）。Store 未加载时
   // fallback 到 instance_id 本身（badge 不至于显示空字符串）。
   const agents = useAgentStore((s) => s.agents);
+  const explorerActive = activeTabId === null;
 
   // Keep breadcrumb "up" aimed at the owning library after any open.
   useEffect(() => {
@@ -126,7 +128,13 @@ export function DocEditor() {
 
   const [savedTick, setSavedTick] = useState(0);
 
-  // 空状态三层：全部库首页 / 单库概览 /（有 doc 时走编辑器）。
+  // Explorer tab (or no open doc): library home / folder overview.
+  // Open file tabs stay stashed — do not require `!doc` alone.
+  if (explorerActive && !loading) {
+    if (focusedLibraryId) return <LibraryOverview libraryId={focusedLibraryId} />;
+    return <LibraryLanding />;
+  }
+
   if (!doc && !loading) {
     if (focusedLibraryId) return <LibraryOverview libraryId={focusedLibraryId} />;
     return <LibraryLanding />;

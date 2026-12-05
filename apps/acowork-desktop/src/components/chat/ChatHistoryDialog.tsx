@@ -17,6 +17,7 @@ import { FileText, Loader2, Search } from "lucide-react";
 import { useTranslation } from "../../i18n/useTranslation";
 import { formatBubbleTime } from "../../lib/formatTime";
 import { cn } from "../../lib/utils";
+import { DIALOG_BACKDROP_CLASS, DIALOG_SHEET_CLASS } from "../../lib/dialogChrome";
 import { listRowHover } from "../../lib/ui-styles";
 import { OverlayScrollbar } from "../common/OverlayScrollbar";
 import {
@@ -289,16 +290,14 @@ export function ChatHistoryDialog({
   if (!open) return null;
 
   return (
-    <div
-      className="fixed inset-0 z-50 flex items-center justify-center bg-modal-overlay"
-      onMouseDown={onClose}
-    >
+    <div className="fixed inset-0 z-50 flex items-center justify-center">
+      <div className={DIALOG_BACKDROP_CLASS} onMouseDown={onClose} />
       <div
         role="dialog"
         aria-modal="true"
         aria-label={t("chatHistory.title")}
         onMouseDown={(e) => e.stopPropagation()}
-        className="flex h-[min(560px,80vh)] w-full max-w-2xl flex-col overflow-hidden rounded-md border border-border-outer bg-modal-surface text-text shadow-xl"
+        className={cn(DIALOG_SHEET_CLASS, "flex h-[min(600px,86vh)] w-full max-w-2xl flex-col overflow-hidden text-text")}
       >
         {/* Header — same zone height / type scale as GlobalSearchDialog, so the
             two dialogs line up when one replaces the other. No close affordance

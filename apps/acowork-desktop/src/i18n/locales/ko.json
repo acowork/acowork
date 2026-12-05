@@ -2268,8 +2268,11 @@
     "save": "저장",
     "versionConflict": "다른 사용자가 이 문서를 업데이트했습니다(버전 충돌). 최신 버전을 다시 불러오세요. 저장하지 않은 변경 사항은 손실됩니다.",
     "refreshNow": "다시 불러오기",
+    "explorerTab": "홈",
+    "closeFileTab": "파일 닫기",
     "discardTitle": "저장하지 않은 변경 사항을 버릴까요?",
     "discardSwitchMsg": "저장하지 않은 변경 사항이 있습니다. 전환하면 손실됩니다.",
+    "discardCloseTabMsg": "저장하지 않은 변경 사항이 있습니다. 탭을 닫으면 손실됩니다.",
     "discard": "변경 사항 버리기",
     "openedInHostedApp": "{{file}}이(가) {{app}}에서 열렸습니다. 왼쪽 앱에서 편집하세요.",
     "keptPreviousInHostedApp": "{{app}}의 이전 문서를 유지했습니다. 계속하려면 왼쪽 내비에서 여세요.",
@@ -2383,6 +2386,7 @@
   },
   "groupChat": {
     "members": "멤버 {{count}}명",
+    "directMessage": "다이렉트 메시지",
     "loadEarlier": "이전 메시지 불러오기",
     "empty": "아직 메시지가 없습니다",
     "placeholder": "프로젝트 팀에게 보내기",
@@ -2507,6 +2511,15 @@
     "cancel": "취소",
     "rollback": "롤백",
     "installLocal": "로컬 .app",
+    "installLocalHint": ".app 패키지에서 설치",
+    "homeTab": "홈",
+    "closeAppTab": "앱 닫기",
+    "galleryTitle": "앱 갤러리",
+    "gallerySubtitle": "앱을 찾아 설치합니다.",
+    "galleryCount": "{{count}}개 앱",
+    "galleryPage": "{{page}} / {{total}}",
+    "galleryPrev": "이전 페이지",
+    "galleryNext": "다음 페이지",
     "galleryUnavailable": "갤러리를 불러올 수 없음",
     "badgeInstalled": "설치됨",
     "badgeUpdate": "업데이트",
@@ -2528,7 +2541,9 @@
     "recommendedNoPackage": "설치 패키지 없음",
     "installedTitle": "설치됨",
     "installedSubtitle": "이 기기에 설치된 앱입니다. 바로 열거나 선택해 세부 정보를 봅니다.",
-    "installedEmpty": "아직 설치된 앱이 없습니다."
+    "installedEmpty": "아직 설치된 앱이 없습니다.",
+    "browseGallery": "갤러리 둘러보기",
+    "browseGalleryHint": "앱 더 설치하기"
   },
   "deliverables": {
     "title": "이번 턴 산출물 ({{count}})",
@@ -2546,5 +2561,18 @@
     "noSubfolders": "하위 폴더 없음",
     "name": "파일 이름",
     "save": "저장"
+  },
+  "workbench": {
+    "docsTab": "문서",
+    "appsTab": "앱",
+    "paletteSearchPlaceholder": "Bot, 채팅, 프로젝트, 문서, Apps 검색…",
+    "paletteCreatePlaceholder": "Bot, 그룹, 프로젝트 만들기…",
+    "paletteActions": "작업",
+    "paletteEmpty": "일치 항목 없음",
+    "paletteSectionJump": "섹션으로 이동",
+    "paletteKindBot": "채팅 · Bot",
+    "paletteKindGroup": "채팅 · 그룹",
+    "paletteKindProject": "프로젝트",
+    "paletteKindApp": "앱"
   }
 }

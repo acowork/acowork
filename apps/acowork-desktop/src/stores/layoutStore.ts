@@ -168,8 +168,10 @@ interface LayoutState {
 
 const DOCKED_APPS_KEY = "acowork.dockedAppIds";
 
-/** Concurrent keep-alive hosted webviews (each holds a large Wasm + fonts). */
-export const MAX_ALIVE_HOSTED_APPS = 2;
+/** Concurrent keep-alive hosted webviews (each holds a large Wasm + fonts).
+ *  Apps workbench tabs keep one iframe per open app (singleton); raise the
+ *  cap so several Craft apps can stay mounted behind the tab strip. */
+export const MAX_ALIVE_HOSTED_APPS = 6;
 
 /**
  * Open / focus `id` in the keep-alive pool.

@@ -16,6 +16,8 @@ import type {
   McpServerStatus,
 } from "../../lib/types";
 import { McpRecommendationGroup } from "./McpRecommendationGroup";
+import { DIALOG_FRAME_CLASS, DIALOG_STD_MAX_CLASS } from "../../lib/dialogChrome";
+import { cn } from "../../lib/utils";
 
 const EMPTY_ARRAY: string[] = [];
 
@@ -431,7 +433,7 @@ export function EnsureLogsDialog({ serverName, logs, hint, onClose }: EnsureLogs
       aria-label={t("agentSetup.ensureLogsTitle", { name: serverName })}
       data-testid="mcp-ensure-logs-dialog"
     >
-      <div className="flex max-h-[80vh] w-full max-w-2xl flex-col rounded-lg border border-border-divider bg-modal-surface p-4 shadow-xl">
+      <div className={cn(DIALOG_FRAME_CLASS, DIALOG_STD_MAX_CLASS, "flex w-full max-w-2xl flex-col p-4")}>
         <div className="mb-3 flex items-center justify-between gap-3">
           <h3 className="text-sm font-semibold text-text">
             {t("agentSetup.ensureLogsTitle", { name: serverName })}

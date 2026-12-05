@@ -29,7 +29,7 @@ import { ServiceOfflineBanner } from "./pm/ServiceOfflineBanner";
 import { useTranslation } from "../i18n/useTranslation";
 import { usePmWorkflowStore } from "../stores/pm/workflowStore";
 
-export function ProjectsView() {
+export function ProjectsView({ hideSidebar = false }: { hideSidebar?: boolean } = {}) {
   const { t } = useTranslation();
   // 与聊天 AgentList 一致的左侧分栏宽度（可拖动 + localStorage 持久化）
   const sidebar = useDragResize({
@@ -163,18 +163,20 @@ export function ProjectsView() {
   // `surface-strong` + 明确的 spinner 与文案。
   if (projectsUpdatedAt === null) {
     return (
-      <div className="flex h-full w-full overflow-hidden">
-        <div
-          className={cn(CAPSULE_PANE_CN, "shrink-0 space-y-2 bg-nav-surface p-3")}
-          style={{ width: sidebar.width }}
-        >
-          {[0, 1, 2, 3, 4].map((i) => (
-            <div
-              key={i}
-              className="h-9 animate-pulse rounded-md bg-surface-strong/60"
-            />
-          ))}
-        </div>
+      <div className={cn("flex h-full overflow-hidden", hideSidebar ? "min-w-0 flex-1" : "w-full")}>
+        {!hideSidebar && (
+          <div
+            className={cn(CAPSULE_PANE_CN, "shrink-0 space-y-2 bg-nav-surface p-3")}
+            style={{ width: sidebar.width }}
+          >
+            {[0, 1, 2, 3, 4].map((i) => (
+              <div
+                key={i}
+                className="h-9 animate-pulse rounded-md bg-surface-strong/60"
+              />
+            ))}
+          </div>
+        )}
         <div
           className={cn(
             CAPSULE_PANE_CN,
@@ -270,14 +272,18 @@ export function ProjectsView() {
     );
 
   return (
-    <div className="flex h-full w-full flex-col overflow-hidden">
+    <div className={cn("flex h-full flex-col overflow-hidden", hideSidebar ? "min-w-0 flex-1" : "w-full")}>
       <ServiceOfflineBanner />
       <div className="flex min-h-0 flex-1">
-        {leftSidebar}
-        <SplitHandle
-          onMouseDown={sidebar.onHandleMouseDown}
-          ariaLabel={t("appLayout.ariaLabelResizeSidebar")}
-        />
+        {!hideSidebar && (
+          <>
+            {leftSidebar}
+            <SplitHandle
+              onMouseDown={sidebar.onHandleMouseDown}
+              ariaLabel={t("appLayout.ariaLabelResizeSidebar")}
+            />
+          </>
+        )}
         {rightPane}
       </div>
       {/* The one task surface: the create/edit box, now also holding

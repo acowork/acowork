@@ -5,8 +5,7 @@ import { describe, it, expect, vi, beforeEach } from "vitest";
 import { DOC_ROOT_DIR_ID } from "../../lib/doc-types";
 
 const mocks = vi.hoisted(() => ({
-  closeDoc: vi.fn(),
-  setPendingNav: vi.fn(),
+  focusExplorer: vi.fn(),
   clearPendingNav: vi.fn(),
   dirty: false,
   doc: null as { meta: { doc_id: string } } | null,
@@ -17,7 +16,13 @@ const mocks = vi.hoisted(() => ({
   expandDir: vi.fn(),
   focusedLibraryId: null as string | null,
   focusedDirId: null as string | null,
-  nodes: {} as Record<string, { dirs: Array<{ dir_id: string; name: string }>; files: Array<{ doc_id: string; deleted: boolean }> }>,
+  nodes: {} as Record<
+    string,
+    {
+      dirs: Array<{ dir_id: string; name: string }>;
+      files: Array<{ doc_id: string; deleted: boolean }>;
+    }
+  >,
 }));
 
 vi.mock("../../stores/doc/editorStore", () => ({
@@ -26,8 +31,7 @@ vi.mock("../../stores/doc/editorStore", () => ({
       doc: mocks.doc,
       dirty: mocks.dirty,
       pendingNav: mocks.pendingNav,
-      closeDoc: mocks.closeDoc,
-      setPendingNav: mocks.setPendingNav,
+      focusExplorer: mocks.focusExplorer,
       clearPendingNav: mocks.clearPendingNav,
     }),
   },
@@ -94,24 +98,18 @@ describe("library ownership resolution", () => {
 });
 
 describe("goDocHome / enterLibrary", () => {
-  it("clears focus and closes the editor when clean", () => {
+  it("focuses Explorer without quitting open file tabs", () => {
+    mocks.doc = { meta: { doc_id: "doc-root" } };
+    mocks.dirty = true;
     expect(goDocHome()).toBe("ok");
-    expect(mocks.closeDoc).toHaveBeenCalled();
+    expect(mocks.focusExplorer).toHaveBeenCalled();
     expect(mocks.setFocusedLibrary).toHaveBeenCalledWith(null);
     expect(mocks.setFocusedDir).toHaveBeenCalledWith(null);
   });
 
-  it("blocks and parks pendingNav when dirty", () => {
-    mocks.doc = { meta: { doc_id: "doc-root" } };
-    mocks.dirty = true;
-    expect(goDocHome()).toBe("blocked");
-    expect(mocks.setPendingNav).toHaveBeenCalledWith({ kind: "home" });
-    expect(mocks.closeDoc).not.toHaveBeenCalled();
-  });
-
-  it("enters a library overview when clean", () => {
+  it("enters a library overview on the Explorer tab", () => {
     expect(enterLibrary("lib-1", "研发")).toBe("ok");
-    expect(mocks.closeDoc).toHaveBeenCalled();
+    expect(mocks.focusExplorer).toHaveBeenCalled();
     expect(mocks.setFocusedLibrary).toHaveBeenCalledWith("lib-1");
     expect(mocks.setFocusedDir).toHaveBeenCalledWith(null);
     expect(mocks.selectNode).toHaveBeenCalledWith({
@@ -124,6 +122,7 @@ describe("goDocHome / enterLibrary", () => {
 
   it("enters a folder overview inside its library", () => {
     expect(enterFolder("dir-nested", "算法")).toBe("ok");
+    expect(mocks.focusExplorer).toHaveBeenCalled();
     expect(mocks.setFocusedLibrary).toHaveBeenCalledWith("lib-1");
     expect(mocks.setFocusedDir).toHaveBeenCalledWith("dir-nested");
     expect(mocks.selectNode).toHaveBeenCalledWith({
@@ -137,7 +136,7 @@ describe("goDocHome / enterLibrary", () => {
     mocks.pendingNav = { kind: "library", libraryId: "lib-1", name: "研发" };
     confirmPendingNav();
     expect(mocks.clearPendingNav).toHaveBeenCalled();
+    expect(mocks.focusExplorer).toHaveBeenCalled();
     expect(mocks.setFocusedLibrary).toHaveBeenCalledWith("lib-1");
-    expect(mocks.setFocusedDir).toHaveBeenCalledWith(null);
   });
 });

@@ -85,14 +85,20 @@ describe("fitPanesToViewport", () => {
   it("spends the file pane before the agent list even when the list is wider", () => {
     // Agent list at its 400px max is the widest pane here; the 300px file pane
     // pays first (down to its 200 minimum), and any remaining deficit comes
-    // out of the right pane. Derive the deficit from the live chrome ledger
-    // instead of hardcoding it: `chromeWidth()` is a token read (globals.css
-    // `--spacing-*`), so a retune there must not fail a layout test.
-    const deficit = chromeWidth() + MIN_CHAT_WIDTH + 400 + 300 + 300 - 1300;
+    // out of the right pane. Window width is derived from live chrome so a
+    // flush shell (`--spacing-*` → 0) still produces a real deficit.
     const filePays = 100; // 300 → the 200 floor
-    const r = fitPanesToViewport({ windowWidth: 1300, sidebarWidth: 400, fileWidth: 300, rightWidth: 300 });
+    const extraRightPay = 40;
+    const windowWidth =
+      chromeWidth() + MIN_CHAT_WIDTH + 400 + 300 + 300 - (filePays + extraRightPay);
+    const r = fitPanesToViewport({
+      windowWidth,
+      sidebarWidth: 400,
+      fileWidth: 300,
+      rightWidth: 300,
+    });
     expect(r.fileWidth).toBe(200);
-    expect(r.rightWidth).toBe(300 - (deficit - filePays));
+    expect(r.rightWidth).toBe(300 - extraRightPay);
   });
 
   it("is idempotent", () => {
@@ -236,11 +242,13 @@ describe("sharedFilePaneWidth", () => {
   it("keeps the chat pane readable when half would starve it", () => {
     // Half of what is shared is below the chat pane's 338 floor. The floor
     // wins: the chat pane stays readable and the file pane takes what is
-    // left of the shared width.
-    const shared = 1280 - chromeWidth() - 240 - 340;
+    // left of the shared width. Pick a window that still starves the half
+    // split under the live chrome ledger (flush shell has smaller chrome).
+    const windowWidth = chromeWidth() + 240 + 340 + MIN_CHAT_WIDTH * 2 - 40;
+    const shared = windowWidth - chromeWidth() - 240 - 340;
     expect(Math.floor(shared / 2)).toBeLessThan(MIN_CHAT_WIDTH);
-    const w = sharedFilePaneWidth({ windowWidth: 1280, sidebarWidth: 240, rightWidth: 340 });
-    const chat = 1280 - chromeWidth() - 240 - 340 - w;
+    const w = sharedFilePaneWidth({ windowWidth, sidebarWidth: 240, rightWidth: 340 });
+    const chat = windowWidth - chromeWidth() - 240 - 340 - w;
     expect(chat).toBe(MIN_CHAT_WIDTH);
     expect(w).toBe(shared - MIN_CHAT_WIDTH);
   });

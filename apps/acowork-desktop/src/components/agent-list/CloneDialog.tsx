@@ -3,6 +3,7 @@ import { invoke } from "@tauri-apps/api/core";
 import { useTranslation } from "../../i18n/useTranslation";
 import { ErrorBox } from "../common/ErrorBox";
 import { cn } from "../../lib/utils";
+import { DIALOG_BACKDROP_CLASS, DIALOG_SHEET_CLASS } from "../../lib/dialogChrome";
 import { StyledInput } from "../common/StyledInput";
 import type { CloneMode, CloneResponse } from "../../lib/types";
 import { Copy, Info } from "lucide-react";
@@ -105,10 +106,10 @@ export function CloneDialog({
   return (
     <div className="fixed inset-0 z-50 flex items-center justify-center">
       {/* Backdrop */}
-      <div className="absolute inset-0 bg-modal-overlay" onClick={onClose} />
+      <div className={DIALOG_BACKDROP_CLASS} onClick={onClose} />
 
       {/* Dialog */}
-      <div className="relative z-10 w-full max-w-lg rounded-md border border-border-outer bg-modal-surface shadow-xl">
+      <div className={cn(DIALOG_SHEET_CLASS, "w-full max-w-lg")}>
         {/* Header */}
         <div className="flex items-center gap-2 border-b border-border-divider px-5 py-3 min-h-[var(--ui-dialog-zone-h)]">
           <Copy className="h-5 w-5 text-text-tertiary " />

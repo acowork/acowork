@@ -6,6 +6,7 @@ import { SkillOriginBadge } from "./SkillOriginBadge";
 import { RefreshCw, Wrench, FolderPlus, X, Loader2 } from "lucide-react";
 import { useToast } from "../common/ToastProvider";
 import { cn } from "../../lib/utils";
+import { DIALOG_FRAME_CLASS } from "../../lib/dialogChrome";
 import { StyledInput } from "../common/StyledInput";
 import { useTranslation } from "../../i18n/useTranslation";
 import { ErrorBox } from "../common/ErrorBox";
@@ -288,7 +289,7 @@ export function SkillBrowser() {
       {/* Import Dialog */}
       {importDialogOpen && (
         <div className="fixed inset-0 z-[200] flex items-center justify-center bg-modal-overlay">
-          <div className="w-96 rounded-md border border-border-outer bg-modal-surface p-6 shadow-xl">
+          <div className={cn(DIALOG_FRAME_CLASS, "w-96 p-6")}>
             {/* Header */}
             <div className="mb-4 flex items-center justify-between">
               <h3 className="text-sm font-semibold text-text ">

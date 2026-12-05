@@ -75,6 +75,8 @@ import {
     type SummaryCandidate,
     type SummaryUsage,
 } from "../../lib/searchRun";
+import { DIALOG_BACKDROP_CLASS, DIALOG_SHEET_CLASS, DIALOG_COMPACT_MAX_CLASS } from "../../lib/dialogChrome";
+import { cn } from "../../lib/utils";
 
 /* ─── Types ─────────────────────────────────────────────────────────── */
 
@@ -1307,12 +1309,10 @@ export function GlobalSearchDialog({ onNavigate }: GlobalSearchDialogProps) {
         : undefined;
 
     return (
-        <div
-            className="fixed inset-0 z-50 flex items-center justify-center bg-modal-overlay"
-            onMouseDown={() => closeDialog()}
-        >
+        <div className="fixed inset-0 z-50 flex items-center justify-center">
+            <div className={DIALOG_BACKDROP_CLASS} onMouseDown={() => closeDialog()} />
             <div
-                className="relative z-10 flex max-h-[70vh] w-full max-w-3xl flex-col overflow-hidden rounded-md border border-border-outer bg-modal-surface text-text shadow-xl"
+                className={cn(DIALOG_SHEET_CLASS, DIALOG_COMPACT_MAX_CLASS, "flex w-full max-w-3xl flex-col overflow-hidden text-text")}
                 onMouseDown={(e) => e.stopPropagation()}
                 onKeyDown={onKeyDown}
             >

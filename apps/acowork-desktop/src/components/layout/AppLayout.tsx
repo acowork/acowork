@@ -1,21 +1,17 @@
 import { useState, useCallback, useEffect, useLayoutEffect, useMemo, useRef, lazy, Suspense } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import type { NavView } from "../../lib/types";
-import { NavBar } from "./NavBar";
 import { TitleBar } from "./TitleBar";
 import { AgentList } from "../agent-list/AgentList";
 import { GroupMembersPanel } from "../chat/GroupMembersPanel";
 import { GroupTasksPanel } from "../chat/GroupTasksPanel";
 import { MiddleChatPane } from "./MiddleChatPane";
-import { useActiveGroupProjectId, useProjectGroupStore } from "../../stores/projectGroupStore";
+import { useProjectGroupStore } from "../../stores/projectGroupStore";
 import { RightPanel } from "../right-panel/RightPanel";
-import { RightNavBar } from "./RightNavBar";
-import { GroupRightNavBar, type GroupPanelTab } from "./GroupRightNavBar";
-import { ViewSettingsRail } from "./ViewSettingsRail";
+import { type GroupPanelTab } from "./GroupRightNavBar";
 import { RightPanelDrawer } from "./RightPanelDrawer";
 import { useRightPanelDrawer } from "./useRightPanelDrawer";
-import { useTaskReviewBadge } from "./useTaskReviewBadge";
-import { isPanelTabKey, type DrawerKey } from "./rightPanelDrawerState";
+import { type DrawerKey } from "./rightPanelDrawerState";
 // FileEditorPanel is lazy-loaded: its module graph pulls in monaco-editor
 // (~170 kB) plus monaco-languageclient's vscode-api stack (~1 MB) via
 // useLspClientPool. Keeping it out of the entry chunk is what actually
@@ -45,18 +41,16 @@ import { useMcpStore } from "../../stores/mcpStore";
 import { useFileEditorStore } from "../../stores/fileEditorStore";
 import { useStatusBarStore } from "../../stores/statusBarStore";
 import { cn } from "../../lib/utils";
-import { resolveAccentPreset } from "../../lib/accentPresets";
-import { SettingsPage } from "../settings/SettingsPage";
+import { SettingsDialog } from "../settings/SettingsDialog";
 import { useLocalNodeAutoStart } from "../../hooks/useLocalNodeAutoStart";
 import { ProjectsView } from "../../views/ProjectsView";
 import { PmSettingsPanel } from "../../views/pm/PmSettingsPanel";
 import { usePmWorkflowStore } from "../../stores/pm/workflowStore";
 
-import { DocsView } from "../../views/DocsView";
 import { DocSettingsPanel } from "../../views/doc/DocSettingsPanel";
-import { ExtensionsView } from "../../views/ExtensionsView";
 import { CAPSULE_PANE_CN } from "../common/capsule";
-import { listApps, type AppDto } from "../../lib/apps-api";
+import { GlobalWorkbench } from "./GlobalWorkbench";
+import { useDocEditorStore } from "../../stores/doc/editorStore";
 import { useChatStore } from "../../stores/chatStore";
 import { useLayoutStore, type SettingsTabId } from "../../stores/layoutStore";
 import { useWorkspaceStore } from "../../stores/workspaceStore";
@@ -70,10 +64,9 @@ import { log } from "../../lib/logger";
 // Pane floors and the overflow ladder live in panelClamp.ts so the drag
 // ceiling, the effect below and the tests all rank the same numbers.
 import { MIN_FILE_WIDTH, MIN_RIGHT_WIDTH, clampFileWidth, filePaneCeiling, fitPanesToViewport, initialFileWidth, sharedFilePaneWidth } from "./panelClamp";
-import { railWidthClass, splitHandleClass, splitHandleHitClass } from "./layoutGeometry";
+import { splitHandleClass, splitHandleHitClass } from "./layoutGeometry";
 import { initFilePanelAutoState, reduceFilePanelAuto } from "./filePanelAutoCollapse";
 import { DocSaveAsHost } from "../doc/DocSaveAsHost";
-import { HostedAppCanvas } from "../apps/HostedAppCanvas";
 import { SaveAsDialog } from "../apps/SaveAsDialog";
 import { DiskAlarmDialog } from "../common/DiskAlarmDialog";
 
@@ -146,7 +139,10 @@ export function AppLayout() {
   }, []);
 
   const [currentView, setCurrentView] = useState<NavView>("chat");
-  const [settingsInitialTab, setSettingsInitialTab] = useState<SettingsTabId>("gateway");
+  const [settingsInitialTab, setSettingsInitialTab] = useState<SettingsTabId>("profile");
+  // clean-style: settings is a dialog over the shell, not a NavView that
+  // replaces the left tree (which left no way back).
+  const [settingsOpen, setSettingsOpen] = useState(false);
   const activeTab = useLayoutStore((s) => s.activePanelTab);
   const setActiveTab = useLayoutStore((s) => s.setActivePanelTab);
   const rightPanelCollapsed = useLayoutStore((s) => s.rightPanelCollapsed);
@@ -154,7 +150,7 @@ export function AppLayout() {
   // Which surface the group chat's one right slot holds (members by default,
   // i.e. exactly what the single tile used to show). Not persisted: it is a
   // question about the panel, not about the window's geometry.
-  const [groupPanelTab, setGroupPanelTab] = useState<GroupPanelTab>("members");
+  const [groupPanelTab] = useState<GroupPanelTab>("members");
   const pmPanelOpen = useLayoutStore((s) => s.pmPanelOpen);
   const setPmPanelOpen = useLayoutStore((s) => s.setPmPanelOpen);
   const pmActivePane = usePmWorkflowStore((s) => s.activePane);
@@ -208,15 +204,6 @@ export function AppLayout() {
   // !activeIsDm))`) — counting it while it is not mounted would clamp the
   // file pane against ~340px that nothing is using.
   const rightSlotOccupied = !!selectedAgentId || (!!activeGroupId && !activeIsDm);
-  const groupProjectId = useActiveGroupProjectId();
-  // 任务 tile 上的审批红点。`null` 身份 = 现在不该算：不在 chat 视图时
-  // 一份任务列表都不该被这个 hook 装进 `usePmBoardStore`（PM 视图用的是同一个
-  // store，会把它的作用域挤掉 —— 见 hook 文件头）。群 → 项目的解析复用面板那
-  // 一处（`useActiveGroupProjectId`）。
-  const reviewBadge = useTaskReviewBadge({
-    agentId: currentView === "chat" ? selectedAgentId : null,
-    projectId: currentView === "chat" ? groupProjectId : null,
-  });
   const rightPaneWidth = !rightPanelCollapsed && rightSlotOccupied ? rightWidth : 0;
 
   // ── Live window width ────────────────────────────────────────────────
@@ -531,16 +518,6 @@ export function AppLayout() {
     `${currentView}:${selectedAgentId ?? activeGroupId ?? ""}`,
   );
 
-  /** The group tile whose panel the peek is showing (`group_members` /
-   *  `group_tasks` are the only group keys a drawer can carry). */
-  const groupDrawerTab: GroupPanelTab | null = !rightDrawer.open
-    ? null
-    : rightDrawer.key === "group_tasks"
-      ? "tasks"
-      : rightDrawer.key === "group_members"
-        ? "members"
-        : null;
-
   /** The panel a peek shows. `key` is what the rail hovered; the switch is
    *  the single place that maps rail → surface, so a new right rail adds one
    *  case here and one `onHoverStart` on its tile. */
@@ -581,131 +558,8 @@ export function AppLayout() {
   const lastMqttError = useChatStore((s) => s.lastMqttError);
   const { t } = useTranslation();
 
-  // ── Glass tint color ──────────────────────────────────────────────
-  // Read both `theme` and `osTheme` from the store. The store keeps
-  // `osTheme` in sync with macOS appearance via a matchMedia listener
-  // (see settingsStore.ts), so re-renders here happen automatically when
-  // the user switches dark/light while the app is running.
-  //
-  // The blur itself is rendered by the OS-native effect layer
-  // (NSVisualEffectView on macOS, DWM Acrylic on Windows — configured via
-  // `set_effects` in src-tauri/src/lib.rs).  This layer only paints the
-  // tint; when opacity=0, glassBg becomes rgba(...,0) and the native
-  // vibrancy shows through.  Do NOT add `backdrop-filter: blur(...)` here:
-  // it operates within the CSS stacking context and would blur whatever
-  // sits behind this div (i.e. the html placeholder color), not the
-  // native layer below the WKWebView.
-  //
-  // NOTE: macOS NSVisualEffectView with UnderWindowBackground material
-  // is always light (Apple's design), which washes out dark mode when
-  // the CSS tint-layer opacity is low.  We therefore swap the native
-  // effect material to match the theme — see the `set_window_effect`
-  // effect below.  Light mode keeps UnderWindowBackground (light tint);
-  // dark mode switches to Effect::Dark (dark tint).
-  //
-  // Even with Effect::Dark the native NSVisualEffectView is still a
-  // translucent material that blends with desktop wallpaper.  When the
-  // opacity slider is dragged to 0 the CSS tint layer disappears,
-  // exposing whatever sits behind the window.  On a light desktop
-  // wallpaper this makes the window appear whitish in dark mode.
-  //
-  // The set_window_effect command applies a native color tint as the
-  // first line of defense.  As a second layer we also enforce minimum
-  // CSS opacity floors for both light and dark modes on macOS so there
-  // is always enough tint to keep the visual appearance consistent
-  // regardless of desktop content.
-  //
-  // Windows DWM Acrylic does NOT have this issue — it
-  // faithfully blurs the desktop content in both light and dark modes.
-  // Applying the floor on Windows would make the glass effect
-  // unnecessarily opaque, so we skip it on non-macOS platforms.
-  const isMacOS =
-    typeof navigator !== "undefined" && /Mac/i.test(navigator.userAgent);
-  const LIGHT_OPACITY_FLOOR = 0.18;
-  const DARK_OPACITY_FLOOR = 0.10;
-  const { opacity, theme, osTheme, accentColor } = useSettingsStore();
-  const isDark = theme === "dark" || (theme === "system" && osTheme === "dark");
-  const lightOpacity = isMacOS
-    ? Math.max(opacity, LIGHT_OPACITY_FLOOR)
-    : opacity;
-  const darkOpacity = isMacOS
-    ? Math.max(opacity, DARK_OPACITY_FLOOR)
-    : opacity;
-  // CSS-layer glass tint.  The actual HSL components live in globals.css
-  // and shift with the active `.accent-{id}` class on <html> (set by
-  // settingsStore), so reading the CSS variable here means the surface
-  // hue automatically follows the accent preset the user picks — at 8%
-  // saturation the tint is almost neutral but distinct from pure white/
-  // black desktop wallpaper.
-  const glassBg = isDark
-    ? `hsl(var(--glass-tint-dark) / ${darkOpacity})`
-    : `hsl(var(--glass-tint-light) / ${lightOpacity})`;
-
-  // ── Sync macOS native visual-effect material with theme + accent ──
-  // The Rust setup() no longer applies an initial effect (to avoid
-  // a race where its delayed retry loop clobbers this theme-aware
-  // call).  This effect is the sole owner of the native material.
-  // We retry up to 3 times with exponential backoff in case the
-  // NSView hierarchy isn't ready yet when React first mounts.
-  // Non-macOS: no-op.
-  //
-  // The effect is keyed on BOTH `isDark` and `accentColor` so that
-  // changing either triggers a re-invoke — the native vibrancy tint
-  // (RGBA tuple passed to Rust) needs to follow accent changes too,
-  // otherwise the CSS-layer tint updates but the layer beneath the
-  // WebView stays neutral, defeating the purpose at opacity=0.
-  //
-  // lastAppliedKeyRef guards against double-invocation: React StrictMode
-  // (dev only) and React 18 concurrent rendering can both run this effect
-  // twice for the same (isDark, accentId) pair.  The native
-  // `set_window_effect` is idempotent so this is not a correctness issue,
-  // but a duplicate call shows up in the console twice and obscures the
-  // real boot-time signal.  We only skip when the previous run for this
-  // exact key actually succeeded; failures do NOT update the ref so the
-  // retry path still works on the next attempt.
-  const lastAppliedKeyRef = useRef<string | null>(null);
-  useEffect(() => {
-    if (typeof navigator === "undefined" || !/Mac/i.test(navigator.userAgent)) return;
-
-    const preset = resolveAccentPreset(accentColor);
-    const key = `${isDark ? "dark" : "light"}:${preset.id}`;
-    if (lastAppliedKeyRef.current === key) return;
-
-    let cancelled = false;
-    const tryApply = async (attempt: number) => {
-      try {
-        await invoke("set_window_effect", {
-          isDark,
-          lightRgba: [
-            preset.glassRgbLight.r,
-            preset.glassRgbLight.g,
-            preset.glassRgbLight.b,
-            30, // alpha — matches the original UnderWindowBackground tint
-          ],
-          darkRgba: [
-            preset.glassRgbDark.r,
-            preset.glassRgbDark.g,
-            preset.glassRgbDark.b,
-            40, // alpha — matches the original Effect::Dark tint
-          ],
-        });
-        if (cancelled) return;
-        log.debug(
-          `[vibrancy] set_window_effect(${preset.id}, isDark=${isDark}) succeeded (attempt ${attempt})`,
-        );
-        lastAppliedKeyRef.current = key;
-      } catch (e: unknown) {
-        log.warn(`[vibrancy] set_window_effect attempt ${attempt} failed:`, e);
-        if (!cancelled && attempt < 3) {
-          const delay = 200 * Math.pow(2, attempt - 1); // 200, 400, 800 ms
-          setTimeout(() => tryApply(attempt + 1), delay);
-        }
-      }
-    };
-    tryApply(1);
-
-    return () => { cancelled = true; };
-  }, [isDark, accentColor]);
+  // clean-style: solid page surface — no frosted-glass / vibrancy tint.
+  // Theme + accent still drive CSS tokens; the window itself is opaque.
 
   // ── Switch to debug tab when entering debug mode ─────────────────
   const prevIsDebugMode = useRef(isDebugMode);
@@ -1027,7 +881,9 @@ export function AppLayout() {
   // Scale file panel proportionally when window size changes significantly (maximize/restore).
   // Sidebar and right panel keep their absolute widths; only session & file panels scale.
   // Small manual edge-drags (<5%) are ignored to avoid jitter.
-  const NAV_WIDTH = 48;
+  // clean-style: left/right icon rails are gone (tokens are 0). Keep a local
+  // constant only for the resize-fit ledger that still subtracts "chrome".
+  const NAV_WIDTH = 0;
   const prevAvailableWidthRef = useRef(window.innerWidth - sidebarWidth - (rightPanelCollapsed ? 0 : rightWidth) - NAV_WIDTH);
   useEffect(() => {
     const handleWindowResize = () => {
@@ -1098,29 +954,30 @@ export function AppLayout() {
     setRightPanelCollapsed((prev) => !prev);
   }, []);
 
-  // Navigate to settings with profile tab when avatar is clicked
+  const openSettings = useCallback((tab: SettingsTabId = "profile") => {
+    setSettingsInitialTab(tab);
+    setSettingsOpen(true);
+  }, []);
+
+  // Account row → settings dialog (profile).
   const handleAvatarClick = useCallback(() => {
-    setSettingsInitialTab("profile");
-    setCurrentView("settings");
-  }, []);
+    openSettings("profile");
+  }, [openSettings]);
 
-  // Title-bar gateway switcher's "Details" button — same payload as the
-  // avatar click but lands on the Gateway tab instead of Profile. Kept
-  // as a dedicated callback so the gateway menu never has to know about
-  // currentView / settingsInitialTab (both are owned here).
+  // Title-bar gateway switcher's "Details" button — same dialog, Gateway tab.
   const handleOpenGatewaySettings = useCallback(() => {
-    setSettingsInitialTab("gateway");
-    setCurrentView("settings");
-  }, []);
+    openSettings("gateway");
+  }, [openSettings]);
 
-  // Navigate via nav bar — reset settings tab to default.
   // Leaving "app" does NOT quit the hosted session (keep-alive until Quit).
+  // "settings" opens the dialog instead of swapping NavView.
   const handleViewChange = useCallback((view: NavView) => {
     if (view === "settings") {
-      setSettingsInitialTab("profile");
+      openSettings("profile");
+      return;
     }
     setCurrentView(view);
-  }, []);
+  }, [openSettings]);
 
   // Views opened from outside the nav bar (e.g. the sidebar UserList starting
   // a user conversation, ADR-076 §决策 8). `currentView` is local state, so
@@ -1133,65 +990,27 @@ export function AppLayout() {
     if (navViewRequestSeq <= consumedNavViewRequestRef.current) return;
     consumedNavViewRequestRef.current = navViewRequestSeq;
     const target = useLayoutStore.getState().navViewRequest;
-    if (target) setCurrentView(target);
-  }, [navViewRequestSeq]);
-
-  const hostedAppId = useLayoutStore((s) => s.hostedAppId);
-  const aliveHostedAppIds = useLayoutStore((s) => s.aliveHostedAppIds);
-  const hostedAppsEpoch = useLayoutStore((s) => s.hostedAppsEpoch);
-  const quitHostedApp = useLayoutStore((s) => s.quitHostedApp);
-  /** DTOs for keep-alive sessions — mount pool survives leaving the app view. */
-  const [aliveAppDtos, setAliveAppDtos] = useState<AppDto[]>([]);
-  useEffect(() => {
-    if (aliveHostedAppIds.length === 0) {
-      setAliveAppDtos([]);
+    if (!target) return;
+    if (target === "settings") {
+      openSettings("profile");
       return;
     }
-    let cancelled = false;
-    // Snapshot ids — store keeps stable mount order; focus must not reorder
-    // this list (moved iframes reload in Chromium/WebView2).
-    const mountIds = aliveHostedAppIds;
-    void listApps()
-      .then((apps) => {
-        if (cancelled) return;
-        const byId = new Map(apps.map((a) => [a.id, a]));
-        setAliveAppDtos((prev) => {
-          // Preserve previous mount order for survivors; append new ids only.
-          // Never reshuffle to MRU — that moves iframe DOM nodes and reloads them.
-          const mountSet = new Set(mountIds);
-          const surviving = prev.filter((a) => mountSet.has(a.id));
-          const survivingIds = new Set(surviving.map((a) => a.id));
-          const next: AppDto[] = [];
-          for (const app of surviving) {
-            const dto = byId.get(app.id);
-            if (dto) next.push(dto);
-            else quitHostedApp(app.id); // uninstalled under us
-          }
-          for (const id of mountIds) {
-            if (survivingIds.has(id)) continue;
-            const dto = byId.get(id);
-            if (dto) next.push(dto);
-            else quitHostedApp(id);
-          }
-          if (
-            next.length === prev.length &&
-            next.every((a, i) => a.id === prev[i]?.id)
-          ) {
-            // Mount order unchanged — keep prev identity when DTOs match so we
-            // do not churn; fresher DTOs still OK (React will not move iframes).
-            if (next.every((a, i) => a === prev[i])) return prev;
-            return next;
-          }
-          return next;
-        });
-      })
-      .catch(() => {
-        /* keep last good DTOs — Gateway blip must not drop the pool */
-      });
-    return () => {
-      cancelled = true;
-    };
-  }, [aliveHostedAppIds, hostedAppsEpoch, quitHostedApp]);
+    setCurrentView(target);
+  }, [navViewRequestSeq, openSettings]);
+
+  // MCP recommendation "open settings" also bumps settingsTabRequestSeq —
+  // open the dialog so the tab request is consumed while SettingsPage mounts.
+  const settingsTabRequestSeq = useLayoutStore((s) => s.settingsTabRequestSeq);
+  const consumedSettingsOpenRef = useRef(0);
+  useEffect(() => {
+    if (settingsTabRequestSeq <= consumedSettingsOpenRef.current) return;
+    consumedSettingsOpenRef.current = settingsTabRequestSeq;
+    const tab = useLayoutStore.getState().settingsTabRequest;
+    if (tab) openSettings(tab);
+  }, [settingsTabRequestSeq, openSettings]);
+
+  const aliveHostedAppIds = useLayoutStore((s) => s.aliveHostedAppIds);
+  const openDocTabCount = useDocEditorStore((s) => s.openTabIds.length);
 
   // Sidebar resize handlers
   const handleMouseMove = useCallback((e: MouseEvent) => {
@@ -1333,12 +1152,46 @@ export function AppLayout() {
     return () => window.removeEventListener("keydown", onKeyDown);
   }, []);
 
+  // Safety: if anything still lands on the retired settings NavView, bounce
+  // back to chat and open the dialog instead of a blank shell.
+  useEffect(() => {
+    if (currentView !== "settings") return;
+    setCurrentView("chat");
+    openSettings(settingsInitialTab);
+  }, [currentView, openSettings, settingsInitialTab]);
+
+  // clean-style: title bar paints the same zone colours as the panels under
+  // it (left tree / centre / right) so the strip merges into the flush shell.
+  // Hosted `app` stays in the tree shell too — a full-bleed app pane hid the
+  // left tree (and the retired NavBar dock), so there was no way back.
+  const treeShellViews =
+    currentView === "chat" ||
+    currentView === "projects" ||
+    currentView === "docs" ||
+    currentView === "extensions" ||
+    currentView === "app";
+  const titleRightZone =
+    (currentView === "chat" &&
+      !rightPanelCollapsed &&
+      (!!selectedAgentId || (!!activeGroupId && !activeIsDm))) ||
+    (currentView === "projects" && pmPanelOpen && !pmTodoPane) ||
+    ((currentView === "docs" ||
+      currentView === "app" ||
+      currentView === "extensions") &&
+      docPanelOpen)
+      ? rightWidth
+      : 0;
+
   return (
-    <div className="flex h-full w-full flex-col" style={{ backgroundColor: glassBg } as React.CSSProperties}>
+    <div className="flex h-full w-full flex-col bg-page-bg">
       {/* Custom title bar — on macOS, sits under the native traffic lights
           (titleBarStyle:"Overlay"). On Windows/Linux, decorations are
           disabled in Rust setup() so this is the only title bar. */}
-      <TitleBar onOpenGatewaySettings={handleOpenGatewaySettings} />
+      <TitleBar
+        onOpenGatewaySettings={handleOpenGatewaySettings}
+        leftZoneWidth={treeShellViews ? sidebarWidth : undefined}
+        rightZoneWidth={titleRightZone > 0 ? titleRightZone : undefined}
+      />
 
       {/* ADR-052: the Gateway outage indicator only renders for
           *steady-state* drops. AppLayout is gated by `gatewayReady` in
@@ -1365,349 +1218,169 @@ export function AppLayout() {
           transformed overflow is contained one level down, inside its own
           abspos clip layer — see RightPanelDrawer.tsx. */}
       <div className="relative flex flex-1 overflow-hidden">
-        {/* Navigation bar — 48px */}
-        <NavBar currentView={currentView} onViewChange={handleViewChange} onAvatarClick={handleAvatarClick} />
+        {/* clean-style: no left icon NavBar — view switching lives in the
+            left tree panel (AgentList / LeftShell). NavBar kept imported
+            for hosted-app dock until that migrates into the tree. */}
 
-        {/* Content area based on current view */}
-        {currentView === "chat" && (
-          // Chat-view capsule container — transparent so the OS-native
-          // vibrancy layer (set by `set_window_effect` in src-tauri) and
-          // the CSS-layer glass tint (this file's `glassBg`) show through.
-          // The four capsule panels (AgentList / ChatPanel / FileEditorPanel
-          // / RightPanel) carry their own borders, which is what now
-          // outlines them as floating surfaces. The non-chat view branches
-          // below (settings/pm/docs/extensions) keep their wrappers
-          // transparent for the same reason.
-          <div className="flex flex-1 overflow-hidden rounded-xl">
-            {/* Agent list — resizable */}
-            <AgentList width={sidebarWidth} />
+        {/* clean-style shell: left tree (AgentList) stays mounted across
+            chat / projects / docs / apps. Center pane swaps by currentView.
+            Settings / hosted-app keep their own full-bleed layouts. */}
+        {treeShellViews && (
+          // clean-style: flush edge-to-edge (no rounded-xl glass ring).
+          <div className="flex flex-1 overflow-hidden">
+            <AgentList
+              width={sidebarWidth}
+              currentView={currentView}
+              onViewChange={handleViewChange}
+              onOpenSettings={handleAvatarClick}
+            />
 
-            {/* Resize handle — the shared split geometry (see
-                layoutGeometry.ts): the same gap and the same pill the
-                pm / doc / settings rows use, so every view's panes land
-                on the same x and switching views moves nothing. */}
             <div
               className={splitHandleClass}
               onMouseDown={handleMouseDown}
               role="separator"
               aria-label={t("appLayout.ariaLabelResizeSidebar")}
             >
-              {/* Visible divider line — removed, use glass bg as separator */}
               <div className={splitHandleHitClass} />
             </div>
 
-            {/* Middle panel — agent session takes priority; an open group or
-                DM chat session renders through GroupChatPanel (a `user_user`
-                pair is the smallest group). Empty state is handled by the
-                panel components themselves. `MiddleChatPane` owns the
-                per-view remount key — see its module doc. */}
-            <MiddleChatPane agentId={selectedAgentId} groupId={activeGroupId} />
-
-            {/* File editor panel — shown when files are open */}
-            {hasOpenFiles && (
+            {currentView === "chat" && (
               <>
-                {/* Resize handle between chat and file editor */}
-                <div
-                  className={splitHandleClass}
-                  onMouseDown={handleMouseDownFile}
-                  role="separator"
-                  aria-label={t("appLayout.ariaLabelResizeFileEditor")}
-                >
-                  <div className={splitHandleHitClass} />
-                </div>
-                <ChunkLoadBoundary
-                  key={editorLoadAttempt}
-                  fallback={
-                    <div className="flex h-full w-full flex-col items-center justify-center gap-3 px-4 text-center">
-                      <AlertTriangle className="h-6 w-6 text-warning" />
-                      <p className="text-sm text-text-tertiary ">
-                        {t("errorBoundary.title")}
-                      </p>
-                      {/* Retry re-imports the chunk (works when the fetch failed
-                          once, e.g. a blip). Reload is the only way out when the
-                          page itself is stale — e.g. a tray window that outlived
-                          its dev server, whose module URLs will never resolve
-                          again. The full-screen ErrorBoundary offers the same
-                          pair. */}
-                      <div className="flex items-center gap-2">
-                        <button
-                          type="button"
-                          onClick={() => setEditorLoadAttempt((n) => n + 1)}
-                          className="flex items-center gap-2 rounded-md bg-surface-hover px-3 py-1.5 text-sm font-medium text-text-secondary hover:bg-[var(--color-accent)]/10  dark:hover:bg-[var(--color-accent)]/15"
-                        >
-                          <RefreshCw className="h-4 w-4" />
-                          {t("errorBoundary.retry")}
-                        </button>
-                        <button
-                          type="button"
-                          onClick={() => window.location.reload()}
-                          className="flex items-center gap-2 rounded-md px-3 py-1.5 text-sm font-medium text-white"
-                          style={{ backgroundColor: "var(--color-accent-strong)" }}
-                          onMouseEnter={(e) => { e.currentTarget.style.filter = "brightness(0.85)"; }}
-                          onMouseLeave={(e) => { e.currentTarget.style.filter = ""; }}
-                        >
-                          {t("errorBoundary.refreshPage")}
-                        </button>
-                      </div>
+                <MiddleChatPane agentId={selectedAgentId} groupId={activeGroupId} />
+
+                {hasOpenFiles && (
+                  <>
+                    <div
+                      className={splitHandleClass}
+                      onMouseDown={handleMouseDownFile}
+                      role="separator"
+                      aria-label={t("appLayout.ariaLabelResizeFileEditor")}
+                    >
+                      <div className={splitHandleHitClass} />
                     </div>
-                  }
-                >
-                  {/*
-                   * Suspense fallback mirrors the FileEditorPanel shell
-                   * (CAPSULE_PANE_CN + shrink-0 + bg-right-panel) so the
-                   * lazy chunk paints into an opaque panel-shaped slot
-                   * instead of an empty <div>. Without this the file pane
-                   * flashed transparent glass for one frame the first time
-                   * a file was opened in a session — the same flicker bug
-                   * fixed on the chat side via CHAT_PANEL_SHELL_CN.
-                   */}
-                  <Suspense
-                    fallback={
-                      <div
-                        aria-hidden="true"
-                        className={cn(CAPSULE_PANE_CN, "shrink-0 bg-right-panel")}
-                        style={{ width: renderedFileWidth }}
-                      />
-                    }
-                  >
-                    <FileEditorPanel width={renderedFileWidth} />
-                  </Suspense>
-                </ChunkLoadBoundary>
+                    <ChunkLoadBoundary
+                      key={editorLoadAttempt}
+                      fallback={
+                        <div className="flex h-full w-full flex-col items-center justify-center gap-3 px-4 text-center">
+                          <AlertTriangle className="h-6 w-6 text-warning" />
+                          <p className="text-sm text-text-tertiary ">
+                            {t("errorBoundary.title")}
+                          </p>
+                          <div className="flex items-center gap-2">
+                            <button
+                              type="button"
+                              onClick={() => setEditorLoadAttempt((n) => n + 1)}
+                              className="flex items-center gap-2 rounded-md bg-surface-hover px-3 py-1.5 text-sm font-medium text-text-secondary hover:bg-[var(--color-accent)]/10  dark:hover:bg-[var(--color-accent)]/15"
+                            >
+                              <RefreshCw className="h-4 w-4" />
+                              {t("errorBoundary.retry")}
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => window.location.reload()}
+                              className="flex items-center gap-2 rounded-md px-3 py-1.5 text-sm font-medium text-white"
+                              style={{ backgroundColor: "var(--color-accent-strong)" }}
+                              onMouseEnter={(e) => { e.currentTarget.style.filter = "brightness(0.85)"; }}
+                              onMouseLeave={(e) => { e.currentTarget.style.filter = ""; }}
+                            >
+                              {t("errorBoundary.refreshPage")}
+                            </button>
+                          </div>
+                        </div>
+                      }
+                    >
+                      <Suspense
+                        fallback={
+                          <div
+                            aria-hidden="true"
+                            className={cn(CAPSULE_PANE_CN, "shrink-0 bg-right-panel")}
+                            style={{ width: renderedFileWidth }}
+                          />
+                        }
+                      >
+                        <FileEditorPanel width={renderedFileWidth} />
+                      </Suspense>
+                    </ChunkLoadBoundary>
+                  </>
+                )}
+
+                {!rightPanelCollapsed && selectedAgentId && (
+                  <RightPanel width={rightWidth} onCollapse={toggleRightPanel} isDebugMode={isDebugMode} onResizeStart={handleMouseDownRight} activeTab={activeTab} onTabChange={setActiveTab} />
+                )}
+
+                {!rightPanelCollapsed && !selectedAgentId && activeGroupId && !activeIsDm && (
+                  groupPanelTab === "tasks" ? (
+                    <GroupTasksPanel width={rightWidth} onResizeStart={handleMouseDownRight} />
+                  ) : (
+                    <GroupMembersPanel width={rightWidth} onResizeStart={handleMouseDownRight} />
+                  )
+                )}
               </>
             )}
 
-            {/* Right panel — unified tabs, collapsible, resizable. Only
-                meaningful for an agent session: every tab (workspace /
-                status / memory) reads the selected agent's Runtime, so with
-                no agent there is nothing truthful to show. It used to fall
-                back to an outlined placeholder capsule of the same width to
-                keep the four-capsule layout intact, but an empty frame only
-                widened the gap to the 40px right rail without adding
-                information — worse, the placeholder was a separate element
-                from RightPanel and so missed that panel's `ml-0.5` gutter,
-                making the chat pane and the frame touch. No panel, no
-                gutter to get wrong. */}
-            {!rightPanelCollapsed && selectedAgentId && (
-              <RightPanel width={rightWidth} onCollapse={toggleRightPanel} isDebugMode={isDebugMode} onResizeStart={handleMouseDownRight} activeTab={activeTab} onTabChange={setActiveTab} />
+            {currentView === "projects" && (
+              <>
+                <ProjectsView hideSidebar />
+                {pmPanelOpen && !pmTodoPane && (
+                  <PmSettingsPanel
+                    width={rightWidth}
+                    onResizeStart={handleMouseDownRight}
+                    onClose={() => setPmPanelOpen(false)}
+                  />
+                )}
+              </>
             )}
 
-            {/* Group-chat right panel — one slot, two surfaces: the members
-                panel (WeChat-style grid + add) and the project task panel
-                (four status cards). `groupPanelTab` says which one the 40px
-                rail has pinned. Mirrors the agent RightPanel slot: same
-                width / resize handle / collapse state, only shown when a
-                group is open and no agent session takes the pane. */}
-            {!rightPanelCollapsed && !selectedAgentId && activeGroupId && !activeIsDm && (
-              groupPanelTab === "tasks" ? (
-                <GroupTasksPanel width={rightWidth} onResizeStart={handleMouseDownRight} />
-              ) : (
-                <GroupMembersPanel width={rightWidth} onResizeStart={handleMouseDownRight} />
-              )
+            {/* Global Docs|Apps|files|apps workbench — keep-alive across chat. */}
+            {(currentView === "docs" ||
+              currentView === "extensions" ||
+              currentView === "app" ||
+              aliveHostedAppIds.length > 0 ||
+              openDocTabCount > 0) && (
+              <div
+                className={cn(
+                  "relative min-w-0 overflow-hidden",
+                  currentView === "docs" ||
+                    currentView === "extensions" ||
+                    currentView === "app"
+                    ? "flex min-h-0 flex-1"
+                    : "hidden",
+                )}
+                aria-hidden={
+                  currentView !== "docs" &&
+                  currentView !== "extensions" &&
+                  currentView !== "app"
+                }
+              >
+                <div className="flex min-h-0 min-w-0 flex-1 overflow-hidden">
+                  <GlobalWorkbench currentView={currentView} />
+                  {/* Doc Settings: Docs / craft app / Apps home (trash+ACL). */}
+                  {docPanelOpen && (
+                    <DocSettingsPanel
+                      width={rightWidth}
+                      onResizeStart={handleMouseDownRight}
+                      onClose={() => setDocPanelOpen(false)}
+                    />
+                  )}
+                </div>
+              </div>
             )}
           </div>
         )}
 
-        {/* Hover drawer overlay — sits in the same box as the rails so it can
-            cover the view row and slide out past the window edge. Mounted
-            only while a peek exists (`rightDrawer.key`), including the
-            slide-out frames, so the dismissal is an animation and not a
-            vanish. */}
         <RightPanelDrawer drawer={rightDrawer} width={rightWidth}>
           {rightDrawer.key ? drawerContent(rightDrawer.key) : null}
         </RightPanelDrawer>
 
-        {/* Right rail — 40px column. Renders the agent-config nav buttons
-            when an agent is selected; otherwise stays as an empty
-            placeholder of the same width and padding so the window chrome
-            remains symmetric across views (mirrors the non-chat-view
-            placeholder below). Glass background bleeds through both
-            branches (no explicit bg). */}
-        {currentView === "chat" ? (
-          selectedAgentId ? (
-            <RightNavBar
-              activeTab={activeTab}
-              onTabChange={(tab) => {
-                if (!rightPanelCollapsed && tab === activeTab) {
-                  setRightPanelCollapsed(true);
-                } else {
-                  setRightPanelCollapsed(false);
-                  setActiveTab(tab);
-                }
-              }}
-              agentRunning={selectedAgent?.alive ?? false}
-              memoryServiceReady={memoryServiceReady}
-              memoryMcpActive={memoryMcpActive}
-              collapsed={rightPanelCollapsed}
-              reviewBadge={reviewBadge}
-              drawerTab={rightDrawer.open ? isPanelTabKey(rightDrawer.key) : null}
-              onTabHover={(tab) => rightDrawer.enter(tab)}
-              onHoverEnd={rightDrawer.railLeave}
-            />
-          ) : activeGroupId && !activeIsDm ? (
-            // Group chat: two tiles (members / tasks) sharing the one right
-            // slot, so the rail reads identically to the agent panel's. A
-            // DM (`user_user`) is excluded — two people have no members to
-            // manage, so it falls through to the empty placeholder below.
-            <GroupRightNavBar
-              activeTab={rightPanelCollapsed ? null : groupPanelTab}
-              onSelect={(tab) => {
-                if (!rightPanelCollapsed && tab === groupPanelTab) {
-                  setRightPanelCollapsed(true);
-                } else {
-                  setRightPanelCollapsed(false);
-                  setGroupPanelTab(tab);
-                }
-              }}
-              drawerTab={groupDrawerTab}
-              reviewBadge={reviewBadge}
-              onHoverStart={(tab) => rightDrawer.enter(tab === "tasks" ? "group_tasks" : "group_members")}
-              onHoverEnd={rightDrawer.railLeave}
-            />
-          ) : (
-            // DM (`user_user`) / EmptyChatPane: no RightNavBar items yet (the
-            // agent-config tabs are gated on a selected agent), but keep
-            // the 40px column reserved so the chat pane doesn't bleed to
-            // the window's right edge and break visual symmetry with the
-            // other views. Matches the non-chat-view placeholder below.
-            <aside className={cn(railWidthClass, "shrink-0 py-2 dark:border-zinc-800")} aria-hidden="true" />
-          )
-        ) : null}
+        {/* clean-style 1B: far-right icon rail removed — Workspace/Setup/…
+            segments live inside RightPanel. Group/PM/Doc settings rails
+            also collapse (spacing-rail = 0). */}
 
-        {currentView === "settings" && (
-          <div className="flex flex-1 overflow-hidden rounded-xl">
-            <SettingsPage initialTab={settingsInitialTab} />
-          </div>
-        )}
-
-        {/* Every non-chat view shares the chat view's capsule layout
-            (rounded panes on the window's vibrancy, see the chat branch
-            above), so the wrapper is transparent — each view paints its own
-            panes via CAPSULE_PANE_CN. They used to carry `bg-page-bg` here,
-            which walled the whole view off from the desktop and read as a
-            different app. settings now joins the same two-column
-            master-detail shape (SectionPane: list capsule + detail capsule)
-            as pm / docs / extensions, instead of a row of inline tabs on a
-            solid page. (Harness was the other such page; its four sections
-            are settings tabs now, so that view no longer exists.) */}
-        {currentView === "projects" && (
-          <div className="flex flex-1 overflow-hidden rounded-xl">
-            <ProjectsView />
-            {/* PM 右面板 — 与群聊 GroupMembersPanel 同槽位：齿轮轨唤出，
-                宽度 / 拖拽复用 chat 的 rightWidth。面板自带空态（未选项目）。 */}
-            {pmPanelOpen && !pmTodoPane && (
-              <PmSettingsPanel
-                width={rightWidth}
-                onResizeStart={handleMouseDownRight}
-                onClose={() => setPmPanelOpen(false)}
-              />
-            )}
-          </div>
-        )}
-
-        {currentView === "projects" && !pmTodoPane && (
-          <ViewSettingsRail
-            expanded={pmPanelOpen}
-            onToggle={() => setPmPanelOpen((v) => !v)}
-            tooltipKey="pm.settingsPanel.title"
-            drawerOpen={rightDrawer.open && rightDrawer.key === "view_pm"}
-            onHoverStart={() => rightDrawer.enter("view_pm")}
-            onHoverEnd={rightDrawer.railLeave}
-          />
-        )}
-
-        {currentView === "docs" && (
-          <div className="flex flex-1 overflow-hidden rounded-xl">
-            <DocsView />
-            {docPanelOpen && (
-              <DocSettingsPanel
-                width={rightWidth}
-                onResizeStart={handleMouseDownRight}
-                onClose={() => setDocPanelOpen(false)}
-              />
-            )}
-          </div>
-        )}
-
-        {currentView === "docs" && (
-          <ViewSettingsRail
-            expanded={docPanelOpen}
-            onToggle={() => setDocPanelOpen((v) => !v)}
-            tooltipKey="doc.settingsPanel.title"
-            drawerOpen={rightDrawer.open && rightDrawer.key === "view_docs"}
-            onHoverStart={() => rightDrawer.enter("view_docs")}
-            onHoverEnd={rightDrawer.railLeave}
-          />
-        )}
-
-        {currentView === "extensions" && (
-          <div className="flex flex-1 overflow-hidden rounded-xl">
-            <ExtensionsView />
-          </div>
-        )}
-
-        {/* Hosted-app keep-alive pool: stay mounted while `aliveHostedAppIds`
-            has entries, even when the user is on chat/settings. CSS `hidden`
-            (not conditional unmount) so Wasm sessions survive nav leave;
-            Quit / LRU eviction removes the id and finally unmounts. */}
-        {(currentView === "app" || aliveHostedAppIds.length > 0) && (
-          <div
-            className={cn(
-              "overflow-hidden rounded-xl",
-              currentView === "app" ? "flex flex-1" : "hidden",
-            )}
-            aria-hidden={currentView !== "app"}
-          >
-            <div className={cn(CAPSULE_PANE_CN, "relative min-w-0 flex-1 overflow-hidden")}>
-              {aliveAppDtos.map((app) => {
-                const focused = currentView === "app" && hostedAppId === app.id;
-                return (
-                  <div
-                    key={app.id}
-                    className={cn(
-                      "absolute inset-0",
-                      focused ? "z-10" : "invisible pointer-events-none z-0",
-                    )}
-                    aria-hidden={!focused}
-                  >
-                    <HostedAppCanvas app={app} />
-                  </div>
-                );
-              })}
-              {currentView === "app" &&
-                hostedAppId &&
-                !aliveAppDtos.some((a) => a.id === hostedAppId) && (
-                  <div className="flex h-full items-center justify-center text-xs text-text-tertiary">
-                    {`Opening ${hostedAppId}…`}
-                  </div>
-                )}
-              {currentView === "app" && !hostedAppId && aliveAppDtos.length === 0 && (
-                <div className="flex h-full items-center justify-center text-xs text-text-tertiary">
-                  No app selected
-                </div>
-              )}
-            </div>
-          </div>
-        )}
-
-        {/* Right rail placeholder for the remaining non-chat views — keeps the
-            40px right column reserved so window chrome stays symmetric when
-            switching between nav targets. projects / docs now own a real
-            ViewSettingsRail above; settings / extensions keep the
-            empty placeholder. */}
-        {currentView !== "chat" &&
-          currentView !== "projects" &&
-          currentView !== "docs" && (
-          <aside className={cn(railWidthClass, "shrink-0 py-2 dark:border-zinc-800")} aria-hidden="true" />
-        )}
       </div>
-
-      {/* Bottom breathing room — the floating capsules would otherwise sit
-          flush against the window edge. */}
-      <div className="h-2 shrink-0" aria-hidden="true" />
 
       {/* ADR-081: app-wide global search dialog (Ctrl+Shift+F). Fixed
           overlay; mounted regardless of current view. */}
-      <GlobalSearchDialog onNavigate={(view) => setCurrentView(view)} />
+      <GlobalSearchDialog onNavigate={handleViewChange} />
 
       {/* ADR-121 §6.4: the Save As target picker a hosted app's save asks for.
           Mounted once here; both the editor preview and the app canvas open it
@@ -1720,6 +1393,13 @@ export function AppLayout() {
           AppLayout owns the view/tab state the "go clean" button has to
           switch — the dialog itself only reacts to the Gateway's event. */}
       <DiskAlarmDialog onOpenStorage={handleOpenGatewaySettings} />
+
+      {/* clean-style: settings as modal over the shell (not a NavView). */}
+      <SettingsDialog
+        open={settingsOpen}
+        initialTab={settingsInitialTab}
+        onClose={() => setSettingsOpen(false)}
+      />
 
     </div>
   );

@@ -310,8 +310,8 @@ describe("chrome — the box the user asked to keep", () => {
   it("is a fixed-height box, so nothing resizes it when sections appear", () => {
     const { container } = render(<TaskEditDialog onClose={() => {}} />);
     const cls = container.querySelector('[role="dialog"]')?.className ?? "";
-    expect(cls).toContain("h-[560px]");
-    expect(cls).toContain("max-h-[86vh]");
+    expect(cls).toContain("h-[600px]");
+    expect(cls).toContain("max-h-[90vh]");
     // No max-h-only panel: content-driven height is what made the old shell jump.
     expect(cls).not.toMatch(/max-h-\[70vh\]/);
   });

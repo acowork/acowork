@@ -4,7 +4,7 @@ import { useSettingsStore } from "../../stores/settingsStore";
 import { useChatStore } from "../../stores/chatStore";
 import { useServicesStore } from "../../stores/servicesStore";
 import { useTranslation } from "../../i18n/useTranslation";
-import type { AgentListResponse, GatewayConfig, NodeInfo, ControlRadius } from "../../lib/types";
+import type { AgentListResponse, GatewayConfig, NodeInfo } from "../../lib/types";
 import { fetchNodes } from "../../lib/gateway-api";
 import {
   checkDesktopUpdate,
@@ -16,13 +16,15 @@ import {
   type UpdatesSnapshot,
 } from "../../lib/updatesApi";
 import { cn } from "../../lib/utils";
+import { DIALOG_FRAME_CLASS } from "../../lib/dialogChrome";
 import { ConfirmDialog } from "../common/ConfirmDialog";
 import { ExpandableRow, ListBox, ListRow } from "../common/list";
+import { SettingsBlock, SettingsRow, SettingsSection } from "./SettingsSection";
 import { RadioGroup } from "../common/RadioGroup";
 import { Switch } from "../common/Switch";
-import { getGatewayUrl, DEFAULT_THEME, DEFAULT_FONT_SIZE, DEFAULT_CONTENT_WIDTH, DEFAULT_OPACITY, DEFAULT_ACCENT_COLOR, DEFAULT_CONTROL_RADIUS } from "../../lib/config";
+import { getGatewayUrl, DEFAULT_THEME, DEFAULT_FONT_SIZE, DEFAULT_CONTENT_WIDTH, DEFAULT_ACCENT_COLOR, DEFAULT_CONTROL_RADIUS } from "../../lib/config";
 import { AccentSwatches } from "../common/AccentSwatches";
-import { Bug, HelpCircle, Monitor, User, SlidersHorizontal, Palette, Globe, Cpu, Plug, Database, Braces } from "lucide-react";
+import { Bug, HelpCircle, Monitor, User, SlidersHorizontal, Palette, Globe, Cpu, Plug, Database, Braces, X } from "lucide-react";
 import { ThemeModeIcon } from "../../lib/themeModeIcons";
 import { inputReadonly } from "../../lib/ui-styles";
 import { StyledInput } from "../common/StyledInput";
@@ -50,7 +52,17 @@ import {
   subscribeThemePacks,
 } from "../../styles/themePacks";
 
-export function SettingsPage({ initialTab = "profile" }: { initialTab?: SettingsTabId }) {
+export function SettingsPage({
+  initialTab = "profile",
+  /** Inside SettingsDialog — prototype two-column pill nav (not SectionPane). */
+  dialog = false,
+  onClose,
+}: {
+  initialTab?: SettingsTabId;
+  dialog?: boolean;
+  /** Dialog close control (rendered in the main pane, prototype placement). */
+  onClose?: () => void;
+}) {
   const { t } = useTranslation();
   const [activeTab, setActiveTab] = useState<SettingsTabId>(initialTab);
 
@@ -67,18 +79,91 @@ export function SettingsPage({ initialTab = "profile" }: { initialTab?: Settings
   }, [settingsTabRequestSeq]);
 
   const tabs: { id: SettingsTabId; label: string; icon: ReactNode }[] = [
-    { id: "profile", label: t("settings.tabProfile"), icon: <User className="h-3.5 w-3.5" /> },
-    { id: "general", label: t("settings.tabGeneral"), icon: <SlidersHorizontal className="h-3.5 w-3.5" /> },
-    { id: "appearance", label: t("settings.tabAppearance"), icon: <Palette className="h-3.5 w-3.5" /> },
-    { id: "gateway", label: t("settings.tabGateway"), icon: <Globe className="h-3.5 w-3.5" /> },
+    { id: "profile", label: t("settings.tabProfile"), icon: <User className="h-4 w-4" /> },
+    { id: "general", label: t("settings.tabGeneral"), icon: <SlidersHorizontal className="h-4 w-4" /> },
+    { id: "appearance", label: t("settings.tabAppearance"), icon: <Palette className="h-4 w-4" /> },
+    { id: "gateway", label: t("settings.tabGateway"), icon: <Globe className="h-4 w-4" /> },
     // The four model/tool configuration tabs, absorbed from the retired
     // Harness page — same order it listed them in, appended after the
     // settings' own four.
-    { id: "providers", label: t("harness.tabProviders"), icon: <Cpu className="h-3.5 w-3.5" /> },
-    { id: "mcp", label: t("harness.tabMcp"), icon: <Plug className="h-3.5 w-3.5" /> },
-    { id: "embedding", label: t("harness.tabEmbedding"), icon: <Database className="h-3.5 w-3.5" /> },
-    { id: "lsp", label: t("harnessLsp.tabLsp"), icon: <Braces className="h-3.5 w-3.5" /> },
+    { id: "providers", label: t("harness.tabProviders"), icon: <Cpu className="h-4 w-4" /> },
+    { id: "mcp", label: t("harness.tabMcp"), icon: <Plug className="h-4 w-4" /> },
+    { id: "embedding", label: t("harness.tabEmbedding"), icon: <Database className="h-4 w-4" /> },
+    { id: "lsp", label: t("harnessLsp.tabLsp"), icon: <Braces className="h-4 w-4" /> },
   ];
+
+  const tabBodies = (
+    <>
+      {/* Tab content — CSS visibility preserves component state across tab switches */}
+      <div style={{ display: activeTab === "gateway" ? "block" : "none" }}><GatewayTab /></div>
+      <div style={{ display: activeTab === "appearance" ? "block" : "none" }}><AppearanceTab /></div>
+      <div style={{ display: activeTab === "general" ? "block" : "none" }}><GeneralTab /></div>
+      <div style={{ display: activeTab === "profile" ? "block" : "none" }}><ProfileTab /></div>
+      <div style={{ display: activeTab === "providers" ? "block" : "none" }}><ProvidersTab /></div>
+      <div style={{ display: activeTab === "mcp" ? "block" : "none" }}><McpTab /></div>
+      <div style={{ display: activeTab === "embedding" ? "block" : "none" }}><EmbeddingModelTab /></div>
+      <div style={{ display: activeTab === "lsp" ? "block" : "none" }}><LspTab /></div>
+    </>
+  );
+
+  if (dialog) {
+    const activeLabel = tabs.find((x) => x.id === activeTab)?.label ?? t("navBar.settings");
+    return (
+      <div className="flex h-full min-h-0 w-full flex-1" data-testid="settings-dialog-shell">
+        <nav
+          className="flex w-[200px] shrink-0 flex-col gap-0.5 bg-black/[0.035] px-2.5 py-4 dark:bg-white/[0.06]"
+          aria-label={t("navBar.settings")}
+        >
+          {tabs.map((item) => {
+            const active = item.id === activeTab;
+            return (
+              <button
+                key={item.id}
+                type="button"
+                onClick={() => setActiveTab(item.id)}
+                aria-current={active ? "page" : undefined}
+                className={cn(
+                  "flex w-full items-center gap-2.5 rounded-full px-3 py-[9px] text-left text-[length:var(--ui-text-chrome)] font-medium leading-none transition-colors",
+                  active
+                    ? "bg-black/[0.08] text-text-primary dark:bg-white/10"
+                    : "text-text-primary hover:bg-black/[0.05] dark:hover:bg-white/[0.06]",
+                )}
+              >
+                <span className="shrink-0 text-text-secondary" aria-hidden>
+                  {item.icon}
+                </span>
+                <span className="min-w-0 flex-1 truncate">{item.label}</span>
+              </button>
+            );
+          })}
+        </nav>
+
+        <div className="relative flex h-full min-h-0 min-w-0 flex-1 flex-col overflow-hidden bg-modal-surface">
+          {onClose && (
+            <button
+              type="button"
+              onClick={onClose}
+              aria-label={t("common.close")}
+              className="absolute right-4 top-4 z-10 flex h-8 w-8 items-center justify-center rounded-lg text-text-secondary transition-colors hover:bg-black/[0.045] hover:text-text-primary dark:hover:bg-white/[0.06]"
+            >
+              <X className="h-[18px] w-[18px]" />
+            </button>
+          )}
+          {/* fill=flex needs a flex column parent with definite height so the
+              overlay thumb + overflow-y actually engage (SectionPane path
+              already had that chain; dialog shell did not). */}
+          <OverlayScrollbar fill="flex">
+            <div className="px-7 pb-8 pt-[22px] pr-14">
+              <h2 className="mb-[18px] text-xl font-bold tracking-tight text-text-primary">
+                {activeLabel}
+              </h2>
+              {tabBodies}
+            </div>
+          </OverlayScrollbar>
+        </div>
+      </div>
+    );
+  }
 
   return (
     <SectionPane
@@ -89,15 +174,7 @@ export function SettingsPage({ initialTab = "profile" }: { initialTab?: Settings
       onSelect={(id) => setActiveTab(id as SettingsTabId)}
       storageKey="acowork-settings-list-width"
     >
-      {/* Tab content — CSS visibility preserves component state across tab switches */}
-      <div style={{ display: activeTab === "gateway" ? "block" : "none" }}><GatewayTab /></div>
-      <div style={{ display: activeTab === "appearance" ? "block" : "none" }}><AppearanceTab /></div>
-      <div style={{ display: activeTab === "general" ? "block" : "none" }}><GeneralTab /></div>
-      <div style={{ display: activeTab === "profile" ? "block" : "none" }}><ProfileTab /></div>
-      <div style={{ display: activeTab === "providers" ? "block" : "none" }}><ProvidersTab /></div>
-      <div style={{ display: activeTab === "mcp" ? "block" : "none" }}><McpTab /></div>
-      <div style={{ display: activeTab === "embedding" ? "block" : "none" }}><EmbeddingModelTab /></div>
-      <div style={{ display: activeTab === "lsp" ? "block" : "none" }}><LspTab /></div>
+      {tabBodies}
     </SectionPane>
   );
 }
@@ -136,10 +213,6 @@ export function GatewayTab() {
   // not of the section we are in — see the gw-id line in the relay section.
   const [relayGwId, setRelayGwId] = useState<string | null>(null);
   // Level-1 collapsible cards (same grammar as the Setup panel), default open
-  const [gatewayConnectionOpen, setGatewayConnectionOpen] = useState(true);
-  const [localGatewayOpen, setLocalGatewayOpen] = useState(true);
-  const [gatewayConnOpen, setGatewayConnOpen] = useState(true);
-  const [nodesOpen, setNodesOpen] = useState(true);
   // Radio = transport KIND, never local vs remote: direct covers localhost
   // and LAN addresses alike in ONE merged address list (that merge is the
   // whole point of ADR-115 — splitting them back into two sections would
@@ -158,9 +231,6 @@ export function GatewayTab() {
     setSection(s);
   }, []);
   // P1: collapse state for the new diagnostic cards.
-  const [servicesOpen, setServicesOpen] = useState(true);
-  const [cacheOpen, setCacheOpen] = useState(true);
-  const [eventsOpen, setEventsOpen] = useState(true);
   // Per-node level-1 collapse state inside the Nodes section.
   const [openNodeIds, setOpenNodeIds] = useState<Record<string, boolean>>({});
 
@@ -327,19 +397,13 @@ export function GatewayTab() {
   const localIsForeign = localOwnership === "foreign" && localIsRunning;
 
   return (
-    <div className="max-w-lg space-y-4">
+    <div className="max-w-lg">
       {/* Connection card — radio box + sectioned controls (ADR-115). The
           radio picks a transport KIND, not a mode: direct is one address
           list with localhost as an ordinary entry; the mode stays derived
           from the committed address. */}
-      <ListBox dividers={false}>
-        <ExpandableRow
-          open={gatewayConnectionOpen}
-          onToggle={() => setGatewayConnectionOpen((v) => !v)}
-          title={t("settings.gatewayConnection")}
-          ariaLabel={t("settings.gatewayConnection")}
-          bodyClassName="rounded-b-md border-t border-border-divider bg-panel-inset p-3"
-        >
+      <SettingsSection title={t("settings.gatewayConnection")}>
+          <SettingsBlock>
           <RadioGroup
             name="gatewayConnectionKind"
             value={section}
@@ -424,19 +488,13 @@ export function GatewayTab() {
               </div>
             </div>
           )}
-        </ExpandableRow>
-      </ListBox>
+        </SettingsBlock>
+      </SettingsSection>
 
       {/* Local mode: status + controls */}
       {gatewayMode === "local" && (
-        <ListBox dividers={false}>
-          <ExpandableRow
-            open={localGatewayOpen}
-            onToggle={() => setLocalGatewayOpen((v) => !v)}
-            title={t("settings.localGateway")}
-            ariaLabel={t("settings.localGateway")}
-            bodyClassName="rounded-b-md border-t border-border-divider bg-panel-inset p-3"
-          >
+        <SettingsSection title={t("settings.localGateway")}>
+          <SettingsBlock>
 
           <div className="flex items-center gap-2 text-xs">
             <span className="text-text-tertiary">{t("settings.status")}</span>
@@ -502,19 +560,13 @@ export function GatewayTab() {
               {t("settings.gatewayRunningExternal")}
             </p>
           )}
-          </ExpandableRow>
-        </ListBox>
+          </SettingsBlock>
+      </SettingsSection>
       )}
 
       {/* Connection diagnostics — always available, all topologies. */}
-      <ListBox dividers={false}>
-        <ExpandableRow
-          open={gatewayConnOpen}
-          onToggle={() => setGatewayConnOpen((v) => !v)}
-          title={t("settings.connectionDiagnostics")}
-          ariaLabel={t("settings.connectionDiagnostics")}
-          bodyClassName="rounded-b-md border-t border-border-divider bg-panel-inset p-3"
-        >
+      <SettingsSection title={t("settings.connectionDiagnostics")}>
+          <SettingsBlock>
           <div className="space-y-3">
             <div className="flex items-center gap-2 text-xs">
               <span className="text-text-tertiary">{t("settings.gatewayUrl")}</span>
@@ -576,8 +628,8 @@ export function GatewayTab() {
               {testing ? t("settings.testing") : t("settings.testConnection")}
             </button>
           </div>
-        </ExpandableRow>
-      </ListBox>
+        </SettingsBlock>
+      </SettingsSection>
 
       {/* Relay mode: tunnel status panel (polls GET /api/relay/status —
           the Gateway's relay client snapshot, forwarded through the
@@ -586,88 +638,63 @@ export function GatewayTab() {
       {gatewayMode === "relay" && <RelayTunnelPanel />}
 
       {/* Nodes + their agents (every address — no topology gate) */}
-      <ListBox dividers={false}>
-        <ExpandableRow
-          open={nodesOpen}
-          onToggle={() => setNodesOpen((v) => !v)}
-          title={t("settings.nodesTitle", { count: nodes.length })}
-          ariaLabel={t("settings.nodesTitle", { count: nodes.length })}
-          trailing={
-            <span onClick={(e) => e.stopPropagation()}>
-              <button
-                onClick={() => void fetchAll()}
-                disabled={nodesLoading || agentsLoading}
-                className="rounded btn-solid px-2 py-1 text-11 font-medium disabled:opacity-50"
-              >
-                {t("settings.nodesRefresh")}
-              </button>
-            </span>
-          }
-          bodyClassName="overflow-hidden rounded-b-md border-t border-border-divider bg-panel-inset"
-        >
-          {status !== "connected" ? (
-            <div className="px-3 py-3 text-xs text-text-tertiary">{t("settings.connectToSeeAgents")}</div>
-          ) : nodesLoading && nodes.length === 0 ? (
-            <div className="px-3 py-3 text-xs text-text-tertiary">{t("settings.loading")}</div>
-          ) : nodes.length === 0 ? (
-            <div className="px-3 py-3 text-xs text-text-tertiary">{t("settings.nodesEmpty")}</div>
-          ) : (
-            <NodesTree
-              nodes={nodes}
-              agents={agents}
-              openNodeIds={openNodeIds}
-              onToggleNode={toggleNode}
-              outdatedNodeIds={outdatedNodeIds(updates)}
-              updateTarget={updates?.target ?? ""}
-            />
-          )}
-        </ExpandableRow>
-      </ListBox>
+      <SettingsSection
+        title={t("settings.nodesTitle", { count: nodes.length })}
+        trailing={
+          <button
+            type="button"
+            onClick={() => void fetchAll()}
+            disabled={nodesLoading || agentsLoading}
+            className="rounded btn-solid px-2 py-1 text-11 font-medium disabled:opacity-50"
+          >
+            {t("settings.nodesRefresh")}
+          </button>
+        }
+      >
+        {status !== "connected" ? (
+          <div className="px-3 py-3 text-xs text-text-tertiary">{t("settings.connectToSeeAgents")}</div>
+        ) : nodesLoading && nodes.length === 0 ? (
+          <div className="px-3 py-3 text-xs text-text-tertiary">{t("settings.loading")}</div>
+        ) : nodes.length === 0 ? (
+          <div className="px-3 py-3 text-xs text-text-tertiary">{t("settings.nodesEmpty")}</div>
+        ) : (
+          <NodesTree
+            nodes={nodes}
+            agents={agents}
+            openNodeIds={openNodeIds}
+            onToggleNode={toggleNode}
+            outdatedNodeIds={outdatedNodeIds(updates)}
+            updateTarget={updates?.target ?? ""}
+          />
+        )}
+      </SettingsSection>
 
       {/* P1-5 (b): Full-stack service diagnostics. Self-contained
           card; `ServicesPanel` subscribes to servicesStore directly so
           this parent stays free of probe state. */}
-      <ListBox dividers={false}>
-        <ExpandableRow
-          open={servicesOpen}
-          onToggle={() => setServicesOpen((v) => !v)}
-          title={t("settings.servicesTitle")}
-          ariaLabel={t("settings.servicesTitle")}
-          bodyClassName="rounded-b-md border-t border-border-divider bg-panel-inset p-3"
-        >
+      <SettingsSection title={t("settings.servicesTitle")}>
+          <SettingsBlock>
           <ServicesPanel />
-        </ExpandableRow>
-      </ListBox>
+        </SettingsBlock>
+      </SettingsSection>
 
       {/* ADR-123 §4: unified cache management. Every service's storage rows
           with a delete button only where the owner says the bytes are
           cleanable; data-class rows are shown, never offered a delete. */}
-      <ListBox dividers={false}>
-        <ExpandableRow
-          open={cacheOpen}
-          onToggle={() => setCacheOpen((v) => !v)}
-          title={t("settings.cacheManagement")}
-          ariaLabel={t("settings.cacheManagement")}
-          bodyClassName="rounded-b-md border-t border-border-divider bg-panel-inset p-3"
-        >
+      <SettingsSection title={t("settings.cacheManagement")}>
+          <SettingsBlock>
           <CacheStorageCard />
-        </ExpandableRow>
-      </ListBox>
+        </SettingsBlock>
+      </SettingsSection>
 
       {/* P1-5 (d): Recent MQTT transition history (consumes
           `chatStore.transitionLog` from P0-4). Helps the user answer
           "why did the chat just drop?" without opening DevTools. */}
-      <ListBox dividers={false}>
-        <ExpandableRow
-          open={eventsOpen}
-          onToggle={() => setEventsOpen((v) => !v)}
-          title={t("settings.services.eventsTitle")}
-          ariaLabel={t("settings.services.eventsTitle")}
-          bodyClassName="rounded-b-md border-t border-border-divider bg-panel-inset"
-        >
+      <SettingsSection title={t("settings.services.eventsTitle")}>
+          <SettingsBlock>
           <RecentEventsLog />
-        </ExpandableRow>
-      </ListBox>
+        </SettingsBlock>
+      </SettingsSection>
     </div>
   );
 }
@@ -757,7 +784,6 @@ function RelayTunnelPanel() {
   const { t } = useTranslation();
   const [relayStatus, setRelayStatus] = useState<RelayStatus | null>(null);
   const [relayError, setRelayError] = useState(false);
-  const [relayOpen, setRelayOpen] = useState(true);
 
   const refreshRelay = useCallback(async () => {
     try {
@@ -790,24 +816,19 @@ function RelayTunnelPanel() {
     : "—";
 
   return (
-    <ListBox dividers={false}>
-      <ExpandableRow
-        open={relayOpen}
-        onToggle={() => setRelayOpen((v) => !v)}
-        title={t("settings.relayTunnel")}
-        ariaLabel={t("settings.relayTunnel")}
-        trailing={
-          <span onClick={(e) => e.stopPropagation()}>
-            <button
-              onClick={() => void refreshRelay()}
-              className="rounded btn-solid px-2 py-1 text-11 font-medium"
-            >
-              {t("settings.nodesRefresh")}
-            </button>
-          </span>
-        }
-        bodyClassName="rounded-b-md border-t border-border-divider bg-panel-inset p-3"
-      >
+    <SettingsSection
+      title={t("settings.relayTunnel")}
+      trailing={
+        <button
+          type="button"
+          onClick={() => void refreshRelay()}
+          className="rounded btn-solid px-2 py-1 text-11 font-medium"
+        >
+          {t("settings.nodesRefresh")}
+        </button>
+      }
+    >
+      <SettingsBlock>
         <div className="space-y-2 text-xs">
           <div className="flex items-center gap-2">
             <span className="text-text-tertiary">{t("settings.status")}</span>
@@ -867,8 +888,8 @@ function RelayTunnelPanel() {
             </div>
           )}
         </div>
-      </ExpandableRow>
-    </ListBox>
+      </SettingsBlock>
+    </SettingsSection>
   );
 }
 
@@ -1108,17 +1129,11 @@ function RuntimeRow({ agent, padding }: { agent: AgentListResponse; padding?: "d
  *  gateway/network state, so it renders standalone. */
 export function AppearanceTab() {
   const { t } = useTranslation();
-  const { theme, setTheme, fontSize, setFontSize, contentWidth, setContentWidth, opacity, setOpacity, controlRadius, setControlRadius, accentColor, customAccent, setAccentColor } = useSettingsStore();
+  // clean-style: Control Radius is capsule-only — no UI toggle. Store still
+  // owns `setControlRadius` so Reset / hydrate keep writing `pill`.
+  // Opacity / frosted glass are retired — Reset still forces opacity to 1.
+  const { theme, setTheme, fontSize, setFontSize, contentWidth, setContentWidth, setOpacity, setControlRadius, accentColor, customAccent, setAccentColor } = useSettingsStore();
   const [showResetConfirm, setShowResetConfirm] = useState(false);
-  // Level-1 collapsible cards (same grammar as the Setup panel), default open
-  const [themeOpen, setThemeOpen] = useState(true);
-  const [themePackOpen, setThemePackOpen] = useState(true);
-  const [accentOpen, setAccentOpen] = useState(true);
-  const [contentWidthOpen, setContentWidthOpen] = useState(true);
-  const [fontSizeOpen, setFontSizeOpen] = useState(true);
-  const [controlRadiusOpen, setControlRadiusOpen] = useState(true);
-  const [opacityOpen, setOpacityOpen] = useState(true);
-  const [resetOpen, setResetOpen] = useState(true);
 
   // Theme packs are plain DOM state (a class on <html>), not store state.
   // Subscribe via themePacks' listener set so this tab re-renders when the
@@ -1157,15 +1172,9 @@ export function AppearanceTab() {
   ];
 
   return (
-    <div className="w-fit space-y-4">
-      <ListBox dividers={false}>
-        <ExpandableRow
-          open={themeOpen}
-          onToggle={() => setThemeOpen((v) => !v)}
-          title={t("settings.theme")}
-          ariaLabel={t("settings.theme")}
-          bodyClassName="rounded-b-md border-t border-border-divider bg-panel-inset p-3"
-        >
+    <div className="max-w-xl">
+      <SettingsSection title={t("settings.theme")}>
+        <SettingsBlock>
           <RadioGroup
             name="theme"
             value={theme}
@@ -1176,24 +1185,12 @@ export function AppearanceTab() {
             ]}
             onChange={setTheme}
           />
-        </ExpandableRow>
-      </ListBox>
+        </SettingsBlock>
+      </SettingsSection>
 
-      {/* Theme pack — the palette layer on top of the light/dark mode above.
-          Orthogonal to the mode: a pack ships BOTH light and dark token sets
-          and follows whatever mode is active. "Default" restores the built-in
-          :root/.dark palette; every other option is a CSS file dropped into
-          styles/themes/ (auto-discovered, nothing to register here). This is
-          the second door to the same state the title-bar appearance menu
-          drives. */}
-      <ListBox dividers={false}>
-        <ExpandableRow
-          open={themePackOpen}
-          onToggle={() => setThemePackOpen((v) => !v)}
-          title={t("settings.themePack")}
-          ariaLabel={t("settings.themePack")}
-          bodyClassName="rounded-b-md border-t border-border-divider bg-panel-inset p-3"
-        >
+      {/* Theme pack — second door to the same state as the title-bar menu. */}
+      <SettingsSection title={t("settings.themePack")}>
+        <SettingsBlock>
           <RadioGroup
             name="themePack"
             value={activePack}
@@ -1201,30 +1198,17 @@ export function AppearanceTab() {
             onChange={setThemePack}
             noWrap
           />
-        </ExpandableRow>
-      </ListBox>
+        </SettingsBlock>
+      </SettingsSection>
 
-      <ListBox dividers={false}>
-        <ExpandableRow
-          open={accentOpen}
-          onToggle={() => setAccentOpen((v) => !v)}
-          title={t("settings.accentColor")}
-          ariaLabel={t("settings.accentColor")}
-          bodyClassName="rounded-b-md border-t border-border-divider bg-panel-inset p-3"
-        >
-          <p className="mb-3 text-xs text-text-tertiary">{t("settings.accentColor")}</p>
+      <SettingsSection title={t("settings.accentColor")}>
+        <SettingsBlock>
           <AccentSwatches value={accentColor} customColor={customAccent} onChange={setAccentColor} />
-        </ExpandableRow>
-      </ListBox>
+        </SettingsBlock>
+      </SettingsSection>
 
-      <ListBox dividers={false}>
-        <ExpandableRow
-          open={contentWidthOpen}
-          onToggle={() => setContentWidthOpen((v) => !v)}
-          title={t("settings.contentWidth")}
-          ariaLabel={t("settings.contentWidth")}
-          bodyClassName="rounded-b-md border-t border-border-divider bg-panel-inset p-3"
-        >
+      <SettingsSection title={t("settings.contentWidth")}>
+        <SettingsBlock>
           <p className="mb-2 text-xs text-text-tertiary">{t("settings.contentWidthHint")}</p>
           <RadioGroup
             name="contentWidth"
@@ -1233,104 +1217,46 @@ export function AppearanceTab() {
             onChange={setContentWidth}
             noWrap
           />
-        </ExpandableRow>
-      </ListBox>
+        </SettingsBlock>
+      </SettingsSection>
 
-      <ListBox dividers={false}>
-        <ExpandableRow
-          open={fontSizeOpen}
-          onToggle={() => setFontSizeOpen((v) => !v)}
-          title={t("settings.fontSize")}
-          ariaLabel={t("settings.fontSize")}
-          bodyClassName="rounded-b-md border-t border-border-divider bg-panel-inset p-3"
-        >
+      <SettingsSection title={t("settings.fontSize")}>
+        <SettingsBlock>
           <RadioGroup
             name="fontSize"
             value={fontSize}
             options={fontSizes}
             onChange={setFontSize}
           />
-        </ExpandableRow>
-      </ListBox>
+        </SettingsBlock>
+      </SettingsSection>
 
-      <ListBox dividers={false}>
-        <ExpandableRow
-          open={controlRadiusOpen}
-          onToggle={() => setControlRadiusOpen((v) => !v)}
-          title={t("settings.controlRadius")}
-          ariaLabel={t("settings.controlRadius")}
-          bodyClassName="rounded-b-md border-t border-border-divider bg-panel-inset p-3"
-        >
-          <p className="mb-2 text-xs text-text-tertiary">{t("settings.controlRadiusHint")}</p>
-          <RadioGroup
-            name="controlRadius"
-            value={controlRadius}
-            options={[
-              { label: t("settings.controlRadiusRounded"), value: "rounded" },
-              { label: t("settings.controlRadiusPill"), value: "pill" },
-            ]}
-            onChange={(v) => setControlRadius(v as ControlRadius)}
-          />
-        </ExpandableRow>
-      </ListBox>
-
-      <ListBox dividers={false}>
-        <ExpandableRow
-          open={opacityOpen}
-          onToggle={() => setOpacityOpen((v) => !v)}
-          title={t("settings.opacity")}
-          ariaLabel={t("settings.opacity")}
-          bodyClassName="rounded-b-md border-t border-border-divider bg-panel-inset p-3"
-        >
-          <p className="mb-2 text-xs text-text-tertiary">{t("settings.opacityHint")}</p>
-          <div className="flex items-center gap-3">
-            <input
-              type="range"
-              min="0"
-              max="1.0"
-              step="0.01"
-              value={opacity}
-              onChange={(e) => setOpacity(parseFloat(e.target.value))}
-              className="flex-1"
-              style={{ "--progress": `${opacity * 100}%` } as React.CSSProperties}
-            />
-            <span className="w-10 text-right text-xs text-text-secondary ">
-              {Math.round(opacity * 100)}%
-            </span>
-          </div>
-        </ExpandableRow>
-      </ListBox>
-
-      {/* Reset appearance to defaults */}
-      <ListBox dividers={false}>
-        <ExpandableRow
-          open={resetOpen}
-          onToggle={() => setResetOpen((v) => !v)}
+      <SettingsSection title={t("settings.resetAppearance")}>
+        <SettingsRow
+          title={t("settings.resetToDefaults")}
+          control={
+            <button
+              type="button"
+              onClick={() => setShowResetConfirm(true)}
+              className="rounded-full bg-black/[0.06] px-3.5 py-1.5 text-[length:var(--ui-text-chrome)] font-medium text-text-primary hover:bg-black/[0.09] dark:bg-white/10 dark:hover:bg-white/15"
+            >
+              {t("settings.reset")}
+            </button>
+          }
+        />
+        <ConfirmDialog
+          open={showResetConfirm}
           title={t("settings.resetAppearance")}
-          ariaLabel={t("settings.resetAppearance")}
-          bodyClassName="rounded-b-md border-t border-border-divider bg-panel-inset p-3"
-        >
-          <button
-            onClick={() => setShowResetConfirm(true)}
-            className="rounded btn-solid px-3 py-[var(--ui-btn-py)] text-xs"
-          >
-            {t("settings.resetToDefaults")}
-          </button>
-
-          <ConfirmDialog
-            open={showResetConfirm}
-            title={t("settings.resetAppearance")}
-            message={t("settings.resetAppearanceConfirm")}
-            confirmLabel={t("settings.reset")}
-            destructive
-            onConfirm={() => {
-              setTheme(DEFAULT_THEME); setFontSize(DEFAULT_FONT_SIZE); setContentWidth(DEFAULT_CONTENT_WIDTH); setOpacity(DEFAULT_OPACITY); setControlRadius(DEFAULT_CONTROL_RADIUS); setAccentColor(DEFAULT_ACCENT_COLOR); setThemePack(DEFAULT_THEME_PACK);
-              setShowResetConfirm(false);
-            }}
-            onCancel={() => setShowResetConfirm(false)}
-          />
-        </ExpandableRow>
-      </ListBox>
+          message={t("settings.resetAppearanceConfirm")}
+          confirmLabel={t("settings.reset")}
+          destructive
+          onConfirm={() => {
+            setTheme(DEFAULT_THEME); setFontSize(DEFAULT_FONT_SIZE); setContentWidth(DEFAULT_CONTENT_WIDTH); setOpacity(1); setControlRadius(DEFAULT_CONTROL_RADIUS); setAccentColor(DEFAULT_ACCENT_COLOR); setThemePack(DEFAULT_THEME_PACK);
+            setShowResetConfirm(false);
+          }}
+          onCancel={() => setShowResetConfirm(false)}
+        />
+      </SettingsSection>
     </div>
   );
 }
@@ -1342,14 +1268,9 @@ function GeneralTab() {
   const [deleting, setDeleting] = useState(false);
   const [showDeleteConfirm, setShowDeleteConfirm] = useState(false);
   const [showResetOnboardingConfirm, setShowResetOnboardingConfirm] = useState(false);
-  // Level-1 collapsible cards (same grammar as the Setup panel), default open
-  const [logSetupOpen, setLogSetupOpen] = useState(true);
-  const [storageOpen, setStorageOpen] = useState(true);
   // Upload ceiling is edited locally and committed on blur: typing "1" on the
   // way to "1024" would otherwise PUT a 1 MB ceiling on every keystroke.
   const [uploadLimitMb, setUploadLimitMb] = useState("1024");
-  const [aboutOpen, setAboutOpen] = useState(true);
-  const [resetOnboardingOpen, setResetOnboardingOpen] = useState(true);
   const { logLevel, setLogLevel, logFileSizeMb, setLogFileSizeMb, logFileCount, setLogFileCount, frontendLogLevel, setFrontendLogLevel } = useSettingsStore();
 
   useEffect(() => {
@@ -1401,22 +1322,11 @@ function GeneralTab() {
   };
 
   return (
-    <div className="max-w-lg space-y-4">
-      <ListBox dividers={false}>
-        <ExpandableRow
-          open={logSetupOpen}
-          onToggle={() => setLogSetupOpen((v) => !v)}
-          title={t("settings.logSetup")}
-          ariaLabel={t("settings.logSetup")}
-          bodyClassName="rounded-b-md border-t border-border-divider bg-panel-inset p-3"
-        >
-
-        {/* Log level */}
-        <div className="mb-3">
-          <label className="block mb-1.5 text-xs text-text-tertiary ">
-            {t("settings.logLevel")}
-          </label>
-          <div>
+    <div className="max-w-xl">
+      <SettingsSection title={t("settings.logSetup")}>
+        <SettingsRow
+          title={t("settings.logLevel")}
+          control={
             <Dropdown
               className="w-[5.5rem]"
               value={currentLogLevel}
@@ -1439,15 +1349,12 @@ function GeneralTab() {
                 { value: "error", label: "error" },
               ]}
             />
-          </div>
-        </div>
-
-        {/* Frontend log level (DevTools console) */}
-        <div className="mb-3">
-          <label className="block mb-1.5 text-xs text-text-tertiary ">
-            {t("settings.frontendLogLevel")}
-          </label>
-          <div>
+          }
+        />
+        <SettingsRow
+          title={t("settings.frontendLogLevel")}
+          description={t("settings.frontendLogLevelHint")}
+          control={
             <Dropdown
               className="w-[5.5rem]"
               value={frontendLogLevel}
@@ -1461,105 +1368,98 @@ function GeneralTab() {
                 { value: "off", label: "off" },
               ]}
             />
-          </div>
-          <p className="mt-1 text-10 text-text-tertiary">
-            {t("settings.frontendLogLevelHint")}
-          </p>
-        </div>
-
-        {/* Log file size */}
-        <div className="mb-3">
-          <label className="block mb-1.5 text-xs text-text-tertiary ">
-            {t("settings.logFileSize")}
-          </label>
-          <div className="flex items-center gap-2">
-            <StyledInput
-              type="number"
-              min={0}
-              max={1024}
-              value={currentLogFileSize}
-              onChange={async (e) => {
-                const val = Math.max(0, parseInt(e.target.value, 10) || 0);
-                setLogFileSizeMb(val);
-                try {
-                  await fetch(`${getGatewayUrl()}/api/config`, {
-                    method: "PUT",
-                    headers: { "Content-Type": "application/json" },
-                    body: JSON.stringify({ log_file_size_mb: val }),
-                  });
-                  setConfig((prev) => (prev ? { ...prev, log_file_size_mb: val } : prev));
-                } catch { /* ignore */ }
-              }}
-              className="w-16"
-            />
-            <span className="text-xs text-text-tertiary">
-              {currentLogFileSize === 0 ? t("settings.noSplit") : t("settings.autoSplit", { size: currentLogFileSize })}
-            </span>
-          </div>
-          <p className="mt-1 text-10 text-text-tertiary">
-            {t("settings.logFileSizeHint")}
-          </p>
-        </div>
-
-        {/* Max log file count */}
-        <div className="mb-3">
-          <label className="block mb-1.5 text-xs text-text-tertiary ">
-            {t("settings.maxLogFiles")}
-          </label>
-          <div className="flex items-center gap-2">
-            <StyledInput
-              type="number"
-              min={0}
-              max={999}
-              value={currentLogFileCount}
-              onChange={async (e) => {
-                const val = Math.max(0, parseInt(e.target.value, 10) || 0);
-                setLogFileCount(val);
-                try {
-                  await fetch(`${getGatewayUrl()}/api/config`, {
-                    method: "PUT",
-                    headers: { "Content-Type": "application/json" },
-                    body: JSON.stringify({ log_file_count: val }),
-                  });
-                  setConfig((prev) => (prev ? { ...prev, log_file_count: val } : prev));
-                } catch { /* ignore */ }
-              }}
-              className="w-16"
-            />
-            <span className="text-xs text-text-tertiary">
-              {currentLogFileCount === 0 ? t("settings.unlimited") : t("settings.keepFiles", { count: currentLogFileCount })}
-            </span>
-          </div>
-          <p className="mt-1 text-10 text-text-tertiary">
-            {t("settings.maxLogFilesHint")}
-          </p>
-        </div>
-
-        {/* Delete all logs */}
-        <button
-          onClick={() => setShowDeleteConfirm(true)}
-          disabled={deleting}
-          className="rounded btn-solid px-3 py-[var(--ui-btn-py)] text-xs font-medium disabled:opacity-50"
-        >
-          {deleting ? t("settings.deleting") : t("settings.deleteAllLogs")}
-        </button>
-
-        {/* Delete confirmation dialog */}
+          }
+        />
+        <SettingsRow
+          title={t("settings.logFileSize")}
+          description={t("settings.logFileSizeHint")}
+          control={
+            <div className="flex items-center gap-2">
+              <StyledInput
+                type="number"
+                min={0}
+                max={1024}
+                value={currentLogFileSize}
+                onChange={async (e) => {
+                  const val = Math.max(0, parseInt(e.target.value, 10) || 0);
+                  setLogFileSizeMb(val);
+                  try {
+                    await fetch(`${getGatewayUrl()}/api/config`, {
+                      method: "PUT",
+                      headers: { "Content-Type": "application/json" },
+                      body: JSON.stringify({ log_file_size_mb: val }),
+                    });
+                    setConfig((prev) => (prev ? { ...prev, log_file_size_mb: val } : prev));
+                  } catch { /* ignore */ }
+                }}
+                className="w-16"
+              />
+              <span className="text-xs text-text-tertiary">
+                {currentLogFileSize === 0 ? t("settings.noSplit") : t("settings.autoSplit", { size: currentLogFileSize })}
+              </span>
+            </div>
+          }
+        />
+        <SettingsRow
+          title={t("settings.maxLogFiles")}
+          description={t("settings.maxLogFilesHint")}
+          control={
+            <div className="flex items-center gap-2">
+              <StyledInput
+                type="number"
+                min={0}
+                max={999}
+                value={currentLogFileCount}
+                onChange={async (e) => {
+                  const val = Math.max(0, parseInt(e.target.value, 10) || 0);
+                  setLogFileCount(val);
+                  try {
+                    await fetch(`${getGatewayUrl()}/api/config`, {
+                      method: "PUT",
+                      headers: { "Content-Type": "application/json" },
+                      body: JSON.stringify({ log_file_count: val }),
+                    });
+                    setConfig((prev) => (prev ? { ...prev, log_file_count: val } : prev));
+                  } catch { /* ignore */ }
+                }}
+                className="w-16"
+              />
+              <span className="text-xs text-text-tertiary">
+                {currentLogFileCount === 0 ? t("settings.unlimited") : t("settings.keepFiles", { count: currentLogFileCount })}
+              </span>
+            </div>
+          }
+        />
+        <SettingsRow
+          title={t("settings.deleteAllLogs")}
+          control={
+            <button
+              type="button"
+              onClick={() => setShowDeleteConfirm(true)}
+              disabled={deleting}
+              className="rounded-full bg-black/[0.06] px-3.5 py-1.5 text-[length:var(--ui-text-chrome)] font-medium disabled:opacity-50 dark:bg-white/10"
+            >
+              {deleting ? t("settings.deleting") : t("settings.confirmDelete")}
+            </button>
+          }
+        />
         {showDeleteConfirm && (
-          <div className="fixed inset-0 z-50 flex items-cell justify-center bg-modal-overlay">
-            <div className="w-[380px] rounded-md bg-modal-surface p-6 shadow-xl">
+          <div className="fixed inset-0 z-50 flex items-center justify-center bg-modal-overlay">
+            <div className={cn(DIALOG_FRAME_CLASS, "w-[380px] p-6")}>
               <h3 className="mb-2 text-sm font-semibold">{t("settings.deleteLogsConfirmTitle")}</h3>
-              <p className="mb-4 text-xs text-text-tertiary ">
+              <p className="mb-4 text-xs text-text-tertiary">
                 {t("settings.deleteLogsConfirmMsg")}
               </p>
               <div className="flex justify-end gap-2">
                 <button
+                  type="button"
                   onClick={() => setShowDeleteConfirm(false)}
                   className="btn-solid rounded-md px-3 py-[var(--ui-btn-py)] text-xs font-medium"
                 >
                   {t("common.cancel")}
                 </button>
                 <button
+                  type="button"
                   onClick={handleDeleteLogs}
                   className="btn-accent rounded-md px-3 py-[var(--ui-btn-py)] text-xs font-medium"
                 >
@@ -1569,35 +1469,24 @@ function GeneralTab() {
             </div>
           </div>
         )}
-        </ExpandableRow>
-      </ListBox>
+      </SettingsSection>
 
-      <ListBox dividers={false}>
-        <ExpandableRow
-          open={storageOpen}
-          onToggle={() => setStorageOpen((v) => !v)}
-          title={t("settings.storage")}
-          ariaLabel={t("settings.storage")}
-          bodyClassName="rounded-b-md border-t border-border-divider bg-panel-inset p-3"
-        >
-          {/* Data directory */}
-          <div className="mb-3">
-            <label className="block mb-1.5 text-xs text-text-tertiary ">
-              {t("settings.dataDirectory")}
-            </label>
+      <SettingsSection title={t("settings.storage")}>
+        <SettingsRow
+          title={t("settings.dataDirectory")}
+          control={
             <input
               type="text"
               value={config?.data_dir ?? "—"}
               readOnly
-              className={`w-full ${inputReadonly}`}
+              className={`max-w-[240px] ${inputReadonly}`}
             />
-          </div>
-
-          {/* Single-file upload ceiling (ADR-122 D6) */}
-          <div className="mb-3">
-            <label className="block mb-1.5 text-xs text-text-tertiary ">
-              {t("settings.maxUploadSize")}
-            </label>
+          }
+        />
+        <SettingsRow
+          title={t("settings.maxUploadSize")}
+          description={t("settings.maxUploadSizeHint")}
+          control={
             <div className="flex items-center gap-2">
               <StyledInput
                 type="number"
@@ -1610,67 +1499,52 @@ function GeneralTab() {
               />
               <span className="text-xs text-text-tertiary">MB</span>
             </div>
-            <p className="mt-1 text-10 text-text-tertiary">
-              {t("settings.maxUploadSizeHint")}
-            </p>
-          </div>
-        </ExpandableRow>
-      </ListBox>
+          }
+        />
+      </SettingsSection>
 
-      <ListBox dividers={false}>
-        <ExpandableRow
-          open={aboutOpen}
-          onToggle={() => setAboutOpen((v) => !v)}
-          title={t("settings.about")}
-          ariaLabel={t("settings.about")}
-          bodyClassName="rounded-b-md border-t border-border-divider bg-panel-inset p-3"
-        >
-          <div className="text-xs text-text-tertiary ">
+      <SettingsSection title={t("settings.about")}>
+        <SettingsBlock>
+          <div className="text-xs text-text-tertiary">
             <p>ACowork Desktop v0.1.0</p>
             <p className="mt-1">Built with Tauri v2 + React 19</p>
           </div>
-        </ExpandableRow>
-      </ListBox>
+        </SettingsBlock>
+      </SettingsSection>
 
-      {/* Reset Onboarding */}
-      <ListBox dividers={false}>
-        <ExpandableRow
-          open={resetOnboardingOpen}
-          onToggle={() => setResetOnboardingOpen((v) => !v)}
+      <SettingsSection title={t("settings.resetOnboarding")}>
+        <SettingsRow
           title={t("settings.resetOnboarding")}
-          ariaLabel={t("settings.resetOnboarding")}
-          bodyClassName="rounded-b-md border-t border-border-divider bg-panel-inset p-3"
-        >
-          <p className="text-xs text-text-tertiary ">
-            {t("settings.resetOnboardingDesc")}
-          </p>
-          <button
-            onClick={() => setShowResetOnboardingConfirm(true)}
-            className="mt-3 rounded btn-solid px-3 py-[var(--ui-btn-py)] text-xs font-medium"
-          >
-            {t("settings.resetOnboardingBtn")}
-          </button>
-
-          <ConfirmDialog
-            open={showResetOnboardingConfirm}
-            title={t("settings.resetOnboarding")}
-            message={t("settings.resetOnboardingConfirm")}
-            confirmLabel={t("settings.reset")}
-            destructive
-            onConfirm={async () => {
-              setShowResetOnboardingConfirm(false);
-              try {
-                const { resetOnboarding } = await import("../../lib/gateway-api");
-                await resetOnboarding();
-              } catch (e) {
-                log.error("Failed to reset onboarding:", e);
-              }
-              window.location.reload();
-            }}
-            onCancel={() => setShowResetOnboardingConfirm(false)}
-          />
-        </ExpandableRow>
-      </ListBox>
+          description={t("settings.resetOnboardingDesc")}
+          control={
+            <button
+              type="button"
+              onClick={() => setShowResetOnboardingConfirm(true)}
+              className="rounded-full bg-black/[0.06] px-3.5 py-1.5 text-[length:var(--ui-text-chrome)] font-medium dark:bg-white/10"
+            >
+              {t("settings.resetOnboardingBtn")}
+            </button>
+          }
+        />
+        <ConfirmDialog
+          open={showResetOnboardingConfirm}
+          title={t("settings.resetOnboarding")}
+          message={t("settings.resetOnboardingConfirm")}
+          confirmLabel={t("settings.reset")}
+          destructive
+          onConfirm={async () => {
+            setShowResetOnboardingConfirm(false);
+            try {
+              const { resetOnboarding } = await import("../../lib/gateway-api");
+              await resetOnboarding();
+            } catch (e) {
+              log.error("Failed to reset onboarding:", e);
+            }
+            window.location.reload();
+          }}
+          onCancel={() => setShowResetOnboardingConfirm(false)}
+        />
+      </SettingsSection>
     </div>
   );
 }

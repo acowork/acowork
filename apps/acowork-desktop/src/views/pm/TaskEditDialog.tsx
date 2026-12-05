@@ -27,7 +27,7 @@
  * the form — 新建任务 / 编辑任务 / 新建子任务 — so the box never survives a
  * successful save and the user never has to click twice to be done.
  *
- * Height is FIXED (`h-[560px]`, capped by `max-h-[86vh]`) with the body
+ * Height is FIXED (`h-[600px]`, capped by `max-h-[90vh]`) with the body
  * scrolling. Sections appearing after the first save, jumping to a child row,
  * or switching tabs must not resize the dialog — that resize was the "跳来跳去"
  * the retired detail shell produced. Inside that fixed height the zones follow
@@ -62,6 +62,11 @@ import { usePmProjectStore } from "../../stores/pm/projectStore";
 import { usePmWorkflowStore } from "../../stores/pm/workflowStore";
 import { useTranslation } from "../../i18n/useTranslation";
 import { cn } from "../../lib/utils";
+import {
+  DIALOG_BACKDROP_CLASS,
+  DIALOG_EDITOR_SIZE_CLASS,
+  DIALOG_SHEET_CLASS,
+} from "../../lib/dialogChrome";
 import { SubtaskTree } from "./SubtaskTree";
 import { TaskStatusMove } from "./TaskStatusMove";
 import { DependencyPicker, ParentTaskPicker } from "./TaskTreePicker";
@@ -434,7 +439,7 @@ function TaskDialogPane({
             只有最上面那层铺遮罩：下面那层已经被这一层的遮罩盖住了，再铺一层
             只是把看板压得更黑。 */}
         {isTop && (
-          <div className="absolute inset-0 bg-modal-overlay" onClick={() => requestLeave()} />
+          <div className={DIALOG_BACKDROP_CLASS} onClick={() => requestLeave()} />
         )}
         <div
           ref={dialogRef}
@@ -449,7 +454,11 @@ function TaskDialogPane({
           aria-labelledby={`pm-edit-task-title-${frame.key}`}
           // Fixed height: the box never resizes when sections appear or when
           // the reader jumps to a child row.
-          className="relative z-10 flex h-[560px] max-h-[86vh] w-full max-w-[640px] flex-col overflow-hidden rounded-md border border-border-outer bg-modal-surface shadow-xl outline-none"
+          className={cn(
+            DIALOG_SHEET_CLASS,
+            DIALOG_EDITOR_SIZE_CLASS,
+            "flex w-full max-w-[640px] flex-col overflow-hidden outline-none",
+          )}
           // The stack fans out downwards: every layer sits a little lower than
           // the one below, so the box underneath stays visible instead of
           // being hidden edge-to-edge behind its child.
@@ -475,7 +484,7 @@ function TaskDialogPane({
               fixed-height, divider-separated row that never scrolls, directly
               under the title. 关联任务 / 文件上传 / 提交记录 used to be stacked in
               one column below the fields, which is what made this box a very
-              long scroll. Height stays fixed (`h-[560px]`), so switching tabs
+              long scroll. Height stays fixed (`h-[600px]`), so switching tabs
               never resizes the dialog. */}
           <div
             role="tablist"

@@ -24,6 +24,13 @@ import { AuthApiError } from "../../lib/auth-api";
 import { StyledInput } from "../common/StyledInput";
 import { GatewayAddressPicker } from "../connection/GatewayAddressPicker";
 import { cn } from "../../lib/utils";
+import {
+  DIALOG_BODY_CLASS,
+  DIALOG_CARD_CLASS,
+  DIALOG_META_CLASS,
+  DIALOG_PRIMARY_BTN_CLASS,
+  DIALOG_TITLE_CLASS,
+} from "../../lib/dialogChrome";
 import brandMark from "../../../../../assets/brand-mark.svg";
 
 /**
@@ -111,7 +118,7 @@ export function SetupRequiredView() {
     <div className="flex h-screen w-screen flex-col items-center justify-center bg-page-bg">
       <form
         onSubmit={submit}
-        className="dialog-radius flex w-full max-w-sm flex-col gap-3 rounded-md border border-border-outer bg-modal-surface p-6 shadow-xl"
+        className={cn(DIALOG_CARD_CLASS, "flex w-full max-w-sm flex-col gap-3 p-6")}
       >
         <img
           src={brandMark}
@@ -119,10 +126,10 @@ export function SetupRequiredView() {
           width={140}
           className="mx-auto"
         />
-        <h1 className="text-center text-sm font-semibold text-text">
+        <h1 className={cn(DIALOG_TITLE_CLASS, "text-center")}>
           {t("account.setupTitle", { defaultValue: "Set up your administrator account" })}
         </h1>
-        <p className="text-center text-xs leading-relaxed text-text-tertiary">
+        <p className={cn(DIALOG_BODY_CLASS, "text-center")}>
           {accountState === "uninitialized"
             ? t("account.setupBodyUninitialized", {
                 defaultValue:
@@ -134,7 +141,7 @@ export function SetupRequiredView() {
               })}
         </p>
 
-        <label className="flex flex-col gap-1 text-xs text-text-tertiary">
+        <label className={cn("flex flex-col gap-1", DIALOG_META_CLASS)}>
           {t("account.username", { defaultValue: "Username" })}
           <StyledInput
             value={username}
@@ -146,7 +153,7 @@ export function SetupRequiredView() {
           />
         </label>
 
-        <label className="flex flex-col gap-1 text-xs text-text-tertiary">
+        <label className={cn("flex flex-col gap-1", DIALOG_META_CLASS)}>
           {t("account.displayName", { defaultValue: "Display name (optional)" })}
           <StyledInput
             value={displayName}
@@ -156,7 +163,7 @@ export function SetupRequiredView() {
           />
         </label>
 
-        <label className="flex flex-col gap-1 text-xs text-text-tertiary">
+        <label className={cn("flex flex-col gap-1", DIALOG_META_CLASS)}>
           {t("account.newPassword", { defaultValue: "Password" })}
           <StyledInput
             type="password"
@@ -167,7 +174,7 @@ export function SetupRequiredView() {
           />
         </label>
 
-        <label className="flex flex-col gap-1 text-xs text-text-tertiary">
+        <label className={cn("flex flex-col gap-1", DIALOG_META_CLASS)}>
           {t("account.confirmPassword", { defaultValue: "Confirm password" })}
           <StyledInput
             type="password"
@@ -179,27 +186,23 @@ export function SetupRequiredView() {
         </label>
 
         {mismatch && (
-          <p className="text-xs text-danger-icon">
+          <p className="text-[length:var(--ui-text-chrome)] text-danger-icon">
             {t("account.setupPasswordMismatch", { defaultValue: "Passwords do not match." })}
           </p>
         )}
         {error && (
-          <p role="alert" className="text-xs text-danger-icon">
+          <p role="alert" className="text-[length:var(--ui-text-chrome)] text-danger-icon">
             {error}
           </p>
         )}
 
-        <button
-          type="submit"
-          disabled={!canSubmit}
-          className="mt-1 rounded-md bg-accent-strong px-3 py-1.5 text-xs font-medium text-white transition-opacity disabled:opacity-50"
-        >
+        <button type="submit" disabled={!canSubmit} className={cn(DIALOG_PRIMARY_BTN_CLASS, "mt-1")}>
           {busy
             ? t("account.settingUp", { defaultValue: "Creating…" })
             : t("account.createAdmin", { defaultValue: "Create administrator" })}
         </button>
 
-        <p className="text-xs leading-relaxed text-text-muted">
+        <p className="text-[length:var(--ui-text-chrome)] leading-relaxed text-text-muted">
           {t("account.setupAlternative", {
             defaultValue:
               "Prefer the command line? Run `acowork-gateway admin-setup` on the Gateway host. This page continues automatically once setup is finished anywhere.",
@@ -214,7 +217,10 @@ export function SetupRequiredView() {
             type="button"
             aria-expanded={pickerOpen}
             onClick={() => setPickerOpen((v) => !v)}
-            className="flex w-full items-center gap-2 text-xs text-text-tertiary transition-colors hover:text-text-secondary"
+            className={cn(
+              "flex w-full items-center gap-2 transition-colors hover:text-text-secondary",
+              DIALOG_META_CLASS,
+            )}
           >
             <span className="shrink-0">{t("connection.serverAddress")}</span>
             <span className="min-w-0 flex-1 truncate text-left font-mono text-text-secondary">

@@ -1005,7 +1005,8 @@ export function WorkspaceExplorer() {
     return (
         <div className="flat-surface flex min-h-0 flex-1 flex-col overflow-hidden bg-right-panel">
             {/* Workspace selector + action buttons */}
-            <div className="flex items-center gap-0.5 border-b border-border-divider px-1.5 py-1.5">
+            {/* clean-style ws-head: no hard bottom rule. */}
+            <div className="flex items-center gap-0.5 px-1.5 py-1.5">
                 {/* On the Chat surface the panel mirrors the Chat session's
                     own workspace — the selector edits that config, exactly
                     like the composer chip, and never a session workspace. */}
@@ -1100,9 +1101,10 @@ export function WorkspaceExplorer() {
                 sync with the workspace-selector toolbar row above so the
                 two header strips read as the same height — otherwise the
                 selector row visually dwarfs the search row (~40px vs ~28px). */}
-            <div className="relative border-b border-border-divider">
-                <div className="flex items-center gap-1.5 px-3 py-1.5 min-h-[2.5rem]">
-                    <Search className="h-4 w-4 shrink-0 text-text-tertiary" strokeWidth={1.5} />
+            {/* clean-style ws-search: pill field, no second bordered strip. */}
+            <div className="relative px-2 pb-1.5">
+                <div className="flex min-h-[2rem] items-center gap-1.5 rounded-full bg-black/[0.045] px-2.5 py-1 dark:bg-white/[0.08]">
+                    <Search className="h-3.5 w-3.5 shrink-0 text-text-tertiary" strokeWidth={1.5} />
                     <input
                         ref={searchInputRef}
                         type="text"
@@ -1116,7 +1118,7 @@ export function WorkspaceExplorer() {
                                 ? t("workspace.explorer.searchContentPlaceholder")
                                 : t("workspace.explorer.searchPlaceholder")
                         }
-                        className="min-w-0 flex-1 bg-transparent text-xs text-text-secondary outline-none placeholder:text-text-tertiary  dark:placeholder:text-text-tertiary"
+                        className="min-w-0 flex-1 bg-transparent text-xs text-text-secondary outline-none placeholder:text-text-tertiary dark:placeholder:text-text-tertiary"
                     />
                     {/* The row's four icon controls — the mode radio pair
                         and the two ripgrep flags — live in ONE cluster, one

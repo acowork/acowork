@@ -2,7 +2,8 @@ import { useState, useMemo, useCallback } from "react";
 import type { VaultKeyEntry, ProviderListEntry } from "../../lib/types";
 import { isLocalProvider } from "../../lib/providers";
 import { StyledInput } from "../common/StyledInput";
-import { ListBox, ListRow, ExpandableRow } from "../common/list";
+import { ListBox, ListRow } from "../common/list";
+import { SettingsSection } from "../settings/SettingsSection";
 import { useTranslation } from "../../i18n/useTranslation";
 import { getGatewayUrl } from "../../lib/config";
 import { cn } from "../../lib/utils";
@@ -49,9 +50,6 @@ export function ProviderPicker({ providers, keys, onConnect, onAddCustom, onCata
   const { t } = useTranslation();
   const [providerSearchTerm, setProviderSearchTerm] = useState("");
   // Setup-panel style level-1 collapsible groups, default open
-  const [customOpen, setCustomOpen] = useState(true);
-  const [localOpen, setLocalOpen] = useState(true);
-  const [remoteOpen, setRemoteOpen] = useState(true);
 
   // Catalog-refresh state machine. Drives the refresh-button icon, the
   // status pip next to the search box, the progress bar, and the timeout
@@ -262,14 +260,7 @@ export function ProviderPicker({ providers, keys, onConnect, onAddCustom, onCata
     <div className="space-y-4">
       {/* ── Custom Providers — level-1 collapsible group (Setup-panel
           grammar: chevron + title + count badge, default open) ── */}
-      <ListBox dividers={false}>
-        <ExpandableRow
-          open={customOpen}
-          onToggle={() => setCustomOpen((v) => !v)}
-          title={<span className="flex items-center gap-1">🔧 {t("harness.customProviders", { count: availableCustom.length })}</span>}
-          ariaLabel={t("harness.customProviders", { count: availableCustom.length })}
-          bodyClassName="rounded-b-md border-t border-border-divider bg-panel-inset"
-        >
+      <SettingsSection title={<span className="flex items-center gap-1">🔧 {t("harness.customProviders", { count: availableCustom.length })}</span>}>
           <ListBox variant="plain" maxHeight={GROUP_BODY_MAX_HEIGHT}>
             {availableCustom.map((item) => {
               const providerId = item.id;
@@ -307,19 +298,11 @@ export function ProviderPicker({ providers, keys, onConnect, onAddCustom, onCata
               {t("harness.addCustomProvider")}
             </button>
           </div>
-        </ExpandableRow>
-      </ListBox>
+        </SettingsSection>
 
       {/* ── Local Providers — level-1 collapsible group ── */}
       {availableLocal.length > 0 && (
-        <ListBox dividers={false}>
-          <ExpandableRow
-            open={localOpen}
-            onToggle={() => setLocalOpen((v) => !v)}
-            title={<span className="flex items-center gap-1">🏠 {t("harness.localProviders", { count: availableLocal.length })}</span>}
-          ariaLabel={t("harness.localProviders", { count: availableLocal.length })}
-          bodyClassName="rounded-b-md border-t border-border-divider bg-panel-inset"
-          >
+        <SettingsSection title={<span className="flex items-center gap-1">🏠 {t("harness.localProviders", { count: availableLocal.length })}</span>}>
             <ListBox variant="plain" maxHeight={GROUP_BODY_MAX_HEIGHT}>
               {availableLocal.map((item) => {
                 const providerId = item.id;
@@ -346,20 +329,14 @@ export function ProviderPicker({ providers, keys, onConnect, onAddCustom, onCata
                 );
               })}
             </ListBox>
-          </ExpandableRow>
-        </ListBox>
+          </SettingsSection>
       )}
 
       {/* ── Remote Providers — level-1 collapsible group with in-header search ── */}
       {remoteProviders.length > 0 && (
-        <ListBox dividers={false}>
-          <ExpandableRow
-            open={remoteOpen}
-            onToggle={() => setRemoteOpen((v) => !v)}
-            title={<span className="flex items-center gap-1">☁️ {t("harness.remoteProviders", { count: providerSearchTerm.trim() ? `${filteredRemoteProviders.length}/${availableRemote}` : availableRemote })}</span>}
-            ariaLabel={t("harness.remoteProviders", { count: providerSearchTerm.trim() ? `${filteredRemoteProviders.length}/${availableRemote}` : availableRemote })}
-            trailing={
-              <span onClick={(e) => e.stopPropagation()} className="flex items-center gap-1.5">
+        <SettingsSection
+          title={<span className="flex items-center gap-1">☁️ {t("harness.remoteProviders", { count: providerSearchTerm.trim() ? `${filteredRemoteProviders.length}/${availableRemote}` : availableRemote })}</span>}
+          trailing={<div className="flex items-center gap-1.5">
                 {/* Catalog refresh — fetches the latest models.dev catalog,
                     persists it to data_dir/offline_providers.json, and
                     swaps the in-memory cache. A per-progress-event silence
@@ -439,10 +416,10 @@ export function ProviderPicker({ providers, keys, onConnect, onAddCustom, onCata
                   />
                   <Search className="pointer-events-none absolute left-2 top-1/2 -translate-y-1/2 h-3.5 w-3.5 text-text-tertiary" />
                 </div>
-              </span>
-            }
-            bodyClassName="rounded-b-md border-t border-border-divider bg-panel-inset"
-          >
+              </div>
+          }
+        >
+
             {providerSearchTerm.trim() && filteredRemoteProviders.length === 0 ? (
               <div className="py-3 text-center text-xs text-text-tertiary">
                 {t("harness.noProvidersMatch")}
@@ -481,8 +458,7 @@ export function ProviderPicker({ providers, keys, onConnect, onAddCustom, onCata
                 </ListBox>
               </>
             )}
-          </ExpandableRow>
-        </ListBox>
+          </SettingsSection>
       )}
     </div>
   );

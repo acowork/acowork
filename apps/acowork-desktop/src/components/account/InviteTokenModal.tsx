@@ -11,6 +11,15 @@ import { useState } from "react";
 import { Check, Copy } from "lucide-react";
 import { useTranslation } from "../../i18n/useTranslation";
 import { copyText } from "../../lib/clipboard";
+import {
+  DIALOG_BACKDROP_CLASS,
+  DIALOG_BODY_CLASS,
+  DIALOG_PRIMARY_BTN_CLASS,
+  DIALOG_SHEET_CLASS,
+  DIALOG_ZONE_FOOTER_CLASS,
+  DIALOG_ZONE_HEADER_CLASS,
+} from "../../lib/dialogChrome";
+import { cn } from "../../lib/utils";
 import { StyledInput } from "../common/StyledInput";
 
 interface InviteTokenModalProps {
@@ -37,18 +46,16 @@ export function InviteTokenModal({ open, token, username, onClose }: InviteToken
 
   return (
     <div className="fixed inset-0 z-50 flex items-center justify-center">
-      <div className="absolute inset-0 bg-modal-overlay" onClick={onClose} />
+      <div className={DIALOG_BACKDROP_CLASS} onClick={onClose} />
       <div
-        className="relative z-10 flex w-full max-w-sm flex-col rounded-md border border-border-outer bg-modal-surface shadow-xl"
+        className={cn(DIALOG_SHEET_CLASS, "flex w-full max-w-sm flex-col")}
         role="dialog"
         aria-modal="true"
       >
-        <h3 className="border-b border-border-divider px-5 py-3 text-sm font-semibold text-text">
-          {t("account.inviteTokenTitle")}
-        </h3>
+        <h3 className={DIALOG_ZONE_HEADER_CLASS}>{t("account.inviteTokenTitle")}</h3>
 
         <div className="flex flex-col gap-3 px-5 py-4">
-          <p className="text-11 text-text-tertiary">
+          <p className={DIALOG_BODY_CLASS}>
             {username
               ? t("account.inviteTokenHintFor", { name: username })
               : t("account.inviteTokenHint")}
@@ -58,7 +65,7 @@ export function InviteTokenModal({ open, token, username, onClose }: InviteToken
             <button
               type="button"
               onClick={copy}
-              className="flex shrink-0 items-center gap-1 rounded-md border border-border-outer px-2 py-1.5 text-xs text-text-secondary hover:bg-[var(--color-accent)]/10"
+              className="flex shrink-0 items-center gap-1 rounded-full border border-border-outer px-2.5 py-1.5 text-[length:var(--ui-text-chrome)] text-text-secondary hover:bg-black/[0.06] dark:hover:bg-white/10"
             >
               {copied ? <Check className="h-3.5 w-3.5" /> : <Copy className="h-3.5 w-3.5" />}
               {copied ? t("account.copied") : t("account.copy")}
@@ -66,12 +73,8 @@ export function InviteTokenModal({ open, token, username, onClose }: InviteToken
           </div>
         </div>
 
-        <div className="flex justify-end border-t border-border-divider px-5 py-3">
-          <button
-            type="button"
-            onClick={onClose}
-            className="rounded-md bg-accent-strong px-3 py-1.5 text-xs font-medium text-white"
-          >
+        <div className={DIALOG_ZONE_FOOTER_CLASS}>
+          <button type="button" onClick={onClose} className={DIALOG_PRIMARY_BTN_CLASS}>
             {t("account.done")}
           </button>
         </div>

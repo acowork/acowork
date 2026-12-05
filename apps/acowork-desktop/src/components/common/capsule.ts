@@ -30,8 +30,11 @@
  * *different* surface token, so the reusable part is the shape, not a
  * full class list. A `@utility` would have to hardcode one background.
  */
+/** clean-style: flush panels — zone by surface color only, no floating
+ *  rounded frame / hairline. `pane-radius` marker kept for pill-mode
+ *  compatibility; visual radius is zeroed. */
 export const CAPSULE_PANE_CN =
-  "pane-radius flex min-h-0 flex-col overflow-hidden rounded-xl border border-border-outer";
+  "pane-radius flex min-h-0 flex-col overflow-hidden rounded-none border-0";
 
 /**
  * The surface ladder every pane in the app walks — four steps, no fifth.

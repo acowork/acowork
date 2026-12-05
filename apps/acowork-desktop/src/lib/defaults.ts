@@ -8,7 +8,8 @@ export const DEFAULT_FONT_SIZE = 0.875;
 export const DEFAULT_LOG_LEVEL = "info";
 export const DEFAULT_FRONTEND_LOG_LEVEL = "warn";
 export const DEFAULT_CONTENT_WIDTH = 90;
-export const DEFAULT_OPACITY = 0.8;
+/** clean-style: frosted glass retired — always fully opaque. */
+export const DEFAULT_OPACITY = 1;
 export const DEFAULT_ACCENT_COLOR = "#3b82f6";
 /** Capsule is the machine default: the login surface reads the *unscoped*
  *  key (prefs are per-account), and it must not fall back to a style the

@@ -18,6 +18,7 @@ import { Tooltip } from "../common/Tooltip";
 import { useTranslation } from "../../i18n/useTranslation";
 import { cn } from "../../lib/utils";
 import {
+  SIDEBAR_ROW_AVATAR_PX,
   SIDEBAR_ROW_META_MIN_HEIGHT,
   listRowHover,
   sidebarRowCn,
@@ -26,11 +27,15 @@ import {
 } from "../../lib/ui-styles";
 import { COUNT_BADGE_NEUTRAL_CN } from "../common/sidebarCountBadge";
 import { CAPSULE_PANE_CN } from "../common/capsule";
-import { SIDEBAR_GROUP_BANNER_CN } from "../common/sidebarGroupBanner";
-import { Play, Square, Trash2, Info, Copy, Plus, Search, Package, Sparkles, Bug, ChevronRight, UserCog, Settings, Server, Monitor, MessagesSquare, FolderKanban, Workflow, Smartphone, Eye, EyeOff } from "lucide-react";
-import { StyledInput } from "../common/StyledInput";
+import {
+  SIDEBAR_GROUP_BANNER_CN,
+  SIDEBAR_GROUP_HEADER_BTN_CN,
+  SIDEBAR_GROUP_HEADER_ICON_CN,
+  TREE_NEST_CN,
+} from "../common/sidebarGroupBanner";
+import { Play, Square, Trash2, Info, Copy, Plus, Search, Package, Sparkles, Bug, ChevronRight, UserCog, Settings, Server, Monitor, MessagesSquare, FolderKanban, Workflow, Smartphone, Eye, EyeOff, FileText, AppWindow, ListTodo, type LucideIcon } from "lucide-react";
 import { invoke } from "@tauri-apps/api/core";
-import { isProcessing, instanceIdOf, type AgentInfo, type CloneResponse } from "../../lib/types";
+import { isProcessing, instanceIdOf, type AgentInfo, type CloneResponse, type NavView } from "../../lib/types";
 import { startAgentAndSyncUI } from "../../lib/agent-start";
 import { partitionAgentsByNode, nodeDisplayName } from "./partitionAgentsByNode";
 import { attentionByAgent } from "../../lib/sessionAttention";
@@ -39,17 +44,35 @@ import { GroupAvatarStack } from "../chat/GroupAvatarStack";
 import { NewGroupDialog } from "../chat/NewGroupDialog";
 import { OverlayScrollbar } from "../common/OverlayScrollbar";
 import { useAuthStore } from "../../stores/authStore";
+import { useUserProfileStore } from "../../stores/userProfileStore";
+import { UserAvatar } from "../common/UserAvatar";
+import { UnifiedCommandPalette, type PaletteMode } from "../layout/UnifiedCommandPalette";
+import { toolbarIconButton } from "../../lib/ui-styles";
+import { usePmWorkflowStore, type PmActivePane } from "../../stores/pm/workflowStore";
+import { usePmProjectStore } from "../../stores/pm/projectStore";
+import { DefaultIcon, ProjectAvatar } from "../common/ProjectAvatar";
+import { SidebarEntityRow } from "../common/SidebarEntityRow";
 import {
   ContextMenu,
   useContextMenu,
   type ContextMenuItem,
 } from "../common/ContextMenu";
+import { DocTreeSidebar } from "../../views/doc/DocTreeSidebar";
+import { DocLibraryDialog } from "../../views/doc/DocLibraryDialog";
+import { AppsTreeLeaves } from "./AppsTreeLeaves";
+
+/** L1 tree sections in the clean-style left shell (prototype `tree-section`). */
+type TreeL1 = "chat" | "todos" | "projects" | "workflows" | "docs" | "apps";
 
 interface AgentListProps {
   width?: number;
+  /** clean-style: L1 tree sections drive view switching (no icon rail). */
+  currentView?: NavView;
+  onViewChange?: (view: NavView) => void;
+  onOpenSettings?: () => void;
 }
 
-export function AgentList({ width }: AgentListProps) {
+export function AgentList({ width, currentView = "chat", onViewChange, onOpenSettings }: AgentListProps) {
   const { t } = useTranslation();
   const isCollapsed = width !== undefined && width <= 80;
   const { selectedAgentId, loading, fetchAgents, selectAgent, stopAgent, uninstallAgent, fetchLatestSession } =
@@ -129,11 +152,12 @@ export function AgentList({ width }: AgentListProps) {
   // path below refetches it on per-node online/offline transitions.
   const nodes = useAgentStore((s) => s.nodes);
 
-  // ADR-073 §4: collapsible per-node groups. Default = all expanded (empty
-  // Set = nothing collapsed). State is component-local and resets on remount.
-  const [collapsedNodes, setCollapsedNodes] = useState<Set<string>>(new Set());
+  // ADR-073 §4: collapsible per-node groups. Default = all collapsed
+  // (empty Set = nothing expanded) so opening Chat L1 does not dump every
+  // L2 node / agent list at once. State is component-local and resets on remount.
+  const [expandedNodes, setExpandedNodes] = useState<Set<string>>(new Set());
   const toggleNode = useCallback((nodeId: string) => {
-    setCollapsedNodes((prev) => {
+    setExpandedNodes((prev) => {
       const next = new Set(prev);
       if (next.has(nodeId)) next.delete(nodeId);
       else next.add(nodeId);
@@ -148,6 +172,12 @@ export function AgentList({ width }: AgentListProps) {
   // CreateAccountModal stays inside <UserList>; this ref opens it.
   const userListRef = useRef<UserListHandle>(null);
   const [searchQuery, setSearchQuery] = useState("");
+  const [palette, setPalette] = useState<{ open: boolean; mode: PaletteMode }>({
+    open: false,
+    mode: "search",
+  });
+  const profile = useUserProfileStore((s) => s.profile);
+  const account = useAuthStore((s) => s.account);
   const [addMenuOpen, setAddMenuOpen] = useState(false);
   // Agent library dialog. Both install entries — the `+` menu and an empty
   // node group — open the SAME component (PRD REQ-001); the node the empty
@@ -202,6 +232,7 @@ export function AgentList({ width }: AgentListProps) {
 
   // Create wizard state
   const [showCreateWizard, setShowCreateWizard] = useState(false);
+  const [docLibraryCreateOpen, setDocLibraryCreateOpen] = useState(false);
 
   // ADR-059: realtime trigger for `/api/nodes` refetch. Every retained
   // `bootstrap-state` snapshot the Gateway republishes (incl. per-node
@@ -554,8 +585,82 @@ export function AgentList({ width }: AgentListProps) {
   const fetchGroups = useProjectGroupStore((s) => s.fetchGroups);
   const selectGroup = useProjectGroupStore((s) => s.selectGroup);
   const selfUserId = useAuthStore((s) => s.account?.user_id ?? "");
-  const [collapsedSections, setCollapsedSections] = useState<Partial<Record<GroupBucket, boolean>>>({});
+  // Chat L2 group bands (chat / project / workflow) start collapsed.
+  const [collapsedSections, setCollapsedSections] = useState<Partial<Record<GroupBucket, boolean>>>({
+    chat: true,
+    project: true,
+    workflow: true,
+  });
+  // Prototype left tree: Chat expanded by default; sibling L1s start collapsed.
+  const [collapsedL1, setCollapsedL1] = useState<Record<TreeL1, boolean>>({
+    chat: false,
+    todos: true,
+    projects: true,
+    workflows: true,
+    docs: true,
+    apps: true,
+  });
+  const setPmActivePane = usePmWorkflowStore((s) => s.setActivePane);
+  const pmActivePane = usePmWorkflowStore((s) => s.activePane);
+  const pmProjects = usePmProjectStore((s) => s.projects);
+  const selectedPmProject = usePmProjectStore((s) => s.selected);
+  const selectPmProject = usePmProjectStore((s) => s.selectProject);
+  const loadPmProjects = usePmProjectStore((s) => s.loadProjects);
+  const pmWorkflows = usePmWorkflowStore((s) => s.workflows);
+  const selectedPmWorkflow = usePmWorkflowStore((s) => s.selected);
+  const selectPmWorkflow = usePmWorkflowStore((s) => s.selectWorkflow);
+  const loadPmWorkflows = usePmWorkflowStore((s) => s.loadWorkflows);
   const [newGroupOpen, setNewGroupOpen] = useState(false);
+
+  // Prefetch PM lists once so L1 leaves are ready when expanded.
+  useEffect(() => {
+    void loadPmProjects({ silent: true });
+    void loadPmWorkflows({ silent: true });
+  }, [loadPmProjects, loadPmWorkflows]);
+
+  // Keep the matching L1 expanded when view changes from outside (palette / deep link).
+  useEffect(() => {
+    const map: Partial<Record<NavView, TreeL1>> = {
+      chat: "chat",
+      projects: "projects",
+      docs: "docs",
+      extensions: "apps",
+      app: "apps",
+    };
+    const key = map[currentView];
+    if (!key) return;
+    setCollapsedL1((prev) => (prev[key] ? { ...prev, [key]: false } : prev));
+  }, [currentView]);
+
+  /** Toggle L1 expand/collapse and route the center pane (prototype tree). */
+  const activateL1 = useCallback(
+    (section: TreeL1, pane?: PmActivePane) => {
+      const target: NavView =
+        section === "chat"
+          ? "chat"
+          : section === "docs"
+            ? "docs"
+            : section === "apps"
+              ? "extensions"
+              : "projects";
+      const alreadyHere = currentView === target;
+      setCollapsedL1((prev) => ({
+        ...prev,
+        // Same view → toggle; jumping from another view → always expand.
+        [section]: alreadyHere ? !prev[section] : false,
+      }));
+      if (pane) setPmActivePane(pane);
+      onViewChange?.(target);
+    },
+    [currentView, onViewChange, setPmActivePane],
+  );
+
+  /** Chat-tree leaves (bot / group / DM) must bring the center pane back to
+   *  chat — L1 sections stay expanded across views, so selecting a bot while
+   *  Docs/Apps is foreground used to update selection with no visible change. */
+  const showChatPane = useCallback(() => {
+    onViewChange?.("chat");
+  }, [onViewChange]);
   useEffect(() => {
     void fetchGroups();
     // `fetchGroups` reads the signed-in user from the store and bails (empty
@@ -652,7 +757,10 @@ export function AgentList({ width }: AgentListProps) {
           isCollapsed && "gap-0",
           selectedAgentId === id ? sidebarRowSelectedCn : listRowHover,
         )}
-        onClick={() => selectAgent(id)}
+        onClick={() => {
+          showChatPane();
+          selectAgent(id);
+        }}
         onDoubleClick={() => {
           // Convenience: double-click a stopped agent to start it.
           // Running/starting agents ignore this — use context menu for Stop.
@@ -683,7 +791,7 @@ export function AgentList({ width }: AgentListProps) {
               avatarUrl={agent.avatar}
               version={agent.version}
               builtinAvatarId={agent.builtin_avatar}
-              size={40}
+              size={SIDEBAR_ROW_AVATAR_PX}
               className={isCollapsed ? "mx-auto" : ""}
             />
           </Tooltip>
@@ -780,89 +888,56 @@ export function AgentList({ width }: AgentListProps) {
     );
   };
 
-  /** One group row — the same two-line IM row for all three buckets. */
+  /** One group row — same SidebarEntityRow geometry as DM / agent rows;
+   *  only the avatar shape differs (square composite vs circle face). */
   const renderGroupRow = (g: (typeof projectGroups)[number]) => {
     const unread = selfUserId ? (g.unread?.[selfUserId] ?? 0) : 0;
     const active = activeGroupId === g.session_id;
     return (
-      <div
+      <SidebarEntityRow
         key={g.session_id}
-        role="listitem"
-        data-testid="group-row"
-        title={g.title}
+        testId="group-row"
+        titleAttr={g.title}
+        selected={active}
+        className={isCollapsed ? "gap-0" : undefined}
         onClick={() => {
           // Middle-pane exclusivity (see projectGroupStore docs):
           // drop any agent selection first — `activeGroupId` is the
           // single active chat session (group or DM), so selecting a
           // group replaces any open DM underneath it.
+          showChatPane();
           if (selectedAgentId) selectAgent(null);
           selectGroup(g.session_id);
         }}
-        className={cn(
-          "list-row relative flex cursor-pointer items-center rounded-md px-3 py-2 transition-colors duration-150",
-          isCollapsed ? "gap-0" : "gap-3",
-          active ? "bg-accent-strong/90 text-white" : listRowHover,
-        )}
-      >
-        {/* Member composite at the agent / user 40px footprint —
-            the same square the rows above and below it carry, which
-            is what makes the three lists read as one inbox. */}
-        <span className={cn("relative shrink-0", isCollapsed && "mx-auto")}>
-          <GroupAvatarStack participants={g.participants} />
-          {/* Unread count on the avatar's top-right corner, the IM
-              position the user rows use for the same signal. */}
-          {unread > 0 && (
-            <span className="absolute -right-1.5 -top-1.5 rounded-full bg-danger-solid px-1.5 text-10 font-medium leading-4 text-white">
-              {unread > 99 ? "99+" : unread}
-            </span>
-          )}
-        </span>
-        {/* Two-line content — mirrors the agent row. A group has no
-            topic, so the meta line is the tail of the chat. */}
-        <div className={cn("min-w-0 overflow-hidden", isCollapsed ? "w-0" : "flex-1")}>
-          <div className="flex items-center justify-between gap-2">
-            <span
-              className={cn(
-                "truncate font-medium text-xs",
-                active ? "text-white" : "text-text",
-              )}
-            >
-              {g.title || g.session_id.slice(0, 8)}
-            </span>
-          </div>
-          {/* min-height locks the row height even when the group
-              has no messages yet, so an empty meta line does not
-              make the row shorter than its neighbours. */}
-          <div
-            className="mt-0.5 flex items-center text-[length:var(--ui-text-meta)]"
-            style={{
-              minHeight: "calc(var(--ui-font-size, 0.875rem) * 0.85 * 1.5)",
-            }}
-          >
-            <span
-              className={cn(
-                "block truncate",
-                active ? "text-white/70" : "text-text-tertiary",
-              )}
-            >
-              {g.last_message_preview ?? ""}
-            </span>
-          </div>
-        </div>
-      </div>
+        avatar={
+          <span className={cn("relative shrink-0", isCollapsed && "mx-auto")}>
+            <GroupAvatarStack
+              participants={g.participants}
+              size={SIDEBAR_ROW_AVATAR_PX}
+            />
+            {/* Unread count on the avatar's top-right corner, the IM
+                position the user rows use for the same signal. */}
+            {unread > 0 && (
+              <span className="absolute -right-1 -top-1 h-[17px] min-w-[17px] rounded-full bg-[var(--color-destructive)] px-1 text-center text-10 font-medium leading-[17px] text-white">
+                {unread > 99 ? "99+" : unread}
+              </span>
+            )}
+          </span>
+        }
+        title={g.title || g.session_id.slice(0, 8)}
+        meta={g.last_message_preview ?? ""}
+        titleClassName={active ? "text-text-primary" : undefined}
+      />
     );
   };
 
-  /** One collapsible banner + its rows. Same band as the node band and the
-   *  Users band — see `sidebarGroupBanner.ts`, which owns the 1px inset on all
-   *  sides. No `w-full`: the band plus a margin would overflow the scroll
-   *  viewport and get clipped. */
+  /** One collapsible L2 header + L3 rows (rows nest one step further). */
   const renderGroupSection = (
     bucket: GroupBucket,
     rows: (typeof projectGroups),
     Icon: typeof MessagesSquare,
   ) => {
-    const collapsed = collapsedSections[bucket] ?? false;
+    const collapsed = collapsedSections[bucket] ?? true;
     return (
       <div data-testid={`group-section-${bucket}`}>
         <div className={SIDEBAR_GROUP_BANNER_CN}>
@@ -872,17 +947,22 @@ export function AgentList({ width }: AgentListProps) {
             aria-expanded={!collapsed}
             aria-label={t(`agentList.${bucket}GroupsBanner`)}
             data-testid={`group-header-${bucket}`}
-            className="flex h-6 min-w-0 flex-1 items-center gap-1.5 px-3 text-left text-xs font-medium text-text-tertiary transition-colors duration-150 hover:text-text-tertiary"
+            className={SIDEBAR_GROUP_HEADER_BTN_CN}
           >
+            <span className={SIDEBAR_GROUP_HEADER_ICON_CN}>
+              <Icon className="h-3.5 w-3.5 shrink-0" aria-hidden />
+            </span>
+            <span className="min-w-0 truncate leading-none">{t(`agentList.${bucket}GroupsBanner`)}</span>
             <ChevronRight
-              className={cn("h-3 w-3 shrink-0 transition-transform duration-150", !collapsed && "rotate-90")}
+              className={cn(
+                "h-3 w-3 shrink-0 text-text-tertiary transition-transform duration-150",
+                !collapsed && "rotate-90",
+              )}
             />
-            <Icon className="h-3 w-3 shrink-0 opacity-70" aria-hidden />
-            <span className="truncate">{t(`agentList.${bucket}GroupsBanner`)}</span>
-            <span className={cn("ml-auto", COUNT_BADGE_NEUTRAL_CN)}>{rows.length}</span>
+            <span className={cn("ml-auto leading-none", COUNT_BADGE_NEUTRAL_CN)}>{rows.length}</span>
           </button>
         </div>
-        {!collapsed && rows.map(renderGroupRow)}
+        {!collapsed && <div className={TREE_NEST_CN}>{rows.map(renderGroupRow)}</div>}
       </div>
     );
   };
@@ -915,176 +995,320 @@ export function AgentList({ width }: AgentListProps) {
           </button>
         </div>
       )}
-      {/* Header — search input */}
-      {/* Search band: `min-h-[var(--ui-list-header-h)]` + `items-center`
-          matches pm / extensions / doc / settings, whose search boxes sit in
-          the same token-sized band. The ad-hoc `px-3 py-2` made this
-          header taller than its siblings at the same global font size, so
-          the chat column's search box read as oversized next to pm's.
-          Collapsed keeps its own tighter padding (icon-only mode).
-          `text-xs` here is what actually closes the remaining gap: the pm /
-          extensions / doc panes set `text-xs` on the PANE root, and since
-          every `--text-*` token is em-based (relative to the parent), their
-          `StyledInput` — which is itself `text-xs` — computes 0.857 × 12 ≈
-          10.3px. This column cannot carry `text-xs` on its root (the
-          ConfirmDialog / PublishWizard it renders would shrink with it), so
-          the band takes the step locally and the box matches its siblings
-          byte for byte. Row names are unaffected — they already declare
-          `text-xs` against the 14px base, i.e. the same 12px pm's rows
-          inherit. */}
+      {/* clean-style left-top: Search / + only. `px-3` matches L1 tree icons. */}
       <div className={cn(
-        "flex min-h-[var(--ui-list-header-h)] items-center border-b border-border-divider text-xs",
+        "flex min-h-[var(--ui-list-header-h)] items-center justify-between gap-1",
         isCollapsed ? "px-1.5" : "px-3",
       )}>
-        <div className="relative min-w-0 flex-1">
-          <Search
-            className="absolute left-2 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-text-tertiary "
-          />
-          <StyledInput
-            type="text"
-            value={searchQuery}
-            onChange={(e) => setSearchQuery(e.target.value)}
-            placeholder={isCollapsed ? "" : t("agentList.searchPlaceholder")}
-            aria-label={t("agentList.searchPlaceholder")}
-            className={cn(
-              "rounded-md bg-input-bg pl-7 py-1.5",
-              isCollapsed ? "min-w-0 pr-0" : "pr-2",
-            )}
-          />
-        </div>
-      </div>
-
-      {/* Agent list */}
-      <OverlayScrollbar role="list" aria-label={t("agentList.ariaLabelAgentList")}>
-
-        {loading && agentsList.length === 0 && (
-          <div className="flex items-center justify-center py-8">
-            <div className="h-5 w-5 animate-spin rounded-full border-2 border-border-strong border-t-zinc-600 dark:border-t-zinc-300" />
-          </div>
-        )}
-
-        {visibleGroups.map((group) => {
-              const collapsed = collapsedNodes.has(group.nodeId);
-              const nodeOnline = group.node?.online ?? false;
-              return (
-                <Fragment key={group.nodeId}>
-                  <NodeGroupHeader
-                    nodeName={nodeDisplayName(group)}
-                    online={nodeOnline}
-                    statusLabel={t(
-                      nodeOnline ? "settings.nodesOnline" : "settings.nodesOffline",
-                    )}
-                    collapsed={collapsed}
-                    onToggle={() => toggleNode(group.nodeId)}
-                    // ADR-087: `can_manage` undefined = pre-087 Gateway →
-                    // treat as manageable (show); false = explicitly denied.
-                    canManage={group.node?.can_manage !== false}
-                    onManagePermissions={() =>
-                      setPermTarget({
-                        kind: "node",
-                        id: group.nodeId,
-                        name: nodeDisplayName(group),
-                        // The dialog offers Delete only for a node that is
-                        // offline (the Gateway refuses an online one with
-                        // 409) and only for a caller who can manage it.
-                        // `can_manage` absent = pre-087 Gateway → treat as
-                        // manageable, matching `canManage` above.
-                        online: group.node?.online,
-                        canManage: group.node?.can_manage,
-                      })
-                    }
-                    permissionsLabel={t("agentList.nodePermissions")}
-                    compact={isCollapsed}
-                  />
-                  {/* ADR-087 D5: install is a NODE-manage action
-                      (`check_node_manage` in the install handler), so the
-                      entry must not be offered to a caller who cannot use
-                      it. `public` nodes are visible to everyone but are
-                      still not manageable — previously this button showed
-                      regardless and only failed on click. */}
-                  {!collapsed &&
-                    group.agents.length === 0 &&
-                    group.node?.can_manage !== false && (
-                      <button
-                        type="button"
-                        onClick={() => setLibraryDialog({ open: true, nodeId: group.nodeId })}
-                        disabled={!nodeOnline}
-                        title={t("agentList.installAgent")}
-                        data-testid="node-group-install"
-                        className="flex w-full items-center gap-2 px-3 py-2 text-left text-xs text-text-tertiary transition-colors hover:bg-[var(--color-accent)]/10 hover:text-text-secondary disabled:cursor-not-allowed disabled:opacity-50 disabled:hover:bg-transparent"
-                      >
-                        <Plus className="h-3.5 w-3.5 shrink-0" />
-                        <span className="truncate">{t("agentList.installAgent")}</span>
-                      </button>
-                    )}
-                  {!collapsed &&
-                    group.agents.map((agent) => renderAgentItem(agent))}
-                </Fragment>
-              );
-            })}
-
-        {!loading && visibleGroups.length === 0 && (
-          <div className="px-3 py-8 text-center text-xs text-text-tertiary ">
-            {agentsList.length === 0 ? t("agentList.noAgentsInstalled") : t("agentList.noMatchingAgents")}
-          </div>
-        )}
-
-        {/* The reveal for nodes hidden by the offline display window. */}
-        {!loading && staleNodeCount > 0 && (
-          <button
-            type="button"
-            data-testid="agent-list-toggle-stale-nodes"
-            onClick={() => setShowStaleNodes((v) => !v)}
-            className="flex w-full items-center gap-2 px-3 py-2 text-left text-10 text-text-tertiary transition-colors hover:bg-[var(--color-accent)]/10 hover:text-text-secondary"
-          >
-            {showStaleNodes ? (
-              <EyeOff className="h-3.5 w-3.5 shrink-0" />
-            ) : (
-              <Eye className="h-3.5 w-3.5 shrink-0" />
-            )}
-            <span className="truncate">
-              {showStaleNodes
-                ? t("agentList.hideInactiveNodes", { count: staleNodeCount })
-                : t("agentList.showInactiveNodes", { count: staleNodeCount })}
-            </span>
-          </button>
-        )}
-
-        {/* Three group banners, one per kind of group (design 27 §4.4, ADR-098
-            P1): 自建群 (`user_group`), 项目群 and 工作流群 (both `project_group`,
-            split on their container-id prefix by `splitGroupsByKind`). They used
-            to share ONE band, which stopped being scannable once a user had a
-            few of each. Creating a group stays in the bottom `+` menu — a
-            banner is only the collapse toggle + count.
-            An empty 项目群 / 工作流群 bucket is hidden: its first member is
-            created in PM, so an empty band here is pure noise. 自建群 always
-            shows, so the section does not vanish on a fresh account. Local mode
-            (no account) hides all three. */}
-        {selfUserId && (
-          <>
-            {renderGroupSection("chat", groupBuckets.chat, MessagesSquare)}
-            {groupBuckets.project.length > 0 &&
-              renderGroupSection("project", groupBuckets.project, FolderKanban)}
-            {groupBuckets.workflow.length > 0 &&
-              renderGroupSection("workflow", groupBuckets.workflow, Workflow)}
-          </>
-        )}
-
-        {newGroupOpen && <NewGroupDialog onClose={() => setNewGroupOpen(false)} />}
-
-        {/* ADR-076 §决策 7: account group, below the agent groups. */}
-        <UserList ref={userListRef} />
-      </OverlayScrollbar>
-
-      <div ref={addMenuRef} className="relative p-1.5">
         <button
-          onClick={() => {
-            setAddMenuOpen(!addMenuOpen);
-          }}
-          className="flex w-full items-center justify-center rounded-md px-0 py-[var(--ui-btn-py)] text-xs font-medium text-text-secondary transition-colors hover:bg-[var(--color-accent)]/10 focus-visible:bg-nav-control "
+          type="button"
+          className={cn(toolbarIconButton, "h-[26px] w-[26px] rounded-full")}
+          title={t("agentList.searchPlaceholder")}
+          aria-label={t("agentList.searchPlaceholder")}
+          onClick={() => setPalette({ open: true, mode: "search" })}
+        >
+          <Search className="h-3.5 w-3.5" />
+        </button>
+        <button
+          type="button"
+          className={cn(toolbarIconButton, "h-[26px] w-[26px] rounded-full")}
+          title={t("agentList.ariaLabelAddAgent")}
           aria-label={t("agentList.ariaLabelAddAgent")}
+          onClick={() => setPalette({ open: true, mode: "create" })}
         >
           <Plus className="h-3.5 w-3.5" />
+        </button>
+      </div>
+      {searchQuery.trim() && (
+        <div className="border-b border-border-divider px-3 py-1.5 text-[11px] text-text-tertiary">
+          Filter: {searchQuery}
+          <button
+            type="button"
+            className="ml-2 underline"
+            onClick={() => setSearchQuery("")}
+          >
+            clear
+          </button>
+        </div>
+      )}
+
+      {/* clean-style left tree: L1 sections (Chat / MyTodos / Projects / …) */}
+      <OverlayScrollbar role="list" aria-label={t("agentList.ariaLabelAgentList")}>
+        {/* ── Chat ── */}
+        <div data-testid="tree-section-chat" className="mb-px">
+          <TreeSectionHeader
+            icon={MessagesSquare}
+            label={t("navBar.chat")}
+            count={agentsList.length + visibleGroupsChats.length}
+            collapsed={collapsedL1.chat}
+            active={currentView === "chat"}
+            onToggle={() => activateL1("chat")}
+          />
+          {!collapsedL1.chat && (
+            <div className={TREE_NEST_CN}>
+              {loading && agentsList.length === 0 && (
+                <div className="flex items-center justify-center py-8">
+                  <div className="h-5 w-5 animate-spin rounded-full border-2 border-border-strong border-t-zinc-600 dark:border-t-zinc-300" />
+                </div>
+              )}
+
+              {visibleGroups.map((group) => {
+                const collapsed = !expandedNodes.has(group.nodeId);
+                const nodeOnline = group.node?.online ?? false;
+                return (
+                  <Fragment key={group.nodeId}>
+                    <NodeGroupHeader
+                      nodeName={nodeDisplayName(group)}
+                      online={nodeOnline}
+                      statusLabel={t(
+                        nodeOnline ? "settings.nodesOnline" : "settings.nodesOffline",
+                      )}
+                      collapsed={collapsed}
+                      onToggle={() => toggleNode(group.nodeId)}
+                      canManage={group.node?.can_manage !== false}
+                      onManagePermissions={() =>
+                        setPermTarget({
+                          kind: "node",
+                          id: group.nodeId,
+                          name: nodeDisplayName(group),
+                          online: group.node?.online,
+                          canManage: group.node?.can_manage,
+                        })
+                      }
+                      permissionsLabel={t("agentList.nodePermissions")}
+                      compact={isCollapsed}
+                    />
+                    {!collapsed && (
+                      <div className={TREE_NEST_CN}>
+                        {group.agents.length === 0 &&
+                          group.node?.can_manage !== false && (
+                            <button
+                              type="button"
+                              onClick={() => setLibraryDialog({ open: true, nodeId: group.nodeId })}
+                              disabled={!nodeOnline}
+                              title={t("agentList.installAgent")}
+                              data-testid="node-group-install"
+                              className="flex w-full items-center gap-2 px-2 py-2 text-left text-xs text-text-tertiary transition-colors hover:bg-[var(--color-accent)]/10 hover:text-text-secondary disabled:cursor-not-allowed disabled:opacity-50 disabled:hover:bg-transparent"
+                            >
+                              <Plus className="h-3.5 w-3.5 shrink-0" />
+                              <span className="truncate">{t("agentList.installAgent")}</span>
+                            </button>
+                          )}
+                        {group.agents.map((agent) => renderAgentItem(agent))}
+                      </div>
+                    )}
+                  </Fragment>
+                );
+              })}
+
+              {!loading && visibleGroups.length === 0 && (
+                <div className="px-3 py-8 text-center text-xs text-text-tertiary ">
+                  {agentsList.length === 0
+                    ? t("agentList.noAgentsInstalled")
+                    : t("agentList.noMatchingAgents")}
+                </div>
+              )}
+
+              {!loading && staleNodeCount > 0 && (
+                <button
+                  type="button"
+                  data-testid="agent-list-toggle-stale-nodes"
+                  onClick={() => setShowStaleNodes((v) => !v)}
+                  className="flex w-full items-center gap-2 px-3 py-2 text-left text-10 text-text-tertiary transition-colors hover:bg-[var(--color-accent)]/10 hover:text-text-secondary"
+                >
+                  {showStaleNodes ? (
+                    <EyeOff className="h-3.5 w-3.5 shrink-0" />
+                  ) : (
+                    <Eye className="h-3.5 w-3.5 shrink-0" />
+                  )}
+                  <span className="truncate">
+                    {showStaleNodes
+                      ? t("agentList.hideInactiveNodes", { count: staleNodeCount })
+                      : t("agentList.showInactiveNodes", { count: staleNodeCount })}
+                  </span>
+                </button>
+              )}
+
+              {selfUserId && (
+                <>
+                  {renderGroupSection("chat", groupBuckets.chat, MessagesSquare)}
+                  {groupBuckets.project.length > 0 &&
+                    renderGroupSection("project", groupBuckets.project, FolderKanban)}
+                  {groupBuckets.workflow.length > 0 &&
+                    renderGroupSection("workflow", groupBuckets.workflow, Workflow)}
+                </>
+              )}
+
+              {newGroupOpen && <NewGroupDialog onClose={() => setNewGroupOpen(false)} />}
+              <UserList ref={userListRef} />
+            </div>
+          )}
+        </div>
+
+        {/* ── MyTodos / Projects / Workflows / Docs / Apps ── */}
+        <div data-testid="tree-section-todos" className="mb-px">
+          <TreeSectionHeader
+            icon={ListTodo}
+            label={t("pm.myTodo")}
+            collapsed={collapsedL1.todos}
+            active={currentView === "projects" && (pmActivePane === "todoProjects" || pmActivePane === "todoWorkflows")}
+            onToggle={() => activateL1("todos", "todoProjects")}
+          />
+          {!collapsedL1.todos && (
+            <div className={TREE_NEST_CN}>
+              <SidebarEntityRow
+                avatar={
+                  <DefaultIcon
+                    scope="project"
+                    size={SIDEBAR_ROW_AVATAR_PX}
+                    className="shrink-0"
+                  />
+                }
+                title={t("pm.myTodoProjects")}
+                selected={pmActivePane === "todoProjects"}
+                onClick={() => {
+                  setPmActivePane("todoProjects");
+                  onViewChange?.("projects");
+                }}
+              />
+              <SidebarEntityRow
+                avatar={
+                  <DefaultIcon
+                    scope="workflow"
+                    size={SIDEBAR_ROW_AVATAR_PX}
+                    className="shrink-0"
+                  />
+                }
+                title={t("pm.myTodoWorkflows")}
+                selected={pmActivePane === "todoWorkflows"}
+                onClick={() => {
+                  setPmActivePane("todoWorkflows");
+                  onViewChange?.("projects");
+                }}
+              />
+            </div>
+          )}
+        </div>
+        <div data-testid="tree-section-projects" className="mb-px">
+          <TreeSectionHeader
+            icon={FolderKanban}
+            label={t("navBar.projects")}
+            count={pmProjects.length}
+            collapsed={collapsedL1.projects}
+            active={currentView === "projects" && pmActivePane === "projects"}
+            onToggle={() => activateL1("projects", "projects")}
+          />
+          {!collapsedL1.projects && (
+            <div className={TREE_NEST_CN}>
+              {pmProjects.map((p) => (
+                <SidebarEntityRow
+                  key={p.id}
+                  avatar={<ProjectAvatar project={p} size={SIDEBAR_ROW_AVATAR_PX} />}
+                  title={p.title}
+                  selected={selectedPmProject?.id === p.id && pmActivePane === "projects"}
+                  onClick={() => {
+                    setPmActivePane("projects");
+                    selectPmProject(p.id);
+                    onViewChange?.("projects");
+                  }}
+                />
+              ))}
+              {pmProjects.length === 0 && (
+                <div className="px-2 py-2 text-[11px] text-text-tertiary">{t("pm.emptyTitle")}</div>
+              )}
+            </div>
+          )}
+        </div>
+        <div data-testid="tree-section-workflows" className="mb-px">
+          <TreeSectionHeader
+            icon={Workflow}
+            label={t("pm.workflows")}
+            count={pmWorkflows.length}
+            collapsed={collapsedL1.workflows}
+            active={currentView === "projects" && pmActivePane === "workflows"}
+            onToggle={() => activateL1("workflows", "workflows")}
+          />
+          {!collapsedL1.workflows && (
+            <div className={TREE_NEST_CN}>
+              {pmWorkflows.map((w) => (
+                <SidebarEntityRow
+                  key={w.id}
+                  avatar={
+                    <ProjectAvatar
+                      project={w}
+                      scope="workflow"
+                      size={SIDEBAR_ROW_AVATAR_PX}
+                    />
+                  }
+                  title={w.title}
+                  selected={selectedPmWorkflow?.id === w.id && pmActivePane === "workflows"}
+                  onClick={() => {
+                    setPmActivePane("workflows");
+                    selectPmWorkflow(w.id);
+                    onViewChange?.("projects");
+                  }}
+                />
+              ))}
+              {pmWorkflows.length === 0 && (
+                <div className="px-2 py-2 text-[11px] text-text-tertiary">{t("pm.noWorkflowsYet")}</div>
+              )}
+            </div>
+          )}
+        </div>
+        <div data-testid="tree-section-docs" className="mb-px">
+          <TreeSectionHeader
+            icon={FileText}
+            label={t("navBar.docs")}
+            collapsed={collapsedL1.docs}
+            active={currentView === "docs"}
+            onToggle={() => activateL1("docs")}
+          />
+          {!collapsedL1.docs && (
+            <div className={TREE_NEST_CN} data-testid="tree-docs-nest">
+              <DocTreeSidebar embedded />
+            </div>
+          )}
+        </div>
+        <div data-testid="tree-section-apps" className="mb-px">
+          <TreeSectionHeader
+            icon={AppWindow}
+            label={t("navBar.extensions")}
+            collapsed={collapsedL1.apps}
+            active={currentView === "extensions" || currentView === "app"}
+            onToggle={() => activateL1("apps")}
+          />
+          {!collapsedL1.apps && (
+            <AppsTreeLeaves
+              onBrowseGallery={() => {
+                // L1 Apps home (gallery + shelves), not a random open app tab.
+                onViewChange?.("extensions");
+              }}
+            />
+          )}
+        </div>
+      </OverlayScrollbar>
+
+      {/* clean-style account: avatar + name only (no email); opens settings. */}
+      <div ref={addMenuRef} className="relative px-1.5 pb-2 pt-1">
+        <button
+          type="button"
+          onClick={() => onOpenSettings?.()}
+          className="flex w-full items-center gap-2 rounded-md px-2 py-1 text-left transition-colors hover:bg-[var(--color-accent)]/10"
+          aria-label={t("navBar.editProfile")}
+        >
+          <UserAvatar
+            displayName={account?.display_name ?? profile.displayName}
+            avatarUrl={profile.backendAvatarUrl ?? null}
+            builtinAvatarId={profile.backendBuiltinAvatarId ?? undefined}
+            size={26}
+            className="shrink-0"
+          />
+          {!isCollapsed && (
+            <span className="min-w-0 flex-1 truncate text-[length:var(--ui-text-chrome)] font-semibold text-text-primary">
+              {account?.display_name ?? profile.displayName}
+            </span>
+          )}
+          <Settings className="h-3.5 w-3.5 shrink-0 text-text-tertiary" />
         </button>
         {addMenuOpen && (
           <div className="absolute bottom-full left-1 z-50 mb-1 w-max rounded-md border border-border-outer bg-modal-surface py-1 shadow-lg">
@@ -1109,9 +1333,6 @@ export function AgentList({ width }: AgentListProps) {
                 <Plus className="h-3.5 w-3.5" />
                 {t("agentList.installAgent")}
               </button>
-              {/* ADR-087: only meaningful in multi-user mode — in local
-                  mode the Gateway already auto-spawns the local node and
-                  there is no account to bind an owner to. */}
               {selfAccount && (
                 <button
                   onClick={() => {
@@ -1249,7 +1470,10 @@ export function AgentList({ width }: AgentListProps) {
             const entry = Object.entries(useAgentStore.getState().agents).find(
               ([, s]) => s.meta.agent_id === result.agent_id,
             );
-            if (entry) selectAgent(entry[0]);
+            if (entry) {
+              showChatPane();
+              selectAgent(entry[0]);
+            }
           });
         }}
         onClose={() => setCloneSource(null)}
@@ -1271,11 +1495,41 @@ export function AgentList({ width }: AgentListProps) {
           setShowCreateWizard(false);
           addToast({ type: "success", message: t("agentList.agentCreated", { agentId }) });
           void fetchAgents().then(() => {
+            showChatPane();
             selectAgent(agentId);
           });
         }}
         onClose={() => setShowCreateWizard(false)}
       />
+
+      <UnifiedCommandPalette
+        open={palette.open}
+        mode={palette.mode}
+        onClose={() => setPalette((p) => ({ ...p, open: false }))}
+        onNavigate={(view) => onViewChange?.(view)}
+        onCreateAgent={() => setShowCreateWizard(true)}
+        onInstallAgent={() => setLibraryDialog({ open: true })}
+        onCreateGroup={
+          selfAccount ? () => setNewGroupOpen(true) : undefined
+        }
+        onCreateLibrary={() => setDocLibraryCreateOpen(true)}
+        onPickAgent={(agentId) => {
+          showChatPane();
+          selectAgent(agentId);
+        }}
+        onPickGroup={(sessionId) => {
+          showChatPane();
+          if (selectedAgentId) selectAgent(null);
+          selectGroup(sessionId);
+        }}
+      />
+
+      {docLibraryCreateOpen && (
+        <DocLibraryDialog
+          mode="create"
+          onClose={() => setDocLibraryCreateOpen(false)}
+        />
+      )}
     </div>
   );
 }
@@ -1292,6 +1546,57 @@ export function AgentList({ width }: AgentListProps) {
  * Gateway has marked it offline. `statusLabel` is surfaced through the
  * native `title` tooltip so the dot's meaning is discoverable on hover.
  */
+
+/** Prototype `tree-header`: circle icon + label + chevron + optional count. */
+function TreeSectionHeader({
+  icon: Icon,
+  label,
+  count,
+  collapsed,
+  active,
+  onToggle,
+}: {
+  icon: LucideIcon;
+  label: string;
+  count?: number;
+  collapsed: boolean;
+  active?: boolean;
+  onToggle: () => void;
+}) {
+  return (
+    <button
+      type="button"
+      onClick={onToggle}
+      aria-expanded={!collapsed}
+      data-testid="tree-section-header"
+      className={cn(
+        // Same gutter + 26px icon box as the Search/+ header buttons so
+        // L1 glyphs share one vertical axis with the search icon.
+        "flex h-8 w-full items-center gap-1.5 rounded-md px-3 text-left text-[length:var(--ui-text-chrome)] font-semibold leading-none text-text-primary",
+        "hover:bg-black/[0.045] dark:hover:bg-white/[0.06]",
+        active && !collapsed && "bg-black/[0.06] dark:bg-white/[0.08]",
+      )}
+    >
+      <span className="flex h-[26px] w-[26px] shrink-0 items-center justify-center text-text-secondary">
+        <Icon className="h-3.5 w-3.5 shrink-0" aria-hidden />
+      </span>
+      <span className="min-w-0 truncate leading-none">{label}</span>
+      <ChevronRight
+        className={cn(
+          "h-3 w-3 shrink-0 text-text-tertiary transition-transform duration-150",
+          !collapsed && "rotate-90",
+        )}
+        aria-hidden
+      />
+      {count != null && (
+        <span className="ml-auto text-[11px] font-medium leading-none tabular-nums text-text-tertiary">
+          {count}
+        </span>
+      )}
+    </button>
+  );
+}
+
 interface NodeGroupHeaderProps {
   nodeName: string;
   online: boolean;
@@ -1325,30 +1630,7 @@ function NodeGroupHeader({
   return (
     <div
       data-testid="node-group-header"
-      className={cn(
-        // The banner's shape (rounded band + its fill) comes from the
-        // shared constant so the node band, the project-groups band and
-        // the Users band cannot drift apart.
-        SIDEBAR_GROUP_BANNER_CN,
-        // h-6 (24px) — a touch taller than a third of the agent row's
-        // ~56px, so the node label has comfortable breathing room.
-        // The 1px horizontal inset comes from the shared constant (all
-        // three bands) so the rounded corners are not clipped by the pane
-        // border; the width stays `auto` — a block box fills its parent
-        // minus the margins.
-        "items-center text-left",
-        // `text-xs` + normal case, matching the agent / user row names
-        // right below it. This header was `text-10 uppercase tracking-wide`
-        // — nominally a size SMALLER than the rows, but caps + letter
-        // spacing inflated its visual mass, so the group row read heavier
-        // than the names it introduces. A node name is also an identifier
-        // (`node-01`, host names), not a section label, so it must not be
-        // case-folded either.
-        "text-xs font-medium",
-        "text-text-tertiary ",
-        "hover:text-text-tertiary",
-        "transition-colors duration-150",
-      )}
+      className={cn(SIDEBAR_GROUP_BANNER_CN, "text-left")}
     >
       {/* Collapse toggle — a real button filling the row; the permissions
           icon sits beside it (buttons must not nest). */}
@@ -1359,31 +1641,22 @@ function NodeGroupHeader({
         aria-label={`Toggle node group: ${nodeName}`}
         title={statusLabel}
         className={cn(
-          "flex min-w-0 flex-1 items-center py-1 text-left",
-          // Rail width: tighter gutters so the three survivors (chevron, dot,
-          // gear) fit in 64px. At `px-3` they came to 68px and the row
-          // overflowed again.
-          compact ? "gap-1 px-1" : "gap-1.5 px-3",
+          SIDEBAR_GROUP_HEADER_BTN_CN,
+          compact && "gap-1 px-1",
         )}
       >
+        {!compact && (
+          <span className={SIDEBAR_GROUP_HEADER_ICON_CN}>
+            <Monitor className="h-3.5 w-3.5 shrink-0" aria-hidden />
+          </span>
+        )}
+        {!compact && <span className="min-w-0 truncate leading-none">{nodeName}</span>}
         <ChevronRight
           className={cn(
-            "h-3 w-3 shrink-0 transition-transform duration-150",
+            "h-3 w-3 shrink-0 text-text-tertiary transition-transform duration-150",
             !collapsed && "rotate-90",
           )}
         />
-        {/* ponytail: 12px Monitor = "this row is a machine, not an agent".
-            Purely decorative next to the dot — if a second machine glyph is
-            ever needed (e.g. remote vs local), split by node kind.
-            Dropped on the rail: there is no room for it beside the gear, and
-            at 64px the monitor is what used to land on top of the gear. */}
-        {!compact && <Monitor className="h-3 w-3 shrink-0 opacity-70" aria-hidden />}
-        {/* Online dot trails the name: the row now leads with "a machine
-            called X", and the status reads as a trailing badge rather than
-            a second leading glyph competing with the monitor icon.
-            The name goes on the rail for the same reason as the monitor; the
-            dot stays, because it is the band's only remaining information. */}
-        {!compact && <span className="truncate">{nodeName}</span>}
         <span
           className={cn(
             "h-1.5 w-1.5 shrink-0 rounded-full",
@@ -1392,8 +1665,6 @@ function NodeGroupHeader({
           aria-hidden
         />
       </button>
-      {/* ADR-087: node permissions entry — hidden unless the caller may
-          manage this node (owner / guest / admin; Local mode counts). */}
       {canManage && (
         <button
           type="button"
@@ -1402,16 +1673,11 @@ function NodeGroupHeader({
           aria-label={permissionsLabel}
           data-testid="node-permissions-btn"
           className={cn(
-            "flex h-6 w-6 shrink-0 items-center justify-center rounded-md text-text-tertiary transition-colors hover:bg-[var(--color-accent)]/10 hover:text-text-tertiary",
-            // The rail keeps this button (it is the band's only action) and
-            // trims its outer margin to pay for the narrower row.
-            compact ? "mr-1" : "mr-2",
+            "mr-1 flex h-7 w-7 shrink-0 items-center justify-center rounded-md text-text-tertiary transition-colors hover:bg-black/[0.045] hover:text-text-tertiary dark:hover:bg-white/[0.06]",
+            compact && "mr-0.5",
           )}
         >
-          {/* ponytail: icon only shrinks to 90% (14 -> 12.6px) for a lighter
-              glyph; the button box stays h-6 w-6 so padding + hit area are
-              unchanged. Swap back to h-3.5 w-3.5 if the row density changes. */}
-          <Settings className="h-[12.6px] w-[12.6px]" />
+          <Settings className="h-3.5 w-3.5" />
         </button>
       )}
     </div>

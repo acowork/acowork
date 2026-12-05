@@ -2811,8 +2811,11 @@
     "save": "保存",
     "versionConflict": "文档已被他人更新（版本冲突）。刷新将加载最新版本，未保存的本地修改会丢失。",
     "refreshNow": "刷新",
+    "explorerTab": "主页",
+    "closeFileTab": "关闭文件",
     "discardTitle": "放弃未保存的修改？",
     "discardSwitchMsg": "当前文档有未保存的修改，切换后这些修改将丢失。",
+    "discardCloseTabMsg": "当前文档有未保存的修改，关闭标签后这些修改将丢失。",
     "discard": "放弃修改",
     "openedInHostedApp": "{{file}} 已在 {{app}} 中打开，请在左侧应用里编辑。",
     "keptPreviousInHostedApp": "已保留 {{app}} 中的上一份文档。需要时从左侧导航打开继续编辑。",
@@ -2926,6 +2929,7 @@
   },
   "groupChat": {
     "members": "{{count}} 名成员",
+    "directMessage": "私信",
     "loadEarlier": "加载更早的消息",
     "empty": "还没有消息",
     "placeholder": "发消息给项目组",
@@ -3061,6 +3065,15 @@
     "cancel": "取消",
     "rollback": "回滚",
     "installLocal": "本地 .app",
+    "installLocalHint": "从 .app 包安装",
+    "homeTab": "主页",
+    "closeAppTab": "关闭应用",
+    "galleryTitle": "应用库",
+    "gallerySubtitle": "浏览并安装更多应用。",
+    "galleryCount": "共 {{count}} 个应用",
+    "galleryPage": "{{page}} / {{total}}",
+    "galleryPrev": "上一页",
+    "galleryNext": "下一页",
     "galleryUnavailable": "应用目录不可用",
     "badgeInstalled": "已安装",
     "badgeUpdate": "可更新",
@@ -3082,7 +3095,9 @@
     "recommendedNoPackage": "安装包不可用",
     "installedTitle": "已安装",
     "installedSubtitle": "本机已安装的应用：可直接打开，或选中查看详情。",
-    "installedEmpty": "还没有已安装的应用。"
+    "installedEmpty": "还没有已安装的应用。",
+    "browseGallery": "浏览应用库",
+    "browseGalleryHint": "安装更多应用"
   },
   "deliverables": {
     "title": "本轮产出（{{count}}）",
@@ -3122,5 +3137,18 @@
     "noSubfolders": "没有子文件夹",
     "name": "文件名",
     "save": "保存"
+  },
+  "workbench": {
+    "docsTab": "文档",
+    "appsTab": "应用",
+    "paletteSearchPlaceholder": "搜索 Bot、聊天、项目、文档、Apps…",
+    "paletteCreatePlaceholder": "新建 Bot、群聊、项目…",
+    "paletteActions": "操作",
+    "paletteEmpty": "无匹配结果",
+    "paletteSectionJump": "跳转到分区",
+    "paletteKindBot": "聊天 · Bot",
+    "paletteKindGroup": "聊天 · 群组",
+    "paletteKindProject": "项目",
+    "paletteKindApp": "应用"
   }
 }

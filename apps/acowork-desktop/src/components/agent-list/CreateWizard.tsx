@@ -33,6 +33,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { cn } from "../../lib/utils";
+import { DIALOG_BACKDROP_CLASS, DIALOG_SHEET_CLASS, DIALOG_TALL_MAX_CLASS } from "../../lib/dialogChrome";
 import {
   Sparkles,
   Bot,
@@ -609,9 +610,9 @@ export function CreateWizard({ open, onCreated, onClose, nodeId }: CreateWizardP
 
   return (
     <div className="fixed inset-0 z-50 flex items-center justify-center">
-      <div className="absolute inset-0 bg-modal-overlay" onClick={busy ? undefined : onClose} />
+      <div className={DIALOG_BACKDROP_CLASS} onClick={busy ? undefined : onClose} />
 
-      <div className="relative z-10 flex max-h-[90vh] w-full max-w-3xl flex-col rounded-md border border-border-outer bg-modal-surface shadow-xl">
+      <div className={cn(DIALOG_SHEET_CLASS, DIALOG_TALL_MAX_CLASS, "flex w-full max-w-3xl flex-col")}>
         {/* Header */}
         <div className="flex items-center justify-between border-b border-border-divider px-5 py-3 min-h-[var(--ui-dialog-zone-h)]">
           <div className="flex items-center gap-2">
@@ -1270,7 +1271,7 @@ export function CreateWizard({ open, onCreated, onClose, nodeId }: CreateWizardP
                 <ErrorBox message={previewError} />
               ) : preview ? (
                 <>
-                  <div className="max-h-[320px] overflow-auto rounded-md bg-surface-subtle px-4 py-3">
+                  <div className="max-h-[400px] overflow-auto rounded-md bg-surface-subtle px-4 py-3">
                     <pre className="whitespace-pre-wrap font-mono text-xs text-text-secondary">
                       {preview.toml}
                     </pre>

@@ -15,6 +15,8 @@ import { useDocTreeStore } from "../../stores/doc/treeStore";
 import { useDocEditorStore } from "../../stores/doc/editorStore";
 import type { TrashEntry } from "../../lib/doc-types";
 import { listRowHover } from "../../lib/ui-styles";
+import { DIALOG_BACKDROP_CLASS, DIALOG_SHEET_CLASS, DIALOG_COMPACT_MAX_CLASS } from "../../lib/dialogChrome";
+import { cn } from "../../lib/utils";
 
 interface TrashDialogProps {
   open: boolean;
@@ -89,14 +91,14 @@ export function TrashDialog({ open, onClose, disabled }: TrashDialogProps) {
   return (
     <div className="fixed inset-0 z-50 flex items-center justify-center">
       <div
-        className="absolute inset-0 bg-black/40"
+        className={DIALOG_BACKDROP_CLASS}
         onClick={onClose}
         aria-hidden
       />
       <div
         role="dialog"
         aria-label={t("doc.trash")}
-        className="relative z-10 flex max-h-[70vh] w-[440px] flex-col overflow-hidden rounded-lg border border-border-outer bg-surface shadow-xl dark:bg-zinc-900"
+        className={cn(DIALOG_SHEET_CLASS, DIALOG_COMPACT_MAX_CLASS, "flex w-[440px] flex-col overflow-hidden")}
       >
         <div className="flex items-center gap-2 border-b border-border-divider px-3 py-2">
           <Trash2 className="h-4 w-4 text-text-tertiary" aria-hidden />

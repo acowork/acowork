@@ -62,7 +62,14 @@ import {
 import { formatBubbleTime } from "../../lib/formatTime";
 import { BubbleMetaActions } from "./BubbleMetaActions";
 import { cn } from "../../lib/utils";
-import { composerChip, composerPlusButton, composerSendButton, toolbarIconButton } from "../../lib/ui-styles";
+import {
+  COMPOSER_SHELL_CN,
+  COMPOSER_WRAP_CN,
+  composerChip,
+  composerPlusButton,
+  composerSendButton,
+  toolbarIconButton,
+} from "../../lib/ui-styles";
 import { useStickToBottom } from "../../lib/stickToBottom";
 import { Tooltip } from "../common/Tooltip";
 import { UserAvatar } from "../common/UserAvatar";
@@ -77,7 +84,7 @@ import { ExecAttachmentLabels } from "./ExecAttachmentLabels";
 import { bubbleMetaAnchor } from "./bubbleMetaAnchor";
 import { detectPaste } from "./pasteDetect";
 import { useChatComposerBridge } from "../../hooks/useChatComposerBridge";
-import { useAutoGrowTextarea } from "../../hooks/useAutoGrowTextarea";
+import { COMPOSER_FIELD_ONE_LINE_PX, useAutoGrowTextarea } from "../../hooks/useAutoGrowTextarea";
 import { bubbleShapeClass } from "./bubbleShape";
 import { ChatMarkdown } from "./ChatMarkdown";
 import { CollapsibleChatContent } from "./CollapsibleChatContent";
@@ -309,7 +316,7 @@ const RowView = memo(function RowView({
                 `.prose-table-scroll`) do their job inside it, which is also
                 the contract Mobile's `.bubble` has always had. */}
               {(row.body || !row.attachments?.length) && (
-                <div className={`inline-block max-w-full ${bubbleShapeClass("peer")} bg-chat-bubble px-4 py-2.5  select-text break-words`}>
+                <div className={`inline-block max-w-full ${bubbleShapeClass("peer")} bg-chat-bubble px-[11px] py-[7px] select-text break-words`}>
                   {/* Agent speech is folded: an agent's answer is usually
                     LONG, and an unclamped bubble turns the transcript into a
                     wall of text — the shape of the conversation is what the
@@ -401,7 +408,7 @@ const RowView = memo(function RowView({
           />
             {row.body && (
               <div className={`max-w-full ${bubbleShapeClass("own")} bg-chat-user text-chat-user-text select-text`}>
-                <div className="px-4 py-2.5 whitespace-pre-wrap break-words">
+                <div className="whitespace-pre-wrap break-words px-[11px] py-[7px]">
                   {row.body}
                 </div>
               </div>
@@ -1528,8 +1535,8 @@ export function AgentChatView({ agentId, sessionId }: AgentChatViewProps) {
           card is the write surface (text field + the icon buttons that act on
           the message), and model / reasoning / workspace drop to the strip
           below it. */}
-      <div className="relative mx-6 mb-0.5">
-          <div className="min-h-[44px] rounded-[22px] border border-chat-input-border bg-chat-input-top px-[5px] py-[5px]">
+      <div className={COMPOSER_WRAP_CN}>
+          <div className={COMPOSER_SHELL_CN}>
         {/* The router's open question, docked over the composer's edge
             (ADR-106 revision 2026-11-11): always on screen, never covering
             the input. */}
@@ -1654,7 +1661,13 @@ export function AgentChatView({ agentId, sessionId }: AgentChatViewProps) {
               `scope="agent"`: the switches are the right panel's own (a Chat
               session has no tool layer of its own), and the Skills row drops out
               because skills have no agent-level setting. */}
-          <div className="flex items-end gap-1.5 p-0">
+          {/* `items-center`: + / send are 32px circles; with a one-line
+              field they share the capsule midline. `items-end` only helped
+              once the field grew past one line, and on a wrongly-tall empty
+              field it parked the circles on the bottom edge. Multi-line
+              drafts still look fine — the circles sit mid-block, same as
+              common IM composers. */}
+          <div className="flex items-center gap-1.5 p-0">
             <ComposerPlusMenu
               scope="agent"
               agentId={agentId}
@@ -1664,7 +1677,7 @@ export function AgentChatView({ agentId, sessionId }: AgentChatViewProps) {
               onCreateSession={handleCreateSession}
               buttonClassName={cn(toolbarIconButton, composerPlusButton)}
             />
-            <div className={cn(OVERLAY_SCROLL_HOST_CLASS, "min-w-0 flex-1")}>
+            <div className={cn(OVERLAY_SCROLL_HOST_CLASS, "min-h-0 min-w-0 flex-1")}>
               <textarea
                 ref={textareaRef}
                 rows={1}
@@ -1673,10 +1686,10 @@ export function AgentChatView({ agentId, sessionId }: AgentChatViewProps) {
                 placeholder={t("chatView.address.composerHint")}
                 disabled={composerLocked}
                 className={cn(
-                  "block w-full resize-none border-0 bg-transparent py-[5px] px-1.5 leading-[22px] outline-none placeholder:text-text-disabled  disabled:cursor-not-allowed disabled:opacity-50 overflow-y-auto",
+                  "block min-h-0 w-full resize-none border-0 bg-transparent py-[5px] px-1.5 leading-[22px] outline-none placeholder:text-text-disabled  disabled:cursor-not-allowed disabled:opacity-50 overflow-y-auto",
                   OVERLAY_SCROLL_VIEWPORT_CLASS,
                 )}
-                style={{ fontSize: "var(--ui-font-size, 0.875rem)" }}
+                style={{ fontSize: "var(--ui-font-size, 0.875rem)", height: COMPOSER_FIELD_ONE_LINE_PX }}
                 onKeyDown={(e) => {
                   /** Typing `@` at the start of a word opens the task list (ADR-106
                    *  D7) — one gesture on both chats, and the only one: the toolbar
@@ -1749,10 +1762,10 @@ export function AgentChatView({ agentId, sessionId }: AgentChatViewProps) {
             draft that seeds the execution session on send (design 27 §4.5).
             Skills are intentionally absent — not session-seeded, no chat-message
             channel, so nothing to show here (hidden, not disabled). */}
-        <div ref={setToolbarRef} className="@container/tb mt-0.5 flex items-center gap-2 pl-[38px] pr-3 py-0.5 min-w-[264px]">
+        <div ref={setToolbarRef} className="@container/tb mt-0.5 flex min-w-[264px] items-center gap-2 pl-[38px] pr-3 py-0.5">
           <div
             data-toolbar-cluster="left"
-            className="flex items-center gap-1 min-w-0 overflow-visible"
+            className="flex min-w-0 items-center gap-1 overflow-visible"
           >
             {availableModels.length > 0 && agentModel && (
               <ModelMenu

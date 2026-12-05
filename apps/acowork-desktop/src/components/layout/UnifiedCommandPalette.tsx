@@ -1,0 +1,459 @@
+/**
+ * clean-style unified Search / Create palette (prototype `#palette`).
+ *
+ * Search: bots / groups / projects / apps + section jumps.
+ * Create (+): new bot / install bot / group / project / doc library / apps.
+ */
+
+import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
+import { createPortal } from "react-dom";
+import {
+  AppWindow,
+  FileText,
+  FolderKanban,
+  MessageSquare,
+  MessagesSquare,
+  PackagePlus,
+  Search,
+  Sparkles,
+  Users,
+} from "lucide-react";
+import { cn } from "../../lib/utils";
+import { DIALOG_PALETTE_SHEET_CLASS } from "../../lib/dialogChrome";
+import type { NavView } from "../../lib/types";
+import { useTranslation } from "../../i18n/useTranslation";
+import { OverlayScrollbar } from "../common/OverlayScrollbar";
+import { useAgentStore } from "../../stores/agentStore";
+import { useProjectGroupStore } from "../../stores/projectGroupStore";
+import { usePmProjectStore } from "../../stores/pm/projectStore";
+import { usePmWorkflowStore } from "../../stores/pm/workflowStore";
+import { readCachedInstalledApps } from "../../lib/apps-api";
+import { openHostedAppGuarded, resolveAppById } from "../../lib/ensureAppUi";
+
+export type PaletteMode = "search" | "create";
+
+interface UnifiedCommandPaletteProps {
+  open: boolean;
+  mode: PaletteMode;
+  onClose: () => void;
+  onNavigate: (view: NavView) => void;
+  onCreateAgent?: () => void;
+  onInstallAgent?: () => void;
+  onCreateGroup?: () => void;
+  onCreateLibrary?: () => void;
+  onPickAgent?: (agentId: string) => void;
+  onPickGroup?: (sessionId: string) => void;
+}
+
+interface PaletteItem {
+  id: string;
+  title: string;
+  subtitle?: string;
+  icon: ReactNode;
+  run: () => void;
+  /** Hidden in search mode (prototype `.create-only`). */
+  createOnly?: boolean;
+  /** Hidden in create mode — entity hits / section jumps. */
+  searchOnly?: boolean;
+}
+
+function matchQuery(q: string, ...parts: Array<string | undefined | null>): boolean {
+  if (!q) return true;
+  const hay = parts.filter(Boolean).join(" ").toLowerCase();
+  return hay.includes(q);
+}
+
+export function UnifiedCommandPalette({
+  open,
+  mode,
+  onClose,
+  onNavigate,
+  onCreateAgent,
+  onInstallAgent,
+  onCreateGroup,
+  onCreateLibrary,
+  onPickAgent,
+  onPickGroup,
+}: UnifiedCommandPaletteProps) {
+  const { t } = useTranslation();
+  const [query, setQuery] = useState("");
+  const [activeIndex, setActiveIndex] = useState(0);
+  const inputRef = useRef<HTMLInputElement>(null);
+
+  const agents = useAgentStore((s) => s.agents);
+  const groups = useProjectGroupStore((s) => s.groups);
+  const projects = usePmProjectStore((s) => s.projects);
+  const selectProject = usePmProjectStore((s) => s.selectProject);
+  const openProjectCreate = usePmProjectStore((s) => s.openCreate);
+  const setActivePane = usePmWorkflowStore((s) => s.setActivePane);
+
+  useEffect(() => {
+    if (!open) return;
+    setQuery("");
+    setActiveIndex(0);
+    const id = requestAnimationFrame(() => inputRef.current?.focus());
+    return () => cancelAnimationFrame(id);
+  }, [open, mode]);
+
+  useEffect(() => {
+    if (!open) return;
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === "Escape") {
+        e.preventDefault();
+        onClose();
+      }
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [open, onClose]);
+
+  const q = query.trim().toLowerCase();
+
+  const { results, actions } = useMemo(() => {
+    const jump = (view: NavView) => {
+      onNavigate(view);
+      onClose();
+    };
+
+    const resultItems: PaletteItem[] = [];
+    const actionItems: PaletteItem[] = [
+      {
+        id: "new-bot",
+        title: t("agentList.createAgent"),
+        subtitle: t("common.create"),
+        icon: <Sparkles className="h-4 w-4" />,
+        createOnly: true,
+        run: () => {
+          onCreateAgent?.();
+          onClose();
+        },
+      },
+      {
+        id: "install-bot",
+        title: t("agentList.installAgent"),
+        subtitle: t("common.create"),
+        icon: <PackagePlus className="h-4 w-4" />,
+        createOnly: true,
+        run: () => {
+          onInstallAgent?.();
+          onClose();
+        },
+      },
+      {
+        id: "new-group",
+        title: t("agentList.newGroup"),
+        subtitle: t("common.create"),
+        icon: <Users className="h-4 w-4" />,
+        createOnly: true,
+        run: () => {
+          onCreateGroup?.();
+          onClose();
+        },
+      },
+      {
+        id: "new-project",
+        title: t("pm.newProject"),
+        subtitle: t("common.create"),
+        icon: <FolderKanban className="h-4 w-4" />,
+        createOnly: true,
+        run: () => {
+          setActivePane("projects");
+          openProjectCreate();
+          jump("projects");
+        },
+      },
+      {
+        id: "new-doclib",
+        title: t("doc.library.newLibrary"),
+        subtitle: t("common.create"),
+        icon: <FileText className="h-4 w-4" />,
+        createOnly: true,
+        run: () => {
+          onCreateLibrary?.();
+          jump("docs");
+        },
+      },
+      {
+        id: "install-app",
+        title: t("extensions.browseGallery"),
+        subtitle: t("extensions.browseGalleryHint"),
+        icon: <AppWindow className="h-4 w-4" />,
+        createOnly: true,
+        run: () => jump("extensions"),
+      },
+      {
+        id: "goto-chat",
+        title: t("navBar.chat"),
+        subtitle: t("workbench.paletteSectionJump"),
+        icon: <MessageSquare className="h-4 w-4" />,
+        searchOnly: true,
+        run: () => jump("chat"),
+      },
+      {
+        id: "goto-projects",
+        title: t("navBar.projects"),
+        subtitle: t("workbench.paletteSectionJump"),
+        icon: <FolderKanban className="h-4 w-4" />,
+        searchOnly: true,
+        run: () => jump("projects"),
+      },
+      {
+        id: "goto-docs",
+        title: t("navBar.docs"),
+        subtitle: t("workbench.paletteSectionJump"),
+        icon: <FileText className="h-4 w-4" />,
+        searchOnly: true,
+        run: () => jump("docs"),
+      },
+      {
+        id: "goto-apps",
+        title: t("navBar.extensions"),
+        subtitle: t("workbench.paletteSectionJump"),
+        icon: <AppWindow className="h-4 w-4" />,
+        searchOnly: true,
+        run: () => jump("extensions"),
+      },
+    ];
+
+    if (mode === "search") {
+      for (const [id, storage] of Object.entries(agents)) {
+        const name = storage.meta.name || id;
+        if (!matchQuery(q, name, id)) continue;
+        resultItems.push({
+          id: `agent:${id}`,
+          title: name,
+          subtitle: t("workbench.paletteKindBot"),
+          icon: <Sparkles className="h-4 w-4" />,
+          searchOnly: true,
+          run: () => {
+            onPickAgent?.(id);
+            onClose();
+          },
+        });
+      }
+      for (const g of groups) {
+        if (!matchQuery(q, g.title, g.session_id)) continue;
+        resultItems.push({
+          id: `group:${g.session_id}`,
+          title: g.title || g.session_id,
+          subtitle: t("workbench.paletteKindGroup"),
+          icon: <MessagesSquare className="h-4 w-4" />,
+          searchOnly: true,
+          run: () => {
+            onPickGroup?.(g.session_id);
+            onClose();
+          },
+        });
+      }
+      for (const p of projects) {
+        if (!matchQuery(q, p.title, p.id)) continue;
+        resultItems.push({
+          id: `project:${p.id}`,
+          title: p.title,
+          subtitle: t("workbench.paletteKindProject"),
+          icon: <FolderKanban className="h-4 w-4" />,
+          searchOnly: true,
+          run: () => {
+            setActivePane("projects");
+            selectProject(p.id);
+            jump("projects");
+          },
+        });
+      }
+      for (const app of readCachedInstalledApps() ?? []) {
+        if (!matchQuery(q, app.nav_label, app.name, app.id)) continue;
+        resultItems.push({
+          id: `app:${app.id}`,
+          title: app.nav_label || app.name || app.id,
+          subtitle: t("workbench.paletteKindApp"),
+          icon: <AppWindow className="h-4 w-4" />,
+          searchOnly: true,
+          run: () => {
+            void (async () => {
+              const full = (await resolveAppById(app.id)) ?? app;
+              await openHostedAppGuarded(full);
+              onClose();
+            })();
+          },
+        });
+      }
+    }
+
+    const filterAction = (it: PaletteItem) => {
+      if (mode === "search" && it.createOnly) return false;
+      if (mode === "create" && !it.createOnly) return false;
+      if (it.id === "new-group" && !onCreateGroup) return false;
+      if (it.id === "new-bot" && !onCreateAgent) return false;
+      if (it.id === "install-bot" && !onInstallAgent) return false;
+      if (it.id === "new-doclib" && !onCreateLibrary) return false;
+      return matchQuery(q, it.title, it.subtitle);
+    };
+
+    return {
+      results: resultItems.filter((it) => matchQuery(q, it.title, it.subtitle)),
+      actions: actionItems.filter(filterAction),
+    };
+  }, [
+    mode,
+    q,
+    t,
+    agents,
+    groups,
+    projects,
+    onNavigate,
+    onClose,
+    onCreateAgent,
+    onInstallAgent,
+    onCreateGroup,
+    onCreateLibrary,
+    onPickAgent,
+    onPickGroup,
+    openProjectCreate,
+    setActivePane,
+    selectProject,
+  ]);
+
+  const flat = useMemo(
+    () => (mode === "create" ? actions : [...results, ...actions]),
+    [mode, results, actions],
+  );
+
+  useEffect(() => {
+    setActiveIndex(0);
+  }, [query, mode, flat.length]);
+
+  useEffect(() => {
+    if (!open) return;
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === "ArrowDown") {
+        e.preventDefault();
+        setActiveIndex((i) => Math.min(i + 1, Math.max(flat.length - 1, 0)));
+      } else if (e.key === "ArrowUp") {
+        e.preventDefault();
+        setActiveIndex((i) => Math.max(i - 1, 0));
+      } else if (e.key === "Enter" && flat[activeIndex]) {
+        e.preventDefault();
+        flat[activeIndex]!.run();
+      }
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [open, flat, activeIndex]);
+
+  if (!open) return null;
+
+  const renderItem = (it: PaletteItem, index: number) => (
+    <button
+      key={it.id}
+      type="button"
+      data-palette-item={it.id}
+      onClick={it.run}
+      onMouseEnter={() => setActiveIndex(index)}
+      className={cn(
+        "flex w-full items-center gap-3 rounded-full px-2.5 py-2.5 text-left text-[length:var(--ui-font-size)] font-medium leading-tight text-text-primary transition-colors",
+        index === activeIndex
+          ? "bg-black/[0.06] dark:bg-white/10"
+          : "hover:bg-black/[0.045] dark:hover:bg-white/[0.06]",
+      )}
+    >
+      <span className="flex h-8 w-8 shrink-0 items-center justify-center rounded-full bg-black/[0.06] text-text-secondary dark:bg-white/10">
+        {it.icon}
+      </span>
+      <span className="min-w-0 flex-1">
+        <span className="block truncate">{it.title}</span>
+        {it.subtitle ? (
+          <span className="mt-0.5 block truncate text-[length:var(--ui-text-size)] font-normal text-text-tertiary">
+            {it.subtitle}
+          </span>
+        ) : null}
+      </span>
+    </button>
+  );
+
+  // Backdrop must NOT carry role="dialog": pill-mode CSS rounds every
+  // [role=dialog], which would clip the fullscreen overlay into a
+  // half-cut frame with square sheet corners. Mirror SettingsDialog —
+  // dimmer is a sibling, the sheet owns the dialog role + radius.
+  return createPortal(
+    <div className="fixed inset-0 z-[80] flex items-start justify-center px-4 pt-[12vh]">
+      <div
+        className="absolute inset-0 bg-black/28 backdrop-blur-[2px]"
+        onMouseDown={onClose}
+      />
+      <div
+        role="dialog"
+        aria-modal="true"
+        aria-label={
+          mode === "create"
+            ? t("agentList.ariaLabelAddAgent")
+            : t("workbench.paletteSearchPlaceholder")
+        }
+        data-testid="unified-command-palette"
+        data-mode={mode}
+        className={cn(
+          DIALOG_PALETTE_SHEET_CLASS,
+          "flex max-h-[min(600px,86vh)] w-full max-w-[520px] flex-col overflow-hidden",
+        )}
+      >
+        <div className="flex shrink-0 items-center gap-2.5 border-b border-border-divider px-[18px] pb-3 pt-4">
+          <Search className="h-[18px] w-[18px] shrink-0 text-text-tertiary" />
+          <input
+            ref={inputRef}
+            value={query}
+            onChange={(e) => setQuery(e.target.value)}
+            placeholder={
+              mode === "create"
+                ? t("workbench.paletteCreatePlaceholder")
+                : t("workbench.paletteSearchPlaceholder")
+            }
+            className="min-w-0 flex-1 bg-transparent text-[length:var(--ui-font-size)] leading-snug text-text-primary outline-none placeholder:text-text-tertiary"
+          />
+        </div>
+
+        {/* maxHeight (not fill=flex): short create lists hug content;
+            long search results scroll inside the sheet's max-height. */}
+        <OverlayScrollbar maxHeight="min(480px, calc(80vh - 72px))">
+          <div className="px-2.5 pb-3 pt-2">
+            {mode === "search" && (
+              <>
+                {results.length > 0 && (
+                  <div className="mb-1">
+                    {results.map((it, i) => renderItem(it, i))}
+                  </div>
+                )}
+                {actions.length > 0 && (
+                  <>
+                    <div className="px-2.5 pb-1.5 pt-2.5 text-[length:var(--ui-text-size)] font-semibold text-text-tertiary">
+                      {t("workbench.paletteActions")}
+                    </div>
+                    {actions.map((it, i) =>
+                      renderItem(it, results.length + i),
+                    )}
+                  </>
+                )}
+                {flat.length === 0 && (
+                  <div className="px-3 py-8 text-center text-xs text-text-tertiary">
+                    {t("workbench.paletteEmpty")}
+                  </div>
+                )}
+              </>
+            )}
+
+            {mode === "create" && (
+              <>
+                {actions.length === 0 ? (
+                  <div className="px-3 py-8 text-center text-xs text-text-tertiary">
+                    {t("workbench.paletteEmpty")}
+                  </div>
+                ) : (
+                  actions.map((it, i) => renderItem(it, i))
+                )}
+              </>
+            )}
+          </div>
+        </OverlayScrollbar>
+      </div>
+    </div>,
+    document.body,
+  );
+}

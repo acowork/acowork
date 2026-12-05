@@ -8,6 +8,8 @@
 import { useEffect, useRef, useState } from "react";
 import { useTranslation } from "../../i18n/useTranslation";
 import { StyledTextarea } from "../../components/common/StyledInput";
+import { DIALOG_BACKDROP_CLASS, DIALOG_SHEET_CLASS } from "../../lib/dialogChrome";
+import { cn } from "../../lib/utils";
 
 interface RejectDialogProps {
   open: boolean;
@@ -40,9 +42,9 @@ export function RejectDialog({ open, taskTitle, onConfirm, onCancel }: RejectDia
 
   return (
     <div className="fixed inset-0 z-[60] flex items-center justify-center">
-      <div className="absolute inset-0 bg-modal-overlay" onClick={onCancel} />
+      <div className={DIALOG_BACKDROP_CLASS} onClick={onCancel} />
       <div
-        className="relative z-10 w-full max-w-md rounded-md border border-border-outer bg-modal-surface p-6 shadow-xl"
+        className={cn(DIALOG_SHEET_CLASS, "w-full max-w-md p-6")}
         role="alertdialog"
         aria-modal="true"
         aria-labelledby="reject-title"

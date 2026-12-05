@@ -13,6 +13,7 @@ import { FileStatusFooter, type FileStatusClusterActiveFile } from "./FileStatus
 import { useLspClientPool } from "../../hooks/useLspClientPool";
 import { useWorkspaceFileBlob } from "../../hooks/useWorkspaceFileBlob";
 import { cn } from "../../lib/utils";
+import { DIALOG_FRAME_CLASS } from "../../lib/dialogChrome";
 import { CAPSULE_PANE_CN } from "../common/capsule";
 import { X, Save, Loader2, FileText, MessageSquarePlus, Eye, Code2, Locate, RefreshCw, XSquare, Files, AlertCircle } from "lucide-react";
 import Editor, { DiffEditor, type OnMount } from "@monaco-editor/react";
@@ -2319,7 +2320,7 @@ export function FileEditorPanel({ width }: { width: number }) {
                     onClick={() => setClosingFileId(null)}
                 >
                     <div
-                        className="mx-4 w-full max-w-sm rounded-md border border-border-outer bg-modal-surface p-5 shadow-xl"
+                        className={cn(DIALOG_FRAME_CLASS, "mx-4 w-full max-w-sm p-5")}
                         onClick={(e) => e.stopPropagation()}
                     >
                         <div className="flex items-start gap-3">
@@ -2396,7 +2397,7 @@ export function FileEditorPanel({ width }: { width: number }) {
                     onClick={() => setBatchCloseRequest(null)}
                 >
                     <div
-                        className="mx-4 w-full max-w-sm rounded-md border border-border-outer bg-modal-surface p-5 shadow-xl"
+                        className={cn(DIALOG_FRAME_CLASS, "mx-4 w-full max-w-sm p-5")}
                         onClick={(e) => e.stopPropagation()}
                     >
                         <div className="flex items-start gap-3">

@@ -1,15 +1,12 @@
 /**
- * useDocEditorStore — 当前打开文档的编辑状态。
+ * useDocEditorStore — open-document editor + multi-tab workbench state.
  *
- * 乐观并发：保存必须携带上次读到的 `meta.version`（base_version）；
- * 服务端 version 不匹配 → 409 `version_conflict`，置 `conflict=true`
- * 引导用户「刷新后重试」（不静默覆盖他人/Agent 的修改）。
+ * Tabs mirror Apps: permanent Explorer + one tab per open doc (singleton).
+ * Switching tabs stashes the live buffer so dirty text survives; closing a
+ * dirty tab still asks before discard.
  *
- * 审核通过（approve）的合并内容由 ReviewQueue 经 `applyMergedUpdate`
- * 推入：编辑器无未保存修改时直接替换为新版本；有 dirty 修改时标记冲突
- * 让用户显式刷新（避免覆盖本地输入）。
- *
- * ⚠️ Selector 契约：同 pm store（稳定引用 + useMemo 派生）。
+ * Optimistic concurrency: save carries `meta.version` as base_version;
+ * 409 `version_conflict` → `conflict=true` (refresh, never silent overwrite).
  */
 
 import { create } from "zustand";
@@ -17,48 +14,52 @@ import * as docApi from "../../lib/doc-api";
 import { log } from "../../lib/logger";
 import type { DocRead } from "../../lib/doc-types";
 
-/** 编辑模式：edit = Tiptap 富文本编辑；preview = 只读渲染。
- *  分栏（split）与 Markdown 源码引擎已下线（ADR-079 的双引擎收敛为一种）。
- *  打开文档一律落在 preview（阅读是主行为）；唯一例外是「新建文档」——
- *  `treeStore.createDoc` 打开后显式 `setMode("edit")`，空文档没有可读内容。 */
+/** edit = Tiptap; preview = read-only. Open defaults to preview. */
 type EditorMode = "edit" | "preview";
 
+/** Per-tab stash — live buffer parked when another tab (or Explorer) is focused. */
+export interface DocTabStash {
+  doc: DocRead;
+  content: string;
+  dirty: boolean;
+  mode: EditorMode;
+  conflict: boolean;
+  saveError: string | null;
+  lastSavedAt: string | null;
+}
+
 interface DocEditorState {
-  /** 当前打开的文档（null = 空状态） */
   doc: DocRead | null;
-  /** 编辑缓冲（未保存输入） */
   content: string;
   dirty: boolean;
   saving: boolean;
   loading: boolean;
   mode: EditorMode;
-  /** 409 版本冲突：他人已更新，需刷新 */
   conflict: boolean;
   saveError: string | null;
-  /** 最近一次保存成功时间（toast 用） */
   lastSavedAt: string | null;
-  /** dirty 时请求打开的文档（等待用户确认丢弃本地修改） */
   pendingOpenDocId: string | null;
-  /**
-   * dirty 时请求回首页 / 进库概览（与 pendingOpenDocId 互斥；确认对话框共用）。
-   * 形状由 `docNav.DocPendingNav` 定义，这里用宽松对象避免 store↔view 循环依赖。
-   */
   pendingNav:
     | { kind: "home" }
     | { kind: "library"; libraryId: string; name: string }
     | { kind: "folder"; dirId: string; name: string }
     | null;
-  /**
-   * 正在打开的文档 id：发起请求即写入，成功 / 失败 / 关闭都清空。
-   *
-   * 为什么不能只靠 `loading`：`openDoc` **不清空** `doc`（旧内容留在屏幕上，
-   * 切换才不闪），所以「切到另一篇」和「重载当前这篇」在 `loading` 上长得
-   * 一模一样。界面需要知道「是哪一篇正在打开」才能给出即时反馈 —— 左树把
-   * 高亮搬到这一行、编辑器顶栏出进度条。没有这一位，切档全程零反馈。
-   */
   openingDocId: string | null;
 
-  /** 统一打开入口：同文档切回编辑；dirty 且不同文档 → 挂起待确认 */
+  /** Open file tabs in mount order (Explorer is not in this list). */
+  openTabIds: string[];
+  /** Display names for tabs (updated when a doc loads). */
+  tabLabels: Record<string, string>;
+  /** Stashed buffers for background tabs. */
+  tabStash: Record<string, DocTabStash>;
+  /**
+   * Focused workbench surface. `null` = Explorer (file browser home).
+   * A doc id = that file tab is focused and owns the live editor fields.
+   */
+  activeTabId: string | null;
+  /** Close-tab confirm when the target tab is dirty. */
+  pendingCloseTabId: string | null;
+
   requestOpen: (docId: string) => Promise<"opened" | "blocked" | "failed">;
   openDoc: (docId: string) => Promise<boolean>;
   confirmPendingOpen: () => Promise<void>;
@@ -71,18 +72,63 @@ interface DocEditorState {
       | null,
   ) => void;
   clearPendingNav: () => void;
-  /** 关闭当前文档 */
+  /** Focus Explorer; stash the live doc if any. */
+  focusExplorer: () => void;
+  /** Focus an already-open file tab (restore stash). */
+  focusTab: (docId: string) => void;
+  /** Close a file tab (confirm if dirty). */
+  closeTab: (docId: string) => void;
+  confirmPendingCloseTab: () => void;
+  cancelPendingCloseTab: () => void;
+  /** Close the focused doc and show Explorer (legacy; prefers closeTab). */
   closeDoc: () => void;
   setMode: (mode: EditorMode) => void;
   setContent: (content: string) => void;
-  /** 保存：PUT base_version=当前版本；成功 version+1；409 → conflict */
   save: () => Promise<boolean>;
-  /** 放弃本地修改，重拉服务端最新（409 引导） */
   reload: () => Promise<void>;
-  /** 审核合并推送：外部更新当前文档（同 id 时生效） */
   applyMergedUpdate: (docId: string, content: string, newVersion: number) => void;
-  /** 编辑框失焦/取消后清理 error */
   clearSaveError: () => void;
+}
+
+function liveStash(s: DocEditorState): DocTabStash | null {
+  if (!s.doc) return null;
+  return {
+    doc: s.doc,
+    content: s.content,
+    dirty: s.dirty,
+    mode: s.mode,
+    conflict: s.conflict,
+    saveError: s.saveError,
+    lastSavedAt: s.lastSavedAt,
+  };
+}
+
+function applyStash(stash: DocTabStash) {
+  return {
+    doc: stash.doc,
+    content: stash.content,
+    dirty: stash.dirty,
+    mode: stash.mode,
+    conflict: stash.conflict,
+    saveError: stash.saveError,
+    lastSavedAt: stash.lastSavedAt,
+    loading: false,
+    openingDocId: null,
+  };
+}
+
+function clearLive() {
+  return {
+    doc: null as DocRead | null,
+    content: "",
+    dirty: false,
+    loading: false,
+    openingDocId: null as string | null,
+    mode: "preview" as EditorMode,
+    conflict: false,
+    saveError: null as string | null,
+    lastSavedAt: null as string | null,
+  };
 }
 
 export const useDocEditorStore = create<DocEditorState>((set, get) => ({
@@ -98,49 +144,73 @@ export const useDocEditorStore = create<DocEditorState>((set, get) => ({
   pendingOpenDocId: null,
   pendingNav: null,
   openingDocId: null,
+  openTabIds: [],
+  tabLabels: {},
+  tabStash: {},
+  activeTabId: null,
+  pendingCloseTabId: null,
 
   requestOpen: async (docId) => {
-    const { doc, dirty } = get();
-    // 已在编辑器中：保持用户当前的 edit/preview 选择，不因重复点击而切模式
-    // （默认打开是 preview，点同一篇又跳回 edit 会让人以为点坏了）。
-    if (doc?.meta.doc_id === docId) return "opened";
-    if (dirty) {
-      set({ pendingOpenDocId: docId, pendingNav: null });
-      return "blocked";
+    const s = get();
+    // Already focused on this tab with live doc.
+    if (s.activeTabId === docId && s.doc?.meta.doc_id === docId) return "opened";
+    // Tab already open in background — restore without re-fetch.
+    if (s.openTabIds.includes(docId) && s.tabStash[docId]) {
+      get().focusTab(docId);
+      return "opened";
     }
+    if (s.openTabIds.includes(docId) && s.activeTabId === docId) return "opened";
     return (await get().openDoc(docId)) ? "opened" : "failed";
   },
 
   openDoc: async (docId) => {
-    // `doc` 故意不动：旧内容留在屏幕上，切档没有空白闪烁。代价是屏幕上没有
-    // 任何「正在换」的信号，所以 `openingDocId` 必须和请求同时落下。
+    const prev = get();
+    // Park the live tab before replacing the editor fields.
+    let tabStash = { ...prev.tabStash };
+    let openTabIds = prev.openTabIds.slice();
+    if (prev.doc && prev.activeTabId && prev.activeTabId !== docId) {
+      const snap = liveStash(prev);
+      if (snap) tabStash[prev.activeTabId] = snap;
+    }
+    if (!openTabIds.includes(docId)) openTabIds = [...openTabIds, docId];
+
     set({
       loading: true,
       openingDocId: docId,
+      activeTabId: docId,
+      openTabIds,
+      tabStash,
       saveError: null,
       conflict: false,
       pendingOpenDocId: null,
       pendingNav: null,
+      pendingCloseTabId: null,
     });
     try {
       const read = await docApi.getDoc(docId);
-      // 快速连点 A→B：B 已经接管 `openingDocId`，A 的响应即便后到也已过期，
-      // 丢弃 —— 否则迟到的 A 会把屏幕顶回 A，还顺手熄灭 B 的进度条。
       if (get().openingDocId !== docId) return false;
-      set({
-        doc: read,
-        content: read.content,
-        dirty: false,
-        loading: false,
-        openingDocId: null,
-        // 打开文档默认落在只读预览（阅读是主行为，编辑需显式进入）。
-        // 新建文档这一例外由 treeStore.createDoc 负责切回 edit。
-        mode: "preview",
-        conflict: false,
-        saveError: null,
-        lastSavedAt: null,
-        pendingOpenDocId: null,
-        pendingNav: null,
+      set((state) => {
+        const nextStash = { ...state.tabStash };
+        delete nextStash[docId];
+        return {
+          doc: read,
+          content: read.content,
+          dirty: false,
+          loading: false,
+          openingDocId: null,
+          mode: "preview",
+          conflict: false,
+          saveError: null,
+          lastSavedAt: null,
+          pendingOpenDocId: null,
+          pendingNav: null,
+          activeTabId: docId,
+          openTabIds: state.openTabIds.includes(docId)
+            ? state.openTabIds
+            : [...state.openTabIds, docId],
+          tabLabels: { ...state.tabLabels, [docId]: read.meta.name },
+          tabStash: nextStash,
+        };
       });
       return true;
     } catch (e) {
@@ -166,19 +236,153 @@ export const useDocEditorStore = create<DocEditorState>((set, get) => ({
   setPendingNav: (nav) => set({ pendingNav: nav, pendingOpenDocId: null }),
   clearPendingNav: () => set({ pendingNav: null }),
 
-  closeDoc: () =>
+  focusExplorer: () => {
+    const s = get();
+    let tabStash = { ...s.tabStash };
+    if (s.doc && s.activeTabId) {
+      const snap = liveStash(s);
+      if (snap) tabStash[s.activeTabId] = snap;
+    }
     set({
-      doc: null,
-      content: "",
-      dirty: false,
-      loading: false,
-      openingDocId: null,
-      mode: "preview",
-      conflict: false,
-      saveError: null,
+      ...clearLive(),
+      activeTabId: null,
+      tabStash,
       pendingOpenDocId: null,
       pendingNav: null,
-    }),
+      pendingCloseTabId: null,
+    });
+  },
+
+  focusTab: (docId) => {
+    const s = get();
+    if (!s.openTabIds.includes(docId)) return;
+    if (s.activeTabId === docId && s.doc?.meta.doc_id === docId) return;
+
+    let tabStash = { ...s.tabStash };
+    if (s.doc && s.activeTabId && s.activeTabId !== docId) {
+      const snap = liveStash(s);
+      if (snap) tabStash[s.activeTabId] = snap;
+    }
+
+    const restored = tabStash[docId];
+    if (restored) {
+      const nextStash = { ...tabStash };
+      delete nextStash[docId];
+      set({
+        ...applyStash(restored),
+        activeTabId: docId,
+        tabStash: nextStash,
+        tabLabels: {
+          ...s.tabLabels,
+          [docId]: restored.doc.meta.name,
+        },
+        pendingOpenDocId: null,
+        pendingNav: null,
+        pendingCloseTabId: null,
+      });
+      return;
+    }
+
+    // Tab listed but no stash (e.g. still opening) — just focus and fetch.
+    void get().openDoc(docId);
+  },
+
+  closeTab: (docId) => {
+    const s = get();
+    if (!s.openTabIds.includes(docId)) return;
+    const dirty =
+      (s.activeTabId === docId && s.dirty) ||
+      Boolean(s.tabStash[docId]?.dirty);
+    if (dirty) {
+      set({ pendingCloseTabId: docId, pendingOpenDocId: null, pendingNav: null });
+      return;
+    }
+    // Drop without confirm.
+    const openTabIds = s.openTabIds.filter((id) => id !== docId);
+    const tabStash = { ...s.tabStash };
+    delete tabStash[docId];
+    const tabLabels = { ...s.tabLabels };
+    delete tabLabels[docId];
+
+    if (s.activeTabId !== docId) {
+      set({ openTabIds, tabStash, tabLabels, pendingCloseTabId: null });
+      return;
+    }
+
+    // Closing focused tab → prefer previous sibling, else Explorer.
+    const idx = s.openTabIds.indexOf(docId);
+    const nextId =
+      openTabIds[Math.min(idx, openTabIds.length - 1)] ??
+      openTabIds[openTabIds.length - 1] ??
+      null;
+    if (!nextId) {
+      set({
+        ...clearLive(),
+        openTabIds,
+        tabStash,
+        tabLabels,
+        activeTabId: null,
+        pendingCloseTabId: null,
+      });
+      return;
+    }
+    set({ openTabIds, tabStash, tabLabels, pendingCloseTabId: null });
+    get().focusTab(nextId);
+  },
+
+  confirmPendingCloseTab: () => {
+    const docId = get().pendingCloseTabId;
+    if (!docId) return;
+    const s = get();
+    const openTabIds = s.openTabIds.filter((id) => id !== docId);
+    const tabStash = { ...s.tabStash };
+    delete tabStash[docId];
+    const tabLabels = { ...s.tabLabels };
+    delete tabLabels[docId];
+    const wasFocused = s.activeTabId === docId;
+    const idx = s.openTabIds.indexOf(docId);
+    set({
+      openTabIds,
+      tabStash,
+      tabLabels,
+      pendingCloseTabId: null,
+      ...(wasFocused ? clearLive() : {}),
+      ...(wasFocused ? { activeTabId: null as string | null } : {}),
+    });
+    if (!wasFocused) return;
+    const nextId =
+      openTabIds[Math.min(idx, openTabIds.length - 1)] ??
+      openTabIds[openTabIds.length - 1] ??
+      null;
+    if (nextId) get().focusTab(nextId);
+  },
+
+  cancelPendingCloseTab: () => set({ pendingCloseTabId: null }),
+
+  closeDoc: () => {
+    const id = get().activeTabId ?? get().doc?.meta.doc_id ?? get().openingDocId;
+    if (id) {
+      // Force-drop even while a fetch is in flight (cancel open).
+      const s = get();
+      const openTabIds = s.openTabIds.filter((x) => x !== id);
+      const tabStash = { ...s.tabStash };
+      delete tabStash[id];
+      const tabLabels = { ...s.tabLabels };
+      delete tabLabels[id];
+      set({
+        ...clearLive(),
+        openTabIds,
+        tabStash,
+        tabLabels,
+        activeTabId: null,
+        pendingCloseTabId: null,
+        pendingOpenDocId: null,
+        pendingNav: null,
+      });
+      return;
+    }
+    get().focusExplorer();
+  },
 
   setMode: (mode) => set({ mode }),
   setContent: (content) => set({ content, dirty: true, conflict: false }),
@@ -199,6 +403,9 @@ export const useDocEditorStore = create<DocEditorState>((set, get) => ({
         conflict: false,
         lastSavedAt: new Date().toISOString(),
         doc: s.doc ? { ...s.doc, meta, content } : s.doc,
+        tabLabels: s.doc
+          ? { ...s.tabLabels, [s.doc.meta.doc_id]: meta.name ?? s.doc.meta.name }
+          : s.tabLabels,
       }));
       return true;
     } catch (e) {
@@ -225,6 +432,7 @@ export const useDocEditorStore = create<DocEditorState>((set, get) => ({
         dirty: false,
         conflict: false,
         saveError: null,
+        tabLabels: { ...get().tabLabels, [read.meta.doc_id]: read.meta.name },
       });
     } catch (e) {
       log.warn("[doc:editor] reload failed:", e);
@@ -233,26 +441,65 @@ export const useDocEditorStore = create<DocEditorState>((set, get) => ({
   },
 
   applyMergedUpdate: (docId, content, newVersion) => {
-    const { doc, dirty } = get();
-    if (doc?.meta.doc_id !== docId) return;
-    if (dirty) {
-      // 本地有未保存修改：不覆盖，标记冲突让用户刷新（保留输入）
-      set({ conflict: true, saveError: null });
+    const { doc, dirty, activeTabId, tabStash } = get();
+    if (doc?.meta.doc_id === docId) {
+      if (dirty) {
+        set({ conflict: true, saveError: null });
+        return;
+      }
+      set((s) => ({
+        doc: s.doc
+          ? {
+              ...s.doc,
+              content,
+              meta: {
+                ...s.doc.meta,
+                version: newVersion,
+                updated_at: new Date().toISOString(),
+              },
+            }
+          : s.doc,
+        content,
+        dirty: false,
+        conflict: false,
+        saveError: null,
+      }));
       return;
     }
-    set((s) => ({
-      doc: s.doc
-        ? {
-            ...s.doc,
+    // Background tab stash.
+    const stash = tabStash[docId];
+    if (!stash) return;
+    if (stash.dirty) {
+      set({
+        tabStash: {
+          ...tabStash,
+          [docId]: { ...stash, conflict: true, saveError: null },
+        },
+      });
+      return;
+    }
+    set({
+      tabStash: {
+        ...tabStash,
+        [docId]: {
+          ...stash,
+          content,
+          dirty: false,
+          conflict: false,
+          saveError: null,
+          doc: {
+            ...stash.doc,
             content,
-            meta: { ...s.doc.meta, version: newVersion, updated_at: new Date().toISOString() },
-          }
-        : s.doc,
-      content,
-      dirty: false,
-      conflict: false,
-      saveError: null,
-    }));
+            meta: {
+              ...stash.doc.meta,
+              version: newVersion,
+              updated_at: new Date().toISOString(),
+            },
+          },
+        },
+      },
+    });
+    void activeTabId;
   },
 
   clearSaveError: () => set({ saveError: null }),

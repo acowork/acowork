@@ -39,6 +39,12 @@ import {
   type PmMemberContainer,
   type ResolvedMember,
 } from "./pmMembers";
+import {
+  DIALOG_BACKDROP_CLASS,
+  DIALOG_SHEET_CLASS,
+  DIALOG_STD_MAX_CLASS,
+} from "../../lib/dialogChrome";
+import { cn } from "../../lib/utils";
 
 export type MemberContainerKind = "project" | "workflow";
 
@@ -303,9 +309,13 @@ export function MemberManagerDialog({
 
   return (
     <div className="fixed inset-0 z-50 flex items-center justify-center">
-      <div className="absolute inset-0 bg-modal-overlay" onClick={onClose} />
+      <div className={DIALOG_BACKDROP_CLASS} onClick={onClose} />
       <div
-        className="relative z-10 flex max-h-[80vh] w-full max-w-md flex-col overflow-hidden rounded-md border border-border-outer bg-modal-surface shadow-xl"
+        className={cn(
+          DIALOG_SHEET_CLASS,
+          DIALOG_STD_MAX_CLASS,
+          "flex w-full max-w-md flex-col overflow-hidden",
+        )}
         role="dialog"
         aria-modal="true"
         aria-label={t("pm.memberManagerTitle")}

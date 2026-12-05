@@ -5,6 +5,7 @@ import { useChatStore } from "../../stores/chatStore";
 import { isProcessing } from "../../lib/types";
 import { needsAttention } from "../../lib/sessionAttention";
 import { cn } from "../../lib/utils";
+import { DIALOG_FRAME_CLASS } from "../../lib/dialogChrome";
 import { listRowHover } from "../../lib/ui-styles";
 import {
   ContextMenu,
@@ -338,7 +339,7 @@ export function SessionListDropdown({ agentId, activeSessionId, onClose, onOpene
           onClick={() => !clearing && setConfirmClearAll(false)}
         >
           <div
-            className="mx-4 w-full max-w-sm rounded-md border border-border-outer bg-modal-surface p-5 shadow-xl"
+            className={cn(DIALOG_FRAME_CLASS, "mx-4 w-full max-w-sm p-5")}
             onClick={(e) => e.stopPropagation()}
           >
             <div className="flex items-start gap-3">
@@ -707,20 +708,24 @@ export function SessionTabBar({ agentId, chatTab, onOpenChatHistory }: SessionTa
   // back), so with the pinned chat tab active no exec tab may claim the
   // active style. Without a chat tab, the store's active session is the
   // foreground tab directly.
+  // Design 27 §6.1: the strip always keeps open exec tabs visible next to
+  // the pinned chat tab — `mode` only flips which tab is active / which
+  // surface fills the pane. Never replace the strip with a contact header
+  // while chat is foreground (that hid every exec tab).
   const foregroundExecId = chatTab?.active ? undefined : activeSessionId;
 
   return (
-    <div className="flex select-none px-0.5 gap-0.5 pt-[5px] border-b border-border-divider">
+    <div className="flex min-h-[42px] select-none items-center gap-0.5 px-0.5 pb-1 pt-[5px]">
       <ScrollableTabBar
         ref={scrollableRef}
         activeItemSelector={
-          chatTab?.active
-            ? '[data-chat-tab="pinned"]'
-            : foregroundExecId
-              ? `[data-session-id="${foregroundExecId}"]`
+          foregroundExecId
+            ? `[data-session-id="${foregroundExecId}"]`
+            : chatTab
+              ? '[data-chat-tab="pinned"]'
               : undefined
         }
-        activeItemId={chatTab?.active ? undefined : (foregroundExecId ?? undefined)}
+        activeItemId={foregroundExecId ?? undefined}
       >
         {/* Pinned Chat tab — the pair's single conversation (WeChat model:
             label = agent name, no close button, no rename, no context
@@ -961,7 +966,7 @@ export function SessionTabBar({ agentId, chatTab, onOpenChatHistory }: SessionTa
       {closingSessionId && (
         <div className="fixed inset-0 z-[60] flex items-center justify-center bg-modal-overlay" onClick={() => setClosingSessionId(null)}>
           <div
-            className="mx-4 w-full max-w-sm rounded-md border border-border-outer bg-modal-surface p-5 shadow-xl"
+            className={cn(DIALOG_FRAME_CLASS, "mx-4 w-full max-w-sm p-5")}
             onClick={(e) => e.stopPropagation()}
           >
             <div className="flex items-start gap-3">

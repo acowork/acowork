@@ -119,14 +119,15 @@ async function expandAncestors(dirId: string): Promise<void> {
 }
 
 function applyGoHome() {
-  useDocEditorStore.getState().closeDoc();
+  // Stash any open file tab — Explorer focus must not quit open docs.
+  useDocEditorStore.getState().focusExplorer();
   const tree = useDocTreeStore.getState();
   tree.setFocusedLibrary(null);
   tree.setFocusedDir(null);
 }
 
 function applyEnterLibrary(libraryId: string, name: string) {
-  useDocEditorStore.getState().closeDoc();
+  useDocEditorStore.getState().focusExplorer();
   const tree = useDocTreeStore.getState();
   tree.selectNode({ kind: "dir", id: libraryId, name });
   tree.setFocusedLibrary(libraryId);
@@ -135,7 +136,7 @@ function applyEnterLibrary(libraryId: string, name: string) {
 }
 
 function applyEnterFolder(dirId: string, name: string) {
-  useDocEditorStore.getState().closeDoc();
+  useDocEditorStore.getState().focusExplorer();
   const tree = useDocTreeStore.getState();
   const libId = libraryIdOwningDir(dirId, tree.nodes);
   tree.selectNode({ kind: "dir", id: dirId, name });
@@ -144,37 +145,22 @@ function applyEnterFolder(dirId: string, name: string) {
   void expandAncestors(dirId);
 }
 
-/** Close the editor and show the All-libraries grid. */
+/** Show the All-libraries grid on the Explorer tab (open file tabs stay). */
 export function goDocHome(): DocNavResult {
-  const ed = useDocEditorStore.getState();
-  if (ed.doc && ed.dirty) {
-    ed.setPendingNav({ kind: "home" });
-    return "blocked";
-  }
   applyGoHome();
   return "ok";
 }
 
-/** Close the editor (if any) and show a library overview in the center. */
+/** Focus Explorer on a library overview (open file tabs stay stashed). */
 export function enterLibrary(libraryId: string, name?: string): DocNavResult {
   const label = name ?? libraryName(libraryId);
-  const ed = useDocEditorStore.getState();
-  if (ed.doc && ed.dirty) {
-    ed.setPendingNav({ kind: "library", libraryId, name: label });
-    return "blocked";
-  }
   applyEnterLibrary(libraryId, label);
   return "ok";
 }
 
-/** Open a folder overview in the center pane (and expand it in the tree). */
+/** Focus Explorer on a folder overview (and expand it in the tree). */
 export function enterFolder(dirId: string, name?: string): DocNavResult {
   const label = name ?? dirName(dirId);
-  const ed = useDocEditorStore.getState();
-  if (ed.doc && ed.dirty) {
-    ed.setPendingNav({ kind: "folder", dirId, name: label });
-    return "blocked";
-  }
   applyEnterFolder(dirId, label);
   return "ok";
 }

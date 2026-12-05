@@ -4,8 +4,8 @@
  * A single agent / user avatar is a **circle**. The group composite
  * (`GroupAvatarStack`) is deliberately **not**: a group has no face, so it
  * stays a rounded square the way a group icon does in every messenger — even
- * though it shares the 40px footprint with the circles beside it in the
- * sidebar. That split is what these assertions pin, because both shapes are
+ * though it shares the sidebar avatar footprint with the circles beside it
+ * in the list. That split is what these assertions pin, because both shapes are
  * spelled as class strings in several places (each avatar component spells the
  * radius once per render branch, and the pickers spell their own copy on the
  * thumbnail), and a lone `rounded-lg` surviving in one branch means the same
@@ -109,9 +109,10 @@ describe("avatar pickers and frames", () => {
 });
 
 describe("group composite stays square", () => {
-  it("keeps the 40px container square and its member tiles square", () => {
+  it("keeps the container square and its member tiles square", () => {
     const src = read("components/chat/GroupAvatarStack.tsx");
-    expect(src).toContain('overflow-hidden rounded-lg');
+    expect(src).toContain("overflow-hidden rounded-lg");
+    expect(src).toContain("SIDEBAR_ROW_AVATAR_PX");
     expect(src).not.toContain("rounded-full");
   });
 });

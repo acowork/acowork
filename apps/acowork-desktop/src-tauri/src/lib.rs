@@ -679,6 +679,7 @@ pub fn run() {
             commands::app_ui::app_ui_set_hidden,
             commands::app_ui::app_ui_list_hidden,
             commands::app_ui::app_ui_cache_report,
+            commands::app_ui::app_host_icon_data_url,
             commands::app_ui::app_ui_clear_all,
             commands::vault::list_keys,
             commands::vault::add_key,
@@ -804,53 +805,9 @@ pub fn run() {
                 .gateway_auth
                 .install_app_handle(app.handle().clone());
 
-            // ── macOS vibrancy ────────────────────────────────────────────
-            // The initial NSVisualEffectView material is now applied by
-            // the frontend via the set_window_effect Tauri command (see
-            // commands/effects.rs and AppLayout.tsx).  The frontend picks
-            // the correct material (Effect::Dark or UnderWindowBackground)
-            // based on the effective theme before the window is shown
-            // (window starts with visible:false in tauri.conf.json), so
-            // there is no flash and no race between the Rust setup retry
-            // loop and the frontend's theme-aware effect.
-            //
-            // We intentionally do NOT apply any effect here — doing so
-            // with UnderWindowBackground in a delayed retry loop races
-            // with the frontend's set_window_effect call and can clobber
-            // the dark-mode material, causing the window to appear whitish
-            // at low opacity.
-
-            // ── Windows acrylic blur ──────────────────────────────────────
-            // Apply DWM Acrylic so the desktop shows through the transparent
-            // window with a native blur.  Without this the WebView2 has
-            // nothing for CSS `backdrop-filter` to blur on Windows — the
-            // browser's stacking context ends at the transparent body and
-            // there is no rendered content behind the root element to blur.
-            //
-            // Acrylic requires Windows 10+; on older Windows Tauri logs the
-            // error and the window falls back to a plain transparent surface.
-            // `radius` is ignored for Acrylic (system-controlled) but kept
-            // for parity with the pre-c8f031a frontend `setEffects` call.
-            //
-            // `color` provides a subtle neutral tint that blends with the
-            // acrylic backdrop, reducing the jarring transparency gap when
-            // the window is resized and WebView2 content lags behind DWM.
-            #[cfg(target_os = "windows")]
-            {
-                use tauri::utils::config::WindowEffectsConfig;
-                use tauri::window::EffectState;
-
-                let main_window = app.get_webview_window("main").expect("no main window");
-                let effects = WindowEffectsConfig {
-                    effects: vec![tauri::window::Effect::Acrylic],
-                    state: Some(EffectState::Active),
-                    radius: Some(12.0),
-                    color: Some((128, 128, 128, 30).into()),
-                    // macOS 27+ Liquid Glass only; irrelevant for Windows Acrylic.
-                    interactive: false,
-                };
-                let _ = main_window.set_effects(effects);
-            }
+            // clean-style: no macOS vibrancy / Windows acrylic. The
+            // WebView paints an opaque page-bg; `set_window_effect`
+            // remains registered for legacy callers but is unused.
 
             // ── Disable native decorations ──────────────────────────────
             // set_decorations(false) removes the title bar on Linux and Windows.

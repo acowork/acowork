@@ -13,6 +13,16 @@ import { useAuthStore } from "../../stores/authStore";
 import { useTranslation } from "../../i18n/useTranslation";
 import { AuthApiError, createAccount, type CreateAccountResult } from "../../lib/auth-api";
 import { getGatewayUrl } from "../../lib/config";
+import {
+  DIALOG_BACKDROP_CLASS,
+  DIALOG_GHOST_BTN_CLASS,
+  DIALOG_META_CLASS,
+  DIALOG_PRIMARY_BTN_CLASS,
+  DIALOG_SHEET_CLASS,
+  DIALOG_ZONE_FOOTER_CLASS,
+  DIALOG_ZONE_HEADER_CLASS,
+} from "../../lib/dialogChrome";
+import { cn } from "../../lib/utils";
 import { StyledInput } from "../common/StyledInput";
 
 interface CreateAccountModalProps {
@@ -75,19 +85,17 @@ export function CreateAccountModal({ open, onClose, onCreated }: CreateAccountMo
 
   return (
     <div className="fixed inset-0 z-50 flex items-center justify-center">
-      <div className="absolute inset-0 bg-modal-overlay" onClick={onClose} />
+      <div className={DIALOG_BACKDROP_CLASS} onClick={onClose} />
       <form
         onSubmit={submit}
-        className="relative z-10 flex w-full max-w-sm flex-col rounded-md border border-border-outer bg-modal-surface shadow-xl"
+        className={cn(DIALOG_SHEET_CLASS, "flex w-full max-w-sm flex-col")}
         role="dialog"
         aria-modal="true"
       >
-        <h3 className="border-b border-border-divider px-5 py-3 text-sm font-semibold text-text">
-          {t("account.createAccountTitle")}
-        </h3>
+        <h3 className={DIALOG_ZONE_HEADER_CLASS}>{t("account.createAccountTitle")}</h3>
 
         <div className="flex flex-col gap-3 px-5 py-4">
-          <label className="flex flex-col gap-1 text-11 text-text-tertiary">
+          <label className={cn("flex flex-col gap-1", DIALOG_META_CLASS)}>
             {t("account.username")}
             <StyledInput
               value={username}
@@ -97,7 +105,7 @@ export function CreateAccountModal({ open, onClose, onCreated }: CreateAccountMo
               disabled={busy}
             />
           </label>
-          <label className="flex flex-col gap-1 text-11 text-text-tertiary">
+          <label className={cn("flex flex-col gap-1", DIALOG_META_CLASS)}>
             {t("account.displayName")}
             <StyledInput
               value={displayName}
@@ -105,7 +113,7 @@ export function CreateAccountModal({ open, onClose, onCreated }: CreateAccountMo
               disabled={busy}
             />
           </label>
-          <label className="flex flex-col gap-1 text-11 text-text-tertiary">
+          <label className={cn("flex flex-col gap-1", DIALOG_META_CLASS)}>
             {t("account.initialPassword")}
             <StyledInput
               type="password"
@@ -115,27 +123,21 @@ export function CreateAccountModal({ open, onClose, onCreated }: CreateAccountMo
               disabled={busy}
             />
           </label>
-          <p className="text-10 text-text-tertiary">{t("account.inviteHint")}</p>
+          <p className="text-[length:var(--ui-text-meta)] text-text-tertiary">
+            {t("account.inviteHint")}
+          </p>
           {error && (
-            <p role="alert" className="text-11 text-danger-icon">
+            <p role="alert" className="text-[length:var(--ui-text-chrome)] text-danger-icon">
               {error}
             </p>
           )}
         </div>
 
-        <div className="flex justify-end gap-2 border-t border-border-divider px-5 py-3">
-          <button
-            type="button"
-            onClick={onClose}
-            className="rounded-md px-3 py-1.5 text-xs text-text-tertiary hover:bg-[var(--color-accent)]/10"
-          >
+        <div className={DIALOG_ZONE_FOOTER_CLASS}>
+          <button type="button" onClick={onClose} className={DIALOG_GHOST_BTN_CLASS}>
             {t("common.cancel")}
           </button>
-          <button
-            type="submit"
-            disabled={!canSubmit}
-            className="rounded-md bg-accent-strong px-3 py-1.5 text-xs font-medium text-white transition-opacity disabled:opacity-50"
-          >
+          <button type="submit" disabled={!canSubmit} className={DIALOG_PRIMARY_BTN_CLASS}>
             {busy ? t("account.saving") : t("account.create")}
           </button>
         </div>

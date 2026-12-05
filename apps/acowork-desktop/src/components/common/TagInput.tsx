@@ -20,6 +20,7 @@
 import { useRef, useState } from "react";
 import { X as XIcon } from "lucide-react";
 import { cn } from "../../lib/utils";
+import { FIELD_SURFACE_CLASS } from "./StyledInput";
 
 interface TagInputProps {
   /** Committed chips, in display order. */
@@ -83,8 +84,12 @@ export function TagInput({
   return (
     <div
       className={cn(
-        "flex min-h-[var(--ui-input-py)] w-full flex-wrap items-center gap-1 rounded-md border bg-input-bg px-2 py-[calc(var(--ui-input-py)/2)]",
-        invalid ? "border-danger-border" : "border-input-border",
+        // Same surface + vertical padding as `StyledInput` — the old
+        // `py-[calc(var(--ui-input-py)/2)]` + `min-h-[var(--ui-input-py)]`
+        // halved the field and looked crushed next to every other input.
+        FIELD_SURFACE_CLASS,
+        "flex min-h-0 flex-wrap items-center gap-1.5 focus-within:border-[var(--color-accent)]",
+        invalid ? "border-danger-border" : null,
         disabled && "opacity-60",
         className,
       )}

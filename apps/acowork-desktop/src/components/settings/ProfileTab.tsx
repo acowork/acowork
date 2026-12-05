@@ -22,9 +22,11 @@ import { useTranslation } from "../../i18n/useTranslation";
 import { StyledInput } from "../common/StyledInput";
 import { Dropdown } from "../common/Dropdown";
 import { OverlayScrollbar } from "../common/OverlayScrollbar";
-import { ExpandableRow, ListBox } from "../common/list";
+import { SettingsBlock, SettingsRow, SettingsSection } from "./SettingsSection";
 import i18n from "../../i18n";
 import { log } from "../../lib/logger";
+import { cn } from "../../lib/utils";
+import { CONTROL_SURFACE_CLASS } from "../../lib/ui-styles";
 
 const TIMEZONES = [
   "Asia/Shanghai",
@@ -275,11 +277,6 @@ export function ProfileTab() {
     }
   };
 
-  // ── Render ────────────────────────────────────────────────────────
-  // Level-1 collapsible cards (same grammar as the Setup panel), default open
-  const [profileOpen, setProfileOpen] = useState(true);
-  const [identityOpen, setIdentityOpen] = useState(true);
-
   // Account actions (see the buttons next to the avatar below).
   const loggedIn = useAuthStore((s) => s.status === "logged_in");
   // The ID line used to wait for `fetchSelfProfile` to resolve, so the card
@@ -291,19 +288,12 @@ export function ProfileTab() {
   const [changePasswordOpen, setChangePasswordOpen] = useState(false);
 
   return (
-    <div className="max-w-lg space-y-4">
+    <div className="max-w-xl">
       <ChangePasswordModal open={changePasswordOpen} onClose={() => setChangePasswordOpen(false)} />
 
       {/* ── Avatar & Display Name ────────────────────────────────── */}
-      <ListBox dividers={false}>
-        <ExpandableRow
-          open={profileOpen}
-          onToggle={() => setProfileOpen((v) => !v)}
-          title={t("settings.profileTitle")}
-          ariaLabel={t("settings.profileTitle")}
-          bodyClassName="rounded-b-md border-t border-border-divider bg-panel-inset p-3"
-        >
-
+      <SettingsSection title={t("settings.profileTitle")}>
+        <SettingsBlock>
         {/* Avatar preview — click to open picker popup */}
         <div className="flex items-center gap-4">
           <div className="relative" ref={avatarAnchorRef}>
@@ -495,130 +485,125 @@ export function ProfileTab() {
           )}
         </div>
 
-        {/* Display name */}
-        <div className="mt-3 space-y-1.5">
-          <label className="block text-xs font-medium text-text-secondary ">
-            {t("settings.displayName")}
-          </label>
-          <StyledInput
-            type="text"
-            value={nameValue}
-            onChange={(e) => setNameValue(e.target.value)}
-            onBlur={() => saveDisplayName(nameValue)}
-            onKeyDown={(e) => {
-              if (e.key === "Enter") {
-                saveDisplayName(nameValue);
-                (e.target as HTMLInputElement).blur();
-              }
-            }}
-            placeholder={t("settings.displayNamePlaceholder")}
-            className="rounded py-2 text-text placeholder:text-text-tertiary"
-          />
-        </div>
-        </ExpandableRow>
-      </ListBox>
+        </SettingsBlock>
+        <SettingsRow
+          title={t("settings.displayName")}
+          control={
+            <StyledInput
+              type="text"
+              value={nameValue}
+              onChange={(e) => setNameValue(e.target.value)}
+              onBlur={() => saveDisplayName(nameValue)}
+              onKeyDown={(e) => {
+                if (e.key === "Enter") {
+                  saveDisplayName(nameValue);
+                  (e.target as HTMLInputElement).blur();
+                }
+              }}
+              placeholder={t("settings.displayNamePlaceholder")}
+              className={cn(CONTROL_SURFACE_CLASS, "w-[200px] rounded-full py-1.5 text-sm text-text placeholder:text-text-tertiary")}
+            />
+          }
+        />
+      </SettingsSection>
 
       {/* ── Backend Identity Fields ───────────────────────────────── */}
-      <ListBox dividers={false}>
-        <ExpandableRow
-          open={identityOpen}
-          onToggle={() => setIdentityOpen((v) => !v)}
-          title={t("settings.identityTitle")}
-          ariaLabel={t("settings.identityTitle")}
-          trailing={
-            <span onClick={(e) => e.stopPropagation()} className="flex shrink-0 items-center gap-2">
-              {savedMsg && (
-                <span className={`text-10 ${savedMsg === "saved" ? "text-[var(--color-accent)]" : "text-danger-icon"}`}>
-                  {savedMsg === "saved" ? t("settings.saved") : t("settings.saveFailed")}
-                </span>
-              )}
-              {saving && <span className="text-10 text-text-tertiary">{t("settings.saving")}</span>}
-            </span>
-          }
-          bodyClassName="rounded-b-md border-t border-border-divider bg-panel-inset p-3"
-        >
-
+      <SettingsSection
+        title={t("settings.identityTitle")}
+        trailing={
+          <span className="flex shrink-0 items-center gap-2">
+            {savedMsg && (
+              <span className={`text-10 ${savedMsg === "saved" ? "text-[var(--color-accent)]" : "text-danger-icon"}`}>
+                {savedMsg === "saved" ? t("settings.saved") : t("settings.saveFailed")}
+              </span>
+            )}
+            {saving && <span className="text-10 text-text-tertiary">{t("settings.saving")}</span>}
+          </span>
+        }
+      >
         {backendLoading ? (
-          <p className="text-xs text-text-tertiary">{t("settings.loading")}</p>
+          <SettingsBlock>
+            <p className="text-xs text-text-tertiary">{t("settings.loading")}</p>
+          </SettingsBlock>
         ) : backendUser ? (
-          <div className="space-y-3">
-            {/* Language */}
-            <div>
-              <label className="mb-1 block text-xs text-text-tertiary">{t("settings.language")}</label>
-              <Dropdown
-                value={language}
-                onChange={(lng) => {
-                  log.debug("[ProfileTab] Switching language to:", lng);
-                  setLanguage(lng);
-                  i18n.changeLanguage(lng).then(() => {
-                    log.debug("[ProfileTab] changeLanguage resolved, i18n.language =", i18n.language);
-                  });
-                  if (backendUser?.user_id) {
-                    saveField("language", lng);
-                  }
-                }}
-                options={languages.map((l) => ({ value: l.value, label: l.label }))}
-              />
-            </div>
-
-            {/* Timezone */}
-            <div>
-              <label className="mb-1 block text-xs text-text-tertiary">{t("settings.timezone")}</label>
-              <Dropdown
-                value={timezone}
-                onChange={(tz) => {
-                  setTimezone(tz);
-                  saveField("timezone", tz);
-                }}
-                options={TIMEZONES.map((tz) => ({ value: tz, label: tz }))}
-              />
-            </div>
-
-            {/* City */}
-            <div>
-              <label className="mb-1 block text-xs text-text-tertiary">{t("settings.city")}</label>
-              <StyledInput
-                type="text"
-                value={city}
-                onChange={(e) => setCity(e.target.value)}
-                onBlur={() => saveField("city", city.trim())}
-                onKeyDown={(e) => {
-                  if (e.key === "Enter") {
-                    saveField("city", city.trim());
-                    (e.target as HTMLInputElement).blur();
-                  }
-                }}
-                placeholder={t("settings.cityPlaceholder")}
-                className="rounded py-2 text-text placeholder:text-text-tertiary"
-              />
-            </div>
-
-            {/* Occupation */}
-            <div>
-              <label className="mb-1 block text-xs text-text-tertiary">{t("settings.occupation")}</label>
-              <StyledInput
-                type="text"
-                value={occupation}
-                onChange={(e) => setOccupation(e.target.value)}
-                onBlur={() => saveField("occupation", occupation.trim())}
-                onKeyDown={(e) => {
-                  if (e.key === "Enter") {
-                    saveField("occupation", occupation.trim());
-                    (e.target as HTMLInputElement).blur();
-                  }
-                }}
-                placeholder={t("settings.occupationPlaceholder")}
-                className="rounded py-2 text-text placeholder:text-text-tertiary"
-              />
-            </div>
-          </div>
+          <>
+            <SettingsRow
+              title={t("settings.language")}
+              control={
+                <Dropdown
+                  value={language}
+                  onChange={(lng) => {
+                    log.debug("[ProfileTab] Switching language to:", lng);
+                    setLanguage(lng);
+                    i18n.changeLanguage(lng).then(() => {
+                      log.debug("[ProfileTab] changeLanguage resolved, i18n.language =", i18n.language);
+                    });
+                    if (backendUser?.user_id) {
+                      saveField("language", lng);
+                    }
+                  }}
+                  options={languages.map((l) => ({ value: l.value, label: l.label }))}
+                />
+              }
+            />
+            <SettingsRow
+              title={t("settings.timezone")}
+              control={
+                <Dropdown
+                  value={timezone}
+                  onChange={(tz) => {
+                    setTimezone(tz);
+                    saveField("timezone", tz);
+                  }}
+                  options={TIMEZONES.map((tz) => ({ value: tz, label: tz }))}
+                />
+              }
+            />
+            <SettingsRow
+              title={t("settings.city")}
+              control={
+                <StyledInput
+                  type="text"
+                  value={city}
+                  onChange={(e) => setCity(e.target.value)}
+                  onBlur={() => saveField("city", city.trim())}
+                  onKeyDown={(e) => {
+                    if (e.key === "Enter") {
+                      saveField("city", city.trim());
+                      (e.target as HTMLInputElement).blur();
+                    }
+                  }}
+                  placeholder={t("settings.cityPlaceholder")}
+                  className={cn(CONTROL_SURFACE_CLASS, "w-[200px] rounded-full py-1.5 text-sm text-text placeholder:text-text-tertiary")}
+                />
+              }
+            />
+            <SettingsRow
+              title={t("settings.occupation")}
+              control={
+                <StyledInput
+                  type="text"
+                  value={occupation}
+                  onChange={(e) => setOccupation(e.target.value)}
+                  onBlur={() => saveField("occupation", occupation.trim())}
+                  onKeyDown={(e) => {
+                    if (e.key === "Enter") {
+                      saveField("occupation", occupation.trim());
+                      (e.target as HTMLInputElement).blur();
+                    }
+                  }}
+                  placeholder={t("settings.occupationPlaceholder")}
+                  className={cn(CONTROL_SURFACE_CLASS, "w-[200px] rounded-full py-1.5 text-sm text-text placeholder:text-text-tertiary")}
+                />
+              }
+            />
+          </>
         ) : (
-          <p className="text-xs text-text-tertiary">
-            {t("settings.noProfile")}
-          </p>
+          <SettingsBlock>
+            <p className="text-xs text-text-tertiary">{t("settings.noProfile")}</p>
+          </SettingsBlock>
         )}
-        </ExpandableRow>
-      </ListBox>
+      </SettingsSection>
 
       {/* ── Connect phone (QR pairing, 方案③) ── only when signed in ── */}
       {loggedIn && <PairingCard />}
@@ -632,7 +617,6 @@ export function ProfileTab() {
 // signed-in account (pairing is bound to the bearer identity server-side).
 function PairingCard() {
   const { t } = useTranslation();
-  const [open, setOpen] = useState(true);
   const [qr, setQr] = useState<PairingQr | null>(null);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<"no-lan" | "failed" | null>(null);
@@ -669,14 +653,8 @@ function PairingCard() {
   }, []);
 
   return (
-    <ListBox dividers={false}>
-      <ExpandableRow
-        open={open}
-        onToggle={() => setOpen((v) => !v)}
-        title={t("settings.pairingTitle")}
-        ariaLabel={t("settings.pairingTitle")}
-        bodyClassName="rounded-b-md border-t border-border-divider bg-panel-inset p-3"
-      >
+    <SettingsSection title={t("settings.pairingTitle")}>
+      <SettingsBlock>
         <p className="text-xs text-text-tertiary">{t("settings.pairingHelp")}</p>
         <div className="mt-3 flex flex-col items-center gap-3">
           {qr && !expired ? (
@@ -711,7 +689,7 @@ function PairingCard() {
             {qr ? t("settings.pairingRefresh") : t("settings.pairingGenerate")}
           </button>
         </div>
-      </ExpandableRow>
-    </ListBox>
+      </SettingsBlock>
+    </SettingsSection>
   );
 }

@@ -1,5 +1,14 @@
 import { useEffect, useRef } from "react";
 import { cn } from "../../lib/utils";
+import {
+  DIALOG_BACKDROP_CLASS,
+  DIALOG_BODY_CLASS,
+  DIALOG_GHOST_BTN_CLASS,
+  DIALOG_PRIMARY_BTN_CLASS,
+  DIALOG_SHEET_CLASS,
+  DIALOG_ZONE_FOOTER_CLASS,
+  DIALOG_ZONE_HEADER_CLASS,
+} from "../../lib/dialogChrome";
 import { useEscapeClose } from "../../hooks/useEscapeClose";
 
 interface ConfirmDialogProps {
@@ -17,7 +26,7 @@ export function ConfirmDialog({
   title,
   message,
   confirmLabel = "Confirm",
-  destructive: _destructive = false, // accepted for API back-compat; currently both branches use btn-accent
+  destructive: _destructive = false, // accepted for API back-compat; currently both branches use primary CTA
   onConfirm,
   onCancel,
 }: ConfirmDialogProps) {
@@ -38,50 +47,30 @@ export function ConfirmDialog({
 
   return (
     <div className="fixed inset-0 z-50 flex items-center justify-center">
-      {/* Backdrop */}
-      <div className="absolute inset-0 bg-modal-overlay" onClick={onCancel} />
+      <div className={DIALOG_BACKDROP_CLASS} onClick={onCancel} />
 
       {/* Dialog — standard 3-row layout: header / body / footer, two
           dividers, matching PublishWizard / CloneDialog / CreateWizard. */}
       <div
-        className="relative z-10 flex w-full max-w-sm flex-col rounded-md border border-border-outer bg-modal-surface shadow-xl"
+        className={cn(DIALOG_SHEET_CLASS, "flex w-full max-w-sm flex-col")}
         role="alertdialog"
         aria-modal="true"
         aria-labelledby="confirm-title"
         aria-describedby="confirm-desc"
       >
-        {/* Header */}
-        <h3
-          id="confirm-title"
-          className="flex items-center border-b border-border-divider px-5 py-3 min-h-[var(--ui-dialog-zone-h)] text-sm font-semibold text-text"
-        >
+        <h3 id="confirm-title" className={DIALOG_ZONE_HEADER_CLASS}>
           {title}
         </h3>
 
-        {/* Body */}
-        <p
-          id="confirm-desc"
-          className="px-5 py-4 text-xs text-text-tertiary"
-        >
+        <p id="confirm-desc" className={cn(DIALOG_BODY_CLASS, "px-5 py-4")}>
           {message}
         </p>
 
-        {/* Footer */}
-        <div className="flex items-center justify-end gap-2 border-t border-border-divider px-5 min-h-[var(--ui-dialog-zone-h)]">
-          <button
-            ref={cancelRef}
-            onClick={onCancel}
-            className="rounded-md px-3 py-1.5 text-xs font-medium text-text-secondary hover:bg-[var(--color-accent)]/10  dark:hover:bg-[var(--color-accent)]/15"
-          >
+        <div className={DIALOG_ZONE_FOOTER_CLASS}>
+          <button ref={cancelRef} onClick={onCancel} className={DIALOG_GHOST_BTN_CLASS}>
             Cancel
           </button>
-          <button
-            onClick={onConfirm}
-            className={cn(
-              "rounded-md px-3 py-1.5 text-xs font-medium",
-              "btn-accent",
-            )}
-          >
+          <button onClick={onConfirm} className={DIALOG_PRIMARY_BTN_CLASS}>
             {confirmLabel}
           </button>
         </div>

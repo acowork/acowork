@@ -54,6 +54,11 @@ export interface SectionPaneProps {
   listLabel?: string;
   /** Reading-width cap for the right column, e.g. "max-w-2xl". */
   detailBodyClassName?: string;
+  /**
+   * Dialog / overlay host already provides the frame — drop capsule chrome
+   * and the duplicate title band so settings reads as one modal composition.
+   */
+  flush?: boolean;
 }
 
 export function SectionPane({
@@ -66,12 +71,13 @@ export function SectionPane({
   children,
   listLabel,
   detailBodyClassName,
+  flush = false,
 }: SectionPaneProps) {
   // Same width envelope as pm / docs / extensions so the four views' split
   // handles sit at the same x once the user has touched any of them.
   const list = useDragResize({
     storageKey,
-    defaultWidth: 240,
+    defaultWidth: flush ? 200 : 240,
     minWidth: 160,
     maxWidth: 400,
   });
@@ -84,7 +90,10 @@ export function SectionPane({
     <div className="flex h-full min-h-0 w-full flex-1">
       {/* 左栏：图标+标题 头部 → 分割线 → 列表（DocTreeSidebar 头部样式） */}
       <aside
-        className={cn(CAPSULE_PANE_CN, "h-full shrink-0 bg-nav-surface text-xs")}
+        className={cn(
+          "h-full shrink-0 text-xs",
+          flush ? "bg-transparent" : cn(CAPSULE_PANE_CN, "bg-nav-surface"),
+        )}
         style={{ width: list.width }}
         aria-label={listLabel ?? title}
       >
@@ -96,16 +105,21 @@ export function SectionPane({
             `--ui-list-header-h` so the three columns line up no matter
             which header the next view happens to use. The icon + title
             combination still borrows doc's wording, which is the part
-            that actually reads well for a section list. */}
-        <div className="flex min-h-[var(--ui-list-header-h)] shrink-0 items-center gap-1 border-b border-border-divider px-3">
-          <span className="mr-1 shrink-0 text-text-tertiary" aria-hidden>
-            {icon}
-          </span>
-          <span className="flex-1 truncate font-medium text-text-secondary ">
-            {title}
-          </span>
-        </div>
-        <OverlayScrollbar className="px-1.5 py-1">
+            that actually reads well for a section list.
+
+            Flush (settings dialog): skip the title band — the modal chrome
+            already names Settings. */}
+        {!flush && (
+          <div className="flex min-h-[var(--ui-list-header-h)] shrink-0 items-center gap-1 border-b border-border-divider px-3">
+            <span className="mr-1 shrink-0 text-text-tertiary" aria-hidden>
+              {icon}
+            </span>
+            <span className="flex-1 truncate font-medium text-text-secondary ">
+              {title}
+            </span>
+          </div>
+        )}
+        <OverlayScrollbar className={cn("px-1.5 py-1", flush && "pt-3")}>
           {items.map((item, index) => {
             const active = item.id === selected;
             const isLast = index === items.length - 1;
@@ -167,11 +181,16 @@ export function SectionPane({
           `bg-page-bg`；所以这不是"全局把 page-bg 换成 right-panel"，
           是按内容类型分流。 */}
       <div
-        className={cn(CAPSULE_PANE_CN, "h-full min-w-0 flex-1 bg-right-panel")}
+        className={cn(
+          "h-full min-w-0 flex-1",
+          flush ? "bg-transparent" : cn(CAPSULE_PANE_CN, "bg-right-panel"),
+        )}
         role="tabpanel"
       >
         <OverlayScrollbar>
-          <div className={cn("p-4", detailBodyClassName)}>{children}</div>
+          <div className={cn(flush ? "p-4 pt-3 pr-12" : "p-4", detailBodyClassName)}>
+            {children}
+          </div>
         </OverlayScrollbar>
       </div>
     </div>

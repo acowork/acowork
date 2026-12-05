@@ -16,6 +16,7 @@ vi.mock("@tauri-apps/api/event", () => ({
   listen: vi.fn(() => Promise.resolve(() => {})),
 }));
 
+import { SIDEBAR_ROW_AVATAR_PX } from "../../lib/ui-styles";
 import { gridFor } from "./GroupAvatarStack";
 
 describe("gridFor — WeChat group-avatar tiers", () => {
@@ -37,14 +38,21 @@ describe("gridFor — WeChat group-avatar tiers", () => {
     }
   });
 
-  it("fills the 40×40 footprint: cols×tile + gaps + padding ≤ 40", () => {
-    for (const n of [4, 6, 9]) {
-      const { cols, cells, tile, gap, pad } = gridFor(n);
-      const width = cols * tile + (cols - 1) * gap + pad * 2;
-      const rows = cells / cols;
-      const height = rows * tile + (rows - 1) * gap + pad * 2;
-      expect(width).toBeLessThanOrEqual(40);
-      expect(height).toBeLessThanOrEqual(40);
-    }
+  it.each([SIDEBAR_ROW_AVATAR_PX, 40])(
+    "fills the %spx footprint: cols×tile + gaps + padding ≤ size",
+    (size) => {
+      for (const n of [4, 6, 9]) {
+        const { cols, cells, tile, gap, pad } = gridFor(n, size);
+        const width = cols * tile + (cols - 1) * gap + pad * 2;
+        const rows = cells / cols;
+        const height = rows * tile + (rows - 1) * gap + pad * 2;
+        expect(width).toBeLessThanOrEqual(size);
+        expect(height).toBeLessThanOrEqual(size);
+      }
+    },
+  );
+
+  it("defaults to the sidebar entity-row avatar size", () => {
+    expect(gridFor(4).tile).toBe(gridFor(4, SIDEBAR_ROW_AVATAR_PX).tile);
   });
 });

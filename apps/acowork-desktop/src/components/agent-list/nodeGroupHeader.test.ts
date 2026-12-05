@@ -20,7 +20,10 @@ import { readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import { dirname, resolve } from "node:path";
 import { describe, expect, it } from "vitest";
-import { SIDEBAR_GROUP_BANNER_CN } from "../common/sidebarGroupBanner";
+import {
+  SIDEBAR_GROUP_BANNER_CN,
+  SIDEBAR_GROUP_HEADER_BTN_CN,
+} from "../common/sidebarGroupBanner";
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
 const src = readFileSync(resolve(__dirname, "AgentList.tsx"), "utf8");
@@ -45,10 +48,11 @@ describe("NodeGroupHeader", () => {
 
   it("keeps the permissions button pinned to the right edge", () => {
     // Without the count there is no `ml-auto` pushing anything; the header
-    // button being `flex-1` is what now reserves the space before the gear.
-    // If that ever changes the node name collides with the gear.
+    // button being `flex-1` (via SIDEBAR_GROUP_HEADER_BTN_CN) is what now
+    // reserves the space before the gear.
     const header = src.slice(src.indexOf("function NodeGroupHeader"));
-    expect(header).toMatch(/flex-1[^"]*"[\s\S]{0,80}onClick=\{onToggle\}|onToggle[\s\S]{0,200}flex-1/);
+    expect(header).toContain("SIDEBAR_GROUP_HEADER_BTN_CN");
+    expect(SIDEBAR_GROUP_HEADER_BTN_CN).toContain("flex-1");
   });
 
   it("marks the row as a machine with a monitor glyph", () => {
@@ -62,7 +66,8 @@ describe("NodeGroupHeader", () => {
     // aria-label on the toggle button, which sits earlier and would flip
     // every ordering assertion below.
     const icon = header.indexOf("<Monitor");
-    const name = header.indexOf('<span className="truncate">{nodeName}');
+    const name = header.indexOf("min-w-0 truncate");
+    expect(name).toBeGreaterThan(-1);
     expect(icon).toBeLessThan(name);
     // The status dot is a trailing badge — after the name, so the row leads
     // with the glyph + identifier and status does not compete for the lead
@@ -79,27 +84,17 @@ describe("NodeGroupHeader", () => {
     // `overflow-hidden`, which would also have eaten the gear's hit area.
     const header = src.slice(src.indexOf("function NodeGroupHeader"));
     expect(src).toContain("compact={isCollapsed}");
-    expect(header).toMatch(/\{!compact && <Monitor /);
-    expect(header).toMatch(/\{!compact && <span className="truncate">\{nodeName\}/);
-    // The gear survives the rail: it is the band's only action there, so it
-    // may lose margin but never the whole button.
-    expect(header).toMatch(/compact \? "mr-1" : "mr-2"/);
+    expect(header).toContain("SIDEBAR_GROUP_HEADER_ICON_CN");
+    expect(header).toContain("{!compact && (");
+    expect(header).toContain("min-w-0 truncate");
+    // The gear survives the rail: it is the band's only action there.
+    expect(header).toContain('data-testid="node-permissions-btn"');
   });
 
-  it("sits on the same fill as the right-panel card title bars", () => {
-    // The node band is raised off `nav-surface` with the one token that
-    // also drives ListBox's card (right-panel Agent Status / Session
-    // Status titles). Both themes auto-flip, so a `dark:` pair would
-    // drift from the token by definition.
-    //
-    // The fill now arrives through the shared banner constant (the band
-    // is a floating pill), so the assertion follows the constant rather
-    // than a literal in this file — a literal here is what let the three
-    // banners drift apart on geometry in the first place.
+  it("is transparent — no capsule fill (clean-style L2)", () => {
     const header = src.slice(src.indexOf("function NodeGroupHeader"));
     expect(header).toContain("SIDEBAR_GROUP_BANNER_CN");
-    expect(SIDEBAR_GROUP_BANNER_CN).toContain("bg-panel-block");
-    expect(SIDEBAR_GROUP_BANNER_CN).not.toMatch(/bg-panel-block[^\n]*dark:bg-/);
+    expect(SIDEBAR_GROUP_BANNER_CN).not.toContain("bg-panel-block");
   });
 });
 

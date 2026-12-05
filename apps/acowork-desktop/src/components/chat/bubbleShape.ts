@@ -17,9 +17,8 @@
  * (`rounded-br-sm` / `rounded-bl-sm`, a 2px tail under the avatar), which
  * pointed the bubble at nothing: the avatar had already ended one line higher.
  *
- * `rounded-xl` (12px) is the three-corner radius — deliberately larger than
- * the 6px the bubble used to carry all round, so the square corner reads as a
- * deliberate join rather than as a clipped corner.
+ * clean-style prototype uses ~14px on the three free corners so the square
+ * join reads clearly against the avatar column.
  *
  * Pure function, no React: `bubbleMetaAnchor.ts` / `speakerBubble.ts` set the
  * precedent, and the rule is testable without mounting anything.
@@ -28,7 +27,7 @@
 import type { BubbleSide } from "./bubbleMetaAnchor";
 
 /** Radius of the three corners the avatar is NOT next to. */
-export const BUBBLE_RADIUS_CLASS = "rounded-xl";
+export const BUBBLE_RADIUS_CLASS = "rounded-[14px]";
 
 /** Tailwind classes for a bubble on the given side of the transcript. */
 export function bubbleShapeClass(side: BubbleSide): string {

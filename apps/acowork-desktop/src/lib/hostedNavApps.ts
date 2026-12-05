@@ -19,6 +19,16 @@
  */
 import type { AppDto } from "./apps-api";
 
+/**
+ * Built-in apps that already have a dedicated left-tree L1 (Projects / Docs).
+ * They must not reappear under Apps — that duplicated the same surfaces.
+ */
+export const TREE_SHELL_NATIVE_APP_IDS = new Set(["pm", "doc"]);
+
+export function isTreeShellNativeApp(id: string): boolean {
+    return TREE_SHELL_NATIVE_APP_IDS.has(id);
+}
+
 function installStamp(app: AppDto): number {
     const raw = (app.installed_at ?? "").trim();
     const secs = Number(raw);
@@ -65,18 +75,21 @@ export function hostedNavApps(
 /**
  * Resolve a nav glyph.
  *
- * Manifest `icon` / `nav_icon` win when they are absolute URLs. Otherwise the
- * gallery catalog icon (keyed by app id) is the published artwork — local
- * installs often store only a short name such as `"figcraft"`.
+ * Order: absolute `nav_icon` / `icon` URL → local host-package data URL
+ * (from `fetchHostedAppIconDataUrl`) → gallery catalog HTTPS. Manifests
+ * often store only a short name (`"figcraft"`), which is not an `<img>` src.
  */
 export function hostedAppIconSrc(
     app: AppDto,
     galleryIcons?: Readonly<Record<string, string | null | undefined>>,
+    localIcons?: Readonly<Record<string, string | null | undefined>>,
 ): string | null {
     for (const raw of [app.nav_icon, app.icon]) {
         const icon = (raw || "").trim();
-        if (/^https?:\/\//i.test(icon)) return icon;
+        if (/^https?:\/\//i.test(icon) || icon.startsWith("data:")) return icon;
     }
+    const local = (localIcons?.[app.id] || "").trim();
+    if (local.startsWith("data:") || /^https?:\/\//i.test(local)) return local;
     const fromGallery = (galleryIcons?.[app.id] || "").trim();
     if (/^https?:\/\//i.test(fromGallery)) return fromGallery;
     return null;

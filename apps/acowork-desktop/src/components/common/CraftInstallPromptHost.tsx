@@ -13,6 +13,13 @@ import { useCraftInstallPromptStore } from "../../stores/craftInstallPromptStore
 import { useEscapeClose } from "../../hooks/useEscapeClose";
 import { installJobPct } from "../../lib/apps-api";
 import { cn } from "../../lib/utils";
+import {
+  DIALOG_BACKDROP_CLASS,
+  DIALOG_GHOST_BTN_CLASS,
+  DIALOG_SHEET_CLASS,
+  DIALOG_ZONE_FOOTER_CLASS,
+  DIALOG_ZONE_HEADER_CLASS,
+} from "../../lib/dialogChrome";
 
 export function CraftInstallPromptHost() {
     const { t } = useTranslation();
@@ -69,7 +76,7 @@ export function CraftInstallPromptHost() {
     return (
         <div className="fixed inset-0 z-50 flex items-center justify-center">
             <div
-                className="absolute inset-0 bg-modal-overlay"
+                className={DIALOG_BACKDROP_CLASS}
                 onClick={() => {
                     if (installing) background(dialogId);
                     else if (!error) cancel(dialogId);
@@ -77,7 +84,8 @@ export function CraftInstallPromptHost() {
             />
             <div
                 className={cn(
-                    "relative z-10 flex flex-col rounded-md border border-border-outer bg-modal-surface shadow-xl",
+                    DIALOG_SHEET_CLASS,
+                    "flex flex-col",
                     purpose === "ui"
                         ? "w-[min(36rem,calc(100vw-2rem))]"
                         : "w-full max-w-sm",
@@ -87,16 +95,13 @@ export function CraftInstallPromptHost() {
                 aria-labelledby="craft-install-title"
                 aria-describedby="craft-install-desc"
             >
-                <h3
-                    id="craft-install-title"
-                    className="flex items-center border-b border-border-divider px-5 py-3 min-h-[var(--ui-dialog-zone-h)] text-sm font-semibold text-text"
-                >
+                <h3 id="craft-install-title" className={DIALOG_ZONE_HEADER_CLASS}>
                     {title}
                 </h3>
                 <div id="craft-install-desc" className="flex flex-col gap-3 px-5 py-4">
                     <p
                         className={cn(
-                            "text-xs",
+                            "text-[length:var(--ui-text-size)]",
                             error ? "text-error-quiet" : "text-text-tertiary",
                         )}
                     >
@@ -130,12 +135,12 @@ export function CraftInstallPromptHost() {
                         </div>
                     ) : null}
                 </div>
-                <div className="flex items-center justify-end gap-2 border-t border-border-divider px-5 min-h-[var(--ui-dialog-zone-h)]">
+                <div className={DIALOG_ZONE_FOOTER_CLASS}>
                     <button
                         ref={cancelRef}
                         type="button"
                         onClick={() => cancel(dialogId)}
-                        className="rounded-md px-3 py-1.5 text-xs font-medium text-text-secondary hover:bg-[var(--color-accent)]/10 dark:hover:bg-[var(--color-accent)]/15"
+                        className={DIALOG_GHOST_BTN_CLASS}
                     >
                         {t("common.cancel")}
                     </button>
@@ -143,7 +148,7 @@ export function CraftInstallPromptHost() {
                         <button
                             type="button"
                             onClick={() => background(dialogId)}
-                            className="rounded-md px-3 py-1.5 text-xs font-medium text-text-secondary hover:bg-[var(--color-accent)]/10 dark:hover:bg-[var(--color-accent)]/15"
+                            className={DIALOG_GHOST_BTN_CLASS}
                         >
                             {t("fileEditor.craftInstall.background")}
                         </button>
