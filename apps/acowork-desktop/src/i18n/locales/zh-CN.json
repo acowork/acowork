@@ -626,7 +626,7 @@
     "createAgent": "创建 Bot",
     "installAgent": "安装 Bot",
     "createLocalNode": "启动本机 Node",
-    "enrollRemoteNode": "在其他机器启动 Node",
+    "enrollRemoteNode": "启动其他设备节点",
     "localNodeBanner": "本机还没有 Node，创建后你的 Bot 才能在这台机器上运行。",
     "localNodeCreated": "本机 Node 已创建并绑定当前账号",
     "localNodeAlreadyRunning": "本机 Node 已在运行",

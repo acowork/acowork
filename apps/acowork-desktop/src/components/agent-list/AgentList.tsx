@@ -33,7 +33,7 @@ import {
   SIDEBAR_GROUP_HEADER_ICON_CN,
   TREE_NEST_CN,
 } from "../common/sidebarGroupBanner";
-import { Play, Square, Trash2, Info, Copy, Plus, Package, Bug, ChevronRight, UserCog, Settings, Server, Monitor, MessagesSquare, Contact, FolderKanban, Workflow, Eye, EyeOff, FileText, AppWindow, ListTodo, type LucideIcon } from "lucide-react";
+import { Play, Square, Trash2, Info, Copy, Plus, Package, Bug, ChevronRight, UserCog, Settings, Server, Monitor, MessagesSquare, Contact, FolderKanban, Workflow, Eye, EyeOff, FileText, AppWindow, ListTodo, RefreshCw, type LucideIcon } from "lucide-react";
 import { invoke } from "@tauri-apps/api/core";
 import { isProcessing, instanceIdOf, type AgentInfo, type CloneResponse, type NavView } from "../../lib/types";
 import { startAgentAndSyncUI } from "../../lib/agent-start";
@@ -186,6 +186,8 @@ export function AgentList({ width, currentView = "chat", onViewChange, onOpenSet
 
   const { addToast } = useToast();
   const agentMenu = useContextMenu<{ agentId: string }>();
+  // The account row's own menu (switch account / node start / settings).
+  const accountMenu = useContextMenu<undefined>();
   // Create-account palette action opens CreateAccountModal via <UserList>.
   const userListRef = useRef<UserListHandle>(null);
   const [searchQuery, setSearchQuery] = useState("");
@@ -1531,13 +1533,16 @@ export function AgentList({ width, currentView = "chat", onViewChange, onOpenSet
         </div>
       </OverlayScrollbar>
 
-      {/* clean-style account: avatar + name only (no email); opens settings. */}
-      <div className="relative px-1.5 pb-2 pt-1">
+      {/* clean-style account row: avatar + name (no email). TWO click
+          targets: the identity opens the account menu, the gear opens the
+          Settings dialog. The gear used to be part of one button, so both
+          answers lived behind the same gesture. */}
+      <div className="relative flex items-center gap-1 px-1.5 pb-2 pt-1">
         <button
           type="button"
-          onClick={() => onOpenSettings?.()}
-          className="flex w-full items-center gap-2 rounded-md px-2 py-1 text-left transition-colors hover:bg-[var(--color-accent)]/10"
-          aria-label={t("navBar.editProfile")}
+          onClick={(e) => accountMenu.openAt(e)}
+          className="flex min-w-0 flex-1 items-center gap-2 rounded-md px-2 py-1 text-left transition-colors hover:bg-[var(--color-accent)]/10"
+          aria-label={t("account.menuAriaLabel")}
         >
           <UserAvatar
             displayName={account?.display_name ?? profile.displayName}
@@ -1551,9 +1556,52 @@ export function AgentList({ width, currentView = "chat", onViewChange, onOpenSet
               {account?.display_name ?? profile.displayName}
             </span>
           )}
+        </button>
+        <button
+          type="button"
+          onClick={() => onOpenSettings?.()}
+          className="rounded-md p-1 transition-colors hover:bg-[var(--color-accent)]/10"
+          aria-label={t("navBar.settings")}
+        >
           <Settings className="h-3.5 w-3.5 shrink-0 text-text-tertiary" />
         </button>
       </div>
+
+      {/* Account menu — switch account, node start, settings. */}
+      <ContextMenu
+        isOpen={accountMenu.isOpen}
+        menuProps={accountMenu.menuProps}
+        payload={accountMenu.payload}
+        selectionAtOpen={accountMenu.selectionAtOpen}
+        onClose={accountMenu.close}
+        items={[
+          {
+            key: "switch-account",
+            icon: <RefreshCw size={14} />,
+            label: t("account.switchAccount"),
+            onClick: () => void useAuthStore.getState().switchAccount(),
+          },
+          {
+            key: "start-local-node",
+            icon: <Server size={14} />,
+            label: t("agentList.createLocalNode"),
+            onClick: () => void handleCreateLocalNode(),
+          },
+          {
+            key: "start-remote-node",
+            icon: <Monitor size={14} />,
+            label: t("agentList.enrollRemoteNode"),
+            onClick: () => setRemoteEnrollOpen(true),
+          },
+          {
+            key: "settings",
+            icon: <Settings size={14} />,
+            label: t("navBar.settings"),
+            dividerBefore: true,
+            onClick: () => onOpenSettings?.(),
+          },
+        ]}
+      />
 
       {/* Unified context menu — items only depend on the right-clicked agent. */}
       <ContextMenu<{ agentId: string }>

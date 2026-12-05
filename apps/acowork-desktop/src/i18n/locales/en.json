@@ -626,7 +626,7 @@
     "createAgent": "Create Bot",
     "installAgent": "Install Bot",
     "createLocalNode": "Start Local Node",
-    "enrollRemoteNode": "Start a node elsewhere",
+    "enrollRemoteNode": "Start a node on another device",
     "localNodeBanner": "No local Node on this machine yet — create one to run your bots here.",
     "localNodeCreated": "Local Node created and bound to your account",
     "localNodeAlreadyRunning": "Local Node is already running",

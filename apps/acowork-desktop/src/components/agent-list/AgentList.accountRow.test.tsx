@@ -1,0 +1,63 @@
+/**
+ * The sidebar foot row has TWO click targets: the identity (avatar + name)
+ * opens the account menu, the gear opens the Settings dialog. They used to
+ * be ONE button, so both answers sat behind the same gesture.
+ */
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { cleanup, fireEvent, render, screen } from "@testing-library/react";
+
+vi.mock("../../i18n/useTranslation", () => ({ useTranslation: () => ({ t: (key: string) => key }) }));
+vi.mock("@tauri-apps/api/core", () => ({ invoke: vi.fn().mockResolvedValue({ enrolled: true }) }));
+vi.mock("../common/ToastProvider", () => ({ useToast: () => ({ addToast: vi.fn() }), showToast: vi.fn() }));
+vi.mock("./AgentLibraryDialog", () => ({ AgentLibraryDialog: () => null }));
+vi.mock("./AgentDetailDialog", () => ({ AgentDetailDialog: () => null }));
+vi.mock("./CloneDialog", () => ({ CloneDialog: () => null }));
+vi.mock("./PermissionDialog", () => ({ PermissionDialog: () => null }));
+vi.mock("./PublishWizard", () => ({ PublishWizard: () => null }));
+vi.mock("./CreateWizard", () => ({ CreateWizard: () => null }));
+vi.mock("../user-list/UserList", () => ({ UserList: () => null }));
+vi.mock("../chat/NewGroupDialog", () => ({ NewGroupDialog: () => null }));
+vi.mock("../common/OverlayScrollbar", () => ({ OverlayScrollbar: ({ children }: { children: React.ReactNode }) => <div>{children}</div> }));
+vi.mock("../common/AgentAvatar", () => ({ AgentAvatar: () => null }));
+vi.mock("../nodes/RemoteNodeEnrollDialog", () => ({ RemoteNodeEnrollDialog: () => null }));
+
+import { AgentList } from "./AgentList";
+import { useAgentStore } from "../../stores/agentStore";
+import { useSettingsStore } from "../../stores/settingsStore";
+import { useProjectGroupStore } from "../../stores/projectGroupStore";
+import { useChatStore } from "../../stores/chatStore";
+import { useAgentInboxStore } from "../../stores/agentInboxStore";
+
+beforeEach(() => {
+  useSettingsStore.setState({ gatewayMode: "local" });
+  useAgentStore.setState({
+    loading: false,
+    selectedAgentId: null,
+    agents: {},
+    nodes: [],
+    fetchAgents: vi.fn().mockResolvedValue(undefined),
+    fetchNodes: vi.fn().mockResolvedValue(undefined),
+  });
+  useProjectGroupStore.setState({ fetchGroups: vi.fn().mockResolvedValue(undefined) });
+  useChatStore.setState({ agentStates: {} });
+  useAgentInboxStore.setState({ unread: {}, visibleAgentId: null });
+});
+afterEach(cleanup);
+
+describe("AgentList account row", () => {
+  it("opens the account menu from the identity, not from the gear", () => {
+    const onOpenSettings = vi.fn();
+    render(<AgentList onOpenSettings={onOpenSettings} />);
+
+    // The gear opens Settings on its own.
+    fireEvent.click(screen.getByLabelText("navBar.settings"));
+    expect(onOpenSettings).toHaveBeenCalledTimes(1);
+
+    // The identity opens the menu instead.
+    fireEvent.click(screen.getByLabelText("account.menuAriaLabel"));
+    expect(screen.getByText("account.switchAccount")).toBeTruthy();
+    expect(screen.getByText("agentList.createLocalNode")).toBeTruthy();
+    expect(screen.getByText("agentList.enrollRemoteNode")).toBeTruthy();
+    expect(screen.getByText("navBar.settings")).toBeTruthy();
+  });
+});
