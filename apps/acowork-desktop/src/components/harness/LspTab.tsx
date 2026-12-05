@@ -781,9 +781,84 @@ function LspServerCard({
     <ListRow
       surface="inset"
       testId={`lsp-row-${name}`}
-      trailing={
+
+    >
+      {/* Header line — label + source + health indicator. Order matters:
+          - "unknown": neither a probe nor a convergence has resolved this
+            row. Renders a neutral pending badge so the row is never empty.
+          - "checking": a probe is in flight (either the auto probe
+            triggered by loadAll / Refresh, or a manual per-row Check).
+          - "installed" / "not_installed": live probe result when one is on
+            screen, otherwise the persisted `install_state` (§5.8).
+          - "error": error message is rendered below. */}
+      {/* Header row — title on the left, the action cluster on the
+          right. The cluster used to sit in ListRow's `trailing` slot,
+          and a shrink-0 cluster that wide squeezed the content column
+          to ~200px: the description clipped, the "install hint" label
+          broke mid-word and the command chips wrapped. The cluster now
+          lives in the row itself, so the content below it gets the full
+          width and the cluster drops to its own line when it does not
+          fit. */}
+      <div className="flex flex-wrap items-start gap-x-3 gap-y-2">
+        <div className="flex min-w-[12rem] flex-1 flex-wrap items-center gap-2">
+        <span className="text-xs font-semibold">{langLabel}</span>
+        <span className="rounded bg-surface-hover px-1.5 py-0.5 text-10 text-text-tertiary">
+          {entry.source === "preset" ? t("harnessLsp.sourcePreset") : t("harnessLsp.sourceCustom")}
+        </span>
+        {healthStatus === "unknown" && (
+          <span
+            data-testid="lsp-pending-badge"
+            className="inline-flex items-center gap-1 rounded bg-surface-hover px-1.5 py-0.5 text-10 text-text-secondary "
+          >
+            <Loader2 className="h-2.5 w-2.5 animate-spin" />
+            {t("harnessLsp.pendingCheck")}
+          </span>
+        )}
+        {healthStatus === "checking" && (
+          <span
+            data-testid="lsp-checking-badge"
+            className="inline-flex items-center gap-1 rounded bg-warning-surface-hover px-1.5 py-0.5 text-10 text-warning-quiet"
+          >
+            <Loader2 className="h-2.5 w-2.5 animate-spin" />
+            {t("harnessLsp.checking")}
+          </span>
+        )}
+        {healthStatus === "installed" && (
+          <span className="inline-flex items-center gap-1 rounded bg-ok-surface px-1.5 py-0.5 text-10 text-ok">
+            <CheckCircle2 className="h-2.5 w-2.5" />
+            {t("harnessLsp.installed")}
+          </span>
+        )}
+        {/* A running install owns the badge. Without this the probe that
+            lands mid-install (binary not on PATH yet) repaints the row as
+            "not installed" while the script is still running. */}
+        {isInstalling && (
+          <span
+            data-testid="lsp-installing-badge"
+            className="inline-flex items-center gap-1 rounded bg-warning-surface-hover px-1.5 py-0.5 text-10 text-warning-quiet"
+          >
+            <Loader2 className="h-2.5 w-2.5 animate-spin" />
+            {t("harnessLsp.installing")}
+          </span>
+        )}
+        {healthStatus === "not_installed" && !isInstalling && (
+          <span className="inline-flex items-center gap-1 rounded bg-danger-surface-hover px-1.5 py-0.5 text-10 text-danger-text">
+            <XCircle className="h-2.5 w-2.5" />
+            {entry.install_state === "failed"
+              ? t("harnessLsp.installFailed")
+              : t("harnessLsp.notInstalled")}
+          </span>
+        )}
+        {healthStatus === "error" && (
+          <span className="inline-flex items-center gap-1 rounded bg-danger-surface-hover px-1.5 py-0.5 text-10 text-danger-text">
+            <XCircle className="h-2.5 w-2.5" />
+            {t("harnessLsp.checkFailed")}
+          </span>
+        )}
+              </div>
+
         /* Action cluster — mirrors the MCP row grammar */
-        <div className="flex shrink-0 items-center gap-1.5">
+        <div className="ml-auto flex flex-wrap items-center gap-1.5">
           {/* Check button */}
           <button
             onClick={onCheck}
@@ -858,74 +933,9 @@ function LspServerCard({
             </span>
           )}
         </div>
-      }
-    >
-      {/* Header line — label + source + health indicator. Order matters:
-          - "unknown": neither a probe nor a convergence has resolved this
-            row. Renders a neutral pending badge so the row is never empty.
-          - "checking": a probe is in flight (either the auto probe
-            triggered by loadAll / Refresh, or a manual per-row Check).
-          - "installed" / "not_installed": live probe result when one is on
-            screen, otherwise the persisted `install_state` (§5.8).
-          - "error": error message is rendered below. */}
-      <div className="flex flex-wrap items-center gap-2">
-        <span className="text-xs font-semibold">{langLabel}</span>
-        <span className="rounded bg-surface-hover px-1.5 py-0.5 text-10 text-text-tertiary">
-          {entry.source === "preset" ? t("harnessLsp.sourcePreset") : t("harnessLsp.sourceCustom")}
-        </span>
-        {healthStatus === "unknown" && (
-          <span
-            data-testid="lsp-pending-badge"
-            className="inline-flex items-center gap-1 rounded bg-surface-hover px-1.5 py-0.5 text-10 text-text-secondary "
-          >
-            <Loader2 className="h-2.5 w-2.5 animate-spin" />
-            {t("harnessLsp.pendingCheck")}
-          </span>
-        )}
-        {healthStatus === "checking" && (
-          <span
-            data-testid="lsp-checking-badge"
-            className="inline-flex items-center gap-1 rounded bg-warning-surface-hover px-1.5 py-0.5 text-10 text-warning-quiet"
-          >
-            <Loader2 className="h-2.5 w-2.5 animate-spin" />
-            {t("harnessLsp.checking")}
-          </span>
-        )}
-        {healthStatus === "installed" && (
-          <span className="inline-flex items-center gap-1 rounded bg-ok-surface px-1.5 py-0.5 text-10 text-ok">
-            <CheckCircle2 className="h-2.5 w-2.5" />
-            {t("harnessLsp.installed")}
-          </span>
-        )}
-        {/* A running install owns the badge. Without this the probe that
-            lands mid-install (binary not on PATH yet) repaints the row as
-            "not installed" while the script is still running. */}
-        {isInstalling && (
-          <span
-            data-testid="lsp-installing-badge"
-            className="inline-flex items-center gap-1 rounded bg-warning-surface-hover px-1.5 py-0.5 text-10 text-warning-quiet"
-          >
-            <Loader2 className="h-2.5 w-2.5 animate-spin" />
-            {t("harnessLsp.installing")}
-          </span>
-        )}
-        {healthStatus === "not_installed" && !isInstalling && (
-          <span className="inline-flex items-center gap-1 rounded bg-danger-surface-hover px-1.5 py-0.5 text-10 text-danger-text">
-            <XCircle className="h-2.5 w-2.5" />
-            {entry.install_state === "failed"
-              ? t("harnessLsp.installFailed")
-              : t("harnessLsp.notInstalled")}
-          </span>
-        )}
-        {healthStatus === "error" && (
-          <span className="inline-flex items-center gap-1 rounded bg-danger-surface-hover px-1.5 py-0.5 text-10 text-danger-text">
-            <XCircle className="h-2.5 w-2.5" />
-            {t("harnessLsp.checkFailed")}
-          </span>
-        )}
+      
       </div>
-
-      {/* Description */}
+ {/* Description */}
       {entry.description && (
         <p className="mt-0.5 text-10 text-text-tertiary  line-clamp-1">
           {entry.description}
@@ -940,7 +950,7 @@ function LspServerCard({
       {/* Candidates list */}
       {entry.candidates.length > 0 && (
         <div className="mt-1.5 flex flex-wrap items-center gap-1">
-          <span className="text-10 text-text-tertiary">{t("harnessLsp.candidates")}:</span>
+          <span className="shrink-0 whitespace-nowrap text-10 text-text-tertiary">{t("harnessLsp.candidates")}:</span>
           {entry.candidates.map((cmd) => (
             <code
               key={cmd}
@@ -954,9 +964,11 @@ function LspServerCard({
 
       {/* Install hint */}
       {entry.install_hint && (
-        <div className="mt-1.5 flex items-center gap-1">
-          <span className="text-10 text-text-tertiary">{t("harnessLsp.installHint")}:</span>
-          <code className="rounded bg-surface-hover px-1.5 py-0.5 text-10 font-mono text-warning">
+        /* The hint is a COMMAND, not a word: it wraps inside its chip
+           instead of squeezing the label into two lines. */
+        <div className="mt-1.5 flex flex-wrap items-center gap-1">
+          <span className="shrink-0 whitespace-nowrap text-10 text-text-tertiary">{t("harnessLsp.installHint")}:</span>
+          <code className="min-w-0 break-all whitespace-pre-wrap rounded bg-surface-hover px-1.5 py-0.5 text-10 font-mono text-warning">
             {entry.install_hint}
           </code>
         </div>
