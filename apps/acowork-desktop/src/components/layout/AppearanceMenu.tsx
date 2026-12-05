@@ -95,7 +95,12 @@ export function AppearanceMenu() {
       </Tooltip>
 
       {open && (
-        <div className={titleBarMenuPanel}>
+        <div
+          // The bar is a deep drag region and this panel is its DOM child,
+          // so "false" keeps a click on the panel's labels off the drag path.
+          data-tauri-drag-region="false"
+          className={titleBarMenuPanel}
+        >
           {/* Theme mode — a horizontal segmented control, the same grammar
               the PM header uses for Board/List (ProjectHeader.tsx): bordered
               inset track, the active segment lifted on the page sheet with a

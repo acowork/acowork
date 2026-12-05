@@ -234,7 +234,12 @@ export function GatewaySwitcherMenu({
       )}
 
       {open && (
-        <div className={titleBarMenuPanel}>
+        <div
+          // The bar is a deep drag region and this panel is its DOM child,
+          // so "false" keeps a click on the panel's labels off the drag path.
+          data-tauri-drag-region="false"
+          className={titleBarMenuPanel}
+        >
           {/* Outage banner — only while unreachable. It replaces the old
               chip popover's candidate block wholesale: the address list
               below already IS the candidate list, and it is better —

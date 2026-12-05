@@ -232,3 +232,22 @@ describe("TitleBar Gateway outage pill", () => {
     expect(screen.queryByRole("button", { expanded: false, name: /Gateway Status/ })).toBeNull();
   });
 });
+
+describe("TitleBar window drag region", () => {
+  beforeEach(() => {
+    useLayoutStore.setState({ rightPanelCollapsed: true });
+    useGatewayStore.setState({ status: "connected", candidates: [] });
+  });
+
+  it("is deep, so the bar's blank pixels drag and double-click to maximize", () => {
+    // A BARE `data-tauri-drag-region` means "only clicks on this element
+    // drag" — and the bar's own children cover it, so every blank pixel was
+    // a dead zone (no drag, no double-click maximize). "deep" makes the
+    // whole subtree draggable; Tauri's script still blocks real buttons.
+    const { container } = render(<TitleBar />);
+    expect(container.querySelector("[data-tauri-drag-region]")).toBeTruthy();
+    expect(
+      container.querySelector("[data-tauri-drag-region]")?.getAttribute("data-tauri-drag-region"),
+    ).toBe("deep");
+  });
+});

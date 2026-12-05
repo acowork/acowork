@@ -119,9 +119,16 @@ export function TitleBar({
   // cursor stays anchored at the click point.  Double-click to maximize is
   // also handled natively by Tauri, replacing the previous setTimeout-based
   // workaround that caused a 250ms delay and cursor drift on macOS.
+  //
+  // The value MUST be "deep". A bare attribute means "only clicks on THIS
+  // element drag" — and the bar's own children (the row that fills it, the
+  // zone paint) sit on top of it, so every blank pixel of the title bar
+  // was a dead zone: no drag, no double-click-to-maximize. "deep" makes the
+  // whole subtree draggable; buttons still opt out, because Tauri's script
+  // treats a clickable element as a drag blocker.
   return (
     <div
-      data-tauri-drag-region
+      data-tauri-drag-region="deep"
       // z-20: title-bar menus (Appearance / Gateway) paint below this bar
       // into the content area. Apps workbench keep-alive panes also use a
       // positioned z-index; at equal rank DOM order wins and Home covers
