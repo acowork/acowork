@@ -92,7 +92,11 @@ function NavArtworkIcon({ src, active, className }: { src: string; active: boole
       className={cn(
         NAV_ARTWORK_CLASS,
         "rounded-md object-contain",
-        !active && "grayscale group-hover:grayscale-0",
+        // The artwork itself is already grayscale (the PNGs are black-and-white
+        // art), so the `grayscale` filter is a no-op for it -- the INACTIVE
+        // state is carried by `opacity-60` instead. Without that the active
+        // tile and the inactive ones look identical.
+        !active && "grayscale opacity-60 group-hover:grayscale-0 group-hover:opacity-100",
         className,
       )}
     />
