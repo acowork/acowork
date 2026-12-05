@@ -15,7 +15,14 @@
 // NavView is AppLayout's local state, not a store.
 
 import { useMemo } from "react";
-import { AppWindow, FileText, FolderKanban, MessagesSquare, Workflow } from "lucide-react";
+import {
+  AppWindow,
+  FileText,
+  FolderKanban,
+  LayoutDashboard,
+  MessagesSquare,
+  Workflow,
+} from "lucide-react";
 import { useTranslation } from "../../i18n/useTranslation";
 import { useAgentStore } from "../../stores/agentStore";
 import { useProjectGroupStore } from "../../stores/projectGroupStore";
@@ -51,7 +58,17 @@ export function TopContextCapsule({ view }: { view: NavView }) {
   // ── A section (Projects / Workflows / Docs / Apps) ──
   // `projects` and `workflows` share one NavView; the pane tells them apart.
   if (view === "projects") {
-    const isWorkflow = pane === "workflows" || pane === "todoWorkflows";
+    // 工作台是一页三张卡片，不是某个容器 —— 顶栏胶囊跟着它走时不能再显示
+    // 「项目」，否则标题说的是一件事、页面是另一件。
+    if (pane === "dashboard") {
+      return (
+        <div data-testid="top-context-capsule" className={CAPSULE_CN}>
+          <LayoutDashboard className="h-4.5 w-4.5 shrink-0" aria-hidden />
+          <span className="min-w-0 truncate">{t("pm.dashboard")}</span>
+        </div>
+      );
+    }
+    const isWorkflow = pane === "workflows";
     const Icon = isWorkflow ? Workflow : FolderKanban;
     return (
       <div data-testid="top-context-capsule" className={CAPSULE_CN}>

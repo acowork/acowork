@@ -239,7 +239,7 @@ describe("AgentList L1 section focus", () => {
 });
 
 describe("AgentList PM root sections", () => {
-  // My Todos / Projects / Workflows share one NavView, so the tree must use the
+  // Dashboard / Projects / Workflows share one NavView, so the tree must use the
   // PM pane to tell them apart — otherwise clicking one expands the others.
   const expanded = (testid: string) =>
     within(screen.getByTestId(testid)).getByTestId("tree-section-header").getAttribute("aria-expanded");
@@ -257,6 +257,18 @@ describe("AgentList PM root sections", () => {
     );
     expect(expanded("tree-section-workflows")).toBe("true");
     expect(expanded("tree-section-projects")).toBe("false");
-    expect(expanded("tree-section-todos")).toBe("false");
+  });
+
+  it("工作台 is a leaf: no chevron, no aria-expanded", () => {
+    useSettingsStore.setState({ gatewayMode: "local" });
+    render(<AgentList currentView="chat" />);
+    const header = within(screen.getByTestId("tree-section-todos")).getByTestId(
+      "tree-section-header",
+    );
+    // 没有子项可展开 —— `aria-expanded` 会说一件不成立的话，所以干脆没有。
+    expect(header.getAttribute("aria-expanded")).toBeNull();
+    // 「我的待办」原来的两行（项目任务 / 工作流任务）没有了。
+    expect(screen.queryByText("pm.myTodoProjects")).toBeNull();
+    expect(screen.queryByText("pm.myTodoWorkflows")).toBeNull();
   });
 });

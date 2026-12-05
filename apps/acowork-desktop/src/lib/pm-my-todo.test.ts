@@ -1,22 +1,11 @@
 /**
- * 「我的待办」两个派生的自检：认人（分配 scope）与认容器（卡片来源徽章）。
+ * 「卡片来源徽章」派生的自检：认容器（项目 / 工作流）。
  * 用断言而不是测试框架也是够的 —— 逻辑就两行判断，坏掉的话这两句先红。
+ *
+ * 「我是谁」搬到了 `lib/pm-actor.ts`，那边的测试跟着搬走了。
  */
 import { describe, expect, it } from "vitest";
-import { LOCAL_ACTOR, myTodoAssignee, taskOrigin, todoTaskKind } from "./pm-my-todo";
-
-describe("myTodoAssignee", () => {
-  it("登录后用账号 id（= task.assignee 里的 instance id）", () => {
-    expect(myTodoAssignee("babea202-6daf-48ae-9a64-a7db095ce9f9")).toBe(
-      "babea202-6daf-48ae-9a64-a7db095ce9f9",
-    );
-  });
-
-  it("local 模式没有账号 → human 哨兵", () => {
-    expect(myTodoAssignee(null)).toBe(LOCAL_ACTOR);
-    expect(myTodoAssignee(undefined)).toBe(LOCAL_ACTOR);
-  });
-});
+import { taskOrigin, todoTaskKind } from "./pm-my-todo";
 
 describe("todoTaskKind", () => {
   it("有 workflow_id 就是工作流节点任务，没有就是项目任务", () => {

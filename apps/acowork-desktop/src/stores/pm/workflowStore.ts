@@ -66,16 +66,17 @@ interface PmWorkflowState {
 }
 
 /**
- * 右侧面板看谁。两个 `todo*` = 「我的待办」下的两个条目：跨容器的
- * `assignee` 作用域看板，一类任务一块（项目任务 / 工作流节点任务）。
+ * 右侧面板看谁。`dashboard` = 工作台（三张卡片：工作流 / 项目 / 待我审批）。
+ *
+ * 以前叫 `segment`（"分段 tab"）—— 左侧是「项目 | 工作流」二选一的
+ * 分段控件。现在左侧两组同屏（两条 banner），这条状态只剩一件事：
+ * **右 pane 跟谁**。点哪一组的行就切到哪一组。
  */
 export type PmActivePane =
   | "projects"
   | "workflows"
-  /** 「我的待办 › 项目任务」 */
-  | "todoProjects"
-  /** 「我的待办 › 工作流任务」 */
-  | "todoWorkflows";
+  /** 工作台：工作流 / 项目 / 待我审批 三张卡片。 */
+  | "dashboard";
 
 const CACHE_MS = 30_000;
 

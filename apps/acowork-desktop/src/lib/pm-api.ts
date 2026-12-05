@@ -183,6 +183,22 @@ export function listAssignedTasks(assignee: string) {
   return request<PmTaskResponse[]>(`/tasks?assignee=${encodeURIComponent(assignee)}`);
 }
 
+/**
+ * 待人类验收的任务（跨容器）：`GET /tasks?status=submitted&review_status=pending`。
+ *
+ * 两个条件都是服务端的索引字段（不逐个读盘），并且**只给一个也算收窄** ——
+ * 跨项目取全量任务会被服务端拒绝（`CROSS_PROJECT_NEEDS_NARROWING`），那是
+ * 一次几十 MB 的上下文炸弹。
+ *
+ * 「该谁批」不在这里答：服务端在响应里带上派生的 `reviewer`（生效审批人 =
+ * `reviewer_id ?? 容器 owner`），前端按它过滤即可，不自己再算一遍。
+ */
+export function listPendingReviews() {
+  return request<PmTaskResponse[]>(
+    "/tasks?status=submitted&review_status=pending",
+  );
+}
+
 export function createTask(pid: string, input: CreateTaskInput) {
   return request<PmTask>(`/projects/${encodeURIComponent(pid)}/tasks`, {
     method: "POST",

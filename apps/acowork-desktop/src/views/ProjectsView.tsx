@@ -4,7 +4,7 @@
  * 对齐 UX 设计 §2.1/§3.1：左侧 ProjectSidebar（可拖动宽度，默认 240px）+ 右侧内容。
  * 职责：
  * - 进入视图时加载项目列表 + 健康检查
- * - 右 pane：ProjectsHome / ProjectBoard / WorkflowsHome / WorkflowView / MyTasksPane
+ * - 右 pane：PmDashboard / ProjectsHome / ProjectBoard / WorkflowsHome / WorkflowView
  * - 组合 TaskEditDialog + Project/Workflow create dialogs
  *
  * 注意：Desktop 无 react-router，路由由 AppLayout 的 NavView state 驱动；
@@ -28,7 +28,7 @@ import { ProjectCreateDialog } from "./pm/ProjectCreateDialog";
 import { WorkflowCreateDialog } from "./pm/WorkflowCreateDialog";
 import { WorkflowView } from "./pm/WorkflowView";
 import { WorkflowsHome } from "./pm/WorkflowsHome";
-import { MyTasksPane } from "./pm/MyTasksPane";
+import { PmDashboard } from "./pm/PmDashboard";
 import { TaskEditDialog } from "./pm/TaskEditDialog";
 import { ServiceOfflineBanner } from "./pm/ServiceOfflineBanner";
 import { useTranslation } from "../i18n/useTranslation";
@@ -226,11 +226,8 @@ export function ProjectsView({ hideSidebar = false }: { hideSidebar?: boolean } 
   const leftSidebar = <PmSidebar width={sidebar.width} />;
 
   const rightPane =
-    activePane === "todoProjects" || activePane === "todoWorkflows" ? (
-      <MyTasksPane
-        kind={activePane === "todoWorkflows" ? "workflow" : "project"}
-        onOpenTask={handleOpenTask}
-      />
+    activePane === "dashboard" ? (
+      <PmDashboard onOpenTask={handleOpenTask} />
     ) : activePane === "workflows" ? (
       selectedWorkflow ? <WorkflowView /> : <WorkflowsHome />
     ) : !selected ? (

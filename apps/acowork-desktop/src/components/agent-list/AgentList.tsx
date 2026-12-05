@@ -33,7 +33,7 @@ import {
   SIDEBAR_GROUP_HEADER_ICON_CN,
   TREE_NEST_CN,
 } from "../common/sidebarGroupBanner";
-import { Play, Square, Trash2, Info, Copy, Plus, Package, Bug, ChevronRight, UserCog, Settings, Server, Monitor, MessagesSquare, Contact, FolderKanban, Workflow, Eye, EyeOff, FileText, AppWindow, ListTodo, RefreshCw, type LucideIcon } from "lucide-react";
+import { Play, Square, Trash2, Info, Copy, Plus, Package, Bug, ChevronRight, UserCog, Settings, Server, Monitor, MessagesSquare, Contact, FolderKanban, Workflow, Eye, EyeOff, FileText, AppWindow, LayoutDashboard, RefreshCw, type LucideIcon } from "lucide-react";
 import { invoke } from "@tauri-apps/api/core";
 import { isProcessing, instanceIdOf, type AgentInfo, type CloneResponse, type NavView } from "../../lib/types";
 import { startAgentAndSyncUI } from "../../lib/agent-start";
@@ -52,7 +52,7 @@ import { UnifiedCommandPalette } from "../layout/UnifiedCommandPalette";
 import { BrowseGalleryDialog } from "../apps/BrowseGalleryDialog";
 import { usePmWorkflowStore, type PmActivePane } from "../../stores/pm/workflowStore";
 import { usePmProjectStore } from "../../stores/pm/projectStore";
-import { DefaultIcon, ProjectAvatar } from "../common/ProjectAvatar";
+import { ProjectAvatar } from "../common/ProjectAvatar";
 import { SidebarEntityRow } from "../common/SidebarEntityRow";
 import {
   ContextMenu,
@@ -77,8 +77,7 @@ const PM_L1_SECTIONS: readonly TreeL1[] = ["todos", "projects", "workflows"];
 const PM_PANE_L1: Record<PmActivePane, TreeL1> = {
   projects: "projects",
   workflows: "workflows",
-  todoProjects: "todos",
-  todoWorkflows: "todos",
+  dashboard: "todos",
 };
 
 interface AgentListProps {
@@ -684,6 +683,24 @@ export function AgentList({ width, currentView = "chat", onViewChange, onOpenSet
     },
     [currentView, onViewChange, setPmActivePane, selectPmProject, selectPmWorkflow],
   );
+
+  /**
+   * 打开工作台（PM dashboard）。
+   *
+   * 它和另外两个 PM 根不同：项目 / 工作流是**可展开的清单**（点开看里面
+   * 有哪些容器），工作台是一个**叶子**（点开就是一页三张卡片）。所以这里
+   * 不走 `activateL1`（那是「切到某个根并展开它」的语义），而是：切面板、
+   * 收起另外两个 PM 根、切视图。
+   */
+  const openDashboard = useCallback(() => {
+    setPmActivePane("dashboard");
+    setCollapsedL1((prev) => {
+      const next = { ...prev };
+      for (const s of PM_L1_SECTIONS) next[s] = s !== "todos";
+      return next;
+    });
+    onViewChange?.("projects");
+  }, [onViewChange, setPmActivePane]);
 
   /** Chat-tree leaves (bot / group / DM) must bring the center pane back to
    *  chat — L1 sections stay expanded across views, so selecting a bot while
@@ -1376,49 +1393,22 @@ export function AgentList({ width, currentView = "chat", onViewChange, onOpenSet
           )}
         </div>
 
-        {/* ── MyTodos / Projects / Workflows / Docs / Apps ── */}
+        {/* ── Dashboard / Projects / Workflows / Docs / Apps ── */}
+        {/* 「我的待办」原来是一台分流器：展开成「项目任务 / 工作流任务」两行，
+            点了把人送到两块跨容器看板。现在它是**工作台**——一个叶子，不再
+            展开：工作流 / 项目 / 待我审批三张卡片一页摆完。
+
+            叶子就没有 chevron、也没有 `aria-expanded`（`leaf` 模式）：没有
+            可展开的东西就别声称有。 */}
         <div data-testid="tree-section-todos" className="mb-px">
           <TreeSectionHeader
-            icon={ListTodo}
-            label={t("pm.myTodo")}
+            leaf
+            icon={LayoutDashboard}
+            label={t("pm.dashboard")}
             collapsed={collapsedL1.todos}
-            active={currentView === "projects" && (pmActivePane === "todoProjects" || pmActivePane === "todoWorkflows")}
-            onToggle={() => activateL1("todos", "todoProjects")}
+            active={currentView === "projects" && pmActivePane === "dashboard"}
+            onToggle={() => openDashboard()}
           />
-          {!collapsedL1.todos && (
-            <div className={TREE_NEST_CN}>
-              <SidebarEntityRow
-                avatar={
-                  <DefaultIcon
-                    scope="project"
-                    size={SIDEBAR_ROW_AVATAR_PX}
-                    className="shrink-0"
-                  />
-                }
-                title={t("pm.myTodoProjects")}
-                selected={pmActivePane === "todoProjects"}
-                onClick={() => {
-                  setPmActivePane("todoProjects");
-                  onViewChange?.("projects");
-                }}
-              />
-              <SidebarEntityRow
-                avatar={
-                  <DefaultIcon
-                    scope="workflow"
-                    size={SIDEBAR_ROW_AVATAR_PX}
-                    className="shrink-0"
-                  />
-                }
-                title={t("pm.myTodoWorkflows")}
-                selected={pmActivePane === "todoWorkflows"}
-                onClick={() => {
-                  setPmActivePane("todoWorkflows");
-                  onViewChange?.("projects");
-                }}
-              />
-            </div>
-          )}
         </div>
         <div data-testid="tree-section-projects" className="mb-px">
           <TreeSectionHeader
@@ -1782,6 +1772,7 @@ function TreeSectionHeader({
   collapsed,
   active,
   onToggle,
+  leaf = false,
 }: {
   icon: LucideIcon;
   label: string;
@@ -1789,12 +1780,14 @@ function TreeSectionHeader({
   collapsed: boolean;
   active?: boolean;
   onToggle: () => void;
+  /** Leaf row: no children to expand, so no chevron and no `aria-expanded`. */
+  leaf?: boolean;
 }) {
   return (
     <button
       type="button"
       onClick={onToggle}
-      aria-expanded={!collapsed}
+      {...(leaf ? {} : { "aria-expanded": !collapsed })}
       data-testid="tree-section-header"
       className={cn(
         // Same gutter + 26px icon box as the Search/+ header buttons so
@@ -1808,13 +1801,15 @@ function TreeSectionHeader({
         <Icon className="h-3.5 w-3.5 shrink-0" aria-hidden />
       </span>
       <span className="min-w-0 truncate leading-none">{label}</span>
-      <ChevronRight
-        className={cn(
-          "h-3 w-3 shrink-0 text-text-tertiary transition-transform duration-150",
-          !collapsed && "rotate-90",
-        )}
-        aria-hidden
-      />
+      {!leaf && (
+        <ChevronRight
+          className={cn(
+            "h-3 w-3 shrink-0 text-text-tertiary transition-transform duration-150",
+            !collapsed && "rotate-90",
+          )}
+          aria-hidden
+        />
+      )}
       {count != null && (
         <span className="ml-auto text-[11px] font-medium leading-none tabular-nums text-text-tertiary">
           {count}

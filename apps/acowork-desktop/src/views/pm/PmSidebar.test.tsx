@@ -24,10 +24,10 @@ const mocks = vi.hoisted(() => ({
   selectedWorkflow: null as Record<string, unknown> | null,
   projectCounts: {} as Record<string, { total: number; submitted: number }>,
   workflowCounts: {} as Record<string, { total: number; submitted: number }>,
-  activePane: "projects" as "projects" | "workflows" | "todoProjects" | "todoWorkflows",
+  activePane: "projects" as "projects" | "workflows" | "dashboard",
   loadingWorkflows: false,
   workflowError: null as string | null,
-  setActivePane: vi.fn<(p: "projects" | "workflows" | "todoProjects" | "todoWorkflows") => void>(),
+  setActivePane: vi.fn<(p: "projects" | "workflows" | "dashboard") => void>(),
   selectProject: vi.fn(),
   selectWorkflow: vi.fn(),
   deleteProject: vi.fn(async () => true),
@@ -162,24 +162,29 @@ describe("PmSidebar — two banners", () => {
     expect(screen.getByTestId("pm-project-row-p-1")).toBeTruthy();
   });
 
-  it("treats 我的待办 as a third band: it collapses and its rows move the pane", () => {
+  it("我的待办 is one row now: it opens the dashboard and expands nothing", () => {
     render(<PmSidebar />);
-    // 与另两条 band 同一副骨架 —— band 折叠，子行导航。
-    const banner = screen.getByTestId("pm-todo-banner");
-    expect(banner.getAttribute("aria-expanded")).toBe("true");
-    expect(screen.getByTestId("pm-todo-row-todoProjects")).toBeTruthy();
-    expect(screen.getByTestId("pm-todo-row-todoWorkflows")).toBeTruthy();
-
-    fireEvent.click(screen.getByTestId("pm-todo-row-todoWorkflows"));
-    expect(mocks.setActivePane).toHaveBeenCalledWith("todoWorkflows");
-    fireEvent.click(screen.getByTestId("pm-todo-row-todoProjects"));
-    expect(mocks.setActivePane).toHaveBeenCalledWith("todoProjects");
-
-    fireEvent.click(banner);
-    expect(banner.getAttribute("aria-expanded")).toBe("false");
+    // 「我的待办」不再是分流器：没有子行可展开，所以没有 chevron、没有
+    // `aria-expanded` —— 那两个属性在说一件不成立的话。
+    expect(screen.queryByTestId("pm-todo-banner")).toBeNull();
     expect(screen.queryByTestId("pm-todo-row-todoProjects")).toBeNull();
+    expect(screen.queryByTestId("pm-todo-row-todoWorkflows")).toBeNull();
+
+    const row = screen.getByTestId("pm-dashboard-row");
+    expect(row.getAttribute("aria-current")).toBeNull();
+    fireEvent.click(row);
+    expect(mocks.setActivePane).toHaveBeenCalledWith("dashboard");
     // 另两组不受影响。
     expect(screen.getByTestId("pm-project-row-p-1")).toBeTruthy();
+    expect(screen.getByTestId("pm-workflow-row-w-1")).toBeTruthy();
+  });
+
+  it("marks the dashboard row as the current page when it is the focused pane", () => {
+    mocks.activePane = "dashboard";
+    render(<PmSidebar />);
+    expect(
+      screen.getByTestId("pm-dashboard-row").getAttribute("aria-current"),
+    ).toBe("page");
   });
 
   it("routes a row click to its own group and moves the right pane with it", () => {
