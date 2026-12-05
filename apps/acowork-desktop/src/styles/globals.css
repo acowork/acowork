@@ -2130,10 +2130,18 @@ input[type="radio"]:checked {
  * through the bigger corner as a wedge of the frame colour. The last child
  * inherits the frame's bottom corners instead — one rule, so the ~30
  * `bodyClassName="rounded-b-md …"` call sites do not each need a second
- * radius to keep in sync. */
+ * radius to keep in sync.
+ *
+ * NOT a button: a capsule action that ends a frame (the context-usage
+ * popover's "compress" button is the frame's last child) must keep its
+ * capsule. Inheriting the frame's bottom corner (18px) against the pill
+ * radius (9999px) makes the vertical radii exceed the button's height, so
+ * the browser scales them all down — the top corners stay round and the
+ * bottom corners collapse to square. That is the "action lost its rounded
+ * ends" bug d483d11f7 fixed for the frame, not for the action. */
 :root.radius-pill
   :is(.dialog-radius, .pane-radius, [role="dialog"], [role="alertdialog"])
-  > :last-child {
+  > :last-child:not(button) {
   border-bottom-left-radius: inherit;
   border-bottom-right-radius: inherit;
 }

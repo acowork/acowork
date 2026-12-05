@@ -201,11 +201,15 @@ describe("control radius pill mode", () => {
       '"dialog-radius overflow-hidden rounded-md border border-border-outer bg-panel-block"',
     );
     // …and a stepped-up frame's last child must not cut its corner short.
+    // A BUTTON is excluded: a capsule action that ends the frame (the
+    // context-usage popover's compress button) would lose its bottom
+    // corners to the frame radius.
     const child = css.match(
-      /:root\.radius-pill\s+:is\([^)]*\.dialog-radius[^)]*\)\s*>\s*:last-child\s*\{([^}]*)\}/,
+      /:root\.radius-pill\s+:is\([^)]*\.dialog-radius[^)]*\)\s*>\s*:last-child(?::not\(button\))?\s*\{([^}]*)\}/,
     );
     expect(child, "no frame-child corner rule").not.toBeNull();
     expect(child![1]).toContain("border-bottom-left-radius: inherit");
+    expect(child![0]).toContain(":not(button)");
   });
 
   it("rounds every interactive element by default", () => {
@@ -291,6 +295,32 @@ describe("control radius pill mode", () => {
       const decl = uiStyles.match(new RegExp(`export const ${token}\\w* =[^;]+;`, "g")) ?? [];
       for (const d of decl) expect(d).not.toContain("LIST_ROW_CLASS");
     }
+  });
+
+  it("steps the popover menu family up with the dialog frames", () => {
+    // In capsule mode a popover frame must carry the dialog corner
+    // (`dialog-radius` → --radius-dialog), or it reads as a square box
+    // next to the usage popover that shares its toolbar.
+    const chatPanel = read("components", "chat", "ChatPanel.tsx");
+    // Model menu + reasoning menu (same frame) + the account fly-out.
+    const menus = chatPanel.match(
+      /"dialog-radius absolute bottom-full left-0 z-50 mb-1 overflow-hidden rounded-md border shadow-lg"/g,
+    );
+    expect(menus?.length, "model / reasoning menu frames").toBe(2);
+    expect(chatPanel).toMatch(
+      /className="dialog-radius fixed z-50 overflow-hidden rounded-md border shadow-lg/,
+    );
+    // 会话历史 dropdown + the right-panel session dropdown.
+    expect(read("components", "chat", "SessionTabBar.tsx")).toContain(
+      'className="dialog-radius absolute right-0 top-full mt-1 w-72 rounded-md border',
+    );
+    expect(read("components", "chat", "SessionPanel.tsx")).toContain(
+      '<div className="dialog-radius absolute bottom-full left-0 mb-2 w-72 rounded-md border',
+    );
+    // Workspace selector — the frame the other menus are measured against.
+    expect(read("components", "workspace", "WorkspaceSelector.tsx")).toContain(
+      '"dialog-radius w-80 max-w-[calc(100vw-2rem)] overflow-hidden rounded-xl border',
+    );
   });
 
   it("does not round the shared radius tokens on :root", () => {

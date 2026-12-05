@@ -362,7 +362,8 @@ export function WorkspaceSelector({ dropDirection = "up", textHidden, readOnly, 
           <div
             ref={menuRef}
             className={cn(
-              "w-80 max-w-[calc(100vw-2rem)] rounded-md border border-border-outer bg-modal-surface shadow-lg",
+              // clean-style soft sheet — quieter than hard border + shadow-lg.
+              "dialog-radius w-80 max-w-[calc(100vw-2rem)] overflow-hidden rounded-xl border border-black/[0.06] bg-modal-surface shadow-[0_16px_48px_rgba(0,0,0,0.18)] dark:border-white/[0.1]",
               // Stay hidden until the layout effect has measured us,
               // otherwise the first frame paints at (0,0).
               menuPos ? "visible" : "invisible",
@@ -380,7 +381,7 @@ export function WorkspaceSelector({ dropDirection = "up", textHidden, readOnly, 
                 {t("workspace.title")}
               </h2>
             </div>
-            <div className="border-t border-border-divider" />
+            <div className="border-t border-black/[0.04] dark:border-white/[0.06]" />
 
             {/* Workspace list */}
             <div className="max-h-[420px] overflow-y-auto py-1">
@@ -417,7 +418,7 @@ export function WorkspaceSelector({ dropDirection = "up", textHidden, readOnly, 
               </button>
 
               {/* Divider */}
-              <div className="mx-3 my-1 border-t border-border-divider" />
+              <div className="mx-3 my-1 border-t border-black/[0.04] dark:border-white/[0.06]" />
 
               {loading && agentAlive ? (
                 <div className="py-4 text-center text-xs text-text-tertiary">{t("workspace.loading")}</div>
@@ -555,7 +556,7 @@ export function WorkspaceSelector({ dropDirection = "up", textHidden, readOnly, 
             </div>
 
             {/* Divider */}
-            <div className="border-t border-border-divider" />
+            <div className="border-t border-black/[0.04] dark:border-white/[0.06]" />
 
             {/* Add workspace button */}
             <button

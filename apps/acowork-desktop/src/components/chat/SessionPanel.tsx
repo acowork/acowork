@@ -115,7 +115,7 @@ export function SessionPanel({ agentId }: SessionPanelProps) {
 
       {/* Dropdown menu */}
       {open && (
-        <div className="absolute bottom-full left-0 mb-2 w-72 rounded-md border border-border-outer bg-modal-surface shadow-lg z-50">
+        <div className="dialog-radius absolute bottom-full left-0 mb-2 w-72 rounded-md border border-border-outer bg-modal-surface shadow-lg z-50">
           {/* Session list */}
           <div ref={listRef} className="max-h-80 overflow-y-auto py-1">
             {isLoading && sessions.length === 0 && (

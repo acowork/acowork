@@ -166,7 +166,7 @@ export function SessionListDropdown({ agentId, activeSessionId, onClose, onOpene
   return (
     <div
       ref={ref}
-      className="absolute right-0 top-full mt-1 w-72 rounded-md border border-border-outer bg-modal-surface shadow-lg z-50"
+      className="dialog-radius absolute right-0 top-full mt-1 w-72 rounded-md border border-border-outer bg-modal-surface shadow-lg z-50"
     >
       {/* Header with total count */}
       <div className="flex items-center justify-between border-b border-border-divider px-3 py-1.5 text-11 text-text-tertiary">

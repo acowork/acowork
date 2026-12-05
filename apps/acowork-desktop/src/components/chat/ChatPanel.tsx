@@ -3511,7 +3511,10 @@ export function ModelMenu({
             two panels share a top edge without manual offset maths. */}
         <div
           className={cn(
-            "absolute bottom-full left-0 z-50 mb-1 overflow-hidden rounded-md border shadow-lg",
+            // `dialog-radius`: a popover frame steps up with the dialog
+            // frames in capsule mode, so the model / reasoning menus carry
+            // the same corner as the usage menu beside them.
+            "dialog-radius absolute bottom-full left-0 z-50 mb-1 overflow-hidden rounded-md border shadow-lg",
             "border-border-outer bg-modal-surface dark:border-border-outer",
           )}
           style={{ width: `${menuWidth}px` }}
@@ -3697,7 +3700,7 @@ export function ModelMenu({
             ref={flyoutRef}
             onMouseEnter={cancelClose}
             onMouseLeave={scheduleClose}
-            className="fixed z-50 overflow-hidden rounded-md border shadow-lg border-border-outer bg-modal-surface dark:border-border-outer"
+            className="dialog-radius fixed z-50 overflow-hidden rounded-md border shadow-lg border-border-outer bg-modal-surface dark:border-border-outer"
             style={{
               top: flyoutPos?.top ?? 0,
               left: flyoutPos?.left ?? 0,
@@ -3859,7 +3862,8 @@ export function ReasoningEffortMenu({
       {open && (
         <div
           className={cn(
-            "absolute bottom-full left-0 z-50 mb-1 overflow-hidden rounded-md border shadow-lg",
+            // `dialog-radius` — same frame corner as the model menu.
+            "dialog-radius absolute bottom-full left-0 z-50 mb-1 overflow-hidden rounded-md border shadow-lg",
             "border-border-outer bg-modal-surface dark:border-border-outer",
           )}
           style={{ width: "140px" }}
