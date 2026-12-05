@@ -102,6 +102,19 @@ describe("theme pack surface ladder", () => {
       expect(l("--color-panel-block"), `${pack.id} dark header`).toBeGreaterThan(
         l("--color-right-panel"),
       );
+      // A form field is an INSET well in dark mode — the opposite of light,
+      // where it is a white card raised above a grey row. Its fill must sit
+      // BELOW the surface it is drawn on (the settings rows paint white/7%
+      // over the modal surface, landing on ~16%), or the field dissolves
+      // into the row behind it.
+      expect(l("--color-input-bg"), `${pack.id} dark field fill`).toBeLessThan(
+        l("--color-panel-block"),
+      );
+      // The outline has to read against the fill it frames, or the field is
+      // a flat patch with no edge.
+      expect(l("--color-input-border"), `${pack.id} dark field border`).toBeGreaterThan(
+        l("--color-input-bg"),
+      );
     }
   });
 

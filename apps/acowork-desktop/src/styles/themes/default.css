@@ -90,8 +90,8 @@
   --color-chat-input-bg: hsl(0 0% 11.7%);
   --color-chat-input-top: hsl(240 3.8% 16.7%);
   --color-chat-input-border: var(--color-border-outer);
-  --color-input-bg: hsl(240 3.8% 16.7%);
-  --color-input-border: hsl(0 0% 18%);
+  --color-input-bg: hsl(240 3.8% 12%);
+  --color-input-border: hsl(0 0% 20%);
   --color-border-outer: hsl(0 0% 13%);
   --color-border-divider: hsl(240 5% 17%);
   --color-menu-divider: hsl(0 0% 20%);
