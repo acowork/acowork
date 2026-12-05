@@ -25,11 +25,22 @@
  *
  * With no token (not logged in) the scope stays `null` and every key
  * resolves to its original unscoped name.
+ *
+ * One exception on the *read* side, so signing out does not restyle the login
+ * screen: the last account that was signed in on this machine is remembered
+ * under a machine-level key, and an anonymous read falls back to that
+ * account's value before the unscoped one. Anonymously the app is only ever
+ * the login screen, so this leaks nothing between accounts — the next sign-in
+ * re-scopes and re-reads its own values.
  */
 
 import { decodeJwtPayload } from "./jwt";
 
 const TOKEN_STORAGE_KEY = "acowork.auth.tokens";
+
+/** Machine-level: the last account whose preferences this machine rendered.
+ *  Not scoped — it is what an anonymous (login-screen) read falls back to. */
+const LAST_SCOPE_KEY = "acowork.prefs.lastScope";
 
 /** The account whose preferences we are reading and writing, or `null` when
  *  nobody is signed in. */
@@ -59,6 +70,17 @@ function subFromStoredToken(): string | null {
 // Seed at import so the very first `prefKey()` of the boot sequence is
 // already account-correct.
 scope = subFromStoredToken();
+if (scope !== null) rememberScope(scope);
+
+/** Remember the account on disk, so the login screen after sign-out can keep
+ *  showing its appearance instead of snapping back to defaults. */
+function rememberScope(userId: string): void {
+  try {
+    localStorage.setItem(LAST_SCOPE_KEY, userId);
+  } catch {
+    // Storage unavailable — the login screen just falls back to its defaults.
+  }
+}
 
 /**
  * The scoped localStorage name for a logical key.
@@ -87,7 +109,23 @@ export function readPref(base: string): string | null {
   try {
     const scoped = localStorage.getItem(prefKey(base));
     if (scoped !== null) return scoped;
-    return scope === null ? null : localStorage.getItem(base);
+    if (scope === null) {
+      // Login screen: keep the look of the account that was signed in last
+      // (the logout path reloads the page, so this is a boot read).
+      const last = lastScope();
+      const remembered = last === null ? null : localStorage.getItem(`${base}:${last}`);
+      if (remembered !== null) return remembered;
+      return null;
+    }
+    return localStorage.getItem(base);
+  } catch {
+    return null;
+  }
+}
+
+function lastScope(): string | null {
+  try {
+    return localStorage.getItem(LAST_SCOPE_KEY);
   } catch {
     return null;
   }
@@ -112,6 +150,7 @@ export function writePref(base: string, value: string): void {
 export function setPrefScope(next: string | null): void {
   if (next === scope) return;
   scope = next;
+  if (next !== null) rememberScope(next);
   for (const cb of listeners) cb(next);
 }
 

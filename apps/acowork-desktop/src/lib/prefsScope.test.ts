@@ -88,6 +88,23 @@ describe("prefsScope", () => {
     expect(m.prefKey(BASE)).toBe(`${BASE}:user-bbb`);
   });
 
+  it("keeps the last account's look on the login screen after sign-out", async () => {
+    // Sign in, pick dark, then sign out: the app reloads with no token and
+    // must NOT snap the login screen back to the default (light) theme.
+    const signedIn = await freshScope("user-aaa");
+    signedIn.setPrefScope("user-aaa");
+    signedIn.writePref(BASE, "dark");
+
+    const signedOut = await freshScope(null);
+    expect(signedOut.currentScope()).toBeNull();
+    expect(signedOut.readPref(BASE)).toBe("dark");
+
+    // And it is still only a fallback: the next account gets its own values.
+    signedOut.setPrefScope("user-bbb");
+    signedOut.writePref(BASE, "light");
+    expect((await freshScope("user-bbb")).readPref(BASE)).toBe("light");
+  });
+
   it("survives a corrupt or non-JWT token by staying unscoped", async () => {
     localStorage.setItem(TOKEN_KEY, "{not json");
     vi.resetModules();
