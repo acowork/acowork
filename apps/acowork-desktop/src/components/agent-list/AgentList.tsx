@@ -44,7 +44,7 @@ import { GroupAvatarStack } from "../chat/GroupAvatarStack";
 import { NewGroupDialog } from "../chat/NewGroupDialog";
 import { OverlayScrollbar } from "../common/OverlayScrollbar";
 import { useAgentInboxStore } from "../../stores/agentInboxStore";
-import { livePinnedIds, useLayoutStore } from "../../stores/layoutStore";
+import { PIN_REFRESH_MS, livePinnedIds, useLayoutStore } from "../../stores/layoutStore";
 import { useAuthStore } from "../../stores/authStore";
 import { useUserProfileStore } from "../../stores/userProfileStore";
 import { UserAvatar } from "../common/UserAvatar";
@@ -748,6 +748,38 @@ export function AgentList({ width, currentView = "chat", onViewChange, onOpenSet
     () => livePinnedIds(conversationPins, "group:", pinNow),
     [conversationPins, pinNow],
   );
+
+  // The TTL counts "3 minutes of being neither in front nor working", so the
+  // pin of anything that IS one of those has to be refreshed while it is: a bot
+  // watched for ten minutes used to burn its pin on screen, and the instant its
+  // turn ended (busy -> idle) the row vanished — same for a long turn finished
+  // off screen. Refreshing rewrites "3 minutes from NOW", which is why the
+  // countdown starts on leaving, not on going idle.
+  // `liveKey` is a string so a re-render cannot restart the interval.
+  const liveKeys = useMemo(() => {
+    const inFront = currentView === "chat";
+    const keys: string[] = [];
+    if (inFront && selectedAgentId != null) keys.push(`agent:${selectedAgentId}`);
+    if (inFront && activeGroupId != null) keys.push(`group:${activeGroupId}`);
+    for (const id of busyAgentIds) keys.push(`agent:${id}`);
+    return keys.join(",");
+  }, [currentView, selectedAgentId, activeGroupId, busyAgentIds]);
+  useEffect(() => {
+    const keys = liveKeys ? liveKeys.split(",") : [];
+    if (keys.length === 0) return;
+    // Only rewrite a pin that is getting old: an unconditional write on every
+    // interval (and every busy-set change) would restart this effect forever.
+    const refresh = () => {
+      const { conversationPins, pinConversation } = useLayoutStore.getState();
+      const now = Date.now();
+      for (const k of keys) {
+        if (now - (conversationPins[k] ?? 0) > PIN_REFRESH_MS) pinConversation(k);
+      }
+    };
+    refresh();
+    const id = setInterval(refresh, PIN_REFRESH_MS / 2);
+    return () => clearInterval(id);
+  }, [liveKeys]);
 
   const inbox = useMemo(() => {
     const active = agentsList.filter((a) => {

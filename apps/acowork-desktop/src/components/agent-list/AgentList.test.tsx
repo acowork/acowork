@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { cleanup, fireEvent, render, screen, within } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, within } from "@testing-library/react";
 import { useState } from "react";
 
 vi.mock("../../i18n/useTranslation", () => ({ useTranslation: () => ({ t: (key: string) => key }) }));
@@ -39,6 +39,9 @@ const storage = (meta: AgentInfo): AgentStorage => ({
 beforeEach(() => {
   useAgentStore.setState({
     loading: false,
+    // The foreground bot is pinned by definition now, so a leak between tests
+    // would silently keep a row alive in the "no pin" cases.
+    selectedAgentId: null,
     fetchAgents: vi.fn().mockResolvedValue(undefined),
     fetchNodes: vi.fn().mockResolvedValue(undefined),
   });
@@ -139,24 +142,34 @@ describe("AgentList chat avatar strip", () => {
     expect(within(strip).getAllByTestId("chat-strip-bot")).toHaveLength(1);
   });
 
-  it("re-pins a bot that is ALREADY the foreground one", async () => {
+  it("re-pins a bot that is ALREADY the foreground one", () => {
     // The regression that made the picker look broken: with the pin hung off
     // `useEffect([selectedAgentId])`, re-picking the bot that is already on
     // screen changed nothing, so the effect never re-ran and nothing was
-    // pinned. `selectAgent` writes the pin unconditionally now.
+    // pinned. `selectAgent` writes the pin unconditionally now — including for
+    // the same id, which is what turns a re-pick into a fresh 3 minutes.
+    const stale = Date.now() - 10 * 60 * 1000;
+    useLayoutStore.setState({ conversationPins: { "agent:Alice": stale } });
+    useAgentStore.setState({ selectedAgentId: "Alice" });
+    useAgentStore.getState().selectAgent("Alice");
+    expect(useLayoutStore.getState().conversationPins["agent:Alice"]).toBeGreaterThan(stale);
+  });
+
+  it("keeps a bot that finished a long turn off screen for another 3 minutes", () => {
+    // The other half of the rule: the countdown needs BOTH "not in front" and
+    // "idle". A bot working off screen refreshes its pin too, so the turn's end
+    // starts the countdown instead of triggering the removal.
     useSettingsStore.setState({ gatewayMode: "local" });
     useAgentStore.setState({
       nodes: [node("Workstation")],
       agents: { Alice: storage(agent("Alice", "Workstation")) },
-      selectedAgentId: "Alice",
     });
-    useLayoutStore.setState({ treePalette: { open: false, mode: "search" }, conversationPins: {} });
+    useChatStore.getState().updateSessionStatus("Alice", "s1", { status: "thinking" });
+    const stale = Date.now() - 10 * 60 * 1000;
+    useLayoutStore.setState({ conversationPins: { "agent:Alice": stale } });
     render(<AgentList currentView="chat" />);
-
-    fireEvent.click(screen.getByTestId("chat-empty-add"));
-    fireEvent.click(await screen.findByText("Alice"));
-
-    expect(useLayoutStore.getState().conversationPins["agent:Alice"]).toBeGreaterThan(0);
+    expect(useLayoutStore.getState().conversationPins["agent:Alice"]).toBeGreaterThan(stale);
+    act(() => useChatStore.getState().updateSessionStatus("Alice", "s1", { status: "idle" }));
     expect(within(screen.getByTestId("tree-section-running")).getAllByTestId("chat-strip-bot")).toHaveLength(1);
   });
 
@@ -171,6 +184,24 @@ describe("AgentList chat avatar strip", () => {
     expect(screen.queryAllByTestId("chat-strip-bot")).toHaveLength(0);
     // …and the way in comes back with it.
     expect(screen.getByTestId("chat-empty-add")).toBeTruthy();
+  });
+
+  it("keeps the bot on screen past the TTL and refreshes its pin while it is in front", () => {
+    // The reported bug: a bot watched for longer than the TTL burned its pin
+    // while on screen, so the instant its turn ended (busy -> idle) the row
+    // disappeared. Foreground time must count as keep-alive, not as the
+    // countdown — the clock starts when it stops being in front.
+    useSettingsStore.setState({ gatewayMode: "local" });
+    useAgentStore.setState({
+      nodes: [node("Workstation")],
+      agents: { Alice: storage(agent("Alice", "Workstation")) },
+      selectedAgentId: "Alice",
+    });
+    const stale = Date.now() - 10 * 60 * 1000;
+    useLayoutStore.setState({ conversationPins: { "agent:Alice": stale } });
+    render(<AgentList currentView="chat" />);
+    expect(within(screen.getByTestId("tree-section-running")).getAllByTestId("chat-strip-bot")).toHaveLength(1);
+    expect(useLayoutStore.getState().conversationPins["agent:Alice"]).toBeGreaterThan(stale);
   });
 });
 

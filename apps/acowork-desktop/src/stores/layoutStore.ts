@@ -197,6 +197,13 @@ interface LayoutState {
  *  returns to "what needs me" on its own. */
 export const CONVERSATION_PIN_MS = 3 * 60 * 1000;
 
+/** How stale a pin may get before a keep-alive refreshes it. The pin of a
+ *  conversation that is in the foreground or working must never expire, so
+ *  something has to keep rewriting it; refreshing on a fixed slice (not on
+ *  every render) is what makes "in front" beat the clock without a write
+ *  loop. Well inside `CONVERSATION_PIN_MS`: a miss is not an expiry. */
+export const PIN_REFRESH_MS = 60 * 1000;
+
 /**
  * Ids of `pins` still inside the TTL at `now`, for one key prefix.
  *
