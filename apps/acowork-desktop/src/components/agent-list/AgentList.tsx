@@ -33,7 +33,7 @@ import {
   SIDEBAR_GROUP_HEADER_ICON_CN,
   TREE_NEST_CN,
 } from "../common/sidebarGroupBanner";
-import { Play, Square, Trash2, Info, Copy, Plus, Search, Package, Bug, ChevronRight, UserCog, Settings, Server, Monitor, MessagesSquare, FolderKanban, Workflow, Eye, EyeOff, FileText, AppWindow, ListTodo, Activity, type LucideIcon } from "lucide-react";
+import { Play, Square, Trash2, Info, Copy, Plus, Search, Package, Bug, ChevronRight, UserCog, Settings, Server, Monitor, MessagesSquare, Contact, FolderKanban, Workflow, Eye, EyeOff, FileText, AppWindow, ListTodo, type LucideIcon } from "lucide-react";
 import { invoke } from "@tauri-apps/api/core";
 import { isProcessing, instanceIdOf, type AgentInfo, type CloneResponse, type NavView } from "../../lib/types";
 import { startAgentAndSyncUI } from "../../lib/agent-start";
@@ -1050,7 +1050,7 @@ export function AgentList({ width, currentView = "chat", onViewChange, onOpenSet
         {/* ── Chat (what is running right now) ── */}
         <div data-testid="tree-section-running" className="mb-px">
           <TreeSectionHeader
-            icon={Activity}
+            icon={MessagesSquare}
             label={t("navBar.chat")}
             count={inbox.bots.length + inbox.groups.length}
             collapsed={collapsedL1.running}
@@ -1138,7 +1138,7 @@ export function AgentList({ width, currentView = "chat", onViewChange, onOpenSet
         {/* ── Bots & Users ── */}
         <div data-testid="tree-section-chat" className="mb-px">
           <TreeSectionHeader
-            icon={MessagesSquare}
+            icon={Contact}
             label={t("agentList.botsAndUsers")}
             count={agentsList.length + visibleGroupsChats.length}
             collapsed={collapsedL1.chat}
