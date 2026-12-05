@@ -956,3 +956,59 @@ describe("PermissionDialog 自启动 / inline host", () => {
     expect(closed).toEqual([]);
   });
 });
+/*
+ * Fetch addressing — the loader must key on the RESOURCE, not on the
+ * `target` object.
+ *
+ * The reported symptom: the Setup panel's Permissions card flickered
+ * between "empty + 确认" and the loaded form, continuously. The card
+ * builds its target inline (`target={{ kind, id, name }}`, the Setup tab's
+ * own shape), so every re-render of that panel — a store tick, an MQTT
+ * heartbeat — handed the dialog a fresh object; the loader was keyed on
+ * that object, re-ran, flipped `loading`, and the form (gated on
+ * `perms && !loading`) unmounted for one HTTP round trip. Every timeline
+ * tick = one visible blink.
+ *
+ * The invariant pinned here: a caller re-rendering with a fresh object for
+ * the SAME resource must not produce a second fetch, and must never blank
+ * the form. The modal call sites (which pass a stable state object) were
+ * always green — this is the inline card's shape, so it is what the suite
+ * drives.
+ */
+describe("PermissionDialog fetch addressing", () => {
+  it("fetches once and never blanks the form across caller re-renders", async () => {
+    const api = gatewayApi as unknown as Record<string, ReturnType<typeof vi.fn>>;
+
+    // The Setup-panel shape, verbatim: a new `target` object literal on
+    // every render of the host.
+    function InlineCard() {
+      const [, bump] = useState(0);
+      return (
+        <>
+          <button onClick={() => bump((n) => n + 1)}>tick</button>
+          <PermissionDialog
+            inline
+            open
+            target={{ kind: "agent", id: "i-1", name: "An Agent" }}
+            onClose={() => {}}
+          />
+        </>
+      );
+    }
+
+    render(<InlineCard />);
+    // Two switches on an agent card (自启动 + visibility) — name one.
+    await screen.findByRole("switch", { name: "permissionDialog.autoStart" });
+
+    fireEvent.click(screen.getByRole("button", { name: "tick" }));
+    fireEvent.click(screen.getByRole("button", { name: "tick" }));
+    fireEvent.click(screen.getByRole("button", { name: "tick" }));
+
+    // No re-fetch: three host re-renders, one request.
+    expect(api.fetchAgentPermissions).toHaveBeenCalledTimes(1);
+    // And the form is still mounted — a reload would have hidden it.
+    expect(
+      screen.getByRole("switch", { name: "permissionDialog.autoStart" }),
+    ).toBeTruthy();
+  });
+});

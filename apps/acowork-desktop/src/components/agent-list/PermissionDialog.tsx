@@ -158,15 +158,36 @@ export function PermissionDialog({
   const [deleteError, setDeleteError] = useState<string | null>(null);
   const closeRef = useRef<HTMLButtonElement>(null);
 
+  /**
+   * The resource this form edits, as its ADDRESS — never the `target`
+   * object.
+   *
+   * `target` is a value handed in by the caller, and its object identity
+   * is the caller's business: the Setup panel's card builds it inline
+   * (`target={{ kind, id, name }}`), so every re-render of that panel — a
+   * store tick, an MQTT heartbeat, an unrelated keystroke — produced a
+   * fresh object. Keyed on `target`, the loader below re-ran on each one,
+   * flipped `loading`, and the form (gated on `perms && !loading`)
+   * unmounted for the length of an HTTP round trip: the card visibly
+   * flickered between "empty + 确认" and the loaded form, forever.
+   *
+   * The invariant this restores is the one the effect actually needs:
+   * same resource ⇒ one fetch, whatever object churn the caller has.
+   * Everything the loader reads is address bytes, so the deps are too.
+   */
+  const targetKind = target?.kind;
+  const targetId = target?.id;
+  const targetName = target?.kind === "node" ? (target.name ?? "") : "";
+
   const load = useCallback(async () => {
-    if (!open || !target) return;
+    if (!open || !targetKind || !targetId) return;
     setLoading(true);
     setError(null);
     try {
       const p =
-        target.kind === "agent"
-          ? await fetchAgentPermissions(target.id)
-          : await fetchNodePermissions(target.id);
+        targetKind === "agent"
+          ? await fetchAgentPermissions(targetId)
+          : await fetchNodePermissions(targetId);
       setPerms(p);
       setVisibility(p.visibility);
       setGuests(new Set(p.guests));
@@ -249,7 +270,7 @@ export function PermissionDialog({
             ],
       );
     }
-  }, [open, target]);
+  }, [open, targetKind, targetId]);
 
   useEffect(() => {
     void load();
@@ -257,15 +278,18 @@ export function PermissionDialog({
 
   // ADR-075 D4: the display name is the header text, not a permissions
   // field the Gateway returns — seed the draft from the target whenever
-  // the dialog opens on a (possibly different) node.
+  // the dialog opens on a (possibly different) node. Keyed on the
+  // resource ADDRESS (`targetKind`/`targetId`) plus the name it seeds
+  // from, not on the `target` object: keyed on the object this reset the
+  // display-name draft on every caller re-render, i.e. mid-typing.
   useEffect(() => {
-    setNodeName(target?.kind === "node" ? (target.name ?? "") : "");
+    setNodeName(targetName);
     // An armed confirmation must never survive a switch of target: the
     // user clicked Delete on `apk-phone`, cancelled nothing, and the parent
     // reopened the dialog on another node.
     setConfirmDelete(false);
     setDeleting(false);
-  }, [target]);
+  }, [targetKind, targetId, targetName]);
 
   // Focus close on open — keyed on `open` ALONE.
   //
