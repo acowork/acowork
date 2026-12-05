@@ -125,7 +125,7 @@ export function SidebarEntityRow({
         data-testid={testId}
         className={cn("w-full", rowClass)}
       >
-        {identity(avatar, title, meta, trailing, selected, titleClassName)}
+        {identity(avatar, title, meta, trailing, titleClassName)}
       </button>
     );
   }
@@ -149,7 +149,7 @@ export function SidebarEntityRow({
         aria-label={ariaLabel}
         className="flex min-w-0 flex-1 items-center gap-3 text-left focus:outline-none focus-visible:ring-1 focus-visible:ring-current rounded-md"
       >
-        {identity(avatar, title, meta, trailing, selected, titleClassName)}
+        {identity(avatar, title, meta, trailing, titleClassName)}
       </button>
       {/* One right cluster, zero internal gap. Two sibling slots would each
           take the row's `gap-3`, and a 12px hole opened between the `⋯` and
@@ -175,7 +175,6 @@ function identity(
   title: ReactNode,
   meta: ReactNode,
   trailing: ReactNode,
-  selected: boolean,
   titleClassName?: string,
 ) {
   return (
@@ -187,7 +186,11 @@ function identity(
             className={cn(
               sidebarRowTitleCn,
               "min-w-0",
-              selected ? "text-white" : "text-text",
+              // The selection wash is a soft theme-tinted fill, so the
+              // foreground keeps the normal text token — a white title on
+              // light-mode gray was unreadable (it survived from the old
+              // solid-accent fill).
+              "text-text",
               titleClassName,
             )}
           >
@@ -207,7 +210,7 @@ function identity(
             <span
               className={cn(
                 sidebarRowMetaCn,
-                selected ? "text-white/70" : "text-text-tertiary",
+                "text-text-tertiary",
               )}
             >
               {meta}

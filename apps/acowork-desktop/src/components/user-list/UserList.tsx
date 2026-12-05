@@ -506,7 +506,7 @@ function UserRow({
         // language, pinned by `sidebarRowDensity.test.ts`.
         sidebarRowCn,
         !isSelf && `cursor-pointer ${listRowHover}`,
-        active && cn(sidebarRowSelectedCn, "hover:bg-[var(--color-accent)]"),
+        active && sidebarRowSelectedCn,
       )}
     >
       {/* Unread lives on the avatar's top-right corner, in red — the position
@@ -548,7 +548,7 @@ function UserRow({
           <span
             className={cn(
               sidebarRowTitleCn,
-              active ? "text-white" : "text-text",
+              "text-text",
             )}
           >
             {account.display_name}
@@ -558,7 +558,7 @@ function UserRow({
           <span
             className={cn(
               "truncate text-11",
-              active ? "text-white/80" : "text-text-tertiary",
+              "text-text-tertiary",
             )}
           >
             {preview}
@@ -567,7 +567,7 @@ function UserRow({
             <span
               className={cn(
                 "shrink-0 rounded px-1 text-9 font-medium uppercase tracking-wide",
-                active ? "bg-white/20 text-white" : "bg-nav-item-hover text-text-tertiary",
+                "bg-nav-item-hover text-text-tertiary",
               )}
             >
               {t("userList.roleAdmin")}

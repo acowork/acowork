@@ -59,4 +59,17 @@ describe("sidebar entity row geometry", () => {
     // the file grew a second, near-miss row instead of using the tokens.
     expect(read(rel)).not.toMatch(/rounded-md px-3 py-2\.5/);
   });
+});/**
+ * Selected rows must stay readable in light mode.
+ *
+ * Why this exists: selection is a soft theme wash (`sidebarRowSelectedCn`),
+ * not the old solid accent fill — white title / meta text survived that
+ * redesign and rendered white-on-light-gray in the light theme.
+ */
+describe("sidebar selected row foreground", () => {
+  const FILES = [...ROW_FILES, "components/common/SidebarEntityRow.tsx"];
+
+  it.each(FILES)("%s never recolors selected text white", (rel) => {
+    expect(read(rel)).not.toMatch(/(selected|active)\s*\?\s*"text-white/);
+  });
 });

@@ -37,11 +37,13 @@ describe("SidebarEntityRow", () => {
     expect(container.textContent).toBe("No meta");
   });
 
-  it("wears the solid accent wash and white name when selected", () => {
+  it("wears the soft theme wash and keeps normal text when selected", () => {
     render(<SidebarEntityRow avatar={<span />} title="Selected" selected />);
     const button = screen.getByRole("button");
-    expect(button.className).toContain("bg-accent-strong/90");
-    expect(screen.getByText("Selected").className).toContain("text-white");
+    expect(button.className).toContain("bg-black/[0.08]");
+    // White on a light-gray wash was unreadable — selection must not recolor
+    // the name (dark theme's token handles its own contrast).
+    expect(screen.getByText("Selected").className).not.toContain("text-white");
   });
 
   it("keeps tail actions outside the identity button", () => {

@@ -52,7 +52,10 @@ export function LibraryAvatar({
       className={cn(
         "flex items-center justify-center rounded-[22%] ring-1",
         selected
-          ? "bg-white/20 text-white ring-white/30"
+          // Light mode: white-on-white/20 is invisible on the light selected
+          // row — the light theme keeps the glyph dark, only the dark theme
+          // (dark row) paints it white.
+          ? "bg-black/10 text-text-primary ring-black/10 dark:bg-white/20 dark:text-white dark:ring-white/30"
           : "bg-surface-strong text-text-secondary ring-border-strong/60",
         className,
       )}

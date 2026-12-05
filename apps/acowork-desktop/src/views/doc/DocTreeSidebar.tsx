@@ -667,7 +667,7 @@ function LibraryRow({
               <span
                 className={cn(
                   "shrink-0 rounded-full px-1.5 text-[length:var(--ui-text-meta)]",
-                  selected ? "bg-white/20 text-white" : "bg-surface text-text-tertiary",
+                  "bg-surface text-text-tertiary",
                 )}
               >
                 {childCount}
@@ -682,7 +682,7 @@ function LibraryRow({
             className={cn(
               "h-3 w-3 shrink-0 transition-transform",
               isOpen && "rotate-90",
-              selected ? "text-white/80" : "text-text-tertiary",
+              "text-text-tertiary",
             )}
             aria-hidden
           />
