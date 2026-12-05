@@ -1,7 +1,6 @@
-import { Minus, Search, Square, X } from "lucide-react";
+import { Minus, Plus, Search, Square, X } from "lucide-react";
 import { getCurrentWindow } from "@tauri-apps/api/window";
 import { log } from "../../lib/logger";
-import { useSearchStore } from "../../stores/searchStore";
 import { useLayoutStore } from "../../stores/layoutStore";
 import { useTranslation } from "../../i18n/useTranslation";
 import { Tooltip } from "../common/Tooltip";
@@ -10,6 +9,10 @@ import { ConnectionStatusPill } from "./ConnectionStatusPill";
 import { CraftInstallCapsule } from "./CraftInstallCapsule";
 import { AppearanceMenu } from "./AppearanceMenu";
 import { StatusPill } from "./StatusPill";
+import { TopContextCapsule } from "./TopContextCapsule";
+import type { NavView } from "../../lib/types";
+import { cn } from "../../lib/utils";
+import { toolbarIconButton } from "../../lib/ui-styles";
 
 /**
  * Right-panel toggle — VS Code's "layout panel" glyph: one outer frame with
@@ -51,11 +54,15 @@ export function TitleBar({
   onOpenGatewaySettings,
   leftZoneWidth,
   rightZoneWidth,
+  view,
 }: {
   /** Title-bar gateway switcher's "Details" button jumps to SettingsPage
    *  with the Gateway tab focused. AppLayout owns currentView /
    *  settingsInitialTab so the callback originates there. */
   onOpenGatewaySettings?: () => void;
+  /** The active NavView — the middle capsule names what the middle pane
+   *  shows (bot / group / section). AppLayout owns currentView. */
+  view?: NavView;
   /**
    * clean-style: paint the title bar in the same zone colours as the
    * panels below (left = nav-surface, centre = chat-body, right =
@@ -73,9 +80,11 @@ export function TitleBar({
   // ADR-081 search dialog and the chat view's right panel. Reading them here
   // (instead of taking props) keeps the toggle state correct for pm/doc when
   // they grow their own right panel off the same flag.
-  const openSearch = useSearchStore((s) => s.openDialog);
   const rightPanelCollapsed = useLayoutStore((s) => s.rightPanelCollapsed);
   const setRightPanelCollapsed = useLayoutStore((s) => s.setRightPanelCollapsed);
+  // The left tree's Search / + pair lives here now; the palette itself is
+  // still rendered by `AgentList`, so the request travels through the store.
+  const setTreePalette = useLayoutStore((s) => s.setTreePalette);
   const zonePaint = leftZoneWidth != null;
 
   const handleMinimize = async () => {
@@ -117,7 +126,7 @@ export function TitleBar({
       // into the content area. Apps workbench keep-alive panes also use a
       // positioned z-index; at equal rank DOM order wins and Home covers
       // the open menu. Keep the whole title bar one rung above content.
-      className="relative z-20 flex h-8 w-full shrink-0 select-none"
+      className="relative z-20 flex h-9 w-full shrink-0 select-none"
     >
       {/* Zone paint — same surface tokens as the panels under this bar so
           the title strip continues the left / centre / right flush shell
@@ -142,27 +151,84 @@ export function TitleBar({
         )}
       </div>
 
+      {/* Middle zone: the capsule naming what the middle pane shows. It is
+          ABSOLUTELY positioned over the zone-paint's centre band (left nav
+          edge → right panel edge) instead of being a second flex child: the
+          content row is `justify-end` over ONE child, so an extra child
+          would push into the anchored toggle cluster instead of occupying
+          this pane's centre. */}
+      {zonePaint && view && (
+        <div
+          className="pointer-events-none absolute inset-y-0 flex items-center justify-center"
+          style={{ left: leftZoneWidth, right: rightZoneWidth ?? 0 }}
+        >
+          <TopContextCapsule view={view} />
+        </div>
+      )}
+
+      {/* Left zone: the left tree's Search / + pair. It used to be the
+          wordmark's row inside the tree itself, which cost the L1 roots a
+          whole header row; the tree's own actions now sit at the edge of
+          the tree's column, and the roots start directly under the bar.
+
+          Absolutely positioned for the same reason the middle capsule is:
+          the content row below carries "everything clickable", so a second
+          flex child would shove that cluster instead of pinning itself to
+          this column's right edge. Buttons are right-aligned
+          (`justify-end`) — the user's eye already tracks that edge in the
+          rows underneath. */}
+      {zonePaint && leftZoneWidth != null && (
+        <div
+          data-testid="titlebar-tree-actions"
+          // z-10: the content row below is a positioned sibling that
+          // covers the whole bar, so without a rank of its own this
+          // cluster would paint (and hit-test) underneath it.
+          className="absolute inset-y-0 left-0 z-10 flex items-center justify-end gap-1 pr-3"
+          style={{ width: leftZoneWidth }}
+          onMouseDown={(e) => e.stopPropagation()}
+        >
+          <button
+            type="button"
+            className={cn(toolbarIconButton, "h-[26px] w-[26px] rounded-full text-text-primary hover:text-text-primary")}
+            title={t("agentList.searchPlaceholder")}
+            aria-label={t("agentList.searchPlaceholder")}
+            onClick={() => setTreePalette({ open: true, mode: "search" })}
+          >
+            <Search className="h-3.5 w-3.5" />
+          </button>
+          <button
+            type="button"
+            className={cn(toolbarIconButton, "h-[26px] w-[26px] rounded-full text-text-primary hover:text-text-primary")}
+            title={t("agentList.ariaLabelAddAgent")}
+            aria-label={t("agentList.ariaLabelAddAgent")}
+            onClick={() => setTreePalette({ open: true, mode: "create" })}
+          >
+            <Plus className="h-3.5 w-3.5" />
+          </button>
+        </div>
+      )}
+
+      {/* The toggles are the ONLY flex child left, so the row is
+          `justify-end`: under `justify-between` a lone child sits at the
+          start and the whole cluster would jump to the window's left edge.
+          `pl-*` still clears the macOS traffic lights / the tree actions. */}
       <div
-        className={`relative flex h-full w-full items-center justify-between ${
+        data-testid="titlebar-row"
+        className={`relative flex h-full w-full items-center justify-end ${
           isMacOS ? "pl-[80px]" : "pl-3"
         }`}
       >
-      {/* Left: App title */}
-      <div className="flex items-center gap-2">
-        <span className="text-xs font-medium text-text-secondary ">
-          ACowork
-        </span>
-      </div>
 
       {/* Right: one cluster — app toggles + window controls.
-          The toggles are RIGHT-ALIGNED, never centred. This bar is
-          `justify-between` over its children, so a third child is not
-          free: it becomes the middle slot. An earlier revision of the
-          gateway merge split the toggles and the window buttons into two
-          sibling groups to get the toggles onto macOS, and that put the
-          three toggles dead centre of the title bar — a louder mistake
-          than the one it was fixing. Two children is the count this
-          layout can carry: title left, everything else right.
+          The toggles are RIGHT-ALIGNED, never centred. They are the row's
+          only flex child now that the wordmark and the tree's actions are
+          absolutely positioned, so the row is `justify-end` and nothing
+          can drift centre. An earlier revision of the gateway merge split
+          the toggles and the window buttons into two sibling groups to get
+          the toggles onto macOS, and with `justify-between` over three
+          children that put the toggles dead centre of the title bar — a
+          louder mistake than the one it was fixing. One child is the count
+          this row carries: everything clickable, right-aligned.
 
           A right-aligned cluster also survives the outage pill, which
           grows the first toggle from 32px to ~140px. Centred, every
@@ -201,15 +267,6 @@ export function TitleBar({
             the Gateway switcher so the two popovers share one visual
             language in the title bar's right cluster. */}
         <AppearanceMenu />
-        <Tooltip content={t("titleBar.globalSearch")} position="bottom">
-          <button
-            className="fixed-radius flex h-8 w-8 items-center justify-center rounded text-text-secondary hover:bg-[var(--color-accent)]/10  dark:hover:bg-[var(--color-accent)]/15"
-            onClick={openSearch}
-            aria-label={t("titleBar.globalSearch")}
-          >
-            <Search className="h-3.5 w-3.5" />
-          </button>
-        </Tooltip>
         <Tooltip
           content={rightPanelCollapsed ? t("titleBar.expandRightPanel") : t("titleBar.collapseRightPanel")}
           position="bottom"

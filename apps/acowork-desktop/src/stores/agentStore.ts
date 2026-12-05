@@ -11,6 +11,7 @@ import { useAuthStore } from "./authStore";
 import { useWorkspaceStore } from "./workspaceStore";
 import { useFileTreeStore } from "./fileTree";
 import { useProjectGroupStore } from "./projectGroupStore";
+import { useLayoutStore } from "./layoutStore";
 import { useChatSessionStore } from "./chatSessionStore";
 import { log } from "../lib/logger";
 import { with503Retry } from "../lib/httpRetry";
@@ -921,6 +922,13 @@ export const useAgentStore = create<AgentStoreState>((set, get) => ({
       return;
     }
     set({ selectedAgentId: id });
+    // "Entered the foreground" = this bot is what the middle pane renders.
+    // Recorded HERE, not in a component effect on `selectedAgentId`: this
+    // action is the only door into that state, so every path (sidebar row,
+    // Chat avatar, the add-conversation picker, a deep link, a notification)
+    // is covered by construction, and no render/effect ordering can skip it.
+    // `AgentList` turns the pins into Chat-section membership.
+    useLayoutStore.getState().pinConversation(`agent:${id}`);
 
     // Group and DM chat sessions share the middle pane (both are `activeGroupId`
     // chat sessions): picking an agent closes an open group / DM (mirror of

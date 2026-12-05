@@ -477,6 +477,8 @@
     "confirmUninstall": "제거",
     "ariaLabelAgentList": "Bot 목록",
     "ariaLabelAddAgent": "Bot 추가",
+    "addConversation": "대화 추가",
+    "recent": "최근 연 항목",
     "contextStart": "시작",
     "contextStartInDebug": "디버그 시작",
     "contextStop": "중지",
@@ -2571,12 +2573,14 @@
     "docsTab": "문서",
     "appsTab": "앱",
     "paletteSearchPlaceholder": "Bot, 채팅, 프로젝트, 문서, Apps 검색…",
+    "paletteChatPlaceholder": "Bot, 그룹, 사용자 검색…",
     "paletteCreatePlaceholder": "Bot, 그룹, 프로젝트 만들기…",
     "paletteActions": "작업",
     "paletteEmpty": "일치 항목 없음",
     "paletteSectionJump": "섹션으로 이동",
     "paletteKindBot": "채팅 · Bot",
     "paletteKindGroup": "채팅 · 그룹",
+    "paletteKindUser": "채팅 · 사용자",
     "paletteKindProject": "프로젝트",
     "paletteKindApp": "앱"
   }

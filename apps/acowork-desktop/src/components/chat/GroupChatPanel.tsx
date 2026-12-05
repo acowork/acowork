@@ -57,7 +57,6 @@ import { cn } from "../../lib/utils";
 import { CAPSULE_PANE_CN } from "../common/capsule";
 import { COMPOSER_FIELD_ONE_LINE_PX, useAutoGrowTextarea } from "../../hooks/useAutoGrowTextarea";
 import { COMPOSER_SHELL_CN, COMPOSER_WRAP_CN, composerChip, composerPlusButton, composerSendButton, listRowSelected, toolbarIconButton } from "../../lib/ui-styles";
-import { GroupAvatarStack } from "./GroupAvatarStack";
 import { getGatewayUrl } from "../../lib/config";
 import { fetchDirectory } from "../../lib/auth-api";
 import type { DirectoryUser } from "../../lib/types";
@@ -1740,17 +1739,6 @@ export function GroupChatPanel() {
 
   if (!activeGroupId) return null;
 
-  // A `user_user` pair is the smallest group — two people. Render it as a DM:
-  // the header shows the peer's name (not the empty session title) and drops
-  // the "N members" chip, which is noise for a conversation of exactly two.
-  const isDm = group?.kind === "user_user";
-  const peerId = isDm ? participants.find((p) => p.id !== me)?.id : undefined;
-  const title = isDm
-    ? peerId
-      ? nameOf(peerId).name
-      : activeGroupId.slice(0, 8)
-    : group?.title || activeGroupId.slice(0, 8);
-
   // The group address popup, opened only by typing `@` above the composer —
   // where the character was typed.
   const mentionPopup = mention && mentionCandidates.length > 0 && (
@@ -1821,45 +1809,10 @@ export function GroupChatPanel() {
 
   return (
     <div className={cn(CAPSULE_PANE_CN, "min-w-0 flex-1 bg-chat-body")}>
-      {/* clean-style center-header: avatar + name + subtitle, no hard rule. */}
-      <header className="flex min-h-[42px] shrink-0 items-center gap-2 px-3.5">
-        <div className="flex min-w-0 flex-1 items-center gap-2">
-          {isDm && peerId ? (
-            (() => {
-              const who = nameOf(peerId);
-              return who.isAgent ? (
-                <AgentAvatar
-                  agentId={peerId}
-                  displayName={who.name}
-                  avatarUrl={agentsMap[peerId]?.meta?.avatar ?? null}
-                  builtinAvatarId={agentsMap[peerId]?.meta?.builtin_avatar ?? null}
-                  size={24}
-                  className="shrink-0"
-                />
-              ) : (
-                <UserAvatar
-                  displayName={who.name}
-                  avatarUrl={who.avatarUrl}
-                  builtinAvatarId={who.builtinAvatarId}
-                  size={24}
-                  className="shrink-0"
-                />
-              );
-            })()
-          ) : (
-            <GroupAvatarStack participants={participants} size={24} />
-          )}
-          <div className="min-w-0">
-            <span className="block truncate text-[13px] font-semibold leading-tight text-text-primary">
-              {title}
-            </span>
-            <span className="block truncate text-[10.5px] leading-tight text-text-tertiary">
-              {isDm
-                ? t("groupChat.directMessage")
-                : t("groupChat.members", { count: participants.length })}
-            </span>
-          </div>
-        </div>
+      {/* Toolbar only — the group's / DM's own name and avatar live in the
+          title bar's centre capsule now, so repeating them here put two
+          identical titles on one screen. */}
+      <header className="flex min-h-[34px] shrink-0 items-center justify-end gap-2 px-3.5">
         <div className="inline-flex shrink-0 items-center">
           <Tooltip content={t("chatHistory.title")} variant="plain">
             <button

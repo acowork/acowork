@@ -19,12 +19,13 @@ import {
   Server,
   Smartphone,
   Sparkles,
+  User,
   Users,
   Workflow,
 } from "lucide-react";
 import { cn } from "../../lib/utils";
 import { DIALOG_PALETTE_SHEET_CLASS } from "../../lib/dialogChrome";
-import type { NavView } from "../../lib/types";
+import type { NavView, PaletteMode } from "../../lib/types";
 import { useTranslation } from "../../i18n/useTranslation";
 import { OverlayScrollbar } from "../common/OverlayScrollbar";
 import { useAgentStore } from "../../stores/agentStore";
@@ -32,9 +33,13 @@ import { useProjectGroupStore } from "../../stores/projectGroupStore";
 import { usePmProjectStore } from "../../stores/pm/projectStore";
 import { usePmWorkflowStore } from "../../stores/pm/workflowStore";
 import { readCachedInstalledApps } from "../../lib/apps-api";
+import { fetchDirectory } from "../../lib/auth-api";
+import { getGatewayUrl } from "../../lib/config";
+import { useAuthStore } from "../../stores/authStore";
+import type { DirectoryUser } from "../../lib/types";
 import { openHostedAppGuarded, resolveAppById } from "../../lib/ensureAppUi";
 
-export type PaletteMode = "search" | "create";
+export type { PaletteMode };
 
 interface UnifiedCommandPaletteProps {
   open: boolean;
@@ -103,6 +108,32 @@ export function UnifiedCommandPalette({
   const openProjectCreate = usePmProjectStore((s) => s.openCreate);
   const openWorkflowCreate = usePmWorkflowStore((s) => s.openCreate);
   const setActivePane = usePmWorkflowStore((s) => s.setActivePane);
+  const selfUserId = useAuthStore((s) => s.account?.user_id);
+  // People are not in any client store (`/api/users/directory` is the only
+  // list), so they are fetched on open. Only the two search-shaped modes
+  // want them — the "+" menu has nothing to do with a person.
+  const [users, setUsers] = useState<DirectoryUser[]>([]);
+  useEffect(() => {
+    if (!open || mode === "create") return;
+    const token = useAuthStore.getState().accessToken;
+    if (!token) {
+      setUsers([]);
+      return;
+    }
+    let cancelled = false;
+    fetchDirectory(getGatewayUrl(), token)
+      .then((list) => {
+        if (!cancelled) setUsers(list);
+      })
+      // A failed directory read must not break the palette: bots and groups
+      // still answer the query.
+      .catch(() => {
+        if (!cancelled) setUsers([]);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [open, mode]);
 
   useEffect(() => {
     if (!open) return;
@@ -283,7 +314,10 @@ export function UnifiedCommandPalette({
       },
     ];
 
-    if (mode === "search") {
+    // `chat` is the conversation picker behind the Chat section's empty
+    // placeholder: bots / groups / people only — no projects, no apps, no
+    // actions (those live in the full search palette).
+    if (mode !== "create") {
       for (const [id, storage] of Object.entries(agents)) {
         const name = storage.meta.name || id;
         if (!matchQuery(q, name, id)) continue;
@@ -313,41 +347,65 @@ export function UnifiedCommandPalette({
           },
         });
       }
-      for (const p of projects) {
-        if (!matchQuery(q, p.title, p.id)) continue;
+      for (const u of users) {
+        if (u.user_id === selfUserId) continue; // self is not a target
+        const name = u.display_name || u.username || u.user_id;
+        if (!matchQuery(q, name, u.username, u.user_id)) continue;
         resultItems.push({
-          id: `project:${p.id}`,
-          title: p.title,
-          subtitle: t("workbench.paletteKindProject"),
-          icon: <FolderKanban className="h-4 w-4" />,
+          id: `user:${u.user_id}`,
+          title: name,
+          subtitle: t("workbench.paletteKindUser"),
+          icon: <User className="h-4 w-4" />,
           searchOnly: true,
           run: () => {
-            setActivePane("projects");
-            selectProject(p.id);
-            jump("projects");
+            // The same gesture as the sidebar's user row (UserList):
+            // `AgentPage` wins the centre pane while an agent is selected,
+            // so the selection is cleared first; `openDm` then resolves
+            // (idempotently creating) the `user_user` pair and selects it.
+            useAgentStore.getState().selectAgent(null);
+            void useProjectGroupStore.getState().openDm(u.user_id);
+            jump("chat");
           },
         });
       }
-      for (const app of readCachedInstalledApps() ?? []) {
-        if (!matchQuery(q, app.nav_label, app.name, app.id)) continue;
-        resultItems.push({
-          id: `app:${app.id}`,
-          title: app.nav_label || app.name || app.id,
-          subtitle: t("workbench.paletteKindApp"),
-          icon: <AppWindow className="h-4 w-4" />,
-          searchOnly: true,
-          run: () => {
-            void (async () => {
-              const full = (await resolveAppById(app.id)) ?? app;
-              await openHostedAppGuarded(full);
-              onClose();
-            })();
-          },
-        });
+      if (mode === "search") {
+        for (const p of projects) {
+          if (!matchQuery(q, p.title, p.id)) continue;
+          resultItems.push({
+            id: `project:${p.id}`,
+            title: p.title,
+            subtitle: t("workbench.paletteKindProject"),
+            icon: <FolderKanban className="h-4 w-4" />,
+            searchOnly: true,
+            run: () => {
+              setActivePane("projects");
+              selectProject(p.id);
+              jump("projects");
+            },
+          });
+        }
+        for (const app of readCachedInstalledApps() ?? []) {
+          if (!matchQuery(q, app.nav_label, app.name, app.id)) continue;
+          resultItems.push({
+            id: `app:${app.id}`,
+            title: app.nav_label || app.name || app.id,
+            subtitle: t("workbench.paletteKindApp"),
+            icon: <AppWindow className="h-4 w-4" />,
+            searchOnly: true,
+            run: () => {
+              void (async () => {
+                const full = (await resolveAppById(app.id)) ?? app;
+                await openHostedAppGuarded(full);
+                onClose();
+              })();
+            },
+          });
+        }
       }
     }
 
     const filterAction = (it: PaletteItem) => {
+      if (mode === "chat") return false; // picker: results only
       if (mode === "search" && it.createOnly) return false;
       if (mode === "create" && !it.createOnly) return false;
       if (it.id === "new-group" && !onCreateGroup) return false;
@@ -371,6 +429,8 @@ export function UnifiedCommandPalette({
     t,
     agents,
     groups,
+    users,
+    selfUserId,
     projects,
     onNavigate,
     onClose,
@@ -391,7 +451,12 @@ export function UnifiedCommandPalette({
   ]);
 
   const flat = useMemo(
-    () => (mode === "create" ? actions : [...results, ...actions]),
+    () =>
+      mode === "create"
+        ? actions
+        : mode === "chat"
+          ? results
+          : [...results, ...actions],
     [mode, results, actions],
   );
 
@@ -463,7 +528,9 @@ export function UnifiedCommandPalette({
         aria-label={
           mode === "create"
             ? t("agentList.ariaLabelAddAgent")
-            : t("workbench.paletteSearchPlaceholder")
+            : mode === "chat"
+              ? t("workbench.paletteChatPlaceholder")
+              : t("workbench.paletteSearchPlaceholder")
         }
         data-testid="unified-command-palette"
         data-mode={mode}
@@ -481,7 +548,9 @@ export function UnifiedCommandPalette({
             placeholder={
               mode === "create"
                 ? t("workbench.paletteCreatePlaceholder")
-                : t("workbench.paletteSearchPlaceholder")
+                : mode === "chat"
+                  ? t("workbench.paletteChatPlaceholder")
+                  : t("workbench.paletteSearchPlaceholder")
             }
             className="min-w-0 flex-1 bg-transparent text-[length:var(--ui-font-size)] leading-snug text-text-primary outline-none placeholder:text-text-tertiary"
           />
@@ -491,7 +560,7 @@ export function UnifiedCommandPalette({
             long search results scroll inside the sheet's max-height. */}
         <OverlayScrollbar maxHeight="min(480px, calc(80vh - 72px))">
           <div className="px-2.5 pb-3 pt-2">
-            {mode === "search" && (
+            {mode !== "create" && (
               <>
                 {results.length > 0 && (
                   <div className="mb-1">

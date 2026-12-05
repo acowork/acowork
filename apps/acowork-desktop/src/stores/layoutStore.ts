@@ -1,7 +1,7 @@
 import { create } from "zustand";
 
 import { onScopeChange, readPref, writePref } from "../lib/prefsScope";
-import type { NavView } from "../lib/types";
+import type { NavView, PaletteMode } from "../lib/types";
 import { useHostedAppDocumentStore } from "./hostedAppDocumentStore";
 
 /**
@@ -164,6 +164,63 @@ interface LayoutState {
     settingsTabRequestSeq: number;
     settingsTabRequest: SettingsTabId | null;
     requestSettingsTab: (tab: SettingsTabId) => void;
+
+    /**
+     * The left tree's command palette (search / create). `TitleBar`'s left
+     * cluster opens it, `AgentList` renders it — it sits here because the
+     * trigger and the owner are not the same component. Never persisted: a
+     * reload must not re-open a dialog.
+     */
+    treePalette: TreePalette;
+    setTreePalette: (next: TreePalette) => void;
+
+    /**
+     * When each conversation last entered the foreground, keyed
+     * `agent:<instance_id>` / `group:<session_id>`.
+     *
+     * This is what keeps the Chat section stable: it only listed busy and
+     * unread conversations, so picking an idle bot from the "add
+     * conversation" picker made it flash into the strip and disappear (or
+     * never appear) — "I picked it and nothing happened". A pin holds the
+     * row for `CONVERSATION_PIN_MS` after it leaves the foreground.
+     *
+     * Never persisted: after a restart the section is back to "busy or
+     * unread", which is the correct cold-start answer.
+     */
+    conversationPins: Record<string, number>;
+    pinConversation: (key: string) => void;
+}
+
+/** How long a conversation stays in the Chat section after it stops being
+ *  busy / unread / on screen. Three minutes is the user's number: long
+ *  enough to act on what you just picked, short enough that the strip
+ *  returns to "what needs me" on its own. */
+export const CONVERSATION_PIN_MS = 3 * 60 * 1000;
+
+/**
+ * Ids of `pins` still inside the TTL at `now`, for one key prefix.
+ *
+ * Pure and exported because the expiry rule is the one part of the pin
+ * mechanism a component test cannot pin down cheaply (it needs a clock),
+ * and getting it wrong is invisible: rows would just never leave, or leave
+ * immediately.
+ */
+export function livePinnedIds(
+    pins: Record<string, number>,
+    prefix: string,
+    now: number,
+): Set<string> {
+    const live = new Set<string>();
+    for (const [key, at] of Object.entries(pins)) {
+        if (now - at >= CONVERSATION_PIN_MS) continue;
+        if (key.startsWith(prefix)) live.add(key.slice(prefix.length));
+    }
+    return live;
+}
+
+export interface TreePalette {
+    open: boolean;
+    mode: PaletteMode;
 }
 
 const DOCKED_APPS_KEY = "acowork.dockedAppIds";
@@ -222,6 +279,20 @@ function loadDockedAppIds(): string[] {
     } catch {
         return [];
     }
+}
+
+/**
+ * Ctrl/Cmd+Shift+F → the palette's search mode, Ctrl/Cmd+Shift+N → create.
+ * `null` for every other key, so the caller can bail without repeating the
+ * modifier test. Pure and exported: `AppLayout` owns the listener, and a
+ * keydown handler is the one thing a component test cannot reach cheaply.
+ */
+export function paletteModeForShortcut(e: KeyboardEvent): TreePalette["mode"] | null {
+    if (!(e.ctrlKey || e.metaKey) || !e.shiftKey || e.altKey) return null;
+    const key = e.key.toLowerCase();
+    if (key === "f") return "search";
+    if (key === "n") return "create";
+    return null;
 }
 
 export const useLayoutStore = create<LayoutState>((set) => ({
@@ -357,6 +428,23 @@ export const useLayoutStore = create<LayoutState>((set) => ({
             settingsTabRequest: tab,
             settingsTabRequestSeq: state.settingsTabRequestSeq + 1,
         })),
+
+    treePalette: { open: false, mode: "search" },
+    setTreePalette: (next) => set({ treePalette: next }),
+
+    conversationPins: {},
+    pinConversation: (key) =>
+        set((state) => {
+            const now = Date.now();
+            // Drop the ones that already expired on the way in, so the map
+            // cannot grow for the lifetime of the window.
+            const next: Record<string, number> = {};
+            for (const [k, at] of Object.entries(state.conversationPins)) {
+                if (now - at < CONVERSATION_PIN_MS) next[k] = at;
+            }
+            next[key] = now;
+            return { conversationPins: next };
+        }),
 }));
 
 // The scope is resolved from the token at import, but sign-in happens later and

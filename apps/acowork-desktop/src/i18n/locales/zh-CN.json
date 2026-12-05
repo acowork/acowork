@@ -613,6 +613,8 @@
     "confirmUninstall": "卸载",
     "ariaLabelAgentList": "Bot 列表",
     "ariaLabelAddAgent": "添加 Bot",
+    "addConversation": "添加对话",
+    "recent": "最近打开",
     "contextStart": "启动",
     "contextStartInDebug": "调试启动",
     "contextStop": "停止",
@@ -3147,12 +3149,14 @@
     "docsTab": "文档",
     "appsTab": "应用",
     "paletteSearchPlaceholder": "搜索 Bot、聊天、项目、文档、Apps…",
+    "paletteChatPlaceholder": "搜索 Bot、群组、用户…",
     "paletteCreatePlaceholder": "新建 Bot、群聊、项目…",
     "paletteActions": "操作",
     "paletteEmpty": "无匹配结果",
     "paletteSectionJump": "跳转到分区",
     "paletteKindBot": "聊天 · Bot",
     "paletteKindGroup": "聊天 · 群组",
+    "paletteKindUser": "聊天 · 用户",
     "paletteKindProject": "项目",
     "paletteKindApp": "应用"
   }

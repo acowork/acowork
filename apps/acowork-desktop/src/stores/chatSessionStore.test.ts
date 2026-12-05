@@ -31,6 +31,7 @@ import {
 } from "./chatSessionStore";
 import { TURN_INFLIGHT_DEADLINE_MS } from "../lib/chatTurnInflight";
 import { useAuthStore } from "./authStore";
+import { useLayoutStore } from "./layoutStore";
 
 const PAGE = { messages: [] as ChatMessageRow[], total: 0 };
 
@@ -121,6 +122,9 @@ describe("chatSessionStore freshness loop", () => {
     const body = JSON.parse((post[0]![1] as RequestInit).body as string);
     expect(body).toMatchObject({ chat_session_id: "cs-1", from_user: "u1", text: "hello", in_reply_to: "card-9" });
     expect(calls("/messages").length).toBe(1);
+    // A Chat-only session creates no execution session, so the send itself must
+    // put the pair in the sidebar's Chat strip (agent-pair → `agent:` row).
+    expect(useLayoutStore.getState().conversationPins["agent:agent-1"]).toBeTypeOf("number");
   });
 
   it("wake() re-reads the pinned chat session over HTTP even in exec mode — the tab's pulse must stay honest", async () => {
@@ -258,6 +262,8 @@ describe("sendGroupText attachment passthrough (design 27 §4.2.1 / §5.3)", () 
     const ok = await useChatSessionStore
       .getState()
       .sendGroupText("grp-1", "just a pic", [], undefined, ["att-1"]);
+    // No agent pair owns this session, so it is the session-keyed strip row.
+    expect(useLayoutStore.getState().conversationPins["group:grp-1"]).toBeTypeOf("number");
     expect(ok).toBe(true);
     const post = calls("/api/intents/mentions");
     expect(post.length).toBe(1);

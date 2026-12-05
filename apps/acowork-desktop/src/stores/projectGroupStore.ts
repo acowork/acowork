@@ -27,6 +27,7 @@ import { create } from "zustand";
 import { getGatewayUrl } from "../lib/config";
 import { useAuthStore } from "./authStore";
 import { useChatSessionStore, type ChatSessionInfo } from "./chatSessionStore";
+import { useLayoutStore } from "./layoutStore";
 
 async function fetchSessions(me: string): Promise<ChatSessionInfo[]> {
   const token = useAuthStore.getState().accessToken;
@@ -210,6 +211,10 @@ export const useProjectGroupStore = create<ProjectGroupStore>((set, get) => ({
 
   selectGroup: (sessionId) => {
     set({ activeGroupId: sessionId });
+    // `openDm` and every group row funnel through here, so this one line is
+    // what makes a picked DM / group stay in the Chat section (see
+    // `layoutStore.conversationPins`).
+    useLayoutStore.getState().pinConversation(`group:${sessionId}`);
     void useChatSessionStore.getState().openGroup(sessionId);
   },
 

@@ -52,10 +52,9 @@ import { CAPSULE_PANE_CN } from "../common/capsule";
 import { GlobalWorkbench } from "./GlobalWorkbench";
 import { useDocEditorStore } from "../../stores/doc/editorStore";
 import { useChatStore } from "../../stores/chatStore";
-import { useLayoutStore, type SettingsTabId } from "../../stores/layoutStore";
+import { paletteModeForShortcut, useLayoutStore, type SettingsTabId } from "../../stores/layoutStore";
 import { useWorkspaceStore } from "../../stores/workspaceStore";
 import { useDocTreeStore } from "../../stores/doc/treeStore";
-import { useSearchStore, isGlobalSearchShortcut } from "../../stores/searchStore";
 import { GlobalSearchDialog } from "../search/GlobalSearchDialog";
 import { useTranslation } from "../../i18n/useTranslation";
 import { AlertTriangle, RefreshCw } from "lucide-react";
@@ -1139,19 +1138,6 @@ export function AppLayout() {
     document.addEventListener("mouseup", handleMouseUpFile);
   }, [handleMouseMoveFile, handleMouseUpFile, renderedFileWidth, sidebarWidth, rightPaneWidth, windowWidth]);
 
-  // ── ADR-081: global search shortcut (Ctrl/Cmd+Shift+F) ──────────────
-  // Window-level handler so the dialog opens regardless of focus; while the
-  // Monaco editor is focused its own addAction intercepts first (same store).
-  useEffect(() => {
-    const onKeyDown = (e: KeyboardEvent) => {
-      if (!isGlobalSearchShortcut(e)) return;
-      e.preventDefault();
-      useSearchStore.getState().toggleDialog();
-    };
-    window.addEventListener("keydown", onKeyDown);
-    return () => window.removeEventListener("keydown", onKeyDown);
-  }, []);
-
   // Safety: if anything still lands on the retired settings NavView, bounce
   // back to chat and open the dialog instead of a blank shell.
   useEffect(() => {
@@ -1170,6 +1156,26 @@ export function AppLayout() {
     currentView === "docs" ||
     currentView === "extensions" ||
     currentView === "app";
+  // ── Command palette shortcuts: Ctrl/Cmd+Shift+F (search) / +N (create) ──
+  // Window-level so they fire wherever the focus is (the same reason the
+  // ADR-081 search shortcut lived here). The palette is rendered by
+  // `AgentList`, which only exists in the tree shell — off that shell the
+  // request would land in a store nobody renders, so hop to chat first.
+  // These keys belonged to ADR-081's global search until now; that dialog
+  // keeps its FileEditorPanel entry and its store, only the title-bar button
+  // is hidden.
+  useEffect(() => {
+    const onKeyDown = (e: KeyboardEvent) => {
+      const mode = paletteModeForShortcut(e);
+      if (!mode) return;
+      e.preventDefault();
+      if (!treeShellViews) handleViewChange("chat");
+      useLayoutStore.getState().setTreePalette({ open: true, mode });
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, [treeShellViews, handleViewChange]);
+
   const titleRightZone =
     (currentView === "chat" &&
       !rightPanelCollapsed &&
@@ -1189,6 +1195,7 @@ export function AppLayout() {
         onOpenGatewaySettings={handleOpenGatewaySettings}
         leftZoneWidth={treeShellViews ? sidebarWidth : undefined}
         rightZoneWidth={titleRightZone > 0 ? titleRightZone : undefined}
+        view={currentView}
       />
 
       {/* ADR-052: the Gateway outage indicator only renders for

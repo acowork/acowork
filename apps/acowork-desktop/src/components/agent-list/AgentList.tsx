@@ -33,7 +33,7 @@ import {
   SIDEBAR_GROUP_HEADER_ICON_CN,
   TREE_NEST_CN,
 } from "../common/sidebarGroupBanner";
-import { Play, Square, Trash2, Info, Copy, Plus, Search, Package, Bug, ChevronRight, UserCog, Settings, Server, Monitor, MessagesSquare, Contact, FolderKanban, Workflow, Eye, EyeOff, FileText, AppWindow, ListTodo, type LucideIcon } from "lucide-react";
+import { Play, Square, Trash2, Info, Copy, Plus, Package, Bug, ChevronRight, UserCog, Settings, Server, Monitor, MessagesSquare, Contact, FolderKanban, Workflow, Eye, EyeOff, FileText, AppWindow, ListTodo, type LucideIcon } from "lucide-react";
 import { invoke } from "@tauri-apps/api/core";
 import { isProcessing, instanceIdOf, type AgentInfo, type CloneResponse, type NavView } from "../../lib/types";
 import { startAgentAndSyncUI } from "../../lib/agent-start";
@@ -44,12 +44,12 @@ import { GroupAvatarStack } from "../chat/GroupAvatarStack";
 import { NewGroupDialog } from "../chat/NewGroupDialog";
 import { OverlayScrollbar } from "../common/OverlayScrollbar";
 import { useAgentInboxStore } from "../../stores/agentInboxStore";
+import { livePinnedIds, useLayoutStore } from "../../stores/layoutStore";
 import { useAuthStore } from "../../stores/authStore";
 import { useUserProfileStore } from "../../stores/userProfileStore";
 import { UserAvatar } from "../common/UserAvatar";
-import { UnifiedCommandPalette, type PaletteMode } from "../layout/UnifiedCommandPalette";
+import { UnifiedCommandPalette } from "../layout/UnifiedCommandPalette";
 import { BrowseGalleryDialog } from "../apps/BrowseGalleryDialog";
-import { toolbarIconButton } from "../../lib/ui-styles";
 import { usePmWorkflowStore, type PmActivePane } from "../../stores/pm/workflowStore";
 import { usePmProjectStore } from "../../stores/pm/projectStore";
 import { DefaultIcon, ProjectAvatar } from "../common/ProjectAvatar";
@@ -189,10 +189,10 @@ export function AgentList({ width, currentView = "chat", onViewChange, onOpenSet
   // Create-account palette action opens CreateAccountModal via <UserList>.
   const userListRef = useRef<UserListHandle>(null);
   const [searchQuery, setSearchQuery] = useState("");
-  const [palette, setPalette] = useState<{ open: boolean; mode: PaletteMode }>({
-    open: false,
-    mode: "search",
-  });
+  // Shared with `TitleBar`, which owns the two buttons that open it (the
+  // left tree no longer has a header row of its own).
+  const palette = useLayoutStore((s) => s.treePalette);
+  const setPalette = useLayoutStore((s) => s.setTreePalette);
   const profile = useUserProfileStore((s) => s.profile);
   const account = useAuthStore((s) => s.account);
   // Agent library dialog. Both install entries — the `+` menu and an empty
@@ -721,18 +721,70 @@ export function AgentList({ width, currentView = "chat", onViewChange, onOpenSet
    *  section below already lists in full; the strip answers "anything for me?".
    *  Working bots come first: a turn in flight is the one thing that cannot
    *  wait for a scroll. */
+  // ── Conversation pins ────────────────────────────────────────────────
+  // A pin is written by the store action that puts a conversation in the
+  // foreground (`agentStore.selectAgent` / `projectGroupStore.selectGroup`),
+  // so every way in is covered without this component watching for it. Here
+  // the pins only decide Chat-section membership.
+  const conversationPins = useLayoutStore((s) => s.conversationPins);
+
+  // A pin that expires while the app sits still must still leave the strip,
+  // so a re-render has to be forced. 30s granularity against a 3min TTL: the
+  // worst case is a row lingering half a minute, and the timer only exists
+  // while something is actually pinned.
+  const [pinNow, setPinNow] = useState(() => Date.now());
+  const pinned = Object.keys(conversationPins).length > 0;
+  useEffect(() => {
+    if (!pinned) return;
+    setPinNow(Date.now());
+    const id = setInterval(() => setPinNow(Date.now()), 30_000);
+    return () => clearInterval(id);
+  }, [pinned, conversationPins]);
+  const pinnedAgentIds = useMemo(
+    () => livePinnedIds(conversationPins, "agent:", pinNow),
+    [conversationPins, pinNow],
+  );
+  const pinnedGroupIds = useMemo(
+    () => livePinnedIds(conversationPins, "group:", pinNow),
+    [conversationPins, pinNow],
+  );
+
   const inbox = useMemo(() => {
     const active = agentsList.filter((a) => {
       const id = instanceIdOf(a);
-      return busyAgentIds.has(id) || unreadAgentIds[id] === true;
+      return busyAgentIds.has(id) || unreadAgentIds[id] === true || pinnedAgentIds.has(id);
     });
     const working = active.filter((a) => busyAgentIds.has(instanceIdOf(a)));
     const unread = active.filter((a) => !busyAgentIds.has(instanceIdOf(a)));
     return {
       bots: [...working, ...unread],
-      groups: visibleGroupsChats.filter((g) => selfUserId && (g.unread?.[selfUserId] ?? 0) > 0),
+      groups: visibleGroupsChats.filter(
+        (g) =>
+          (selfUserId && (g.unread?.[selfUserId] ?? 0) > 0) || pinnedGroupIds.has(g.session_id),
+      ),
     };
-  }, [agentsList, busyAgentIds, unreadAgentIds, visibleGroupsChats, selfUserId]);
+  }, [
+    agentsList,
+    busyAgentIds,
+    unreadAgentIds,
+    visibleGroupsChats,
+    selfUserId,
+    pinnedAgentIds,
+    pinnedGroupIds,
+  ]);
+  // An empty strip collapses to a bare header with no way in, so the
+  // placeholder wins over the fold state: "add conversation" is always
+  // reachable while there is nothing to show.
+  const chatSectionEmpty = inbox.bots.length === 0 && inbox.groups.length === 0;
+  // Whatever is in the foreground right now must be visible in this section —
+  // otherwise picking a conversation from the "add conversation" picker can
+  // land in a strip the user had folded, and the pick reads as "nothing
+  // happened". Same for the placeholder: an empty strip collapses to a bare
+  // header with no way in.
+  const foregroundPinned =
+    (selectedAgentId != null && pinnedAgentIds.has(selectedAgentId)) ||
+    (activeGroupId != null && pinnedGroupIds.has(activeGroupId));
+  const runningOpen = !collapsedL1.running || chatSectionEmpty || foregroundPinned;
 
   // Read == "its chat is on screen". Publishing that here is also what clears
   // the dot: the inbox never keeps a state the user cannot see the end of.
@@ -1042,30 +1094,9 @@ export function AgentList({ width, currentView = "chat", onViewChange, onOpenSet
           </button>
         </div>
       )}
-      {/* clean-style left-top: Search / + only. `px-3` matches L1 tree icons. */}
-      <div className={cn(
-        "flex min-h-[var(--ui-list-header-h)] items-center justify-between gap-1",
-        isCollapsed ? "px-1.5" : "px-3",
-      )}>
-        <button
-          type="button"
-          className={cn(toolbarIconButton, "h-[26px] w-[26px] rounded-full")}
-          title={t("agentList.searchPlaceholder")}
-          aria-label={t("agentList.searchPlaceholder")}
-          onClick={() => setPalette({ open: true, mode: "search" })}
-        >
-          <Search className="h-3.5 w-3.5" />
-        </button>
-        <button
-          type="button"
-          className={cn(toolbarIconButton, "h-[26px] w-[26px] rounded-full")}
-          title={t("agentList.ariaLabelAddAgent")}
-          aria-label={t("agentList.ariaLabelAddAgent")}
-          onClick={() => setPalette({ open: true, mode: "create" })}
-        >
-          <Plus className="h-3.5 w-3.5" />
-        </button>
-      </div>
+      {/* No header row: the Search / + pair moved up into the title bar's
+          left zone (`TitleBar`), which let the L1 roots (Chat / Bots / …)
+          start one row higher. */}
       {searchQuery.trim() && (
         <div className="border-b border-border-divider px-3 py-1.5 text-[11px] text-text-tertiary">
           Filter: {searchQuery}
@@ -1087,19 +1118,45 @@ export function AgentList({ width, currentView = "chat", onViewChange, onOpenSet
             icon={MessagesSquare}
             label={t("navBar.chat")}
             count={inbox.bots.length + inbox.groups.length}
-            collapsed={collapsedL1.running}
+            collapsed={!runningOpen}
             // No `active`: the strip is a filtered view of the same chat pane
             // (its avatars call the same `showChatPane(); selectAgent()`), so
             // "Bots & Users" is the one L1 that owns the chat view — two lit
             // L1s at once is what made the sidebar look multi-selected.
             onToggle={() => activateL1("running")}
           />
-          {!collapsedL1.running && (inbox.bots.length > 0 || inbox.groups.length > 0) && (
+          {/* Empty strip → a placeholder that opens the conversation picker
+              (bots / groups / people). The strip answers "anything for me?",
+              so with nothing in it the row would otherwise be a header
+              followed by nothing, and the reader had no way in from here. */}
+          {runningOpen && chatSectionEmpty && (
+            // Same 26px icon box as `TreeSectionHeader`, so the glyph sits on
+            // the L1 icon column and the text lines up with the L1 label — a
+            // bare `pl-3` row hung LEFT of its own parent.
+            <button
+              type="button"
+              data-testid="chat-empty-add"
+              onClick={() => setPalette({ open: true, mode: "chat" })}
+              className="flex w-full items-center gap-1.5 py-1 pl-3 pr-3 text-left text-[length:var(--ui-text-chrome)] font-normal text-text-tertiary transition-colors hover:text-text-secondary"
+            >
+              <span className="flex h-[26px] w-[26px] shrink-0 items-center justify-center">
+                <Plus className="h-3.5 w-3.5" aria-hidden />
+              </span>
+              <span className="min-w-0 truncate">{t("agentList.addConversation")}</span>
+            </button>
+          )}
+          {runningOpen && !chatSectionEmpty && (
             <div className={cn(TREE_NEST_CN, "flex flex-wrap items-center gap-1.5 py-1")}>
               {inbox.bots.map((agent) => {
                 const id = instanceIdOf(agent);
                 const working = busyAgentIds.has(id);
-                const label = `${agent.name} — ${t(working ? "agentList.dotBusy" : "navBar.unreadMessages")}`;
+                // Third case: pinned only — neither mid-turn nor unread. It
+                // must not borrow either label, and (below) must not borrow
+                // the unread dot.
+                const hasUnread = unreadAgentIds[id] === true;
+                const label = `${agent.name} — ${t(
+                  working ? "agentList.dotBusy" : hasUnread ? "navBar.unreadMessages" : "agentList.recent",
+                )}`;
                 return (
                   <Tooltip key={id} content={label} variant="plain" position="right" delayMs={0}>
                     <button
@@ -1130,7 +1187,7 @@ export function AgentList({ width, currentView = "chat", onViewChange, onOpenSet
                           size={SIDEBAR_ROW_AVATAR_PX}
                         />
                       </span>
-                      {!working && (
+                      {hasUnread && (
                         <span
                           aria-hidden
                           className="absolute -right-0.5 -top-0.5 h-2 w-2 rounded-full bg-[var(--color-destructive)]"
@@ -1141,7 +1198,10 @@ export function AgentList({ width, currentView = "chat", onViewChange, onOpenSet
                 );
               })}
               {inbox.groups.map((g) => {
-                const label = `${g.title || g.session_id.slice(0, 8)} — ${t("navBar.unreadMessages")}`;
+                const hasUnread = !!selfUserId && (g.unread?.[selfUserId] ?? 0) > 0;
+                const label = `${g.title || g.session_id.slice(0, 8)} — ${t(
+                  hasUnread ? "navBar.unreadMessages" : "agentList.recent",
+                )}`;
                 return (
                   <Tooltip key={g.session_id} content={label} variant="plain" position="right" delayMs={0}>
                     <button
@@ -1157,10 +1217,12 @@ export function AgentList({ width, currentView = "chat", onViewChange, onOpenSet
                       className="relative inline-flex shrink-0 items-center justify-center rounded-full"
                     >
                       <GroupAvatarStack participants={g.participants} size={SIDEBAR_ROW_AVATAR_PX} />
-                      <span
-                        aria-hidden
-                        className="absolute -right-0.5 -top-0.5 h-2 w-2 rounded-full bg-[var(--color-destructive)]"
-                      />
+                      {hasUnread && (
+                        <span
+                          aria-hidden
+                          className="absolute -right-0.5 -top-0.5 h-2 w-2 rounded-full bg-[var(--color-destructive)]"
+                        />
+                      )}
                     </button>
                   </Tooltip>
                 );
@@ -1574,7 +1636,7 @@ export function AgentList({ width, currentView = "chat", onViewChange, onOpenSet
       <UnifiedCommandPalette
         open={palette.open}
         mode={palette.mode}
-        onClose={() => setPalette((p) => ({ ...p, open: false }))}
+        onClose={() => setPalette({ open: false, mode: palette.mode })}
         onNavigate={(view) => onViewChange?.(view)}
         onCreateAgent={() => setShowCreateWizard(true)}
         onInstallAgent={() => setLibraryDialog({ open: true })}

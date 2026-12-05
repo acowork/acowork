@@ -42,6 +42,7 @@ import {
   type InflightTurn,
 } from "../lib/chatTurnInflight";
 import { useAuthStore } from "./authStore";
+import { useLayoutStore } from "./layoutStore";
 
 // ── Wire types (mirror `chat_sessions_api.rs` responses) ──────────────
 
@@ -1062,6 +1063,17 @@ function shareRowIdentities(
   });
 }
 
+/** A Chat-only session may never create an execution session, so the SEND is
+ *  what has to put it in the sidebar's Chat strip — otherwise a bot you talked
+ *  to stays invisible until it happens to start a turn. Which strip row it is
+ *  depends on the session kind: an agent pair is keyed by the agent, a group /
+ *  DM by the session id (`AgentList`'s two pin namespaces). The TTL is what
+ *  takes the row back out once it is neither on screen nor working. */
+function pinChatSession(s: ChatSessionStore, chatSessionId: string) {
+  const agentId = Object.keys(s.byAgent).find((a) => s.byAgent[a].chatSessionId === chatSessionId);
+  useLayoutStore.getState().pinConversation(agentId ? `agent:${agentId}` : `group:${chatSessionId}`);
+}
+
 export const useChatSessionStore = create<ChatSessionStore>((set, get) => ({
   byAgent: {},
   openGroupIds: {},
@@ -1140,6 +1152,7 @@ export const useChatSessionStore = create<ChatSessionStore>((set, get) => ({
   sendGroupText: async (chatSessionId, text, targets, inReplyTo, attachmentIds, address, responders) => {
     const me = useAuthStore.getState().account?.user_id;
     if (!me) return false;
+    pinChatSession(get(), chatSessionId);
     set((s) => ({ sending: { ...s.sending, [chatSessionId]: true } }));
     let ok = false;
     try {
@@ -1403,6 +1416,7 @@ export const useChatSessionStore = create<ChatSessionStore>((set, get) => ({
   sendText: async (chatSessionId, text, inReplyTo, sessionConfig, attachmentIds, address, responders) => {
     const me = useAuthStore.getState().account?.user_id;
     if (!me) return false;
+    pinChatSession(get(), chatSessionId);
     set((s) => ({ sending: { ...s.sending, [chatSessionId]: true } }));
     let ok = false;
     try {

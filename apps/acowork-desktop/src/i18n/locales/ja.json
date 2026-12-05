@@ -478,6 +478,8 @@
     "confirmUninstall": "アンインストール",
     "ariaLabelAgentList": "Botリスト",
     "ariaLabelAddAgent": "Botを追加",
+    "addConversation": "会話を追加",
+    "recent": "最近開いた",
     "contextStart": "起動",
     "contextStartInDebug": "デバッグ起動",
     "contextStop": "停止",
@@ -2570,12 +2572,14 @@
     "docsTab": "ドキュメント",
     "appsTab": "アプリ",
     "paletteSearchPlaceholder": "Bot・チャット・プロジェクト・Docs・Apps を検索…",
+    "paletteChatPlaceholder": "Bot・グループ・ユーザーを検索…",
     "paletteCreatePlaceholder": "Bot・グループ・プロジェクトを作成…",
     "paletteActions": "操作",
     "paletteEmpty": "一致する結果がありません",
     "paletteSectionJump": "セクションへ移動",
     "paletteKindBot": "チャット · Bot",
     "paletteKindGroup": "チャット · グループ",
+    "paletteKindUser": "チャット · ユーザー",
     "paletteKindProject": "プロジェクト",
     "paletteKindApp": "アプリ"
   }

@@ -613,6 +613,8 @@
     "confirmUninstall": "Uninstall",
     "ariaLabelAgentList": "Bot list",
     "ariaLabelAddAgent": "Add bot",
+    "addConversation": "Add conversation",
+    "recent": "recent",
     "contextStart": "Start",
     "contextStartInDebug": "Start in Debug",
     "contextStop": "Stop",
@@ -3136,12 +3138,14 @@
     "docsTab": "Docs",
     "appsTab": "Apps",
     "paletteSearchPlaceholder": "Search bots, chats, projects, docs, apps…",
+    "paletteChatPlaceholder": "Search bots, groups, people…",
     "paletteCreatePlaceholder": "Create bot, group, project…",
     "paletteActions": "Actions",
     "paletteEmpty": "No matches",
     "paletteSectionJump": "Go to section",
     "paletteKindBot": "Chat · Bot",
     "paletteKindGroup": "Chat · Group",
+    "paletteKindUser": "Chat · Person",
     "paletteKindProject": "Project",
     "paletteKindApp": "Apps"
   }

@@ -22,6 +22,7 @@ import { useSettingsStore } from "../../stores/settingsStore";
 import { useProjectGroupStore } from "../../stores/projectGroupStore";
 import { useChatStore } from "../../stores/chatStore";
 import { useAgentInboxStore } from "../../stores/agentInboxStore";
+import { useLayoutStore } from "../../stores/layoutStore";
 import type { AgentInfo, NodeInfo, NavView } from "../../lib/types";
 
 const node = (id: string): NodeInfo => ({ node_id: id, node_name: id, online: true, capabilities: [] });
@@ -97,7 +98,98 @@ describe("AgentList chat avatar strip", () => {
     // AgentAvatar is mocked away here, so the name rides the aria-label.
     expect(avatars[0].getAttribute("aria-label")).toContain("Busy");
   });
-});describe("AgentList L1 section focus", () => {
+});describe("AgentList chat strip pins", () => {
+  it("keeps a pinned idle bot in the Chat section", () => {
+    useSettingsStore.setState({ gatewayMode: "local" });
+    useAgentStore.setState({
+      nodes: [node("Workstation")],
+      agents: { Alice: storage(agent("Alice", "Workstation")), Bob: storage(agent("Bob", "Workstation")) },
+    });
+    // Alice was picked a moment ago; Bob was never touched. Neither is busy
+    // and neither has unread — only the pin separates them.
+    useLayoutStore.setState({ conversationPins: { "agent:Alice": Date.now() } });
+    render(<AgentList currentView="chat" />);
+    const strip = screen.getByTestId("tree-section-running");
+    const avatars = within(strip).getAllByTestId("chat-strip-bot");
+    expect(avatars).toHaveLength(1);
+    expect(avatars[0]!.getAttribute("aria-label")).toContain("Alice");
+    // Pinned-only must not borrow the unread label (nor, below, its dot).
+    expect(avatars[0]!.getAttribute("aria-label")).toContain("agentList.recent");
+    expect(avatars[0]!.getAttribute("aria-label")).not.toContain("navBar.unreadMessages");
+  });
+
+  it("puts the bot in the strip when it is picked from the add-conversation picker", async () => {
+    // The end-to-end path the user takes: empty strip -> picker -> pick a
+    // bot. Pins are what make the strip keep it, so a break anywhere in
+    // "selection -> pin" shows up here as an empty strip.
+    useSettingsStore.setState({ gatewayMode: "local" });
+    useAgentStore.setState({
+      nodes: [node("Workstation")],
+      agents: { Alice: storage(agent("Alice", "Workstation")) },
+      selectedAgentId: null,
+    });
+    useLayoutStore.setState({ treePalette: { open: false, mode: "search" }, conversationPins: {} });
+    render(<AgentList currentView="chat" />);
+
+    fireEvent.click(screen.getByTestId("chat-empty-add"));
+    fireEvent.click(await screen.findByText("Alice"));
+
+    expect(useLayoutStore.getState().conversationPins["agent:Alice"]).toBeGreaterThan(0);
+    const strip = screen.getByTestId("tree-section-running");
+    expect(within(strip).getAllByTestId("chat-strip-bot")).toHaveLength(1);
+  });
+
+  it("re-pins a bot that is ALREADY the foreground one", async () => {
+    // The regression that made the picker look broken: with the pin hung off
+    // `useEffect([selectedAgentId])`, re-picking the bot that is already on
+    // screen changed nothing, so the effect never re-ran and nothing was
+    // pinned. `selectAgent` writes the pin unconditionally now.
+    useSettingsStore.setState({ gatewayMode: "local" });
+    useAgentStore.setState({
+      nodes: [node("Workstation")],
+      agents: { Alice: storage(agent("Alice", "Workstation")) },
+      selectedAgentId: "Alice",
+    });
+    useLayoutStore.setState({ treePalette: { open: false, mode: "search" }, conversationPins: {} });
+    render(<AgentList currentView="chat" />);
+
+    fireEvent.click(screen.getByTestId("chat-empty-add"));
+    fireEvent.click(await screen.findByText("Alice"));
+
+    expect(useLayoutStore.getState().conversationPins["agent:Alice"]).toBeGreaterThan(0);
+    expect(within(screen.getByTestId("tree-section-running")).getAllByTestId("chat-strip-bot")).toHaveLength(1);
+  });
+
+  it("drops the row once the pin has expired", () => {
+    useSettingsStore.setState({ gatewayMode: "local" });
+    useAgentStore.setState({
+      nodes: [node("Workstation")],
+      agents: { Alice: storage(agent("Alice", "Workstation")) },
+    });
+    useLayoutStore.setState({ conversationPins: { "agent:Alice": Date.now() - 4 * 60 * 1000 } });
+    render(<AgentList currentView="chat" />);
+    expect(screen.queryAllByTestId("chat-strip-bot")).toHaveLength(0);
+    // …and the way in comes back with it.
+    expect(screen.getByTestId("chat-empty-add")).toBeTruthy();
+  });
+});
+
+describe("AgentList chat-section placeholder", () => {
+  it("opens the conversation picker when nothing is in flight", () => {
+    useSettingsStore.setState({ gatewayMode: "local" });
+    useAgentStore.setState({
+      nodes: [node("Workstation")],
+      agents: { Alice: storage(agent("Alice", "Workstation")) },
+    });
+    useLayoutStore.setState({ treePalette: { open: false, mode: "search" }, conversationPins: {} });
+    render(<AgentList currentView="chat" />);
+    // Empty strip (no bot mid-turn, no unread group) -> one way in.
+    fireEvent.click(screen.getByTestId("chat-empty-add"));
+    expect(useLayoutStore.getState().treePalette).toEqual({ open: true, mode: "chat" });
+  });
+});
+
+describe("AgentList L1 section focus", () => {
   it("lights exactly one L1 section header on the chat view", () => {
     useSettingsStore.setState({ gatewayMode: "local" });
     useAgentStore.setState({

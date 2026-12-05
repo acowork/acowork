@@ -1203,6 +1203,20 @@ export interface TokenStatsResponse {
   consistent: boolean;
 }
 
+/**
+ * What the command palette (`UnifiedCommandPalette`) is asking for.
+ *
+ *   search — everything: bots, groups, people, projects, apps + actions
+ *   create — the "+" menu: new bot / group / project / … (no results)
+ *   chat   — a conversation picker ONLY (bots / groups / people), opened
+ *            from the Chat section's empty placeholder
+ *
+ * Declared here, not in the component: `layoutStore.treePalette` carries it
+ * across the title-bar → AgentList boundary, and a second copy of the union
+ * is how the trigger and the renderer drift apart.
+ */
+export type PaletteMode = "search" | "create" | "chat";
+
 /** Navigation view type */
 export type NavView =
     | "chat"

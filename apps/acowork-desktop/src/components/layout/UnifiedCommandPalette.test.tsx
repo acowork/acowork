@@ -5,14 +5,40 @@ vi.mock("../../i18n/useTranslation", () => ({
   useTranslation: () => ({ t: (key: string) => key }),
 }));
 
-vi.mock("../../stores/agentStore", () => ({
-  useAgentStore: (sel: (s: { agents: Record<string, unknown> }) => unknown) =>
-    sel({ agents: {} }),
+// Mutable fixtures: the `chat`-mode test below is the one that needs rows
+// (bots / groups / people), the others render empty lists.
+const fx = vi.hoisted(() => ({
+  agents: {} as Record<string, unknown>,
+  groups: [] as unknown[],
+  users: [] as unknown[],
+  selfId: undefined as string | undefined,
+  selectAgent: undefined as unknown,
 }));
-vi.mock("../../stores/projectGroupStore", () => ({
-  useProjectGroupStore: (sel: (s: { groups: unknown[] }) => unknown) =>
-    sel({ groups: [] }),
+
+vi.mock("../../stores/agentStore", () => {
+  const useAgentStore = (sel: (s: { agents: Record<string, unknown> }) => unknown) =>
+    sel({ agents: fx.agents });
+  useAgentStore.getState = () => ({ selectAgent: fx.selectAgent ?? vi.fn() });
+  return { useAgentStore };
+});
+vi.mock("../../stores/projectGroupStore", () => {
+  const useProjectGroupStore = (sel: (s: { groups: unknown[] }) => unknown) =>
+    sel({ groups: fx.groups });
+  useProjectGroupStore.getState = () => ({ openDm: vi.fn() });
+  return { useProjectGroupStore };
+});
+vi.mock("../../stores/authStore", () => {
+  const useAuthStore = (sel: (s: { account?: { user_id: string }; accessToken?: string }) => unknown) =>
+    sel({ account: fx.selfId ? { user_id: fx.selfId } : undefined, accessToken: undefined });
+  // A token is what gates the directory fetch; `fetchDirectory` is mocked
+  // above, so this only decides whether the people list is asked for at all.
+  useAuthStore.getState = () => ({ accessToken: "test-token" });
+  return { useAuthStore };
+});
+vi.mock("../../lib/auth-api", () => ({
+  fetchDirectory: vi.fn(async () => fx.users),
 }));
+vi.mock("../../lib/config", () => ({ getGatewayUrl: () => "http://127.0.0.1:1" }));
 vi.mock("../../stores/pm/projectStore", () => ({
   usePmProjectStore: (sel: (s: {
     projects: unknown[];
@@ -141,6 +167,33 @@ describe("UnifiedCommandPalette", () => {
     expect(openWorkflowCreate).toHaveBeenCalledTimes(1);
     expect(onNavigate).toHaveBeenCalledWith("projects");
     expect(onClose).toHaveBeenCalled();
+  });
+
+  it("chat mode lists bots, groups and people — and nothing else", async () => {
+    fx.agents = { a1: { meta: { name: "Alice" } } };
+    fx.groups = [{ session_id: "g1", title: "Team" }];
+    fx.users = [{ user_id: "u1", username: "bob", display_name: "Bob" }];
+    fx.selfId = "me";
+    try {
+      render(
+        <UnifiedCommandPalette open mode="chat" onClose={vi.fn()} onNavigate={vi.fn()} />,
+      );
+      expect(screen.getByPlaceholderText("workbench.paletteChatPlaceholder")).toBeTruthy();
+      expect(screen.getByText("Alice")).toBeTruthy();
+      expect(screen.getByText("Team")).toBeTruthy();
+      // People come from `/api/users/directory`, so they land a tick later.
+      expect(await screen.findByText("Bob")).toBeTruthy();
+      // The picker is results-only: no create actions ("+" menu) and no
+      // section jumps, which is what makes it a conversation picker.
+      expect(screen.queryByText("agentList.createAgent")).toBeNull();
+      expect(screen.queryByText("workbench.paletteActions")).toBeNull();
+      expect(screen.queryByText("navBar.projects")).toBeNull();
+    } finally {
+      fx.agents = {};
+      fx.groups = [];
+      fx.users = [];
+      fx.selfId = undefined;
+    }
   });
 
   it("search mode shows section jumps under Actions", () => {

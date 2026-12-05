@@ -19,7 +19,6 @@
 import { describe, expect, it, vi, beforeEach } from "vitest";
 import { act, render, screen, fireEvent } from "@testing-library/react";
 import { TitleBar, RightPanelIcon } from "./TitleBar";
-import { useSearchStore } from "../../stores/searchStore";
 import { useLayoutStore } from "../../stores/layoutStore";
 import { useGatewayStore } from "../../stores/gatewayStore";
 
@@ -38,31 +37,24 @@ vi.mock("@tauri-apps/api/core", () => ({
   invoke: vi.fn(async () => ({})),
 }));
 
-const searchBtn = () => screen.getByRole("button", { name: /Ctrl\+Shift\+F/ });
 const panelBtn = () =>
   screen.getByRole("button", { name: /Right Panel/i });
 
 describe("TitleBar view toggles", () => {
   beforeEach(() => {
-    useSearchStore.setState({ open: false });
     useLayoutStore.setState({ rightPanelCollapsed: true });
     // ADR-052: the outage chip is steady-state only; start from healthy
     // so the toggle tests below aren't coupled to a gateway outage.
     useGatewayStore.setState({ status: "connected", candidates: [] });
   });
 
-  it("search button opens the global search dialog", () => {
-    render(<TitleBar />);
-    expect(useSearchStore.getState().open).toBe(false);
-    fireEvent.click(searchBtn());
-    expect(useSearchStore.getState().open).toBe(true);
-  });
-
-  it("search button never closes an open dialog (it is not a toggle)", () => {
-    useSearchStore.setState({ open: true });
-    render(<TitleBar />);
-    fireEvent.click(searchBtn());
-    expect(useSearchStore.getState().open).toBe(true);
+  it("has no global search button anymore (Ctrl+Shift+F drives the palette)", () => {
+    // ADR-081's dialog is temporarily hidden: its title-bar entry is gone,
+    // and the key now opens the tree palette instead. The dialog itself
+    // stays mounted (FileEditorPanel still opens it).
+    const { container } = render(<TitleBar />);
+    expect(container.querySelector('[aria-label*="Ctrl+Shift+F"]')).toBeNull();
+    expect(screen.queryByRole("button", { name: /Ctrl\+Shift\+F/ })).toBeNull();
   });
 
   it("panel button round-trips both states off the store", () => {
@@ -130,41 +122,62 @@ describe("TitleBar view toggles", () => {
  */
 describe("TitleBar layout shape", () => {
   beforeEach(() => {
-    useSearchStore.setState({ open: false });
     useLayoutStore.setState({ rightPanelCollapsed: true });
     useGatewayStore.setState({ status: "connected", gatewayUnreachable: false, candidates: [] });
   });
 
-  it("has exactly two children: title left, one right-aligned cluster", () => {
+  it("keeps ONE content-row child: the wordmark is gone", () => {
     const { container } = render(<TitleBar />);
     const shell = container.firstElementChild as HTMLElement;
-    // clean-style: outer shell owns zone paint; the content row under it
-    // still uses `justify-between` over exactly two children (wordmark +
-    // controls). A third child would land dead-centre.
-    const bar = shell.querySelector(".justify-between") as HTMLElement;
+    // The wordmark was removed; the content row keeps exactly one flex
+    // child (the right cluster). `justify-between` over a second child is
+    // what once parked controls dead-centre, so the count stays pinned.
+    const bar = shell.querySelector('[data-testid="titlebar-row"]') as HTMLElement;
     expect(bar).toBeTruthy();
-    expect(bar.children).toHaveLength(2);
-    // Slot 1 is the wordmark, slot 2 is everything clickable.
-    expect(bar.children[0].textContent).toContain("ACowork");
-    expect(bar.children[1].querySelectorAll("button").length).toBeGreaterThan(0);
+    expect(bar.children).toHaveLength(1);
+    expect(bar.children[0].querySelectorAll("button").length).toBeGreaterThan(0);
+    expect(shell.textContent).not.toContain("ACowork");
+  });
+
+  it("puts the left tree's Search / + pair at the tree column's right edge", () => {
+    useLayoutStore.setState({ treePalette: { open: false, mode: "search" } });
+    const { container } = render(<TitleBar leftZoneWidth={240} />);
+    const shell = container.firstElementChild as HTMLElement;
+    const cluster = shell.querySelector<HTMLElement>('[data-testid="titlebar-tree-actions"]');
+    expect(cluster).toBeTruthy();
+    // Pinned to the left tree's column, not the window's left edge — that
+    // column's right edge is where the L1 rows below end.
+    expect(cluster!.style.width).toBe("240px");
+    expect(cluster!.className).toContain("left-0");
+    const buttons = cluster!.querySelectorAll("button");
+    expect(buttons).toHaveLength(2);
+    fireEvent.click(buttons[0]);
+    expect(useLayoutStore.getState().treePalette).toEqual({ open: true, mode: "search" });
+    fireEvent.click(buttons[1]);
+    expect(useLayoutStore.getState().treePalette).toEqual({ open: true, mode: "create" });
+  });
+
+  it("renders no tree actions outside the tree shell", () => {
+    // No leftZoneWidth = settings / hosted-app: there is no left tree, so
+    // its actions must not float over the bare bar.
+    const { container } = render(<TitleBar />);
+    expect(container.querySelector('[data-testid="titlebar-tree-actions"]')).toBeNull();
   });
 
   it("keeps app toggles and OS chrome in ONE cluster, toggle-side first", () => {
     const { container } = render(<TitleBar />);
-    const row = container.firstElementChild!.querySelector(".justify-between")!;
-    const right = row.children[1];
+    const row = screen.getByTestId("titlebar-row");
+    const right = row.children[0];
     const buttons = Array.from(right.querySelectorAll("button"));
     const labels = buttons.map((b) => b.getAttribute("aria-label") ?? "");
     // Order matters: which Gateway am I on is more fundamental than the
     // search index that belongs to it, and OS window chrome reads last.
     const idx = (re: RegExp) => labels.findIndex((l) => re.test(l));
     const gw = idx(/Gateway|网关|閘道|ゲートウェイ|게이트웨이/);
-    const search = idx(/Ctrl\+Shift\+F|全局搜索|全域搜尋|グローバル検索|전역 검색/);
     const panel = idx(/Right Panel|右侧面板|右側面板|右パネル|오른쪽/);
     const chrome = idx(/^$/); // window buttons carry no aria-label
     expect(gw).toBeGreaterThanOrEqual(0);
-    expect(gw).toBeLessThan(search);
-    expect(search).toBeLessThan(panel);
+    expect(gw).toBeLessThan(panel);
     expect(panel).toBeLessThan(chrome);
   });
 
@@ -173,23 +186,22 @@ describe("TitleBar layout shape", () => {
     // separate island: the two popovers must read as one cluster. Its
     // position is between the Gateway trigger and the search toggle.
     const { container } = render(<TitleBar />);
-    const row = container.firstElementChild!.querySelector(".justify-between")!;
-    const right = row.children[1];
+    const row = screen.getByTestId("titlebar-row");
+    const right = row.children[0];
     const labels = Array.from(right.querySelectorAll("button")).map(
       (b) => b.getAttribute("aria-label") ?? "",
     );
     const idx = (re: RegExp) => labels.findIndex((l) => re.test(l));
     const gw = idx(/Gateway|网关|閘道|ゲートウェイ|게이트웨이/);
     const appearance = idx(/Appearance|外观|外觀|外観|외관/);
-    const search = idx(/Ctrl\+Shift\+F|全局搜索|全域搜尋|グローバル検索|전역 검색/);
+    const panel = idx(/Right Panel|右侧面板|右側面板|右パネル|오른쪽/);
     expect(appearance).toBeGreaterThan(gw);
-    expect(appearance).toBeLessThan(search);
+    expect(appearance).toBeLessThan(panel);
   });
 });
 
 describe("TitleBar Gateway outage pill", () => {
   beforeEach(() => {
-    useSearchStore.setState({ open: false });
     useLayoutStore.setState({ rightPanelCollapsed: true });
     useGatewayStore.setState({ status: "disconnected", gatewayUnreachable: true, candidates: [] });
     vi.stubGlobal("fetch", vi.fn(() => Promise.reject(new Error("down"))));

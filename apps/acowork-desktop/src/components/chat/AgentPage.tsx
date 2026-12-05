@@ -6,8 +6,9 @@
 //
 //   pinned tab — the pair's single Chat session (plan 5.1/5.2: opening an
 //                Agent always lands on it, it never closes). Label is the
-//                agent's display name, like a WeChat contact title — the
-//                session's stored `title` is never shown.
+//                generic "Chat": which bot this is already sits in the title
+//                bar's centre capsule, and repeating it here made the strip
+//                read as if the bot itself were a second session.
 //   other tabs — execution sessions, opened/closed freely through the
 //                existing +/🕐/status-card paths. Closing the last one
 //                lands back on the chat tab; opening one only flips which
@@ -26,6 +27,7 @@ import { ChatPanel } from "./ChatPanel";
 import { SessionTabBar } from "./SessionTabBar";
 import { AgentChatView } from "./AgentChatView";
 import { ChatHistoryDialog } from "./ChatHistoryDialog";
+import { useTranslation } from "../../i18n/useTranslation";
 import { useAgentStore } from "../../stores/agentStore";
 import { useChatSessionStore } from "../../stores/chatSessionStore";
 
@@ -33,6 +35,7 @@ import { useChatSessionStore } from "../../stores/chatSessionStore";
 const SHELL_CN = cn(CAPSULE_PANE_CN, "min-w-[338px] flex-1 bg-chat-body");
 
 export function AgentPage() {
+  const { t } = useTranslation();
   const selectedAgentId = useAgentStore((s) => s.selectedAgentId);
   const agentMeta = useAgentStore((s) =>
     selectedAgentId ? s.agents[selectedAgentId]?.meta : undefined,
@@ -91,14 +94,13 @@ export function AgentPage() {
   }
 
   const chatSessionId = st.chatSessionId;
-  const agentName = agentMeta?.name ?? "";
 
   return (
     <div className={cn(SHELL_CN, "flex min-h-0 flex-col")}>
       <SessionTabBar
         agentId={selectedAgentId}
         chatTab={{
-          label: agentName,
+          label: t("navBar.chat"),
           active: st.mode === "chat",
           onSelect: () => useChatSessionStore.getState().setMode(selectedAgentId, "chat"),
         }}

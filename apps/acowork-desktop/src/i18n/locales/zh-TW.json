@@ -477,6 +477,8 @@
     "confirmUninstall": "解除安裝",
     "ariaLabelAgentList": "Bot 清單",
     "ariaLabelAddAgent": "新增 Bot",
+    "addConversation": "新增對話",
+    "recent": "最近開啟",
     "contextStart": "啟動",
     "contextStartInDebug": "偵錯啟動",
     "contextStop": "停止",
@@ -2583,12 +2585,14 @@
     "docsTab": "文件",
     "appsTab": "應用",
     "paletteSearchPlaceholder": "搜尋 Bot、聊天、專案、文件、Apps…",
+    "paletteChatPlaceholder": "搜尋 Bot、群組、使用者…",
     "paletteCreatePlaceholder": "新建 Bot、群組、專案…",
     "paletteActions": "操作",
     "paletteEmpty": "無符合結果",
     "paletteSectionJump": "前往分區",
     "paletteKindBot": "聊天 · Bot",
     "paletteKindGroup": "聊天 · 群組",
+    "paletteKindUser": "聊天 · 使用者",
     "paletteKindProject": "專案",
     "paletteKindApp": "應用"
   }
