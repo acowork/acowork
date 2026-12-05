@@ -37,6 +37,20 @@ export const CAPSULE_PANE_CN =
   "pane-radius flex min-h-0 flex-col overflow-hidden rounded-none border-0";
 
 /**
+ * The shell every NESTED content panel wears — a board column, the capsule
+ * around a table. Unlike the pane above it floats inside a padded view, so
+ * it keeps a real corner in every radius mode: the same 14px the Settings
+ * soft surface and the board cards wear.
+ *
+ * A nested panel must NOT reach for `CAPSULE_PANE_CN`: `pane-radius` is
+ * window chrome, and pill mode zeroes it (`:root.radius-pill .pane-radius`)
+ * — which is exactly how the pm list capsule lost the corner its board
+ * sibling kept. Name the step, don't re-spell the literal.
+ */
+export const NESTED_PANEL_CN =
+  "flex min-h-0 flex-col overflow-hidden rounded-[14px]";
+
+/**
  * The surface ladder every pane in the app walks — four steps, no fifth.
  *
  *   1. `bg-page-bg`        the view plane itself.

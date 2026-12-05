@@ -15,7 +15,7 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 import { act, fireEvent, render, screen, within } from "@testing-library/react";
 import { TaskListView } from "./TaskListView";
 import { showToast } from "../../components/common/ToastProvider";
-import { CAPSULE_PANE_CN } from "../../components/common/capsule";
+import { NESTED_PANEL_CN } from "../../components/common/capsule";
 import { createTask, deleteTask, updateTask } from "../../lib/pm-api";
 import {
   DEFAULT_PM_LIST_COLUMNS,
@@ -193,16 +193,19 @@ describe("container column — 归属 in a cross-container list", () => {
 });
 
 describe("capsule shell", () => {
-  // 列表和看板要像同一套 UI：看板的每一列是一枚大胶囊（CAPSULE_PANE_CN +
-  // bg-right-panel），列表整块也必须是 —— 头部工具栏、尾部页码、中间行。
-  // 改动前它是一整片 bg-page-bg，左右撑满、和窗口边缘没有边界。
-  it("wraps toolbar + rows + pager in the shared capsule pane", () => {
+  // 列表和看板要像同一套 UI：看板的每一列是一枚圆角嵌套面板（`NESTED_PANEL_CN`
+  // + bg-right-panel），列表整块也必须是 —— 头部工具栏、尾部页码、中间行。
+  // 它不能穿 `CAPSULE_PANE_CN`：那是窗体外壳，pill 模式会把它的圆角归零，
+  // 列表胶囊就会退化成贴边的方块，和旁边的看板列对不上。
+  it("wraps toolbar + rows + pager in the shared nested-panel shell", () => {
     state.tasks = [task("t-1")];
     const { container } = view();
     const shell = container.firstElementChild as HTMLElement;
-    for (const cn of CAPSULE_PANE_CN.split(" ")) {
+    for (const cn of NESTED_PANEL_CN.split(" ")) {
       expect(shell.className, `shell missing "${cn}"`).toContain(cn);
     }
+    expect(shell.className).toContain("rounded-[14px]");
+    expect(shell.className).not.toContain("pane-radius");
     expect(shell.className).toContain("bg-right-panel");
     expect(shell.className).not.toContain("bg-page-bg");
     // 头部/尾部仍在胶囊内部（同一个 firstElementChild 的后代里）

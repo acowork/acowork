@@ -25,7 +25,7 @@ import { usePmBoardStore } from "../../stores/pm/boardStore";
 import { usePmHealthStore } from "../../stores/pm/healthStore";
 import { TaskCard } from "./TaskCard";
 import { OverlayScrollbar } from "../../components/common/OverlayScrollbar";
-import { SURFACE_PANEL_CN } from "../../components/common/capsule";
+import { NESTED_PANEL_CN, SURFACE_PANEL_CN } from "../../components/common/capsule";
 import { cn } from "../../lib/utils";
 import { boardPageBounds, boardPageSlice } from "../../lib/pm-board-settings";
 import { COUNT_BADGE_BASE_CN } from "../../components/common/sidebarCountBadge";
@@ -163,13 +163,11 @@ export function KanbanColumn({
         // Do NOT use CAPSULE_PANE_CN / `.pane-radius` here: pill mode forces
         // `.pane-radius { border-radius: 0 }` for flush top-level panes, which
         // would erase the column's soft corner. Board columns are nested
-        // content panels, not window chrome.
+        // content panels, not window chrome — `NESTED_PANEL_CN` is that shell
+        // (14px, same corner the cards and the pm list capsule wear).
         card
-          ? "flex min-h-0 flex-col overflow-hidden rounded-[14px] bg-black/[0.04] dark:bg-white/[0.07]"
-          : cn(
-              "flex min-h-0 flex-col overflow-hidden rounded-[14px]",
-              SURFACE_PANEL_CN,
-            ),
+          ? cn(NESTED_PANEL_CN, "bg-black/[0.04] dark:bg-white/[0.07]")
+          : cn(NESTED_PANEL_CN, SURFACE_PANEL_CN),
         // 可折叠列在纵向容器里都按内容高度排（`flex-none`）：折叠 = 只剩列头，
         // 展开 = 列头 + 内容，超过上限的那部分由正文自己的滚动区吃掉 ——
         // 不能写 `flex-1`，那会把列撑成均分的高度，内容少时留下一大片空白。

@@ -42,7 +42,7 @@ import { useTranslation } from "../../i18n/useTranslation";
 import { showToast } from "../../components/common/ToastProvider";
 import { OverlayScrollbar } from "../../components/common/OverlayScrollbar";
 import {
-  CAPSULE_PANE_CN,
+  NESTED_PANEL_CN,
   SURFACE_CONTENT_CN,
   SURFACE_PANEL_CN,
 } from "../../components/common/capsule";
@@ -583,16 +583,18 @@ export function TaskListView({
   );
 
   return (
-    // 整块列表 = 一枚大胶囊，与看板的列同一个外壳（`CAPSULE_PANE_CN`）：头部是
-    // 工具栏、尾部是页码、中间是行。留白（p-3）由 `ProjectBoard` 给，看板的 p-3
-    // 在 `KanbanBoard` 里，两者在窗口里的位置一致。`relative` 留在这一层：批量
-    // 操作条是胶囊内的绝对定位浮条。
+    // 整块列表 = 一枚大胶囊，与看板的列同一个外壳（`NESTED_PANEL_CN`，14px 圆角，
+    // 与看板列 / 卡片同一档）：头部是工具栏、尾部是页码、中间是行。留白（p-3）
+    // 由 `ProjectBoard` 给，看板的 p-3 在 `KanbanBoard` 里，两者在窗口里的位置
+    // 一致。不能用 `CAPSULE_PANE_CN`：那是顶层窗体外壳，clean-style 与 pill 模式
+    // 都会把它的圆角归零，列表胶囊是浮在页面里的嵌套面板，圆角必须留住。
+    // `relative` 留在这一层：批量操作条是胶囊内的绝对定位浮条。
     //
     // 表面三层，与看板一一对应（`capsule.ts` 的 SURFACE_* 阶梯）：
     //   页面 `page-bg` → 胶囊 = 看板的"列" `SURFACE_PANEL_CN`（工具条 / 页脚 /
     //   表头露出这层）→ 表格 = 看板的"卡片" `SURFACE_CONTENT_CN`（见下面
     //   `<table>`，行 / 空态 / 新建行 / 骨架行全在表格盒内，一处上色就够）。
-    <div className={cn(CAPSULE_PANE_CN, "relative h-full", SURFACE_PANEL_CN)}>
+    <div className={cn(NESTED_PANEL_CN, "relative h-full", SURFACE_PANEL_CN)}>
       <TaskListToolbar
         filters={filters}
         filtersActive={filtersActive}
