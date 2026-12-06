@@ -1888,7 +1888,12 @@ function TreeSectionHeader({
       className={cn(
         // Same gutter + 26px icon box as the Search/+ header buttons so
         // L1 glyphs share one vertical axis with the search icon.
-        "flex h-8 w-full items-center gap-1.5 rounded-md px-3 text-left text-[length:var(--ui-text-chrome)] font-semibold leading-none text-text-primary",
+        // Weight is `medium`, not `semibold`: L2 rows are medium at
+        // `text-text-tertiary`, so the L1 step is already carried by colour
+        // (primary vs tertiary) + indent + chevron. Semibold at 12px on the
+        // darkest surface read as a heading, one step heavier than the
+        // Settings nav's own rows, for a row that is the same kind of control.
+        "flex h-8 w-full items-center gap-1.5 rounded-md px-3 text-left text-[length:var(--ui-text-chrome)] font-medium leading-none text-text-primary",
         "hover:bg-[var(--color-accent)]/10 dark:hover:bg-[var(--color-accent)]/15",
         active && !collapsed && "bg-[var(--color-accent)]/15 dark:bg-[var(--color-accent)]/20",
       )}
