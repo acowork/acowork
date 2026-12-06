@@ -463,6 +463,30 @@ describe("PmDashboard", () => {
   });
 
   /**
+   * 文档库把项目文档放在以**项目 id** 命名的目录下（`项目管理/p-1/…`）。七行
+   * 路径写着同一个 id 时一行都读不出区别，所以显示前换成项目名；名字没装载
+   * 出来时保留 id，绝不留空。打开走的仍是真实路径 —— 换的只是显示。
+   */
+  it("shows the project name instead of its id in a document path", async () => {
+    docMocks.getTree.mockResolvedValue({
+      dir_id: "dir-plan",
+      name: "技术方案",
+      path: "项目管理/p-1",
+      files: [todayDoc("doc-2", "方案")],
+      dirs: [],
+    });
+
+    render(<PmDashboard onOpenTask={() => {}} />);
+
+    const row = await vi.waitFor(() => screen.getByTestId("pm-dashboard-doc-doc-2"));
+    expect(row.textContent).toContain("Alpha");
+    expect(row.textContent).not.toContain("p-1");
+
+    fireEvent.click(row);
+    expect(useFileEditorStore.getState().activeFileId).toBe("doc:doc-2");
+  });
+
+  /**
    * 每一段都是「实时卡 + 历史卡」两张，各守一个口径：实时卡只列此刻在跑的，
    * 历史卡只回答「这个窗口内完成了多少」。合成一张卡时，切换时间窗口会让
    * 实时那一半跟着变口径 —— 那正是"一个卡片"读不出来的原因。

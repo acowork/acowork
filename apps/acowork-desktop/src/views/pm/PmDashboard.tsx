@@ -33,6 +33,7 @@ import { CAPSULE_PANE_CN } from "../../components/common/capsule";
 import { ProjectAvatar } from "../../components/common/ProjectAvatar";
 import { useTranslation } from "../../i18n/useTranslation";
 import type { DocRequestRow, DocRow } from "../../lib/dashboard/types";
+import { docPathLabel } from "../../lib/dashboard/docLabels";
 import {
   buildContainerHistory,
   buildBotRows,
@@ -355,6 +356,15 @@ export function PmDashboard({ onOpenTask }: { onOpenTask: (taskId: string) => vo
   const workflowHistory = useMemo(
     () => buildContainerHistory(workflowStats.data?.containers ?? null),
     [workflowStats.data],
+  );
+  /**
+   * 文档路径里的容器目录是**项目 id**（`项目管理/p-66e68d1a/…`）。首屏七行路径
+   * 有七次同一个 id 时一行都读不出区别，所以显示前换成名字 —— 转换是纯函数，
+   * 打不开的 id 原样保留（见 `docPathLabel`）。
+   */
+  const docContainers = useMemo(
+    () => [...projects, ...workflows],
+    [projects, workflows],
   );
   const botRows = useMemo(
     () => buildBotRows({ agents: aliveAgents, workingSince, tokens, worked }),
@@ -925,7 +935,7 @@ export function PmDashboard({ onOpenTask }: { onOpenTask: (taskId: string) => vo
                           onClick={() => openDoc(row)}
                         >
                           <span className="min-w-0 flex-1 truncate text-xs text-text-primary">
-                            {row.path}
+                            {docPathLabel(row.path, docContainers)}
                           </span>
                         </RowButton>
                       ))}
@@ -970,7 +980,7 @@ export function PmDashboard({ onOpenTask }: { onOpenTask: (taskId: string) => vo
                           }
                         >
                           <span className="min-w-0 flex-1 truncate text-xs text-text-primary">
-                            {row.path}
+                            {docPathLabel(row.path, docContainers)}
                           </span>
                         </RowButton>
                       ))}
