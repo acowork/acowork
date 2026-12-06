@@ -152,8 +152,10 @@ CREATE INDEX IF NOT EXISTS idx_purge_log_purged_at ON purge_log(purged_at);
 /// an execution session they did not initiate: append turns and re-point the
 /// run at a usable model — plan D2); 15 = `sessions.title_source` (who wrote
 /// the title — `generated` by the automatic path or `user` by a human rename;
-/// `NULL` = a pre-upgrade row, i.e. generated).
-pub const SCHEMA_VERSION: i64 = 15;
+/// `NULL` = a pre-upgrade row, i.e. generated); 16 = `session_working_intervals`
+/// (the working-time ledger — one row per working stretch, so "this week" can
+/// be cut at query time in the caller's timezone).
+pub const SCHEMA_VERSION: i64 = 16;
 
 /// Versioned upgrade steps, ordered.
 ///
@@ -380,6 +382,28 @@ const MIGRATIONS: &[(i64, &str)] = &[
         15,
         "ALTER TABLE sessions ADD COLUMN title_source TEXT;",
     ),
+    // v16 — the working-time ledger (工作台 P2-A). A **flow** table (one row
+    // per working interval), not a per-day累计 bucket: the dashboard's "this
+    // week" is a *local* natural week, so the day a millisecond belongs to
+    // must stay a query-time decision (`acowork_sqlite::summarize`) instead
+    // of being frozen at write time.
+    //
+    // The partial unique index is the invariant, not a hint: at most one
+    // open interval per session. Two status transitions racing, a replayed
+    // resume, or a killed process must never turn one stretch of work into
+    // two. `INSERT OR IGNORE` then becomes the whole idempotency story.
+    (
+        16,
+        "CREATE TABLE IF NOT EXISTS session_working_intervals (\n \
+             id         INTEGER PRIMARY KEY,\n \
+             session_id TEXT NOT NULL,\n \
+             agent_id   TEXT NOT NULL,\n \
+             started_at INTEGER NOT NULL,\n \
+             ended_at   INTEGER\n \
+         );\n \
+         CREATE INDEX IF NOT EXISTS idx_working_int_agent ON session_working_intervals(agent_id, started_at);\n \
+         CREATE UNIQUE INDEX IF NOT EXISTS idx_working_int_open ON session_working_intervals(session_id) WHERE ended_at IS NULL;",
+    ),
 ];
 
 /// One structural fact the **target** schema asserts, reconciled by presence.
@@ -599,6 +623,28 @@ const TARGET_SCHEMA: &[SchemaObject] = &[
         table: "sessions",
         name: "title_source",
         decl: "title_source TEXT",
+    },
+    // v16 — the working-time ledger (flow table, one row per stretch).
+    SchemaObject::Table {
+        name: "session_working_intervals",
+        sql: "CREATE TABLE IF NOT EXISTS session_working_intervals (\n \
+              id         INTEGER PRIMARY KEY,\n \
+              session_id TEXT NOT NULL,\n \
+              agent_id   TEXT NOT NULL,\n \
+              started_at INTEGER NOT NULL,\n \
+              ended_at   INTEGER\n \
+              )",
+    },
+    SchemaObject::Index {
+        name: "idx_working_int_agent",
+        sql: "CREATE INDEX IF NOT EXISTS idx_working_int_agent \
+              ON session_working_intervals(agent_id, started_at)",
+    },
+    // At most one open interval per session — the invariant `begin` relies on.
+    SchemaObject::Index {
+        name: "idx_working_int_open",
+        sql: "CREATE UNIQUE INDEX IF NOT EXISTS idx_working_int_open \
+              ON session_working_intervals(session_id) WHERE ended_at IS NULL",
     },
 ];
 
