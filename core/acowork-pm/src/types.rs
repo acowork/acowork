@@ -1683,7 +1683,6 @@ impl StatsWindow {
 
 /// 统计口径：这一批数字算的是"谁的任务"。
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case", tag = "scope", content = "scope_id")]
 pub enum StatsScope {
     /// 指派给某个 actor（人类账号 id 或 agent 实例 id）。
     Assignee(String),
@@ -1694,12 +1693,15 @@ pub enum StatsScope {
 }
 
 impl StatsScope {
-    /// 只有这三个值能进 SQL 的 WHERE —— 它同时是白名单，避免拼字符串。
-    pub fn kind(&self) -> &'static str {
+    /// 唯一允许进 SQL `WHERE` 的列名 —— 白名单写在这里，store 只负责拼。
+    ///
+    /// 把列名放在数据模型而不是 store 里：否则"哪些口径存在"这件事会同时
+    /// 成立于两处（枚举 + store 的 match），加一个口径就得改两次。
+    pub fn column(&self) -> &'static str {
         match self {
             StatsScope::Assignee(_) => "assignee",
-            StatsScope::Project(_) => "project",
-            StatsScope::Workflow(_) => "workflow",
+            StatsScope::Project(_) => "project_id",
+            StatsScope::Workflow(_) => "workflow_id",
         }
     }
 

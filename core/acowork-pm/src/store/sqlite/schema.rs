@@ -190,6 +190,12 @@ CREATE INDEX IF NOT EXISTS idx_tasks_parent ON tasks(parent_id);
 CREATE INDEX IF NOT EXISTS idx_tasks_status ON tasks(status);
 CREATE INDEX IF NOT EXISTS idx_tasks_start_at ON tasks(start_at);
 CREATE INDEX IF NOT EXISTS idx_tasks_workflow_run ON tasks(workflow_id, run_id);
+-- `GET /stats?scope=assignee` is the dashboard's hottest scope and it had no
+-- index: every call degraded to a full `tasks` scan. The container scopes
+-- (project / workflow) already have one; only the actor column did not.
+-- `SCHEMA_SQL` runs on every open and every statement is `IF NOT EXISTS`, so
+-- existing databases pick this up without a new schema version.
+CREATE INDEX IF NOT EXISTS idx_tasks_assignee ON tasks(assignee);
 
 CREATE TABLE IF NOT EXISTS attachments (
     id       TEXT PRIMARY KEY,
@@ -563,6 +569,32 @@ mod tests {
         let conn = open(&path).unwrap();
         assert_eq!(user_version(&conn).unwrap(), SCHEMA_VERSION);
         verify(&conn).unwrap();
+    }
+
+    /// 老库也要拿到 `idx_tasks_assignee`：`SCHEMA_SQL` 每次 open 都跑，且每条
+    /// 都是 `IF NOT EXISTS` —— 没有这一步，工作台的「我」口径会在老库上退化成
+    /// 一次全表扫，而且没人会发现（结果一样，只是慢）。
+    #[test]
+    fn opening_an_existing_db_backfills_the_assignee_index() {
+        let tmp = tempfile::tempdir().unwrap();
+        let path = tmp.path().join("pm.sqlite");
+        let conn = open(&path).unwrap();
+        // 模拟"索引是后加的"：先删掉，再重新 open。
+        conn.execute("DROP INDEX idx_tasks_assignee", []).unwrap();
+        drop(conn);
+
+        let conn = open(&path).unwrap();
+        let indexes: Vec<String> = conn
+            .prepare("PRAGMA index_list(tasks)")
+            .unwrap()
+            .query_map([], |row| row.get::<_, String>(1))
+            .unwrap()
+            .collect::<std::result::Result<_, _>>()
+            .unwrap();
+        assert!(
+            indexes.iter().any(|name| name == "idx_tasks_assignee"),
+            "indexes were: {indexes:?}"
+        );
     }
 
     /// v2 → v3: duplicate `running` runs are collapsed to one and the partial

@@ -325,6 +325,7 @@ stateDiagram-v2
 | POST | `/api/pm/tasks/:id/attachments` | **上传附件**（multipart，单文件 ≤ 10MB） | Desktop / Bot |
 | GET | `/api/pm/attachments/:id` | **下载附件**（`?download=1` 强制下载，否则 inline 预览） | Desktop / Bot |
 | DELETE | `/api/pm/attachments/:id` | 删除附件 | Desktop |
+| GET | `/api/pm/stats` | **任务统计聚合**（`?scope=assignee\|project\|workflow&scope_id=&window=week\|month\|all&tz_offset_minutes=`）：窗口内 `done/submitted/rejected` 按日（`all` 按月）分桶 + 此刻在途 `open`。一次 `GROUP BY`，不逐条读盘；周/月是**自然**周（周一起）/自然月，日期边界按调用方时区切 | Desktop |
 
 > **实际路由实现**：[`core/acowork-pm/src/api/routes.rs`](../../../core/acowork-pm/src/api/routes.rs)（PM router 内部不带 `/api` 前缀，Gateway [`pm_proxy.rs`](../../../core/acowork-gateway/src/http/pm_proxy.rs) 反代时剥离；MCP 端点在 `/api/pm/mcp`）。Desktop 经 Gateway 反代访问，Bot 走 §6 MCP HTTP 而非 REST。
 
