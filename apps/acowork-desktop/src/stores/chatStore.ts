@@ -73,6 +73,7 @@ import { noteRoundState } from "./chatBlockStore";
 import type { LlmAvailability } from "../lib/llmAvailability";
 import { llmAvailabilityFromWire } from "../lib/llmAvailability";
 import { compactionSummaryText } from "../lib/compactionMarker";
+import { isInjectedNoticeRow } from "../lib/messageOrigin";
 
 // ---------------------------------------------------------------------------
 // ADR-067: context-usage section merge.
@@ -4645,9 +4646,10 @@ function convertRecordCompleteToChatMessage(
   if (role === "system" && meta) {
     msg.metadata = meta;
   }
-  // ADR-126: sole discriminator is metadata.type (Runtime
-  // META_TYPE_SHELL_JOB_COMPLETED). No content-prefix sniff.
-  if (meta?.type === "shell_job_completed") {
+  // Authorship from the row metadata (the Runtime mirrors it onto the live
+  // event), not from the notice kind — see `isInjectedNoticeRow`. No
+  // content-prefix sniff either.
+  if (isInjectedNoticeRow({ role, metadata: meta ?? null })) {
     msg.type = "system";
     msg.metadata = meta;
     msg.senderDisplayName = undefined;
@@ -4728,9 +4730,15 @@ export function convertConversationEntry(
     };
   }
 
-  // ADR-126: sole discriminator is metadata.type (Runtime
-  // META_TYPE_SHELL_JOB_COMPLETED). Role stays user for the model; UI remaps.
-  if (entry.metadata?.type === "shell_job_completed") {
+  // Authorship, not kind: the Runtime keeps a notice at `user` role so the
+  // model wakes on it and records the authorship name in metadata. Keying on
+  // the shell kind made "is this human speech?" a question about which notice
+  // it happens to be — the next kind would have painted as a human bubble.
+  // `metadata.type` still decides which card renders.
+  if (isInjectedNoticeRow({
+    role: entry.role,
+    metadata: (entry.metadata ?? null) as Record<string, unknown> | null,
+  })) {
     return {
       id: entry.id,
       type: "system",
