@@ -83,11 +83,7 @@ export function SettingsSection({
         {trailing ? <div className="shrink-0">{trailing}</div> : null}
       </div>
       {collapsible ? (
-        open ? (
-          // One tree level of indent (same 12px as the sidebar's L2 rows)
-          // so the option card reads as the child of its title row.
-          <div className="pl-3">{body}</div>
-        ) : null
+        open ? body : null
       ) : (
         body
       )}
