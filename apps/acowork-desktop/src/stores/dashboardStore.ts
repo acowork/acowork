@@ -18,7 +18,8 @@
  *
  * PM 侧没有 MQTT 门铃（只有 doc 有 `acowork/doc/tree/changed`），所以实时段靠
  * 短窗口复用而不是事件：审批 10s（沿用 `approvalStore` 自己的窗口），任务
- * 30s，文档 60s（要遍历目录树，最贵），token 5min（全期累计，变化慢）。
+ * 30s，文档 60s（要遍历目录树，最贵），统计 60s（服务端一次聚合），
+ * token 5min（全期累计，变化慢）。
  */
 
 import { create } from "zustand";
@@ -35,7 +36,7 @@ import * as docApi from "../lib/doc-api";
 import type { UpdateRequest } from "../lib/doc-types";
 import { log } from "../lib/logger";
 import * as pmApi from "../lib/pm-api";
-import type { PmTaskResponse } from "../lib/pm-types";
+import type { PmStatsWindow, PmTaskResponse, PmTaskStats } from "../lib/pm-types";
 import { fetchAgentTokenStats } from "../lib/tokenStats";
 import { usePmApprovalStore } from "./pm/approvalStore";
 
@@ -47,6 +48,8 @@ const TTL = {
   docRequests: 60_000,
   recentDocs: 60_000,
   tokens: 5 * 60_000,
+  /** 服务端聚合，一次 GROUP BY；窗口内的数变化不比任务列表快。 */
+  stats: 60_000,
 } as const;
 
 type SourceKey = keyof typeof TTL;
@@ -69,6 +72,16 @@ interface DashboardState {
   docRequests: Source<UpdateRequest[]>;
   /** 今天改过的文档（需要遍历目录树，见 `docsRecent.ts`）。 */
   recentDocs: Source<RecentDocsResult>;
+  /**
+   * 我这一侧的任务统计（服务端聚合）：窗口内的完成情况 + 此刻在途。
+   *
+   * 与 `myTasks` 并存不是重复：`myTasks` 是"逐条可点的清单"，`stats` 是
+   * "窗口内的数"。前者能数出此刻未完成几个，数不出"上周完成了几个"——
+   * 已完成的卡早就不在 `?assignee=` 的未完成集合里了。
+   */
+  stats: Source<PmTaskStats>;
+  /** `stats` 当前对应的窗口 —— 卡片标题要照着它写。 */
+  statsWindow: PmStatsWindow;
 
   loadApprovals: (actorId: string, options?: LoadOptions) => Promise<void>;
   loadMyTasks: (actorId: string, options?: LoadOptions) => Promise<void>;
@@ -76,6 +89,11 @@ interface DashboardState {
   loadTokens: (instanceIds: string[], options?: LoadOptions) => Promise<void>;
   loadDocRequests: (options?: LoadOptions) => Promise<void>;
   loadRecentDocs: (options?: LoadOptions) => Promise<void>;
+  loadStats: (
+    actorId: string,
+    window: PmStatsWindow,
+    options?: LoadOptions,
+  ) => Promise<void>;
   /** 审批通过 / 驳回（转给 `approvalStore` 的动作，那份数据由它维护）。 */
   review: (taskId: string, approved: boolean, comment?: string) => Promise<boolean>;
   /** 登出 / 换账号：所有来源回到"未取到"，不给下一个人看上一个的数字。 */
@@ -85,6 +103,10 @@ interface DashboardState {
 /** 新鲜度与单飞放模块级：它们不是渲染状态，进 store 只会多几次重渲染。 */
 const updatedAt: Partial<Record<SourceKey, number>> = {};
 const tokenUpdatedAt: Record<string, number> = {};
+/** `stats` 的缓存按 `actor:window` 分开：换窗口就是另一份数据。 */
+const statsUpdatedAt: Record<string, number> = {};
+/** 最近一次请求的 stats 键；一个过期请求回来时不能覆盖新窗口的数字。 */
+let statsKeyInFlight = "";
 const inflight = new Map<string, Promise<void>>();
 
 function isFresh(at: number | undefined, ttl: number, options?: LoadOptions): boolean {
@@ -116,6 +138,8 @@ export const useDashboardStore = create<DashboardState>((set) => ({
   tokens: {},
   docRequests: loadingSource<UpdateRequest[]>(),
   recentDocs: loadingSource<RecentDocsResult>(),
+  stats: loadingSource<PmTaskStats>(),
+  statsWindow: "week",
 
   /**
    * 审批清单的真实来源是 `approvalStore`（它有自己的缓存窗口与在途合并），
@@ -233,12 +257,44 @@ export const useDashboardStore = create<DashboardState>((set) => ({
     });
   },
 
+  /**
+   * 我这一侧的统计。失败**不**折成 0：那会让人以为这周什么都没完成。
+   *
+   * 键里带窗口：切窗口 = 换一份数据，不能命中上一份的缓存；同时一个晚到的
+   * 旧窗口响应不能覆盖新窗口的数字（`statsKeyInFlight` 守卫）。
+   */
+  loadStats: async (actorId, window, options) => {
+    if (!actorId) return;
+    const key = `${actorId}:${window}`;
+    if (isFresh(statsUpdatedAt[key], TTL.stats, options)) return;
+    return single(`stats:${key}`, async () => {
+      statsKeyInFlight = key;
+      set((state) => ({ stats: refreshing(state.stats), statsWindow: window }));
+      try {
+        const stats = await pmApi.taskStats({
+          scope: "assignee",
+          scopeId: actorId,
+          window,
+        });
+        if (statsKeyInFlight !== key) return;
+        statsUpdatedAt[key] = Date.now();
+        set({ stats: okSource(stats), statsWindow: window });
+      } catch (e) {
+        if (statsKeyInFlight !== key) return;
+        log.warn("[dashboard] stats:", e);
+        set({ stats: failedSource<PmTaskStats>(e), statsWindow: window });
+      }
+    });
+  },
+
   review: (taskId, approved, comment) =>
     usePmApprovalStore.getState().review(taskId, approved, comment),
 
   reset: () => {
     for (const key of Object.keys(updatedAt) as SourceKey[]) delete updatedAt[key];
     for (const id of Object.keys(tokenUpdatedAt)) delete tokenUpdatedAt[id];
+    for (const key of Object.keys(statsUpdatedAt)) delete statsUpdatedAt[key];
+    statsKeyInFlight = "";
     inflight.clear();
     set({
       approvals: loadingSource<PmTaskResponse[]>(),
@@ -247,6 +303,8 @@ export const useDashboardStore = create<DashboardState>((set) => ({
       tokens: {},
       docRequests: loadingSource<UpdateRequest[]>(),
       recentDocs: loadingSource<RecentDocsResult>(),
+      stats: loadingSource<PmTaskStats>(),
+      statsWindow: "week",
     });
   },
 }));

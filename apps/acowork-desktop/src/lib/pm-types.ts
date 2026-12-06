@@ -538,3 +538,37 @@ const STATUS_I18N_KEY: Record<TaskStatus, string> = {
 export function taskStatusI18nKey(status: TaskStatus): string {
   return STATUS_I18N_KEY[status];
 }
+
+// ────────────────────────────────────────────────────────────────────────────
+// 任务统计（`GET /api/pm/stats`，P1 服务端聚合）
+// ────────────────────────────────────────────────────────────────────────────
+
+/** 统计窗口。周/月是**自然**周（周一起）与自然月，按调用方时区切。 */
+export type PmStatsWindow = "week" | "month" | "all";
+
+/** 一个趋势桶：按天（`YYYY-MM-DD`）或按月（`YYYY-MM`，`all` 窗口）。 */
+export interface PmStatsBucket {
+  bucket: string;
+  done: number;
+  submitted: number;
+  rejected: number;
+}
+
+/**
+ * 两种量**不混**：`done/submitted/rejected` 是窗口内的完成情况；
+ * `open` 是此刻未结束的任务数，没有窗口。
+ */
+export interface PmStatsTotals {
+  done: number;
+  submitted: number;
+  rejected: number;
+  open: number;
+}
+
+export interface PmTaskStats {
+  window: PmStatsWindow;
+  /** 窗口起点的本地日期；`all` 为 null。 */
+  since: string | null;
+  totals: PmStatsTotals;
+  buckets: PmStatsBucket[];
+}

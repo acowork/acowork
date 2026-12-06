@@ -115,6 +115,29 @@ function RowButton({
   );
 }
 
+/** 一行"标签 + 数字"。取不到时画「—」，不画 0。 */
+function StatLine({
+  label,
+  value,
+  testId,
+}: {
+  label: string;
+  value: number | null;
+  testId?: string;
+}) {
+  return (
+    <div
+      data-testid={testId}
+      className="flex items-center gap-2 px-2 py-1 text-11 text-text-secondary"
+    >
+      <span className="min-w-0 flex-1 truncate">{label}</span>
+      <span className="shrink-0 tabular-nums text-text-primary">
+        {value === null ? "—" : value}
+      </span>
+    </div>
+  );
+}
+
 function EmptyLine({ text }: { text: string }) {
   return <p className="px-1 py-2 text-11 text-text-tertiary">{text}</p>;
 }
@@ -202,12 +225,15 @@ export function PmDashboard({ onOpenTask }: { onOpenTask: (taskId: string) => vo
   const tokens = useDashboardStore((s) => s.tokens);
   const docRequests = useDashboardStore((s) => s.docRequests);
   const recentDocs = useDashboardStore((s) => s.recentDocs);
+  const stats = useDashboardStore((s) => s.stats);
+  const statsWindow = useDashboardStore((s) => s.statsWindow);
   const loadApprovals = useDashboardStore((s) => s.loadApprovals);
   const loadMyTasks = useDashboardStore((s) => s.loadMyTasks);
   const loadInProgress = useDashboardStore((s) => s.loadInProgress);
   const loadTokens = useDashboardStore((s) => s.loadTokens);
   const loadDocRequests = useDashboardStore((s) => s.loadDocRequests);
   const loadRecentDocs = useDashboardStore((s) => s.loadRecentDocs);
+  const loadStats = useDashboardStore((s) => s.loadStats);
   const review = useDashboardStore((s) => s.review);
   const resetSignals = useDashboardStore((s) => s.reset);
 
@@ -247,7 +273,18 @@ export function PmDashboard({ onOpenTask }: { onOpenTask: (taskId: string) => vo
     void loadInProgress();
     void loadDocRequests();
     void loadRecentDocs();
-  }, [actorId, loadApprovals, loadMyTasks, loadInProgress, loadDocRequests, loadRecentDocs]);
+    // P0 不挂时间窗控件：先固定看"本周"，窗口切换是 P1 的界面活（服务端
+    // 已经支持 week/month/all，见 `pmApi.taskStats`）。
+    void loadStats(actorId, "week");
+  }, [
+    actorId,
+    loadApprovals,
+    loadMyTasks,
+    loadInProgress,
+    loadDocRequests,
+    loadRecentDocs,
+    loadStats,
+  ]);
 
   useEffect(() => {
     if (!aliveKey) return;
@@ -441,6 +478,45 @@ export function PmDashboard({ onOpenTask }: { onOpenTask: (taskId: string) => vo
                       );
                     })
                   }
+                </SourceBody>
+              </Queue>
+
+              {/*
+                窗口内的完成情况：这一格只能由服务端聚合给出 —— 已完成的卡
+                不在"指派给我的未完成任务"里，前端数不出来。`open` 与
+                `done` 并排，标尺各不相同，所以各自带口径标签。
+              */}
+              <Queue
+                testId="pm-dashboard-me-stats"
+                label={t(
+                  statsWindow === "month"
+                    ? "pm.home.doneThisMonth"
+                    : statsWindow === "all"
+                      ? "pm.home.doneAllTime"
+                      : "pm.home.doneThisWeek",
+                )}
+                total={stats.state === "ok" && stats.data ? stats.data.totals.done : null}
+              >
+                <SourceBody
+                  source={stats}
+                  onRetry={() => void loadStats(actorId, statsWindow, { force: true })}
+                  isEmpty={() => false}
+                  emptyText=""
+                >
+                  {(data) => (
+                    <div className="flex flex-col gap-0.5">
+                      <StatLine
+                        testId="pm-dashboard-me-submitted"
+                        label={t("pm.home.submittedInWindow")}
+                        value={data.totals.submitted}
+                      />
+                      <StatLine
+                        testId="pm-dashboard-me-open-count"
+                        label={t("pm.home.openNow")}
+                        value={data.totals.open}
+                      />
+                    </div>
+                  )}
                 </SourceBody>
               </Queue>
             </div>

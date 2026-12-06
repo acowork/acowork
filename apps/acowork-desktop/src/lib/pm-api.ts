@@ -18,7 +18,9 @@ import type {
   PmNodeTemplate,
   PmProject,
   PmProjectCounts,
+  PmStatsWindow,
   PmTask,
+  PmTaskStats,
   PmTaskActivity,
   PmTaskResponse,
   PmWorkflow,
@@ -182,6 +184,27 @@ export function listProjectTasks(pid: string) {
  */
 export function listAssignedTasks(assignee: string) {
   return request<PmTaskResponse[]>(`/tasks?assignee=${encodeURIComponent(assignee)}`);
+}
+
+/**
+ * `GET /stats`：服务端聚合，一次 `GROUP BY` 给出窗口内的完成情况。
+ *
+ * 为什么不再在前端数：`/tasks?assignee=` 返回的是任务实体数组（大项目几百
+ * KB），而"本周完成了几个"只要一个数字。时区跟着本机走 —— 服务端存 UTC，
+ * 用户的"本周"是本地自然周。
+ */
+export function taskStats(input: {
+  scope: "assignee" | "project" | "workflow";
+  scopeId: string;
+  window: PmStatsWindow;
+}) {
+  const params = new URLSearchParams({
+    scope: input.scope,
+    scope_id: input.scopeId,
+    window: input.window,
+    tz_offset_minutes: String(-new Date().getTimezoneOffset()),
+  });
+  return request<PmTaskStats>(`/stats?${params.toString()}`);
 }
 
 /**

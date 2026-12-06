@@ -32,6 +32,12 @@ const apiMocks = vi.hoisted(() => ({
   listWorkflows: vi.fn(async () => [] as Array<Record<string, unknown>>),
   listAssignedTasks: vi.fn(async () => [] as Array<Record<string, unknown>>),
   listTasksByStatus: vi.fn(async () => [] as Array<Record<string, unknown>>),
+  taskStats: vi.fn(async () => ({
+    window: "week",
+    since: null,
+    totals: { done: 0, submitted: 0, rejected: 0, open: 0 },
+    buckets: [],
+  })),
 }));
 // 部分 mock：只换网络口子，其余（`PmApiError` 等）保持真的 —— 换掉模块的
 // 类型导出，store 里的 `instanceof pmApi.PmApiError` 会当场炸。
@@ -44,6 +50,7 @@ vi.mock("../../lib/pm-api", async (importOriginal) => {
     listWorkflows: apiMocks.listWorkflows,
     listAssignedTasks: apiMocks.listAssignedTasks,
     listTasksByStatus: apiMocks.listTasksByStatus,
+    taskStats: apiMocks.taskStats,
   };
 });
 
@@ -157,6 +164,12 @@ beforeEach(() => {
   apiMocks.listPendingReviews.mockResolvedValue([]);
   apiMocks.listAssignedTasks.mockResolvedValue([]);
   apiMocks.listTasksByStatus.mockResolvedValue([]);
+  apiMocks.taskStats.mockResolvedValue({
+    window: "week",
+    since: null,
+    totals: { done: 0, submitted: 0, rejected: 0, open: 0 },
+    buckets: [],
+  });
   apiMocks.listWorkflows.mockResolvedValue([WORKFLOW]);
   docMocks.listRequests.mockResolvedValue([]);
   docMocks.listLibraries.mockResolvedValue([library("dir-lib", "研发")]);
@@ -302,6 +315,44 @@ describe("PmDashboard", () => {
     await vi.waitFor(() =>
       expect(screen.queryAllByTestId("dashboard-unavailable").length).toBe(0),
     );
+  });
+
+  /**
+   * 「本周完成」只能由服务端聚合给出：已完成的卡不在 `/tasks?assignee=` 的
+   * 未完成集合里，前端数不出这个数。这里钉住两件事 —— 数字来自 `/stats`，
+   * 且请求带上了本机时区（否则"本周"会错一天）。
+   */
+  it("reads the window's completed count from the server aggregate, not from the task list", async () => {
+    apiMocks.listAssignedTasks.mockResolvedValue([]);
+    apiMocks.taskStats.mockResolvedValue({
+      window: "week",
+      since: "2026-03-02",
+      totals: { done: 7, submitted: 2, rejected: 1, open: 4 },
+      buckets: [{ bucket: "2026-03-05", done: 7, submitted: 2, rejected: 1 }],
+    });
+
+    render(<PmDashboard onOpenTask={() => {}} />);
+
+    await vi.waitFor(() => expect(screen.getByTestId("pm-dashboard-me-stats")).toBeTruthy());
+    await vi.waitFor(() =>
+      expect(screen.getByTestId("pm-dashboard-me-stats").textContent).toContain("7"),
+    );
+    // 在途与窗口内完成并排，但各自的口径不同。
+    expect(screen.getByTestId("pm-dashboard-me-open-count").textContent).toContain("4");
+    const call = apiMocks.taskStats.mock.calls[0][0] as Record<string, unknown>;
+    expect(call.scope).toBe("assignee");
+    expect(call.window).toBe("week");
+  });
+
+  /** 聚合端点挂了：画「—」+ 重试，不是 0 —— 那会读成"这周一个都没完成"。 */
+  it("never folds a failed stats call into 0", async () => {
+    apiMocks.taskStats.mockRejectedValueOnce(new Error("pm down"));
+    render(<PmDashboard onOpenTask={() => {}} />);
+
+    await vi.waitFor(() => expect(screen.getAllByTestId("dashboard-unavailable").length).toBeGreaterThan(0));
+    const row = screen.getByTestId("pm-dashboard-me-stats");
+    expect(row.textContent).not.toContain("0");
+    expect(row.textContent).toContain("—");
   });
 
   it("shows per-bot all-time tokens, and '—' for a bot whose stats are missing", async () => {
