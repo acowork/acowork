@@ -100,29 +100,17 @@ function renderGroup(
   );
 }
 
-/** The card's own header — the only element in this subtree that publishes
- *  `aria-expanded` (row action buttons have none). */
-function cardHeader(): HTMLElement {
-  const headers = screen
-    .getAllByRole("button")
-    .filter((el) => el.hasAttribute("aria-expanded"));
-  expect(headers).toHaveLength(1);
-  return headers[0];
+/** The card's title — a plain heading now: the group is a page of its own,
+ *  so there is nothing left to collapse. */
+function cardTitle(): HTMLElement {
+  const headings = screen.getAllByRole("heading", { level: 3 });
+  expect(headings).toHaveLength(1);
+  return headings[0];
 }
 
-function isCardExpanded(): boolean {
-  return cardHeader().getAttribute("aria-expanded") === "true";
-}
-
-/** The header's unhandled-reminder dot. */
+/** The title's unhandled-reminder dot. */
 function hasDot(): boolean {
   return screen.queryByTestId("mcp-recommendation-dot") !== null;
-}
-
-/** Open the card the way a user does: a collapsed card keeps its rows out of
- *  the DOM, so any assertion about row content has to start here. */
-function expandCard() {
-  if (!isCardExpanded()) fireEvent.click(cardHeader());
 }
 
 describe("McpRecommendationGroup", () => {
@@ -147,7 +135,6 @@ describe("McpRecommendationGroup", () => {
 
   it("shows the author's rationale and the tools that would be gained", () => {
     renderGroup([rec()]);
-    expandCard();
     expect(screen.getByText("web research")).toBeTruthy();
     expect(
       screen.getByText(i18n.t("agentSetup.mcpRecommendTools", { tools: "brave_web_search" })),
@@ -157,7 +144,6 @@ describe("McpRecommendationGroup", () => {
   it("materializes a not_installed declaration through the Gateway", async () => {
     const onReload = vi.fn();
     renderGroup([rec()], onReload);
-    expandCard();
 
     fireEvent.click(screen.getByRole("button", { name: i18n.t("agentSetup.mcpRecommendInstall") }));
 
@@ -188,7 +174,6 @@ describe("McpRecommendationGroup", () => {
         required_secrets: [],
       }),
     ]);
-    expandCard();
 
     fireEvent.click(screen.getByRole("button", { name: i18n.t("agentSetup.mcpRecommendInstall") }));
 
@@ -203,14 +188,12 @@ describe("McpRecommendationGroup", () => {
 
   it("offers no install button for a hosted server the platform publishes", () => {
     renderGroup([rec({ key: "pm", source: "hosted", preset: undefined, hosted: "pm" })]);
-    expandCard();
     expect(screen.queryByRole("button", { name: i18n.t("agentSetup.mcpRecommendInstall") })).toBeNull();
   });
 
   it("activates an installed server through the store's single activation path", async () => {
     const onReload = vi.fn();
     renderGroup([rec({ state: "installed_inactive" })], onReload);
-    expandCard();
 
     fireEvent.click(screen.getByRole("button", { name: i18n.t("agentSetup.mcpRecommendActivate") }));
 
@@ -224,7 +207,6 @@ describe("McpRecommendationGroup", () => {
     renderGroup([rec({ state: "active" })]);
     // Fully handled → the card starts collapsed (see the default-state suite);
     // the row is reachable one click away.
-    expandCard();
     expect(screen.getByText(i18n.t("agentSetup.mcpRecommendInUse"))).toBeTruthy();
     expect(screen.queryByRole("button", { name: i18n.t("agentSetup.mcpRecommendInstall") })).toBeNull();
     expect(screen.queryByRole("button", { name: i18n.t("agentSetup.mcpRecommendIgnore") })).toBeNull();
@@ -233,7 +215,6 @@ describe("McpRecommendationGroup", () => {
   it("hides dismissed rows behind a disclosure and restores them", async () => {
     renderGroup([rec({ state: "dismissed" })]);
     // A list of nothing but ignored rows is fully handled → collapsed.
-    expandCard();
 
     // Not visible until the disclosure is opened.
     expect(screen.queryByRole("button", { name: i18n.t("agentSetup.mcpRecommendRestore") })).toBeNull();
@@ -254,7 +235,6 @@ describe("McpRecommendationGroup", () => {
 
   it("dismisses a live suggestion", async () => {
     renderGroup([rec()]);
-    expandCard();
     fireEvent.click(screen.getByRole("button", { name: i18n.t("agentSetup.mcpRecommendIgnore") }));
 
     await waitFor(() =>
@@ -268,7 +248,6 @@ describe("McpRecommendationGroup", () => {
 
   it("names the missing secret and routes the user to where it is configured", () => {
     renderGroup([rec()]);
-    expandCard();
     expect(
       screen.getByText(i18n.t("agentSetup.mcpRecommendNeedsSecrets", { secrets: "BRAVE_API_KEY" })),
     ).toBeTruthy();
@@ -284,7 +263,6 @@ describe("McpRecommendationGroup", () => {
   it("surfaces a failed install instead of silently doing nothing", async () => {
     materializeError = "unknown MCP preset 'brave-search'";
     renderGroup([rec()]);
-    expandCard();
 
     fireEvent.click(screen.getByRole("button", { name: i18n.t("agentSetup.mcpRecommendInstall") }));
 
@@ -303,7 +281,6 @@ describe("McpRecommendationGroup", () => {
     materializeStatus = 200;
     const onReload = vi.fn();
     renderGroup([rec()], onReload);
-    expandCard();
 
     fireEvent.click(screen.getByRole("button", { name: i18n.t("agentSetup.mcpRecommendInstall") }));
 
@@ -311,15 +288,15 @@ describe("McpRecommendationGroup", () => {
     expect(screen.queryByText(/Action failed/)).toBeNull();
   });
 });
-// ── Collapsed by default + red dot ──────────────────────────────────────
+// ── Always visible + red dot ─────────────────────────────────────────────
 //
-// ADR-104 §8 ("the recommendation group becoming noise"): the card never opens
-// on its own — an auto-expanded block would claim the Setup panel's single
-// scroll column. While something still needs a decision the collapsed header
-// carries a red dot instead. The rule that maps lifecycle states to "handled"
-// lives in `lib/mcpRecommendations.ts` and has its own suite — what is asserted
-// here is the wiring.
-describe("McpRecommendationGroup — collapsed by default + red dot", () => {
+// The group is a page of the agent-panels dialog now, so its rows are always
+// visible and the title is a plain heading. While something still needs a
+// decision the title carries a red dot — the reminder ADR-104 §8 wanted,
+// without the collapse it needed back then. The rule that maps lifecycle
+// states to "handled" lives in `lib/mcpRecommendations.ts` and has its own
+// suite — what is asserted here is the wiring.
+describe("McpRecommendationGroup — always visible + red dot", () => {
   beforeEach(() => {
     materializeStatus = 201;
     materializeError = null;
@@ -332,47 +309,43 @@ describe("McpRecommendationGroup — collapsed by default + red dot", () => {
     vi.restoreAllMocks();
   });
 
-  it("starts collapsed while a suggestion is still installable", () => {
+  it("shows the row and the dot while a suggestion is still installable", () => {
     renderGroup([rec({ state: "not_installed" })]);
-    expect(isCardExpanded()).toBe(false);
+    expect(screen.getByText("web research")).toBeTruthy();
     expect(hasDot()).toBe(true);
   });
 
-  it("starts collapsed while an installed suggestion is not started yet", () => {
+  it("dots the title while an installed suggestion is not started yet", () => {
     renderGroup([rec({ state: "installed_inactive" })]);
-    expect(isCardExpanded()).toBe(false);
+    expect(screen.getByText("web research")).toBeTruthy();
     expect(hasDot()).toBe(true);
   });
 
-  it("marks the header when only one of several suggestions is unhandled", () => {
+  it("marks the title when only one of several suggestions is unhandled", () => {
     renderGroup([
       rec({ key: "a", state: "active" }),
       rec({ key: "b", state: "dismissed" }),
       rec({ key: "c", state: "installed_inactive" }),
     ]);
-    expect(isCardExpanded()).toBe(false);
     expect(hasDot()).toBe(true);
   });
 
-  it("shows neither expansion nor dot once every suggestion is active or ignored", () => {
+  it("shows neither dot nor rows once every suggestion is active or ignored", () => {
     renderGroup([
       rec({ key: "a", state: "active" }),
       rec({ key: "b", state: "dismissed" }),
     ]);
-    // Collapsed, not hidden: the header still reports the declaration count.
-    expect(isCardExpanded()).toBe(false);
     expect(hasDot()).toBe(false);
-    expect(cardHeader().textContent).toContain(
+    expect(cardTitle().textContent).toContain(
       i18n.t("agentSetup.mcpRecommended", { count: 2 }),
     );
   });
 
-  it("keeps the user's own expansion when a reload re-delivers the list", () => {
-    // Nothing opens automatically, but a card the user opened must not slam
-    // shut when a row action reloads the list under the cursor.
+  it("keeps the rows visible when a reload re-delivers the list", () => {
+    // A row action reloads the list under the cursor — the page must not
+    // slam shut and hide the row the user is working on.
     const { rerender } = renderGroup([rec({ state: "installed_inactive" })]);
-    expandCard();
-    expect(isCardExpanded()).toBe(true);
+    expect(screen.getByText("web research")).toBeTruthy();
 
     rerender(
       <McpRecommendationGroup
@@ -381,7 +354,7 @@ describe("McpRecommendationGroup — collapsed by default + red dot", () => {
         onReload={() => {}}
       />,
     );
-    expect(isCardExpanded()).toBe(true);
+    expect(screen.getByText("web research")).toBeTruthy();
   });
 
   it("drops the dot as soon as the list becomes all handled", () => {
@@ -403,7 +376,6 @@ describe("McpRecommendationGroup — collapsed by default + red dot", () => {
     // (see ToolsCards: the list is stamped with its agent), so the card is
     // unmounted in between and never paints a stale default.
     const { rerender } = renderGroup([rec({ state: "not_installed" })]);
-    expect(isCardExpanded()).toBe(false);
 
     rerender(<McpRecommendationGroup agentId="agent-2" recommendations={[]} onReload={() => {}} />);
     expect(screen.queryAllByRole("button")).toHaveLength(0);

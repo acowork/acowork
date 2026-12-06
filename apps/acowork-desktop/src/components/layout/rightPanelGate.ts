@@ -21,13 +21,13 @@
  * to) both read these helpers, so the rail and the panel can never disagree
  * about whether the memory tab exists.
  *
- * The module also answers the other question the rail and the panel share —
- * `visiblePanelTab` / `workspacePanelVisible`: which tab is on screen *right
- * now*, once the hover drawer is taken into account. A collapsed layout is no
- * longer the same thing as an invisible panel, and `lib/workspaceFsWatch.ts`
- * needs the difference (see `layoutStore.hoverPanelTab`).
+ * The module also answers "what is on screen right now": `panelsDialogTab`
+ * for the agent-panels dialog, and `workspacePanelVisible` for the pinned
+ * pane the drawer can peek over. A collapsed layout is not the same thing as
+ * an invisible panel, and `lib/workspaceFsWatch.ts` needs the difference (see
+ * `layoutStore.hoverPanelTab`).
  */
-import type { PanelTab } from "../../stores/layoutStore";
+import { SETUP_SECTION_TABS, type PanelTab } from "../../stores/layoutStore";
 
 export interface RightPanelFlags {
   agentRunning: boolean;
@@ -68,8 +68,8 @@ export function memoryTabFallback(
   return memoryTabAvailable(flags) ? null : "status";
 }
 
-/** Everything `visiblePanelTab` needs. Structural, so both the Zustand state
- *  and a plain fixture satisfy it. */
+/** Everything the two visibility questions below need. Structural, so both
+ *  the Zustand state and a plain fixture satisfy it. */
 export interface PanelVisibility {
   activePanelTab: PanelTab;
   rightPanelCollapsed: boolean;
@@ -79,17 +79,45 @@ export interface PanelVisibility {
 }
 
 /**
- * Which right-panel tab is actually on screen, or `null` when none is.
- *
- * `rightPanelCollapsed` used to be the whole answer. The hover drawer previews
- * a tab while the layout stays collapsed, so visibility is now a three-way
- * question, and the drawer wins whenever it is up: while it is, the pinned tab
- * is not rendered at all (`AppLayout` mounts `RightPanel` only when
- * `!rightPanelCollapsed`), so exactly one tab can ever be on screen.
+ * What the pinned right pane renders: the workspace, and nothing else.
+ * Setup / Status / Memory / Tasks moved into `AgentPanelsDialog`; the two
+ * lists are disjoint on purpose (see `panelsDialogTabs`), so one tab can
+ * never be on screen in two places at once.
  */
-export function visiblePanelTab(layout: PanelVisibility): PanelTab | null {
-  if (layout.hoverPanelTab) return layout.hoverPanelTab;
-  return layout.rightPanelCollapsed ? null : layout.activePanelTab;
+export const PINNED_PANEL_TABS: readonly PanelTab[] = ["workspace"];
+
+const DIALOG_PANEL_TABS: readonly PanelTab[] = [
+    ...SETUP_SECTION_TABS,
+    "status",
+    "memory",
+    "tasks",
+];
+const DIALOG_PANEL_TABS_DEBUG: readonly PanelTab[] = [...DIALOG_PANEL_TABS, "debug"];
+
+/**
+ * The nav items of `AgentPanelsDialog`, in order. `debug` joins them only in
+ * debug mode (it is the debug switch plus the snapshots it produces), and
+ * `workspace` never does — that one stayed in the pane.
+ *
+ * Identity is stable per mode because the dialog feeds this list into hook
+ * dependency arrays; a fresh array every render would re-run them all.
+ */
+export function panelsDialogTabs(debugMode: boolean): readonly PanelTab[] {
+  return debugMode ? DIALOG_PANEL_TABS_DEBUG : DIALOG_PANEL_TABS;
+}
+
+/**
+ * Which dialog panel is on screen, or `null` while the dialog is closed.
+ *
+ * This used to be `visiblePanelTab` — "the pinned tab, else whatever the
+ * drawer previews". Both halves are gone: the pane always shows the
+ * workspace, so the only tab-shaped surface left is the dialog, and its
+ * open flag is the whole answer.
+ */
+export function panelsDialogTab(
+  layout: PanelVisibility & { panelsDialogOpen?: boolean },
+): PanelTab | null {
+  return layout.panelsDialogOpen ? layout.activePanelTab : null;
 }
 
 /**
@@ -98,10 +126,11 @@ export function visiblePanelTab(layout: PanelVisibility): PanelTab | null {
  * This is the question `lib/workspaceFsWatch.ts` answers when it decides which
  * directories the Runtime should keep watched: a tree the user can look at must
  * stay live, whether it is pinned into the layout or merely previewed in the
- * drawer. Kept here, next the tab rules, so the rail, the panel and the watch
- * set cannot drift apart on what "visible" means.
+ * drawer. The pane has no tab strip any more, so "expanded" IS "workspace on
+ * screen" — the drawer is the only other way to see it.
  */
 export function workspacePanelVisible(layout: PanelVisibility): boolean {
-  return visiblePanelTab(layout) === "workspace";
+  return layout.hoverPanelTab != null
+    ? layout.hoverPanelTab === "workspace"
+    : !layout.rightPanelCollapsed;
 }
-

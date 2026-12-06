@@ -15,12 +15,14 @@ import {
   DRAWER_RETRACT_MS,
   HOVER_CROSS_GAP_MS,
   HOVER_OPEN_DELAY_MS,
+  RIGHT_EDGE_ZONE_PX,
   drawerCloseNow,
   drawerClosed,
   drawerEnter,
   drawerKeyEnter,
   drawerLeave,
   drawerMounted,
+  edgePeekAction,
   isPanelTabKey,
   shouldDelayOpen,
 } from "./rightPanelDrawerState";
@@ -85,6 +87,24 @@ describe("isPanelTabKey", () => {
     expect(isPanelTabKey("view_pm")).toBeNull();
     expect(isPanelTabKey("view_docs")).toBeNull();
     expect(isPanelTabKey(null)).toBeNull();
+  });
+});
+
+describe("edgePeekAction", () => {
+  it("opens when the pointer reaches the right edge", () => {
+    expect(edgePeekAction(true, false)).toBe("open");
+  });
+
+  it("holds while the pointer is on the panel — it IS at the edge", () => {
+    expect(edgePeekAction(false, true)).toBe("hold");
+  });
+
+  it("closes once the pointer leaves both the edge and the panel", () => {
+    expect(edgePeekAction(false, false)).toBe("close");
+  });
+
+  it("keeps the edge zone narrow — it is the last pixels, not a target", () => {
+    expect(RIGHT_EDGE_ZONE_PX).toBeLessThanOrEqual(24);
   });
 });
 

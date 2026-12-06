@@ -184,6 +184,15 @@ export function TaskCard({
           )}
         >
           <TaskTypeIcon type={task.type} className="mt-0.5 text-xs leading-none" />
+          {/* The red dot rides the title: a card waiting for a human must be
+              findable by scanning titles, not by reading the review strip. */}
+          {needsReview && (
+            <span
+              aria-hidden
+              data-testid="task-review-dot"
+              className="mt-1.5 h-1.5 w-1.5 shrink-0 rounded-full bg-[var(--color-destructive)]"
+            />
+          )}
           <span className="min-w-0 flex-1 text-xs font-medium leading-snug text-text-primary">
             {task.title}
           </span>

@@ -1,4 +1,4 @@
-//! Setup-panel section composition (the Tools / Debug panel merge).
+//! Setup-panel section composition (one section per page).
 //!
 //! The Setup panel absorbed three sections from the two panels that no longer
 //! exist as rail entries:
@@ -6,13 +6,16 @@
 //!   - "Prompts & Skills" — was the top card of the Debug tab
 //!   - "Builtin Tools" / "MCP Servers" — were the whole of the Tools tab
 //!
-//! Clean-style sections are flat SettingsSection headings (no ExpandableRow
-//! collapse). This suite pins ORDER and that the migrated sections mount.
+//! Every section is a page of the agent-panels dialog now, so the panel shows
+//! ONE section at a time and each title is a flat SettingsSection heading (no
+//! ExpandableRow collapse). This suite pins that a page shows its own section
+//! and nothing else.
 
 import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
-import { fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import i18n from "../../i18n";
 import { useAgentStore, type AgentStorage } from "../../stores/agentStore";
+import { useLayoutStore } from "../../stores/layoutStore";
 import type {
   AgentInfo,
   McpRecommendationView,
@@ -20,9 +23,6 @@ import type {
   McpServerView,
 } from "../../lib/types";
 import { AgentSetupTab } from "./AgentSetupTab";
-import { AGENT_SETUP_CARDS } from "./agentSetupCards";
-
-const SECTION_COUNT = AGENT_SETUP_CARDS.length;
 
 vi.mock("@tauri-apps/api/core", () => ({ invoke: vi.fn(async () => ({})) }));
 vi.mock("@tauri-apps/plugin-dialog", () => ({ open: vi.fn(async () => null) }));
@@ -100,7 +100,7 @@ function stubFetch() {
 }
 
 function recommendationHeader(): HTMLElement {
-  return screen.getByRole("button", {
+  return screen.getByRole("heading", {
     name: i18n.t("agentSetup.mcpRecommended", { count: recommendedRows.length }),
   });
 }
@@ -110,12 +110,6 @@ function sectionTitles(): string[] {
   return screen.getAllByRole("heading", { level: 3 }).map((el) => el.textContent ?? "");
 }
 
-/** Open a collapsed Setup section (the title row carries the chevron). */
-function expandSection(title: string | RegExp) {
-  const btn = screen.getByRole("button", { name: title });
-  if (btn.getAttribute("aria-expanded") === "false") fireEvent.click(btn);
-  return btn;
-}
 
 describe("AgentSetupTab card composition", () => {
   beforeEach(() => {
@@ -132,28 +126,49 @@ describe("AgentSetupTab card composition", () => {
     vi.clearAllMocks();
   });
 
-  it("renders every registered section in registry order, migrated ones last", async () => {
-    render(<AgentSetupTab />);
+  it("opens the reset confirmation when the nav asks for a reset", async () => {
+    render(<AgentSetupTab section="setup" />);
+    expect(screen.queryByRole("alertdialog")).toBeNull();
+    act(() => useLayoutStore.getState().requestSetupReset());
+    await waitFor(() => expect(screen.getByRole("alertdialog")).toBeTruthy());
+    expect(
+      screen.getByRole("heading", { name: i18n.t("agentSetup.resetAgentSetup") }),
+    ).toBeTruthy();
+  });
 
-    await waitFor(() => expect(sectionTitles().length).toBeGreaterThanOrEqual(SECTION_COUNT));
+  it("shows the bot's own page and nothing else", async () => {
+    render(<AgentSetupTab section="setup" />);
 
-    expect(sectionTitles().slice(0, SECTION_COUNT)).toEqual([
+    await waitFor(() => expect(sectionTitles().length).toBeGreaterThanOrEqual(2));
+
+    expect(sectionTitles()).toEqual([
       i18n.t("agentSetup.sectionAgentInfo"),
       i18n.t("agentSetup.sectionPermissions"),
-      i18n.t("agentSetup.sectionSessionParams"),
-      i18n.t("agentSetup.sectionModelParams"),
-      i18n.t("agentSetup.sectionChatRouter"),
-      i18n.t("debugFiles.title"),
-      i18n.t("agentSetup.builtinTools", { count: 1 }),
-      i18n.t("agentSetup.mcpServers", { count: 0 }),
     ]);
+  });
+
+  it("shows one section per page, with a plain title and no collapse toggle", async () => {
+    render(<AgentSetupTab section="sessionParams" />);
+
+    await waitFor(() =>
+      expect(
+        screen.getByRole("heading", { level: 3, name: i18n.t("agentSetup.sectionSessionParams") }),
+      ).toBeTruthy(),
+    );
+    // The title is a heading, not a disclosure button.
+    expect(
+      screen.queryByRole("button", { name: i18n.t("agentSetup.sectionSessionParams") }),
+    ).toBeNull();
+    // The other sections are not on this page.
+    expect(
+      screen.queryByRole("heading", { level: 3, name: i18n.t("agentSetup.sectionAgentInfo") }),
+    ).toBeNull();
   });
 
   it("lists every builtin tool without an inner scroll cap", async () => {
     builtinToolNames = Array.from({ length: 12 }, (_, i) => `tool_${i + 1}`);
-    render(<AgentSetupTab />);
+    render(<AgentSetupTab section="builtinTools" />);
 
-    expandSection(/Builtin Tools/);
     await waitFor(() => expect(screen.getByLabelText("tool_12")).toBeTruthy());
     for (const name of builtinToolNames) expect(screen.getByLabelText(name)).toBeTruthy();
 
@@ -164,25 +179,23 @@ describe("AgentSetupTab card composition", () => {
 
   it("does not paint the recommendation card before its list has loaded", async () => {
     recommendedRows = [recommended("active")];
-    render(<AgentSetupTab />);
+    render(<AgentSetupTab section="mcpRecommended" />);
 
-    expandSection(i18n.t("agentSetup.mcpServers", { count: 0 }));
     expect(() => recommendationHeader()).toThrow();
 
-    await waitFor(() => expect(recommendationHeader().getAttribute("aria-expanded")).toBe("false"));
+    await waitFor(() => expect(recommendationHeader()).toBeTruthy());
   });
 
-  it("keeps the recommendation card collapsed and dots the header when a suggestion is unhandled", async () => {
+  it("dots the recommendation title when a suggestion is unhandled", async () => {
     recommendedRows = [recommended("installed_inactive")];
-    render(<AgentSetupTab />);
+    render(<AgentSetupTab section="mcpRecommended" />);
 
-    expandSection(i18n.t("agentSetup.mcpServers", { count: 0 }));
-    await waitFor(() => expect(recommendationHeader().getAttribute("aria-expanded")).toBe("false"));
+    await waitFor(() => expect(recommendationHeader()).toBeTruthy());
     expect(screen.queryByTestId("mcp-recommendation-dot")).not.toBeNull();
   });
 
   it("renders exactly one Prompts & Skills section", async () => {
-    render(<AgentSetupTab />);
+    render(<AgentSetupTab section="promptsSkills" />);
     await waitFor(() =>
       expect(
         screen.getAllByRole("heading", { level: 3, name: i18n.t("debugFiles.title") }),
@@ -214,8 +227,7 @@ describe("AgentSetupTab default reasoning effort options", () => {
   it("offers no second 自动 next to 「自动（跟随模型默认）」", async () => {
     seedAgent();
     stubFetch();
-    render(<AgentSetupTab />);
-    expandSection(i18n.t("agentSetup.sectionModelParams"));
+    render(<AgentSetupTab section="modelParams" />);
     await waitFor(() => expect(effortSelect()).toBeTruthy());
 
     expect(optionLabels()).not.toContain(autoLabel());
@@ -225,9 +237,8 @@ describe("AgentSetupTab default reasoning effort options", () => {
   it("still renders a legacy `auto` default, with a readable label", async () => {
     seedAgent({ defaultReasoningEffort: "auto" });
     stubFetch();
-    render(<AgentSetupTab />);
+    render(<AgentSetupTab section="modelParams" />);
 
-    expandSection(i18n.t("agentSetup.sectionModelParams"));
     await waitFor(() => expect(effortSelect().value).toBe("auto"));
     expect(effortSelect().selectedOptions[0]?.textContent).toBe(autoLabel());
   });
@@ -269,15 +280,14 @@ describe("MCP card connect states", () => {
         next_retry_in_ms: 15_000,
       },
     };
-    render(<AgentSetupTab />);
+    render(<AgentSetupTab section="mcpServers" />);
 
     // The defs arrive from `/tools`, so the section title gains its count only
     // once the fetch lands.
     const sectionTitle = i18n.t("agentSetup.mcpServers", { count: 1 });
     await waitFor(() =>
-      expect(screen.getByRole("button", { name: sectionTitle })).toBeTruthy(),
+      expect(screen.getByRole("heading", { level: 3, name: sectionTitle })).toBeTruthy(),
     );
-    expandSection(sectionTitle);
 
     const chip = await screen.findByTestId("mcp-retrying-pm");
     expect(chip.textContent).toContain("2");

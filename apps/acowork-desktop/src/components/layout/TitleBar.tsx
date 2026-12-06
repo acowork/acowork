@@ -114,10 +114,16 @@ export function TitleBar({
           edge → right panel edge) instead of being a second flex child: the
           content row is `justify-end` over ONE child, so an extra child
           would push into the anchored toggle cluster instead of occupying
-          this pane's centre. */}
+          this pane's centre.
+
+          z-10: the content row below is a positioned sibling covering the
+          whole bar, so without a rank of its own this layer would paint under
+          it — fine while the capsule was display-only, wrong now that the bot
+          capsule is a button (its clicks would hit the row). The layer stays
+          `pointer-events-none`; the button opts itself back in. */}
       {zonePaint && view && (
         <div
-          className="pointer-events-none absolute inset-y-0 flex items-center justify-center"
+          className="pointer-events-none absolute inset-y-0 z-10 flex items-center justify-center"
           style={{ left: leftZoneWidth, right: rightZoneWidth ?? 0 }}
         >
           <TopContextCapsule view={view} />

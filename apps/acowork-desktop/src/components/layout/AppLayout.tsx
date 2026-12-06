@@ -10,8 +10,9 @@ import { useProjectGroupStore } from "../../stores/projectGroupStore";
 import { RightPanel } from "../right-panel/RightPanel";
 import { type GroupPanelTab } from "./GroupRightNavBar";
 import { RightPanelDrawer } from "./RightPanelDrawer";
+import { AgentPanelsDialog } from "../right-panel/AgentPanelsDialog";
 import { useRightPanelDrawer } from "./useRightPanelDrawer";
-import { type DrawerKey } from "./rightPanelDrawerState";
+import { type DrawerKey, edgePeekAction, RIGHT_EDGE_ZONE_PX } from "./rightPanelDrawerState";
 // FileEditorPanel is lazy-loaded: its module graph pulls in monaco-editor
 // (~170 kB) plus monaco-languageclient's vscode-api stack (~1 MB) via
 // useLspClientPool. Keeping it out of the entry chunk is what actually
@@ -32,7 +33,7 @@ import {
   type GatewayAlive,
 } from "../../stores/gatewayStore";
 import { applyGatewayTransition, onMqttConnectionEdge } from "./gatewayTransition";
-import { memoryTabFallback } from "./rightPanelGate";
+import { memoryTabFallback, PINNED_PANEL_TABS } from "./rightPanelGate";
 import { MEMORY_MCP_SERVER } from "../../lib/toolInventory";
 import { useAgentStore } from "../../stores/agentStore";
 import { useServicesStore } from "../../stores/servicesStore";
@@ -516,6 +517,36 @@ export function AppLayout() {
     `${currentView}:${selectedAgentId ?? activeGroupId ?? ""}`,
   );
 
+  // ── Right-edge peek ───────────────────────────────────────────────────
+  // The pointer reaching the window's right edge slides the collapsed
+  // workspace panel out OVER the content, and the pointer leaving the panel
+  // slides it back. That is what lets a file and the tree be on screen at
+  // once: the tree costs no layout width, so the file pane keeps all of it.
+  //
+  // Only the chat view's workspace panel: a group chat's right panel is the
+  // members list, and the pm / docs views own their own panels.
+  const edgePeekEnabled =
+    currentView === "chat" && rightPanelCollapsed && !!selectedAgentId;
+  useEffect(() => {
+    if (!edgePeekEnabled) return;
+    const onMove = (e: MouseEvent) => {
+      // "Over the panel" is read off the event target rather than off a
+      // mouseenter flag: the pointer crossing from the edge into the panel
+      // is one event, and both facts have to be true at the same time.
+      const overPanel =
+        e.target instanceof Element &&
+        e.target.closest("[data-drawer-panel]") !== null;
+      const action = edgePeekAction(
+        e.clientX >= window.innerWidth - RIGHT_EDGE_ZONE_PX,
+        overPanel,
+      );
+      if (action === "open") rightDrawer.enter("workspace");
+      else if (action === "close") rightDrawer.railLeave();
+    };
+    window.addEventListener("mousemove", onMove);
+    return () => window.removeEventListener("mousemove", onMove);
+  }, [edgePeekEnabled, rightDrawer.enter, rightDrawer.railLeave]);
+
   /** The panel a peek shows. `key` is what the rail hovered; the switch is
    *  the single place that maps rail → surface, so a new right rail adds one
    *  case here and one `onHoverStart` on its tile. */
@@ -530,9 +561,11 @@ export function AppLayout() {
       case "view_docs":
         return <DocSettingsPanel key={key} width={rightWidth} overlay onClose={() => setDocPanelOpen(true)} />;
       default:
-        // Agent panel tab. `onTabChange` / `onCollapse` are inert: the
-        // drawer's tab is whatever tile the pointer is on, and it leaves when
-        // the pointer does.
+        // Agent panel tab. `onTabChange` is inert: the drawer's tab is
+        // whatever tile the pointer is on, and it leaves when the pointer
+        // does. The tab set is the pinned pane's, so a peek is the same
+        // surface the reader left — and no hidden panel bodies are mounted
+        // behind it.
         return (
           <RightPanel
             key={key}
@@ -541,7 +574,7 @@ export function AppLayout() {
             isDebugMode={isDebugMode}
             activeTab={key}
             onTabChange={() => {}}
-            onCollapse={() => {}}
+            tabs={PINNED_PANEL_TABS}
           />
         );
     }
@@ -948,10 +981,6 @@ export function AppLayout() {
     if (fit.rightWidth !== rightPaneWidth) setRightWidth(fit.rightWidth);
   }, [windowWidth, sidebarWidth, renderedFileWidth, rightPaneWidth, hasOpenFiles]);
 
-  const toggleRightPanel = useCallback(() => {
-    setRightPanelCollapsed((prev) => !prev);
-  }, []);
-
   const openSettings = useCallback((tab: SettingsTabId = "profile") => {
     setSettingsInitialTab(tab);
     setSettingsOpen(true);
@@ -1308,7 +1337,7 @@ export function AppLayout() {
                 )}
 
                 {!rightPanelCollapsed && selectedAgentId && (
-                  <RightPanel width={rightWidth} onCollapse={toggleRightPanel} isDebugMode={isDebugMode} onResizeStart={handleMouseDownRight} activeTab={activeTab} onTabChange={setActiveTab} />
+                  <RightPanel width={rightWidth} isDebugMode={isDebugMode} onResizeStart={handleMouseDownRight} activeTab={activeTab} onTabChange={setActiveTab} tabs={PINNED_PANEL_TABS} />
                 )}
 
                 {!rightPanelCollapsed && !selectedAgentId && activeGroupId && !activeIsDm && (
@@ -1384,6 +1413,10 @@ export function AppLayout() {
       {/* ADR-081: app-wide global search dialog (Ctrl+Shift+F). Fixed
           overlay; mounted regardless of current view. */}
       <GlobalSearchDialog onNavigate={handleViewChange} />
+
+      {/* Setup / Status / Memory / Tasks left the right pane for this dialog;
+          the title-bar capsule opens it (fixed overlay). */}
+      <AgentPanelsDialog isDebugMode={isDebugMode} />
 
       {/* ADR-121 §6.4: the Save As target picker a hosted app's save asks for.
           Mounted once here; both the editor preview and the app canvas open it

@@ -1,0 +1,196 @@
+/**
+ * AgentPanelsDialog — Setup / Status / Memory / Tasks as a modal.
+ *
+ * Why a dialog: those panels used to be sibling tabs of the workspace in
+ * the right pane, so the pane had to stay wide enough for the biggest of them
+ * even when the user only wanted the file tree. They are all "tell me about
+ * this bot" surfaces, read occasionally — a dialog opened from the title-bar
+ * capsule costs one click and gives the workspace pane back its width.
+ *
+ * The nav lists the Setup panel's sections as pages of their own: the
+ * session / model / router settings, the prompts & skills tree and the tool
+ * lists each got a row next to Setup, and the page shows its section's title
+ * as a plain heading.
+ *
+ * Layout mirrors `SettingsDialog` (left pill nav + main pane with a section
+ * title and a close control) so the app has ONE dialog grammar. The bodies are
+ * `RightPanel`'s own, not copies: it is given `embedded` (host owns the
+ * surface) and the tab list, and renders exactly the panels this dialog offers.
+ */
+import { useEffect, type ReactNode } from "react";
+import {
+  Cpu,
+  FileText,
+  ListChecks,
+  RotateCcw,
+  Route,
+  Server,
+  SlidersHorizontal,
+  Sparkles,
+  Wrench,
+  X,
+} from "lucide-react";
+import { useTranslation } from "../../i18n/useTranslation";
+import { useEscapeClose } from "../../hooks/useEscapeClose";
+import {
+  DIALOG_BACKDROP_CLASS,
+  DIALOG_LARGE_FIXED_CLASS,
+  DIALOG_SHEET_CLASS,
+} from "../../lib/dialogChrome";
+import { cn } from "../../lib/utils";
+import { interactiveHover, listRowSelectedTint } from "../../lib/ui-styles";
+import { useAgentStore } from "../../stores/agentStore";
+import { useLayoutStore, type PanelTab } from "../../stores/layoutStore";
+import { panelsDialogTabs } from "../layout/rightPanelGate";
+import { usePendingReviewCount } from "../layout/usePendingReviewCount";
+import { OutlineSettingsIcon } from "../common/SettingsIcon";
+import { OutlineGaugeIcon } from "../common/GaugeIcon";
+import { OutlineDatabaseIcon } from "../common/DatabaseIcon";
+import { OutlineBugIcon } from "../common/BugIcon";
+import { RightPanel } from "./RightPanel";
+
+const NAV_ICONS: Partial<Record<PanelTab, ReactNode>> = {
+  setup: <OutlineSettingsIcon className="h-4 w-4" />,
+  sessionParams: <SlidersHorizontal className="h-4 w-4" />,
+  modelParams: <Cpu className="h-4 w-4" />,
+  chatRouter: <Route className="h-4 w-4" />,
+  promptsSkills: <FileText className="h-4 w-4" />,
+  builtinTools: <Wrench className="h-4 w-4" />,
+  mcpRecommended: <Sparkles className="h-4 w-4" />,
+  mcpServers: <Server className="h-4 w-4" />,
+  status: <OutlineGaugeIcon className="h-4 w-4" />,
+  memory: <OutlineDatabaseIcon className="h-4 w-4" />,
+  tasks: <ListChecks className="h-4 w-4" />,
+  debug: <OutlineBugIcon className="h-4 w-4" />,
+};
+
+export function AgentPanelsDialog({ isDebugMode = false }: { isDebugMode?: boolean }) {
+  const { t } = useTranslation();
+  const open = useLayoutStore((s) => s.panelsDialogOpen);
+  const setOpen = useLayoutStore((s) => s.setPanelsDialogOpen);
+  const activeTab = useLayoutStore((s) => s.activePanelTab);
+  const setActiveTab = useLayoutStore((s) => s.setActivePanelTab);
+  const requestSetupReset = useLayoutStore((s) => s.requestSetupReset);
+  const selectedAgentId = useAgentStore((s) => s.selectedAgentId);
+  const close = () => setOpen(false);
+  useEscapeClose(open, close);
+
+  // 待审批的任务数：Tasks 那一行挂红点，和标题栏胶囊上的那颗同源同口径，
+  // 否则用户点进 dialog 反而看不到红点来自哪一页。
+  // Only while the dialog is open: the capsule above already keeps a copy of
+  // this count, so a second always-on watcher would be a second request for
+  // the same list.
+  const pendingReview = usePendingReviewCount(open ? selectedAgentId : null);
+
+  const tabs = panelsDialogTabs(isDebugMode);
+  const current = tabs.includes(activeTab) ? activeTab : tabs[0];
+
+  // The remembered tab can be one this dialog does not carry (`workspace`,
+  // the pre-dialog default). Land it on a real one so the memory panel's
+  // "am I on screen?" gate and the nav highlight agree with what renders.
+  useEffect(() => {
+    if (open && !tabs.includes(activeTab)) setActiveTab(tabs[0]);
+  }, [open, activeTab, tabs, setActiveTab]);
+
+  if (!open || !selectedAgentId) return null;
+
+  return (
+    <div className="fixed inset-0 z-50 flex items-center justify-center">
+      <div className={DIALOG_BACKDROP_CLASS} onClick={close} />
+      <div
+        role="dialog"
+        aria-modal="true"
+        aria-label={t("rightPanel.panelsDialog")}
+        className={cn(
+          DIALOG_SHEET_CLASS,
+          DIALOG_LARGE_FIXED_CLASS,
+          "flex w-[min(880px,92vw)] overflow-hidden",
+        )}
+      >
+        <nav
+          className="flex w-[200px] shrink-0 flex-col gap-0.5 bg-black/[0.035] px-2.5 py-4 dark:bg-white/[0.06]"
+          aria-label={t("rightPanel.panelsDialog")}
+        >
+          {tabs.map((id) => {
+            const isCurrent = id === current;
+            return (
+              <button
+                key={id}
+                type="button"
+                onClick={() => setActiveTab(id)}
+                aria-current={isCurrent ? "page" : undefined}
+                className={cn(
+                  "flex w-full items-center gap-2.5 rounded-full px-3 py-[9px] text-left text-[length:var(--ui-text-chrome)] font-medium leading-none transition-colors",
+                  isCurrent
+                    ? `${listRowSelectedTint} text-text-primary`
+                    : `text-text-primary ${interactiveHover}`,
+                )}
+              >
+                <span className="shrink-0 text-text-secondary" aria-hidden>
+                  {NAV_ICONS[id]}
+                </span>
+                <span className="flex min-w-0 flex-1 items-center gap-1.5">
+                  <span className="min-w-0 truncate">{t(`rightPanel.${id}`)}</span>
+                  {id === "tasks" && pendingReview > 0 && (
+                    <span
+                      aria-hidden
+                      data-testid="panels-dialog-tasks-review-dot"
+                      className="h-1.5 w-1.5 shrink-0 rounded-full bg-[var(--color-destructive)]"
+                    />
+                  )}
+                </span>
+              </button>
+            );
+          })}
+
+          {/* Reset is a bot-level action, not a page: it clears every config
+              field at once. It sits last in the nav, below the pages. */}
+          <div className="my-2 h-px shrink-0 bg-border-divider" aria-hidden />
+          <button
+            type="button"
+            onClick={requestSetupReset}
+            data-testid="panels-dialog-reset"
+            className={cn(
+              "flex w-full items-center gap-2.5 rounded-full px-3 py-[9px] text-left text-[length:var(--ui-text-chrome)] font-medium leading-none text-text-secondary transition-colors",
+              interactiveHover,
+            )}
+          >
+            <span className="shrink-0 text-text-secondary" aria-hidden>
+              <RotateCcw className="h-4 w-4" />
+            </span>
+            <span className="min-w-0 flex-1 truncate">
+              {t("agentSetup.resetToDefaults")}
+            </span>
+          </button>
+        </nav>
+
+        <div className="relative flex h-full min-h-0 min-w-0 flex-1 flex-col overflow-hidden bg-right-panel">
+          <div className="flex shrink-0 items-center justify-between gap-2 px-7 pb-4 pt-[22px] pr-14">
+            <h2 className="min-w-0 truncate text-xl font-bold tracking-tight text-text-primary">
+              {t(`rightPanel.${current}`)}
+            </h2>
+          </div>
+          <button
+            type="button"
+            onClick={close}
+            aria-label={t("common.close")}
+            className={cn(
+              "absolute right-4 top-4 z-10 flex h-8 w-8 items-center justify-center rounded-lg text-text-secondary transition-colors hover:text-text-primary",
+              interactiveHover,
+            )}
+          >
+            <X className="h-[18px] w-[18px]" />
+          </button>
+
+          <RightPanel
+            embedded
+            tabs={tabs}
+            activeTab={current}
+            onTabChange={setActiveTab}
+            isDebugMode={isDebugMode}
+          />
+        </div>
+      </div>
+    </div>
+  );
+}

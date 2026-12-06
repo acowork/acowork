@@ -17,6 +17,7 @@
 import { useMemo } from "react";
 import {
   AppWindow,
+  ChevronDown,
   FileText,
   FolderKanban,
   LayoutDashboard,
@@ -28,6 +29,9 @@ import { useAgentStore } from "../../stores/agentStore";
 import { useProjectGroupStore } from "../../stores/projectGroupStore";
 import { usePmWorkflowStore } from "../../stores/pm/workflowStore";
 import { useAuthStore } from "../../stores/authStore";
+import { useLayoutStore } from "../../stores/layoutStore";
+import { interactiveHover } from "../../lib/ui-styles";
+import { usePendingReviewCount } from "./usePendingReviewCount";
 import { AgentAvatar } from "../common/AgentAvatar";
 import { GroupAvatarStack } from "../chat/GroupAvatarStack";
 import { MemberAvatar, useResolvedMembers } from "../../views/pm/pmMembers";
@@ -54,6 +58,11 @@ export function TopContextCapsule({ view }: { view: NavView }) {
       : null,
   );
   const pane = usePmWorkflowStore((s) => s.activePane);
+  const setPanelsDialogOpen = useLayoutStore((s) => s.setPanelsDialogOpen);
+  // 待审批的任务：胶囊上挂一颗红点，用户点进来就能直接看到要裁决的卡片。
+  const pendingReview = usePendingReviewCount(
+    view === "chat" ? selectedAgentId : null,
+  );
 
   // ── A section (Projects / Workflows / Docs / Apps) ──
   // `projects` and `workflows` share one NavView; the pane tells them apart.
@@ -100,9 +109,25 @@ export function TopContextCapsule({ view }: { view: NavView }) {
   // ── A bot ──
   // A bot wins over a group: the stores keep them mutually exclusive, but the
   // agent selection is the one the middle pane actually renders.
+  // The bot capsule is the entry to the agent-panels dialog (Setup / Status /
+  // Memory / Tasks). Two class names are load-bearing:
+  //   - `pointer-events-auto`: the title bar wraps this capsule in a
+  //     `pointer-events-none` centring layer, so without it the button would
+  //     paint but never receive the click;
+  //   - `fixed-radius`: the pill-radius rule in styles/globals.css squares off
+  //     any <button> with a direct <img> child (the avatar), which turned the
+  //     capsule into a rounded rectangle. The marker sits in that rule's
+  //     `:not()` list, so `rounded-full` stays in charge.
   if (selectedAgentId && agentMeta) {
     return (
-      <div data-testid="top-context-capsule" className={`${CAPSULE_CN} pl-1`}>
+      <button
+        type="button"
+        data-testid="top-context-capsule"
+        onClick={() => setPanelsDialogOpen(true)}
+        aria-haspopup="dialog"
+        title={t("rightPanel.panelsDialog")}
+        className={`${CAPSULE_CN} fixed-radius pointer-events-auto pl-1 transition-colors ${interactiveHover}`}
+      >
         <AgentAvatar
           agentId={selectedAgentId}
           displayName={agentMeta.name}
@@ -113,7 +138,15 @@ export function TopContextCapsule({ view }: { view: NavView }) {
           className="shrink-0"
         />
         <span className="min-w-0 truncate">{agentMeta.name}</span>
-      </div>
+        {pendingReview > 0 && (
+          <span
+            aria-hidden
+            data-testid="top-capsule-review-dot"
+            className="h-2 w-2 shrink-0 rounded-full bg-[var(--color-destructive)]"
+          />
+        )}
+        <ChevronDown className="h-3.5 w-3.5 shrink-0 text-text-tertiary" aria-hidden />
+      </button>
     );
   }
 

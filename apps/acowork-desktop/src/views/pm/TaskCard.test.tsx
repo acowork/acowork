@@ -113,6 +113,19 @@ describe("TaskCard card grammar", () => {
   });
 });
 
+describe("TaskCard 待审批红点", () => {
+  // 红点挂在标题上：用户是扫标题找要裁决的卡，不是读审核条。
+  it("dots the title while the task waits for a human", () => {
+    renderCard({ status: "submitted" });
+    expect(screen.getByTestId("task-review-dot")).toBeTruthy();
+  });
+
+  it("dots nothing when the task is not up for review", () => {
+    renderCard({ status: "in_progress" });
+    expect(screen.queryByTestId("task-review-dot")).toBeNull();
+  });
+});
+
 describe("TaskCard 驳回影响面（ADR-125 D12）", () => {
   // 驳回会连带撤回基于这次提交的下游产出。数字必须在**点之前**出现在卡上：
   // 点完再从活动流里发现就晚了，而人类并不知道自己刚撤掉了什么。

@@ -39,10 +39,17 @@ import {
   SettingsRow,
   SettingsSection,
 } from "../settings/SettingsSection";
-import { AGENT_SETUP_DEFAULT_OPEN } from "./agentSetupCards";
-import { DIALOG_GHOST_BTN_CLASS } from "../../lib/dialogChrome";
+import { useLayoutStore, type AgentSetupSection } from "../../stores/layoutStore";
 import { CONTROL_SURFACE_CLASS } from "../../lib/ui-styles";
 import { cn } from "../../lib/utils";
+
+/** Pages that own bot-config fields — the only ones with something to save. */
+const CONFIG_SECTIONS: readonly AgentSetupSection[] = [
+  "setup",
+  "sessionParams",
+  "modelParams",
+  "chatRouter",
+];
 
 /** Right-rail row control — fills the SettingsRow controlGrow column. */
 const ROW_CONTROL =
@@ -169,7 +176,17 @@ const DEBOUNCE_BY_FIELD: Record<WiredField, number> = {
 
 // ── Component ───────────────────────────────────────────────────────────
 
-export function AgentSetupTab() {
+/**
+ * The Setup panel, one section per page.
+ *
+ * `section` picks what this page shows: the bot's own Setup page (Bot Info +
+ * Permissions) or one of the sections that became pages of their own in the
+ * agent-panels dialog. Every section stays mounted and is hidden with
+ * `display:none` — the pages share one config fetch, one pending-write queue
+ * and one set of loaded card lists, and remounting them per page would refetch
+ * everything the user just looked at.
+ */
+export function AgentSetupTab({ section }: { section: AgentSetupSection }) {
   const { t } = useTranslation();
   const { addToast } = useToast();
   const { agents, selectedAgentId, applyAgentIdentity } = useAgentStore();
@@ -226,6 +243,19 @@ export function AgentSetupTab() {
    * `fieldVersionsRef`, not a second mechanism.
    */
   const avatarSeqRef = useRef(0);
+
+  // The dialog's nav owns the Reset button (it is a bot-level action, not a
+  // page action); the reset itself stays here, because it has to cancel the
+  // pending debounced writes before clearing anything. The counter is
+  // consumed once: the ref keeps a late mount from replaying an old request.
+  const setupResetSeq = useLayoutStore((s) => s.setupResetSeq);
+  // Seeded with the current value: a mount must not replay an old request.
+  const lastResetSeqRef = useRef(setupResetSeq);
+  useEffect(() => {
+    if (setupResetSeq === lastResetSeqRef.current) return;
+    lastResetSeqRef.current = setupResetSeq;
+    setShowResetConfirm(true);
+  }, [setupResetSeq]);
 
   /**
    * What the header avatar paints *right now*.
@@ -1019,10 +1049,9 @@ export function AgentSetupTab() {
         </div>
       )}
       {/* Agent Info — SettingsSection flat block (Settings dialog grammar). */}
+      <div style={{ display: section === "setup" ? undefined : "none" }}>
       <SettingsSection
         title={t("agentSetup.sectionAgentInfo")}
-        collapsible
-        defaultOpen={AGENT_SETUP_DEFAULT_OPEN.agentInfo}
       >
         <SettingsBlock>
           <div className="space-y-3">
@@ -1202,8 +1231,6 @@ export function AgentSetupTab() {
       {/* Permissions — same PermissionDialog inline form, SettingsSection chrome. */}
       <SettingsSection
         title={t("agentSetup.sectionPermissions")}
-        collapsible
-        defaultOpen={AGENT_SETUP_DEFAULT_OPEN.permissions}
       >
         <SettingsBlock>
           {/* `open` + a no-op `onClose`: the section cannot be dismissed, and the
@@ -1220,11 +1247,11 @@ export function AgentSetupTab() {
           />
         </SettingsBlock>
       </SettingsSection>
+      </div>
 
+      <div style={{ display: section === "sessionParams" ? undefined : "none" }}>
       <SettingsSection
         title={t("agentSetup.sectionSessionParams")}
-        collapsible
-        defaultOpen={AGENT_SETUP_DEFAULT_OPEN.sessionParams}
       >
         {/* Session Language — empty = follow global UserProfile.language. */}
         <SettingsRow
@@ -1393,11 +1420,11 @@ export function AgentSetupTab() {
           }
         />
       </SettingsSection>
+      </div>
 
+      <div style={{ display: section === "modelParams" ? undefined : "none" }}>
       <SettingsSection
         title={t("agentSetup.sectionModelParams")}
-        collapsible
-        defaultOpen={AGENT_SETUP_DEFAULT_OPEN.modelParams}
       >
         <SettingsRow
           controlGrow
@@ -1504,11 +1531,11 @@ export function AgentSetupTab() {
           }
         />
       </SettingsSection>
+      </div>
 
+      <div style={{ display: section === "chatRouter" ? undefined : "none" }}>
       <SettingsSection
         title={t("agentSetup.sectionChatRouter")}
-        collapsible
-        defaultOpen={AGENT_SETUP_DEFAULT_OPEN.chatRouter}
       >
         <SettingsRow
           controlGrow
@@ -1585,13 +1612,24 @@ export function AgentSetupTab() {
           }
         />
       </SettingsSection>
+      </div>
 
-      <PromptsSkillsCard />
+      <div style={{ display: section === "promptsSkills" ? undefined : "none" }}>
+        <PromptsSkillsCard />
+      </div>
 
-      <ToolsCards />
+      <ToolsCards section={section} />
 
-      {/* Footer: saving indicator + reset (ADR-052 follow-up) */}
-      <div className="mb-[22px] flex items-center gap-3 px-0.5">
+      {/* Footer: saving indicator + reset (ADR-052 follow-up). Only the
+          pages that own config fields have something to save. */}
+      <div
+        className={cn(
+          "mb-[22px] flex items-center gap-3 px-0.5",
+        )}
+        style={{
+          display: CONFIG_SECTIONS.includes(section) ? undefined : "none",
+        }}
+      >
         <span
           className="flex-1 text-[length:var(--ui-text-chrome)] tabular-nums text-text-tertiary"
           aria-live="polite"
@@ -1602,13 +1640,6 @@ export function AgentSetupTab() {
               ? t("agentSetup.savingChanges", { count: savingFields.size })
               : t("agentSetup.allChangesSaved")}
         </span>
-        <button
-          type="button"
-          onClick={() => setShowResetConfirm(true)}
-          className={cn(DIALOG_GHOST_BTN_CLASS, "bg-black/[0.06] dark:bg-white/10")}
-        >
-          {t("agentSetup.resetToDefaults")}
-        </button>
       </div>
 
       <ConfirmDialog

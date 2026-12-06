@@ -11,15 +11,48 @@ import { useHostedAppDocumentStore } from "./hostedAppDocumentStore";
  * type; a second copy of the union is how the rail and the panel drift apart.
  *
  * The `tools` tab is gone: its Builtin Tools / MCP cards moved into the
- * `setup` panel (see `components/right-panel/agentSetupCards.ts`), so there
- * is no longer a rail entry that could become the active tab.
+ * Setup panel and are now Setup sections of their own (see
+ * `SETUP_SECTION_TABS` below), so there is no longer a rail entry that could
+ * become the active tab.
  *
  * `tasks` is the odd one out on purpose: it is the only tab whose data does
  * NOT come from the selected agent's Runtime but from the PM service (the
  * tasks dispatched to that agent), so it stays available while the agent is
  * stopped — see `RightNavBar`'s `show` flags.
  */
-export type PanelTab = "debug" | "status" | "setup" | "memory" | "workspace" | "tasks";
+/**
+ * The Setup panel's sections, each of which is now a page of its own in the
+ * agent-panels dialog (the nav on the left lists them; the page shows the
+ * section's title as a plain heading).
+ *
+ * `setup` is the page that keeps what belongs to the bot itself: Bot Info
+ * and Permissions. The rest moved out of it.
+ */
+export const SETUP_SECTION_TABS = [
+    "setup",
+    "sessionParams",
+    "modelParams",
+    "chatRouter",
+    "promptsSkills",
+    "builtinTools",
+    "mcpRecommended",
+    "mcpServers",
+] as const;
+
+export type AgentSetupSection = (typeof SETUP_SECTION_TABS)[number];
+
+export type PanelTab =
+    | "debug"
+    | "status"
+    | "memory"
+    | "workspace"
+    | "tasks"
+    | AgentSetupSection;
+
+/** Is this tab one of the Setup panel's own pages? */
+export function isSetupSection(tab: PanelTab): tab is AgentSetupSection {
+    return (SETUP_SECTION_TABS as readonly string[]).includes(tab);
+}
 
 /** Settings page tabs — keep in sync with SettingsPage's tab list. */
 export type SettingsTabId =
@@ -33,7 +66,8 @@ export type SettingsTabId =
     | "lsp";
 
 interface LayoutState {
-    /** Currently active tab in the right panel. */
+    /** Selected tab of the agent-panels dialog (see `panelsDialogOpen`). The
+     *  pinned right pane no longer reads it: workspace is its only content. */
     activePanelTab: PanelTab;
     setActivePanelTab: (tab: PanelTab) => void;
 
@@ -74,6 +108,27 @@ interface LayoutState {
     /** Whether the docs view's right settings panel is open (see pmPanelOpen). */
     docPanelOpen: boolean;
     setDocPanelOpen: (open: boolean | ((prev: boolean) => boolean)) => void;
+
+    /**
+     * Whether the agent-panels dialog (Setup / Status / Memory / Tasks, opened
+     * from the title-bar capsule) is open. Those panels left the right pane,
+     * which now shows the workspace and nothing else, so `activePanelTab` is
+     * the dialog's selection — a store field rather than dialog state because
+     * surfaces inside it (the memory panel's refetch gate) ask "am I on
+     * screen?" from outside the dialog's tree. Never persisted.
+     */
+    panelsDialogOpen: boolean;
+    setPanelsDialogOpen: (open: boolean) => void;
+
+    /**
+     * Monotonically-increasing counter for "reset this bot's setup" requests.
+     * The dialog's nav carries the Reset button; the Setup panel owns the
+     * reset itself (it has to drop the pending debounced writes first), so it
+     * listens for the counter and opens its confirmation. Same consume-once
+     * contract as `workspacePanelRequestSeq`.
+     */
+    setupResetSeq: number;
+    requestSetupReset: () => void;
 
     /**
      * Monotonically-increasing counter for "show me the workspace panel" requests.
@@ -335,6 +390,12 @@ export const useLayoutStore = create<LayoutState>((set) => ({
                     ? (open as (prev: boolean) => boolean)(state.docPanelOpen)
                     : open,
         })),
+
+    panelsDialogOpen: false,
+    setPanelsDialogOpen: (open) => set({ panelsDialogOpen: open }),
+
+    setupResetSeq: 0,
+    requestSetupReset: () => set((st) => ({ setupResetSeq: st.setupResetSeq + 1 })),
 
     workspacePanelRequestSeq: 0,
     requestShowWorkspacePanel: () =>

@@ -15,7 +15,7 @@ import { Dropdown } from "../common/Dropdown";
 import { OverlayScrollbar } from "../common/OverlayScrollbar";
 import { subTypeOptions } from "./nodeTypeI18n";
 import { indexHealthBanner } from "./indexHealth";
-import { visiblePanelTab } from "../layout/rightPanelGate";
+import { panelsDialogTab } from "../layout/rightPanelGate";
 import { SettingsSection } from "../settings/SettingsSection";
 import { interactiveHover } from "../../lib/ui-styles";
 import { cn } from "../../lib/utils";
@@ -122,13 +122,11 @@ export function MemoryPanel() {
     void fetchNodes(selectedAgentId);
   }, [filters, page, pageSize, selectedAgentId, isAgentRunning, fetchNodes]);
 
-  // Re-fetch when the memory tab becomes visible — pinned into the layout or
-  // previewed by the hover drawer (agent was started while another tab was
-  // active, so data was never loaded for the running agent). `visiblePanelTab`
-  // rather than `activePanelTab` because the drawer shows this panel while the
-  // layout still reports it collapsed, and a peek at stale memory is worse
-  // than no peek.
-  const memoryPanelVisible = useLayoutStore((s) => visiblePanelTab(s) === "memory");
+  // Re-fetch when this panel becomes visible (agent was started while another
+  // panel was open, so data was never loaded for the running agent). It lives
+  // in the agent-panels dialog now, so "visible" = that dialog is open on this
+  // panel; the pinned right pane only ever shows the workspace.
+  const memoryPanelVisible = useLayoutStore((s) => panelsDialogTab(s) === "memory");
   useEffect(() => {
     if (!selectedAgentId || !isAgentRunning) return;
     if (!memoryPanelVisible) return;

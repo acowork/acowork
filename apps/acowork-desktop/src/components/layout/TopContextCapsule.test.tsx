@@ -10,12 +10,14 @@
  * pane decides), and a Docs/Apps view that renders no capsule at all.
  */
 import { describe, expect, it, beforeEach, vi } from "vitest";
-import { render, screen } from "@testing-library/react";
+import { fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { TopContextCapsule } from "./TopContextCapsule";
 import { useAgentStore } from "../../stores/agentStore";
 import { useProjectGroupStore } from "../../stores/projectGroupStore";
 import { usePmWorkflowStore } from "../../stores/pm/workflowStore";
 import { useAuthStore } from "../../stores/authStore";
+import { useLayoutStore } from "../../stores/layoutStore";
+import * as pmApi from "../../lib/pm-api";
 
 // The avatar's custom-image path fetches bytes; the capsule only needs the
 // deterministic fallback in tests.
@@ -23,6 +25,14 @@ vi.mock("../common/AgentAvatar", () => ({
   AgentAvatar: ({ displayName }: { displayName?: string }) => (
     <span data-testid="capsule-avatar" aria-label={displayName} />
   ),
+}));
+
+// 待审批红点自己取数：PM 服务 + 门铃事件，测试里都换成假的。
+vi.mock("../../lib/pm-api", () => ({
+  listPendingReviews: vi.fn(async () => [] as Array<{ assignee: string | null; status: string }>),
+}));
+vi.mock("@tauri-apps/api/event", () => ({
+  listen: () => Promise.resolve(() => {}),
 }));
 
 const capsule = () => screen.getByTestId("top-context-capsule");
@@ -49,6 +59,25 @@ describe("TopContextCapsule", () => {
     expect(screen.getByTestId("capsule-avatar").getAttribute("aria-label")).toBe(
       "Ponytail.Rel",
     );
+  });
+
+  it("is the button that opens the agent-panels dialog — and keeps the pill shape", () => {
+    useAgentStore.setState({
+      selectedAgentId: "agent-1",
+      agents: { "agent-1": { meta: { name: "Ponytail.Rel" }, sessions: [] } as never },
+    });
+    useLayoutStore.setState({ panelsDialogOpen: false });
+    render(<TopContextCapsule view="chat" />);
+    // A real <button>, not a div with a click handler: the title bar's
+    // drag-region layer only lets clickable elements through.
+    expect(capsule().tagName).toBe("BUTTON");
+    // `fixed-radius` opts out of the pill-mode `:has(> img)` rule that squares
+    // off a button wrapping an avatar — the regression this pins is the
+    // capsule turning into a rounded rectangle.
+    expect(capsule().className).toContain("rounded-full");
+    expect(capsule().className).toContain("fixed-radius");
+    fireEvent.click(capsule());
+    expect(useLayoutStore.getState().panelsDialogOpen).toBe(true);
   });
 
   it("names the selected group and shows the composite member grid", () => {
@@ -131,5 +160,32 @@ describe("TopContextCapsule", () => {
   it("renders nothing in a view with no middle pane", () => {
     const { container } = render(<TopContextCapsule view="settings" />);
     expect(container.querySelector('[data-testid="top-context-capsule"]')).toBeNull();
+  });
+});
+
+describe("TopContextCapsule 待审批红点", () => {
+  beforeEach(() => {
+    useAgentStore.setState({
+      selectedAgentId: "agent-1",
+      agents: { "agent-1": { meta: { name: "Ponytail.Rel" }, sessions: [] } as never },
+    });
+    vi.mocked(pmApi.listPendingReviews).mockResolvedValue([]);
+  });
+
+  it("dots the capsule while this bot has a task waiting for a human", async () => {
+    vi.mocked(pmApi.listPendingReviews).mockResolvedValue([
+      { assignee: "agent-1", status: "submitted" },
+    ] as never);
+    render(<TopContextCapsule view="chat" />);
+    expect(await screen.findByTestId("top-capsule-review-dot")).toBeTruthy();
+  });
+
+  it("leaves the capsule clean when the waiting task belongs to another bot", async () => {
+    vi.mocked(pmApi.listPendingReviews).mockResolvedValue([
+      { assignee: "agent-2", status: "submitted" },
+    ] as never);
+    render(<TopContextCapsule view="chat" />);
+    await waitFor(() => expect(pmApi.listPendingReviews).toHaveBeenCalled());
+    expect(screen.queryByTestId("top-capsule-review-dot")).toBeNull();
   });
 });

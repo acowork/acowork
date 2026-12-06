@@ -2296,10 +2296,9 @@ input[type="radio"]:checked {
    value to animate from on the frame it appears — an animation runs from
    its `from` state regardless of when the element entered the tree.
 
-   `--drawer-rail-offset` is the rail the drawer parks itself left of, set
-   inline by RightPanelDrawer.tsx. The exit has to travel that extra strip
-   as well as the panel's own width, or a 40px sliver of a "closed" drawer
-   stays visible under the rail.
+   `--drawer-rail-offset` is gone with the far-right rail: the drawer parks
+   flush against the window's right edge, so translating it by its own width
+   is enough to hide it completely.
 
    `DRAWER_RETRACT_MS` in rightPanelDrawerState.ts is the unmount timer for
    right-drawer-out and MUST stay equal to its 180ms — the global
@@ -2307,7 +2306,7 @@ input[type="radio"]:checked {
    behaves there, it just snaps. */
 @keyframes right-drawer-in {
   from {
-    transform: translateX(calc(100% + var(--drawer-rail-offset, 40px)));
+    transform: translateX(100%);
   }
 
   to {
@@ -2321,7 +2320,7 @@ input[type="radio"]:checked {
   }
 
   to {
-    transform: translateX(calc(100% + var(--drawer-rail-offset, 40px)));
+    transform: translateX(100%);
   }
 }
 

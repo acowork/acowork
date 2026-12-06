@@ -12,9 +12,12 @@ import { describe, it, expect } from "vitest";
 import {
     memoryTabAvailable,
     memoryTabFallback,
-    visiblePanelTab,
+    panelsDialogTab,
+    panelsDialogTabs,
+    PINNED_PANEL_TABS,
     workspacePanelVisible,
 } from "./rightPanelGate";
+import { SETUP_SECTION_TABS } from "../../stores/layoutStore";
 
 const ON = { agentRunning: true, memoryServiceReady: true, memoryMcpActive: true };
 
@@ -73,31 +76,49 @@ describe("memoryTabFallback", () => {
 });
 
 
-describe("visiblePanelTab", () => {
-    const pinned = { activePanelTab: "memory", rightPanelCollapsed: false, hoverPanelTab: null };
-
-    it("is the active tab when the panel is pinned open", () => {
-        expect(visiblePanelTab(pinned)).toBe("memory");
+describe("panelsDialogTabs", () => {
+    it("offers the Setup pages and the agent panels, never the pinned one", () => {
+        expect(panelsDialogTabs(false)).toEqual([
+            ...SETUP_SECTION_TABS,
+            "status",
+            "memory",
+            "tasks",
+        ]);
+        for (const tab of PINNED_PANEL_TABS) {
+            expect(panelsDialogTabs(false)).not.toContain(tab);
+            expect(panelsDialogTabs(true)).not.toContain(tab);
+        }
     });
 
-    it("is nothing while the layout is collapsed", () => {
-        expect(visiblePanelTab({ ...pinned, rightPanelCollapsed: true })).toBeNull();
+    it("adds the debug tab only in debug mode", () => {
+        expect(panelsDialogTabs(true)).toContain("debug");
+        expect(panelsDialogTabs(false)).not.toContain("debug");
     });
 
-    it("is the previewed tab while the drawer is up — collapsed no longer means invisible", () => {
-        expect(visiblePanelTab({ activePanelTab: "memory", rightPanelCollapsed: true, hoverPanelTab: "workspace" }))
-            .toBe("workspace");
+    it("hands back the same array per mode (hook dependency arrays)", () => {
+        expect(panelsDialogTabs(false)).toBe(panelsDialogTabs(false));
+        expect(panelsDialogTabs(true)).toBe(panelsDialogTabs(true));
+    });
+});
+
+describe("panelsDialogTab", () => {
+    const open = {
+        activePanelTab: "memory" as const,
+        rightPanelCollapsed: false,
+        hoverPanelTab: null,
+        panelsDialogOpen: true,
+    };
+
+    it("is the selected tab while the dialog is open", () => {
+        expect(panelsDialogTab(open)).toBe("memory");
     });
 
-    it("prefers the peek over the pinned tab, because a peek means the pinned panel is not mounted at all", () => {
-        // `AppLayout` mounts `RightPanel` only when `!rightPanelCollapsed`, so
-        // while the drawer is up the pinned tab is off screen. Reporting both
-        // would let the fs-watch subscribe to a tree nobody can see.
-        expect(visiblePanelTab({ ...pinned, hoverPanelTab: "workspace" })).toBe("workspace");
+    it("is nothing while the dialog is closed", () => {
+        expect(panelsDialogTab({ ...open, panelsDialogOpen: false })).toBeNull();
     });
 
-    it("treats a missing hover field as no peek (older callers and fixtures)", () => {
-        expect(visiblePanelTab({ activePanelTab: "status", rightPanelCollapsed: false })).toBe("status");
+    it("ignores the pinned pane — a collapsed layout does not hide the dialog", () => {
+        expect(panelsDialogTab({ ...open, rightPanelCollapsed: true })).toBe("memory");
     });
 });
 
@@ -117,6 +138,10 @@ describe("workspacePanelVisible", () => {
     it("is false while a different tab is peeked", () => {
         expect(workspacePanelVisible({ activePanelTab: "workspace", rightPanelCollapsed: true, hoverPanelTab: "memory" }))
             .toBe(false);
+    });
+
+    it("is true for an expanded pane whatever tab the dialog remembers", () => {
+        expect(workspacePanelVisible({ activePanelTab: "status", rightPanelCollapsed: false })).toBe(true);
     });
 
     it("is false when nothing is on screen", () => {

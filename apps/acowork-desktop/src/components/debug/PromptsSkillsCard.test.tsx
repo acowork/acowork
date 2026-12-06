@@ -8,9 +8,8 @@
  *      `bg-panel-block` surface, and a body on the `panel-inset` sub-surface
  *      below a hairline. A hand-rolled `border + header + div` shell reads as
  *      a different card family from the Settings / Status panels next to it.
- *   2. The header is the collapse toggle (ExpandableRow), and the reload
- *      button inside it must NOT toggle the card — an operator reloading
- *      prompts must not have the file list collapse under them.
+ *   2. The reload button next to the title must NOT touch the file list — an
+ *      operator reloading prompts must not have the tree change under them.
  *   3. Explorer click grammar: directories toggle on a single click, files
  *      SELECT on a single click and OPEN on a double click. Single-click-to-
  *      open would skip the step the workspace tree trains the user on, and the
@@ -100,12 +99,10 @@ const SKILL_FILE = {
  */
 const SELECTED_FILL = "dark:bg-[var(--color-accent)]/25";
 
-/** The card body is a collapsed tree node in Setup — open it before asserting. */
+/** The card is a page of its own now — its title is a plain heading, the
+ *  file tree is always visible. */
 function renderCard() {
-  const utils = render(<PromptsSkillsCard />);
-  const toggle = screen.getByRole("button", { name: "Prompts & Skills" });
-  if (toggle.getAttribute("aria-expanded") === "false") fireEvent.click(toggle);
-  return utils;
+  return render(<PromptsSkillsCard />);
 }
 
 describe("PromptsSkillsCard", () => {

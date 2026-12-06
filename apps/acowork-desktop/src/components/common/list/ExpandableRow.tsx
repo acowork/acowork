@@ -130,7 +130,7 @@ export function ExpandableRow({
             {meta != null && <span className="flex shrink-0 items-center gap-1">{meta}</span>}
           </div>
           {description != null && (
-            <div className="truncate text-[length:var(--ui-text-meta)] leading-tight text-text-tertiary ">
+            <div className="mt-0.5 truncate text-[length:var(--ui-text-meta)] leading-snug text-text-tertiary ">
               {description}
             </div>
           )}

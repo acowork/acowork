@@ -32,7 +32,7 @@ import type { PanelTab } from "../../stores/layoutStore";
  * The agent chat rail has one tile per panel tab, so those keys are the tabs
  * themselves. The other right rails (group members / tasks, pm, docs) each have
  * a tile meaning "this view's side panel"; they are not panel tabs and get
- * their own keys. `visiblePanelTab` in `rightPanelGate.ts` only reads the
+ * their own keys. `workspacePanelVisible` in `rightPanelGate.ts` only reads the
  * tab-shaped keys, which is what keeps the drawer from leaking a pm peek into
  * the agent panel's visibility rules.
  */
@@ -128,6 +128,34 @@ export function drawerCloseNow(s: DrawerState): DrawerState {
 /** The overlay is gone: no content, no highlight. */
 export function drawerClosed(): DrawerState {
   return CLOSED;
+}
+
+/**
+ * How wide the right-edge trigger zone is.
+ *
+ * The pointer has to REACH the window's right edge for the collapsed panel
+ * to slide out — the zone is the last few pixels the pointer crosses on its
+ * way out of the window, not a target to aim at.
+ */
+export const RIGHT_EDGE_ZONE_PX = 12;
+
+/** What one pointer position does to the edge peek. */
+export type EdgePeekAction = "open" | "hold" | "close";
+
+/**
+ * The edge peek's rule, in one place.
+ *
+ *   - at the edge → open: the collapsed panel slides out over the content.
+ *   - on the panel → hold: the pointer is reading it, so it stays.
+ *   - anywhere else → close: the pointer left the region.
+ *
+ * "On the panel" wins over "not at the edge" because the panel IS at the
+ * edge: a pointer that crossed into the panel is still inside the region the
+ * reader is looking at.
+ */
+export function edgePeekAction(atEdge: boolean, overPanel: boolean): EdgePeekAction {
+  if (atEdge) return "open";
+  return overPanel ? "hold" : "close";
 }
 
 /** Narrow a peek key to the agent-panel tabs (the ones `hoverPanelTab` mirrors). */

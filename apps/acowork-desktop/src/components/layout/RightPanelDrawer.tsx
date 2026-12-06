@@ -26,7 +26,6 @@
 // each view only supplies the panel it previews.
 
 import type { CSSProperties, ReactNode } from "react";
-import { RAIL_WIDTH_PX } from "./railWidth";
 import { drawerMounted } from "./rightPanelDrawerState";
 import type { RightPanelDrawerState } from "./useRightPanelDrawer";
 
@@ -47,14 +46,18 @@ export function RightPanelDrawer({ drawer, width, children }: RightPanelDrawerPr
         data-testid="right-panel-drawer"
         data-drawer-key={drawer.key}
         data-open={drawer.open ? "true" : "false"}
+        // The edge peek asks "is the pointer over the panel?" by walking up
+        // from the event target, so the panel needs a marker of its own.
+        data-drawer-panel=""
         className="right-drawer pointer-events-auto absolute inset-y-0 overflow-clip rounded-xl"
         style={
           {
-            right: RAIL_WIDTH_PX,
+            // Flush with the window's right edge: the far-right rail is
+            // gone, and the panel has to emerge from the edge the pointer
+            // is reaching for — a gap would put the pointer in dead space
+            // between the panel and the edge.
+            right: 0,
             width,
-            // Read by the `right-drawer-in/out` keyframes: the exit travels the
-            // panel's width plus this strip, or a sliver stays under the rail.
-            "--drawer-rail-offset": `${RAIL_WIDTH_PX}px`,
           } as CSSProperties
         }
         onMouseEnter={drawer.panelEnter}

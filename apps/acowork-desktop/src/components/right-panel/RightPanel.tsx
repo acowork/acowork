@@ -43,10 +43,12 @@ import { fetchAgentTokenStats, computeAgentTotals, formatTokenStatCost } from ".
 import { fetchChatUsage, type ChatUsageSummary } from "../../lib/chatUsage";
 import { useChatSessionStore } from "../../stores/chatSessionStore";
 import type { PanelTab } from "../../stores/layoutStore";
+import { isSetupSection } from "../../stores/layoutStore";
 import type { TokenStatsResponse } from "../../lib/types";
 
 interface RightPanelProps {
-  onCollapse: () => void;
+  /** Pane width for a pinned instance; overlay / embedded fill their host. */
+  width?: number;
   isDebugMode?: boolean;
   onResizeStart?: (e: React.MouseEvent) => void;
   activeTab: PanelTab;
@@ -60,6 +62,19 @@ interface RightPanelProps {
    * panel that has no width of its own.
    */
   overlay?: boolean;
+  /**
+   * Which panels this instance renders (default: all of them). The pinned
+   * pane passes `PINNED_PANEL_TABS` (workspace only) and the agent-panels
+   * dialog passes `panelsDialogTabs(...)`, so the two surfaces split the tab
+   * set instead of each keeping its own copy of the bodies.
+   */
+  tabs?: readonly PanelTab[];
+  /**
+   * Rendered inside `AgentPanelsDialog`: the host owns the surface, the
+   * section title and the nav, so this instance brings neither a capsule nor
+   * a tab strip and just fills the slot it is given.
+   */
+  embedded?: boolean;
 }
 
 // Stable empty array reference to avoid Zustand selector infinite loop
@@ -71,7 +86,21 @@ const EMPTY_MESSAGES: ChatMessage[] = [];
 // zone threshold keeps the shadow from flickering on tiny scrollTop jitter.
 const RIGHT_PANEL_TOP_SHADOW_THRESHOLD_PX = 4;
 
-export function RightPanel({ width, isDebugMode = false, onResizeStart, activeTab, onTabChange, overlay = false }: RightPanelProps & { width: number }) {
+const ALL_PANEL_TABS: readonly PanelTab[] = [
+  "workspace",
+  "setup",
+  "status",
+  "memory",
+  "tasks",
+  "debug",
+];
+
+export function RightPanel({ width = 0, isDebugMode = false, onResizeStart, activeTab, onTabChange, overlay = false, tabs, embedded = false }: RightPanelProps) {
+  // The tab actually rendered: a store tab this instance does not carry (e.g.
+  // `setup` remembered from before the dialog existed) falls back to the first
+  // one it does, so no surface can render an empty body.
+  const allowedTabs = tabs ?? ALL_PANEL_TABS;
+  const tab: PanelTab = allowedTabs.includes(activeTab) ? activeTab : (allowedTabs[0] ?? "workspace");
   const { selectedAgentId } = useAgentStore();
   const selectedAgent = useAgentStore((s) => s.selectedAgentId ? s.agents[s.selectedAgentId]?.meta : undefined);
   // Design doc 24 §8.2 (F7): the debug RPC tunnels through the Gateway
@@ -322,7 +351,7 @@ export function RightPanel({ width, isDebugMode = false, onResizeStart, activeTa
   }, []);
   useEffect(() => {
     setRightPanelScrolled(false);
-  }, [activeTab]);
+  }, [tab]);
 
 
   // Debug section expansion / editing state
@@ -480,24 +509,31 @@ export function RightPanel({ width, isDebugMode = false, onResizeStart, activeTa
     });
   }, []);
   useEffect(() => {
-    if (!selectedAgentId || !selectedAgent?.alive || activeTab !== "status") {
+    if (!selectedAgentId || !selectedAgent?.alive || tab !== "status") {
       setTokenStats(null);
       return;
     }
     const timer = setTimeout(() => refetchTokenStats(selectedAgentId), agentTotalSignal ? 1000 : 0);
     return () => clearTimeout(timer);
-  }, [selectedAgentId, selectedAgent?.alive, activeTab, agentTotalSignal, refetchTokenStats]);
+  }, [selectedAgentId, selectedAgent?.alive, tab, agentTotalSignal, refetchTokenStats]);
 
   return (
     <div
-      className={cn("relative flex flex-col shrink-0", overlay ? "h-full w-full" : paneGutterClass)}
-      style={overlay ? undefined : { width }}
+      className={cn(
+        "relative flex flex-col shrink-0",
+        embedded
+          ? "min-h-0 w-full flex-1"
+          : overlay
+            ? "h-full w-full"
+            : paneGutterClass,
+      )}
+      style={overlay || embedded ? undefined : { width }}
     >
       {/* Resize handle overlay — sits at the left edge. Only for a pinned
           pane: the drawer's width is the layout's width, not this panel's,
           so dragging its edge would resize nothing while looking like it
           should. */}
-      {!overlay && (
+      {!overlay && !embedded && (
         <div
           className={paneResizeHandleClass}
           onMouseDown={onResizeStart}
@@ -511,10 +547,11 @@ export function RightPanel({ width, isDebugMode = false, onResizeStart, activeTa
           with the top-left. The resize handle sits ABOVE it (absolute at
           -left-1), so it must stay outside this clipping box or it would be
           cut off and resizing would break. */}
-      <div className={cn(CAPSULE_PANE_CN, "flex-1 bg-right-panel")}>
+      <div className={cn(!embedded && CAPSULE_PANE_CN, "flex min-h-0 flex-1 flex-col", !embedded && "bg-right-panel")}>
       {/* clean-style 1B: top segment control replaces the far-right icon
           rail. Same PanelTab values / onTabChange — only chrome moves. */}
       {/* clean-style: segment control without a hard bottom rule. */}
+      {!embedded && allowedTabs.length > 1 && (
       <div className="flex min-h-[42px] shrink-0 items-center gap-1 overflow-x-auto px-2 scrollbar-none">
         <div
           className="inline-flex rounded-full bg-black/5 p-0.5 dark:bg-white/8"
@@ -530,26 +567,27 @@ export function RightPanel({ width, isDebugMode = false, onResizeStart, activeTa
               { tab: "debug" as const, show: !!isDebugMode && !!selectedAgent?.alive },
             ] as { tab: PanelTab; show: boolean }[]
           )
-            .filter((x) => x.show)
-            .map(({ tab }) => (
+            .filter((x) => x.show && allowedTabs.includes(x.tab))
+            .map(({ tab: stripTab }) => (
               <button
-                key={tab}
+                key={stripTab}
                 type="button"
                 role="tab"
-                aria-selected={activeTab === tab}
-                onClick={() => onTabChange(tab)}
+                aria-selected={tab === stripTab}
+                onClick={() => onTabChange(stripTab)}
                 className={cn(
                   "rounded-full px-2.5 py-1 text-[11.5px] font-semibold leading-none transition-colors",
-                  activeTab === tab
+                  tab === stripTab
                     ? "bg-panel-block text-text-primary"
                     : "text-text-tertiary hover:text-text-secondary",
                 )}
               >
-                {t(`rightPanel.${tab}`)}
+                {t(`rightPanel.${stripTab}`)}
               </button>
             ))}
         </div>
       </div>
+      )}
 
       {/* Tab content area — relative wrapper owns the Monaco-style top-edge
           shadow overlay (driven by rightPanelScrolled) and the capture-phase
@@ -585,7 +623,7 @@ export function RightPanel({ width, isDebugMode = false, onResizeStart, activeTa
           to the Setup panel (ADR-063 §3.7), where it sits with the rest of
           the agent's own settings. The Debug tab is the debug switch plus
           the context snapshots it produces. */}
-      {activeTab === "debug" && (
+      {tab === "debug" && (
         <OverlayScrollbar dataTabScroll className="min-h-0 flex flex-1 flex-col bg-right-panel">
           {!selectedAgent?.alive ? (
             <div className="flex flex-1 flex-col items-center justify-center gap-3 p-6 text-sm text-text-tertiary ">
@@ -886,7 +924,7 @@ export function RightPanel({ width, isDebugMode = false, onResizeStart, activeTa
       )}
 
       {/* ── Status tab content ───────────────────────────────────── */}
-      {activeTab === "status" && (
+      {tab === "status" && (
         <OverlayScrollbar dataTabScroll className="flex-1 bg-right-panel p-3">
           {/* Chat usage — SettingsSection soft body (same as Setup).
               Renders only when the ledger has rows. Scope is THIS agent
@@ -1132,39 +1170,47 @@ export function RightPanel({ width, isDebugMode = false, onResizeStart, activeTa
       )}
 
       {/* ── Memory tab content — CSS visibility preserves component state across tab switches ── */}
+      {allowedTabs.includes("memory") && (
       <div
         className="flex min-h-0 flex-1 flex-col overflow-hidden"
-        style={{ display: activeTab === "memory" ? "flex" : "none" }}
+        style={{ display: tab === "memory" ? "flex" : "none" }}
       >
         <MemoryPanel />
       </div>
+      )}
 
       {/* ── Setup tab content ─────────────────────────────────────── */}
       {/* CSS visibility (not conditional mount): remounting AgentSetupTab
           re-ran PermissionDialog's guests/directory fetch and the
           Permissions card height jumped every time the user left Setup
-          (e.g. Status) and came back. Same keep-alive as Memory/Workspace. */}
+          (e.g. Status) and came back. Same keep-alive as Memory/Workspace.
+          The Setup panel is a page per section now — the tab picks the
+          section, the component keeps them all mounted. */}
+      {allowedTabs.includes("setup") && (
       <div
         className="flex min-h-0 flex-1 flex-col overflow-hidden"
-        style={{ display: activeTab === "setup" ? "flex" : "none" }}
+        style={{ display: isSetupSection(tab) ? "flex" : "none" }}
       >
-        <AgentSetupTab />
+        <AgentSetupTab section={isSetupSection(tab) ? tab : "setup"} />
       </div>
+      )}
 
       {/* ── Tasks tab content ─────────────────────────────────────── */}
       {/* 同一个 bot 的任务面板：界面与项目群聊右侧的那份同一组件
           (`TasksColumnFlow`)，数据换成"指派给这个 bot 的任务"。 */}
-      {activeTab === "tasks" && selectedAgentId && (
+      {tab === "tasks" && selectedAgentId && (
         <AgentTasksPanel agentId={selectedAgentId} />
       )}
 
       {/* ── Workspace tab content ─────────────────────────────────── */}
+      {allowedTabs.includes("workspace") && (
       <div
         className="flex min-h-0 flex-1 flex-col overflow-hidden"
-        style={{ display: activeTab === "workspace" ? "flex" : "none" }}
+        style={{ display: tab === "workspace" ? "flex" : "none" }}
       >
         <WorkspaceExplorer />
       </div>
+      )}
       </div>
       </div> {/* end: tab content area wrapper */}
     </div>

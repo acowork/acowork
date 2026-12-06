@@ -14,7 +14,7 @@ import {
   SettingsRow,
   SettingsSection,
 } from "../settings/SettingsSection";
-import { AGENT_SETUP_DEFAULT_OPEN } from "./agentSetupCards";
+import type { AgentSetupSection } from "../../stores/layoutStore";
 import type {
   McpServerView,
   AgentMcpToolItem,
@@ -295,6 +295,10 @@ export function McpServerCard({
           </span>
         }
         surface="inset"
+        // The row carries two lines (name + endpoint), so it needs more
+        // vertical room than the single-line rows the shared list style is
+        // sized for — the MCP server list reads as a wall of text otherwise.
+        className="py-2"
         bodyClassName="rounded-b-md border-t border-border-divider bg-panel-inset-2"
         ariaLabel={`Toggle ${server.name} tools`}
       >
@@ -510,7 +514,7 @@ export function EnsureLogsDialog({ serverName, logs, hint, onClose }: EnsureLogs
  * Level-1 chrome is SettingsSection (Settings dialog grammar); nested
  * McpServerCard rows may still use ExpandableRow for per-server tool lists.
  */
-export function ToolsCards() {
+export function ToolsCards({ section }: { section: AgentSetupSection }) {
   const { t } = useTranslation();
   const { selectedAgentId } = useAgentStore();
 
@@ -921,10 +925,9 @@ export function ToolsCards() {
 
   return (
     <>
+      <div style={{ display: section === "builtinTools" ? undefined : "none" }}>
       <SettingsSection
         title={t("agentSetup.builtinTools", { count: builtinToolsAll.length })}
-        collapsible
-        defaultOpen={AGENT_SETUP_DEFAULT_OPEN.builtinTools}
       >
         {builtinToolsAll.length === 0 ? (
           <SettingsBlock>
@@ -955,18 +958,20 @@ export function ToolsCards() {
           {t("agentSetup.builtinToolsDesc")}
         </p>
       </SettingsSection>
+      </div>
 
       {/* ADR-104: MCP recommendations sit above the MCP switch list. */}
-      <McpRecommendationGroup
-        agentId={selectedAgentId}
-        recommendations={recommendations}
-        onReload={reloadTools}
-      />
+      <div style={{ display: section === "mcpRecommended" ? undefined : "none" }}>
+        <McpRecommendationGroup
+          agentId={selectedAgentId}
+          recommendations={recommendations}
+          onReload={reloadTools}
+        />
+      </div>
 
+      <div style={{ display: section === "mcpServers" ? undefined : "none" }}>
       <SettingsSection
         title={t("agentSetup.mcpServers", { count: mcpServerDefs.length })}
-        collapsible
-        defaultOpen={AGENT_SETUP_DEFAULT_OPEN.mcpServers}
       >
         {mcpServerDefs.length === 0 ? (
           <SettingsBlock>
@@ -974,7 +979,9 @@ export function ToolsCards() {
           </SettingsBlock>
         ) : (
           <SettingsBlock className="!px-0 !py-0">
-            <ListBox variant="plain">
+            {/* The hairline plus a gap: the server rows are two lines tall,
+                so they need air between them or the list reads as a wall. */}
+            <ListBox variant="plain" className="gap-y-1">
               {mcpServerDefs.map((server) => {
                 const isChecked = activeServers.includes(server.name);
                 const tools: AgentMcpToolItem[] = mcpToolsConfig[server.name] ?? [];
@@ -1053,6 +1060,7 @@ export function ToolsCards() {
           </button>
         </div>
       )}
+      </div>
     </>
   );
 }

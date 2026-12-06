@@ -33,16 +33,16 @@
 //! states — they are process state and must not be persisted, or a crash
 //! would leave a permanent "installing" row (same reasoning as ADR-091 §5.8).
 //!
-//! ## Why the card is never open by default
+//! ## The group is a page of its own
 //!
-//! The group sits in the Setup panel's single scrolling column, between the
-//! Builtin Tools card and the MCP switch list. Expanding it on its own steals
-//! most of the viewport from the cards the user actually came for — the exact
-//! "recommendation group becoming noise" risk ADR-104 §8 names. So the card
-//! always starts collapsed; the header carries a red dot while something is
-//! still unhandled (`hasUnhandledRecommendation`), which is the reminder
-//! without the takeover. The dot disappears once every row is `active` or
-//! `dismissed`.
+//! The group used to sit collapsed in the Setup panel's single scrolling
+//! column, between the Builtin Tools card and the MCP switch list — ADR-104 §8
+//! named the "recommendation group becoming noise" risk, and a collapsed card
+//! was the answer. It is a page of the agent-panels dialog now, so there is
+//! nothing left to collapse: the title is a plain heading and the rows are
+//! always visible. The header still carries a red dot while something is
+//! unhandled (`hasUnhandledRecommendation`) — the reminder without the
+//! takeover. The dot disappears once every row is `active` or `dismissed`.
 //!
 //! Chrome matches Settings clean-style (`SettingsSection` + `SettingsRow`):
 //! soft rounded body, title/control rows — not ListBox ExpandableRow inset cards.
@@ -51,8 +51,6 @@ import { useCallback, useMemo, useState } from "react";
 import {
   AlertTriangle,
   Check,
-  ChevronDown,
-  ChevronRight,
   Download,
   Loader2,
   Play,
@@ -119,20 +117,17 @@ export function McpRecommendationGroup({ agentId, recommendations, onReload }: P
  * The card itself — header, rows, ignored disclosure and per-row in-flight
  * state.
  *
- * ## Default state (ADR-104 §8, "the recommendation group becoming noise")
+ * ## The red dot
  *
- * Always collapsed. While some suggestion still needs a decision
- * (`not_installed` / `installed_inactive`, see `hasUnhandledRecommendation`)
- * the header shows a red dot; a collapsed card plus a dot is a nudge, an
- * auto-expanded card is a takeover of the panel's scroll column.
+ * While some suggestion still needs a decision (`not_installed` /
+ * `installed_inactive`, see `hasUnhandledRecommendation`) the title shows a
+ * red dot: the reminder, without the takeover ADR-104 §8 was about.
  *
- * The dot is derived on every render (unlike `open`, which is the user's own
- * state): acting on the last pending row reloads the list, and the dot must go
- * out with it.
+ * The dot is derived on every render: acting on the last pending row reloads
+ * the list, and the dot must go out with it.
  */
 function RecommendationCard({ agentId, recommendations, onReload }: Props) {
   const { t } = useTranslation();
-  const [open, setOpen] = useState(false);
   const [showDismissed, setShowDismissed] = useState(false);
   const [phases, setPhases] = useState<Record<string, RowPhase>>({});
   const [errors, setErrors] = useState<Record<string, string>>({});
@@ -210,22 +205,12 @@ function RecommendationCard({ agentId, recommendations, onReload }: Props) {
 
   return (
     <div className="mb-[22px]">
-      {/* Collapsible section header — same type scale as SettingsSection titles. */}
-      <button
-        type="button"
-        aria-expanded={open}
-        aria-label={title}
-        onClick={() => setOpen((v) => !v)}
-        className="mb-2 flex w-full items-center gap-1 rounded px-0.5 text-left transition-colors hover:bg-[var(--color-accent)]/10 dark:hover:bg-[var(--color-accent)]/15"
-      >
-        <span className="min-w-0 truncate text-[length:var(--ui-text-size)] font-semibold text-text-tertiary">
-          {title}
-        </span>
-        {open ? (
-          <ChevronDown className="h-3.5 w-3.5 shrink-0 text-text-tertiary" aria-hidden />
-        ) : (
-          <ChevronRight className="h-3.5 w-3.5 shrink-0 text-text-tertiary" aria-hidden />
-        )}
+      {/* Plain section title — the group is a page of its own now, so there is
+          nothing left to collapse. The red dot still rides the title: it is
+          derived on every render, and acting on the last pending row reloads
+          the list, so the dot must go out with it. */}
+      <h3 className="mb-2 flex w-full items-center gap-1 px-0.5 text-[length:var(--ui-text-size)] font-semibold text-text-tertiary">
+        <span className="min-w-0 truncate">{title}</span>
         {needsAttention ? (
           <span
             aria-hidden
@@ -233,10 +218,9 @@ function RecommendationCard({ agentId, recommendations, onReload }: Props) {
             className="ml-auto h-1.5 w-1.5 shrink-0 rounded-full bg-[var(--color-destructive)]"
           />
         ) : null}
-      </button>
+      </h3>
 
-      {open ? (
-        <div className="overflow-hidden rounded-[14px] bg-black/[0.04] py-1 dark:bg-white/[0.07]">
+      <div className="overflow-hidden rounded-[14px] bg-black/[0.04] py-1 dark:bg-white/[0.07]">
           {visible.length === 0 ? (
             <SettingsBlock>
               <EmptyState message={t("agentSetup.mcpRecommendedAllHandled")} />
@@ -281,7 +265,6 @@ function RecommendationCard({ agentId, recommendations, onReload }: Props) {
             </>
           )}
         </div>
-      ) : null}
 
       <p className="mt-1 px-0.5 text-[length:var(--ui-text-chrome)] text-text-tertiary">
         {pending > 0
