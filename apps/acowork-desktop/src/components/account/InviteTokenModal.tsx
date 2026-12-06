@@ -65,7 +65,7 @@ export function InviteTokenModal({ open, token, username, onClose }: InviteToken
             <button
               type="button"
               onClick={copy}
-              className="flex shrink-0 items-center gap-1 rounded-full border border-border-outer px-2.5 py-1.5 text-[length:var(--ui-text-chrome)] text-text-secondary hover:bg-black/[0.06] dark:hover:bg-white/10"
+              className="flex shrink-0 items-center gap-1 rounded-full border border-border-outer px-2.5 py-1.5 text-[length:var(--ui-text-chrome)] text-text-secondary hover:bg-[var(--color-accent)]/10 dark:hover:bg-[var(--color-accent)]/15"
             >
               {copied ? <Check className="h-3.5 w-3.5" /> : <Copy className="h-3.5 w-3.5" />}
               {copied ? t("account.copied") : t("account.copy")}

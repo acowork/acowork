@@ -263,7 +263,7 @@ function GalleryShelf({
         disabled={busy}
         onClick={onInstallLocal}
         title={t("extensions.installLocalHint")}
-        className="inline-flex shrink-0 items-center gap-1 rounded-full bg-black/[0.06] px-3 py-1.5 text-11 font-medium disabled:opacity-50 dark:bg-white/10"
+        className="inline-flex shrink-0 items-center gap-1 rounded-full bg-black/[0.06] px-3 py-1.5 text-11 font-medium hover:bg-[var(--color-accent)]/10 dark:hover:bg-[var(--color-accent)]/15 disabled:opacity-50 dark:bg-white/10"
       >
         <FolderOpen className="h-3.5 w-3.5" aria-hidden="true" />
         {t("extensions.installLocal")}
@@ -286,7 +286,7 @@ function GalleryShelf({
           disabled={pageIndex <= 0}
           aria-label={t("extensions.galleryPrev")}
           onClick={() => setPage((p) => Math.max(0, p - 1))}
-          className="inline-flex h-7 w-7 items-center justify-center rounded-full bg-black/[0.06] disabled:opacity-40 dark:bg-white/10"
+          className="inline-flex h-7 w-7 items-center justify-center rounded-full bg-black/[0.06] hover:bg-[var(--color-accent)]/10 dark:hover:bg-[var(--color-accent)]/15 disabled:opacity-40 dark:bg-white/10"
         >
           <ChevronLeft className="h-4 w-4" />
         </button>
@@ -298,7 +298,7 @@ function GalleryShelf({
           disabled={pageIndex >= pageCount - 1}
           aria-label={t("extensions.galleryNext")}
           onClick={() => setPage((p) => Math.min(pageCount - 1, p + 1))}
-          className="inline-flex h-7 w-7 items-center justify-center rounded-full bg-black/[0.06] disabled:opacity-40 dark:bg-white/10"
+          className="inline-flex h-7 w-7 items-center justify-center rounded-full bg-black/[0.06] hover:bg-[var(--color-accent)]/10 dark:hover:bg-[var(--color-accent)]/15 disabled:opacity-40 dark:bg-white/10"
         >
           <ChevronRight className="h-4 w-4" />
         </button>

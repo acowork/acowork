@@ -9,6 +9,8 @@
  * - Type scale uses `--ui-text-*` tokens, not raw `text-sm` / `text-xs`.
  */
 
+import { interactiveHover } from "./ui-styles";
+
 /** Fullscreen dimmer behind a modal sheet. */
 export const DIALOG_BACKDROP_CLASS =
   "absolute inset-0 bg-modal-overlay backdrop-blur-[2px]";
@@ -54,11 +56,13 @@ export const DIALOG_META_CLASS =
 
 /** Primary CTA — pill to match clean Settings actions. */
 export const DIALOG_PRIMARY_BTN_CLASS =
-  "rounded-full bg-accent-strong px-3.5 py-1.5 text-[length:var(--ui-text-chrome)] font-medium text-white transition-opacity disabled:opacity-50";
+  "rounded-full bg-accent-strong px-3.5 py-1.5 text-[length:var(--ui-text-chrome)] font-medium text-white transition-opacity hover:opacity-90 disabled:opacity-50 disabled:hover:opacity-50";
 
-/** Ghost / cancel CTA. */
+/** Ghost / cancel CTA. Hover is the shared accent wash (`interactiveHover`)
+ *  — it used to be a neutral zinc tint, which made the app's cancel/ghost
+ *  buttons the only controls that did not light up in the accent colour. */
 export const DIALOG_GHOST_BTN_CLASS =
-  "rounded-full px-3.5 py-1.5 text-[length:var(--ui-text-chrome)] font-medium text-text-secondary hover:bg-black/[0.06] dark:hover:bg-white/10";
+  `rounded-full px-3.5 py-1.5 text-[length:var(--ui-text-chrome)] font-medium text-text-secondary ${interactiveHover}`;
 
 /** Header / footer band height row (Confirm-style 3-zone dialogs). */
 export const DIALOG_ZONE_HEADER_CLASS =

@@ -216,7 +216,7 @@ function RecommendationCard({ agentId, recommendations, onReload }: Props) {
         aria-expanded={open}
         aria-label={title}
         onClick={() => setOpen((v) => !v)}
-        className="mb-2 flex w-full items-center gap-1 px-0.5 text-left"
+        className="mb-2 flex w-full items-center gap-1 rounded px-0.5 text-left transition-colors hover:bg-[var(--color-accent)]/10 dark:hover:bg-[var(--color-accent)]/15"
       >
         <span className="min-w-0 truncate text-[length:var(--ui-text-size)] font-semibold text-text-tertiary">
           {title}

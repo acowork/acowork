@@ -325,7 +325,7 @@ export function LibraryOverview({ libraryId }: { libraryId: string }) {
               type="button"
               disabled={healthy === false || uploading}
               onClick={() => uploadInputRef.current?.click()}
-              className="flex shrink-0 items-center gap-1 rounded-full bg-black/[0.06] px-3 py-1.5 text-xs font-medium text-text-secondary transition-colors hover:bg-black/[0.09] disabled:cursor-not-allowed disabled:opacity-40 disabled:hover:bg-black/[0.06] dark:bg-white/10 dark:hover:bg-white/15"
+              className="flex shrink-0 items-center gap-1 rounded-full bg-black/[0.06] px-3 py-1.5 text-xs font-medium text-text-secondary transition-colors hover:bg-[var(--color-accent)]/10 disabled:cursor-not-allowed disabled:opacity-40 disabled:hover:bg-[var(--color-accent)]/10 dark:bg-white/10 dark:hover:bg-[var(--color-accent)]/15"
             >
               {uploading ? (
                 <Loader2 className="h-3.5 w-3.5 animate-spin" aria-hidden />
@@ -401,7 +401,7 @@ export function LibraryOverview({ libraryId }: { libraryId: string }) {
                             <button
                               type="button"
                               onClick={() => enterFolder(dir.dir_id, dir.name)}
-                              className="flex min-w-0 flex-1 items-center gap-2 px-1 py-0.5 text-left text-xs text-text-secondary"
+                              className="flex min-w-0 flex-1 items-center gap-2 rounded px-1 py-0.5 text-left text-xs text-text-secondary transition-colors hover:bg-[var(--color-accent)]/10 dark:hover:bg-[var(--color-accent)]/15"
                             >
                               <Folder
                                 className="h-3.5 w-3.5 shrink-0 text-text-tertiary"
@@ -496,7 +496,7 @@ export function LibraryOverview({ libraryId }: { libraryId: string }) {
                           <button
                             type="button"
                             onClick={() => openDoc(doc.doc_id)}
-                            className="flex min-w-0 flex-1 items-center gap-2 px-1 py-0.5 text-left text-xs text-text-secondary"
+                            className="flex min-w-0 flex-1 items-center gap-2 rounded px-1 py-0.5 text-left text-xs text-text-secondary transition-colors hover:bg-[var(--color-accent)]/10 dark:hover:bg-[var(--color-accent)]/15"
                           >
                             <SetiIcon
                               name={getFileIcon(docFileName(doc)).name}
@@ -582,7 +582,7 @@ export function LibraryOverview({ libraryId }: { libraryId: string }) {
                     onClick={() => setPage((p) => Math.max(1, p - 1))}
                     disabled={currentPage <= 1}
                     aria-label={t("doc.library.prevPage")}
-                    className="inline-flex items-center rounded-full px-1.5 py-0.5 text-text-tertiary hover:bg-black/[0.06] disabled:opacity-30 dark:hover:bg-white/10"
+                    className="inline-flex items-center rounded-full px-1.5 py-0.5 text-text-tertiary hover:bg-[var(--color-accent)]/10 disabled:opacity-30 dark:hover:bg-[var(--color-accent)]/15"
                   >
                     <ChevronLeft className="h-3.5 w-3.5" />
                   </button>
@@ -597,7 +597,7 @@ export function LibraryOverview({ libraryId }: { libraryId: string }) {
                     onClick={() => setPage((p) => Math.min(totalPages, p + 1))}
                     disabled={currentPage >= totalPages}
                     aria-label={t("doc.library.nextPage")}
-                    className="inline-flex items-center rounded-full px-1.5 py-0.5 text-text-tertiary hover:bg-black/[0.06] disabled:opacity-30 dark:hover:bg-white/10"
+                    className="inline-flex items-center rounded-full px-1.5 py-0.5 text-text-tertiary hover:bg-[var(--color-accent)]/10 disabled:opacity-30 dark:hover:bg-[var(--color-accent)]/15"
                   >
                     <ChevronRight className="h-3.5 w-3.5" />
                   </button>

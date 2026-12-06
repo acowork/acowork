@@ -229,10 +229,17 @@ describe("AgentList L1 section focus", () => {
     });
     render(<AgentList currentView="chat" />);
     // The running list and "Bots & Users" both route to the chat pane; only the
-    // one that owns the view may carry the active fill.
+    // one that owns the view may carry the active fill — the shared accent
+    // selection tint (`listRowSelectedTint`), not a neutral grey.
     const lit = screen
       .getAllByTestId("tree-section-header")
-      .filter((el) => el.className.includes("bg-black/[0.06]"));
+      // Match the exact active pair, not the bare `/15` — every header also
+      // carries `dark:hover:bg-[var(--color-accent)]/15`.
+      .filter((el) =>
+        el.className.includes(
+          "bg-[var(--color-accent)]/15 dark:bg-[var(--color-accent)]/20",
+        ),
+      );
     expect(lit).toHaveLength(1);
     expect(lit[0].textContent).toContain("agentList.botsAndUsers");
   });

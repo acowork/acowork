@@ -176,7 +176,7 @@ export function PmDashboard({ onOpenTask }: { onOpenTask: (taskId: string) => vo
                   type="button"
                   onClick={() => openWorkflow(w.id)}
                   data-testid={`pm-dashboard-workflow-${w.id}`}
-                  className="list-row flex w-full items-center gap-2 rounded-lg px-2 py-1.5 text-left transition-colors"
+                  className="list-row flex w-full items-center gap-2 rounded-lg px-2 py-1.5 text-left transition-colors hover:bg-[var(--color-accent)]/10 dark:hover:bg-[var(--color-accent)]/15"
                 >
                   <ProjectAvatar project={w} scope="workflow" size={22} />
                   <span className="min-w-0 flex-1 truncate text-xs text-text-primary">
@@ -207,7 +207,7 @@ export function PmDashboard({ onOpenTask }: { onOpenTask: (taskId: string) => vo
                   type="button"
                   onClick={() => openProject(p.id)}
                   data-testid={`pm-dashboard-project-${p.id}`}
-                  className="list-row flex w-full items-center gap-2 rounded-lg px-2 py-1.5 text-left transition-colors"
+                  className="list-row flex w-full items-center gap-2 rounded-lg px-2 py-1.5 text-left transition-colors hover:bg-[var(--color-accent)]/10 dark:hover:bg-[var(--color-accent)]/15"
                 >
                   <ProjectAvatar project={p} size={22} />
                   <span className="min-w-0 flex-1 truncate text-xs text-text-primary">

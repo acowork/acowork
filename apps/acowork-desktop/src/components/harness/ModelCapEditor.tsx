@@ -43,7 +43,7 @@ export function ModelCapEditor({
       <button
         type="button"
         onClick={onToggle}
-        className="flex w-full items-center gap-1 px-2 py-1.5 text-xs text-text-secondary "
+        className="flex w-full items-center gap-1 rounded px-2 py-1.5 text-xs text-text-secondary transition-colors hover:bg-[var(--color-accent)]/10 dark:hover:bg-[var(--color-accent)]/15"
       >
         <span className="text-text-tertiary">{expanded ? "\u25BC" : "\u25B6"}</span>
         <span className="flex-1 truncate text-left">{modelId}</span>

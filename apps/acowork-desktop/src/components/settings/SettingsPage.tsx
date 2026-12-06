@@ -26,7 +26,7 @@ import { getGatewayUrl, DEFAULT_THEME, DEFAULT_FONT_SIZE, DEFAULT_CONTENT_WIDTH,
 import { AccentSwatches } from "../common/AccentSwatches";
 import { Bug, HelpCircle, Monitor, User, SlidersHorizontal, Palette, Globe, Cpu, Plug, Database, Braces, X } from "lucide-react";
 import { ThemeModeIcon } from "../../lib/themeModeIcons";
-import { inputReadonly } from "../../lib/ui-styles";
+import { inputReadonly, interactiveHover, listRowSelectedTint } from "../../lib/ui-styles";
 import { StyledInput } from "../common/StyledInput";
 import { Dropdown } from "../common/Dropdown";
 import { GatewayAddressPicker } from "../connection/GatewayAddressPicker";
@@ -124,9 +124,13 @@ export function SettingsPage({
                 aria-current={active ? "page" : undefined}
                 className={cn(
                   "flex w-full items-center gap-2.5 rounded-full px-3 py-[9px] text-left text-[length:var(--ui-text-chrome)] font-medium leading-none transition-colors",
+                  // Open tab = the shared selection tint, hover = the shared
+                  // hover wash (`interactiveHover`). Both were neutral zinc
+                  // here, so the settings menu was the one menu in the app
+                  // whose rows did not light up in the accent colour.
                   active
-                    ? "bg-black/[0.08] text-text-primary dark:bg-white/10"
-                    : "text-text-primary hover:bg-black/[0.05] dark:hover:bg-white/[0.06]",
+                    ? `${listRowSelectedTint} text-text-primary`
+                    : `text-text-primary ${interactiveHover}`,
                 )}
               >
                 <span className="shrink-0 text-text-secondary" aria-hidden>
@@ -144,7 +148,10 @@ export function SettingsPage({
               type="button"
               onClick={onClose}
               aria-label={t("common.close")}
-              className="absolute right-4 top-4 z-10 flex h-8 w-8 items-center justify-center rounded-lg text-text-secondary transition-colors hover:bg-black/[0.045] hover:text-text-primary dark:hover:bg-white/[0.06]"
+              className={cn(
+                "absolute right-4 top-4 z-10 flex h-8 w-8 items-center justify-center rounded-lg text-text-secondary transition-colors hover:text-text-primary",
+                interactiveHover,
+              )}
             >
               <X className="h-[18px] w-[18px]" />
             </button>
@@ -1237,7 +1244,7 @@ export function AppearanceTab() {
             <button
               type="button"
               onClick={() => setShowResetConfirm(true)}
-              className="rounded-full bg-black/[0.06] px-3.5 py-1.5 text-[length:var(--ui-text-chrome)] font-medium text-text-primary hover:bg-black/[0.09] dark:bg-white/10 dark:hover:bg-white/15"
+              className="rounded-full bg-black/[0.06] px-3.5 py-1.5 text-[length:var(--ui-text-chrome)] font-medium text-text-primary hover:bg-[var(--color-accent)]/10 dark:bg-white/10 dark:hover:bg-[var(--color-accent)]/15"
             >
               {t("settings.reset")}
             </button>
@@ -1436,7 +1443,7 @@ function GeneralTab() {
               type="button"
               onClick={() => setShowDeleteConfirm(true)}
               disabled={deleting}
-              className="rounded-full bg-black/[0.06] px-3.5 py-1.5 text-[length:var(--ui-text-chrome)] font-medium disabled:opacity-50 dark:bg-white/10"
+              className="rounded-full bg-black/[0.06] px-3.5 py-1.5 text-[length:var(--ui-text-chrome)] font-medium hover:bg-[var(--color-accent)]/10 dark:hover:bg-[var(--color-accent)]/15 disabled:opacity-50 dark:bg-white/10"
             >
               {deleting ? t("settings.deleting") : t("settings.confirmDelete")}
             </button>
@@ -1519,7 +1526,7 @@ function GeneralTab() {
             <button
               type="button"
               onClick={() => setShowResetOnboardingConfirm(true)}
-              className="rounded-full bg-black/[0.06] px-3.5 py-1.5 text-[length:var(--ui-text-chrome)] font-medium dark:bg-white/10"
+              className="rounded-full bg-black/[0.06] px-3.5 py-1.5 text-[length:var(--ui-text-chrome)] font-medium hover:bg-[var(--color-accent)]/10 dark:hover:bg-[var(--color-accent)]/15 dark:bg-white/10"
             >
               {t("settings.resetOnboardingBtn")}
             </button>

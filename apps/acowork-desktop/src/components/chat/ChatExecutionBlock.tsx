@@ -593,7 +593,7 @@ export const ChatExecutionBlock = memo(function ChatExecutionBlock({
                   // row above now carries `aria-expanded` too (its drawer), so a
                   // query on that generic attribute finds two different things.
                   data-run-header=""
-                  className={`${chatCardTitleBarMuted} gap-2 transition-colors hover:bg-black/5 dark:hover:bg-white/10`}
+                  className={`${chatCardTitleBarMuted} gap-2 transition-colors hover:bg-[var(--color-accent)]/10 dark:hover:bg-[var(--color-accent)]/15`}
                   style={{ fontSize: BLOCK_FONT_SIZE }}
                 >
                   <Search className="h-3.5 w-3.5 shrink-0 text-text-tertiary " />

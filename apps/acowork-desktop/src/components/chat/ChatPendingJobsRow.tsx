@@ -99,7 +99,7 @@ function PendingJobChip({
       className={cn(
         "fixed-radius inline-flex max-w-64 items-center gap-1.5 rounded-md border border-border-outer",
         "bg-surface px-2 py-1.5 text-left text-xs text-text-primary",
-        "hover:bg-surface-hover",
+        "hover:bg-[var(--color-accent)]/10",
         "outline-none focus:outline-none focus-visible:outline-none focus-visible:ring-0",
       )}
     >

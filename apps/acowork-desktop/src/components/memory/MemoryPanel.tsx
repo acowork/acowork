@@ -17,6 +17,8 @@ import { subTypeOptions } from "./nodeTypeI18n";
 import { indexHealthBanner } from "./indexHealth";
 import { visiblePanelTab } from "../layout/rightPanelGate";
 import { SettingsSection } from "../settings/SettingsSection";
+import { interactiveHover } from "../../lib/ui-styles";
+import { cn } from "../../lib/utils";
 
 export function MemoryPanel() {
   const { t } = useTranslation();
@@ -402,14 +404,20 @@ export function MemoryPanel() {
           onClick={handleDistill}
           disabled={loading}
           data-testid="distill-now-button"
-          className="flex-1 rounded-full bg-black/[0.04] px-3 py-1.5 text-xs font-medium text-text-secondary transition-colors hover:bg-black/[0.06] disabled:opacity-50 dark:bg-white/[0.07] dark:hover:bg-white/[0.09]"
+          className={cn(
+            "flex-1 rounded-full bg-black/[0.04] px-3 py-1.5 text-xs font-medium text-text-secondary transition-colors dark:bg-white/[0.07] disabled:opacity-50 disabled:hover:bg-black/[0.04] dark:disabled:hover:bg-white/[0.07]",
+            interactiveHover,
+          )}
         >
           {t("memoryPanel.distillNow")}
         </button>
         <button
           onClick={handleRefresh}
           disabled={loading}
-          className="flex-1 rounded-full bg-black/[0.04] px-3 py-1.5 text-xs font-medium text-text-secondary transition-colors hover:bg-black/[0.06] disabled:opacity-50 dark:bg-white/[0.07] dark:hover:bg-white/[0.09]"
+          className={cn(
+            "flex-1 rounded-full bg-black/[0.04] px-3 py-1.5 text-xs font-medium text-text-secondary transition-colors dark:bg-white/[0.07] disabled:opacity-50 disabled:hover:bg-black/[0.04] dark:disabled:hover:bg-white/[0.07]",
+            interactiveHover,
+          )}
         >
           {t("memoryPanel.refresh")}
         </button>

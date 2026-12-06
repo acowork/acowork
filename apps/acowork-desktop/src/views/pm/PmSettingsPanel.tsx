@@ -30,7 +30,7 @@ import {
   SettingsRow,
   SettingsSection,
 } from "../../components/settings/SettingsSection";
-import { CONTROL_SURFACE_CLASS } from "../../lib/ui-styles";
+import { CONTROL_SURFACE_CLASS, interactiveHover } from "../../lib/ui-styles";
 
 /** Right-rail row control — fills the SettingsRow controlGrow column. */
 const ROW_CONTROL =
@@ -679,7 +679,10 @@ function ServiceStatusButton() {
       onClick={() => void check()}
       title={state.label}
       aria-label={`${t("pm.settingsPanel.service")}: ${state.label}`}
-      className="flex h-8 w-8 items-center justify-center rounded-lg hover:bg-black/[0.045] disabled:opacity-40 dark:hover:bg-white/[0.06]"
+      className={cn(
+        "flex h-8 w-8 items-center justify-center rounded-lg disabled:opacity-40",
+        interactiveHover,
+      )}
     >
       <span
         className={cn("h-2 w-2 rounded-full", state.dot, checking && "animate-pulse")}

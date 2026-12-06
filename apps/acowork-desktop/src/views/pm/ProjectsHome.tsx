@@ -38,7 +38,7 @@ export function ProjectsHome() {
           onClick={() => openCreate()}
           className={cn(
             docTopBarAction,
-            "rounded-full font-medium text-text-secondary hover:bg-black/[0.06] dark:hover:bg-white/10",
+            "rounded-full font-medium text-text-secondary hover:bg-[var(--color-accent)]/10 dark:hover:bg-[var(--color-accent)]/15",
           )}
         >
           <Plus className="h-3.5 w-3.5" aria-hidden />
@@ -70,7 +70,7 @@ export function ProjectsHome() {
                   type="button"
                   onClick={() => selectProject(p.id)}
                   data-testid={`projects-home-card-${p.id}`}
-                  className="list-row group flex min-h-[104px] flex-col gap-2 rounded-[14px] bg-black/[0.04] p-3.5 text-left transition-colors hover:bg-black/[0.06] dark:bg-white/[0.07] dark:hover:bg-white/[0.09]"
+                  className="list-row group flex min-h-[104px] flex-col gap-2 rounded-[14px] bg-black/[0.04] p-3.5 text-left transition-colors hover:bg-[var(--color-accent)]/10 dark:bg-white/[0.07] dark:hover:bg-[var(--color-accent)]/15"
                 >
                   <span className="flex items-center gap-2">
                     <ProjectAvatar project={p} size={28} />

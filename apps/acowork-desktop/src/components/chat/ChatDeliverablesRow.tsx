@@ -358,7 +358,7 @@ function DeliverableChip({
       className={cn(
         "fixed-radius inline-flex max-w-64 items-center gap-1.5 rounded-md border border-border-outer",
         "bg-surface px-2 py-1.5 text-left text-xs text-text-primary",
-        "hover:bg-surface-hover",
+        "hover:bg-[var(--color-accent)]/10",
       )}
     >
       <SetiIcon name={icon.name} className="h-4 w-4 shrink-0" aria-hidden="true" />
@@ -386,7 +386,7 @@ function DeliverableDocCard({
       className={cn(
         "fixed-radius inline-flex max-w-64 items-center gap-1.5 rounded-md border border-border-outer",
         "bg-surface px-2 py-1.5 text-left text-xs text-text-primary",
-        "hover:bg-surface-hover",
+        "hover:bg-[var(--color-accent)]/10",
       )}
     >
       <SetiIcon name={icon.name} className="h-4 w-4 shrink-0" aria-hidden="true" />

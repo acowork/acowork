@@ -1793,8 +1793,8 @@ function TreeSectionHeader({
         // Same gutter + 26px icon box as the Search/+ header buttons so
         // L1 glyphs share one vertical axis with the search icon.
         "flex h-8 w-full items-center gap-1.5 rounded-md px-3 text-left text-[length:var(--ui-text-chrome)] font-semibold leading-none text-text-primary",
-        "hover:bg-black/[0.045] dark:hover:bg-white/[0.06]",
-        active && !collapsed && "bg-black/[0.06] dark:bg-white/[0.08]",
+        "hover:bg-[var(--color-accent)]/10 dark:hover:bg-[var(--color-accent)]/15",
+        active && !collapsed && "bg-[var(--color-accent)]/15 dark:bg-[var(--color-accent)]/20",
       )}
     >
       <span className="flex h-[26px] w-[26px] shrink-0 items-center justify-center text-text-secondary">
@@ -1895,7 +1895,7 @@ function NodeGroupHeader({
           aria-label={permissionsLabel}
           data-testid="node-permissions-btn"
           className={cn(
-            "mr-1 flex h-7 w-7 shrink-0 items-center justify-center rounded-md text-text-tertiary transition-colors hover:bg-black/[0.045] hover:text-text-tertiary dark:hover:bg-white/[0.06]",
+            "mr-1 flex h-7 w-7 shrink-0 items-center justify-center rounded-md text-text-tertiary transition-colors hover:bg-[var(--color-accent)]/10 dark:hover:bg-[var(--color-accent)]/15 hover:text-text-tertiary",
             compact && "mr-0.5",
           )}
         >

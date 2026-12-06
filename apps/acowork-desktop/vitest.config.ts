@@ -13,6 +13,16 @@ export default defineConfig({
     // threads keeps the graph in-process: measured on the same 100 files,
     // 55.9s -> 28.5s, identical pass/fail.
     pool: "threads",
+    // Cap the pool. Vitest defaults to one worker per logical CPU, and every
+    // worker is a full V8 isolate + jsdom window (~150 MB), so a 16-core box
+    // starts 16 processes that peg every core at 100% and grow a 2.3 GB node
+    // parent. This suite is CPU-bound (transform + jsdom), so throughput does
+    // not grow past a handful of workers — 4 finishes the suite in the same
+    // wall time without taking the machine hostage.
+    // ponytail: a fixed 4, not `os.cpus() / 2` — a machine-dependent cap makes
+    // a timing-sensitive suite impossible to compare across runs; raise it here
+    // if CI gets measurably slower.
+    poolOptions: { threads: { minThreads: 1, maxThreads: 4 } },
     setupFiles: ["./src/test/setup.ts"],
     include: ["src/**/*.test.{ts,tsx}"],
     // themePacks.ts reads `?raw` text of themes/*.css to derive each pack's

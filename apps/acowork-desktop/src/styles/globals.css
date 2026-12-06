@@ -1914,14 +1914,16 @@ input[type="radio"]:checked {
   color: #27272a;
 }
 
-/* Hover keeps the OPAQUE fill (darkened one step) and adds an accent inset
-   ring — the same recipe the hand-written solid buttons get from
-   `hover:ring-2 hover:ring-inset hover:ring-[var(--color-accent)]/70`.
-   A translucent accent WASH would replace the opaque fill: white text
-   becomes unreadable in light mode and the silhouette vanishes in dark. */
+/* Hover is the ONE accent wash (`interactiveHover` in lib/ui-styles.ts, the
+   same tint `.context-menu-item:hover` and every list row wear) — no accent
+   ring. The ring used to be the only cue these buttons had, so a solid
+   secondary button lit up its BORDER on hover while everything around it
+   lit up its BACKGROUND; two hover languages in one panel.
+   `.btn-solid` carries dark ink (#27272a), so a translucent wash stays
+   readable — it is the white-text fills (`bg-btn-solid` + ring, i.e. dialog
+   confirm/Save) that must keep an opaque fill and the inset ring instead. */
 .btn-solid:hover {
-  background: #d4d4d8;
-  box-shadow: inset 0 0 0 2px color-mix(in srgb, var(--color-accent) 70%, transparent);
+  background: color-mix(in oklab, var(--color-accent) 10%, transparent);
 }
 
 .dark .btn-solid {
@@ -1930,8 +1932,7 @@ input[type="radio"]:checked {
 }
 
 .dark .btn-solid:hover {
-  background: #52525b;
-  box-shadow: inset 0 0 0 2px color-mix(in srgb, var(--color-accent) 70%, transparent);
+  background: color-mix(in oklab, var(--color-accent) 15%, transparent);
 }
 
 /* ── Solid accent-colored button — for confirm/primary actions in dialogs ── */

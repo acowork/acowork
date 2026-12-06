@@ -199,18 +199,27 @@ describe("button surface variants", () => {
     expect(new Set(tones)).toEqual(new Set(["btn-solid"]));
   });
 
-  it("btn-solid hover keeps its opaque fill and echoes the accent with a ring", () => {
+  it("btn-solid hover is the accent wash, not an accent ring", () => {
     // The CSS-class buttons (Settings / AgentSetup "Reset", …) are NOT
-    // Tailwind `hover:bg-*` call sites, so the hover-tint migration cannot
-    // reach them. They must still carry the same accent hover cue as the
-    // hand-written solid buttons — an inset ring, never a translucent wash.
+    // Tailwind `hover:bg-*` call sites, so they need their own rule — but it
+    // must speak the same hover language as everything else: the accent
+    // WASH on the background (`interactiveHover` / `.context-menu-item:hover`
+    // in globals.css). An inset accent ring made these the only controls in
+    // the app whose hover cue was a border.
+    //
+    // `.btn-solid` ink is dark in both modes, so the wash stays readable.
+    // The white-text fills keep the opaque-fill + ring recipe — they are the
+    // `bg-btn-solid` call sites, not this class.
     for (const selector of [".btn-solid:hover {", ".dark .btn-solid:hover {"]) {
       const start = css.indexOf(selector);
       expect(start, `missing ${selector}`).toBeGreaterThan(-1);
       const rule = css.slice(start, css.indexOf("}", start));
       expect(rule, `${selector} lost its accent cue`).toContain("--color-accent");
-      expect(rule, `${selector} must keep an opaque fill`).toMatch(/background:\s*#[0-9a-f]{6}/i);
-      expect(rule).not.toMatch(/background:\s*color-mix/);
+      expect(rule, `${selector} must be a translucent accent wash`).toMatch(
+        /background:\s*color-mix\(in oklab, var\(--color-accent\)/,
+      );
+      expect(rule, `${selector} paints a ring/border`).not.toContain("box-shadow");
+      expect(rule, `${selector} kept an opaque fill`).not.toMatch(/background:\s*#[0-9a-f]{6}/i);
     }
   });
 });

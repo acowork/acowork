@@ -667,7 +667,7 @@ export function WorkflowCanvas({ workflow }: { workflow: PmWorkflow }) {
           </span>
           <button
             type="button"
-            className="flex h-6 w-6 shrink-0 items-center justify-center rounded-full text-text-secondary transition-colors hover:bg-black/[0.06] dark:hover:bg-white/10"
+            className="flex h-6 w-6 shrink-0 items-center justify-center rounded-full text-text-secondary transition-colors hover:bg-[var(--color-accent)]/10 dark:hover:bg-[var(--color-accent)]/15"
             onClick={() => void createTemplate()}
             aria-label="新建共享节点模板"
             title="新建共享节点模板"
@@ -719,7 +719,7 @@ export function WorkflowCanvas({ workflow }: { workflow: PmWorkflow }) {
               </div>
               <button
                 type="button"
-                className="flex h-6 w-6 shrink-0 items-center justify-center rounded-full text-text-tertiary opacity-0 transition-colors hover:bg-black/[0.06] hover:text-text focus-visible:opacity-100 group-hover:opacity-100 dark:hover:bg-white/10"
+                className="flex h-6 w-6 shrink-0 items-center justify-center rounded-full text-text-tertiary opacity-0 transition-colors hover:bg-[var(--color-accent)]/10 hover:text-text focus-visible:opacity-100 group-hover:opacity-100 dark:hover:bg-[var(--color-accent)]/15"
                 title="编辑模板"
                 aria-label="编辑模板"
                 onClick={(e) => {

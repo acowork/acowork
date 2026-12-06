@@ -224,7 +224,7 @@ export function BrowseGalleryDialog({ onClose }: { onClose: () => void }) {
           <button
             type="button"
             onClick={onClose}
-            className="rounded px-1.5 text-text-tertiary hover:bg-black/[0.06] dark:hover:bg-white/10"
+            className="rounded px-1.5 text-text-tertiary hover:bg-[var(--color-accent)]/10 dark:hover:bg-[var(--color-accent)]/15"
             aria-label={t("common.close")}
           >
             <X className="h-4 w-4" />
@@ -252,7 +252,7 @@ export function BrowseGalleryDialog({ onClose }: { onClose: () => void }) {
             disabled={busy}
             onClick={() => void onInstallLocal()}
             title={t("extensions.installLocalHint")}
-            className="inline-flex shrink-0 items-center gap-1 rounded-full bg-black/[0.06] px-3 py-1.5 text-[length:var(--ui-text-chrome)] font-medium disabled:opacity-50 dark:bg-white/10"
+            className="inline-flex shrink-0 items-center gap-1 rounded-full bg-black/[0.06] px-3 py-1.5 text-[length:var(--ui-text-chrome)] font-medium hover:bg-[var(--color-accent)]/10 dark:hover:bg-[var(--color-accent)]/15 disabled:opacity-50 dark:bg-white/10"
           >
             <FolderOpen className="h-3.5 w-3.5" aria-hidden />
             {t("extensions.installLocal")}
@@ -396,7 +396,7 @@ export function BrowseGalleryDialog({ onClose }: { onClose: () => void }) {
           <button
             type="button"
             onClick={onClose}
-            className="rounded-full px-3.5 py-1.5 text-[length:var(--ui-text-chrome)] font-medium text-text-secondary hover:bg-black/[0.06] dark:hover:bg-white/10"
+            className="rounded-full px-3.5 py-1.5 text-[length:var(--ui-text-chrome)] font-medium text-text-secondary hover:bg-[var(--color-accent)]/10 dark:hover:bg-[var(--color-accent)]/15"
           >
             {t("common.close")}
           </button>

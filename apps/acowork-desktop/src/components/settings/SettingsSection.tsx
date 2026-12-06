@@ -16,6 +16,7 @@
 import { useState, type ReactNode } from "react";
 import { ChevronRight } from "lucide-react";
 import { cn } from "../../lib/utils";
+import { interactiveHover } from "../../lib/ui-styles";
 
 export function SettingsSection({
   title,
@@ -57,7 +58,14 @@ export function SettingsSection({
               type="button"
               onClick={() => setOpen((v) => !v)}
               aria-expanded={open}
-              className="flex min-w-0 items-center gap-1.5 text-left text-[length:var(--ui-text-size)] font-semibold text-text-tertiary"
+              // The disclosure title is a button too, so it wears the same
+              // hover wash as every other control — `-mx-1 px-1` buys the
+              // wash its breathing room without moving the text off the
+              // header's left baseline.
+              className={cn(
+                "-mx-1 flex min-w-0 items-center gap-1.5 rounded px-1 text-left text-[length:var(--ui-text-size)] font-semibold text-text-tertiary transition-colors",
+                interactiveHover,
+              )}
             >
               <span className="truncate">{title}</span>
               <ChevronRight

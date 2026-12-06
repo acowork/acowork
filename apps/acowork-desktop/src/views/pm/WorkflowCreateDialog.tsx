@@ -295,7 +295,7 @@ export function WorkflowCreateDialog({ onClose }: { onClose: () => void }) {
                       key={c.instance_id}
                       type="button"
                       onClick={() => toggleMember(c.instance_id, c.kind)}
-                      className="flex items-center gap-1 rounded-full border border-border-outer py-0.5 pl-0.5 pr-1.5 text-10 text-text-secondary hover:border-border-strong"
+                      className="flex items-center gap-1 rounded-full border border-border-outer py-0.5 pl-0.5 pr-1.5 text-10 text-text-secondary hover:bg-[var(--color-accent)]/10"
                       title={t("pm.removeMember")}
                     >
                       <MemberAvatar member={c} size={16} />

@@ -19,6 +19,7 @@ import { CAPSULE_PANE_CN } from "../common/capsule";
 import { OverlayScrollbar } from "../common/OverlayScrollbar";
 import { useTranslation } from "../../i18n/useTranslation";
 import { cn } from "../../lib/utils";
+import { interactiveHover } from "../../lib/ui-styles";
 
 export interface RightSettingsShellProps {
   width: number;
@@ -75,7 +76,10 @@ export function RightSettingsShell({
                 type="button"
                 onClick={onClose}
                 aria-label={t("common.close")}
-                className="flex h-8 w-8 items-center justify-center rounded-lg text-text-secondary transition-colors hover:bg-black/[0.045] hover:text-text-primary dark:hover:bg-white/[0.06]"
+                className={cn(
+                  "flex h-8 w-8 items-center justify-center rounded-lg text-text-secondary transition-colors hover:text-text-primary",
+                  interactiveHover,
+                )}
               >
                 <X className="h-[18px] w-[18px]" />
               </button>

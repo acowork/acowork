@@ -252,7 +252,7 @@ export function TaskCard({
                 void handleOpenExec();
               }}
               onKeyDown={(e) => e.stopPropagation()}
-              className="inline-flex items-center gap-0.5 rounded-full px-1.5 py-0.5 text-10 font-medium text-text-tertiary transition-colors hover:bg-black/[0.06] hover:text-text-secondary disabled:cursor-not-allowed disabled:opacity-40 dark:hover:bg-white/10"
+              className="inline-flex items-center gap-0.5 rounded-full px-1.5 py-0.5 text-10 font-medium text-text-tertiary transition-colors hover:bg-[var(--color-accent)]/10 hover:text-text-secondary disabled:cursor-not-allowed disabled:opacity-40 dark:hover:bg-[var(--color-accent)]/15"
             >
               ▶ {t("pm.review.openExec")}
             </button>

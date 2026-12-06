@@ -399,8 +399,11 @@ export function ChatUsageIcon({
                       }}
                       className={cn(
                         "rounded border border-border-outer px-1.5 py-0.5 text-10 text-text-secondary transition-colors",
-                        "hover:border-indigo-300 hover:text-indigo-600",
-                        "dark:border-zinc-700  dark:hover:border-indigo-500/50 dark:hover:text-indigo-300",
+                        // Hover was a hardcoded indigo BORDER (not even the
+                        // accent token) — now the shared accent wash, same as
+                        // every other button.
+                        "hover:bg-[var(--color-accent)]/10 dark:hover:bg-[var(--color-accent)]/15",
+                        "dark:border-zinc-700",
                       )}
                     >
                       {preset / 1000}K

@@ -494,8 +494,8 @@ export function UnifiedCommandPalette({
       className={cn(
         "flex w-full items-center gap-3 rounded-full px-2.5 py-2.5 text-left text-[length:var(--ui-font-size)] font-medium leading-tight text-text-primary transition-colors",
         index === activeIndex
-          ? "bg-black/[0.06] dark:bg-white/10"
-          : "hover:bg-black/[0.045] dark:hover:bg-white/[0.06]",
+          ? "bg-[var(--color-accent)]/15 dark:bg-[var(--color-accent)]/20"
+          : "hover:bg-[var(--color-accent)]/10 dark:hover:bg-[var(--color-accent)]/15",
       )}
     >
       <span className="flex h-8 w-8 shrink-0 items-center justify-center rounded-full bg-black/[0.06] text-text-secondary dark:bg-white/10">

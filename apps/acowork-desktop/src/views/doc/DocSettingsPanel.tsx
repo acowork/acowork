@@ -13,6 +13,7 @@ import { useState } from "react";
 import { Trash2 } from "lucide-react";
 import { useTranslation } from "../../i18n/useTranslation";
 import { cn } from "../../lib/utils";
+import { interactiveHover } from "../../lib/ui-styles";
 import { RightSettingsShell } from "../../components/layout/RightSettingsShell";
 import {
   SettingsBlock,
@@ -53,7 +54,10 @@ export function DocSettingsPanel({ width, onResizeStart, onClose, overlay = fals
               onClick={() => setTrashOpen(true)}
               title={t("doc.trash")}
               aria-label={t("doc.settingsPanel.openTrash")}
-              className="flex h-8 w-8 items-center justify-center rounded-lg text-text-secondary transition-colors hover:bg-black/[0.045] hover:text-text-primary disabled:cursor-not-allowed disabled:opacity-40 dark:hover:bg-white/[0.06]"
+              className={cn(
+                "flex h-8 w-8 items-center justify-center rounded-lg text-text-secondary transition-colors hover:text-text-primary disabled:cursor-not-allowed disabled:opacity-40",
+                interactiveHover,
+              )}
             >
               <Trash2 className="h-3.5 w-3.5" aria-hidden />
             </button>
@@ -105,7 +109,10 @@ function ServiceStatusButton() {
       onClick={() => void check()}
       title={state.label}
       aria-label={`${t("doc.settingsPanel.service")}: ${state.label}`}
-      className="flex h-8 w-8 items-center justify-center rounded-lg hover:bg-black/[0.045] disabled:opacity-40 dark:hover:bg-white/[0.06]"
+      className={cn(
+        "flex h-8 w-8 items-center justify-center rounded-lg disabled:opacity-40",
+        interactiveHover,
+      )}
     >
       <span
         className={cn("h-2 w-2 rounded-full", state.dot, checking && "animate-pulse")}

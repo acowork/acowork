@@ -26,5 +26,9 @@ export default defineConfig({
   test: {
     environment: 'jsdom',
     include: ['src/**/*.test.{ts,tsx}'],
+    // Same worker cap as the desktop suite (apps/acowork-desktop/vitest.config.ts):
+    // the default is one fork per logical CPU, which pegs every core for a
+    // handful of test files.
+    poolOptions: { forks: { minForks: 1, maxForks: 4 } },
   },
 })
