@@ -19,12 +19,13 @@ import i18n from "../i18n";
 import { formatFileSize } from "./fileSize";
 
 /**
- * 1 KiB of UTF-8. Deliberately small: a 1 KiB message is already far longer
- * than any typed instruction, so anything above it is pasted material the
- * model can afford to read from disk — and reading it is cheap only if it is
- * a file it can page, not a message it must swallow whole.
+ * 3 KiB of UTF-8. Small enough that any typed instruction stays inline, and
+ * large enough that ordinary pastes (~1 KiB, the old threshold) still go as a
+ * message; anything above it is pasted material the model can afford to read
+ * from disk — and reading it is cheap only if it is a file it can page, not a
+ * message it must swallow whole.
  */
-export const COMPOSER_TEXT_SPILL_THRESHOLD_BYTES = 1024;
+export const COMPOSER_TEXT_SPILL_THRESHOLD_BYTES = 3 * 1024;
 
 /** Where a spill lands inside the workspace: scratch space, out of the way. */
 export const COMPOSER_SPILL_DIR = ".tmp";

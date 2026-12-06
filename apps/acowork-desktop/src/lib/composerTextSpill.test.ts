@@ -17,8 +17,8 @@ import {
 describe("utf8ByteLength", () => {
   it("counts UTF-8 bytes, not UTF-16 code units", () => {
     expect(utf8ByteLength("abc")).toBe(3);
-    // One CJK character is 3 bytes — `String.length` would say 1, letting a
-    // 1 KiB-of-context message through at a third of its real cost.
+    // One CJK character is 3 bytes — `String.length` would say 1, letting an
+    // over-threshold message through at a third of its real cost.
     expect(utf8ByteLength("中")).toBe(3);
     expect(utf8ByteLength("🙂")).toBe(4);
   });
@@ -37,11 +37,13 @@ describe("shouldSpillComposerText", () => {
     ).toBe(true);
   });
 
-  it("measures CJK by bytes, so a thousand characters is already a spill", () => {
-    // 342 × 3 = 1026 bytes.
-    expect(shouldSpillComposerText("中".repeat(342))).toBe(true);
-    // 341 × 3 = 1023 bytes.
-    expect(shouldSpillComposerText("中".repeat(341))).toBe(false);
+  it("measures CJK by bytes, so a few hundred characters are already a spill", () => {
+    // Derived from the threshold so the boundary cannot drift from it: 3 bytes
+    // per CJK character, one character past the budget spills, one under does not.
+    const perChar = 3;
+    const fits = COMPOSER_TEXT_SPILL_THRESHOLD_BYTES / perChar;
+    expect(shouldSpillComposerText("中".repeat(fits + 1))).toBe(true);
+    expect(shouldSpillComposerText("中".repeat(fits))).toBe(false);
   });
 });
 
