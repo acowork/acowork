@@ -14,9 +14,12 @@
 // workspace id stays in the code — that IS the storage fact this card reads.
 //
 // Card grammar: SettingsSection (Settings dialog clean style) + inset file
-// rows. Body capped at `max-h-60` so a deep skills/ tree cannot push the rest
-// of Setup off screen.
-import { useCallback, useEffect, useState } from "react";
+// rows. The tree opens already expanded (see AUTO_EXPAND_DEPTH) — a collapsed
+// tree showed two rows ("prompts", "skills") inside a 600px-tall dialog pane,
+// which reads as an empty card and costs a click before every edit. The body
+// keeps a viewport-relative cap so a 30-skill package still cannot push the
+// rest of the page away.
+import { useCallback, useEffect, useRef, useState } from "react";
 import { FileText, Folder, FolderOpen, Loader2, RefreshCw, RotateCcw } from "lucide-react";
 import { useTranslation } from "../../i18n/useTranslation";
 import { useAgentStore } from "../../stores/agentStore";
@@ -41,6 +44,13 @@ const PACKAGE_WORKSPACE = "__agent_package__";
 // the same 14px-per-level + icon-column offset the Doc sidebar tree uses.
 const DEPTH_INDENT = ["pl-3", "pl-6", "pl-9"] as const;
 const FILE_INDENT_BUMP = "pl-7";
+
+/** Directories at this depth or shallower start open: `prompts/` and `skills/`
+ *  themselves, plus each skill folder, so every editable file (`prompts/*.md`,
+ *  `skills/<name>/SKILL.md`) is on screen with zero clicks. Deeper nesting
+ *  (`references/`, `assets/`) stays folded — those trees can be long, and the
+ *  files an operator comes here to edit never live that deep. */
+const AUTO_EXPAND_DEPTH = 1;
 
 /** Header icon-button fill, shared by the card's two trailing actions (`reset`
  *  and `reload`) so the pair reads as one control group: same hit area, same
@@ -74,8 +84,11 @@ function FileNode({
   onCollapse: (dirPath: string) => void;
   t: Translate;
 }) {
-  const [expanded, setExpanded] = useState(false);
+  const [expanded, setExpanded] = useState(depth <= AUTO_EXPAND_DEPTH);
   const [state, setState] = useState<{ loading: boolean; entries: TreeEntry[] }>({ loading: false, entries: [] });
+  // One fetch per directory, however many times it is collapsed and reopened.
+  // A failed load clears the flag, so reopening retries.
+  const requested = useRef(false);
   const path = parentPath ? `${parentPath}/${entry.name}` : entry.name;
   const isDir = entry.type === "directory";
   const openFile = useFileEditorStore((s) => s.openFile);
@@ -84,19 +97,25 @@ function FileNode({
     ? DEPTH_INDENT[Math.min(depth, DEPTH_INDENT.length - 1)]
     : // One icon column deeper than the directory that contains it.
       cn(DEPTH_INDENT[Math.min(depth, DEPTH_INDENT.length - 1)], FILE_INDENT_BUMP);
-  const toggle = useCallback(async () => {
+
+  // Loading is driven by the expanded state, not by the click: a directory
+  // that starts open needs the same fetch a clicked one gets.
+  useEffect(() => {
+    if (!isDir || !expanded || requested.current) return;
+    requested.current = true;
+    setState({ loading: true, entries: [] });
+    void fetchTreeNode(agentId, PACKAGE_WORKSPACE, path).then((node) => {
+      const loaded = node.kind === "ready" || node.kind === "stale";
+      if (!loaded) requested.current = false;
+      setState({ loading: false, entries: loaded ? node.entries : [] });
+    });
+  }, [agentId, expanded, isDir, path]);
+
+  const toggle = useCallback(() => {
     const willExpand = !expanded;
-    if (willExpand && isDir && state.entries.length === 0) {
-      setState({ loading: true, entries: [] });
-      const node = await fetchTreeNode(agentId, PACKAGE_WORKSPACE, path);
-      setState({
-        loading: false,
-        entries: node.kind === "ready" || node.kind === "stale" ? node.entries : [],
-      });
-    }
     setExpanded(willExpand);
     if (!willExpand) onCollapse(path);
-  }, [agentId, expanded, isDir, onCollapse, path, state.entries.length]);
+  }, [expanded, onCollapse, path]);
 
   // Click grammar mirrors the workspace Explorer file tree
   // (`components/workspace/FileTree/FileTreeNode.tsx`): directories toggle on
@@ -105,7 +124,7 @@ function FileNode({
   // gesture the user already builds up on the workspace tree, which must stay
   // the benchmark for "what a file row does here".
   const handleClick = useCallback(() => {
-    if (isDir) void toggle();
+    if (isDir) toggle();
     else onSelect(path);
   }, [isDir, onSelect, path, toggle]);
 
@@ -311,7 +330,13 @@ export function PromptsSkillsCard() {
         }
       >
         <SettingsBlock className="!px-0 !py-1">
-          <div className="max-h-60 overflow-y-auto">
+          {/* ponytail: fixed 240px (`max-h-60`) left most of the dialog pane
+              empty, so the cap is now viewport-relative. It is still a cap, not
+              a fill: this card lives inside the page's own scroller
+              (AgentSetupTab), which cannot hand it "remaining height" without
+              turning the whole page into a flex column. Ceiling: a very short
+              window scrolls sooner. */}
+          <div className="max-h-[min(28rem,55vh)] overflow-y-auto">
             {loading ? (
               <div className="flex items-center justify-center py-3 text-text-tertiary">
                 <Loader2 className="h-3.5 w-3.5 animate-spin" />

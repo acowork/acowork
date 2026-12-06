@@ -13,7 +13,9 @@
  *   3. Explorer click grammar: directories toggle on a single click, files
  *      SELECT on a single click and OPEN on a double click. Single-click-to-
  *      open would skip the step the workspace tree trains the user on, and the
- *      two trees share one editor tab bar.
+ *      two trees share one editor tab bar. The tree nevertheless starts
+ *      expanded (`AUTO_EXPAND_DEPTH`) — the card is the whole page of the
+ *      dialog, and a folded tree wasted it on two rows plus one click per edit.
  *   4. Only the two editable subtrees are ever reachable: every open goes
  *      through `openFile` with the `__agent_package__` workspace id and a
  *      path built from the entry names walked so far (never from server data
@@ -125,7 +127,9 @@ describe("PromptsSkillsCard", () => {
   it("wears SettingsSection clean chrome with a soft rounded body", async () => {
     const { container } = renderCard();
     await screen.findByRole("heading", { level: 3, name: "Prompts & Skills" });
-    await screen.findByText("prompts");
+    // Wait for the auto-expanded children too, so the tree's mount fetches
+    // resolve inside the test instead of after it.
+    await screen.findByText("SKILL.md");
 
     const section = container.querySelector("section");
     expect(section).not.toBeNull();
@@ -138,7 +142,7 @@ describe("PromptsSkillsCard", () => {
 
   it("keeps the reload control independent of the section title", async () => {
     renderCard();
-    await screen.findByText("prompts");
+    await screen.findByText("system.md");
 
     await fireEvent.click(screen.getByRole("button", { name: "Reload prompts & skills" }));
     await waitFor(() => expect(globalThis.fetch).toHaveBeenCalled());
@@ -146,22 +150,41 @@ describe("PromptsSkillsCard", () => {
     expect(screen.getByText("prompts")).toBeTruthy();
   });
 
-  it("expands directories on a single click", async () => {
+  it("starts with prompts/ and skills/ expanded — no click to see the files", async () => {
     renderCard();
     await screen.findByText("prompts");
 
+    // Every editable file is on screen from the start: prompts/*.md and
+    // skills/<name>/SKILL.md. A folded tree showed two rows in a 600px pane.
+    expect(await screen.findByText("system.md")).toBeTruthy();
+    expect(await screen.findByText("greeting")).toBeTruthy();
+    expect(await screen.findByText("SKILL.md")).toBeTruthy();
+
+    expect(h.fetchTreeNode).toHaveBeenCalledWith("com.test.agent", "__agent_package__", "prompts");
+    expect(h.fetchTreeNode).toHaveBeenCalledWith("com.test.agent", "__agent_package__", "skills");
+    // The initial expansion is presentation only — nothing reaches the editor.
+    expect(h.openFile).not.toHaveBeenCalled();
+  });
+
+  it("collapses and reopens a directory on a single click", async () => {
+    renderCard();
+    await screen.findByText("skills");
+    expect(await screen.findByText("greeting")).toBeTruthy();
+
+    fireEvent.click(screen.getByText("skills"));
+    await waitFor(() => expect(screen.queryByText("greeting")).toBeNull());
+
     fireEvent.click(screen.getByText("skills"));
     expect(await screen.findByText("greeting")).toBeTruthy();
-    // A directory click must never reach the editor.
+    await screen.findByText("SKILL.md"); // nested listing settles inside the test
+    // A directory click must never reach the editor, and reopening reuses the
+    // listing already fetched for the initial expansion.
     expect(h.openFile).not.toHaveBeenCalled();
+    expect(h.fetchTreeNode.mock.calls.filter((call) => call[2] === "skills")).toHaveLength(1);
   });
 
   it("selects a file on a single click without opening it", async () => {
     renderCard();
-    await screen.findByText("prompts");
-
-    fireEvent.click(screen.getByText("skills"));
-    fireEvent.click(await screen.findByText("greeting"));
     const file = await screen.findByText("SKILL.md");
     fireEvent.click(file);
 
@@ -172,10 +195,6 @@ describe("PromptsSkillsCard", () => {
 
   it("opens a file on a double click with the package workspace id and the walked path", async () => {
     renderCard();
-    await screen.findByText("prompts");
-
-    fireEvent.click(screen.getByText("skills"));
-    fireEvent.click(await screen.findByText("greeting"));
     fireEvent.dblClick(await screen.findByText("SKILL.md"));
 
     expect(h.openFile).toHaveBeenCalledWith("com.test.agent", "__agent_package__", "skills/greeting/SKILL.md");
@@ -183,13 +202,10 @@ describe("PromptsSkillsCard", () => {
 
   it("moves the selection highlight between files", async () => {
     renderCard();
-    fireEvent.click(await screen.findByText("skills"));
-    fireEvent.click(await screen.findByText("greeting"));
     const skill = await screen.findByText("SKILL.md");
     fireEvent.click(skill);
     expect(skill.closest("button")?.className).toContain(SELECTED_FILL);
 
-    fireEvent.click(screen.getByText("prompts"));
     const system = await screen.findByText("system.md");
     fireEvent.click(system);
     expect(system.closest("button")?.className).toContain(SELECTED_FILL);
@@ -198,8 +214,6 @@ describe("PromptsSkillsCard", () => {
 
   it("clears the selection when the directory holding it is collapsed", async () => {
     renderCard();
-    fireEvent.click(await screen.findByText("skills"));
-    fireEvent.click(await screen.findByText("greeting"));
     fireEvent.click(await screen.findByText("SKILL.md"));
     const skill = screen.getByText("SKILL.md");
     expect(skill.closest("button")?.className).toContain(SELECTED_FILL);
@@ -207,9 +221,9 @@ describe("PromptsSkillsCard", () => {
     // Collapse `skills/` — the selected row leaves the DOM, and the stale
     // highlight must not reappear when the directory is opened again.
     fireEvent.click(screen.getByText("skills"));
+    expect(screen.queryByText("SKILL.md")).toBeNull();
     fireEvent.click(screen.getByText("skills"));
     // Child rows unmount on collapse, so re-walk the same path.
-    fireEvent.click(await screen.findByText("greeting"));
     const again = await screen.findByText("SKILL.md");
     expect(again.closest("button")?.className).not.toContain(SELECTED_FILL);
   });
