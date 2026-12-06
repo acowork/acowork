@@ -5,6 +5,7 @@
 //! ADR-034 §8 Phase 2-2: gRPC path removed.
 
 use crate::cli::LogReloadHandle;
+use crate::mcp_retry::RetryTick;
 use crate::config::RuntimeConfig;
 use crate::error::Result;
 use crate::startup::context::{AgentBootContext, SessionBootContext};
@@ -174,6 +175,98 @@ pub(crate) async fn phase_d_run(
     result
 }
 
+/// Apply one completed connect pass to the session, in the right order.
+///
+/// Two things must happen and they must happen *atomically*: the pass has to be
+/// the newest one (a late result from an older pass would resurrect a failure a
+/// newer pass already fixed), and then its outcome reaches the retry schedule
+/// and the Tools panel. Both live inside the session lock, because `admit` and
+/// `apply` are an await apart — a newer pass could otherwise be applied while
+/// this one waits for the lock, and this one would then overwrite it.
+///
+/// Both result branches — startup and every later pass — go through here, so
+/// the schedule sees each admitted pass exactly once.
+async fn apply_mcp_pass(
+    supervisor: &mut crate::mcp_retry::RetrySupervisor,
+    session_manager: &Arc<tokio::sync::Mutex<crate::agent::session::SessionManager>>,
+    pass: crate::tools::mcp_manager::McpPass,
+) {
+    use crate::tools::mcp_manager::McpPass;
+
+    let failed = pass.has_failures();
+    let McpPass {
+        id,
+        registry,
+        wrappers,
+        specs,
+        failures,
+    } = pass;
+
+    let mut session = session_manager.lock().await;
+    if !supervisor.admit(id) {
+        tracing::debug!(
+            pass_id = id,
+            "Dropping a stale MCP connect pass — a newer one was already applied"
+        );
+        return;
+    }
+
+    if let Some(scheduled) = supervisor.on_pass_finished(failed) {
+        if scheduled.is_slow_phase() {
+            tracing::warn!(
+                failure_count = failures.len(),
+                attempt = scheduled.attempt,
+                retry_in_ms = scheduled.delay_ms,
+                "MCP servers still failing — retrying on the slow probe schedule"
+            );
+        } else {
+            tracing::warn!(
+                failure_count = failures.len(),
+                attempt = scheduled.attempt,
+                retry_in_ms = scheduled.delay_ms,
+                "MCP servers failed to connect — automatic retry armed"
+            );
+        }
+        crate::mcp_status::mark_retry_scheduled(
+            &failures,
+            id,
+            scheduled.attempt,
+            scheduled.delay_ms,
+        );
+    }
+
+    session.apply_mcp_connection_result(registry, wrappers, specs, failures);
+}
+
+/// Spawn one connect pass and deliver its result on `tx`.
+///
+/// Every path that reconnects on its own — MQTT config change, the panel's
+/// retry, an automatic retry — goes through here, so they share the ADR-069
+/// reconcile+filter funnel and differ only in *why* they ran.
+fn spawn_mcp_connect(
+    tx: &tokio::sync::mpsc::Sender<crate::tools::mcp_manager::McpPass>,
+    work_dir: &std::path::Path,
+    node_token: Option<&str>,
+) {
+    let merged = crate::agent_config::load_active_mcp_configs(work_dir);
+    let tx = tx.clone();
+    let reload_work_dir = work_dir.to_path_buf();
+    // Owned so the spawned task outlives the `&str` borrow.
+    let node_token = node_token.map(str::to_string);
+    tokio::spawn(async move {
+        // ADR-069: hot reload goes through the same reconcile+filter path as
+        // startup — reconcile agent_mcp_tools.json against the live
+        // tools/list, then expose only enabled tools.
+        let pass = crate::tools::mcp_manager::connect_mcp_with_reconcile_and_filter(
+            &reload_work_dir,
+            &merged,
+            node_token.as_deref(),
+        )
+        .await;
+        let _ = tx.send(pass).await;
+    });
+}
+
 /// ADR-034 §8 Phase 2-1: ControlAction → InboundMessage single mapper.
 ///
 /// ADR-076 §决策 4: after the second wave of the HTTP migration this
@@ -316,10 +409,10 @@ struct LoopDeps<'a> {
         crate::agent::inbound::InboundMessage,
     )>,
     mcp_startup_rx: Option<
-        tokio::sync::mpsc::Receiver<crate::tools::mcp_manager::McpConnectResult>,
+        tokio::sync::mpsc::Receiver<crate::tools::mcp_manager::McpPass>,
     >,
-    mcp_runtime_tx: tokio::sync::mpsc::Sender<crate::tools::mcp_manager::McpConnectResult>,
-    mcp_runtime_rx: tokio::sync::mpsc::Receiver<crate::tools::mcp_manager::McpConnectResult>,
+    mcp_runtime_tx: tokio::sync::mpsc::Sender<crate::tools::mcp_manager::McpPass>,
+    mcp_runtime_rx: tokio::sync::mpsc::Receiver<crate::tools::mcp_manager::McpPass>,
     /// ADR-069: rung by `self_evolve`'s MCP actions — answer is a reconnect.
     mcp_config_rx: tokio::sync::watch::Receiver<()>,
     /// ADR-124 §6: rung by any successful `self_evolve` write. Answering it is
@@ -377,6 +470,13 @@ async fn mqtt_only_loop(deps: LoopDeps<'_>) -> Result<()> {
     tracing::info!("MQTT-only gateway loop started");
     let work_dir = std::path::PathBuf::from(work_dir);
 
+    // A server whose switch is on must heal itself: a connect that fails in
+    // the seconds after a wake sees a network that does not exist yet, and
+    // nothing used to retry it — the panel stayed dead until a human pressed
+    // 连接 (2026-12-06, 3.5h). The startup pass is already in flight.
+    let mut mcp_retry = crate::mcp_retry::RetrySupervisor::new();
+    mcp_retry.note_pass_started();
+
     loop {
         tokio::select! {
             // ── ADR-034 §8 Phase 2-1: single dispatch table ────────────
@@ -423,20 +523,16 @@ async fn mqtt_only_loop(deps: LoopDeps<'_>) -> Result<()> {
                     None => std::future::pending().await,
                 }
             } => {
-                if let Some((registry, wrappers, specs, failures)) = mcp_result {
-                    session_manager.lock().await.apply_mcp_connection_result(
-                        registry, wrappers, specs, failures,
-                    );
+                if let Some(pass) = mcp_result {
+                    apply_mcp_pass(&mut mcp_retry, session_manager, pass).await;
                 }
                 mcp_startup_rx = None;
             }
 
             // Runtime MCP connect result
             mcp_runtime_result = mcp_runtime_rx.recv() => {
-                if let Some((registry, wrappers, specs, failures)) = mcp_runtime_result {
-                    session_manager.lock().await.apply_mcp_connection_result(
-                        registry, wrappers, specs, failures,
-                    );
+                if let Some(pass) = mcp_runtime_result {
+                    apply_mcp_pass(&mut mcp_retry, session_manager, pass).await;
                     // MCP reconcile+filter (ADR-069) is now persisted
                     // into `agent_mcp_tools.json` — say "re-read", so the
                     // Desktop Tools panel refreshes `/mcp-tools` and shows
@@ -448,27 +544,41 @@ async fn mqtt_only_loop(deps: LoopDeps<'_>) -> Result<()> {
             // MCP config change notification
             _ = mcp_config_rx.changed() => {
                 tracing::info!("MCP config change — reconnecting MCP servers (background)");
-                let merged = crate::agent_config::load_active_mcp_configs(
-                    std::path::Path::new(&work_dir),
-                );
-                let tx = mcp_runtime_tx.clone();
-                let reload_work_dir = std::path::PathBuf::from(&work_dir);
-                // Owned so the spawned task outlives the `&str` borrow.
-                let node_token = node_token.map(str::to_string);
-                tokio::spawn(async move {
-                    // ADR-069: hot reload goes through the same
-                    // reconcile+filter path as startup — reconcile
-                    // agent_mcp_tools.json against the live tools/list,
-                    // then expose only enabled tools.
-                    let (registry, wrappers, specs, failures) =
-                        crate::tools::mcp_manager::connect_mcp_with_reconcile_and_filter(
-                            &reload_work_dir,
-                            &merged,
-                            node_token.as_deref(),
-                        )
-                        .await;
-                    let _ = tx.send((registry, wrappers, specs, failures)).await;
-                });
+                // A fresh pass restarts the backoff: whatever was armed is
+                // obsolete the moment someone asks for a connect on purpose.
+                mcp_retry.reset();
+                mcp_retry.note_pass_started();
+                spawn_mcp_connect(&mcp_runtime_tx, &work_dir, node_token);
+            }
+
+            // An automatic retry of the last failed pass is due (mcp_retry).
+            // With nothing armed this future is permanently pending, so the
+            // branch costs one poll and nothing else.
+            _ = crate::mcp_retry::wait_until(mcp_retry.deadline()) => {
+                match mcp_retry.take_due(tokio::time::Instant::now()) {
+                    RetryTick::Start(attempt) => {
+                        tracing::info!(
+                            attempt,
+                            "MCP automatic retry — reconnecting MCP servers (background)"
+                        );
+                        spawn_mcp_connect(&mcp_runtime_tx, &work_dir, node_token);
+                    }
+                    // The pass we were waiting on never returned. Start a new
+                    // one rather than wait forever on a task that may be gone;
+                    // its late result is stale and gets dropped.
+                    RetryTick::Abandoned => {
+                        tracing::warn!(
+                            since_ms = crate::mcp_retry::PASS_ABANDON_MS,
+                            "Previous MCP connect pass never returned — starting a new one"
+                        );
+                        spawn_mcp_connect(&mcp_runtime_tx, &work_dir, node_token);
+                    }
+                    RetryTick::Postponed => {
+                        tracing::debug!("MCP retry postponed: another connect pass is still running");
+                        continue;
+                    }
+                    RetryTick::Idle => continue,
+                }
             }
 
             // ADR-124 §6: the agent wrote its own instance layer (name, MCP,

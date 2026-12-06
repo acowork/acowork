@@ -18,16 +18,30 @@ use crate::agent_config::{AgentMcpToolsConfig, McpToolDescriptor, tool_enabled_i
 /// Re-export from acowork-mcp so SessionManager can reference it.
 pub use acowork_mcp::client::McpConnectionFailure;
 
-/// Result of an asynchronous MCP server connection attempt.
+/// One completed MCP connect pass — the unit the gateway loop applies to the
+/// session, and the unit that carries its own identity.
 ///
-/// Produced by a background task and applied to SessionManager
-/// via [`SessionManager::apply_mcp_connection_result`].
-pub type McpConnectResult = (
-    Arc<McpRegistry>,
-    Vec<McpToolWrapper>,
-    Vec<(String, serde_json::Value)>,
-    Vec<McpConnectionFailure>,
-);
+/// Passes overlap (the startup pass is still handshaking when the MQTT
+/// catalogue triggers a hot-reload pass), and results come back over one
+/// channel with no ordering guarantee, so `id` — issued when the pass *starts*
+/// by [`crate::mcp_retry::next_pass_id`] — is what lets the consumer drop a
+/// stale result instead of letting it overwrite newer state. See
+/// [`crate::mcp_retry::RetrySupervisor::admit`].
+pub struct McpPass {
+    pub id: crate::mcp_retry::PassId,
+    pub registry: Arc<McpRegistry>,
+    pub wrappers: Vec<McpToolWrapper>,
+    pub specs: Vec<(String, serde_json::Value)>,
+    pub failures: Vec<McpConnectionFailure>,
+}
+
+impl McpPass {
+    /// Did any server of this pass fail to connect? The retry schedule keys on
+    /// exactly this.
+    pub fn has_failures(&self) -> bool {
+        !self.failures.is_empty()
+    }
+}
 
 /// MCP connection manager.
 ///
@@ -325,7 +339,11 @@ pub async fn connect_mcp_with_reconcile_and_filter(
     work_dir: &Path,
     configs: &[McpServerConfigDef],
     node_token: Option<&str>,
-) -> McpConnectResult {
+) -> McpPass {
+    // Identity is taken *before* the I/O so it orders the pass by when it
+    // started: a pass launched at a later instant carries the newer id, which
+    // is what makes a stale result droppable.
+    let id = crate::mcp_retry::next_pass_id();
     let configs = resolve_node_token_template(work_dir, configs, node_token);
     // Report the pass as in flight before the I/O: a handshake that hangs for
     // seconds is a state the Tools panel must be able to name.
@@ -373,9 +391,13 @@ pub async fn connect_mcp_with_reconcile_and_filter(
     // (it rendered three enabled servers with no tools and no error on
     // 2026-11-26). Single funnel — startup, MQTT reload and the panel's retry
     // all pass through here.
-    crate::mcp_status::record_outcome(&configs, &failures);
+    // Recorded with this pass's id: a late result from an older pass must not
+    // overwrite what a newer one already reported (see `mcp_status`).
+    let outcome_applied = crate::mcp_status::record_outcome(&configs, &failures, id);
 
     tracing::info!(
+        pass_id = id,
+        outcome_applied,
         server_count = registry.server_count(),
         exposed_tool_count = wrappers.len(),
         filtered_out,
@@ -383,7 +405,13 @@ pub async fn connect_mcp_with_reconcile_and_filter(
         "MCP startup: connect_mcp_with_reconcile_and_filter applied ADR-069 reconcile+filter"
     );
 
-    (registry, wrappers, specs, failures)
+    McpPass {
+        id,
+        registry,
+        wrappers,
+        specs,
+        failures,
+    }
 }
 
 #[cfg(test)]

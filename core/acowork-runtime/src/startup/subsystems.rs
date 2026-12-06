@@ -39,10 +39,10 @@ pub(crate) struct SubsystemHandles {
     pub chunk_relay: Option<tokio::task::JoinHandle<()>>,
     /// MCP startup result receiver (Gateway mode only).
     pub mcp_startup_rx:
-        Option<tokio::sync::mpsc::Receiver<crate::tools::mcp_manager::McpConnectResult>>,
+        Option<tokio::sync::mpsc::Receiver<crate::tools::mcp_manager::McpPass>>,
     /// Runtime MCP channel used by run_gateway_loop.
-    pub mcp_runtime_tx: tokio::sync::mpsc::Sender<crate::tools::mcp_manager::McpConnectResult>,
-    pub mcp_runtime_rx: tokio::sync::mpsc::Receiver<crate::tools::mcp_manager::McpConnectResult>,
+    pub mcp_runtime_tx: tokio::sync::mpsc::Sender<crate::tools::mcp_manager::McpPass>,
+    pub mcp_runtime_rx: tokio::sync::mpsc::Receiver<crate::tools::mcp_manager::McpPass>,
 }
 
 /// Phase C: spawn background subsystems (Gateway mode).
@@ -246,12 +246,12 @@ pub(crate) async fn phase_c_spawn_subsystems(
 
     // ── MCP auto-connect at startup (background, non-blocking) ───────
     let mcp_startup_rx: Option<
-        tokio::sync::mpsc::Receiver<crate::tools::mcp_manager::McpConnectResult>,
+        tokio::sync::mpsc::Receiver<crate::tools::mcp_manager::McpPass>,
     > = {
         let mcp_configs = crate::agent_config::load_active_mcp_configs(work_dir_path);
         if !mcp_configs.is_empty() {
             let (tx, rx) =
-                tokio::sync::mpsc::channel::<crate::tools::mcp_manager::McpConnectResult>(1);
+                tokio::sync::mpsc::channel::<crate::tools::mcp_manager::McpPass>(1);
             tracing::info!(
                 mcp_count = mcp_configs.len(),
                 "Auto-connecting to persisted MCP servers at startup (background)"
@@ -269,14 +269,13 @@ pub(crate) async fn phase_c_spawn_subsystems(
                 // reconcile+filter path — reconcile agent_mcp_tools.json
                 // against the live tools/list, then expose only enabled
                 // tools.
-                let (registry, wrappers, specs, failures) =
-                    crate::tools::mcp_manager::connect_mcp_with_reconcile_and_filter(
-                        &reload_work_dir,
-                        &mcp_configs,
-                        node_token.as_deref(),
-                    )
-                    .await;
-                let _ = tx.send((registry, wrappers, specs, failures)).await;
+                let pass = crate::tools::mcp_manager::connect_mcp_with_reconcile_and_filter(
+                    &reload_work_dir,
+                    &mcp_configs,
+                    node_token.as_deref(),
+                )
+                .await;
+                let _ = tx.send(pass).await;
             });
             Some(rx)
         } else {
@@ -326,7 +325,7 @@ pub(crate) async fn phase_c_spawn_subsystems(
     }
 
     let (mcp_runtime_tx, mcp_runtime_rx) =
-        tokio::sync::mpsc::channel::<crate::tools::mcp_manager::McpConnectResult>(1);
+        tokio::sync::mpsc::channel::<crate::tools::mcp_manager::McpPass>(1);
 
     Ok(SubsystemHandles {
         chunk_relay,

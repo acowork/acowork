@@ -226,6 +226,22 @@ export function McpServerCard({
               <Loader2 className="h-3 w-3 animate-spin" aria-hidden />
               <span>{t("agentSetup.mcpConnecting")}</span>
             </span>
+          ) : status?.state === "retrying" ? (
+            // The Runtime failed this pass but has already armed the next one
+            // on its own backoff. Saying "not connected" here would be the bug
+            // that made a 3.5h outage look permanent (2026-12-06): the truth is
+            // "still trying, retry N, ~Xs from now", and a manual retry is one
+            // click away for a user who does not want to wait for the backoff.
+            <LogEntryButton
+              busy
+              tone="busy"
+              label={t("agentSetup.mcpRetrying", { attempt: status.attempt })}
+              onClick={onRetry}
+              testId={`mcp-retrying-${server.name}`}
+              hint={t("agentSetup.mcpRetryInSeconds", {
+                seconds: Math.max(1, Math.round(status.next_retry_in_ms / 1000)),
+              })}
+            />
           ) : status?.state === "failed" ? (
             // The Runtime named the failure — say it and offer the retry. The
             // message itself is in `description`.
@@ -259,7 +275,7 @@ export function McpServerCard({
           // The live connect error wins over the endpoint: it is the reason
           // the row has no tools, and it is the only place it is stated.
           (ensure?.state === "failed" && ensure.error) ||
-          (status?.state === "failed" && status.error) ||
+          ((status?.state === "failed" || status?.state === "retrying") && status.error) ||
           server.command ||
           server.url ||
           ""

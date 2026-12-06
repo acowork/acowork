@@ -2662,7 +2662,10 @@ export interface AgentMcpToolItem {
  */
 export type McpServerStatus =
   | { state: "connecting" }
-  | { state: "failed"; error: string };
+  | { state: "failed"; error: string }
+  /** The Runtime armed an automatic retry (`mcp_retry` backoff). Not a dead
+   *  end: the card says "retrying" instead of asking the user to fix it. */
+  | { state: "retrying"; error: string; attempt: number; next_retry_in_ms: number };
 
 export interface AgentMcpToolsConfig {
   agent_id: string;

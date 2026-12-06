@@ -17,6 +17,7 @@ pub mod http;
 pub mod instance_change;
 pub mod mcp_ensure;
 pub mod mcp_notify;
+pub mod mcp_retry;
 pub mod mcp_status;
 /// Authorship views over history — reusable middleware between the data
 /// model ([`acowork_core::message_origin`]) and every consumer.
