@@ -6,9 +6,15 @@
  * - Rows: title left / control right on one line; optional description
  *   sits on its own full-width line underneath (never squeezed beside
  *   the control)
+ *
+ * `collapsible` turns the section into a two-level tree row, the same
+ * grammar the left sidebar uses: the title row carries a trailing
+ * chevron (`>`) and clicking it reveals the option card below. The
+ * body is unmounted while collapsed, so its inner state resets.
  */
 
-import type { ReactNode } from "react";
+import { useState, type ReactNode } from "react";
+import { ChevronRight } from "lucide-react";
 import { cn } from "../../lib/utils";
 
 export function SettingsSection({
@@ -16,21 +22,67 @@ export function SettingsSection({
   trailing,
   children,
   className,
+  collapsible = false,
+  defaultOpen = true,
+  bodyClassName,
 }: {
   title: ReactNode;
   trailing?: ReactNode;
   children: ReactNode;
   className?: string;
+  /** Two-level tree row: title + chevron, body revealed on click. */
+  collapsible?: boolean;
+  /** Initial open state (collapsible only). */
+  defaultOpen?: boolean;
+  /** Extra classes on the soft body card (collapsible only). */
+  bodyClassName?: string;
 }) {
+  const [open, setOpen] = useState(defaultOpen);
+  const body = (
+    <div
+      className={cn(
+        "overflow-hidden rounded-[14px] bg-black/[0.04] py-1 dark:bg-white/[0.07]",
+        bodyClassName,
+      )}
+    >
+      {children}
+    </div>
+  );
   return (
     <section className={cn("mb-[22px]", className)}>
       <div className="mb-2 flex items-center justify-between gap-2 px-0.5">
-        <h3 className="text-[length:var(--ui-text-size)] font-semibold text-text-tertiary">{title}</h3>
+        {collapsible ? (
+          <h3 className="min-w-0 flex-1">
+            <button
+              type="button"
+              onClick={() => setOpen((v) => !v)}
+              aria-expanded={open}
+              className="flex min-w-0 items-center gap-1.5 text-left text-[length:var(--ui-text-size)] font-semibold text-text-tertiary"
+            >
+              <span className="truncate">{title}</span>
+              <ChevronRight
+                className={cn(
+                  "h-3 w-3 shrink-0 text-text-tertiary transition-transform duration-150",
+                  open && "rotate-90",
+                )}
+                aria-hidden
+              />
+            </button>
+          </h3>
+        ) : (
+          <h3 className="text-[length:var(--ui-text-size)] font-semibold text-text-tertiary">{title}</h3>
+        )}
         {trailing ? <div className="shrink-0">{trailing}</div> : null}
       </div>
-      <div className="overflow-hidden rounded-[14px] bg-black/[0.04] py-1 dark:bg-white/[0.07]">
-        {children}
-      </div>
+      {collapsible ? (
+        open ? (
+          // One tree level of indent (same 12px as the sidebar's L2 rows)
+          // so the option card reads as the child of its title row.
+          <div className="pl-3">{body}</div>
+        ) : null
+      ) : (
+        body
+      )}
     </section>
   );
 }

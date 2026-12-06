@@ -100,6 +100,14 @@ const SKILL_FILE = {
  */
 const SELECTED_FILL = "dark:bg-[var(--color-accent)]/25";
 
+/** The card body is a collapsed tree node in Setup — open it before asserting. */
+function renderCard() {
+  const utils = render(<PromptsSkillsCard />);
+  const toggle = screen.getByRole("button", { name: "Prompts & Skills" });
+  if (toggle.getAttribute("aria-expanded") === "false") fireEvent.click(toggle);
+  return utils;
+}
+
 describe("PromptsSkillsCard", () => {
   beforeEach(() => {
     vi.clearAllMocks();
@@ -118,7 +126,7 @@ describe("PromptsSkillsCard", () => {
   });
 
   it("wears SettingsSection clean chrome with a soft rounded body", async () => {
-    const { container } = render(<PromptsSkillsCard />);
+    const { container } = renderCard();
     await screen.findByRole("heading", { level: 3, name: "Prompts & Skills" });
     await screen.findByText("prompts");
 
@@ -132,7 +140,7 @@ describe("PromptsSkillsCard", () => {
   });
 
   it("keeps the reload control independent of the section title", async () => {
-    render(<PromptsSkillsCard />);
+    renderCard();
     await screen.findByText("prompts");
 
     await fireEvent.click(screen.getByRole("button", { name: "Reload prompts & skills" }));
@@ -142,7 +150,7 @@ describe("PromptsSkillsCard", () => {
   });
 
   it("expands directories on a single click", async () => {
-    render(<PromptsSkillsCard />);
+    renderCard();
     await screen.findByText("prompts");
 
     fireEvent.click(screen.getByText("skills"));
@@ -152,7 +160,7 @@ describe("PromptsSkillsCard", () => {
   });
 
   it("selects a file on a single click without opening it", async () => {
-    render(<PromptsSkillsCard />);
+    renderCard();
     await screen.findByText("prompts");
 
     fireEvent.click(screen.getByText("skills"));
@@ -166,7 +174,7 @@ describe("PromptsSkillsCard", () => {
   });
 
   it("opens a file on a double click with the package workspace id and the walked path", async () => {
-    render(<PromptsSkillsCard />);
+    renderCard();
     await screen.findByText("prompts");
 
     fireEvent.click(screen.getByText("skills"));
@@ -177,7 +185,7 @@ describe("PromptsSkillsCard", () => {
   });
 
   it("moves the selection highlight between files", async () => {
-    render(<PromptsSkillsCard />);
+    renderCard();
     fireEvent.click(await screen.findByText("skills"));
     fireEvent.click(await screen.findByText("greeting"));
     const skill = await screen.findByText("SKILL.md");
@@ -192,7 +200,7 @@ describe("PromptsSkillsCard", () => {
   });
 
   it("clears the selection when the directory holding it is collapsed", async () => {
-    render(<PromptsSkillsCard />);
+    renderCard();
     fireEvent.click(await screen.findByText("skills"));
     fireEvent.click(await screen.findByText("greeting"));
     fireEvent.click(await screen.findByText("SKILL.md"));
@@ -210,7 +218,7 @@ describe("PromptsSkillsCard", () => {
   });
 
   it("reloads through the prompts endpoint and then invalidates the tree cache", async () => {
-    render(<PromptsSkillsCard />);
+    renderCard();
     await screen.findByText("prompts");
 
     await fireEvent.click(screen.getByRole("button", { name: "Reload prompts & skills" }));
@@ -228,7 +236,7 @@ describe("PromptsSkillsCard", () => {
   // is what made the panel look inert to an operator who wanted the built-in
   // chat prompt back after a Runtime upgrade.
   it("offers reset beside reload, and both are separate controls", async () => {
-    render(<PromptsSkillsCard />);
+    renderCard();
     await screen.findByText("prompts");
 
     expect(screen.getByRole("button", { name: "Reload prompts & skills" })).toBeTruthy();
@@ -238,7 +246,7 @@ describe("PromptsSkillsCard", () => {
   });
 
   it("posts to the reset endpoint only after the overwrite is confirmed", async () => {
-    render(<PromptsSkillsCard />);
+    renderCard();
     await screen.findByText("prompts");
     const fetchMock = globalThis.fetch as unknown as ReturnType<typeof vi.fn>;
 
@@ -263,7 +271,7 @@ describe("PromptsSkillsCard", () => {
   });
 
   it("cancelling the confirm leaves the prompt files alone", async () => {
-    render(<PromptsSkillsCard />);
+    renderCard();
     await screen.findByText("prompts");
     const fetchMock = globalThis.fetch as unknown as ReturnType<typeof vi.fn>;
 
@@ -278,13 +286,13 @@ describe("PromptsSkillsCard", () => {
 
   it("shows the empty-package state instead of a blank body", async () => {
     h.fetchTreeNode.mockResolvedValue({ kind: "ready" as const, root: "C:/pkg", fetchedAt: Date.now(), entries: [] });
-    render(<PromptsSkillsCard />);
+    renderCard();
     expect(await screen.findByText("No prompts/ or skills/ in this package")).toBeTruthy();
   });
 
   it("surfaces a tree load failure without rendering rows", async () => {
     h.fetchTreeNode.mockResolvedValue({ kind: "error" as const, error: { cause: "network" as const, message: "x" } });
-    render(<PromptsSkillsCard />);
+    renderCard();
     expect(await screen.findByText("Failed to load prompts & skills")).toBeTruthy();
     expect(screen.queryByText("prompts")).toBeNull();
   });

@@ -65,9 +65,8 @@ type DistillerPatch = {
  * Session Status / Setup-panel Builtin Tools / Debug-tab Context Snapshots
  * / Memory tab node list). The header is chevron + title + trailing
  * Switch — nothing else, so the row matches every other level-1 card
- * visually. The Switch owns the enable bit AND auto-expands the body
- * when enabled / auto-collapses when disabled (`handleToggle`), so the
- * user never has to first flip the switch then click the title row.
+ * visually. The chevron owns the body's visibility (the Switch only owns
+ * the enable bit; it sits beside the toggle, not inside it).
  * The backlog / last-run hint is intentionally rendered INSIDE the
  * expanded body — it is runtime status, not card chrome.
  */
@@ -302,6 +301,8 @@ export function MemoryDistillSettings({
     // Body always visible; inputs disable when the switch is off.
     <SettingsSection
         title={t("memoryPanel.distillerTitle")}
+        collapsible
+        defaultOpen
         trailing={
           <Switch
             checked={enabled}

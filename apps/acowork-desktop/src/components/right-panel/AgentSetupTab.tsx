@@ -39,6 +39,7 @@ import {
   SettingsRow,
   SettingsSection,
 } from "../settings/SettingsSection";
+import { AGENT_SETUP_DEFAULT_OPEN } from "./agentSetupCards";
 import { DIALOG_GHOST_BTN_CLASS } from "../../lib/dialogChrome";
 import { CONTROL_SURFACE_CLASS } from "../../lib/ui-styles";
 import { cn } from "../../lib/utils";
@@ -1018,7 +1019,11 @@ export function AgentSetupTab() {
         </div>
       )}
       {/* Agent Info — SettingsSection flat block (Settings dialog grammar). */}
-      <SettingsSection title={t("agentSetup.sectionAgentInfo")}>
+      <SettingsSection
+        title={t("agentSetup.sectionAgentInfo")}
+        collapsible
+        defaultOpen={AGENT_SETUP_DEFAULT_OPEN.agentInfo}
+      >
         <SettingsBlock>
           <div className="space-y-3">
     {/* Avatar preview — click to open picker popup */}
@@ -1195,7 +1200,11 @@ export function AgentSetupTab() {
       </SettingsSection>
 
       {/* Permissions — same PermissionDialog inline form, SettingsSection chrome. */}
-      <SettingsSection title={t("agentSetup.sectionPermissions")}>
+      <SettingsSection
+        title={t("agentSetup.sectionPermissions")}
+        collapsible
+        defaultOpen={AGENT_SETUP_DEFAULT_OPEN.permissions}
+      >
         <SettingsBlock>
           {/* `open` + a no-op `onClose`: the section cannot be dismissed, and the
               form only calls it from the (absent) Cancel / post-save path. */}
@@ -1212,7 +1221,11 @@ export function AgentSetupTab() {
         </SettingsBlock>
       </SettingsSection>
 
-      <SettingsSection title={t("agentSetup.sectionSessionParams")}>
+      <SettingsSection
+        title={t("agentSetup.sectionSessionParams")}
+        collapsible
+        defaultOpen={AGENT_SETUP_DEFAULT_OPEN.sessionParams}
+      >
         {/* Session Language — empty = follow global UserProfile.language. */}
         <SettingsRow
           controlGrow
@@ -1381,7 +1394,11 @@ export function AgentSetupTab() {
         />
       </SettingsSection>
 
-      <SettingsSection title={t("agentSetup.sectionModelParams")}>
+      <SettingsSection
+        title={t("agentSetup.sectionModelParams")}
+        collapsible
+        defaultOpen={AGENT_SETUP_DEFAULT_OPEN.modelParams}
+      >
         <SettingsRow
           controlGrow
           title={t("agentSetup.defaultModel")}
@@ -1488,7 +1505,11 @@ export function AgentSetupTab() {
         />
       </SettingsSection>
 
-      <SettingsSection title={t("agentSetup.sectionChatRouter")}>
+      <SettingsSection
+        title={t("agentSetup.sectionChatRouter")}
+        collapsible
+        defaultOpen={AGENT_SETUP_DEFAULT_OPEN.chatRouter}
+      >
         <SettingsRow
           controlGrow
           title={t("agentSetup.chatRouterModel")}

@@ -210,6 +210,8 @@ export function MemoryForgettingSettings({
   return (
     <SettingsSection
         title={t("memoryPanel.forgettingTitle")}
+        collapsible
+        defaultOpen
         trailing={
           <Switch
             checked={enabled}

@@ -14,6 +14,7 @@ import {
   SettingsRow,
   SettingsSection,
 } from "../settings/SettingsSection";
+import { AGENT_SETUP_DEFAULT_OPEN } from "./agentSetupCards";
 import type {
   McpServerView,
   AgentMcpToolItem,
@@ -906,6 +907,8 @@ export function ToolsCards() {
     <>
       <SettingsSection
         title={t("agentSetup.builtinTools", { count: builtinToolsAll.length })}
+        collapsible
+        defaultOpen={AGENT_SETUP_DEFAULT_OPEN.builtinTools}
       >
         {builtinToolsAll.length === 0 ? (
           <SettingsBlock>
@@ -928,10 +931,10 @@ export function ToolsCards() {
             />
           ))
         )}
+        <p className="px-4 pt-2 text-[length:var(--ui-text-chrome)] text-text-tertiary">
+          {t("agentSetup.builtinToolsDesc")}
+        </p>
       </SettingsSection>
-      <p className="-mt-4 mb-[22px] px-0.5 text-[length:var(--ui-text-chrome)] text-text-tertiary">
-        {t("agentSetup.builtinToolsDesc")}
-      </p>
 
       {/* ADR-104: MCP recommendations sit above the MCP switch list. */}
       <McpRecommendationGroup
@@ -942,6 +945,8 @@ export function ToolsCards() {
 
       <SettingsSection
         title={t("agentSetup.mcpServers", { count: mcpServerDefs.length })}
+        collapsible
+        defaultOpen={AGENT_SETUP_DEFAULT_OPEN.mcpServers}
       >
         {mcpServerDefs.length === 0 ? (
           <SettingsBlock>

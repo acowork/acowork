@@ -893,7 +893,7 @@ export function RightPanel({ width, isDebugMode = false, onResizeStart, activeTa
               (`fetchChatUsage([selectedAgentId], …)`), unlike the
               composer's `ChatUsageIcon`. */}
           {chatForegroundId && chatUsage && chatUsage.llmCallCount > 0 && (
-            <SettingsSection title={t("chatUsage.titleAgent")}>
+            <SettingsSection title={t("chatUsage.titleAgent")} collapsible defaultOpen>
               <SettingsBlock className="text-xs">
                 <StatRow
                   label={t("chatUsage.llmCalls")}
@@ -928,7 +928,7 @@ export function RightPanel({ width, isDebugMode = false, onResizeStart, activeTa
               </SettingsBlock>
             </SettingsSection>
           )}
-          <SettingsSection title={t("rightPanel.sessionStatus")}>
+          <SettingsSection title={t("rightPanel.sessionStatus")} collapsible defaultOpen>
             <SettingsBlock className="text-xs">
               {/* Context usage progress bar */}
               {contextUsage ? (
@@ -1058,7 +1058,7 @@ export function RightPanel({ width, isDebugMode = false, onResizeStart, activeTa
             </SettingsBlock>
           </SettingsSection>
 
-          <SettingsSection title={t("rightPanel.agentStatus")}>
+          <SettingsSection title={t("rightPanel.agentStatus")} collapsible defaultOpen>
             <SettingsBlock className="text-xs">
               {selectedAgent ? (
                 <>

@@ -32,6 +32,7 @@ import {
   SettingsBlock,
   SettingsSection,
 } from "../settings/SettingsSection";
+import { AGENT_SETUP_DEFAULT_OPEN } from "../right-panel/agentSetupCards";
 
 const PACKAGE_WORKSPACE = "__agent_package__";
 
@@ -285,6 +286,8 @@ export function PromptsSkillsCard() {
     <>
       <SettingsSection
         title={t("debugFiles.title")}
+        collapsible
+        defaultOpen={AGENT_SETUP_DEFAULT_OPEN.promptsSkills}
         trailing={
           <div className="flex items-center gap-0.5">
             <button

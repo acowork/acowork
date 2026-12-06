@@ -10,7 +10,7 @@
 //! collapse). This suite pins ORDER and that the migrated sections mount.
 
 import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
-import { render, screen, waitFor } from "@testing-library/react";
+import { fireEvent, render, screen, waitFor } from "@testing-library/react";
 import i18n from "../../i18n";
 import { useAgentStore, type AgentStorage } from "../../stores/agentStore";
 import type { AgentInfo, McpRecommendationView } from "../../lib/types";
@@ -100,6 +100,13 @@ function sectionTitles(): string[] {
   return screen.getAllByRole("heading", { level: 3 }).map((el) => el.textContent ?? "");
 }
 
+/** Open a collapsed Setup section (the title row carries the chevron). */
+function expandSection(title: string | RegExp) {
+  const btn = screen.getByRole("button", { name: title });
+  if (btn.getAttribute("aria-expanded") === "false") fireEvent.click(btn);
+  return btn;
+}
+
 describe("AgentSetupTab card composition", () => {
   beforeEach(() => {
     builtinToolNames = ["load_skill"];
@@ -134,6 +141,7 @@ describe("AgentSetupTab card composition", () => {
     builtinToolNames = Array.from({ length: 12 }, (_, i) => `tool_${i + 1}`);
     render(<AgentSetupTab />);
 
+    expandSection(/Builtin Tools/);
     await waitFor(() => expect(screen.getByLabelText("tool_12")).toBeTruthy());
     for (const name of builtinToolNames) expect(screen.getByLabelText(name)).toBeTruthy();
 
@@ -146,6 +154,7 @@ describe("AgentSetupTab card composition", () => {
     recommendedRows = [recommended("active")];
     render(<AgentSetupTab />);
 
+    expandSection(i18n.t("agentSetup.mcpServers", { count: 0 }));
     expect(() => recommendationHeader()).toThrow();
 
     await waitFor(() => expect(recommendationHeader().getAttribute("aria-expanded")).toBe("false"));
@@ -155,6 +164,7 @@ describe("AgentSetupTab card composition", () => {
     recommendedRows = [recommended("installed_inactive")];
     render(<AgentSetupTab />);
 
+    expandSection(i18n.t("agentSetup.mcpServers", { count: 0 }));
     await waitFor(() => expect(recommendationHeader().getAttribute("aria-expanded")).toBe("false"));
     expect(screen.queryByTestId("mcp-recommendation-dot")).not.toBeNull();
   });
@@ -193,6 +203,7 @@ describe("AgentSetupTab default reasoning effort options", () => {
     seedAgent();
     stubFetch();
     render(<AgentSetupTab />);
+    expandSection(i18n.t("agentSetup.sectionModelParams"));
     await waitFor(() => expect(effortSelect()).toBeTruthy());
 
     expect(optionLabels()).not.toContain(autoLabel());
@@ -204,6 +215,7 @@ describe("AgentSetupTab default reasoning effort options", () => {
     stubFetch();
     render(<AgentSetupTab />);
 
+    expandSection(i18n.t("agentSetup.sectionModelParams"));
     await waitFor(() => expect(effortSelect().value).toBe("auto"));
     expect(effortSelect().selectedOptions[0]?.textContent).toBe(autoLabel());
   });

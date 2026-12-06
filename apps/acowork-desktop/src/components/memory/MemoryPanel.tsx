@@ -16,6 +16,7 @@ import { OverlayScrollbar } from "../common/OverlayScrollbar";
 import { subTypeOptions } from "./nodeTypeI18n";
 import { indexHealthBanner } from "./indexHealth";
 import { visiblePanelTab } from "../layout/rightPanelGate";
+import { SettingsSection } from "../settings/SettingsSection";
 
 export function MemoryPanel() {
   const { t } = useTranslation();
@@ -294,13 +295,12 @@ export function MemoryPanel() {
       {/* Memory Search — soft body sized to content; the result list caps
           its own height (~5-6 rows) and scrolls inside, so the section
           never reserves the whole panel. */}
-      <section className="mb-[22px]">
-        <div className="mb-2 flex items-center justify-between gap-2 px-0.5">
-          <h3 className="text-[length:var(--ui-text-size)] font-semibold text-text-tertiary">
-            {t("memoryPanel.searchSectionTitle")}
-          </h3>
-        </div>
-        <div className="overflow-hidden rounded-[14px] bg-black/[0.04] dark:bg-white/[0.07]">
+      <SettingsSection
+        title={t("memoryPanel.searchSectionTitle")}
+        collapsible
+        defaultOpen
+        bodyClassName="py-0"
+      >
           <div className="flex flex-col gap-2 border-b border-black/[0.04] px-3 py-2 dark:border-white/[0.06]">
             <div className="relative">
               <Search className="pointer-events-none absolute left-2 top-1/2 h-3 w-3 -translate-y-1/2 text-text-tertiary " />
@@ -395,8 +395,7 @@ export function MemoryPanel() {
               />
             )}
           </div>
-        </div>
-      </section>
+      </SettingsSection>
 
       <div className="flex gap-3 px-0.5">
         <button
