@@ -24,7 +24,7 @@ use std::collections::BTreeMap;
 use std::sync::Arc;
 
 use acowork_core::error::{AcoworkError, Result as AcoworkResult};
-use chrono::{DateTime, Utc};
+use chrono::{DateTime, Datelike, Utc};
 use rusqlite::params;
 use serde::Serialize;
 
@@ -47,6 +47,52 @@ pub struct WorkingInterval {
 pub struct WorkingBucket {
     pub bucket: String,
     pub working_ms: i64,
+}
+
+/// 汇总窗口，按**调用方本地时间**切。
+///
+/// 与 PM `StatsWindow` 名字像、语义不同，因此没有合并成一个共享枚举：
+/// PM 那边切的是任务的 `updated_at`，`all` 还要按**月**分桶；这边切的是
+/// 区间，永远按**日**分桶。共用一个枚举只会让两边互相牵制（改一边的分桶
+/// 规则要动另一边），所以各自持有自己的两行 `match`，各自测自己的边界。
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum WorkingWindow {
+    /// 本自然周（周一起）。默认值 = 卡片默认显示的窗口。
+    #[default]
+    Week,
+    /// 本自然月（1 号起）。
+    Month,
+    /// 不限。
+    All,
+}
+
+impl WorkingWindow {
+    /// 窗口起点（UTC 毫秒）；`All` 无起点。
+    ///
+    /// 先把 `now_ms` 平移到本地时间，在本地日历上算周一/1 号，再平移回
+    /// UTC —— 反过来做（在 UTC 日历上算）会让 UTC+8 的用户在周一凌晨看到
+    /// 上周的数据。
+    pub fn since_ms(self, now_ms: i64, tz_offset_minutes: i32) -> Option<i64> {
+        let offset = i64::from(tz_offset_minutes.clamp(-12 * 60, 14 * 60)) * 60_000;
+        let local_now = now_ms + offset;
+        let today = local_now.div_euclid(DAY_MS);
+        let start_day = match self {
+            Self::All => return None,
+            Self::Week => {
+                // 1970-01-01 是周四；+3 让周一对齐到 0。
+                let weekday_from_monday = (today + 3).rem_euclid(7);
+                today - weekday_from_monday
+            }
+            Self::Month => {
+                let ts = (today * DAY_MS).div_euclid(1000);
+                let date = DateTime::from_timestamp(ts, 0)?.date_naive();
+                let first = date.with_day(1)?;
+                first.and_hms_opt(0, 0, 0)?.and_utc().timestamp_millis() / DAY_MS
+            }
+        };
+        Some(start_day * DAY_MS - offset)
+    }
 }
 
 /// 工作时长汇总：窗口内总量 + 按本地日分桶。
@@ -261,6 +307,47 @@ mod tests {
             started_at,
             ended_at,
         }
+    }
+
+    /// 本地日历切窗口：UTC+8 的周一 00:30 属于本周，而同一时刻在 UTC 还是
+    /// 周日 —— 这就是必须按偏移量切、不能在 UTC 日历上切的原因。
+    #[test]
+    fn a_week_starts_on_local_monday() {
+        // 2026-03-05T00:00:00Z = 周四；本地 +8:00 的周一零点 = 2026-03-01T16:00:00Z
+        // （UTC 的周一零点再往回 8 小时）。
+        let now = DAY0 + 12 * HOUR; // 周四 12:00Z
+        let since = WorkingWindow::Week
+            .since_ms(now, 480)
+            .expect("week has a start");
+        assert_eq!(
+            since,
+            DAY0 - 3 * DAY_MS - 8 * HOUR,
+            "local Monday 00:00 (+08:00) is 2026-03-01T16:00:00Z"
+        );
+        // 同一时刻按 UTC 切，起点是 UTC 周一零点，比本地晚 8 小时。
+        let utc_since = WorkingWindow::Week.since_ms(now, 0).unwrap();
+        assert_eq!(utc_since, DAY0 - 3 * DAY_MS);
+    }
+
+    /// 月初跨年也要对：12 月的"本月"不能算成上个月。
+    #[test]
+    fn a_month_starts_on_the_first_local_day() {
+        // 2026-01-15T00:00:00Z
+        let now = DAY0 + 316 * DAY_MS;
+        let since = WorkingWindow::Month.since_ms(now, 0).unwrap();
+        assert_eq!(since, DAY0 + 302 * DAY_MS, "2026-01-01T00:00:00Z");
+    }
+
+    #[test]
+    fn all_has_no_start() {
+        assert_eq!(WorkingWindow::All.since_ms(DAY0, 480), None);
+    }
+
+    /// 偏移量超界时夹到 UTC−12…UTC+14，不让一个坏参数把窗口甩到未来。
+    #[test]
+    fn an_out_of_range_offset_is_clamped() {
+        let clamped = WorkingWindow::Week.since_ms(DAY0, 99_999).unwrap();
+        assert_eq!(clamped, WorkingWindow::Week.since_ms(DAY0, 14 * 60).unwrap());
     }
 
     #[test]

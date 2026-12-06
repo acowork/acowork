@@ -33,7 +33,13 @@ import { CAPSULE_PANE_CN } from "../../components/common/capsule";
 import { ProjectAvatar } from "../../components/common/ProjectAvatar";
 import { useTranslation } from "../../i18n/useTranslation";
 import type { DocRequestRow, DocRow } from "../../lib/dashboard/types";
-import { buildBotRows, groupInProgress, pickOpenTasks, sumTokens } from "../../lib/dashboard/tasks";
+import {
+  buildBotRows,
+  groupInProgress,
+  pickOpenTasks,
+  sumTokens,
+  sumWorked,
+} from "../../lib/dashboard/tasks";
 import { durationParts } from "../../lib/dashboard/time";
 import { docRequestRowFrom } from "../../lib/dashboard/types";
 import { myActorId } from "../../lib/pm-actor";
@@ -245,6 +251,7 @@ export function PmDashboard({ onOpenTask }: { onOpenTask: (taskId: string) => vo
   const myTasks = useDashboardStore((s) => s.myTasks);
   const inProgress = useDashboardStore((s) => s.inProgress);
   const tokens = useDashboardStore((s) => s.tokens);
+  const worked = useDashboardStore((s) => s.worked);
   const docRequests = useDashboardStore((s) => s.docRequests);
   const recentDocs = useDashboardStore((s) => s.recentDocs);
   const stats = useDashboardStore((s) => s.stats);
@@ -253,6 +260,7 @@ export function PmDashboard({ onOpenTask }: { onOpenTask: (taskId: string) => vo
   const loadMyTasks = useDashboardStore((s) => s.loadMyTasks);
   const loadInProgress = useDashboardStore((s) => s.loadInProgress);
   const loadTokens = useDashboardStore((s) => s.loadTokens);
+  const loadWorked = useDashboardStore((s) => s.loadWorked);
   const loadDocRequests = useDashboardStore((s) => s.loadDocRequests);
   const loadRecentDocs = useDashboardStore((s) => s.loadRecentDocs);
   const loadStats = useDashboardStore((s) => s.loadStats);
@@ -311,7 +319,8 @@ export function PmDashboard({ onOpenTask }: { onOpenTask: (taskId: string) => vo
   useEffect(() => {
     if (!aliveKey) return;
     void loadTokens(aliveKey.split(","));
-  }, [aliveKey, loadTokens]);
+    void loadWorked(aliveKey.split(","));
+  }, [aliveKey, loadTokens, loadWorked]);
 
   // ── 纯派生 ──
   const names = useMemo(
@@ -327,10 +336,11 @@ export function PmDashboard({ onOpenTask }: { onOpenTask: (taskId: string) => vo
     [inProgress.data, names],
   );
   const botRows = useMemo(
-    () => buildBotRows(aliveAgents, workingSince, tokens),
-    [aliveAgents, workingSince, tokens],
+    () => buildBotRows({ agents: aliveAgents, workingSince, tokens, worked }),
+    [aliveAgents, workingSince, tokens, worked],
   );
   const tokenTotal = useMemo(() => sumTokens(botRows), [botRows]);
+  const workedTotal = useMemo(() => sumWorked(botRows), [botRows]);
   const workingCount = botRows.filter((row) => row.working).length;
   const docRows = useMemo<DocRow[]>(
     () => recentDocs.data?.rows ?? [],
@@ -374,19 +384,30 @@ export function PmDashboard({ onOpenTask }: { onOpenTask: (taskId: string) => vo
     [approvalList, rejecting],
   );
 
-  const workingLabel = useCallback(
-    (since: number | null): string => {
-      if (since === null) return t("pm.home.working");
-      const parts = durationParts(clockNow - since);
+  /**
+   * 毫秒 → 「3 小时 20 分」/「20 分钟」。实时时长与本周累计共用一套措辞：
+   * 两者是同一个量纲的两种窗口，文案分家只会让同一个数在两处读起来不同。
+   */
+  const durationLabel = useCallback(
+    (ms: number): string => {
+      const parts = durationParts(ms);
       if (parts.hours > 0) {
-        return t("pm.home.workingHours", {
+        return t("pm.home.workedHours", {
           hours: parts.hours,
           minutes: parts.minutes,
         });
       }
-      return t("pm.home.workingMinutes", { minutes: parts.minutes });
+      return t("pm.home.workedMinutes", { minutes: parts.minutes });
     },
-    [clockNow, t],
+    [t],
+  );
+
+  const workingLabel = useCallback(
+    (since: number | null): string => {
+      if (since === null) return t("pm.home.working");
+      return durationLabel(clockNow - since);
+    },
+    [clockNow, durationLabel, t],
   );
 
   return (
@@ -584,11 +605,27 @@ export function PmDashboard({ onOpenTask }: { onOpenTask: (taskId: string) => vo
                     <span className="min-w-0 flex-1 truncate text-xs text-text-primary">
                       {row.name}
                     </span>
+                    {/*
+                      一列只有一个量纲：正在干 → 本次已干多久；没在干 → 本周
+                      干了多久。两个数分开占位会让每行冒出三个数字，而它们回答
+                      的其实是同一个问题。
+                    */}
                     {row.working ? (
                       <span className="shrink-0 text-10 text-[var(--color-accent)]">
                         {workingLabel(row.workingSince)}
                       </span>
-                    ) : null}
+                    ) : (
+                      <span
+                        className="shrink-0 text-10 tabular-nums text-text-tertiary"
+                        data-testid={`pm-dashboard-bot-worked-${row.instanceId}`}
+                      >
+                        {row.workedMs.state === "ok"
+                          ? t("pm.home.workedWeek", {
+                              duration: durationLabel(row.workedMs.data ?? 0),
+                            })
+                          : "—"}
+                      </span>
+                    )}
                     <span
                       className="shrink-0 text-10 tabular-nums text-text-tertiary"
                       data-testid={`pm-dashboard-bot-tokens-${row.instanceId}`}
@@ -597,11 +634,22 @@ export function PmDashboard({ onOpenTask }: { onOpenTask: (taskId: string) => vo
                     </span>
                   </div>
                 ))}
-                <p className="px-2 pt-1 text-10 text-text-tertiary">
-                  {t("pm.home.tokensTotal", {
-                    total:
-                      tokenTotal.state === "ok" ? formatTokens(tokenTotal.data ?? 0) : "—",
-                  })}
+                <p className="flex flex-wrap items-center gap-x-2 px-2 pt-1 text-10 text-text-tertiary">
+                  <span>
+                    {t("pm.home.tokensTotal", {
+                      total:
+                        tokenTotal.state === "ok" ? formatTokens(tokenTotal.data ?? 0) : "—",
+                    })}
+                  </span>
+                  <span aria-hidden="true">·</span>
+                  <span data-testid="pm-dashboard-bots-worked-total">
+                    {t("pm.home.workedTotal", {
+                      duration:
+                        workedTotal.state === "ok"
+                          ? durationLabel(workedTotal.data ?? 0)
+                          : "—",
+                    })}
+                  </span>
                 </p>
               </div>
             )}

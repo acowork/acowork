@@ -363,6 +363,32 @@ impl SessionStatus {
         )
     }
 
+    /// Returns true when the runtime is spending work on this session right
+    /// now — no human in the loop, no clock wait it controls.
+    ///
+    /// This is deliberately NARROWER than [`Self::is_active`], and the two
+    /// answer different questions:
+    ///
+    /// - `is_active` = "the turn is not over" — it drives the UI's
+    ///   `isSessionActive()` and must include `Paused` (ADR-049).
+    /// - `is_working` = "the agent is producing work" — it drives the
+    ///   working-time ledger (workbench P2-A). `WaitingApproval` and
+    ///   `Paused` are excluded because both mean the same thing: the clock is
+    ///   now the human's, and a dialog left open overnight must not become
+    ///   nine hours of "work".
+    ///
+    /// A long tool run stays `ToolExecuting` for its whole duration, so it is
+    /// counted — see `working_time::STALE_CAP_MS` for the crash bound.
+    pub fn is_working(&self) -> bool {
+        matches!(
+            self,
+            Self::LlmAwaitingFirstChunk
+                | Self::Thinking
+                | Self::LlmStreaming { .. }
+                | Self::ToolExecuting { .. }
+        )
+    }
+
     /// Returns true if the session is in the [`Self::Errored`] terminal state.
     ///
     /// The frontend uses this to break out of "agent is replying…" indicators
@@ -950,5 +976,54 @@ mod tests {
     #[test]
     fn default_is_idle() {
         assert_eq!(SessionStatus::default(), SessionStatus::Idle);
+    }
+
+    /// The working-time ledger's predicate: only states where the runtime
+    /// itself is doing the work count as "working".
+    #[test]
+    fn is_working_covers_the_generating_states_only() {
+        for status in [
+            SessionStatus::LlmAwaitingFirstChunk,
+            SessionStatus::Thinking,
+            SessionStatus::LlmStreaming { message_id: None },
+            SessionStatus::ToolExecuting {
+                tools: vec!["read_file".into()],
+            },
+        ] {
+            assert!(status.is_working(), "{status:?} must count as working");
+        }
+    }
+
+    /// A human-in-the-loop wait is active but NOT working: the ledger must not
+    /// bill an approval dialog left open overnight as work.
+    #[test]
+    fn waiting_on_a_human_is_active_but_not_working() {
+        for status in [
+            SessionStatus::Idle,
+            SessionStatus::WaitingApproval {
+                request_id: "r1".into(),
+            },
+            SessionStatus::Paused {
+                iteration: Some(3),
+                max_iterations: Some(3),
+                retry_info: None,
+                reason: None,
+                message: None,
+            },
+            SessionStatus::Errored {
+                reason: "session_task_panicked".into(),
+                message: "boom".into(),
+                last_iteration: None,
+                recoverable: false,
+            },
+        ] {
+            assert!(!status.is_working(), "{status:?} must not count as working");
+        }
+        // …while `is_active` keeps its own (wider) meaning — the two must not
+        // drift into each other.
+        assert!(SessionStatus::WaitingApproval {
+            request_id: "r1".into()
+        }
+        .is_active());
     }
 }

@@ -161,12 +161,16 @@ export interface BotAgent {
  * `workingSince` 缺失（启动前就在干 / 重连后没看到转换）时保持 null —— 卡片
  * 只能说"在干活"，不能编一个起点。
  */
-export function buildBotRows(
-  agents: ReadonlyArray<BotAgent>,
+export function buildBotRows(input: {
+  agents: ReadonlyArray<BotAgent>;
   /** 键存在 = 正在干活；值 null = 起点未知（见 `workingClockStore`）。 */
-  workingSince: Record<string, number | null | undefined>,
-  tokens: Record<string, Source<number> | undefined>,
-): BotRow[] {
+  workingSince: Record<string, number | null | undefined>;
+  /** instance id → 全期累计 token。 */
+  tokens: Record<string, Source<number> | undefined>;
+  /** instance id → 本周工作时长（ms）。 */
+  worked: Record<string, Source<number> | undefined>;
+}): BotRow[] {
+  const { agents, workingSince, tokens, worked } = input;
   return agents
     .map((agent) => {
       const working = Object.prototype.hasOwnProperty.call(workingSince, agent.instance_id);
@@ -179,12 +183,32 @@ export function buildBotRows(
         working,
         workingSince: working ? workingSince[agent.instance_id] ?? null : null,
         tokens: tokens[agent.instance_id] ?? loadingSource<number>(),
+        workedMs: worked[agent.instance_id] ?? loadingSource<number>(),
       } satisfies BotRow;
     })
     .sort((a, b) => {
       if (a.working !== b.working) return a.working ? -1 : 1;
       return a.name.localeCompare(b.name);
     });
+}
+
+/**
+ * 本周工作时长汇总：任一 bot 未知 → 整体未知。
+ *
+ * 三条口径纪律与 `sumTokens` 完全一致，但**不能合并**成一个泛型函数：`tokens`
+ * 与 `workedMs` 是两个不同量纲的数，合起来只剩"两个 Record 求和"，加第三个
+ * 数字时又得改签名；各自命名的一小段反而更耐改。
+ */
+export function sumWorked(rows: ReadonlyArray<BotRow>): Source<number> {
+  let sum = 0;
+  let loading = false;
+  for (const row of rows) {
+    if (row.workedMs.state === "unavailable") return failedSource<number>("partial");
+    if (row.workedMs.state === "loading") loading = true;
+    else sum += row.workedMs.data ?? 0;
+  }
+  if (loading) return loadingSource<number>();
+  return okSource(sum);
 }
 
 /** token 汇总：任一 bot 未知 → 整体未知（不把 null 当 0 加）。 */

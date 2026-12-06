@@ -10,9 +10,10 @@
  *    而不是 `0` 的原因：`0` 与"未知"必须是两种类型，编译期就把它们分开。
  *
  * 2. **每个数字自带口径（`MetricScope`）**：`live`（此刻）/ `total`（全期
- *    累计）/ `today`（当天）。工作台**没有**全局时间窗 —— 口径写在数字旁边，
- *    而不是让顶栏一个「本周」标签替所有数字背书。bot token 是全期累计、
- *    文档是当天，混在一个窗口标签下就是撒谎（设计评审 §3.3）。
+ *    累计）/ `today`（当天）/ `week`（本自然周，且窗口本身写在标签上：它是一
+ *    个数自己声明的范围，不是顶栏替所有数字背的书）。工作台**没有**全局时间
+ *    窗：bot token 是全期累计、文档是当天、工作时长是本周，混在一个窗口标签
+ *    下就是撒谎（设计评审 §3.3）。
  *
  * 3. **纯派生**：分组、排序、截断都在这一层，组件只负责画，测试钉函数。
  */
@@ -61,7 +62,7 @@ function errorText(error: unknown): string {
 }
 
 /** 数字的口径 —— 卡片把它写在数字旁边，不靠全局窗口推断。 */
-export type MetricScope = "live" | "total" | "today";
+export type MetricScope = "live" | "total" | "today" | "week";
 
 // ────────────────────────────────────────────────────────────────────────────
 // 通用行模型
@@ -119,6 +120,12 @@ export interface BotRow {
   workingSince: number | null;
   /** 全期累计 token。`unavailable` = 这个 bot 的统计拉不到，不是 0。 */
   tokens: Source<number>;
+  /**
+   * 本自然周（调用方本地时区）的实际工作毫秒数，来自 Runtime 的工作时长
+   * 账本。`unavailable` = 拉不到，同样不是 0 —— 与 `working`/`workingSince`
+   * 的区别是口径：那两个是"此刻在不在干"，这个是"这一周干了多久"。
+   */
+  workedMs: Source<number>;
 }
 
 /** Docs 段：今天改过的文档。 */

@@ -194,6 +194,14 @@ pub fn proxy_routes() -> Router<AppState> {
         )
         .route("/api/agents/{id}/latest-session", get(proxy_latest_session))
         .route("/api/agents/{id}/token-stats", get(proxy_token_stats))
+        // Workbench P2-A: how long this agent actually worked, sliced by a
+        // local-calendar window (`?window=week|month|all&tz_offset_minutes`).
+        // Transparent like `token-stats`: the Runtime owns the ledger, the
+        // Gateway never reads `private.sqlite` (ADR-009 §5).
+        .route(
+            "/api/agents/{id}/working-stats",
+            get(proxy_working_stats),
+        )
         // Per-chat token ledger read (plan §4.6 phase two): the desktop
         // usage view fans this out per agent participant of a chat. Pure
         // statistics, Runtime-side store, transparent proxy like
@@ -958,6 +966,22 @@ async fn proxy_token_stats(
     headers: HeaderMap,
 ) -> Response {
     proxy_to_runtime(&state, &id, "/sessions/token-stats", "", &headers).await
+}
+
+/// Reverse-proxy `GET /api/agents/{id}/working-stats` to Runtime's
+/// `GET /sessions/working-stats` — the agent's working-time ledger.
+///
+/// The query string is forwarded verbatim (`window`, `tz_offset_minutes`):
+/// which calendar week the caller means is a property of the caller's
+/// timezone, so the Gateway must not normalise or default it here.
+async fn proxy_working_stats(
+    State(state): State<AppState>,
+    Path(id): Path<String>,
+    Query(params): Query<HashMap<String, String>>,
+    headers: HeaderMap,
+) -> Response {
+    let query = build_query_string(&params);
+    proxy_to_runtime(&state, &id, "/sessions/working-stats", &query, &headers).await
 }
 
 /// Reverse-proxy `GET /api/agents/{id}/chat-usage/{chat_id}` to Runtime's

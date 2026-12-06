@@ -5,6 +5,7 @@ import {
   isOpenTask,
   pickOpenTasks,
   sumTokens,
+  sumWorked,
   taskRowFrom,
 } from "./tasks";
 import { failedSource, loadingSource, okSource } from "./types";
@@ -134,16 +135,65 @@ describe("buildBotRows", () => {
   ];
 
   it("puts working bots first and keeps an unknown start as null", () => {
-    const rows = buildBotRows(agents, { "i-working": null }, {});
+    const rows = buildBotRows({ agents, workingSince: { "i-working": null }, tokens: {}, worked: {} });
     expect(rows.map((r) => r.instanceId)).toEqual(["i-working", "i-idle"]);
     expect(rows[0]).toMatchObject({ working: true, workingSince: null, avatar: "a.png" });
     expect(rows[1]).toMatchObject({ working: false, workingSince: null });
   });
 
   it("keeps a bot's token source in 'loading' until its own stats land", () => {
-    const rows = buildBotRows(agents, {}, { "i-idle": okSource(42) });
+    const rows = buildBotRows({ agents, workingSince: {}, tokens: { "i-idle": okSource(42) }, worked: {} });
     expect(rows.find((r) => r.instanceId === "i-idle")?.tokens).toEqual(okSource(42));
     expect(rows.find((r) => r.instanceId === "i-working")?.tokens.state).toBe("loading");
+  });
+});
+
+describe("sumWorked", () => {
+  const agent = { instance_id: "i", name: "n" };
+
+  it("sums the weekly working time of every bot", () => {
+    const rows = buildBotRows({
+      agents: [agent, { instance_id: "j", name: "m" }],
+      workingSince: {},
+      tokens: {},
+      worked: { i: okSource(3_600_000), j: okSource(1_800_000) },
+    });
+    expect(sumWorked(rows)).toEqual(okSource(5_400_000));
+  });
+
+  /**
+   * 一只 bot 的账本拉不到，合计就不能给数：`0` 会让人以为这周真没干活，
+   * 而这正是"取不到 ≠ 0"要挡的东西。
+   */
+  it("refuses a total when one bot's ledger is unavailable", () => {
+    const rows = buildBotRows({
+      agents: [agent, { instance_id: "j", name: "m" }],
+      workingSince: {},
+      tokens: {},
+      worked: { i: okSource(3_600_000), j: failedSource<number>("503") },
+    });
+    expect(sumWorked(rows)).toEqual({ state: "unavailable", data: null, error: "partial" });
+  });
+
+  it("stays loading while any bot's ledger is still loading", () => {
+    const rows = buildBotRows({
+      agents: [agent],
+      workingSince: {},
+      tokens: {},
+      worked: { i: loadingSource<number>() },
+    });
+    expect(sumWorked(rows).state).toBe("loading");
+  });
+
+  /** 没有账本的 bot（新装、从没跑过）是**真的 0**，不是未知。 */
+  it("counts a bot with an ok zero as zero, not as unknown", () => {
+    const rows = buildBotRows({
+      agents: [agent],
+      workingSince: {},
+      tokens: {},
+      worked: { i: okSource(0) },
+    });
+    expect(sumWorked(rows)).toEqual(okSource(0));
   });
 });
 
@@ -151,18 +201,18 @@ describe("sumTokens", () => {
   const agent = { instance_id: "i", name: "n" };
 
   it("sums known bots", () => {
-    const rows = buildBotRows([agent], {}, { i: okSource(7) });
+    const rows = buildBotRows({ agents: [agent], workingSince: {}, tokens: { i: okSource(7) }, worked: {} });
     expect(sumTokens(rows)).toEqual(okSource(7));
   });
 
   it("refuses to add a total when one bot's number is unknown", () => {
-    const rows = buildBotRows([agent], {}, { i: failedSource(0) });
+    const rows = buildBotRows({ agents: [agent], workingSince: {}, tokens: { i: failedSource(0) }, worked: {} });
     expect(sumTokens(rows).state).toBe("unavailable");
     expect(sumTokens(rows).data).toBeNull();
   });
 
   it("stays loading while any bot is still loading", () => {
-    const rows = buildBotRows([agent], {}, { i: loadingSource<number>() });
+    const rows = buildBotRows({ agents: [agent], workingSince: {}, tokens: { i: loadingSource<number>() }, worked: {} });
     expect(sumTokens(rows).state).toBe("loading");
   });
 });

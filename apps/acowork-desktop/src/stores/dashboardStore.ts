@@ -38,6 +38,7 @@ import { log } from "../lib/logger";
 import * as pmApi from "../lib/pm-api";
 import type { PmStatsWindow, PmTaskResponse, PmTaskStats } from "../lib/pm-types";
 import { fetchAgentTokenStats } from "../lib/tokenStats";
+import { fetchAgentWorkingStats } from "../lib/workingStats";
 import { usePmApprovalStore } from "./pm/approvalStore";
 
 /** 每一份来源的复用窗口（ms）。 */
@@ -48,6 +49,8 @@ const TTL = {
   docRequests: 60_000,
   recentDocs: 60_000,
   tokens: 5 * 60_000,
+  /** 本周工作时长：一次区间聚合，一分钟内的重复拉取没有信息量。 */
+  worked: 60_000,
   /** 服务端聚合，一次 GROUP BY；窗口内的数变化不比任务列表快。 */
   stats: 60_000,
 } as const;
@@ -68,6 +71,8 @@ interface DashboardState {
   inProgress: Source<PmTaskResponse[]>;
   /** agent instance id → 全期累计 token。 */
   tokens: Record<string, Source<number>>;
+  /** agent instance id → 本自然周工作时长（ms，Runtime 账本）。 */
+  worked: Record<string, Source<number>>;
   /** 待审阅的文档提交（doc 服务）。 */
   docRequests: Source<UpdateRequest[]>;
   /** 今天改过的文档（需要遍历目录树，见 `docsRecent.ts`）。 */
@@ -87,6 +92,7 @@ interface DashboardState {
   loadMyTasks: (actorId: string, options?: LoadOptions) => Promise<void>;
   loadInProgress: (options?: LoadOptions) => Promise<void>;
   loadTokens: (instanceIds: string[], options?: LoadOptions) => Promise<void>;
+  loadWorked: (instanceIds: string[], options?: LoadOptions) => Promise<void>;
   loadDocRequests: (options?: LoadOptions) => Promise<void>;
   loadRecentDocs: (options?: LoadOptions) => Promise<void>;
   loadStats: (
@@ -103,6 +109,7 @@ interface DashboardState {
 /** 新鲜度与单飞放模块级：它们不是渲染状态，进 store 只会多几次重渲染。 */
 const updatedAt: Partial<Record<SourceKey, number>> = {};
 const tokenUpdatedAt: Record<string, number> = {};
+const workedUpdatedAt: Record<string, number> = {};
 /** `stats` 的缓存按 `actor:window` 分开：换窗口就是另一份数据。 */
 const statsUpdatedAt: Record<string, number> = {};
 /** 最近一次请求的 stats 键；一个过期请求回来时不能覆盖新窗口的数字。 */
@@ -136,6 +143,7 @@ export const useDashboardStore = create<DashboardState>((set) => ({
   myTasks: loadingSource<PmTaskResponse[]>(),
   inProgress: loadingSource<PmTaskResponse[]>(),
   tokens: {},
+  worked: {},
   docRequests: loadingSource<UpdateRequest[]>(),
   recentDocs: loadingSource<RecentDocsResult>(),
   stats: loadingSource<PmTaskStats>(),
@@ -220,6 +228,33 @@ export const useDashboardStore = create<DashboardState>((set) => ({
     );
   },
 
+  /**
+   * 本周工作时长，与 `loadTokens` 同一套"每只 bot 各自有窗口"的纪律：一只
+   * 拉失败不该让其他 bot 重新拉，也不该把它们置为未知。
+   */
+  loadWorked: async (instanceIds, options) => {
+    const ids = [...new Set(instanceIds.filter(Boolean))];
+    const targets = ids.filter(
+      (id) =>
+        !inflight.has(`worked:${id}`) &&
+        !isFresh(workedUpdatedAt[id], TTL.worked, options),
+    );
+    if (targets.length === 0) return;
+    await Promise.all(
+      targets.map((id) =>
+        single(`worked:${id}`, async () => {
+          const stats = await fetchAgentWorkingStats(id, "week").catch(() => null);
+          // `null` = 拉不到（服务没起 / Runtime 没有账本），是"未知"而不是
+          // "0 小时"；只有真的拿到数字才算取到。
+          const source: Source<number> =
+            stats === null ? failedSource<number>("working-stats unavailable") : okSource(stats.total_ms);
+          if (source.state === "ok") workedUpdatedAt[id] = Date.now();
+          set((state) => ({ worked: { ...state.worked, [id]: source } }));
+        }),
+      ),
+    );
+  },
+
   loadDocRequests: async (options) => {
     if (isFresh(updatedAt.docRequests, TTL.docRequests, options)) return;
     return single("docRequests", async () => {
@@ -293,6 +328,7 @@ export const useDashboardStore = create<DashboardState>((set) => ({
   reset: () => {
     for (const key of Object.keys(updatedAt) as SourceKey[]) delete updatedAt[key];
     for (const id of Object.keys(tokenUpdatedAt)) delete tokenUpdatedAt[id];
+    for (const id of Object.keys(workedUpdatedAt)) delete workedUpdatedAt[id];
     for (const key of Object.keys(statsUpdatedAt)) delete statsUpdatedAt[key];
     statsKeyInFlight = "";
     inflight.clear();

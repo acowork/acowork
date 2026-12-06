@@ -74,6 +74,11 @@ const tokenMocks = vi.hoisted(() => ({
 }));
 vi.mock("../../lib/tokenStats", () => tokenMocks);
 
+const workedMocks = vi.hoisted(() => ({
+  fetchAgentWorkingStats: vi.fn(async () => null),
+}));
+vi.mock("../../lib/workingStats", () => workedMocks);
+
 import { PmDashboard } from "./PmDashboard";
 import { useAgentStore } from "../../stores/agentStore";
 import { useAuthStore } from "../../stores/authStore";
@@ -175,6 +180,7 @@ beforeEach(() => {
   docMocks.listLibraries.mockResolvedValue([library("dir-lib", "研发")]);
   docMocks.getTree.mockResolvedValue({ dir_id: "dir-lib", name: "研发", path: "", files: [], dirs: [] });
   tokenMocks.fetchAgentTokenStats.mockResolvedValue(null);
+  workedMocks.fetchAgentWorkingStats.mockResolvedValue(null);
 
   useAuthStore.setState({
     account: { user_id: ME, username: "me", display_name: "Me" } as never,
@@ -395,6 +401,41 @@ describe("PmDashboard", () => {
       expect(screen.getByTestId("pm-dashboard-bot-tokens-inst-a").textContent).toBe("1.0k"),
     );
     expect(screen.getByTestId("pm-dashboard-bot-tokens-inst-b").textContent).toBe("—");
+  });
+
+  /**
+   * 本周工作时长回答的是"这只 bot 这周给我干了多久"，与 token 是两个量纲的
+   * 数；拉不到时必须画「—」而不是 0 小时 —— 0 小时是个结论，拉不到只是不知道。
+   */
+  it("shows each bot's weekly working time and '—' when the ledger is unreachable", async () => {
+    useAgentStore.setState({
+      agents: {
+        "inst-a": { meta: { instance_id: "inst-a", name: "Alpha bot", alive: true } },
+        "inst-b": { meta: { instance_id: "inst-b", name: "Beta bot", alive: true } },
+      },
+    } as never);
+    workedMocks.fetchAgentWorkingStats.mockImplementation(async (id: string) =>
+      id === "inst-a"
+        ? {
+            window: "week" as const,
+            tz_offset_minutes: 480,
+            now_ms: Date.now(),
+            since: "2026-03-02",
+            total_ms: 3 * 3_600_000 + 20 * 60_000,
+            buckets: [],
+          }
+        : null,
+    );
+
+    render(<PmDashboard onOpenTask={() => {}} />);
+
+    await vi.waitFor(() =>
+      // t 被 mock 成返回 key，所以只能断言"参数里带了时长文案"。
+      expect(screen.getByTestId("pm-dashboard-bot-worked-inst-a").textContent).toBe(
+        "pm.home.workedWeek",
+      ),
+    );
+    expect(screen.getByTestId("pm-dashboard-bot-worked-inst-b").textContent).toBe("—");
   });
 
   it("lists today's documents and opens one through the single doc entry", async () => {

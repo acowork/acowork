@@ -33,6 +33,7 @@ pub mod loop_persist;
 pub mod loop_session;
 pub mod loop_tools;
 pub mod retry;
+pub mod working_time;
 pub mod self_identity;
 pub use llm_availability::{LlmAvailability, LlmAvailabilityRegistry};
 pub mod session;

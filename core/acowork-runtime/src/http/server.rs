@@ -681,6 +681,10 @@ impl RuntimeHttpServer {
             // `/sessions/{sid}` param route, so it never shadows a real
             // session id.
             .route("/sessions/token-stats", get(get_token_stats))
+            // Workbench P2-A: this agent's working-time ledger, sliced by a
+            // local-calendar window. Static segment for the same reason as
+            // `token-stats` (matchit prefers it over `/sessions/{sid}`).
+            .route("/sessions/working-stats", get(get_working_stats))
             // Chat Router token ledger (design 27 §4.4, plan §4.6 phase two):
             // GET reads one chat's cumulative row for the per-chat usage
             // view; DELETE is the Gateway's fan-out of a chat deletion, so
@@ -1428,6 +1432,63 @@ async fn get_token_stats(
         serde_json::to_value(resp)
             .map_err(|_| session_http_error(StatusCode::INTERNAL_SERVER_ERROR))?,
     ))
+}
+
+/// `GET /sessions/working-stats?window=week|month|all&tz_offset_minutes=…`
+/// — how long this agent actually worked (workbench P2-A, backend for the
+/// Gateway-proxied `GET /api/agents/{id}/working-stats`).
+///
+/// Reads the `session_working_intervals` ledger through the ONE
+/// `private.sqlite` connection the agent already holds (ADR-082 §4), so the
+/// cost is one indexed range scan, not a session walk.
+///
+/// No `session_metadata` readiness gate — unlike `token-stats`: that gate
+/// exists because the aggregate is rebuilt from session rows, while this
+/// ledger is written directly by the status funnel and is answerable from
+/// the first interval on. An unknown window is a `400` rather than a silent
+/// default: a typo in the caller must not look like a small number.
+async fn get_working_stats(
+    State(state): State<HttpState>,
+    Query(query): Query<WorkingStatsQuery>,
+) -> Result<Json<serde_json::Value>, SessionHttpError> {
+    let core = state
+        .agent_core
+        .read()
+        .ok()
+        .and_then(|guard| guard.clone())
+        .ok_or_else(|| session_http_error(StatusCode::SERVICE_UNAVAILABLE))?;
+    // `None` = the Runtime never managed to open its store. That is "cannot
+    // know", never "zero worked" — the surface must show unavailable.
+    let store = core
+        .sqlite_store()
+        .ok_or_else(|| session_http_error(StatusCode::SERVICE_UNAVAILABLE))?;
+    let tz = query.tz_offset_minutes.clamp(-12 * 60, 14 * 60);
+    let now_ms = chrono::Utc::now().timestamp_millis();
+    let since_ms = query.window.since_ms(now_ms, tz);
+    let stats = acowork_sqlite::SqliteWorkingTimeStore::new(store)
+        .stats(&state.agent_id, since_ms, now_ms, tz)
+        .map_err(|_| session_http_error(StatusCode::INTERNAL_SERVER_ERROR))?;
+    Ok(Json(serde_json::json!({
+        "window": query.window,
+        "tz_offset_minutes": tz,
+        "now_ms": now_ms,
+        "since": stats.since,
+        "total_ms": stats.total_ms,
+        "buckets": stats.buckets,
+    })))
+}
+
+/// Query string of [`get_working_stats`].
+///
+/// `window` is required-shaped with a default: the caller (the Desktop
+/// workbench) always sends it, and a missing one means "this week", which is
+/// what the card shows.
+#[derive(Debug, serde::Deserialize)]
+struct WorkingStatsQuery {
+    #[serde(default)]
+    window: acowork_sqlite::WorkingWindow,
+    #[serde(default)]
+    tz_offset_minutes: i32,
 }
 
 /// `GET /chat-usage/{chat_id}` — one Chat session's ledger row (cumulative
@@ -5150,6 +5211,130 @@ name"] {
         assert_eq!(items[0]["total_cache_read"], 40);
         assert_eq!(items[0]["total_cache_write"], 7);
         assert_eq!(items[0]["total_cost"], 0.05);
+
+        std::fs::remove_dir_all(&temp_dir).ok();
+    }
+
+    /// `GET /sessions/working-stats` end to end over HTTP: the ledger written
+    /// through the SAME `private.sqlite` the agent holds must come back
+    /// windowed, and the window itself must be the caller's (offset echoed,
+    /// `all` clipping nothing).
+    #[tokio::test]
+    async fn test_http_server_working_stats_endpoint() {
+        let temp_dir = std::env::temp_dir().join("acowork-test-runtime-http-working-stats");
+        let _ = std::fs::remove_dir_all(&temp_dir);
+        std::fs::create_dir_all(&temp_dir).unwrap();
+
+        // Real AgentCore so the handler can take its store — the endpoint's
+        // whole point is that it reads the connection the agent already owns.
+        let mut core = crate::agent::agent_core::AgentCore::new(
+            crate::config::RuntimeConfig {
+                work_dir: temp_dir.to_string_lossy().to_string(),
+                ..Default::default()
+            },
+            acowork_core::AgentManifest::from_toml(
+                r#"
+                agent_id = "com.test.agent"
+                version = "1.0.0"
+                name = "Test working stats"
+                description = "Pin the working-time ledger endpoint"
+                author = "test"
+                runtime_version = "0.1.0"
+
+                [llm]
+                provider = "mock"
+                model = "test-model"
+                "#,
+            )
+            .unwrap(),
+            std::sync::Arc::new(acowork_core::providers::mock::MockProvider::single_text("test")),
+            Vec::<crate::agent::agent_core::BuiltinToolEntry>::new(),
+        );
+        core.init_runtime_sqlite(&temp_dir);
+        let store = core.sqlite_store().expect("store opened");
+        let ledger = acowork_sqlite::SqliteWorkingTimeStore::new(store);
+        let now = chrono::Utc::now().timestamp_millis();
+        // Two closed intervals: 10 min + 5 min, all of it in the recent past.
+        ledger
+            .begin("sess-1", "com.test.agent", now - 1_200_000)
+            .unwrap();
+        ledger.end("sess-1", now - 600_000).unwrap();
+        ledger
+            .begin("sess-1", "com.test.agent", now - 500_000)
+            .unwrap();
+        ledger.end("sess-1", now - 200_000).unwrap();
+
+        let snapshots: SharedSessionSnapshots =
+            std::sync::Arc::new(std::sync::RwLock::new(std::collections::HashMap::new()));
+        let latest: SharedLatestSession = std::sync::Arc::new(std::sync::RwLock::new(None));
+        let server = RuntimeHttpServer::start(
+            temp_dir.clone(),
+            temp_dir.clone(),
+            "com.test.agent".to_string(),
+            TEST_INSTANCE_ID.to_string(),
+            snapshots.clone(),
+            latest.clone(),
+            std::sync::Arc::new(tokio::sync::Mutex::new(None)),
+            std::sync::Arc::new(std::sync::RwLock::new(Vec::new())),
+            std::sync::Arc::new(tokio::sync::Mutex::new(None)),
+            Arc::new(tokio::sync::Mutex::new(Some(new_test_session_metadata(
+                &temp_dir,
+                snapshots,
+                latest,
+            )))),
+            std::sync::Arc::new(std::sync::RwLock::new(None)),
+            Arc::new(tokio::sync::Mutex::new(Some(new_test_workspace_query(
+                temp_dir.clone(),
+            )))),
+            Arc::new(tokio::sync::Mutex::new(Some(new_test_workspace_mutation(
+                temp_dir.clone(),
+            )))),
+            Arc::new(tokio::sync::Mutex::new(Some(new_test_git_query(
+                temp_dir.clone(),
+            )))),
+            Arc::new(tokio::sync::Mutex::new(Some(new_test_agent_tools(
+                temp_dir.clone(),
+            )))),
+            Arc::new(tokio::sync::Mutex::new(Some(new_test_agent_config(
+                temp_dir.clone(),
+            )))),
+            Arc::new(tokio::sync::Mutex::new(Some(new_test_attachment(
+                temp_dir.clone(),
+            )))),
+            Arc::new(tokio::sync::Mutex::new(None)),
+            std::sync::Arc::new(std::sync::RwLock::new(None)),
+            std::sync::Arc::new(tokio::sync::Mutex::new(None)),
+            new_test_workspace_resolver(),
+            std::sync::Arc::new(tokio::sync::RwLock::new(None)),
+            std::sync::Arc::new(std::sync::RwLock::new(Some(Arc::new(core)))),
+        )
+        .await
+        .unwrap();
+
+        // `all` cannot clip anything, so the total is exact: 600_000 + 300_000.
+        let url = format!(
+            "http://127.0.0.1:{}/sessions/working-stats?window=all&tz_offset_minutes=480",
+            server.port
+        );
+        let response = reqwest::get(&url).await.unwrap();
+        assert!(response.status().is_success());
+        let body: serde_json::Value = response.json().await.unwrap();
+        assert_eq!(body["window"], "all");
+        assert_eq!(body["tz_offset_minutes"], 480);
+        assert_eq!(body["since"], serde_json::Value::Null);
+        assert_eq!(body["total_ms"], 900_000);
+
+        // A week window clips to the local Monday — still the same 15 minutes
+        // unless the request lands within 20 minutes of local Monday 00:00, so
+        // the assertion is "≤" and never flakes.
+        let url = format!(
+            "http://127.0.0.1:{}/sessions/working-stats?window=week&tz_offset_minutes=480",
+            server.port
+        );
+        let body: serde_json::Value = reqwest::get(&url).await.unwrap().json().await.unwrap();
+        let week_ms = body["total_ms"].as_i64().unwrap();
+        assert!(week_ms > 0 && week_ms <= 900_000, "week total = {week_ms}");
+        assert!(body["since"].is_string());
 
         std::fs::remove_dir_all(&temp_dir).ok();
     }

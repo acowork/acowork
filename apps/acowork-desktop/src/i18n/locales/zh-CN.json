@@ -2321,6 +2321,10 @@
       "working": "在干活",
       "workingMinutes": "已干 {{minutes}} 分钟",
       "workingHours": "已干 {{hours}} 小时 {{minutes}} 分",
+      "workedMinutes": "{{minutes}} 分钟",
+      "workedHours": "{{hours}} 小时 {{minutes}} 分",
+      "workedWeek": "本周 {{duration}}",
+      "workedTotal": "本周合计 {{duration}}",
       "unknownContainer": "未知容器"
     },
     "approvals": "待我审批",

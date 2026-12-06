@@ -2854,6 +2854,15 @@ impl ConversationSession {
         &self.session_file_path
     }
 
+    /// Return the conversations directory this session belongs to.
+    ///
+    /// It is the key to every Runtime-side sidecar store (session meta,
+    /// conversation index, working-time ledger): they all live in the one
+    /// `private.sqlite` under it (ADR-082 §4).
+    pub fn conversations_dir(&self) -> &Path {
+        &self.conversations_dir
+    }
+
     /// Close the session.
     ///
     /// Sends a Shutdown command to the writer thread and waits for
@@ -4069,6 +4078,68 @@ static SESSION_META_STORES: OnceLock<Mutex<HashMap<PathBuf, Arc<dyn SessionMetaS
 
 fn session_meta_registry() -> &'static Mutex<HashMap<PathBuf, Arc<dyn SessionMetaStore>>> {
     SESSION_META_STORES.get_or_init(|| Mutex::new(HashMap::new()))
+}
+
+/// Raw SQLite handles keyed by the `.sqlite` file they serve.
+///
+/// Sidecar stores that need the connection itself (the working-time ledger)
+/// take it from here instead of opening a second `Connection` on the same
+/// file: one workspace = one connection, which is what ADR-082 §4 relies on
+/// for lock behaviour, not just style.
+static SESSION_SQLITE_STORES: OnceLock<Mutex<HashMap<PathBuf, Arc<acowork_sqlite::SqliteStore>>>> =
+    OnceLock::new();
+
+fn session_sqlite_registry() -> &'static Mutex<HashMap<PathBuf, Arc<acowork_sqlite::SqliteStore>>> {
+    SESSION_SQLITE_STORES.get_or_init(|| Mutex::new(HashMap::new()))
+}
+
+/// Publish the connection `AgentCore` already opened for this workspace.
+///
+/// Called next to [`install_session_meta_backend`] with the same
+/// `Arc<SqliteStore>`, so memory, session meta, the conversation index and
+/// the working-time ledger all read and write through ONE connection.
+pub fn install_session_sqlite_backend(
+    conversations_dir: &Path,
+    store: Arc<acowork_sqlite::SqliteStore>,
+) {
+    session_sqlite_registry()
+        .lock()
+        .unwrap()
+        .insert(session_meta_db_path(conversations_dir), store);
+}
+
+/// The `private.sqlite` of the workspace owning `conversations_dir`.
+///
+/// A registered handle wins (production: the memory-shared connection).
+/// Otherwise the file is opened dim-agnostic and cached — the same rule as
+/// [`session_meta_store`], for the same reason: a caller can land here before
+/// the memory backend is up.
+pub(crate) fn session_sqlite_store(
+    conversations_dir: &Path,
+) -> std::io::Result<Arc<acowork_sqlite::SqliteStore>> {
+    let db_path = session_meta_db_path(conversations_dir);
+    if let Some(store) = session_sqlite_registry().lock().unwrap().get(&db_path) {
+        return Ok(store.clone());
+    }
+    let db = Arc::new(
+        acowork_sqlite::SqliteStore::open_dim_agnostic(&db_path).map_err(|e| {
+            std::io::Error::other(format!("open sqlite store {}: {e}", db_path.display()))
+        })?,
+    );
+    session_sqlite_registry()
+        .lock()
+        .unwrap()
+        .insert(db_path, db.clone());
+    Ok(db)
+}
+
+/// The working-time ledger for `conversations_dir`.
+pub(crate) fn working_time_store(
+    conversations_dir: &Path,
+) -> std::io::Result<acowork_sqlite::SqliteWorkingTimeStore> {
+    Ok(acowork_sqlite::SqliteWorkingTimeStore::new(
+        session_sqlite_store(conversations_dir)?,
+    ))
 }
 
 /// `private.sqlite` for the workspace owning `conversations_dir`

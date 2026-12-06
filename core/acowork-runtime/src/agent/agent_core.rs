@@ -1085,6 +1085,16 @@ impl AgentCore {
                 // ADR-082 §4 step 3: the same .sqlite file also carries
                 // session meta. Install it as the process backend.
                 self.install_session_meta_backend(store.clone(), work_dir);
+                // Workbench P2-A: publish the SAME connection for the
+                // working-time ledger, then close whatever the previous
+                // process left open — before the session manager can start a
+                // new interval, or the stale one never closes.
+                let conversations_dir = work_dir.join("conversations");
+                crate::conversation::install_session_sqlite_backend(
+                    &conversations_dir,
+                    store.clone(),
+                );
+                super::working_time::close_stale_intervals(&conversations_dir);
                 self.sqlite_store = Some(store);
             }
             Err(e) => tracing::warn!(

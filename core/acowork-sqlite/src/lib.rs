@@ -31,6 +31,6 @@ pub use chat_usage::{ChatUsageCall, ChatUsageRow, SqliteChatUsageStore};
 pub use conversation::{ConversationHit, ConversationStore};
 pub use session_meta::SqliteSessionMetaStore;
 pub use working_time::{
-    SqliteWorkingTimeStore, WorkingBucket, WorkingInterval, WorkingStats, summarize,
+    SqliteWorkingTimeStore, WorkingBucket, WorkingInterval, WorkingStats, WorkingWindow, summarize,
 };
 

@@ -109,8 +109,20 @@ impl super::loop_::AgentLoop {
     ///
     /// ADR-014 helper: ensures every status transition is paired with an event emission.
     /// Returns true if the status actually changed (and event was emitted).
+    ///
+    /// Workbench P2-A: crossing the `is_working` boundary also opens or closes
+    /// a working-time interval. The hook lives HERE and not at the call sites
+    /// because this method is the single funnel every transition goes through
+    /// — one place to keep honest, instead of a dozen that can forget.
     pub(crate) fn transition_status(&mut self, new_status: SessionStatus) -> bool {
-        if self.session.set_status(new_status) {
+        let was_working = self.session.status.is_working();
+        if self.session.set_status(new_status.clone()) {
+            let is_working = new_status.is_working();
+            if was_working != is_working
+                && let Some(conv) = self.session.conversation.as_ref()
+            {
+                super::working_time::record_transition(conv, is_working);
+            }
             self.emit_session_state();
             true
         } else {

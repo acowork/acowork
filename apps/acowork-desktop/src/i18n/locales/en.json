@@ -2310,6 +2310,10 @@
       "working": "working",
       "workingMinutes": "{{minutes}}m so far",
       "workingHours": "{{hours}}h {{minutes}}m so far",
+      "workedMinutes": "{{minutes}}m",
+      "workedHours": "{{hours}}h {{minutes}}m",
+      "workedWeek": "{{duration}} this week",
+      "workedTotal": "{{duration}} this week in total",
       "unknownContainer": "Unknown container"
     },
     "approvals": "Awaiting my approval",
