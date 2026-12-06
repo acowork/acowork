@@ -490,7 +490,7 @@
     "contextUninstall": "アンインストール",
     "createAgent": "Bot を作成",
     "installAgent": "Bot をインストール",
-    "createLocalNode": "ローカル Node を作成",
+    "createLocalNode": "ローカル Node を起動",
     "enrollRemoteNode": "他のデバイスの Node を起動",
     "localNodeBanner": "このマシンにはまだローカル Node がありません。作成するとここでBotを実行できます。",
     "localNodeCreated": "ローカル Node を作成し、現在のアカウントに紐付けました",

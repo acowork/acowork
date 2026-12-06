@@ -489,7 +489,7 @@
     "contextUninstall": "解除安裝",
     "createAgent": "建立 Bot",
     "installAgent": "安裝 Bot",
-    "createLocalNode": "啟動本機 Node",
+    "createLocalNode": "啟動本機節點",
     "enrollRemoteNode": "啟動其他裝置節點",
     "localNodeBanner": "本機尚無 Node，建立後您的 Bot 才能在這台機器上執行。",
     "localNodeCreated": "本機 Node 已建立並綁定目前帳號",

@@ -489,7 +489,7 @@
     "contextUninstall": "제거",
     "createAgent": "Bot 생성",
     "installAgent": "Bot 설치",
-    "createLocalNode": "로컬 Node 생성",
+    "createLocalNode": "로컬 Node 시작",
     "enrollRemoteNode": "다른 기기 Node 시작",
     "localNodeBanner": "이 기기에 로컬 Node가 없습니다. 생성하면 여기서 Bot를 실행할 수 있습니다.",
     "localNodeCreated": "로컬 Node가 생성되어 현재 계정에 바인딩되었습니다",
