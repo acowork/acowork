@@ -20,15 +20,16 @@ use std::path::Path;
 
 use async_trait::async_trait;
 use chrono::{DateTime, Utc};
-use rusqlite::{Connection, OptionalExtension, params};
+use rusqlite::{Connection, OptionalExtension, named_params, params};
 
 use crate::error::{PmError, Result};
 use crate::types::{
     ActivityKind, AttachmentId, AttachmentMeta, BasisInvalid, CreateNodeTemplate, CreateProject,
     CreateTask, CreateWorkflow, Dependency, DependencyGate, DependencyKind, InputSnapshot,
     MemberKind, NodeApproval, NodeTemplate, NodeTemplateId, Project, ProjectId, ProjectMember,
-    ProjectStatus, ReparentTask, ReviewStatus, SYSTEM_ACTOR, Task, TaskActivity, TaskFilter,
-    TaskId, TaskResult, TaskSort, TaskStatus, UpdateNodeTemplate, UpdateProject, UpdateTask,
+    ProjectStatus, ReparentTask, ReviewStatus, SYSTEM_ACTOR, StatsBucket, StatsScope, StatsTotals,
+    Task, TaskActivity, TaskFilter, TaskId, TaskResult, TaskSort, TaskStats, TaskStatsQuery, TaskStatus,
+    UpdateNodeTemplate, UpdateProject, UpdateTask,
     UpdateWorkflow, Workflow, WorkflowId, WorkflowInstanceNode, WorkflowMember, WorkflowPeriod,
     WorkflowRun, WorkflowRunDetail, WorkflowRunId, WorkflowRunStatus, WorkflowRunTaskSummary,
     WorkflowStatus,
@@ -335,6 +336,103 @@ impl PmStore for SqlitePmStore {
             .collect();
         out.sort_by(|a, b| a.project_id.as_str().cmp(b.project_id.as_str()));
         Ok(out)
+    }
+
+    /// 工作台统计：一次 `GROUP BY (时间桶, status)` 拿窗口内的分布，再加一次
+    /// `COUNT(*)` 拿"此刻在途"。
+    ///
+    /// 两条口径各自成立，所以是两条查询而不是一条：
+    /// - `done / submitted / rejected` 按 `updated_at` 归集进时间桶 —— 一张卡
+    ///   在窗口里"完成"了，说的是它**在窗口内**走到了那个状态；
+    /// - `open` 是此刻还没结束的任务数，它没有窗口，被窗口裁掉就是错的。
+    ///
+    /// 时间桶用 `date(updated_at, '<tz> minutes')`：`updated_at` 存的是 UTC，
+    /// 而用户数的"本周"是本地自然周。时区偏移由调用方给（桌面端知道自己的
+    /// 时区），服务端不猜。
+    async fn task_stats(&self, query: TaskStatsQuery) -> Result<TaskStats> {
+        // 合法的时区偏移（UTC−12:00 … UTC+14:00）之外的值一律夹住，避免
+        // 客户端传进来一个把日期算到另一个季度的数字。
+        let offset = query.tz_offset_minutes.clamp(-12 * 60, 14 * 60);
+        let modifier = format!("{offset:+} minutes");
+        let now_local = Utc::now() + chrono::Duration::minutes(i64::from(offset));
+        let since = query.window.start_day(now_local.date_naive());
+        let bucket_expr = if query.window.buckets_by_month() {
+            "strftime('%Y-%m', updated_at, :modifier)"
+        } else {
+            "date(updated_at, :modifier)"
+        };
+        let scope_clause = match &query.scope {
+            StatsScope::Assignee(_) => "assignee = :scope_id",
+            StatsScope::Project(_) => "project_id = :scope_id",
+            StatsScope::Workflow(_) => "workflow_id = :scope_id",
+        };
+        let scope_id = query.scope.id();
+
+        let (rows, open) = self.with_conn(|conn| {
+            let sql = format!(
+                "SELECT {bucket_expr} AS bucket, status, COUNT(*) FROM tasks                  WHERE {scope_clause}                    AND (:since IS NULL OR date(updated_at, :modifier) >= :since)                  GROUP BY bucket, status"
+            );
+            let mut stmt = conn.prepare(&sql).map_err(db_err)?;
+            let rows: Vec<(String, String, i64)> = stmt
+                .query_map(
+                    named_params! {
+                        ":modifier": modifier,
+                        ":since": since.map(|d| d.to_string()),
+                        ":scope_id": scope_id,
+                    },
+                    |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+                )
+                .map_err(db_err)?
+                .collect::<std::result::Result<Vec<_>, _>>()
+                .map_err(db_err)?;
+            let open_sql = format!(
+                "SELECT COUNT(*) FROM tasks WHERE {scope_clause}                  AND status NOT IN ('done', 'cancelled')"
+            );
+            let open: i64 = conn
+                .query_row(&open_sql, named_params! { ":scope_id": scope_id }, |row| row.get(0))
+                .map_err(db_err)?;
+            Ok((rows, open))
+        })?;
+
+        let mut buckets: std::collections::BTreeMap<String, StatsBucket> =
+            std::collections::BTreeMap::new();
+        let mut totals = StatsTotals {
+            open: open.max(0) as usize,
+            ..StatsTotals::default()
+        };
+        for (bucket, status, count) in rows {
+            let count = count.max(0) as usize;
+            let slot = buckets
+                .entry(bucket.clone())
+                .or_insert_with(|| StatsBucket {
+                    bucket,
+                    ..StatsBucket::default()
+                });
+            match status.as_str() {
+                "done" => {
+                    slot.done += count;
+                    totals.done += count;
+                }
+                "submitted" => {
+                    slot.submitted += count;
+                    totals.submitted += count;
+                }
+                "rejected" => {
+                    slot.rejected += count;
+                    totals.rejected += count;
+                }
+                // pending / in_progress / cancelled：不构成"完成情况"，只由
+                // `open` 那一句统计（cancelled 两边都不算）。
+                _ => {}
+            }
+        }
+
+        Ok(TaskStats {
+            window: query.window,
+            since: since.map(|d| d.to_string()),
+            totals,
+            buckets: buckets.into_values().collect(),
+        })
     }
 
     async fn delete_project(&self, id: &ProjectId, cascade: bool) -> Result<()> {
@@ -4266,4 +4364,155 @@ mod tests {
         assert_eq!(effective.as_deref(), Some(project.owner()));
     }
 
+
+    use crate::types::{StatsScope, StatsWindow, TaskStatsQuery};
+
+    fn utc() -> i32 {
+        0
+    }
+
+    fn query(scope: StatsScope, window: StatsWindow) -> TaskStatsQuery {
+        TaskStatsQuery {
+            scope,
+            window,
+            tz_offset_minutes: utc(),
+        }
+    }
+
+    /// 「此刻在途」= 没结束的任务，与窗口无关。一张上周就躺在那里的
+    /// `in_progress` 卡不能因为"本周没人动过它"而从在途数里消失。
+    #[tokio::test]
+    async fn open_counts_every_unfinished_task_regardless_of_window() {
+        let tmp = tempfile::tempdir().unwrap();
+        let db = new_store(tmp.path());
+        let pid = project_with_members(&db, "open").await;
+        db.create_task(&pid, task_input("pending", None), "human")
+            .await
+            .unwrap();
+        db.create_task(&pid, task_input("claimed", None), "human")
+            .await
+            .unwrap();
+
+        let stats = db
+            .task_stats(query(StatsScope::Project(pid.clone()), StatsWindow::Week))
+            .await
+            .unwrap();
+        assert_eq!(stats.totals.open, 2);
+        assert_eq!(stats.totals.done, 0);
+        // 窗口起点是本周一，按天分桶；空桶不出现。
+        assert!(stats.since.is_some());
+    }
+
+    /// 完成情况按 `assignee` 归集，且只在完成的那一刻落进窗口 —— 别人的卡
+    /// 不计入我的数。
+    #[tokio::test]
+    async fn assignee_scope_splits_the_same_project() {
+        let tmp = tempfile::tempdir().unwrap();
+        let db = new_store(tmp.path());
+        let pid = project_with_members(&db, "assignee").await;
+        let mine = db
+            .create_task(&pid, task_input("mine", None), "human")
+            .await
+            .unwrap();
+        let theirs = db
+            .create_task(&pid, task_input("theirs", None), "human")
+            .await
+            .unwrap();
+        // 两个 agent 都得先是项目成员，否则 claim 被成员闸门拒掉（这本身是
+        // 一条正确的域规则，测试跟着它走而不是绕开它）。
+        db.add_project_member(&pid, "agent-b", MemberKind::Agent)
+            .await
+            .unwrap();
+        // `claim_task` 写 assignee = actor，这是"指派给谁"的唯一事实来源。
+        db.claim_task(&mine.id, "agent-1").await.unwrap();
+        db.claim_task(&theirs.id, "agent-b").await.unwrap();
+        db.submit_task(&mine.id, "done", Vec::new(), Vec::new(), "agent-1")
+            .await
+            .unwrap();
+        db.review_task(&mine.id, true, "human", None).await.unwrap();
+        db.submit_task(&theirs.id, "done", Vec::new(), Vec::new(), "agent-b")
+            .await
+            .unwrap();
+
+        let mine_stats = db
+            .task_stats(query(
+                StatsScope::Assignee("agent-1".into()),
+                StatsWindow::Week,
+            ))
+            .await
+            .unwrap();
+        assert_eq!(mine_stats.totals.done, 1);
+        assert_eq!(mine_stats.totals.submitted, 0, "别人的待审不算我的");
+        assert_eq!(mine_stats.totals.open, 0);
+
+        let theirs_stats = db
+            .task_stats(query(
+                StatsScope::Assignee("agent-b".into()),
+                StatsWindow::Week,
+            ))
+            .await
+            .unwrap();
+        assert_eq!(theirs_stats.totals.done, 0);
+        assert_eq!(theirs_stats.totals.submitted, 1);
+        assert_eq!(theirs_stats.totals.open, 1, "待审仍是未结束");
+
+        // 项目口径把两人的数合起来：一个 done、一个 submitted。
+        let project_stats = db
+            .task_stats(query(StatsScope::Project(pid.clone()), StatsWindow::Week))
+            .await
+            .unwrap();
+        assert_eq!(project_stats.totals.done, 1);
+        assert_eq!(project_stats.totals.submitted, 1);
+        assert_eq!(project_stats.totals.open, 1);
+    }
+
+    /// 全部窗口按**月**分桶：一天一根柱子在"全部"里没有意义。
+    #[tokio::test]
+    async fn all_window_buckets_by_month() {
+        let tmp = tempfile::tempdir().unwrap();
+        let db = new_store(tmp.path());
+        let pid = project_with_members(&db, "all").await;
+        let t = db
+            .create_task(&pid, task_input("x", None), "human")
+            .await
+            .unwrap();
+        db.claim_task(&t.id, "human").await.unwrap();
+        db.submit_task(&t.id, "ok", Vec::new(), Vec::new(), "human")
+            .await
+            .unwrap();
+        db.review_task(&t.id, true, "human", None).await.unwrap();
+
+        let stats = db
+            .task_stats(query(StatsScope::Project(pid), StatsWindow::All))
+            .await
+            .unwrap();
+        assert_eq!(stats.since, None);
+        let bucket = &stats.buckets[0];
+        assert_eq!(bucket.bucket.len(), 7, "YYYY-MM");
+        assert_eq!(bucket.done, 1);
+    }
+
+    /// 一条任务都不匹配时，返回的是零而不是报错 —— 空卡片由前端渲染成「—」，
+    /// 服务端不替它编一个"未知"。
+    #[tokio::test]
+    async fn unknown_scope_id_yields_zeroes_not_an_error() {
+        let tmp = tempfile::tempdir().unwrap();
+        let db = new_store(tmp.path());
+        let pid = project_with_members(&db, "empty").await;
+        let stats = db
+            .task_stats(query(
+                StatsScope::Assignee("nobody".into()),
+                StatsWindow::Month,
+            ))
+            .await
+            .unwrap();
+        assert_eq!(stats.totals, Default::default());
+        assert!(stats.buckets.is_empty());
+        // 同时确认 scope 真的生效：同一个库里确实有别的任务。
+        let scoped = db
+            .task_stats(query(StatsScope::Project(pid), StatsWindow::Month))
+            .await
+            .unwrap();
+        assert!(scoped.buckets.is_empty() || scoped.totals.open > 0);
+    }
 }

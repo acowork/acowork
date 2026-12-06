@@ -1643,3 +1643,158 @@ mod tests {
         assert!(!TaskType::Milestone.requires_review());
     }
 }
+
+// ────────────────────────────────────────────────────────────────────────────
+// 任务统计（工作台 Dashboard，P1）
+// ────────────────────────────────────────────────────────────────────────────
+
+/// 统计窗口。
+///
+/// 「周」「月」都以**调用方时区**的自然周（周一起）/ 自然月为准，而不是
+/// 滚动 7 / 30 天：卡片上写的是「本周」，用户数的也是本周。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum StatsWindow {
+    Week,
+    Month,
+    All,
+}
+
+impl StatsWindow {
+    /// 窗口起点（本地日期）；`All` 无起点。
+    pub fn start_day(self, today: chrono::NaiveDate) -> Option<chrono::NaiveDate> {
+        use chrono::{Datelike, Duration};
+        match self {
+            StatsWindow::All => None,
+            StatsWindow::Week => {
+                let since_monday = i64::from(today.weekday().num_days_from_monday());
+                Some(today - Duration::days(since_monday))
+            }
+            // `with_day(1)` 对任何有效日期都成立（每月都有 1 号）。
+            StatsWindow::Month => today.with_day(1),
+        }
+    }
+
+    /// `All` 的趋势按**月**分桶：一天一根柱子在"全部"里没有意义。
+    pub fn buckets_by_month(self) -> bool {
+        matches!(self, StatsWindow::All)
+    }
+}
+
+/// 统计口径：这一批数字算的是"谁的任务"。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case", tag = "scope", content = "scope_id")]
+pub enum StatsScope {
+    /// 指派给某个 actor（人类账号 id 或 agent 实例 id）。
+    Assignee(String),
+    /// 一个项目下的全部任务。
+    Project(ProjectId),
+    /// 一条工作流下的全部任务（任意 run）。
+    Workflow(WorkflowId),
+}
+
+impl StatsScope {
+    /// 只有这三个值能进 SQL 的 WHERE —— 它同时是白名单，避免拼字符串。
+    pub fn kind(&self) -> &'static str {
+        match self {
+            StatsScope::Assignee(_) => "assignee",
+            StatsScope::Project(_) => "project",
+            StatsScope::Workflow(_) => "workflow",
+        }
+    }
+
+    pub fn id(&self) -> String {
+        match self {
+            StatsScope::Assignee(id) => id.clone(),
+            StatsScope::Project(id) => id.to_string(),
+            StatsScope::Workflow(id) => id.to_string(),
+        }
+    }
+}
+
+/// 一次统计请求。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TaskStatsQuery {
+    pub scope: StatsScope,
+    pub window: StatsWindow,
+    /// 调用方时区（分钟，东八区 = 480）。日期边界按它切，否则"本周"会错一天。
+    #[serde(default)]
+    pub tz_offset_minutes: i32,
+}
+
+/// 一个趋势桶（周/月窗口 = 一天；全部窗口 = 一个月）。
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct StatsBucket {
+    /// `YYYY-MM-DD`（按天）或 `YYYY-MM`（按月）。
+    pub bucket: String,
+    pub done: usize,
+    pub submitted: usize,
+    pub rejected: usize,
+}
+
+/// 窗口内汇总 + 此刻在途数。
+///
+/// **两种量不混**：`done/submitted/rejected` 是窗口内的完成情况（按
+/// `updated_at` 归集），`open` 是此刻尚未结束的任务数 —— 它没有窗口，
+/// 也不该被窗口裁掉。
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct StatsTotals {
+    pub done: usize,
+    pub submitted: usize,
+    pub rejected: usize,
+    pub open: usize,
+}
+
+/// `GET /stats` 的响应体。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TaskStats {
+    pub window: StatsWindow,
+    /// 窗口起点的本地日期（`YYYY-MM-DD`）；`All` 为 `None`。
+    pub since: Option<String>,
+    pub totals: StatsTotals,
+    pub buckets: Vec<StatsBucket>,
+}
+
+#[cfg(test)]
+mod stats_tests {
+    use super::*;
+    use chrono::NaiveDate;
+
+    fn day(s: &str) -> NaiveDate {
+        NaiveDate::parse_from_str(s, "%Y-%m-%d").unwrap()
+    }
+
+    #[test]
+    fn week_starts_on_monday() {
+        // 2026-03-05 是周四 → 本周从 03-02（周一）起。
+        assert_eq!(
+            StatsWindow::Week.start_day(day("2026-03-05")),
+            Some(day("2026-03-02"))
+        );
+        // 周一自己是起点。
+        assert_eq!(
+            StatsWindow::Week.start_day(day("2026-03-02")),
+            Some(day("2026-03-02"))
+        );
+        // 周日属于**上一个**周一那一周。
+        assert_eq!(
+            StatsWindow::Week.start_day(day("2026-03-08")),
+            Some(day("2026-03-02"))
+        );
+    }
+
+    #[test]
+    fn month_starts_on_the_first() {
+        assert_eq!(
+            StatsWindow::Month.start_day(day("2026-03-31")),
+            Some(day("2026-03-01"))
+        );
+    }
+
+    #[test]
+    fn all_has_no_start() {
+        assert_eq!(StatsWindow::All.start_day(day("2026-03-05")), None);
+        assert!(StatsWindow::All.buckets_by_month());
+        assert!(!StatsWindow::Week.buckets_by_month());
+    }
+}

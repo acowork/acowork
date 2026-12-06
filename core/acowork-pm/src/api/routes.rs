@@ -34,7 +34,7 @@ use crate::config::PmConfig;
 use crate::mcp::AgentDirectory;
 use crate::store::contract::PmStore;
 
-use super::{ApiState, attachments, icon, node_templates, projects, search, tasks, workflows};
+use super::{ApiState, attachments, icon, node_templates, projects, search, stats, tasks, workflows};
 
 /// 构建 PM API 路由树（内部路径**不带** `/api` 前缀）。
 ///
@@ -63,6 +63,9 @@ pub fn pm_router(
         // Static segment, declared before the `{pid}` route for readability;
         // `matchit` prefers a literal over a parameter either way.
         .route("/projects/counts", get(projects::counts))
+        // 工作台统计：跨 projects / workflows 两种容器，故挂在根上而不是
+        // 某一种容器下面。
+        .route("/stats", get(stats::stats))
         .route(
             "/projects/{pid}",
             get(projects::get)

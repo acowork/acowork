@@ -6,6 +6,7 @@
 //! - [`projects`] —— Projects handlers
 //! - [`tasks`] —— Tasks handlers（含子任务 / claim / submit / review / reparent）
 //! - [`attachments`] —— Attachments handlers + multipart upload
+//! - [`stats`] —— 任务统计（工作台 Dashboard）
 //!
 //! ## 共享状态
 //!
@@ -31,6 +32,7 @@ pub mod node_templates;
 pub mod projects;
 pub mod routes;
 pub mod search;
+pub mod stats;
 pub mod tasks;
 pub mod workflows;
 

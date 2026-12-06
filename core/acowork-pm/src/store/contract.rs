@@ -144,6 +144,12 @@ pub trait PmStore: PmMaintenance + Send + Sync {
     /// Per-project task tallies for board badges, answered in one query.
     async fn project_counts(&self) -> Result<Vec<crate::types::ProjectCounts>>;
 
+    /// 工作台的任务统计：窗口内的完成情况（按 `updated_at` 归集）+ 此刻在途数。
+    ///
+    /// 一次 `GROUP BY` 查完，不逐条读盘、不构造 `Task` 实体 —— 与
+    /// `project_counts` 同一条理由：卡片要的是几个数，不是一批任务。
+    async fn task_stats(&self, query: crate::types::TaskStatsQuery) -> Result<crate::types::TaskStats>;
+
     // ── Member operations ───────────────────────────────────────────
 
     async fn add_project_member(
