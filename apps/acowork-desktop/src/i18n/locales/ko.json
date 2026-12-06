@@ -122,7 +122,8 @@
     "gatewayDetails": "상세",
     "appearance": "외관",
     "switchGatewayServer": "Gateway 서버 전환",
-    "switchTheme": "테마 전환"
+    "switchTheme": "테마 전환",
+    "gatewayUnreachableHint": "사이드바 하단의 계정 메뉴에서 서버 전환"
   },
   "accentColors": {
     "blue": "블루",

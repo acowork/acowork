@@ -6,6 +6,7 @@ import { useTranslation } from "../../i18n/useTranslation";
 import { ConnectionStatusPill } from "./ConnectionStatusPill";
 import { CraftInstallCapsule } from "./CraftInstallCapsule";
 import { StatusPill } from "./StatusPill";
+import { GatewayOutagePill } from "./GatewayOutagePill";
 import { TopContextCapsule } from "./TopContextCapsule";
 import type { NavView } from "../../lib/types";
 import { cn } from "../../lib/utils";
@@ -211,6 +212,10 @@ export function TitleBar({
             already knows it. Inserted after the glyph it would shove the whole
             cluster sideways for as long as the pill is up. */}
         <ConnectionStatusPill />
+        {/* Gateway unreachable — the outage signal that used to ride on the
+            gateway switcher icon. Visible on every view, gone the moment
+            the server answers again. */}
+        <GatewayOutagePill />
         {/* Craft install running in the background — left of the Gateway
             glyph so the cluster grows leftward and existing icons stay put. */}
         <CraftInstallCapsule />

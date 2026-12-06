@@ -28,7 +28,8 @@
     "gatewayDetails": "Details",
     "appearance": "Appearance",
     "switchGatewayServer": "Switch gateway server",
-    "switchTheme": "Switch theme"
+    "switchTheme": "Switch theme",
+    "gatewayUnreachableHint": "Switch server from the account menu in the sidebar footer"
   },
   "accentColors": {
     "blue": "Blue",

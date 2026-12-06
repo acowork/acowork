@@ -122,7 +122,8 @@
     "gatewayDetails": "詳細",
     "appearance": "外観",
     "switchGatewayServer": "Gateway サーバーを切り替え",
-    "switchTheme": "テーマを切り替え"
+    "switchTheme": "テーマを切り替え",
+    "gatewayUnreachableHint": "サイドバー下部のアカウントメニューでサーバーを切り替え"
   },
   "accentColors": {
     "blue": "ブルー",

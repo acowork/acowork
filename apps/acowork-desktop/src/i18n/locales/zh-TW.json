@@ -122,7 +122,8 @@
     "gatewayDetails": "詳情",
     "appearance": "外觀",
     "switchGatewayServer": "切換 Gateway 伺服器",
-    "switchTheme": "切換主題"
+    "switchTheme": "切換主題",
+    "gatewayUnreachableHint": "在側欄底部的帳號選單裡切換伺服器"
   },
   "accentColors": {
     "blue": "藍色",
