@@ -2,8 +2,13 @@
  * PmDashboard — 工作台：五段 shelf（Me / Bots / Projects / Workflows / Docs）。
  *
  * 上一版是三张卡片（工作流 / 项目 / 待我审批）。这一版把"我该干什么、谁在干、
- * 压在哪、最近动了什么"拆成五段，每段 = 一个标题 + 一张卡，语法与 Apps 首页
+ * 压在哪、最近动了什么"拆成五段，每段 = 一个标题 + 若干张卡，语法与 Apps 首页
  * 的 shelf 一致（标题行 + 卡片体）。
+ *
+ * 段内再分区：**卡面边界 = 功能边界**。"我的未完成"（此刻的队列）、"等我审批"
+ * （唯一能动手的队列）、"完成数"（窗口内的聚合）是三件事，各占一张卡；同一段里
+ * 混在一张灰底上会读成一件事的三种说法。表格型卡片另加一行列头，让"这一列是
+ * 什么口径"写在数字旁边而不是靠读者猜。
  *
  * ## 三条硬规则（数据在别处，口径在这里）
  *
@@ -62,40 +67,55 @@ import { useSelfAccount } from "./pmMembers";
 // 通用外壳
 // ────────────────────────────────────────────────────────────────────────────
 
-/** 一段：标题行（图标 + 名字 + 计数 + 口径）+ 卡片体。 */
+/**
+ * 一段：标题行（图标 + 名字）+ 卡片体。
+ *
+ * 段标题**不带计数**：一个数在页面上只出现一次 —— 它要么在卡头（这张卡里
+ * 有几条），要么在卡身的一个数字里。段标题再挂一个计数，同一个数就会在两个
+ * 层级各画一遍，读者得自己判断两者是不是同一个口径。
+ *
+ * 段标题也**不带口径标签**：口径（此刻 / 本周 / 累计）贴在各张卡的数字旁边。
+ * 段标题上一个孤零零的「now」会被读成时间戳，而同一段里的卡口径并不相同
+ * （Me 段既有「此刻」的队列，也有「本周」的完成数）—— 段级口径一定在撒谎。
+ */
 function Section({
   icon,
   title,
-  count,
-  scope,
   testId,
   children,
 }: {
   icon: React.ReactNode;
   title: string;
-  /** 计数；`null` = 取不到（不画 0）。 */
-  count: number | null;
-  /** 口径标签（此刻 / 累计 / 今天）。 */
-  scope?: string;
   testId: string;
   children: React.ReactNode;
 }) {
   return (
-    <section data-testid={testId} className="flex min-w-0 flex-col gap-2">
+    <section data-testid={testId} className="flex min-w-0 flex-col gap-2.5">
       <header className="flex items-center gap-2">
-        <span className="shrink-0 text-text-tertiary" aria-hidden>
+        <span
+          className="flex h-5 w-5 shrink-0 items-center justify-center rounded-md bg-black/[0.05] text-text-tertiary dark:bg-white/[0.08]"
+          aria-hidden
+        >
           {icon}
         </span>
-        <h2 className="min-w-0 truncate text-xs font-medium text-text-primary">{title}</h2>
-        <span className="shrink-0 text-10 tabular-nums text-text-tertiary">
-          {count === null ? "—" : count}
-        </span>
-        {scope ? (
-          <span className="ml-auto shrink-0 text-10 text-text-tertiary">{scope}</span>
-        ) : null}
+        <h2 className="min-w-0 truncate text-xs font-semibold text-text-primary">{title}</h2>
       </header>
       <div className="min-w-0">{children}</div>
     </section>
+  );
+}
+
+/**
+ * 口径徽标：此刻 / 本周 / 累计 / 窗口内。
+ *
+ * 贴在数字旁边而不是段标题上 —— 一个数字的含义由它自己说明，读者不必往上
+ * 找"这一段是什么时候"。
+ */
+function ScopeChip({ scope }: { scope: string }) {
+  return (
+    <span className="shrink-0 rounded-full border border-border-divider px-1.5 py-0.5 text-10 text-text-tertiary">
+      {scope}
+    </span>
   );
 }
 
@@ -191,42 +211,70 @@ function SourceBody<T>({
 }
 
 /**
- * 一张卡片：标题行（名字 + 计数）+ 内容。
+ * 一张卡片：**头**（名字 + 口径 + 计数）+ **身**（行）+ 可选**脚**（合计）。
  *
  * 一段里可以有 1..n 张 —— 「我的未完成」「等我审批」「本周完成」是三件事，
  * 塞进同一块灰底里会读成一件事的三种说法。卡面边界就是语义边界。
+ *
+ * 卡头与卡身之间是一道发丝线，不是留白：留白分不开"这是标题"和"这是内容"，
+ * 发丝线分得开，而且顺带把"口径"这条元信息固定在标题旁边。
+ *
+ * `tone="action"` 给唯一那张**能动手**的卡（等我审批）描一圈 accent ——
+ * 一页里所有卡长得一样时，用户找不到该点哪里。
  */
 function Card({
   label,
   total,
+  scope,
   testId,
+  tone = "plain",
   emphasis = false,
+  columns,
+  footer,
+  className,
   children,
 }: {
   /** 卡片标题；有一段已经有段标题时省略。 */
   label?: string;
   /** 标题右侧的计数；`null` = 取不到（不画 0）。 */
   total?: number | null;
+  /** 口径标签（此刻 / 本周 / 累计），贴在标题旁边。 */
+  scope?: string;
   testId: string;
+  /** `action` = 这一张能动手（accent 描边）。 */
+  tone?: "plain" | "action";
   /** 让计数成为卡片主角（统计卡：一个数字就是全部内容）。 */
   emphasis?: boolean;
+  /** 表格卡的列头（在卡头与卡身之间）。 */
+  columns?: React.ReactNode;
+  /** 卡脚（合计行）。 */
+  footer?: React.ReactNode;
+  /** 栅格跨度。 */
+  className?: string;
   children: React.ReactNode;
 }) {
   return (
     <div
       data-testid={testId}
-      className={cn(cardSurface, "flex min-w-0 flex-col p-3")}
+      className={cn(
+        cardSurface,
+        "flex min-w-0 flex-col",
+        tone === "action" &&
+          "bg-[var(--color-accent)]/[0.07] ring-1 ring-[var(--color-accent)]/30",
+        className,
+      )}
     >
       {label ? (
-        <header className="mb-2 flex items-baseline gap-2">
-          <span className="min-w-0 truncate text-11 font-medium text-text-secondary">
+        <header className="flex items-center gap-2 border-b border-border-divider/60 px-3 py-2">
+          <span className="min-w-0 flex-1 truncate text-11 font-medium text-text-secondary">
             {label}
           </span>
+          {scope ? <ScopeChip scope={scope} /> : null}
           {total === undefined ? null : (
             <span
               className={cn(
                 "shrink-0 font-semibold tabular-nums text-text-primary",
-                emphasis ? "text-xl leading-none" : "text-sm",
+                emphasis ? "text-xl leading-none" : "text-xs",
               )}
             >
               {total === null ? "—" : total}
@@ -234,7 +282,13 @@ function Card({
           )}
         </header>
       ) : null}
-      <div className="flex min-w-0 flex-col gap-0.5">{children}</div>
+      {columns}
+      <div className="flex min-w-0 flex-col px-1 py-1">{children}</div>
+      {footer ? (
+        <div className="border-t border-border-divider/60 px-3 py-1.5 text-10 text-text-tertiary">
+          {footer}
+        </div>
+      ) : null}
     </div>
   );
 }
@@ -460,12 +514,11 @@ export function PmDashboard({ onOpenTask }: { onOpenTask: (taskId: string) => vo
             testId="pm-dashboard-me"
             icon={<Check className="h-3.5 w-3.5" />}
             title={t("pm.home.me")}
-            count={myTasks.state === "ok" && openTasks ? openTasks.total : null}
-            scope={t("pm.home.scopeLive")}
           >
-            <div className="grid grid-cols-1 items-start gap-3 md:grid-cols-3">
+            <div className="grid grid-cols-1 items-start gap-3 md:grid-cols-12">
               <Card
                 testId="pm-dashboard-me-open"
+                className="md:col-span-5"
                 label={t("pm.home.myOpenTasks")}
                 total={openTasks ? openTasks.total : null}
               >
@@ -500,6 +553,8 @@ export function PmDashboard({ onOpenTask }: { onOpenTask: (taskId: string) => vo
 
               <Card
                 testId="pm-dashboard-me-approvals"
+                className="md:col-span-4"
+                tone="action"
                 label={t("pm.approvals")}
                 total={approvals.state === "ok" ? approvalList.length : null}
               >
@@ -564,14 +619,16 @@ export function PmDashboard({ onOpenTask }: { onOpenTask: (taskId: string) => vo
               */}
               <Card
                 testId="pm-dashboard-me-stats"
+                className="md:col-span-3"
                 emphasis
-                label={t(
+                label={t("pm.home.doneLabel")}
+                scope={
                   statsWindow === "month"
-                    ? "pm.home.doneThisMonth"
+                    ? t("pm.home.scopeMonth")
                     : statsWindow === "all"
-                      ? "pm.home.doneAllTime"
-                      : "pm.home.doneThisWeek",
-                )}
+                      ? t("pm.home.scopeTotal")
+                      : t("pm.home.scopeWeek")
+                }
                 total={stats.state === "ok" && stats.data ? stats.data.totals.done : null}
               >
                 <SourceBody
@@ -587,7 +644,7 @@ export function PmDashboard({ onOpenTask }: { onOpenTask: (taskId: string) => vo
                           读者会以为它们能相加。 */}
                       <StatLine
                         testId="pm-dashboard-me-submitted"
-                        label={t("pm.home.submittedInWindow")}
+                        label={t("pm.home.submittedLabel")}
                         value={data.totals.submitted}
                       />
                     </div>
@@ -602,13 +659,12 @@ export function PmDashboard({ onOpenTask }: { onOpenTask: (taskId: string) => vo
             testId="pm-dashboard-bots"
             icon={<Bot className="h-3.5 w-3.5" />}
             title={t("pm.home.bots")}
-            count={workingCount}
-            scope={t("pm.home.scopeLive")}
           >
-            <div className="grid grid-cols-1 items-start gap-3 md:grid-cols-2">
+            <div className="grid grid-cols-1 items-start gap-3 md:grid-cols-12">
               {/* NOW: who is working, and for how long. */}
               <Card
                 testId="pm-dashboard-bots-live"
+                className="md:col-span-4"
                 label={t("pm.home.botsLive")}
                 total={workingCount}
               >
@@ -646,9 +702,20 @@ export function PmDashboard({ onOpenTask }: { onOpenTask: (taskId: string) => vo
 
               {/* HISTORY: this week's working time + all-time tokens. Two
                   different measurement scopes, each labelled at its number. */}
-              <Card testId="pm-dashboard-bots-stats" label={t("pm.home.botsHistory")}>
+              <Card
+                testId="pm-dashboard-bots-stats"
+                className="md:col-span-8"
+                label={t("pm.home.botsStats")}
+                columns={
+                  <div className="flex w-full items-center gap-2 border-b border-border-divider/40 px-2 py-1 text-10 text-text-tertiary">
+                    <span className="min-w-0 flex-1">{t("pm.home.colBot")}</span>
+                    <span className="w-28 shrink-0 text-right">{t("pm.home.colWeek")}</span>
+                    <span className="w-20 shrink-0 text-right">{t("pm.home.colTokens")}</span>
+                  </div>
+                }
+              >
                 {botRows.length === 0 ? (
-                  <EmptyLine text={t("pm.home.botsEmpty")} />
+                  <EmptyLine text={t("pm.home.botsStatsEmpty")} />
                 ) : (
                   <>
                     {botRows.map((row) => (
@@ -661,17 +728,15 @@ export function PmDashboard({ onOpenTask }: { onOpenTask: (taskId: string) => vo
                           {row.name}
                         </span>
                         <span
-                          className="shrink-0 text-10 tabular-nums text-text-secondary"
+                          className="w-28 shrink-0 text-right text-10 tabular-nums text-text-secondary"
                           data-testid={`pm-dashboard-bot-worked-${row.instanceId}`}
                         >
                           {row.workedMs.state === "ok"
-                            ? t("pm.home.workedWeek", {
-                                duration: durationLabel(row.workedMs.data ?? 0),
-                              })
+                            ? durationLabel(row.workedMs.data ?? 0)
                             : "—"}
                         </span>
                         <span
-                          className="shrink-0 text-10 tabular-nums text-text-tertiary"
+                          className="w-20 shrink-0 text-right text-10 tabular-nums text-text-tertiary"
                           data-testid={`pm-dashboard-bot-tokens-${row.instanceId}`}
                         >
                           {row.tokens.state === "ok"
@@ -680,7 +745,11 @@ export function PmDashboard({ onOpenTask }: { onOpenTask: (taskId: string) => vo
                         </span>
                       </div>
                     ))}
-                    <p className="flex flex-wrap items-center gap-x-2 px-2 pt-1 text-10 text-text-tertiary">
+                  </>
+                )}
+                footer={
+                  botRows.length === 0 ? null : (
+                    <div className="flex flex-wrap items-center gap-x-2">
                       <span data-testid="pm-dashboard-bots-worked-total">
                         {t("pm.home.workedTotal", {
                           duration:
@@ -698,9 +767,9 @@ export function PmDashboard({ onOpenTask }: { onOpenTask: (taskId: string) => vo
                               : "—",
                         })}
                       </span>
-                    </p>
-                  </>
-                )}
+                    </div>
+                  )
+                }
               </Card>
             </div>
           </Section>
@@ -710,12 +779,15 @@ export function PmDashboard({ onOpenTask }: { onOpenTask: (taskId: string) => vo
             testId="pm-dashboard-projects"
             icon={<FolderKanban className="h-3.5 w-3.5" />}
             title={t("pm.projects")}
-            count={running ? running.projects.length : null}
-            scope={t("pm.home.scopeLive")}
           >
-            <div className="grid grid-cols-1 items-start gap-3 md:grid-cols-2">
+            <div className="grid grid-cols-1 items-start gap-3 md:grid-cols-12">
               {/* NOW: which containers have work in flight. */}
-              <Card testId="pm-dashboard-projects-card">
+              <Card
+                testId="pm-dashboard-projects-card"
+                className="md:col-span-5"
+                label={t("pm.home.projectsLive")}
+                total={running ? running.projects.length : null}
+              >
                 <SourceBody
                   source={inProgress}
                   onRetry={() => void loadInProgress({ force: true })}
@@ -752,7 +824,15 @@ export function PmDashboard({ onOpenTask }: { onOpenTask: (taskId: string) => vo
                   finished all week and is idle right now belongs here. */}
               <Card
                 testId="pm-dashboard-projects-stats"
-                label={t("pm.home.projectsHistory")}
+                className="md:col-span-7"
+                label={t("pm.home.projectsStats")}
+                scope={t("pm.home.scopeWeek")}
+                columns={
+                  <div className="flex w-full items-center gap-2 border-b border-border-divider/40 px-2 py-1 text-10 text-text-tertiary">
+                    <span className="min-w-0 flex-1">{t("pm.home.colContainer")}</span>
+                    <span className="w-20 shrink-0 text-right">{t("pm.home.colDone")}</span>
+                  </div>
+                }
               >
                 <SourceBody
                   source={projectStats}
@@ -768,24 +848,24 @@ export function PmDashboard({ onOpenTask }: { onOpenTask: (taskId: string) => vo
                           testId={`pm-dashboard-projects-stats-row-${container.id}`}
                           onClick={() => openProject(container.id)}
                         >
-                          <span className="min-w-0 flex-1 truncate text-xs text-text-primary">
-                            {container.title ?? t("pm.home.unknownContainer")}
-                          </span>
-                          {container.window !== null && container.window.rejected > 0 ? (
-                            <span
-                              className="shrink-0 text-10 tabular-nums text-text-tertiary"
-                              data-testid={`pm-dashboard-projects-stats-rejected-${container.id}`}
-                            >
-                              {t("pm.home.statRejected", { count: container.window.rejected })}
+                          <span className="flex min-w-0 flex-1 items-center gap-1.5">
+                            <span className="min-w-0 truncate text-xs text-text-primary">
+                              {container.title ?? t("pm.home.unknownContainer")}
                             </span>
-                          ) : null}
+                            {container.window !== null && container.window.rejected > 0 ? (
+                              <span
+                                className="shrink-0 rounded-full bg-danger-solid/10 px-1.5 text-10 tabular-nums text-danger-solid"
+                                data-testid={`pm-dashboard-projects-stats-rejected-${container.id}`}
+                              >
+                                {t("pm.home.statRejected", { count: container.window.rejected })}
+                              </span>
+                            ) : null}
+                          </span>
                           <span
-                            className="shrink-0 text-10 tabular-nums text-text-secondary"
+                            className="w-20 shrink-0 text-right text-10 tabular-nums text-text-secondary"
                             data-testid={`pm-dashboard-projects-stats-done-${container.id}`}
                           >
-                            {container.window === null
-                              ? "—"
-                              : t("pm.home.statDone", { count: container.window.done })}
+                            {container.window === null ? "—" : container.window.done}
                           </span>
                         </RowButton>
                       ))}
@@ -810,12 +890,15 @@ export function PmDashboard({ onOpenTask }: { onOpenTask: (taskId: string) => vo
             testId="pm-dashboard-workflows"
             icon={<Workflow className="h-3.5 w-3.5" />}
             title={t("pm.workflows")}
-            count={running ? running.workflows.length : null}
-            scope={t("pm.home.scopeLive")}
           >
-            <div className="grid grid-cols-1 items-start gap-3 md:grid-cols-2">
+            <div className="grid grid-cols-1 items-start gap-3 md:grid-cols-12">
               {/* NOW: which containers have work in flight. */}
-              <Card testId="pm-dashboard-workflows-card">
+              <Card
+                testId="pm-dashboard-workflows-card"
+                className="md:col-span-5"
+                label={t("pm.home.workflowsLive")}
+                total={running ? running.workflows.length : null}
+              >
                 <SourceBody
                   source={inProgress}
                   onRetry={() => void loadInProgress({ force: true })}
@@ -853,7 +936,15 @@ export function PmDashboard({ onOpenTask }: { onOpenTask: (taskId: string) => vo
                   finished all week and is idle right now belongs here. */}
               <Card
                 testId="pm-dashboard-workflows-stats"
-                label={t("pm.home.workflowsHistory")}
+                className="md:col-span-7"
+                label={t("pm.home.workflowsStats")}
+                scope={t("pm.home.scopeWeek")}
+                columns={
+                  <div className="flex w-full items-center gap-2 border-b border-border-divider/40 px-2 py-1 text-10 text-text-tertiary">
+                    <span className="min-w-0 flex-1">{t("pm.home.colContainer")}</span>
+                    <span className="w-20 shrink-0 text-right">{t("pm.home.colDone")}</span>
+                  </div>
+                }
               >
                 <SourceBody
                   source={workflowStats}
@@ -869,24 +960,24 @@ export function PmDashboard({ onOpenTask }: { onOpenTask: (taskId: string) => vo
                           testId={`pm-dashboard-workflows-stats-row-${container.id}`}
                           onClick={() => openWorkflow(container.id)}
                         >
-                          <span className="min-w-0 flex-1 truncate text-xs text-text-primary">
-                            {container.title ?? t("pm.home.unknownContainer")}
-                          </span>
-                          {container.window !== null && container.window.rejected > 0 ? (
-                            <span
-                              className="shrink-0 text-10 tabular-nums text-text-tertiary"
-                              data-testid={`pm-dashboard-workflows-stats-rejected-${container.id}`}
-                            >
-                              {t("pm.home.statRejected", { count: container.window.rejected })}
+                          <span className="flex min-w-0 flex-1 items-center gap-1.5">
+                            <span className="min-w-0 truncate text-xs text-text-primary">
+                              {container.title ?? t("pm.home.unknownContainer")}
                             </span>
-                          ) : null}
+                            {container.window !== null && container.window.rejected > 0 ? (
+                              <span
+                                className="shrink-0 rounded-full bg-danger-solid/10 px-1.5 text-10 tabular-nums text-danger-solid"
+                                data-testid={`pm-dashboard-workflows-stats-rejected-${container.id}`}
+                              >
+                                {t("pm.home.statRejected", { count: container.window.rejected })}
+                              </span>
+                            ) : null}
+                          </span>
                           <span
-                            className="shrink-0 text-10 tabular-nums text-text-secondary"
+                            className="w-20 shrink-0 text-right text-10 tabular-nums text-text-secondary"
                             data-testid={`pm-dashboard-workflows-stats-done-${container.id}`}
                           >
-                            {container.window === null
-                              ? "—"
-                              : t("pm.home.statDone", { count: container.window.done })}
+                            {container.window === null ? "—" : container.window.done}
                           </span>
                         </RowButton>
                       ))}
@@ -911,12 +1002,11 @@ export function PmDashboard({ onOpenTask }: { onOpenTask: (taskId: string) => vo
             testId="pm-dashboard-docs"
             icon={<FileText className="h-3.5 w-3.5" />}
             title={t("pm.home.docs")}
-            count={recentDocs.data ? docRows.length : null}
-            scope={t("pm.home.scopeToday")}
           >
-            <div className="grid grid-cols-1 items-start gap-3 md:grid-cols-2">
+            <div className="grid grid-cols-1 items-start gap-3 md:grid-cols-12">
               <Card
                 testId="pm-dashboard-docs-today"
+                className="md:col-span-7"
                 label={t("pm.home.docsToday")}
                 total={recentDocs.data ? docRows.length : null}
               >
@@ -954,6 +1044,7 @@ export function PmDashboard({ onOpenTask }: { onOpenTask: (taskId: string) => vo
 
               <Card
                 testId="pm-dashboard-docs-requests"
+                className="md:col-span-5"
                 label={t("pm.home.docsRequests")}
                 total={docRequests.data ? requestRows.length : null}
               >

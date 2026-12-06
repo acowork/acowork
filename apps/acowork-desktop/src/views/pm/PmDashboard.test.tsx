@@ -438,8 +438,9 @@ describe("PmDashboard", () => {
 
     await vi.waitFor(() =>
       // t 被 mock 成返回 key，所以只能断言"参数里带了时长文案"。
+      // 时长只出现在数字上；"本周"由表头（colWeek）负责说明。
       expect(screen.getByTestId("pm-dashboard-bot-worked-inst-a").textContent).toBe(
-        "pm.home.workedWeek",
+        "pm.home.workedHours",
       ),
     );
     expect(screen.getByTestId("pm-dashboard-bot-worked-inst-b").textContent).toBe("—");
@@ -514,7 +515,11 @@ describe("PmDashboard", () => {
     // 1 件、此刻没在跑）。这是用户那句"历史数据被挤掉"的正解 —— 历史卡的输入
     // 是聚合表，不是任务表。
     const history = screen.getByTestId("pm-dashboard-projects-stats");
-    await vi.waitFor(() => expect(history.textContent).toContain("pm.home.statDone"));
+    // 列表升级成真表：表头说清列的口径，行里只放数。
+    await vi.waitFor(() => expect(history.textContent).toContain("pm.home.colDone"));
+    expect(
+      screen.getByTestId("pm-dashboard-projects-stats-done-p-1").textContent,
+    ).toContain("5");
     expect(
       screen.getByTestId("pm-dashboard-projects-stats-row-p-9"),
     ).toBeTruthy();
