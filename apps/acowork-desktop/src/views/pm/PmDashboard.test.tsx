@@ -1,14 +1,16 @@
 /**
- * PmDashboard — 三张卡片的契约。
+ * PmDashboard — 五段工作台的契约。
  *
- * 钉住三件事：
- *  1. 一页里同时摆着**工作流 / 项目 / 待我审批**三张卡（不是三个视图）；
- *  2. 卡片里的行是**真的列表** —— 点项目切到项目视图，点工作流切到工作流
- *     视图，不用先去左栏挑一个；
- *  3. 「待我审批」只认**生效审批人是我**的任务，并且能就地批准 / 驳回。
+ * 钉住四件事：
+ *  1. 一页里同时摆着 **Me / Bots / Projects / Workflows / Docs** 五段
+ *     （不是五个视图，也不是三张卡）；
+ *  2. 每段是**真数据**：Me 的两条队列各管一件事（我该干的 / 我该批的），
+ *     Projects / Workflows 只列「此刻在跑」的容器，Docs 只列今天动过的文档；
+ *  3. **取不到 ≠ 0**：来源 unavailable 时画「—」+ 重试，绝不出 0；
+ *  4. **口径不混**：bot token 是全期累计（缺失画「—」），不是窗口内的量。
  *
- * store 用真的（`setState` 灌数据），只有网络与 i18n 被 mock 掉 —— 派生逻辑
- * 一旦从 store 里漏出来，这里会红。
+ * store 用真的（`setState` / 真 API mock 灌数据），只 mock 网络与 i18n ——
+ * 派生逻辑一旦从 `lib/dashboard/*` 漏回组件，这里会红。
  */
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { cleanup, fireEvent, render, screen } from "@testing-library/react";
@@ -20,16 +22,19 @@ vi.mock("../../components/common/ProjectAvatar", () => ({
   ProjectAvatar: () => <span data-testid="avatar" />,
   DefaultIcon: () => <span data-testid="default-icon" />,
 }));
+vi.mock("../../components/common/AgentAvatar", () => ({
+  AgentAvatar: () => <span data-testid="agent-avatar" />,
+}));
 
 const apiMocks = vi.hoisted(() => ({
   listPendingReviews: vi.fn(async () => [] as Array<Record<string, unknown>>),
   reviewTask: vi.fn(async () => ({}) as Record<string, unknown>),
   listWorkflows: vi.fn(async () => [] as Array<Record<string, unknown>>),
-  listProjectCounts: vi.fn(async () => [] as Array<Record<string, unknown>>),
-  listWorkflowCounts: vi.fn(async () => [] as Array<Record<string, unknown>>),
+  listAssignedTasks: vi.fn(async () => [] as Array<Record<string, unknown>>),
+  listTasksByStatus: vi.fn(async () => [] as Array<Record<string, unknown>>),
 }));
-// 部分 mock：只换掉这三个网络口子，其余（`PmApiError` 等）保持真的 —— 换模块
-// 的类型导出，store 里的 `instanceof pmApi.PmApiError` 会当场炸。
+// 部分 mock：只换网络口子，其余（`PmApiError` 等）保持真的 —— 换掉模块的
+// 类型导出，store 里的 `instanceof pmApi.PmApiError` 会当场炸。
 vi.mock("../../lib/pm-api", async (importOriginal) => {
   const actual = await importOriginal<typeof import("../../lib/pm-api")>();
   return {
@@ -37,30 +42,131 @@ vi.mock("../../lib/pm-api", async (importOriginal) => {
     listPendingReviews: apiMocks.listPendingReviews,
     reviewTask: apiMocks.reviewTask,
     listWorkflows: apiMocks.listWorkflows,
-    listProjectCounts: apiMocks.listProjectCounts,
-    listWorkflowCounts: apiMocks.listWorkflowCounts,
+    listAssignedTasks: apiMocks.listAssignedTasks,
+    listTasksByStatus: apiMocks.listTasksByStatus,
   };
 });
 
+const docMocks = vi.hoisted(() => ({
+  listRequests: vi.fn(async () => [] as Array<Record<string, unknown>>),
+  listLibraries: vi.fn(async () => [] as Array<Record<string, unknown>>),
+  getTree: vi.fn(async () => ({ dir_id: "", name: "", path: "", files: [], dirs: [] })),
+}));
+vi.mock("../../lib/doc-api", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("../../lib/doc-api")>();
+  return {
+    ...actual,
+    listRequests: docMocks.listRequests,
+    listLibraries: docMocks.listLibraries,
+    getTree: docMocks.getTree,
+  };
+});
+
+const tokenMocks = vi.hoisted(() => ({
+  fetchAgentTokenStats: vi.fn(async () => null),
+}));
+vi.mock("../../lib/tokenStats", () => tokenMocks);
+
 import { PmDashboard } from "./PmDashboard";
+import { useAgentStore } from "../../stores/agentStore";
+import { useAuthStore } from "../../stores/authStore";
+import { useDashboardStore } from "../../stores/dashboardStore";
+import { useFileEditorStore } from "../../stores/fileEditorStore";
 import { usePmApprovalStore } from "../../stores/pm/approvalStore";
 import { usePmProjectStore } from "../../stores/pm/projectStore";
 import { usePmWorkflowStore } from "../../stores/pm/workflowStore";
-import { useAuthStore } from "../../stores/authStore";
 
 const ME = "u-me";
+
+const WORKFLOW = {
+  id: "w-1",
+  title: "Beta",
+  description: "",
+  status: "draft",
+  created_by: ME,
+  owner_id: null,
+  members: [],
+  metadata: {},
+  definition: { nodes: [], edges: [] },
+  created_at: "",
+  updated_at: "",
+};
+
+function task(overrides: Record<string, unknown>) {
+  return {
+    id: "t-1",
+    title: "Task",
+    status: "pending",
+    review_status: "not_required",
+    priority: "normal",
+    project_id: "p-1",
+    workflow_id: null,
+    assignee: ME,
+    reviewer: ME,
+    created_by: ME,
+    created_at: "2026-01-01T00:00:00Z",
+    updated_at: "2026-01-01T00:00:00Z",
+    description: "",
+    type: "task",
+    depends_on: [],
+    attachments: [],
+    result: null,
+    due_at: null,
+    start_at: null,
+    dispatched_at: null,
+    dispatch_attempts: 0,
+    claimed_at: null,
+    submitted_at: null,
+    is_blocked: false,
+    blocked_by: [],
+    depth: 0,
+    parent_id: null,
+    ...overrides,
+  };
+}
+
+function library(dirId: string, title: string) {
+  return {
+    dir_id: dirId,
+    name: title,
+    parent_dir_id: null,
+    created_at: "",
+    updated_at: "",
+    name_locked: false,
+    metadata: {},
+  };
+}
+
+function todayDoc(docId: string, name: string) {
+  return {
+    doc_id: docId,
+    name,
+    version: 1,
+    created_at: new Date().toISOString(),
+    updated_at: new Date().toISOString(),
+    deleted: false,
+    creator: ME,
+    ext: null,
+  };
+}
 
 beforeEach(() => {
   cleanup();
   vi.clearAllMocks();
+  useDashboardStore.getState().reset();
   apiMocks.listPendingReviews.mockResolvedValue([]);
+  apiMocks.listAssignedTasks.mockResolvedValue([]);
+  apiMocks.listTasksByStatus.mockResolvedValue([]);
+  apiMocks.listWorkflows.mockResolvedValue([WORKFLOW]);
+  docMocks.listRequests.mockResolvedValue([]);
+  docMocks.listLibraries.mockResolvedValue([library("dir-lib", "研发")]);
+  docMocks.getTree.mockResolvedValue({ dir_id: "dir-lib", name: "研发", path: "", files: [], dirs: [] });
+  tokenMocks.fetchAgentTokenStats.mockResolvedValue(null);
+
   useAuthStore.setState({
-    account: {
-      user_id: ME,
-      username: "me",
-      display_name: "Me",
-    } as never,
+    account: { user_id: ME, username: "me", display_name: "Me" } as never,
   });
+  useAgentStore.setState({ agents: {} } as never);
   usePmProjectStore.setState({
     projects: [
       {
@@ -80,21 +186,7 @@ beforeEach(() => {
     creating: false,
   } as never);
   usePmWorkflowStore.setState({
-    workflows: [
-      {
-        id: "w-1",
-        title: "Beta",
-        description: "",
-        status: "draft",
-        created_by: ME,
-        owner_id: null,
-        members: [],
-        metadata: {},
-        definition: { nodes: [], edges: [] },
-        created_at: "",
-        updated_at: "",
-      },
-    ],
+    workflows: [WORKFLOW],
     selected: null,
     counts: {},
     creating: false,
@@ -110,16 +202,87 @@ beforeEach(() => {
 });
 
 describe("PmDashboard", () => {
-  it("puts the three cards on one page", () => {
+  it("puts the five sections on one page", () => {
     render(<PmDashboard onOpenTask={() => {}} />);
     expect(screen.getByTestId("pm-dashboard")).toBeTruthy();
-    expect(screen.getByTestId("pm-dashboard-workflows")).toBeTruthy();
+    expect(screen.getByTestId("pm-dashboard-me")).toBeTruthy();
+    expect(screen.getByTestId("pm-dashboard-bots")).toBeTruthy();
     expect(screen.getByTestId("pm-dashboard-projects")).toBeTruthy();
-    expect(screen.getByTestId("pm-dashboard-approvals")).toBeTruthy();
+    expect(screen.getByTestId("pm-dashboard-workflows")).toBeTruthy();
+    expect(screen.getByTestId("pm-dashboard-docs")).toBeTruthy();
   });
 
-  it("routes a project row to the project pane and a workflow row to the workflow pane", () => {
+  it("keeps the two Me queues apart: my open tasks vs what waits for my approval", async () => {
+    apiMocks.listAssignedTasks.mockResolvedValue([
+      task({ id: "t-open", title: "Open", status: "in_progress" }),
+      task({ id: "t-done", title: "Done", status: "done" }),
+      task({ id: "t-cancelled", title: "Cancelled", status: "cancelled" }),
+    ]);
+    apiMocks.listPendingReviews.mockResolvedValue([
+      task({
+        id: "t-review",
+        title: "Please review",
+        status: "submitted",
+        review_status: "pending",
+      }),
+    ]);
+
     render(<PmDashboard onOpenTask={() => {}} />);
+
+    await vi.waitFor(() => expect(screen.getByTestId("pm-dashboard-task-t-open")).toBeTruthy());
+    // 完成 / 取消不算"未完成"。
+    expect(screen.queryByTestId("pm-dashboard-task-t-done")).toBeNull();
+    expect(screen.queryByTestId("pm-dashboard-task-t-cancelled")).toBeNull();
+    // 审批队列是另一条流，不混进"未完成"。
+    await vi.waitFor(() =>
+      expect(screen.getByTestId("pm-dashboard-approval-t-review")).toBeTruthy(),
+    );
+    expect(screen.queryByTestId("pm-dashboard-task-t-review")).toBeNull();
+  });
+
+  it("lists only approvals whose effective reviewer is me", async () => {
+    apiMocks.listPendingReviews.mockResolvedValue([
+      task({ id: "t-mine", title: "Mine", status: "submitted", review_status: "pending", reviewer: ME }),
+      task({ id: "t-other", title: "Theirs", status: "submitted", review_status: "pending", reviewer: "u-other" }),
+    ]);
+    render(<PmDashboard onOpenTask={() => {}} />);
+    await vi.waitFor(() =>
+      expect(screen.getByTestId("pm-dashboard-approval-t-mine")).toBeTruthy(),
+    );
+    expect(screen.queryByTestId("pm-dashboard-approval-t-other")).toBeNull();
+  });
+
+  it("approves from the queue without leaving the dashboard", async () => {
+    apiMocks.listPendingReviews.mockResolvedValue([
+      task({
+        id: "t-mine",
+        title: "Mine",
+        status: "submitted",
+        review_status: "pending",
+      }),
+    ]);
+    render(<PmDashboard onOpenTask={() => {}} />);
+    await vi.waitFor(() =>
+      expect(screen.getByTestId("pm-dashboard-approve-t-mine")).toBeTruthy(),
+    );
+    fireEvent.click(screen.getByTestId("pm-dashboard-approve-t-mine"));
+    await vi.waitFor(() => expect(apiMocks.reviewTask).toHaveBeenCalled());
+    expect(apiMocks.reviewTask).toHaveBeenCalledWith("t-mine", true, undefined);
+  });
+
+  it("shows only containers that have a task running, and routes a row into the container", async () => {
+    apiMocks.listTasksByStatus.mockResolvedValue([
+      task({ id: "t-p", title: "In project", status: "in_progress", project_id: "p-1" }),
+      task({ id: "t-w", title: "In workflow", status: "in_progress", workflow_id: "w-1" }),
+    ]);
+
+    render(<PmDashboard onOpenTask={() => {}} />);
+
+    await vi.waitFor(() =>
+      expect(screen.getByTestId("pm-dashboard-project-p-1")).toBeTruthy(),
+    );
+    expect(screen.getByTestId("pm-dashboard-workflow-w-1")).toBeTruthy();
+
     fireEvent.click(screen.getByTestId("pm-dashboard-project-p-1"));
     expect(usePmProjectStore.getState().selected?.id).toBe("p-1");
     expect(usePmWorkflowStore.getState().activePane).toBe("projects");
@@ -129,73 +292,53 @@ describe("PmDashboard", () => {
     expect(usePmWorkflowStore.getState().activePane).toBe("workflows");
   });
 
-  it("lists only the tasks whose effective reviewer is me", async () => {
-    apiMocks.listPendingReviews.mockResolvedValue([
-      {
-        id: "t-mine",
-        title: "Mine",
-        status: "submitted",
-        review_status: "pending",
-        reviewer: ME,
-        project_id: "p-1",
-        workflow_id: null,
-      },
-      {
-        id: "t-other",
-        title: "Theirs",
-        status: "submitted",
-        review_status: "pending",
-        reviewer: "u-other",
-        project_id: "p-1",
-        workflow_id: null,
-      },
-    ]);
+  it("says 'unavailable' instead of 0 when a source fails, and retries on demand", async () => {
+    apiMocks.listTasksByStatus.mockRejectedValueOnce(new Error("pm down"));
     render(<PmDashboard onOpenTask={() => {}} />);
+
+    await vi.waitFor(() => expect(screen.getAllByTestId("dashboard-unavailable").length).toBeGreaterThan(0));
+    apiMocks.listTasksByStatus.mockResolvedValue([]);
+    fireEvent.click(screen.getAllByText("pm.home.retry")[0]);
     await vi.waitFor(() =>
-      expect(screen.getByTestId("pm-dashboard-approval-t-mine")).toBeTruthy(),
+      expect(screen.queryAllByTestId("dashboard-unavailable").length).toBe(0),
     );
-    expect(screen.queryByTestId("pm-dashboard-approval-t-other")).toBeNull();
   });
 
-  it("approves from the card and drops the row", async () => {
-    apiMocks.listPendingReviews.mockResolvedValue([
-      {
-        id: "t-mine",
-        title: "Mine",
-        status: "submitted",
-        review_status: "pending",
-        reviewer: ME,
-        project_id: "p-1",
-        workflow_id: null,
+  it("shows per-bot all-time tokens, and '—' for a bot whose stats are missing", async () => {
+    useAgentStore.setState({
+      agents: {
+        "inst-a": { meta: { instance_id: "inst-a", name: "Alpha bot", alive: true } },
+        "inst-b": { meta: { instance_id: "inst-b", name: "Beta bot", alive: true } },
       },
-    ]);
-    render(<PmDashboard onOpenTask={() => {}} />);
-    await vi.waitFor(() =>
-      expect(screen.getByTestId("pm-dashboard-approval-t-mine")).toBeTruthy(),
+    } as never);
+    tokenMocks.fetchAgentTokenStats.mockImplementation(async (id: string) =>
+      id === "inst-a"
+        ? { consistent: true, items: [{ provider: "p", model: "m", total_input: 700, total_output: 300, total_cache_read: 0, total_cache_write: 0, total_cost: null }] }
+        : null,
     );
-    fireEvent.click(screen.getByTestId("pm-dashboard-approve-t-mine"));
-    await vi.waitFor(() => expect(apiMocks.reviewTask).toHaveBeenCalled());
-    expect(apiMocks.reviewTask).toHaveBeenCalledWith("t-mine", true, undefined);
+
+    render(<PmDashboard onOpenTask={() => {}} />);
+
+    await vi.waitFor(() =>
+      expect(screen.getByTestId("pm-dashboard-bot-tokens-inst-a").textContent).toBe("1.0k"),
+    );
+    expect(screen.getByTestId("pm-dashboard-bot-tokens-inst-b").textContent).toBe("—");
   });
 
-  it("opens the task when its title is clicked", async () => {
-    apiMocks.listPendingReviews.mockResolvedValue([
-      {
-        id: "t-mine",
-        title: "Mine",
-        status: "submitted",
-        review_status: "pending",
-        reviewer: ME,
-        project_id: "p-1",
-        workflow_id: null,
-      },
-    ]);
-    const onOpenTask = vi.fn();
-    render(<PmDashboard onOpenTask={onOpenTask} />);
-    await vi.waitFor(() =>
-      expect(screen.getByTestId("pm-dashboard-approval-t-mine")).toBeTruthy(),
-    );
-    fireEvent.click(screen.getByText("Mine"));
-    expect(onOpenTask).toHaveBeenCalledWith("t-mine");
+  it("lists today's documents and opens one through the single doc entry", async () => {
+    docMocks.getTree.mockResolvedValue({
+      dir_id: "dir-lib",
+      name: "研发",
+      path: "",
+      files: [todayDoc("doc-1", "纪要")],
+      dirs: [],
+    });
+
+    render(<PmDashboard onOpenTask={() => {}} />);
+
+    await vi.waitFor(() => expect(screen.getByTestId("pm-dashboard-doc-doc-1")).toBeTruthy());
+    fireEvent.click(screen.getByTestId("pm-dashboard-doc-doc-1"));
+    expect(useFileEditorStore.getState().activeFileId).toBe("doc:doc-1");
   });
+
 });

@@ -1,130 +1,288 @@
 /**
- * PmDashboard — PM 的工作台：一个页面，三张卡片。
+ * PmDashboard — 工作台：五段 shelf（Me / Bots / Projects / Workflows / Docs）。
  *
- * 左侧栏原来的「我的待办」是一台**分流器**：band 展开成两行（项目任务 /
- * 工作流任务），点哪一行右 pane 就换成哪一块跨容器看板。它的问题是分流器
- * 本身占掉一整个左侧栏的位置，却只把人送到两个看板入口 —— 工作流在哪、
- * 项目在哪、有没有东西等我批，这三件事仍然散在三个地方。
+ * 上一版是三张卡片（工作流 / 项目 / 待我审批）。这一版把"我该干什么、谁在干、
+ * 压在哪、最近动了什么"拆成五段，每段 = 一个标题 + 一张卡，语法与 Apps 首页
+ * 的 shelf 一致（标题行 + 卡片体）。
  *
- * 现在的分工：
- * - **dashboard 是入口**：左侧栏的「我的待办」不再展开两行，点它就是工作台。
- * - **三张卡片 = 三个去处**：工作流、项目、待我审批。卡片不是摘要图，是
- *   真的列表 —— 点一行直接进那个容器 / 打开那个任务，不多一次往返。
- * - **左栏保留容器列表**：项目 / 工作流那两条 band 仍在，因为它们是「挑一
- *   个容器钻进去」的清单，和卡片是同源数据的两种排布。
+ * ## 三条硬规则（数据在别处，口径在这里）
  *
- * 数据口径：
- * - 工作流 / 项目：各自的 store（`workflowStore` / `projectStore`），页面
- *   挂载时静默补一次装载，避免工作流还没拉过就看到空卡片。
- * - 待我审批：单独一个 store（`approvalStore`）。它不共用 `boardStore` ——
- *   后者同一时刻只装一份 `tasks` 且有归属（project / assignee 作用域），
- *   审批清单是第三种东西（跨容器、按生效审批人过滤），塞进去会污染看板。
- *
- * 「该谁批」由服务端派生（`reviewer` = `reviewer_id ?? 容器 owner`），前端
- * 只做相等判定（`lib/pm-approvals.ts`），不再自己算一遍审批人。
+ * 1. **取不到 ≠ 0**：每段的数据是 `Source<T>`，`state !== "ok"` 时画「—」+
+ *    重试。把失败折成 0 会让人觉得"今天什么都没发生"。
+ * 2. **口径写在数字旁边，不靠全局时间窗**：此刻 / 累计 / 今天 三种标尺混在
+ *    一起时，一个顶栏窗口标签只会撒谎 —— bot token 是全期累计、文档是当天。
+ *    所以这一版**没有**时间窗控件；历史统计要等服务端聚合端点（P1）。
+ * 3. **卡片不认服务**：取数只经 `stores/dashboardStore`，分组/排序只经
+ *    `lib/dashboard/*` 的纯函数。这一段组件只负责画。
  */
 
 import { useCallback, useEffect, useMemo, useState } from "react";
 import {
+  Bot,
   Check,
-  ClipboardCheck,
+  FileText,
   FolderKanban,
   LayoutDashboard,
+  RefreshCw,
   Workflow,
   X,
 } from "lucide-react";
+import { AgentAvatar } from "../../components/common/AgentAvatar";
 import { OverlayScrollbar } from "../../components/common/OverlayScrollbar";
 import { CAPSULE_PANE_CN } from "../../components/common/capsule";
 import { ProjectAvatar } from "../../components/common/ProjectAvatar";
 import { useTranslation } from "../../i18n/useTranslation";
-import { docTopBarRow } from "../../lib/ui-styles";
-import { cn } from "../../lib/utils";
+import type { DocRequestRow, DocRow } from "../../lib/dashboard/types";
+import { buildBotRows, groupInProgress, pickOpenTasks, sumTokens } from "../../lib/dashboard/tasks";
+import { durationParts } from "../../lib/dashboard/time";
+import { docRequestRowFrom } from "../../lib/dashboard/types";
 import { myActorId } from "../../lib/pm-actor";
 import { taskOrigin } from "../../lib/pm-my-todo";
-import { usePmApprovalStore } from "../../stores/pm/approvalStore";
+import { cn } from "../../lib/utils";
+import { docTopBarRow } from "../../lib/ui-styles";
+import { useAgentStore } from "../../stores/agentStore";
+import { useDashboardStore } from "../../stores/dashboardStore";
+import { useFileEditorStore } from "../../stores/fileEditorStore";
+import { useLayoutStore } from "../../stores/layoutStore";
 import { usePmProjectStore } from "../../stores/pm/projectStore";
 import { usePmWorkflowStore } from "../../stores/pm/workflowStore";
+import { useWorkingClockStore } from "../../stores/workingClockStore";
 import { RejectDialog } from "./RejectDialog";
 import { useSelfAccount } from "./pmMembers";
 
-/** 一张卡的外壳：标题 + 计数 + 一块自己的滚动区。 */
-function DashboardCard({
+// ────────────────────────────────────────────────────────────────────────────
+// 通用外壳
+// ────────────────────────────────────────────────────────────────────────────
+
+/** 一段：标题行（图标 + 名字 + 计数 + 口径）+ 卡片体。 */
+function Section({
   icon,
   title,
   count,
-  emptyText,
+  scope,
   testId,
   children,
 }: {
   icon: React.ReactNode;
   title: string;
-  count: number;
-  emptyText: string;
+  /** 计数；`null` = 取不到（不画 0）。 */
+  count: number | null;
+  /** 口径标签（此刻 / 累计 / 今天）。 */
+  scope?: string;
   testId: string;
   children: React.ReactNode;
 }) {
   return (
-    <section
-      data-testid={testId}
-      className="flex min-h-0 min-w-0 flex-col rounded-[14px] bg-black/[0.04] p-3.5 dark:bg-white/[0.05]"
-    >
-      <header className="mb-2 flex shrink-0 items-center gap-2">
+    <section data-testid={testId} className="flex min-w-0 flex-col gap-2">
+      <header className="flex items-center gap-2">
         <span className="shrink-0 text-text-tertiary" aria-hidden>
           {icon}
         </span>
-        <h2 className="min-w-0 flex-1 truncate text-xs font-medium text-text-primary">
-          {title}
-        </h2>
-        <span className="shrink-0 text-10 tabular-nums text-text-tertiary">{count}</span>
+        <h2 className="min-w-0 truncate text-xs font-medium text-text-primary">{title}</h2>
+        <span className="shrink-0 text-10 tabular-nums text-text-tertiary">
+          {count === null ? "—" : count}
+        </span>
+        {scope ? (
+          <span className="ml-auto shrink-0 text-10 text-text-tertiary">{scope}</span>
+        ) : null}
       </header>
-      {count === 0 ? (
-        <p className="px-1 py-2 text-11 text-text-tertiary">{emptyText}</p>
-      ) : (
-        <OverlayScrollbar fill="flex" className="min-h-0 flex-1">
-          <div className="flex flex-col gap-0.5">{children}</div>
-        </OverlayScrollbar>
-      )}
+      <div className="min-w-0 rounded-[14px] bg-black/[0.04] p-3.5 dark:bg-white/[0.05]">
+        {children}
+      </div>
     </section>
   );
 }
 
+/** 一行普通条目（可点）。 */
+function RowButton({
+  onClick,
+  testId,
+  children,
+}: {
+  onClick: () => void;
+  testId?: string;
+  children: React.ReactNode;
+}) {
+  return (
+    <button
+      type="button"
+      onClick={onClick}
+      data-testid={testId}
+      className="list-row flex w-full items-center gap-2 rounded-lg px-2 py-1.5 text-left transition-colors hover:bg-[var(--color-accent)]/10 dark:hover:bg-[var(--color-accent)]/15"
+    >
+      {children}
+    </button>
+  );
+}
+
+function EmptyLine({ text }: { text: string }) {
+  return <p className="px-1 py-2 text-11 text-text-tertiary">{text}</p>;
+}
+
+/**
+ * 一个来源的渲染骨架：loading / unavailable / ok 三种形态，缺数据只有一种
+ * 画法 —— 「—」+ 重试。
+ */
+function SourceBody<T>({
+  source,
+  onRetry,
+  isEmpty,
+  emptyText,
+  children,
+}: {
+  source: { state: "loading" | "ok" | "unavailable"; data: T | null };
+  onRetry: () => void;
+  isEmpty: (data: T) => boolean;
+  emptyText: string;
+  children: (data: T) => React.ReactNode;
+}) {
+  const { t } = useTranslation();
+  if (source.state === "unavailable") {
+    return (
+      <div className="flex items-center gap-2 px-1 py-2">
+        <span className="text-11 text-text-tertiary" data-testid="dashboard-unavailable">
+          {t("pm.home.unavailable")}
+        </span>
+        <button
+          type="button"
+          onClick={onRetry}
+          className="flex shrink-0 items-center gap-1 rounded-md px-1.5 py-0.5 text-10 text-text-tertiary transition-colors hover:bg-[var(--color-accent)]/10 hover:text-[var(--color-accent)]"
+        >
+          <RefreshCw className="h-3 w-3" aria-hidden />
+          {t("pm.home.retry")}
+        </button>
+      </div>
+    );
+  }
+  if (source.state === "loading" || source.data === null) {
+    return <p className="px-1 py-2 text-11 text-text-tertiary">—</p>;
+  }
+  if (isEmpty(source.data)) return <EmptyLine text={emptyText} />;
+  return <>{children(source.data)}</>;
+}
+
+/** 一张小队列（Me 段左/右）。 */
+function Queue({
+  label,
+  total,
+  testId,
+  children,
+}: {
+  label: string;
+  total: number | null;
+  testId: string;
+  children: React.ReactNode;
+}) {
+  return (
+    <div data-testid={testId} className="flex min-w-0 flex-col">
+      <div className="mb-1 flex items-baseline gap-2 px-1">
+        <span className="text-11 text-text-secondary">{label}</span>
+        <span className="text-sm font-medium tabular-nums text-text-primary">
+          {total === null ? "—" : total}
+        </span>
+      </div>
+      <div className="flex min-w-0 flex-col gap-0.5">{children}</div>
+    </div>
+  );
+}
+
+// ────────────────────────────────────────────────────────────────────────────
+// 视图
+// ────────────────────────────────────────────────────────────────────────────
+
 export function PmDashboard({ onOpenTask }: { onOpenTask: (taskId: string) => void }) {
   const { t } = useTranslation();
   const self = useSelfAccount();
-  const reviewerId = myActorId(self?.user_id);
+  const actorId = myActorId(self?.user_id);
 
+  // ── 来源 ──
+  const approvals = useDashboardStore((s) => s.approvals);
+  const myTasks = useDashboardStore((s) => s.myTasks);
+  const inProgress = useDashboardStore((s) => s.inProgress);
+  const tokens = useDashboardStore((s) => s.tokens);
+  const docRequests = useDashboardStore((s) => s.docRequests);
+  const recentDocs = useDashboardStore((s) => s.recentDocs);
+  const loadApprovals = useDashboardStore((s) => s.loadApprovals);
+  const loadMyTasks = useDashboardStore((s) => s.loadMyTasks);
+  const loadInProgress = useDashboardStore((s) => s.loadInProgress);
+  const loadTokens = useDashboardStore((s) => s.loadTokens);
+  const loadDocRequests = useDashboardStore((s) => s.loadDocRequests);
+  const loadRecentDocs = useDashboardStore((s) => s.loadRecentDocs);
+  const review = useDashboardStore((s) => s.review);
+  const resetSignals = useDashboardStore((s) => s.reset);
+
+  // ── 容器名单与导航 ──
   const projects = usePmProjectStore((s) => s.projects);
-  const projectCounts = usePmProjectStore((s) => s.counts);
   const selectProject = usePmProjectStore((s) => s.selectProject);
-
   const workflows = usePmWorkflowStore((s) => s.workflows);
-  const workflowCounts = usePmWorkflowStore((s) => s.counts);
   const selectWorkflow = usePmWorkflowStore((s) => s.selectWorkflow);
   const loadWorkflows = usePmWorkflowStore((s) => s.loadWorkflows);
   const setActivePane = usePmWorkflowStore((s) => s.setActivePane);
 
-  const approvals = usePmApprovalStore((s) => s.approvals);
-  const loadApprovals = usePmApprovalStore((s) => s.load);
-  const reviewApproval = usePmApprovalStore((s) => s.review);
+  // ── 活跃 bot ──
+  const agents = useAgentStore((s) => s.agents);
+  const aliveAgents = useMemo(
+    () =>
+      Object.values(agents)
+        .map((storage) => storage.meta)
+        .filter((meta) => meta.alive),
+    [agents],
+  );
+  const aliveKey = aliveAgents.map((a) => a.instance_id).join(",");
+  const workingSince = useWorkingClockStore((s) => s.workingSince);
+  const clockNow = useWorkingClockStore((s) => s.now);
 
-  // 工作流列表不一定已经装载过（从别的视图直接进 dashboard），补一次静默装载。
+  // 换账号必须清掉上一份数字（否则卡片会先画出别人的审批与 token）。
+  useEffect(() => {
+    resetSignals();
+  }, [actorId, resetSignals]);
+
   useEffect(() => {
     void loadWorkflows({ silent: true });
   }, [loadWorkflows]);
 
-  // 审批清单跟着身份走：换账号 / 登出后 reviewerId 变了就重装。
   useEffect(() => {
-    void loadApprovals(reviewerId, { silent: true });
-  }, [loadApprovals, reviewerId]);
+    void loadApprovals(actorId);
+    void loadMyTasks(actorId);
+    void loadInProgress();
+    void loadDocRequests();
+    void loadRecentDocs();
+  }, [actorId, loadApprovals, loadMyTasks, loadInProgress, loadDocRequests, loadRecentDocs]);
 
-  const openWorkflow = useCallback(
-    (id: string) => {
-      selectWorkflow(id);
-      setActivePane("workflows");
-    },
-    [selectWorkflow, setActivePane],
+  useEffect(() => {
+    if (!aliveKey) return;
+    void loadTokens(aliveKey.split(","));
+  }, [aliveKey, loadTokens]);
+
+  // ── 纯派生 ──
+  const names = useMemo(
+    () => ({ projects, workflows }),
+    [projects, workflows],
+  );
+  const openTasks = useMemo(
+    () => (myTasks.data ? pickOpenTasks(myTasks.data, names) : null),
+    [myTasks.data, names],
+  );
+  const running = useMemo(
+    () => (inProgress.data ? groupInProgress(inProgress.data, names) : null),
+    [inProgress.data, names],
+  );
+  const botRows = useMemo(
+    () => buildBotRows(aliveAgents, workingSince, tokens),
+    [aliveAgents, workingSince, tokens],
+  );
+  const tokenTotal = useMemo(() => sumTokens(botRows), [botRows]);
+  const workingCount = botRows.filter((row) => row.working).length;
+  const docRows = useMemo<DocRow[]>(
+    () => recentDocs.data?.rows ?? [],
+    [recentDocs.data],
+  );
+  const requestRows = useMemo<DocRequestRow[]>(
+    () => (docRequests.data ?? []).map(docRequestRowFrom),
+    [docRequests.data],
   );
 
+  // ── 动作 ──
   const openProject = useCallback(
     (id: string) => {
       selectProject(id);
@@ -132,19 +290,44 @@ export function PmDashboard({ onOpenTask }: { onOpenTask: (taskId: string) => vo
     },
     [selectProject, setActivePane],
   );
+  const openWorkflow = useCallback(
+    (id: string) => {
+      selectWorkflow(id);
+      setActivePane("workflows");
+    },
+    [selectWorkflow, setActivePane],
+  );
+  /** 文档走唯一的入口 `openDocEntry`，再把人送到文档视图（工作台不内嵌编辑器）。 */
+  const openDoc = useCallback((row: DocRow) => {
+    useFileEditorStore.getState().openDocEntry({
+      docId: row.docId,
+      path: row.path,
+      name: row.name,
+      ext: row.ext,
+    });
+    useLayoutStore.getState().requestNavView("docs");
+  }, []);
 
-  // 驳回要理由（可选）—— 复用 PM 已经在用的那个对话框，别再画一个。
   const [rejecting, setRejecting] = useState<string | null>(null);
+  const approvalList = approvals.data ?? [];
   const rejectTitle = useMemo(
-    () => approvals.find((t) => t.id === rejecting)?.title ?? "",
-    [approvals, rejecting],
+    () => approvalList.find((task) => task.id === rejecting)?.title ?? "",
+    [approvalList, rejecting],
   );
 
-  const approve = useCallback(
-    (taskId: string) => {
-      void reviewApproval(taskId, true);
+  const workingLabel = useCallback(
+    (since: number | null): string => {
+      if (since === null) return t("pm.home.working");
+      const parts = durationParts(clockNow - since);
+      if (parts.hours > 0) {
+        return t("pm.home.workingHours", {
+          hours: parts.hours,
+          minutes: parts.minutes,
+        });
+      }
+      return t("pm.home.workingMinutes", { minutes: parts.minutes });
     },
-    [reviewApproval],
+    [clockNow, t],
   );
 
   return (
@@ -159,119 +342,332 @@ export function PmDashboard({ onOpenTask }: { onOpenTask: (taskId: string) => vo
         </span>
       </div>
 
-      <OverlayScrollbar fill="flex" className="p-4">
-        <div className="grid grid-cols-[repeat(auto-fit,minmax(240px,1fr))] items-start gap-3">
-          <DashboardCard
-            testId="pm-dashboard-workflows"
-            icon={<Workflow className="h-3.5 w-3.5" />}
-            title={t("pm.workflows")}
-            count={workflows.length}
-            emptyText={t("pm.workflowsEmptyTitle")}
+      <OverlayScrollbar fill="flex" className="px-4 py-3">
+        <div className="mx-auto flex w-full max-w-[980px] flex-col gap-5">
+          {/* ── Me ── */}
+          <Section
+            testId="pm-dashboard-me"
+            icon={<Check className="h-3.5 w-3.5" />}
+            title={t("pm.home.me")}
+            count={myTasks.state === "ok" && openTasks ? openTasks.total : null}
+            scope={t("pm.home.scopeLive")}
           >
-            {workflows.map((w) => {
-              const c = workflowCounts[w.id];
-              return (
-                <button
-                  key={w.id}
-                  type="button"
-                  onClick={() => openWorkflow(w.id)}
-                  data-testid={`pm-dashboard-workflow-${w.id}`}
-                  className="list-row flex w-full items-center gap-2 rounded-lg px-2 py-1.5 text-left transition-colors hover:bg-[var(--color-accent)]/10 dark:hover:bg-[var(--color-accent)]/15"
+            <div className="grid grid-cols-1 gap-4 md:grid-cols-2">
+              <Queue
+                testId="pm-dashboard-me-open"
+                label={t("pm.home.myOpenTasks")}
+                total={openTasks ? openTasks.total : null}
+              >
+                <SourceBody
+                  source={myTasks}
+                  onRetry={() => void loadMyTasks(actorId, { force: true })}
+                  isEmpty={(data) => pickOpenTasks(data, names).total === 0}
+                  emptyText={t("pm.home.myOpenTasksEmpty")}
                 >
-                  <ProjectAvatar project={w} scope="workflow" size={22} />
-                  <span className="min-w-0 flex-1 truncate text-xs text-text-primary">
-                    {w.title}
-                  </span>
-                  {c && c.total > 0 ? (
-                    <span className="shrink-0 text-10 tabular-nums text-text-tertiary">
-                      {c.total}
-                    </span>
-                  ) : null}
-                </button>
-              );
-            })}
-          </DashboardCard>
+                  {(data) =>
+                    pickOpenTasks(data, names).rows.map((row) => (
+                      <RowButton
+                        key={row.id}
+                        testId={`pm-dashboard-task-${row.id}`}
+                        onClick={() => onOpenTask(row.id)}
+                      >
+                        <span className="min-w-0 flex-1 truncate text-xs text-text-primary">
+                          {row.title}
+                        </span>
+                        {row.container ? (
+                          <span className="shrink-0 text-10 text-text-tertiary">
+                            {row.container}
+                          </span>
+                        ) : null}
+                      </RowButton>
+                    ))
+                  }
+                </SourceBody>
+              </Queue>
 
-          <DashboardCard
+              <Queue
+                testId="pm-dashboard-me-approvals"
+                label={t("pm.approvals")}
+                total={approvals.state === "ok" ? approvalList.length : null}
+              >
+                <SourceBody
+                  source={approvals}
+                  onRetry={() => void loadApprovals(actorId, { force: true })}
+                  isEmpty={(data) => data.length === 0}
+                  emptyText={t("pm.approvalsEmpty")}
+                >
+                  {(data) =>
+                    data.map((task) => {
+                      const origin = taskOrigin(task, projects, workflows);
+                      return (
+                        <div
+                          key={task.id}
+                          data-testid={`pm-dashboard-approval-${task.id}`}
+                          className="list-row flex w-full items-center gap-2 rounded-lg px-2 py-1.5"
+                        >
+                          <button
+                            type="button"
+                            onClick={() => onOpenTask(task.id)}
+                            className="min-w-0 flex-1 text-left"
+                          >
+                            <span className="block truncate text-xs text-text-primary">
+                              {task.title}
+                            </span>
+                            {origin ? (
+                              <span className="block truncate text-10 text-text-tertiary">
+                                {origin.label}
+                              </span>
+                            ) : null}
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => void review(task.id, true)}
+                            aria-label={`${t("pm.approvalApprove")} ${task.title}`}
+                            data-testid={`pm-dashboard-approve-${task.id}`}
+                            className="shrink-0 rounded-md p-1 text-text-tertiary transition-colors hover:bg-[var(--color-accent)]/10 hover:text-[var(--color-accent)]"
+                          >
+                            <Check className="h-3.5 w-3.5" aria-hidden />
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => setRejecting(task.id)}
+                            aria-label={`${t("pm.approvalReject")} ${task.title}`}
+                            data-testid={`pm-dashboard-reject-${task.id}`}
+                            className="shrink-0 rounded-md p-1 text-text-tertiary transition-colors hover:bg-danger-solid/10 hover:text-danger-solid"
+                          >
+                            <X className="h-3.5 w-3.5" aria-hidden />
+                          </button>
+                        </div>
+                      );
+                    })
+                  }
+                </SourceBody>
+              </Queue>
+            </div>
+          </Section>
+
+          {/* ── Bots ── */}
+          <Section
+            testId="pm-dashboard-bots"
+            icon={<Bot className="h-3.5 w-3.5" />}
+            title={t("pm.home.bots")}
+            count={workingCount}
+            scope={t("pm.home.scopeLive")}
+          >
+            {botRows.length === 0 ? (
+              <EmptyLine text={t("pm.home.botsEmpty")} />
+            ) : (
+              <div className="flex min-w-0 flex-col gap-0.5">
+                {botRows.map((row) => (
+                  <div
+                    key={row.instanceId}
+                    data-testid={`pm-dashboard-bot-${row.instanceId}`}
+                    className="list-row flex w-full items-center gap-2 rounded-lg px-2 py-1.5"
+                  >
+                    <span
+                      className={cn(
+                        "shrink-0 rounded-full",
+                        row.working && "ring-2 ring-[var(--color-accent)]/60",
+                      )}
+                    >
+                      <AgentAvatar
+                        agentId={row.instanceId}
+                        displayName={row.name}
+                        avatarUrl={row.avatar}
+                        version={row.version}
+                        builtinAvatarId={row.builtinAvatarId}
+                        size={20}
+                      />
+                    </span>
+                    <span className="min-w-0 flex-1 truncate text-xs text-text-primary">
+                      {row.name}
+                    </span>
+                    {row.working ? (
+                      <span className="shrink-0 text-10 text-[var(--color-accent)]">
+                        {workingLabel(row.workingSince)}
+                      </span>
+                    ) : null}
+                    <span
+                      className="shrink-0 text-10 tabular-nums text-text-tertiary"
+                      data-testid={`pm-dashboard-bot-tokens-${row.instanceId}`}
+                    >
+                      {row.tokens.state === "ok" ? formatTokens(row.tokens.data ?? 0) : "—"}
+                    </span>
+                  </div>
+                ))}
+                <p className="px-2 pt-1 text-10 text-text-tertiary">
+                  {t("pm.home.tokensTotal", {
+                    total:
+                      tokenTotal.state === "ok" ? formatTokens(tokenTotal.data ?? 0) : "—",
+                  })}
+                </p>
+              </div>
+            )}
+          </Section>
+
+          {/* ── Projects ── */}
+          <Section
             testId="pm-dashboard-projects"
             icon={<FolderKanban className="h-3.5 w-3.5" />}
             title={t("pm.projects")}
-            count={projects.length}
-            emptyText={t("pm.emptyTitle")}
+            count={running ? running.projects.length : null}
+            scope={t("pm.home.scopeLive")}
           >
-            {projects.map((p) => {
-              const c = projectCounts[p.id];
-              return (
-                <button
-                  key={p.id}
-                  type="button"
-                  onClick={() => openProject(p.id)}
-                  data-testid={`pm-dashboard-project-${p.id}`}
-                  className="list-row flex w-full items-center gap-2 rounded-lg px-2 py-1.5 text-left transition-colors hover:bg-[var(--color-accent)]/10 dark:hover:bg-[var(--color-accent)]/15"
-                >
-                  <ProjectAvatar project={p} size={22} />
-                  <span className="min-w-0 flex-1 truncate text-xs text-text-primary">
-                    {p.title}
-                  </span>
-                  {c && c.total > 0 ? (
-                    <span className="shrink-0 text-10 tabular-nums text-text-tertiary">
-                      {c.total}
-                    </span>
-                  ) : null}
-                </button>
-              );
-            })}
-          </DashboardCard>
-
-          <DashboardCard
-            testId="pm-dashboard-approvals"
-            icon={<ClipboardCheck className="h-3.5 w-3.5" />}
-            title={t("pm.approvals")}
-            count={approvals.length}
-            emptyText={t("pm.approvalsEmpty")}
-          >
-            {approvals.map((task) => {
-              const origin = taskOrigin(task, projects, workflows);
-              return (
-                <div
-                  key={task.id}
-                  data-testid={`pm-dashboard-approval-${task.id}`}
-                  className="list-row flex w-full items-center gap-2 rounded-lg px-2 py-1.5"
-                >
-                  <button
-                    type="button"
-                    onClick={() => onOpenTask(task.id)}
-                    className="min-w-0 flex-1 text-left"
+            <SourceBody
+              source={inProgress}
+              onRetry={() => void loadInProgress({ force: true })}
+              isEmpty={(data) => groupInProgress(data, names).projects.length === 0}
+              emptyText={t("pm.home.projectsEmpty")}
+            >
+              {(data) =>
+                groupInProgress(data, names).projects.map((container) => (
+                  <RowButton
+                    key={container.id}
+                    testId={`pm-dashboard-project-${container.id}`}
+                    onClick={() => openProject(container.id)}
                   >
-                    <span className="block truncate text-xs text-text-primary">{task.title}</span>
-                    {origin ? (
-                      <span className="block truncate text-10 text-text-tertiary">
-                        {origin.label}
-                      </span>
+                    {containerProject(projects, container.id) ? (
+                      <ProjectAvatar
+                        project={containerProject(projects, container.id)!}
+                        size={22}
+                      />
                     ) : null}
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => approve(task.id)}
-                    aria-label={`${t("pm.approvalApprove")} ${task.title}`}
-                    data-testid={`pm-dashboard-approve-${task.id}`}
-                    className="shrink-0 rounded-md p-1 text-text-tertiary transition-colors hover:bg-[var(--color-accent)]/10 hover:text-[var(--color-accent)]"
+                    <span className="min-w-0 flex-1 truncate text-xs text-text-primary">
+                      {container.title ?? t("pm.home.unknownContainer")}
+                    </span>
+                    <span className="shrink-0 text-10 tabular-nums text-text-tertiary">
+                      {container.tasks.length}
+                    </span>
+                  </RowButton>
+                ))
+              }
+            </SourceBody>
+          </Section>
+
+          {/* ── Workflows ── */}
+          <Section
+            testId="pm-dashboard-workflows"
+            icon={<Workflow className="h-3.5 w-3.5" />}
+            title={t("pm.workflows")}
+            count={running ? running.workflows.length : null}
+            scope={t("pm.home.scopeLive")}
+          >
+            <SourceBody
+              source={inProgress}
+              onRetry={() => void loadInProgress({ force: true })}
+              isEmpty={(data) => groupInProgress(data, names).workflows.length === 0}
+              emptyText={t("pm.home.workflowsEmpty")}
+            >
+              {(data) =>
+                groupInProgress(data, names).workflows.map((container) => (
+                  <RowButton
+                    key={container.id}
+                    testId={`pm-dashboard-workflow-${container.id}`}
+                    onClick={() => openWorkflow(container.id)}
                   >
-                    <Check className="h-3.5 w-3.5" aria-hidden />
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => setRejecting(task.id)}
-                    aria-label={`${t("pm.approvalReject")} ${task.title}`}
-                    data-testid={`pm-dashboard-reject-${task.id}`}
-                    className="shrink-0 rounded-md p-1 text-text-tertiary transition-colors hover:bg-danger-solid/10 hover:text-danger-solid"
-                  >
-                    <X className="h-3.5 w-3.5" aria-hidden />
-                  </button>
-                </div>
-              );
-            })}
-          </DashboardCard>
+                    {containerProject(workflows, container.id) ? (
+                      <ProjectAvatar
+                        project={containerProject(workflows, container.id)!}
+                        scope="workflow"
+                        size={22}
+                      />
+                    ) : null}
+                    <span className="min-w-0 flex-1 truncate text-xs text-text-primary">
+                      {container.title ?? t("pm.home.unknownContainer")}
+                    </span>
+                    <span className="shrink-0 text-10 tabular-nums text-text-tertiary">
+                      {container.tasks.length}
+                    </span>
+                  </RowButton>
+                ))
+              }
+            </SourceBody>
+          </Section>
+
+          {/* ── Docs ── */}
+          <Section
+            testId="pm-dashboard-docs"
+            icon={<FileText className="h-3.5 w-3.5" />}
+            title={t("pm.home.docs")}
+            count={recentDocs.data ? docRows.length : null}
+            scope={t("pm.home.scopeToday")}
+          >
+            <div className="grid grid-cols-1 gap-4 md:grid-cols-2">
+              <Queue
+                testId="pm-dashboard-docs-today"
+                label={t("pm.home.docsToday")}
+                total={recentDocs.data ? docRows.length : null}
+              >
+                <SourceBody
+                  source={recentDocs}
+                  onRetry={() => void loadRecentDocs({ force: true })}
+                  isEmpty={(data) => data.rows.length === 0}
+                  emptyText={t("pm.home.docsTodayEmpty")}
+                >
+                  {(data) => (
+                    <>
+                      {data.rows.map((row) => (
+                        <RowButton
+                          key={row.docId}
+                          testId={`pm-dashboard-doc-${row.docId}`}
+                          onClick={() => openDoc(row)}
+                        >
+                          <span className="min-w-0 flex-1 truncate text-xs text-text-primary">
+                            {row.path}
+                          </span>
+                        </RowButton>
+                      ))}
+                      {data.truncated ? (
+                        <p
+                          className="px-2 pt-1 text-10 text-text-tertiary"
+                          data-testid="pm-dashboard-docs-truncated"
+                        >
+                          {t("pm.home.docsTruncated", { dirs: data.dirsScanned })}
+                        </p>
+                      ) : null}
+                    </>
+                  )}
+                </SourceBody>
+              </Queue>
+
+              <Queue
+                testId="pm-dashboard-docs-requests"
+                label={t("pm.home.docsRequests")}
+                total={docRequests.data ? requestRows.length : null}
+              >
+                <SourceBody
+                  source={docRequests}
+                  onRetry={() => void loadDocRequests({ force: true })}
+                  isEmpty={() => requestRows.length === 0}
+                  emptyText={t("pm.home.docsRequestsEmpty")}
+                >
+                  {() => (
+                    <>
+                      {requestRows.map((row) => (
+                        <RowButton
+                          key={row.requestId}
+                          testId={`pm-dashboard-doc-request-${row.requestId}`}
+                          onClick={() =>
+                            openDoc({
+                              docId: row.docId,
+                              path: row.path,
+                              name: row.path.split("/").pop() ?? row.path,
+                              updatedAt: row.createdAt,
+                              ext: null,
+                            })
+                          }
+                        >
+                          <span className="min-w-0 flex-1 truncate text-xs text-text-primary">
+                            {row.path}
+                          </span>
+                        </RowButton>
+                      ))}
+                    </>
+                  )}
+                </SourceBody>
+              </Queue>
+            </div>
+          </Section>
         </div>
       </OverlayScrollbar>
 
@@ -282,9 +678,24 @@ export function PmDashboard({ onOpenTask }: { onOpenTask: (taskId: string) => vo
         onConfirm={(reason) => {
           const id = rejecting;
           setRejecting(null);
-          if (id) void reviewApproval(id, false, reason);
+          if (id) void review(id, false, reason);
         }}
       />
     </main>
   );
+}
+
+/** token 数字的可读化：避免 `1234567` 撑破卡片。 */
+function formatTokens(value: number): string {
+  if (value >= 1_000_000) return `${(value / 1_000_000).toFixed(1)}M`;
+  if (value >= 1_000) return `${(value / 1_000).toFixed(1)}k`;
+  return String(value);
+}
+
+/** 容器行 → 容器元数据；查不到就不画头像，不编默认色。 */
+function containerProject(
+  containers: ReadonlyArray<{ id: string; title: string; metadata: Record<string, unknown> }>,
+  id: string,
+) {
+  return containers.find((container) => container.id === id) ?? null;
 }

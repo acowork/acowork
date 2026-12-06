@@ -1,0 +1,252 @@
+/**
+ * 工作台（Dashboard v2）的聚合层 —— 五段卡片唯一的取数口。
+ *
+ * ## 这一层负责什么
+ *
+ * 只负责**拿数据 + 记状态**：把 acowork-pm / acowork-doc / runtime 三个来源的
+ * 碎片装进各自的 `Source<T>`，带上新鲜度窗口与单飞（同一份数据不并发拉两次）。
+ * 它**不做**分组、排序、截断 —— 那些是 `lib/dashboard/*` 的纯函数，组件按当前
+ * 容器名单现算，于是容器改名不需要重新取数。
+ *
+ * ## 为什么不合并成一个请求
+ *
+ * 三个服务各在各的进程里，没有跨服务视图，也没有任何一个服务能给出它
+ * （设计文档 §1.3）。所以聚合点在桌面端，但**每个来源保留自己的状态**：
+ * doc 服务挂了不该让 Me 段变成错误态，这正是 `Source<T>` 存在的理由。
+ *
+ * ## 新鲜度
+ *
+ * PM 侧没有 MQTT 门铃（只有 doc 有 `acowork/doc/tree/changed`），所以实时段靠
+ * 短窗口复用而不是事件：审批 10s（沿用 `approvalStore` 自己的窗口），任务
+ * 30s，文档 60s（要遍历目录树，最贵），token 5min（全期累计，变化慢）。
+ */
+
+import { create } from "zustand";
+import { walkRecentDocs, type RecentDocsResult } from "../lib/dashboard/docsRecent";
+import { sumTokenStats } from "../lib/dashboard/tokens";
+import {
+  failedSource,
+  loadingSource,
+  okSource,
+  refreshing,
+  type Source,
+} from "../lib/dashboard/types";
+import * as docApi from "../lib/doc-api";
+import type { UpdateRequest } from "../lib/doc-types";
+import { log } from "../lib/logger";
+import * as pmApi from "../lib/pm-api";
+import type { PmTaskResponse } from "../lib/pm-types";
+import { fetchAgentTokenStats } from "../lib/tokenStats";
+import { usePmApprovalStore } from "./pm/approvalStore";
+
+/** 每一份来源的复用窗口（ms）。 */
+const TTL = {
+  approvals: 10_000,
+  myTasks: 30_000,
+  inProgress: 30_000,
+  docRequests: 60_000,
+  recentDocs: 60_000,
+  tokens: 5 * 60_000,
+} as const;
+
+type SourceKey = keyof typeof TTL;
+
+interface LoadOptions {
+  /** 忽略复用窗口与在途请求，强制重拉（卡片的「重试」按钮）。 */
+  force?: boolean;
+}
+
+interface DashboardState {
+  /** 待我审批（跨容器，按生效审批人过滤，口径在 `approvalStore`）。 */
+  approvals: Source<PmTaskResponse[]>;
+  /** 指派给我且未完成的任务（原始数据，分组/排序在视图层现算）。 */
+  myTasks: Source<PmTaskResponse[]>;
+  /** 此刻在跑的任务（跨容器，一份数据两个截面：项目 / 工作流）。 */
+  inProgress: Source<PmTaskResponse[]>;
+  /** agent instance id → 全期累计 token。 */
+  tokens: Record<string, Source<number>>;
+  /** 待审阅的文档提交（doc 服务）。 */
+  docRequests: Source<UpdateRequest[]>;
+  /** 今天改过的文档（需要遍历目录树，见 `docsRecent.ts`）。 */
+  recentDocs: Source<RecentDocsResult>;
+
+  loadApprovals: (actorId: string, options?: LoadOptions) => Promise<void>;
+  loadMyTasks: (actorId: string, options?: LoadOptions) => Promise<void>;
+  loadInProgress: (options?: LoadOptions) => Promise<void>;
+  loadTokens: (instanceIds: string[], options?: LoadOptions) => Promise<void>;
+  loadDocRequests: (options?: LoadOptions) => Promise<void>;
+  loadRecentDocs: (options?: LoadOptions) => Promise<void>;
+  /** 审批通过 / 驳回（转给 `approvalStore` 的动作，那份数据由它维护）。 */
+  review: (taskId: string, approved: boolean, comment?: string) => Promise<boolean>;
+  /** 登出 / 换账号：所有来源回到"未取到"，不给下一个人看上一个的数字。 */
+  reset: () => void;
+}
+
+/** 新鲜度与单飞放模块级：它们不是渲染状态，进 store 只会多几次重渲染。 */
+const updatedAt: Partial<Record<SourceKey, number>> = {};
+const tokenUpdatedAt: Record<string, number> = {};
+const inflight = new Map<string, Promise<void>>();
+
+function isFresh(at: number | undefined, ttl: number, options?: LoadOptions): boolean {
+  if (options?.force) return false;
+  if (at === undefined) return false;
+  return Date.now() - at < ttl;
+}
+
+function markFresh(key: SourceKey): void {
+  updatedAt[key] = Date.now();
+}
+
+/**
+ * 单飞：同一份来源的并发请求合并成一次。第二个调用者拿到的是同一个
+ * Promise，于是"两个组件同时挂载"不会打出两倍请求。
+ */
+function single(key: string, run: () => Promise<void>): Promise<void> {
+  const existing = inflight.get(key);
+  if (existing) return existing;
+  const promise = run().finally(() => inflight.delete(key));
+  inflight.set(key, promise);
+  return promise;
+}
+
+export const useDashboardStore = create<DashboardState>((set) => ({
+  approvals: loadingSource<PmTaskResponse[]>(),
+  myTasks: loadingSource<PmTaskResponse[]>(),
+  inProgress: loadingSource<PmTaskResponse[]>(),
+  tokens: {},
+  docRequests: loadingSource<UpdateRequest[]>(),
+  recentDocs: loadingSource<RecentDocsResult>(),
+
+  /**
+   * 审批清单的真实来源是 `approvalStore`（它有自己的缓存窗口与在途合并），
+   * 这里只把它当前的状态投影成 `Source` —— 不复制它的网络逻辑，也不让卡片
+   * 直接依赖那个 store。
+   */
+  loadApprovals: async (actorId, options) => {
+    if (isFresh(updatedAt.approvals, TTL.approvals, options)) return;
+    return single("approvals", async () => {
+      set((state) => ({ approvals: refreshing(state.approvals) }));
+      try {
+        await usePmApprovalStore.getState().load(actorId, { silent: true });
+        const after = usePmApprovalStore.getState();
+        if (after.error) {
+          set({ approvals: failedSource<PmTaskResponse[]>(after.error) });
+          return;
+        }
+        markFresh("approvals");
+        set({ approvals: okSource(after.approvals) });
+      } catch (e) {
+        log.warn("[dashboard] approvals:", e);
+        set({ approvals: failedSource<PmTaskResponse[]>(e) });
+      }
+    });
+  },
+
+  loadMyTasks: async (actorId, options) => {
+    if (isFresh(updatedAt.myTasks, TTL.myTasks, options)) return;
+    return single("myTasks", async () => {
+      set((state) => ({ myTasks: refreshing(state.myTasks) }));
+      try {
+        const tasks = await pmApi.listAssignedTasks(actorId);
+        markFresh("myTasks");
+        set({ myTasks: okSource(tasks) });
+      } catch (e) {
+        log.warn("[dashboard] myTasks:", e);
+        set({ myTasks: failedSource<PmTaskResponse[]>(e) });
+      }
+    });
+  },
+
+  loadInProgress: async (options) => {
+    if (isFresh(updatedAt.inProgress, TTL.inProgress, options)) return;
+    return single("inProgress", async () => {
+      set((state) => ({ inProgress: refreshing(state.inProgress) }));
+      try {
+        const tasks = await pmApi.listTasksByStatus("in_progress");
+        markFresh("inProgress");
+        set({ inProgress: okSource(tasks) });
+      } catch (e) {
+        log.warn("[dashboard] inProgress:", e);
+        set({ inProgress: failedSource<PmTaskResponse[]>(e) });
+      }
+    });
+  },
+
+  /**
+   * 每只 bot 各自有窗口：一只 bot 拉失败不该让其他 bot 的数字重新拉一遍，
+   * 也不该把它们一起置为未知。
+   */
+  loadTokens: async (instanceIds, options) => {
+    const ids = [...new Set(instanceIds.filter(Boolean))];
+    const targets = ids.filter(
+      (id) =>
+        !inflight.has(`token:${id}`) &&
+        !isFresh(tokenUpdatedAt[id], TTL.tokens, options),
+    );
+    if (targets.length === 0) return;
+    await Promise.all(
+      targets.map((id) =>
+        single(`token:${id}`, async () => {
+          const stats = await fetchAgentTokenStats(id).catch(() => null);
+          const source = sumTokenStats(stats);
+          if (source.state === "ok") tokenUpdatedAt[id] = Date.now();
+          set((state) => ({ tokens: { ...state.tokens, [id]: source } }));
+        }),
+      ),
+    );
+  },
+
+  loadDocRequests: async (options) => {
+    if (isFresh(updatedAt.docRequests, TTL.docRequests, options)) return;
+    return single("docRequests", async () => {
+      set((state) => ({ docRequests: refreshing(state.docRequests) }));
+      try {
+        const requests = await docApi.listRequests("pending");
+        markFresh("docRequests");
+        set({ docRequests: okSource(requests) });
+      } catch (e) {
+        log.warn("[dashboard] docRequests:", e);
+        set({ docRequests: failedSource<UpdateRequest[]>(e) });
+      }
+    });
+  },
+
+  /**
+   * 今天改过的文档：doc 服务没有跨库列表出口，只能按库根往下走一遍（见
+   * `docsRecent.ts` 的口径与上限）。库根那一层失败 = 整个来源 unavailable；
+   * 子树失败只让结果变少，不把卡片打成错误态。
+   */
+  loadRecentDocs: async (options) => {
+    if (isFresh(updatedAt.recentDocs, TTL.recentDocs, options)) return;
+    return single("recentDocs", async () => {
+      set((state) => ({ recentDocs: refreshing(state.recentDocs) }));
+      try {
+        const libraries = await docApi.listLibraries();
+        const roots = libraries.map((lib) => lib.dir_id);
+        const result = await walkRecentDocs(docApi.getTree, roots, Date.now());
+        markFresh("recentDocs");
+        set({ recentDocs: okSource(result) });
+      } catch (e) {
+        log.warn("[dashboard] recentDocs:", e);
+        set({ recentDocs: failedSource<RecentDocsResult>(e) });
+      }
+    });
+  },
+
+  review: (taskId, approved, comment) =>
+    usePmApprovalStore.getState().review(taskId, approved, comment),
+
+  reset: () => {
+    for (const key of Object.keys(updatedAt) as SourceKey[]) delete updatedAt[key];
+    for (const id of Object.keys(tokenUpdatedAt)) delete tokenUpdatedAt[id];
+    inflight.clear();
+    set({
+      approvals: loadingSource<PmTaskResponse[]>(),
+      myTasks: loadingSource<PmTaskResponse[]>(),
+      inProgress: loadingSource<PmTaskResponse[]>(),
+      tokens: {},
+      docRequests: loadingSource<UpdateRequest[]>(),
+      recentDocs: loadingSource<RecentDocsResult>(),
+    });
+  },
+}));

@@ -28,6 +28,7 @@ import type {
   PmWorkflowRunDetail,
   ReparentInput,
   ReviewInput,
+  TaskStatus,
   UpdateNodeTemplateInput,
   UpdateProjectInput,
   UpdateTaskInput,
@@ -196,6 +197,19 @@ export function listAssignedTasks(assignee: string) {
 export function listPendingReviews() {
   return request<PmTaskResponse[]>(
     "/tasks?status=submitted&review_status=pending",
+  );
+}
+
+/**
+ * 跨容器按状态取任务：`GET /tasks?status=`。
+ *
+ * 工作台的「此刻在跑」两支（项目 / 工作流）就是这一份数据按容器分组 ——
+ * 一次请求、两个截面，不为了"看起来像两个来源"发两次。`status` 本身是
+ * 服务端 `TaskFilter::is_narrowed()` 认可的条件，所以跨容器不违规。
+ */
+export function listTasksByStatus(status: TaskStatus) {
+  return request<PmTaskResponse[]>(
+    `/tasks?status=${encodeURIComponent(status)}`,
   );
 }
 
