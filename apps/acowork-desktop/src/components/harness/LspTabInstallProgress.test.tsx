@@ -191,4 +191,14 @@ describe("LspTab install progress survives a view switch", () => {
     expect(screen.getByText("OK: marksman installed")).toBeTruthy();
     expect(useLspInstallStore.getState().installing).toEqual([]);
   });
+
+  it("never renders a JSX comment as row text", async () => {
+    // A `/* … */` written as a direct JSX child is not a comment, it is a
+    // text node — it renders and, inside the row's `flex flex-wrap`, becomes
+    // an anonymous flex item that pushes the action cluster onto its own
+    // line. One such comment shipped in LspServerCard; this pins it.
+    render(<LspTab />);
+    const row = await waitFor(() => screen.getByTestId("lsp-row-markdown"));
+    expect(row.textContent).not.toContain("/*");
+  });
 });

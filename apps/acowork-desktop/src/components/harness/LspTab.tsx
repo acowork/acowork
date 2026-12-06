@@ -857,7 +857,7 @@ function LspServerCard({
         )}
               </div>
 
-        /* Action cluster — mirrors the MCP row grammar */
+        {/* Action cluster — mirrors the MCP row grammar */}
         <div className="ml-auto flex flex-wrap items-center gap-1.5">
           {/* Check button */}
           <button
@@ -905,10 +905,9 @@ function LspServerCard({
           )}
 
           {/* Install button — hidden once we know the server is installed.
-              Mirrors the MCP Tab pattern: instead of a no-op button we show
-              a green "installed" indicator in the action area. The user can
-              still re-run Check to confirm the server actually responds to
-              LSP protocol messages. */}
+              Mirrors the MCP Tab pattern: a no-op button would lie, so the
+              button simply disappears; the header badge already says
+              "installed" and Check still re-probes the server. */}
           {entry.install_script && healthStatus !== "installed" && (
             <button
               onClick={onInstall}
@@ -922,15 +921,6 @@ function LspServerCard({
               )}
               {isInstalling ? t("harnessLsp.installing") : t("harnessLsp.install")}
             </button>
-          )}
-          {entry.install_script && healthStatus === "installed" && (
-            <span
-              data-testid="lsp-installed-indicator"
-              className="inline-flex items-center gap-1 rounded bg-ok-surface px-2 py-1 text-11 font-medium text-ok"
-            >
-              <CheckCircle2 className="h-3 w-3" />
-              {t("harnessLsp.installed")}
-            </span>
           )}
         </div>
       
