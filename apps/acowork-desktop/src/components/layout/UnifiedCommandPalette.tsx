@@ -11,6 +11,7 @@ import {
   AppWindow,
   FileText,
   FolderKanban,
+  ListTodo,
   MessageSquare,
   MessagesSquare,
   PackagePlus,
@@ -31,6 +32,7 @@ import { OverlayScrollbar } from "../common/OverlayScrollbar";
 import { useAgentStore } from "../../stores/agentStore";
 import { useProjectGroupStore } from "../../stores/projectGroupStore";
 import { usePmProjectStore } from "../../stores/pm/projectStore";
+import { usePmTaskDetailStore } from "../../stores/pm/taskDetailStore";
 import { usePmWorkflowStore } from "../../stores/pm/workflowStore";
 import { readCachedInstalledApps } from "../../lib/apps-api";
 import { fetchDirectory } from "../../lib/auth-api";
@@ -99,6 +101,10 @@ export function UnifiedCommandPalette({
   const { t } = useTranslation();
   const [query, setQuery] = useState("");
   const [activeIndex, setActiveIndex] = useState(0);
+  /** "New task" needs a project first, so the palette becomes a two-step
+   *  flow: the action row swaps the list for the project picker instead of
+   *  closing. Picking a project opens the task dialog. */
+  const [pickingProject, setPickingProject] = useState(false);
   const inputRef = useRef<HTMLInputElement>(null);
 
   const agents = useAgentStore((s) => s.agents);
@@ -139,8 +145,18 @@ export function UnifiedCommandPalette({
     if (!open) return;
     setQuery("");
     setActiveIndex(0);
+    setPickingProject(false);
     const id = requestAnimationFrame(() => inputRef.current?.focus());
     return () => cancelAnimationFrame(id);
+  }, [open, mode]);
+
+  // The project list feeds the "New task" step; a palette opened before the
+  // PM views ever mounted would otherwise offer an empty picker.
+  useEffect(() => {
+    if (!open || mode !== "create") return;
+    if (usePmProjectStore.getState().projects.length === 0) {
+      void usePmProjectStore.getState().loadProjects();
+    }
   }, [open, mode]);
 
   useEffect(() => {
@@ -148,12 +164,19 @@ export function UnifiedCommandPalette({
     const onKey = (e: KeyboardEvent) => {
       if (e.key === "Escape") {
         e.preventDefault();
+        // Escape backs out of the picker one step before closing the
+        // palette — the user did not ask to leave, only to undo "New task".
+        if (pickingProject) {
+          setPickingProject(false);
+          setQuery("");
+          return;
+        }
         onClose();
       }
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
-  }, [open, onClose]);
+  }, [open, onClose, pickingProject]);
 
   const q = query.trim().toLowerCase();
 
@@ -210,6 +233,20 @@ export function UnifiedCommandPalette({
           setActivePane("projects");
           openProjectCreate();
           jump("projects");
+        },
+      },
+      {
+        id: "new-task",
+        title: t("pm.newTask"),
+        subtitle: t("common.create"),
+        icon: <ListTodo className="h-4 w-4" />,
+        createOnly: true,
+        run: () => {
+          // A task lives in a project, so the palette asks which one before
+          // handing over to the task dialog. `pickingProject` swaps the list
+          // for the picker; the palette stays open for that one step.
+          setQuery("");
+          setPickingProject(true);
         },
       },
       {
@@ -419,6 +456,29 @@ export function UnifiedCommandPalette({
       return matchQuery(q, it.title, it.subtitle);
     };
 
+    // Step 2 of "New task": the list becomes the project picker. Same items
+    // machinery, so typing filters projects and the arrow keys still work.
+    if (pickingProject) {
+      const picker: PaletteItem[] = projects
+        .filter((p) => matchQuery(q, p.title))
+        .map((p) => ({
+          id: `new-task-project:${p.id}`,
+          title: p.title,
+          subtitle: t("workbench.paletteKindProject"),
+          icon: <FolderKanban className="h-4 w-4" />,
+          createOnly: true,
+          run: () => {
+            // Same host as new-project: the task dialog is rendered by
+            // ProjectsView, so the flag is set and the view mounts around it.
+            usePmTaskDetailStore.getState().openCreate({ projectId: p.id });
+            setActivePane("projects");
+            selectProject(p.id);
+            jump("projects");
+          },
+        }));
+      return { results: [], actions: picker };
+    }
+
     return {
       results: resultItems.filter((it) => matchQuery(q, it.title, it.subtitle)),
       actions: actionItems.filter(filterAction),
@@ -427,6 +487,7 @@ export function UnifiedCommandPalette({
     mode,
     q,
     t,
+    pickingProject,
     agents,
     groups,
     users,
@@ -546,11 +607,13 @@ export function UnifiedCommandPalette({
             value={query}
             onChange={(e) => setQuery(e.target.value)}
             placeholder={
-              mode === "create"
-                ? t("workbench.paletteCreatePlaceholder")
-                : mode === "chat"
-                  ? t("workbench.paletteChatPlaceholder")
-                  : t("workbench.paletteSearchPlaceholder")
+              pickingProject
+                ? t("workbench.palettePickProject")
+                : mode === "create"
+                  ? t("workbench.paletteCreatePlaceholder")
+                  : mode === "chat"
+                    ? t("workbench.paletteChatPlaceholder")
+                    : t("workbench.paletteSearchPlaceholder")
             }
             className="min-w-0 flex-1 bg-transparent text-[length:var(--ui-font-size)] leading-snug text-text-primary outline-none placeholder:text-text-tertiary"
           />

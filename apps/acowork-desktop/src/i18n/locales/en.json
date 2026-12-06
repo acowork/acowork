@@ -26,7 +26,9 @@
     "collapseRightPanel": "Collapse Right Panel",
     "expandRightPanel": "Expand Right Panel",
     "gatewayDetails": "Details",
-    "appearance": "Appearance"
+    "appearance": "Appearance",
+    "switchGatewayServer": "Switch gateway server",
+    "switchTheme": "Switch theme"
   },
   "accentColors": {
     "blue": "Blue",
@@ -3190,6 +3192,7 @@
     "paletteKindGroup": "Chat · Group",
     "paletteKindUser": "Chat · Person",
     "paletteKindProject": "Project",
-    "paletteKindApp": "Apps"
+    "paletteKindApp": "Apps",
+    "palettePickProject": "Select a project for the new task…"
   }
 }

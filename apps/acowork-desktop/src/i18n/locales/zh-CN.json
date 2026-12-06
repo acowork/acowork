@@ -121,7 +121,9 @@
     "collapseRightPanel": "折叠右侧面板",
     "expandRightPanel": "展开右侧面板",
     "gatewayDetails": "详情",
-    "appearance": "外观"
+    "appearance": "外观",
+    "switchGatewayServer": "切换 Gateway 服务器",
+    "switchTheme": "切换主题"
   },
   "accentColors": {
     "blue": "蓝色",
@@ -3201,6 +3203,7 @@
     "paletteKindGroup": "聊天 · 群组",
     "paletteKindUser": "聊天 · 用户",
     "paletteKindProject": "项目",
-    "paletteKindApp": "应用"
+    "paletteKindApp": "应用",
+    "palettePickProject": "选择要新建任务的项目…"
   }
 }

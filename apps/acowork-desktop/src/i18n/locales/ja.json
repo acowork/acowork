@@ -120,7 +120,9 @@
     "collapseRightPanel": "Collapse Right Panel",
     "expandRightPanel": "Expand Right Panel",
     "gatewayDetails": "詳細",
-    "appearance": "外観"
+    "appearance": "外観",
+    "switchGatewayServer": "Gateway サーバーを切り替え",
+    "switchTheme": "テーマを切り替え"
   },
   "accentColors": {
     "blue": "ブルー",
@@ -2593,6 +2595,7 @@
     "paletteKindGroup": "チャット · グループ",
     "paletteKindUser": "チャット · ユーザー",
     "paletteKindProject": "プロジェクト",
-    "paletteKindApp": "アプリ"
+    "paletteKindApp": "アプリ",
+    "palettePickProject": "新しいタスクのプロジェクトを選択…"
   }
 }

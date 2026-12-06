@@ -120,7 +120,9 @@
     "collapseRightPanel": "Collapse Right Panel",
     "expandRightPanel": "Expand Right Panel",
     "gatewayDetails": "상세",
-    "appearance": "외관"
+    "appearance": "외관",
+    "switchGatewayServer": "Gateway 서버 전환",
+    "switchTheme": "테마 전환"
   },
   "accentColors": {
     "blue": "블루",
@@ -2594,6 +2596,7 @@
     "paletteKindGroup": "채팅 · 그룹",
     "paletteKindUser": "채팅 · 사용자",
     "paletteKindProject": "프로젝트",
-    "paletteKindApp": "앱"
+    "paletteKindApp": "앱",
+    "palettePickProject": "새 작업의 프로젝트를 선택…"
   }
 }

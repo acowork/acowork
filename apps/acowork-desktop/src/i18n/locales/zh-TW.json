@@ -120,7 +120,9 @@
     "collapseRightPanel": "Collapse Right Panel",
     "expandRightPanel": "Expand Right Panel",
     "gatewayDetails": "詳情",
-    "appearance": "外觀"
+    "appearance": "外觀",
+    "switchGatewayServer": "切換 Gateway 伺服器",
+    "switchTheme": "切換主題"
   },
   "accentColors": {
     "blue": "藍色",
@@ -2606,6 +2608,7 @@
     "paletteKindGroup": "聊天 · 群組",
     "paletteKindUser": "聊天 · 使用者",
     "paletteKindProject": "專案",
-    "paletteKindApp": "應用"
+    "paletteKindApp": "應用",
+    "palettePickProject": "選擇要新建任務的專案…"
   }
 }

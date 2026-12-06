@@ -39,17 +39,38 @@ vi.mock("../../lib/auth-api", () => ({
   fetchDirectory: vi.fn(async () => fx.users),
 }));
 vi.mock("../../lib/config", () => ({ getGatewayUrl: () => "http://127.0.0.1:1" }));
+const fxProjects = vi.hoisted(() => ({
+  list: [] as Array<{ id: string; title: string }>,
+  selectProject: vi.fn(),
+  loadProjects: vi.fn(async () => {}),
+}));
 vi.mock("../../stores/pm/projectStore", () => ({
-  usePmProjectStore: (sel: (s: {
-    projects: unknown[];
-    selectProject: () => void;
-    openCreate: () => void;
-  }) => unknown) =>
-    sel({
-      projects: [],
-      selectProject: vi.fn(),
-      openCreate: vi.fn(),
-    }),
+  usePmProjectStore: Object.assign(
+    (sel: (s: {
+      projects: unknown[];
+      selectProject: () => void;
+      openCreate: () => void;
+    }) => unknown) =>
+      sel({
+        projects: fxProjects.list,
+        selectProject: fxProjects.selectProject,
+        openCreate: vi.fn(),
+      }),
+    {
+      getState: () => ({
+        projects: fxProjects.list,
+        loadProjects: fxProjects.loadProjects,
+      }),
+    },
+  ),
+}));
+// The "New task" step opens the task dialog through the detail store; only
+// `openCreate` is reachable from the palette.
+const openTaskCreate = vi.fn();
+vi.mock("../../stores/pm/taskDetailStore", () => ({
+  usePmTaskDetailStore: Object.assign(() => ({}), {
+    getState: () => ({ openCreate: openTaskCreate }),
+  }),
 }));
 const openWorkflowCreate = vi.fn();
 const setActivePane = vi.fn();
@@ -107,6 +128,7 @@ describe("UnifiedCommandPalette", () => {
     expect(screen.getByText("agentList.installAgent")).toBeTruthy();
     expect(screen.getByText("agentList.newGroup")).toBeTruthy();
     expect(screen.getByText("pm.newProject")).toBeTruthy();
+    expect(screen.getByText("pm.newTask")).toBeTruthy();
     expect(screen.getByText("pm.newWorkflow")).toBeTruthy();
     expect(screen.getByText("doc.library.newLibrary")).toBeTruthy();
     expect(screen.getByText("extensions.browseGallery")).toBeTruthy();
@@ -146,6 +168,40 @@ describe("UnifiedCommandPalette", () => {
     expect(setActivePane).toHaveBeenCalledWith("projects");
     expect(onNavigate).toHaveBeenCalledWith("projects");
     expect(onClose).toHaveBeenCalled();
+  });
+
+  it("new task asks which project first, then opens the task dialog there", () => {
+    fxProjects.list = [{ id: "p1", title: "Alpha" }];
+    fxProjects.loadProjects.mockClear();
+    openTaskCreate.mockClear();
+    setActivePane.mockClear();
+    const onNavigate = vi.fn();
+    const onClose = vi.fn();
+    try {
+      render(
+        <UnifiedCommandPalette
+          open
+          mode="create"
+          onClose={onClose}
+          onNavigate={onNavigate}
+          onBrowseGallery={vi.fn()}
+        />,
+      );
+
+      fireEvent.click(screen.getByText("pm.newTask"));
+      // Step 2: the list is the project picker, the palette is still open.
+      expect(screen.getByPlaceholderText("workbench.palettePickProject")).toBeTruthy();
+      expect(screen.queryByText("pm.newProject")).toBeNull();
+      expect(onClose).not.toHaveBeenCalled();
+
+      fireEvent.click(screen.getByText("Alpha"));
+      expect(openTaskCreate).toHaveBeenCalledWith({ projectId: "p1" });
+      expect(setActivePane).toHaveBeenCalledWith("projects");
+      expect(onNavigate).toHaveBeenCalledWith("projects");
+      expect(onClose).toHaveBeenCalled();
+    } finally {
+      fxProjects.list = [];
+    }
   });
 
   it("new workflow lands on projects so ProjectsView can host the create dialog", () => {
