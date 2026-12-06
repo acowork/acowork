@@ -15,7 +15,6 @@ describe("parseCompactionMarker", () => {
 
     const parsed = parseCompactionMarker(marker);
 
-    expect(parsed.hasSummaryBlock).toBe(true);
     expect(parsed.summary).toBe(
       "用户要求把 my todo 做成三卡片 dashboard。\n下一步见评估。",
     );
@@ -41,7 +40,6 @@ describe("parseCompactionMarker", () => {
       "legacy prose only\n<user_intent>do not show me</user_intent>",
     );
 
-    expect(parsed.hasSummaryBlock).toBe(false);
     expect(parsed.summary).toBe("legacy prose only");
     expect(parsed.userIntent).toBe("do not show me");
   });
@@ -60,10 +58,6 @@ describe("parseCompactionMarker", () => {
   });
 
   it("survives an empty string", () => {
-    expect(parseCompactionMarker("")).toEqual({
-      summary: "",
-      userIntent: "",
-      hasSummaryBlock: false,
-    });
+    expect(parseCompactionMarker("")).toEqual({ summary: "", userIntent: "" });
   });
 });

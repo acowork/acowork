@@ -51,16 +51,6 @@ impl MessageOrigin {
     pub fn is_user_authored(self) -> bool {
         matches!(self, MessageOrigin::UserAuthored)
     }
-
-    /// True for rows the runtime wrote to reach the model. They are context,
-    /// never requirements: intent extraction and "the real user turn" scans
-    /// must skip them.
-    pub fn is_injected(self) -> bool {
-        matches!(
-            self,
-            MessageOrigin::InjectedNotice | MessageOrigin::CompactionMarker
-        )
-    }
 }
 
 impl ChatMessage {
@@ -108,7 +98,6 @@ mod tests {
         let notice = injected();
         assert_eq!(notice.role, MessageRole::User);
         assert_eq!(notice.origin(), MessageOrigin::InjectedNotice);
-        assert!(notice.origin().is_injected());
         assert!(!notice.is_user_authored());
     }
 

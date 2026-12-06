@@ -16,7 +16,6 @@ pub mod git_nudge;
 pub mod history;
 pub mod image_context;
 pub mod inbound;
-pub mod message_view;
 pub mod intent_accept;
 pub mod intent_turn;
 pub mod level_config;

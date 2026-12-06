@@ -3387,7 +3387,7 @@ mod tests {
             .history
             .messages()
             .iter()
-            .any(|m| m.name.as_deref() == Some(crate::agent::history::COMPACTION_SUMMARY_NAME));
+            .any(|m| m.origin() == acowork_core::message_origin::MessageOrigin::CompactionMarker);
         assert!(
             has_marker,
             "compaction marker should be present after fallback succeeded"
@@ -3432,7 +3432,7 @@ mod tests {
             .history
             .messages()
             .iter()
-            .any(|m| m.name.as_deref() == Some(crate::agent::history::COMPACTION_SUMMARY_NAME));
+            .any(|m| m.origin() == acowork_core::message_origin::MessageOrigin::CompactionMarker);
         assert!(
             !has_marker,
             "no compaction marker should exist when LLM compaction fully failed"
@@ -3505,7 +3505,7 @@ mod tests {
             .history
             .messages()
             .iter()
-            .any(|m| m.name.as_deref() == Some(crate::agent::history::COMPACTION_SUMMARY_NAME));
+            .any(|m| m.origin() == acowork_core::message_origin::MessageOrigin::CompactionMarker);
         assert!(
             has_marker,
             "a lower tier's valid summary must still compact the history"
@@ -3633,7 +3633,7 @@ mod tests {
                 .history
                 .messages()
                 .iter()
-                .any(|m| m.name.as_deref() == Some(crate::agent::history::COMPACTION_SUMMARY_NAME)),
+                .any(|m| m.origin() == acowork_core::message_origin::MessageOrigin::CompactionMarker),
             "timed-out compaction must leave history untouched"
         );
     }
@@ -3679,7 +3679,7 @@ mod tests {
                 .history
                 .messages()
                 .iter()
-                .any(|m| m.name.as_deref() == Some(crate::agent::history::COMPACTION_SUMMARY_NAME)),
+                .any(|m| m.origin() == acowork_core::message_origin::MessageOrigin::CompactionMarker),
             "cancelled compaction must leave history untouched"
         );
     }

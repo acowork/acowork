@@ -70,8 +70,8 @@ pub(crate) fn make_compressed_placeholder(tool_name: &str) -> String {
 ///
 /// The constant lives in the data model (`acowork_core::message_origin`)
 /// alongside the injected-notice name, so authorship classification has one
-/// home; this alias keeps the runtime's call sites unchanged.
-pub(crate) use acowork_core::message_origin::COMPACTION_SUMMARY_NAME;
+/// home.
+use acowork_core::message_origin::COMPACTION_SUMMARY_NAME;
 
 // ── Image references across a compaction ───────────────────────────────
 
@@ -1345,11 +1345,11 @@ impl HistoryManager {
     /// fallback `<user_intent>` when the compaction LLM omits the block.
     ///
     /// "Original user messages" is decided by
-    /// [`crate::agent::message_view::user_authored_text`], not by role: the
+    /// [`crate::message_view::user_authored_text`], not by role: the
     /// runtime writes shell-job and budget notices as `User` rows, and joining
     /// those made a job notice read back as a standing user requirement.
     pub fn user_intent_fallback_text(&self) -> String {
-        crate::agent::message_view::user_authored_text(&self.messages)
+        crate::message_view::user_authored_text(&self.messages)
     }
 
     /// Replace the middle section of history with a compaction summary.
@@ -2063,7 +2063,7 @@ impl HistoryManager {
         // and the alternative is that an image-editing session compacted itself
         // blind and spent its first post-compaction move re-reading the file).
         if level == 5 {
-            let last_user = crate::agent::message_view::last_user_authored_index(msgs);
+            let last_user = crate::message_view::last_user_authored_index(msgs);
             let mut keep: Vec<usize> = [last_user, newest_image_index].into_iter().flatten().collect();
             keep.sort_unstable();
             keep.dedup();
@@ -4173,6 +4173,42 @@ mod tests {
         assert_eq!(
             plan.level, 1,
             "first sufficient level wins under a relaxed bar"
+        );
+    }
+
+    /// Regression: a shell-job notice drained into history right before the
+    /// compaction is the newest `User` row, and level 5 used to keep it as
+    /// "the current user message" — dropping the turn the human was waiting on.
+    #[test]
+    fn v3_level5_keeps_the_human_turn_when_a_notice_arrived_latest() {
+        let mut hm = HistoryManager::new(1_000_000);
+        hm.append(make_message(
+            MessageRole::System,
+            &"System prompt ".repeat(600),
+        ));
+        hm.append(make_message(MessageRole::User, "Question 1"));
+        hm.append(make_message(MessageRole::Assistant, "Answer 1"));
+        hm.append(make_message(MessageRole::User, "Question 2"));
+        hm.append(ChatMessage {
+            role: MessageRole::User,
+            content: "[shell job finished] job_id=sh-85 reason=exited".to_string(),
+            name: Some(acowork_core::message_origin::INJECTED_NOTICE_NAME.to_string()),
+            ..Default::default()
+        });
+
+        let p5 = hm
+            .build_level_plan(5, hm.messages(), "Summary")
+            .projected_tokens;
+        hm.set_max_tokens(p5);
+        let plan = hm
+            .plan_compression("Summary", MIN_COMPRESSION_RATIO)
+            .expect("level 5 must fit");
+        assert_eq!(plan.level, 5);
+
+        assert_eq!(
+            plan.retained.last().map(|m| m.content.as_str()),
+            Some("Question 2"),
+            "the notice must not displace the human's turn"
         );
     }
 

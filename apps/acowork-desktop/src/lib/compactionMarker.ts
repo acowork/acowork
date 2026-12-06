@@ -20,8 +20,6 @@ export interface ParsedCompactionMarker {
   summary: string;
   /** Model-facing intent list; empty when the marker carries none. */
   userIntent: string;
-  /** True when the marker had a well-formed `<summary>` block. */
-  hasSummaryBlock: boolean;
 }
 
 const SUMMARY_BLOCK = /<summary>([\s\S]*?)<\/summary>/i;
@@ -49,7 +47,6 @@ export function parseCompactionMarker(text: string): ParsedCompactionMarker {
   return {
     summary: summary.trim(),
     userIntent: (intentMatch?.[1] ?? "").trim(),
-    hasSummaryBlock: Boolean(summaryMatch),
   };
 }
 
