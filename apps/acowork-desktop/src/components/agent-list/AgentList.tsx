@@ -1530,7 +1530,19 @@ export function AgentList({ width, currentView = "chat", onViewChange, onOpenSet
       <div className="relative flex items-center gap-1 px-1.5 pb-2 pt-1">
         <button
           type="button"
-          onClick={(e) => accountMenu.openAt(e)}
+          onClick={(e) => {
+            // Fixed anchor, not the cursor: the menu always opens at the
+            // avatar's left edge, its bottom sitting on the row's top edge
+            // (the flip-above logic then puts it just over the sidebar
+            // footer). `firstElementChild` is the avatar itself — the row
+            // is avatar (+ name) and nothing else.
+            const avatar = e.currentTarget.firstElementChild?.getBoundingClientRect();
+            accountMenu.openAt(
+              e,
+              undefined,
+              avatar && avatar.width > 0 ? { x: avatar.left, y: avatar.top } : undefined,
+            );
+          }}
           className="flex min-w-0 flex-1 items-center gap-2 rounded-md px-2 py-1 text-left transition-colors hover:bg-[var(--color-accent)]/10"
           aria-label={t("account.menuAriaLabel")}
         >

@@ -57,6 +57,7 @@ import {
   type RefObject,
 } from "react";
 import { useContextMenuPosition } from "../../../hooks/useContextMenuPosition";
+import type { PointerPosition } from "../../../lib/contextMenuPosition";
 import { snapshotSelection } from "../../../lib/clipboard";
 
 interface OpenState<TPayload> {
@@ -139,7 +140,7 @@ export function useContextMenu<TPayload = undefined>(): UseContextMenuResult<TPa
   });
 
   // ── Open / close ───────────────────────────────────────────────────────
-  const openAt = useCallback((e: ReactMouseEvent, payload?: TPayload) => {
+  const openAt = useCallback((e: ReactMouseEvent, payload?: TPayload, anchor?: PointerPosition) => {
     // Always preventDefault the native context menu — we own this gesture.
     e.preventDefault();
     // Bubble-stop is the caller's choice (callers usually want this when
@@ -154,7 +155,8 @@ export function useContextMenu<TPayload = undefined>(): UseContextMenuResult<TPa
     const selection = snapshotSelection();
 
     setOpenState({
-      pointer: { x: e.clientX, y: e.clientY },
+      // `anchor` wins when the caller pinned the menu to a fixed point.
+      pointer: anchor ?? { x: e.clientX, y: e.clientY },
       payload: payload as TPayload,
       selection,
     });
