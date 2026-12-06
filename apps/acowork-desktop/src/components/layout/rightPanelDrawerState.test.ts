@@ -23,6 +23,7 @@ import {
   drawerLeave,
   drawerMounted,
   edgePeekAction,
+  FILE_PANE_EDGE_GUTTER_PX,
   isPanelTabKey,
   shouldDelayOpen,
 } from "./rightPanelDrawerState";
@@ -105,6 +106,13 @@ describe("edgePeekAction", () => {
 
   it("keeps the edge zone narrow — it is the last pixels, not a target", () => {
     expect(RIGHT_EDGE_ZONE_PX).toBeLessThanOrEqual(24);
+  });
+
+  it("keeps the file pane's scrollbar out of the trigger zone", () => {
+    // The gutter is the strip between the file pane and the window edge.
+    // While it is wider than the zone, the scrollbar (which ends where the
+    // gutter starts) can never be inside the zone.
+    expect(FILE_PANE_EDGE_GUTTER_PX).toBeGreaterThan(RIGHT_EDGE_ZONE_PX);
   });
 });
 

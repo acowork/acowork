@@ -63,6 +63,24 @@ describe("cold hover", () => {
   });
 });
 
+describe("an explicit reveal", () => {
+  it("opens on the same frame — a button the reader pressed does not wait", () => {
+    const { result } = renderHook(() => useRightPanelDrawer(true, "chat:agent"));
+    act(() => result.current.reveal("workspace"));
+
+    expect(result.current).toMatchObject({ key: "workspace", open: true });
+    // No dwell: the clock did not have to move.
+    expect(vi.getTimerCount()).toBe(0);
+  });
+
+  it("does not open while the panel is pinned", () => {
+    const { result } = renderHook(() => useRightPanelDrawer(false, "chat:agent"));
+    act(() => result.current.reveal("workspace"));
+
+    expect(result.current.key).toBeNull();
+  });
+});
+
 describe("sweeping across tiles", () => {
   it("swaps the panel on the same frame, without re-delaying", () => {
     const { result } = renderHook(() => useRightPanelDrawer(true, "chat:agent"));

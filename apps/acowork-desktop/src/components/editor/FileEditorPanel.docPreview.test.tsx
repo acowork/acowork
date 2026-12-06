@@ -48,7 +48,7 @@ const h = vi.hoisted(() => ({
   },
   agentState: { selectedAgentId: null as string | null, agents: {} as Record<string, unknown> },
   workspaceState: { sessionWorkspaceMap: {} as Record<string, string>, requestLocate: vi.fn() },
-  layoutState: { requestShowWorkspacePanel: vi.fn(), hostedAppsEpoch: 0, bumpHostedAppsEpoch: vi.fn() },
+  layoutState: { hostedAppsEpoch: 0, bumpHostedAppsEpoch: vi.fn() },
   settingsState: { theme: "light" as string, fontSize: 14, osTheme: "light" as string },
   gitState: { isExpanded: vi.fn(() => false) },
   editorStatusState: {

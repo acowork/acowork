@@ -125,19 +125,10 @@ interface LayoutState {
      * The dialog's nav carries the Reset button; the Setup panel owns the
      * reset itself (it has to drop the pending debounced writes first), so it
      * listens for the counter and opens its confirmation. Same consume-once
-     * contract as `workspacePanelRequestSeq`.
+     * contract as `workspaceSearchFocusSeq`.
      */
     setupResetSeq: number;
     requestSetupReset: () => void;
-
-    /**
-     * Monotonically-increasing counter for "show me the workspace panel" requests.
-     * AppLayout consumes each new value once (via a local ref) to expand the
-     * right panel and switch the active tab to "workspace", even when the
-     * user clicks the trigger repeatedly for the same file.
-     */
-    workspacePanelRequestSeq: number;
-    requestShowWorkspacePanel: () => void;
 
     /**
      * Monotonically-increasing counter for "focus the workspace search input"
@@ -153,7 +144,7 @@ interface LayoutState {
      * raised from outside `AppLayout` (e.g. the sidebar `UserList` opening a
      * user chat, ADR-076 §决策 8). `AppLayout` owns `currentView`, so a peer
      * component cannot set it directly; same consume-once ref contract as
-     * `workspacePanelRequestSeq`. Read `navViewRequest` for the payload.
+     * `workspaceSearchFocusSeq`. Read `navViewRequest` for the payload.
      */
     navViewRequestSeq: number;
     navViewRequest: NavView | null;
@@ -396,10 +387,6 @@ export const useLayoutStore = create<LayoutState>((set) => ({
 
     setupResetSeq: 0,
     requestSetupReset: () => set((st) => ({ setupResetSeq: st.setupResetSeq + 1 })),
-
-    workspacePanelRequestSeq: 0,
-    requestShowWorkspacePanel: () =>
-        set((state) => ({ workspacePanelRequestSeq: state.workspacePanelRequestSeq + 1 })),
 
     workspaceSearchFocusSeq: 0,
     requestFocusWorkspaceSearch: () =>

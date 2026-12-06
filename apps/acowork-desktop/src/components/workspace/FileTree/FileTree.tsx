@@ -198,6 +198,28 @@ export function fileTreeViewKey(input: {
     return `${agentId}\u0000${workspaceId}\u0000${sessionId ?? ""}\u0000${fontSize}`;
 }
 
+/**
+ * Should the tree scroll to the located node, and what do we remember?
+ *
+ * The scroll happens in an effect that re-runs whenever the flattened tree
+ * changes — which includes the READER expanding a folder. Scrolling again
+ * then would yank the tree back to the located file every time they opened
+ * anything, so a request scrolls ONCE.
+ *
+ * It still waits for the target: while the node is not in the flattened
+ * tree yet (its ancestors are still being lazy-loaded), the decision is
+ * "not yet" and nothing is remembered, so the effect keeps polling.
+ */
+export function nextLocateScroll(
+    scrolledSeq: number,
+    requestSeq: number,
+    targetPresent: boolean,
+): { scrolledSeq: number; scroll: boolean } {
+    if (!targetPresent) return { scrolledSeq, scroll: false };
+    if (scrolledSeq === requestSeq) return { scrolledSeq, scroll: false };
+    return { scrolledSeq: requestSeq, scroll: true };
+}
+
 export function FileTree({
     agentId,
     workspaceId,
@@ -532,11 +554,18 @@ export function FileTree({
     // Step 3 of locate-in-tree: select the matched node and center-scroll it.
     // Re-runs whenever flatNodes changes, so once the lazy-loaded children
     // arrive in the cache we'll center-scroll automatically.
+    //
+    // ONCE per request, though: the effect also fires when the READER
+    // expands a folder, and re-scrolling then would yank the tree back to
+    // the located file every time they opened anything.
+    const locatedSeqRef = useRef<number>(-1);
     useEffect(() => {
         if (!locateRequest) return;
         if (consumedLocateSeqRef.current !== locateRequest.seq) return;
         const idx = flatNodes.findIndex((n) => n.relPath === locateRequest.relPath);
-        if (idx < 0) return;
+        const decision = nextLocateScroll(locatedSeqRef.current, locateRequest.seq, idx >= 0);
+        if (!decision.scroll) return;
+        locatedSeqRef.current = decision.scrolledSeq;
         onSelectPath?.(locateRequest.relPath, "file");
         // Defer one frame so the virtualizer has updated totalSize for the
         // newly-loaded flatNodes length before we ask it to scroll.

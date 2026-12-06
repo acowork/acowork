@@ -39,7 +39,7 @@ import type {
 export interface ContextMenuProps<TPayload> {
   /** True between `openAt` and `close`. */
   isOpen: boolean;
-  /** The `{ ref, style }` pair produced by `useContextMenu().menuProps`. */
+  /** The `{ ref, style, withinRegion }` trio produced by `useContextMenu().menuProps`. */
   menuProps: {
     ref: RefObject<HTMLDivElement | null>;
     style: CSSProperties & {
@@ -47,6 +47,13 @@ export interface ContextMenuProps<TPayload> {
       top: number | undefined;
       visibility: "hidden" | "visible";
     };
+    /**
+     * True when the menu was opened inside a floating panel's region. The
+     * menu is portalled to the body, so it has to carry the region of the
+     * surface it belongs to — otherwise the panel retracts while the reader
+     * is choosing an item in its menu.
+     */
+    withinRegion?: boolean;
   };
   /**
    * Declarative menu items. Build these with `useMemo` at the call site
@@ -111,6 +118,8 @@ export function ContextMenu<TPayload>({
       ref={menuProps.ref}
       className={`context-menu${compact ? " context-menu--compact" : ""}`}
       style={menuProps.style}
+      // Part of the panel it was opened from (see `lib/panelRegion.ts`).
+      data-panel-region={menuProps.withinRegion ? "" : undefined}
       // Defensive: if the user right-clicks the menu itself (rare — they
       // would normally have to drag-select over it), keep the browser
       // context menu from popping on top of ours.

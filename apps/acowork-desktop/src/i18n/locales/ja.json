@@ -1766,7 +1766,8 @@
   },
   "appLayout": {
     "ariaLabelResizeSidebar": "サイドバーのサイズを変更",
-    "ariaLabelResizeFileEditor": "ファイルエディタのサイズを変更"
+    "ariaLabelResizeFileEditor": "ファイルエディタのサイズを変更",
+    "ariaLabelOpenWorkspacePanel": "ワークスペースパネルを開く"
   },
   "gitStatusBar": {
     "title": "Git",

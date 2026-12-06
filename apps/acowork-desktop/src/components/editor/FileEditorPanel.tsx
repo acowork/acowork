@@ -7,7 +7,6 @@ import { useWorkspaceStore } from "../../stores/workspaceStore";
 import { useFileTreeStore, getCachedWorkspaceRoot, treeKey, isReadyNode } from "../../stores/fileTree";
 import { useChatStore } from "../../stores/chatStore";
 import { useAgentStore } from "../../stores/agentStore";
-import { useLayoutStore } from "../../stores/layoutStore";
 import { useEditorStatusStore } from "../../stores/editorStatusStore";
 import { FileStatusFooter, type FileStatusClusterActiveFile } from "./FileStatusCluster";
 import { useLspClientPool } from "../../hooks/useLspClientPool";
@@ -159,7 +158,17 @@ function renderDocViewer(file: OpenFile, docChat: DocChatHandoff) {
     return renderDocumentViewer(file, docChat);
 }
 
-export function FileEditorPanel({ width }: { width: number }) {
+/**
+ * The file pane.
+ *
+ * `rightGutter` is the strip the pane keeps between its content and the
+ * window's right edge. The window's edge is the trigger that slides the
+ * workspace panel out, and the pane's scrollbar lives right there — so the
+ * gutter is what keeps a scrollbar click from becoming a peek. It is
+ * padding on the pane, not a sibling spacer: the pane's own width (and
+ * every width calculation that goes with it) stays exactly as it was.
+ */
+export function FileEditorPanel({ width, rightGutter = 0 }: { width: number; rightGutter?: number }) {
     const { t } = useTranslation();
 
     const openFiles = useFileEditorStore((s) => s.openFiles);
@@ -180,7 +189,6 @@ export function FileEditorPanel({ width }: { width: number }) {
     const addToChatTarget = useAddToChatTarget(selectedAgentId);
     const sessionWorkspaceMap = useWorkspaceStore((s) => s.sessionWorkspaceMap);
     const requestLocate = useWorkspaceStore((s) => s.requestLocate);
-    const requestShowWorkspacePanel = useLayoutStore((s) => s.requestShowWorkspacePanel);
 
     const theme = useSettingsStore((s) => s.theme);
     const fontSize = useSettingsStore((s) => s.fontSize);
@@ -456,9 +464,10 @@ export function FileEditorPanel({ width }: { width: number }) {
 
     const handleLocateInTree = useCallback(() => {
         if (!activeFile || locateDisabled || !selectedAgentId || !activeSessionId) return;
-        // Force the workspace panel to be visible — the AppLayout effect
-        // consumes workspacePanelRequestSeq and expands the panel.
-        requestShowWorkspacePanel();
+        // The locate request itself is what brings the tree into view:
+        // AppLayout turns it into the floating peek when the panel is
+        // folded away, and the tree consumes the same request to reveal
+        // the file.
         requestLocate({
             agentId: activeFile.agentId,
             workspaceId: activeFile.workspaceId,
@@ -467,7 +476,7 @@ export function FileEditorPanel({ width }: { width: number }) {
             // disambiguation — FileTree locate must use the real path.
             relPath: sourceRelPath(activeFile),
         });
-    }, [activeFile, locateDisabled, selectedAgentId, activeSessionId, requestShowWorkspacePanel, requestLocate]);
+    }, [activeFile, locateDisabled, selectedAgentId, activeSessionId, requestLocate]);
 
     // Resolve workspace root for LSP URI mapping.
     // Monaco's Uri.parse() cannot handle Windows file URIs (file:///C:/...),
@@ -1638,7 +1647,10 @@ export function FileEditorPanel({ width }: { width: number }) {
         <div
             data-panel="file-editor"
             className={cn(CAPSULE_PANE_CN, "relative shrink-0 bg-right-panel")}
-            style={{ width }}
+            // `border-box` (Tailwind preflight): the gutter comes out of the
+            // pane's width, so the editor loses 16px and the pane's total
+            // width — the number the layout computes — does not move.
+            style={{ width, paddingRight: rightGutter }}
         >
             {/* Tab bar — reads `--color-editor-canvas`, the same token the
                 preview paints and that Monaco's registered surface theme now

@@ -12,7 +12,13 @@ import { type GroupPanelTab } from "./GroupRightNavBar";
 import { RightPanelDrawer } from "./RightPanelDrawer";
 import { AgentPanelsDialog } from "../right-panel/AgentPanelsDialog";
 import { useRightPanelDrawer } from "./useRightPanelDrawer";
-import { type DrawerKey, edgePeekAction, RIGHT_EDGE_ZONE_PX } from "./rightPanelDrawerState";
+import {
+  type DrawerKey,
+  edgePeekAction,
+  FILE_PANE_EDGE_GUTTER_PX,
+  RIGHT_EDGE_ZONE_PX,
+} from "./rightPanelDrawerState";
+import { inPanelRegion } from "../../lib/panelRegion";
 // FileEditorPanel is lazy-loaded: its module graph pulls in monaco-editor
 // (~170 kB) plus monaco-languageclient's vscode-api stack (~1 MB) via
 // useLspClientPool. Keeping it out of the entry chunk is what actually
@@ -57,7 +63,7 @@ import { useWorkspaceStore } from "../../stores/workspaceStore";
 import { useDocTreeStore } from "../../stores/doc/treeStore";
 import { GlobalSearchDialog } from "../search/GlobalSearchDialog";
 import { useTranslation } from "../../i18n/useTranslation";
-import { AlertTriangle, RefreshCw } from "lucide-react";
+import { AlertTriangle, ChevronsLeft, RefreshCw } from "lucide-react";
 import { ChunkLoadBoundary } from "../common/ErrorBoundary";
 import { log } from "../../lib/logger";
 // Pane floors and the overflow ladder live in panelClamp.ts so the drag
@@ -523,29 +529,38 @@ export function AppLayout() {
   // slides it back. That is what lets a file and the tree be on screen at
   // once: the tree costs no layout width, so the file pane keeps all of it.
   //
-  // Only the chat view's workspace panel: a group chat's right panel is the
-  // members list, and the pm / docs views own their own panels.
+  // Only the chat view's workspace panel, and only while a file is open:
+  // that is when the file pane is the last column, and the edge zone is the
+  // gutter it leaves behind (see `FILE_PANE_EDGE_GUTTER_PX`). Without a file
+  // the chat pane's own scrollbar would sit in the trigger zone.
   const edgePeekEnabled =
-    currentView === "chat" && rightPanelCollapsed && !!selectedAgentId;
+    currentView === "chat" &&
+    rightPanelCollapsed &&
+    hasOpenFiles &&
+    !!selectedAgentId;
   useEffect(() => {
     if (!edgePeekEnabled) return;
     const onMove = (e: MouseEvent) => {
       // "Over the panel" is read off the event target rather than off a
       // mouseenter flag: the pointer crossing from the edge into the panel
       // is one event, and both facts have to be true at the same time.
-      const overPanel =
-        e.target instanceof Element &&
-        e.target.closest("[data-drawer-panel]") !== null;
-      const action = edgePeekAction(
-        e.clientX >= window.innerWidth - RIGHT_EDGE_ZONE_PX,
-        overPanel,
-      );
+      // The region marker also covers the panel's context menu, which is
+      // portalled to the body and so is no longer inside the panel's box.
+      // At the edge the answer is "open" anyway, so the DOM walk is skipped.
+      const atEdge = e.clientX >= window.innerWidth - RIGHT_EDGE_ZONE_PX;
+      const action = edgePeekAction(atEdge, !atEdge && inPanelRegion(e.target));
       if (action === "open") rightDrawer.enter("workspace");
       else if (action === "close") rightDrawer.railLeave();
     };
     window.addEventListener("mousemove", onMove);
     return () => window.removeEventListener("mousemove", onMove);
   }, [edgePeekEnabled, rightDrawer.enter, rightDrawer.railLeave]);
+
+  // The gutter between the file pane and the window's right edge. It exists
+  // only while the file pane is the last column (the right panel folded
+  // away) — that is exactly when the edge zone would otherwise sit on the
+  // file pane's scrollbar.
+  const filePaneGutter = rightPanelCollapsed ? FILE_PANE_EDGE_GUTTER_PX : 0;
 
   /** The panel a peek shows. `key` is what the rail hovered; the switch is
    *  the single place that maps rail → surface, so a new right rail adds one
@@ -672,18 +687,25 @@ export function AppLayout() {
 
   // ── Reveal workspace panel on locate-in-tree requests ────────────
   // The FileEditorPanel's "locate" button publishes a request via
-  // workspaceStore.requestLocate; here we ensure the right-side
-  // panel is expanded and the workspace tab is active so the user can
-  // actually see the revealed file.
+  // workspaceStore.requestLocate; here the workspace tree is brought into
+  // view so the user can actually see the revealed file.
+  //
+  // When the right panel is folded away — it is folded away BECAUSE a file
+  // is open — the tree comes out as the floating peek: over the file pane,
+  // not beside it. Expanding the pinned panel would trade the file's width
+  // for the tree's, which is the one thing the fold exists to prevent.
   const locateRequest = useWorkspaceStore((s) => s.locateRequest);
   const consumedLocateSeqRef = useRef<number>(-1);
   useEffect(() => {
     if (!locateRequest) return;
     if (locateRequest.seq <= consumedLocateSeqRef.current) return;
     consumedLocateSeqRef.current = locateRequest.seq;
-    setRightPanelCollapsed(false);
-    setActiveTab("workspace");
-  }, [locateRequest, setRightPanelCollapsed, setActiveTab]);
+    if (rightPanelCollapsed) {
+      rightDrawer.reveal("workspace");
+    } else {
+      setActiveTab("workspace");
+    }
+  }, [locateRequest, rightPanelCollapsed, rightDrawer.reveal, setActiveTab]);
 
   const isResizing = useRef(false);
   const startX = useRef(0);
@@ -1326,11 +1348,11 @@ export function AppLayout() {
                           <div
                             aria-hidden="true"
                             className={cn(CAPSULE_PANE_CN, "shrink-0 bg-right-panel")}
-                            style={{ width: renderedFileWidth }}
+                            style={{ width: renderedFileWidth, paddingRight: filePaneGutter }}
                           />
                         }
                       >
-                        <FileEditorPanel width={renderedFileWidth} />
+                        <FileEditorPanel width={renderedFileWidth} rightGutter={filePaneGutter} />
                       </Suspense>
                     </ChunkLoadBoundary>
                   </>
@@ -1403,6 +1425,20 @@ export function AppLayout() {
         <RightPanelDrawer drawer={rightDrawer} width={rightWidth}>
           {rightDrawer.key ? drawerContent(rightDrawer.key) : null}
         </RightPanelDrawer>
+
+        {/* The gutter's hint: the chevrons say "there is a panel over
+            here" and breathe toward the direction it comes from. The
+            button opens it for good — the hover only peeks. */}
+        {edgePeekEnabled && (
+          <button
+            type="button"
+            onClick={() => setRightPanelCollapsed(false)}
+            aria-label={t("appLayout.ariaLabelOpenWorkspacePanel")}
+            className="absolute right-0 top-0 bottom-0 z-10 flex w-4 items-center justify-center text-text-tertiary transition-colors hover:text-text-secondary"
+          >
+            <ChevronsLeft className="edge-peek-hint h-3.5 w-3.5" />
+          </button>
+        )}
 
         {/* clean-style 1B: far-right icon rail removed — Workspace/Setup/…
             segments live inside RightPanel. Group/PM/Doc settings rails

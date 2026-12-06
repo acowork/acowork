@@ -27,6 +27,7 @@
 
 import type { CSSProperties, ReactNode } from "react";
 import { drawerMounted } from "./rightPanelDrawerState";
+import { inPanelRegion } from "../../lib/panelRegion";
 import type { RightPanelDrawerState } from "./useRightPanelDrawer";
 
 interface RightPanelDrawerProps {
@@ -46,9 +47,10 @@ export function RightPanelDrawer({ drawer, width, children }: RightPanelDrawerPr
         data-testid="right-panel-drawer"
         data-drawer-key={drawer.key}
         data-open={drawer.open ? "true" : "false"}
-        // The edge peek asks "is the pointer over the panel?" by walking up
-        // from the event target, so the panel needs a marker of its own.
-        data-drawer-panel=""
+        // The panel's region marker: the drawer itself, and everything that
+        // opens out of it (a context menu is portalled to the body, so it
+        // leaves this box while staying part of it).
+        data-panel-region=""
         className="right-drawer pointer-events-auto absolute inset-y-0 overflow-clip rounded-xl"
         style={
           {
@@ -61,7 +63,12 @@ export function RightPanelDrawer({ drawer, width, children }: RightPanelDrawerPr
           } as CSSProperties
         }
         onMouseEnter={drawer.panelEnter}
-        onMouseLeave={drawer.panelLeave}
+        onMouseLeave={(e) => {
+          // The pointer left this BOX, but it may have moved into the
+          // panel's region (its context menu). That is not a leave.
+          if (inPanelRegion(e.relatedTarget)) return;
+          drawer.panelLeave();
+        }}
       >
         {children}
       </div>

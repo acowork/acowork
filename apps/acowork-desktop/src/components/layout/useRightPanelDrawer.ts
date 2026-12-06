@@ -27,6 +27,11 @@ import { useLayoutStore } from "../../stores/layoutStore";
 export interface RightPanelDrawerState extends DrawerState {
   /** The pointer rests on a collapsed rail tile: schedule the peek. */
   enter(key: DrawerKey): void;
+  /**
+   * Open the drawer NOW, for an explicit action (a button the reader
+   * pressed) rather than a hover.
+   */
+  reveal(key: DrawerKey): void;
   /** The pointer left the rail strip without reaching the panel. */
   railLeave(): void;
   /** The pointer crossed into the panel overlay. */
@@ -107,6 +112,9 @@ export function useRightPanelDrawer(enabled: boolean, scope: string): RightPanel
       clear(graceTimer);
       clear(closeTimer);
       clear(openTimer);
+      // Already showing this panel: the pointer can rest on the trigger for
+      // a while, and every move would otherwise re-render the layout.
+      if (stateRef.current.key === key && stateRef.current.open) return;
       if (!shouldDelayOpen(stateRef.current)) {
         setState(drawerKeyEnter(key));
         return;
@@ -115,6 +123,24 @@ export function useRightPanelDrawer(enabled: boolean, scope: string): RightPanel
         openTimer.current = null;
         setState(drawerKeyEnter(key));
       }, HOVER_OPEN_DELAY_MS);
+    },
+    [enabled, clear],
+  );
+
+  /**
+   * Open the drawer on this frame.
+   *
+   * The hover path waits for a dwell and can still be called off — right
+   * for a pointer that may be on its way elsewhere. An explicit action is
+   * neither: the reader pressed a button, so the panel opens at once.
+   */
+  const reveal = useCallback(
+    (key: DrawerKey) => {
+      if (!enabled) return;
+      clear(graceTimer);
+      clear(closeTimer);
+      clear(openTimer);
+      setState(drawerKeyEnter(key));
     },
     [enabled, clear],
   );
@@ -163,5 +189,5 @@ export function useRightPanelDrawer(enabled: boolean, scope: string): RightPanel
     setHoverPanelTab(state.open ? isPanelTabKey(state.key) : null);
   }, [state.open, state.key, setHoverPanelTab]);
 
-  return { ...state, enter, railLeave, panelEnter, panelLeave };
+  return { ...state, enter, reveal, railLeave, panelEnter, panelLeave };
 }

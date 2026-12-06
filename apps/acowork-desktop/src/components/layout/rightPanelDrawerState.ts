@@ -136,11 +136,28 @@ export function drawerClosed(): DrawerState {
  * The pointer has to REACH the window's right edge for the collapsed panel
  * to slide out — the zone is the last few pixels the pointer crosses on its
  * way out of the window, not a target to aim at.
+ *
+ * It must stay NARROWER than `FILE_PANE_EDGE_GUTTER_PX`: the file pane's
+ * scrollbar sits at the window's edge, and a zone that reached it would
+ * steal every scrollbar click.
  */
-export const RIGHT_EDGE_ZONE_PX = 12;
+export const RIGHT_EDGE_ZONE_PX = 14;
+
+/**
+ * The strip between the file pane and the window's right edge.
+ *
+ * The file pane is the last column when the right panel is folded away, so
+ * without this its scrollbar would sit exactly where the edge trigger is —
+ * and reaching for the scrollbar would slide the workspace panel over the
+ * file. The gutter is that scrollbar's margin: the pane stops short of the
+ * edge, and the strip it leaves behind is the trigger zone.
+ *
+ * Wider than `RIGHT_EDGE_ZONE_PX` on purpose — see there.
+ */
+export const FILE_PANE_EDGE_GUTTER_PX = 16;
 
 /** What one pointer position does to the edge peek. */
-export type EdgePeekAction = "open" | "hold" | "close";
+type EdgePeekAction = "open" | "hold" | "close";
 
 /**
  * The edge peek's rule, in one place.

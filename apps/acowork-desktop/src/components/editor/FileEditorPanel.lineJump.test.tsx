@@ -39,7 +39,7 @@ const h = vi.hoisted(() => {
     chatState: { addAttachedContext: vi.fn(), getActiveSessionId: vi.fn(() => null) },
     agentState: { selectedAgentId: null as string | null },
     workspaceState: { sessionWorkspaceMap: {} as Record<string, string>, requestLocate: vi.fn() },
-    layoutState: { requestShowWorkspacePanel: vi.fn() },
+    layoutState: {},
     settingsState: { theme: "light" as string, fontSize: 14, osTheme: "light" as string },
     gitState: { isExpanded: vi.fn(() => false) },
     editorStatusState: {

@@ -59,12 +59,19 @@ import {
 import { useContextMenuPosition } from "../../../hooks/useContextMenuPosition";
 import type { PointerPosition } from "../../../lib/contextMenuPosition";
 import { snapshotSelection } from "../../../lib/clipboard";
+import { inPanelRegion } from "../../../lib/panelRegion";
 
 interface OpenState<TPayload> {
   /** Pointer position at right-click, in viewport coords. */
   pointer: { x: number; y: number };
   /** Whatever the caller passed to `openAt`. */
   payload: TPayload;
+  /**
+   * Whether the right-click happened inside a floating panel's region. The
+   * menu travels to `document.body`, so it leaves the panel's box while
+   * staying part of the panel — see `lib/panelRegion.ts`.
+   */
+  withinRegion: boolean;
   /**
    * `window.getSelection().toString()` at right-click time. Stored in
    * state (not just a ref) so React renders that depend on it (e.g. a
@@ -113,6 +120,13 @@ export interface UseContextMenuResult<TPayload> {
       top: number | undefined;
       visibility: "hidden" | "visible";
     };
+    /**
+     * True when the right-click happened inside a floating panel's region
+     * (see `lib/panelRegion.ts`). The menu is portalled to the body, so it
+     * leaves that panel's box while staying part of it — the panel must not
+     * retract while the reader is choosing an item in the menu it opened.
+     */
+    withinRegion: boolean;
   };
 }
 
@@ -159,6 +173,10 @@ export function useContextMenu<TPayload = undefined>(): UseContextMenuResult<TPa
       pointer: anchor ?? { x: e.clientX, y: e.clientY },
       payload: payload as TPayload,
       selection,
+      // The menu is portalled to the body: it must carry the region of the
+      // surface it was opened on, or the panel it belongs to would read the
+      // pointer leaving it as the pointer leaving the panel.
+      withinRegion: inPanelRegion(e.target),
     });
   }, []);
 
@@ -219,6 +237,6 @@ export function useContextMenu<TPayload = undefined>(): UseContextMenuResult<TPa
     // caller passed at openAt time. When false, callers should not read it.
     payload: openState?.payload as TPayload | undefined,
     selectionAtOpen: openState?.selection ?? "",
-    menuProps: { ref: menuRef, style },
+    menuProps: { ref: menuRef, style, withinRegion: openState?.withinRegion ?? false },
   };
 }

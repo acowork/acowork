@@ -881,7 +881,8 @@
   },
   "appLayout": {
     "ariaLabelResizeSidebar": "Resize sidebar",
-    "ariaLabelResizeFileEditor": "Resize file editor"
+    "ariaLabelResizeFileEditor": "Resize file editor",
+    "ariaLabelOpenWorkspacePanel": "Open workspace panel"
   },
   "workspace": {
     "delete": "Delete",

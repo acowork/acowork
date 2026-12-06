@@ -1767,7 +1767,8 @@
   },
   "appLayout": {
     "ariaLabelResizeSidebar": "사이드바 크기 조정",
-    "ariaLabelResizeFileEditor": "파일 편집기 크기 조정"
+    "ariaLabelResizeFileEditor": "파일 편집기 크기 조정",
+    "ariaLabelOpenWorkspacePanel": "작업 공간 패널 열기"
   },
   "gitStatusBar": {
     "title": "Git",

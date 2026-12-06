@@ -2348,6 +2348,32 @@ input[type="radio"]:checked {
   animation: right-drawer-out 180ms ease-in forwards;
 }
 
+/* ── Right-edge peek hint ──────────────────────────────────────────────
+   The gutter at the window's right edge is the trigger that slides the
+   workspace panel out, so it says so: a pair of chevrons that breathes
+   toward the left — the direction the panel comes from.
+
+   The keyframes start AND end at the resting opacity, so the global
+   prefers-reduced-motion rule (duration 0ms) freezes the hint VISIBLE
+   instead of invisible. The nudge is part of the same keyframe, so a
+   frozen hint rests exactly where it was drawn. */
+@keyframes edge-peek-hint {
+  0%,
+  100% {
+    opacity: 0.45;
+    transform: translateX(0);
+  }
+
+  50% {
+    opacity: 1;
+    transform: translateX(-2px);
+  }
+}
+
+.edge-peek-hint {
+  animation: edge-peek-hint 2.6s ease-in-out infinite;
+}
+
 /* ── Chat toolbar responsive collapse (JS-driven) ──
    Width adaptation is handled by ResizeObserver in ChatPanel.tsx, which
    measures each button's full vs. icon-only width and greedily folds

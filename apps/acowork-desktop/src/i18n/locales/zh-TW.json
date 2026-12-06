@@ -1757,7 +1757,8 @@
   },
   "appLayout": {
     "ariaLabelResizeSidebar": "調整側欄大小",
-    "ariaLabelResizeFileEditor": "調整檔案編輯器大小"
+    "ariaLabelResizeFileEditor": "調整檔案編輯器大小",
+    "ariaLabelOpenWorkspacePanel": "開啟工作區面板"
   },
   "gitStatusBar": {
     "title": "Git",
