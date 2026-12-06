@@ -34,7 +34,6 @@ import {
 import { applyGatewayTransition, onMqttConnectionEdge } from "./gatewayTransition";
 import { memoryTabFallback } from "./rightPanelGate";
 import { MEMORY_MCP_SERVER } from "../../lib/toolInventory";
-import { useSettingsStore } from "../../stores/settingsStore";
 import { useAgentStore } from "../../stores/agentStore";
 import { useServicesStore } from "../../stores/servicesStore";
 import { useMcpStore } from "../../stores/mcpStore";
@@ -1192,7 +1191,6 @@ export function AppLayout() {
           (titleBarStyle:"Overlay"). On Windows/Linux, decorations are
           disabled in Rust setup() so this is the only title bar. */}
       <TitleBar
-        onOpenGatewaySettings={handleOpenGatewaySettings}
         leftZoneWidth={treeShellViews ? sidebarWidth : undefined}
         rightZoneWidth={titleRightZone > 0 ? titleRightZone : undefined}
         view={currentView}

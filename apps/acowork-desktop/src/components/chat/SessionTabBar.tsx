@@ -21,6 +21,7 @@ import { OverlayScrollbar } from "../common/OverlayScrollbar";
 import { ScrollableTabBar, type ScrollableTabBarHandle } from "../common/ScrollableTabBar";
 import { TabItem } from "../common/tab";
 import { Tooltip } from "../common/Tooltip";
+import { RightPanelToggle } from "../common/RightPanelToggle";
 import { useReadOnlySessionIds } from "../../lib/session-write-access";
 import { showToast } from "../common/ToastProvider";
 import { useChatSessionStore } from "../../stores/chatSessionStore";
@@ -960,6 +961,12 @@ export function SessionTabBar({ agentId, chatTab, onOpenChatHistory }: SessionTa
             />
           )}
         </div>
+
+        {/* Right-panel toggle — right of 🕐, same 24px tile geometry as its
+            siblings. The panel it collapses is this chat surface's own right
+            rail, so the control lives next to the tabs it affects instead of
+            in the window chrome. */}
+        <RightPanelToggle />
       </div>
 
       {/* Close confirmation dialog for looping sessions */}

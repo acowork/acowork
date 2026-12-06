@@ -37,8 +37,6 @@ vi.mock("@tauri-apps/api/core", () => ({
   invoke: vi.fn(async () => ({})),
 }));
 
-const panelBtn = () =>
-  screen.getByRole("button", { name: /Right Panel/i });
 
 describe("TitleBar view toggles", () => {
   beforeEach(() => {
@@ -56,59 +54,8 @@ describe("TitleBar view toggles", () => {
     expect(container.querySelector('[aria-label*="Ctrl+Shift+F"]')).toBeNull();
     expect(screen.queryByRole("button", { name: /Ctrl\+Shift\+F/ })).toBeNull();
   });
-
-  it("panel button round-trips both states off the store", () => {
-    render(<TitleBar />);
-    const set = useLayoutStore.getState().setRightPanelCollapsed;
-    // Collapsed on mount -> first click opens.
-    fireEvent.click(panelBtn());
-    expect(useLayoutStore.getState().rightPanelCollapsed).toBe(false);
-    // Open -> second click closes again (guards against a set-constant bug).
-    act(() => set(false));
-    fireEvent.click(panelBtn());
-    expect(useLayoutStore.getState().rightPanelCollapsed).toBe(true);
-  });
-
-  it("panel glyph shows fill=open, hollow=closed (no arrow)", () => {
-    // State is carried by the right pane's fill, not by swapping in an arrow
-    // icon — the arrow reading was rejected as too ambiguous at 14px.
-    const { container, rerender } = render(<RightPanelIcon open />);
-    // rect[0] = outer frame, rect[1] = right pane (the stateful part)
-    const pane = (container.querySelectorAll("rect")[1] as SVGElement);
-    expect(pane.getAttribute("fill")).toBe("var(--color-accent)");
-    rerender(<RightPanelIcon open={false} />);
-    const hollow = (container.querySelectorAll("rect")[1] as SVGElement);
-    // No fill attribute at all — it inherits `fill="none"` from the <svg>
-    // root, which is what makes the pane hollow. Asserting the *absence*
-    // rather than a literal "none" keeps the test honest about the markup.
-    expect(hollow.getAttribute("fill")).toBeNull();
-  });
-
-  it("panel button tracks the store, not a local snapshot", () => {
-    // RightNavBar / RightPanel can collapse the panel on their own; the
-    // title-bar icon must follow without the user having re-rendered it.
-    act(() => useLayoutStore.setState({ rightPanelCollapsed: false }));
-    const { rerender } = render(<TitleBar />);
-    expect(panelBtn().getAttribute("aria-pressed")).toBe("true");
-    act(() => useLayoutStore.setState({ rightPanelCollapsed: true }));
-    rerender(<TitleBar />);
-    expect(panelBtn().getAttribute("aria-pressed")).toBe("false");
-  });
 });
 
-/**
- * The Gateway outage signal is mounted by TitleBar. Worth pinning here
- * because the wiring is invisible in either file alone: TitleBar only
- * renders it because it imports GatewaySwitcherMenu, and it only appears
- * because AppLayout gates the whole post-boot tree on `gatewayReady`. A
- * dropped import would silently leave the app with no outage indicator
- * at all.
- *
- * The trigger moved from a second button next to the wordmark into the
- * gateway switcher's own trigger (one control, two shapes) — so these
- * assertions are now scoped by `aria-label`, which is the one thing the
- * two shapes do not share.
- */
 /**
  * The title bar's shape, not its behaviour.
  *
@@ -164,74 +111,22 @@ describe("TitleBar layout shape", () => {
     expect(container.querySelector('[data-testid="titlebar-tree-actions"]')).toBeNull();
   });
 
-  it("keeps app toggles and OS chrome in ONE cluster, toggle-side first", () => {
+  it("keeps app toggles and OS chrome in ONE cluster, chrome last", () => {
     const { container } = render(<TitleBar />);
     const row = screen.getByTestId("titlebar-row");
     const right = row.children[0];
     const buttons = Array.from(right.querySelectorAll("button"));
     const labels = buttons.map((b) => b.getAttribute("aria-label") ?? "");
-    // Order matters: which Gateway am I on is more fundamental than the
-    // search index that belongs to it, and OS window chrome reads last.
-    const idx = (re: RegExp) => labels.findIndex((l) => re.test(l));
-    const gw = idx(/Gateway|网关|閘道|ゲートウェイ|게이트웨이/);
-    const panel = idx(/Right Panel|右侧面板|右側面板|右パネル|오른쪽/);
-    const chrome = idx(/^$/); // window buttons carry no aria-label
-    expect(gw).toBeGreaterThanOrEqual(0);
-    expect(gw).toBeLessThan(panel);
-    expect(panel).toBeLessThan(chrome);
+    // The gateway and appearance toggles moved out of this cluster into the
+    // sidebar account menu (two nested pages). What is left is connection
+    // signals plus OS window chrome, and the chrome always reads last.
+    const chromeStart = labels.findIndex((l) => l === "");
+    expect(chromeStart).toBeGreaterThanOrEqual(0);
+    expect(labels.slice(chromeStart)).toEqual(["", "", ""]);
   });
 
-  it("puts the appearance icon right after the gateway icon", () => {
-    // The appearance menu is the Gateway menu's neighbour, not a
-    // separate island: the two popovers must read as one cluster. Its
-    // position is between the Gateway trigger and the search toggle.
-    const { container } = render(<TitleBar />);
-    const row = screen.getByTestId("titlebar-row");
-    const right = row.children[0];
-    const labels = Array.from(right.querySelectorAll("button")).map(
-      (b) => b.getAttribute("aria-label") ?? "",
-    );
-    const idx = (re: RegExp) => labels.findIndex((l) => re.test(l));
-    const gw = idx(/Gateway|网关|閘道|ゲートウェイ|게이트웨이/);
-    const appearance = idx(/Appearance|外观|外觀|外観|외관/);
-    const panel = idx(/Right Panel|右侧面板|右側面板|右パネル|오른쪽/);
-    expect(appearance).toBeGreaterThan(gw);
-    expect(appearance).toBeLessThan(panel);
-  });
 });
 
-describe("TitleBar Gateway outage pill", () => {
-  beforeEach(() => {
-    useLayoutStore.setState({ rightPanelCollapsed: true });
-    useGatewayStore.setState({ status: "disconnected", gatewayUnreachable: true, candidates: [] });
-    vi.stubGlobal("fetch", vi.fn(() => Promise.reject(new Error("down"))));
-  });
-
-  it("mounts the pill on a steady-state gateway drop", () => {
-    render(<TitleBar />);
-    expect(screen.getByRole("button", { expanded: false, name: /Gateway Status/ })).toBeTruthy();
-  });
-
-  it("renders no pill while the gateway is healthy", () => {
-    act(() => useGatewayStore.setState({ status: "connected", gatewayUnreachable: false }));
-    const { container } = render(<TitleBar />);
-    // Scoped to the pill by name, not to `aria-expanded` in general: the
-    // title bar also hosts the search / right-panel toggles.
-    expect(
-      container.querySelector('[aria-label="Gateway Status"]'),
-    ).toBeNull();
-  });
-
-  it("stays on the title bar until recovery clears the signal, never auto-hides", () => {
-    const { rerender } = render(<TitleBar />);
-    expect(screen.queryByRole("button", { expanded: false, name: /Gateway Status/ })).toBeTruthy();
-    // Recovery clears it — the connectivity module drops the
-    // `gatewayUnreachable` signal on the MQTT rise; nothing else does.
-    act(() => useGatewayStore.setState({ gatewayUnreachable: false }));
-    rerender(<TitleBar />);
-    expect(screen.queryByRole("button", { expanded: false, name: /Gateway Status/ })).toBeNull();
-  });
-});
 
 describe("TitleBar window drag region", () => {
   beforeEach(() => {

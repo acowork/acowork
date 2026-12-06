@@ -3,63 +3,19 @@ import { getCurrentWindow } from "@tauri-apps/api/window";
 import { log } from "../../lib/logger";
 import { useLayoutStore } from "../../stores/layoutStore";
 import { useTranslation } from "../../i18n/useTranslation";
-import { Tooltip } from "../common/Tooltip";
-import { GatewaySwitcherMenu } from "./GatewaySwitcherMenu";
 import { ConnectionStatusPill } from "./ConnectionStatusPill";
 import { CraftInstallCapsule } from "./CraftInstallCapsule";
-import { AppearanceMenu } from "./AppearanceMenu";
 import { StatusPill } from "./StatusPill";
 import { TopContextCapsule } from "./TopContextCapsule";
 import type { NavView } from "../../lib/types";
 import { cn } from "../../lib/utils";
 import { toolbarIconButton } from "../../lib/ui-styles";
 
-/**
- * Right-panel toggle — VS Code's "layout panel" glyph: one outer frame with
- * a tall pane on the right.
- *
- * State is carried by the small pane's *fill*, not an arrow:
- *   - open   → pane filled with the global accent colour, frame stroked
- *   - closed → pane hollow (frame colour), only the outer frame stroked
- * The glyph is drawn in both states rather than swapped between two icons so
- * the frame stays pixel-identical and the button never "jumps" on toggle.
- */
-export function RightPanelIcon({ className, open }: { className?: string; open: boolean }) {
-  return (
-    <svg
-      className={className}
-      viewBox="0 0 24 24"
-      fill="none"
-      stroke="currentColor"
-      strokeWidth="1.75"
-      strokeLinecap="round"
-      strokeLinejoin="round"
-      aria-hidden="true"
-    >
-      {/* Outer frame */}
-      <rect x="2.75" y="4" width="18.5" height="16" rx="2.5" />
-      {/* Right pane — the only part that changes between states */}
-      {open ? (
-        <rect x="14.5" y="4" width="6.75" height="16" rx="2.5" fill="var(--color-accent)" stroke="var(--color-accent)" />
-      ) : (
-        <rect x="14.5" y="4" width="6.75" height="16" rx="2.5" />
-      )}
-      {/* Divider between main area and pane */}
-      <path d="M14.5 4v16" />
-    </svg>
-  );
-}
-
 export function TitleBar({
-  onOpenGatewaySettings,
   leftZoneWidth,
   rightZoneWidth,
   view,
 }: {
-  /** Title-bar gateway switcher's "Details" button jumps to SettingsPage
-   *  with the Gateway tab focused. AppLayout owns currentView /
-   *  settingsInitialTab so the callback originates there. */
-  onOpenGatewaySettings?: () => void;
   /** The active NavView — the middle capsule names what the middle pane
    *  shows (bot / group / section). AppLayout owns currentView. */
   view?: NavView;
@@ -76,12 +32,6 @@ export function TitleBar({
   const isMacOS = navigator.platform.includes("Mac");
   const win = getCurrentWindow();
   const { t } = useTranslation();
-  // Two stores, already the single source of truth for both actions:
-  // ADR-081 search dialog and the chat view's right panel. Reading them here
-  // (instead of taking props) keeps the toggle state correct for pm/doc when
-  // they grow their own right panel off the same flag.
-  const rightPanelCollapsed = useLayoutStore((s) => s.rightPanelCollapsed);
-  const setRightPanelCollapsed = useLayoutStore((s) => s.setRightPanelCollapsed);
   // The left tree's Search / + pair lives here now; the palette itself is
   // still rendered by `AgentList`, so the request travels through the store.
   const setTreePalette = useLayoutStore((s) => s.setTreePalette);
@@ -264,38 +214,15 @@ export function TitleBar({
         {/* Craft install running in the background — left of the Gateway
             glyph so the cluster grows leftward and existing icons stay put. */}
         <CraftInstallCapsule />
-        <GatewaySwitcherMenu onOpenGatewaySettings={onOpenGatewaySettings} />
+        {/* The gateway switcher and the appearance menu are NOT here any
+            more: both moved into the sidebar account menu as two nested
+            pages, which keeps the window chrome down to signals and OS
+            buttons. */}
         {/* Transient status message (Gateway outage / MQTT loss / debug
             output). It sits next to the Gateway outage pill so both read as
             one family of "something is wrong with the connection" markers
             in the same corner of the title bar. */}
         <StatusPill />
-        {/* Appearance quick-settings — theme mode + accent color, next to
-            the Gateway switcher so the two popovers share one visual
-            language in the title bar's right cluster. */}
-        <AppearanceMenu />
-        <Tooltip
-          content={rightPanelCollapsed ? t("titleBar.expandRightPanel") : t("titleBar.collapseRightPanel")}
-          position="bottom"
-        >
-          <button
-            // `mr-2` is the ONLY thing separating the app toggles from the
-            // OS chrome — it must stay on the last toggle, not on the
-            // window-controls group, or the two clusters fuse back into
-            // one row of undifferentiated buttons.
-            className="mr-2 fixed-radius flex h-8 w-8 items-center justify-center rounded text-text-secondary hover:bg-[var(--color-accent)]/10  dark:hover:bg-[var(--color-accent)]/15"
-            onClick={() => setRightPanelCollapsed((prev) => !prev)}
-            aria-pressed={!rightPanelCollapsed}
-            aria-label={rightPanelCollapsed ? t("titleBar.expandRightPanel") : t("titleBar.collapseRightPanel")}
-          >
-            {rightPanelCollapsed ? (
-              <RightPanelIcon className="h-3.5 w-3.5" open={false} />
-            ) : (
-              <RightPanelIcon className="h-3.5 w-3.5" open={true} />
-            )}
-          </button>
-        </Tooltip>
-
         {!isMacOS && (
           <>
             <button
