@@ -1217,7 +1217,8 @@ impl AgentLoop {
                 // Role stays `user` so the model wakes; Desktop remaps solely
                 // on `metadata.type == META_TYPE_SHELL_JOB_COMPLETED`.
                 let meta = serde_json::json!({
-                    "name": "system",
+                    acowork_core::message_origin::AUTHORSHIP_NAME_META_KEY:
+                        acowork_core::message_origin::INJECTED_NOTICE_NAME,
                     "type": crate::tools::shell_jobs::META_TYPE_SHELL_JOB_COMPLETED,
                     "job_id": notice.job_id,
                     "reason": notice.reason.as_str(),

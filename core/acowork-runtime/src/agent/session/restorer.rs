@@ -341,7 +341,15 @@ pub fn restore_history_from_jsonl(
             }
             "user" => {
                 pending_reasoning = None;
-                messages.push(ChatMessage::user(entry.content.clone()));
+                // Authorship survives the restart only if it is rebuilt here:
+                // the writer keeps a runtime notice at `User` role (so the
+                // model wakes on it) and records the `name` in metadata. Dropped
+                // on replay, the notice is indistinguishable from human speech —
+                // it would reach the compaction transcript as `[User]:` and the
+                // `<user_intent>` list as a requirement nobody stated.
+                let mut message = ChatMessage::user(entry.content.clone());
+                message.name = entry.notice_name().map(str::to_string);
+                messages.push(message);
                 replayed += 1;
             }
             "assistant" => {
@@ -635,6 +643,62 @@ mod tests {
         assert_eq!(outcome.messages[0].content, "hi");
         assert!(matches!(outcome.messages[1].role, MessageRole::Assistant));
         assert_eq!(outcome.messages[1].content, "hello");
+    }
+
+    /// Regression: the writer keeps an injected notice at `user` role (so the
+    /// model wakes on it) and records its `name` in metadata. Replay dropped
+    /// that name, so after a restart the notice became indistinguishable from
+    /// human speech — it reached the compaction transcript as `[User]:` and the
+    /// `<user_intent>` list as a requirement nobody stated.
+    #[test]
+    fn restore_keeps_a_runtime_notice_out_of_user_speech() {
+        let work = temp_workdir("notice-authorship");
+        let session_id = "sess-notice";
+        let (session, _config_rx, _state_rx) = ConversationSession::new(
+            &work,
+            session_id,
+            SessionConfig {
+                agent_id: "test".into(),
+                workspace_id: None,
+                model: None,
+                provider: None,
+            },
+            0,
+            Arc::new(AtomicUsize::new(0)),
+        )
+        .unwrap();
+        session.append_message("user", "把 workflow 收进一个 dashboard", None);
+        session.append_message_with_id(
+            "user",
+            "[shell job finished] job_id=sh-85 reason=exited",
+            Some(serde_json::json!({
+                acowork_core::message_origin::AUTHORSHIP_NAME_META_KEY:
+                    acowork_core::message_origin::INJECTED_NOTICE_NAME,
+                "type": "shell_job_completed",
+            })),
+            Some("notice-1".to_string()),
+        );
+        flush(&session);
+
+        let path = work
+            .join("conversations")
+            .join(format!("{}.jsonl", session_id));
+        let outcome = restore_history_from_jsonl(&path, None).unwrap();
+
+        assert_eq!(outcome.messages.len(), 2);
+        assert!(
+            outcome.messages[0].is_user_authored(),
+            "the human's row is still user speech"
+        );
+        assert_eq!(
+            outcome.messages[1].name.as_deref(),
+            Some(acowork_core::message_origin::INJECTED_NOTICE_NAME),
+            "the notice keeps the authorship name it was written with"
+        );
+        assert!(
+            !outcome.messages[1].is_user_authored(),
+            "a restored notice must not become user speech"
+        );
     }
 
     #[test]

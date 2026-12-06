@@ -125,6 +125,25 @@ impl ConversationEntry {
     pub fn is_hidden(&self) -> bool {
         hidden_flag(self.metadata.as_ref())
     }
+
+    /// The authorship `name` this row was written with, for a `user` row only.
+    ///
+    /// The runtime reaches the model by giving a notice the `User` role and a
+    /// `name` (`acowork_core::message_origin::INJECTED_NOTICE_NAME`), and the
+    /// writer records that same name under `metadata.name`. A reader that
+    /// replays the row must put it back on the `ChatMessage`: drop it and the
+    /// notice returns as ordinary user speech — which is how a shell-job
+    /// completion came back as a `<user_intent>` requirement after a restart.
+    ///
+    /// `role: "system"` rows report nothing: they are runtime-added *parts* of
+    /// a turn (attachment, context ref, agent identity), a different fact whose
+    /// encoding is the role itself.
+    pub fn notice_name(&self) -> Option<&str> {
+        acowork_core::message_origin::persisted_user_row_name(
+            &self.role,
+            self.metadata.as_ref(),
+        )
+    }
 }
 
 /// The complete set of metadata keys that make a row invisible to the
@@ -5011,12 +5030,6 @@ pub fn starts_turn(entry: &ConversationEntry) -> bool {
     opens_turn_row(&entry.role, entry.metadata.as_ref())
 }
 
-/// Metadata key naming WHO spoke a `user`-role row. `"system"` marks a row the
-/// Runtime wrote to wake or steer the model — never a person typing.
-const META_KEY_SPEAKER_NAME: &str = "name";
-/// The speaker name that marks an injected wake-up rather than a human message.
-const INJECTED_SPEAKER_NAME: &str = "system";
-
 /// The turn-boundary rule, over the two facts it actually uses.
 ///
 /// Split out because the index scan cannot afford to materialise a whole entry
@@ -5031,10 +5044,12 @@ fn opens_turn_row(role: &str, metadata: Option<&serde_json::Value>) -> bool {
     if hidden_flag(metadata) {
         return false;
     }
-    metadata
-        .and_then(|m| m.get(META_KEY_SPEAKER_NAME))
-        .and_then(|v| v.as_str())
-        != Some(INJECTED_SPEAKER_NAME)
+    // A `user` row the Runtime wrote to wake or steer the model (`"system"`)
+    // is not a person typing. The key and the value live in the data model —
+    // a second copy here is how the turn map and the restorer start disagreeing
+    // about whether a row is human.
+    acowork_core::message_origin::persisted_user_row_name(role, metadata)
+        != Some(acowork_core::message_origin::INJECTED_NOTICE_NAME)
 }
 
 /// [`starts_turn`] over a raw log line, for the index scan.

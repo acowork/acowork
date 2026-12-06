@@ -28,6 +28,32 @@ pub const INJECTED_NOTICE_NAME: &str = "system";
 /// `name` carried by the compaction marker row (see ADR-061 §8.2).
 pub const COMPACTION_SUMMARY_NAME: &str = "compaction_summary";
 
+/// JSONL `metadata` key that remembers a row's authorship `name`.
+///
+/// The durable log stores the message `name` here so a reader can rebuild the
+/// in-memory classification after a restart: the writer and the restorer must
+/// agree on this string, and the failure mode when they do not is silent — the
+/// notice comes back as ordinary user speech.
+pub const AUTHORSHIP_NAME_META_KEY: &str = "name";
+
+/// The authorship `name` a persisted `user` row carries in its `metadata`, or
+/// `None` when the row is either not a `user` row or carries no name.
+///
+/// This is the durable-log counterpart of [`ChatMessage::origin`]: the JSONL
+/// writer records the in-memory `name` under [`AUTHORSHIP_NAME_META_KEY`], and
+/// every reader that has to decide "did a person write this row?" — the
+/// restorer rebuilding history, the turn map deciding where an exchange
+/// starts — must ask this function rather than re-spell the key or the value.
+pub fn persisted_user_row_name<'a>(
+    role: &str,
+    metadata: Option<&'a serde_json::Value>,
+) -> Option<&'a str> {
+    if role != "user" {
+        return None;
+    }
+    metadata?.get(AUTHORSHIP_NAME_META_KEY)?.as_str()
+}
+
 /// Who authored a message. Classification only — it never changes the wire
 /// shape, so providers see exactly the same payload as before.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -143,5 +169,29 @@ mod tests {
             ChatMessage::tool("toolu_1", "result").origin(),
             MessageOrigin::Tool
         );
+    }
+
+    #[test]
+    fn a_persisted_notice_keeps_its_name() {
+        let meta = serde_json::json!({ AUTHORSHIP_NAME_META_KEY: INJECTED_NOTICE_NAME });
+        assert_eq!(
+            persisted_user_row_name("user", Some(&meta)),
+            Some(INJECTED_NOTICE_NAME)
+        );
+    }
+
+    #[test]
+    fn a_persisted_human_row_has_no_notice_name() {
+        assert_eq!(persisted_user_row_name("user", None), None);
+        let meta = serde_json::json!({ "turn_speaker": { "author": "alice" } });
+        assert_eq!(persisted_user_row_name("user", Some(&meta)), None);
+    }
+
+    #[test]
+    fn a_system_role_row_is_a_turn_part_not_a_notice() {
+        // `role: "system"` rows are attachments / context refs / identity, a
+        // different fact whose encoding is the role itself.
+        let meta = serde_json::json!({ AUTHORSHIP_NAME_META_KEY: INJECTED_NOTICE_NAME });
+        assert_eq!(persisted_user_row_name("system", Some(&meta)), None);
     }
 }
