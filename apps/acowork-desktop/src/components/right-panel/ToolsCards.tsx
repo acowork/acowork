@@ -931,6 +931,10 @@ export function ToolsCards() {
             <EmptyState message={t("agentSetup.noBuiltinTools")} />
           </SettingsBlock>
         ) : (
+          // Rows are single-line (name + switch) — `SettingsRow` already gives a
+          // no-description row the tight `py-2`, which puts it at 36px, the
+          // same height as the MCP server rows below (ExpandableRow
+          // `min-h-[36px]`). Nothing hidden, nothing to scroll.
           builtinToolsAll.map((entry) => (
             <SettingsRow
               key={entry.name}

@@ -113,7 +113,12 @@ export function SettingsRow({
   return (
     <div
       className={cn(
-        "border-t border-black/[0.04] px-4 py-3 first:border-t-0 dark:border-white/[0.06]",
+        "border-t border-black/[0.04] px-4 first:border-t-0 dark:border-white/[0.06]",
+        // A row whose whole content is one text line plus its control is
+        // already ~36px tall from the control itself; `py-3` on top of that
+        // was air. Rows that carry a description keep the roomier padding —
+        // two stacked text lines need it.
+        description ? "py-3" : "py-2",
         className,
       )}
     >
