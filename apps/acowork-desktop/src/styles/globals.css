@@ -2191,7 +2191,7 @@ input[type="radio"]:checked {
   width: 7rem;
   overflow: hidden;
   border-radius: 9999px;
-  background: color-mix(in srgb, var(--color-border-divider, #e4e4e7) 80%, transparent);
+  background: color-mix(in srgb, var(--color-border-divider) 80%, transparent);
 }
 
 .app-splash-bar {
@@ -2202,9 +2202,9 @@ input[type="radio"]:checked {
   background: linear-gradient(
     90deg,
     transparent 0%,
-    color-mix(in srgb, var(--color-accent, #3b82f6) 55%, white) 45%,
-    var(--color-accent, #3b82f6) 50%,
-    color-mix(in srgb, var(--color-accent, #3b82f6) 55%, white) 55%,
+    color-mix(in srgb, var(--color-accent) 55%, white) 45%,
+    var(--color-accent) 50%,
+    color-mix(in srgb, var(--color-accent) 55%, white) 55%,
     transparent 100%
   );
   animation: app-splash-shimmer 1.15s ease-in-out infinite;
