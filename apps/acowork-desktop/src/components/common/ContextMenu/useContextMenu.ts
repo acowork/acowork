@@ -85,8 +85,13 @@ interface OpenState<TPayload> {
  *   call it themselves.
  */
 export interface UseContextMenuResult<TPayload> {
-  /** Open the menu at the right-clicked cursor position. */
-  openAt: (e: ReactMouseEvent, payload?: TPayload) => void;
+  /**
+   * Open the menu. Defaults to the right-clicked cursor position; pass
+   * `anchor` to pin it to a fixed point instead (e.g. a nav row whose
+   * menu should always open at the same place, not wherever the pointer
+   * happened to land).
+   */
+  openAt: (e: ReactMouseEvent, payload?: TPayload, anchor?: PointerPosition) => void;
   /** Imperatively close. Normally the wrapper component calls this for you. */
   close: () => void;
   /** True between `openAt` and `close` (or an outside-click / Escape). */

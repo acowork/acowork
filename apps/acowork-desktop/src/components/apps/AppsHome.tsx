@@ -11,6 +11,7 @@ import { StyledInput } from "../common/StyledInput";
 import { useTranslation } from "../../i18n/useTranslation";
 import type { AppDto, InstallJobDto } from "../../lib/apps-api";
 import { filterGalleryCards, type GalleryCard } from "../../lib/appGallery";
+import { cardSurface } from "../../lib/ui-styles";
 import { badgeClass, installBadgeLabel, statusDot, statusLabelKey } from "./appBadge";
 import { InstallProgress } from "./InstallProgress";
 
@@ -23,9 +24,8 @@ export const GALLERY_PAGE_COLS = 5;
 export const GALLERY_PAGE_ROWS = 2;
 export const GALLERY_PAGE_SIZE = GALLERY_PAGE_COLS * GALLERY_PAGE_ROWS;
 
-/** clean-style soft surface — SettingsSection body grammar. */
-const SOFT_SURFACE_CN =
-  "overflow-hidden rounded-[14px] bg-black/[0.04] dark:bg-white/[0.07]";
+/** clean-style soft surface — SettingsSection body grammar (`cardSurface`). */
+const SOFT_SURFACE_CN = cardSurface;
 
 /** Open / select / install / local — verbs the home offers. */
 export interface AppsHomeActions {

@@ -225,6 +225,27 @@ describe("PmDashboard", () => {
     expect(screen.getByTestId("pm-dashboard-docs")).toBeTruthy();
   });
 
+  /**
+   * 「我的未完成」和「等我审批」是两种等待，必须各自是一张卡 —— 同一块底上的
+   * 两列会读成同一件事的两种说法。这条钉住的是**结构**，不是文字：三张卡
+   * 互为兄弟、互不包含。
+   */
+  it("renders each Me block as its own card, none nested in another", () => {
+    render(<PmDashboard onOpenTask={() => {}} />);
+    const ids = [
+      "pm-dashboard-me-open",
+      "pm-dashboard-me-approvals",
+      "pm-dashboard-me-stats",
+    ];
+    const cards = ids.map((id) => screen.getByTestId(id));
+    for (const [i, card] of cards.entries()) {
+      for (const [j, other] of cards.entries()) {
+        if (i === j) continue;
+        expect(card.contains(other)).toBe(false);
+      }
+    }
+  });
+
   it("keeps the two Me queues apart: my open tasks vs what waits for my approval", async () => {
     apiMocks.listAssignedTasks.mockResolvedValue([
       task({ id: "t-open", title: "Open", status: "in_progress" }),

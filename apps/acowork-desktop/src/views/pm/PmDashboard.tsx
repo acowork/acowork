@@ -39,7 +39,7 @@ import { docRequestRowFrom } from "../../lib/dashboard/types";
 import { myActorId } from "../../lib/pm-actor";
 import { taskOrigin } from "../../lib/pm-my-todo";
 import { cn } from "../../lib/utils";
-import { docTopBarRow } from "../../lib/ui-styles";
+import { cardSurface, docTopBarRow } from "../../lib/ui-styles";
 import { useAgentStore } from "../../stores/agentStore";
 import { useDashboardStore } from "../../stores/dashboardStore";
 import { useFileEditorStore } from "../../stores/fileEditorStore";
@@ -86,9 +86,7 @@ function Section({
           <span className="ml-auto shrink-0 text-10 text-text-tertiary">{scope}</span>
         ) : null}
       </header>
-      <div className="min-w-0 rounded-[14px] bg-black/[0.04] p-3.5 dark:bg-white/[0.05]">
-        {children}
-      </div>
+      <div className="min-w-0">{children}</div>
     </section>
   );
 }
@@ -184,26 +182,50 @@ function SourceBody<T>({
   return <>{children(source.data)}</>;
 }
 
-/** 一张小队列（Me 段左/右）。 */
-function Queue({
+/**
+ * 一张卡片：标题行（名字 + 计数）+ 内容。
+ *
+ * 一段里可以有 1..n 张 —— 「我的未完成」「等我审批」「本周完成」是三件事，
+ * 塞进同一块灰底里会读成一件事的三种说法。卡面边界就是语义边界。
+ */
+function Card({
   label,
   total,
   testId,
+  emphasis = false,
   children,
 }: {
-  label: string;
-  total: number | null;
+  /** 卡片标题；有一段已经有段标题时省略。 */
+  label?: string;
+  /** 标题右侧的计数；`null` = 取不到（不画 0）。 */
+  total?: number | null;
   testId: string;
+  /** 让计数成为卡片主角（统计卡：一个数字就是全部内容）。 */
+  emphasis?: boolean;
   children: React.ReactNode;
 }) {
   return (
-    <div data-testid={testId} className="flex min-w-0 flex-col">
-      <div className="mb-1 flex items-baseline gap-2 px-1">
-        <span className="text-11 text-text-secondary">{label}</span>
-        <span className="text-sm font-medium tabular-nums text-text-primary">
-          {total === null ? "—" : total}
-        </span>
-      </div>
+    <div
+      data-testid={testId}
+      className={cn(cardSurface, "flex min-w-0 flex-col p-3")}
+    >
+      {label ? (
+        <header className="mb-2 flex items-baseline gap-2">
+          <span className="min-w-0 truncate text-11 font-medium text-text-secondary">
+            {label}
+          </span>
+          {total === undefined ? null : (
+            <span
+              className={cn(
+                "shrink-0 font-semibold tabular-nums text-text-primary",
+                emphasis ? "text-xl leading-none" : "text-sm",
+              )}
+            >
+              {total === null ? "—" : total}
+            </span>
+          )}
+        </header>
+      ) : null}
       <div className="flex min-w-0 flex-col gap-0.5">{children}</div>
     </div>
   );
@@ -389,8 +411,8 @@ export function PmDashboard({ onOpenTask }: { onOpenTask: (taskId: string) => vo
             count={myTasks.state === "ok" && openTasks ? openTasks.total : null}
             scope={t("pm.home.scopeLive")}
           >
-            <div className="grid grid-cols-1 gap-4 md:grid-cols-2">
-              <Queue
+            <div className="grid grid-cols-1 items-start gap-3 md:grid-cols-3">
+              <Card
                 testId="pm-dashboard-me-open"
                 label={t("pm.home.myOpenTasks")}
                 total={openTasks ? openTasks.total : null}
@@ -408,21 +430,23 @@ export function PmDashboard({ onOpenTask }: { onOpenTask: (taskId: string) => vo
                         testId={`pm-dashboard-task-${row.id}`}
                         onClick={() => onOpenTask(row.id)}
                       >
-                        <span className="min-w-0 flex-1 truncate text-xs text-text-primary">
-                          {row.title}
-                        </span>
-                        {row.container ? (
-                          <span className="shrink-0 text-10 text-text-tertiary">
-                            {row.container}
+                        <span className="min-w-0 flex-1">
+                          <span className="block truncate text-xs text-text-primary">
+                            {row.title}
                           </span>
-                        ) : null}
+                          {row.container ? (
+                            <span className="block truncate text-10 text-text-tertiary">
+                              {row.container}
+                            </span>
+                          ) : null}
+                        </span>
                       </RowButton>
                     ))
                   }
                 </SourceBody>
-              </Queue>
+              </Card>
 
-              <Queue
+              <Card
                 testId="pm-dashboard-me-approvals"
                 label={t("pm.approvals")}
                 total={approvals.state === "ok" ? approvalList.length : null}
@@ -479,15 +503,16 @@ export function PmDashboard({ onOpenTask }: { onOpenTask: (taskId: string) => vo
                     })
                   }
                 </SourceBody>
-              </Queue>
+              </Card>
 
               {/*
                 窗口内的完成情况：这一格只能由服务端聚合给出 —— 已完成的卡
                 不在"指派给我的未完成任务"里，前端数不出来。`open` 与
                 `done` 并排，标尺各不相同，所以各自带口径标签。
               */}
-              <Queue
+              <Card
                 testId="pm-dashboard-me-stats"
+                emphasis
                 label={t(
                   statsWindow === "month"
                     ? "pm.home.doneThisMonth"
@@ -518,7 +543,7 @@ export function PmDashboard({ onOpenTask }: { onOpenTask: (taskId: string) => vo
                     </div>
                   )}
                 </SourceBody>
-              </Queue>
+              </Card>
             </div>
           </Section>
 
@@ -530,6 +555,7 @@ export function PmDashboard({ onOpenTask }: { onOpenTask: (taskId: string) => vo
             count={workingCount}
             scope={t("pm.home.scopeLive")}
           >
+            <Card testId="pm-dashboard-bots-card">
             {botRows.length === 0 ? (
               <EmptyLine text={t("pm.home.botsEmpty")} />
             ) : (
@@ -579,6 +605,7 @@ export function PmDashboard({ onOpenTask }: { onOpenTask: (taskId: string) => vo
                 </p>
               </div>
             )}
+            </Card>
           </Section>
 
           {/* ── Projects ── */}
@@ -589,6 +616,7 @@ export function PmDashboard({ onOpenTask }: { onOpenTask: (taskId: string) => vo
             count={running ? running.projects.length : null}
             scope={t("pm.home.scopeLive")}
           >
+            <Card testId="pm-dashboard-projects-card">
             <SourceBody
               source={inProgress}
               onRetry={() => void loadInProgress({ force: true })}
@@ -618,6 +646,7 @@ export function PmDashboard({ onOpenTask }: { onOpenTask: (taskId: string) => vo
                 ))
               }
             </SourceBody>
+            </Card>
           </Section>
 
           {/* ── Workflows ── */}
@@ -628,6 +657,7 @@ export function PmDashboard({ onOpenTask }: { onOpenTask: (taskId: string) => vo
             count={running ? running.workflows.length : null}
             scope={t("pm.home.scopeLive")}
           >
+            <Card testId="pm-dashboard-workflows-card">
             <SourceBody
               source={inProgress}
               onRetry={() => void loadInProgress({ force: true })}
@@ -658,6 +688,7 @@ export function PmDashboard({ onOpenTask }: { onOpenTask: (taskId: string) => vo
                 ))
               }
             </SourceBody>
+            </Card>
           </Section>
 
           {/* ── Docs ── */}
@@ -668,8 +699,8 @@ export function PmDashboard({ onOpenTask }: { onOpenTask: (taskId: string) => vo
             count={recentDocs.data ? docRows.length : null}
             scope={t("pm.home.scopeToday")}
           >
-            <div className="grid grid-cols-1 gap-4 md:grid-cols-2">
-              <Queue
+            <div className="grid grid-cols-1 items-start gap-3 md:grid-cols-2">
+              <Card
                 testId="pm-dashboard-docs-today"
                 label={t("pm.home.docsToday")}
                 total={recentDocs.data ? docRows.length : null}
@@ -704,9 +735,9 @@ export function PmDashboard({ onOpenTask }: { onOpenTask: (taskId: string) => vo
                     </>
                   )}
                 </SourceBody>
-              </Queue>
+              </Card>
 
-              <Queue
+              <Card
                 testId="pm-dashboard-docs-requests"
                 label={t("pm.home.docsRequests")}
                 total={docRequests.data ? requestRows.length : null}
@@ -741,7 +772,7 @@ export function PmDashboard({ onOpenTask }: { onOpenTask: (taskId: string) => vo
                     </>
                   )}
                 </SourceBody>
-              </Queue>
+              </Card>
             </div>
           </Section>
         </div>

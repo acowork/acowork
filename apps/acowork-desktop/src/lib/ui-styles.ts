@@ -275,6 +275,18 @@ export const listRowSelected = `${LIST_ROW_CLASS} ${listRowSelectedTint}`;
 export const listRowSelectedInset =
   `${LIST_ROW_CLASS} bg-[var(--color-accent)]/20 hover:bg-[var(--color-accent)]/20 dark:bg-[var(--color-accent)]/25 dark:hover:bg-[var(--color-accent)]/25`;
 
+/**
+ * The ONE soft surface for a content card (a settings section body, a
+ * workbench dashboard card): a wash one step darker than the page, 14px
+ * radius, clipped corners.
+ *
+ * Cards used to each invent their own radius/weight, which read as different
+ * widgets on one page. A card that needs to stand out gets it from its
+ * content and spacing, not from a second border vocabulary.
+ */
+export const cardSurface =
+  "overflow-hidden rounded-[14px] bg-black/[0.04] dark:bg-white/[0.07]";
+
 // ── Large-avatar entity row ─────────────────────────────────────────
 /**
  * The ONE geometry for a sidebar list of *entities* — bots, users,
