@@ -1208,7 +1208,9 @@ impl AgentLoop {
             self.session.history.append(ChatMessage {
                 role: acowork_core::providers::traits::MessageRole::User,
                 content: text.clone(),
-                name: Some("system".to_string()),
+                name: Some(
+                    acowork_core::message_origin::INJECTED_NOTICE_NAME.to_string(),
+                ),
                 ..Default::default()
             });
             if let Some(conv) = &self.session.conversation {
@@ -2056,7 +2058,9 @@ impl AgentLoop {
                                  Please try a different approach — do not repeat the same tool call. \
                                  Details: {msg}"
                             ),
-                            name: Some("system".to_string()),
+                            name: Some(
+                    acowork_core::message_origin::INJECTED_NOTICE_NAME.to_string(),
+                ),
                             ..Default::default()
                         });
 

@@ -491,21 +491,23 @@ pub fn model_cost_score(model: &ModelCapabilitiesInfo) -> f64 {
     }
 }
 
-use crate::agent::history::COMPACTION_SUMMARY_NAME;
-
 /// Format a slice of `ChatMessage` into a human-readable text block for LLM-based
 /// compaction & distillation.
 ///
 /// ## Role label convention
 ///
-/// | Actual role        | Detected condition                                          | Emitted label                                   |
-/// |--------------------|-------------------------------------------------------------|-------------------------------------------------|
-/// | `System`           | —                                                           | `[System]`                                      |
-/// | any                | `name == Some("compaction_summary")`                        | `[CompactionSummary]`                           |
-/// | `User`             | —                                                           | `[User]`                                        |
-/// | `Assistant`        | —                                                           | `[Assistant]`                                   |
-/// | `Tool`             | name set                                                    | `[Tool(name={name}, id={tool_call_id})]`        |
-/// | `Tool`             | otherwise                                                   | `[Tool]`                                        |
+/// Derived from [`acowork_core::message_origin::MessageOrigin`] — see
+/// [`crate::agent::message_view::transcript_label`]:
+///
+/// | Origin                              | Emitted label                                   |
+/// |-------------------------------------|-------------------------------------------------|
+/// | `CompactionMarker`                  | `[CompactionSummary]`                           |
+/// | `InjectedNotice` (`User` + `name`)  | `[InjectedNotice]`                              |
+/// | `System`                            | `[System]`                                      |
+/// | `UserAuthored`                      | `[User]`                                        |
+/// | `Assistant`                         | `[Assistant]`                                   |
+/// | `Tool` (name set)                   | `[Tool(name={name}, id={tool_call_id})]`        |
+/// | `Tool` (no name)                    | `[Tool]`                                        |
 ///
 /// Enhanced Tool labels give the compaction LLM enough visibility to write
 /// a meaningful summary (ADR-032). Tool-result compression is retired, so
@@ -513,28 +515,16 @@ use crate::agent::history::COMPACTION_SUMMARY_NAME;
 pub(crate) fn format_messages(messages: &[ChatMessage]) -> String {
     messages
         .iter()
+        // Authorship labelling is decided once, in `message_view` — the
+        // compaction marker and runtime notices both travel as `User` rows,
+        // and labelling a notice `[User]:` is what got a shell-job completion
+        // quoted back as user intent under `<user_intent>`.
         .map(|msg| {
-            // Compaction summary marker takes precedence over the role
-            // label — the marker lives at `User` role in memory (see
-            // `HistoryManager::replace_middle_with_summary`), but we
-            // still want the compaction LLM to recognize it as
-            // previous-compaction output rather than fresh user input.
-            if msg.name.as_deref() == Some(COMPACTION_SUMMARY_NAME) {
-                return format!("[CompactionSummary]: {}", msg.content);
-            }
-            let role_label = match msg.role {
-                MessageRole::System => "System".to_string(),
-                MessageRole::User => "User".to_string(),
-                MessageRole::Assistant => "Assistant".to_string(),
-                MessageRole::Tool => match msg.name.as_deref() {
-                    Some(name) => {
-                        let tc_id = msg.tool_call_id.as_deref().unwrap_or("?");
-                        format!("Tool(name={name}, id={tc_id})")
-                    }
-                    None => "Tool".to_string(),
-                },
-            };
-            format!("[{}]: {}", role_label, msg.content)
+            format!(
+                "[{}]: {}",
+                crate::agent::message_view::transcript_label(msg),
+                msg.content
+            )
         })
         .collect::<Vec<_>>()
         .join("\n")
@@ -685,6 +675,8 @@ pub async fn compact_session_title_with_llm(
 
 #[cfg(test)]
 mod tests {
+    use acowork_core::message_origin::COMPACTION_SUMMARY_NAME;
+
     use super::*;
     use acowork_core::providers::traits::ChatResponse;
 

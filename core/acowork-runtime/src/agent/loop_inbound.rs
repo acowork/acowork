@@ -53,7 +53,9 @@ pub(super) fn inject_inbound_into_history(
             history.append(ChatMessage {
                 role: MessageRole::User,
                 content: format!("[system:{}] {}", notification_type, data),
-                name: Some("system".to_string()),
+                name: Some(
+                    acowork_core::message_origin::INJECTED_NOTICE_NAME.to_string(),
+                ),
                 ..Default::default()
             });
             true

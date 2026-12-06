@@ -67,7 +67,11 @@ pub(crate) fn make_compressed_placeholder(tool_name: &str) -> String {
 /// Detected by `format_messages` to label these as "CompactionSummary"
 /// (rather than "Assistant") in the summary prompt, so the LLM knows
 /// it is reading a previous compaction output rather than a fresh turn.
-pub(crate) const COMPACTION_SUMMARY_NAME: &str = "compaction_summary";
+///
+/// The constant lives in the data model (`acowork_core::message_origin`)
+/// alongside the injected-notice name, so authorship classification has one
+/// home; this alias keeps the runtime's call sites unchanged.
+pub(crate) use acowork_core::message_origin::COMPACTION_SUMMARY_NAME;
 
 // ── Image references across a compaction ───────────────────────────────
 
@@ -1340,18 +1344,12 @@ impl HistoryManager {
     /// ADR-061 §8.2/§19.4: join the original user messages as the
     /// fallback `<user_intent>` when the compaction LLM omits the block.
     ///
-    /// Compaction markers (`name == COMPACTION_SUMMARY_NAME`) are
-    /// excluded — they are compression artifacts, not original user
-    /// input, and must never masquerade as user intent (ADR-061 §19.4).
+    /// "Original user messages" is decided by
+    /// [`crate::agent::message_view::user_authored_text`], not by role: the
+    /// runtime writes shell-job and budget notices as `User` rows, and joining
+    /// those made a job notice read back as a standing user requirement.
     pub fn user_intent_fallback_text(&self) -> String {
-        self.messages
-            .iter()
-            .filter(|m| matches!(m.role, MessageRole::User))
-            .filter(|m| m.name.as_deref() != Some(COMPACTION_SUMMARY_NAME))
-            .map(|m| m.content.trim())
-            .filter(|c| !c.is_empty())
-            .collect::<Vec<_>>()
-            .join("\n")
+        crate::agent::message_view::user_authored_text(&self.messages)
     }
 
     /// Replace the middle section of history with a compaction summary.
@@ -2065,10 +2063,7 @@ impl HistoryManager {
         // and the alternative is that an image-editing session compacted itself
         // blind and spent its first post-compaction move re-reading the file).
         if level == 5 {
-            let last_user = msgs.iter().rposition(|m| {
-                matches!(m.role, MessageRole::User)
-                    && m.name.as_deref() != Some(COMPACTION_SUMMARY_NAME)
-            });
+            let last_user = crate::agent::message_view::last_user_authored_index(msgs);
             let mut keep: Vec<usize> = [last_user, newest_image_index].into_iter().flatten().collect();
             keep.sort_unstable();
             keep.dedup();
@@ -2398,6 +2393,36 @@ mod tests {
         hm.append(make_message(MessageRole::User, "Hello world"));
         assert_eq!(hm.len(), 1);
         assert!(hm.token_count() > 0);
+    }
+
+    /// Regression (compaction summary carried "[shell job finished] …"): the
+    /// `<user_intent>` fallback used to join *every* `User`-role row, so a
+    /// drained shell-job completion — stored as `User` with `name == "system"`
+    /// to get past providers that reject non-first `System` messages — came
+    /// back after compaction as a standing user requirement.
+    #[test]
+    fn user_intent_fallback_keeps_user_speech_and_drops_runtime_rows() {
+        let mut hm = HistoryManager::new(1_000_000);
+        hm.append(make_message(
+            MessageRole::User,
+            "把 workflow 和 projects 收进一个 dashboard",
+        ));
+
+        let mut notice = make_message(
+            MessageRole::User,
+            "[shell job finished] job_id=sh-85 reason=exited",
+        );
+        notice.name = Some(acowork_core::message_origin::INJECTED_NOTICE_NAME.to_string());
+        hm.append(notice);
+
+        let mut marker = make_message(MessageRole::User, "<summary>older pass</summary>");
+        marker.name = Some(acowork_core::message_origin::COMPACTION_SUMMARY_NAME.to_string());
+        hm.append(marker);
+
+        let text = hm.user_intent_fallback_text();
+        assert!(text.contains("收进一个 dashboard"));
+        assert!(!text.contains("shell job finished"));
+        assert!(!text.contains("older pass"));
     }
 
     fn sized_image(width: u32, height: u32, label: &str) -> ContentPart {

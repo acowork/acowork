@@ -1727,7 +1727,9 @@ impl AgentLoop {
             self.session.history.append(ChatMessage {
                 role: acowork_core::providers::traits::MessageRole::User,
                 content: warning_content,
-                name: Some("system".to_string()),
+                name: Some(
+                    acowork_core::message_origin::INJECTED_NOTICE_NAME.to_string(),
+                ),
                 ..Default::default()
             });
         }

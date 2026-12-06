@@ -72,6 +72,7 @@ import { deliverablesFromRow } from "../lib/deliverableFiles";
 import { noteRoundState } from "./chatBlockStore";
 import type { LlmAvailability } from "../lib/llmAvailability";
 import { llmAvailabilityFromWire } from "../lib/llmAvailability";
+import { compactionSummaryText } from "../lib/compactionMarker";
 
 // ---------------------------------------------------------------------------
 // ADR-067: context-usage section merge.
@@ -4665,16 +4666,6 @@ function convertRecordCompleteToChatMessage(
   return msg;
 }
 
-/** Strip leading/trailing `<summary>...</summary>` tags from a compaction
- *  summary string (the LLM is instructed to wrap output in those tags;
- *  we don't need them in the UI). Returns the inner text trimmed. If the
- *  tags aren't present, returns the original input trimmed. */
-function stripSummaryTags(text: string): string {
-  const trimmed = text.trim();
-  const match = trimmed.match(/^<summary>([\s\S]*?)<\/summary>$/i);
-  return (match ? match[1] : trimmed).trim();
-}
-
 /** Exported for the load → fold regression test: a part row whose metadata is
  *  dropped here cannot be folded back into the user block downstream, and that
  *  failure is invisible to any test that starts from a `ChatMessage`.
@@ -4759,7 +4750,7 @@ export function convertConversationEntry(
     return {
       id: entry.id,
       type: "compaction",
-      content: stripSummaryTags(entry.content),
+      content: compactionSummaryText(entry.content),
       timestamp: new Date(entry.ts).getTime(),
       senderDisplayName: agentInfo.senderDisplayName,
       senderRole: agentInfo.senderRole,
