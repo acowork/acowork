@@ -11,7 +11,10 @@ use axum::extract::{Query, State};
 use serde::Deserialize;
 
 use crate::error::PmError;
-use crate::types::{ProjectId, StatsScope, StatsWindow, TaskStats, TaskStatsQuery, WorkflowId};
+use crate::types::{
+    ContainerGroup, ContainerStats, ContainerStatsQuery, ProjectId, StatsScope, StatsWindow,
+    TaskStats, TaskStatsQuery, WorkflowId,
+};
 
 use super::ApiState;
 
@@ -69,6 +72,50 @@ impl StatsParams {
     }
 }
 
+/// `GET /stats/containers` 的查询串。
+///
+/// 不带 `scope_id`：这个出口问的是"**每个**容器各多少"，不是"这个容器多少"。
+/// 缺一个 id 就落到 `400`，而不是被当成"全部容器里的第一个"。
+#[derive(Debug, Deserialize)]
+pub struct ContainerStatsParams {
+    /// `projects` | `workflows`（也接受单数写法，调用方不必记复数）
+    scope: String,
+    #[serde(default)]
+    window: Option<String>,
+    #[serde(default)]
+    tz_offset_minutes: Option<i32>,
+}
+
+fn parse_group(scope: &str) -> Result<ContainerGroup, PmError> {
+    match scope {
+        "projects" | "project" => Ok(ContainerGroup::Projects),
+        "workflows" | "workflow" => Ok(ContainerGroup::Workflows),
+        other => Err(PmError::BadRequest(format!(
+            "unknown group '{other}', expected projects|workflows"
+        ))),
+    }
+}
+
+impl ContainerStatsParams {
+    pub fn into_query(self) -> Result<ContainerStatsQuery, PmError> {
+        Ok(ContainerStatsQuery {
+            group: parse_group(&self.scope)?,
+            window: parse_window(self.window.as_deref())?,
+            tz_offset_minutes: self.tz_offset_minutes.unwrap_or(0),
+        })
+    }
+}
+
+/// `GET /stats/containers?scope=projects|workflows&window=…&tz_offset_minutes=…`
+#[tracing::instrument(skip(state, params))]
+pub async fn container_stats(
+    State(state): State<ApiState>,
+    Query(params): Query<ContainerStatsParams>,
+) -> Result<Json<ContainerStats>, PmError> {
+    let query = params.into_query()?;
+    Ok(Json(state.store.container_stats(query).await?))
+}
+
 /// `GET /stats?scope=…&scope_id=…&window=…&tz_offset_minutes=…`
 #[tracing::instrument(skip(state, params))]
 pub async fn stats(
@@ -99,6 +146,19 @@ mod tests {
         assert!(parse_scope("project", "not-a-project").is_err());
         assert!(parse_scope("workflow", "w-abc123").is_ok());
         assert!(parse_scope("workflow", "p-abc123").is_err());
+    }
+
+    #[test]
+    fn grouped_scope_accepts_both_plurals_and_singulars() {
+        for scope in ["projects", "project"] {
+            assert_eq!(parse_group(scope).unwrap(), ContainerGroup::Projects);
+        }
+        for scope in ["workflows", "workflow"] {
+            assert_eq!(parse_group(scope).unwrap(), ContainerGroup::Workflows);
+        }
+        // `assignee` 没有分组横截面：这里必须报错，而不是退回某个默认值。
+        assert!(parse_group("assignee").is_err());
+        assert!(parse_group("").is_err());
     }
 
     #[test]

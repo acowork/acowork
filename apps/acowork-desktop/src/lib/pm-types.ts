@@ -572,3 +572,29 @@ export interface PmTaskStats {
   totals: PmStatsTotals;
   buckets: PmStatsBucket[];
 }
+
+/** 按容器分组时的维度（`GET /stats/containers` 的 `scope`）。 */
+export type PmContainerGroup = "projects" | "workflows";
+
+/** 一个容器的窗口内统计：三个"完成情况" + 此刻在途。 */
+export interface PmContainerStatRow {
+  container_id: string;
+  done: number;
+  submitted: number;
+  rejected: number;
+  /** 此刻未结束的任务数（没有窗口）。 */
+  open: number;
+}
+
+/**
+ * `GET /stats/containers` 的响应 —— 一张**横截面**，不是时间序列。
+ *
+ * 与 `PmTaskStats` 分开：那边按天/月分桶画趋势，这边按容器分桶填卡片的
+ * 窗口内数字，硬合成一个结构会让两种消费者各自忽略对方的一半字段。
+ */
+export interface PmContainerStats {
+  group: PmContainerGroup;
+  window: PmStatsWindow;
+  since: string | null;
+  containers: PmContainerStatRow[];
+}

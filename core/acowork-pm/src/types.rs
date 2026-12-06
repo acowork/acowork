@@ -1693,6 +1693,11 @@ pub enum StatsScope {
 }
 
 impl StatsScope {
+    /// 容器列名的**唯一定义处**。`StatsScope` 与 `ContainerGroup` 都引用它：
+    /// 同一个列被两处硬编码时，改名只需漏一处就是「统计静默变成 0」。
+    pub const PROJECT_COLUMN: &'static str = "project_id";
+    pub const WORKFLOW_COLUMN: &'static str = "workflow_id";
+
     /// 唯一允许进 SQL `WHERE` 的列名 —— 白名单写在这里，store 只负责拼。
     ///
     /// 把列名放在数据模型而不是 store 里：否则"哪些口径存在"这件事会同时
@@ -1700,8 +1705,8 @@ impl StatsScope {
     pub fn column(&self) -> &'static str {
         match self {
             StatsScope::Assignee(_) => "assignee",
-            StatsScope::Project(_) => "project_id",
-            StatsScope::Workflow(_) => "workflow_id",
+            StatsScope::Project(_) => Self::PROJECT_COLUMN,
+            StatsScope::Workflow(_) => Self::WORKFLOW_COLUMN,
         }
     }
 
@@ -1747,6 +1752,89 @@ pub struct StatsTotals {
     pub open: usize,
 }
 
+/// 窗口内的「完成情况」三个数。
+///
+/// **status → 字段的映射只写在这一处**（[`StatusCounts::fold`]）。两个出口
+/// （单口径 `/stats` 与按容器分组的 `/stats/containers`）都走它：新增一个
+/// "算作完成"的状态时，只改这里就两边同时生效 —— 两个 `match` 是这种表最
+/// 常见的漂移点，而漂移的结果是两张卡上的数对不上。
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct StatusCounts {
+    pub done: usize,
+    pub submitted: usize,
+    pub rejected: usize,
+}
+
+impl StatusCounts {
+    /// 把一行 `(status, count)` 折进来。`pending` / `in_progress` /
+    /// `cancelled` 不构成"完成情况"：前两个由 `open` 那一句统计，`cancelled`
+    /// 两边都不算（取消不是完成，也不是在途）。
+    pub fn fold(&mut self, status: &str, count: usize) {
+        match status {
+            "done" => self.done += count,
+            "submitted" => self.submitted += count,
+            "rejected" => self.rejected += count,
+            _ => {}
+        }
+    }
+}
+
+/// 按容器分组时的维度：项目还是工作流。
+///
+/// 与 [`StatsScope`] 分开而不是加两个变体：`StatsScope::Project(id)` 回答
+/// "这个容器里有多少"，这里回答"每个容器各有多少" —— 前者带 id、后者不带，
+/// 塞进同一个枚举会让 `scope_id` 变成"有时必填"，解析和校验都得跟着变形。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ContainerGroup {
+    Projects,
+    Workflows,
+}
+
+impl ContainerGroup {
+    /// 允许进 SQL 的容器列名 —— 引用 [`StatsScope`] 的常量，不重复字符串。
+    pub fn column(self) -> &'static str {
+        match self {
+            ContainerGroup::Projects => StatsScope::PROJECT_COLUMN,
+            ContainerGroup::Workflows => StatsScope::WORKFLOW_COLUMN,
+        }
+    }
+}
+
+/// 一次按容器分组的统计请求。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ContainerStatsQuery {
+    pub group: ContainerGroup,
+    pub window: StatsWindow,
+    /// 调用方时区（分钟，东八区 = 480）。
+    #[serde(default)]
+    pub tz_offset_minutes: i32,
+}
+
+/// 一个容器的窗口内统计。
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ContainerStatRow {
+    pub container_id: String,
+    /// 窗口内完成 / 提交 / 驳回（按 `updated_at` 归集）。
+    pub done: usize,
+    pub submitted: usize,
+    pub rejected: usize,
+    /// 此刻未结束的任务数（**没有窗口**，与 `/stats.totals.open` 同一口径）。
+    pub open: usize,
+}
+
+/// `GET /stats/containers` 的响应体。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ContainerStats {
+    pub group: ContainerGroup,
+    pub window: StatsWindow,
+    /// 窗口起点的本地日期（`YYYY-MM-DD`）；`All` 为 `None`。
+    pub since: Option<String>,
+    /// 按 `container_id` 升序，字典序稳定 —— 前端按自己的排序规则重排，但
+    /// 不依赖服务端顺序时也要有一个确定的顺序可断言。
+    pub containers: Vec<ContainerStatRow>,
+}
+
 /// `GET /stats` 的响应体。
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct TaskStats {
@@ -1790,6 +1878,43 @@ mod stats_tests {
         assert_eq!(
             StatsWindow::Month.start_day(day("2026-03-31")),
             Some(day("2026-03-01"))
+        );
+    }
+
+    /// 容器列名只在 `StatsScope` 上定义一次，分组维度引用它 —— 两处各写一个
+    /// 字符串时，改名漏一处就是"统计静默变成 0"，没人会当场发现。
+    #[test]
+    fn the_grouped_columns_match_the_scope_columns() {
+        assert_eq!(ContainerGroup::Projects.column(), "project_id");
+        assert_eq!(ContainerGroup::Workflows.column(), "workflow_id");
+        assert_eq!(
+            ContainerGroup::Projects.column(),
+            StatsScope::Project(ProjectId::parse("p-abc123").unwrap()).column()
+        );
+        assert_eq!(
+            ContainerGroup::Workflows.column(),
+            StatsScope::Workflow(WorkflowId::parse("w-abc123").unwrap()).column()
+        );
+    }
+
+    /// status → 字段的映射只写一次：pending / in_progress / cancelled 都不算
+    /// 完成情况（前两个由 in-flight 那句统计，cancelled 两边都不算）。
+    #[test]
+    fn status_counts_fold_only_the_completed_states() {
+        let mut counts = StatusCounts::default();
+        counts.fold("done", 2);
+        counts.fold("submitted", 3);
+        counts.fold("rejected", 1);
+        counts.fold("pending", 9);
+        counts.fold("in_progress", 9);
+        counts.fold("cancelled", 9);
+        assert_eq!(
+            counts,
+            StatusCounts {
+                done: 2,
+                submitted: 3,
+                rejected: 1,
+            }
         );
     }
 

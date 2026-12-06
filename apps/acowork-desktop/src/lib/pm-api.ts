@@ -15,6 +15,8 @@ import type {
   CreateTaskInput,
   CreateWorkflowInput,
   PmAttachmentMeta,
+  PmContainerGroup,
+  PmContainerStats,
   PmNodeTemplate,
   PmProject,
   PmProjectCounts,
@@ -205,6 +207,21 @@ export function taskStats(input: {
     tz_offset_minutes: String(-new Date().getTimezoneOffset()),
   });
   return request<PmTaskStats>(`/stats?${params.toString()}`);
+}
+
+/**
+ * 每个容器的窗口内统计：一次请求拿到 Projects 或 Workflows 段的全部数字。
+ *
+ * 不走 `taskStats` 循环调用（那会变成 N 次往返）；服务端一条 `GROUP BY` 就够。
+ * 时区同样由调用方给：哪一周是"本周"取决于用户在哪，服务端不猜。
+ */
+export function containerStats(input: { group: PmContainerGroup; window: PmStatsWindow }) {
+  const params = new URLSearchParams({
+    scope: input.group,
+    window: input.window,
+    tz_offset_minutes: String(-new Date().getTimezoneOffset()),
+  });
+  return request<PmContainerStats>(`/stats/containers?${params.toString()}`);
 }
 
 /**

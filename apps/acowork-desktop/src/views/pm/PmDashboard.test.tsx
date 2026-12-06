@@ -38,6 +38,11 @@ const apiMocks = vi.hoisted(() => ({
     totals: { done: 0, submitted: 0, rejected: 0, open: 0 },
     buckets: [],
   })),
+  containerStats: vi.fn(async () => ({
+    window: "week",
+    since: null,
+    containers: [] as Array<Record<string, unknown>>,
+  })),
 }));
 // 部分 mock：只换网络口子，其余（`PmApiError` 等）保持真的 —— 换掉模块的
 // 类型导出，store 里的 `instanceof pmApi.PmApiError` 会当场炸。
@@ -51,6 +56,7 @@ vi.mock("../../lib/pm-api", async (importOriginal) => {
     listAssignedTasks: apiMocks.listAssignedTasks,
     listTasksByStatus: apiMocks.listTasksByStatus,
     taskStats: apiMocks.taskStats,
+    containerStats: apiMocks.containerStats,
   };
 });
 
@@ -364,8 +370,8 @@ describe("PmDashboard", () => {
     await vi.waitFor(() =>
       expect(screen.getByTestId("pm-dashboard-me-stats").textContent).toContain("7"),
     );
-    // 在途与窗口内完成并排，但各自的口径不同。
-    expect(screen.getByTestId("pm-dashboard-me-open-count").textContent).toContain("4");
+    // 历史卡只放窗口口径；"在途"在左边的实时卡上，数字不重复出现两次。
+    expect(screen.queryByTestId("pm-dashboard-me-open-count")).toBeNull();
     const call = apiMocks.taskStats.mock.calls[0][0] as Record<string, unknown>;
     expect(call.scope).toBe("assignee");
     expect(call.window).toBe("week");
@@ -423,6 +429,7 @@ describe("PmDashboard", () => {
             since: "2026-03-02",
             total_ms: 3 * 3_600_000 + 20 * 60_000,
             buckets: [],
+
           }
         : null,
     );
@@ -450,8 +457,52 @@ describe("PmDashboard", () => {
     render(<PmDashboard onOpenTask={() => {}} />);
 
     await vi.waitFor(() => expect(screen.getByTestId("pm-dashboard-doc-doc-1")).toBeTruthy());
+
     fireEvent.click(screen.getByTestId("pm-dashboard-doc-doc-1"));
     expect(useFileEditorStore.getState().activeFileId).toBe("doc:doc-1");
+  });
+
+  /**
+   * 每一段都是「实时卡 + 历史卡」两张，各守一个口径：实时卡只列此刻在跑的，
+   * 历史卡只回答「这个窗口内完成了多少」。合成一张卡时，切换时间窗口会让
+   * 实时那一半跟着变口径 —— 那正是"一个卡片"读不出来的原因。
+   */
+  it("keeps a live card and a window card per section, on separate sources", async () => {
+    apiMocks.listTasksByStatus.mockResolvedValue([
+      task({ id: "t-p", title: "In project", status: "in_progress", project_id: "p-1" }),
+    ]);
+    apiMocks.containerStats.mockResolvedValue({
+      window: "week",
+      since: "2026-03-02",
+      containers: [
+        { container_id: "p-1", title: "Alpha", done: 5, submitted: 1, rejected: 0, open: 2 },
+        { container_id: "p-9", title: "Idle", done: 1, submitted: 0, rejected: 0, open: 0 },
+      ],
+    });
+
+    render(<PmDashboard onOpenTask={() => {}} />);
+
+    // 实时卡：只有此刻真在跑的那个容器。
+    await vi.waitFor(() => expect(screen.getByTestId("pm-dashboard-project-p-1")).toBeTruthy());
+    expect(screen.queryByTestId("pm-dashboard-project-p-9")).toBeNull();
+
+    // 历史卡：数字来自 `/stats/containers`，且**空闲容器也在**（p-9 这周干完
+    // 1 件、此刻没在跑）。这是用户那句"历史数据被挤掉"的正解 —— 历史卡的输入
+    // 是聚合表，不是任务表。
+    const history = screen.getByTestId("pm-dashboard-projects-stats");
+    await vi.waitFor(() => expect(history.textContent).toContain("pm.home.statDone"));
+    expect(
+      screen.getByTestId("pm-dashboard-projects-stats-row-p-9"),
+    ).toBeTruthy();
+    // 历史卡只讲窗口口径：不画"在途"（那是实时卡的数字）。
+    expect(history.textContent).not.toContain("pm.home.statRejected");
+
+    // 两张卡是兄弟：历史卡挂在本段下，但不挂在实时卡里 —— 否则就不是两张卡。
+    expect(screen.getByTestId("pm-dashboard-projects").contains(history)).toBe(true);
+    expect(screen.getByTestId("pm-dashboard-projects-card").contains(history)).toBe(false);
+    expect(screen.getByTestId("pm-dashboard-workflows-stats")).toBeTruthy();
+    expect(screen.getByTestId("pm-dashboard-bots-live")).toBeTruthy();
+    expect(screen.getByTestId("pm-dashboard-bots-stats")).toBeTruthy();
   });
 
 });

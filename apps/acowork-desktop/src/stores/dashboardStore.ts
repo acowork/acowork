@@ -36,7 +36,13 @@ import * as docApi from "../lib/doc-api";
 import type { UpdateRequest } from "../lib/doc-types";
 import { log } from "../lib/logger";
 import * as pmApi from "../lib/pm-api";
-import type { PmStatsWindow, PmTaskResponse, PmTaskStats } from "../lib/pm-types";
+import type {
+  PmContainerGroup,
+  PmContainerStats,
+  PmStatsWindow,
+  PmTaskResponse,
+  PmTaskStats,
+} from "../lib/pm-types";
 import { fetchAgentTokenStats } from "../lib/tokenStats";
 import { fetchAgentWorkingStats } from "../lib/workingStats";
 import { usePmApprovalStore } from "./pm/approvalStore";
@@ -87,6 +93,15 @@ interface DashboardState {
   stats: Source<PmTaskStats>;
   /** `stats` 当前对应的窗口 —— 卡片标题要照着它写。 */
   statsWindow: PmStatsWindow;
+  /**
+   * 每个项目 / 每个工作流的窗口内数字（服务端一次 `GROUP BY` 的横截面）。
+   *
+   * 与 `inProgress` 两回事：那是"此刻有哪些任务在跑"（逐条可点），这是
+   * "这些容器在窗口内完成了多少"。前者答不了后者 —— 已完成的卡早就离开了
+   * `status=in_progress`。
+   */
+  projectStats: Source<PmContainerStats>;
+  workflowStats: Source<PmContainerStats>;
 
   loadApprovals: (actorId: string, options?: LoadOptions) => Promise<void>;
   loadMyTasks: (actorId: string, options?: LoadOptions) => Promise<void>;
@@ -97,6 +112,12 @@ interface DashboardState {
   loadRecentDocs: (options?: LoadOptions) => Promise<void>;
   loadStats: (
     actorId: string,
+    window: PmStatsWindow,
+    options?: LoadOptions,
+  ) => Promise<void>;
+  /** 容器横截面统计：Projects / Workflows 段的窗口内历史卡。 */
+  loadContainerStats: (
+    group: PmContainerGroup,
     window: PmStatsWindow,
     options?: LoadOptions,
   ) => Promise<void>;
@@ -114,6 +135,12 @@ const workedUpdatedAt: Record<string, number> = {};
 const statsUpdatedAt: Record<string, number> = {};
 /** 最近一次请求的 stats 键；一个过期请求回来时不能覆盖新窗口的数字。 */
 let statsKeyInFlight = "";
+/** 容器横截面同样按 `group:window` 键缓存并守卫：换窗口就是另一份数据。 */
+const containerUpdatedAt: Record<string, number> = {};
+const containerKeyInFlight: Record<PmContainerGroup, string> = {
+  projects: "",
+  workflows: "",
+};
 const inflight = new Map<string, Promise<void>>();
 
 function isFresh(at: number | undefined, ttl: number, options?: LoadOptions): boolean {
@@ -148,6 +175,8 @@ export const useDashboardStore = create<DashboardState>((set) => ({
   recentDocs: loadingSource<RecentDocsResult>(),
   stats: loadingSource<PmTaskStats>(),
   statsWindow: "week",
+  projectStats: loadingSource<PmContainerStats>(),
+  workflowStats: loadingSource<PmContainerStats>(),
 
   /**
    * 审批清单的真实来源是 `approvalStore`（它有自己的缓存窗口与在途合并），
@@ -322,6 +351,33 @@ export const useDashboardStore = create<DashboardState>((set) => ({
     });
   },
 
+  /**
+   * 容器横截面。两个分组各自一份 `Source`：工作流统计挂了不该让项目卡变
+   * 错误态（与五段各自独立是同一条纪律）。
+   *
+   * 晚到的旧窗口响应不能覆盖新窗口的数字（`containerKeyInFlight` 守卫）；
+   * 失败**不**折成 0 —— 0 完成与"拉不到"是两件事。
+   */
+  loadContainerStats: async (group, window, options) => {
+    const key = `${group}:${window}`;
+    if (isFresh(containerUpdatedAt[key], TTL.stats, options)) return;
+    return single(`containers:${key}`, async () => {
+      containerKeyInFlight[group] = key;
+      const slot = group === "projects" ? "projectStats" : "workflowStats";
+      set((state) => ({ [slot]: refreshing(state[slot]) }));
+      try {
+        const stats = await pmApi.containerStats({ group, window });
+        if (containerKeyInFlight[group] !== key) return;
+        containerUpdatedAt[key] = Date.now();
+        set({ [slot]: okSource(stats) });
+      } catch (e) {
+        if (containerKeyInFlight[group] !== key) return;
+        log.warn(`[dashboard] containerStats(${group}):`, e);
+        set({ [slot]: failedSource<PmContainerStats>(e) });
+      }
+    });
+  },
+
   review: (taskId, approved, comment) =>
     usePmApprovalStore.getState().review(taskId, approved, comment),
 
@@ -330,6 +386,9 @@ export const useDashboardStore = create<DashboardState>((set) => ({
     for (const id of Object.keys(tokenUpdatedAt)) delete tokenUpdatedAt[id];
     for (const id of Object.keys(workedUpdatedAt)) delete workedUpdatedAt[id];
     for (const key of Object.keys(statsUpdatedAt)) delete statsUpdatedAt[key];
+    for (const key of Object.keys(containerUpdatedAt)) delete containerUpdatedAt[key];
+    containerKeyInFlight.projects = "";
+    containerKeyInFlight.workflows = "";
     statsKeyInFlight = "";
     inflight.clear();
     set({

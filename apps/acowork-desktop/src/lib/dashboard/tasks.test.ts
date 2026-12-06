@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 import {
+  buildContainerHistory,
   buildBotRows,
   groupInProgress,
   isOpenTask,
@@ -125,6 +126,54 @@ describe("groupInProgress", () => {
     expect(out.projects).toHaveLength(0);
     expect(out.workflows).toHaveLength(0);
     expect(out.totalTasks).toBe(1);
+  });
+});
+
+describe("buildContainerHistory", () => {
+  const stat = (id: string, done: number, rejected = 0, open = 0) => ({
+    container_id: id,
+    title: id.toUpperCase(),
+    done,
+    submitted: 0,
+    rejected,
+    open,
+  });
+
+  /**
+   * 这张卡的输入是**聚合表**，不是任务表：一个本周干完 7 件、此刻空闲的容器
+   * 必须出现在历史卡上。"在跑"是另一张卡的事 —— 用它在跑与否过滤历史，就是
+   * 把历史藏起来。
+   */
+  it("lists containers from the aggregate alone, running or not", () => {
+    const out = buildContainerHistory([stat("p-idle", 7), stat("p-busy", 3)]);
+    expect(out.rows.map((r) => r.id)).toEqual(["p-idle", "p-busy"]);
+    expect(out.rows[0].window).toEqual({ done: 7, submitted: 0, rejected: 0, open: 0 });
+    // 历史行不带任务行 —— 任务清单属于实时卡。
+    expect(out.rows[0].tasks).toEqual([]);
+  });
+
+  it("breaks a done tie by rejections, then by title, then by id", () => {
+    const out = buildContainerHistory([
+      { ...stat("p-b", 2), title: "Beta" },
+      { ...stat("p-a", 2, 1), title: "Alpha" },
+      { ...stat("p-c", 2), title: null },
+    ]);
+    expect(out.rows.map((r) => r.id)).toEqual(["p-a", "p-b", "p-c"]);
+  });
+
+  /** 空窗口与"拉不到"是两件事：一个画空态文案，一个画「—」+ 重试。 */
+  it("returns nothing for unknown stats and nothing for an empty window", () => {
+    expect(buildContainerHistory(null)).toEqual({ rows: [], truncatedBy: 0 });
+    expect(buildContainerHistory([])).toEqual({ rows: [], truncatedBy: 0 });
+  });
+
+  /** 超出上限要报数，不能静默截断 —— 被藏起来的容器没人知道存在过。 */
+  it("caps the card but reports how many were left out", () => {
+    const many = Array.from({ length: 11 }, (_, i) => stat(`p-${i}`, 11 - i));
+    const out = buildContainerHistory(many, 8);
+    expect(out.rows).toHaveLength(8);
+    expect(out.truncatedBy).toBe(3);
+    expect(out.rows[0].id).toBe("p-0");
   });
 });
 

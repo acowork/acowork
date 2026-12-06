@@ -66,6 +66,10 @@ pub fn pm_router(
         // 工作台统计：跨 projects / workflows 两种容器，故挂在根上而不是
         // 某一种容器下面。
         .route("/stats", get(stats::stats))
+        // Workbench: per-container window totals for the Projects / Workflows
+        // cards. A distinct path, not a flag on `/stats` — the response shape
+        // differs (container cross-section vs time series).
+        .route("/stats/containers", get(stats::container_stats))
         .route(
             "/projects/{pid}",
             get(projects::get)

@@ -129,6 +129,7 @@ export function groupInProgress(
       id,
       title: row.container,
       tasks: [row],
+      window: null,
     });
   }
 
@@ -137,6 +138,66 @@ export function groupInProgress(
     workflows: sortContainers(workflows),
     totalTasks,
   };
+}
+
+/** 容器统计出口的横截面一行（服务端 `GET /stats/containers` 的 `containers[]`）。 */
+export interface ContainerStatRow {
+  container_id: string;
+  title?: string | null;
+  done: number;
+  submitted: number;
+  rejected: number;
+  open: number;
+}
+
+/** 概览卡最多列几行；超出只在末尾说一句"还有 N 个"。 */
+export const CONTAINER_HISTORY_LIMIT = 8;
+
+/**
+ * 历史卡的容器行：**只由窗口聚合生成**，与"此刻有没有在跑"无关。
+ *
+ * 这个函数存在的理由就是用户那句"历史数据被挤掉了"：只要历史卡的输入还是
+ * "在跑的那几个容器"，一个本周干完 5 件事、此刻空闲的项目在卡上就是不存在 ——
+ * 恰恰是历史最该显示的那个。所以两张卡的**数据来源**必须分开：
+ * 实时卡 ← `groupInProgress`（任务表），历史卡 ← 这里（聚合表）。
+ *
+ * 三条规则：
+ * - `null` 统计 → 空数组（卡上画「—」+ 重试，由 SourceBody 承担，不退化成 0）；
+ * - `done` 倒序，同数按名字，名字缺失按 id —— 顺序稳定，刷新不跳；
+ * - 超过 `limit` 只留前 `limit` 行，靠 `truncatedBy` 报告被留下的个数，不静默丢弃。
+ */
+export function buildContainerHistory(
+  stats: ReadonlyArray<ContainerStatRow> | null,
+  limit = CONTAINER_HISTORY_LIMIT,
+): { rows: ContainerRow[]; truncatedBy: number } {
+  if (stats === null) return { rows: [], truncatedBy: 0 };
+  const rows = [...stats]
+    .sort((a, b) => {
+      if (b.done !== a.done) return b.done - a.done;
+      if (b.rejected !== a.rejected) return b.rejected - a.rejected;
+      // 名字没装载出来的排最后：`""` 会排到最前，把"还不知道是谁"当成第一名。
+      const an = a.title ?? null;
+      const bn = b.title ?? null;
+      if (an === null || bn === null) {
+        if (an !== bn) return an === null ? 1 : -1;
+      } else {
+        const byTitle = an.localeCompare(bn);
+        if (byTitle !== 0) return byTitle;
+      }
+      return a.container_id.localeCompare(b.container_id);
+    })
+    .map<ContainerRow>((stat) => ({
+      id: stat.container_id,
+      title: stat.title ?? null,
+      tasks: [],
+      window: {
+        done: stat.done,
+        submitted: stat.submitted,
+        rejected: stat.rejected,
+        open: stat.open,
+      },
+    }));
+  return { rows: rows.slice(0, limit), truncatedBy: Math.max(0, rows.length - limit) };
 }
 
 function sortContainers(bucket: Map<string, ContainerRow>): ContainerRow[] {

@@ -150,6 +150,16 @@ pub trait PmStore: PmMaintenance + Send + Sync {
     /// `project_counts` 同一条理由：卡片要的是几个数，不是一批任务。
     async fn task_stats(&self, query: crate::types::TaskStatsQuery) -> Result<crate::types::TaskStats>;
 
+    /// 工作台统计的按容器分组版本（Projects / Workflows 段的窗口内历史数）。
+    ///
+    /// 与 [`PmStore::task_stats`] 分开而不是塞一个 `Option<group_by>`：一个是
+    /// 时间序列、一个是容器横截面，返回形状不同，硬合成一个结构只会让两种
+    /// 消费者各自忽略对方的一半字段。
+    async fn container_stats(
+        &self,
+        query: crate::types::ContainerStatsQuery,
+    ) -> Result<crate::types::ContainerStats>;
+
     // ── Member operations ───────────────────────────────────────────
 
     async fn add_project_member(

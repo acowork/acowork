@@ -24,7 +24,8 @@ use rusqlite::{Connection, OptionalExtension, named_params, params};
 
 use crate::error::{PmError, Result};
 use crate::types::{
-    ActivityKind, AttachmentId, AttachmentMeta, BasisInvalid, CreateNodeTemplate, CreateProject,
+    ActivityKind, AttachmentId, AttachmentMeta, BasisInvalid, ContainerStatRow, ContainerStats,
+    ContainerStatsQuery, CreateNodeTemplate, CreateProject,
     CreateTask, CreateWorkflow, Dependency, DependencyGate, DependencyKind, InputSnapshot,
     MemberKind, NodeApproval, NodeTemplate, NodeTemplateId, Project, ProjectId, ProjectMember,
     ProjectStatus, ReparentTask, ReviewStatus, SYSTEM_ACTOR, StatsBucket, StatsScope, StatsTotals,
@@ -408,23 +409,17 @@ impl PmStore for SqlitePmStore {
                     bucket,
                     ..StatsBucket::default()
                 });
-            match status.as_str() {
-                "done" => {
-                    slot.done += count;
-                    totals.done += count;
-                }
-                "submitted" => {
-                    slot.submitted += count;
-                    totals.submitted += count;
-                }
-                "rejected" => {
-                    slot.rejected += count;
-                    totals.rejected += count;
-                }
-                // pending / in_progress / cancelled：不构成"完成情况"，只由
-                // `open` 那一句统计（cancelled 两边都不算）。
-                _ => {}
-            }
+            // status → 字段的映射在 `StatusCounts::fold` 里写一次，两个出口共用。
+            // pending / in_progress / cancelled 不构成"完成情况"：前两个由
+            // `open` 那一句统计，cancelled 两边都不算。
+            let mut counts = crate::types::StatusCounts::default();
+            counts.fold(status.as_str(), count);
+            slot.done += counts.done;
+            slot.submitted += counts.submitted;
+            slot.rejected += counts.rejected;
+            totals.done += counts.done;
+            totals.submitted += counts.submitted;
+            totals.rejected += counts.rejected;
         }
 
         Ok(TaskStats {
@@ -432,6 +427,86 @@ impl PmStore for SqlitePmStore {
             since: since.map(|d| d.to_string()),
             totals,
             buckets: buckets.into_values().collect(),
+        })
+    }
+
+    /// 工作台统计的**按容器分组**版本：一次 `GROUP BY (容器, status)` 出窗口内
+    /// 完成情况，一次 `GROUP BY 容器` 出此刻在途。
+    ///
+    /// 为什么不复用 [`Self::task_stats`] 循环调用：那是 N 次查询 + N 次往返，
+    /// 容器数一多，工作台的每 60 秒刷新会变成一串串行 RTT。这里两条 SQL 就够。
+    ///
+    /// 口径与 `task_stats` **逐字一致**（同一份 `StatusCounts`、同一个
+    /// `status NOT IN ('done','cancelled')` 的在途定义），差别只有分组键：那边
+    /// 按时间桶，这里按容器。没有归属的任务（`project_id IS NULL`）不属于任何
+    /// 一组，天然被 `IS NOT NULL` 排除。
+    async fn container_stats(&self, query: ContainerStatsQuery) -> Result<ContainerStats> {
+        let offset = query.tz_offset_minutes.clamp(-12 * 60, 14 * 60);
+        let modifier = format!("{offset:+} minutes");
+        let now_local = Utc::now() + chrono::Duration::minutes(i64::from(offset));
+        let since = query.window.start_day(now_local.date_naive());
+        let column = query.group.column();
+
+        let (rows, open_rows) = self.with_conn(|conn| {
+            let sql = format!(
+                "SELECT {column} AS container_id, status, COUNT(*) FROM tasks                  WHERE {column} IS NOT NULL                    AND (:since IS NULL OR date(updated_at, :modifier) >= :since)                  GROUP BY container_id, status"
+            );
+            let mut stmt = conn.prepare(&sql).map_err(db_err)?;
+            let rows: Vec<(String, String, i64)> = stmt
+                .query_map(
+                    named_params! {
+                        ":modifier": modifier,
+                        ":since": since.map(|d| d.to_string()),
+                    },
+                    |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+                )
+                .map_err(db_err)?
+                .collect::<std::result::Result<Vec<_>, _>>()
+                .map_err(db_err)?;
+            let open_sql = format!(
+                "SELECT {column} AS container_id, COUNT(*) FROM tasks                  WHERE {column} IS NOT NULL AND status NOT IN ('done', 'cancelled')                  GROUP BY container_id"
+            );
+            let mut stmt = conn.prepare(&open_sql).map_err(db_err)?;
+            let open_rows: Vec<(String, i64)> = stmt
+                .query_map([], |row| Ok((row.get(0)?, row.get(1)?)))
+                .map_err(db_err)?
+                .collect::<std::result::Result<Vec<_>, _>>()
+                .map_err(db_err)?;
+            Ok((rows, open_rows))
+        })?;
+
+        let mut by_container: std::collections::BTreeMap<String, ContainerStatRow> =
+            std::collections::BTreeMap::new();
+        for (container_id, status, count) in rows {
+            let mut counts = crate::types::StatusCounts::default();
+            counts.fold(status.as_str(), count.max(0) as usize);
+            let slot = by_container
+                .entry(container_id.clone())
+                .or_insert_with(|| ContainerStatRow {
+                    container_id,
+                    ..ContainerStatRow::default()
+                });
+            slot.done += counts.done;
+            slot.submitted += counts.submitted;
+            slot.rejected += counts.rejected;
+        }
+        for (container_id, open) in open_rows {
+            // 有在途任务、但窗口内一条都没动过的容器也要出现：它的"窗口内 0
+            // 完成"是事实，而不是"这个容器不存在"。
+            let slot = by_container
+                .entry(container_id.clone())
+                .or_insert_with(|| ContainerStatRow {
+                    container_id,
+                    ..ContainerStatRow::default()
+                });
+            slot.open = open.max(0) as usize;
+        }
+
+        Ok(ContainerStats {
+            group: query.group,
+            window: query.window,
+            since: since.map(|d| d.to_string()),
+            containers: by_container.into_values().collect(),
         })
     }
 
@@ -4365,7 +4440,7 @@ mod tests {
     }
 
 
-    use crate::types::{StatsScope, StatsWindow, TaskStatsQuery};
+    use crate::types::{ContainerGroup, ContainerStatsQuery, StatsScope, StatsWindow, TaskStatsQuery};
 
     fn utc() -> i32 {
         0
@@ -4490,6 +4565,86 @@ mod tests {
         let bucket = &stats.buckets[0];
         assert_eq!(bucket.bucket.len(), 7, "YYYY-MM");
         assert_eq!(bucket.done, 1);
+    }
+
+    // ── 按容器分组（Projects / Workflows 卡片的窗口内历史数）──────────────
+
+    fn grouped(group: ContainerGroup, window: StatsWindow) -> ContainerStatsQuery {
+        ContainerStatsQuery {
+            group,
+            window,
+            tz_offset_minutes: utc(),
+        }
+    }
+
+    /// 每个容器各算各的：完成数按 `updated_at` 落窗口，`open` 不看窗口。
+    /// 「窗口内 0 完成但仍有在途」的容器**也要出现** —— 它不是"不存在"。
+    #[tokio::test]
+    async fn container_stats_groups_each_container_separately() {
+        let tmp = tempfile::tempdir().unwrap();
+        let db = new_store(tmp.path());
+        let done_pid = project_with_members(&db, "with-done").await;
+        let idle_pid = project_with_members(&db, "only-open").await;
+
+        let t = db
+            .create_task(&done_pid, task_input("done", None), "human")
+            .await
+            .unwrap();
+        db.claim_task(&t.id, "human").await.unwrap();
+        db.submit_task(&t.id, "ok", Vec::new(), Vec::new(), "human")
+            .await
+            .unwrap();
+        db.review_task(&t.id, true, "human", None).await.unwrap();
+        db.create_task(&idle_pid, task_input("open", None), "human")
+            .await
+            .unwrap();
+
+        let stats = db
+            .container_stats(grouped(ContainerGroup::Projects, StatsWindow::Week))
+            .await
+            .unwrap();
+        assert_eq!(stats.containers.len(), 2, "两个容器都要出现");
+        let with_done = stats
+            .containers
+            .iter()
+            .find(|c| c.container_id == done_pid.as_str())
+            .expect("first container");
+        assert_eq!((with_done.done, with_done.submitted, with_done.open), (1, 0, 0));
+        let only_open = stats
+            .containers
+            .iter()
+            .find(|c| c.container_id == idle_pid.as_str())
+            .expect("second container");
+        assert_eq!(
+            (only_open.done, only_open.open),
+            (0, 1),
+            "窗口内没完成、但此刻在途的容器不能被省略"
+        );
+        // 分组口径不串维度：这些任务没有 workflow_id。
+        let workflows = db
+            .container_stats(grouped(ContainerGroup::Workflows, StatsWindow::Week))
+            .await
+            .unwrap();
+        assert!(workflows.containers.is_empty());
+    }
+
+    /// 「全部」窗口没有起点，历史一次性全算进来 —— 卡片切到「全部」时不能
+    /// 悄悄还是本周的数。
+    #[tokio::test]
+    async fn container_stats_all_window_has_no_start() {
+        let tmp = tempfile::tempdir().unwrap();
+        let db = new_store(tmp.path());
+        let pid = project_with_members(&db, "all").await;
+        db.create_task(&pid, task_input("x", None), "human")
+            .await
+            .unwrap();
+        let stats = db
+            .container_stats(grouped(ContainerGroup::Projects, StatsWindow::All))
+            .await
+            .unwrap();
+        assert_eq!(stats.since, None);
+        assert_eq!(stats.containers.len(), 1);
+        assert_eq!(stats.containers[0].open, 1);
     }
 
     /// 一条任务都不匹配时，返回的是零而不是报错 —— 空卡片由前端渲染成「—」，

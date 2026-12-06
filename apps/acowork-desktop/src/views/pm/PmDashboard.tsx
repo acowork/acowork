@@ -34,6 +34,7 @@ import { ProjectAvatar } from "../../components/common/ProjectAvatar";
 import { useTranslation } from "../../i18n/useTranslation";
 import type { DocRequestRow, DocRow } from "../../lib/dashboard/types";
 import {
+  buildContainerHistory,
   buildBotRows,
   groupInProgress,
   pickOpenTasks,
@@ -255,6 +256,8 @@ export function PmDashboard({ onOpenTask }: { onOpenTask: (taskId: string) => vo
   const docRequests = useDashboardStore((s) => s.docRequests);
   const recentDocs = useDashboardStore((s) => s.recentDocs);
   const stats = useDashboardStore((s) => s.stats);
+  const projectStats = useDashboardStore((s) => s.projectStats);
+  const workflowStats = useDashboardStore((s) => s.workflowStats);
   const statsWindow = useDashboardStore((s) => s.statsWindow);
   const loadApprovals = useDashboardStore((s) => s.loadApprovals);
   const loadMyTasks = useDashboardStore((s) => s.loadMyTasks);
@@ -264,6 +267,7 @@ export function PmDashboard({ onOpenTask }: { onOpenTask: (taskId: string) => vo
   const loadDocRequests = useDashboardStore((s) => s.loadDocRequests);
   const loadRecentDocs = useDashboardStore((s) => s.loadRecentDocs);
   const loadStats = useDashboardStore((s) => s.loadStats);
+  const loadContainerStats = useDashboardStore((s) => s.loadContainerStats);
   const review = useDashboardStore((s) => s.review);
   const resetSignals = useDashboardStore((s) => s.reset);
 
@@ -306,6 +310,9 @@ export function PmDashboard({ onOpenTask }: { onOpenTask: (taskId: string) => vo
     // P0 不挂时间窗控件：先固定看"本周"，窗口切换是 P1 的界面活（服务端
     // 已经支持 week/month/all，见 `pmApi.taskStats`）。
     void loadStats(actorId, "week");
+    // 两张历史卡各一份横截面：项目 / 工作流各自独立取数，一个挂了不连坐。
+    void loadContainerStats("projects", "week");
+    void loadContainerStats("workflows", "week");
   }, [
     actorId,
     loadApprovals,
@@ -314,6 +321,7 @@ export function PmDashboard({ onOpenTask }: { onOpenTask: (taskId: string) => vo
     loadDocRequests,
     loadRecentDocs,
     loadStats,
+    loadContainerStats,
   ]);
 
   useEffect(() => {
@@ -334,6 +342,19 @@ export function PmDashboard({ onOpenTask }: { onOpenTask: (taskId: string) => vo
   const running = useMemo(
     () => (inProgress.data ? groupInProgress(inProgress.data, names) : null),
     [inProgress.data, names],
+  );
+  /**
+   * 两张卡各有各的来源，**不交叉**：实时卡吃任务表（`inProgress`），历史卡吃
+   * 聚合表（`*Stats`）。历史卡的输入里没有"在不在跑"这个字段，所以它想漏掉
+   * 一个空闲容器都做不到 —— 这一层分离就是"历史数据"能显示出来的原因。
+   */
+  const projectHistory = useMemo(
+    () => buildContainerHistory(projectStats.data?.containers ?? null),
+    [projectStats.data],
+  );
+  const workflowHistory = useMemo(
+    () => buildContainerHistory(workflowStats.data?.containers ?? null),
+    [workflowStats.data],
   );
   const botRows = useMemo(
     () => buildBotRows({ agents: aliveAgents, workingSince, tokens, worked }),
@@ -551,15 +572,13 @@ export function PmDashboard({ onOpenTask }: { onOpenTask: (taskId: string) => vo
                 >
                   {(data) => (
                     <div className="flex flex-col gap-0.5">
+                      {/* 只放窗口口径：`在途` 是"此刻"的数，已经在左边那张
+                          「我的未完成」的计数里了 —— 同一张卡里并排两个标尺，
+                          读者会以为它们能相加。 */}
                       <StatLine
                         testId="pm-dashboard-me-submitted"
                         label={t("pm.home.submittedInWindow")}
                         value={data.totals.submitted}
-                      />
-                      <StatLine
-                        testId="pm-dashboard-me-open-count"
-                        label={t("pm.home.openNow")}
-                        value={data.totals.open}
                       />
                     </div>
                   )}
@@ -576,84 +595,104 @@ export function PmDashboard({ onOpenTask }: { onOpenTask: (taskId: string) => vo
             count={workingCount}
             scope={t("pm.home.scopeLive")}
           >
-            <Card testId="pm-dashboard-bots-card">
-            {botRows.length === 0 ? (
-              <EmptyLine text={t("pm.home.botsEmpty")} />
-            ) : (
-              <div className="flex min-w-0 flex-col gap-0.5">
-                {botRows.map((row) => (
-                  <div
-                    key={row.instanceId}
-                    data-testid={`pm-dashboard-bot-${row.instanceId}`}
-                    className="list-row flex w-full items-center gap-2 rounded-lg px-2 py-1.5"
-                  >
-                    <span
-                      className={cn(
-                        "shrink-0 rounded-full",
-                        row.working && "ring-2 ring-[var(--color-accent)]/60",
-                      )}
-                    >
-                      <AgentAvatar
-                        agentId={row.instanceId}
-                        displayName={row.name}
-                        avatarUrl={row.avatar}
-                        version={row.version}
-                        builtinAvatarId={row.builtinAvatarId}
-                        size={20}
-                      />
-                    </span>
-                    <span className="min-w-0 flex-1 truncate text-xs text-text-primary">
-                      {row.name}
-                    </span>
-                    {/*
-                      一列只有一个量纲：正在干 → 本次已干多久；没在干 → 本周
-                      干了多久。两个数分开占位会让每行冒出三个数字，而它们回答
-                      的其实是同一个问题。
-                    */}
-                    {row.working ? (
-                      <span className="shrink-0 text-10 text-[var(--color-accent)]">
-                        {workingLabel(row.workingSince)}
-                      </span>
-                    ) : (
-                      <span
-                        className="shrink-0 text-10 tabular-nums text-text-tertiary"
-                        data-testid={`pm-dashboard-bot-worked-${row.instanceId}`}
+            <div className="grid grid-cols-1 items-start gap-3 md:grid-cols-2">
+              {/* NOW: who is working, and for how long. */}
+              <Card
+                testId="pm-dashboard-bots-live"
+                label={t("pm.home.botsLive")}
+                total={workingCount}
+              >
+                {botRows.filter((row) => row.working).length === 0 ? (
+                  <EmptyLine text={t("pm.home.botsLiveEmpty")} />
+                ) : (
+                  botRows
+                    .filter((row) => row.working)
+                    .map((row) => (
+                      <div
+                        key={row.instanceId}
+                        data-testid={`pm-dashboard-bot-${row.instanceId}`}
+                        className="list-row flex w-full items-center gap-2 rounded-lg px-2 py-1.5"
                       >
-                        {row.workedMs.state === "ok"
-                          ? t("pm.home.workedWeek", {
-                              duration: durationLabel(row.workedMs.data ?? 0),
-                            })
-                          : "—"}
+                        <span className="shrink-0 rounded-full ring-2 ring-[var(--color-accent)]/60">
+                          <AgentAvatar
+                            agentId={row.instanceId}
+                            displayName={row.name}
+                            avatarUrl={row.avatar}
+                            version={row.version}
+                            builtinAvatarId={row.builtinAvatarId}
+                            size={20}
+                          />
+                        </span>
+                        <span className="min-w-0 flex-1 truncate text-xs text-text-primary">
+                          {row.name}
+                        </span>
+                        <span className="shrink-0 text-10 text-[var(--color-accent)]">
+                          {workingLabel(row.workingSince)}
+                        </span>
+                      </div>
+                    ))
+                )}
+              </Card>
+
+              {/* HISTORY: this week's working time + all-time tokens. Two
+                  different measurement scopes, each labelled at its number. */}
+              <Card testId="pm-dashboard-bots-stats" label={t("pm.home.botsHistory")}>
+                {botRows.length === 0 ? (
+                  <EmptyLine text={t("pm.home.botsEmpty")} />
+                ) : (
+                  <>
+                    {botRows.map((row) => (
+                      <div
+                        key={row.instanceId}
+                        data-testid={`pm-dashboard-bot-history-${row.instanceId}`}
+                        className="flex w-full items-center gap-2 px-2 py-1"
+                      >
+                        <span className="min-w-0 flex-1 truncate text-xs text-text-primary">
+                          {row.name}
+                        </span>
+                        <span
+                          className="shrink-0 text-10 tabular-nums text-text-secondary"
+                          data-testid={`pm-dashboard-bot-worked-${row.instanceId}`}
+                        >
+                          {row.workedMs.state === "ok"
+                            ? t("pm.home.workedWeek", {
+                                duration: durationLabel(row.workedMs.data ?? 0),
+                              })
+                            : "—"}
+                        </span>
+                        <span
+                          className="shrink-0 text-10 tabular-nums text-text-tertiary"
+                          data-testid={`pm-dashboard-bot-tokens-${row.instanceId}`}
+                        >
+                          {row.tokens.state === "ok"
+                            ? formatTokens(row.tokens.data ?? 0)
+                            : "—"}
+                        </span>
+                      </div>
+                    ))}
+                    <p className="flex flex-wrap items-center gap-x-2 px-2 pt-1 text-10 text-text-tertiary">
+                      <span data-testid="pm-dashboard-bots-worked-total">
+                        {t("pm.home.workedTotal", {
+                          duration:
+                            workedTotal.state === "ok"
+                              ? durationLabel(workedTotal.data ?? 0)
+                              : "—",
+                        })}
                       </span>
-                    )}
-                    <span
-                      className="shrink-0 text-10 tabular-nums text-text-tertiary"
-                      data-testid={`pm-dashboard-bot-tokens-${row.instanceId}`}
-                    >
-                      {row.tokens.state === "ok" ? formatTokens(row.tokens.data ?? 0) : "—"}
-                    </span>
-                  </div>
-                ))}
-                <p className="flex flex-wrap items-center gap-x-2 px-2 pt-1 text-10 text-text-tertiary">
-                  <span>
-                    {t("pm.home.tokensTotal", {
-                      total:
-                        tokenTotal.state === "ok" ? formatTokens(tokenTotal.data ?? 0) : "—",
-                    })}
-                  </span>
-                  <span aria-hidden="true">·</span>
-                  <span data-testid="pm-dashboard-bots-worked-total">
-                    {t("pm.home.workedTotal", {
-                      duration:
-                        workedTotal.state === "ok"
-                          ? durationLabel(workedTotal.data ?? 0)
-                          : "—",
-                    })}
-                  </span>
-                </p>
-              </div>
-            )}
-            </Card>
+                      <span aria-hidden="true">·</span>
+                      <span>
+                        {t("pm.home.tokensTotal", {
+                          total:
+                            tokenTotal.state === "ok"
+                              ? formatTokens(tokenTotal.data ?? 0)
+                              : "—",
+                        })}
+                      </span>
+                    </p>
+                  </>
+                )}
+              </Card>
+            </div>
           </Section>
 
           {/* ── Projects ── */}
@@ -664,38 +703,97 @@ export function PmDashboard({ onOpenTask }: { onOpenTask: (taskId: string) => vo
             count={running ? running.projects.length : null}
             scope={t("pm.home.scopeLive")}
           >
-            <Card testId="pm-dashboard-projects-card">
-            <SourceBody
-              source={inProgress}
-              onRetry={() => void loadInProgress({ force: true })}
-              isEmpty={(data) => groupInProgress(data, names).projects.length === 0}
-              emptyText={t("pm.home.projectsEmpty")}
-            >
-              {(data) =>
-                groupInProgress(data, names).projects.map((container) => (
-                  <RowButton
-                    key={container.id}
-                    testId={`pm-dashboard-project-${container.id}`}
-                    onClick={() => openProject(container.id)}
-                  >
-                    {containerProject(projects, container.id) ? (
-                      <ProjectAvatar
-                        project={containerProject(projects, container.id)!}
-                        size={22}
-                      />
-                    ) : null}
-                    <span className="min-w-0 flex-1 truncate text-xs text-text-primary">
-                      {container.title ?? t("pm.home.unknownContainer")}
-                    </span>
-                    <span className="shrink-0 text-10 tabular-nums text-text-tertiary">
-                      {container.tasks.length}
-                    </span>
-                  </RowButton>
-                ))
-              }
-            </SourceBody>
-            </Card>
+            <div className="grid grid-cols-1 items-start gap-3 md:grid-cols-2">
+              {/* NOW: which containers have work in flight. */}
+              <Card testId="pm-dashboard-projects-card">
+                <SourceBody
+                  source={inProgress}
+                  onRetry={() => void loadInProgress({ force: true })}
+                  isEmpty={(data) => groupInProgress(data, names).projects.length === 0}
+                  emptyText={t("pm.home.projectsEmpty")}
+                >
+                  {(data) =>
+                    groupInProgress(data, names).projects.map((container) => (
+                      <RowButton
+                        key={container.id}
+                        testId={`pm-dashboard-project-${container.id}`}
+                        onClick={() => openProject(container.id)}
+                      >
+                        {containerProject(projects, container.id) ? (
+                          <ProjectAvatar
+                            project={containerProject(projects, container.id)!}
+                            size={22}
+                          />
+                        ) : null}
+                        <span className="min-w-0 flex-1 truncate text-xs text-text-primary">
+                          {container.title ?? t("pm.home.unknownContainer")}
+                        </span>
+                        <span className="shrink-0 text-10 tabular-nums text-text-tertiary">
+                          {container.tasks.length}
+                        </span>
+                      </RowButton>
+                    ))
+                  }
+                </SourceBody>
+              </Card>
+
+              {/* HISTORY: what each container finished inside the window. Its
+                  input is the aggregate, never the task list — a container that
+                  finished all week and is idle right now belongs here. */}
+              <Card
+                testId="pm-dashboard-projects-stats"
+                label={t("pm.home.projectsHistory")}
+              >
+                <SourceBody
+                  source={projectStats}
+                  onRetry={() => void loadContainerStats("projects", "week", { force: true })}
+                  isEmpty={() => projectHistory.rows.length === 0}
+                  emptyText={t("pm.home.statsEmpty")}
+                >
+                  {() => (
+                    <>
+                      {projectHistory.rows.map((container) => (
+                        <RowButton
+                          key={container.id}
+                          testId={`pm-dashboard-projects-stats-row-${container.id}`}
+                          onClick={() => openProject(container.id)}
+                        >
+                          <span className="min-w-0 flex-1 truncate text-xs text-text-primary">
+                            {container.title ?? t("pm.home.unknownContainer")}
+                          </span>
+                          {container.window !== null && container.window.rejected > 0 ? (
+                            <span
+                              className="shrink-0 text-10 tabular-nums text-text-tertiary"
+                              data-testid={`pm-dashboard-projects-stats-rejected-${container.id}`}
+                            >
+                              {t("pm.home.statRejected", { count: container.window.rejected })}
+                            </span>
+                          ) : null}
+                          <span
+                            className="shrink-0 text-10 tabular-nums text-text-secondary"
+                            data-testid={`pm-dashboard-projects-stats-done-${container.id}`}
+                          >
+                            {container.window === null
+                              ? "—"
+                              : t("pm.home.statDone", { count: container.window.done })}
+                          </span>
+                        </RowButton>
+                      ))}
+                      {projectHistory.truncatedBy > 0 ? (
+                        <p
+                          className="px-2 pt-1 text-10 text-text-tertiary"
+                          data-testid="pm-dashboard-projects-stats-more"
+                        >
+                          {t("pm.home.statsMore", { count: projectHistory.truncatedBy })}
+                        </p>
+                      ) : null}
+                    </>
+                  )}
+                </SourceBody>
+              </Card>
+            </div>
           </Section>
+
 
           {/* ── Workflows ── */}
           <Section
@@ -705,39 +803,98 @@ export function PmDashboard({ onOpenTask }: { onOpenTask: (taskId: string) => vo
             count={running ? running.workflows.length : null}
             scope={t("pm.home.scopeLive")}
           >
-            <Card testId="pm-dashboard-workflows-card">
-            <SourceBody
-              source={inProgress}
-              onRetry={() => void loadInProgress({ force: true })}
-              isEmpty={(data) => groupInProgress(data, names).workflows.length === 0}
-              emptyText={t("pm.home.workflowsEmpty")}
-            >
-              {(data) =>
-                groupInProgress(data, names).workflows.map((container) => (
-                  <RowButton
-                    key={container.id}
-                    testId={`pm-dashboard-workflow-${container.id}`}
-                    onClick={() => openWorkflow(container.id)}
-                  >
-                    {containerProject(workflows, container.id) ? (
-                      <ProjectAvatar
-                        project={containerProject(workflows, container.id)!}
-                        scope="workflow"
-                        size={22}
-                      />
-                    ) : null}
-                    <span className="min-w-0 flex-1 truncate text-xs text-text-primary">
-                      {container.title ?? t("pm.home.unknownContainer")}
-                    </span>
-                    <span className="shrink-0 text-10 tabular-nums text-text-tertiary">
-                      {container.tasks.length}
-                    </span>
-                  </RowButton>
-                ))
-              }
-            </SourceBody>
-            </Card>
+            <div className="grid grid-cols-1 items-start gap-3 md:grid-cols-2">
+              {/* NOW: which containers have work in flight. */}
+              <Card testId="pm-dashboard-workflows-card">
+                <SourceBody
+                  source={inProgress}
+                  onRetry={() => void loadInProgress({ force: true })}
+                  isEmpty={(data) => groupInProgress(data, names).workflows.length === 0}
+                  emptyText={t("pm.home.workflowsEmpty")}
+                >
+                  {(data) =>
+                    groupInProgress(data, names).workflows.map((container) => (
+                      <RowButton
+                        key={container.id}
+                        testId={`pm-dashboard-workflow-${container.id}`}
+                        onClick={() => openWorkflow(container.id)}
+                      >
+                        {containerProject(workflows, container.id) ? (
+                          <ProjectAvatar
+                            project={containerProject(workflows, container.id)!}
+                            scope="workflow"
+                            size={22}
+                          />
+                        ) : null}
+                        <span className="min-w-0 flex-1 truncate text-xs text-text-primary">
+                          {container.title ?? t("pm.home.unknownContainer")}
+                        </span>
+                        <span className="shrink-0 text-10 tabular-nums text-text-tertiary">
+                          {container.tasks.length}
+                        </span>
+                      </RowButton>
+                    ))
+                  }
+                </SourceBody>
+              </Card>
+
+              {/* HISTORY: what each container finished inside the window. Its
+                  input is the aggregate, never the task list — a container that
+                  finished all week and is idle right now belongs here. */}
+              <Card
+                testId="pm-dashboard-workflows-stats"
+                label={t("pm.home.workflowsHistory")}
+              >
+                <SourceBody
+                  source={workflowStats}
+                  onRetry={() => void loadContainerStats("workflows", "week", { force: true })}
+                  isEmpty={() => workflowHistory.rows.length === 0}
+                  emptyText={t("pm.home.statsEmpty")}
+                >
+                  {() => (
+                    <>
+                      {workflowHistory.rows.map((container) => (
+                        <RowButton
+                          key={container.id}
+                          testId={`pm-dashboard-workflows-stats-row-${container.id}`}
+                          onClick={() => openWorkflow(container.id)}
+                        >
+                          <span className="min-w-0 flex-1 truncate text-xs text-text-primary">
+                            {container.title ?? t("pm.home.unknownContainer")}
+                          </span>
+                          {container.window !== null && container.window.rejected > 0 ? (
+                            <span
+                              className="shrink-0 text-10 tabular-nums text-text-tertiary"
+                              data-testid={`pm-dashboard-workflows-stats-rejected-${container.id}`}
+                            >
+                              {t("pm.home.statRejected", { count: container.window.rejected })}
+                            </span>
+                          ) : null}
+                          <span
+                            className="shrink-0 text-10 tabular-nums text-text-secondary"
+                            data-testid={`pm-dashboard-workflows-stats-done-${container.id}`}
+                          >
+                            {container.window === null
+                              ? "—"
+                              : t("pm.home.statDone", { count: container.window.done })}
+                          </span>
+                        </RowButton>
+                      ))}
+                      {workflowHistory.truncatedBy > 0 ? (
+                        <p
+                          className="px-2 pt-1 text-10 text-text-tertiary"
+                          data-testid="pm-dashboard-workflows-stats-more"
+                        >
+                          {t("pm.home.statsMore", { count: workflowHistory.truncatedBy })}
+                        </p>
+                      ) : null}
+                    </>
+                  )}
+                </SourceBody>
+              </Card>
+            </div>
           </Section>
+
 
           {/* ── Docs ── */}
           <Section

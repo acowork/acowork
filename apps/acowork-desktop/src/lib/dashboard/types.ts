@@ -78,12 +78,31 @@ export interface TaskRow {
   containerKind: "project" | "workflow" | null;
 }
 
-/** 一个容器（项目 / 工作流）+ 它此刻在跑的任务。 */
+/**
+ * 一个容器在窗口内的数字（`GET /stats/containers` 的一行）。
+ *
+ * 与 `tasks` 并列而不是合并：一个是"此刻有哪些卡在跑"，一个是"这个窗口内
+ * 完成了多少"。同一个容器可能窗口内完成 5 个、此刻一个都没在跑。
+ */
+export interface ContainerWindowStat {
+  done: number;
+  submitted: number;
+  rejected: number;
+  /**
+   * 此刻未结束的任务数。**不属于窗口口径**，所以历史卡不渲染它 —— 一张卡
+   * 只讲一个时间尺度，"本周完成 N · 此刻在途 M"读起来像两个数可以相加。
+   */
+  open: number;
+}
+
+/** 一个容器（项目 / 工作流）+ 它此刻在跑的任务 + 窗口内的数字。 */
 export interface ContainerRow {
   id: string;
   /** 容器显示名；名字还没装载出来时为 null（UI 画「…」而不是 UUID）。 */
   title: string | null;
   tasks: TaskRow[];
+  /** 窗口内数字；统计拉不到 / 这个容器一条都没有时为 null（画「—」）。 */
+  window: ContainerWindowStat | null;
 }
 
 // ────────────────────────────────────────────────────────────────────────────
