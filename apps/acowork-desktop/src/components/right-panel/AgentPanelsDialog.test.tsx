@@ -11,10 +11,15 @@
  */
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { readFileSync } from "node:fs";
+import { dirname, resolve } from "node:path";
+import { fileURLToPath } from "node:url";
 import { AgentPanelsDialog } from "./AgentPanelsDialog";
 import { useAgentStore } from "../../stores/agentStore";
 import { useLayoutStore, SETUP_SECTION_TABS } from "../../stores/layoutStore";
 import * as pmApi from "../../lib/pm-api";
+
+const __dirname = dirname(fileURLToPath(import.meta.url));
 
 // 待审批红点自己取数：PM 服务 + 门铃事件，测试里都换成假的。
 vi.mock("../../lib/pm-api", () => ({
@@ -119,5 +124,24 @@ describe("AgentPanelsDialog", () => {
     });
     expect(body().getAttribute("data-active")).toBe("setup");
     expect(useLayoutStore.getState().activePanelTab).toBe("setup");
+  });
+
+  // The panel bodies are RightPanel's own and paint themselves
+  // `bg-right-panel` — one step BELOW page-bg, which is the wrong reading
+  // inside a dialog (Settings' pane is `modal-surface`, one step above). The
+  // body re-points the token so the same card grammar lands on the same
+  // colour in both dialogs; without it every panel card is a shade bright.
+  it("re-points the right-panel surface on the dialog body", () => {
+    render(<AgentPanelsDialog />);
+    const pane = body().parentElement!;
+    expect(pane.className).toContain("dialog-panel-surface");
+    expect(pane.className).toContain("bg-modal-surface");
+
+    const css = readFileSync(resolve(__dirname, "../../styles/globals.css"), "utf8");
+    // Read the rule itself: the class on the div is only paint if the token
+    // re-point ships with it.
+    expect(css).toMatch(
+      /\.dialog-panel-surface\s*\{\s*--color-right-panel:\s*var\(--color-modal-surface\);\s*\}/,
+    );
   });
 });

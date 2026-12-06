@@ -2050,6 +2050,20 @@ input[type="radio"]:checked {
   border-radius: var(--radius-md);
 }
 
+/* A dialog that re-hosts the right-side panels (AgentPanelsDialog) paints
+ * its body with `bg-right-panel`, because that is what the panel tabs paint
+ * themselves — but `right-panel` is the tone one step BELOW page-bg, while a
+ * dialog's own surface is `modal-surface`, one step above it. The same card
+ * grammar therefore landed on a different colour than Settings (dark:
+ * right-panel 11.7% + 7% white = #2e2e2e, modal-surface 10% + 7% = #28282b),
+ * and the nav, which is an overlay on `modal-surface`, read as one flat
+ * plane. Re-pointing the token on the dialog's body repaints the whole
+ * subtree — each tab's full-bleed root included — instead of threading a
+ * surface prop through every panel that can be shown here. */
+.dialog-panel-surface {
+  --color-right-panel: var(--color-modal-surface);
+}
+
 /* Dialog frames use the clean-style sheet radius in pill mode. The
  * capsule vocabulary rounds every control fully, so a 6px dialog frame
  * beside it reads as square — the panel itself was the one surface the

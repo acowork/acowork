@@ -164,7 +164,7 @@ export function AgentPanelsDialog({ isDebugMode = false }: { isDebugMode?: boole
           </button>
         </nav>
 
-        <div className="relative flex h-full min-h-0 min-w-0 flex-1 flex-col overflow-hidden bg-right-panel">
+        <div className="dialog-panel-surface relative flex h-full min-h-0 min-w-0 flex-1 flex-col overflow-hidden bg-modal-surface">
           <div className="flex shrink-0 items-center justify-between gap-2 px-7 pb-4 pt-[22px] pr-14">
             <h2 className="min-w-0 truncate text-xl font-bold tracking-tight text-text-primary">
               {t(`rightPanel.${current}`)}
