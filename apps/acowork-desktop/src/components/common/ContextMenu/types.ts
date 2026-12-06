@@ -87,6 +87,12 @@ export interface ContextMenuItem<TPayload = undefined> {
   title?: string;
   /** Visual variant — `"danger"` or `"warning"` add the matching CSS class. */
   variant?: ContextMenuItemVariant;
+  /**
+   * When true the menu stays open after the click. Used by rows that swap
+   * the menu's own contents (a second page — "switch theme" → the theme
+   * list) instead of performing an action.
+   */
+  keepOpen?: boolean;
   /** When true, a `<div class="context-menu-divider" />` is rendered before this row. */
   dividerBefore?: boolean;
 }

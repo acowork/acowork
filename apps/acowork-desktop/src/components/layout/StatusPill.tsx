@@ -11,9 +11,10 @@ import { cn } from "../../lib/utils";
  *
  * Why the title bar: the bottom status bar is gone, and the title bar is
  * the only surface that is visible on EVERY view without stealing
- * content height. The Gateway outage pill already lives here for the same
- * reason (see `GatewaySwitcherMenu`), so a second pill next to it reads
- * as one family instead of a stray badge.
+ * content height. This pill and `ConnectionStatusPill` are the connection
+ * signals that stayed in the bar, so they read as one family instead of a
+ * stray badge. (The Gateway switcher itself — which carried the outage
+ * pill — moved into the sidebar account menu.)
  *
  * Click-to-copy survives the move: the message is often a stack trace or
  * a URL the user wants to paste, and the pill is the only place it is

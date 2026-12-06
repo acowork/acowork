@@ -78,7 +78,6 @@ const PENDING: Record<string, string> = {
   "src/components/editor/SymbolSearchPanel.tsx": "sweep C – editor hosts",
   "src/components/harness/AddProviderFlow.tsx": "sweep C – <pre> blobs",
   "src/components/harness/LspTab.tsx": "sweep C – <pre> blobs",
-  "src/components/layout/GatewaySwitcherMenu.tsx": "sweep B – popovers",
   "src/components/onboarding/OnboardingFlow.tsx": "sweep B – flows",
   "src/components/right-panel/AgentSetupTab.tsx": "sweep B – popovers",
   "src/components/right-panel/ToolsCards.tsx": "sweep C – <pre> blobs",

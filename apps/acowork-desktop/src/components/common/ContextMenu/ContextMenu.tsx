@@ -98,10 +98,10 @@ export function ContextMenu<TPayload>({
     event: ReactMouseEvent<HTMLButtonElement>;
     payload: TPayload | undefined;
     selectionAtOpen: string;
-  }) => void | Promise<void>) => {
+  }) => void | Promise<void>, keepOpen?: boolean) => {
     return (event: ReactMouseEvent<HTMLButtonElement>) => {
       void Promise.resolve(fn({ event, payload, selectionAtOpen })).finally(() => {
-        onClose();
+        if (!keepOpen) onClose();
       });
     };
   };
@@ -124,7 +124,12 @@ export function ContextMenu<TPayload>({
           // exactly the same as before: optional `<div class="context-menu-divider">`
           // followed by a single `<button>`. Keeps the existing CSS
           // selector `.context-menu > .context-menu-item` intact.
-          <ContextMenuRow key={item.key} item={item} className={className} onClick={closeAfter(item.onClick)} />
+          <ContextMenuRow
+            key={item.key}
+            item={item}
+            className={className}
+            onClick={closeAfter(item.onClick, item.keepOpen)}
+          />
         );
       })}
     </div>,

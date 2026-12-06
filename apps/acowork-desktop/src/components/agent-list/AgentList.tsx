@@ -1,4 +1,5 @@
 import { useEffect, useState, useRef, useMemo, useCallback, Fragment } from "react";
+
 import { useAgentStore } from "../../stores/agentStore";
 import { isStaleOfflineNode, usableNodesOf } from "../nodes/nodeAvailability";
 import { useChatStore } from "../../stores/chatStore";
@@ -33,9 +34,10 @@ import {
   SIDEBAR_GROUP_HEADER_ICON_CN,
   TREE_NEST_CN,
 } from "../common/sidebarGroupBanner";
-import { Play, Square, Trash2, Info, Copy, Plus, Package, Bug, ChevronRight, UserCog, Settings, Server, Monitor, MessagesSquare, Contact, FolderKanban, Workflow, Eye, EyeOff, FileText, AppWindow, LayoutDashboard, RefreshCw, type LucideIcon } from "lucide-react";
+import { Play, Square, Trash2, Info, Copy, Plus, Package, Bug, ChevronRight, ChevronLeft, Check, Globe, Palette, UserCog, Settings, Server, Monitor, MessagesSquare, Contact, FolderKanban, Workflow, Eye, EyeOff, FileText, AppWindow, LayoutDashboard, RefreshCw, type LucideIcon } from "lucide-react";
 import { invoke } from "@tauri-apps/api/core";
-import { isProcessing, instanceIdOf, type AgentInfo, type CloneResponse, type NavView } from "../../lib/types";
+import { isProcessing, instanceIdOf, type AgentInfo, type CloneResponse, type NavView, type Theme } from "../../lib/types";
+import { gatewayAddressOptions } from "../../lib/gatewayUrl";
 import { startAgentAndSyncUI } from "../../lib/agent-start";
 import { partitionAgentsByNode, nodeDisplayName } from "./partitionAgentsByNode";
 import { attentionByAgent } from "../../lib/sessionAttention";
@@ -62,6 +64,10 @@ import {
 import { DocTreeSidebar } from "../../views/doc/DocTreeSidebar";
 import { DocLibraryDialog } from "../../views/doc/DocLibraryDialog";
 import { AppsTreeLeaves } from "./AppsTreeLeaves";
+
+/** The three theme modes the account menu offers — the same three
+ *  Settings ▸ Appearance lists, in the same order. */
+const THEME_PICKER_ROWS: Theme[] = ["light", "dark", "system"];
 
 /** L1 tree sections in the clean-style left shell (prototype `tree-section`). */
 type TreeL1 = "running" | "chat" | "todos" | "projects" | "workflows" | "docs" | "apps";
@@ -187,6 +193,19 @@ export function AgentList({ width, currentView = "chat", onViewChange, onOpenSet
   const agentMenu = useContextMenu<{ agentId: string }>();
   // The account row's own menu (switch account / node start / settings).
   const accountMenu = useContextMenu<undefined>();
+  /** Which page of the account menu is showing — see `accountMenuItems`. */
+  const [accountMenuPage, setAccountMenuPage] = useState<"root" | "gateway" | "theme">(
+    "root",
+  );
+  // The two nested decisions the menu now hosts (they were two title-bar
+  // popovers). Same store reads those popovers did, so the two doors never
+  // disagree.
+  const gatewayUrl = useSettingsStore((s) => s.gatewayUrl);
+  const gatewayUrlHistory = useSettingsStore((s) => s.gatewayUrlHistory);
+  const lastGoodUrl = useSettingsStore((s) => s.lastGoodUrl);
+  const gatewayRows = gatewayAddressOptions(gatewayUrl, gatewayUrlHistory, lastGoodUrl);
+  const theme = useSettingsStore((s) => s.theme);
+  const setTheme = useSettingsStore((s) => s.setTheme);
   // Create-account palette action opens CreateAccountModal via <UserList>.
   const userListRef = useRef<UserListHandle>(null);
   const [searchQuery, setSearchQuery] = useState("");
@@ -1117,6 +1136,96 @@ export function AgentList({ width, currentView = "chat", onViewChange, onOpenSet
     );
   };
 
+  /**
+   * The account menu, as a two-page menu: the root page (switch account /
+   * nodes / settings) and one "pick a value" page per nested decision. The
+   * gateway switcher and the appearance popover used to be two icon buttons
+   * in the title bar; they are two pages here instead, so the window chrome
+   * stays empty and the controls sit with the account they apply to.
+   *
+   * `keepOpen` on the page-opening rows is what makes the swap work: the
+   * menu stays up, only its `items` change.
+   */
+  const accountMenuItems = (): ContextMenuItem<undefined>[] => {
+    if (accountMenuPage === "gateway") {
+      return [
+        {
+          key: "gateway-back",
+          icon: <ChevronLeft size={14} />,
+          label: t("common.back"),
+          keepOpen: true,
+          onClick: () => setAccountMenuPage("root"),
+        },
+        ...gatewayRows.map((url) => ({
+          key: `gateway-pick:${url}`,
+          icon: url === gatewayUrl ? <Check size={14} /> : <Globe size={14} />,
+          label: url,
+          onClick: () => void useSettingsStore.getState().switchGateway(url),
+        })),
+      ];
+    }
+    if (accountMenuPage === "theme") {
+      return [
+        {
+          key: "theme-back",
+          icon: <ChevronLeft size={14} />,
+          label: t("common.back"),
+          keepOpen: true,
+          onClick: () => setAccountMenuPage("root"),
+        },
+        ...THEME_PICKER_ROWS.map((value) => ({
+          key: `theme-pick:${value}`,
+          icon: value === theme ? <Check size={14} /> : <Palette size={14} />,
+          label: t(`settings.${value}`),
+          onClick: () => setTheme(value),
+        })),
+      ];
+    }
+    return [
+      {
+        key: "switch-account",
+        icon: <RefreshCw size={14} />,
+        label: t("account.switchAccount"),
+        onClick: () => void useAuthStore.getState().switchAccount(),
+      },
+      {
+        key: "switch-gateway",
+        icon: <Globe size={14} />,
+        label: t("titleBar.switchGatewayServer"),
+        dividerBefore: true,
+        keepOpen: true,
+        onClick: () => setAccountMenuPage("gateway"),
+      },
+      {
+        key: "switch-theme",
+        icon: <Palette size={14} />,
+        label: t("titleBar.switchTheme"),
+        keepOpen: true,
+        onClick: () => setAccountMenuPage("theme"),
+      },
+      {
+        key: "start-local-node",
+        icon: <Server size={14} />,
+        label: t("agentList.createLocalNode"),
+        dividerBefore: true,
+        onClick: () => void handleCreateLocalNode(),
+      },
+      {
+        key: "start-remote-node",
+        icon: <Monitor size={14} />,
+        label: t("agentList.enrollRemoteNode"),
+        onClick: () => setRemoteEnrollOpen(true),
+      },
+      {
+        key: "settings",
+        icon: <Settings size={14} />,
+        label: t("navBar.settings"),
+        dividerBefore: true,
+        onClick: () => onOpenSettings?.(),
+      },
+    ];
+  };
+
   return (
     // The pane wears the shared capsule shell (`CAPSULE_PANE_CN`) like
     // every other view's left column — pm / doc / settings all draw a
@@ -1536,6 +1645,7 @@ export function AgentList({ width, currentView = "chat", onViewChange, onOpenSet
             // (the flip-above logic then puts it just over the sidebar
             // footer). `firstElementChild` is the avatar itself — the row
             // is avatar (+ name) and nothing else.
+            setAccountMenuPage("root");
             const avatar = e.currentTarget.firstElementChild?.getBoundingClientRect();
             accountMenu.openAt(
               e,
@@ -1576,33 +1686,7 @@ export function AgentList({ width, currentView = "chat", onViewChange, onOpenSet
         payload={accountMenu.payload}
         selectionAtOpen={accountMenu.selectionAtOpen}
         onClose={accountMenu.close}
-        items={[
-          {
-            key: "switch-account",
-            icon: <RefreshCw size={14} />,
-            label: t("account.switchAccount"),
-            onClick: () => void useAuthStore.getState().switchAccount(),
-          },
-          {
-            key: "start-local-node",
-            icon: <Server size={14} />,
-            label: t("agentList.createLocalNode"),
-            onClick: () => void handleCreateLocalNode(),
-          },
-          {
-            key: "start-remote-node",
-            icon: <Monitor size={14} />,
-            label: t("agentList.enrollRemoteNode"),
-            onClick: () => setRemoteEnrollOpen(true),
-          },
-          {
-            key: "settings",
-            icon: <Settings size={14} />,
-            label: t("navBar.settings"),
-            dividerBefore: true,
-            onClick: () => onOpenSettings?.(),
-          },
-        ]}
+        items={accountMenuItems()}
       />
 
       {/* Unified context menu — items only depend on the right-clicked agent. */}

@@ -60,4 +60,29 @@ describe("AgentList account row", () => {
     expect(screen.getByText("agentList.enrollRemoteNode")).toBeTruthy();
     expect(screen.getByText("navBar.settings")).toBeTruthy();
   });
+
+  it("nests the gateway and theme pickers as a second page of the menu", () => {
+    // Both used to be icon buttons in the title bar. They are two nested
+    // pages now: the row swaps the menu's contents instead of closing it
+    // (`keepOpen`), and each list writes the same store the old popovers did.
+    render(<AgentList />);
+    fireEvent.click(screen.getByLabelText("account.menuAriaLabel"));
+
+    fireEvent.click(screen.getByText("titleBar.switchGatewayServer"));
+    // Still open, showing addresses + a way back.
+    expect(screen.getByText("common.back")).toBeTruthy();
+    expect(screen.queryByText("account.switchAccount")).toBeNull();
+    expect(screen.getByText(useSettingsStore.getState().gatewayUrl)).toBeTruthy();
+
+    fireEvent.click(screen.getByText("common.back"));
+    expect(screen.getByText("account.switchAccount")).toBeTruthy();
+
+    fireEvent.click(screen.getByText("titleBar.switchTheme"));
+    expect(screen.getByText("settings.light")).toBeTruthy();
+    expect(screen.getByText("settings.dark")).toBeTruthy();
+    expect(screen.getByText("settings.system")).toBeTruthy();
+
+    fireEvent.click(screen.getByText("settings.dark"));
+    expect(useSettingsStore.getState().theme).toBe("dark");
+  });
 });
