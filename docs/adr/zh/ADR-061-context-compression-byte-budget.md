@@ -500,6 +500,13 @@ match compact_via_llm(...).await {
 
 **实现**：`assert_user_messages_preserved(plan, original)` 校验，违反即 `CompressError::BugInPlan`。
 
+> **修订（ADR-129, 2026-02-14）**：本条不变量改为 `assert_user_intents_traced`。归档会把一整段
+> 用户消息搬出活跃上下文（ADR-129 不变量 9），"逐字保留"与归档直接冲突。新表述为：**每一条被
+> 折叠的用户消息，其意图必须能在某个分支的 detail 结论段或 brief 中追溯**，校验在归档事务内完成
+> （`archive_generate` 校验 intents 覆盖），而不是压缩后的事后断言；原文保存在分支文件里，按 id 可取回。
+> 本节其余约束对未被归档的历史继续有效：级 1–4 的就地摘要、级 5（全量蒸馏）都保留，
+> 新增的只是「被归档的跨度」这一条路径，它的意图校验在归档事务内完成。
+
 ### 13.3 summary 必须包含 user_intent
 
 LLM 输出缺少 `<user_intent>` 时，fallback 用原始 user 消息拼接（§8.2）；`<summary>` 标签缺失时整段输出当 summary（§8.3）。

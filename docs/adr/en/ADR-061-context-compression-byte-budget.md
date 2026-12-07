@@ -460,6 +460,16 @@ Any successful compression must satisfy `compression_ratio >= min_ratio` (defaul
 
 **Implementation**: validated by `assert_user_messages_preserved(plan, original)`; a violation returns `CompressError::BugInPlan`.
 
+> **Amended (ADR-129, 2026-02-14)**: this invariant becomes `assert_user_intents_traced`. Archiving
+> moves a whole span of user messages out of the active context (ADR-129 invariant 9), so
+> "preserve verbatim" conflicts with it directly. The new statement: **every folded user message
+> must have its intent traceable** in some branch's detail conclusion section or `brief`, checked
+> inside the archive transaction (`archive_generate` verifies intent coverage) rather than as a
+> post-hoc assertion after compression; the original text is kept in the branch file and
+> retrievable by id. The rest of this section still governs history that is not archived: the
+> in-place L1–L4 summaries and level 5 (full distillation) both stay; ADR-129 adds one more path —
+> the archived span — whose intent check runs inside the archive transaction.
+
 ### 13.3 The Summary Must Contain user_intent
 
 When the LLM output lacks `<user_intent>`, fall back to concatenating the original user messages (§8.2); when the `<summary>` tag is missing, treat the whole output as the summary (§8.3).

@@ -6,7 +6,7 @@
 > these files are translations maintained alongside it. When the two disagree, the Chinese
 > document governs.
 
-**Coverage**: 121 / 121 documents translated.
+**Coverage**: 122 / 122 documents translated.
 
 Numbering notes: `037` is unused; `061` and `062` each have two files (a decision and its
 companion report), so the count exceeds the number of unique ADR numbers.
@@ -41,6 +41,7 @@ ADRs are not a sequence to be read front to back. Suggested entry points:
 | Why a task chain runs to `submitted` without waiting for a human, where the one remaining checkpoint is, and what a rejection does to the tasks built on it | [ADR-125](./ADR-125-unattended-task-chain-dependency-gate.md) |
 | Why shell soft-yields (sync vs async), completion-notice wake, and turn-end Pending Jobs UI | [ADR-126](./ADR-126-shell-soft-yield-background-jobs.md) |
 | Why a hosted app installs in two halves, which half `disable` belongs to, and how a remote Gateway stops re-sending the whole wasm bundle | [ADR-127](./ADR-127-hosted-app-client-ui-install-state.md) |
+| How a session's context is folded, and what happens to history too old to keep inline | [ADR-129](./ADR-129-context-branches.md) |
 | Why Save stays in DOC and the local disk is only reached through Download (DingTalk-style egress) | [ADR-128](./ADR-128-doc-system-of-record-download-egress.md) |
 
 ## Index
@@ -168,6 +169,7 @@ ADRs are not a sequence to be read front to back. Suggested entry points:
 | 126 | [ADR-126](./ADR-126-shell-soft-yield-background-jobs.md) | Shell Soft-Yield — sync (`block_until_ms>0`) / async (`=0`) + completion-notice wake; de-emphasize await polling; `SessionState.background_shell_jobs` → turn-end Pending Jobs above Deliverables; `tool_timeout_ms` = hard-kill ceiling | Accepted (2026-12-03; revised same day for notice-first UX) | [zh](../zh/ADR-126-shell-soft-yield-background-jobs.md) |
 | 127 | [ADR-127](./ADR-127-hosted-app-client-ui-install-state.md) | A Hosted App's Client-Side UI — Installation Splits into a Host-Side Service and a Client-Side UI, and `disable` Becomes the User's — the host keeps only install/uninstall plus `mcp.auto_inject`; the `ui/` bundle is cached per machine under `{app_data}/acowork/app-ui/{app_id}/{fingerprint}/`, the four derived states (`not_installed` / `backend_only` / `ready` / `ui_stale`) live only in Desktop, and the `ui` channel gains `immutable` caching + brotli + streaming | Accepted (2026-12-03; the app process stays on the Gateway's loopback because MCP is native, never wasm) | [zh](../zh/ADR-127-hosted-app-client-ui-install-state.md) |
 | 128 | [ADR-128](./ADR-128-doc-system-of-record-download-egress.md) | DOC Is the System of Record; Local Disk Only via Download Egress (DingTalk-Style) — Save / Save As write DOC only; reaching the PC requires an explicit download DOC can deny; local paths are host-issued, never a general `file:` bridge | Accepted (2026-12-04; DingTalk-style online doc egress) | [zh](../zh/ADR-128-doc-system-of-record-download-egress.md) |
+| 129 | [ADR-129](./ADR-129-context-branches.md) | Context Branches: Normalized Context Management — a session is a directory (`seg-NNNNN.jsonl` / `index.jsonl` / `branches/B-*` / `jobs/J-*`); archiving is an O(1) segment rename, not an O(span) rewrite; the projection is one `user` message named `branch_index`; `context_recall` serves archives and subagent jobs through one entry point under one budget (conclusion ≤400 tok, ≤2 per turn, 20%/40% session window); subagent results become Job branches, not resident `User` notices | Accepted (2026-02-14; supersedes ADR-032 and the L1–L4 summary path; ADR-061 §13.2 invariant becomes `assert_user_intents_traced`) | [zh](../zh/ADR-129-context-branches.md) |
 
 ---
 
