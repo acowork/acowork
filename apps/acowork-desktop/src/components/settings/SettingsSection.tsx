@@ -18,6 +18,14 @@ import { ChevronRight } from "lucide-react";
 import { cn } from "../../lib/utils";
 import { interactiveHover } from "../../lib/ui-styles";
 
+/**
+ * The soft rounded body a section's content sits in. Exported so a surface
+ * that renders the same card OUTSIDE a `SettingsSection` (the phone-pairing
+ * dialog) looks identical to the settings page.
+ */
+export const SETTINGS_SECTION_BODY_CLASS =
+  "overflow-hidden rounded-[14px] bg-black/[0.04] py-1 dark:bg-white/[0.07]";
+
 export function SettingsSection({
   title,
   trailing,
@@ -40,12 +48,7 @@ export function SettingsSection({
 }) {
   const [open, setOpen] = useState(defaultOpen);
   const body = (
-    <div
-      className={cn(
-        "overflow-hidden rounded-[14px] bg-black/[0.04] py-1 dark:bg-white/[0.07]",
-        bodyClassName,
-      )}
-    >
+    <div className={cn(SETTINGS_SECTION_BODY_CLASS, bodyClassName)}>
       {children}
     </div>
   );

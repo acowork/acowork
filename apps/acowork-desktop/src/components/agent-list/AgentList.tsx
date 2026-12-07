@@ -12,6 +12,7 @@ import { CloneDialog } from "./CloneDialog";
 import { PermissionDialog, type PermissionTarget } from "./PermissionDialog";
 import { AgentLibraryDialog } from "./AgentLibraryDialog";
 import { RemoteNodeEnrollDialog } from "../nodes/RemoteNodeEnrollDialog";
+import { ConnectPhoneDialog } from "../settings/ConnectPhoneDialog";
 import { PublishWizard } from "./PublishWizard";
 import { CreateWizard } from "./CreateWizard";
 import { AgentAvatar } from "../common/AgentAvatar";
@@ -34,7 +35,7 @@ import {
   SIDEBAR_GROUP_HEADER_ICON_CN,
   TREE_NEST_CN,
 } from "../common/sidebarGroupBanner";
-import { Play, Square, Trash2, Info, Copy, Plus, Package, Bug, ChevronRight, ChevronLeft, Check, Globe, Palette, UserCog, Settings, Server, Monitor, MessagesSquare, Contact, FolderKanban, Workflow, Eye, EyeOff, FileText, AppWindow, LayoutDashboard, RefreshCw, type LucideIcon } from "lucide-react";
+import { Play, Square, Trash2, Info, Copy, Plus, Package, Bug, ChevronRight, ChevronLeft, Check, Globe, Palette, UserCog, Settings, Server, Monitor, MessagesSquare, Contact, FolderKanban, Workflow, Eye, EyeOff, FileText, AppWindow, LayoutDashboard, RefreshCw, Smartphone, type LucideIcon } from "lucide-react";
 import { invoke } from "@tauri-apps/api/core";
 import { isProcessing, instanceIdOf, type AgentInfo, type CloneResponse, type NavView, type Theme } from "../../lib/types";
 import { gatewayAddressOptions } from "../../lib/gatewayUrl";
@@ -239,6 +240,9 @@ export function AgentList({ width, currentView = "chat", onViewChange, onOpenSet
   const setPalette = useLayoutStore((s) => s.setTreePalette);
   const profile = useUserProfileStore((s) => s.profile);
   const account = useAuthStore((s) => s.account);
+  // Phone pairing mints the token from the signed-in identity, so the entry
+  // only exists for a logged-in account (same gate as the settings card).
+  const loggedIn = useAuthStore((s) => s.status === "logged_in");
   // Agent library dialog. Both install entries — the `+` menu and an empty
   // node group — open the SAME component (PRD REQ-001); the node the empty
   // group represents is only a pre-selection now, because the target picker
@@ -247,6 +251,7 @@ export function AgentList({ width, currentView = "chat", onViewChange, onOpenSet
     open: false,
   });
   const [remoteEnrollOpen, setRemoteEnrollOpen] = useState(false);
+  const [connectPhoneOpen, setConnectPhoneOpen] = useState(false);
 
   // "Create account" menu item gate. Mirrors the same canInvite logic used
   // by the old user-list banner "+" (see ADR-076 §决策 6): admins always,
@@ -1291,6 +1296,18 @@ export function AgentList({ width, currentView = "chat", onViewChange, onOpenSet
         label: t("agentList.enrollRemoteNode"),
         onClick: () => setRemoteEnrollOpen(true),
       },
+      ...(loggedIn
+        ? [
+            {
+              key: "connect-phone",
+              icon: <Smartphone size={14} />,
+              // Same string as the settings section it mirrors — one label
+              // for the one feature, no second translation to keep in sync.
+              label: t("settings.pairingTitle"),
+              onClick: () => setConnectPhoneOpen(true),
+            },
+          ]
+        : []),
       {
         key: "settings",
         icon: <Settings size={14} />,
@@ -1815,6 +1832,12 @@ export function AgentList({ width, currentView = "chat", onViewChange, onOpenSet
       <RemoteNodeEnrollDialog
         open={remoteEnrollOpen}
         onClose={() => setRemoteEnrollOpen(false)}
+      />
+
+      {/* Phone pairing (方案③) — same card as Settings → My Profile. */}
+      <ConnectPhoneDialog
+        open={connectPhoneOpen}
+        onClose={() => setConnectPhoneOpen(false)}
       />
 
       {/* Confirm dialog */}
