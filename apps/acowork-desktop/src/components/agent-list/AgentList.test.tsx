@@ -22,7 +22,7 @@ import { useSettingsStore } from "../../stores/settingsStore";
 import { useProjectGroupStore } from "../../stores/projectGroupStore";
 import { useChatStore } from "../../stores/chatStore";
 import { useAgentInboxStore } from "../../stores/agentInboxStore";
-import { useLayoutStore } from "../../stores/layoutStore";
+import { CONVERSATION_PIN_MS, useLayoutStore } from "../../stores/layoutStore";
 import type { AgentInfo, NodeInfo, NavView } from "../../lib/types";
 
 const node = (id: string): NodeInfo => ({ node_id: id, node_name: id, online: true, capabilities: [] });
@@ -147,7 +147,7 @@ describe("AgentList chat avatar strip", () => {
     // `useEffect([selectedAgentId])`, re-picking the bot that is already on
     // screen changed nothing, so the effect never re-ran and nothing was
     // pinned. `selectAgent` writes the pin unconditionally now — including for
-    // the same id, which is what turns a re-pick into a fresh 3 minutes.
+    // the same id, which is what turns a re-pick into a fresh TTL.
     const stale = Date.now() - 10 * 60 * 1000;
     useLayoutStore.setState({ conversationPins: { "agent:Alice": stale } });
     useAgentStore.setState({ selectedAgentId: "Alice" });
@@ -155,7 +155,7 @@ describe("AgentList chat avatar strip", () => {
     expect(useLayoutStore.getState().conversationPins["agent:Alice"]).toBeGreaterThan(stale);
   });
 
-  it("keeps a bot that finished a long turn off screen for another 3 minutes", () => {
+  it("keeps a bot that finished a long turn off screen for another TTL", () => {
     // The other half of the rule: the countdown needs BOTH "not in front" and
     // "idle". A bot working off screen refreshes its pin too, so the turn's end
     // starts the countdown instead of triggering the removal.
@@ -179,7 +179,9 @@ describe("AgentList chat avatar strip", () => {
       nodes: [node("Workstation")],
       agents: { Alice: storage(agent("Alice", "Workstation")) },
     });
-    useLayoutStore.setState({ conversationPins: { "agent:Alice": Date.now() - 4 * 60 * 1000 } });
+    useLayoutStore.setState({
+      conversationPins: { "agent:Alice": Date.now() - CONVERSATION_PIN_MS - 1 },
+    });
     render(<AgentList currentView="chat" />);
     expect(screen.queryAllByTestId("chat-strip-bot")).toHaveLength(0);
     // …and the way in comes back with it.

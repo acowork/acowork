@@ -767,7 +767,7 @@ export function AgentList({ width, currentView = "chat", onViewChange, onOpenSet
   const conversationPins = useLayoutStore((s) => s.conversationPins);
 
   // A pin that expires while the app sits still must still leave the strip,
-  // so a re-render has to be forced. 30s granularity against a 3min TTL: the
+  // so a re-render has to be forced. 30s granularity against the pin TTL: the
   // worst case is a row lingering half a minute, and the timer only exists
   // while something is actually pinned.
   const [pinNow, setPinNow] = useState(() => Date.now());
@@ -787,12 +787,12 @@ export function AgentList({ width, currentView = "chat", onViewChange, onOpenSet
     [conversationPins, pinNow],
   );
 
-  // The TTL counts "3 minutes of being neither in front nor working", so the
-  // pin of anything that IS one of those has to be refreshed while it is: a bot
-  // watched for ten minutes used to burn its pin on screen, and the instant its
-  // turn ended (busy -> idle) the row vanished — same for a long turn finished
-  // off screen. Refreshing rewrites "3 minutes from NOW", which is why the
-  // countdown starts on leaving, not on going idle.
+  // The TTL counts "the whole TTL of being neither in front nor working", so
+  // the pin of anything that IS one of those has to be refreshed while it is: a
+  // bot watched for ten minutes used to burn its pin on screen, and the instant
+  // its turn ended (busy -> idle) the row vanished — same for a long turn
+  // finished off screen. Refreshing rewrites "the TTL from NOW", which is why
+  // the countdown starts on leaving, not on going idle.
   // `liveKey` is a string so a re-render cannot restart the interval.
   const liveKeys = useMemo(() => {
     const inFront = currentView === "chat";

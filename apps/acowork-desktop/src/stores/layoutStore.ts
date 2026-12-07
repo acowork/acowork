@@ -238,10 +238,10 @@ interface LayoutState {
 }
 
 /** How long a conversation stays in the Chat section after it stops being
- *  busy / unread / on screen. Three minutes is the user's number: long
- *  enough to act on what you just picked, short enough that the strip
- *  returns to "what needs me" on its own. */
-export const CONVERSATION_PIN_MS = 3 * 60 * 1000;
+ *  busy / unread / on screen. The user's number: long enough that a bot you
+ *  just talked to is still there tomorrow, so the strip doubles as a shelf
+ *  of recent conversations rather than only "what needs me". */
+export const CONVERSATION_PIN_MS = 24 * 60 * 60 * 1000;
 
 /** How stale a pin may get before a keep-alive refreshes it. The pin of a
  *  conversation that is in the foreground or working must never expire, so
