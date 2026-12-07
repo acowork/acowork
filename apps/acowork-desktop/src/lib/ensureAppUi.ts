@@ -13,6 +13,7 @@ import {
 import {
     deriveHostedUiState,
     getAppUiStatus,
+    hasAppUiVersion,
     hostVersion,
     installAppUiFromPath,
     installAppUiFromUrl,
@@ -113,6 +114,44 @@ export async function resolveAppById(appId: string): Promise<AppDto | null> {
     } catch {
         return null;
     }
+}
+
+/** Where an installed app's `ui/` comes from: a picked `.app`, or its package URL. */
+export type AppUiSource =
+    | { kind: "path"; path: string }
+    | { kind: "url"; url: string; sha256: string };
+
+/**
+ * ADR-127: unpack `ui/` for an app the host has just installed, from a source
+ * the caller already holds — the picked `.app` it uploaded, or the gallery
+ * package it downloaded. No dialog, no second gallery round-trip.
+ *
+ * This is the shared step every install surface owes: whether the package came
+ * from Gallery or from "Local .app", the half that makes Open app possible is
+ * the same, and only this function decides that it is done (a cached version is
+ * a no-op, and a successful unpack bumps the hosted-apps epoch so every surface
+ * re-derives `ui_state`).
+ */
+export async function installAppUiFromSource(
+    appId: string,
+    version: string,
+    source: AppUiSource,
+): Promise<void> {
+    // A throwing probe means "unknown" (browser-dev has no Tauri commands), not
+    // "cached" — the install attempt that follows reports the real problem.
+    let cached = false;
+    try {
+        cached = await hasAppUiVersion(appId, version);
+    } catch {
+        cached = false;
+    }
+    if (cached) return;
+    if (source.kind === "path") {
+        await installAppUiFromPath(appId, version, source.path);
+    } else {
+        await installAppUiFromUrl(appId, version, source.url, source.sha256);
+    }
+    useLayoutStore.getState().bumpHostedAppsEpoch();
 }
 
 export interface InstallAppUiOptions {
