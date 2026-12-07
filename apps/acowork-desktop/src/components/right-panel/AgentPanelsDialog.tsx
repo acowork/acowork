@@ -19,6 +19,7 @@
  */
 import { useEffect, type ReactNode } from "react";
 import {
+  CalendarClock,
   Cpu,
   FileText,
   ListChecks,
@@ -51,6 +52,7 @@ import { RightPanel } from "./RightPanel";
 
 const NAV_ICONS: Partial<Record<PanelTab, ReactNode>> = {
   setup: <OutlineSettingsIcon className="h-4 w-4" />,
+  schedules: <CalendarClock className="h-4 w-4" />,
   sessionParams: <SlidersHorizontal className="h-4 w-4" />,
   modelParams: <Cpu className="h-4 w-4" />,
   chatRouter: <Route className="h-4 w-4" />,

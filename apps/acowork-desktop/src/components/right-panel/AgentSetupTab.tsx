@@ -31,6 +31,7 @@ import { flushPendingWrites } from "./agentSetupPendingWrites";
 import { buildProfilePatchFromServerConfig } from "./agentSetupConfigSync";
 import { resolveEffectiveAvatar } from "./agentSetupAvatar";
 import { PromptsSkillsCard } from "../debug/PromptsSkillsCard";
+import { SchedulesCard } from "./SchedulesCard";
 import { PermissionDialog } from "../agent-list/PermissionDialog";
 import { ToolsCards } from "./ToolsCards";
 import { OverlayScrollbar } from "../common/OverlayScrollbar";
@@ -1616,6 +1617,12 @@ export function AgentSetupTab({ section }: { section: AgentSetupSection }) {
 
       <div style={{ display: section === "promptsSkills" ? undefined : "none" }}>
         <PromptsSkillsCard />
+      </div>
+
+      {/* 定时任务：cron 是实例级事实（`/api/agents/{id}/cron`），所以它和
+          权限 / 提示词 / MCP 同在一个 bot 面板里，而不是左栏另开一条 band。 */}
+      <div style={{ display: section === "schedules" ? undefined : "none" }}>
+        <SchedulesCard />
       </div>
 
       <ToolsCards section={section} />
