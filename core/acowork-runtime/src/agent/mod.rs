@@ -38,6 +38,7 @@ pub mod self_identity;
 pub use llm_availability::{LlmAvailability, LlmAvailabilityRegistry};
 pub mod session;
 pub mod session_config;
+pub mod subagent_host;
 pub mod session_core;
 pub mod session_state;
 pub mod turn_deliverables;

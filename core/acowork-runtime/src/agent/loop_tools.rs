@@ -24,8 +24,16 @@ use crate::agent::loop_detector::{LoopDetectionResult, LoopPattern, ResponseLeve
 use crate::agent::session_state::SessionStatus;
 use crate::error::{Result, RuntimeError};
 use crate::security::approval_gate::{ApprovalGate, ApprovalRequest};
-use crate::security::shell_risk::{self, ShellRisk};
-use acowork_core::ShellApprovalThreshold;
+use crate::security::shell_risk::ShellRisk;
+
+// The risk *policy* now lives in the middleware layer
+// (`security::tool_approval`) so a second executor — the subagent runner — can
+// ask the same question without importing the agent loop. Re-exported under
+// their original names because every call site and test in this module still
+// names them in this scope.
+pub(crate) use crate::security::tool_approval::{
+    approval_policy, is_shell_tool, refuses_without_gate,
+};
 
 use super::loop_::{AgentLoop, ControlDecision};
 use super::loop_approval::{
@@ -114,6 +122,18 @@ impl AgentLoop {
             has_approval_gate = approval_gate.is_some(),
             threshold = ?shell_threshold,
             "Shell approval gate status"
+        );
+
+        // Subagent jobs (design `子代理异步任务工具-技术方案` §3): publish this
+        // round's host snapshot — provider, model, activated tool pool and the
+        // approval channel above — so `subagent_spawn` reads the same facts
+        // this turn runs with. Registered before any call is spawned, because
+        // a spawn lands in this very batch.
+        self.register_subagent_host(
+            approval_gate.clone(),
+            shell_threshold,
+            std::sync::Arc::new(self.core.shell_risk_rules.clone()),
+            self_change_budget.clone(),
         );
 
         // Spawn each tool as an independent task
@@ -959,135 +979,6 @@ pub(crate) async fn execute_single_tool_output(
     }
 }
 
-/// Check if a given risk level meets or exceeds the threshold.
-/// Risk ordering: Low < Medium < High < Blocked.
-fn risk_meets_threshold(risk: ShellRisk, threshold: ShellRisk) -> bool {
-    fn risk_ordinal(r: ShellRisk) -> u8 {
-        match r {
-            ShellRisk::Low => 0,
-            ShellRisk::Medium => 1,
-            ShellRisk::High => 2,
-            ShellRisk::Blocked => 3,
-        }
-    }
-    risk_ordinal(risk) >= risk_ordinal(threshold)
-}
-
-/// True for the shell tool names registered by the Runtime.
-///
-/// Single source for two call sites that must agree: the approval policy
-/// (which decides whether to ask the user) and the ADR-078 git-refresh
-/// nudge (which decides whether to look at git state again). A shell
-/// reached by one and missed by the other would be a security gap or a
-/// stale-UI bug respectively, so the names live here once rather than
-/// being spelled out at both sites.
-fn is_shell_tool(name: &str) -> bool {
-    matches!(name, "bash" | "powershell" | "pwsh" | "shell")
-}
-
-/// Whether a tool may not run on an execution path that skips the gate.
-///
-/// `execute_tool_by_name` runs a tool directly, with no human to ask, so it
-/// refuses whatever [`approval_policy`] would gate — otherwise the invariant
-/// "a gated tool never runs unasked" would hold for the LLM path only.
-pub(crate) fn refuses_without_gate(name: &str, params: &serde_json::Value) -> bool {
-    is_shell_tool(name)
-        || (name == crate::security::self_change::SELF_EVOLVE_TOOL
-            && crate::security::self_change::needs_approval(params))
-}
-
-/// Decide whether one tool call needs a human before it runs.
-///
-/// Three branches, in this order:
-/// 1. the 4 shell tools — the pre-existing risk assessment, expressed as a
-///    policy (a Blocked command yields a request so the caller keeps the hard
-///    floor: never asked, never bypassed by "Auto-approve");
-/// 2. `self_evolve` — every call except `find` asks, unconditionally: no
-///    threshold, no switch, no risk downgrade (design §5, card S5 ②);
-/// 3. everything else — `find` included — no prompt.
-///
-/// `tool_call_id` is stamped by the caller: the policy has no call identity.
-fn approval_policy(
-    name: &str,
-    params_json: &str,
-    threshold: &ShellApprovalThreshold,
-    rules: &crate::security::shell_risk::ShellRiskRules,
-) -> Option<ApprovalRequest> {
-    // ── self_evolve: unconditional ───────────────────────────────────────
-    if name == crate::security::self_change::SELF_EVOLVE_TOOL {
-        let params: serde_json::Value =
-            serde_json::from_str(params_json).unwrap_or(serde_json::Value::Null);
-        if !crate::security::self_change::needs_approval(&params) {
-            return None;
-        }
-        let action = params
-            .get("action")
-            .and_then(|v| v.as_str())
-            .unwrap_or_default()
-            .to_string();
-        return Some(ApprovalRequest {
-            tool_name: name.to_string(),
-            action: action.clone(),
-            // High, not a computed risk: the operation persists a change to
-            // this agent's own identity/config.
-            risk_level: ShellRisk::High,
-            reason: format!("self_evolve `{action}` writes this agent's instance state"),
-            executable_paths: Vec::new(),
-            provenance_elevated: false,
-            tool_call_id: String::new(),
-        });
-    }
-
-    // ── shell: assessment unchanged ──────────────────────────────────────
-    if !is_shell_tool(name) {
-        return None;
-    }
-    let params: serde_json::Value = match serde_json::from_str(params_json) {
-        Ok(p) => p,
-        Err(e) => {
-            tracing::warn!("approval_policy: failed to parse shell params: {}", e);
-            return None; // Let the tool report the parse error.
-        }
-    };
-    let command = params
-        .get("command")
-        .and_then(|v| v.as_str())
-        .unwrap_or("");
-    if command.is_empty() {
-        return None; // Unparsable / empty params: let the tool report it.
-    }
-    // Assess risk (with no provenance lookup in the spawned task context)
-    let assessment = shell_risk::assess_shell_risk(command, |_path| None, rules);
-
-    // Blocked commands are rejected unconditionally — a hard safety floor
-    // that even "Auto-approve" cannot bypass (e.g. `rm -rf /`).
-    if assessment.risk != ShellRisk::Blocked {
-        // "Auto-approve" threshold: skip the prompt (Blocked handled above).
-        if *threshold == ShellApprovalThreshold::AutoApprove {
-            return None;
-        }
-        let threshold_risk = match threshold {
-            ShellApprovalThreshold::Low => ShellRisk::Low,
-            ShellApprovalThreshold::Medium => ShellRisk::Medium,
-            ShellApprovalThreshold::High => ShellRisk::High,
-            ShellApprovalThreshold::AutoApprove => unreachable!(), // handled above
-        };
-        if !risk_meets_threshold(assessment.risk, threshold_risk) {
-            return None;
-        }
-    }
-
-    Some(ApprovalRequest {
-        tool_name: name.to_string(),
-        action: command.to_string(),
-        risk_level: assessment.risk,
-        reason: assessment.reason.clone(),
-        executable_paths: assessment.executable_paths.clone(),
-        provenance_elevated: assessment.provenance_elevated,
-        tool_call_id: String::new(),
-    })
-}
-
 /// Ask the human (or refuse) for a call `approval_policy` flagged.
 ///
 /// One function for both delivery paths — the Gateway `ApprovalHandle` and the
@@ -1095,7 +986,7 @@ fn approval_policy(
 /// `allow_all_session` exemption cannot drift between them.
 ///
 /// Returns `Some(error_message)` when the call must NOT run.
-async fn request_call_approval(
+pub(crate) async fn request_call_approval(
     req: ApprovalRequest,
     cancel_rx: &mut tokio::sync::watch::Receiver<bool>,
     handle: Option<&ApprovalHandle>,
@@ -1764,6 +1655,7 @@ fn looks_like_tool_error(result_content: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use acowork_core::ShellApprovalThreshold;
 
     struct ImagePartsToolForArgsTest;
 

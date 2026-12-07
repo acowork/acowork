@@ -136,6 +136,10 @@ pub enum SessionMessage {
     /// Idle, inject completion notices and start a wake turn; if busy, leave
     /// notices queued for `inject_shell_job_completions` on the next iteration.
     ShellJobsCompleted,
+    /// A subagent job finished. Same contract as [`Self::ShellJobsCompleted`]:
+    /// Idle → inject the result notice and start a wake turn; busy → leave the
+    /// notice queued for `inject_subagent_completions`.
+    SubagentCompleted,
     /// Apply runtime config overrides from Gateway
     UpdateRuntimeConfig(RuntimeConfigOverrides),
     /// Update workspace context text
@@ -385,6 +389,9 @@ impl std::fmt::Debug for SessionMessage {
             SessionMessage::RetryTurn => f.debug_tuple("RetryTurn").finish(),
             SessionMessage::ContinueExecution => f.debug_tuple("ContinueExecution").finish(),
             SessionMessage::ShellJobsCompleted => f.debug_tuple("ShellJobsCompleted").finish(),
+            SessionMessage::SubagentCompleted => {
+                f.debug_tuple("SubagentCompleted").finish()
+            }
             SessionMessage::UpdateRuntimeConfig(overrides) => f
                 .debug_struct("UpdateRuntimeConfig")
                 .field("max_output_tokens", &overrides.max_output_tokens)
@@ -941,6 +948,42 @@ impl SessionTask {
             // pending notices, wake immediately — do not wait for another
             // user message.
             use crate::agent::session_state::SessionStatus;
+            // Subagent notices are drained first: they and the shell notices
+            // are the same kind of wake, so one banner covers both.
+            if matches!(agent_loop.session.status, SessionStatus::Idle)
+                && agent_loop
+                    .core
+                    .subagent_jobs
+                    .has_pending_notices(&session_id)
+            {
+                let injected = agent_loop.inject_subagent_completions();
+                if injected > 0 {
+                    tracing::info!(
+                        session_id = %session_id,
+                        injected,
+                        "SubagentCompleted (post-turn drain): waking idle session"
+                    );
+                    let wake_id = format!(
+                        "subagent-wake-{}",
+                        std::time::SystemTime::now()
+                            .duration_since(std::time::UNIX_EPOCH)
+                            .map(|d| d.as_millis())
+                            .unwrap_or(0)
+                    );
+                    let wake_hint = "Background subagent job(s) finished; see the system notice(s) above and continue.";
+                    if let Err(e) = agent_loop
+                        .replay(wake_hint, &mut context_builder, None, Some(wake_id))
+                        .await
+                    {
+                        tracing::warn!(
+                            session_id = %session_id,
+                            error = %e,
+                            "SubagentCompleted post-turn wake failed"
+                        );
+                    }
+                }
+                continue;
+            }
             if matches!(agent_loop.session.status, SessionStatus::Idle)
                 && agent_loop
                     .core
@@ -2059,6 +2102,51 @@ impl SessionTask {
                             reason: "user_requested".to_string(),
                         })
                         .await;
+                }
+                Some(SessionMessage::SubagentCompleted) => {
+                    use crate::agent::session_state::SessionStatus;
+                    if !matches!(agent_loop.session.status, SessionStatus::Idle) {
+                        tracing::debug!(
+                            session_id = %session_id,
+                            status = ?agent_loop.session.status,
+                            "SubagentCompleted while busy; deferring to inject_subagent_completions"
+                        );
+                        continue;
+                    }
+                    let injected = agent_loop.inject_subagent_completions();
+                    if injected == 0 {
+                        continue;
+                    }
+                    tracing::info!(
+                        session_id = %session_id,
+                        injected,
+                        "SubagentCompleted: waking idle session"
+                    );
+                    agent_loop.apply_pending_config_effects(&mut context_builder);
+                    let wake_id = format!(
+                        "subagent-wake-{}",
+                        std::time::SystemTime::now()
+                            .duration_since(std::time::UNIX_EPOCH)
+                            .map(|d| d.as_millis())
+                            .unwrap_or(0)
+                    );
+                    // Notices are already in history — replay so we do not
+                    // append a duplicate user row.
+                    let wake_hint = "Background subagent job(s) finished; see the system notice(s) above and continue.";
+                    match agent_loop
+                        .replay(wake_hint, &mut context_builder, None, Some(wake_id))
+                        .await
+                    {
+                        Ok(_) => tracing::info!(
+                            session_id = %session_id,
+                            "SubagentCompleted wake turn finished"
+                        ),
+                        Err(e) => tracing::warn!(
+                            session_id = %session_id,
+                            error = %e,
+                            "SubagentCompleted wake turn failed"
+                        ),
+                    }
                 }
                 Some(SessionMessage::ShellJobsCompleted) => {
                     // ADR-126 D8: completion notice for the LLM.

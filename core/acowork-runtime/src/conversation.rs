@@ -1691,6 +1691,11 @@ pub struct ConversationSession {
     /// ADR-126: agent-wide shell job registry — projected into
     /// `SessionState.background_shell_jobs` for the Desktop Pending Jobs strip.
     shell_jobs: std::sync::Mutex<Option<std::sync::Arc<crate::tools::shell_jobs::ShellJobManager>>>,
+    /// Subagent counterpart of `shell_jobs`: the agent-wide registry, projected
+    /// into `SessionState.background_subagent_jobs` so a session that is idle
+    /// waiting for a subagent result can say so (subagent-async-task design §3).
+    subagent_jobs:
+        std::sync::Mutex<Option<std::sync::Arc<crate::tools::subagent::jobs::SubagentJobManager>>>,
     /// ADR-067: per-section byte sizes from the most recent LLM call.
     ///
     /// Cached as the typed `Vec<ContextUsageSection>` directly — no JSON
@@ -1952,6 +1957,15 @@ impl ConversationSession {
                         .map(|mgr| mgr.list_running_proto(self.session_id()))
                 })
                 .unwrap_or_default(),
+            background_subagent_jobs: self
+                .subagent_jobs
+                .lock()
+                .ok()
+                .and_then(|g| {
+                    g.as_ref()
+                        .map(|mgr| mgr.list_running_proto(self.session_id()))
+                })
+                .unwrap_or_default(),
         }
     }
 
@@ -1962,6 +1976,25 @@ impl ConversationSession {
         jobs: std::sync::Arc<crate::tools::shell_jobs::ShellJobManager>,
     ) {
         if let Ok(mut guard) = self.shell_jobs.lock() {
+            *guard = Some(std::sync::Arc::clone(&jobs));
+        }
+        let sid = self.session_id().to_string();
+        let conv = self.clone();
+        jobs.register_session_ui(&sid, move || {
+            conv.notify_state_change();
+        });
+    }
+
+    /// Subagent counterpart of [`Self::attach_shell_jobs`]: bind the registry
+    /// and push `SessionState` when a job starts or ends, so the Desktop
+    /// Pending strip appears while the job runs and clears when its notice
+    /// lands. The job's result itself still travels as the injected notice row
+    /// — this projection carries state, not content.
+    pub fn attach_subagent_jobs(
+        &self,
+        jobs: std::sync::Arc<crate::tools::subagent::jobs::SubagentJobManager>,
+    ) {
+        if let Ok(mut guard) = self.subagent_jobs.lock() {
             *guard = Some(std::sync::Arc::clone(&jobs));
         }
         let sid = self.session_id().to_string();
@@ -2233,6 +2266,7 @@ impl ConversationSession {
             last_context_usage: std::sync::Mutex::new(String::new()),
             pending_intents: std::sync::Mutex::new(Vec::new()),
             shell_jobs: std::sync::Mutex::new(None),
+            subagent_jobs: std::sync::Mutex::new(None),
             last_context_usage_sections: std::sync::Mutex::new(None),
             last_compaction_offset,
             meta_owner: true,
@@ -2385,6 +2419,7 @@ impl ConversationSession {
                 last_context_usage: std::sync::Mutex::new(String::new()),
                 pending_intents: std::sync::Mutex::new(Vec::new()),
                 shell_jobs: std::sync::Mutex::new(None),
+                subagent_jobs: std::sync::Mutex::new(None),
                 last_context_usage_sections: std::sync::Mutex::new(None),
                 last_compaction_offset,
                 meta_owner: true,
@@ -3944,6 +3979,11 @@ impl Clone for ConversationSession {
             // registered against the owning session id).
             shell_jobs: std::sync::Mutex::new(
                 self.shell_jobs.lock().ok().and_then(|g| g.clone()),
+            ),
+            // Same reason as `shell_jobs`: clones project the running
+            // background_subagent_jobs into their SessionState snapshots.
+            subagent_jobs: std::sync::Mutex::new(
+                self.subagent_jobs.lock().ok().and_then(|g| g.clone()),
             ),
             // ADR-067: the sections cache is owned per-session — each clone
             // starts empty and receives its own writes. Sharing it (Arc)

@@ -95,6 +95,12 @@ pub const BUILTIN_TOOLS: &[BuiltinToolInfo] = &[
     // Shell tools are registered per host (`platform::detected_shells`), so the
     // manifest convention is to declare every variant and let the Runtime drop
     // the unresolvable ones (`init_tools_config_from_manifest`).
+    // Subagent background jobs: one spawn, one control tool (status / result /
+    // cancel). Default-on: keeping long tool-heavy work out of the host context
+    // is a baseline capability, and it is reversible per agent from
+    // `agent_tools.json` (the documented rollback for the whole feature).
+    BuiltinToolInfo { name: "subagent_spawn",   description: "Start a background subagent for one self-contained task; it notifies you when done", group: Some("Workflow"), default_enabled: true },
+    BuiltinToolInfo { name: "subagent_control", description: "Inspect (status/result) or cancel a subagent job of this session",                  group: Some("Workflow"), default_enabled: true },
     BuiltinToolInfo { name: "bash",            description: "Execute commands via Git Bash (Windows)",                   group: Some("Shell"),         default_enabled: false },
     BuiltinToolInfo { name: "powershell",      description: "Execute commands via PowerShell (Windows)",                 group: Some("Shell"),         default_enabled: true  },
     BuiltinToolInfo { name: "shell",           description: "Execute commands via the system shell (Linux / macOS)",      group: Some("Shell"),         default_enabled: true  },
@@ -135,6 +141,8 @@ mod tests {
             "load_skill",
             "powershell",
             "shell",
+            "subagent_control",
+            "subagent_spawn",
             "todo_write",
         ];
         expected.sort_unstable();

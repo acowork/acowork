@@ -129,6 +129,19 @@ use crate::tools::workspace_resolver::SharedResolver;
 /// `agent_home` is the same instance's `work_dir`. The `load_skill` tool needs
 /// **both** — skills resolve across `<package_dir>/skills` (shipped layer) and
 /// `<agent_home>/skills` (the instance's own writable layer).
+/// The background-job registries the builtin tools need.
+///
+/// One `Arc` each, shared with `AgentCore`: the tools push jobs in, the agent
+/// loop reads notices out, and the shell job manager also owns process
+/// lifetime. They are deliberately kept together so "which registries does a
+/// tool need" is one answer rather than a growing parameter list.
+pub struct BackgroundJobs {
+    /// ADR-126: shell soft-yield job registry.
+    pub shell: Arc<crate::tools::shell_jobs::ShellJobManager>,
+    /// Subagents: spawn / status / result plus completion notices.
+    pub subagent: Arc<crate::tools::subagent::jobs::SubagentJobManager>,
+}
+
 pub fn all_builtin_tools(
     resolver: &SharedResolver,
     tool_http_timeout_ms: u64,
@@ -136,8 +149,11 @@ pub fn all_builtin_tools(
     intent_send_config: crate::tools::builtin::intent_send::IntentSendConfig,
     package_dir: PathBuf,
     self_evolve: self_evolve::SelfEvolveDeps,
-    // ADR-126: shared soft-yield job registry (also stored on AgentCore).
-    shell_jobs: Arc<crate::tools::shell_jobs::ShellJobManager>,
+    // Background-job registries (ADR-126 shells + subagents). Grouped in one
+    // struct because both are "the same kind of thing" — a registry the loop
+    // and the tools share — and because a parameter per registry would push
+    // this facade past the argument count clippy tolerates.
+    jobs: BackgroundJobs,
 ) -> Vec<Arc<dyn Tool>> {
     // Register shell tools based on platform detection
     let shell_tools: Vec<Arc<dyn Tool>> = crate::platform::detected_shells()
@@ -149,7 +165,7 @@ pub fn all_builtin_tools(
                 &s.binary,
                 &s.path,
                 &s.arg,
-                Arc::clone(&shell_jobs),
+                Arc::clone(&jobs.shell),
             )) as Arc<dyn Tool>
         })
         .collect();
@@ -178,6 +194,14 @@ pub fn all_builtin_tools(
             agent_home,
             package_dir,
             self_evolve,
+        )),
+        // Subagent background jobs: one spawn, one control tool (design
+        // `子代理异步任务工具-技术方案` §3).
+        Arc::new(crate::tools::subagent::tools::SubagentSpawnTool::new(
+            Arc::clone(&jobs.subagent),
+        )),
+        Arc::new(crate::tools::subagent::tools::SubagentControlTool::new(
+            Arc::clone(&jobs.subagent),
         )),
     ];
 
@@ -224,7 +248,10 @@ mod tests {
                 dispatch: std::sync::Arc::new(tokio::sync::Mutex::new(None)),
                 core_slot: std::sync::Arc::new(std::sync::RwLock::new(None)),
             },
-            Arc::new(crate::tools::shell_jobs::ShellJobManager::new(dir.path())),
+            BackgroundJobs {
+                shell: Arc::new(crate::tools::shell_jobs::ShellJobManager::new(dir.path())),
+                subagent: Arc::new(crate::tools::subagent::jobs::SubagentJobManager::new()),
+            },
         )
     }
 

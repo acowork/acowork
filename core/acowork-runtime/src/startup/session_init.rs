@@ -324,7 +324,13 @@ pub(crate) async fn phase_b_init_session(
     // Project running jobs into SessionState + refresh Desktop on change.
     if let Some(ref conv) = conversation_session {
         conv.attach_shell_jobs(ctx.shell_jobs.clone());
+        // Subagent counterpart: the session publishes what it is waiting for.
+        conv.attach_subagent_jobs(ctx.subagent_jobs.clone());
     }
+    // Subagent jobs: same registry the subagent builtins hold.
+    Arc::get_mut(&mut core)
+        .expect("AgentCore must be unshared at construction")
+        .set_subagent_jobs(ctx.subagent_jobs.clone());
 
     // ADR-061 §13.4: warn (not reject) when the boot model's effective
     // input budget cannot run the 8-level compression loop. Warning only —

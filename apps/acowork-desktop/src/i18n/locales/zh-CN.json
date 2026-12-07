@@ -3239,6 +3239,30 @@
     "completedSummary": "输出摘要",
     "completedEmpty": "没有捕获到输出。"
   },
+  "subagentJobs": {
+    "title": "子代理任务（{{count}}）",
+    "title_one": "子代理任务",
+    "openDetail": "查看 {{id}} 详情",
+    "detailTitle": "子代理任务 {{id}}",
+    "model": "模型",
+    "tools": "可用工具",
+    "noTools": "无（不调用工具）",
+    "task": "任务提示词",
+    "copyTask": "复制任务提示词",
+    "completedTitle": "子代理任务 · {{id}}",
+    "turnsLabel": "{{count}} 轮",
+    "turnsLabel_one": "{{count}} 轮",
+    "spentTokens": "消耗 token",
+    "emptyResult": "作业没有返回文本。",
+    "state": {
+      "completed": "已完成",
+      "hardKilled": "达上限中止",
+      "cancelled": "已取消",
+      "failed": "失败",
+      "running": "运行中",
+      "unknown": "已结束"
+    }
+  },
   "saveAs": {
     "title": "另存为",
     "location": "位置",

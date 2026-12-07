@@ -666,6 +666,12 @@ message SessionState {
   // Desktop renders a turn-end "Pending Jobs" strip (terminal icon + count)
   // above Deliverables. Empty when nothing is backgrounded.
   repeated BackgroundShellJob background_shell_jobs = 13;
+  // Subagent jobs still running for this session (subagent-async-task design
+  // §3). The Desktop renders them in the same turn-end Pending strip as the
+  // shell jobs above, so a session that is idle *waiting* for a subagent
+  // result shows what it is waiting for instead of a blank transcript. Empty
+  // when no subagent is running.
+  repeated BackgroundSubagentJob background_subagent_jobs = 14;
 }
 
 /// One still-running background shell job (ADR-126).
@@ -675,6 +681,25 @@ message BackgroundShellJob {
   string output_path = 3;
   uint32 pid = 4;
   uint64 started_at_ms = 5;
+}
+
+/// One still-running subagent job.
+///
+/// Carries what a reader can act on *while* it runs — the task it was given,
+/// the model/tools it may use and when it started (elapsed is derived on the
+/// client from `started_at_ms`, exactly like `BackgroundShellJob`). Deliberately
+/// NOT the live spend: this snapshot is emitted on job state changes, not on
+/// every turn, so a token counter here would read as a stale fact.
+message BackgroundSubagentJob {
+  string job_id = 1;
+  // First line of the prompt — the one-line task label used on the chip.
+  string task = 2;
+  // The full task prompt, already bounded by `MAX_PROMPT_CHARS` (2000) at
+  // spawn time (ADR-096 bounded excerpt).
+  string prompt = 3;
+  string model = 4;
+  repeated string tools = 5;
+  uint64 started_at_ms = 6;
 }
 
 /// One queued inbound intent shown in the execution pending queue.

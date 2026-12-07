@@ -347,6 +347,10 @@ pub struct AgentCore {
     /// ADR-126: soft-yield shell job registry shared by shell tools and the
     /// agent loop (completion injection / session teardown).
     pub(crate) shell_jobs: std::sync::Arc<crate::tools::shell_jobs::ShellJobManager>,
+    /// Subagent job registry (design `子代理异步任务工具-技术方案`): shared by the
+    /// three subagent tools (spawn / status / result) and the agent loop
+    /// (host snapshot per tool round, completion injection, session teardown).
+    pub(crate) subagent_jobs: std::sync::Arc<crate::tools::subagent::jobs::SubagentJobManager>,
     /// Embedding provider for vector-based memory retrieval.
     ///
     /// This field is the *private* view of the provider. Anything outside this
@@ -573,6 +577,9 @@ impl AgentCore {
             shell_jobs: std::sync::Arc::new(crate::tools::shell_jobs::ShellJobManager::new(
                 &config.work_dir,
             )),
+            subagent_jobs: std::sync::Arc::new(
+                crate::tools::subagent::jobs::SubagentJobManager::new(),
+            ),
             embedding_provider: None,
             embedding_provider_shared: Arc::new(std::sync::RwLock::new(None)),
             // ADR-046: blob store slot is empty by default; Phase B
@@ -1615,6 +1622,15 @@ impl AgentCore {
         self.shell_jobs = jobs;
     }
 
+    /// Bind the subagent job registry the builtin subagent tools were
+    /// constructed with (must be the same `Arc`).
+    pub(crate) fn set_subagent_jobs(
+        &mut self,
+        jobs: std::sync::Arc<crate::tools::subagent::jobs::SubagentJobManager>,
+    ) {
+        self.subagent_jobs = jobs;
+    }
+
     /// The shared workspace-directory resolver, when the runtime bound one.
     ///
     /// `git_nudge` carries it (both handles are bound at the same startup point
@@ -1763,6 +1779,7 @@ impl Clone for AgentCore {
             // so a nudge from one session is published exactly once.
             git_nudge: self.git_nudge.clone(),
             shell_jobs: Arc::clone(&self.shell_jobs),
+            subagent_jobs: Arc::clone(&self.subagent_jobs),
             embedding_provider: self.embedding_provider.clone(),
             // Deliberately `Arc::clone`, not a fresh cell: the published
             // snapshot and the session's working copy must see one provider,

@@ -10,8 +10,12 @@ import { MessageBubble } from "./MessageBubble";
 import { UserWithAttachmentsBubble } from "./UserWithAttachmentsBubble";
 import { ChatDeliverablesRow } from "./ChatDeliverablesRow";
 import { ChatPendingJobsRow } from "./ChatPendingJobsRow";
+import { ChatPendingSubagentRow } from "./ChatPendingSubagentRow";
 import { isDeliverablesRow, isRevocationsRow } from "../../lib/deliverableFiles";
-import type { BackgroundShellJob } from "../../stores/chatStore";
+import type {
+  BackgroundShellJob,
+  BackgroundSubagentJob,
+} from "../../stores/chatStore";
 import type { MessageBlock } from "./messageFolder";
 import { shouldShowAgentAvatar, shouldShowTrailingAgentHeader } from "./avatarAnchor";
 import type { ChatListAdapterV2 } from "./chatListAdapter";
@@ -132,6 +136,12 @@ interface VirtualMessageListProps {
    * Rendered above the latest turn's Deliverables row (Pending Jobs strip).
    */
   backgroundShellJobs?: BackgroundShellJob[];
+  /**
+   * Subagent jobs still running for this session — the same strip, same slot.
+   * A spawned subagent is idle-waiting work exactly like a soft-yielded shell
+   * job, so it is shown the same way rather than leaving the turn blank.
+   */
+  backgroundSubagentJobs?: BackgroundSubagentJob[];
 }
 
 // ── Imperative handle ─────────────────────────────────────────────────────
@@ -266,8 +276,18 @@ export const VirtualMessageList = React.forwardRef<
     onRetryLoadSession,
     highlightBlockIndex,
     backgroundShellJobs,
+    backgroundSubagentJobs,
   } = props;
   const pendingJobs = backgroundShellJobs ?? [];
+  const pendingSubagents = backgroundSubagentJobs ?? [];
+  /** Both job kinds share the strip slot; each renders its own facts. */
+  const pendingStrip = (
+    <>
+      <ChatPendingJobsRow jobs={pendingJobs} />
+      <ChatPendingSubagentRow jobs={pendingSubagents} />
+    </>
+  );
+  const hasPendingJobs = pendingJobs.length > 0 || pendingSubagents.length > 0;
 
   // ── Refs ────────────────────────────────────────────────────────
 
@@ -914,11 +934,9 @@ export const VirtualMessageList = React.forwardRef<
                         {/* Pending Jobs only when the turn is idle — mid-turn
                             soft-yields that finish before idle would otherwise
                             flash a Pending chip like a bug. */}
-                        {isLatestDeliverables &&
-                        !sending &&
-                        pendingJobs.length > 0 ? (
-                          <ChatPendingJobsRow jobs={pendingJobs} />
-                        ) : null}
+                        {isLatestDeliverables && !sending && hasPendingJobs
+                          ? pendingStrip
+                          : null}
                         <ChatDeliverablesRow
                           message={msg}
                           agentId={selectedAgentId as string | undefined}
@@ -936,7 +954,7 @@ export const VirtualMessageList = React.forwardRef<
                   // Deliverables banner yet — still show Pending Jobs.
                   const tipPending =
                     !sending &&
-                    pendingJobs.length > 0 &&
+                    hasPendingJobs &&
                     virtualRow.index === messageBlocks.length - 1;
                   // ADR-050 post-C5 fix: isLive assistant block -> streaming preview
                   if (item.isLive && msg.type === "assistant") {
@@ -950,7 +968,7 @@ export const VirtualMessageList = React.forwardRef<
                             variant="assistant"
                           />
                         </div>
-                        {tipPending ? <ChatPendingJobsRow jobs={pendingJobs} /> : null}
+                        {tipPending ? pendingStrip : null}
                       </>
                     );
                   }
@@ -967,7 +985,7 @@ export const VirtualMessageList = React.forwardRef<
                         senderAgentId={userAgentId}
                         senderAgentVersion={userAgentVersion}
                       />
-                      {tipPending ? <ChatPendingJobsRow jobs={pendingJobs} /> : null}
+                      {tipPending ? pendingStrip : null}
                     </>
                   );
                 })()}

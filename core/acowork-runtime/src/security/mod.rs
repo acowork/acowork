@@ -10,3 +10,4 @@ pub mod fs_watcher;
 pub mod git_mutate;
 pub mod self_change;
 pub mod shell_risk;
+pub mod tool_approval;

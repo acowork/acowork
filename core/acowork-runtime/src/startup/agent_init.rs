@@ -967,6 +967,11 @@ pub(crate) async fn phase_a_init_agent(config: &RuntimeConfig) -> Result<AgentBo
     let shell_jobs = std::sync::Arc::new(crate::tools::shell_jobs::ShellJobManager::new(
         &config.work_dir,
     ));
+    // Subagent jobs (design `子代理异步任务工具-技术方案`): one registry per
+    // agent, held by the three subagent tools and by AgentCore.
+    let subagent_jobs = std::sync::Arc::new(
+        crate::tools::subagent::jobs::SubagentJobManager::new(),
+    );
     for tool in builtin::all_builtin_tools(
         &workspace_resolver,
         config.timeouts.tool_http_timeout_ms,
@@ -987,7 +992,10 @@ pub(crate) async fn phase_a_init_agent(config: &RuntimeConfig) -> Result<AgentBo
             dispatch: http_dispatch_shared.clone(),
             core_slot: agent_core_shared.clone(),
         },
-        std::sync::Arc::clone(&shell_jobs),
+        builtin::BackgroundJobs {
+            shell: std::sync::Arc::clone(&shell_jobs),
+            subagent: std::sync::Arc::clone(&subagent_jobs),
+        },
     ) {
         registry.register(tool);
     }
@@ -1372,6 +1380,7 @@ pub(crate) async fn phase_a_init_agent(config: &RuntimeConfig) -> Result<AgentBo
         anthropic_compat_cache,
         emb_provider,
         shell_jobs,
+        subagent_jobs,
         active_tools,
         full_tool_specs,
         system_prompt: prompt_parts.base.clone(),

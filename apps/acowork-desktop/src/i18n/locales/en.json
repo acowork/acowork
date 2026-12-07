@@ -3228,6 +3228,30 @@
     "completedSummary": "Output summary",
     "completedEmpty": "No output captured."
   },
+  "subagentJobs": {
+    "title": "Bot jobs ({{count}})",
+    "title_one": "Bot job",
+    "openDetail": "Open details for {{id}}",
+    "detailTitle": "Bot job {{id}}",
+    "model": "Model",
+    "tools": "Tools",
+    "noTools": "None (no tool calls)",
+    "task": "Task brief",
+    "copyTask": "Copy task brief",
+    "completedTitle": "Bot job · {{id}}",
+    "turnsLabel": "{{count}} turns",
+    "turnsLabel_one": "{{count}} turn",
+    "spentTokens": "Tokens spent",
+    "emptyResult": "The job returned no text.",
+    "state": {
+      "completed": "finished",
+      "hardKilled": "stopped at its limit",
+      "cancelled": "cancelled",
+      "failed": "failed",
+      "running": "running",
+      "unknown": "ended"
+    }
+  },
   "saveAs": {
     "title": "Save As",
     "location": "Location",

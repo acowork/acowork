@@ -2636,6 +2636,30 @@
     "completedSummary": "輸出摘要",
     "completedEmpty": "沒有擷取到輸出。"
   },
+  "subagentJobs": {
+    "title": "子代理任務（{{count}}）",
+    "title_one": "子代理任務",
+    "openDetail": "查看 {{id}} 詳情",
+    "detailTitle": "子代理任務 {{id}}",
+    "model": "模型",
+    "tools": "可用工具",
+    "noTools": "無（不呼叫工具）",
+    "task": "任務提示詞",
+    "copyTask": "複製任務提示詞",
+    "completedTitle": "子代理任務 · {{id}}",
+    "turnsLabel": "{{count}} 輪",
+    "turnsLabel_one": "{{count}} 輪",
+    "spentTokens": "消耗 token",
+    "emptyResult": "作業沒有回傳文字。",
+    "state": {
+      "completed": "已完成",
+      "hardKilled": "達上限中止",
+      "cancelled": "已取消",
+      "failed": "失敗",
+      "running": "執行中",
+      "unknown": "已結束"
+    }
+  },
   "saveAs": {
     "title": "另存新檔",
     "location": "位置",

@@ -1268,6 +1268,7 @@ impl SessionManager {
         self.sessions.insert(session_id.clone(), handle);
         tracing::info!(session_id = %session_id, "SessionManager: created new session");
         self.register_shell_job_wake(&session_id);
+        self.register_subagent_wake(&session_id);
 
         // Register the session's snapshot Arc in the shared map so the
         // Runtime HTTP server can serve GET /sessions/{sid}/state.
@@ -1364,6 +1365,8 @@ impl SessionManager {
         )?;
         // ADR-126: Pending Jobs strip via SessionState.background_shell_jobs.
         conv.attach_shell_jobs(std::sync::Arc::clone(&self.core.shell_jobs));
+        // Same strip, subagent side: SessionState.background_subagent_jobs.
+        conv.attach_subagent_jobs(std::sync::Arc::clone(&self.core.subagent_jobs));
 
         // ADR-076 §决策 4: stamp the owner before the session task starts,
         // so the very first meta write already carries it and a concurrent
@@ -2569,6 +2572,8 @@ impl SessionManager {
         })?;
         // ADR-126: Pending Jobs strip via SessionState.background_shell_jobs.
         conv.attach_shell_jobs(std::sync::Arc::clone(&self.core.shell_jobs));
+        // Same strip, subagent side: SessionState.background_subagent_jobs.
+        conv.attach_subagent_jobs(std::sync::Arc::clone(&self.core.subagent_jobs));
 
         // ADR-043: Spawn config + state change relays.
         if let Some(chunk_tx) = self.config.chunk_tx.clone() {
@@ -3527,6 +3532,30 @@ impl SessionManager {
                         session_id = %sid,
                         error = %e,
                         "ShellJobsCompleted wake not delivered (session closed)"
+                    );
+                }
+            });
+        });
+    }
+
+    /// Subagent counterpart of [`Self::register_shell_job_wake`]: a finished
+    /// job pokes the SessionTask the same way, so an idle session wakes up and
+    /// the result is never stranded in the registry.
+    fn register_subagent_wake(&self, session_id: &str) {
+        let Some(handle) = self.sessions.get(session_id) else {
+            return;
+        };
+        let tx = handle.inbound_tx.clone();
+        let sid = session_id.to_string();
+        self.core.subagent_jobs.register_session_wake(session_id, move || {
+            let tx = tx.clone();
+            let sid = sid.clone();
+            tokio::spawn(async move {
+                if let Err(e) = tx.send(SessionMessage::SubagentCompleted).await {
+                    tracing::debug!(
+                        session_id = %sid,
+                        error = %e,
+                        "SubagentCompleted wake not delivered (session closed)"
                     );
                 }
             });

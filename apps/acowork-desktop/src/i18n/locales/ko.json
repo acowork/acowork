@@ -2624,6 +2624,30 @@
     "size": "{{size}}",
     "copyLink": "링크 복사"
   },
+  "subagentJobs": {
+    "title": "서브에이전트 작업 ({{count}})",
+    "title_one": "서브에이전트 작업",
+    "openDetail": "{{id}} 상세 보기",
+    "detailTitle": "서브에이전트 작업 {{id}}",
+    "model": "모델",
+    "tools": "도구",
+    "noTools": "없음 (도구 호출 없음)",
+    "task": "작업 지시",
+    "copyTask": "작업 지시 복사",
+    "completedTitle": "서브에이전트 작업 · {{id}}",
+    "turnsLabel": "{{count}} 턴",
+    "turnsLabel_one": "{{count}} 턴",
+    "spentTokens": "사용 토큰",
+    "emptyResult": "작업이 텍스트를 반환하지 않았습니다.",
+    "state": {
+      "completed": "완료",
+      "hardKilled": "한도에서 중지",
+      "cancelled": "취소됨",
+      "failed": "실패",
+      "running": "실행 중",
+      "unknown": "종료"
+    }
+  },
   "saveAs": {
     "title": "다른 이름으로 저장",
     "location": "위치",

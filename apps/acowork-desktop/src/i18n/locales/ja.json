@@ -2623,6 +2623,30 @@
     "size": "{{size}}",
     "copyLink": "リンクをコピー"
   },
+  "subagentJobs": {
+    "title": "サブエージェントのジョブ（{{count}}）",
+    "title_one": "サブエージェントのジョブ",
+    "openDetail": "{{id}} の詳細を開く",
+    "detailTitle": "サブエージェントのジョブ {{id}}",
+    "model": "モデル",
+    "tools": "ツール",
+    "noTools": "なし（ツールを呼び出さない）",
+    "task": "タスク指示",
+    "copyTask": "タスク指示をコピー",
+    "completedTitle": "サブエージェントのジョブ · {{id}}",
+    "turnsLabel": "{{count}} ターン",
+    "turnsLabel_one": "{{count}} ターン",
+    "spentTokens": "消費トークン",
+    "emptyResult": "ジョブはテキストを返しませんでした。",
+    "state": {
+      "completed": "完了",
+      "hardKilled": "上限で停止",
+      "cancelled": "キャンセル済み",
+      "failed": "失敗",
+      "running": "実行中",
+      "unknown": "終了"
+    }
+  },
   "saveAs": {
     "title": "名前を付けて保存",
     "location": "保存先",

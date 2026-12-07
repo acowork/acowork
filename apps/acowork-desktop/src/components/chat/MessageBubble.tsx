@@ -14,6 +14,10 @@ import {
   ShellJobCompletedCard,
   shellJobCompletedFromMeta,
 } from "./ShellJobCompletedCard";
+import {
+  SubagentCompletedCard,
+  subagentCompletedCardProps,
+} from "./SubagentCompletedCard";
 import { UserAvatar } from "../common/UserAvatar";
 import { AgentAvatar } from "../common/AgentAvatar";
 import { AttachmentChipRow } from "./AttachmentChipRow";
@@ -628,6 +632,31 @@ const MessageBubble = React.memo(function MessageBubble({
         <>
           <div onContextMenu={onContextMenu}>
             <ShellJobCompletedCard {...props} />
+          </div>
+          <ContextMenu
+            isOpen={menu.isOpen}
+            menuProps={menu.menuProps}
+            items={items}
+            payload={undefined}
+            selectionAtOpen={menu.selectionAtOpen}
+            onClose={menu.close}
+            compact
+          />
+        </>
+      );
+    }
+
+    // Subagent job completion — the same folded card treatment as the shell
+    // jobs above. Without this branch the notice (a full result, up to 32 KB)
+    // fell through to the centered system notice below and painted as one
+    // giant bubble.
+    if (metaType === "subagent_completed") {
+      return (
+        <>
+          <div onContextMenu={onContextMenu}>
+            <SubagentCompletedCard
+              {...subagentCompletedCardProps(meta, message.content ?? "")}
+            />
           </div>
           <ContextMenu
             isOpen={menu.isOpen}

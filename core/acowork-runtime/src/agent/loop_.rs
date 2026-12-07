@@ -1252,6 +1252,73 @@ impl AgentLoop {
         n
     }
 
+    /// Subagent counterpart of [`Self::inject_shell_job_completions`].
+    ///
+    /// A job's result is a **`User`-role notice row** on purpose (design §7):
+    /// the compression levels L1–L4 keep user messages unconditionally, so a
+    /// subagent result survives compaction without a side ledger, and it stays
+    /// visible to the model as "this is what the job you started produced".
+    ///
+    /// The spend is folded into the session budget here — a subagent that burns
+    /// tokens without being charged to the host session would be a cost hole
+    /// (design §11).
+    ///
+    /// Returns how many notices were injected (0 = nothing to wake on).
+    pub(crate) fn inject_subagent_completions(&mut self) -> usize {
+        let Some(session_id) = self.session_core.session_id.as_deref() else {
+            return 0;
+        };
+        let notices = self.core.subagent_jobs.take_notices(session_id);
+        let n = notices.len();
+        for notice in &notices {
+            self.session
+                .budget_guard
+                .update_usage(notice.spent_tokens, 0.0);
+            let text = notice.format_text();
+            self.session.history.append(ChatMessage {
+                role: acowork_core::providers::traits::MessageRole::User,
+                content: text.clone(),
+                name: Some(acowork_core::message_origin::INJECTED_NOTICE_NAME.to_string()),
+                ..Default::default()
+            });
+            if let Some(conv) = &self.session.conversation {
+                // Role stays `user` so the model wakes; a reader remaps on
+                // `metadata.type == META_TYPE_SUBAGENT_COMPLETED`.
+                let meta = serde_json::json!({
+                    acowork_core::message_origin::AUTHORSHIP_NAME_META_KEY:
+                        acowork_core::message_origin::INJECTED_NOTICE_NAME,
+                    "type": crate::tools::subagent::META_TYPE_SUBAGENT_COMPLETED,
+                    "job_id": notice.job_id,
+                    "state": notice.state.as_str(),
+                    "turns": notice.turns,
+                    "spent_tokens": notice.spent_tokens,
+                    "model": notice.model,
+                    "task": notice.label,
+                });
+                let message_id = uuid::Uuid::new_v4().to_string();
+                let record = conv.append_message_with_id(
+                    "user",
+                    &text,
+                    Some(meta.clone()),
+                    Some(message_id.clone()),
+                );
+                let _ = self.session_core.try_send_chunk(ChunkEvent::RecordComplete {
+                    session_id: self.session_core.session_id.clone().unwrap_or_default(),
+                    role: "user".to_string(),
+                    message_id,
+                    content: text,
+                    tool_name: String::new(),
+                    tool_call_id: String::new(),
+                    is_error: false,
+                    seq: self.session_core.next_seq(),
+                    metadata: Some(meta),
+                    record,
+                });
+            }
+        }
+        n
+    }
+
     fn close_turn_round(&self, outcome: Result<String>) -> Result<String> {
         // ADR-106 revision (2026-11-03): the round id is read *before* the
         // closure, because closing a round clears the writer's active round —
@@ -1983,6 +2050,9 @@ impl AgentLoop {
             // ADR-126 D8: inject unconsumed shell-job completions into
             // conversation history so the next LLM call can see them.
             self.inject_shell_job_completions();
+            // Same door for subagent jobs: a result that landed during this
+            // turn must be visible to the next model call of the same turn.
+            self.inject_subagent_completions();
 
             // ①-⑧ Execute single iteration (shared with debug mode)
             // With iteration-level retry for retryable errors, plus a

@@ -532,6 +532,25 @@ export interface BackgroundShellJob {
   started_at_ms: number;
 }
 
+/**
+ * One subagent job still running (data model of the Pending strip's subagent
+ * half). Mirrors `SessionState.background_subagent_jobs`.
+ *
+ * Deliberately carries no live spend: the Runtime emits this snapshot on job
+ * state changes, not on every turn, so a token counter here would read as a
+ * stale fact. Elapsed is derived from `started_at_ms` by the renderer.
+ */
+export interface BackgroundSubagentJob {
+  job_id: string;
+  /** One-line task label (first line of the prompt). */
+  task: string;
+  /** The full task brief the job was given — what the opened detail shows. */
+  prompt: string;
+  model: string;
+  tools: string[];
+  started_at_ms: number;
+}
+
 /** State of one lazy explore-run detail read (t-01412679).
  *
  *  `rows` is present once the read succeeded — possibly EMPTY (a span whose
@@ -716,6 +735,13 @@ interface SessionChatState {
    * (above Deliverables) reads this list.
    */
   backgroundShellJobs: BackgroundShellJob[];
+  /**
+   * Subagent counterpart of `backgroundShellJobs`: jobs still running for this
+   * session, mirrored from `session_state.background_subagent_jobs`. The same
+   * turn-end Pending strip renders them, so an idle session waiting on a
+   * subagent says what it waits for instead of showing a blank transcript.
+   */
+  backgroundSubagentJobs: BackgroundSubagentJob[];
   /** Per-session selected model */
   model: string | null;
   /** Per-session selected provider */
@@ -827,6 +853,7 @@ const DEFAULT_SESSION_STATE: SessionChatState = {
   todos: [],
   pendingIntents: [],
   backgroundShellJobs: [],
+  backgroundSubagentJobs: [],
   model: null,
   provider: null,
   providerAccountId: null,
@@ -2765,6 +2792,7 @@ export const useChatStore = create<ChatStore>((set, get) => ({
         todos: [],
         pendingIntents: [],
         backgroundShellJobs: [],
+        backgroundSubagentJobs: [],
         model: null,
         provider: null,
         providerAccountId: null,
@@ -5672,6 +5700,13 @@ export function handleMessageEvent(
             if (Array.isArray(data.background_shell_jobs)) {
               sessionPatch.backgroundShellJobs =
                 data.background_shell_jobs as BackgroundShellJob[];
+            }
+            // Same contract for the subagent jobs: replace only when the push
+            // carries the field, so a partial snapshot cannot flash-clear the
+            // strip of a job that is still running.
+            if (Array.isArray(data.background_subagent_jobs)) {
+              sessionPatch.backgroundSubagentJobs =
+                data.background_subagent_jobs as BackgroundSubagentJob[];
             }
 
             // ADR-021: Start/stop polling based on status transitions.

@@ -2,7 +2,11 @@ import React, { useState, useRef, useEffect, useCallback, useMemo } from "react"
 import { ChevronRight, ChevronDown, Search, Wrench, Terminal, Check, X, Square } from "lucide-react";
 import type { ChatMessage, ExploreStubMeta, ToolApprovalNeededEvent } from "../../lib/types";
 import { ThinkBlock } from "./ThinkBlock";
-import { countExploreSteps, isShellJobCompletedRow } from "./messageParts";
+import {
+  countExploreSteps,
+  isJobCompletionRow,
+  isSubagentCompletedRow,
+} from "./messageParts";
 import { useTranslation } from "../../i18n/useTranslation";
 import { cardButtonAccent, cardButtonNeutral } from "../../lib/ui-styles";
 import { OverlayScrollbar } from "../common/OverlayScrollbar";
@@ -12,6 +16,10 @@ import {
   ShellJobCompletedCard,
   shellJobCompletedFromMeta,
 } from "./ShellJobCompletedCard";
+import {
+  SubagentCompletedCard,
+  subagentCompletedCardProps,
+} from "./SubagentCompletedCard";
 
 interface ExploreBlockProps {
   items: ChatMessage[];
@@ -405,16 +413,17 @@ export const ExploreBlock = React.memo(function ExploreBlock({ items, isStreamin
   // rows arrive here on expand — never both (the Runtime pages by record, so a
   // stub never coexists with the rows it covers). Hence a plain choice, and no
   // merge to get wrong.
-  // ADR-126 completions are folded onto `items` by messageFolder. Lazy-stub
-  // expand swaps in `details` for the run rows — those fetches never include
-  // the completion notice, so completions MUST stay sourced from `items` or
-  // the capsule vanishes the moment the reader opens the chip.
+  // ADR-126 / subagent completions are folded onto `items` by messageFolder.
+  // Lazy-stub expand swaps in `details` for the run rows — those fetches never
+  // include the completion notice, so completions MUST stay sourced from
+  // `items` or the capsule vanishes the moment the reader opens the chip.
+  // Both job kinds fold the same way; the card is chosen per row.
   const completionItems = useMemo(
-    () => items.filter(isShellJobCompletedRow),
+    () => items.filter(isJobCompletionRow),
     [items],
   );
   const effectiveItems = useMemo(
-    () => (details ?? items).filter((m) => !isShellJobCompletedRow(m)),
+    () => (details ?? items).filter((m) => !isJobCompletionRow(m)),
     [details, items],
   );
 
@@ -446,7 +455,7 @@ export const ExploreBlock = React.memo(function ExploreBlock({ items, isStreamin
   // rows landed. This sum is identical collapsed, expanded, and fused.
   const stepCount =
     (stub?.steps ?? 0) +
-    countExploreSteps(items.filter((m) => !isShellJobCompletedRow(m)));
+    countExploreSteps(items.filter((m) => !isJobCompletionRow(m)));
   const visualCanvasPath = useMemo(() => findVisualCanvasRelPath(effectiveItems), [effectiveItems]);
   const visualCanvasShotSeqValue = useMemo(() => visualCanvasShotSeq(effectiveItems), [effectiveItems]);
 
@@ -714,6 +723,18 @@ export const ExploreBlock = React.memo(function ExploreBlock({ items, isStreamin
             {/* ADR-126: transparent completion rows at the end of the explore
                 body — same panel, not a gray chip outside the block. */}
             {completionItems.map((msg) => {
+              if (isSubagentCompletedRow(msg)) {
+                return (
+                  <SubagentCompletedCard
+                    key={msg.id}
+                    {...subagentCompletedCardProps(
+                      (msg.metadata ?? {}) as Record<string, unknown>,
+                      msg.content ?? "",
+                    )}
+                    nested
+                  />
+                );
+              }
               const props = shellJobCompletedFromMeta(
                 (msg.metadata ?? {}) as Record<string, unknown>,
                 msg.content ?? "",

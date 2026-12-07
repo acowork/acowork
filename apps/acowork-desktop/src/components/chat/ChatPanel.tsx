@@ -479,6 +479,7 @@ export function ChatPanel({ embedded = false }: { embedded?: boolean }) {
    *  busy (e.g. chat-forwarded messages), mirrored from the backend push. */
   const pendingIntents = sessionState?.pendingIntents ?? [];
   const backgroundShellJobs = sessionState?.backgroundShellJobs ?? [];
+  const backgroundSubagentJobs = sessionState?.backgroundSubagentJobs ?? [];
   // ADR-050 C5: isAssistantReplying no longer drives a trailing virtual
   // item; the v2 adapter folds the live assistant stream into blocks.
   const isThinking = liveState.isThinking;
@@ -2452,6 +2453,7 @@ export function ChatPanel({ embedded = false }: { embedded?: boolean }) {
               loadError={loadError}
               messages={messages}
               backgroundShellJobs={backgroundShellJobs}
+              backgroundSubagentJobs={backgroundSubagentJobs}
             />
             {/* ADR-050 C5: Working indicator removed.  The v2 adapter folds
                 live streaming content into blocks (isLive: true); the trailing

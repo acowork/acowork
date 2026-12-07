@@ -14,7 +14,7 @@ import type { ChatMessage, ExploreStubMeta } from "../../lib/types";
 import { log } from "../../lib/logger";
 import {
   isExploreRunRow,
-  isShellJobCompletedRow,
+  isJobCompletionRow,
   isUserTurnPart,
 } from "./messageParts";
 
@@ -298,7 +298,7 @@ export function foldMessages(messages: ChatMessage[]): MessageBlock[] {
       // ADR-126: shell-job completion rides inside the explore that ran the
       // soft-yield — not as a free-floating capsule between Explored chips.
       // Walk back past an intervening assistant bubble; stop at a user turn.
-      if (isShellJobCompletedRow(msg)) {
+      if (isJobCompletionRow(msg)) {
         let attached = false;
         for (let j = blocks.length - 1; j >= 0; j--) {
           const b = blocks[j];
@@ -364,7 +364,7 @@ export function foldMessages(messages: ChatMessage[]): MessageBlock[] {
     if (
       prev.type === "explore_group" &&
       cur.type === "explore_group" &&
-      prev.items.some(isShellJobCompletedRow)
+      prev.items.some(isJobCompletionRow)
     ) {
       prev.items = [...prev.items, ...cur.items];
       prev.rawCount += cur.rawCount;

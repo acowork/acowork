@@ -32,6 +32,7 @@ import {
   isDeliverablesRow,
   isRevocationsRow,
 } from "../../lib/deliverableFiles";
+import { SUBAGENT_COMPLETED_META_TYPE } from "../../lib/subagentJobFacts";
 
 /** `metadata.type` of an attachment entry (ADR-046 §2.5) — the backend
  *  `AttachmentMeta` serde tag. */
@@ -138,16 +139,39 @@ export function isExploreBlockRow(type: string | undefined | null): boolean {
   return isExploreRunRow(type) || type === "explore_stub";
 }
 
-/** ADR-126 completion notice — attaches to the preceding explore_group in the
- *  folder (rendered inside the Explore chip), not as its own transcript row. */
-export function isShellJobCompletedRow(msg: {
+/** `metadata.type` values of a background-job completion notice. Two kinds,
+ *  one anatomy: the job ran away from the turn that started it and reports
+ *  back later. ADR-126 is the shell job; the subagent notice is its
+ *  counterpart (subagent-async-task design §7). */
+export const JOB_COMPLETION_META_TYPES: ReadonlySet<string> = new Set([
+  "shell_job_completed",
+  SUBAGENT_COMPLETED_META_TYPE,
+]);
+
+/** A background-job completion notice — attaches to the preceding
+ *  explore_group in the folder (rendered inside the Explore chip), not as its
+ *  own transcript row. One predicate for both kinds: the fold rule is about
+ *  "a job reported back into the run that started it", not about which job. */
+export function isJobCompletionRow(msg: {
   type?: string | null;
   metadata?: Record<string, unknown> | null;
 }): boolean {
   return (
     msg.type === "system" &&
     msg.metadata != null &&
-    msg.metadata.type === "shell_job_completed"
+    JOB_COMPLETION_META_TYPES.has(msg.metadata.type as string)
+  );
+}
+
+/** The subagent kind, for choosing the card without re-reading the metadata. */
+export function isSubagentCompletedRow(msg: {
+  type?: string | null;
+  metadata?: Record<string, unknown> | null;
+}): boolean {
+  return (
+    msg.type === "system" &&
+    msg.metadata != null &&
+    msg.metadata.type === SUBAGENT_COMPLETED_META_TYPE
   );
 }
 

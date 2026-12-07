@@ -633,6 +633,28 @@ pub async fn connect_mqtt(app: tauri::AppHandle, state: tauri::State<'_, AppStat
                     "background_shell_jobs".into(),
                     serde_json::Value::Array(shell_jobs),
                 );
+                // Subagent counterpart: jobs still running for this session, so
+                // the same Pending strip can show what an idle session is
+                // waiting for. Elapsed is derived on the client from
+                // `started_at_ms`, like the shell chips above.
+                let subagent_jobs: Vec<serde_json::Value> = state
+                    .background_subagent_jobs
+                    .iter()
+                    .map(|j| {
+                        serde_json::json!({
+                            "job_id": j.job_id,
+                            "task": j.task,
+                            "prompt": j.prompt,
+                            "model": j.model,
+                            "tools": j.tools,
+                            "started_at_ms": j.started_at_ms,
+                        })
+                    })
+                    .collect();
+                m.insert(
+                    "background_subagent_jobs".into(),
+                    serde_json::Value::Array(subagent_jobs),
+                );
                 if !state.status.is_empty() {
                     match serde_json::from_str::<serde_json::Value>(&state.status) {
                         Ok(val) => { m.insert("status".into(), val); }

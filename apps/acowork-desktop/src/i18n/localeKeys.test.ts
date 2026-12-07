@@ -27,6 +27,15 @@ const REQUIRED: Record<string, string> = {
   "tools.self_evolve.done": "the tool row once the call returned",
   "skillsPanel.originPackage": "SkillOriginBadge, a skill shipped in the .bot",
   "skillsPanel.originInstance": "SkillOriginBadge, an agent-installed skill",
+  // SubagentCompletedCard resolves these through `t(stateKey(state))` — a key
+  // in a variable, invisible to the static scan. A missing one renders the raw
+  // key on the card's outcome label.
+  "subagentJobs.state.completed": "SubagentCompletedCard, a finished job",
+  "subagentJobs.state.hardKilled": "SubagentCompletedCard, a job stopped at a guard",
+  "subagentJobs.state.cancelled": "SubagentCompletedCard, a cancelled job",
+  "subagentJobs.state.failed": "SubagentCompletedCard, a failed job",
+  "subagentJobs.state.running": "SubagentCompletedCard, a job still running",
+  "subagentJobs.state.unknown": "SubagentCompletedCard, a state this build does not know",
 };
 
 /** Keys whose tool no longer exists (ADR-124 D1) — a label with no caller. */
