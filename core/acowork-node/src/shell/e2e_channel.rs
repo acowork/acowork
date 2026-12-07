@@ -1,7 +1,7 @@
 //! The shell channel, end to end over a real socket (ADR-129 §13 "Node" rows).
 //!
 //! Everything below the assertions is the production path: the node's own
-//! `router()`, its `proxy::authorize` gate, a real `portable-pty` process and
+//! `router()`, its `proxy::authorize` gate, a real PTY process and
 //! TCP loopback. Nothing is stubbed, which is the point — the unit tests above
 //! prove each layer in isolation, and this one proves they are wired together:
 //! an upgrade becomes a PTY, bytes survive both directions, `resize` does not

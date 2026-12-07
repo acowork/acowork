@@ -1586,13 +1586,14 @@ run_craft_bridge_redline() {
 run_shell_redline() {
     echo "Checking ADR-129 device-node shell red line..."
     local root="$SCRIPT_DIR/.."
-    # The allowlist is the seven files that legitimately know the path. Test
+    # The allowlist is the files that legitimately know the path. Test
     # code is extra: a unit test that pins `/api/nodes/n-1/shell` (the
     # permission bypass table, the relay origin policy, the Desktop URL
     # builder) is evidence the design holds, not a way around it - so
     # `*.test.ts(x)` files and everything under a Rust `#[cfg(test)]` module
     # are out of scope for assertion 1.
     local allow="core/acowork-gateway/src/http/shell_proxy.rs
+core/acowork-gateway/src/http/shell_proxy_bridge_e2e.rs
 core/acowork-node/src/shell/
 apps/acowork-desktop/src/components/shell/
 apps/acowork-desktop/src/lib/shellConnection.ts
