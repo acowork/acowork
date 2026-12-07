@@ -414,7 +414,7 @@ export function PmSidebar({ width }: { width?: number }) {
                   meta={w.description}
                   trailing={
                     c.total > 0 ? (
-                      <span className="tabular-nums text-10 text-text-tertiary">
+                      <span className={cn(COUNT_BADGE_NEUTRAL_CN, "leading-none")}>
                         {c.total}
                       </span>
                     ) : (

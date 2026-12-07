@@ -2105,7 +2105,10 @@ function TreeSectionHeader({
         />
       )}
       {count != null && (
-        <span className="ml-auto text-[11px] font-medium leading-none tabular-nums text-text-tertiary">
+        // The shared number-pill (`COUNT_BADGE_NEUTRAL_CN`), same as the L2
+        // group banners below — an L1 count rendered as bare dimmed text
+        // read as a different kind of element than the pill beside it.
+        <span className={cn("ml-auto leading-none", COUNT_BADGE_NEUTRAL_CN)}>
           {count}
         </span>
       )}
