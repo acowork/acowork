@@ -473,6 +473,28 @@
   "chatUsage": {
     "usedNotMeasured": "まだ計測されていません — 次回のターンで履歴サイズが記録されます"
   },
+  "shell": {
+    "connecting": "接続中…",
+    "reconnect": "再接続",
+    "minimize": "最小化",
+    "close": "閉じる",
+    "sessions": "このノードのセッション",
+    "sessionsHint": "現在のセッション（上限はノード側で適用）",
+    "noSessions": "セッションはありません",
+    "anonymous": "不明なユーザー",
+    "thisSession": "このウィンドウ",
+    "kill": "切断",
+    "traffic": "{{in}} 受信 / {{out}} 送信",
+    "transportLost": "接続が切れました。このセッションは再開できません",
+    "error": "シェルを起動できませんでした",
+    "exitReason": {
+      "shell_exited": "シェルが終了しました",
+      "idle_timeout": "アイドルタイムアウトで終了しました",
+      "client_closed": "クライアントが閉じました",
+      "node_shutdown": "ノードがシャットダウンしました",
+      "killed": "所有者が切断しました"
+    }
+  },
   "agentList": {
     "searchPlaceholder": "Botを検索...",
     "stopConfirm": "{{agent}} を停止しますか？現在の会話状態は保持されます。",
@@ -519,6 +541,11 @@
     "node": "Node",
     "contextPermissions": "権限",
     "nodePermissions": "ノードの権限",
+    "nodeShell": "このマシンでシェルを開く",
+    "nodeShellOffline": "このノードはオフラインです",
+    "nodeShellUnsupported": "このノードはシェルを提供していません",
+    "nodeShellDisabled": "ゲートウェイでシェルが無効です",
+    "nodeShellUnavailable": "シェルを利用できません",
     "noAccess": "アクセス権がありません",
     "botsAndUsers": "ボットとユーザー",
     "chatGroupsBanner": "作成したグループ",

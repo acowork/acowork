@@ -174,6 +174,68 @@ export interface NodeInfo {
   is_guest?: boolean;
   /** ADR-087 D2: "private" | "public". */
   visibility?: string;
+  /**
+   * ADR-129: may the caller open an interactive shell on this node's
+   * machine? Server-computed (owner ∨ admin) and a five-way verdict so the
+   * UI can explain a disabled icon instead of silently hiding it:
+   * `granted` | `denied` | `node_offline` | `node_unsupported` |
+   * `gateway_disabled`. Absent on Gateways predating ADR-129 — absent means
+   * "this Gateway has no shell feature", never "denied".
+   */
+  shell_access?: ShellAccess;
+}
+
+/** ADR-129 §4.3: the five verdicts the Gateway returns per node. */
+export type ShellAccess =
+  | "granted"
+  | "denied"
+  | "node_offline"
+  | "node_unsupported"
+  | "gateway_disabled";
+
+/** ADR-129 §8: why a shell session ended. */
+export type ShellExitReason =
+  | "shell_exited"
+  | "idle_timeout"
+  | "client_closed"
+  | "node_shutdown"
+  | "killed";
+
+/** ADR-129 §8: one live session on one node (GET /shell/sessions). */
+export interface ShellSessionView {
+  session_id: string;
+  subject: string | null;
+  started_at_ms: number;
+  last_activity_ms: number;
+  cols: number;
+  rows: number;
+  bytes_in: number;
+  bytes_out: number;
+}
+
+/** Window geometry + z-order. Memory only — never persisted. */
+export interface ShellWindowRect {
+  x: number;
+  y: number;
+  w: number;
+  h: number;
+  minimized: boolean;
+  z: number;
+}
+
+/** ADR-129 §8: one shell window's state, keyed by node in `shellStore`. */
+export interface ShellSessionState {
+  nodeId: string;
+  nodeName: string;
+  status: "connecting" | "open" | "exited" | "error";
+  sessionId: string | null;
+  shell?: string;
+  cwd?: string;
+  exit?: { code: number | null; reason: ShellExitReason };
+  error?: { code: string; message: string };
+  /** Distinct from `exit`: the socket died, so there is nothing to resume. */
+  transportLost?: boolean;
+  window: ShellWindowRect;
 }
 
 // ── P1: Full-stack service diagnostics (desktop-unified-diagnostics §3.2) ──

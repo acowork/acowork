@@ -72,6 +72,7 @@ import { MIN_FILE_WIDTH, MIN_RIGHT_WIDTH, clampFileWidth, filePaneCeiling, fitPa
 import { splitHandleClass, splitHandleHitClass } from "./layoutGeometry";
 import { initFilePanelAutoState, reduceFilePanelAuto } from "./filePanelAutoCollapse";
 import { DocSaveAsHost } from "../doc/DocSaveAsHost";
+import { ShellWindowHost } from "../shell/ShellWindowHost";
 import { SaveAsDialog } from "../apps/SaveAsDialog";
 import { DiskAlarmDialog } from "../common/DiskAlarmDialog";
 
@@ -1469,6 +1470,12 @@ export function AppLayout() {
       <SaveAsDialog />
       {/* app 的另存为落在 doc：选择器挂一次，两个 app 画布共用。 */}
       <DocSaveAsHost />
+
+      {/* ADR-129: the device-node shell windows. Non-modal by design — a
+          shell is a tool you keep an eye on while you keep chatting, so it
+          sits beside the app shell rather than behind a backdrop. Mounted
+          once; it renders nothing until `shellStore` has a session. */}
+      <ShellWindowHost />
 
       {/* ADR-123 D5/D7: disk-watermark alarm. Mounted once here because
           AppLayout owns the view/tab state the "go clean" button has to

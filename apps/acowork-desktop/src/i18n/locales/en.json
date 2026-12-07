@@ -603,6 +603,28 @@
       "targetNode": "Install to: {{node}}"
     }
   },
+  "shell": {
+    "connecting": "Connecting…",
+    "reconnect": "Reconnect",
+    "minimize": "Minimize",
+    "close": "Close",
+    "sessions": "Sessions on this node",
+    "sessionsHint": "Live sessions (the node enforces the limit)",
+    "noSessions": "No sessions",
+    "anonymous": "Unknown user",
+    "thisSession": "This window",
+    "kill": "Disconnect",
+    "traffic": "{{in}} down / {{out}} up",
+    "transportLost": "Connection lost — this session cannot be resumed",
+    "error": "The shell could not start",
+    "exitReason": {
+      "shell_exited": "The shell exited",
+      "idle_timeout": "Closed after being idle",
+      "client_closed": "Closed by the client",
+      "node_shutdown": "The node shut down",
+      "killed": "Disconnected by the owner"
+    }
+  },
   "agentList": {
     "doubleClickToStart": "Double-click to start",
     "dotBusy": "This bot is working",
@@ -654,6 +676,11 @@
     "node": "Node",
     "contextPermissions": "Permissions",
     "nodePermissions": "Node permissions",
+    "nodeShell": "Open a shell on this machine",
+    "nodeShellOffline": "This node is offline",
+    "nodeShellUnsupported": "This node does not offer a shell",
+    "nodeShellDisabled": "Shell is disabled on the Gateway",
+    "nodeShellUnavailable": "Shell is unavailable",
     "noAccess": "No access",
     "botsAndUsers": "Bots & Users",
     "chatGroupsBanner": "Chat groups",

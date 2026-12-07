@@ -1,0 +1,127 @@
+/**
+ * One xterm instance bound to one node's shell (ADR-129 §7.3).
+ *
+ * The pane owns *rendering and keys*, nothing else: bytes come from
+ * `subscribeShellOutput` and keys go to `writeShellInput`, so a terminal
+ * flooded by `yes` re-renders nothing in React — the only state here is the
+ * mount/unmount of the emulator itself.
+ *
+ * `scrollback: 5000` is a hard requirement (ADR-129 §5.6/M6): the shell can
+ * outlive the user's attention, and an unbounded scrollback quietly turns a
+ * `while true` into an OOM. It is asserted by source scan in the test file.
+ *
+ * Keyboard policy (ADR-129 §7.3): `Ctrl+C` copies when there is a selection
+ * and sends `0x03` (SIGINT) when there is not; `Ctrl+V` pastes. Everything
+ * else is left to xterm, so the shell's own line editor keeps working.
+ */
+
+import { useEffect, useRef } from "react";
+import { Terminal } from "@xterm/xterm";
+import { FitAddon } from "@xterm/addon-fit";
+import "@xterm/xterm/css/xterm.css";
+import {
+  resizeShell,
+  subscribeShellOutput,
+  writeShellInput,
+} from "../../stores/shellStore";
+
+interface TerminalPaneProps {
+  nodeId: string;
+  /** Re-mounts the emulator on reconnect so a fresh PTY starts on a clean screen. */
+  sessionKey: string;
+}
+
+const encoder = new TextEncoder();
+
+function themeFor(colorScheme: "dark" | "light") {
+  return colorScheme === "dark"
+    ? {
+        background: "#1b1b1f",
+        foreground: "#e4e4e7",
+        cursor: "#e4e4e7",
+        selectionBackground: "#3f3f46",
+      }
+    : {
+        background: "#ffffff",
+        foreground: "#27272a",
+        cursor: "#27272a",
+        selectionBackground: "#d4d4d8",
+      };
+}
+
+export function TerminalPane({ nodeId, sessionKey }: TerminalPaneProps) {
+  const hostRef = useRef<HTMLDivElement | null>(null);
+
+  useEffect(() => {
+    const host = hostRef.current;
+    if (!host) return;
+
+    const term = new Terminal({
+      // ADR-129 §5.6: bounded, always.
+      scrollback: 5000,
+      cursorBlink: true,
+      fontSize: 12,
+      fontFamily:
+        'ui-monospace, SFMono-Regular, Menlo, Consolas, "Liberation Mono", monospace',
+      theme: themeFor(
+        document.documentElement.classList.contains("dark") ? "dark" : "light",
+      ),
+    });
+    const fit = new FitAddon();
+    term.loadAddon(fit);
+    term.open(host);
+
+    const syncSize = () => {
+      try {
+        fit.fit();
+      } catch {
+        return; // host not laid out yet (window minimized or zero-size)
+      }
+      resizeShell(nodeId, term.cols, term.rows);
+    };
+    syncSize();
+
+    const unsubscribe = subscribeShellOutput(nodeId, (bytes) => term.write(bytes));
+    const dataSub = term.onData((data) => writeShellInput(nodeId, encoder.encode(data)));
+    const binarySub = term.onBinary((data) => {
+      const bytes = new Uint8Array(data.length);
+      for (let i = 0; i < data.length; i += 1) bytes[i] = data.charCodeAt(i) & 0xff;
+      writeShellInput(nodeId, bytes);
+    });
+
+    // Ctrl+C / Ctrl+V: the two combinations a terminal and an application
+    // both want. Everything else falls through to the shell.
+    term.attachCustomKeyEventHandler((event) => {
+      if (event.type !== "keydown") return true;
+      const ctrl = event.ctrlKey && !event.altKey && !event.metaKey;
+      if (!ctrl) return true;
+      const key = event.key.toLowerCase();
+      if (key === "c" && term.hasSelection()) {
+        void navigator.clipboard?.writeText(term.getSelection());
+        term.clearSelection();
+        return false; // copy, do not interrupt the foreground job
+      }
+      if (key === "v") {
+        void navigator.clipboard?.readText().then((text) => {
+          if (text) writeShellInput(nodeId, encoder.encode(text));
+        });
+        return false;
+      }
+      return true;
+    });
+
+    const observer = new ResizeObserver(() => syncSize());
+    observer.observe(host);
+    term.focus();
+
+    return () => {
+      observer.disconnect();
+      unsubscribe();
+      dataSub.dispose();
+      binarySub.dispose();
+      term.dispose();
+    };
+  }, [nodeId, sessionKey]);
+
+  return <div ref={hostRef} className="h-full w-full overflow-hidden px-2 py-1" />;
+}
