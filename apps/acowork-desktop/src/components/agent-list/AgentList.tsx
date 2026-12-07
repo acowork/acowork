@@ -1422,8 +1422,11 @@ export function AgentList({ width, currentView = "chat", onViewChange, onOpenSet
               <span className="min-w-0 truncate">{t("agentList.addConversation")}</span>
             </button>
           )}
+          {/* Row gap 8px (`gap-2`) against the 6px inside a row (`gap-1.5`):
+              the two rows have to read as two bands, and 4px — the old
+              `gap-1` — was inside the avatars' own optical spacing. */}
           {runningOpen && !chatSectionEmpty && (
-            <div className={cn(TREE_NEST_CN, "flex flex-col gap-1 py-1")}>
+            <div className={cn(TREE_NEST_CN, "flex flex-col gap-2 py-1")}>
               {/* Bots row — its own wrap. */}
               {inbox.bots.length > 0 && (
                 <div
