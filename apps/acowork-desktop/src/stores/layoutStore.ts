@@ -30,6 +30,7 @@ import { useHostedAppDocumentStore } from "./hostedAppDocumentStore";
  */
 export const SETUP_SECTION_TABS = [
     "setup",
+    "schedules",
     "sessionParams",
     "modelParams",
     "chatRouter",
@@ -237,11 +238,44 @@ interface LayoutState {
     pinConversation: (key: string) => void;
 }
 
-/** How long a conversation stays in the Chat section after it stops being
- *  busy / unread / on screen. The user's number: long enough that a bot you
- *  just talked to is still there tomorrow, so the strip doubles as a shelf
- *  of recent conversations rather than only "what needs me". */
+/** The Chat section's retention window — one number for both of its inputs:
+ *  how long a conversation stays after it stops being busy / unread / on
+ *  screen (a pin), and how recent its last message must be for the activity
+ *  rule to carry it (see `activeRecently`). The user's number: long enough
+ *  that a conversation touched today is still there tomorrow, so the strip
+ *  doubles as a shelf of recent conversations rather than only "what needs
+ *  me". Two windows would be two answers to the same question. */
 export const CONVERSATION_PIN_MS = 24 * 60 * 60 * 1000;
+
+/** Wire unit of a chat session's `last_active_at` (and of a message `ts`):
+ *  the user service stamps both with `now_unix()`, i.e. unix **seconds**,
+ *  while every clock on this side is milliseconds. The conversion lives here
+ *  so no caller multiplies by a magic 1000. */
+export const SESSION_TS_MS = 1000;
+
+/**
+ * Did this conversation speak recently enough to belong in the Chat section?
+ *
+ * `lastActiveAt` is the session row's `last_active_at` (unix seconds, see
+ * {@link SESSION_TS_MS}); `nowMs` is `Date.now()`.
+ *
+ * This is the activity rule, and it is what makes "a message landed here" a
+ * membership reason without the strip having to watch the doorbell itself:
+ * the server bumps `last_active_at` on EVERY append (`chat_sessions::
+ * append_message`), bookkeeping rows included. That last part matters — a
+ * turn dispatched into a project group writes a `system_notice` /
+ * `execution_round` reference row, and those are deliberately EXEMPT from
+ * the unread counter (they are milestones, not new speech). Counting unread
+ * alone therefore misses exactly the case that matters: a group where a bot
+ * is working and has not answered yet.
+ *
+ * Absent (`0`) or garbage timestamps read as "no activity", never as "fresh":
+ * a row that never spoke must not sit in the strip forever.
+ */
+export function activeRecently(lastActiveAt: number, nowMs: number): boolean {
+    if (!Number.isFinite(lastActiveAt) || lastActiveAt <= 0) return false;
+    return nowMs - lastActiveAt * SESSION_TS_MS < CONVERSATION_PIN_MS;
+}
 
 /** How stale a pin may get before a keep-alive refreshes it. The pin of a
  *  conversation that is in the foreground or working must never expire, so

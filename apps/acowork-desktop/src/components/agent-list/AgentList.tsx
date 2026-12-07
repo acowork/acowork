@@ -47,7 +47,12 @@ import { GroupAvatarStack } from "../chat/GroupAvatarStack";
 import { NewGroupDialog } from "../chat/NewGroupDialog";
 import { OverlayScrollbar } from "../common/OverlayScrollbar";
 import { useAgentInboxStore } from "../../stores/agentInboxStore";
-import { PIN_REFRESH_MS, livePinnedIds, useLayoutStore } from "../../stores/layoutStore";
+import {
+  PIN_REFRESH_MS,
+  activeRecently,
+  livePinnedIds,
+  useLayoutStore,
+} from "../../stores/layoutStore";
 import { useAuthStore } from "../../stores/authStore";
 import { useUserProfileStore } from "../../stores/userProfileStore";
 import { UserAvatar } from "../common/UserAvatar";
@@ -801,11 +806,16 @@ export function AgentList({ width, currentView = "chat", onViewChange, onOpenSet
 
   /** The top "Chat" L1 is an avatar strip, not a list: one circle per
    *  conversation that wants the reader right now — a bot mid-turn (its avatar
-   *  spins), a bot whose last turn ended out of view (red dot), a group with
-   *  unread messages (red dot). Rows would repeat identity the "Bots & Users"
-   *  section below already lists in full; the strip answers "anything for me?".
-   *  Working bots come first: a turn in flight is the one thing that cannot
-   *  wait for a scroll. */
+   *  spins), a bot whose last turn ended out of view (red dot), a group that
+   *  spoke in the last `CONVERSATION_PIN_MS` (red dot when unread). Rows would
+   *  repeat identity the "Bots & Users" section below already lists in full;
+   *  the strip answers "anything for me?". Working bots come first: a turn in
+   *  flight is the one thing that cannot wait for a scroll.
+   *
+   *  The bot and group circles are drawn in TWO rows, each wrapping on its own
+   *  (`chat-strip-row-bots` / `chat-strip-row-groups`): one shared wrap made a
+   *  busy bot push every group onto a second line and vice versa, so the two
+   *  kinds traded places as traffic moved. */
   // ── Conversation pins ────────────────────────────────────────────────
   // A pin is written by the store action that puts a conversation in the
   // foreground (`agentStore.selectAgent` / `projectGroupStore.selectGroup`),
@@ -814,17 +824,22 @@ export function AgentList({ width, currentView = "chat", onViewChange, onOpenSet
   const conversationPins = useLayoutStore((s) => s.conversationPins);
 
   // A pin that expires while the app sits still must still leave the strip,
-  // so a re-render has to be forced. 30s granularity against the pin TTL: the
+  // so a re-render has to be forced. 30s granularity against the TTL: the
   // worst case is a row lingering half a minute, and the timer only exists
-  // while something is actually pinned.
+  // while something is actually held by a clock — a pin, or a group whose
+  // membership comes from its (expiring) last-activity stamp.
   const [pinNow, setPinNow] = useState(() => Date.now());
-  const pinned = Object.keys(conversationPins).length > 0;
+  const groupsOnClock = useMemo(
+    () => projectGroups.some((g) => activeRecently(g.last_active_at, Date.now())),
+    [projectGroups],
+  );
+  const onClock = Object.keys(conversationPins).length > 0 || groupsOnClock;
   useEffect(() => {
-    if (!pinned) return;
+    if (!onClock) return;
     setPinNow(Date.now());
     const id = setInterval(() => setPinNow(Date.now()), 30_000);
     return () => clearInterval(id);
-  }, [pinned, conversationPins]);
+  }, [onClock, conversationPins]);
   const pinnedAgentIds = useMemo(
     () => livePinnedIds(conversationPins, "agent:", pinNow),
     [conversationPins, pinNow],
@@ -873,11 +888,20 @@ export function AgentList({ width, currentView = "chat", onViewChange, onOpenSet
     });
     const working = active.filter((a) => busyAgentIds.has(instanceIdOf(a)));
     const unread = active.filter((a) => !busyAgentIds.has(instanceIdOf(a)));
+    // A group's three ways in, in the order they decay when there is nothing to
+    // show: an unread count (chat speech the reader has not seen), a pin
+    // (picked, then left), and ACTIVITY — any row appended to it inside the
+    // window. Activity is the one that covers a group where a bot is working
+    // but has not spoken yet: the dispatch and the round references are
+    // bookkeeping rows, exempt from unread on purpose, so unread alone cannot
+    // see them. `last_active_at` is bumped by every append on the server.
     return {
       bots: [...working, ...unread],
       groups: visibleGroupsChats.filter(
         (g) =>
-          (selfUserId && (g.unread?.[selfUserId] ?? 0) > 0) || pinnedGroupIds.has(g.session_id),
+          (selfUserId && (g.unread?.[selfUserId] ?? 0) > 0) ||
+          pinnedGroupIds.has(g.session_id) ||
+          activeRecently(g.last_active_at, pinNow),
       ),
     };
   }, [
@@ -888,6 +912,7 @@ export function AgentList({ width, currentView = "chat", onViewChange, onOpenSet
     selfUserId,
     pinnedAgentIds,
     pinnedGroupIds,
+    pinNow,
   ]);
   // An empty strip collapses to a bare header with no way in, so the
   // placeholder wins over the fold state: "add conversation" is always
@@ -1398,87 +1423,104 @@ export function AgentList({ width, currentView = "chat", onViewChange, onOpenSet
             </button>
           )}
           {runningOpen && !chatSectionEmpty && (
-            <div className={cn(TREE_NEST_CN, "flex flex-wrap items-center gap-1.5 py-1")}>
-              {inbox.bots.map((agent) => {
-                const id = instanceIdOf(agent);
-                const working = busyAgentIds.has(id);
-                // Third case: pinned only — neither mid-turn nor unread. It
-                // must not borrow either label, and (below) must not borrow
-                // the unread dot.
-                const hasUnread = unreadAgentIds[id] === true;
-                const label = `${agent.name} — ${t(
-                  working ? "agentList.dotBusy" : hasUnread ? "navBar.unreadMessages" : "agentList.recent",
-                )}`;
-                return (
-                  <Tooltip key={id} content={label} variant="plain" position="right" delayMs={0}>
-                    <button
-                      type="button"
-                      data-testid="chat-strip-bot"
-                      aria-label={label}
-                      onClick={() => {
-                        showChatPane();
-                        selectAgent(id);
-                      }}
-                      className="relative inline-flex shrink-0 items-center justify-center rounded-full"
-                    >
-                      {/* Working = the avatar turns. `motion-reduce` keeps it
-                          still for readers who asked for less motion — the
-                          green dot on the full rows still says "alive". */}
-                      <span
-                        className={cn(
-                          "block",
-                          working && "animate-[spin_2.5s_linear_infinite] motion-reduce:animate-none",
-                        )}
-                      >
-                        <AgentAvatar
-                          agentId={id}
-                          displayName={agent.name}
-                          avatarUrl={agent.avatar}
-                          version={agent.version}
-                          builtinAvatarId={agent.builtin_avatar}
-                          size={SIDEBAR_ROW_AVATAR_PX}
-                        />
-                      </span>
-                      {hasUnread && (
-                        <span
-                          aria-hidden
-                          className="absolute -right-0.5 -top-0.5 h-2 w-2 rounded-full bg-[var(--color-destructive)]"
-                        />
-                      )}
-                    </button>
-                  </Tooltip>
-                );
-              })}
-              {inbox.groups.map((g) => {
-                const hasUnread = !!selfUserId && (g.unread?.[selfUserId] ?? 0) > 0;
-                const label = `${g.title || g.session_id.slice(0, 8)} — ${t(
-                  hasUnread ? "navBar.unreadMessages" : "agentList.recent",
-                )}`;
-                return (
-                  <Tooltip key={g.session_id} content={label} variant="plain" position="right" delayMs={0}>
-                    <button
-                      type="button"
-                      data-testid="chat-strip-group"
-                      aria-label={label}
-                      onClick={() => {
-                        showChatPane();
-                        // Middle-pane exclusivity (see projectGroupStore docs).
-                        if (selectedAgentId) selectAgent(null);
-                        selectGroup(g.session_id);
-                      }}
-                      className="relative inline-flex shrink-0 items-center justify-center rounded-full"
-                    >
-                      <GroupAvatarStack participants={g.participants} size={SIDEBAR_ROW_AVATAR_PX} />
-                      {hasUnread && (
-                        <span
-                          aria-hidden
-                          className="absolute -right-0.5 -top-0.5 h-2 w-2 rounded-full bg-[var(--color-destructive)]"
-                        />
-                      )}
-                    </button>
-                  </Tooltip>
-                );
-              })}
+            <div className={cn(TREE_NEST_CN, "flex flex-col gap-1 py-1")}>
+              {/* Bots row — its own wrap. */}
+              {inbox.bots.length > 0 && (
+                <div
+                  data-testid="chat-strip-row-bots"
+                  className="flex flex-wrap items-center gap-1.5"
+                >
+                  {inbox.bots.map((agent) => {
+                    const id = instanceIdOf(agent);
+                    const working = busyAgentIds.has(id);
+                    // Third case: pinned only — neither mid-turn nor unread. It
+                    // must not borrow either label, and (below) must not borrow
+                    // the unread dot.
+                    const hasUnread = unreadAgentIds[id] === true;
+                    const label = `${agent.name} — ${t(
+                      working ? "agentList.dotBusy" : hasUnread ? "navBar.unreadMessages" : "agentList.recent",
+                    )}`;
+                    return (
+                      <Tooltip key={id} content={label} variant="plain" position="right" delayMs={0}>
+                        <button
+                          type="button"
+                          data-testid="chat-strip-bot"
+                          aria-label={label}
+                          onClick={() => {
+                            showChatPane();
+                            selectAgent(id);
+                          }}
+                          className="relative inline-flex shrink-0 items-center justify-center rounded-full"
+                        >
+                          {/* Working = the avatar turns. `motion-reduce` keeps it
+                              still for readers who asked for less motion — the
+                              green dot on the full rows still says "alive". */}
+                          <span
+                            className={cn(
+                              "block",
+                              working && "animate-[spin_2.5s_linear_infinite] motion-reduce:animate-none",
+                            )}
+                          >
+                            <AgentAvatar
+                              agentId={id}
+                              displayName={agent.name}
+                              avatarUrl={agent.avatar}
+                              version={agent.version}
+                              builtinAvatarId={agent.builtin_avatar}
+                              size={SIDEBAR_ROW_AVATAR_PX}
+                            />
+                          </span>
+                          {hasUnread && (
+                            <span
+                              aria-hidden
+                              className="absolute -right-0.5 -top-0.5 h-2 w-2 rounded-full bg-[var(--color-destructive)]"
+                            />
+                          )}
+                        </button>
+                      </Tooltip>
+                    );
+                  })}
+                </div>
+              )}
+              {/* Groups row — separate wrap, so a busy bot can never push a
+                  group onto the line below it (and vice versa). */}
+              {inbox.groups.length > 0 && (
+                <div
+                  data-testid="chat-strip-row-groups"
+                  className="flex flex-wrap items-center gap-1.5"
+                >
+                  {inbox.groups.map((g) => {
+                    const hasUnread = !!selfUserId && (g.unread?.[selfUserId] ?? 0) > 0;
+                    const label = `${g.title || g.session_id.slice(0, 8)} — ${t(
+                      hasUnread ? "navBar.unreadMessages" : "agentList.recent",
+                    )}`;
+                    return (
+                      <Tooltip key={g.session_id} content={label} variant="plain" position="right" delayMs={0}>
+                        <button
+                          type="button"
+                          data-testid="chat-strip-group"
+                          aria-label={label}
+                          onClick={() => {
+                            showChatPane();
+                            // Middle-pane exclusivity (see projectGroupStore docs).
+                            if (selectedAgentId) selectAgent(null);
+                            selectGroup(g.session_id);
+                          }}
+                          className="relative inline-flex shrink-0 items-center justify-center rounded-full"
+                        >
+                          <GroupAvatarStack participants={g.participants} size={SIDEBAR_ROW_AVATAR_PX} />
+                          {hasUnread && (
+                            <span
+                              aria-hidden
+                              className="absolute -right-0.5 -top-0.5 h-2 w-2 rounded-full bg-[var(--color-destructive)]"
+                            />
+                          )}
+                        </button>
+                      </Tooltip>
+                    );
+                  })}
+                </div>
+              )}
             </div>
           )}
         </div>
@@ -1754,7 +1796,14 @@ export function AgentList({ width, currentView = "chat", onViewChange, onOpenSet
           targets: the identity opens the account menu, the gear opens the
           Settings dialog. The gear used to be part of one button, so both
           answers lived behind the same gesture. */}
-      <div className="relative flex items-center gap-1 px-1.5 pb-2 pt-1">
+      <div
+        className={cn(
+          "relative flex items-center gap-1 pb-2 pt-1",
+          // Collapsed rail (64px) fits avatar + gear only — the 6px side
+          // padding came out of the avatar's own width.
+          isCollapsed ? "px-1" : "px-1.5",
+        )}
+      >
         <button
           type="button"
           onClick={(e) => {
@@ -1771,7 +1820,17 @@ export function AgentList({ width, currentView = "chat", onViewChange, onOpenSet
               avatar && avatar.width > 0 ? { x: avatar.left, y: avatar.top } : undefined,
             );
           }}
-          className="flex min-w-0 flex-1 items-center gap-2 rounded-md px-2 py-1 text-left transition-colors hover:bg-[var(--color-accent)]/10"
+          className={cn(
+            "flex items-center gap-2 rounded-md py-1 text-left transition-colors hover:bg-[var(--color-accent)]/10",
+            // Expanded: the button grows and the name truncates inside it.
+            // Collapsed rail (64px): the row's own padding plus the button's
+            // padding left the avatar ~10px of box, and Tailwind's preflight
+            // `img{max-width: 100%}` then squeezed the 26px avatar into that
+            // 10px while its inline height stayed — a squashed ellipse. The
+            // collapsed button keeps its width but drops its padding, so the
+            // avatar gets its full 26px.
+            isCollapsed ? "min-w-0 flex-1 px-0" : "min-w-0 flex-1 px-2",
+          )}
           aria-label={t("account.menuAriaLabel")}
         >
           <UserAvatar

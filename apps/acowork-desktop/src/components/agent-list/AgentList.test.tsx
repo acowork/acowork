@@ -20,6 +20,7 @@ import { AgentList } from "./AgentList";
 import { useAgentStore, type AgentStorage } from "../../stores/agentStore";
 import { useSettingsStore } from "../../stores/settingsStore";
 import { useProjectGroupStore } from "../../stores/projectGroupStore";
+import type { ChatSessionInfo } from "../../stores/chatSessionStore";
 import { useChatStore } from "../../stores/chatStore";
 import { useAgentInboxStore } from "../../stores/agentInboxStore";
 import { CONVERSATION_PIN_MS, useLayoutStore } from "../../stores/layoutStore";
@@ -309,5 +310,81 @@ describe("AgentList PM root sections", () => {
     fireEvent.click(screen.getByTestId("tree-workflows-new"));
     expect(usePmWorkflowStore.getState().creating).toBe(true);
     expect(usePmWorkflowStore.getState().activePane).toBe("workflows");
+  });
+});
+
+// ── Chat strip: groups are held by ACTIVITY ───────────────────────────────
+//
+// The reported miss: the PM dispatched a task, the project group got its
+// dispatch row and then a bot started working — and only the BOT showed up in
+// the Chat section. Reason: a group's membership was "unread or pinned", and
+// the rows a working turn writes into a chat (the dispatch notice, the round
+// references) are `system_notice` / `execution_round` — deliberately exempt
+// from the unread counter. The group's own `last_active_at` moves on every
+// append, so activity is the signal that sees it.
+const projectGroup = (
+  sessionId: string,
+  lastActiveAtSec: number,
+  unread = 0,
+): ChatSessionInfo => ({
+  session_id: sessionId,
+  kind: "project_group",
+  title: sessionId,
+  created_at: lastActiveAtSec,
+  last_active_at: lastActiveAtSec,
+  message_count: 3,
+  participants: [{ id: "u1" }],
+  unread: unread > 0 ? { u1: unread } : {},
+});
+
+const nowSec = () => Math.floor(Date.now() / 1000);
+
+describe("AgentList chat strip group activity", () => {
+  beforeEach(() => {
+    useSettingsStore.setState({ gatewayMode: "local" });
+    useLayoutStore.setState({ conversationPins: {} });
+    useAgentStore.setState({ nodes: [node("Workstation")], agents: {} });
+  });
+
+  it("puts a group in the strip on activity alone — unread stays 0 while a bot works", () => {
+    // No pin, no unread: the dispatch + round bookkeeping rows a working turn
+    // writes are the only trace the group has.
+    useProjectGroupStore.setState({ groups: [projectGroup("grp-1", nowSec())], dms: [] });
+    render(<AgentList currentView="chat" />);
+    const strip = screen.getByTestId("tree-section-running");
+    const groups = within(strip).getAllByTestId("chat-strip-group");
+    expect(groups).toHaveLength(1);
+    expect(groups[0]!.getAttribute("aria-label")).toContain("grp-1");
+    // Activity is not unread: the label and the dot must not claim otherwise.
+    expect(groups[0]!.getAttribute("aria-label")).toContain("agentList.recent");
+  });
+
+  it("drops the group once its last row is older than the window", () => {
+    const stale = nowSec() - Math.ceil(CONVERSATION_PIN_MS / 1000) - 60;
+    useProjectGroupStore.setState({ groups: [projectGroup("grp-old", stale)], dms: [] });
+    render(<AgentList currentView="chat" />);
+    expect(screen.queryAllByTestId("chat-strip-group")).toHaveLength(0);
+    // Nothing left at all, so the way in comes back.
+    expect(screen.getByTestId("chat-empty-add")).toBeTruthy();
+  });
+
+  it("wraps bots and groups in two independent rows", () => {
+    useAgentStore.setState({
+      nodes: [node("Workstation")],
+      agents: { Alice: storage(agent("Alice", "Workstation")) },
+    });
+    useChatStore.getState().updateSessionStatus("Alice", "s1", { status: "thinking" });
+    useProjectGroupStore.setState({ groups: [projectGroup("grp-1", nowSec())], dms: [] });
+    render(<AgentList currentView="chat" />);
+
+    const botsRow = screen.getByTestId("chat-strip-row-bots");
+    const groupsRow = screen.getByTestId("chat-strip-row-groups");
+    expect(within(botsRow).getAllByTestId("chat-strip-bot")).toHaveLength(1);
+    expect(within(botsRow).queryAllByTestId("chat-strip-group")).toHaveLength(0);
+    expect(within(groupsRow).getAllByTestId("chat-strip-group")).toHaveLength(1);
+    expect(within(groupsRow).queryAllByTestId("chat-strip-bot")).toHaveLength(0);
+    // Two wrappers, not one: each kind overflows on its own line.
+    expect(botsRow.className).toContain("flex-wrap");
+    expect(groupsRow.className).toContain("flex-wrap");
   });
 });
