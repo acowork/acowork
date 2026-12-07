@@ -2513,6 +2513,24 @@ input[type="radio"]:checked {
   color: var(--color-menu-icon);
 }
 
+/* Trailing glyph (the selection check) — pushed to the far right so the
+   row reads "name … selected" instead of "selected, name". */
+.context-menu-item .context-menu-item__trailing {
+  margin-left: auto;
+  display: flex;
+  align-items: center;
+  color: var(--color-menu-icon);
+}
+
+/* Section caption inside a menu — names the group of rows below it. */
+.context-menu-header {
+  padding: 0.25rem 0.75rem 0.125rem;
+  color: var(--color-menu-icon);
+  font-size: var(--size-menu-font);
+  font-weight: 500;
+  line-height: 1.2;
+}
+
 .dark .context-menu-item .context-menu-item__icon {
   color: var(--color-menu-icon);
 }

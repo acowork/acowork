@@ -95,4 +95,15 @@ export interface ContextMenuItem<TPayload = undefined> {
   keepOpen?: boolean;
   /** When true, a `<div class="context-menu-divider" />` is rendered before this row. */
   dividerBefore?: boolean;
+  /**
+   * Glyph shown on the RIGHT of the row (a selection check, typically).
+   * The left `icon` keeps naming the thing, the trailing glyph marks the
+   * current pick — one row, two independent pieces of information.
+   */
+  trailingIcon?: ReactNode;
+  /**
+   * When true the row is a non-interactive group caption — a section
+   * heading — instead of a clickable item.
+   */
+  header?: boolean;
 }

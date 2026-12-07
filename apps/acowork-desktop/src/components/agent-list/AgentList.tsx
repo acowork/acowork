@@ -1,4 +1,4 @@
-import { useEffect, useState, useRef, useMemo, useCallback, Fragment } from "react";
+import { useEffect, useState, useRef, useMemo, useCallback, useSyncExternalStore, Fragment } from "react";
 
 import { useAgentStore } from "../../stores/agentStore";
 import { isStaleOfflineNode, usableNodesOf } from "../nodes/nodeAvailability";
@@ -64,10 +64,30 @@ import {
 import { DocTreeSidebar } from "../../views/doc/DocTreeSidebar";
 import { DocLibraryDialog } from "../../views/doc/DocLibraryDialog";
 import { AppsTreeLeaves } from "./AppsTreeLeaves";
+import { ThemeModeIcon } from "../../lib/themeModeIcons";
+import {
+  DEFAULT_THEME_PACK,
+  TINTED_PACKS,
+  getActiveThemePack,
+  packTint,
+  setThemePack,
+  subscribeThemePacks,
+} from "../../styles/themePacks";
 
 /** The three theme modes the account menu offers — the same three
  *  Settings ▸ Appearance lists, in the same order. */
 const THEME_PICKER_ROWS: Theme[] = ["light", "dark", "system"];
+
+/** A theme pack's preview dot — its tint, so the row shows what picking
+ *  it does (the same preview the Settings radio group shows). */
+function packDot(hue: number | null) {
+  return (
+    <span
+      className="block h-3 w-3 rounded-full"
+      style={{ backgroundColor: packTint(hue) ?? "var(--color-menu-icon)" }}
+    />
+  );
+}
 
 /** L1 tree sections in the clean-style left shell (prototype `tree-section`). */
 type TreeL1 = "running" | "chat" | "todos" | "projects" | "workflows" | "docs" | "apps";
@@ -206,6 +226,10 @@ export function AgentList({ width, currentView = "chat", onViewChange, onOpenSet
   const gatewayRows = gatewayAddressOptions(gatewayUrl, gatewayUrlHistory, lastGoodUrl);
   const theme = useSettingsStore((s) => s.theme);
   const setTheme = useSettingsStore((s) => s.setTheme);
+  // Theme packs are DOM state (a class on <html>), not store state — the
+  // same listener set Settings ▸ Appearance subscribes to, so the two
+  // doors to one state never disagree.
+  const activePack = useSyncExternalStore(subscribeThemePacks, getActiveThemePack);
   // Create-account palette action opens CreateAccountModal via <UserList>.
   const userListRef = useRef<UserListHandle>(null);
   const [searchQuery, setSearchQuery] = useState("");
@@ -1191,11 +1215,44 @@ export function AgentList({ width, currentView = "chat", onViewChange, onOpenSet
           keepOpen: true,
           onClick: () => setAccountMenuPage("root"),
         },
+        {
+          key: "theme-mode-header",
+          label: t("settings.theme"),
+          header: true,
+          onClick: () => {},
+        },
         ...THEME_PICKER_ROWS.map((value) => ({
           key: `theme-pick:${value}`,
-          icon: value === theme ? <Check size={14} /> : <Palette size={14} />,
+          icon: <ThemeModeIcon mode={value} />,
           label: t(`settings.${value}`),
+          trailingIcon: value === theme ? <Check size={14} /> : undefined,
+          // The menu stays up: theme mode AND colour theme live in this
+          // one list, so picking one must not close the door on the other.
+          keepOpen: true,
           onClick: () => setTheme(value),
+        })),
+        {
+          key: "theme-pack-header",
+          label: t("settings.themePack"),
+          header: true,
+          dividerBefore: true,
+          onClick: () => {},
+        },
+        {
+          key: `theme-pack:${DEFAULT_THEME_PACK}`,
+          icon: packDot(null),
+          label: t("settings.themeDefault"),
+          trailingIcon: activePack === DEFAULT_THEME_PACK ? <Check size={14} /> : undefined,
+          keepOpen: true,
+          onClick: () => setThemePack(DEFAULT_THEME_PACK),
+        },
+        ...TINTED_PACKS.map((pack) => ({
+          key: `theme-pack:${pack.id}`,
+          icon: packDot(pack.hue),
+          label: pack.name,
+          trailingIcon: activePack === pack.id ? <Check size={14} /> : undefined,
+          keepOpen: true,
+          onClick: () => setThemePack(pack.id),
         })),
       ];
     }

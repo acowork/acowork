@@ -85,4 +85,28 @@ describe("AgentList account row", () => {
     fireEvent.click(screen.getByText("settings.dark"));
     expect(useSettingsStore.getState().theme).toBe("dark");
   });
+
+  it("lists theme mode and colour theme in one menu; a pick keeps it open", () => {
+    render(<AgentList />);
+    fireEvent.click(screen.getByLabelText("account.menuAriaLabel"));
+    fireEvent.click(screen.getByText("titleBar.switchTheme"));
+
+    // Two groups in ONE list, each with its own caption.
+    expect(screen.getByText("settings.theme")).toBeTruthy();
+    expect(screen.getByText("settings.themePack")).toBeTruthy();
+    expect(screen.getByText("settings.themeDefault")).toBeTruthy();
+
+    // A pick does not close the menu — the other group is still one click away.
+    fireEvent.click(screen.getByText("settings.dark"));
+    expect(useSettingsStore.getState().theme).toBe("dark");
+    expect(screen.getByText("settings.themePack")).toBeTruthy();
+
+    fireEvent.click(screen.getByText("Clay"));
+    expect(document.documentElement.getAttribute("data-theme-pack")).toBe("clay");
+    expect(screen.getByText("settings.themePack")).toBeTruthy();
+
+    // Back leaves the list for the root page.
+    fireEvent.click(screen.getByText("common.back"));
+    expect(screen.getByText("account.switchAccount")).toBeTruthy();
+  });
 });

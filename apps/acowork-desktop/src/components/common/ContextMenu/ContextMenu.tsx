@@ -165,19 +165,28 @@ function ContextMenuRow<TPayload>({
   return (
     <>
       {item.dividerBefore && <div className="context-menu-divider" />}
-      <button
-        type="button"
-        className={className}
-        onClick={onClick}
-        disabled={item.disabled}
-        aria-disabled={item.disabled ? "true" : undefined}
-        title={item.title}
-      >
-        {item.icon !== undefined && (
-          <span className="context-menu-item__icon">{item.icon}</span>
-        )}
-        <span>{item.label}</span>
-      </button>
+      {item.header ? (
+        /* A section caption — not a row, so not a button: it must not
+           take focus, must not be hoverable and must not be clickable. */
+        <div className="context-menu-header">{item.label}</div>
+      ) : (
+        <button
+          type="button"
+          className={className}
+          onClick={onClick}
+          disabled={item.disabled}
+          aria-disabled={item.disabled ? "true" : undefined}
+          title={item.title}
+        >
+          {item.icon !== undefined && (
+            <span className="context-menu-item__icon">{item.icon}</span>
+          )}
+          <span>{item.label}</span>
+          {item.trailingIcon !== undefined && (
+            <span className="context-menu-item__trailing">{item.trailingIcon}</span>
+          )}
+        </button>
+      )}
     </>
   );
 }
