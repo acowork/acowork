@@ -3,11 +3,6 @@ import {
   bottomSpaceCssLength,
 } from "../../lib/transcriptBottomSpace";
 
-export interface TranscriptBottomSpaceProps {
-  /** Share of the chat area's height kept blank. Defaults to a third. */
-  ratio?: number;
-}
-
 /**
  * The blank block below a chat transcript's last row.
  *
@@ -19,15 +14,16 @@ export interface TranscriptBottomSpaceProps {
  *
  * Purely presentational: the geometry — and the "distance to the last row"
  * rule every scroll judgement reads — lives in ../../lib/transcriptBottomSpace.ts.
+ * Deliberately no size prop: `contentBottomGap()` measures the blank with the
+ * module's constant, so a surface that rendered a blank of its own height
+ * would have every "at the bottom" judgement read the wrong place.
  */
-export function TranscriptBottomSpace({
-  ratio = TRANSCRIPT_BOTTOM_SPACE_RATIO,
-}: TranscriptBottomSpaceProps) {
+export function TranscriptBottomSpace() {
   return (
     <div
       aria-hidden="true"
       data-testid="transcript-bottom-space"
-      style={{ height: bottomSpaceCssLength(ratio) }}
+      style={{ height: bottomSpaceCssLength(TRANSCRIPT_BOTTOM_SPACE_RATIO) }}
     />
   );
 }

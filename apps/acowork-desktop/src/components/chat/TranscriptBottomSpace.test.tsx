@@ -2,10 +2,12 @@
 /**
  * The transcript's bottom blank — the rendered block.
  *
- * The component is deliberately dumb: one empty box whose height is a share
- * of the chat area. What matters is that it renders INSIDE the scroll
- * container (it is content, not decoration) and that its height follows the
- * ratio. The scroll maths it feeds is covered by the shell's own tests.
+ * The component is deliberately dumb AND deliberately sizeless: one empty box
+ * a third of the chat area tall, fixed by the module's constant so that the
+ * "distance to the last row" rule cannot disagree with the box it measures.
+ * What matters is that it renders INSIDE the scroll container (it is content,
+ * not decoration); the geometry and the clamp are pinned in
+ * lib/transcriptBottomSpace.test.ts, the scroll maths in the shell's tests.
  */
 import { render } from "@testing-library/react";
 import { describe, expect, it } from "vitest";
@@ -20,14 +22,4 @@ describe("TranscriptBottomSpace", () => {
     expect(el.textContent).toBe("");
   });
 
-  it("honours a custom ratio", () => {
-    const { getByTestId } = render(<TranscriptBottomSpace ratio={0.25} />);
-    expect(getByTestId("transcript-bottom-space").style.height).toBe("25%");
-  });
-
-  it("never renders a blank as tall as the chat area", () => {
-    const { getByTestId } = render(<TranscriptBottomSpace ratio={1} />);
-    const height = getByTestId("transcript-bottom-space").style.height;
-    expect(parseFloat(height)).toBeLessThan(100);
-  });
 });

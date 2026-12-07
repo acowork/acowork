@@ -33,7 +33,13 @@
 import { useCallback, useLayoutEffect, useRef, useState } from "react";
 import { contentBottomGap } from "./transcriptBottomSpace";
 
-/** Distance from the last row that still counts as "at the bottom". */
+/**
+ * Distance from the last row that still counts as "at the bottom".
+ *
+ * The rule below subtracts the blank a chat transcript keeps under its last
+ * row, so this module is for a chat transcript: wiring `useStickToBottom` into
+ * a pane that ends flush would read "at the bottom" a third of a screen early.
+ */
 export const STICK_PX = 80;
 
 /**
