@@ -104,7 +104,41 @@ describe("AgentList chat avatar strip", () => {
     // AgentAvatar is mocked away here, so the name rides the aria-label.
     expect(avatars[0].getAttribute("aria-label")).toContain("Busy");
   });
-});describe("AgentList chat strip pins", () => {
+
+  it("keeps a bot working while its turn is idle on background jobs", () => {
+    // ADR-126: a turn that soft-yielded to a background job ends `idle` while
+    // the job keeps running — the avatar must keep spinning, or the bot looks
+    // finished exactly when it started its longest work.
+    useSettingsStore.setState({ gatewayMode: "local" });
+    useAgentStore.setState({
+      nodes: [node("Workstation")],
+      agents: {
+        Shell: storage(agent("Shell", "Workstation")),
+        Sub: storage(agent("Sub", "Workstation")),
+        Done: storage(agent("Done", "Workstation")),
+      },
+    });
+    for (const id of ["Shell", "Sub", "Done"]) {
+      useChatStore.getState().updateSessionStatus(id, "s1", { status: "idle" });
+    }
+    const patch = (id: string, p: Record<string, unknown>) =>
+      useChatStore.setState((s) => {
+        const a = s.agentStates[id]!;
+        const sess = a.sessionStates.s1!;
+        return { agentStates: { ...s.agentStates, [id]: { ...a, sessionStates: { ...a.sessionStates, s1: { ...sess, ...p } } } } };
+      });
+    patch("Shell", { backgroundShellJobs: [{ job_id: "j1", command: "cargo test", output_path: "o", pid: 1, started_at_ms: 1 }] });
+    patch("Sub", { backgroundSubagentJobs: [{ job_id: "sa-1", task: "t", prompt: "p", model: "m", tools: [], started_at_ms: 1 }] });
+
+    render(<AgentList />);
+    const strip = screen.getByTestId("tree-section-running");
+    const labels = within(strip).getAllByTestId("chat-strip-bot").map((b) => b.getAttribute("aria-label") ?? "");
+    expect(labels.filter((l) => l.includes("agentList.dotBusy")).map((l) => l.split(" ")[0])).toEqual(["Shell", "Sub"]);
+    expect(labels.some((l) => l.startsWith("Done"))).toBe(false);
+  });
+});
+
+describe("AgentList chat strip pins", () => {
   it("keeps a pinned idle bot in the Chat section", () => {
     useSettingsStore.setState({ gatewayMode: "local" });
     useAgentStore.setState({

@@ -145,12 +145,23 @@ export function AgentList({ width, currentView = "chat", onViewChange, onOpenSet
   // churning through tools is worth knowing about even while you read it,
   // and a `waiting_approval` session carries no new message to announce
   // itself — it would be invisible under a message-count rule.
+  //
+  // ADR-126: `idle` does NOT mean "nothing running". A turn that soft-yielded
+  // to a background shell job or a subagent ends in `idle` while the work
+  // continues, and the Runtime keeps publishing those lists on `session_state`
+  // until each job ends — so a non-empty `background*Jobs` is the other half of
+  // "working". Without it the avatar stopped spinning exactly when the bot
+  // started doing its longest work.
   const sessionStatesByAgent = useChatStore((s) => s.agentStates);
   const busyAgentIds = useMemo(() => {
     const ids = new Set<string>();
     for (const [agentId, agentState] of Object.entries(sessionStatesByAgent)) {
       for (const sess of Object.values(agentState.sessionStates ?? {})) {
-        if (isProcessing(sess.sessionStatus)) {
+        if (
+          isProcessing(sess.sessionStatus) ||
+          sess.backgroundShellJobs.length > 0 ||
+          sess.backgroundSubagentJobs.length > 0
+        ) {
           ids.add(agentId);
           break;
         }
