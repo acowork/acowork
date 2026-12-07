@@ -127,13 +127,21 @@ describe("AgentSetupTab card composition", () => {
   });
 
   it("opens the reset confirmation when the nav asks for a reset", async () => {
-    render(<AgentSetupTab section="setup" />);
+    const { container } = render(<AgentSetupTab section="setup" />);
     expect(screen.queryByRole("alertdialog")).toBeNull();
     act(() => useLayoutStore.getState().requestSetupReset());
     await waitFor(() => expect(screen.getByRole("alertdialog")).toBeTruthy());
     expect(
       screen.getByRole("heading", { name: i18n.t("agentSetup.resetAgentSetup") }),
     ).toBeTruthy();
+
+    // Portalled to `document.body`, NOT rendered inside this tab: the panels
+    // dialog keeps every page mounted and hides the inactive ones with
+    // `display:none`, so a confirm living in this subtree was invisible — and
+    // unclickable — from Status / Memory / Tasks, where the nav's Reset row is
+    // also offered.
+    expect(container.contains(screen.getByRole("alertdialog"))).toBe(false);
+    expect(document.body.contains(screen.getByRole("alertdialog"))).toBe(true);
   });
 
   it("shows the bot's own page and nothing else", async () => {

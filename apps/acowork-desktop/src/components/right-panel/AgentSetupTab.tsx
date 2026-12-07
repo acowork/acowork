@@ -1642,93 +1642,102 @@ export function AgentSetupTab({ section }: { section: AgentSetupSection }) {
         </span>
       </div>
 
-      <ConfirmDialog
-        open={showResetConfirm}
-        title={t("agentSetup.resetAgentSetup")}
-        message={t("agentSetup.resetConfirm")}
-        confirmLabel={t("agentSetup.reset")}
-        destructive
-        onConfirm={async () => {
-          setShowResetConfirm(false);
-          if (!selectedAgentId) return;
-          // Discard pending debounced edits and invalidate their requests
-          // before sending the reset, so stale values cannot be retried.
-          const prefix = `${selectedAgentId}:`;
-          for (const [key, timer] of debounceTimersRef.current) {
-            if (key.startsWith(prefix)) {
-              clearTimeout(timer);
-              debounceTimersRef.current.delete(key);
-            }
-          }
-          for (const key of pendingValuesRef.current.keys()) {
-            if (key.startsWith(prefix)) pendingValuesRef.current.delete(key);
-          }
-          setPendingFields((prev) => new Set(
-            [...prev].filter((key) => !key.startsWith(prefix)),
-          ));
-          for (const field of Object.keys(WIRE_FIELD) as WiredField[]) {
-            const key = `${selectedAgentId}:${field}`;
-            fieldVersionsRef.current.set(key, (fieldVersionsRef.current.get(key) ?? 0) + 1);
-            prevValuesRef.current.delete(key);
-          }
-          // Finish any PUT already in flight before the reset request, so
-          // an older write cannot land after the clear.
-          await Promise.all(
-            [...writeChainsRef.current]
-              .filter(([key]) => key.startsWith(prefix))
-              .map(([, write]) => write.catch(() => {})),
-          );
-          // Clear local state first so the UI updates immediately.
-          resetProfile(selectedAgentId);
-          // Push all wired fields as JSON-null → runtime maps null to
-          // `FieldPatch::Clear` for each, which drops the on-disk
-          // entry (`skip_serializing_if = Option::is_none`). Next
-          // boot falls through to the runtime defaults:
-          //   max_output_tokens → manifest / global default
-          //   max_iterations    → global default
-          //   max_sessions      → 1000
-          //   temperature       → 0.3
-          //   context_window    → 200K
-          //   shell_approval_threshold → manifest default
-          //   approval_timeout_secs     → 300
-          try {
-            setSavingFields((prev) => {
-              const next = new Set(prev);
-              next.add("__reset__");
-              return next;
-            });
-            const res = await fetch(
-              `${getGatewayUrl()}/api/agents/${selectedAgentId}/config`,
-              {
-                method: "PUT",
-                headers: { "Content-Type": "application/json" },
-                body: JSON.stringify({
-                  max_output_tokens: null,
-                  max_iterations: null,
-                  max_sessions: null,
-                  temperature: null,
-                  context_window: null,
-                  shell_approval_threshold: null,
-                  approval_timeout_secs: null,
-                  session_language: null,
-                }),
-              },
-            );
-            if (!res.ok) {
-              log.warn("[AgentSetup] Reset PUT failed:", res.status);
-            }
-          } catch (err) {
-            log.warn("[AgentSetup] Reset PUT error:", err);
-          } finally {
-            setSavingFields((prev) => {
-              const next = new Set(prev);
-              next.delete("__reset__");
-              return next;
-            });
-          }
-        }}
-        onCancel={() => setShowResetConfirm(false)}
-      />
+      {/* Portalled out of this tab: the panels dialog keeps every page mounted
+          and hides the inactive ones with `display:none`, so a confirm
+          rendered inside this subtree is invisible — and the nav's Reset
+          row is reachable from Status / Memory / Tasks. Same reason the
+          avatar picker below portals. */}
+      {showResetConfirm &&
+        createPortal(
+          <ConfirmDialog
+            open
+            title={t("agentSetup.resetAgentSetup")}
+            message={t("agentSetup.resetConfirm")}
+            confirmLabel={t("agentSetup.reset")}
+            destructive
+            onConfirm={async () => {
+              setShowResetConfirm(false);
+              if (!selectedAgentId) return;
+              // Discard pending debounced edits and invalidate their requests
+              // before sending the reset, so stale values cannot be retried.
+              const prefix = `${selectedAgentId}:`;
+              for (const [key, timer] of debounceTimersRef.current) {
+                if (key.startsWith(prefix)) {
+                  clearTimeout(timer);
+                  debounceTimersRef.current.delete(key);
+                }
+              }
+              for (const key of pendingValuesRef.current.keys()) {
+                if (key.startsWith(prefix)) pendingValuesRef.current.delete(key);
+              }
+              setPendingFields((prev) => new Set(
+                [...prev].filter((key) => !key.startsWith(prefix)),
+              ));
+              for (const field of Object.keys(WIRE_FIELD) as WiredField[]) {
+                const key = `${selectedAgentId}:${field}`;
+                fieldVersionsRef.current.set(key, (fieldVersionsRef.current.get(key) ?? 0) + 1);
+                prevValuesRef.current.delete(key);
+              }
+              // Finish any PUT already in flight before the reset request, so
+              // an older write cannot land after the clear.
+              await Promise.all(
+                [...writeChainsRef.current]
+                  .filter(([key]) => key.startsWith(prefix))
+                  .map(([, write]) => write.catch(() => {})),
+              );
+              // Clear local state first so the UI updates immediately.
+              resetProfile(selectedAgentId);
+              // Push all wired fields as JSON-null → runtime maps null to
+              // `FieldPatch::Clear` for each, which drops the on-disk
+              // entry (`skip_serializing_if = Option::is_none`). Next
+              // boot falls through to the runtime defaults:
+              //   max_output_tokens → manifest / global default
+              //   max_iterations    → global default
+              //   max_sessions      → 1000
+              //   temperature       → 0.3
+              //   context_window    → 200K
+              //   shell_approval_threshold → manifest default
+              //   approval_timeout_secs     → 300
+              try {
+                setSavingFields((prev) => {
+                  const next = new Set(prev);
+                  next.add("__reset__");
+                  return next;
+                });
+                const res = await fetch(
+                  `${getGatewayUrl()}/api/agents/${selectedAgentId}/config`,
+                  {
+                    method: "PUT",
+                    headers: { "Content-Type": "application/json" },
+                    body: JSON.stringify({
+                      max_output_tokens: null,
+                      max_iterations: null,
+                      max_sessions: null,
+                      temperature: null,
+                      context_window: null,
+                      shell_approval_threshold: null,
+                      approval_timeout_secs: null,
+                      session_language: null,
+                    }),
+                  },
+                );
+                if (!res.ok) {
+                  log.warn("[AgentSetup] Reset PUT failed:", res.status);
+                }
+              } catch (err) {
+                log.warn("[AgentSetup] Reset PUT error:", err);
+              } finally {
+                setSavingFields((prev) => {
+                  const next = new Set(prev);
+                  next.delete("__reset__");
+                  return next;
+                });
+              }
+            }}
+            onCancel={() => setShowResetConfirm(false)}
+          />,
+          document.body,
+        )}
     </OverlayScrollbar>
   );
 }
