@@ -409,8 +409,14 @@
      `--ui-text-size` (12) and `--ui-font-size` (14). */
   --ui-text-chrome: calc(var(--ui-font-size, 0.875rem) * 0.893);
 
-  /* The meta line's step — 10px at the default base, i.e. `--text-10`'s px
-     value, but ABSOLUTE for the same reason `--ui-text-size` is.
+  /* Sidebar ENTITY names — 13px at the default base. One step above the
+     L1 caption (`--ui-text-size`, 12px) so the tree reads "quiet section
+     heading, louder item" without shrinking anything below 12px.
+     Absolute, for the same reason as the steps above. */
+  --ui-text-item: calc(var(--ui-font-size, 0.875rem) * 0.929);
+
+  /* The meta line's step — 11px at the default base (was 10px: too small to
+     read on a laptop panel), ABSOLUTE for the same reason `--ui-text-size` is.
 
      Why it must exist: the `--text-*` tokens are `em` ratios, so they
      resolve against the PARENT's size. A sidebar pane that declares
@@ -422,7 +428,7 @@
      looked "correct" on its own. Any row that must render identically in
      differently-sized containers has to size itself from an absolute step;
      `--ui-font-size` stays the knob that scales it. */
-  --ui-text-meta: calc(var(--ui-font-size, 0.875rem) * 0.714);
+  --ui-text-meta: calc(var(--ui-font-size, 0.875rem) * 0.786);
 
   /* Colors */
   --color-primary: hsl(222.2 47.4% 11.2%);

@@ -316,20 +316,24 @@ export const sidebarRowSelectedCn =
 export const SIDEBAR_ROW_AVATAR_PX = 28;
 
 /**
- * Line 1 — the entity's name (12px at the default base).
+ * Line 1 — the entity's name (13px at the default base).
  *
- * ABSOLUTE step (`--ui-text-size`), not `text-xs`: the `--text-*` tokens are
+ * ABSOLUTE step (`--ui-text-item`), not `text-xs`: the `--text-*` tokens are
  * `em` ratios, so `text-xs` inside a pane that already declares `text-xs`
  * resolves to 0.857 × 12 ≈ 10.3px — which is why the pm project names and
  * the doc library names rendered visibly smaller than the bot names in the
  * very same slot. The row must render identically wherever it is mounted,
  * so it sizes itself from the absolute step; `--ui-font-size` still scales it.
+ *
+ * 13px, one step above the L1 caption (12px): the tree reads "quiet section
+ * heading, louder item" — the depth is carried by size + colour + indent,
+ * never by shrinking the item names.
  */
 export const sidebarRowTitleCn =
-  "truncate font-medium text-[length:var(--ui-text-size)]";
+  "truncate font-medium text-[length:var(--ui-text-item)]";
 
 /**
- * Line 2 — the row's meta (latest session, description, chat tail…), 10px.
+ * Line 2 — the row's meta (latest session, description, chat tail…), 11px.
  * Same reasoning as `sidebarRowTitleCn`, and the reason `--ui-text-meta`
  * exists: `text-10` inside a 12px pane yields 8.6px, not 10px.
  */

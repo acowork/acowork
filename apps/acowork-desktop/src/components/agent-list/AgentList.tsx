@@ -721,6 +721,24 @@ export function AgentList({ width, currentView = "chat", onViewChange, onOpenSet
     onViewChange?.("projects");
   }, [onViewChange, setPmActivePane]);
 
+  /** New project / new workflow from the tree's trailing `+`.
+   *
+   * The create dialogs are hosted by `ProjectsView` (it only mounts while
+   * `currentView === "projects"`), so the intent has to carry the pane with
+   * it: switch to the matching PM pane, then raise the store flag. Same rule
+   * as pm's own `+` menu — "入口即意图". */
+  const openProjectCreate = useCallback(() => {
+    setPmActivePane("projects");
+    onViewChange?.("projects");
+    usePmProjectStore.getState().openCreate();
+  }, [onViewChange, setPmActivePane]);
+
+  const openWorkflowCreate = useCallback(() => {
+    setPmActivePane("workflows");
+    onViewChange?.("projects");
+    usePmWorkflowStore.getState().openCreate();
+  }, [onViewChange, setPmActivePane]);
+
   /** Chat-tree leaves (bot / group / DM) must bring the center pane back to
    *  chat — L1 sections stay expanded across views, so selecting a bot while
    *  Docs/Apps is foreground used to update selection with no visible change. */
@@ -1273,7 +1291,7 @@ export function AgentList({ width, currentView = "chat", onViewChange, onOpenSet
       {/* clean-style left tree: L1 sections (Chat / MyTodos / Projects / …) */}
       <OverlayScrollbar role="list" aria-label={t("agentList.ariaLabelAgentList")}>
         {/* ── Chat (what is running right now) ── */}
-        <div data-testid="tree-section-running" className="mb-px">
+        <div data-testid="tree-section-running" className="mb-0 pt-1">
           <TreeSectionHeader
             icon={MessagesSquare}
             label={t("navBar.chat")}
@@ -1392,7 +1410,7 @@ export function AgentList({ width, currentView = "chat", onViewChange, onOpenSet
         </div>
 
         {/* ── Bots & Users ── */}
-        <div data-testid="tree-section-chat" className="mb-px">
+        <div data-testid="tree-section-chat" className="mb-0 pt-1">
           <TreeSectionHeader
             icon={Contact}
             label={t("agentList.botsAndUsers")}
@@ -1509,7 +1527,7 @@ export function AgentList({ width, currentView = "chat", onViewChange, onOpenSet
 
             叶子就没有 chevron、也没有 `aria-expanded`（`leaf` 模式）：没有
             可展开的东西就别声称有。 */}
-        <div data-testid="tree-section-todos" className="mb-px">
+        <div data-testid="tree-section-todos" className="mb-0 pt-1">
           <TreeSectionHeader
             leaf
             icon={LayoutDashboard}
@@ -1519,7 +1537,7 @@ export function AgentList({ width, currentView = "chat", onViewChange, onOpenSet
             onToggle={() => openDashboard()}
           />
         </div>
-        <div data-testid="tree-section-projects" className="mb-px">
+        <div data-testid="tree-section-projects" className="mb-0 pt-1">
           <TreeSectionHeader
             icon={FolderKanban}
             label={t("navBar.projects")}
@@ -1557,10 +1575,24 @@ export function AgentList({ width, currentView = "chat", onViewChange, onOpenSet
               {pmProjects.length === 0 && (
                 <div className="px-2 py-2 text-[11px] text-text-tertiary">{t("pm.emptyTitle")}</div>
               )}
+              {/* Same trailing `+` as the Docs tree (new library): one
+                  affordance per L1 list, at the end of the list. */}
+              <div className="p-1.5">
+                <button
+                  type="button"
+                  onClick={openProjectCreate}
+                  data-testid="tree-projects-new"
+                  aria-label={t("pm.newProject")}
+                  title={t("pm.newProject")}
+                  className="flex w-full items-center justify-center rounded-md px-0 py-[var(--ui-btn-py)] text-xs font-medium text-text-secondary transition-colors hover:bg-[var(--color-accent)]/10 focus-visible:bg-nav-control"
+                >
+                  <Plus className="h-3.5 w-3.5" />
+                </button>
+              </div>
             </div>
           )}
         </div>
-        <div data-testid="tree-section-workflows" className="mb-px">
+        <div data-testid="tree-section-workflows" className="mb-0 pt-1">
           <TreeSectionHeader
             icon={Workflow}
             label={t("pm.workflows")}
@@ -1599,10 +1631,22 @@ export function AgentList({ width, currentView = "chat", onViewChange, onOpenSet
               {pmWorkflows.length === 0 && (
                 <div className="px-2 py-2 text-[11px] text-text-tertiary">{t("pm.noWorkflowsYet")}</div>
               )}
+              <div className="p-1.5">
+                <button
+                  type="button"
+                  onClick={openWorkflowCreate}
+                  data-testid="tree-workflows-new"
+                  aria-label={t("pm.newWorkflow")}
+                  title={t("pm.newWorkflow")}
+                  className="flex w-full items-center justify-center rounded-md px-0 py-[var(--ui-btn-py)] text-xs font-medium text-text-secondary transition-colors hover:bg-[var(--color-accent)]/10 focus-visible:bg-nav-control"
+                >
+                  <Plus className="h-3.5 w-3.5" />
+                </button>
+              </div>
             </div>
           )}
         </div>
-        <div data-testid="tree-section-docs" className="mb-px">
+        <div data-testid="tree-section-docs" className="mb-0 pt-1">
           <TreeSectionHeader
             icon={FileText}
             label={t("navBar.docs")}
@@ -1616,7 +1660,7 @@ export function AgentList({ width, currentView = "chat", onViewChange, onOpenSet
             </div>
           )}
         </div>
-        <div data-testid="tree-section-apps" className="mb-px">
+        <div data-testid="tree-section-apps" className="mb-0 pt-1">
           <TreeSectionHeader
             icon={AppWindow}
             label={t("navBar.extensions")}
@@ -1663,8 +1707,12 @@ export function AgentList({ width, currentView = "chat", onViewChange, onOpenSet
             size={26}
             className="shrink-0"
           />
+          {/* Same SIZE step as every other sidebar name (13px), but quiet:
+              the account label is chrome, not content — it was the only
+              `font-semibold` row in the tree and read as a shout next to
+              the L1 captions. Normal weight + secondary colour. */}
           {!isCollapsed && (
-            <span className="min-w-0 flex-1 truncate text-[length:var(--ui-text-chrome)] font-semibold text-text-primary">
+            <span className="min-w-0 flex-1 truncate text-[length:var(--ui-text-item)] font-normal text-text-secondary">
               {account?.display_name ?? profile.displayName}
             </span>
           )}
@@ -1888,13 +1936,16 @@ function TreeSectionHeader({
       className={cn(
         // Same gutter + 26px icon box as the Search/+ header buttons so
         // L1 glyphs share one vertical axis with the search icon.
-        // Weight is `medium`, not `semibold`: L2 rows are medium at
-        // `text-text-tertiary`, so the L1 step is already carried by colour
-        // (primary vs tertiary) + indent + chevron. Semibold at 12px on the
-        // darkest surface read as a heading, one step heavier than the
-        // Settings nav's own rows, for a row that is the same kind of control.
-        "flex h-8 w-full items-center gap-1.5 rounded-md px-3 text-left text-[length:var(--ui-text-chrome)] font-medium leading-none text-text-primary",
+        // L1 is a CAPTION, not a peer of the rows under it: 12px
+        // (`--ui-text-size`), medium, secondary colour. The entity rows
+        // below it carry the primary colour at 13px, so the tree reads
+        // "quiet section heading, louder item" — the depth comes from
+        // size + colour + indent, not from shrinking anything.
+        "flex h-8 w-full items-center gap-1.5 rounded-md px-3 text-left text-[length:var(--ui-text-size)] font-medium leading-none text-text-secondary",
         "hover:bg-[var(--color-accent)]/10 dark:hover:bg-[var(--color-accent)]/15",
+        // The active L1 keeps the shared accent tint (`listRowSelectedTint`):
+        // it marks the section that owns the current view, which is a
+        // different signal from the grey wash on an entity row.
         active && !collapsed && "bg-[var(--color-accent)]/15 dark:bg-[var(--color-accent)]/20",
       )}
     >

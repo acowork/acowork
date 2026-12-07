@@ -23,6 +23,8 @@ import { useProjectGroupStore } from "../../stores/projectGroupStore";
 import { useChatStore } from "../../stores/chatStore";
 import { useAgentInboxStore } from "../../stores/agentInboxStore";
 import { CONVERSATION_PIN_MS, useLayoutStore } from "../../stores/layoutStore";
+import { usePmProjectStore } from "../../stores/pm/projectStore";
+import { usePmWorkflowStore } from "../../stores/pm/workflowStore";
 import type { AgentInfo, NodeInfo, NavView } from "../../lib/types";
 
 const node = (id: string): NodeInfo => ({ node_id: id, node_name: id, online: true, capabilities: [] });
@@ -279,5 +281,33 @@ describe("AgentList PM root sections", () => {
     // 「我的待办」原来的两行（项目任务 / 工作流任务）没有了。
     expect(screen.queryByText("pm.myTodoProjects")).toBeNull();
     expect(screen.queryByText("pm.myTodoWorkflows")).toBeNull();
+  });
+
+  it("trailing + raises the create dialog and takes the pane with it", () => {
+    // The tree's `+` must do what pm's own `+` does: the create dialog is
+    // hosted by ProjectsView (mounted only in the projects view), so the
+    // click has to move the pane AND raise the store flag.
+    useSettingsStore.setState({ gatewayMode: "local" });
+    usePmProjectStore.setState({ creating: false });
+    usePmWorkflowStore.setState({ creating: false, activePane: "dashboard" });
+    function Harness() {
+      const [view, setView] = useState<NavView>("chat");
+      return <AgentList currentView={view} onViewChange={(v) => setView(v)} />;
+    }
+    render(<Harness />);
+
+    fireEvent.click(
+      within(screen.getByTestId("tree-section-projects")).getByTestId("tree-section-header"),
+    );
+    fireEvent.click(screen.getByTestId("tree-projects-new"));
+    expect(usePmProjectStore.getState().creating).toBe(true);
+    expect(usePmWorkflowStore.getState().activePane).toBe("projects");
+
+    fireEvent.click(
+      within(screen.getByTestId("tree-section-workflows")).getByTestId("tree-section-header"),
+    );
+    fireEvent.click(screen.getByTestId("tree-workflows-new"));
+    expect(usePmWorkflowStore.getState().creating).toBe(true);
+    expect(usePmWorkflowStore.getState().activePane).toBe("workflows");
   });
 });
