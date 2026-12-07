@@ -1,6 +1,7 @@
 //! Agent module
 
 pub mod agent_core;
+pub mod archive;
 pub mod artifact_facts;
 pub mod attachment_to_document;
 pub mod attachment_to_image;
@@ -9,6 +10,7 @@ pub mod budget_guard;
 pub mod chat_router;
 pub mod compression_constants;
 pub mod context;
+pub mod context_branch_host;
 
 #[cfg(test)]
 mod e2e_prompt_cache;

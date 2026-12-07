@@ -986,6 +986,10 @@ impl AgentLoop {
             }
         }
 
+        // ADR-129: a new user turn — reset the per-turn recall / catalog-page
+        // allowances and re-render the branch catalog from `index.jsonl`.
+        self.begin_branch_turn();
+
         let outcome = self
             .run_inner(
                 user_message,
@@ -1254,10 +1258,16 @@ impl AgentLoop {
 
     /// Subagent counterpart of [`Self::inject_shell_job_completions`].
     ///
-    /// A job's result is a **`User`-role notice row** on purpose (design §7):
-    /// the compression levels L1–L4 keep user messages unconditionally, so a
-    /// subagent result survives compaction without a side ledger, and it stays
-    /// visible to the model as "this is what the job you started produced".
+    /// A job's result is a **`kind=Job` branch**, not a resident message
+    /// (ADR-129 §8). The result text goes to `jobs/J-*.result.md`, its first
+    /// line is the brief, `index.jsonl` gains one row, and the trunk gains
+    /// **one line** — unless the result is short enough that re-stating it is
+    /// cheaper than a recall ([`SUBAGENT_INLINE_MAX_TOKENS`]). This replaces the
+    /// old "≤32 KB result as a permanent `User` row protected from L1–L4": the
+    /// protection is gone (nothing to protect), and so is the cost.
+    ///
+    /// The row is still `User`-role with the injected-notice marker, because its
+    /// job is to wake the model, not to be a user's words.
     ///
     /// The spend is folded into the session budget here — a subagent that burns
     /// tokens without being charged to the host session would be a cost hole
@@ -1274,7 +1284,7 @@ impl AgentLoop {
             self.session
                 .budget_guard
                 .update_usage(notice.spent_tokens, 0.0);
-            let text = notice.format_text();
+            let text = self.job_notice_text(notice);
             self.session.history.append(ChatMessage {
                 role: acowork_core::providers::traits::MessageRole::User,
                 content: text.clone(),
@@ -1317,6 +1327,102 @@ impl AgentLoop {
             }
         }
         n
+    }
+
+    /// What the trunk shows for one finished job (ADR-129 §8).
+    ///
+    /// Commits the Job branch first, then decides what the row says:
+    ///
+    /// - result ≤ [`SUBAGENT_INLINE_MAX_TOKENS`] — header + the whole result, as
+    ///   before (a recall would cost more than the text);
+    /// - longer — header + `J-00003 · brief` + how to read the rest.
+    ///
+    /// No conversation writer (a unit-test loop) → the old full text, because
+    /// there is nowhere to keep a branch and dropping the result would lose it.
+    pub(crate) fn job_notice_text(&mut self, notice: &crate::tools::subagent::jobs::SubagentNotice) -> String {
+        let Some(conv) = self.session.conversation.clone() else {
+            return notice.format_text();
+        };
+        let dir = conv.conversations_dir().to_path_buf();
+        let session_id = conv.session_id().to_string();
+
+        // The job's own context, as far as the host still holds it: the task it
+        // was given and what it answered. ponytail: ceiling — the job's internal
+        // turns are not archived (the runner keeps them in memory only); upgrade
+        // by having the runner dump its message list here.
+        let raw = vec![
+            serde_json::json!({"role": "user", "content": notice.prompt}).to_string(),
+            serde_json::json!({
+                "role": "assistant",
+                "state": notice.state.as_str(),
+                "content": notice.result,
+            })
+            .to_string(),
+        ];
+
+        let entry = match crate::agent::archive::commit_job_branch(
+            &dir,
+            &session_id,
+            &notice.result,
+            &raw,
+            notice.spent_tokens,
+        ) {
+            Ok(entry) => entry,
+            Err(e) => {
+                tracing::error!(
+                    job = %notice.job_id,
+                    error = %e,
+                    "subagent result could not be stored as a Job branch; keeping it inline"
+                );
+                return notice.format_text();
+            }
+        };
+
+        // The catalog is derived: re-render it so this job's row is visible to
+        // the very next request, without waiting for the next turn's refresh.
+        let session_dir = crate::branch::layout::session_dir(&dir, &session_id);
+        let index = crate::branch::layout::read_index(&session_dir);
+        self.session.history.set_branch_index(&crate::branch::projection::render(
+            &index,
+            crate::branch::layout::DEFAULT_INDEX_WINDOW,
+        ));
+
+        let header = if notice.state == crate::tools::subagent::jobs::SubagentState::Completed {
+            format!(
+                "[subagent finished] job_id={} state={} turns={} tokens={}",
+                entry.id,
+                notice.state.as_str(),
+                notice.turns,
+                notice.spent_tokens
+            )
+        } else {
+            format!(
+                "[subagent stopped early] job_id={} state={} turns={} tokens={} guards=[{}]",
+                entry.id,
+                notice.state.as_str(),
+                notice.turns,
+                notice.spent_tokens,
+                notice.limits.describe()
+            )
+        };
+
+        let tokens = crate::token::count_text(&notice.result) as u64;
+        if tokens <= crate::branch::recall::SUBAGENT_INLINE_MAX_TOKENS {
+            return format!(
+                "{header}
+task: {}
+--- result ---
+{}",
+                notice.label, notice.result
+            );
+        }
+        format!(
+            "{header}
+task: {}
+{} · {}
+（结果 {} tok，全文已存为该作业分支；需要细节时 context_recall id={}）",
+            notice.label, entry.id, entry.brief, tokens, entry.id
+        )
     }
 
     fn close_turn_round(&self, outcome: Result<String>) -> Result<String> {
@@ -2775,6 +2881,11 @@ impl AgentLoop {
         // The outputs are the single source of truth for both content and
         // produced facts — no parallel slice to keep index-aligned.
         self.persist_and_emit_tool_results(&deduped_calls, &tagged_results);
+        // ADR-129: an archive tool call in this round committed its branch to
+        // disk; slide the live trunk over it now — between rounds, so the
+        // in-flight round's tool results are never cut out from under the next
+        // request.
+        self.apply_branch_commits();
         // Single 90% projected-input line, enforced again before appending
         // tool results (the tool-loop's next LLM call is guarded pre-request,
         // but compacting here keeps the results from ever landing in history

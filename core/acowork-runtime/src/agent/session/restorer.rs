@@ -46,7 +46,7 @@ use std::path::Path;
 
 use acowork_core::providers::traits::{ChatMessage, FunctionCall, MessageRole, ToolCall};
 
-use crate::conversation::{ConversationEntry, ENTRY_KIND_COMPACTION};
+use crate::conversation::{ConversationEntry, ENTRY_KIND_BRANCH_INDEX, ENTRY_KIND_COMPACTION};
 
 /// Outcome of a successful restore call.
 #[derive(Debug, Clone)]
@@ -170,7 +170,8 @@ pub fn restore_history_from_jsonl(
                 // (user / assistant / tool / older compaction rows) is
                 // intentionally dropped without allocation.
                 let looks_like_system = line.contains("\"role\":\"system\"")
-                    && !line.contains("\"kind\":\"compaction\"");
+                    && !line.contains("\"kind\":\"compaction\"")
+                    && !line.contains("\"kind\":\"branch_index\"");
                 if looks_like_system {
                     match serde_json::from_str::<ConversationEntry>(&line) {
                         Ok(entry) if entry.role == "system" && entry.kind.is_none() => {
@@ -189,20 +190,21 @@ pub fn restore_history_from_jsonl(
             }
 
             if reached_marker {
-                // Phase B: seek to the marker and replay it + the rest of
-                // the file verbatim.
+                // Phase B: seek to the anchor and replay it + the rest of the
+                // file verbatim. Two kinds of anchor are legal (ADR-129): a
+                // compaction marker, and the first row of an archived trunk
+                // (the byte offset an archive recorded for the rows it kept).
                 reader.seek(SeekFrom::Start(abs))?;
                 let mut line = String::new();
                 let n = reader.read_line(&mut line)?;
                 if n > 0 && !line.trim().is_empty() {
                     match serde_json::from_str::<ConversationEntry>(line.trim()) {
-                        Ok(entry) if entry.kind.as_deref() == Some(ENTRY_KIND_COMPACTION) => {
-                            entries.push(entry);
-                        }
-                        _ => {
+                        Ok(entry) => entries.push(entry),
+                        Err(e) => {
                             tracing::warn!(
                                 abs,
-                                "Restore: line at compaction offset is not a compaction marker"
+                                error = %e,
+                                "Restore: line at the replay anchor is not a conversation entry"
                             );
                         }
                     }
@@ -210,13 +212,11 @@ pub fn restore_history_from_jsonl(
                 read_all_entries(&mut reader, &mut entries, &mut skipped)?;
             }
 
-            // The offset hint must end with the anchored marker actually
-            // present. If it could not be verified (stale/corrupt hint, EOF
-            // before the offset), never silently drop the conversation —
-            // fall back to a top-down full scan.
-            let anchored = entries
-                .iter()
-                .any(|e| e.kind.as_deref() == Some(ENTRY_KIND_COMPACTION));
+            // The offset hint must produce a replayable slice. If it cannot be
+            // verified (stale/corrupt hint, EOF before the offset), never
+            // silently drop the conversation — fall back to a top-down full
+            // scan.
+            let anchored = !entries.is_empty();
             if !anchored {
                 tracing::warn!(
                     abs,
@@ -284,6 +284,18 @@ pub fn restore_history_from_jsonl(
         std::collections::HashSet::new();
 
     for (entry_idx, entry) in working.iter().enumerate() {
+        // ADR-129: the branch-index projection is a stored *rendering* of
+        // `index.jsonl`. It is re-rendered from the catalog by the caller right
+        // after this replay, so the stored copy is dropped here — replaying it
+        // would put a stale catalog into the trunk and, worse, in the wrong
+        // place (it must be the first non-system message, and the log holds it
+        // at the end).
+        if entry.kind.as_deref() == Some(crate::conversation::ENTRY_KIND_BRANCH_INDEX) {
+            pending_reasoning = None;
+            skipped += 1;
+            continue;
+        }
+
         // Compaction event → synthetic assistant marker (only honored once;
         // older compactions inside `working` shouldn't exist by construction,
         // but defensively skip them).
@@ -495,7 +507,13 @@ pub fn restore_history_from_jsonl(
 
     Ok(RestoreOutcome {
         messages,
-        had_compaction: last_compaction_idx.is_some(),
+        // A branch anchor truncates the replay window exactly like a
+        // compaction marker does, so both mark the session as "history was
+        // already cut" for the close-time tail distillation boundary.
+        had_compaction: last_compaction_idx.is_some()
+            || entries
+                .iter()
+                .any(|e| e.kind.as_deref() == Some(ENTRY_KIND_BRANCH_INDEX)),
         replayed_entry_count: replayed,
         skipped_entry_count: skipped,
         injected_round_call_ids,

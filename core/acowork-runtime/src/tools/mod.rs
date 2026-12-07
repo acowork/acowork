@@ -2,6 +2,7 @@
 
 pub mod arguments;
 pub mod builtin;
+pub mod context_branch;
 pub mod mcp_manager;
 pub mod output;
 pub mod path_utils;

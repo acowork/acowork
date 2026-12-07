@@ -351,6 +351,9 @@ pub struct AgentCore {
     /// three subagent tools (spawn / status / result) and the agent loop
     /// (host snapshot per tool round, completion injection, session teardown).
     pub(crate) subagent_jobs: std::sync::Arc<crate::tools::subagent::jobs::SubagentJobManager>,
+    /// ADR-129: per-session branch hosts and pending trunk commits, shared with
+    /// the three `context_*` builtins (must be the same `Arc`).
+    pub(crate) context_branches: std::sync::Arc<crate::tools::context_branch::ContextBranchRegistry>,
     /// Embedding provider for vector-based memory retrieval.
     ///
     /// This field is the *private* view of the provider. Anything outside this
@@ -579,6 +582,9 @@ impl AgentCore {
             )),
             subagent_jobs: std::sync::Arc::new(
                 crate::tools::subagent::jobs::SubagentJobManager::new(),
+            ),
+            context_branches: std::sync::Arc::new(
+                crate::tools::context_branch::ContextBranchRegistry::new(),
             ),
             embedding_provider: None,
             embedding_provider_shared: Arc::new(std::sync::RwLock::new(None)),
@@ -1631,6 +1637,15 @@ impl AgentCore {
         self.subagent_jobs = jobs;
     }
 
+    /// Bind the branch registry the `context_*` builtins were constructed with
+    /// (must be the same `Arc`).
+    pub(crate) fn set_context_branches(
+        &mut self,
+        registry: std::sync::Arc<crate::tools::context_branch::ContextBranchRegistry>,
+    ) {
+        self.context_branches = registry;
+    }
+
     /// The shared workspace-directory resolver, when the runtime bound one.
     ///
     /// `git_nudge` carries it (both handles are bound at the same startup point
@@ -1780,6 +1795,7 @@ impl Clone for AgentCore {
             git_nudge: self.git_nudge.clone(),
             shell_jobs: Arc::clone(&self.shell_jobs),
             subagent_jobs: Arc::clone(&self.subagent_jobs),
+            context_branches: Arc::clone(&self.context_branches),
             embedding_provider: self.embedding_provider.clone(),
             // Deliberately `Arc::clone`, not a fresh cell: the published
             // snapshot and the session's working copy must see one provider,

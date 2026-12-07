@@ -972,6 +972,11 @@ pub(crate) async fn phase_a_init_agent(config: &RuntimeConfig) -> Result<AgentBo
     let subagent_jobs = std::sync::Arc::new(
         crate::tools::subagent::jobs::SubagentJobManager::new(),
     );
+    // ADR-129: one branch registry per agent, held by the three `context_*`
+    // tools and by AgentCore (same shape and same reason as `subagent_jobs`).
+    let context_branches = std::sync::Arc::new(
+        crate::tools::context_branch::ContextBranchRegistry::new(),
+    );
     for tool in builtin::all_builtin_tools(
         &workspace_resolver,
         config.timeouts.tool_http_timeout_ms,
@@ -995,6 +1000,7 @@ pub(crate) async fn phase_a_init_agent(config: &RuntimeConfig) -> Result<AgentBo
         builtin::BackgroundJobs {
             shell: std::sync::Arc::clone(&shell_jobs),
             subagent: std::sync::Arc::clone(&subagent_jobs),
+            branches: std::sync::Arc::clone(&context_branches),
         },
     ) {
         registry.register(tool);
@@ -1381,6 +1387,7 @@ pub(crate) async fn phase_a_init_agent(config: &RuntimeConfig) -> Result<AgentBo
         emb_provider,
         shell_jobs,
         subagent_jobs,
+        context_branches,
         active_tools,
         full_tool_specs,
         system_prompt: prompt_parts.base.clone(),

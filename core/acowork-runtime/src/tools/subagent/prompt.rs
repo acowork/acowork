@@ -32,6 +32,12 @@ wrote down, and do not narrate your plan — act.
 - Your final message IS the deliverable: it is handed back to the host verbatim. \
 Write it in the structure the task prompt demands, put the answer (not the process) \
 first, and include the exact paths / identifiers / numbers the host needs.
+- LINE 1 IS WHAT THE HOST KEEPS. Start with one sentence (<= 256 characters) that
+  answers the task on its own: the conclusion, the value, the path, the decision,
+  or the open item written as 「未决：...」. Never open with process narration
+  (「我先看了一下...」/「Let me analyze...」). Good first line:「确认 CI 三平台矩阵：
+  windows-latest / macos-14 / ubuntu-22.04，改完后 1 个 job 失败」. Everything after
+  line 1 is read back by id only when the host needs the detail.
 - Reply in the language the task prompt is written in, unless it asks for another.";
 
 /// What a soft-landing turn is told (design §6.1): no new tool calls, hand over

@@ -46,6 +46,16 @@ const CONVERSATION_FORMAT_VERSION: u32 = 3;
 /// Entry kind discriminator for `ConversationEntry.kind`.
 pub const ENTRY_KIND_COMPACTION: &str = "compaction";
 
+/// Entry kind of the branch-index projection row (ADR-129).
+///
+/// The row carries the rendered catalog of archived branches and, like a
+/// compaction marker, is a **replay anchor**: on restore everything before the
+/// last one is dropped, because it already lives in `branches/`. It is written
+/// through the same synchronous writer command as the compaction marker (that
+/// is what records its byte offset), which is why the two share a code path
+/// even though they mean different things.
+pub const ENTRY_KIND_BRANCH_INDEX: &str = "branch_index";
+
 /// Entry kind for a synthetic *explore stub* row (t-01412679).
 ///
 /// Emitted only by the `groups=stub` projection of `GET /sessions/{sid}/messages`:
@@ -664,6 +674,19 @@ pub enum WriterCommand {
         entry: ConversationEntry,
         done: std::sync::mpsc::SyncSender<()>,
     },
+    /// Append a structural anchor row **without** claiming
+    /// `last_compaction_offset` (ADR-129).
+    ///
+    /// The branch-index projection is appended like a compaction marker — same
+    /// synchronous write, same "rare, block for durability" cost — but it must
+    /// not move the compaction restore offset: the projection row sits *after*
+    /// the trunk rows it protects, and pointing the restore at it would drop
+    /// the very rounds the archive was careful to keep. The trunk anchor lives
+    /// in the row's own `metadata.keep_from_offset` instead.
+    AppendProjection {
+        entry: ConversationEntry,
+        done: std::sync::mpsc::SyncSender<()>,
+    },
     /// ADR-060 v2 §5.4: synchronous flush — call `file.flush()` and reply on
     /// `done` once all previously-enqueued `AppendEntry` commands have been
     /// physically written to disk. Used by the compact-and-inject path to
@@ -1018,6 +1041,29 @@ impl ConversationWriter {
                 }
                 // ADR-106 D3/D4: announce before the Chat references the round.
                 // Always reply, so a caller waiting on `done` cannot deadlock.
+                WriterCommand::AppendProjection { entry, done } => {
+                    // Same synchronous write as the compaction marker, minus
+                    // the offset claim: the branch anchor is metadata on the
+                    // row, not a byte position the reader may seek to.
+                    match self.file.seek(std::io::SeekFrom::End(0)) {
+                        Ok(_) => match self.write_entry(&entry, true) {
+                            Err(e) => tracing::error!("Failed to write projection entry: {}", e),
+                            Ok((start, len)) => {
+                                let _ = self.commit_appended_line(
+                                    start,
+                                    len,
+                                    continues_record(&entry),
+                                    starts_turn(&entry),
+                                );
+                                self.committed_lines.fetch_add(1, Ordering::Relaxed);
+                            }
+                        },
+                        Err(e) => {
+                            tracing::error!("Failed to seek for projection entry: {}", e)
+                        }
+                    }
+                    let _ = done.send(());
+                }
                 WriterCommand::AnnounceRound { round_id, done } => {
                     self.announce_round(&round_id);
                     let _ = done.send(());
@@ -2814,6 +2860,47 @@ impl ConversationSession {
         // lose the injected todo round entirely. Compaction is rare, so the
         // extra meta write here is negligible.
         self.write_meta();
+    }
+
+    /// Append the branch-index projection row (ADR-129).
+    ///
+    /// The row is an **anchor**, not content: it carries
+    /// `metadata.keep_from_offset` — the byte offset of the first trunk row — so
+    /// the restorer replays the trunk instead of the whole history. That is why
+    /// it is written through a synchronous handshake (the caller then rebuilds
+    /// the in-memory history and must be looking at the same file state) and why
+    /// it never becomes the compaction anchor.
+    ///
+    /// Written as `role="system"` + `metadata.internal=true`: the transcript
+    /// surfaces filter it, so the user's chat does not grow an unexplained clock
+    /// row every time history is archived.
+    pub fn append_branch_index(&self, projection: &str, keep_from_offset: u64, branch: &str) {
+        let entry = ConversationEntry {
+            id: uuid::Uuid::new_v4().to_string(),
+            ts: chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Millis, true),
+            role: "system".to_string(),
+            content: projection.to_string(),
+            metadata: Some(serde_json::json!({
+                META_KEY_INTERNAL: true,
+                "keep_from_offset": keep_from_offset,
+                "branch": branch,
+            })),
+            kind: Some(ENTRY_KIND_BRANCH_INDEX.to_string()),
+        };
+        drop(self.observe_record(&entry));
+        let (done_tx, done_rx) = std::sync::mpsc::sync_channel::<()>(0);
+        if self
+            .sender
+            .send(WriterCommand::AppendProjection {
+                entry,
+                done: done_tx,
+            })
+            .is_err()
+        {
+            tracing::error!("branch index: writer gone, projection row not persisted");
+            return;
+        }
+        let _ = done_rx.recv();
     }
 
     /// ADR-060 v2 §5.4: synchronous flush — block until all previously

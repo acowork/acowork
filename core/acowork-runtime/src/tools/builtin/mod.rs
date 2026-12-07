@@ -140,6 +140,9 @@ pub struct BackgroundJobs {
     pub shell: Arc<crate::tools::shell_jobs::ShellJobManager>,
     /// Subagents: spawn / status / result plus completion notices.
     pub subagent: Arc<crate::tools::subagent::jobs::SubagentJobManager>,
+    /// ADR-129: per-session branch hosts + pending trunk commits, shared by the
+    /// three `context_*` tools and by `AgentCore` (the loop drains commits).
+    pub branches: Arc<crate::tools::context_branch::ContextBranchRegistry>,
 }
 
 pub fn all_builtin_tools(
@@ -204,6 +207,11 @@ pub fn all_builtin_tools(
             Arc::clone(&jobs.subagent),
         )),
     ];
+    // ADR-129: archive / catalog / recall. Registered from the job registries
+    // above so the tool instances and the loop share one per-session ledger.
+    tools.extend(crate::tools::context_branch::tools::all_tools(
+        Arc::clone(&jobs.branches),
+    ));
 
     // Append platform-specific shell tools
     tools.extend(shell_tools);
@@ -251,6 +259,9 @@ mod tests {
             BackgroundJobs {
                 shell: Arc::new(crate::tools::shell_jobs::ShellJobManager::new(dir.path())),
                 subagent: Arc::new(crate::tools::subagent::jobs::SubagentJobManager::new()),
+                branches: Arc::new(
+                    crate::tools::context_branch::ContextBranchRegistry::new(),
+                ),
             },
         )
     }

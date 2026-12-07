@@ -136,6 +136,12 @@ impl AgentLoop {
             self_change_budget.clone(),
         );
 
+        // ADR-129: publish this round's branch host (provider, model, language,
+        // recall ledger) so `context_archive` / `context_index` /
+        // `context_recall` act on this very session. Registered before any call
+        // is spawned for the same reason as the subagent host above.
+        self.register_branch_host();
+
         // Spawn each tool as an independent task
         let session_id = self.session_core.session_id.clone();
         let chunk_tx = self.session_core.chunk_tx.clone();

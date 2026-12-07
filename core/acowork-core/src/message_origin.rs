@@ -28,6 +28,15 @@ pub const INJECTED_NOTICE_NAME: &str = "system";
 /// `name` carried by the compaction marker row (see ADR-061 §8.2).
 pub const COMPACTION_SUMMARY_NAME: &str = "compaction_summary";
 
+/// `name` carried by the branch-index projection row (ADR-129).
+///
+/// The projection is the catalog of archived branches, rendered from
+/// `index.jsonl` and injected as the first non-system message. It wears the
+/// `User` role only because providers reject a non-first `System` row — a model
+/// must read it as context, and the compaction transcript must never mistake it
+/// for something a person said.
+pub const BRANCH_INDEX_NAME: &str = "branch_index";
+
 /// JSONL `metadata` key that remembers a row's authorship `name`.
 ///
 /// The durable log stores the message `name` here so a reader can rebuild the
@@ -67,6 +76,8 @@ pub enum MessageOrigin {
     InjectedNotice,
     /// The compaction marker; carries `<summary>` + `<user_intent>`.
     CompactionMarker,
+    /// The branch-index projection: the catalog of archived branches.
+    BranchIndex,
     Assistant,
     Tool,
 }
@@ -85,6 +96,7 @@ impl ChatMessage {
     pub fn origin(&self) -> MessageOrigin {
         match self.name.as_deref() {
             Some(COMPACTION_SUMMARY_NAME) => return MessageOrigin::CompactionMarker,
+            Some(BRANCH_INDEX_NAME) => return MessageOrigin::BranchIndex,
             Some(INJECTED_NOTICE_NAME) => return MessageOrigin::InjectedNotice,
             _ => {}
         }

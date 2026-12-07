@@ -95,6 +95,10 @@ pub(crate) struct AgentBootContext {
     pub shell_jobs: std::sync::Arc<crate::tools::shell_jobs::ShellJobManager>,
     /// Subagent job registry shared by the subagent builtins and AgentCore.
     pub subagent_jobs: std::sync::Arc<crate::tools::subagent::jobs::SubagentJobManager>,
+    /// ADR-129: branch hosts + pending trunk commits. Same `Arc` the three
+    /// `context_*` builtins were constructed with; `AgentCore` holds it so the
+    /// loop can publish a host per tool round and drain commits between rounds.
+    pub context_branches: std::sync::Arc<crate::tools::context_branch::ContextBranchRegistry>,
     /// ADR-029: builtin tools as `BuiltinToolEntry` (each carries its
     /// `enabled` flag). Phase B reads this directly to seed
     /// [`crate::agent::AgentCore::builtin_tools`] via

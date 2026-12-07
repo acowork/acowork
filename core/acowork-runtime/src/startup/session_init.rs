@@ -331,6 +331,10 @@ pub(crate) async fn phase_b_init_session(
     Arc::get_mut(&mut core)
         .expect("AgentCore must be unshared at construction")
         .set_subagent_jobs(ctx.subagent_jobs.clone());
+    // ADR-129: same registry the three `context_*` builtins hold.
+    Arc::get_mut(&mut core)
+        .expect("AgentCore must be unshared at construction")
+        .set_context_branches(ctx.context_branches.clone());
 
     // ADR-061 §13.4: warn (not reject) when the boot model's effective
     // input budget cannot run the 8-level compression loop. Warning only —

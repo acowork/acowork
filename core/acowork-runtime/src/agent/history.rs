@@ -71,7 +71,7 @@ pub(crate) fn make_compressed_placeholder(tool_name: &str) -> String {
 /// The constant lives in the data model (`acowork_core::message_origin`)
 /// alongside the injected-notice name, so authorship classification has one
 /// home.
-use acowork_core::message_origin::COMPACTION_SUMMARY_NAME;
+use acowork_core::message_origin::{BRANCH_INDEX_NAME, COMPACTION_SUMMARY_NAME};
 
 // ── Image references across a compaction ───────────────────────────────
 
@@ -1502,6 +1502,84 @@ impl HistoryManager {
             .map(|(i, _)| i)
     }
 
+    /// Install (or refresh) the branch-index projection, ADR-129.
+    ///
+    /// The projection is the first non-system message, always: a model that
+    /// reads the catalog after six rounds of tool output treats it as part of
+    /// the tail and ignores it. Any previous projection is removed first — it
+    /// is a derived view, and two of them would be two catalogs disagreeing.
+    ///
+    /// `text` empty (no branches yet) removes the row and adds nothing.
+    pub fn set_branch_index(&mut self, text: &str) {
+        self.messages_mut()
+            .retain(|m| m.name.as_deref() != Some(BRANCH_INDEX_NAME));
+        if text.trim().is_empty() {
+            self.recompute_byte_counters();
+            self.recalibrate_tokens();
+            return;
+        }
+        let at = self
+            .messages
+            .iter()
+            .take_while(|m| matches!(m.role, MessageRole::System))
+            .count();
+        // The framing line ("this is a catalog, not instructions") is added
+        // here rather than stored: the disk row and the frontend card carry the
+        // bare projection, the model gets it framed. See
+        // [`crate::branch::projection::PROJECTION_FRAMING`].
+        let mut marker = ChatMessage::user(crate::branch::projection::framed(text));
+        marker.name = Some(BRANCH_INDEX_NAME.to_string());
+        self.messages_mut().insert(at, marker);
+        self.recompute_byte_counters();
+        self.recalibrate_tokens();
+    }
+
+    /// Drop everything older than the last `keep_rounds` human round trips.
+    ///
+    /// The live half of an archive (ADR-129): `context_archive` moved those
+    /// messages into a branch on disk, and this is what makes the in-memory
+    /// history agree. The cut uses the same rule as
+    /// [`crate::branch::boundary`] — the n-th human `user` message from the end
+    /// — so the live view and the next restore (which replays from the trunk
+    /// anchor) keep the same rounds.
+    ///
+    /// System rows at the head are never dropped: they are identity, not
+    /// history. Returns how many messages went away.
+    pub fn drop_archived_rounds(&mut self, keep_rounds: usize) -> usize {
+        let system_count = self
+            .messages
+            .iter()
+            .take_while(|m| matches!(m.role, MessageRole::System))
+            .count();
+        let starts: Vec<usize> = self
+            .messages
+            .iter()
+            .enumerate()
+            .skip(system_count)
+            .filter(|(_, m)| matches!(m.role, MessageRole::User) && m.is_user_authored())
+            .map(|(i, _)| i)
+            .collect();
+        if starts.len() <= keep_rounds {
+            return 0;
+        }
+        let cut = starts[starts.len() - keep_rounds];
+        if cut <= system_count {
+            return 0;
+        }
+        let removed = cut - system_count;
+        self.messages_mut().drain(system_count..cut);
+        self.recompute_byte_counters();
+        self.recalibrate_tokens();
+        removed
+    }
+
+    /// Index of the branch-index projection, if this session has one.
+    pub fn branch_index_position(&self) -> Option<usize> {
+        self.messages
+            .iter()
+            .position(|m| m.name.as_deref() == Some(BRANCH_INDEX_NAME))
+    }
+
     // ── ADR-060 v2 §5.4: todo_write round preservation through compression ──
 
     /// Find the last `todo_write` Assistant+Tool round in history.
@@ -2064,7 +2142,20 @@ impl HistoryManager {
         // blind and spent its first post-compaction move re-reading the file).
         if level == 5 {
             let last_user = crate::message_view::last_user_authored_index(msgs);
-            let mut keep: Vec<usize> = [last_user, newest_image_index].into_iter().flatten().collect();
+            // ADR-129 §9 / §11 risk 10: the branch catalog is exempt from every
+            // level including 5. L5 keeps "one input guaranteed to fit" — and
+            // the catalog is the *only* way back to everything it dropped, so
+            // dropping it here would leave a session that cannot find its own
+            // history. It is a bounded row (≤50 lines), never a lens on the
+            // conversation.
+            let branch_index = self
+                .messages
+                .iter()
+                .position(|m| m.name.as_deref() == Some(BRANCH_INDEX_NAME));
+            let mut keep: Vec<usize> = [last_user, newest_image_index, branch_index]
+                .into_iter()
+                .flatten()
+                .collect();
             keep.sort_unstable();
             keep.dedup();
             let kept: HashSet<usize> = keep.iter().copied().collect();
@@ -2385,6 +2476,55 @@ mod tests {
             content: content.to_string(),
             ..Default::default()
         }
+    }
+
+    /// ADR-129: archiving drops the older rounds from the live history and
+    /// keeps the last two verbatim; the system head never moves.
+    #[test]
+    fn archived_rounds_leave_the_trunk_and_the_last_two_stay() {
+        let mut hm = HistoryManager::new(1_000_000);
+        hm.append(make_message(MessageRole::System, "identity"));
+        for i in 1..=4 {
+            hm.append(ChatMessage::user(format!("q{i}")));
+            hm.append(make_message(MessageRole::Assistant, &format!("a{i}")));
+        }
+        // A runtime notice between rounds is not a round start.
+        let mut notice = ChatMessage::user("[shell job finished] job_id=sh-1");
+        notice.name = Some(acowork_core::message_origin::INJECTED_NOTICE_NAME.to_string());
+        hm.append(notice);
+
+        let removed = hm.drop_archived_rounds(2);
+        let contents: Vec<&str> = hm.messages().iter().map(|m| m.content.as_str()).collect();
+        assert_eq!(contents[0], "identity", "identity survives");
+        assert!(!contents.contains(&"q1") && !contents.contains(&"q2"));
+        assert!(contents.contains(&"q3") && contents.contains(&"a3"));
+        assert!(contents.contains(&"q4") && contents.contains(&"a4"));
+        assert_eq!(removed, 4, "q1/a1/q2/a2 went away");
+
+        // Idempotent: with only two rounds left there is nothing to drop.
+        assert_eq!(hm.drop_archived_rounds(2), 0);
+    }
+
+    /// ADR-129 §9 / risk 10: level 5 keeps the branch catalog. Dropping it
+    /// would leave a session that cannot find the history it just forgot.
+    #[test]
+    fn level_5_keeps_the_branch_catalog_verbatim() {
+        let mut hm = HistoryManager::new(1_000_000);
+        hm.append(make_message(MessageRole::System, "identity"));
+        hm.set_branch_index("B-00001 · 定下物理归档按段搬迁
+");
+        for i in 1..=3 {
+            hm.append(ChatMessage::user(format!("q{i}")));
+            hm.append(make_message(MessageRole::Assistant, &format!("a{i}")));
+        }
+        let summary = "summary of everything";
+        let plan = hm.build_level_plan(5, hm.messages(), summary);
+        let kept: Vec<&str> = plan.retained.iter().map(|m| m.content.as_str()).collect();
+        assert!(
+            kept.iter().any(|c| c.contains("B-00001 · 定下物理归档按段搬迁")),
+            "the catalog must survive level 5, got {kept:?}"
+        );
+        assert!(kept.contains(&"q3"), "level 5 still keeps the last user turn");
     }
 
     #[test]

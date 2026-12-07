@@ -158,6 +158,10 @@ pub struct SubagentNotice {
     pub job_id: String,
     pub state: SubagentState,
     pub label: String,
+    /// The task prompt the job ran with. Kept so the `kind=Job` branch can
+    /// record what was asked of it (ADR-129 §8: `jobs/J-*.jsonl` is the job's
+    /// own context, and the prompt is the part of it the host still has).
+    pub prompt: String,
     pub model: String,
     /// Provider the job ran on — a result is not reproducible without it.
     pub provider: String,
@@ -837,6 +841,7 @@ impl SubagentJobManager {
             job_id: entry.id.clone(),
             state,
             label: entry.label.clone(),
+            prompt: entry.prompt.clone(),
             model: entry.model.clone(),
             provider: entry.provider_label.clone(),
             spent_tokens: outcome.spent_tokens,
@@ -1063,6 +1068,7 @@ mod tests {
             job_id: "sa-1".to_string(),
             state: SubagentState::HardKilled,
             label: "summarize".to_string(),
+            prompt: "summarize the diff".to_string(),
             model: "m".to_string(),
             provider: "p".to_string(),
             spent_tokens: 10,

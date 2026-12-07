@@ -1656,15 +1656,35 @@ impl SessionManager {
         } else {
             conversation.as_ref().and_then(|conv| {
                 let path = conv.session_path();
+                let conversations_dir = path.parent();
                 // ADR-024: read compaction offset from per-session meta file.
-                let compaction_abs = path.parent().and_then(|conversations_dir| {
-                    crate::conversation::read_session_meta(conversations_dir, conv.session_id())
+                let compaction_abs = conversations_dir.and_then(|dir| {
+                    crate::conversation::read_session_meta(dir, conv.session_id())
                         .ok()
                         .and_then(|m| m.last_compaction_offset)
                 });
+                // ADR-129: heal anything an archive transaction left half done
+                // (a branch file without its index row) before replay decides
+                // how far back the trunk goes.
+                if let Some(dir) = conversations_dir {
+                    crate::branch::layout::recover_orphans(&crate::branch::layout::session_dir(
+                        dir,
+                        conv.session_id(),
+                    ));
+                }
+                // Two anchors, one truth: replay starts at whichever cut is
+                // LATER in the file. Byte offsets grow with position, so the
+                // larger value is the more recent cut — an archive taken after
+                // a compaction must not be replayed from the compaction marker,
+                // which would re-import every archived row.
+                let branch_abs = crate::branch::layout::last_branch_anchor_offset(path);
+                let replay_abs = match (compaction_abs, branch_abs) {
+                    (Some(a), Some(b)) => Some(a.max(b)),
+                    (a, b) => a.or(b),
+                };
                 match crate::agent::session::restorer::restore_history_from_jsonl(
                     path,
-                    compaction_abs,
+                    replay_abs,
                 ) {
                     Ok(outcome) if !outcome.messages.is_empty() => {
                         tracing::info!(
@@ -1834,6 +1854,23 @@ impl SessionManager {
             // If a compaction summary was restored, the session is logically
             // already in a "post-compaction" state — mark it so session-close
             // tail distillation respects the boundary.
+            if let Some(conv) = session_state.conversation() {
+                // ADR-129: the projection is *derived*, so a resumed session
+                // renders it from `index.jsonl` instead of trusting the row
+                // that was in the log. Same index in, same text out as the live
+                // path — and it lands first, which the stored row cannot
+                // guarantee (it is written at the end of the file).
+                let session_dir = crate::branch::layout::session_dir(
+                    conv.conversations_dir(),
+                    conv.session_id(),
+                );
+                let index = crate::branch::layout::read_index(&session_dir);
+                let projection = crate::branch::projection::render(
+                    &index,
+                    crate::branch::layout::DEFAULT_INDEX_WINDOW,
+                );
+                session_state.history_mut().set_branch_index(&projection);
+            }
             if outcome.had_compaction {
                 session_state.is_compacted = true;
             }

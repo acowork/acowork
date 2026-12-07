@@ -48,6 +48,7 @@ pub(crate) fn last_user_authored_index(messages: &[ChatMessage]) -> Option<usize
 pub(crate) fn transcript_label(msg: &ChatMessage) -> String {
     match msg.origin() {
         MessageOrigin::CompactionMarker => "CompactionSummary".to_string(),
+        MessageOrigin::BranchIndex => "BranchIndex".to_string(),
         MessageOrigin::InjectedNotice => "InjectedNotice".to_string(),
         MessageOrigin::System => "System".to_string(),
         MessageOrigin::UserAuthored => "User".to_string(),
