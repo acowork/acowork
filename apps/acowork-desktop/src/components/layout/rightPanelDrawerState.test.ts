@@ -15,7 +15,6 @@ import {
   DRAWER_RETRACT_MS,
   HOVER_CROSS_GAP_MS,
   HOVER_OPEN_DELAY_MS,
-  RIGHT_EDGE_ZONE_PX,
   drawerCloseNow,
   drawerClosed,
   drawerEnter,
@@ -24,6 +23,8 @@ import {
   drawerMounted,
   edgePeekAction,
   FILE_PANE_EDGE_GUTTER_PX,
+  leftThroughRightEdge,
+  RIGHT_EDGE_EXIT_SLOP_PX,
   isPanelTabKey,
   shouldDelayOpen,
 } from "./rightPanelDrawerState";
@@ -92,27 +93,32 @@ describe("isPanelTabKey", () => {
 });
 
 describe("edgePeekAction", () => {
-  it("opens when the pointer reaches the right edge", () => {
-    expect(edgePeekAction(true, false)).toBe("open");
+  it("holds while the pointer is on the panel", () => {
+    expect(edgePeekAction(true)).toBe("hold");
   });
 
-  it("holds while the pointer is on the panel — it IS at the edge", () => {
-    expect(edgePeekAction(false, true)).toBe("hold");
+  it("closes once the pointer leaves the panel", () => {
+    expect(edgePeekAction(false)).toBe("close");
+  });
+});
+
+describe("leftThroughRightEdge", () => {
+  it("opens when the pointer left the window through its right border", () => {
+    expect(leftThroughRightEdge(1200, 1200)).toBe(true);
+    expect(leftThroughRightEdge(1210, 1200)).toBe(true);
   });
 
-  it("closes once the pointer leaves both the edge and the panel", () => {
-    expect(edgePeekAction(false, false)).toBe("close");
+  it("does not open for a pointer still inside the window", () => {
+    // The margin at the edge is a buffer: brushing it is not a gesture.
+    const edge = 1200;
+    expect(leftThroughRightEdge(edge - RIGHT_EDGE_EXIT_SLOP_PX - 1, edge)).toBe(false);
+    expect(leftThroughRightEdge(edge - 40, edge)).toBe(false);
   });
 
-  it("keeps the edge zone narrow — it is the last pixels, not a target", () => {
-    expect(RIGHT_EDGE_ZONE_PX).toBeLessThanOrEqual(24);
-  });
-
-  it("keeps the file pane's scrollbar out of the trigger zone", () => {
-    // The gutter is the strip between the file pane and the window edge.
-    // While it is wider than the zone, the scrollbar (which ends where the
-    // gutter starts) can never be inside the zone.
-    expect(FILE_PANE_EDGE_GUTTER_PX).toBeGreaterThan(RIGHT_EDGE_ZONE_PX);
+  it("keeps the exit slack inside the gutter's buffer", () => {
+    // The slack covers the OS clamping the reported coordinates; the
+    // gutter is what keeps the scrollbar and the last column out of it.
+    expect(RIGHT_EDGE_EXIT_SLOP_PX).toBeLessThan(FILE_PANE_EDGE_GUTTER_PX);
   });
 });
 

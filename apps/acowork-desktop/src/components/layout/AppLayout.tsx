@@ -16,7 +16,7 @@ import {
   type DrawerKey,
   edgePeekAction,
   FILE_PANE_EDGE_GUTTER_PX,
-  RIGHT_EDGE_ZONE_PX,
+  leftThroughRightEdge,
 } from "./rightPanelDrawerState";
 import { inPanelRegion } from "../../lib/panelRegion";
 // FileEditorPanel is lazy-loaded: its module graph pulls in monaco-editor
@@ -524,15 +524,20 @@ export function AppLayout() {
   );
 
   // ── Right-edge peek ───────────────────────────────────────────────────
-  // The pointer reaching the window's right edge slides the collapsed
-  // workspace panel out OVER the content, and the pointer leaving the panel
-  // slides it back. That is what lets a file and the tree be on screen at
-  // once: the tree costs no layout width, so the file pane keeps all of it.
+  // The pointer LEAVING the window through its right border slides the
+  // collapsed workspace panel out OVER the content, and the pointer leaving
+  // the panel slides it back. That is what lets a file and the tree be on
+  // screen at once: the tree costs no layout width, so the file pane keeps
+  // all of it.
+  //
+  // The gesture is the exit, not the approach: the pixels inside the border
+  // belong to the file (its scrollbar, its last column), so brushing them
+  // must not open anything.
   //
   // Only the chat view's workspace panel, and only while a file is open:
-  // that is when the file pane is the last column, and the edge zone is the
-  // gutter it leaves behind (see `FILE_PANE_EDGE_GUTTER_PX`). Without a file
-  // the chat pane's own scrollbar would sit in the trigger zone.
+  // that is when the file pane is the last column, and the border is the
+  // edge of the gutter it leaves behind (see `FILE_PANE_EDGE_GUTTER_PX`).
+  // Without a file the chat pane's own scrollbar would sit on the border.
   const edgePeekEnabled =
     currentView === "chat" &&
     rightPanelCollapsed &&
@@ -542,24 +547,35 @@ export function AppLayout() {
     if (!edgePeekEnabled) return;
     const onMove = (e: MouseEvent) => {
       // "Over the panel" is read off the event target rather than off a
-      // mouseenter flag: the pointer crossing from the edge into the panel
-      // is one event, and both facts have to be true at the same time.
-      // The region marker also covers the panel's context menu, which is
-      // portalled to the body and so is no longer inside the panel's box.
-      // At the edge the answer is "open" anyway, so the DOM walk is skipped.
-      const atEdge = e.clientX >= window.innerWidth - RIGHT_EDGE_ZONE_PX;
-      const action = edgePeekAction(atEdge, !atEdge && inPanelRegion(e.target));
-      if (action === "open") rightDrawer.enter("workspace");
-      else if (action === "close") rightDrawer.railLeave();
+      // mouseenter flag: the pointer crossing into the panel is one event,
+      // and both facts have to be true at the same time. The region marker
+      // also covers the panel's context menu, which is portalled to the body
+      // and so is no longer inside the panel's box.
+      if (edgePeekAction(inPanelRegion(e.target)) === "close") {
+        rightDrawer.railLeave();
+      }
+    };
+    const onExit = (e: MouseEvent) => {
+      // `relatedTarget === null` is the browser's "the pointer left the
+      // document": it went past the screen edge. A drag leaves the same way,
+      // and a drag is not a peek — the panel would open under the cursor
+      // the reader is still dragging.
+      if (e.relatedTarget !== null || e.buttons !== 0) return;
+      if (!leftThroughRightEdge(e.clientX, window.innerWidth)) return;
+      rightDrawer.enter("workspace");
     };
     window.addEventListener("mousemove", onMove);
-    return () => window.removeEventListener("mousemove", onMove);
+    document.addEventListener("mouseout", onExit);
+    return () => {
+      window.removeEventListener("mousemove", onMove);
+      document.removeEventListener("mouseout", onExit);
+    };
   }, [edgePeekEnabled, rightDrawer.enter, rightDrawer.railLeave]);
 
   // The gutter between the file pane and the window's right edge. It exists
   // only while the file pane is the last column (the right panel folded
-  // away) — that is exactly when the edge zone would otherwise sit on the
-  // file pane's scrollbar.
+  // away) — that is exactly when the window's border would otherwise sit on
+  // the file pane's scrollbar.
   const filePaneGutter = rightPanelCollapsed ? FILE_PANE_EDGE_GUTTER_PX : 0;
 
   /** The panel a peek shows. `key` is what the rail hovered; the switch is
