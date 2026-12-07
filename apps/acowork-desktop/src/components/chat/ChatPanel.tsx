@@ -12,6 +12,7 @@ import { useTranslation } from "../../i18n/useTranslation";
 import type { ToolApprovalNeededEvent, AttachedItem } from "../../lib/types";
 import { isProcessing, getProcessingPhase, type ProcessingPhase } from "../../lib/types";
 import { agentActivity } from "../../lib/agentActivity";
+import { contentBottomGap } from "../../lib/transcriptBottomSpace";
 import { cn } from "../../lib/utils";
 import { DIALOG_FRAME_CLASS } from "../../lib/dialogChrome";
 import { reasoningLevelsFor } from "../../lib/reasoningEfforts";
@@ -37,6 +38,7 @@ import { PlaceholderBar } from "./PlaceholderBar";
 import { useSessionScope } from "./useSessionScope";
 import { composerButtonState } from "./composerButton";
 import { VirtualMessageList, type VirtualMessageListHandle } from "./VirtualMessageList";
+import { TranscriptBottomSpace } from "./TranscriptBottomSpace";
 import { TRANSCRIPT_VIEWPORT_ANCHOR_CLASS } from "./transcriptViewportClass";
 import { RAIL_ROW_PITCH_PX, TurnRail, type TurnRailHandle } from "./TurnRail";
 import { railSlideOffsetPx } from "./railWindow";
@@ -896,7 +898,9 @@ export function ChatPanel({ embedded = false }: { embedded?: boolean }) {
     if (!adapter.isAtTail()) return false;
     const el = messagesContainerRef.current;
     if (!el) return false;
-    return el.scrollHeight - el.scrollTop - el.clientHeight <= RAIL_BOTTOM_SLACK_PX;
+    // To the last ROW, not to the bottom of the scroller: the blank under the
+    // last row is not transcript. ./lib/transcriptBottomSpace.ts owns the rule.
+    return contentBottomGap(el) <= RAIL_BOTTOM_SLACK_PX;
   }, [adapter]);
 
   /**
@@ -1193,7 +1197,11 @@ export function ChatPanel({ embedded = false }: { embedded?: boolean }) {
       // messagesContainerRef here gives 0 (detached), which would make every
       // row look fully visible and restore at the top.
       const clientHeight = lastClientHeightRef.current;
-      const distFromBottom = scrollHeight - scrollOffset - clientHeight;
+      const distFromBottom = contentBottomGap({
+        scrollHeight,
+        scrollTop: scrollOffset,
+        clientHeight,
+      });
       const savedLedger = useChatStore.getState()
         .agentStates[selectedAgentId ?? ""]?.sessionStates[currentSessionId ?? ""]?.turnLedger;
       const savedTurn = savedLedger && lastFirstVisibleMsgIdxRef.current != null
@@ -1468,12 +1476,12 @@ export function ChatPanel({ embedded = false }: { embedded?: boolean }) {
     session.setPendingAttachedItems([]);
 
     // Sending is the one unambiguous "take me to the newest message" gesture a
-    // chat has, so it re-claims the follow unconditionally: the viewport may
-    // be parked on an older message inside the already-loaded page
-    // (`messageOffset === 0`), and that reader used to send into a transcript
-    // that never moved — the optimistic bubble landed below the fold and only
-    // a manual scroll revealed it.  `jumpToBottom` sets followMode, so the
-    // bubble's arrival is then followed like any other output.
+    // chat has, so it re-claims the follow unconditionally — AgentChatView and
+    // GroupChatPanel both call `stickNow()` here for the same reason. Gating
+    // this on `messageOffset > 0` (history paged back) left the reader who was
+    // parked on an older message INSIDE the loaded page sending into a
+    // transcript that never moved: the optimistic bubble landed below the fold
+    // and only a manual scroll revealed it.
     scrollController.jumpToBottom();
 
     // A pasted wall of text does not ride the message: past the threshold it
@@ -2655,6 +2663,11 @@ export function ChatPanel({ embedded = false }: { embedded?: boolean }) {
                 />
               </div>
             )}
+            {/* The blank below the last row — the LAST content of the scroll
+                container, so the bottom every anchor writes to is the bottom
+                of the blank, not the bottom of the last bubble. See
+                ../../lib/transcriptBottomSpace.ts. */}
+            {messageBlocks.length > 0 && <TranscriptBottomSpace />}
           </OverlayScrollbar>
           {/* Turn rail — the transcript's own navigation (./TurnRail.tsx).
               A proportional scrollbar cannot answer "which exchange is this". */}

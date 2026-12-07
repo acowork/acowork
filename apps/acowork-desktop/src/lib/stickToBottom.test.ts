@@ -448,13 +448,28 @@ describe("onBecamePinned", () => {
 });
 
 describe("isNearBottom", () => {
-  it("uses the STICK_PX threshold inclusive", () => {
-    expect(isNearBottom({ scrollHeight: 1000, scrollTop: 700, clientHeight: 300 })).toBe(true);
+  // A chat transcript, not a bare scroller: the 300px viewport keeps a third of
+  // itself (100px) blank under the last row, so the LAST ROW bottoms out at
+  // scrollTop 600 while the container's own max is 700.
+  const atLastRow = 600;
+
+  it("counts a reader at the last row as at-bottom, not one at the blank's end", () => {
+    // The regression: the raw distance is 100px, past STICK_PX — but all of it
+    // is the blank, so the newest message is fully on screen and the follow
+    // must survive. Measured against the container instead, a reader sitting on
+    // the last row was "scrolled away": unpinned, arrow lit, and only a scroll
+    // into empty space could re-arm it.
     expect(
-      isNearBottom({ scrollHeight: 1000, scrollTop: 700 - STICK_PX, clientHeight: 300 }),
+      isNearBottom({ scrollHeight: 1000, scrollTop: atLastRow, clientHeight: 300 }),
+    ).toBe(true);
+  });
+
+  it("uses the STICK_PX threshold inclusive, measured from the last row", () => {
+    expect(
+      isNearBottom({ scrollHeight: 1000, scrollTop: atLastRow - STICK_PX, clientHeight: 300 }),
     ).toBe(true);
     expect(
-      isNearBottom({ scrollHeight: 1000, scrollTop: 700 - STICK_PX - 1, clientHeight: 300 }),
+      isNearBottom({ scrollHeight: 1000, scrollTop: atLastRow - STICK_PX - 1, clientHeight: 300 }),
     ).toBe(false);
   });
 

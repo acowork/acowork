@@ -68,6 +68,7 @@ import { log } from "../../lib/logger";
 import type { ChatListAdapterV2 } from "./chatListAdapter";
 // TEMP-DIAGNOSTIC: remove with the transcript-jump investigation.
 import type { VirtualMessageListHandle } from "./VirtualMessageList";
+import { contentBottomGap, tailBlankPx } from "../../lib/transcriptBottomSpace";
 
 // ── Constants ──────────────────────────────────────────────────────────────
 
@@ -213,8 +214,6 @@ export interface ScrollControllerConfig {
    * content that grows for any other reason — a page load, a fold rebuild, a
    * late measurement — must leave the reader exactly where they are.  That is
    * the difference between "restore the reading position" and "yank to tail".
-   * The reader's OWN send is not an exception: `jumpToBottom` arms the DOM
-   * bottom pin, which rides the commits until the bubble has measured in.
    */
   isExecuting: boolean;
 }
@@ -549,8 +548,11 @@ export function useScrollController(config: ScrollControllerConfig): ScrollContr
 
     // ── Update scroll-position state (drives arrow buttons) ──
     const scrollTop = container.scrollTop;
-    const distFromBottom =
-      container.scrollHeight - (scrollTop + container.clientHeight);
+    // Distance to the LAST ROW: the blank under it is content to the scroller,
+    // not transcript, and counting it left the reader "far from the bottom"
+    // while the newest message was fully on screen (arrow lit, follow never
+    // armed). ./lib/transcriptBottomSpace.ts owns the rule.
+    const distFromBottom = contentBottomGap(container);
     const nearBottom = distFromBottom <= EDGE_THRESHOLD_PX;
     const nearTop = scrollTop <= EDGE_THRESHOLD_PX;
     setIsNearBottom((prev) => (prev === nearBottom ? prev : nearBottom));
@@ -583,7 +585,13 @@ export function useScrollController(config: ScrollControllerConfig): ScrollContr
     // height, so the pane cannot fill and the loop keeps going until the
     // window starts on a real turn boundary (a new block appears, which is
     // the only thing that adds height at the head).
-    const range = container.scrollHeight - container.clientHeight;
+    // The blank under the last row is CONTENT to the scroll maths
+    // (TranscriptBottomSpace) but it is not HISTORY: counted here it would
+    // make the pane look a third of a screen fuller than it is, and the
+    // loop would stop one page early — which is exactly the window that
+    // starts mid-turn (see the turn-boundary note above). Subtracting it
+    // keeps the rule measuring what it has always measured: loaded rows.
+    const range = container.scrollHeight - container.clientHeight - tailBlankPx(container);
     if (range < container.clientHeight * FILL_MIN_RANGE_VIEWPORTS) {
       // Under-filled: the fill rule owns this state ENTIRELY.  Do not fall
       // through to the edge branches — with no scroll range there is no
@@ -760,8 +768,8 @@ export function useScrollController(config: ScrollControllerConfig): ScrollContr
     if (!container || !initializedRef.current) return;
 
     const scrollTop = container.scrollTop;
-    const distFromBottom =
-      container.scrollHeight - (scrollTop + container.clientHeight);
+    // Same rule as checkEdges: "at the bottom" means "at the newest row".
+    const distFromBottom = contentBottomGap(container);
     const nearBottom = distFromBottom <= EDGE_THRESHOLD_PX;
     const scrollingUp = scrollTop < prevScrollTopRef.current;
     prevScrollTopRef.current = scrollTop;

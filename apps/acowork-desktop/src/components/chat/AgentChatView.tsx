@@ -102,6 +102,7 @@ import { AttachedContextChips } from "./AttachedContextChips";
 import { ChatExecutionBlock } from "./ChatExecutionBlock";
 import { cardAnswerFor, activeAsk, type TranscriptItem } from "./chatTranscriptGroups";
 import { ChatAskDock } from "./ChatAskDock";
+import { TranscriptBottomSpace } from "./TranscriptBottomSpace";
 import { TRANSCRIPT_VIEWPORT_ANCHOR_CLASS } from "./transcriptViewportClass";
 import { useRevealPendingAsk } from "./useRevealPendingAsk";
 import { useTranscriptLayout } from "./useTranscriptLayout";
@@ -1506,6 +1507,11 @@ export function AgentChatView({ agentId, sessionId }: AgentChatViewProps) {
               )}
             </div>
           )}
+          {/* The blank below the last row — the LAST content of the scroll
+              container, so the bottom every anchor writes to is the bottom
+              of the blank, not the bottom of the last bubble. See
+              ../../lib/transcriptBottomSpace.ts. */}
+          {items.length > 0 && <TranscriptBottomSpace />}
         </OverlayScrollbar>
         {/* Back-to-bottom arrow — visible only while the reader has scrolled
             up off the tail (and there is content). Same treatment as the

@@ -31,16 +31,25 @@
  * half is left behind rather than stubbed out.
  */
 import { useCallback, useLayoutEffect, useRef, useState } from "react";
+import { contentBottomGap } from "./transcriptBottomSpace";
 
-/** Distance from the bottom that still counts as "at the bottom". */
+/** Distance from the last row that still counts as "at the bottom". */
 export const STICK_PX = 80;
 
+/**
+ * Whether the reader is at the NEWEST CONTENT.  Measured against the last row,
+ * not against the bottom of the scroll container: a chat transcript keeps a
+ * blank block under its last row, so the raw distance would leave a reader
+ * looking straight at the newest message a third of a screen "from the
+ * bottom" — unpinned, arrow lit, follow lost until they scrolled into empty
+ * space.  See ./transcriptBottomSpace.ts.
+ */
 export function isNearBottom(el: {
   scrollHeight: number;
   scrollTop: number;
   clientHeight: number;
 }): boolean {
-  return el.scrollHeight - el.scrollTop - el.clientHeight <= STICK_PX;
+  return contentBottomGap(el) <= STICK_PX;
 }
 
 /** The scroll-container surface the controller touches (HTMLDivElement fits). */

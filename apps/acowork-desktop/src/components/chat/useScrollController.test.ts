@@ -1069,8 +1069,13 @@ describe("useScrollController: followMode auto-follow", () => {
   it("scroll-up exactly at threshold (50px) does NOT cancel followMode", () => {
     // Edge case: distFromBottom === EDGE_THRESHOLD_PX.  The check uses
     // `> threshold` (strict), so the boundary stays in follow mode.
+    // The distance is measured to the LAST ROW: this 400px viewport keeps a
+    // third of itself (133px) blank below it, so the last row bottoms out at
+    // 1467 and the band sits 50px above THAT — 50px above the container's own
+    // max would be inside the blank, where there is nothing to scroll away
+    // from.
     const adapter = makeMockAdapter({ isAtTail: () => false });
-    const container = makeScrolledContainer(1550); // distFromBottom = 50
+    const container = makeScrolledContainer(1417); // 50px above the last row
     const { result } = renderHook(() =>
       useScrollController({
         containerRef: { current: container },
@@ -1088,7 +1093,7 @@ describe("useScrollController: followMode auto-follow", () => {
     expect(result.current.showScrollToBottom).toBe(false);
 
     // Scroll up 1px: distFromBottom becomes 51 > 50 → cancel.
-    container.scrollTop = 1549;
+    container.scrollTop = 1416;
     act(() => {
       result.current.handleScroll();
     });
