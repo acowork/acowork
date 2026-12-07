@@ -15,6 +15,7 @@ import {
   DRAWER_RETRACT_MS,
   HOVER_CROSS_GAP_MS,
   HOVER_OPEN_DELAY_MS,
+  atRightEdgeCheckpoint,
   drawerCloseNow,
   drawerClosed,
   drawerEnter,
@@ -23,8 +24,7 @@ import {
   drawerMounted,
   edgePeekAction,
   FILE_PANE_EDGE_GUTTER_PX,
-  leftThroughRightEdge,
-  RIGHT_EDGE_EXIT_SLOP_PX,
+  RIGHT_EDGE_CHECKPOINT_PX,
   isPanelTabKey,
   shouldDelayOpen,
 } from "./rightPanelDrawerState";
@@ -102,23 +102,22 @@ describe("edgePeekAction", () => {
   });
 });
 
-describe("leftThroughRightEdge", () => {
-  it("opens when the pointer left the window through its right border", () => {
-    expect(leftThroughRightEdge(1200, 1200)).toBe(true);
-    expect(leftThroughRightEdge(1210, 1200)).toBe(true);
+describe("atRightEdgeCheckpoint", () => {
+  it("opens when the pointer reaches the checkpoint at the window's edge", () => {
+    expect(atRightEdgeCheckpoint(1200, 1200)).toBe(true);
+    expect(atRightEdgeCheckpoint(1200 - RIGHT_EDGE_CHECKPOINT_PX, 1200)).toBe(true);
   });
 
-  it("does not open for a pointer still inside the window", () => {
-    // The margin at the edge is a buffer: brushing it is not a gesture.
-    const edge = 1200;
-    expect(leftThroughRightEdge(edge - RIGHT_EDGE_EXIT_SLOP_PX - 1, edge)).toBe(false);
-    expect(leftThroughRightEdge(edge - 40, edge)).toBe(false);
+  it("does not open inside the buffer", () => {
+    // The gutter's other four fifths belong to the file: the scrollbar and
+    // the last column. Brushing them is not a gesture.
+    expect(atRightEdgeCheckpoint(1200 - RIGHT_EDGE_CHECKPOINT_PX - 1, 1200)).toBe(false);
+    expect(atRightEdgeCheckpoint(1200 - 40, 1200)).toBe(false);
   });
 
-  it("keeps the exit slack inside the gutter's buffer", () => {
-    // The slack covers the OS clamping the reported coordinates; the
-    // gutter is what keeps the scrollbar and the last column out of it.
-    expect(RIGHT_EDGE_EXIT_SLOP_PX).toBeLessThan(FILE_PANE_EDGE_GUTTER_PX);
+  it("keeps the checkpoint to the outer fifth of the gutter", () => {
+    expect(RIGHT_EDGE_CHECKPOINT_PX).toBe(Math.round(FILE_PANE_EDGE_GUTTER_PX * 0.2));
+    expect(RIGHT_EDGE_CHECKPOINT_PX).toBeLessThan(FILE_PANE_EDGE_GUTTER_PX);
   });
 });
 

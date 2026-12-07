@@ -131,32 +131,6 @@ export function drawerClosed(): DrawerState {
 }
 
 /**
- * How the edge peek opens.
- *
- * The gesture is the pointer LEAVING the window through its right border:
- * the panel slides out when the cursor goes past the screen edge, not when
- * it comes near it. The pixels inside the border are a buffer — the file
- * pane's scrollbar and the last column of text live there, and reaching for
- * either of them must never slide a panel over the file.
- *
- * The pointer has to physically reach the border to leave the window, so
- * the exit position IS the border; the slack covers the OS clamping the
- * reported coordinates to the window.
- */
-export const RIGHT_EDGE_EXIT_SLOP_PX = 2;
-
-/**
- * Did the pointer leave the window through its right border?
- *
- * `clientX` is the position the exit event reports; `windowWidth` is where
- * the border is. Anything at the border or past it left through the right
- * side.
- */
-export function leftThroughRightEdge(clientX: number, windowWidth: number): boolean {
-  return clientX >= windowWidth - RIGHT_EDGE_EXIT_SLOP_PX;
-}
-
-/**
  * The strip between the file pane and the window's right edge.
  *
  * The file pane is the last column when the right panel is folded away, so
@@ -168,6 +142,26 @@ export function leftThroughRightEdge(clientX: number, windowWidth: number): bool
  */
 export const FILE_PANE_EDGE_GUTTER_PX = 16;
 
+/**
+ * The checkpoint at the window's right edge.
+ *
+ * The gutter is a buffer, and only its outer fifth is a trigger: the
+ * pointer has to reach that last sliver to open the panel. The other
+ * four fifths — the scrollbar, the file's last column, the space between
+ * them and the border — stay inert.
+ */
+export const RIGHT_EDGE_CHECKPOINT_PX = Math.round(FILE_PANE_EDGE_GUTTER_PX * 0.2);
+
+/**
+ * Is the pointer in the checkpoint at the window's right edge?
+ *
+ * `windowWidth` is where the border is; the checkpoint is the sliver just
+ * inside it.
+ */
+export function atRightEdgeCheckpoint(clientX: number, windowWidth: number): boolean {
+  return clientX >= windowWidth - RIGHT_EDGE_CHECKPOINT_PX;
+}
+
 /** What one pointer position inside the window does to the edge peek. */
 type EdgePeekAction = "hold" | "close";
 
@@ -177,8 +171,8 @@ type EdgePeekAction = "hold" | "close";
  *   - on the panel → hold: the pointer is reading it, so it stays.
  *   - anywhere else → close: the pointer left the region.
  *
- * Opening is not a pointer position — it is the pointer leaving the window
- * (`leftThroughRightEdge`), so it is not part of this rule.
+ * Opening is a pointer POSITION (the checkpoint), not a region, so it is
+ * not part of this rule.
  */
 export function edgePeekAction(overPanel: boolean): EdgePeekAction {
   return overPanel ? "hold" : "close";

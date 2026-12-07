@@ -14,9 +14,9 @@ import { AgentPanelsDialog } from "../right-panel/AgentPanelsDialog";
 import { useRightPanelDrawer } from "./useRightPanelDrawer";
 import {
   type DrawerKey,
+  atRightEdgeCheckpoint,
   edgePeekAction,
   FILE_PANE_EDGE_GUTTER_PX,
-  leftThroughRightEdge,
 } from "./rightPanelDrawerState";
 import { inPanelRegion } from "../../lib/panelRegion";
 // FileEditorPanel is lazy-loaded: its module graph pulls in monaco-editor
@@ -524,20 +524,20 @@ export function AppLayout() {
   );
 
   // ── Right-edge peek ───────────────────────────────────────────────────
-  // The pointer LEAVING the window through its right border slides the
-  // collapsed workspace panel out OVER the content, and the pointer leaving
-  // the panel slides it back. That is what lets a file and the tree be on
-  // screen at once: the tree costs no layout width, so the file pane keeps
-  // all of it.
+  // The pointer reaching the checkpoint at the window's right border slides
+  // the collapsed workspace panel out OVER the content, and the pointer
+  // leaving the panel slides it back. That is what lets a file and the tree
+  // be on screen at once: the tree costs no layout width, so the file pane
+  // keeps all of it.
   //
-  // The gesture is the exit, not the approach: the pixels inside the border
-  // belong to the file (its scrollbar, its last column), so brushing them
-  // must not open anything.
+  // The checkpoint is the outer fifth of the gutter (see
+  // `RIGHT_EDGE_CHECKPOINT_PX`): the other four fifths are the buffer, so
+  // the scrollbar and the file's last column never open anything.
   //
   // Only the chat view's workspace panel, and only while a file is open:
-  // that is when the file pane is the last column, and the border is the
-  // edge of the gutter it leaves behind (see `FILE_PANE_EDGE_GUTTER_PX`).
-  // Without a file the chat pane's own scrollbar would sit on the border.
+  // that is when the file pane is the last column, and the window's border
+  // is the edge of the gutter it leaves behind. Without a file the chat
+  // pane's own scrollbar would sit on the border.
   const edgePeekEnabled =
     currentView === "chat" &&
     rightPanelCollapsed &&
@@ -546,6 +546,12 @@ export function AppLayout() {
   useEffect(() => {
     if (!edgePeekEnabled) return;
     const onMove = (e: MouseEvent) => {
+      // The checkpoint wins over everything: the pointer is at the edge,
+      // which is where the panel comes from.
+      if (atRightEdgeCheckpoint(e.clientX, window.innerWidth)) {
+        rightDrawer.enter("workspace");
+        return;
+      }
       // "Over the panel" is read off the event target rather than off a
       // mouseenter flag: the pointer crossing into the panel is one event,
       // and both facts have to be true at the same time. The region marker
@@ -555,21 +561,8 @@ export function AppLayout() {
         rightDrawer.railLeave();
       }
     };
-    const onExit = (e: MouseEvent) => {
-      // `relatedTarget === null` is the browser's "the pointer left the
-      // document": it went past the screen edge. A drag leaves the same way,
-      // and a drag is not a peek — the panel would open under the cursor
-      // the reader is still dragging.
-      if (e.relatedTarget !== null || e.buttons !== 0) return;
-      if (!leftThroughRightEdge(e.clientX, window.innerWidth)) return;
-      rightDrawer.enter("workspace");
-    };
     window.addEventListener("mousemove", onMove);
-    document.addEventListener("mouseout", onExit);
-    return () => {
-      window.removeEventListener("mousemove", onMove);
-      document.removeEventListener("mouseout", onExit);
-    };
+    return () => window.removeEventListener("mousemove", onMove);
   }, [edgePeekEnabled, rightDrawer.enter, rightDrawer.railLeave]);
 
   // The gutter between the file pane and the window's right edge. It exists
