@@ -17,7 +17,14 @@ function BuiltinIconAvatar({ iconId, size, className }: { iconId: string; size: 
       src={src}
       alt={iconId}
       draggable={false}
-      className={`rounded-full object-cover ring-1 ring-border-strong/60 ${className ?? ""}`}
+      // `max-w-none`: Tailwind's preflight caps every image at
+      // `max-width: 100%`. An avatar carries an EXPLICIT pixel width AND
+      // height, so that cap does not shrink it — it distorts it: the width
+      // collapses to the parent's leftover while the inline height stays,
+      // and a 26px circle becomes a 10×26 ellipse. Fixed-size avatars keep
+      // their square and overflow instead (a square avatar is never
+      // narrower than the slot it was measured for).
+      className={`max-w-none rounded-full object-cover ring-1 ring-border-strong/60 ${className ?? ""}`}
       style={{ width: size, height: size }}
     />
   );
@@ -42,7 +49,7 @@ function CustomFileAvatar({
     <AuthedImage
       src={resolveUserAvatarFileUrl(path)}
       alt="User avatar"
-      className={`rounded-full object-cover ring-1 ring-border-strong/60 ${className ?? ""}`}
+      className={`max-w-none rounded-full object-cover ring-1 ring-border-strong/60 ${className ?? ""}`}
       style={{ width: size, height: size }}
       fallback={<BuiltinIconAvatar iconId={fallbackIconId} size={size} className={className} />}
     />
