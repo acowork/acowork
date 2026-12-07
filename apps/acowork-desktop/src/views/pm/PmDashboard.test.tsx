@@ -534,4 +534,11 @@ describe("PmDashboard", () => {
     expect(screen.getByTestId("pm-dashboard-bots-stats")).toBeTruthy();
   });
 
+  it("keeps the bot totals in the card footer, not in the card body", () => {
+    render(<PmDashboard onOpenTask={() => {}} />);
+    const card = screen.getByTestId("pm-dashboard-bots-stats");
+    // `footer={...}` 写在 `>` 之后就不是属性，而是正文里的字面文本 `footer=`。
+    expect(card.textContent).not.toContain("footer=");
+  });
+
 });

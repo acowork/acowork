@@ -713,6 +713,29 @@ export function PmDashboard({ onOpenTask }: { onOpenTask: (taskId: string) => vo
                     <span className="w-20 shrink-0 text-right">{t("pm.home.colTokens")}</span>
                   </div>
                 }
+                footer={
+                  botRows.length === 0 ? null : (
+                    <div className="flex flex-wrap items-center gap-x-2">
+                      <span data-testid="pm-dashboard-bots-worked-total">
+                        {t("pm.home.workedTotal", {
+                          duration:
+                            workedTotal.state === "ok"
+                              ? durationLabel(workedTotal.data ?? 0)
+                              : "—",
+                        })}
+                      </span>
+                      <span aria-hidden="true">·</span>
+                      <span>
+                        {t("pm.home.tokensTotal", {
+                          total:
+                            tokenTotal.state === "ok"
+                              ? formatTokens(tokenTotal.data ?? 0)
+                              : "—",
+                        })}
+                      </span>
+                    </div>
+                  )
+                }
               >
                 {botRows.length === 0 ? (
                   <EmptyLine text={t("pm.home.botsStatsEmpty")} />
@@ -747,29 +770,6 @@ export function PmDashboard({ onOpenTask }: { onOpenTask: (taskId: string) => vo
                     ))}
                   </>
                 )}
-                footer={
-                  botRows.length === 0 ? null : (
-                    <div className="flex flex-wrap items-center gap-x-2">
-                      <span data-testid="pm-dashboard-bots-worked-total">
-                        {t("pm.home.workedTotal", {
-                          duration:
-                            workedTotal.state === "ok"
-                              ? durationLabel(workedTotal.data ?? 0)
-                              : "—",
-                        })}
-                      </span>
-                      <span aria-hidden="true">·</span>
-                      <span>
-                        {t("pm.home.tokensTotal", {
-                          total:
-                            tokenTotal.state === "ok"
-                              ? formatTokens(tokenTotal.data ?? 0)
-                              : "—",
-                        })}
-                      </span>
-                    </div>
-                  )
-                }
               </Card>
             </div>
           </Section>
