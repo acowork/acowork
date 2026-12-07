@@ -2645,6 +2645,7 @@
     "paletteKindGroup": "チャット · グループ",
     "paletteKindUser": "チャット · ユーザー",
     "paletteKindProject": "プロジェクト",
+    "paletteKindWorkflow": "ワークフロー",
     "paletteKindApp": "アプリ",
     "palettePickProject": "新しいタスクのプロジェクトを選択…"
   }

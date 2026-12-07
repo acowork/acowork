@@ -2646,6 +2646,7 @@
     "paletteKindGroup": "채팅 · 그룹",
     "paletteKindUser": "채팅 · 사용자",
     "paletteKindProject": "프로젝트",
+    "paletteKindWorkflow": "워크플로",
     "paletteKindApp": "앱",
     "palettePickProject": "새 작업의 프로젝트를 선택…"
   }

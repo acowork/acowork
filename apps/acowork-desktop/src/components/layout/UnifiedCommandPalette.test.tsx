@@ -74,12 +74,22 @@ vi.mock("../../stores/pm/taskDetailStore", () => ({
 }));
 const openWorkflowCreate = vi.fn();
 const setActivePane = vi.fn();
+// Search mode lists workflows (each with its own icon), so the store has to
+// answer with a list + the selection the row's `run` performs.
+const fxWorkflows = vi.hoisted(() => ({
+  list: [] as Array<{ id: string; title: string }>,
+  selectWorkflow: vi.fn(),
+}));
 vi.mock("../../stores/pm/workflowStore", () => ({
-  usePmWorkflowStore: (sel: (s: {
-    setActivePane: () => void;
-    openCreate: () => void;
-  }) => unknown) =>
-    sel({ setActivePane, openCreate: openWorkflowCreate }),
+  usePmWorkflowStore: Object.assign(
+    (sel: (s: {
+      workflows: unknown[];
+      setActivePane: () => void;
+      openCreate: () => void;
+    }) => unknown) =>
+      sel({ workflows: fxWorkflows.list, setActivePane, openCreate: openWorkflowCreate }),
+    { getState: () => ({ selectWorkflow: fxWorkflows.selectWorkflow }) },
+  ),
 }));
 vi.mock("../../lib/apps-api", () => ({
   readCachedInstalledApps: () => [],
@@ -264,5 +274,23 @@ describe("UnifiedCommandPalette", () => {
     expect(screen.getByText("workbench.paletteActions")).toBeTruthy();
     expect(screen.getByText("navBar.chat")).toBeTruthy();
     expect(screen.queryByText("agentList.createAgent")).toBeNull();
+  });
+
+  it("search mode lists a workflow and opens it where the canvas lives", () => {
+    fxWorkflows.list = [{ id: "w1", title: "Nightly" }];
+    try {
+      render(
+        <UnifiedCommandPalette open mode="search" onClose={vi.fn()} onNavigate={vi.fn()} />,
+      );
+      expect(screen.getByText("Nightly")).toBeTruthy();
+      expect(screen.getByText("workbench.paletteKindWorkflow")).toBeTruthy();
+      fireEvent.click(screen.getByText("Nightly"));
+      expect(fxWorkflows.selectWorkflow).toHaveBeenCalledWith("w1");
+      expect(setActivePane).toHaveBeenCalledWith("workflows");
+    } finally {
+      fxWorkflows.list = [];
+      fxWorkflows.selectWorkflow.mockClear();
+      setActivePane.mockClear();
+    }
   });
 });

@@ -13,14 +13,12 @@ import {
   FolderKanban,
   ListTodo,
   MessageSquare,
-  MessagesSquare,
   PackagePlus,
   Plus,
   Search,
   Server,
   Smartphone,
   Sparkles,
-  User,
   Users,
   Workflow,
 } from "lucide-react";
@@ -29,12 +27,19 @@ import { DIALOG_PALETTE_SHEET_CLASS } from "../../lib/dialogChrome";
 import type { NavView, PaletteMode } from "../../lib/types";
 import { useTranslation } from "../../i18n/useTranslation";
 import { OverlayScrollbar } from "../common/OverlayScrollbar";
+import { AgentAvatar } from "../common/AgentAvatar";
+import { UserAvatar } from "../common/UserAvatar";
+import { ProjectAvatar } from "../common/ProjectAvatar";
+import { GroupAvatarStack } from "../chat/GroupAvatarStack";
+import { RemoteArtwork } from "../common/RemoteArtwork";
 import { useAgentStore } from "../../stores/agentStore";
 import { useProjectGroupStore } from "../../stores/projectGroupStore";
 import { usePmProjectStore } from "../../stores/pm/projectStore";
 import { usePmTaskDetailStore } from "../../stores/pm/taskDetailStore";
 import { usePmWorkflowStore } from "../../stores/pm/workflowStore";
-import { readCachedInstalledApps } from "../../lib/apps-api";
+import { readCachedInstalledApps, type AppDto } from "../../lib/apps-api";
+import { galleryIconMap, readCachedGalleryIndex } from "../../lib/appGallery";
+import { hostedAppIconSrc, hostedAppLetter } from "../../lib/hostedNavApps";
 import { fetchDirectory } from "../../lib/auth-api";
 import { getGatewayUrl } from "../../lib/config";
 import { useAuthStore } from "../../stores/authStore";
@@ -69,6 +74,12 @@ interface PaletteItem {
   title: string;
   subtitle?: string;
   icon: ReactNode;
+  /**
+   * The icon IS the entity's own avatar (32px, brings its own shape: circle
+   * for a face, rounded square for a group / project) — no grey chip behind
+   * it. The chip only exists to frame a 16px line glyph in a 32px slot.
+   */
+  bareIcon?: boolean;
   run: () => void;
   /** Hidden in search mode (prototype `.create-only`). */
   createOnly?: boolean;
@@ -114,6 +125,7 @@ export function UnifiedCommandPalette({
   const openProjectCreate = usePmProjectStore((s) => s.openCreate);
   const openWorkflowCreate = usePmWorkflowStore((s) => s.openCreate);
   const setActivePane = usePmWorkflowStore((s) => s.setActivePane);
+  const workflows = usePmWorkflowStore((s) => s.workflows);
   const selfUserId = useAuthStore((s) => s.account?.user_id);
   // People are not in any client store (`/api/users/directory` is the only
   // list), so they are fetched on open. Only the two search-shaped modes
@@ -362,7 +374,17 @@ export function UnifiedCommandPalette({
           id: `agent:${id}`,
           title: name,
           subtitle: t("workbench.paletteKindBot"),
-          icon: <Sparkles className="h-4 w-4" />,
+          icon: (
+            <AgentAvatar
+              agentId={id}
+              displayName={name}
+              avatarUrl={storage.meta.avatar}
+              version={storage.meta.version}
+              builtinAvatarId={storage.meta.builtin_avatar}
+              size={32}
+            />
+          ),
+          bareIcon: true,
           searchOnly: true,
           run: () => {
             onPickAgent?.(id);
@@ -376,7 +398,8 @@ export function UnifiedCommandPalette({
           id: `group:${g.session_id}`,
           title: g.title || g.session_id,
           subtitle: t("workbench.paletteKindGroup"),
-          icon: <MessagesSquare className="h-4 w-4" />,
+          icon: <GroupAvatarStack participants={g.participants} size={32} />,
+          bareIcon: true,
           searchOnly: true,
           run: () => {
             onPickGroup?.(g.session_id);
@@ -392,7 +415,15 @@ export function UnifiedCommandPalette({
           id: `user:${u.user_id}`,
           title: name,
           subtitle: t("workbench.paletteKindUser"),
-          icon: <User className="h-4 w-4" />,
+          icon: (
+            <UserAvatar
+              displayName={name}
+              avatarUrl={u.avatar ?? null}
+              builtinAvatarId={u.builtin_avatar ?? null}
+              size={32}
+            />
+          ),
+          bareIcon: true,
           searchOnly: true,
           run: () => {
             // The same gesture as the sidebar's user row (UserList):
@@ -412,7 +443,8 @@ export function UnifiedCommandPalette({
             id: `project:${p.id}`,
             title: p.title,
             subtitle: t("workbench.paletteKindProject"),
-            icon: <FolderKanban className="h-4 w-4" />,
+            icon: <ProjectAvatar project={p} size={32} />,
+            bareIcon: true,
             searchOnly: true,
             run: () => {
               setActivePane("projects");
@@ -421,13 +453,34 @@ export function UnifiedCommandPalette({
             },
           });
         }
+        for (const w of workflows) {
+          if (!matchQuery(q, w.title, w.id)) continue;
+          resultItems.push({
+            id: `workflow:${w.id}`,
+            title: w.title,
+            subtitle: t("workbench.paletteKindWorkflow"),
+            // Same `metadata.icon` the workflow rows in the PM tree draw.
+            icon: <ProjectAvatar project={w} scope="workflow" size={32} />,
+            bareIcon: true,
+            searchOnly: true,
+            run: () => {
+              setActivePane("workflows");
+              usePmWorkflowStore.getState().selectWorkflow(w.id);
+              jump("projects");
+            },
+          });
+        }
+        // Synchronous catalog reads only: the gallery index the nav rail
+        // already fetched sits in the cache (NavBar writes it on every focus).
+        const galleryIcons = galleryIconMap(readCachedGalleryIndex());
         for (const app of readCachedInstalledApps() ?? []) {
           if (!matchQuery(q, app.nav_label, app.name, app.id)) continue;
           resultItems.push({
             id: `app:${app.id}`,
             title: app.nav_label || app.name || app.id,
             subtitle: t("workbench.paletteKindApp"),
-            icon: <AppWindow className="h-4 w-4" />,
+            icon: <AppTile app={app} galleryIcons={galleryIcons} />,
+            bareIcon: true,
             searchOnly: true,
             run: () => {
               void (async () => {
@@ -465,7 +518,8 @@ export function UnifiedCommandPalette({
           id: `new-task-project:${p.id}`,
           title: p.title,
           subtitle: t("workbench.paletteKindProject"),
-          icon: <FolderKanban className="h-4 w-4" />,
+          icon: <ProjectAvatar project={p} size={32} />,
+          bareIcon: true,
           createOnly: true,
           run: () => {
             // Same host as new-project: the task dialog is rendered by
@@ -493,6 +547,7 @@ export function UnifiedCommandPalette({
     users,
     selfUserId,
     projects,
+    workflows,
     onNavigate,
     onClose,
     onCreateAgent,
@@ -559,9 +614,13 @@ export function UnifiedCommandPalette({
           : "hover:bg-[var(--color-accent)]/10 dark:hover:bg-[var(--color-accent)]/15",
       )}
     >
-      <span className="flex h-8 w-8 shrink-0 items-center justify-center rounded-full bg-black/[0.06] text-text-secondary dark:bg-white/10">
-        {it.icon}
-      </span>
+      {it.bareIcon ? (
+        <span className="shrink-0">{it.icon}</span>
+      ) : (
+        <span className="flex h-8 w-8 shrink-0 items-center justify-center rounded-full bg-black/[0.06] text-text-secondary dark:bg-white/10">
+          {it.icon}
+        </span>
+      )}
       <span className="min-w-0 flex-1">
         <span className="block truncate">{it.title}</span>
         {it.subtitle ? (
@@ -572,6 +631,14 @@ export function UnifiedCommandPalette({
       </span>
     </button>
   );
+
+  const placeholderText = pickingProject
+    ? t("workbench.palettePickProject")
+    : mode === "create"
+      ? t("workbench.paletteCreatePlaceholder")
+      : mode === "chat"
+        ? t("workbench.paletteChatPlaceholder")
+        : t("workbench.paletteSearchPlaceholder");
 
   // Backdrop must NOT carry role="dialog": pill-mode CSS rounds every
   // [role=dialog], which would clip the fullscreen overlay into a
@@ -602,21 +669,27 @@ export function UnifiedCommandPalette({
       >
         <div className="flex shrink-0 items-center gap-2.5 border-b border-border-divider px-[18px] pb-3 pt-4">
           <Search className="h-[18px] w-[18px] shrink-0 text-text-tertiary" />
-          <input
-            ref={inputRef}
-            value={query}
-            onChange={(e) => setQuery(e.target.value)}
-            placeholder={
-              pickingProject
-                ? t("workbench.palettePickProject")
-                : mode === "create"
-                  ? t("workbench.paletteCreatePlaceholder")
-                  : mode === "chat"
-                    ? t("workbench.paletteChatPlaceholder")
-                    : t("workbench.paletteSearchPlaceholder")
-            }
-            className="min-w-0 flex-1 bg-transparent text-[length:var(--ui-font-size)] leading-snug text-text-primary outline-none placeholder:text-text-tertiary"
-          />
+          <div className="relative min-w-0 flex-1">
+            <input
+              ref={inputRef}
+              value={query}
+              onChange={(e) => setQuery(e.target.value)}
+              placeholder={placeholderText}
+              className="w-full bg-transparent text-[length:var(--ui-font-size)] leading-snug text-text-primary outline-none placeholder:text-transparent"
+            />
+            {/* The native placeholder is painted AT the insertion point, so the
+                blinking caret runs through its first glyph. It stays in the DOM
+                — it is the input's accessible name — but paints transparent;
+                the visible copy is this overlay, nudged clear of the caret. */}
+            {query === "" && (
+              <span
+                aria-hidden
+                className="pointer-events-none absolute inset-y-0 left-[3px] right-0 flex items-center overflow-hidden whitespace-nowrap text-[length:var(--ui-font-size)] leading-snug text-text-tertiary"
+              >
+                {placeholderText}
+              </span>
+            )}
+          </div>
         </div>
 
         {/* maxHeight (not fill=flex): short create lists hug content;
@@ -664,5 +737,37 @@ export function UnifiedCommandPalette({
       </div>
     </div>,
     document.body,
+  );
+}
+
+/**
+ * An installed app's own artwork, in the same 32px tile the apps tree uses.
+ *
+ * ponytail: resolves the catalog URL only (an absolute `nav_icon` / `icon`,
+ * else the gallery index). The host package's local data URL — what
+ * `AppsTreeLeaves` adds — needs an async fetch per app, so a cold start with
+ * no catalog cache paints the letter tile instead. Upgrade path: lift that
+ * fetch into one shared `useAppIcons(ids)` hook and call it here.
+ */
+function AppTile({
+  app,
+  galleryIcons,
+}: {
+  app: AppDto;
+  galleryIcons: Record<string, string>;
+}) {
+  const src = hostedAppIconSrc(app, galleryIcons);
+  return (
+    <span className="flex h-8 w-8 shrink-0 items-center justify-center overflow-hidden rounded-md bg-black/[0.06] text-[11px] font-semibold text-text-tertiary dark:bg-white/10">
+      {src ? (
+        <RemoteArtwork
+          src={src}
+          className="h-full w-full object-cover"
+          fallback={<span>{hostedAppLetter(app)}</span>}
+        />
+      ) : (
+        <span>{hostedAppLetter(app)}</span>
+      )}
+    </span>
   );
 }

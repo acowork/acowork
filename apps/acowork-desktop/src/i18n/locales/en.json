@@ -3250,6 +3250,7 @@
     "paletteKindGroup": "Chat · Group",
     "paletteKindUser": "Chat · Person",
     "paletteKindProject": "Project",
+    "paletteKindWorkflow": "Workflow",
     "paletteKindApp": "Apps",
     "palettePickProject": "Select a project for the new task…"
   }

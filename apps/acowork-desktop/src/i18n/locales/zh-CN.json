@@ -3261,6 +3261,7 @@
     "paletteKindGroup": "聊天 · 群组",
     "paletteKindUser": "聊天 · 用户",
     "paletteKindProject": "项目",
+    "paletteKindWorkflow": "工作流",
     "paletteKindApp": "应用",
     "palettePickProject": "选择要新建任务的项目…"
   }
