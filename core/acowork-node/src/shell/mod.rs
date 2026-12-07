@@ -31,6 +31,11 @@ pub mod protocol;
 pub mod pty;
 pub mod session;
 
+/// End-to-end over a real socket + a real PTY. Kept as its own file so the
+/// route/bridge code above stays readable and this stays obviously optional.
+#[cfg(test)]
+mod e2e_channel;
+
 // The table's two types are the crate-facing surface (state, control plane,
 // test helpers); the rest of `session` stays behind the module.
 pub use session::{SessionGuard, SessionView, SharedShellRegistry, ShellRegistry};

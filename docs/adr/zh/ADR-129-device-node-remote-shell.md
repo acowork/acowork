@@ -103,3 +103,19 @@ relay 模式下 owner 就是"远程的本人"。禁掉等于按拓扑阉割功�
 **代价**：一条新的长期连接类型（每会话 2 线程，节点上限 4）；Windows 上依赖 ConPTY（Win10 1809+），更老系统只能报 `shell_spawn_failed`；node 被 SIGKILL 时 `nohup` 出去的子进程会残留（与既有 Runtime 进程同语义，不额外处理）。
 
 **未覆盖**：跨节点每用户配额；会话恢复（不做 mosh）；Linux/macOS 之外的平台矩阵承诺。
+
+---
+
+## 5. 落地时发现并已钉住的两个事实
+
+这两条是实现期才暴露的，但它们是**契约级的**，不是实现细节——所以写进 ADR，而不是留在 PR 描述里。
+
+**5.1 Windows ConPTY 要求客户端回答 DSR（`ESC[6n`）**
+
+ConPTY 建会话时会向**终端**查询光标位置（DSR），在收到回答前不绘制任何内容。也就是说：一个只转发字节的客户端在 Windows 上会看到永久空屏，而 shell 其实活着。xterm.js 自带这条回答（它会把自己的行列回写进输入），所以 Desktop 无需额外代码；任何**非 xterm** 客户端（`wscat`、脚本、将来的移动端）必须自己回答 `ESC[<row>;<col>R`。
+
+这条被两个测试钉住：`shell/pty.rs` 的 `pty_round_trip` 与 `shell/e2e_channel.rs` 的 `a_real_shell_round_trips_over_the_node_socket`（后者是真实 socket + 真实 PTY 的端到端用例，客户端手写 DSR 回答）。Node 侧**不做**代答：光标位置只有终端自己知道，代答等于让 PTY 与真实屏幕坐标错位。
+
+**5.2 桥接的三条契约有独立端到端用例**
+
+`http/shell_proxy_bridge_e2e.rs`（`#[cfg(test)]`，真实上游 + 真实客户端，两端都是 tungstenite）覆盖：字节与文本帧双向透传、**128 KiB 帧本地关闭 1009 且不转发**、上游接受 TCP 却不应答握手时 **5 s 内 1011** 关闭。桥是唯一一段会碰到每条会话全部字节的代码，光有分支单测不足以下结论。

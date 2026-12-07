@@ -103,3 +103,19 @@ The only reference to `portable-pty` is `shell/pty.rs`: if the dependency is fla
 **Cost**: one new long-lived connection type (2 threads per session, 4 sessions per node); on Windows it needs ConPTY (Win10 1809+), so older systems can only report `shell_spawn_failed`; when a node is SIGKILLed, children that `nohup`ed away survive — the same semantics existing Runtime processes already have, and not handled specially.
 
 **Not covered**: a cross-node per-user quota; session recovery (no mosh); any platform commitment beyond Linux/macOS.
+
+---
+
+## 5. Two facts discovered while building this, now pinned
+
+Both surfaced only during implementation, and both are **contract-level** rather than implementation detail — which is why they are recorded here and not left in a PR description.
+
+**5.1 On Windows, ConPTY requires the client to answer DSR (`ESC[6n`)**
+
+When ConPTY opens a session it asks the *terminal* for its cursor position and paints nothing until it gets an answer. A client that merely forwards bytes therefore shows a permanently blank screen on Windows while the shell is alive and well. xterm.js answers this by itself (it writes its own row/column back as input), so the Desktop needs no extra code; any client that is **not** xterm (`wscat`, a script, a future mobile surface) must answer `ESC[<row>;<col>R` on its own.
+
+Two tests pin this: `pty_round_trip` in `shell/pty.rs` and `a_real_shell_round_trips_over_the_node_socket` in `shell/e2e_channel.rs` (the latter is a real socket plus a real PTY, with the test client hand-writing the DSR reply). The Node deliberately does **not** answer on the client's behalf: only the terminal knows where the cursor is, and a fabricated answer would desynchronise the PTY from the real screen.
+
+**5.2 The bridge's three contracts have their own end-to-end case**
+
+`http/shell_proxy_bridge_e2e.rs` (`#[cfg(test)]`, real upstream plus real client, both tungstenite) covers: bytes and text frames crossing both hops, a **128 KiB frame closed locally with 1009 and never forwarded**, and an upstream that accepts TCP but never answers the handshake closing the client with **1011 within 5 s**. The bridge is the only code that touches every byte of every session, and per-branch unit tests are not enough to conclude that.

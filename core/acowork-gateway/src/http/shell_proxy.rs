@@ -616,6 +616,13 @@ async fn close_client(mut client: WebSocket, code: u16, reason: &'static str) {
         .await;
 }
 
+/// The bridge over real sockets (upstream + client both tungstenite). Kept in
+/// its own file: `mod tests` above pins the pure decisions, this one proves
+/// the two-hop pump.
+#[cfg(test)]
+#[path = "shell_proxy_bridge_e2e.rs"]
+mod bridge_e2e;
+
 #[cfg(test)]
 mod tests {
     use super::*;
