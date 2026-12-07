@@ -116,7 +116,13 @@ export function ContextMenu<TPayload>({
   return createPortal(
     <div
       ref={menuProps.ref}
-      className={`context-menu${compact ? " context-menu--compact" : ""}`}
+      // `dialog-radius`: in capsule mode the frame steps up to the dialog
+      // corner (18px), so a right-click menu wears the same corner as the
+      // session-history dropdown next to it — not a square-ish 6px box.
+      // `flat-surface`: the panel is a stack of hairline dividers with
+      // full-bleed rows, so the rows stay flat instead of turning into
+      // capsules (see the `:root.radius-pill` block in styles/globals.css).
+      className={`context-menu dialog-radius flat-surface${compact ? " context-menu--compact" : ""}`}
       style={menuProps.style}
       // Part of the panel it was opened from (see `lib/panelRegion.ts`).
       data-panel-region={menuProps.withinRegion ? "" : undefined}

@@ -252,6 +252,22 @@ describe("control radius pill mode", () => {
     }
   });
 
+  it("keeps the menu panels flat instead of capsule rows", () => {
+    // A menu is a stack of hairline dividers with FULL-BLEED rows: the
+    // frame's 6px corner IS the panel's corner, so a capsule row has
+    // nowhere to stand — the account menu's hovered "Settings" row read as
+    // a pill inside a rounded-square menu, and the git history picker's
+    // search field followed it. Wearing the marker on the three panel
+    // roots reaches every row, field and pager button inside them.
+    for (const file of [
+      ["components", "common", "ContextMenu", "ContextMenu.tsx"],
+      ["components", "editor", "CommitPicker.tsx"],
+      ["views", "pm", "pmPopover.tsx"],
+    ]) {
+      expect(read(...file), file.join("/")).toContain("flat-surface");
+    }
+  });
+
   it("bakes the exclusion marker into the row vocabulary", () => {
     // The fills every row composes — the marker rides them, so marking
     // the ~30 row surfaces happens in one file.
@@ -320,6 +336,16 @@ describe("control radius pill mode", () => {
     // Workspace selector — the frame the other menus are measured against.
     expect(read("components", "workspace", "WorkspaceSelector.tsx")).toContain(
       '"dialog-radius w-80 max-w-[calc(100vw-2rem)] overflow-hidden rounded-xl border',
+    );
+    // The right-click menu family (the session tab's context menu and the
+    // pm popovers share the `.context-menu` frame) steps up with them —
+    // a 6px menu next to the 18px session-history dropdown read as a
+    // different widget.
+    expect(read("components", "common", "ContextMenu", "ContextMenu.tsx")).toContain(
+      "context-menu dialog-radius flat-surface",
+    );
+    expect(read("views", "pm", "pmPopover.tsx")).toContain(
+      "context-menu dialog-radius flat-surface",
     );
   });
 

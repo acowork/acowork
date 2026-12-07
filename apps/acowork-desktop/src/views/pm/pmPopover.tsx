@@ -135,7 +135,10 @@ export function PmPopover({
   return createPortal(
     <div
       ref={panelRef}
-      className={`context-menu${className ? ` ${className}` : ""}`}
+      // 与 ContextMenu 同一套面板词汇：扁平面板（发丝分割线 + 通栏行）
+      // 在胶囊圆角模式下行不变胶囊；框架本身带上 `dialog-radius`，与
+      // 会话历史下拉 / 模型菜单同一档圆角。
+      className={`context-menu dialog-radius flat-surface${className ? ` ${className}` : ""}`}
       style={{
         top: pos?.top ?? -9999,
         left: pos?.left ?? -9999,

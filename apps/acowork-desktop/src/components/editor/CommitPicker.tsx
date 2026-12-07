@@ -233,7 +233,11 @@ export function CommitPicker({
             role="listbox"
             aria-label={t("gitStatus.commitPickerLabel")}
             style={containerStyle}
-            className="rounded-md border border-right-panel-border bg-surface shadow-lg"
+            // `flat-surface`: same reason as the context menu — the popover
+            // is a header strip / list / footer stack of hairline dividers,
+            // so pill-radius mode leaves its rows, search field and pager
+            // at the frame's own 6px corner.
+            className="flat-surface rounded-md border border-right-panel-border bg-surface shadow-lg"
         >
             {/* Search + header — only when the history has more than
              *  one page. Below that threshold the list fits in the
