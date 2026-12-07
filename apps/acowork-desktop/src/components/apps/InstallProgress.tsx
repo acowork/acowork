@@ -11,10 +11,26 @@
 import { Loader2 } from "lucide-react";
 import { cn } from "../../lib/utils";
 import { useTranslation } from "../../i18n/useTranslation";
-import { installJobPct, type InstallJobDto } from "../../lib/apps-api";
+import {
+    installErrorText,
+    installJobActive,
+    installJobPct,
+    type InstallJobDto,
+} from "../../lib/apps-api";
 
 export function InstallProgress({ job }: { job: InstallJobDto }) {
     const { t } = useTranslation();
+    // A settled job has no progress left to draw. A failed one states its reason —
+    // the spinner used to keep turning at 100 % after a package was rejected — and
+    // a finished one draws nothing, because the surface reloads and shows the app.
+    if (!installJobActive(job)) {
+        if (job.phase !== "failed") return null;
+        return (
+            <p role="alert" className="text-11 text-danger-icon">
+                {installErrorText(job.error_code, job.error)}
+            </p>
+        );
+    }
     const pct = installJobPct(job);
     const label =
         job.phase === "download"

@@ -2,11 +2,7 @@ import { useState, useEffect, useRef, useCallback } from "react";
 import { Trash2 } from "lucide-react";
 import { useTranslation } from "../../i18n/useTranslation";
 import { cn } from "../../lib/utils";
-import {
-  DIALOG_BACKDROP_CLASS,
-  DIALOG_BODY_MAX_CLASS,
-  DIALOG_SHEET_CLASS,
-} from "../../lib/dialogChrome";
+import { DIALOG_BACKDROP_CLASS, DIALOG_BODY_MAX_CLASS } from "../../lib/dialogChrome";
 import { listRowHover } from "../../lib/ui-styles";
 import { getGatewayUrl } from "../../lib/config";
 import { useAuthStore } from "../../stores/authStore";

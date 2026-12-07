@@ -4,7 +4,7 @@
  * install dialog + title-bar capsule (`craftInstallPromptStore`) for confirm,
  * progress, Background, and retry.
  */
-import { installErrorMessage, listApps, type AppDto } from "./apps-api";
+import { installErrorMessage, listApps, type AppDto, type InstallJobPhase } from "./apps-api";
 import {
     fetchGalleryIndex,
     pickPackage,
@@ -119,7 +119,7 @@ export interface InstallAppUiOptions {
     /** Explicit source — do not silently fall through gallery → local. */
     source?: "gallery" | "local";
     onProgress?: (job: {
-        phase: string;
+        phase: InstallJobPhase;
         received_bytes: number;
         total_bytes: number;
     }) => void;

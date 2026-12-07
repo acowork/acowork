@@ -7,7 +7,7 @@
  * local `.app`, progress polling — same Gateway jobs as ExtensionsView.
  */
 
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { FolderOpen, Loader2, Search, X } from "lucide-react";
 import { useTranslation } from "../../i18n/useTranslation";
 import { cn } from "../../lib/utils";
@@ -24,6 +24,7 @@ import { StyledInput } from "../common/StyledInput";
 import { useEscapeClose } from "../../hooks/useEscapeClose";
 import {
   installErrorMessage,
+  installErrorText,
   installJobActive,
   listApps,
   listInstallJobs,
@@ -153,6 +154,26 @@ export function BrowseGalleryDialog({ onClose }: { onClose: () => void }) {
     }, 1000);
     return () => clearInterval(timer);
   }, [activeJobs, reload]);
+
+  // One place where a job's terminal state becomes a UI effect, mirroring
+  // ExtensionsView: a rejected package reports its reason, and no settled job
+  // keeps a progress row of its own. Without this the local-install row sat at
+  // "Installing 100 %" for ever — the poll stops once no job is active, and
+  // nothing dropped the settled one.
+  const settledRef = useRef<Set<string>>(new Set());
+  useEffect(() => {
+    const settled = jobs.filter((job) => !installJobActive(job));
+    const fresh = settled.filter((job) => !settledRef.current.has(job.job_id));
+    if (fresh.length === 0) return;
+    for (const job of fresh) settledRef.current.add(job.job_id);
+    const failed = fresh.filter((job) => job.phase === "failed");
+    if (failed.length > 0) {
+      const last = failed[failed.length - 1];
+      setError(installErrorText(last.error_code, last.error));
+    }
+    if (fresh.some((job) => job.phase === "done")) void reload();
+    setJobs((prev) => prev.filter((job) => installJobActive(job)));
+  }, [jobs, reload]);
 
   const onInstall = async (card: GalleryCard) => {
     setError(null);

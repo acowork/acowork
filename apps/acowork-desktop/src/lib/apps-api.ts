@@ -152,13 +152,22 @@ export interface InstallJobDto {
     error?: string | null;
 }
 
-/** Whether a job still needs polling. */
-export function installJobActive(job: InstallJobDto): boolean {
+/** The install job's phase — the one field every progress surface keeps. */
+export type InstallJobPhase = InstallJobDto["phase"];
+
+/**
+ * Whether a job still needs polling. Takes the phase alone: the prompt and
+ * capsule stores keep that much of the job, and a narrower parameter is what
+ * lets them ask this question at all.
+ */
+export function installJobActive(job: Pick<InstallJobDto, "phase">): boolean {
     return job.phase !== "done" && job.phase !== "failed";
 }
 
 /** Download progress in whole percent, or `null` when the size is unknown. */
-export function installJobPct(job: InstallJobDto): number | null {
+export function installJobPct(
+    job: Pick<InstallJobDto, "received_bytes" | "total_bytes">,
+): number | null {
     if (!job.total_bytes) return null;
     return Math.min(100, Math.max(0, Math.round((job.received_bytes / job.total_bytes) * 100)));
 }

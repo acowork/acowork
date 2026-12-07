@@ -11,7 +11,11 @@ vi.mock("../../lib/apps-api", () => ({
   startAppInstallFromUrl: vi.fn(),
   startAppInstallFromPackage: vi.fn(),
   installErrorMessage: (e: unknown) => String(e),
-  installJobActive: () => false,
+  installErrorText: (_code: string | null, message: string | null) => message ?? "",
+  installJobActive: (job: { phase: string }) =>
+    job.phase !== "done" && job.phase !== "failed",
+  installJobPct: (job: { received_bytes: number; total_bytes: number }) =>
+    job.total_bytes ? Math.round((job.received_bytes / job.total_bytes) * 100) : null,
 }));
 
 vi.mock("../../lib/appGallery", () => ({
@@ -78,6 +82,21 @@ vi.mock("../../hooks/useEscapeClose", () => ({
 }));
 
 import { BrowseGalleryDialog } from "./BrowseGalleryDialog";
+import { listInstallJobs } from "../../lib/apps-api";
+
+const LOCAL_INSTALL = "\0local";
+
+function job(phase: string, error: string | null = null) {
+  return {
+    job_id: `job-${phase}`,
+    hint_id: LOCAL_INSTALL,
+    phase,
+    received_bytes: 10,
+    total_bytes: 10,
+    started_at: 0,
+    error,
+  };
+}
 
 describe("BrowseGalleryDialog", () => {
   it("renders the gallery sheet without navigating away", async () => {
@@ -86,5 +105,18 @@ describe("BrowseGalleryDialog", () => {
     expect(screen.getByText("extensions.galleryTitle")).toBeTruthy();
     expect(await screen.findByText("Demo App")).toBeTruthy();
     expect(screen.getByText("extensions.install")).toBeTruthy();
+  });
+
+  it("drops a failed local install and states why, instead of a stuck progress row", async () => {
+    vi.mocked(listInstallJobs).mockResolvedValue([job("failed", "missing app.toml")] as never);
+    render(<BrowseGalleryDialog onClose={vi.fn()} />);
+    expect(await screen.findByText("missing app.toml")).toBeTruthy();
+    expect(screen.queryByText("extensions.installing")).toBeNull();
+  });
+
+  it("keeps showing progress while the job is still active", async () => {
+    vi.mocked(listInstallJobs).mockResolvedValue([job("install")] as never);
+    render(<BrowseGalleryDialog onClose={vi.fn()} />);
+    expect(await screen.findByText("extensions.installing")).toBeTruthy();
   });
 });
