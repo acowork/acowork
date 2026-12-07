@@ -52,6 +52,7 @@ import {
 } from "../../lib/appPlatform";
 import { installAppUiFromSource, openHostedAppGuarded, type AppUiSource } from "../../lib/ensureAppUi";
 import { waitForAppReady } from "../../lib/appStatusWait";
+import { useLayoutStore } from "../../stores/layoutStore";
 import { useSettingsStore } from "../../stores/settingsStore";
 import { badgeClass, installBadgeLabel, statusDot, statusLabelKey } from "./appBadge";
 import { InstallProgress } from "./InstallProgress";
@@ -81,6 +82,7 @@ export function BrowseGalleryDialog({ onClose }: { onClose: () => void }) {
   const [busy, setBusy] = useState(false);
   const [syncing, setSyncing] = useState(true);
   const [error, setError] = useState<string | null>(null);
+  const bumpHostedAppsEpoch = useLayoutStore((s) => s.bumpHostedAppsEpoch);
 
   useEscapeClose(true, onClose);
 
@@ -207,6 +209,11 @@ export function BrowseGalleryDialog({ onClose }: { onClose: () => void }) {
         } catch (e) {
           setError(installErrorMessage(e));
         }
+        // The install — host half or interface half — is not this dialog's state
+        // to publish: the nav, the Apps panel and the app's own page keep their
+        // own snapshots and re-read on this signal. Without it the panel went on
+        // offering Install for an app the nav already listed.
+        bumpHostedAppsEpoch();
         // A finished install leaves a live process behind, and its status is the
         // Gateway's: a snapshot read this instant says "starting". Wait it out,
         // then re-read — otherwise Open app stays disabled even though the app
@@ -216,7 +223,7 @@ export function BrowseGalleryDialog({ onClose }: { onClose: () => void }) {
       })();
     }
     setJobs((prev) => prev.filter((job) => installJobActive(job)));
-  }, [jobs, refreshApps]);
+  }, [jobs, refreshApps, bumpHostedAppsEpoch]);
 
   const onInstall = async (card: GalleryCard) => {
     setError(null);

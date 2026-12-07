@@ -148,6 +148,7 @@ export function ExtensionsView({ hideSidebar = false }: { hideSidebar?: boolean 
     const [syncing, setSyncing] = useState(true);
     const [busy, setBusy] = useState(false);
     const bumpHostedAppsEpoch = useLayoutStore((s) => s.bumpHostedAppsEpoch);
+    const hostedAppsEpoch = useLayoutStore((s) => s.hostedAppsEpoch);
     const dockedAppIds = useLayoutStore((s) => s.dockedAppIds);
     const setAppDocked = useLayoutStore((s) => s.setAppDocked);
     const [actionError, setActionError] = useState<string | null>(null);
@@ -211,8 +212,14 @@ export function ExtensionsView({ hideSidebar = false }: { hideSidebar?: boolean 
     };
 
     useEffect(() => {
+        // The installed set is Gateway state any surface can change (the Gallery
+        // sheet, the nav, another window), so this panel cannot trust the one
+        // snapshot it loaded on mount: an app installed through the Gallery sheet
+        // left this panel — Apps home included — offering Install for an app the
+        // nav already listed and could open. `hostedAppsEpoch` is the shared
+        // invalidation signal, so it is a dependency here (see `AppsTreeLeaves`).
         void reloadAll();
-    }, []);
+    }, [hostedAppsEpoch]);
 
     // The install job's single `reloadAll()` lands before the spawned process
     // answers, so its dot used to stay amber until the panel was remounted.

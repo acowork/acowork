@@ -71,13 +71,13 @@ describe("installAppUiFromSource", () => {
         expect(installAppUiFromPath).not.toHaveBeenCalled();
     });
 
-    it("bumps the hosted-apps epoch so every surface re-derives ui_state", async () => {
+    it("bumps nothing on its own — the caller owns the invalidation signal", async () => {
         const before = useLayoutStore.getState().hostedAppsEpoch;
         await installAppUiFromSource("pdfcraft", "0.23.1", {
             kind: "path",
             path: "C:/tmp/pdfcraft.app",
         });
-        expect(useLayoutStore.getState().hostedAppsEpoch).toBe(before + 1);
+        expect(useLayoutStore.getState().hostedAppsEpoch).toBe(before);
     });
 
     it("treats an unreadable cache probe as unknown and still installs", async () => {

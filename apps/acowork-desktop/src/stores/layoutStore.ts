@@ -181,7 +181,13 @@ interface LayoutState {
     openHostedAppRequestSeq: number;
     openHostedAppRequestId: string | null;
     requestOpenHostedApp: (id: string) => void;
-    /** Bump so NavBar re-fetches `/api/apps` after install / uninstall. */
+    /**
+     * Invalidation signal for "the set of installed apps changed" — an install,
+     * an uninstall, or an interface that just became ready. Every surface that
+     * holds a `/api/apps` snapshot re-reads when it changes (`AppsTreeLeaves`,
+     * `AppsWorkbench`, `ExtensionsView`); the surface that changed it raises it,
+     * because none of them may assume the change came through itself.
+     */
     hostedAppsEpoch: number;
     bumpHostedAppsEpoch: () => void;
     /**

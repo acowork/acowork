@@ -82,6 +82,7 @@ vi.mock("@tauri-apps/plugin-dialog", () => ({
 
 import { listApps, listInstallJobs, startAppInstallFromPackage } from "../../lib/apps-api";
 import { installAppUiFromSource } from "../../lib/ensureAppUi";
+import { useLayoutStore } from "../../stores/layoutStore";
 import { BrowseGalleryDialog } from "./BrowseGalleryDialog";
 
 const LOCAL_INSTALL = "\0local";
@@ -142,6 +143,7 @@ describe("BrowseGalleryDialog", () => {
   // ADR-127: "Local .app" installs the interface from the package the user just
   // picked, so Open app is usable without a detour through the app's detail page.
   it("unpacks the picked package's interface when the local install lands", async () => {
+    const epochBefore = useLayoutStore.getState().hostedAppsEpoch;
     vi.mocked(startAppInstallFromPackage).mockResolvedValue({
       ...job("done"),
       app_id: "demo-app",
@@ -154,6 +156,11 @@ describe("BrowseGalleryDialog", () => {
         kind: "path",
         path: "C:/tmp/pdfcraft.app",
       }),
+    );
+    // The nav and the Apps panel hold their own `/api/apps` snapshots; this
+    // signal is how they hear about an install finished here.
+    await waitFor(() =>
+      expect(useLayoutStore.getState().hostedAppsEpoch).toBeGreaterThan(epochBefore),
     );
   });
 

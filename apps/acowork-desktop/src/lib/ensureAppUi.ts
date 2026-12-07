@@ -129,8 +129,8 @@ export type AppUiSource =
  * This is the shared step every install surface owes: whether the package came
  * from Gallery or from "Local .app", the half that makes Open app possible is
  * the same, and only this function decides that it is done (a cached version is
- * a no-op, and a successful unpack bumps the hosted-apps epoch so every surface
- * re-derives `ui_state`).
+ * a no-op). It deliberately touches no store — the caller owns the fact that an
+ * install landed, and `bumpHostedAppsEpoch` is that signal.
  */
 export async function installAppUiFromSource(
     appId: string,
@@ -151,7 +151,6 @@ export async function installAppUiFromSource(
     } else {
         await installAppUiFromUrl(appId, version, source.url, source.sha256);
     }
-    useLayoutStore.getState().bumpHostedAppsEpoch();
 }
 
 export interface InstallAppUiOptions {
