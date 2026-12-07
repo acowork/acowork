@@ -1,0 +1,105 @@
+# ADR-129：设备节点远程 Shell —— owner ∨ admin 授权，relay 显式放行
+
+**状态**：已接受（2026-12-07；用户定案：admin 可开 shell；relay 模式放行；`portable-pty` 批准引入）
+**日期**：2026-12-07
+**决策者**：Nicholas
+
+**关联**：
+- [ADR-055](./ADR-055-node-service-architecture.md)（Node Service：每台设备一个守护进程，Host 全部 Runtime）
+- [ADR-087](./ADR-087-unified-ownership-and-permission.md)（统一归属与权限模型，`can_manage` / `can_view` 层级）
+- [ADR-089](./ADR-089-lsp-relay.md)（LSP relay：Gateway→Node WS 代理的既有先例）
+- [ADR-091](./ADR-091-lsp-registry-sidecar.md)（node 侧独立 sidecar 的回滚形态）
+- [ADR-126](./ADR-126-shell-soft-yield-background-jobs.md)（"shell" 一词在本仓的另一含义：agent 的执行会话，与本 ADR 的人机终端无关）
+- 详细设计：[设备节点远程 Shell — 详细设计](../../../项目管理/p-66e68d1a/技术方案/设备节点远程Shell-详细设计.md)（仓库外，PM 文档库）
+
+> 中文文档为 source of truth，英文对照同 commit 维护。
+
+---
+
+## 1. 决策摘要
+
+### 1.1 一句话
+
+**侧栏 node banner 上的 shell 图标，为一个 node 所在机器开一个真实的交互式 TTY**；授权口径是 `owner ∨ admin`（单点判定在 Gateway），经由 relay 隧道同样放行——这是唯一一条把机器 shell 暴露到公网的路径，是有意为之。
+
+### 1.2 关键决策表
+
+| # | 决策 | 结论 |
+|---|---|---|
+| D1 | 授权口径 | `can_shell` = **admin ∨ node owner**。今日取值与 `can_manage` 相同，但**独立成函数**：一次"manage 档放宽"（例如把 guest 纳入 manage）不得默默把整台机器的 shell 交出去 |
+| D2 | 判定位置 | **只在 Gateway**。Node 不参与授权（它没有调用者身份），`X-ACowork-Subject` 只用于审计与会话列表 |
+| D3 | 下发的字段 | `GET /api/nodes` 下发服务端算好的 `shell_access` 枚举（`granted` / `denied` / `node_offline` / `node_unsupported` / `gateway_disabled`）；客户端不重算，`None` = 老 Gateway → 不渲染 |
+| D4 | Gateway 无状态 | Gateway 不记"谁开了几个 shell"；每节点并发上限在 **Node**（资源持有者）一侧。Gateway 重启/多实例不断现有会话 |
+| D5 | 协议演进 | Gateway **不解析**帧。控制消息是 text 帧 JSON，字节流是 binary 帧原样双向搬运；新增消息 = 纯增量，改字节语义必须递增 `ready.proto` |
+| D6 | relay 放行 | `remote_origin_policy` 对 `/api/nodes/{id}/shell*` 返回 `Allow`，并**用单测钉住**，防止将来把 guard 改成白名单时被静默带走 |
+| D7 | 紧急关闭 | Gateway `[shell].enabled`（环境变量 `ACOWORK_SHELL_ENABLED` 覆盖）→ 路由 404 + 全部节点 `gateway_disabled`；Node `--no-shell` → 能力位不广播（单机、无需重启 Gateway） |
+| D8 | 不可编程化 | 不为它提供任何 MCP tool / builtin tool / Intent action。`dev/ci.sh` 红线：除白名单文件外，任何位置出现 `/api/nodes/` 与 `/shell` 的拼接即失败 |
+
+### 1.3 不变量（红线）
+
+1. **一个 WS 连接 = 一个 PTY 子进程。** 没有"共享会话"，没有 tmux 语义；窗口关即会话亡。
+2. **无无界队列。** 上行与下行都有界（32 帧），PTY 读线程随 WS 发送慢而阻塞，子进程随之阻塞——`yes` 打不爆内存。
+3. **帧内容永不入日志。** 审计只记 `node_id` / `session_id` / `subject` / 字节数 / 时长 / 退出原因。
+4. **环境白名单。** 子进程环境变量按白名单构造，**任何 `ACOWORK_*` 一律剔除**（node token、enrollment token 不能被子进程读到）。
+5. **能力与路由同源。** 能力广播与 `/shell` 路由必须读同一个配置字段，判定与下发必须走同一个 `caller_can_shell` + 同一个关闭开关读取函数。
+
+### 1.4 明确不做
+
+- 不做命令录制/回放、不做文件传输（已有 workspace / fs_browse 通道）。
+- 不做会话在桌面重启后的恢复（纯内存；relay 隧道断开 ≠ 会话恢复，桌面必须把 `transport_lost` 与 `shell_exited` 分开呈现）。
+- 不做移动端（侧栏与 node banner 仅桌面）。
+- 不做跨节点的每用户配额（owner ∨ admin 的门已经足够窄；将来若放宽到 guest，必须同时加 Gateway 侧配额）。
+- 不引入运行时写接口来开关 shell：紧急关闭用 node 侧 `--no-shell` 更快，全局软开关留到有真实事件再说。
+
+---
+
+## 2. 背景（事实）
+
+- Node 已经是"每台设备一个守护进程"（ADR-055），它持有本机的一切资源；人要在远程机器上排障，今天只能靠 agent 工具或 SSH。
+- Desktop 已有既成的 WS 代理先例：LSP relay（ADR-089）就是 Gateway→Node 的 `ws_handshake_request` + 双向 `split` 搬运，`/mqtt` 也在远端 listener 上做 `ws.on_upgrade`。**"Desktop → Gateway → Node 的 WS"这条链路在本仓不是新东西。**
+- relay 设备域是**纯字节管道**（yaml/HTTP 都不解析）：`entry.rs` 按 SNI 认领后 `copy_bidirectional` 进 yamux 流，Gateway 侧再 `copy_bidirectional` 到 loopback TCP，而对端 listener 跑的就是完整的 `build_router(state)`（含 auth 中间件）。⇒ `wss://{gw-id}.{domain}/api/nodes/{id}/shell` 不需要 relay 侧任何改动。
+- relay 的 `PIPE_IDLE_TIMEOUT = 60 s` 是**真空闲**计时（任一方向有字节即 reset）。WS 心跳 20 s / pong 超时 10 s ⇒ 最坏 40 s 无字节 < 60 s，够用；这个不等式在 node 侧用编译期断言钉死。
+- `remote_origin_policy` 是一张 6 条 **deny** 表，未列出的路径默认远程可达 ⇒ shell 会**自动**对公网开放。这是本 ADR 必须显式记录的原因：默认值是放行，不是拒绝。
+
+---
+
+## 3. 决策细节
+
+### 3.1 为什么是 owner ∨ admin，且独立成函数
+
+`can_manage` 今天恰好也等于 admin ∨ owner，但它是"管理这台机器的资源"（改名、可见性、转移、删除、安装）。shell 是"在机器上执行任意命令"，是这台机器上最强的能力。两者的取值今天相同，**语义与演进方向不同**：manage 档有可能因为产品需要而纳入 guest（读配置、装 agent），而 shell 一旦跟着放宽就是静默的提权。所以拆成两个函数，让放宽 manage 的人必须显式面对 `can_shell`。
+
+无主行（`node_owners.json` 里没有这台机器）= admin-only，与 `can_manage` 的 fail-closed 口径一致。
+
+### 3.2 为什么判定只在 Gateway
+
+Node 上的 `authorize()` 只校验"你是不是 Gateway"（node token），它拿不到"用户是谁"。把用户身份透传给它做二次授权，等于让两个进程各持一半真相——这正是 ADR-087 §7 记录过的 `shell_access` 与点击行为漂移的病。Gateway 是唯一能同时看到"用户"和"机器归属"的地方，因此它是唯一执行点；`X-ACowork-Subject` 是**审计字段**，不是授权字段。
+
+### 3.3 为什么 relay 放行
+
+relay 模式下 owner 就是"远程的本人"。禁掉等于按拓扑阉割功能；而 relay 本就终止 TLS、能看到全部 Bearer token，shell 不引入新的信任假设。**代价与边界必须写清**：这是唯一一条把机器 shell 暴露到公网的路径，其安全性完全由 D1 那道两道窄门（owner ∨ admin）承担。若将来安全评审改主意，代价是 deny 表加一行 + `ShellAccess` 加一个 `remote_disabled` 变体。
+
+### 3.4 拒绝形态（不泄露存在性）
+
+| 判定 | 状态 | 语义 |
+|---|---|---|
+| 不可见（不存在 / 非 owner / 非 admin / private） | 404 | 不泄露存在性，与 LSP 代理同口径 |
+| Gateway 总开关关闭 | 404 | 与"不存在"同为 404，不给探测面 |
+| 可见但无权（guest） | 403 | 存在性对他本就不是秘密（列表里看得到这台机器），403 更好排查 |
+| node 离线 / 无 `http_endpoint` | 503 | 可重试 |
+| node 未广播 `shell` 能力 | 409 | 旧 node 或 `--no-shell` |
+| 并发超限 | 429 | 附 `Retry-After` |
+
+### 3.5 边界回滚
+
+`portable-pty` 的唯一引用点是 `shell/pty.rs`：依赖出安全通告时摘依赖即摘功能，路由与帧协议不动。最坏情况（PTY 拖挂 Node 进程）把 `pty.rs` 挪进独立 sidecar（ADR-091 模式），`mod.rs` 改成端口转发，**接口与协议不变**。
+
+---
+
+## 4. 后果
+
+**正面**：远程机器上有了一条与本地终端语义等价的通道（提示符、行编辑、`vim`、`Ctrl-C`、尺寸自适应），且不需要 SSH、不需要额外端口、不需要 relay 改动；会话可枚举、可被 owner 一键断开；关停有三层（节点 `--no-shell` / Gateway 总开关 / 单会话 DELETE）。
+
+**代价**：一条新的长期连接类型（每会话 2 线程，节点上限 4）；Windows 上依赖 ConPTY（Win10 1809+），更老系统只能报 `shell_spawn_failed`；node 被 SIGKILL 时 `nohup` 出去的子进程会残留（与既有 Runtime 进程同语义，不额外处理）。
+
+**未覆盖**：跨节点每用户配额；会话恢复（不做 mosh）；Linux/macOS 之外的平台矩阵承诺。

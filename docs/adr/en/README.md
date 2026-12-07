@@ -42,6 +42,7 @@ ADRs are not a sequence to be read front to back. Suggested entry points:
 | Why shell soft-yields (sync vs async), completion-notice wake, and turn-end Pending Jobs UI | [ADR-126](./ADR-126-shell-soft-yield-background-jobs.md) |
 | Why a hosted app installs in two halves, which half `disable` belongs to, and how a remote Gateway stops re-sending the whole wasm bundle | [ADR-127](./ADR-127-hosted-app-client-ui-install-state.md) |
 | Why Save stays in DOC and the local disk is only reached through Download (DingTalk-style egress) | [ADR-128](./ADR-128-doc-system-of-record-download-egress.md) |
+| Who may open an interactive shell on a device's node, and why the relay path is deliberately left open | [ADR-129](./ADR-129-device-node-remote-shell.md) |
 
 ## Index
 
@@ -168,6 +169,7 @@ ADRs are not a sequence to be read front to back. Suggested entry points:
 | 126 | [ADR-126](./ADR-126-shell-soft-yield-background-jobs.md) | Shell Soft-Yield — sync (`block_until_ms>0`) / async (`=0`) + completion-notice wake; de-emphasize await polling; `SessionState.background_shell_jobs` → turn-end Pending Jobs above Deliverables; `tool_timeout_ms` = hard-kill ceiling | Accepted (2026-12-03; revised same day for notice-first UX) | [zh](../zh/ADR-126-shell-soft-yield-background-jobs.md) |
 | 127 | [ADR-127](./ADR-127-hosted-app-client-ui-install-state.md) | A Hosted App's Client-Side UI — Installation Splits into a Host-Side Service and a Client-Side UI, and `disable` Becomes the User's — the host keeps only install/uninstall plus `mcp.auto_inject`; the `ui/` bundle is cached per machine under `{app_data}/acowork/app-ui/{app_id}/{fingerprint}/`, the four derived states (`not_installed` / `backend_only` / `ready` / `ui_stale`) live only in Desktop, and the `ui` channel gains `immutable` caching + brotli + streaming | Accepted (2026-12-03; the app process stays on the Gateway's loopback because MCP is native, never wasm) | [zh](../zh/ADR-127-hosted-app-client-ui-install-state.md) |
 | 128 | [ADR-128](./ADR-128-doc-system-of-record-download-egress.md) | DOC Is the System of Record; Local Disk Only via Download Egress (DingTalk-Style) — Save / Save As write DOC only; reaching the PC requires an explicit download DOC can deny; local paths are host-issued, never a general `file:` bridge | Accepted (2026-12-04; DingTalk-style online doc egress) | [zh](../zh/ADR-128-doc-system-of-record-download-egress.md) |
+| 129 | [ADR-129](./ADR-129-device-node-remote-shell.md) | Device-Node Remote Shell — owner ∨ admin, Explicitly Allowed Through the Relay — `can_shell` is its own predicate (admin ∨ owner) decided only in the Gateway, `shell_access` is server-computed, the Gateway stays stateless and never parses frames, and `remote_origin_policy` allows the path on purpose | Accepted (2026-12-07; admin allowed, relay allowed, `portable-pty` approved) | [zh](../zh/ADR-129-device-node-remote-shell.md) |
 
 ---
 

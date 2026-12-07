@@ -1,0 +1,105 @@
+# ADR-129: Device-Node Remote Shell — owner ∨ admin, Explicitly Allowed Through the Relay
+
+**Status**: Accepted (2026-12-07; user rulings: admin may open a shell; the relay path stays open; `portable-pty` approved)
+**Date**: 2026-12-07
+**Decision maker**: Nicholas
+
+**Related**:
+- [ADR-055](./ADR-055-node-service-architecture.md) (Node Service — one daemon per machine, hosting every Runtime)
+- [ADR-087](./ADR-087-unified-ownership-and-permission.md) (unified ownership and permission model; the `can_manage` / `can_view` tiers)
+- [ADR-089](./ADR-089-lsp-relay.md) (LSP relay — the existing precedent for a Gateway→Node WS proxy)
+- [ADR-091](./ADR-091-lsp-registry-sidecar.md) (the node-side sidecar shape this feature would fall back to)
+- [ADR-126](./ADR-126-shell-soft-yield-background-jobs.md) ("shell" in its other meaning inside this repo: an agent's execution session, unrelated to this human terminal)
+- Detailed design: `设备节点远程Shell-详细设计` in the PM doc library (outside this repository)
+
+> The Chinese document is the source of truth; this translation is maintained in the same commit.
+
+---
+
+## 1. Decision summary
+
+### 1.1 One sentence
+
+**A shell icon on the sidebar's node banner opens a real interactive TTY on the machine that node runs on**; authorization is `owner ∨ admin` (decided in exactly one place, the Gateway), and it is allowed through the relay tunnel as well — this is the only path that exposes a machine shell to the public internet, and that is intentional.
+
+### 1.2 Decision table
+
+| # | Decision | Conclusion |
+|---|---|---|
+| D1 | Authorization | `can_shell` = **admin ∨ node owner**. Today it evaluates identically to `can_manage`, but it lives in its **own function**: a future widening of the manage tier (e.g. guests gaining manage) must not silently hand out the whole machine's shell |
+| D2 | Where it is decided | **Gateway only**. The Node takes no part in authorization (it holds no caller identity); `X-ACowork-Subject` is for audit and the session list only |
+| D3 | The field that is published | `GET /api/nodes` publishes a server-computed `shell_access` enum (`granted` / `denied` / `node_offline` / `node_unsupported` / `gateway_disabled`); the client never re-derives it, and `None` means an old Gateway → render nothing |
+| D4 | The Gateway stays stateless | The Gateway does not track "who opened how many shells"; the per-node concurrency ceiling lives on the **Node** (the resource owner). A Gateway restart or a second instance does not disturb open sessions |
+| D5 | Protocol evolution | The Gateway does **not parse** frames. Control messages are text-frame JSON; byte streams are binary frames moved verbatim in both directions. A new message is a pure addition; changing byte semantics requires bumping `ready.proto` |
+| D6 | Relay is allowed | `remote_origin_policy` returns `Allow` for `/api/nodes/{id}/shell*`, and that is **pinned by a unit test** so a future switch of the guard to an allowlist cannot silently drop it |
+| D7 | Emergency off | Gateway `[shell].enabled` (overridable by `ACOWORK_SHELL_ENABLED`) → route 404 plus `gateway_disabled` on every node; Node `--no-shell` → the capability bit is not announced (single machine, no Gateway restart) |
+| D8 | Not programmable | It exposes no MCP tool, no builtin tool and no Intent action. `dev/ci.sh` red line: outside a named whitelist, any concatenation of `/api/nodes/` with `/shell` fails the build |
+
+### 1.3 Invariants (red lines)
+
+1. **One WS connection = one PTY child process.** No shared session, no tmux semantics; closing the window kills the session.
+2. **No unbounded queue.** Both directions are bounded (32 frames); the PTY reader blocks when WS sends fall behind, and the child process blocks in turn — `yes` cannot exhaust memory.
+3. **Frame contents never reach a log.** Audit records `node_id` / `session_id` / `subject` / byte counts / duration / exit reason only.
+4. **Environment allowlist.** The child's environment is built from an allowlist, and **every `ACOWORK_*` variable is stripped** (the child must not be able to read the node token or an enrollment token).
+5. **Capability and route read the same switch.** The capability broadcast and the `/shell` route must read the same config field; the decision and the published field must go through the same `caller_can_shell` and the same kill-switch reader.
+
+### 1.4 Explicitly out of scope
+
+- No command recording/replay, no file transfer (workspace / fs_browse already cover that).
+- No session restoration across a Desktop restart (pure in-memory; a relay tunnel drop is not a session recovery, so the Desktop must render `transport_lost` differently from `shell_exited`).
+- No mobile (the sidebar and node banner are desktop-only).
+- No cross-node per-user quota (the owner ∨ admin gate is narrow enough; if it is ever widened to guests, a Gateway-side quota becomes mandatory).
+- No runtime write API to toggle the feature: `--no-shell` on the node is the faster emergency lever, and a global soft switch can wait for a real incident.
+
+---
+
+## 2. Background (facts)
+
+- A node is already "one daemon per machine" (ADR-055) and owns everything local. To work on a remote machine today you need SSH, or you drive an agent's tools.
+- The Desktop already has a working WS-proxy precedent: the LSP relay (ADR-089) is exactly `ws_handshake_request` Gateway→Node plus a bidirectional `split`, and `/mqtt` already does `ws.on_upgrade` on the remote listener. **"Desktop → Gateway → Node over WS" is not new in this repo.**
+- The relay's device domain is a **pure byte pipe** (it parses neither HTTP nor yaml): `entry.rs` claims the domain by SNI and runs `copy_bidirectional` into a yamux stream; the Gateway side runs `copy_bidirectional` into loopback TCP; the listener at the far end is the full `build_router(state)` (auth middleware included). ⇒ `wss://{gw-id}.{domain}/api/nodes/{id}/shell` needs no relay-side change at all.
+- The relay's `PIPE_IDLE_TIMEOUT = 60 s` is a **true idle** timer (reset by a byte in either direction). A 20 s WS heartbeat with a 10 s pong timeout means at most 40 s without bytes < 60 s. The inequality is pinned on the node side by a compile-time assertion.
+- `remote_origin_policy` is a **deny** table of six entries; anything not listed is reachable remotely ⇒ the shell would be exposed to the public internet **by default**. That default is the reason this ADR must record the decision: it is allow-by-default, not deny-by-default.
+
+---
+
+## 3. Decision details
+
+### 3.1 Why owner ∨ admin, in its own function
+
+`can_manage` happens to equal admin ∨ owner today, but it means "administer this machine's resources" (rename, visibility, transfer, delete, install). A shell means "run arbitrary commands on this machine" — the strongest capability the machine has. The two verdicts coincide today while their **semantics and evolution differ**: the manage tier may gain guests for product reasons (read config, install an agent), whereas a shell riding along would be a silent privilege escalation. Hence two functions, so that whoever widens manage has to face `can_shell` deliberately.
+
+An ownerless row (no entry in `node_owners.json`) is admin-only, matching the fail-closed stance of `can_manage`.
+
+### 3.2 Why the decision lives in the Gateway only
+
+The Node's `authorize()` only checks "are you the Gateway" (node token); it cannot see "who is the user". Passing the user identity down for a second authorization would give two processes half the truth each — precisely the drift between `shell_access` and click behaviour that ADR-087 §7 already recorded. The Gateway is the only place that sees both the user and the machine's ownership, so it is the sole enforcement point; `X-ACowork-Subject` is an **audit** field, not an authorization field.
+
+### 3.3 Why the relay path is allowed
+
+In relay mode the owner *is* the remote person. Denying it would cripple the feature by topology, and the relay already terminates TLS and can see every bearer token — a shell adds no new trust assumption. **The cost and the boundary must be stated plainly**: this is the only path that exposes a machine shell to the public internet, and its safety rests entirely on the two-tier narrow gate of D1. Should a security review later reverse this, the cost is one deny-table row plus a `remote_disabled` variant of `ShellAccess`.
+
+### 3.4 Rejection shapes (no existence leak)
+
+| Verdict | Status | Meaning |
+|---|---|---|
+| Not visible (absent / not owner / not admin / private) | 404 | No existence leak, same stance as the LSP proxy |
+| Gateway kill switch off | 404 | Same 404 as "absent" — no probing surface |
+| Visible but unauthorized (guest) | 403 | Its existence is no secret to a guest (the machine is in their list); 403 is easier to diagnose |
+| Node offline / no `http_endpoint` | 503 | Retryable |
+| Node does not announce `shell` | 409 | Old node, or `--no-shell` |
+| Concurrency ceiling | 429 | With `Retry-After` |
+
+### 3.5 Boundary rollback
+
+The only reference to `portable-pty` is `shell/pty.rs`: if the dependency is flagged, dropping it drops the feature while the route and the frame protocol stay put. In the worst case (PTY dragging the Node down) `pty.rs` moves into a sidecar following ADR-091 and `mod.rs` forwards to its port — **same interfaces, same protocol**.
+
+---
+
+## 4. Consequences
+
+**Upside**: a channel with local-terminal semantics (prompt, line editing, `vim`, `Ctrl-C`, size adaptation) on a remote machine, with no SSH, no extra port and no relay change; sessions are enumerable and an owner can kill any of them; there are three off switches (node `--no-shell`, the Gateway kill switch, per-session DELETE).
+
+**Cost**: one new long-lived connection type (2 threads per session, 4 sessions per node); on Windows it needs ConPTY (Win10 1809+), so older systems can only report `shell_spawn_failed`; when a node is SIGKILLed, children that `nohup`ed away survive — the same semantics existing Runtime processes already have, and not handled specially.
+
+**Not covered**: a cross-node per-user quota; session recovery (no mosh); any platform commitment beyond Linux/macOS.
