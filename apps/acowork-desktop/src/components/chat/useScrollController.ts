@@ -68,7 +68,6 @@ import { log } from "../../lib/logger";
 import type { ChatListAdapterV2 } from "./chatListAdapter";
 // TEMP-DIAGNOSTIC: remove with the transcript-jump investigation.
 import type { VirtualMessageListHandle } from "./VirtualMessageList";
-import { TRANSCRIPT_BOTTOM_SPACE_RATIO } from "./transcriptBottomSpaceRatio";
 
 // ── Constants ──────────────────────────────────────────────────────────────
 
@@ -214,6 +213,8 @@ export interface ScrollControllerConfig {
    * content that grows for any other reason — a page load, a fold rebuild, a
    * late measurement — must leave the reader exactly where they are.  That is
    * the difference between "restore the reading position" and "yank to tail".
+   * The reader's OWN send is not an exception: `jumpToBottom` arms the DOM
+   * bottom pin, which rides the commits until the bubble has measured in.
    */
   isExecuting: boolean;
 }
@@ -582,14 +583,7 @@ export function useScrollController(config: ScrollControllerConfig): ScrollContr
     // height, so the pane cannot fill and the loop keeps going until the
     // window starts on a real turn boundary (a new block appears, which is
     // the only thing that adds height at the head).
-    // The blank under the last row is CONTENT to the scroll maths
-    // (TranscriptBottomSpace) but it is not HISTORY: counted here it would
-    // make the pane look a third of a screen fuller than it is, and the
-    // loop would stop one page early — which is exactly the window that
-    // starts mid-turn (see the turn-boundary note above). Subtracting it
-    // keeps the rule measuring what it has always measured: loaded rows.
-    const blank = container.clientHeight * TRANSCRIPT_BOTTOM_SPACE_RATIO;
-    const range = container.scrollHeight - container.clientHeight - blank;
+    const range = container.scrollHeight - container.clientHeight;
     if (range < container.clientHeight * FILL_MIN_RANGE_VIEWPORTS) {
       // Under-filled: the fill rule owns this state ENTIRELY.  Do not fall
       // through to the edge branches — with no scroll range there is no

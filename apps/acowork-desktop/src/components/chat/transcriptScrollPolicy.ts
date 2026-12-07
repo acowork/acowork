@@ -30,10 +30,10 @@
  *   a fold rebuild, a late measurement) must never pull the reader to the
  *   tail.  That pull is what made a restored session end up somewhere other
  *   than where the reader left it.
- * - `scrollEndThreshold` — small but non-zero.  The transcript ends with
- *   `TranscriptBottomSpace` (1/3 viewport), so the resting offset IS the DOM
- *   end (distance 0), and measurement noise of a few pixels must not be read
- *   as "the reader scrolled away".
+ * - `scrollEndThreshold` — small but non-zero.  The resting offset IS the DOM
+ *   end (distance 0) — the last row is the last content, there is no blank
+ *   under it — so measurement noise of a few pixels must not be read as "the
+ *   reader scrolled away".
  */
 export const TRANSCRIPT_SCROLL_END_THRESHOLD_PX = 8;
 

@@ -37,7 +37,6 @@ import { PlaceholderBar } from "./PlaceholderBar";
 import { useSessionScope } from "./useSessionScope";
 import { composerButtonState } from "./composerButton";
 import { VirtualMessageList, type VirtualMessageListHandle } from "./VirtualMessageList";
-import { TranscriptBottomSpace } from "./TranscriptBottomSpace";
 import { TRANSCRIPT_VIEWPORT_ANCHOR_CLASS } from "./transcriptViewportClass";
 import { RAIL_ROW_PITCH_PX, TurnRail, type TurnRailHandle } from "./TurnRail";
 import { railSlideOffsetPx } from "./railWindow";
@@ -1468,12 +1467,14 @@ export function ChatPanel({ embedded = false }: { embedded?: boolean }) {
     session.setInputValue("");
     session.setPendingAttachedItems([]);
 
-    if (selectedAgentId && currentSessionId) {
-      const ss = useChatStore.getState().getSessionState(selectedAgentId, currentSessionId);
-      if (ss.messageOffset > 0) {
-        await scrollController.jumpToBottom();
-      }
-    }
+    // Sending is the one unambiguous "take me to the newest message" gesture a
+    // chat has, so it re-claims the follow unconditionally: the viewport may
+    // be parked on an older message inside the already-loaded page
+    // (`messageOffset === 0`), and that reader used to send into a transcript
+    // that never moved — the optimistic bubble landed below the fold and only
+    // a manual scroll revealed it.  `jumpToBottom` sets followMode, so the
+    // bubble's arrival is then followed like any other output.
+    scrollController.jumpToBottom();
 
     // A pasted wall of text does not ride the message: past the threshold it
     // becomes a workspace file and the send carries the same `attached_file`
@@ -2654,11 +2655,6 @@ export function ChatPanel({ embedded = false }: { embedded?: boolean }) {
                 />
               </div>
             )}
-            {/* The blank below the last row — the LAST content of the scroll
-                container, so the bottom every anchor writes to is the bottom
-                of the blank, not the bottom of the last bubble. See
-                ./transcriptBottomSpaceRatio.ts. */}
-            {messageBlocks.length > 0 && <TranscriptBottomSpace />}
           </OverlayScrollbar>
           {/* Turn rail — the transcript's own navigation (./TurnRail.tsx).
               A proportional scrollbar cannot answer "which exchange is this". */}

@@ -473,25 +473,6 @@ describe("AgentChatView event-log wiring", () => {
     expect(screen.queryByRole("status")).toBeNull();
   });
 
-  it("keeps the blank under the last row INSIDE the scroll container", () => {
-    windows = windowOf(userRow(1, "hello there"));
-    render(<AgentChatView agentId={AGENT} sessionId={SESSION} />);
-
-    const space = screen.getByTestId("transcript-bottom-space");
-    // The blank is CONTENT: it has to live in the element that scrolls, or
-    // the bottom every anchor writes to stays the bottom of the last bubble.
-    const viewport = space.closest(".overlay-scrollbar-viewport");
-    expect(viewport).toBeTruthy();
-    // ...and it must come AFTER the transcript, not before it.
-    expect(viewport!.lastElementChild).toBe(space);
-  });
-
-  it("an empty chat has no blank to keep", () => {
-    windows = windowOf();
-    render(<AgentChatView agentId={AGENT} sessionId={SESSION} />);
-    expect(screen.queryByTestId("transcript-bottom-space")).toBeNull();
-  });
-
   it("the wait line rides this device's in-flight send and nothing else (D9)", () => {
     windows = windowOf(userRow(1, "hello there"), roundRow(2));
     sendingMap = {};
