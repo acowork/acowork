@@ -160,6 +160,24 @@ pub fn can_manage(rec: Option<&OwnerRecord>, user_id: &str, is_admin: bool) -> b
     rec.and_then(|r| r.owner_user_id.as_deref()) == Some(user_id)
 }
 
+/// ADR-129: authorization for an interactive shell on a node's machine.
+///
+/// Today this evaluates exactly like [`can_manage`] (owner ∨ admin), and
+/// that is deliberate rather than an oversight: it is a **separate
+/// predicate** so that a future widening of the manage tier (guests
+/// gaining config/install rights, say) has to face the shell question
+/// explicitly. Handing a machine's shell to a wider tier must never be a
+/// side effect of a manage change.
+///
+/// Ownerless (`None` record, or `owner = None`) → admin only, matching
+/// `can_manage`'s fail-closed stance (ADR-087 D7).
+pub fn can_shell(rec: Option<&OwnerRecord>, user_id: &str, is_admin: bool) -> bool {
+    if is_admin {
+        return true;
+    }
+    rec.and_then(|r| r.owner_user_id.as_deref()) == Some(user_id)
+}
+
 /// `transfer` (attribution operations: guests list, visibility) =
 /// admin ∨ owner. Guests are NOT included (ADR-087 D9 R1).
 pub fn can_transfer(rec: Option<&OwnerRecord>, user_id: &str, is_admin: bool) -> bool {
@@ -560,6 +578,23 @@ mod tests {
         assert!(can_manage(Some(&ownerless), "admin", true));
         assert!(!can_manage(None, "alice", false));
         assert!(can_manage(None, "admin", true));
+    }
+
+    /// ADR-129: the shell predicate is its own function. The matrix is
+    /// identical to `can_manage`'s today — the point of the test is to
+    /// fail loudly the day somebody widens one and not the other.
+    #[test]
+    fn can_shell_matrix() {
+        let owned = rec(Some("alice"), &["bob"], Visibility::Private);
+        let ownerless = rec(None, &[], Visibility::Private);
+        assert!(can_shell(Some(&owned), "alice", false)); // owner
+        assert!(can_shell(Some(&owned), "admin", true)); // admin
+        assert!(!can_shell(Some(&owned), "bob", false)); // guest: no shell
+        assert!(!can_shell(Some(&owned), "eve", false)); // stranger
+        assert!(!can_shell(Some(&ownerless), "alice", false)); // ownerless
+        assert!(can_shell(Some(&ownerless), "admin", true));
+        assert!(!can_shell(None, "alice", false)); // no row → fail-closed
+        assert!(can_shell(None, "admin", true));
     }
 
     #[test]

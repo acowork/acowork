@@ -38,6 +38,7 @@ pub mod models_api;
 pub mod nodes_api;
 pub mod pm_proxy;
 pub mod permission;
+pub mod shell_proxy;
 pub mod provider_api;
 #[cfg(test)]
 mod provider_probe_tests;

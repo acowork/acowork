@@ -1983,6 +1983,7 @@ mod tests {
             user: crate::config::UserConfig::default(),
             memory: crate::config::MemoryConfig::default(),
             security: crate::config::SecurityConfig::default(),
+            shell: crate::config::ShellConfig::default(),
             relay: crate::config::RelayClientConfig::default(),
             apps: crate::config::AppsConfig::default(),
             cache: crate::config::CacheConfig::default(),

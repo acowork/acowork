@@ -642,7 +642,10 @@ run_permission_route_redline() {
     # `lsp` is the ADR-089 relay passthrough and `lsp-admin` the ADR-091
     # registry proxy — both gated in http/lsp_admin_proxy.rs; anything else
     # is NodeManage by the route_requirement default).
-    local known_node_segments="claim owner guests visibility permissions lsp lsp-admin"
+    # `shell` is the ADR-129 interactive shell (WS + session endpoints):
+    # gated in http/shell_proxy.rs by `resolve_target` (owner or admin),
+    # so it belongs with the handler-gated segments, not with NodeManage.
+    local known_node_segments="claim owner guests visibility permissions lsp lsp-admin shell"
     local nsegs nseg
     nsegs=$(grep -rhoE '\.route\("/api/nodes/\{id\}/[^"{]*' --include='*.rs' "$root"         | sed -E 's|.*\{id\}/||; s|/.*$||'         | grep -v '^$' | sort -u)
     for nseg in $nsegs; do

@@ -310,18 +310,9 @@ async fn bridge_relay_ws(client: WebSocket, url: String, node_token: String, nod
                 Ok(m) => m,
                 Err(_) => break,
             };
-            let om = match m {
-                tungstenite::Message::Text(t) => AxumMessage::Text(t.to_string().into()),
-                tungstenite::Message::Binary(b) => AxumMessage::Binary(b),
-                tungstenite::Message::Ping(p) => AxumMessage::Ping(p),
-                tungstenite::Message::Pong(p) => AxumMessage::Pong(p),
-                tungstenite::Message::Close(c) => {
-                    AxumMessage::Close(c.map(|c| axum::extract::ws::CloseFrame {
-                        code: c.code.into(),
-                        reason: c.reason.to_string().into(),
-                    }))
-                }
-                tungstenite::Message::Frame(_) => continue,
+            let om = match map_from_tungstenite(m) {
+                Some(om) => om,
+                None => continue,
             };
             if client_tx.send(om).await.is_err() {
                 break;
@@ -344,7 +335,12 @@ async fn bridge_relay_ws(client: WebSocket, url: String, node_token: String, nod
 /// or `generate_request` fails with `InvalidHeader` — the URL-string
 /// form that auto-generates them is not usable here because the node
 /// token has to ride along.
-fn ws_handshake_request(
+///
+/// `pub(crate)` because the ADR-129 shell proxy makes the same
+/// Gateway→Node hop and must not grow a second handshake builder that
+/// could drift from this header set (the missing-header bug above cost a
+/// full end-to-end debugging round).
+pub(crate) fn ws_handshake_request(
     url: &str,
     node_token: &str,
 ) -> Result<tungstenite::handshake::client::Request, Box<dyn std::error::Error + Send + Sync>> {
@@ -366,7 +362,7 @@ fn ws_handshake_request(
 }
 
 /// axum frame -> tungstenite frame.
-fn map_to_tungstenite(m: AxumMessage) -> tungstenite::Message {
+pub(crate) fn map_to_tungstenite(m: AxumMessage) -> tungstenite::Message {
     match m {
         AxumMessage::Text(s) => tungstenite::Message::Text(s.as_str().to_string().into()),
         AxumMessage::Binary(b) => tungstenite::Message::Binary(b),
@@ -379,6 +375,27 @@ fn map_to_tungstenite(m: AxumMessage) -> tungstenite::Message {
             }
         })),
     }
+}
+
+/// tungstenite frame -> axum frame.
+///
+/// `None` for the protocol-internal `Frame` variant, which is never
+/// surfaced to a consumer. `pub(crate)` so the ADR-129 shell bridge
+/// shares this one conversion table instead of growing a second one.
+pub(crate) fn map_from_tungstenite(m: tungstenite::Message) -> Option<AxumMessage> {
+    Some(match m {
+        tungstenite::Message::Text(t) => AxumMessage::Text(t.to_string().into()),
+        tungstenite::Message::Binary(b) => AxumMessage::Binary(b),
+        tungstenite::Message::Ping(p) => AxumMessage::Ping(p),
+        tungstenite::Message::Pong(p) => AxumMessage::Pong(p),
+        tungstenite::Message::Close(c) => {
+            AxumMessage::Close(c.map(|c| axum::extract::ws::CloseFrame {
+                code: c.code.into(),
+                reason: c.reason.to_string().into(),
+            }))
+        }
+        tungstenite::Message::Frame(_) => return None,
+    })
 }
 
 #[cfg(test)]
