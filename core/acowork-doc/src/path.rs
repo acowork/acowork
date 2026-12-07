@@ -182,8 +182,11 @@ pub fn parse_import_file_name(file_name: &str) -> Result<(String, String), DocEr
         return Err(DocError::BadRequest(format!("invalid file name: {base}")));
     }
     if crate::types::import_kind(&ext).is_none() {
+        // 从表里派生，不再手写一份 —— 手写的那份已经少了 doc / xls / ppt 三个。
+        let accepted: Vec<&str> = crate::types::IMPORTABLE_EXTS.iter().map(|(e, _)| *e).collect();
         return Err(DocError::BadRequest(format!(
-            "unsupported file type: .{ext} (accepted: pdf, docx, xlsx, pptx, csv, txt, md, common images)"
+            "unsupported file type: .{ext} (accepted: {})",
+            accepted.join(", ")
         )));
     }
     validate_doc_name(stem)?;

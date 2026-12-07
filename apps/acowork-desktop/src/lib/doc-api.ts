@@ -431,6 +431,10 @@ export const DOC_IMPORT_EXTS = [
   "webp",
   "svg",
   "bmp",
+  "figcraft",
+  "vectorcraft",
+  "drawcraft",
+  "vctemplate",
 ] as const;
 
 /**

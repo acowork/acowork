@@ -290,6 +290,14 @@ pub const IMPORTABLE_EXTS: &[(&str, ImportKind)] = &[
     ("webp", ImportKind { mime: "image/webp", as_text: false }),
     ("svg", ImportKind { mime: "image/svg+xml", as_text: false }),
     ("bmp", ImportKind { mime: "image/bmp", as_text: false }),
+    // Craft 原生设计文件（FigCraft / VectorCraft 的 Save）。字节原样保存、
+    // 保留扩展名：文档库不认识内容，打开时按扩展名交回对应的 canvas app
+    // （`filePreview.ts::NATIVE_CRAFT_EXTS`），所以 MIME 只能是不透明二进制 ——
+    // 声明成 json 反而会让浏览器尝试渲染。
+    ("figcraft", ImportKind { mime: "application/octet-stream", as_text: false }),
+    ("vectorcraft", ImportKind { mime: "application/octet-stream", as_text: false }),
+    ("drawcraft", ImportKind { mime: "application/octet-stream", as_text: false }),
+    ("vctemplate", ImportKind { mime: "application/octet-stream", as_text: false }),
 ];
 
 /// Look up an extension (case-insensitive, dot optional) in
