@@ -168,7 +168,7 @@ pub async fn handle_cron_register(
     params: &serde_json::Value,
     state: &SharedState,
 ) -> GatewayResponse {
-    let (cron_id, store_clone) = {
+    let (cron_id, persisted) = {
         let mut guard = state.write().await;
         match guard
             .cron_scheduler
@@ -176,7 +176,11 @@ pub async fn handle_cron_register(
         {
             Ok(id) => {
                 let store = guard.cron_store.clone();
-                (id, store)
+                let stored = guard.cron_scheduler.get(&id).map(|e| e.to_stored());
+                match (store, stored) {
+                    (Some(store), Some(stored)) => (id, Some((store, stored))),
+                    _ => (id, None),
+                }
             }
             Err(e) => {
                 tracing::warn!(
@@ -194,20 +198,7 @@ pub async fn handle_cron_register(
     };
 
     // P1-9 fix: Use spawn_blocking for file I/O in CronStore
-    if let Some(store) = store_clone {
-        let entry = crate::cron::StoredCronEntry {
-            id: cron_id.clone(),
-            agent_id: agent_id.to_string(),
-            schedule: schedule.to_string(),
-            action: action.to_string(),
-            params: serde_json::to_string(params).unwrap_or_else(|_| "{}".to_string()),
-            timezone: None,
-            retry_count: 0,
-            retry_interval_secs: 60,
-            max_runs: None,
-            run_count: 0,
-            expires_at: None,
-        };
+    if let Some((store, entry)) = persisted {
         let cron_id_clone = cron_id.clone();
         let _ = tokio::task::spawn_blocking(move || {
             if let Err(e) = store.insert(&entry) {

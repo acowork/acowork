@@ -44,10 +44,21 @@ pub struct StoredCronEntry {
     /// Expiry timestamp in Unix millis (None = never expires)
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub expires_at: Option<i64>,
+    /// Whether the entry fires at all (defaults to true so entries written
+    /// before this field existed keep firing).
+    #[serde(default = "default_enabled")]
+    pub enabled: bool,
+    /// Last time the entry actually fired, Unix millis (None = never).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub last_run_at: Option<i64>,
 }
 
 fn default_retry_interval() -> u64 {
     60
+}
+
+fn default_enabled() -> bool {
+    true
 }
 
 impl StoredCronEntry {
@@ -65,6 +76,8 @@ impl StoredCronEntry {
             max_runs: None,
             run_count: 0,
             expires_at: None,
+            enabled: true,
+            last_run_at: None,
         }
     }
 }
@@ -149,6 +162,22 @@ impl CronStore {
     pub fn insert(&self, entry: &StoredCronEntry) -> Result<(), CronStoreError> {
         let mut inner = self.inner.lock().unwrap();
         inner.entries.push(entry.clone());
+        self.save_locked(&inner)?;
+        Ok(())
+    }
+
+    /// Insert-or-replace by id.
+    ///
+    /// The scheduler loop uses this after every fire to persist the entry's
+    /// own accounting (`run_count` / `last_run_at` / `enabled`), and the HTTP
+    /// layer uses it for edits. `insert` appends unconditionally, so an edit
+    /// through it would leave a duplicate row whose copy still fires.
+    pub fn upsert(&self, entry: &StoredCronEntry) -> Result<(), CronStoreError> {
+        let mut inner = self.inner.lock().unwrap();
+        match inner.entries.iter_mut().find(|e| e.id == entry.id) {
+            Some(existing) => *existing = entry.clone(),
+            None => inner.entries.push(entry.clone()),
+        }
         self.save_locked(&inner)?;
         Ok(())
     }
@@ -284,6 +313,11 @@ impl CronStore {
                     max_runs: row.get(8)?,
                     run_count: row.get(9)?,
                     expires_at: row.get(10)?,
+                    // The legacy SQLite schema predates both columns; the JSON
+                    // store is authoritative from now on, so a v2 row reads as
+                    // "enabled, never fired".
+                    enabled: true,
+                    last_run_at: None,
                 })
             })
             .map_err(|e| CronStoreError::Io(io::Error::other(e)))?;

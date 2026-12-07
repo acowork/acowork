@@ -828,19 +828,14 @@ impl Gateway {
             }
         }
 
-        // S3.1: Load cron scheduler entries from store
-        let cron_scheduler = Arc::new(tokio::sync::Mutex::new({
-            let gw = shared_state.read().await;
-            std::mem::take(&mut gw.cron_scheduler.clone())
-        }));
-        // Sync back loaded entries into the shared scheduler
-        {
-            let mut gw = shared_state.write().await;
-            gw.cron_scheduler = {
-                let sched = cron_scheduler.lock().await;
-                sched.clone()
-            };
-        }
+        // S3.1: cron entries are loaded into `gw.cron_scheduler` by
+        // `load_from_store` above. That single instance is the one the
+        // scheduler loop reads and every writer (HTTP API, manifest triggers,
+        // node deletes) mutates — there is deliberately no second handle here.
+        // (There used to be: a cloned `Arc<Mutex<CronScheduler>>` was taken at
+        // boot and handed to the loop, so HTTP-registered entries were written
+        // to the state copy while the loop watched an empty one and never
+        // fired. Found by `dev/e2e/cron_e2e.py`.)
 
         // Start HTTP server in a separate tokio task (parallel with gRPC)
         let http_state = shared_state.clone();
@@ -1509,7 +1504,6 @@ impl Gateway {
             let cron_registry = agent_registry.clone();
             let _cron_handle = tokio::spawn(async move {
                 crate::cron::run_cron_scheduler(
-                    cron_scheduler,
                     cron_mqtt,
                     cron_gw_state,
                     cron_node_control,

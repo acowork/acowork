@@ -16,7 +16,6 @@ pub mod store;
 use chrono::{Datelike, Timelike};
 use std::collections::HashMap;
 use std::sync::Arc;
-use tokio::sync::Mutex;
 
 use crate::mqtt::GatewayMqttClient;
 pub use store::{CronStore, CronStoreError, StoredCronEntry};
@@ -46,6 +45,11 @@ pub struct CronEntry {
     pub run_count: u32,
     /// Expiry timestamp in Unix millis (None = never expires)
     pub expires_at: Option<i64>,
+    /// Whether the entry fires at all. A paused entry keeps its history and
+    /// its schedule, so the UI can flip it back on without retyping the cron.
+    pub enabled: bool,
+    /// Last time the entry fired (None = never fired since it was created).
+    pub last_run_at: Option<chrono::DateTime<chrono::Utc>>,
     /// Parsed schedule fields
     parsed: CronFields,
 }
@@ -58,6 +62,133 @@ struct CronFields {
     days: Vec<u8>,
     months: Vec<u8>,
     weekdays: Vec<u8>,
+}
+
+/// The editable half of an entry (HTTP `PATCH` body).
+///
+/// `None` means "leave it alone" — an empty patch is a no-op, not a reset.
+/// Accounting fields (`run_count`, `last_run_at`) are absent on purpose: they
+/// belong to the scheduler, and a client that could write them could forge a
+/// run history.
+#[derive(Debug, Default, Clone)]
+pub struct CronEntryPatch {
+    pub schedule: Option<String>,
+    pub action: Option<String>,
+    pub params: Option<serde_json::Value>,
+    pub enabled: Option<bool>,
+}
+
+/// The wall-clock fields a cron expression is matched against.
+///
+/// Interpretation rules (the `timezone` field was stored but never read
+/// before this):
+/// - `None` / `"utc"` → UTC, which is what legacy entries and manifest
+///   triggers were always matched in;
+/// - `"local"` → the Gateway host's own zone. This is what the Desktop sends:
+///   the Gateway runs on the user's machine, and a user typing `0 9 * * *`
+///   means *their* 9 a.m., not 09:00 UTC (which was 17:00 for them and read
+///   as "the schedule is wrong");
+/// - `"+08:00"` / `"-05:30"` → that fixed offset;
+/// - anything else → UTC (an unresolvable IANA name must not silently shift
+///   the schedule).
+fn wall_clock(
+    timezone: Option<&str>,
+    time: &chrono::DateTime<chrono::Utc>,
+) -> (u8, u8, u8, u8, u8) {
+    let t: chrono::DateTime<chrono::FixedOffset> = match timezone {
+        Some("local") => time.with_timezone(&chrono::Local).fixed_offset(),
+        Some(zone) if zone != "utc" && zone != "UTC" => match zone.parse::<chrono::FixedOffset>() {
+            Ok(offset) => time.with_timezone(&offset),
+            Err(_) => time.fixed_offset(),
+        },
+        _ => time.fixed_offset(),
+    };
+    (
+        t.minute() as u8,
+        t.hour() as u8,
+        t.day() as u8,
+        t.month() as u8,
+        t.weekday().num_days_from_sunday() as u8, // 0=Sun, 6=Sat
+    )
+}
+
+impl CronEntry {
+    /// The persisted shape of this entry.
+    ///
+    /// One conversion for all three writers (HTTP create, manifest triggers,
+    /// the scheduler's post-fire accounting). They each hand-built the struct
+    /// before, which is why `enabled`/`last_run_at` could have been added to
+    /// two of them and forgotten in the third.
+    pub fn to_stored(&self) -> StoredCronEntry {
+        StoredCronEntry {
+            id: self.id.clone(),
+            agent_id: self.agent_id.clone(),
+            schedule: self.schedule.clone(),
+            action: self.action.clone(),
+            params: serde_json::to_string(&self.params).unwrap_or_else(|_| "{}".to_string()),
+            timezone: self.timezone.clone(),
+            retry_count: self.retry_count,
+            retry_interval_secs: self.retry_interval_secs,
+            max_runs: self.max_runs,
+            run_count: self.run_count,
+            expires_at: self.expires_at,
+            enabled: self.enabled,
+            last_run_at: self.last_run_at.map(|t| t.timestamp_millis()),
+        }
+    }
+
+    /// Does this entry's expression match the given instant, in its own zone?
+    fn matches(&self, time: &chrono::DateTime<chrono::Utc>) -> bool {
+        let (minute, hour, day, month, weekday) = wall_clock(self.timezone.as_deref(), time);
+        let p = &self.parsed;
+        p.minutes.contains(&minute)
+            && p.hours.contains(&hour)
+            && p.days.contains(&day)
+            && p.months.contains(&month)
+            && p.weekdays.contains(&weekday)
+    }
+
+    /// The next instant this entry will fire strictly after `from`.
+    ///
+    /// A minute-by-minute scan in the entry's own zone. Coarse on purpose:
+    /// a cron expression has minute resolution and nothing here needs to be
+    /// cleverer, while every "smart" jump (next matching hour, next matching
+    /// day) is a second implementation of the matcher that can disagree with
+    /// [`Self::matches`]. The scan is capped at 400 days — long enough for
+    /// `29 2 * *`-style leap-day schedules, and a `None` answer (shown as "—")
+    /// is honest instead of a wrong timestamp.
+    ///
+    /// Returns `None` when the entry would never fire again: disabled,
+    /// exhausted by `max_runs`, or past `expires_at`.
+    pub fn next_run_after(
+        &self,
+        from: chrono::DateTime<chrono::Utc>,
+    ) -> Option<chrono::DateTime<chrono::Utc>> {
+        if !self.enabled {
+            return None;
+        }
+        if self
+            .max_runs
+            .is_some_and(|max| self.run_count >= max)
+        {
+            return None;
+        }
+        let mut candidate = (from + chrono::Duration::minutes(1))
+            .with_second(0)
+            .and_then(|t| t.with_nanosecond(0))?;
+        for _ in 0..(400 * 24 * 60) {
+            if let Some(expires_ms) = self.expires_at
+                && candidate.timestamp_millis() >= expires_ms
+            {
+                return None;
+            }
+            if self.matches(&candidate) {
+                return Some(candidate);
+            }
+            candidate += chrono::Duration::minutes(1);
+        }
+        None
+    }
 }
 
 /// Cron scheduler — manages cron entries and fires triggers
@@ -125,6 +256,8 @@ impl CronScheduler {
             max_runs,
             run_count: 0,
             expires_at,
+            enabled: true,
+            last_run_at: None,
             parsed,
         };
 
@@ -172,32 +305,81 @@ impl CronScheduler {
         count
     }
 
-    /// Check which cron entries should fire at the given time
+    /// Check which cron entries should fire at the given time.
     ///
-    /// Returns a list of (agent_id, action, params) tuples for entries
-    /// whose schedule matches the given time.
-    pub fn check(
-        &self,
-        time: &chrono::DateTime<chrono::Utc>,
-    ) -> Vec<(&str, &str, &serde_json::Value)> {
-        let minute = time.minute() as u8;
-        let hour = time.hour() as u8;
-        let day = time.day() as u8;
-        let month = time.month() as u8;
-        let weekday = time.weekday().num_days_from_sunday() as u8; // 0=Sun, 6=Sat
-
-        self.entries
-            .values()
-            .filter(|e| {
-                let p = &e.parsed;
-                p.minutes.contains(&minute)
-                    && p.hours.contains(&hour)
-                    && p.days.contains(&day)
-                    && p.months.contains(&month)
-                    && p.weekdays.contains(&weekday)
+    /// Returns the entries that fired, **after** their own accounting was
+    /// applied: `run_count` is incremented and `last_run_at` is stamped here,
+    /// so the caller can persist what it is about to execute. Disabled,
+    /// expired and exhausted (`max_runs`) entries are skipped — those three
+    /// fields were declared by S5.8 and stored, but nothing ever read them
+    /// until this loop did, so a `max_runs: 1` entry used to fire forever.
+    ///
+    /// `&mut self` is deliberate: the accounting is the scheduler's, not the
+    /// caller's, so a caller cannot fire without counting.
+    pub fn check(&mut self, time: &chrono::DateTime<chrono::Utc>) -> Vec<CronEntry> {
+        let now_ms = time.timestamp_millis();
+        let mut fired: Vec<CronEntry> = self
+            .entries
+            .values_mut()
+            .filter(|e| e.enabled)
+            .filter(|e| e.expires_at.is_none_or(|exp| now_ms < exp))
+            .filter(|e| e.max_runs.is_none_or(|max| e.run_count < max))
+            .filter(|e| e.matches(time))
+            .map(|e| {
+                e.run_count = e.run_count.saturating_add(1);
+                e.last_run_at = Some(*time);
+                e.clone()
             })
-            .map(|e| (e.agent_id.as_str(), e.action.as_str(), &e.params))
-            .collect()
+            .collect();
+        // HashMap iteration order is random; the caller logs and persists in
+        // this order, so pin it and keep the log diffs readable.
+        fired.sort_by(|a, b| a.id.cmp(&b.id));
+        fired
+    }
+
+    /// One entry by id, regardless of owner.
+    pub fn get(&self, cron_id: &str) -> Option<&CronEntry> {
+        self.entries.get(cron_id)
+    }
+
+    /// Enable / disable one entry, returning the updated copy for persistence.
+    pub fn set_enabled(&mut self, cron_id: &str, enabled: bool) -> Option<CronEntry> {
+        let entry = self.entries.get_mut(cron_id)?;
+        entry.enabled = enabled;
+        Some(entry.clone())
+    }
+
+    /// Apply an edit to one entry, returning the updated copy for persistence.
+    ///
+    /// The schedule is re-parsed before anything is written: a bad expression
+    /// leaves the entry exactly as it was (an edit that half-applied would
+    /// keep firing on the old schedule while the UI showed the new one).
+    pub fn update_entry(
+        &mut self,
+        cron_id: &str,
+        patch: CronEntryPatch,
+    ) -> Result<Option<CronEntry>, String> {
+        let Some(entry) = self.entries.get_mut(cron_id) else {
+            return Ok(None);
+        };
+        let parsed = match patch.schedule.as_deref() {
+            Some(schedule) => Some((schedule.to_string(), parse_cron(schedule)?)),
+            None => None,
+        };
+        if let Some((schedule, parsed)) = parsed {
+            entry.schedule = schedule;
+            entry.parsed = parsed;
+        }
+        if let Some(action) = patch.action {
+            entry.action = action;
+        }
+        if let Some(params) = patch.params {
+            entry.params = params;
+        }
+        if let Some(enabled) = patch.enabled {
+            entry.enabled = enabled;
+        }
+        Ok(Some(entry.clone()))
     }
 
     /// Get the number of registered entries
@@ -210,12 +392,16 @@ impl CronScheduler {
         self.entries.is_empty()
     }
 
-    /// Get all entries for a specific agent
+    /// Get all entries for a specific agent (stable order: by id, which is
+    /// creation order — HashMap order would reshuffle the list on every read)
     pub fn entries_for_agent(&self, agent_id: &str) -> Vec<&CronEntry> {
-        self.entries
+        let mut out: Vec<&CronEntry> = self
+            .entries
             .values()
             .filter(|e| e.agent_id == agent_id)
-            .collect()
+            .collect();
+        out.sort_by(|a, b| a.id.cmp(&b.id));
+        out
     }
 
     /// Load entries from a CronStore (used on Gateway restart)
@@ -237,6 +423,10 @@ impl CronScheduler {
                     max_runs: entry.max_runs,
                     run_count: entry.run_count,
                     expires_at: entry.expires_at,
+                    enabled: entry.enabled,
+                    last_run_at: entry.last_run_at.and_then(|ms| {
+                        chrono::DateTime::from_timestamp_millis(ms)
+                    }),
                     parsed,
                 };
                 self.entries.insert(entry.id.clone(), cron_entry);
@@ -394,23 +584,11 @@ pub fn register_agent_cron_triggers(
                     cron_id,
                     schedule
                 );
-                if let Some(store) = &state.cron_store {
-                    let entry = StoredCronEntry {
-                        id: cron_id.clone(),
-                        agent_id: instance_id.to_string(),
-                        schedule: schedule.clone(),
-                        action: action.to_string(),
-                        params: serde_json::to_string(&params).unwrap_or_else(|_| "{}".to_string()),
-                        timezone: None,
-                        retry_count: 0,
-                        retry_interval_secs: 60,
-                        max_runs: None,
-                        run_count: 0,
-                        expires_at: None,
-                    };
-                    if let Err(e) = store.insert(&entry) {
-                        tracing::warn!("Failed to persist cron entry {}: {}", cron_id, e);
-                    }
+                if let Some(store) = &state.cron_store
+                    && let Some(entry) = state.cron_scheduler.get(&cron_id).map(CronEntry::to_stored)
+                    && let Err(e) = store.insert(&entry)
+                {
+                    tracing::warn!("Failed to persist cron entry {}: {}", cron_id, e);
                 }
             }
             Err(e) => {
@@ -437,7 +615,6 @@ pub fn register_agent_cron_triggers(
 /// (spawn reply OK but Runtime not yet subscribed) is closed for
 /// scheduled triggers exactly as it is for cross-agent Intents.
 pub async fn run_cron_scheduler(
-    scheduler: Arc<Mutex<CronScheduler>>,
     mqtt_client: Option<Arc<GatewayMqttClient>>,
     gateway_state: crate::handlers::server::SharedState,
     node_control: Option<crate::mqtt::node_control::NodeControlClient>,
@@ -451,19 +628,33 @@ pub async fn run_cron_scheduler(
         interval.tick().await;
         let now = chrono::Utc::now();
 
-        let triggers: Vec<(String, String, serde_json::Value)> = {
-            let sched = scheduler.lock().await;
-            sched
-                .check(&now)
-                .into_iter()
-                .map(|(agent_id, action, params)| {
-                    (agent_id.to_string(), action.to_string(), params.clone())
-                })
-                .collect()
+        // The scheduler lives in the Gateway state and nowhere else. This loop
+        // used to hold its own copy (an `Arc<Mutex<..>>` built at boot), which
+        // meant an entry registered over HTTP landed in the state's scheduler
+        // while the loop watched an empty one: the API answered, the entry was
+        // persisted, and nothing ever fired. One owner, taken under the same
+        // lock every writer uses.
+        let fired: Vec<CronEntry> = {
+            let mut gw = gateway_state.write().await;
+            gw.cron_scheduler.check(&now)
         };
 
-        for (trigger_id, action, params) in triggers {
-            tracing::info!("Cron fired: trigger={} action={}", trigger_id, action);
+        for entry in fired {
+            let trigger_id = entry.agent_id.clone();
+            let action = entry.action.clone();
+            let params = entry.params.clone();
+            tracing::info!(
+                "Cron fired: id={} trigger={} action={} run_count={}",
+                entry.id,
+                trigger_id,
+                action,
+                entry.run_count
+            );
+            // Persist the accounting *before* the delivery attempt: a fire
+            // nobody counted is a fire the user cannot see, and `max_runs`
+            // would only be reached in memory. A delivery failure is logged
+            // below; the count stays, because the attempt did happen.
+            persist_cron_entry(&gateway_state, &entry).await;
             let Some(mqtt) = &mqtt_client else {
                 tracing::warn!(
                     "Cron trigger skipped: MQTT client not available for trigger={} action={}",
@@ -530,6 +721,33 @@ pub async fn run_cron_scheduler(
                 );
             }
         }
+    }
+/// Persist one entry's current state (fire accounting or an edit).
+    ///
+    /// Best-effort by contract: the in-memory scheduler is the live copy and
+    /// the store is what survives a restart, so a failed write must not take
+    /// the fire loop down (one disk error would otherwise stop every
+    /// schedule on the machine).
+    pub(crate) async fn persist_cron_entry(
+        gateway_state: &crate::handlers::server::SharedState,
+        entry: &CronEntry,
+    ) {
+        let store = {
+            let gw = gateway_state.read().await;
+            gw.cron_store.clone()
+        };
+        let Some(store) = store else {
+            return;
+        };
+        let stored = entry.to_stored();
+        let id = stored.id.clone();
+        tokio::task::spawn_blocking(move || {
+            if let Err(e) = store.upsert(&stored) {
+                tracing::warn!("Failed to persist cron entry {}: {}", id, e);
+            }
+        })
+        .await
+        .ok();
     }
 }
 
@@ -664,8 +882,10 @@ mod tests {
             .with_timezone(&chrono::Utc);
         let matches = scheduler.check(&time);
         assert_eq!(matches.len(), 1);
-        assert_eq!(matches[0].0, "com.example.weather");
-        assert_eq!(matches[0].1, "morning_report");
+        assert_eq!(matches[0].agent_id, "com.example.weather");
+        assert_eq!(matches[0].action, "morning_report");
+        assert_eq!(matches[0].run_count, 1, "a fire is counted");
+        assert!(matches[0].last_run_at.is_some(), "a fire is stamped");
 
         // 9:31 AM should NOT match
         let time2 = chrono::DateTime::parse_from_rfc3339("2026-04-24T09:31:00Z")
@@ -673,6 +893,33 @@ mod tests {
             .with_timezone(&chrono::Utc);
         let matches2 = scheduler.check(&time2);
         assert!(matches2.is_empty());
+    }
+
+    #[test]
+    fn fired_entry_carries_the_instruction_to_the_wire() {
+        // The fire loop serializes `entry.params` straight into the Intent
+        // envelope, so the user's "what to do" text reaches the bot only if it
+        // survives register -> check. A schedule that fires with `{}` wakes a
+        // bot that has no idea what it was woken for.
+        let mut scheduler = CronScheduler::new();
+        scheduler
+            .register(
+                "9f1e2d3c-4b5a-4678-9a0b-c1d2e3f40516",
+                "0 9 * * *",
+                "cron_trigger",
+                serde_json::json!({"message": "summarise yesterday's alerts"}),
+            )
+            .unwrap();
+
+        let time = chrono::DateTime::parse_from_rfc3339("2026-04-24T09:00:00Z")
+            .unwrap()
+            .with_timezone(&chrono::Utc);
+        let fired = scheduler.check(&time);
+        assert_eq!(fired.len(), 1, "the schedule fires");
+        assert_eq!(
+            fired[0].params["message"], "summarise yesterday's alerts",
+            "the instruction is part of the fire payload"
+        );
     }
 
     #[test]
@@ -796,5 +1043,129 @@ mod tests {
             Some(INSTANCE)
         );
         assert!(state.resolve_installed_key("com.example.weather").is_none());
+    }
+
+    fn utc(iso: &str) -> chrono::DateTime<chrono::Utc> {
+        chrono::DateTime::parse_from_rfc3339(iso)
+            .unwrap()
+            .with_timezone(&chrono::Utc)
+    }
+
+    #[test]
+    fn max_runs_stops_firing_after_the_budget_is_spent() {
+        let mut scheduler = CronScheduler::new();
+        scheduler
+            .register_full(
+                "a",
+                "* * * * *",
+                "tick",
+                serde_json::json!({}),
+                None,
+                0,
+                60,
+                Some(2),
+                None,
+            )
+            .unwrap();
+
+        assert_eq!(scheduler.check(&utc("2026-04-24T09:30:00Z")).len(), 1);
+        assert_eq!(scheduler.check(&utc("2026-04-24T09:31:00Z")).len(), 1);
+        assert!(
+            scheduler.check(&utc("2026-04-24T09:32:00Z")).is_empty(),
+            "max_runs=2 must stop the third tick"
+        );
+    }
+
+    #[test]
+    fn a_disabled_entry_does_not_fire_and_a_bad_edit_keeps_the_old_schedule() {
+        let mut scheduler = CronScheduler::new();
+        let id = scheduler
+            .register("a", "30 9 * * *", "tick", serde_json::json!({}))
+            .unwrap();
+        let at = utc("2026-04-24T09:30:00Z");
+
+        let paused = scheduler.set_enabled(&id, false).expect("entry exists");
+        assert!(!paused.enabled);
+        assert!(scheduler.check(&at).is_empty(), "disabled entries never fire");
+
+        scheduler.set_enabled(&id, true).unwrap();
+        let err = scheduler.update_entry(
+            &id,
+            CronEntryPatch {
+                schedule: Some("not a cron".into()),
+                ..Default::default()
+            },
+        );
+        assert!(err.is_err());
+        let entry = scheduler.get(&id).unwrap();
+        assert_eq!(
+            entry.schedule, "30 9 * * *",
+            "a rejected edit must not half-apply"
+        );
+        assert_eq!(scheduler.check(&at).len(), 1);
+    }
+
+    #[test]
+    fn next_run_after_finds_the_next_matching_minute_in_utc() {
+        let mut scheduler = CronScheduler::new();
+        let id = scheduler
+            .register("a", "30 9 * * *", "tick", serde_json::json!({}))
+            .unwrap();
+        let entry = scheduler.get(&id).unwrap();
+        let next = entry.next_run_after(utc("2026-04-24T09:31:00Z")).unwrap();
+        assert_eq!(next, utc("2026-04-25T09:30:00Z"), "crosses into tomorrow");
+
+        // A disabled entry has no next run: the UI shows "—", not a lie.
+        let paused = scheduler.set_enabled(&id, false).unwrap();
+        assert!(paused.next_run_after(utc("2026-04-24T09:31:00Z")).is_none());
+    }
+
+    #[test]
+    fn next_run_after_honours_the_local_zone() {
+        // `0 9 * * *` with timezone "local" means 9 a.m. on the host, so the
+        // answer is that many hours away from UTC — the whole point of the
+        // field. Computed against the host zone, so the assertion is written
+        // in terms of the host's own conversion rather than a fixed offset.
+        let mut scheduler = CronScheduler::new();
+        let id = scheduler
+            .register_full(
+                "a",
+                "0 9 * * *",
+                "tick",
+                serde_json::json!({}),
+                Some("local".to_string()),
+                0,
+                60,
+                None,
+                None,
+            )
+            .unwrap();
+        let entry = scheduler.get(&id).unwrap();
+        let from = utc("2026-04-24T00:00:00Z");
+        let next = entry.next_run_after(from).expect("local schedule has a next run");
+        let local = next.with_timezone(&chrono::Local);
+        use chrono::Timelike;
+        assert_eq!(
+            (local.hour(), local.minute()),
+            (9, 0),
+            "the local zone must be read as wall-clock, not UTC"
+        );
+    }
+
+    #[test]
+    fn to_stored_round_trips_the_accounting() {
+        let mut scheduler = CronScheduler::new();
+        let id = scheduler
+            .register("a", "30 9 * * *", "tick", serde_json::json!({"k": 1}))
+            .unwrap();
+        scheduler.check(&utc("2026-04-24T09:30:00Z"));
+        let stored = scheduler.get(&id).unwrap().to_stored();
+        assert_eq!(stored.run_count, 1);
+        assert_eq!(
+            stored.last_run_at,
+            Some(utc("2026-04-24T09:30:00Z").timestamp_millis())
+        );
+        assert!(stored.enabled);
+        assert_eq!(stored.params, "{\"k\":1}");
     }
 }
