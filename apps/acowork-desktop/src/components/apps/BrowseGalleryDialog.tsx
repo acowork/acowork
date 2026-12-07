@@ -43,13 +43,15 @@ import {
   pickPackage,
   readCachedGalleryIndex,
   type GalleryCard,
+  type GalleryIndex,
 } from "../../lib/appGallery";
 import {
   formatPlatformTokens,
   loadCurrentPlatformToken,
   loadHostPlatformToken,
 } from "../../lib/appPlatform";
-import { openHostedAppGuarded } from "../../lib/ensureAppUi";
+import { installAppUiFromSource, openHostedAppGuarded, type AppUiSource } from "../../lib/ensureAppUi";
+import { waitForAppReady } from "../../lib/appStatusWait";
 import { useSettingsStore } from "../../stores/settingsStore";
 import { badgeClass, installBadgeLabel, statusDot, statusLabelKey } from "./appBadge";
 import { InstallProgress } from "./InstallProgress";
@@ -72,6 +74,8 @@ export function BrowseGalleryDialog({ onClose }: { onClose: () => void }) {
   const [cards, setCards] = useState<GalleryCard[]>(() =>
     mergeGalleryCards(readCachedGalleryIndex()?.apps ?? [], []),
   );
+  // Last gallery index seen — lets a status refresh re-merge without a network round-trip.
+  const indexRef = useRef<GalleryIndex | null>(readCachedGalleryIndex() ?? null);
   const [jobs, setJobs] = useState<InstallJobDto[]>([]);
   const [platformToken, setPlatformToken] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
@@ -108,6 +112,7 @@ export function BrowseGalleryDialog({ onClose }: { onClose: () => void }) {
       const index = await fetchGalleryIndex();
       const token = platformToken ?? (await resolveHostToken());
       if (token && token !== platformToken) setPlatformToken(token);
+      indexRef.current = index;
       setCards(mergeGalleryCards(index.apps, local, token));
       setError(null);
     } catch (e) {
@@ -119,6 +124,19 @@ export function BrowseGalleryDialog({ onClose }: { onClose: () => void }) {
       setSyncing(false);
     }
   }, [platformToken, resolveHostToken]);
+
+  // The gallery index rarely changes; an app's *status* does — it is the live
+  // state of a process the Gateway just spawned. Cheap re-merge over the index
+  // we already have, so a card can stop saying "starting".
+  const refreshApps = useCallback(async () => {
+    let local: AppDto[];
+    try {
+      local = await listApps();
+    } catch {
+      return;
+    }
+    setCards(mergeGalleryCards(indexRef.current?.apps ?? [], local, platformToken));
+  }, [platformToken]);
 
   useEffect(() => {
     let active = true;
@@ -161,6 +179,11 @@ export function BrowseGalleryDialog({ onClose }: { onClose: () => void }) {
   // "Installing 100 %" for ever — the poll stops once no job is active, and
   // nothing dropped the settled one.
   const settledRef = useRef<Set<string>>(new Set());
+  // ADR-127: the package the host just installed also carries the interface, so a
+  // done job unpacks its own `ui/` instead of leaving Open app gated on a manual
+  // Install interface. Keyed by job: a picked path and a gallery URL are both
+  // valid sources.
+  const uiSourceByJob = useRef<Map<string, AppUiSource>>(new Map());
   useEffect(() => {
     const settled = jobs.filter((job) => !installJobActive(job));
     const fresh = settled.filter((job) => !settledRef.current.has(job.job_id));
@@ -171,9 +194,29 @@ export function BrowseGalleryDialog({ onClose }: { onClose: () => void }) {
       const last = failed[failed.length - 1];
       setError(installErrorText(last.error_code, last.error));
     }
-    if (fresh.some((job) => job.phase === "done")) void reload();
+    for (const job of fresh) {
+      if (job.phase !== "done") continue;
+      const source = uiSourceByJob.current.get(job.job_id);
+      uiSourceByJob.current.delete(job.job_id);
+      const { app_id: appId, installed_version: version } = job;
+      void (async () => {
+        try {
+          if (appId && version && source) {
+            await installAppUiFromSource(appId, version, source);
+          }
+        } catch (e) {
+          setError(installErrorMessage(e));
+        }
+        // A finished install leaves a live process behind, and its status is the
+        // Gateway's: a snapshot read this instant says "starting". Wait it out,
+        // then re-read — otherwise Open app stays disabled even though the app
+        // is up (the Gateway logs `app process ready` a second or two later).
+        if (appId) await waitForAppReady(appId);
+        await refreshApps();
+      })();
+    }
     setJobs((prev) => prev.filter((job) => installJobActive(job)));
-  }, [jobs, reload]);
+  }, [jobs, refreshApps]);
 
   const onInstall = async (card: GalleryCard) => {
     setError(null);
@@ -191,6 +234,7 @@ export function BrowseGalleryDialog({ onClose }: { onClose: () => void }) {
     }
     try {
       const job = await startAppInstallFromUrl(pkg.url, pkg.sha256, card.id);
+      uiSourceByJob.current.set(job.job_id, { kind: "url", url: pkg.url, sha256: pkg.sha256 });
       setJobs((prev) => upsertJob(prev, job));
     } catch (e) {
       setError(installErrorMessage(e));
@@ -209,6 +253,8 @@ export function BrowseGalleryDialog({ onClose }: { onClose: () => void }) {
       setBusy(true);
       const bytes = await readLocalAppPackage(path);
       const job = await startAppInstallFromPackage(new Blob([bytes]), LOCAL_INSTALL);
+      // The same complete `.app` backs the interface half once the host job lands.
+      uiSourceByJob.current.set(job.job_id, { kind: "path", path });
       setJobs((prev) => upsertJob(prev, job));
     } catch (e) {
       setError(installErrorMessage(e));

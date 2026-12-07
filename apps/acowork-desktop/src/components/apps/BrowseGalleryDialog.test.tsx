@@ -1,5 +1,5 @@
-import { describe, expect, it, vi } from "vitest";
-import { render, screen } from "@testing-library/react";
+import { beforeEach, describe, expect, it, vi } from "vitest";
+import { fireEvent, render, screen, waitFor } from "@testing-library/react";
 
 vi.mock("../../i18n/useTranslation", () => ({
   useTranslation: () => ({ t: (key: string) => key }),
@@ -18,29 +18,19 @@ vi.mock("../../lib/apps-api", () => ({
     job.total_bytes ? Math.round((job.received_bytes / job.total_bytes) * 100) : null,
 }));
 
+const GALLERY_APP = {
+  id: "demo-app",
+  name: "Demo App",
+  summary: "A demo",
+  package: { url: "https://example.com/a.app", sha256: "abc" },
+};
+
 vi.mock("../../lib/appGallery", () => ({
-  readCachedGalleryIndex: () => ({
-    apps: [
-      {
-        id: "demo-app",
-        name: "Demo App",
-        summary: "A demo",
-        package: { url: "https://example.com/a.app", sha256: "abc" },
-      },
-    ],
-  }),
-  fetchGalleryIndex: vi.fn(async () => ({
-    apps: [
-      {
-        id: "demo-app",
-        name: "Demo App",
-        summary: "A demo",
-        package: { url: "https://example.com/a.app", sha256: "abc" },
-      },
-    ],
-  })),
+  readCachedGalleryIndex: () => ({ apps: [GALLERY_APP] }),
+  fetchGalleryIndex: vi.fn(async () => ({ apps: [GALLERY_APP] })),
   mergeGalleryCards: (
     gallery: Array<{ id: string; name: string; summary?: string; package?: unknown }>,
+    installed: Array<{ id: string }> = [],
   ) =>
     gallery.map((g) => ({
       id: g.id,
@@ -50,7 +40,7 @@ vi.mock("../../lib/appGallery", () => ({
       package: g.package
         ? { url: "https://example.com/a.app", sha256: "abc" }
         : null,
-      installed: null,
+      installed: installed.find((a) => a.id === g.id) ?? null,
       gallery: g,
       icon: null,
       publisherLabel: null,
@@ -69,7 +59,12 @@ vi.mock("../../lib/appPlatform", () => ({
 }));
 
 vi.mock("../../lib/ensureAppUi", () => ({
-  openHostedAppGuarded: vi.fn(),
+  openHostedAppGuarded: vi.fn(async () => {}),
+  installAppUiFromSource: vi.fn(async () => {}),
+}));
+
+vi.mock("../../lib/appUiCache", () => ({
+  readLocalAppPackage: vi.fn(async () => new ArrayBuffer(8)),
 }));
 
 vi.mock("../../stores/settingsStore", () => ({
@@ -81,8 +76,13 @@ vi.mock("../../hooks/useEscapeClose", () => ({
   useEscapeClose: () => {},
 }));
 
+vi.mock("@tauri-apps/plugin-dialog", () => ({
+  open: vi.fn(async () => "C:/tmp/pdfcraft.app"),
+}));
+
+import { listApps, listInstallJobs, startAppInstallFromPackage } from "../../lib/apps-api";
+import { installAppUiFromSource } from "../../lib/ensureAppUi";
 import { BrowseGalleryDialog } from "./BrowseGalleryDialog";
-import { listInstallJobs } from "../../lib/apps-api";
 
 const LOCAL_INSTALL = "\0local";
 
@@ -98,7 +98,26 @@ function job(phase: string, error: string | null = null) {
   };
 }
 
+function installedApp(status: string) {
+  return {
+    id: "demo-app",
+    name: "Demo App",
+    version: "0.23.1",
+    installed_version: "0.23.1",
+    description: "",
+    icon: "",
+    builtin: false,
+    status,
+  };
+}
+
 describe("BrowseGalleryDialog", () => {
+  beforeEach(() => {
+    vi.clearAllMocks();
+    vi.mocked(listApps).mockResolvedValue([]);
+    vi.mocked(listInstallJobs).mockResolvedValue([]);
+  });
+
   it("renders the gallery sheet without navigating away", async () => {
     render(<BrowseGalleryDialog onClose={vi.fn()} />);
     expect(screen.getByTestId("browse-gallery-dialog")).toBeTruthy();
@@ -118,5 +137,48 @@ describe("BrowseGalleryDialog", () => {
     vi.mocked(listInstallJobs).mockResolvedValue([job("install")] as never);
     render(<BrowseGalleryDialog onClose={vi.fn()} />);
     expect(await screen.findByText("extensions.installing")).toBeTruthy();
+  });
+
+  // ADR-127: "Local .app" installs the interface from the package the user just
+  // picked, so Open app is usable without a detour through the app's detail page.
+  it("unpacks the picked package's interface when the local install lands", async () => {
+    vi.mocked(startAppInstallFromPackage).mockResolvedValue({
+      ...job("done"),
+      app_id: "demo-app",
+      installed_version: "0.23.1",
+    } as never);
+    render(<BrowseGalleryDialog onClose={vi.fn()} />);
+    fireEvent.click(await screen.findByText("extensions.installLocal"));
+    await waitFor(() =>
+      expect(installAppUiFromSource).toHaveBeenCalledWith("demo-app", "0.23.1", {
+        kind: "path",
+        path: "C:/tmp/pdfcraft.app",
+      }),
+    );
+  });
+
+  // The card's status is the Gateway's live process state: the snapshot taken as
+  // the job settles says "starting" for a second or two, and freezing it left
+  // Open app disabled for good.
+  it("re-reads the app status so Open app is enabled once the Gateway says ready", async () => {
+    // Mount reads see the app "starting" (its process is coming up); the reads
+    // after the install lands see "ready" — exactly the Gateway sequence.
+    let processUp = false;
+    vi.mocked(listApps).mockImplementation(async () => {
+      return [installedApp(processUp ? "ready" : "starting")] as never;
+    });
+    vi.mocked(startAppInstallFromPackage).mockResolvedValue({
+      ...job("done"),
+      app_id: "demo-app",
+      installed_version: "0.23.1",
+    } as never);
+    render(<BrowseGalleryDialog onClose={vi.fn()} />);
+    const open = await screen.findByText("extensions.open");
+    expect((open as HTMLButtonElement).disabled).toBe(true);
+    fireEvent.click(screen.getByText("extensions.installLocal"));
+    processUp = true;
+    await waitFor(() =>
+      expect((screen.getByText("extensions.open") as HTMLButtonElement).disabled).toBe(false),
+    );
   });
 });
