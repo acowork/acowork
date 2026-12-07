@@ -154,6 +154,12 @@ lopdf = "0.44"
 # Concurrency primitives
 parking_lot = "0.12"
 
+# ADR-129: the interactive shell's PTY (ConPTY on Windows, /dev/ptmx on
+# Unix). Deliberately a workspace entry with ONE consumer
+# (`acowork-node/src/shell/pty.rs`): the dependency is the whole feature, so
+# it must be removable in one edit if it is ever flagged.
+portable-pty = "0.9"
+
 # UUID
 uuid = { version = "1.22", features = ["v4", "std"] }
 # `sink`+`io`: WS sink/stream adapters and copy_bidirectional for the

@@ -91,6 +91,7 @@ pub mod rag;
 pub mod relay;
 pub mod retrieval;
 pub mod session_meta;
+pub mod shell_discovery;
 pub mod shutdown;
 pub mod storage;
 pub mod supervisor;

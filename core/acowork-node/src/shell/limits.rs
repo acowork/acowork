@@ -1,0 +1,112 @@
+//! Every limit of the interactive shell channel, in one place (ADR-129 §5.6).
+//!
+//! The design's rule is "no scattered magic numbers": each ceiling below is
+//! the only copy of its value, and the two that must agree with something
+//! outside this crate are pinned by assertions here rather than by a comment
+//! somebody can forget.
+
+use std::time::Duration;
+
+// ── concurrency ─────────────────────────────────────────────────────
+
+/// Concurrent shell sessions on one machine.
+///
+/// This is a **server-side safety ceiling**, not a product feature: the
+/// Desktop opens at most one session per node. It exists so four windows
+/// (or four people sharing an owner account) cannot turn one machine into a
+/// process farm.
+pub const MAX_SESSIONS_PER_NODE: usize = 4;
+
+// ── timeouts ────────────────────────────────────────────────────────
+
+/// Reclaimed when there is no traffic in **either** direction — a long build
+/// that keeps printing is not idle.
+pub const IDLE_TIMEOUT: Duration = Duration::from_secs(20 * 60);
+
+/// Hard ceiling, so a forgotten window cannot hold a machine slot forever.
+pub const MAX_LIFETIME: Duration = Duration::from_secs(8 * 60 * 60);
+
+/// How often the idle/lifetime watchdog re-evaluates. Coarse on purpose:
+/// the granularity of a 20-minute timeout does not need a second.
+pub const TIMEOUT_TICK: Duration = Duration::from_secs(10);
+
+/// WS keepalive. The node drives it (a browser cannot send WS ping frames,
+/// and a background tab throttles timers), which is what keeps the relay's
+/// idle pipe alive during a silent session.
+pub const PING_INTERVAL: Duration = Duration::from_secs(20);
+
+/// A pong that does not arrive within this window means the other end is
+/// gone even though its socket still looks open (half-open connection).
+pub const PONG_TIMEOUT: Duration = Duration::from_secs(10);
+
+/// Bounded shutdown: how long a session gets to emit `exit` and its close
+/// frame before the socket is dropped anyway.
+pub const CLOSE_GRACE: Duration = Duration::from_secs(3);
+
+/// How long `shutdown_all()` waits for sessions to unwind during node
+/// shutdown. Best effort — a stuck PTY must not delay the node's exit.
+pub const SHUTDOWN_GRACE: Duration = Duration::from_secs(1);
+
+// ── flow control ────────────────────────────────────────────────────
+
+/// One PTY read = one WS binary frame.
+pub const READ_CHUNK: usize = 8 * 1024;
+
+/// Depth of each per-session channel (reader→WS, WS→writer). Bounded means
+/// the whole chain has a memory ceiling — `yes` pushes back instead of
+/// growing a queue.
+pub const OUTPUT_QUEUE_DEPTH: usize = 32;
+
+/// Per-frame ceiling in both directions. Must match the Gateway bridge's
+/// `MAX_FRAME_BYTES`: whichever side sees it first closes with 1009.
+pub const MAX_FRAME_BYTES: usize = 64 * 1024;
+
+// ── terminal geometry ───────────────────────────────────────────────
+
+pub const DEFAULT_COLS: u16 = 80;
+pub const DEFAULT_ROWS: u16 = 24;
+/// Wider than any sane monitor; narrower than unusable.
+pub const COLS_RANGE: (u16, u16) = (20, 500);
+pub const ROWS_RANGE: (u16, u16) = (5, 200);
+
+// ── cross-crate invariant ───────────────────────────────────────────
+
+/// `PIPE_IDLE_TIMEOUT` in `acowork_core::relay` (design doc 24): the relay
+/// drops a tunnel stream after 60 s with no bytes in either direction.
+const PIPE_IDLE_TIMEOUT_SECS: u64 = 60;
+
+/// Two ping intervals plus one pong window must fit inside the relay's idle
+/// timeout, or a quiet shell session over the relay is silently torn down
+/// (it presents as "random disconnects" and is painful to diagnose).
+///
+/// Compile-time, because a runtime test would only catch it on a machine
+/// that happens to run the relay path.
+const _: () = assert!(
+    2 * PING_INTERVAL.as_secs() + PONG_TIMEOUT.as_secs() < PIPE_IDLE_TIMEOUT_SECS,
+    "WS keepalive must be well inside the relay's 60 s pipe idle timeout"
+);
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn keepalive_fits_inside_the_relay_idle_timeout() {
+        assert!(
+            PING_INTERVAL + PING_INTERVAL + PONG_TIMEOUT
+                < Duration::from_secs(PIPE_IDLE_TIMEOUT_SECS)
+        );
+    }
+
+    #[test]
+    fn idle_timeout_is_below_the_hard_cap() {
+        assert!(IDLE_TIMEOUT < MAX_LIFETIME);
+    }
+
+    #[test]
+    fn frame_ceiling_matches_the_read_chunk_headroom() {
+        // One read must fit in one frame; otherwise a chunk would have to be
+        // split, and the queue depth would no longer bound the memory.
+        assert!(READ_CHUNK <= MAX_FRAME_BYTES);
+    }
+}

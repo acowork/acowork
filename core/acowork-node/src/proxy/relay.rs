@@ -330,6 +330,9 @@ mod tests {
             // does not point at a live relay.
             lsp: crate::lsp_registry::for_tests(std::path::Path::new("."), None),
             lsp_relay: crate::state::LspRelayControl::detached("127.0.0.1", port),
+            // ADR-129: no shell in these tests — a disabled table can never
+            // take a slot, so nothing depends on the build machine having a shell.
+            shell: crate::shell::ShellRegistry::disabled_shared(),
         }
     }
 

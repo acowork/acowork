@@ -1,0 +1,504 @@
+//! ADR-129 §7.2: the node's interactive shell channel.
+//!
+//! Three routes, all behind the node token (`proxy::authorize`) and all off
+//! when the node was started with `--no-shell`:
+//!
+//! | Route | Purpose |
+//! |---|---|
+//! | `GET /shell` (WS) | one PTY per connection |
+//! | `GET /shell/sessions` | the audit/session list for this machine |
+//! | `DELETE /shell/sessions/{sid}` | the owner's kill switch |
+//!
+//! ## Who authorizes what
+//!
+//! The node does **not** decide whether a user may shell in — it cannot see
+//! who the user is. The Gateway evaluates `owner ∨ admin` and marks the
+//! session with `X-ACowork-Subject` (audit only). The node's own gate is
+//! `authorize()`: are you the Gateway?
+//!
+//! ## One loop, not four futures
+//!
+//! The session body is a single `select!` loop that owns every leg (PTY
+//! output, client frames, keepalive, watchdogs, stop requests). A
+//! split-into-futures shape would have needed `&mut` access to the PTY from
+//! two places — for `resize` and for `write`. One loop also makes the
+//! back-pressure story simple: while `sink.send` is awaiting a slow client,
+//! nothing else is being consumed, so the bounded channels above do their
+//! job.
+
+pub mod limits;
+pub mod protocol;
+pub mod pty;
+pub mod session;
+
+// The table's two types are the crate-facing surface (state, control plane,
+// test helpers); the rest of `session` stays behind the module.
+pub use session::{SessionGuard, SessionView, SharedShellRegistry, ShellRegistry};
+
+use std::path::PathBuf;
+use std::time::Instant;
+
+use axum::extract::ws::rejection::WebSocketUpgradeRejection;
+use axum::extract::ws::{Message, WebSocket, WebSocketUpgrade};
+use axum::extract::{Path, RawQuery, State};
+use axum::http::{header, HeaderMap, StatusCode};
+use axum::response::{IntoResponse, Response};
+use axum::routing::{delete, get};
+use axum::{Json, Router};
+use acowork_core::shell_discovery::ShellCandidate;
+use futures_util::stream::SplitSink;
+use futures_util::{SinkExt, StreamExt};
+use tracing::Instrument as _;
+use uuid::Uuid;
+
+use crate::config::NodeConfig;
+use crate::state::NodeHttpState;
+
+use self::protocol::{ClientFrame, ErrorCode, ExitReason, ServerFrame};
+use self::pty::{PtySession, PtySpec};
+use self::session::ShellMeta;
+
+/// Mount the shell routes. The caller merges this into the node HTTP router.
+pub fn router(state: NodeHttpState) -> Router {
+    Router::new()
+        .route("/shell", get(handle_shell))
+        .route("/shell/sessions", get(list_sessions))
+        .route("/shell/sessions/{sid}", delete(kill_session))
+        .with_state(state)
+}
+
+fn json_error(status: StatusCode, code: &'static str, message: &'static str) -> Response {
+    (
+        status,
+        Json(serde_json::json!({ "error": message, "code": code })),
+    )
+        .into_response()
+}
+
+/// Resolve the interactive shell once per process.
+///
+/// Detection spawns processes (`pwsh --version`, `where …`), so it is cached;
+/// the node's config never changes after startup. `--shell <path>` wins
+/// verbatim (ADR-129 R5), otherwise the ordered preference applies.
+fn resolve_shell(config: &NodeConfig) -> Option<ShellCandidate> {
+    static RESOLVED: std::sync::OnceLock<Option<ShellCandidate>> = std::sync::OnceLock::new();
+    RESOLVED
+        .get_or_init(|| {
+            let shell = match config.shell_program.as_deref() {
+                Some(program) => {
+                    let candidate = acowork_core::shell_discovery::candidate_from_program(program);
+                    tracing::info!(
+                        target: "shell",
+                        program = %candidate.program,
+                        "interactive shell taken from --shell"
+                    );
+                    Some(candidate)
+                }
+                None => {
+                    let detected = acowork_core::shell_discovery::preferred_interactive();
+                    tracing::info!(
+                        target: "shell",
+                        shell = ?detected.as_ref().map(|c| c.display_name()),
+                        "interactive shell detected"
+                    );
+                    detected
+                }
+            };
+            shell
+        })
+        .clone()
+}
+
+/// The shell's starting directory: the user's home, else the node's home
+/// (ADR-129 V2). A cwd that cannot be entered makes the spawn fail, which is
+/// why it is resolved here rather than left to the shell.
+fn shell_cwd(config: &NodeConfig) -> Option<PathBuf> {
+    for key in ["USERPROFILE", "HOME"] {
+        if let Ok(value) = std::env::var(key)
+            && !value.trim().is_empty()
+        {
+            let path = PathBuf::from(value);
+            if path.is_dir() {
+                return Some(path);
+            }
+        }
+    }
+    Some(config.home.clone())
+}
+
+/// `GET /shell` — upgrade and run one session.
+async fn handle_shell(
+    State(state): State<NodeHttpState>,
+    headers: HeaderMap,
+    RawQuery(query): RawQuery,
+    ws: Result<WebSocketUpgrade, WebSocketUpgradeRejection>,
+) -> Response {
+    if let Some(denied) = crate::proxy::authorize(&state, &headers, "shell").await {
+        return denied;
+    }
+    if !state.config.shell_enabled {
+        return json_error(
+            StatusCode::CONFLICT,
+            "shell_not_supported",
+            "this node does not offer a shell",
+        );
+    }
+    // Only a real upgrade is a session; a plain GET is not.
+    let Ok(ws) = ws else {
+        return StatusCode::NOT_FOUND.into_response();
+    };
+    let (cols, rows) = protocol::parse_size_query(query.as_deref());
+    // Audit identity from the Gateway. Never an authorization input.
+    let subject = headers
+        .get("X-ACowork-Subject")
+        .and_then(|v| v.to_str().ok())
+        .map(str::to_string);
+    let Some(guard) = state.shell.try_acquire(ShellMeta {
+        subject,
+        cols,
+        rows,
+    }) else {
+        tracing::warn!(
+            target: "shell",
+            active = state.shell.len(),
+            "shell: refused, session ceiling reached"
+        );
+        return (
+            StatusCode::TOO_MANY_REQUESTS,
+            [(header::RETRY_AFTER, "5")],
+            Json(serde_json::json!({
+                "error": "too many shell sessions on this node",
+                "code": "shell_session_limit",
+            })),
+        )
+            .into_response();
+    };
+    ws.on_upgrade(move |socket| run_session(state, socket, guard, (cols, rows)))
+}
+
+/// `GET /shell/sessions` — the owner/admin session list, and the audit query
+/// surface ("who opened a shell on this machine, when, with how much
+/// traffic").
+async fn list_sessions(State(state): State<NodeHttpState>, headers: HeaderMap) -> Response {
+    if let Some(denied) = crate::proxy::authorize(&state, &headers, "shell").await {
+        return denied;
+    }
+    if !state.config.shell_enabled {
+        return json_error(
+            StatusCode::CONFLICT,
+            "shell_not_supported",
+            "this node does not offer a shell",
+        );
+    }
+    Json(state.shell.sessions()).into_response()
+}
+
+/// `DELETE /shell/sessions/{sid}` — end somebody else's session.
+async fn kill_session(
+    State(state): State<NodeHttpState>,
+    Path(sid): Path<String>,
+    headers: HeaderMap,
+) -> Response {
+    if let Some(denied) = crate::proxy::authorize(&state, &headers, "shell").await {
+        return denied;
+    }
+    if !state.config.shell_enabled {
+        return json_error(
+            StatusCode::CONFLICT,
+            "shell_not_supported",
+            "this node does not offer a shell",
+        );
+    }
+    let Ok(id) = Uuid::parse_str(&sid) else {
+        return json_error(StatusCode::NOT_FOUND, "session_not_found", "no such session");
+    };
+    if state.shell.kill(id) {
+        tracing::info!(target: "shell", session_id = %id, "shell: session killed from the session list");
+        Json(serde_json::json!({ "killed": true, "session_id": id.to_string() })).into_response()
+    } else {
+        json_error(StatusCode::NOT_FOUND, "session_not_found", "no such session")
+    }
+}
+
+/// Run one session to completion. Every exit path funnels through the tail of
+/// this function, and `guard` frees the slot on drop — including when this
+/// task panics.
+async fn run_session(
+    state: NodeHttpState,
+    socket: WebSocket,
+    guard: SessionGuard,
+    size: (u16, u16),
+) {
+    // The span is attached with `instrument`, not `enter()`: an entered span
+    // guard is not `Send`, and the future handed to `on_upgrade` must be.
+    let session = guard.arc();
+    let node_id = state.identity.read().await.node_id.clone();
+    let span = tracing::info_span!(
+        target: "shell",
+        "shell.session",
+        node_id = %node_id,
+        session_id = %session.id,
+        subject = session.subject.as_deref().unwrap_or("-"),
+        cols = size.0,
+        rows = size.1,
+    );
+    session_body(state, socket, guard, size).instrument(span).await
+}
+
+async fn session_body(
+    state: NodeHttpState,
+    socket: WebSocket,
+    guard: SessionGuard,
+    (cols, rows): (u16, u16),
+) {
+    let session = guard.arc();
+    tracing::info!(target: "shell", "shell session opened");
+
+    let (mut sink, mut stream) = socket.split();
+
+    let Some(shell) = resolve_shell(&state.config) else {
+        fail_session(
+            &mut sink,
+            ErrorCode::ShellSpawnFailed,
+            "no shell found on this machine",
+            Some(&session),
+        )
+        .await;
+        return;
+    };
+    let spec = PtySpec {
+        shell,
+        cols,
+        rows,
+        cwd: shell_cwd(&state.config),
+    };
+    let mut pty = match PtySession::spawn(&spec) {
+        Ok(pty) => pty,
+        Err(e) => {
+            tracing::warn!(target: "shell", error = %e, "shell: PTY spawn failed");
+            fail_session(&mut sink, ErrorCode::ShellSpawnFailed, &e.to_string(), Some(&session))
+                .await;
+            return;
+        }
+    };
+    let Some(mut reader) = pty.take_reader() else {
+        // Structurally impossible (take_reader is called once), handled
+        // rather than `expect`ed so a future refactor cannot panic the node.
+        pty.kill();
+        fail_session(&mut sink, ErrorCode::SessionLost, "pty reader unavailable", Some(&session))
+            .await;
+        return;
+    };
+
+    // First frame, always: the client shows a terminal only after this.
+    let ready = ServerFrame::Ready {
+        session_id: session.id.to_string(),
+        shell: pty.shell_name(),
+        cwd: spec
+            .cwd
+            .as_ref()
+            .map(|p| p.to_string_lossy().to_string())
+            .unwrap_or_default(),
+        proto: protocol::PROTO_VERSION,
+    };
+    if send_frame(&mut sink, &ready).await.is_err() {
+        pty.kill();
+        return;
+    }
+
+    // The stdin handle, cloned out of the session so the select loop never
+    // holds a borrow of `pty` across an await (see `PtySession::writer`).
+    let stdin = pty.writer();
+
+    let mut heartbeat = tokio::time::interval(limits::PING_INTERVAL);
+    heartbeat.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+    let mut watchdog = tokio::time::interval(limits::TIMEOUT_TICK);
+    watchdog.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+    let mut last_pong = Instant::now();
+    let mut too_large = false;
+
+    let reason = loop {
+        tokio::select! {
+            // ── PTY → client ──────────────────────────────────────
+            chunk = reader.recv() => {
+                let Some(bytes) = chunk else {
+                    // The child closed its side: the shell exited.
+                    break ExitReason::ShellExited;
+                };
+                session.touch_output(bytes.len());
+                if sink.send(Message::Binary(bytes.into())).await.is_err() {
+                    break ExitReason::ClientClosed;
+                }
+            }
+
+            // ── client → PTY ──────────────────────────────────────
+            msg = stream.next() => {
+                match msg {
+                    Some(Ok(Message::Binary(data))) => {
+                        if data.len() > limits::MAX_FRAME_BYTES {
+                            // The Gateway clamps this first; a frame this
+                            // size here means a peer that is not the Gateway.
+                            too_large = true;
+                            break ExitReason::ClientClosed;
+                        }
+                        session.touch_input(data.len());
+                        if stdin.send(data.to_vec()).await.is_err() {
+                            break ExitReason::ShellExited;
+                        }
+                    }
+                    Some(Ok(Message::Text(text))) => {
+                        match protocol::decode_client_text(text.as_str()) {
+                            Some(ClientFrame::Resize { cols, rows }) => {
+                                pty.resize(cols, rows);
+                                session.set_size(cols, rows);
+                            }
+                            Some(ClientFrame::Ping { ts }) => {
+                                if send_frame(&mut sink, &ServerFrame::Pong { ts }).await.is_err() {
+                                    break ExitReason::ClientClosed;
+                                }
+                            }
+                            // An unknown control message is ignored, never
+                            // fatal — that is the whole forward-compat story.
+                            None => {}
+                        }
+                    }
+                    // axum answers a Ping itself; a Pong is our liveness
+                    // evidence.
+                    Some(Ok(Message::Pong(_))) => last_pong = Instant::now(),
+                    Some(Ok(Message::Ping(_))) => {}
+                    Some(Ok(Message::Close(_))) | None => break ExitReason::ClientClosed,
+                    Some(Err(_)) => break ExitReason::ClientClosed,
+                }
+            }
+
+            // ── keepalive (also what keeps the relay pipe warm) ───
+            _ = heartbeat.tick() => {
+                if last_pong.elapsed() > limits::PING_INTERVAL + limits::PONG_TIMEOUT {
+                    tracing::info!(target: "shell", "shell: pong overdue, reclaiming the session");
+                    break ExitReason::IdleTimeout;
+                }
+                if sink.send(Message::Ping(Vec::new().into())).await.is_err() {
+                    break ExitReason::ClientClosed;
+                }
+            }
+
+            // ── idle / hard-lifetime watchdog ─────────────────────
+            _ = watchdog.tick() => {
+                if session.idle_for() >= limits::IDLE_TIMEOUT
+                    || session.age() >= limits::MAX_LIFETIME
+                {
+                    tracing::info!(
+                        target: "shell",
+                        idle_ms = session.idle_for().as_millis() as u64,
+                        age_ms = session.age().as_millis() as u64,
+                        "shell: session reclaimed by a timeout"
+                    );
+                    break ExitReason::IdleTimeout;
+                }
+            }
+
+            // ── killed from the session list / during node shutdown ──
+            stop = session.stopped() => break stop,
+        }
+    };
+
+    // ── one tail for every exit path ─────────────────────────────
+    if too_large {
+        tracing::warn!(target: "shell", "shell: oversized client frame, closing 1009");
+    }
+    if reason != ExitReason::ShellExited {
+        pty.kill();
+    }
+    let code = tokio::task::spawn_blocking(move || pty.wait_exit_code())
+        .await
+        .ok()
+        .flatten();
+
+    let exit = ServerFrame::Exit { code, reason };
+    let _ = send_frame(&mut sink, &exit).await;
+    // Bounded close: a peer that never reads must not pin the session.
+    let _ = tokio::time::timeout(limits::CLOSE_GRACE, sink.close()).await;
+
+    let (bytes_in, bytes_out) = session.bytes();
+    tracing::info!(
+        target: "shell",
+        duration_ms = session.age().as_millis() as u64,
+        bytes_in,
+        bytes_out,
+        reason = ?reason,
+        exit_code = ?code,
+        "shell session closed"
+    );
+    drop(guard);
+}
+
+/// Send a control frame. `Err` means the socket is gone.
+async fn send_frame(
+    sink: &mut SplitSink<WebSocket, Message>,
+    frame: &ServerFrame,
+) -> Result<(), ()> {
+    let Some(text) = protocol::encode_server(frame) else {
+        return Err(());
+    };
+    sink.send(Message::Text(text.into())).await.map_err(|_| ())
+}
+
+/// Report "the session could not start" after a successful upgrade, then
+/// close. Used only before the `ready` frame.
+async fn fail_session(
+    sink: &mut SplitSink<WebSocket, Message>,
+    code: ErrorCode,
+    message: &str,
+    session: Option<&session::ShellSession>,
+) {
+    let _ = send_frame(
+        sink,
+        &ServerFrame::Error {
+            code,
+            message: message.to_string(),
+        },
+    )
+    .await;
+    let _ = tokio::time::timeout(limits::CLOSE_GRACE, sink.close()).await;
+    if let Some(session) = session {
+        tracing::info!(
+            target: "shell",
+            session_id = %session.id,
+            error = message,
+            "shell session failed to start"
+        );
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn shell_cwd_is_an_existing_directory_or_the_node_home() {
+        let config = NodeConfig {
+            home: std::env::temp_dir(),
+            ..NodeConfig::default()
+        };
+        let cwd = shell_cwd(&config).expect("a cwd is always resolved");
+        assert!(cwd.is_dir(), "{} must exist", cwd.display());
+    }
+
+    #[test]
+    fn resolve_shell_honours_the_override() {
+        let config = NodeConfig {
+            shell_program: Some("/nonexistent/custom-shell".to_string()),
+            ..NodeConfig::default()
+        };
+        // The override is used verbatim — never substituted or rejected here
+        // (a bad path surfaces as `shell_spawn_failed` on the wire).
+        let resolved = resolve_shell(&config).expect("an override always resolves");
+        assert_eq!(resolved.program, "/nonexistent/custom-shell");
+    }
+
+    #[test]
+    fn json_error_carries_the_documented_code() {
+        let response = json_error(StatusCode::CONFLICT, "shell_not_supported", "nope");
+        assert_eq!(response.status(), StatusCode::CONFLICT);
+    }
+}

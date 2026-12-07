@@ -98,6 +98,18 @@ pub enum Command {
         /// relay listener beyond loopback.
         #[arg(long, env = "ACOWORK_NODE_EXPOSE_LSP_RELAY", default_value = "false")]
         expose_lsp_relay: bool,
+        /// ADR-129: do not offer the interactive shell channel. Omits the
+        /// `shell` capability from `NodeInfo` and refuses `/shell*` with 409,
+        /// so a Desktop on this Gateway greys the icon out instead of
+        /// offering a channel that cannot work. Needs no Gateway restart —
+        /// this is the per-machine emergency lever.
+        #[arg(long, env = "ACOWORK_NODE_NO_SHELL", default_value = "false")]
+        no_shell: bool,
+        /// ADR-129: shell program for the interactive terminal
+        /// (`--shell /usr/bin/fish`). Default: detected
+        /// (`pwsh > Git Bash > powershell > cmd`, or `$SHELL > bash > sh`).
+        #[arg(long, env = "ACOWORK_NODE_SHELL")]
+        shell: Option<String>,
         /// Process-lifetime marker for a supervisor's LOCAL process
         /// table (ADR-113). It exists only so a launcher can find and
         /// reap the child it spawned by scanning this machine's argv.
@@ -358,6 +370,8 @@ impl Cli {
                 max_agents,
                 lsp_relay_port,
                 expose_lsp_relay,
+                no_shell,
+                shell,
                 spawn_marker,
             }) => {
                 // ADR-113: the marker is a local process-table hint, not
@@ -409,6 +423,8 @@ impl Cli {
                     proxy_port,
                     lsp_relay_port,
                     expose_lsp_relay,
+                    shell_enabled: !no_shell,
+                    shell_program: shell,
                     ..NodeConfig::default()
                 };
                 init_tracing(&config);

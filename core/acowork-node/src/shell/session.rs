@@ -1,0 +1,440 @@
+//! The session table: the per-node ceiling, the timeouts, and the hooks the
+//! two HTTP session endpoints use (ADR-129 §5.4, §8).
+//!
+//! ## The slot is held by a guard, not by a counter
+//!
+//! [`SessionGuard`] removes its own entry in `Drop`. Every exit path — the
+//! client vanishing, the shell exiting, a timeout, a kill from the session
+//! list, a panic inside the session task — unwinds through that `Drop`, so
+//! [`MAX_SESSIONS_PER_NODE`](super::limits::MAX_SESSIONS_PER_NODE) is a real
+//! ceiling rather than a wish. A hand-rolled `acquire`/`release` pair is how
+//! this kind of limit leaks one slot per crash until the machine needs a
+//! restart.
+//!
+//! ## Timestamps
+//!
+//! Activity is tracked as monotonic offsets from the session start
+//! (`Instant`), so a clock change cannot make a session look 20 minutes idle.
+//! The wall-clock start time is stored separately, because the session list
+//! is shown to a human who compares it with their own watch.
+
+use std::collections::HashMap;
+use std::sync::atomic::{AtomicBool, AtomicU16, AtomicU64, Ordering};
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+
+use serde::Serialize;
+use uuid::Uuid;
+
+use super::protocol::ExitReason;
+
+/// What the caller knows when it asks for a slot.
+#[derive(Debug, Clone)]
+pub struct ShellMeta {
+    /// The user who opened it (audit only — authorization happened in the
+    /// Gateway, ADR-129 D2).
+    pub subject: Option<String>,
+    pub cols: u16,
+    pub rows: u16,
+}
+
+/// One live session.
+pub struct ShellSession {
+    pub id: Uuid,
+    pub subject: Option<String>,
+    /// Monotonic creation order, assigned by the registry. Wall-clock
+    /// milliseconds tie for sessions opened in the same tick, so the list
+    /// would otherwise come back in map order.
+    seq: u64,
+    started: Instant,
+    started_wall_ms: u64,
+    /// Monotonic ms since `started`.
+    last_input_ms: AtomicU64,
+    last_output_ms: AtomicU64,
+    cols: AtomicU16,
+    rows: AtomicU16,
+    bytes_in: AtomicU64,
+    bytes_out: AtomicU64,
+    /// Set by [`ShellRegistry::kill`] / [`ShellRegistry::shutdown_all`]
+    /// before the notify, so a waiter that arrives late still sees it.
+    stop: AtomicBool,
+    stop_reason: Mutex<Option<ExitReason>>,
+    stop_notify: tokio::sync::Notify,
+}
+
+fn now_ms(started: Instant) -> u64 {
+    started.elapsed().as_millis() as u64
+}
+
+fn wall_clock_ms() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_millis() as u64)
+        .unwrap_or(0)
+}
+
+impl ShellSession {
+    fn new(meta: ShellMeta, seq: u64) -> Self {
+        let now = Instant::now();
+        Self {
+            id: Uuid::new_v4(),
+            subject: meta.subject,
+            seq,
+            started: now,
+            started_wall_ms: wall_clock_ms(),
+            last_input_ms: AtomicU64::new(0),
+            last_output_ms: AtomicU64::new(0),
+            cols: AtomicU16::new(meta.cols),
+            rows: AtomicU16::new(meta.rows),
+            bytes_in: AtomicU64::new(0),
+            bytes_out: AtomicU64::new(0),
+            stop: AtomicBool::new(false),
+            stop_reason: Mutex::new(None),
+            stop_notify: tokio::sync::Notify::new(),
+        }
+    }
+
+    pub fn touch_input(&self, bytes: usize) {
+        self.last_input_ms.store(now_ms(self.started), Ordering::Relaxed);
+        self.bytes_in.fetch_add(bytes as u64, Ordering::Relaxed);
+    }
+
+    pub fn touch_output(&self, bytes: usize) {
+        self.last_output_ms
+            .store(now_ms(self.started), Ordering::Relaxed);
+        self.bytes_out.fetch_add(bytes as u64, Ordering::Relaxed);
+    }
+
+    pub fn set_size(&self, cols: u16, rows: u16) {
+        self.cols.store(cols, Ordering::Relaxed);
+        self.rows.store(rows, Ordering::Relaxed);
+    }
+
+    /// How long since *either* direction carried bytes. A build that prints
+    /// for an hour is not idle; a silent session is.
+    pub fn idle_for(&self) -> Duration {
+        let last = self
+            .last_input_ms
+            .load(Ordering::Relaxed)
+            .max(self.last_output_ms.load(Ordering::Relaxed));
+        Duration::from_millis(now_ms(self.started).saturating_sub(last))
+    }
+
+    pub fn age(&self) -> Duration {
+        self.started.elapsed()
+    }
+
+    pub fn bytes(&self) -> (u64, u64) {
+        (
+            self.bytes_in.load(Ordering::Relaxed),
+            self.bytes_out.load(Ordering::Relaxed),
+        )
+    }
+
+    /// Ask the session task to stop, with the reason reported in `exit`.
+    /// Idempotent; the first reason wins.
+    pub fn request_stop(&self, reason: ExitReason) {
+        {
+            let mut slot = self.stop_reason.lock().unwrap_or_else(|e| e.into_inner());
+            if slot.is_none() {
+                *slot = Some(reason);
+            }
+        }
+        self.stop.store(true, Ordering::SeqCst);
+        self.stop_notify.notify_waiters();
+    }
+
+    /// Resolve when a stop was requested, yielding its reason.
+    ///
+    /// The flag is re-checked after `notified()` on purpose: `Notify` does not
+    /// latch, so a `request_stop` that landed between the flag test and the
+    /// await would otherwise be lost and the session would hang until the
+    /// idle timeout.
+    pub async fn stopped(&self) -> ExitReason {
+        loop {
+            if self.stop.load(Ordering::SeqCst) {
+                return self
+                    .stop_reason
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .unwrap_or(ExitReason::Killed);
+            }
+            self.stop_notify.notified().await;
+        }
+    }
+
+    fn view(&self) -> SessionView {
+        let (bytes_in, bytes_out) = self.bytes();
+        let last = self
+            .last_input_ms
+            .load(Ordering::Relaxed)
+            .max(self.last_output_ms.load(Ordering::Relaxed));
+        SessionView {
+            session_id: self.id.to_string(),
+            subject: self.subject.clone(),
+            started_at_ms: self.started_wall_ms as i64,
+            last_activity_ms: (self.started_wall_ms + last) as i64,
+            cols: self.cols.load(Ordering::Relaxed),
+            rows: self.rows.load(Ordering::Relaxed),
+            bytes_in,
+            bytes_out,
+        }
+    }
+}
+
+/// The session list entry — also the audit record (who opened what, when,
+/// and how much traffic it carried; never *what* was typed).
+#[derive(Debug, Clone, Serialize)]
+pub struct SessionView {
+    pub session_id: String,
+    pub subject: Option<String>,
+    pub started_at_ms: i64,
+    pub last_activity_ms: i64,
+    pub cols: u16,
+    pub rows: u16,
+    pub bytes_in: u64,
+    pub bytes_out: u64,
+}
+
+/// The per-node table.
+pub struct ShellRegistry {
+    inner: Mutex<HashMap<Uuid, Arc<ShellSession>>>,
+    /// Creation counter for [`ShellSession::seq`].
+    next_seq: AtomicU64,
+    max: usize,
+    /// `false` = the node was started with `--no-shell` (or a test helper
+    /// wants a table that can never take a slot).
+    enabled: bool,
+}
+
+pub type SharedShellRegistry = Arc<ShellRegistry>;
+
+impl ShellRegistry {
+    pub fn new(max: usize) -> Self {
+        Self {
+            inner: Mutex::new(HashMap::new()),
+            next_seq: AtomicU64::new(0),
+            max,
+            enabled: true,
+        }
+    }
+
+    /// A registry that refuses every acquire — used by test helpers so they
+    /// never depend on whether a shell exists on the build machine.
+    pub fn disabled() -> Self {
+        Self {
+            inner: Mutex::new(HashMap::new()),
+            next_seq: AtomicU64::new(0),
+            max: 0,
+            enabled: false,
+        }
+    }
+
+    pub fn disabled_shared() -> SharedShellRegistry {
+        Arc::new(Self::disabled())
+    }
+
+    /// Take a slot, or `None` when the node is at its ceiling / disabled.
+    ///
+    /// `self: &Arc<Self>` because the returned guard must own a handle to the
+    /// table it will remove itself from.
+    pub fn try_acquire(self: &Arc<Self>, meta: ShellMeta) -> Option<SessionGuard> {
+        if !self.enabled {
+            return None;
+        }
+        let seq = self.next_seq.fetch_add(1, Ordering::Relaxed);
+        let session = Arc::new(ShellSession::new(meta, seq));
+        {
+            let mut table = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+            if table.len() >= self.max {
+                return None;
+            }
+            table.insert(session.id, session.clone());
+        }
+        Some(SessionGuard {
+            registry: self.clone(),
+            session,
+        })
+    }
+
+    /// Every session on this machine (the audit/owner view).
+    pub fn sessions(&self) -> Vec<SessionView> {
+        let table = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+        let mut rows: Vec<(u64, SessionView)> =
+            table.values().map(|s| (s.seq, s.view())).collect();
+        rows.sort_by_key(|(seq, _)| *seq);
+        let views: Vec<SessionView> = rows.into_iter().map(|(_, v)| v).collect();
+        views
+    }
+
+    pub fn len(&self) -> usize {
+        self.inner.lock().unwrap_or_else(|e| e.into_inner()).len()
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.len() == 0
+    }
+
+    /// Ask one session to end (`DELETE /shell/sessions/{sid}`).
+    /// `false` = no such session.
+    pub fn kill(&self, id: Uuid) -> bool {
+        let session = {
+            let table = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+            table.get(&id).cloned()
+        };
+        match session {
+            Some(session) => {
+                session.request_stop(ExitReason::Killed);
+                true
+            }
+            None => false,
+        }
+    }
+
+    /// Ask every session to end (node shutdown, ADR-129 §7.2). The sessions
+    /// send `exit{reason:"node_shutdown"}` and kill their PTY on their own
+    /// task; this call does not block.
+    pub fn shutdown_all(&self) {
+        let all: Vec<Arc<ShellSession>> = {
+            let table = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+            table.values().cloned().collect()
+        };
+        for session in all {
+            session.request_stop(ExitReason::NodeShutdown);
+        }
+    }
+
+    fn remove(&self, id: Uuid) {
+        let mut table = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+        table.remove(&id);
+    }
+}
+
+/// RAII slot holder: dropping it frees the slot on every path.
+pub struct SessionGuard {
+    registry: SharedShellRegistry,
+    session: Arc<ShellSession>,
+}
+
+impl std::ops::Deref for SessionGuard {
+    type Target = ShellSession;
+    fn deref(&self) -> &ShellSession {
+        &self.session
+    }
+}
+
+impl SessionGuard {
+    pub fn arc(&self) -> Arc<ShellSession> {
+        self.session.clone()
+    }
+}
+
+impl Drop for SessionGuard {
+    fn drop(&mut self) {
+        self.registry.remove(self.session.id);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn meta() -> ShellMeta {
+        ShellMeta {
+            subject: Some("alice".into()),
+            cols: 80,
+            rows: 24,
+        }
+    }
+
+    #[test]
+    fn ceiling_is_enforced_and_a_dropped_guard_frees_the_slot() {
+        let registry = Arc::new(ShellRegistry::new(1));
+        let guard = registry.try_acquire(meta()).expect("first slot");
+        assert_eq!(registry.len(), 1);
+        // Second acquire at max=1 must be refused...
+        assert!(registry.try_acquire(meta()).is_none());
+        // ...and dropping the guard must release it, including on a panic
+        // path (Drop is what runs there too).
+        drop(guard);
+        assert_eq!(registry.len(), 0);
+        assert!(registry.try_acquire(meta()).is_some());
+    }
+
+    #[test]
+    fn disabled_registry_never_hands_out_a_slot() {
+        let registry = ShellRegistry::disabled_shared();
+        assert!(registry.try_acquire(meta()).is_none());
+        assert_eq!(registry.len(), 0);
+    }
+
+    #[test]
+    fn sessions_are_listed_oldest_first_with_their_own_ids() {
+        let registry = Arc::new(ShellRegistry::new(4));
+        let first = registry.try_acquire(meta()).unwrap();
+        let second = registry.try_acquire(ShellMeta {
+            subject: None,
+            ..meta()
+        })
+        .unwrap();
+        let views = registry.sessions();
+        assert_eq!(views.len(), 2);
+        assert_eq!(views[0].session_id, first.id.to_string());
+        assert_eq!(views[1].session_id, second.id.to_string());
+        assert_eq!(views[0].subject.as_deref(), Some("alice"));
+        assert_eq!(views[1].subject, None);
+        assert_eq!((views[0].cols, views[0].rows), (80, 24));
+    }
+
+    #[tokio::test]
+    async fn kill_reports_success_only_for_a_live_session() {
+        let registry = Arc::new(ShellRegistry::new(4));
+        let guard = registry.try_acquire(meta()).unwrap();
+        let id = guard.id;
+        assert!(registry.kill(id));
+        assert_eq!(guard.stopped().await, ExitReason::Killed);
+        assert!(!registry.kill(Uuid::new_v4()), "unknown id must not look killed");
+        // The slot is still held until the task unwinds — killing is a
+        // request, not a removal.
+        assert_eq!(registry.len(), 1);
+        drop(guard);
+        assert_eq!(registry.len(), 0);
+    }
+
+    #[tokio::test]
+    async fn shutdown_all_asks_every_session_to_stop() {
+        let registry = Arc::new(ShellRegistry::new(4));
+        let a = registry.try_acquire(meta()).unwrap();
+        let b = registry.try_acquire(meta()).unwrap();
+        registry.shutdown_all();
+        assert_eq!(a.stopped().await, ExitReason::NodeShutdown);
+        assert_eq!(b.stopped().await, ExitReason::NodeShutdown);
+    }
+
+    #[test]
+    fn idle_time_ignores_the_direction_that_kept_talking() {
+        let registry = Arc::new(ShellRegistry::new(1));
+        let guard = registry.try_acquire(meta()).unwrap();
+        // Fresh session: no bytes yet, so "idle" is measured from the start.
+        assert!(guard.idle_for() < Duration::from_secs(1));
+        // Output alone counts as activity (a long build is not idle).
+        guard.touch_output(10);
+        assert!(guard.idle_for() < Duration::from_secs(1));
+        guard.touch_input(3);
+        assert!(guard.idle_for() < Duration::from_secs(1));
+        assert_eq!(guard.bytes(), (3, 10));
+    }
+
+    #[test]
+    fn first_stop_reason_wins() {
+        let registry = Arc::new(ShellRegistry::new(1));
+        let guard = registry.try_acquire(meta()).unwrap();
+        guard.request_stop(ExitReason::Killed);
+        guard.request_stop(ExitReason::NodeShutdown);
+        let rt = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        assert_eq!(rt.block_on(guard.stopped()), ExitReason::Killed);
+    }
+}
