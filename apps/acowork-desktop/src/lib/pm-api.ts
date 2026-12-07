@@ -298,13 +298,28 @@ export function reparentTask(tid: string, newParent: string | null) {
   });
 }
 
-/** 人类审核（submitted → done / rejected）；comment 为拒绝理由（可选） */
+/**
+ * 「有人批完了」的门铃（window 事件）。红点类计数（标题栏胶囊、panels dialog
+ * 的 Tasks 行）自己取数，靠它知道该重读了 —— 审批不产生聊天门铃。
+ */
+export const PM_TASKS_REVIEWED = "acowork:pm-tasks-reviewed";
+
+/**
+ * 人类审核（submitted → done / rejected）；comment 为拒绝理由（可选）。
+ *
+ * 门铃在这里按：批准/驳回的入口有两条（看板 `boardStore.reviewTask`、dashboard
+ * `approvalStore.review`），它们唯一的共同点是这个函数 —— 门铃挂在上面，以后
+ * 多一个入口也不会漏。
+ */
 export function reviewTask(tid: string, approved: boolean, comment?: string) {
   const body: ReviewInput = { approved };
   if (comment) body._comment = comment;
   return request<PmTask>(`/tasks/${encodeURIComponent(tid)}/review`, {
     method: "POST",
     body: JSON.stringify(body),
+  }).then((task) => {
+    window.dispatchEvent(new Event(PM_TASKS_REVIEWED));
+    return task;
   });
 }
 

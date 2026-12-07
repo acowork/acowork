@@ -23,6 +23,7 @@ const __dirname = dirname(fileURLToPath(import.meta.url));
 
 // 待审批红点自己取数：PM 服务 + 门铃事件，测试里都换成假的。
 vi.mock("../../lib/pm-api", () => ({
+  PM_TASKS_REVIEWED: "acowork:pm-tasks-reviewed",
   listPendingReviews: vi.fn(async () => [] as Array<{ assignee: string | null; status: string }>),
 }));
 vi.mock("@tauri-apps/api/event", () => ({

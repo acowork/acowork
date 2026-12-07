@@ -10,7 +10,7 @@
  * pane decides), and a Docs/Apps view that renders no capsule at all.
  */
 import { describe, expect, it, beforeEach, vi } from "vitest";
-import { fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { TopContextCapsule } from "./TopContextCapsule";
 import { useAgentStore } from "../../stores/agentStore";
 import { useProjectGroupStore } from "../../stores/projectGroupStore";
@@ -29,6 +29,7 @@ vi.mock("../common/AgentAvatar", () => ({
 
 // 待审批红点自己取数：PM 服务 + 门铃事件，测试里都换成假的。
 vi.mock("../../lib/pm-api", () => ({
+  PM_TASKS_REVIEWED: "acowork:pm-tasks-reviewed",
   listPendingReviews: vi.fn(async () => [] as Array<{ assignee: string | null; status: string }>),
 }));
 vi.mock("@tauri-apps/api/event", () => ({
@@ -187,5 +188,41 @@ describe("TopContextCapsule 待审批红点", () => {
     render(<TopContextCapsule view="chat" />);
     await waitFor(() => expect(pmApi.listPendingReviews).toHaveBeenCalled());
     expect(screen.queryByTestId("top-capsule-review-dot")).toBeNull();
+  });
+
+  // 换 bot 时新数字要等一次往返：那之前不能把上一位的旧数画在新 bot 名下。
+  it("does not carry the previous bot's dot onto the next bot", async () => {
+    const list = vi.mocked(pmApi.listPendingReviews);
+    list.mockReset();
+    list.mockResolvedValueOnce([{ assignee: "agent-1", status: "submitted" }] as never);
+    // 第二位 bot 的那次请求故意挂着 —— 此刻若还有红点，只可能来自旧数。
+    list.mockImplementationOnce(() => new Promise(() => {}));
+    render(<TopContextCapsule view="chat" />);
+    expect(await screen.findByTestId("top-capsule-review-dot")).toBeTruthy();
+
+    act(() => {
+      useAgentStore.setState({
+        selectedAgentId: "agent-2",
+        agents: { "agent-2": { meta: { name: "Other" }, sessions: [] } as never },
+      });
+    });
+    expect(screen.queryByTestId("top-capsule-review-dot")).toBeNull();
+  });
+
+  // 批准/驳回不产生聊天门铃，红点得靠审批自己的门铃当场消失。
+  it("drops the dot as soon as a review lands", async () => {
+    vi.mocked(pmApi.listPendingReviews).mockResolvedValue([
+      { assignee: "agent-1", status: "submitted" },
+    ] as never);
+    render(<TopContextCapsule view="chat" />);
+    expect(await screen.findByTestId("top-capsule-review-dot")).toBeTruthy();
+
+    vi.mocked(pmApi.listPendingReviews).mockResolvedValue([]);
+    act(() => {
+      window.dispatchEvent(new Event(pmApi.PM_TASKS_REVIEWED));
+    });
+    await waitFor(() =>
+      expect(screen.queryByTestId("top-capsule-review-dot")).toBeNull(),
+    );
   });
 });
