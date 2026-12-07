@@ -354,13 +354,9 @@ mod tests {
         let mut reader = session.take_reader().expect("reader");
         session.resize(120, 40);
 
-        let line: &[u8] = if std::env::consts::OS == "windows" {
-            b"echo acowork-pty-ok
-"
-        } else {
-            b"echo acowork-pty-ok
-"
-        };
+        // CRLF is what both readers expect: ICRNL maps it on Unix and
+        // cmd needs it on Windows.
+        let line: &[u8] = b"echo acowork-pty-ok\r\n";
         let rt = tokio::runtime::Builder::new_current_thread()
             .enable_all()
             .build()
@@ -371,25 +367,23 @@ mod tests {
             let mut seen = String::new();
             let deadline = std::time::Instant::now() + std::time::Duration::from_secs(20);
             while std::time::Instant::now() < deadline {
-                match tokio::time::timeout(std::time::Duration::from_millis(500), reader.recv()).await
+                if let Ok(Some(chunk)) =
+                    tokio::time::timeout(std::time::Duration::from_millis(500), reader.recv()).await
                 {
-                    Ok(Some(chunk)) => {
-                        let text = String::from_utf8_lossy(&chunk).to_string();
-                        // ConPTY opens the session by asking the *terminal*
-                        // for its cursor position (DSR, `ESC[6n`) and waits
-                        // for the answer before painting anything. A real
-                        // client (xterm.js) replies; without a reply the
-                        // screen stays empty. Answering here is what makes
-                        // this a PTY test rather than a handshake test.
-                        if text.contains("\u{1b}[6n") {
-                            let _ = stdin.send(b"\x1b[1;1R".to_vec()).await;
-                        }
-                        seen.push_str(&text);
-                        if seen.contains("acowork-pty-ok") {
-                            break;
-                        }
+                    let text = String::from_utf8_lossy(&chunk).to_string();
+                    // ConPTY opens the session by asking the *terminal*
+                    // for its cursor position (DSR, `ESC[6n`) and waits
+                    // for the answer before painting anything. A real
+                    // client (xterm.js) replies; without a reply the
+                    // screen stays empty. Answering here is what makes
+                    // this a PTY test rather than a handshake test.
+                    if text.contains("\u{1b}[6n") {
+                        let _ = stdin.send(b"\x1b[1;1R".to_vec()).await;
                     }
-                    _ => {}
+                    seen.push_str(&text);
+                    if seen.contains("acowork-pty-ok") {
+                        break;
+                    }
                 }
             }
             assert!(

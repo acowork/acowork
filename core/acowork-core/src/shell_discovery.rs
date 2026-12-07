@@ -311,9 +311,9 @@ pub fn candidate_from_program(program: &str) -> ShellCandidate {
         ShellKind::Pwsh
     } else if lower.contains("powershell") {
         ShellKind::WindowsPowerShell
-    } else if lower.contains("cmd") {
-        ShellKind::Cmd
-    } else if std::env::consts::OS == "windows" {
+    } else if lower.contains("cmd") || std::env::consts::OS == "windows" {
+        // An unrecognised program on Windows is treated as the platform
+        // shell; on Unix as a POSIX shell. Same fallback, different family.
         ShellKind::Cmd
     } else {
         ShellKind::UnixShell

@@ -80,38 +80,51 @@ fn json_error(status: StatusCode, code: &'static str, message: &'static str) -> 
         .into_response()
 }
 
-/// Resolve the interactive shell once per process.
+/// Resolve the interactive shell, caching the detection.
 ///
-/// Detection spawns processes (`pwsh --version`, `where …`), so it is cached;
-/// the node's config never changes after startup. `--shell <path>` wins
-/// verbatim (ADR-129 R5), otherwise the ordered preference applies.
+/// Detection spawns processes (`pwsh --version`, `where …`), so the result is
+/// cached — but the cache is keyed by the `--shell` override, not by "first
+/// caller wins". A process-wide `OnceLock<Option<..>>` made the answer depend
+/// on *which* config asked first, which is invisible in production (one config
+/// per process) and a genuine order-dependent test failure everywhere else.
+/// The key keeps the cache honest about its input.
 fn resolve_shell(config: &NodeConfig) -> Option<ShellCandidate> {
-    static RESOLVED: std::sync::OnceLock<Option<ShellCandidate>> = std::sync::OnceLock::new();
-    RESOLVED
-        .get_or_init(|| {
-            let shell = match config.shell_program.as_deref() {
-                Some(program) => {
-                    let candidate = acowork_core::shell_discovery::candidate_from_program(program);
-                    tracing::info!(
-                        target: "shell",
-                        program = %candidate.program,
-                        "interactive shell taken from --shell"
-                    );
-                    Some(candidate)
-                }
-                None => {
-                    let detected = acowork_core::shell_discovery::preferred_interactive();
-                    tracing::info!(
-                        target: "shell",
-                        shell = ?detected.as_ref().map(|c| c.display_name()),
-                        "interactive shell detected"
-                    );
-                    detected
-                }
-            };
-            shell
-        })
-        .clone()
+    static CACHE: std::sync::Mutex<Option<(Option<String>, Option<ShellCandidate>)>> =
+        std::sync::Mutex::new(None);
+
+    let key = config.shell_program.clone();
+    if let Ok(guard) = CACHE.lock()
+        && let Some((cached_key, cached)) = guard.as_ref()
+        && *cached_key == key
+    {
+        return cached.clone();
+    }
+
+    let resolved = match config.shell_program.as_deref() {
+        Some(program) => {
+            let candidate = acowork_core::shell_discovery::candidate_from_program(program);
+            tracing::info!(
+                target: "shell",
+                program = %candidate.program,
+                "interactive shell taken from --shell"
+            );
+            Some(candidate)
+        }
+        None => {
+            let detected = acowork_core::shell_discovery::preferred_interactive();
+            tracing::info!(
+                target: "shell",
+                shell = ?detected.as_ref().map(|c| c.display_name()),
+                "interactive shell detected"
+            );
+            detected
+        }
+    };
+
+    if let Ok(mut guard) = CACHE.lock() {
+        *guard = Some((key, resolved.clone()));
+    }
+    resolved
 }
 
 /// The shell's starting directory: the user's home, else the node's home
@@ -358,7 +371,11 @@ async fn session_body(
                                 session.set_size(cols, rows);
                             }
                             Some(ClientFrame::Ping { ts }) => {
-                                if send_frame(&mut sink, &ServerFrame::Pong { ts }).await.is_err() {
+                                // Answering is best effort: a failed send only
+                                // means the client is already gone.
+                                let answered =
+                                    send_frame(&mut sink, &ServerFrame::Pong { ts }).await.is_ok();
+                                if !answered {
                                     break ExitReason::ClientClosed;
                                 }
                             }

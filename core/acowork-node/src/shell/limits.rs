@@ -107,6 +107,6 @@ mod tests {
     fn frame_ceiling_matches_the_read_chunk_headroom() {
         // One read must fit in one frame; otherwise a chunk would have to be
         // split, and the queue depth would no longer bound the memory.
-        assert!(READ_CHUNK <= MAX_FRAME_BYTES);
+        const _: () = assert!(READ_CHUNK <= MAX_FRAME_BYTES);
     }
 }
