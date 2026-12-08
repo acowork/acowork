@@ -43,8 +43,17 @@ export interface SubagentCompletedFacts {
   model: string;
   turns: number | null;
   spentTokens: number | null;
-  /** The result body, marker stripped. Empty only when the notice carried none. */
+  /** The result body, marker stripped. Empty when the notice carried none —
+   *  which is now the normal case: a job's substance lives in its branch, and
+   *  the card reads it through `fetchBranchDetail` on expand (ADR-129 §7). */
   result: string;
+  /** The `J-*` branch this job became. `null` on a notice written before
+   *  branches existed, or when the artifact could not be written. */
+  branchId: string | null;
+  /** The contract's bubbles, when the Runtime sent them. `goal → conclusion` is
+   *  already in `brief`, so these are for the expanded card, not the pill. */
+  goal: string;
+  conclusion: string;
   /**
    * True when the job did not finish. The card must not read as an answer:
    * a salvaged partial result is worth showing, but never as a completed one.
@@ -53,6 +62,9 @@ export interface SubagentCompletedFacts {
 }
 
 const RESULT_MARKER = "--- result ---";
+
+/** The trunk line a finished job leaves: `J-00003 · goal → conclusion`. */
+const BRANCH_LINE = /^([BJ]-\d{5}) · (.+)$/m;
 
 function str(value: unknown): string | undefined {
   return typeof value === "string" && value.length > 0 ? value : undefined;
@@ -81,7 +93,9 @@ export function subagentCompletedFromMeta(
   content: string,
 ): SubagentCompletedFacts {
   const text = content ?? "";
-  const jobId = str(meta?.job_id) ?? pick(text, /job_id=(\S+)/) ?? "unknown";
+  // The durable name wins: once a job has a branch, `J-00003` is what survives
+  // the process and what the collapse card should say.
+  const ephemeralJobId = str(meta?.job_id) ?? pick(text, /job_id=(\S+)/) ?? "unknown";
   const state = stateOf(str(meta?.state) ?? pick(text, /state=(\S+)/));
   const task = str(meta?.task) ?? pick(text, /^task: (.+)$/m) ?? "";
   const model = str(meta?.model) ?? pick(text, /^model: (.+)$/m) ?? "";
@@ -95,14 +109,24 @@ export function subagentCompletedFromMeta(
   const idx = text.indexOf(RESULT_MARKER);
   const result = (idx >= 0 ? text.slice(idx + RESULT_MARKER.length) : text).trim();
 
+  // The branch id is what makes the card expandable. Metadata first; the body
+  // marker is the fallback for a Runtime that predates the field.
+  const marker = text.match(BRANCH_LINE);
+  const branchId = str(meta?.branch_id) ?? (marker ? marker[1] : null);
+  const briefSplit = marker ? marker[2].split(" → ") : [];
+
   return {
-    jobId,
+    jobId: branchId ?? ephemeralJobId,
     state,
     task,
     model,
     turns,
     spentTokens,
     result,
+    branchId,
+    goal: str(meta?.goal) ?? (briefSplit.length > 1 ? briefSplit[0] : ""),
+    conclusion:
+      str(meta?.conclusion) ?? (briefSplit.length > 1 ? briefSplit.slice(1).join(" → ") : ""),
     incomplete: state !== "completed",
   };
 }

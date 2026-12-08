@@ -1285,7 +1285,11 @@ impl AgentLoop {
             self.session
                 .budget_guard
                 .update_usage(notice.spent_tokens, 0.0);
-            let text = self.job_notice_text(notice);
+            let stored = self.store_job_notice(notice);
+            let text = stored
+                .as_ref()
+                .map(|s| s.text.clone())
+                .unwrap_or_else(|| notice.format_text());
             self.session.history.append(ChatMessage {
                 role: acowork_core::providers::traits::MessageRole::User,
                 content: text.clone(),
@@ -1305,6 +1309,12 @@ impl AgentLoop {
                     "spent_tokens": notice.spent_tokens,
                     "model": notice.model,
                     "task": notice.label,
+                    // The archive id is what makes the card expandable: L2/L3
+                    // are `GET /branches/{branch_id}`, not a re-parse of the
+                    // notice body (ADR-129 §7).
+                    "branch_id": stored.as_ref().map(|s| s.branch_id.clone()),
+                    "goal": stored.as_ref().map(|s| s.goal.clone()),
+                    "conclusion": stored.as_ref().map(|s| s.conclusion.clone()),
                 });
                 let message_id = uuid::Uuid::new_v4().to_string();
                 let record = conv.append_message_with_id(
@@ -1343,10 +1353,11 @@ impl AgentLoop {
     /// So the trunk gets one line: `J-00003 · brief`. No writer (a unit-test
     /// loop) → the whole result inline, because there is nowhere to keep a
     /// branch and dropping the result would lose it.
-    pub(crate) fn job_notice_text(&mut self, notice: &crate::tools::subagent::jobs::SubagentNotice) -> String {
-        let Some(conv) = self.session.conversation.clone() else {
-            return notice.format_text();
-        };
+    pub(crate) fn store_job_notice(
+        &mut self,
+        notice: &crate::tools::subagent::jobs::SubagentNotice,
+    ) -> Option<crate::tools::context_branch::JobNotice> {
+        let conv = self.session.conversation.clone()?;
         let dir = conv.conversations_dir().to_path_buf();
         let session_id = conv.session_id().to_string();
 
@@ -1374,7 +1385,7 @@ impl AgentLoop {
                     error = %e,
                     "subagent result could not be stored as a Job branch; keeping it inline"
                 );
-                return notice.format_text();
+                return None;
             }
         };
         let brief = contract
@@ -1399,13 +1410,18 @@ impl AgentLoop {
                 notice.limits.describe()
             )
         };
-        format!(
-            "{header}
+        Some(crate::tools::context_branch::JobNotice {
+            text: format!(
+                "{header}
 task: {}
 {id} · {brief}
 （结论与位置清单已存为该作业分支；需要细节时 context_recall id={id}）",
-            notice.label
-        )
+                notice.label
+            ),
+            branch_id: id,
+            goal: contract.goal.clone(),
+            conclusion: contract.conclusion.clone(),
+        })
     }
 
     fn close_turn_round(&self, outcome: Result<String>) -> Result<String> {

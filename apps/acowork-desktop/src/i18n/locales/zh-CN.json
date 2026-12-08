@@ -3326,5 +3326,14 @@
     "paletteKindWorkflow": "工作流",
     "paletteKindApp": "应用",
     "palettePickProject": "选择要新建任务的项目…"
+  },
+  "branches": {
+    "archivedRounds": "已归档 {{count}} 条",
+    "archivedRounds_one": "已归档 {{count}} 条",
+    "evidence": "做了什么",
+    "raw": "原始记录",
+    "rawMore": "加载更多",
+    "retry": "重试",
+    "unstructured": "这条结果没有按结构化格式返回，只保留了原文。"
   }
 }

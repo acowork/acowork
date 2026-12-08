@@ -2723,5 +2723,14 @@
     "paletteKindWorkflow": "工作流",
     "paletteKindApp": "應用",
     "palettePickProject": "選擇要新建任務的專案…"
+  },
+  "branches": {
+    "archivedRounds": "已封存 {{count}} 條",
+    "archivedRounds_one": "已封存 {{count}} 條",
+    "evidence": "做了什麼",
+    "raw": "原始紀錄",
+    "rawMore": "載入更多",
+    "retry": "重試",
+    "unstructured": "這條結果沒有按結構化格式回傳，只保留原文。"
   }
 }

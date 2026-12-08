@@ -3315,5 +3315,14 @@
     "paletteKindWorkflow": "Workflow",
     "paletteKindApp": "Apps",
     "palettePickProject": "Select a project for the new task…"
+  },
+  "branches": {
+    "archivedRounds": "{{count}} archived",
+    "archivedRounds_one": "{{count}} archived",
+    "evidence": "What was done",
+    "raw": "Raw record",
+    "rawMore": "Load more",
+    "retry": "Retry",
+    "unstructured": "This result did not come back in the structured schema; only the raw text was kept."
   }
 }

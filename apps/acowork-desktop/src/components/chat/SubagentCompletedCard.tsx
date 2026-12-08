@@ -23,6 +23,7 @@ import {
   type SubagentJobState,
 } from "../../lib/subagentJobFacts";
 import { ChatMarkdown } from "./ChatMarkdown";
+import { BranchEvidence } from "./BranchEvidence";
 
 const CARD_FONT_SIZE = "calc(var(--ui-font-size, 0.875rem) * 0.9)";
 const DETAIL_FONT_SIZE = "calc(var(--ui-font-size, 0.875rem) * 0.8)";
@@ -69,6 +70,9 @@ function stateKey(state: SubagentJobState): string {
 export interface SubagentCompletedCardProps extends SubagentCompletedFacts {
   /** When true, omit the transcript `ml-12` — ExploreBlock is already indented. */
   nested?: boolean;
+  /** Agent-session coordinates for the `J-*` branch reads. Absent on a row
+   *  written before branches existed — the card then keeps the old shape. */
+  coords?: { agentInstanceId: string; sessionId: string } | null;
 }
 
 export function SubagentCompletedCard({
@@ -80,7 +84,11 @@ export function SubagentCompletedCard({
   spentTokens,
   result,
   incomplete,
+  branchId,
+  goal,
+  conclusion,
   nested = false,
+  coords = null,
 }: SubagentCompletedCardProps) {
   const { t } = useTranslation();
   const [open, setOpen] = useState(false);
@@ -153,7 +161,15 @@ export function SubagentCompletedCard({
               </div>
             ) : null}
           </dl>
-          {result ? (
+          {branchId ? (
+            <BranchEvidence
+              branchId={branchId}
+              coords={coords}
+              goal={goal}
+              conclusion={conclusion}
+              nested={nested}
+            />
+          ) : result ? (
             <div
               className="max-h-72 overflow-auto overscroll-contain"
               data-subagent-result

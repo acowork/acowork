@@ -239,6 +239,21 @@ pub fn proxy_routes() -> Router<AppState> {
             "/api/agents/{id}/sessions/{sid}/rounds/{round_id}",
             get(proxy_get_round),
         )
+        // ADR-129: the archive-card read surface, three levels loaded on demand
+        // (paged cards / one card's evidence / its raw rows). Transparent like
+        // `rounds`: a branch is Runtime-private data (ADR-009 §5).
+        .route(
+            "/api/agents/{id}/sessions/{sid}/branches",
+            get(proxy_list_branches),
+        )
+        .route(
+            "/api/agents/{id}/sessions/{sid}/branches/{branch_id}",
+            get(proxy_get_branch),
+        )
+        .route(
+            "/api/agents/{id}/sessions/{sid}/branches/{branch_id}/raw",
+            get(proxy_get_branch_raw),
+        )
         // ADR-076 §决策 4 (second wave): user-triggered session actions.
         // The Runtime authorizes each one against the session's owner, which
         // is only possible because these arrive through the Gateway's auth
@@ -1069,6 +1084,40 @@ async fn proxy_list_rounds(
     headers: HeaderMap,
 ) -> Response {
     let path = format!("/sessions/{}/rounds", sid);
+    let query = build_query_string(&params);
+    proxy_to_runtime(&state, &id, &path, &query, &headers).await
+}
+
+/// Reverse-proxy `GET .../sessions/{sid}/branches` — ADR-129 L1.
+async fn proxy_list_branches(
+    State(state): State<AppState>,
+    Path((id, sid)): Path<(String, String)>,
+    Query(params): Query<HashMap<String, String>>,
+    headers: HeaderMap,
+) -> Response {
+    let path = format!("/sessions/{}/branches", sid);
+    let query = build_query_string(&params);
+    proxy_to_runtime(&state, &id, &path, &query, &headers).await
+}
+
+/// Reverse-proxy `GET .../sessions/{sid}/branches/{branch_id}` — ADR-129 L2.
+async fn proxy_get_branch(
+    State(state): State<AppState>,
+    Path((id, sid, branch_id)): Path<(String, String, String)>,
+    headers: HeaderMap,
+) -> Response {
+    let path = format!("/sessions/{}/branches/{}", sid, urlencoding(&branch_id));
+    proxy_to_runtime(&state, &id, &path, "", &headers).await
+}
+
+/// Reverse-proxy `GET .../sessions/{sid}/branches/{branch_id}/raw` — ADR-129 L3.
+async fn proxy_get_branch_raw(
+    State(state): State<AppState>,
+    Path((id, sid, branch_id)): Path<(String, String, String)>,
+    Query(params): Query<HashMap<String, String>>,
+    headers: HeaderMap,
+) -> Response {
+    let path = format!("/sessions/{}/branches/{}/raw", sid, urlencoding(&branch_id));
     let query = build_query_string(&params);
     proxy_to_runtime(&state, &id, &path, &query, &headers).await
 }

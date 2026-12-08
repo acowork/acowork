@@ -388,9 +388,14 @@ mod tests {
             "evidence": ["`.github/workflows/ci.yml:12` — matrix 三平台"]
         })
         .to_string();
-        let text = loop_.job_notice_text(&notice(&result));
+        let stored = loop_
+            .store_job_notice(&notice(&result))
+            .expect("the job artifacts are written");
+        let text = &stored.text;
         assert!(text.contains("job_id=J-00001"), "got {text}");
-        assert!(text.contains("· 查清 CI 三平台构建矩阵 → "), "got {text}");
+        assert_eq!(stored.branch_id, "J-00001");
+        assert_eq!(stored.goal, "查清 CI 三平台构建矩阵");
+        assert_eq!(stored.conclusion, "windows-latest / macos-14 / ubuntu-22.04");
         assert!(
             !text.contains("matrix 三平台"),
             "the evidence is behind a recall, not in the trunk: {text}"

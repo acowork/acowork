@@ -71,6 +71,20 @@ pub struct BranchHost {
     pub pages: Arc<Mutex<u32>>,
 }
 
+/// A finished subagent job, as the transcript needs it (ADR-129 §6).
+///
+/// Three things travel together: the one trunk line, the branch id, and the
+/// contract's bubbles. The chat card is rendered from this — the id is what makes
+/// the card expandable through `GET /branches/{id}`, so a reader never re-parses
+/// the notice body to find out what happened.
+#[derive(Debug, Clone, PartialEq)]
+pub struct JobNotice {
+    pub text: String,
+    pub branch_id: String,
+    pub goal: String,
+    pub conclusion: String,
+}
+
 /// An archive that already committed its files and now needs the live trunk to
 /// move. Drained by the loop right after the tool round.
 #[derive(Debug, Clone)]

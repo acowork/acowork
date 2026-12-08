@@ -866,6 +866,7 @@ export const VirtualMessageList = React.forwardRef<
                         isStreaming={isStreamingGroup}
                         pendingApproval={pendingApproval}
                         currentSessionId={currentSessionId}
+                        agentInstanceId={selectedAgentId}
                         onApprove={onApprove}
                         onCancelTool={onCancelTool}
                         toolProgress={toolProgress}

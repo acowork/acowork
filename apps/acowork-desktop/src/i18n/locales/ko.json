@@ -2711,5 +2711,14 @@
     "paletteKindWorkflow": "워크플로",
     "paletteKindApp": "앱",
     "palettePickProject": "새 작업의 프로젝트를 선택…"
+  },
+  "branches": {
+    "archivedRounds": "{{count}}개 보관됨",
+    "archivedRounds_one": "{{count}}개 보관됨",
+    "evidence": "수행 내용",
+    "raw": "원본 기록",
+    "rawMore": "더 불러오기",
+    "retry": "다시 시도",
+    "unstructured": "이 결과는 구조화 형식으로 반환되지 않아 원문만 보관했습니다."
   }
 }
