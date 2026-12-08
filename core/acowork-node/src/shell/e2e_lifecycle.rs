@@ -60,6 +60,9 @@ fn fast_idle() -> SessionLimits {
         idle: Duration::from_secs(3),
         max_lifetime: Duration::from_secs(120),
         watchdog_tick: Duration::from_millis(100),
+        // Only the limits this test is *about* are pinned; a new limit keeps
+        // its production default instead of breaking every harness here.
+        ..Default::default()
     }
 }
 
@@ -94,6 +97,7 @@ async fn the_lifetime_ceiling_reclaims_a_session_that_never_goes_idle() {
         idle: Duration::from_secs(600),
         max_lifetime: Duration::from_millis(2000),
         watchdog_tick: Duration::from_millis(100),
+        ..Default::default()
     })
     .await;
     let mut ws = open(h.addr).await;

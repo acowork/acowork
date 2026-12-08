@@ -160,6 +160,15 @@ parking_lot = "0.12"
 # it must be removable in one edit if it is ever flagged.
 portable-pty = "0.9"
 
+# ADR-130 §9: one API, one consumer — `acowork-node/src/shell/pty.rs` asks the
+# OS how much CPU a freshly created shell child has burned, which is the only
+# way to tell "the process was created" from "the process started". Windows
+# only; every other platform answers `None` and the gate stays inert.
+windows-sys = { version = "0.59", features = [
+    "Win32_Foundation",
+    "Win32_System_Threading",
+] }
+
 # UUID
 uuid = { version = "1.22", features = ["v4", "std"] }
 # `sink`+`io`: WS sink/stream adapters and copy_bidirectional for the
