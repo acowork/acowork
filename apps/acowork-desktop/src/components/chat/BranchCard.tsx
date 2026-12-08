@@ -1,19 +1,16 @@
 /**
- * ADR-129 §7 — one archived stretch of work, as a card in the timeline.
+ * ADR-129 §7 — a finished branch, as a card in the timeline.
  *
- * Why a card and not the old bubbles: after archiving, the transcript's own
- * messages are still there on disk (the log is never split), so the chat *could*
- * keep painting every archived round as if nothing happened. That would be a
- * lie by omission — the model no longer has those messages, it has the catalog.
- * The card is the honest shape: a folded summary that says "this stretch is
- * archived, here is what it concluded", expandable back to the evidence and then
- * to the original rows.
+ * ARCHIVES no longer come through here: the Runtime expands one into a `goal`
+ * user bubble and a `conclusion` assistant bubble inside `/messages`, so the
+ * chat paints the pair the log-adjacent stream sent. This card is what a
+ * SUBAGENT completion notice renders, plus the shared L2/L3 drill-down.
  *
  * Three levels, matching the read API:
  *
  * ```text
- * L1  folded   B-00007 · 已归档 12 轮 · 14:20
- * L2  open     a goal/conclusion bubble pair + the located evidence list
+ * L1  folded   J-00003 · 14:20 · brief
+ * L2  open     the goal/conclusion pair + the located evidence list
  * L3  deeper   the archived rows, verbatim, 50 at a time
  * ```
  *
@@ -33,8 +30,8 @@ import { BranchEvidence } from "./BranchEvidence";
 const CARD_FONT_SIZE = "calc(var(--ui-font-size, 0.875rem) * 0.9)";
 
 export interface BranchCardProps extends BranchCardFacts {
-  /** L2 supplied by the tool call's own arguments — an archive card opened
-   *  straight from `context_archive` needs no detail request. */
+  /** L2 already in hand (a subagent notice carries its own evidence), so the
+   *  card opens without a request. Absent → L2 fetches the contract by id. */
   evidence?: string[];
   /** `null` when the timeline could not resolve the agent session — the card
    *  then folds to the plain `goal → conclusion` line and offers no expansion. */

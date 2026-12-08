@@ -2,12 +2,11 @@
  * Archive / job cards — the **data model** of the three-level read (ADR-129 §7).
  *
  * One archived stretch of work and one finished subagent job are the same
- * artifact, so they share this module and one card component. The shape is the
- * contract's: `goal` (what the stretch was for), `conclusion` (what came of it),
- * `evidence` (located facts). A card renders `goal → conclusion` folded, the
- * `evidence` list on first open, and the raw archived rows on second open —
- * each level a separate request, so a session with 200 archives still paints
- * instantly and a card nobody opens costs nothing.
+ * artifact, so they share this module and one card component. An ARCHIVE is no
+ * longer drawn from a tool row: the Runtime expands it into a `goal` user
+ * bubble and a `conclusion` assistant bubble inside `/messages`. What is left
+ * here is the JOB card (a subagent's completion notice) plus the helpers both
+ * sides need.
  *
  * Nothing here parses prose. The bubbles are the contract's fields, which is
  * what lets a bilingual session and an `unstructured` job take the same path.
@@ -25,8 +24,8 @@ export type BranchKind = "archive" | "job";
 export type BranchQuality = "structured" | "verbose" | "unstructured";
 
 /** One folded card: what the pill needs, and nothing more. There is no card
- *  list endpoint — the card is drawn from the `context_archive` tool row, so the
- *  facts here are the call's own arguments. */
+ *  list endpoint — an archive arrives inside the message stream (ADR-129 §十),
+ *  and the facts here are the ones its rows carry. */
 export interface BranchCardFacts {
   id: string;
   kind: BranchKind;
