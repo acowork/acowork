@@ -236,7 +236,7 @@ use crate::adapter::http::state::{LspRelayControl};
 
     fn state(home: &std::path::Path) -> NodeHttpState {
         NodeHttpState {
-            node: Arc::new(RwLock::new(NodeState::new(8))) as SharedNodeState,
+            node: Arc::new(NodeState::new(8)) as SharedNodeState,
             config: NodeConfig {
                 home: home.to_path_buf(),
                 ..NodeConfig::default()

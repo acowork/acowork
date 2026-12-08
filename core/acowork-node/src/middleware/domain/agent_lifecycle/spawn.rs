@@ -51,12 +51,12 @@ impl AgentChild {
 /// own; the 261a8f77 regression (re-acquiring a read lock inside
 /// `state.write().await` scrutinee, freezing every reader) cannot recur.
 async fn reap_agent(state: &SharedNodeState, instance_id: &str, generation: Option<u64>, pid: u32) -> Option<AgentSlot> {
-    let units = state.read().await.units();
+    let units = state.units();
     let removed = units.fence_reap(instance_id, generation, pid);
     // The allocator is separate from the table lock, so removal +
     // release stay atomic from the caller's point of view.
     if let Some(r) = &removed {
-        let allocator = state.read().await.port_allocator.clone();
+        let allocator = state.port_allocator.clone();
         allocator.release(r.http_port);
         if let Some(dp) = r.debug_port {
             allocator.release(dp);
@@ -304,10 +304,9 @@ mod tests {
     async fn reap_agent_removes_slot_and_releases_ports_without_deadlock() {
         use crate::state::NodeState;
         use std::sync::Arc;
-        use tokio::sync::RwLock;
         use tokio::time::{timeout, Duration};
 
-        let state: SharedNodeState = Arc::new(RwLock::new(NodeState::new(8)));
+        let state: SharedNodeState = Arc::new(NodeState::new(8));
         // Fake ports: the reap path only forwards them to
         // `PortAllocator::release` (idempotent for unreserved ports).
         // Real allocations would race the sibling PortAllocator tests
@@ -315,7 +314,7 @@ mod tests {
         let http_port = acowork_core::node::NODE_HTTP_PORT_BASE;
         let debug_port = http_port + 1;
         let instance_id = "550e8400-e29b-41d4-a716-446655440000";
-        assert!(state.write().await.track_running(AgentSlot {
+        assert!(state.track_running(AgentSlot {
             instance_id: instance_id.to_string(),
             agent_id: "com.test.reap".to_string(),
             pid: 424242,
@@ -338,7 +337,7 @@ mod tests {
 
         assert_eq!(removed.http_port, http_port);
         assert_eq!(removed.debug_port, Some(debug_port));
-        assert!(!state.read().await.is_running(instance_id));
+        assert!(!state.is_running(instance_id));
     }
 
     /// The duplicate-process regression: an exit that is NOT the tracked
@@ -348,12 +347,12 @@ mod tests {
     async fn reap_of_a_duplicate_process_keeps_the_live_slot() {
         use crate::state::NodeState;
         use std::sync::Arc;
-        use tokio::sync::RwLock;
+        
 
-        let state: SharedNodeState = Arc::new(RwLock::new(NodeState::new(8)));
+        let state: SharedNodeState = Arc::new(NodeState::new(8));
         let instance_id = "550e8400-e29b-41d4-a716-446655440010";
         let port = acowork_core::node::NODE_HTTP_PORT_BASE + 300;
-        assert!(state.write().await.track_running(AgentSlot {
+        assert!(state.track_running(AgentSlot {
             instance_id: instance_id.to_string(),
             agent_id: "com.test.dup".to_string(),
             pid: 1111,
@@ -366,11 +365,11 @@ mod tests {
 
         // The loser of a start race exits with a different pid.
         assert!(reap_agent(&state, instance_id, None, 2222).await.is_none());
-        assert!(state.read().await.is_running(instance_id));
+        assert!(state.is_running(instance_id));
 
         // The tracked process itself exiting does clear it.
         assert!(reap_agent(&state, instance_id, None, 1111).await.is_some());
-        assert!(!state.read().await.is_running(instance_id));
+        assert!(!state.is_running(instance_id));
     }
 
 

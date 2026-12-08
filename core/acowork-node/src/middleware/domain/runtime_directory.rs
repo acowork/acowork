@@ -23,10 +23,7 @@ impl StateRuntimePorts {
 #[async_trait]
 impl RuntimePorts for StateRuntimePorts {
     async fn ports(&self) -> Vec<u16> {
-        self.node
-            .read()
-            .await
-            .running_slots()
+        self.node.running_slots()
             .iter()
             .map(|slot| slot.http_port)
             .collect()

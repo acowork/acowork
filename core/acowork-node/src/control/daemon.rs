@@ -66,7 +66,7 @@ impl NodeControlPlane {
                     // living across the awaited publish would stall the
                     // identity/state writers (261a8f77 lock-discipline).
                     let (connected, boot_epoch) = {
-                        let st = self.state.read().await;
+                        let st = std::sync::Arc::clone(&self.state);
                         (st.snapshot().connected, st.boot_epoch())
                     };
                     if connected {
@@ -91,8 +91,8 @@ impl NodeControlPlane {
                     // §6.3.3: refresh the live host on every heartbeat so
                     // a network change converges within one interval.
                     let live_host =
-                        refresh_live_advertise_host(self.state.read().await, &self.config);
-                    let agent_count = self.state.read().await.agent_count() as u32;
+                        refresh_live_advertise_host(&self.state, &self.config);
+                    let agent_count = self.state.agent_count() as u32;
                     let info = build_node_info(
                         &self.identity,
                         &self.config,
@@ -150,10 +150,7 @@ impl NodeControlPlane {
         // bookkeeping, LWT); the broker emits their retained "offline"
         // on disconnect.
         let pids: Vec<u32> = self
-            .state
-            .read()
-            .await
-            .running_slots()
+            .state.running_slots()
             .iter()
             .map(|s| s.pid)
             .collect();
@@ -168,17 +165,14 @@ impl NodeControlPlane {
         }
         // Clear the unit table so the persisted snapshot does not
         // record running agents that we just terminated.
-        self.state.read().await.units().clear();
+        self.state.units().clear();
 
         // ADR-055 §6.7: terminate the node-local LSP relay sidecar and
         // clear its retained state (the relay would otherwise linger
         // until its parent-health watchdog notices the node /health is
         // gone).
         let lsp_pid = self
-            .state
-            .read()
-            .await
-            .lsp_relay_process
+            .state.lsp_relay_process()
             .as_ref()
             .map(|p| p.pid);
         if let Some(pid) = lsp_pid
@@ -187,8 +181,8 @@ impl NodeControlPlane {
             let _ = crate::middleware::domain::sidecar::lsp_relay::kill_lsp_relay(pid).await;
         }
         {
-            let mut s = self.state.write().await;
-            s.lsp_relay_process = None;
+            let s = std::sync::Arc::clone(&self.state);
+            s.set_lsp_relay_process(None);
         }
         let _ = dispatcher::clear_lsps_state(&self.identity.node_id).await;
 
@@ -212,7 +206,7 @@ impl NodeControlPlane {
             tracing::warn!(error = %e, "Failed to clear retained NodeReady on shutdown");
         }
         {
-            let mut s = self.state.write().await;
+            let s = std::sync::Arc::clone(&self.state);
             s.set_connected(false, None);
             s.save_snapshot(&self.config.home);
         }

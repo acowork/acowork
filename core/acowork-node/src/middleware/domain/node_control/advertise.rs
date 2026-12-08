@@ -12,10 +12,7 @@ use crate::state::NodeState;
 /// which keeps the control plane loopback-functional. With a fixed
 /// `advertise_host` (remote deployments) the configured value is used
 /// verbatim and this is a pure no-op.
-pub(crate) fn refresh_live_advertise_host<S: std::ops::Deref<Target = NodeState>>(
-    state: S,
-    config: &NodeConfig,
-) -> String {
+pub(crate) fn refresh_live_advertise_host(state: &NodeState, config: &NodeConfig) -> String {
     let host = if config.advertise_host_auto {
         acowork_core::addr::detect_non_loopback_ipv4()
             .filter(|h| h != "127.0.0.1")
@@ -48,14 +45,11 @@ mod tests {
             advertise_host_auto: false,
             ..test_config()
         };
-        let host = refresh_live_advertise_host(state.read().await, &config);
+        let host = refresh_live_advertise_host(&state, &config);
         assert_eq!(host, "10.0.0.5");
         // The live slot mirrors the configured host.
         assert_eq!(
-            *state
-                .read()
-                .await
-                .live_advertise_host
+            *state.live_advertise_host
                 .lock()
                 .unwrap(),
             "10.0.0.5"
@@ -70,16 +64,13 @@ mod tests {
             advertise_host_auto: true,
             ..test_config()
         };
-        let host = refresh_live_advertise_host(state.read().await, &config);
+        let host = refresh_live_advertise_host(&state, &config);
         // Either a real LAN IP was detected, or detection failed and we
         // fell back to the placeholder — but never empty, and the shared
         // slot always matches what the caller uses for NodeInfo.
         assert!(!host.is_empty());
         assert_eq!(
-            *state
-                .read()
-                .await
-                .live_advertise_host
+            *state.live_advertise_host
                 .lock()
                 .unwrap(),
             host

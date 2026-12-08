@@ -11,11 +11,11 @@ pub(super) async fn prepare(
     state: &SharedNodeState,
     cmd: &NodePublishPrepare,
 ) -> NodeEvent {
-    let mut node = state.write().await;
+    let node = std::sync::Arc::clone(state);
     match crate::middleware::domain::package::publish::prepare_publish(
         &cmd.instance_id,
         cmd.clean,
-        &mut node,
+        &node,
     ) {
         Ok(result) => {
             let json = serde_json::to_string(&result).unwrap_or_else(|e| {
@@ -52,7 +52,7 @@ pub(super) async fn build(
     } else {
         Some(std::path::Path::new(&cmd.key_dir))
     };
-    let node = state.read().await;
+    let node = std::sync::Arc::clone(state);
     match crate::middleware::domain::package::publish::build_package(
         &cmd.instance_id,
         &cmd.agent_id,

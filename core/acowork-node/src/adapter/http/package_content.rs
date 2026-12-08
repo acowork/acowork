@@ -298,7 +298,7 @@ use crate::model::agent::{InstalledAgent};
     }
 
     fn state_with_package(dir: &Path) -> NodeHttpState {
-        let mut node = NodeState::new(8);
+        let node = NodeState::new(8);
         node.add_installed(InstalledAgent {
             instance_id: "3f2a0c1e-0000-4000-8000-000000000001".to_string(),
             agent_id: "com.acowork.test".to_string(),
@@ -318,7 +318,7 @@ avatar = \"assets/avatar.png\"
             .expect("fixture manifest must parse"),
         });
         NodeHttpState {
-            node: Arc::new(RwLock::new(node)),
+            node: Arc::new(node),
             config: NodeConfig::default(),
             identity: Arc::new(RwLock::new(node_identity(Some(TEST_TOKEN)))),
             // Not under test here: an empty registry and a relay handle on an

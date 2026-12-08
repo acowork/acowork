@@ -55,7 +55,7 @@ impl NodeControlPlane {
         );
 
         let node_state = {
-            let mut s = crate::state::NodeState::new(config.max_agents);
+            let s = crate::state::NodeState::new(config.max_agents);
             // ADR-059 §7.2: stamp this boot. Before the install table is
             // rebuilt so `state.json` always carries the counter even if
             // the rebuild fails, and before the control plane exists so
@@ -63,10 +63,10 @@ impl NodeControlPlane {
             s.begin_boot(&config.home);
             // Rebuild the local install table from the packages dir so a
             // restart re-discovers installed agents (ADR-055 §6.5).
-            crate::middleware::domain::package::restore_installed_agents(&mut s, &config.packages_dir());
+            crate::middleware::domain::package::restore_installed_agents(&s, &config.packages_dir());
             s
         };
-        let state: SharedNodeState = Arc::new(RwLock::new(node_state));
+        let state: SharedNodeState = Arc::new(node_state);
         let dedup: Arc<Mutex<RequestDedup>> = Arc::new(Mutex::new(RequestDedup::default()));
 
         // ADR-055 §6.19: re-adopt orphan Runtimes left running after a
@@ -152,8 +152,8 @@ impl NodeControlPlane {
                 // and store it in shared state, so Start/Stop/heartbeat
                 // publish NodeInfo with the CURRENT address (a Wi-Fi
                 // hotspot switch is healed here without a restart).
-                let live_host = refresh_live_advertise_host(state.read().await, &config);
-                let agent_count = state.read().await.agent_count() as u32;
+                let live_host = refresh_live_advertise_host(&state, &config);
+                let agent_count = state.agent_count() as u32;
                 let info = build_node_info(
                     &identity.read().await.clone(),
                     &config,
@@ -181,13 +181,7 @@ impl NodeControlPlane {
                 // view without scanning the packages dir (L2-9). Re-run on
                 // every (re)connect because clean_session drops the broker's
                 // retained set on a fresh broker.
-                let installed: Vec<_> = state
-                    .read()
-                    .await
-                    .installed_agents
-                    .values()
-                    .cloned()
-                    .collect();
+                let installed: Vec<_> = state.installed_all();
                 for entry in installed {
                     let Some(info) = crate::middleware::domain::package::build_installed_info(&entry) else {
                         continue;
@@ -216,10 +210,7 @@ impl NodeControlPlane {
                 // and the sidecar supervisor's transition publishes may
                 // have happened before this ConnAck. Ready state comes
                 // from the shared process state (None → unavailable).
-                let lsp_ready = state
-                    .read()
-                    .await
-                    .lsp_relay_process
+                let lsp_ready = state.lsp_relay_process()
                     .as_ref()
                     .map(|p| p.ready)
                     .unwrap_or(false);
@@ -269,7 +260,7 @@ impl NodeControlPlane {
                 let ready_topic = acowork_core::node::node_ready_topic(&node_id);
                 // Same envelope as the periodic presence re-assert below —
                 // see `node_ready_envelope` / `reassert_presence`.
-                let boot_epoch = state.read().await.boot_epoch();
+                let boot_epoch = state.boot_epoch();
                 let ready_envelope = node_ready_envelope(&node_id, boot_epoch);
                 if let Err(e) = client
                     .publish(
@@ -290,7 +281,7 @@ impl NodeControlPlane {
                     let _ = id.save(&home);
                 }
                 {
-                    let mut s = state.write().await;
+                    let s = std::sync::Arc::clone(&state);
                     s.set_connected(true, Some(gateway_addr));
                     s.save_snapshot(&home);
                 }
@@ -415,7 +406,7 @@ impl NodeControlPlane {
             let sink: Arc<dyn crate::middleware::common::install_gate::InstallOutcomeSink> =
                 Arc::new(install_exec::NodeInstallOutcomeSink::new(node_id.clone()));
             let gate = crate::middleware::common::install_gate::InstallGate::new();
-            state.write().await.set_install_gate(gate.clone());
+            state.set_install_gate(gate.clone());
             tokio::spawn(async move { gate.run_worker(executor, sink).await });
         }
 

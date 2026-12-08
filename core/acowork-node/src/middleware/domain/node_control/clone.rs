@@ -27,7 +27,7 @@ pub(super) async fn handle(
     // Scoped write lock: the retained-inventory publish below
     // must run without the state guard (261a8f77 class).
     let result = {
-        let mut node = state.write().await;
+        let node = std::sync::Arc::clone(state);
         crate::middleware::domain::package::clone::clone_agent(
             &cmd.instance_id,
             &cmd.agent_id,
@@ -35,7 +35,7 @@ pub(super) async fn handle(
             &cmd.new_name,
             mode,
             &install_dir,
-            &mut node,
+            &node,
         )
     };
     match result {

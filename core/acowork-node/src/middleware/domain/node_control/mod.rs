@@ -62,7 +62,7 @@ async fn launch_context(
     node_id: &str,
     node_token: Option<&str>,
 ) -> LaunchContext {
-    let live = refresh_live_advertise_host(state.read().await, config);
+    let live = refresh_live_advertise_host(state, config);
     LaunchContext {
         node_id: node_id.to_string(),
         http_advertise_endpoint: Some(config.proxy_advertise_endpoint_for(&live)),

@@ -145,10 +145,7 @@
     /// observe *admission* without performing a real install.
     async fn gated_state() -> SharedNodeState {
         let state = test_state();
-        state
-            .write()
-            .await
-            .set_install_gate(crate::middleware::common::install_gate::InstallGate::new());
+        state.set_install_gate(crate::middleware::common::install_gate::InstallGate::new());
         state
     }
 
@@ -182,7 +179,7 @@
         let state = gated_state().await;
         let config = test_config();
         let existing = uuid::Uuid::new_v4().to_string();
-        state.write().await.add_installed(crate::model::agent::InstalledAgent {
+        state.add_installed(crate::model::agent::InstalledAgent {
             instance_id: existing.clone(),
             agent_id: "com.test.agent".to_string(),
             version: "1.0.0".to_string(),
@@ -214,7 +211,7 @@
 
         assert_eq!(reply.status, "ok");
         assert!(reply.message.contains("already satisfied"), "{}", reply.message);
-        let gate = state.read().await.install_gate().unwrap();
+        let gate = state.install_gate().unwrap();
         assert_eq!(gate.pending_len().await, 0);
         assert!(gate.is_idle().await);
     }
@@ -259,7 +256,7 @@
         let up = uuid::Uuid::new_v4().to_string();
         let absent = uuid::Uuid::new_v4().to_string();
         assert!(
-            state.read().await.track_running(running_slot(&up)),
+            state.track_running(running_slot(&up)),
             "fixture: the instance must be tracked before the command"
         );
 
@@ -297,8 +294,8 @@
                 .unwrap()["already_running"],
             1
         );
-        assert_eq!(state.read().await.agent_count(), 1);
-        assert_eq!(state.read().await.slot(&up).map(|s| s.pid), Some(4242));
+        assert_eq!(state.agent_count(), 1);
+        assert_eq!(state.slot(&up).map(|s| s.pid), Some(4242));
     }
 
     /// One instance id is one install: a replayed command coalesces into
@@ -320,7 +317,7 @@
         assert!(first.message.contains("queued"), "{}", first.message);
         assert_eq!(second.status, "in_progress");
         assert!(second.message.contains("already in progress"), "{}", second.message);
-        assert_eq!(state.read().await.install_gate().unwrap().pending_len().await, 1);
+        assert_eq!(state.install_gate().unwrap().pending_len().await, 1);
     }
 
     /// ADR-073: two instance ids are two installs of one package — both
@@ -342,7 +339,7 @@
             assert!(reply.message.contains("queued"), "{}", reply.message);
         }
 
-        assert_eq!(state.read().await.install_gate().unwrap().pending_len().await, 2);
+        assert_eq!(state.install_gate().unwrap().pending_len().await, 2);
     }
 
     /// Without a gate there is no install slot, so the command must fail
@@ -374,7 +371,7 @@
         let reply = handle_command(&state, &config, &cmd, None).await;
         assert_eq!(reply.status, "error");
         assert!(reply.message.contains("invalid instance_id"), "{}", reply.message);
-        assert_eq!(state.read().await.install_gate().unwrap().pending_len().await, 0);
+        assert_eq!(state.install_gate().unwrap().pending_len().await, 0);
     }
 
     #[tokio::test]

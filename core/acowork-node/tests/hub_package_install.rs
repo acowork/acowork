@@ -78,11 +78,11 @@ fn every_official_hub_package_installs_in_production_mode() {
         );
 
         let install_dir = temp_root.join(agent_id);
-        let mut state = NodeState::new(16);
+        let state = NodeState::new(16);
 
         // dev_mode = false: the production path. A package that only installs
         // in dev mode is the exact shape of the hole this test exists for.
-        let result = install_package(&pkg, &install_dir, &mut state, false, agent_id);
+        let result = install_package(&pkg, &install_dir, &state, false, agent_id);
         let info = match result {
             Ok(info) => info,
             Err(e) => panic!("{agent_id} failed to install in production mode: {e}"),

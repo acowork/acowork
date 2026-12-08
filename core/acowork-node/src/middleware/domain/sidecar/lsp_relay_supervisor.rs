@@ -162,7 +162,7 @@ pub fn start_lsp_relay_supervisor(
                     ready = relay_ready,
                     "Reusing existing LSP Relay process"
                 );
-                state.write().await.lsp_relay_process = Some(relay_state);
+                state.set_lsp_relay_process(Some(relay_state));
                 publish_lsps_state(&cfg, relay_ready).await;
             } else {
                 match spawn_lsp_relay(&cfg.data_dir, port, &cfg.health_url, &cfg.bind_host, &cfg.dirs)
@@ -175,7 +175,7 @@ pub fn start_lsp_relay_supervisor(
                             port = relay_state.port,
                             "LSP Relay process spawned"
                         );
-                        state.write().await.lsp_relay_process = Some(relay_state);
+                        state.set_lsp_relay_process(Some(relay_state));
                         let state_for_reaper = state.clone();
                         // Reaper: clear the state only if the PID is
                         // still ours (same contract as the Gateway).
@@ -187,14 +187,14 @@ pub fn start_lsp_relay_supervisor(
                                 exit_status = ?exit_status,
                                 "LSP Relay process exited"
                             );
-                            let mut s = state_for_reaper.write().await;
+                            let s = std::sync::Arc::clone(&state_for_reaper);
                             let still_ours = s
-                                .lsp_relay_process
+                                .lsp_relay_process()
                                 .as_ref()
                                 .map(|eps| eps.pid == child_pid)
                                 .unwrap_or(false);
                             if still_ours {
-                                s.lsp_relay_process = None;
+                                s.set_lsp_relay_process(None);
                             }
                         });
                     }
@@ -236,7 +236,7 @@ async fn run_supervisor(
                 tracing::info!("Initial LSP Relay is serving /events");
                 break;
             }
-            if state.read().await.lsp_relay_process.is_none() {
+            if state.lsp_relay_process().is_none() {
                 tracing::warn!("Initial LSP Relay died during startup grace; entering restart loop");
                 in_startup_grace = false;
                 break;
@@ -287,7 +287,7 @@ async fn run_supervisor(
                 }
                 tracing::warn!(elapsed_secs, "LSP Relay heartbeat timeout — /health probe also failed, killing stuck process");
                 if relay_alive {
-                    let pid = state.read().await.lsp_relay_process.as_ref().map(|e| e.pid);
+                    let pid = state.lsp_relay_process().as_ref().map(|e| e.pid);
                     if let Some(p) = pid
                         && p != 0
                     {
@@ -312,8 +312,8 @@ async fn run_supervisor(
         }
 
         {
-            let mut s = state.write().await;
-            s.lsp_relay_process = None;
+            let s = std::sync::Arc::clone(&state);
+            s.set_lsp_relay_process(None);
         }
         // ADR-055 §6.7: the retained per-node lsps topic must reflect
         // the unavailable state (the Gateway version left this as
@@ -324,8 +324,8 @@ async fn run_supervisor(
         if attempts as u32 > supervisor_defaults::MAX_RESTART_ATTEMPTS {
             tracing::error!(attempts, "LSP Relay restart limit exceeded; giving up and clearing node LSP Relay state");
             {
-                let mut s = state.write().await;
-                s.lsp_relay_process = None;
+                let s = std::sync::Arc::clone(&state);
+                s.set_lsp_relay_process(None);
             }
             publish_lsps_state(&cfg, false).await;
             return;
@@ -343,8 +343,8 @@ async fn run_supervisor(
             Ok((new_state, child)) => {
                 tracing::info!(pid = new_state.pid, port = new_state.port, attempt = attempts, "LSP Relay restarted");
                 {
-                    let mut s = state.write().await;
-                    s.lsp_relay_process = Some(new_state.clone());
+                    let s = std::sync::Arc::clone(&state);
+                    s.set_lsp_relay_process(Some(new_state.clone()));
                 }
                 publish_lsps_state(&cfg, false).await;
                 let new_child_pid = new_state.pid;
@@ -353,14 +353,14 @@ async fn run_supervisor(
                     let mut child = child;
                     let _ = child.wait().await;
                     tracing::warn!(pid = new_child_pid, "LSP Relay (respawned) exited");
-                    let mut s = state_for_reaper.write().await;
+                    let s = std::sync::Arc::clone(&state_for_reaper);
                     let still_ours = s
-                        .lsp_relay_process
+                        .lsp_relay_process()
                         .as_ref()
                         .map(|eps| eps.pid == new_child_pid)
                         .unwrap_or(false);
                     if still_ours {
-                        s.lsp_relay_process = None;
+                        s.set_lsp_relay_process(None);
                     }
                 });
             }
@@ -370,8 +370,8 @@ async fn run_supervisor(
                     let attached_ready = attached.ready;
                     tracing::info!(port, ready = attached_ready, "Reusing existing LSP Relay after restart failure");
                     {
-                        let mut s = state.write().await;
-                        s.lsp_relay_process = Some(attached);
+                        let s = std::sync::Arc::clone(&state);
+                        s.set_lsp_relay_process(Some(attached));
                     }
                     publish_lsps_state(&cfg, attached_ready).await;
                 } else {
@@ -388,7 +388,7 @@ async fn run_supervisor(
                     tracing::info!("Restarted LSP Relay is serving /events");
                     break;
                 }
-                if state.read().await.lsp_relay_process.is_none() {
+                if state.lsp_relay_process().is_none() {
                     tracing::warn!("Restarted LSP Relay died during grace window");
                     break;
                 }
@@ -443,13 +443,13 @@ async fn drain_restart_requests(rx: &mut mpsc::UnboundedReceiver<LspRelayRestart
 /// failure, so counting it towards "give up after N crashes" would let a
 /// user editing several servers permanently disable their LSP tooling.
 async fn restart_for_config(cfg: &LspRelaySupervisorConfig, state: &SharedNodeState, port: u16) {
-    let pid = state.read().await.lsp_relay_process.as_ref().map(|e| e.pid);
+    let pid = state.lsp_relay_process().as_ref().map(|e| e.pid);
     if let Some(pid) = pid.filter(|pid| *pid != 0) {
         let _ = kill_lsp_relay(pid).await;
     }
     {
-        let mut s = state.write().await;
-        s.lsp_relay_process = None;
+        let s = std::sync::Arc::clone(state);
+        s.set_lsp_relay_process(None);
     }
     publish_lsps_state(cfg, false).await;
 
@@ -461,8 +461,8 @@ async fn restart_for_config(cfg: &LspRelaySupervisorConfig, state: &SharedNodeSt
                 "LSP Relay restarted after a registry change"
             );
             {
-                let mut s = state.write().await;
-                s.lsp_relay_process = Some(new_state.clone());
+                let s = std::sync::Arc::clone(state);
+                s.set_lsp_relay_process(Some(new_state.clone()));
             }
             let child_pid = new_state.pid;
             let state_for_reaper = state.clone();
@@ -470,14 +470,14 @@ async fn restart_for_config(cfg: &LspRelaySupervisorConfig, state: &SharedNodeSt
                 let mut child = child;
                 let _ = child.wait().await;
                 tracing::warn!(pid = child_pid, "LSP Relay (config restart) exited");
-                let mut s = state_for_reaper.write().await;
+                let s = std::sync::Arc::clone(&state_for_reaper);
                 let still_ours = s
-                    .lsp_relay_process
+                    .lsp_relay_process()
                     .as_ref()
                     .map(|eps| eps.pid == child_pid)
                     .unwrap_or(false);
                 if still_ours {
-                    s.lsp_relay_process = None;
+                    s.set_lsp_relay_process(None);
                 }
             });
         }
@@ -495,7 +495,7 @@ async fn restart_for_config(cfg: &LspRelaySupervisorConfig, state: &SharedNodeSt
             tracing::info!("Restarted LSP Relay is serving /events");
             break;
         }
-        if state.read().await.lsp_relay_process.is_none() {
+        if state.lsp_relay_process().is_none() {
             tracing::warn!("LSP Relay died during the post-restart grace window");
             break;
         }
@@ -553,8 +553,8 @@ async fn run_monitor_session(
     // ready=false and nothing ever promoted it (the exact gap the
     // Gateway's GET /api/lsp/endpoint hit — see the migration notes).
     {
-        let mut s = state.write().await;
-        if let Some(ref mut eps) = s.lsp_relay_process
+        let s = std::sync::Arc::clone(state);
+        if let Some(ref mut eps) = s.lsp_relay_process()
             && !eps.ready
         {
             eps.ready = true;
@@ -601,8 +601,8 @@ async fn run_monitor_session(
                         return MonitorExit::HeartbeatTimeout { elapsed_secs };
                     }
                 }
-                let s = state.read().await;
-                if s.lsp_relay_process.is_none() {
+                let s = std::sync::Arc::clone(state);
+                if s.lsp_relay_process().is_none() {
                     return MonitorExit::Clean;
                 }
             }
@@ -643,7 +643,7 @@ async fn run_monitor_session(
 
 /// Check if the LSP Relay process is alive (by PID or health check).
 async fn lsp_relay_alive(state: &SharedNodeState, host: &str, port: u16) -> bool {
-    let pid = state.read().await.lsp_relay_process.as_ref().map(|e| e.pid);
+    let pid = state.lsp_relay_process().as_ref().map(|e| e.pid);
     match pid {
         Some(0) => check_lsp_relay_health(host, port).await.is_some(),
         Some(pid) => crate::middleware::common::process_ops::check_health(pid).await,
@@ -672,7 +672,7 @@ mod tests {
     use super::*;
     use crate::state::NodeState;
     use std::sync::Arc;
-    use tokio::sync::RwLock;
+    
 
     fn test_config() -> LspRelaySupervisorConfig {
         LspRelaySupervisorConfig {
@@ -761,7 +761,7 @@ mod tests {
 
     #[tokio::test]
     async fn test_lsp_relay_alive_no_state() {
-        let state: SharedNodeState = Arc::new(RwLock::new(NodeState::new(16)));
+        let state: SharedNodeState = Arc::new(NodeState::new(16));
         let result = lsp_relay_alive(&state, "127.0.0.1", 1).await;
         assert!(!result, "Should be false when no relay process state");
     }

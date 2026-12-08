@@ -49,9 +49,7 @@ impl NodeControlPlane {
         )?;
         let node_id = identity.node_id.clone();
 
-        let state: SharedNodeState = Arc::new(RwLock::new(crate::state::NodeState::new(
-            config.max_agents,
-        )));
+        let state: SharedNodeState = Arc::new(crate::state::NodeState::new(config.max_agents));
         let dedup: Arc<Mutex<RequestDedup>> = Arc::new(Mutex::new(RequestDedup::default()));
 
         // Minimal bootstrap for the one-shot enrollment: publish info
@@ -84,7 +82,7 @@ impl NodeControlPlane {
                 let _ = client
                     .publish(&status_topic, QoS::AtLeastOnce, true, "online".as_bytes())
                     .await;
-                let live_host = refresh_live_advertise_host(state.read().await, &config);
+                let live_host = refresh_live_advertise_host(&state, &config);
                 let info = build_node_info(&id, &config, &live_host, 0);
                 let envelope = DataEnvelope {
                     version: 1,
@@ -105,7 +103,7 @@ impl NodeControlPlane {
                     id.mark_enrolled(&gateway_addr);
                     let _ = id.save(&home);
                 }
-                let mut s = state.write().await;
+                let s = std::sync::Arc::clone(&state);
                 s.set_connected(true, Some(gateway_addr));
                 s.save_snapshot(&home);
             });
@@ -355,9 +353,9 @@ impl NodeControlPlane {
 
         // Rebuild the install table to enumerate the retained `installed`
         // topics that must be cleared.
-        let mut state = NodeState::new(config.max_agents);
-        crate::middleware::domain::package::restore_installed_agents(&mut state, &config.packages_dir());
-        let installed: Vec<_> = state.installed_agents.values().cloned().collect();
+        let state = NodeState::new(config.max_agents);
+        crate::middleware::domain::package::restore_installed_agents(&state, &config.packages_dir());
+        let installed: Vec<_> = state.installed_all();
 
         let node_id_for_cb = node_id.clone();
         let installed_for_cb = installed.clone();

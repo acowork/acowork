@@ -45,7 +45,7 @@ pub(super) async fn handle(
             );
         }
     };
-    let Some(gate) = state.read().await.install_gate() else {
+    let Some(gate) = state.install_gate() else {
         return reply.msg(
             "error",
             "install gate not started (node not connected yet)".to_string(),
@@ -83,7 +83,7 @@ pub(super) async fn handle(
     // queue slot at all (the gate re-checks after dequeue for
     // the instances that appear while queued).
     if cmd.ensure {
-        let state = state.read().await;
+        let state = std::sync::Arc::clone(state);
         if let Some(existing) = install_exec::existing_instance_of(&state, &cmd.agent_id) {
             request = request.with_already_installed(existing);
         }

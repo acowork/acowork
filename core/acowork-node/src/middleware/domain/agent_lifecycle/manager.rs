@@ -101,7 +101,7 @@ impl ProcessManager {
     ) -> Result<u64> {
         // ADR-073: the process table is keyed by instance identity.
         let key = instance_id.to_string();
-        let units = state.read().await.units();
+        let units = state.units();
 
         // Single-flight: nothing else may start or stop this instance
         // until the process exists and is committed. Held across the
@@ -120,8 +120,8 @@ impl ProcessManager {
 
         // Check if installed
         let info = {
-            let node = state.read().await;
-            match node.installed_agents.get(&key) {
+            let node = std::sync::Arc::clone(state);
+            match node.installed_get(&key) {
                 Some(info) => info.clone(),
                 None => {
                     units.abort_start(&grant);
@@ -139,7 +139,7 @@ impl ProcessManager {
         // reserve under one lock), so a concurrent start of a DIFFERENT
         // instance can never receive the same port.
         let port_allocator: std::sync::Arc<PortAllocator> =
-            state.read().await.port_allocator.clone();
+            state.port_allocator.clone();
 
         // Assign a per-agent debug port when running in dev mode
         let debug_port = if dev_mode {
@@ -241,7 +241,7 @@ impl ProcessManager {
         state: &SharedNodeState,
     ) -> Result<()> {
         let key = instance_id.to_string();
-        let units = state.read().await.units();
+        let units = state.units();
         let _gate = units.exclusive(&key).await;
 
         let grant = match units.begin_stop(&key) {
@@ -260,7 +260,7 @@ impl ProcessManager {
         // Release the reserved ports so later starts can reuse them.
         // If the process survives a failed kill, the bind probe in
         // `PortAllocator::allocate` still skips the occupied port.
-        let port_allocator = state.read().await.port_allocator.clone();
+        let port_allocator = state.port_allocator.clone();
         if let Some(slot) = &stopped {
             port_allocator.release(slot.http_port);
             if let Some(dp) = slot.debug_port {
@@ -302,7 +302,7 @@ impl ProcessManager {
             return Vec::new();
         }
 
-        let installed = state.read().await.installed_agents.clone();
+        let installed = state.installed_all();
         let (adopt, skip) = super::reap::classify_candidates(candidates, &installed);
 
         for c in &skip {
@@ -334,8 +334,8 @@ impl ProcessManager {
                 continue;
             }
             let key = c.instance_id.clone();
-            let workspace = installed
-                .get(&key)
+            let workspace = state
+                .installed_get(&key)
                 .map(|info| acowork_core::workspace::workspace_dir(&info.install_path))
                 .map(|p| p.to_string_lossy().to_string())
                 .unwrap_or_default();
@@ -344,7 +344,7 @@ impl ProcessManager {
             // instance) is never double-booked. Adopting over a live slot
             // is exactly how a duplicate process used to become
             // invisible to the table.
-            let adopted_ok = state.read().await.track_running(AgentSlot {
+            let adopted_ok = state.track_running(AgentSlot {
                 instance_id: key.clone(),
                 agent_id: c.agent_id.clone(),
                 pid: c.pid,
@@ -380,7 +380,6 @@ impl ProcessManager {
 mod tests {
     use super::*;
     use std::sync::Arc;
-    use tokio::sync::RwLock;
 
     #[test]
     fn test_process_manager_new() {
@@ -408,7 +407,7 @@ mod tests {
             None,
             None,
         );
-        let state: SharedNodeState = Arc::new(RwLock::new(crate::state::NodeState::new(16)));
+        let state: SharedNodeState = Arc::new(crate::state::NodeState::new(16));
         let result = mgr
             .start_agent("", "com.test.unknown", &state, false, false)
             .await;
@@ -426,7 +425,7 @@ mod tests {
             None,
             None,
         );
-        let state: SharedNodeState = Arc::new(RwLock::new(crate::state::NodeState::new(16)));
+        let state: SharedNodeState = Arc::new(crate::state::NodeState::new(16));
         let result = mgr.stop_agent("", "com.test.unknown", &state).await;
         assert!(result.is_err());
     }

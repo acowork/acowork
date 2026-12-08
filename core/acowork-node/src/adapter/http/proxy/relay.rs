@@ -52,10 +52,7 @@ pub(crate) async fn proxy_relay(
     // (`middleware::common::auth`), same as every other node route.
 
     let relay_port = state
-        .node
-        .read()
-        .await
-        .lsp_relay_process
+        .node.lsp_relay_process()
         .as_ref()
         .map(|p| p.port);
     let Some(port) = relay_port else {
@@ -308,14 +305,14 @@ use crate::adapter::http::state::{NodeHttpState};
     }
 
     fn state_with_relay(port: u16, token: &str) -> NodeHttpState {
-        let mut node = NodeState::new(16);
-        node.lsp_relay_process = Some(LspRelayProcessState {
+        let node = NodeState::new(16);
+        node.set_lsp_relay_process(Some(LspRelayProcessState {
             pid: 0,
             port,
             ready: true,
-        });
+        }));
         NodeHttpState {
-            node: Arc::new(RwLock::new(node)),
+            node: Arc::new(node),
             config: NodeConfig::default(),
             identity: Arc::new(RwLock::new(NodeIdentity {
                 node_id: "0f0e0d0c-0b0a-4009-8007-060504030201".to_string(),

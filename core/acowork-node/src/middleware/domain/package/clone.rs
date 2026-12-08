@@ -58,15 +58,14 @@ pub fn clone_agent(
     new_name: &str,
     mode: CloneMode,
     install_dir: &Path,
-    state: &mut NodeState,
+    state: &NodeState,
 ) -> Result<InstalledAgent> {
     // ADR-073: the install table is keyed by instance identity.
     let source_key = source_instance_id.to_string();
 
     // 1. Validate source exists
     let source_info = state
-        .installed_agents
-        .get(&source_key)
+        .installed_get(&source_key)
         .ok_or_else(|| NodeError::AgentNotFound(source_key.clone()))?;
 
     // 2. Check conflict — the target is a NEW instance; only a collision
@@ -475,7 +474,7 @@ mod tests {
         std::fs::write(workspace.join("logs").join("runtime.log"), b"log").unwrap();
     }
 
-    fn add_agent_to_state(state: &mut NodeState, agent_id: &str, install_path: &str) {
+    fn add_agent_to_state(state: &NodeState, agent_id: &str, install_path: &str) {
         let manifest = acowork_core::AgentManifest::from_toml(&format!(
             r#"
             agent_id = "{}"
@@ -512,8 +511,8 @@ mod tests {
         let install_dir = temp_dir.join("installed");
         setup_test_agent(&source_dir, "com.test.weather");
 
-        let mut state = NodeState::new(16);
-        add_agent_to_state(&mut state, "com.test.weather", &source_dir.to_string_lossy());
+        let state = NodeState::new(16);
+        add_agent_to_state(&state, "com.test.weather", &source_dir.to_string_lossy());
 
         let result = clone_agent(
             "inst-com.test.weather",
@@ -522,7 +521,7 @@ mod tests {
             "Weather Copy",
             CloneMode::Skeleton,
             &install_dir,
-            &mut state,
+            &state,
         );
         assert!(result.is_ok(), "Clone failed: {:?}", result.err());
         let info = result.unwrap();
@@ -602,8 +601,8 @@ mod tests {
         std::fs::create_dir_all(source_dir.join("evals")).unwrap();
         std::fs::write(source_dir.join("evals").join("smoke.md"), "ok").unwrap();
 
-        let mut state = NodeState::new(16);
-        add_agent_to_state(&mut state, "com.test.weather", &source_dir.to_string_lossy());
+        let state = NodeState::new(16);
+        add_agent_to_state(&state, "com.test.weather", &source_dir.to_string_lossy());
         let info = clone_agent(
             "inst-com.test.weather",
             "com.test.weather",
@@ -611,7 +610,7 @@ mod tests {
             "",
             CloneMode::Skeleton,
             &install_dir,
-            &mut state,
+            &state,
         )
         .unwrap();
 
@@ -644,8 +643,8 @@ mod tests {
         let install_dir = temp_dir.join("installed");
         setup_test_agent(&source_dir, "com.test.weather");
 
-        let mut state = NodeState::new(16);
-        add_agent_to_state(&mut state, "com.test.weather", &source_dir.to_string_lossy());
+        let state = NodeState::new(16);
+        add_agent_to_state(&state, "com.test.weather", &source_dir.to_string_lossy());
 
         let result = clone_agent(
             "inst-com.test.weather",
@@ -654,7 +653,7 @@ mod tests {
             "",
             CloneMode::Full,
             &install_dir,
-            &mut state,
+            &state,
         );
         assert!(result.is_ok(), "Full clone failed: {:?}", result.err());
         let info = result.unwrap();
@@ -742,13 +741,13 @@ mod tests {
         let install_dir = temp_dir.join("installed");
         setup_test_agent(&source_dir, "com.test.weather");
 
-        let mut state = NodeState::new(16);
+        let state = NodeState::new(16);
         add_agent_to_state(
-            &mut state,
+            &state,
             "com.test.weather-clone",
             &source_dir.to_string_lossy(),
         );
-        add_agent_to_state(&mut state, "com.test.weather", &source_dir.to_string_lossy());
+        add_agent_to_state(&state, "com.test.weather", &source_dir.to_string_lossy());
 
         let result = clone_agent(
             "inst-com.test.weather",
@@ -758,7 +757,7 @@ mod tests {
             "",
             CloneMode::Skeleton,
             &install_dir,
-            &mut state,
+            &state,
         );
         // ADR-073: cloning to the same agent_id creates a NEW instance
         // (fresh UUID), so it no longer collides.
@@ -775,7 +774,7 @@ mod tests {
         std::fs::create_dir_all(&temp_dir).unwrap();
 
         let install_dir = temp_dir.join("installed");
-        let mut state = NodeState::new(16);
+        let state = NodeState::new(16);
 
         let result = clone_agent(
             "",
@@ -784,7 +783,7 @@ mod tests {
             "",
             CloneMode::Skeleton,
             &install_dir,
-            &mut state,
+            &state,
         );
         assert!(result.is_err());
 
@@ -911,8 +910,8 @@ mod tests {
         drop(meta_store);
         drop(store_arc);
 
-        let mut state = NodeState::new(16);
-        add_agent_to_state(&mut state, "com.test.weather", &source_dir.to_string_lossy());
+        let state = NodeState::new(16);
+        add_agent_to_state(&state, "com.test.weather", &source_dir.to_string_lossy());
 
         let result = clone_agent(
             "inst-com.test.weather",
@@ -921,7 +920,7 @@ mod tests {
             "",
             CloneMode::Full,
             &install_dir,
-            &mut state,
+            &state,
         );
         assert!(result.is_ok(), "Full clone failed: {:?}", result.err());
         let info = result.unwrap();

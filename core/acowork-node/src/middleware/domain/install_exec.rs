@@ -41,8 +41,7 @@ pub(crate) fn existing_instance_of(
     agent_id: &str,
 ) -> Option<AgentInstanceId> {
     state
-        .installed_agents
-        .values()
+        .installed_all().into_iter()
         .filter(|installed| installed.agent_id == agent_id)
         .filter_map(
             |installed| match AgentInstanceId::from_string(installed.instance_id.clone()) {
@@ -185,11 +184,11 @@ impl InstallExecutor for NodeInstallExecutor {
         // retained-inventory publish must run outside it (same
         // lock-discipline class as 261a8f77).
         let result = {
-            let mut node = self.state.write().await;
+            let node = std::sync::Arc::clone(&self.state);
             crate::middleware::domain::package::install::install_package(
                 &source_path,
                 &self.packages_dir,
-                &mut node,
+                &node,
                 ticket.dev_mode,
                 ticket.instance_id.as_str(),
             )
@@ -222,7 +221,7 @@ impl InstallExecutor for NodeInstallExecutor {
     }
 
     async fn existing_instance(&self, agent_id: &str) -> Option<AgentInstanceId> {
-        let state = self.state.read().await;
+        let state = std::sync::Arc::clone(&self.state);
         existing_instance_of(&state, agent_id)
     }
 }
@@ -257,10 +256,9 @@ mod tests {
         }
     }
 
-    fn insert(state: &mut NodeState, agent_id: &str, instance_id: &str) {
+    fn insert(state: &NodeState, agent_id: &str, instance_id: &str) {
         state
-            .installed_agents
-            .insert(installed(agent_id, instance_id));
+            .add_installed(installed(agent_id, instance_id));
     }
 
     /// ADR-073: two instances of one package are a legal state, so the
@@ -268,13 +266,13 @@ mod tests {
     /// way on every call (map iteration order is not stable).
     #[test]
     fn existing_instance_answers_existence_not_identity() {
-        let mut state = NodeState::new(4);
+        let state = NodeState::new(4);
         let a = AgentInstanceId::new();
         let b = AgentInstanceId::new();
         let other = AgentInstanceId::new();
-        insert(&mut state, "com.acowork.senior-engineer", a.as_str());
-        insert(&mut state, "com.acowork.senior-engineer", b.as_str());
-        insert(&mut state, "com.test.other", other.as_str());
+        insert(&state, "com.acowork.senior-engineer", a.as_str());
+        insert(&state, "com.acowork.senior-engineer", b.as_str());
+        insert(&state, "com.test.other", other.as_str());
 
         let found = existing_instance_of(&state, "com.test.other").expect("present");
         assert_eq!(found.as_str(), other.as_str());
@@ -293,8 +291,8 @@ mod tests {
     /// request — failing closed would silently skip an install.
     #[test]
     fn malformed_instance_row_never_satisfies_an_ensure() {
-        let mut state = NodeState::new(4);
-        insert(&mut state, "com.test.agent", "not-a-uuid");
+        let state = NodeState::new(4);
+        insert(&state, "com.test.agent", "not-a-uuid");
         assert!(existing_instance_of(&state, "com.test.agent").is_none());
     }
 

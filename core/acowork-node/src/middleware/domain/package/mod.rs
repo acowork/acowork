@@ -139,8 +139,8 @@ pub async fn republish_installed_info(
     instance_id: &str,
 ) -> Result<(), String> {
     let entry = {
-        let node = node_state.read().await;
-        node.installed_agents.get(instance_id).cloned()
+        let node = std::sync::Arc::clone(node_state);
+        node.installed_get(instance_id)
     };
     let Some(entry) = entry else {
         return Err(format!("instance '{instance_id}' is not installed on this node"));
@@ -170,7 +170,7 @@ pub async fn republish_installed_info(
 /// fallback path is supported. A pre-ADR-073 flat layout
 /// (`{agent_id}/manifest.toml`) is intentionally NOT auto-migrated —
 /// re-install the package to land it in the new layout.
-pub fn restore_installed_agents(state: &mut NodeState, packages_dir: &Path) {
+pub fn restore_installed_agents(state: &NodeState, packages_dir: &Path) {
     if !packages_dir.exists() {
         return;
     }

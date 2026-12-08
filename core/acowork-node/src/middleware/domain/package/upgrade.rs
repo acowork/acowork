@@ -38,7 +38,7 @@ pub fn upgrade_package(
     agent_id: &str,
     new_package_path: &Path,
     install_dir: &Path,
-    state: &mut NodeState,
+    state: &NodeState,
     dev_mode: bool,
 ) -> Result<()> {
     // ADR-073: the install table is keyed by instance identity.
@@ -46,8 +46,7 @@ pub fn upgrade_package(
 
     // Check if agent is currently installed
     let old_info = state
-        .installed_agents
-        .get(&key)
+        .installed_get(&key)
         .ok_or_else(|| NodeError::AgentNotFound(key.clone()))?
         .clone();
 
@@ -225,7 +224,7 @@ mod tests {
         std::fs::create_dir_all(instance_dir.join("prompts")).unwrap();
         std::fs::write(instance_dir.join("prompts").join("old_only.md"), "v1").unwrap();
 
-        let mut state = NodeState::new(16);
+        let state = NodeState::new(16);
         state.add_installed(InstalledAgent {
             instance_id: "inst-weather".to_string(),
             agent_id: "com.test.weather".to_string(),
@@ -254,7 +253,7 @@ mod tests {
             "com.test.weather",
             &zip_path,
             &install_dir,
-            &mut state,
+            &state,
             true,
         )
         .expect("upgrade should succeed");
@@ -350,11 +349,11 @@ mod tests {
             "shared-skill",
             "SHIPPED-V1",
         );
-        let mut state = NodeState::new(16);
+        let state = NodeState::new(16);
         // Test-unique instance id — see the note in
         // `upgrade_keeps_imported_instance_skill`.
         let instance_id = "inst-weather-both-layers";
-        let installed = install_package(&v1, &install_dir, &mut state, true, instance_id)
+        let installed = install_package(&v1, &install_dir, &state, true, instance_id)
             .expect("install should succeed");
 
         // The agent overrides that same skill in its own layer.
@@ -377,14 +376,13 @@ mod tests {
             "com.test.weather",
             &v2,
             &install_dir,
-            &mut state,
+            &state,
             true,
         )
         .expect("upgrade should succeed");
 
         let upgraded = state
-            .installed_agents
-            .get(instance_id)
+            .installed_get(instance_id)
             .expect("instance is installed after the upgrade")
             .clone();
         let upgraded_dir = PathBuf::from(&upgraded.install_path);
@@ -460,12 +458,12 @@ mod tests {
 
         // 1. Install the shipped package (v1).
         let v1_zip = create_test_zip(&temp_dir, "com.test.weather", "1.0.0");
-        let mut state = NodeState::new(16);
+        let state = NodeState::new(16);
         // A test-unique instance id: `upgrade_package` stages the preserved
         // workspace in `temp_dir()/acowork-upgrade-{instance_id}`, so parallel
         // tests sharing an id would race on that directory.
         let instance_id = "inst-weather-skill-import";
-        let installed = install_package(&v1_zip, &install_dir, &mut state, true, instance_id)
+        let installed = install_package(&v1_zip, &install_dir, &state, true, instance_id)
             .expect("install should succeed");
         let instance_dir = PathBuf::from(&installed.install_path);
         assert_eq!(instance_dir, install_dir.join("com.test.weather").join(instance_id));
@@ -485,7 +483,7 @@ mod tests {
             "com.test.weather",
             &v2_zip,
             &install_dir,
-            &mut state,
+            &state,
             true,
         )
         .expect("upgrade should succeed");
@@ -493,8 +491,7 @@ mod tests {
         // 4. The imported skill is still there, read back through the same
         //    landing-point definition the import used.
         let upgraded = state
-            .installed_agents
-            .get(instance_id)
+            .installed_get(instance_id)
             .expect("instance is installed after the upgrade")
             .clone();
         let upgraded_dir = PathBuf::from(&upgraded.install_path);
@@ -526,13 +523,13 @@ mod tests {
 
     #[test]
     fn test_upgrade_not_installed() {
-        let mut state = NodeState::new(16);
+        let state = NodeState::new(16);
         let result = upgrade_package(
             "",
             "com.test.unknown",
             Path::new("/tmp/nonexistent.bot"),
             Path::new("/tmp/installed"),
-            &mut state,
+            &state,
             true,
         );
         assert!(result.is_err());
@@ -550,7 +547,7 @@ mod tests {
         let zip_path = create_test_zip(&temp_dir, "com.test.other", "2.0.0");
 
         // Add old agent to state
-        let mut state = NodeState::new(16);
+        let state = NodeState::new(16);
         let manifest = acowork_core::AgentManifest::from_toml(
             r#"
             agent_id = "com.test.weather"
@@ -584,7 +581,7 @@ mod tests {
             "com.test.weather",
             &zip_path,
             &temp_dir.join("installed"),
-            &mut state,
+            &state,
             true,
         );
         assert!(result.is_err());

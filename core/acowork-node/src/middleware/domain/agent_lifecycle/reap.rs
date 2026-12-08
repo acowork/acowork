@@ -124,11 +124,13 @@ pub fn parse_runtime_args(pid: u32, args: &[String]) -> Option<RuntimeCandidate>
 /// Returns `(adopt, skip)` — the skip set is for diagnostics only.
 pub fn classify_candidates(
     candidates: Vec<RuntimeCandidate>,
-    installed: &crate::model::install::InstallTable,
+    installed: &[crate::model::agent::InstalledAgent],
 ) -> (Vec<RuntimeCandidate>, Vec<RuntimeCandidate>) {
-    candidates
-        .into_iter()
-        .partition(|c| installed.contains(&c.instance_id))
+    candidates.into_iter().partition(|c| {
+        installed
+            .iter()
+            .any(|info| info.instance_id == c.instance_id)
+    })
 }
 
 /// Scan the local process list for `acowork-runtime` processes and
@@ -481,7 +483,7 @@ mod tests {
             },
         ];
 
-        let (adopt, skip) = classify_candidates(candidates, &installed);
+        let (adopt, skip) = classify_candidates(candidates, &installed.to_vec());
         assert_eq!(adopt.len(), 1);
         assert_eq!(adopt[0].agent_id, "com.example.keep");
         assert_eq!(skip.len(), 1);

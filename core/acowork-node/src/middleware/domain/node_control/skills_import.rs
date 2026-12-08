@@ -14,8 +14,8 @@ pub(super) async fn handle(
     // command gate — the agent id is display/package identity only.
     let key = cmd.instance_id.clone();
     let skills_dir = {
-        let node = state.read().await;
-        match node.installed_agents.get(&key) {
+        let node = std::sync::Arc::clone(state);
+        match node.installed_get(&key) {
             Some(info) => crate::middleware::domain::package::skills::agent_skills_dir(&info.install_path),
             None => {
                 return reply.msg(

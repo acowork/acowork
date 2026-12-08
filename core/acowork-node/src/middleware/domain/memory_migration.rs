@@ -170,8 +170,7 @@ impl Default for PassOptions {
 /// table, not from `state.json`.
 pub fn plan(state: &NodeState) -> Vec<Target> {
     let mut targets: Vec<Target> = state
-        .installed_agents
-        .values()
+        .installed_all().into_iter()
         .map(|info| Target {
             instance_id: info.instance_id.clone(),
             work_dir: workspace::workspace_dir(&info.install_path),
@@ -250,7 +249,7 @@ pub async fn startup_pass(
     identity: Arc<RwLock<NodeIdentity>>,
 ) {
     let targets = {
-        let node = state.read().await;
+        let node = std::sync::Arc::clone(&state);
         plan(&node)
     };
     if targets.is_empty() {
@@ -643,7 +642,7 @@ mod tests {
     #[test]
     fn plan_sorts_by_instance_id_and_marks_running() {
         let root = std::env::temp_dir();
-        let mut state = NodeState::new(16);
+        let state = NodeState::new(16);
         for id in ["bbb", "aaa"] {
             state.add_installed(crate::model::agent::InstalledAgent {
                 instance_id: id.to_string(),
@@ -1067,7 +1066,7 @@ mod tests {
     #[tokio::test]
     async fn the_startup_pass_is_quiet_with_nothing_installed() {
         let root = tempfile::tempdir().unwrap();
-        let state: SharedNodeState = Arc::new(RwLock::new(NodeState::new(16)));
+        let state: SharedNodeState = Arc::new(NodeState::new(16));
         let config = NodeConfig {
             home: root.path().to_path_buf(),
             ..NodeConfig::default()

@@ -87,7 +87,7 @@ mod tests {
 
     fn state(home: &std::path::Path) -> NodeHttpState {
         NodeHttpState {
-            node: Arc::new(tokio::sync::RwLock::new(NodeState::new(8))),
+            node: Arc::new(NodeState::new(8)),
             config: NodeConfig {
                 home: home.to_path_buf(),
                 ..NodeConfig::default()

@@ -34,7 +34,7 @@ use crate::model::agent::{InstalledAgent};
 pub fn install_package(
     package_path: &Path,
     install_dir: &Path,
-    state: &mut NodeState,
+    state: &NodeState,
     dev_mode: bool,
     instance_id: &str,
 ) -> Result<InstalledAgent> {
@@ -303,9 +303,9 @@ Body.
 
         let zip_path = create_test_zip(&temp_dir, manifest_toml);
         let install_dir = temp_dir.join("installed");
-        let mut state = NodeState::new(16);
+        let state = NodeState::new(16);
 
-        let result = install_package(&zip_path, &install_dir, &mut state, true, "inst-1");
+        let result = install_package(&zip_path, &install_dir, &state, true, "inst-1");
         assert!(result.is_ok());
         let info = result.unwrap();
         assert_eq!(info.instance_id, "inst-1");
@@ -337,13 +337,13 @@ Body.
 
         let zip_path = create_test_zip(&temp_dir, manifest_toml);
         let install_dir = temp_dir.join("installed");
-        let mut state = NodeState::new(16);
+        let state = NodeState::new(16);
 
         // First install should succeed
-        install_package(&zip_path, &install_dir, &mut state, true, "inst-dup").unwrap();
+        install_package(&zip_path, &install_dir, &state, true, "inst-dup").unwrap();
 
         // Second install should fail
-        let result = install_package(&zip_path, &install_dir, &mut state, true, "inst-dup");
+        let result = install_package(&zip_path, &install_dir, &state, true, "inst-dup");
         assert!(result.is_err());
 
         // Cleanup
@@ -368,9 +368,9 @@ Body.
         zip.finish().unwrap();
 
         let install_dir = temp_dir.join("installed");
-        let mut state = NodeState::new(16);
+        let state = NodeState::new(16);
 
-        let result = install_package(&zip_path, &install_dir, &mut state, true, "inst-nomanifest");
+        let result = install_package(&zip_path, &install_dir, &state, true, "inst-nomanifest");
         assert!(result.is_err());
 
         // Cleanup
@@ -406,9 +406,9 @@ Body.
         let manifest_toml = graph_manifest("com.test.graph", "missing-skill");
         let zip_path = create_test_zip_with_skills(&temp_dir, &manifest_toml, &["other-skill"]);
         let install_dir = temp_dir.join("installed");
-        let mut state = NodeState::new(16);
+        let state = NodeState::new(16);
 
-        let result = install_package(&zip_path, &install_dir, &mut state, true, "inst-graph");
+        let result = install_package(&zip_path, &install_dir, &state, true, "inst-graph");
         let err = result.expect_err("install must be refused");
         let msg = err.to_string();
         assert!(msg.contains("missing-skill"), "message was: {msg}");
@@ -449,9 +449,9 @@ Body.
         let manifest_toml = graph_manifest("com.test.graph.inst", "declared-skill");
         let zip_path = create_test_zip_with_skills(&temp_dir, &manifest_toml, &[]);
         let install_dir = temp_dir.join("installed");
-        let mut state = NodeState::new(16);
+        let state = NodeState::new(16);
 
-        let result = install_package(&zip_path, &install_dir, &mut state, true, "inst-graph-inst");
+        let result = install_package(&zip_path, &install_dir, &state, true, "inst-graph-inst");
         let err = result.expect_err("the instance layer must not satisfy a package capability");
         assert!(
             err.to_string().contains("declared-skill"),
@@ -470,9 +470,9 @@ Body.
         let manifest_toml = graph_manifest("com.test.graph.ok", "decompose-skill");
         let zip_path = create_test_zip_with_skills(&temp_dir, &manifest_toml, &["decompose-skill"]);
         let install_dir = temp_dir.join("installed");
-        let mut state = NodeState::new(16);
+        let state = NodeState::new(16);
 
-        let info = install_package(&zip_path, &install_dir, &mut state, true, "inst-graph-ok")
+        let info = install_package(&zip_path, &install_dir, &state, true, "inst-graph-ok")
             .expect("install must succeed");
         assert_eq!(info.agent_id, "com.test.graph.ok");
 

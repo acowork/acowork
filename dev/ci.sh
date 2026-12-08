@@ -157,6 +157,21 @@ run_node_layer_redline() {
         echo "$protocol_violations"
         exit 1
     fi
+    # The node fact aggregate locks per fact (unit table / install table /
+    # relay / snapshot). Wrapping it in one shared lock again reintroduces
+    # the class the split removed: a business task holding the global write
+    # lock across a filesystem round-trip stalls every reader, which is why
+    # /health used to need a two-second lock probe. `SharedNodeState` is a
+    # plain Arc, and no accessor may hand a guard out.
+    local global_lock_violations
+    global_lock_violations=$(grep -rnE "(RwLock|Mutex)<(crate::state::)?NodeState>|RwLock::new\((crate::state::)?NodeState|RwLock::new\((node_state|state)\)\)|-> *(tokio::sync::)?RwLock(Read|Write)Guard" \
+        acowork-node/src acowork-node/tests --include="*.rs" \
+        | grep -v ":[0-9]*:[[:space:]]*//" || true)
+    if [ -n "$global_lock_violations" ]; then
+        echo "ERROR: acowork-node NodeState locks per fact — never wrap it in a shared lock or return a lock guard"
+        echo "$global_lock_violations"
+        exit 1
+    fi
     echo "acowork-node layer red lines: OK"
 }
 

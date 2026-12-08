@@ -669,8 +669,8 @@ async fn migrate_memory(
     // The install table comes off the packages dir, exactly as the daemon and
     // `agents list` build it (§6.5). A running agent's store is skipped by the
     // pass itself, so this needs no live daemon to consult.
-    let mut state = NodeState::new(config.max_agents);
-    crate::middleware::domain::package::restore_installed_agents(&mut state, &config.packages_dir());
+    let state = NodeState::new(config.max_agents);
+    crate::middleware::domain::package::restore_installed_agents(&state, &config.packages_dir());
     let mut targets = crate::middleware::domain::memory_migration::plan(&state);
     if let Some(instance) = instance {
         targets.retain(|t| t.instance_id == instance);
@@ -748,12 +748,12 @@ async fn migrate_memory(
 /// id so multiple instances of the same package are distinguishable.
 fn print_agents(home: &Path, packages_dir: &Path) {
     // Rebuild the install table from disk (same logic the daemon uses).
-    let mut state = NodeState::new(16);
-    crate::middleware::domain::package::restore_installed_agents(&mut state, packages_dir);
+    let state = NodeState::new(16);
+    crate::middleware::domain::package::restore_installed_agents(&state, packages_dir);
 
     let snapshot = NodeState::load_snapshot(home);
 
-    if state.installed_agents.is_empty() {
+    if state.installed_is_empty() {
         println!("No agents installed on this node.");
         return;
     }
@@ -762,7 +762,7 @@ fn print_agents(home: &Path, packages_dir: &Path) {
         "{:<16} {:<40} {:<12} {:<8} {:<8} HTTP_PORT",
         "INSTANCE", "AGENT", "VERSION", "STATE", "PID"
     );
-    for info in state.installed_agents.values() {
+    for info in state.installed_all().into_iter() {
         let running = snapshot
             .as_ref()
             .and_then(|s| s.agents.iter().find(|a| a.instance_id == info.instance_id));
@@ -814,11 +814,10 @@ fn tail_logs(
     // this on every start; the CLI does the same on demand rather than
     // relying on a stale state.json (which only persists running-agent
     // PIDs, not the install inventory).
-    let mut state = NodeState::new(16);
-    crate::middleware::domain::package::restore_installed_agents(&mut state, packages_dir);
+    let state = NodeState::new(16);
+    crate::middleware::domain::package::restore_installed_agents(&state, packages_dir);
     let info = state
-        .installed_agents
-        .get(instance_id)
+        .installed_get(instance_id)
         .ok_or_else(|| {
             NodeError::AgentNotFound(format!(
                 "instance '{instance_id}' not installed (run `agents list` to see installed instances)"

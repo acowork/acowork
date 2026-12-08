@@ -46,14 +46,13 @@ pub struct CheckItem {
 pub fn prepare_publish(
     instance_id: &str,
     clean: bool,
-    state: &mut NodeState,
+    state: &NodeState,
 ) -> Result<PrepareResult> {
     // ADR-073: the install table is keyed by instance identity.
     let key = instance_id.to_string();
 
     let info = state
-        .installed_agents
-        .get(&key)
+        .installed_get(&key)
         .ok_or_else(|| NodeError::AgentNotFound(key.clone()))?;
 
     // Clone paths to avoid borrow conflicts with mutation below
@@ -316,8 +315,7 @@ pub fn prepare_publish(
         if manifest_dev_value {
             let mut manifest = {
                 let info = state
-                    .installed_agents
-                    .get(&key)
+                    .installed_get(&key)
                     .ok_or_else(|| NodeError::AgentNotFound(key.clone()))?
                     .clone();
                 info.manifest.clone()
@@ -337,9 +335,7 @@ pub fn prepare_publish(
             });
 
             // Update in-memory manifest
-            if let Some(info) = state.installed_agents.get_mut(&key) {
-                info.manifest = manifest;
-            }
+            state.installed_update(&key, |info| info.manifest = manifest);
         }
 
         // Clear recordings/ directory
@@ -395,8 +391,7 @@ pub fn build_package(
     let key = instance_id.to_string();
 
     let info = state
-        .installed_agents
-        .get(&key)
+        .installed_get(&key)
         .ok_or_else(|| NodeError::AgentNotFound(key.clone()))?;
 
     let agent_dir = Path::new(&info.install_path);
@@ -491,7 +486,7 @@ mod tests {
     use super::*;
     use crate::model::agent::InstalledAgent;
 
-    fn create_test_agent(state: &mut NodeState, agent_id: &str, install_path: &str) {
+    fn create_test_agent(state: &NodeState, agent_id: &str, install_path: &str) {
         let install_path = Path::new(install_path);
         std::fs::create_dir_all(install_path.join("prompts")).unwrap();
         std::fs::create_dir_all(install_path.join("skills/search")).unwrap();
@@ -560,11 +555,11 @@ model = "gpt-4"
         std::fs::create_dir_all(&temp_dir).unwrap();
 
         let install_dir = temp_dir.join("installed");
-        let mut state = NodeState::new(16);
-        create_test_agent(&mut state, "com.test.weather", &install_dir.to_string_lossy());
+        let state = NodeState::new(16);
+        create_test_agent(&state, "com.test.weather", &install_dir.to_string_lossy());
 
         let result =
-            prepare_publish("inst-com.test.weather", false, &mut state)
+            prepare_publish("inst-com.test.weather", false, &state)
                 .unwrap();
         assert!(
             result.errors.is_empty(),
@@ -598,7 +593,7 @@ temperature = 0.7"#,
         )
         .unwrap();
 
-        let mut state = NodeState::new(16);
+        let state = NodeState::new(16);
         let manifest = acowork_core::AgentManifest::from_toml(
             r#"agent_id = "com.test.invalid"
 version = "1.0.0"
@@ -621,7 +616,7 @@ temperature = 0.7
         });
 
         let result =
-            prepare_publish("inst-com.test.invalid", false, &mut state)
+            prepare_publish("inst-com.test.invalid", false, &state)
                 .unwrap();
         assert!(
             !result.warnings.is_empty() || !result.errors.is_empty(),
@@ -659,7 +654,7 @@ model = "gpt-4"
         )
         .unwrap();
 
-        let mut state = NodeState::new(16);
+        let state = NodeState::new(16);
         let manifest = acowork_core::AgentManifest::from_toml(
             r#"agent_id = "com.test.dev"
 version = "1.0.0"
@@ -683,10 +678,10 @@ model = "gpt-4"
             manifest,
         });
 
-        let result = prepare_publish("inst-com.test.dev", true, &mut state).unwrap();
+        let result = prepare_publish("inst-com.test.dev", true, &state).unwrap();
         assert!(result.cleaned, "Should have performed cleanup");
         assert!(
-            !state.installed_agents.get("inst-com.test.dev").unwrap().manifest.dev,
+            !state.installed_get("inst-com.test.dev").unwrap().manifest.dev,
             "dev should be cleared"
         );
 
@@ -702,8 +697,8 @@ model = "gpt-4"
 
         let install_dir = temp_dir.join("installed");
         let output_dir = temp_dir.join("output");
-        let mut state = NodeState::new(16);
-        create_test_agent(&mut state, "com.test.weather", &install_dir.to_string_lossy());
+        let state = NodeState::new(16);
+        create_test_agent(&state, "com.test.weather", &install_dir.to_string_lossy());
 
         let result =
             build_package("inst-com.test.weather", "com.test.weather", &output_dir, false, None, &state)

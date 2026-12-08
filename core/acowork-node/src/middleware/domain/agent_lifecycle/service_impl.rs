@@ -59,7 +59,7 @@ impl AgentLifecycleService for DaemonAgentLifecycle {
             .await
         {
             Ok(generation) => {
-                self.state.read().await.save_snapshot(&self.config.home);
+                self.state.save_snapshot(&self.config.home);
                 Ok(StartOutcome::Started { generation })
             }
             Err(NodeError::AgentAlreadyRunning(id)) => Ok(StartOutcome::AlreadyRunning {
@@ -81,7 +81,7 @@ impl AgentLifecycleService for DaemonAgentLifecycle {
         let mgr = self.manager(ctx);
         match mgr.stop_agent(instance_id, agent_id, &self.state).await {
             Ok(()) => {
-                self.state.read().await.save_snapshot(&self.config.home);
+                self.state.save_snapshot(&self.config.home);
                 Ok(StopOutcome::Stopped)
             }
             Err(NodeError::AgentNotRunning(id)) => Ok(StopOutcome::AlreadyStopped {
@@ -106,16 +106,12 @@ impl AgentLifecycleService for DaemonAgentLifecycle {
             // Cheap pre-check against the authoritative table; the real
             // gate is the single-flight start below, so a racing
             // per-instance `start` still cannot double-spawn.
-            if self.state.read().await.is_running(instance_id) {
+            if self.state.is_running(instance_id) {
                 report.already_running += 1;
                 continue;
             }
             let agent_id = match self
-                .state
-                .read()
-                .await
-                .installed_agents
-                .get(instance_id)
+                .state.installed_get(instance_id)
                 .map(|info| info.agent_id.clone())
             {
                 Some(agent_id) => agent_id,
@@ -138,7 +134,7 @@ impl AgentLifecycleService for DaemonAgentLifecycle {
             }
         }
         if report.started > 0 {
-            self.state.read().await.save_snapshot(&self.config.home);
+            self.state.save_snapshot(&self.config.home);
         }
         tracing::info!(
             requested = instance_ids.len(),
@@ -157,10 +153,7 @@ impl AgentLifecycleService for DaemonAgentLifecycle {
     async fn health_check_all(&self) -> Vec<(String, bool)> {
         // ADR-073: the table is keyed by instance id, not package id.
         let slots: Vec<_> = self
-            .state
-            .read()
-            .await
-            .running_slots()
+            .state.running_slots()
             .into_iter()
             .map(|s| (s.instance_id.clone(), s.pid))
             .collect();

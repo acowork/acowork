@@ -40,10 +40,8 @@ impl NodePackageContentService {
     /// Look up the installed instance, cloning it out so the state lock is
     /// released before any filesystem work.
     async fn installed(&self, instance_id: &str) -> Result<InstalledAgent, PackageError> {
-        let node = self.node.read().await;
-        node.installed_agents
-            .get(instance_id)
-            .cloned()
+        let node = std::sync::Arc::clone(&self.node);
+        node.installed_get(instance_id)
             .ok_or_else(|| PackageError::NotInstalled(instance_id.to_string()))
     }
 

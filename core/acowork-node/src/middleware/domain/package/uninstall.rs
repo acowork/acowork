@@ -18,15 +18,14 @@ pub fn uninstall_package(
     instance_id: &str,
     agent_id: &str,
     _install_dir: &Path,
-    state: &mut NodeState,
+    state: &NodeState,
 ) -> Result<()> {
     // ADR-073: the install table is keyed by instance identity.
     let key = instance_id.to_string();
 
     // Check if agent is installed
     let info = state
-        .installed_agents
-        .get(&key)
+        .installed_get(&key)
         .ok_or_else(|| NodeError::AgentNotFound(key.clone()))?
         .clone();
 
@@ -55,9 +54,9 @@ mod tests {
 
     #[test]
     fn test_uninstall_not_installed() {
-        let mut state = NodeState::new(16);
+        let state = NodeState::new(16);
         let install_dir = Path::new("/tmp/nonexistent");
-        let result = uninstall_package("", "com.test.unknown", install_dir, &mut state);
+        let result = uninstall_package("", "com.test.unknown", install_dir, &state);
         assert!(result.is_err());
     }
 }

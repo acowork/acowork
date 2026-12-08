@@ -61,7 +61,7 @@ fn slot(instance_id: &str, agent_id: &str, http_port: u16) -> AgentSlot {
 
 #[test]
 fn install_table_round_trips_and_removal_is_idempotent() {
-    let mut state = NodeState::new(4);
+    let state = NodeState::new(4);
     assert!(!state.is_installed("i-1"));
 
     state.add_installed(installed("i-1", "com.test.a"));
@@ -69,17 +69,17 @@ fn install_table_round_trips_and_removal_is_idempotent() {
 
     // Re-adding the same instance replaces, never duplicates.
     state.add_installed(installed("i-1", "com.test.a"));
-    assert_eq!(state.installed_agents.len(), 1);
+    assert_eq!(state.installed_len(), 1);
 
     assert!(state.remove_installed("i-1").is_some());
     assert!(state.remove_installed("i-1").is_none());
     assert!(!state.is_installed("i-1"));
-    assert!(state.installed_agents.is_empty());
+    assert!(state.installed_is_empty());
 }
 
 #[test]
 fn agent_count_counts_units_not_installs() {
-    let mut state = NodeState::new(4);
+    let state = NodeState::new(4);
     state.add_installed(installed("i-1", "com.test.a"));
 
     // Installed but not running: the two tables answer different questions.
@@ -108,7 +108,7 @@ fn agent_count_counts_units_not_installs() {
 #[test]
 fn a_snapshot_save_projects_exactly_the_running_units() {
     let tmp = tempfile::tempdir().unwrap();
-    let mut state = NodeState::new(4);
+    let state = NodeState::new(4);
     state.add_installed(installed("i-1", "com.test.a"));
     state.add_installed(installed("i-2", "com.test.b"));
     state.track_running(slot("i-1", "com.test.a", 4321));
@@ -124,7 +124,7 @@ fn a_snapshot_save_projects_exactly_the_running_units() {
 
 #[test]
 fn connected_restamps_on_every_true_and_keeps_the_stamp_on_disconnect() {
-    let mut state = NodeState::new(4);
+    let state = NodeState::new(4);
     assert!(state.snapshot().last_connected_at.is_none());
 
     state.set_connected(true, Some("127.0.0.1:19875".into()));
@@ -146,35 +146,32 @@ fn connected_restamps_on_every_true_and_keeps_the_stamp_on_disconnect() {
 
 #[tokio::test]
 async fn concurrent_install_writers_never_lose_an_entry() {
-    let state = Arc::new(tokio::sync::RwLock::new(NodeState::new(64)));
+    let state = Arc::new(NodeState::new(64));
     let mut tasks = Vec::new();
     for n in 0..32 {
         let state = Arc::clone(&state);
         tasks.push(tokio::spawn(async move {
             let id = format!("i-{n}");
-            state.write().await.add_installed(installed(&id, "com.test.a"));
+            state.add_installed(installed(&id, "com.test.a"));
         }));
     }
     for t in tasks {
         t.await.unwrap();
     }
-    assert_eq!(state.read().await.installed_agents.len(), 32);
+    assert_eq!(state.installed_len(), 32);
 }
 
 #[tokio::test]
 async fn a_snapshot_save_does_not_lose_a_concurrent_install() {
     let tmp = tempfile::tempdir().unwrap();
     let home = tmp.path().to_path_buf();
-    let state = Arc::new(tokio::sync::RwLock::new(NodeState::new(64)));
+    let state = Arc::new(NodeState::new(64));
 
     let writer = {
         let state = Arc::clone(&state);
         tokio::spawn(async move {
             for n in 0..16 {
-                state
-                    .write()
-                    .await
-                    .add_installed(installed(&format!("i-{n}"), "com.test.a"));
+                state.add_installed(installed(&format!("i-{n}"), "com.test.a"));
             }
         })
     };
@@ -183,7 +180,7 @@ async fn a_snapshot_save_does_not_lose_a_concurrent_install() {
         let home = home.clone();
         tokio::spawn(async move {
             for _ in 0..8 {
-                state.read().await.save_snapshot(&home);
+                state.save_snapshot(&home);
                 tokio::task::yield_now().await;
             }
         })
@@ -191,7 +188,7 @@ async fn a_snapshot_save_does_not_lose_a_concurrent_install() {
     writer.await.unwrap();
     saver.await.unwrap();
 
-    assert_eq!(state.read().await.installed_agents.len(), 16);
+    assert_eq!(state.installed_len(), 16);
     // The last save is a valid projection of *some* moment, never a torn one.
     let loaded = NodeState::load_snapshot(&home).unwrap();
     assert_eq!(loaded.agent_count, loaded.agents.len());

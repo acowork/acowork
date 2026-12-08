@@ -32,7 +32,7 @@ pub(super) const TOKEN: &str = "e2e-node-token";
 
 fn state(home: &Path, max_sessions: usize) -> NodeHttpState {
     NodeHttpState {
-        node: std::sync::Arc::new(tokio::sync::RwLock::new(NodeState::new(4))),
+        node: std::sync::Arc::new(NodeState::new(4)),
         config: NodeConfig {
             home: home.to_path_buf(),
             shell_enabled: true,

@@ -57,13 +57,13 @@ pub(super) async fn handle(
     // the guard and the retained-inventory re-publish runs
     // outside it (261a8f77 lock-discipline class).
     let (result, upgraded_info) = {
-        let mut node = state.write().await;
+        let node = std::sync::Arc::clone(state);
         let result = crate::middleware::domain::package::upgrade::upgrade_package(
             &cmd.instance_id,
             &cmd.agent_id,
             &source_path,
             &install_dir,
-            &mut node,
+            &node,
             cmd.dev_mode,
         );
         if let Some(tmp) = spooled {
@@ -72,7 +72,7 @@ pub(super) async fn handle(
         // ADR-073: instance id is mandatory and UUID-validated at
         // the command gate — no agent_id fallback for the key.
         let key = cmd.instance_id.clone();
-        let upgraded_info = node.installed_agents.get(&key).cloned();
+        let upgraded_info = node.installed_get(&key);
         (result, upgraded_info)
     };
 

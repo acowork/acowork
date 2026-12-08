@@ -22,12 +22,12 @@ pub(super) async fn handle(
     // stall every state reader — same class as the 261a8f77
     // reaper regression).
     let result = {
-        let mut node = state.write().await;
+        let node = std::sync::Arc::clone(state);
         crate::middleware::domain::package::uninstall::uninstall_package(
             &cmd.instance_id,
             &cmd.agent_id,
             &install_dir,
-            &mut node,
+            &node,
         )
     };
     match result {

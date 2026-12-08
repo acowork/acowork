@@ -69,17 +69,14 @@ impl NodeIdentityService for DaemonNodeIdentityService {
                 "Node display name renamed"
             );
             let snapshot = identity.clone();
-            let count = self.node.read().await.agent_count() as u32;
+            let count = self.node.agent_count() as u32;
             (snapshot.node_id.clone(), snapshot, count)
         };
 
         // Retained-info republish: a convergence shortcut, not the source
         // of truth — the daemon re-reads identity.json each heartbeat.
         let live_host = self
-            .node
-            .read()
-            .await
-            .live_advertise_host
+            .node.live_advertise_host
             .lock()
             .map(|h| h.clone())
             .unwrap_or_default();
@@ -117,7 +114,7 @@ mod tests {
             enrolled_at: None,
         }));
         let config = NodeConfig { home: home.to_path_buf(), ..NodeConfig::default() };
-        let node = Arc::new(RwLock::new(NodeState::new(8)));
+        let node = Arc::new(NodeState::new(8));
         (
             DaemonNodeIdentityService::new(
                 identity.clone(),

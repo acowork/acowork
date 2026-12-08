@@ -72,7 +72,7 @@ async fn ensure_reports_missing_instances_without_touching_the_others() {
 async fn a_running_slot_is_ensured_as_already_running_and_stops_idempotently() {
     let state = test_state();
     {
-        let node = state.write().await;
+        let node = std::sync::Arc::clone(&state);
         let units = node.units();
         let grant = units.begin_start(TEST_INSTANCE_ID, "com.test.agent").unwrap();
         units.commit_running(

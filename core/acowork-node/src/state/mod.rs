@@ -1,41 +1,51 @@
-//! NodeState — the GatewayState replacement (ADR-055 §6.20).
+//! NodeState — the node's fact aggregate (ADR-055 §6.20).
 //!
-//! In Phase 2a this holds only the runtime snapshot used by
-//! `acowork-node status` and the info heartbeat. In Phase 2b the
-//! Runtime process table (migrated from gateway `lifecycle/`) and the
-//! local install table (migrated from gateway `package_manager/`)
-//! land here — `SharedState` / `GatewayError` references are
-//! re-based onto this type + [`crate::model::error::NodeError`].
+//! Four independent facts live here: the Runtime unit table, the local
+//! install table, the LSP relay process, and the runtime snapshot the CLI
+//! and the heartbeat read. Each owns its own lock.
+//!
+//! The aggregate used to be one `RwLock<NodeState>` that every caller took
+//! for the whole of its operation. Because business methods did synchronous
+//! filesystem work while holding it, an install's disk round-trip blocked
+//! every reader — which is why the reverse proxy's `/health` needed a
+//! two-second lock-probe budget. The split removes the shared lock instead
+//! of widening that budget.
+//!
+//! The invariant is carried by the API shape, not by discipline: **no method
+//! hands out a lock guard**. Every accessor returns an owned value (or an
+//! `Arc` to a table that locks per entry), so a caller cannot hold a node
+//! lock across an `.await` or an fs call even if it wanted to.
 
 use std::path::Path;
-use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, RwLock};
 
 use chrono::Utc;
-use tokio::sync::RwLock;
 
-use crate::model::error::Result;
 use crate::middleware::common::port_allocator::PortAllocator;
-
+use crate::model::error::Result;
 
 // The process/install/snapshot data models live in `crate::model`; this
-// module is the aggregate handle over them (its split into independent
-// handles is the remaining S1 step).
+// module is the aggregate handle over them.
 use crate::model::agent::{AgentSlot, AgentSnapshot, InstalledAgent};
 use crate::model::install::InstallTable;
+use crate::model::lsp_relay::LspRelayProcessState;
 use crate::model::snapshot::NodeRuntimeSnapshot;
 use crate::model::unit::{self};
 
 #[cfg(test)]
 mod characterization_tests;
 
-/// Node Agent in-memory state.
+/// Node Agent in-memory state — a bundle of independently locked handles.
+///
+/// Cheap to share (`Arc<NodeState>`); never wrapped in an outer lock.
 #[derive(Debug)]
 pub struct NodeState {
-    /// Capacity limit (§6.18) — enforced by `process` in Phase 2b.
+    /// Capacity limit (§6.18) — enforced by the lifecycle. Immutable.
     pub max_agents: u32,
     /// The Runtime unit table — the single writer of the
     /// "one live process per instance" invariant (ADR-055 §6.20,
-    /// `state::unit`). ADR-073: key is the instance identity, never
+    /// `model::unit`). ADR-073: key is the instance identity, never
     /// the package id.
     ///
     /// There is deliberately no second process map: `Starting` and
@@ -47,34 +57,33 @@ pub struct NodeState {
     units: Arc<unit::UnitTable>,
     /// Local install table (installed instances, `instance_id` → info).
     /// ADR-073: key is the instance identity, never the package id.
-    /// S1: the map and its invariants live in [`InstallTable`].
-    pub installed_agents: InstallTable,
+    installed: RwLock<InstallTable>,
     /// Node-local LSP relay process state (ADR-055 §6.7, Phase 4).
-    /// Managed by `sidecar::lsp_relay_supervisor` — the Node now hosts
-    /// the relay instead of the Gateway. `None` while stopped.
-    pub lsp_relay_process: Option<crate::model::lsp_relay::LspRelayProcessState>,
+    /// Managed by the relay supervisor — the Node hosts the relay instead
+    /// of the Gateway. `None` while stopped.
+    lsp_relay_process: RwLock<Option<LspRelayProcessState>>,
     /// Shared Runtime loopback port registry (ADR-055 §6.4). Every
     /// `start` command allocates from here (probe + reserve under one
     /// lock) so concurrent starts can never receive the same port; the
     /// reservation is released on stop / process exit / spawn failure.
-    pub port_allocator: std::sync::Arc<PortAllocator>,
+    pub port_allocator: Arc<PortAllocator>,
     /// Live public host of this node's reverse proxy (§6.3.3). Set at
     /// connect time — either the configured `advertise_host` or (when
     /// `advertise_host_auto`) the freshly detected LAN IP. Start/Stop
     /// and heartbeat paths publish NodeInfo with this host so the
     /// Gateway always sees the current address after a network change.
-    pub live_advertise_host: std::sync::Arc<std::sync::Mutex<String>>,
+    pub live_advertise_host: Arc<std::sync::Mutex<String>>,
     /// Serial install gate (ADR-073 install atomicity): the node's one
     /// install slot plus its queue. `None` until the control plane has
     /// connected — the gate's worker publishes retained inventory, so it
     /// cannot exist before there is an MQTT client. An install command
     /// arriving in that window is refused loudly, never silently queued.
-    pub install_gate: Option<std::sync::Arc<crate::middleware::common::install_gate::InstallGate>>,
+    install_gate: RwLock<Option<Arc<crate::middleware::common::install_gate::InstallGate>>>,
     /// This daemon's boot epoch — see [`NodeRuntimeSnapshot::boot_epoch`].
     /// `0` until [`NodeState::begin_boot`] runs; the daemon calls it once,
     /// before the control plane publishes anything.
-    boot_epoch: u64,
-    snapshot: NodeRuntimeSnapshot,
+    boot_epoch: AtomicU64,
+    snapshot: RwLock<NodeRuntimeSnapshot>,
 }
 
 impl NodeState {
@@ -82,13 +91,13 @@ impl NodeState {
         Self {
             max_agents,
             units: Arc::new(unit::UnitTable::new()),
-            installed_agents: InstallTable::new(),
-            lsp_relay_process: None,
-            port_allocator: std::sync::Arc::new(PortAllocator::new()),
-            live_advertise_host: std::sync::Arc::new(std::sync::Mutex::new(String::new())),
-            install_gate: None,
-            boot_epoch: 0,
-            snapshot: NodeRuntimeSnapshot::default(),
+            installed: RwLock::new(InstallTable::new()),
+            lsp_relay_process: RwLock::new(None),
+            port_allocator: Arc::new(PortAllocator::new()),
+            live_advertise_host: Arc::new(std::sync::Mutex::new(String::new())),
+            install_gate: RwLock::new(None),
+            boot_epoch: AtomicU64::new(0),
+            snapshot: RwLock::new(NodeRuntimeSnapshot::default()),
         }
     }
 
@@ -104,38 +113,79 @@ impl NodeState {
     /// `state.json` still gets a usable value (`prev + 1` from a
     /// best-effort read) — a stale counter costs one redundant autostart
     /// pass, while refusing to boot costs everything.
-    pub fn begin_boot(&mut self, home: &Path) -> u64 {
+    pub fn begin_boot(&self, home: &Path) -> u64 {
         let previous = Self::load_snapshot(home)
             .map(|s| s.boot_epoch)
             .unwrap_or(0);
-        self.boot_epoch = previous.saturating_add(1);
-        self.snapshot.boot_epoch = self.boot_epoch;
+        let epoch = previous.saturating_add(1);
+        self.boot_epoch.store(epoch, Ordering::SeqCst);
+        self.snapshot.write().unwrap().boot_epoch = epoch;
+        // The fs write happens with NO node lock held: only the snapshot
+        // clone above was locked, and it is already released.
         self.save_snapshot(home);
-        self.boot_epoch
+        epoch
     }
 
     /// This daemon's boot epoch (`0` before [`Self::begin_boot`]).
     pub fn boot_epoch(&self) -> u64 {
-        self.boot_epoch
+        self.boot_epoch.load(Ordering::SeqCst)
     }
 
     /// Install the gate once the control plane can service it.
     pub fn set_install_gate(
-        &mut self,
-        gate: std::sync::Arc<crate::middleware::common::install_gate::InstallGate>,
+        &self,
+        gate: Arc<crate::middleware::common::install_gate::InstallGate>,
     ) {
-        self.install_gate = Some(gate);
+        *self.install_gate.write().unwrap() = Some(gate);
     }
 
     /// The node's install gate, if the control plane has started it.
-    pub fn install_gate(&self) -> Option<std::sync::Arc<crate::middleware::common::install_gate::InstallGate>> {
-        self.install_gate.clone()
+    pub fn install_gate(
+        &self,
+    ) -> Option<Arc<crate::middleware::common::install_gate::InstallGate>> {
+        self.install_gate.read().unwrap().clone()
     }
 
     /// Whether an agent instance is installed on this node.
     /// `instance_id` is the install-table key (ADR-073).
     pub fn is_installed(&self, instance_id: &str) -> bool {
-        self.installed_agents.contains(instance_id)
+        self.installed.read().unwrap().contains(instance_id)
+    }
+
+    /// One installed instance, cloned out.
+    pub fn installed_get(&self, instance_id: &str) -> Option<InstalledAgent> {
+        self.installed.read().unwrap().get(instance_id).cloned()
+    }
+
+    /// Every installed instance — the projection inventory publishes and
+    /// the CLI lists.
+    pub fn installed_all(&self) -> Vec<InstalledAgent> {
+        self.installed.read().unwrap().to_vec()
+    }
+
+    pub fn installed_len(&self) -> usize {
+        self.installed.read().unwrap().len()
+    }
+
+    pub fn installed_is_empty(&self) -> bool {
+        self.installed.read().unwrap().is_empty()
+    }
+
+    /// Mutate one installed entry in place under the install lock. The
+    /// closure runs synchronously and must not do IO — it is the only
+    /// place a caller touches the table's interior.
+    pub fn installed_update<F>(&self, instance_id: &str, f: F) -> bool
+    where
+        F: FnOnce(&mut InstalledAgent),
+    {
+        let mut table = self.installed.write().unwrap();
+        match table.get_mut(instance_id) {
+            Some(info) => {
+                f(info);
+                true
+            }
+            None => false,
+        }
     }
 
     /// Whether an agent instance process is tracked as running on this
@@ -145,8 +195,8 @@ impl NodeState {
     }
 
     /// The unit table, cloned out so a caller can hold its per-instance
-    /// single-flight gate across an `.await` without holding the
-    /// `NodeState` lock.
+    /// single-flight gate across an `.await` without holding any node
+    /// lock (the table locks per entry, and its gate is designed for it).
     pub fn units(&self) -> Arc<unit::UnitTable> {
         self.units.clone()
     }
@@ -169,13 +219,13 @@ impl NodeState {
 
     /// Add an installed agent instance to the local install table.
     /// Keyed by the instance identity (ADR-073).
-    pub fn add_installed(&mut self, info: InstalledAgent) {
-        self.installed_agents.insert(info);
+    pub fn add_installed(&self, info: InstalledAgent) {
+        self.installed.write().unwrap().insert(info);
     }
 
-    /// Remove an installed agent instance from the local install table.
-    pub fn remove_installed(&mut self, instance_id: &str) -> Option<InstalledAgent> {
-        self.installed_agents.remove(instance_id)
+    /// Remove an installed instance from the local install table.
+    pub fn remove_installed(&self, instance_id: &str) -> Option<InstalledAgent> {
+        self.installed.write().unwrap().remove(instance_id)
     }
 
     /// Track a process this node did not spawn (post-restart orphan
@@ -198,28 +248,42 @@ impl NodeState {
             .is_ok()
     }
 
-    pub fn set_connected(&mut self, connected: bool, gateway_addr: Option<String>) {
-        self.snapshot.connected = connected;
-        if connected {
-            self.snapshot.last_connected_at = Some(Utc::now());
-            self.snapshot.gateway_addr = gateway_addr;
-        }
-        self.snapshot.updated_at = Some(Utc::now());
+    /// The node-local LSP relay process, if the supervisor has one.
+    pub fn lsp_relay_process(&self) -> Option<LspRelayProcessState> {
+        self.lsp_relay_process.read().unwrap().clone()
     }
 
-    pub fn snapshot(&self) -> &NodeRuntimeSnapshot {
-        &self.snapshot
+    /// Record (or clear, with `None`) the node-local LSP relay process.
+    pub fn set_lsp_relay_process(&self, state: Option<LspRelayProcessState>) {
+        *self.lsp_relay_process.write().unwrap() = state;
+    }
+
+    pub fn set_connected(&self, connected: bool, gateway_addr: Option<String>) {
+        let mut snap = self.snapshot.write().unwrap();
+        snap.connected = connected;
+        if connected {
+            snap.last_connected_at = Some(Utc::now());
+            snap.gateway_addr = gateway_addr;
+        }
+        snap.updated_at = Some(Utc::now());
+    }
+
+    /// The runtime snapshot, cloned out. Owned rather than borrowed so the
+    /// snapshot lock is never held by a caller.
+    pub fn snapshot(&self) -> NodeRuntimeSnapshot {
+        self.snapshot.read().unwrap().clone()
     }
 
     /// Persist the snapshot to `{home}/state.json` (best-effort:
     /// failures are logged, never fatal — the status command simply
     /// sees stale data).
     ///
-    /// S1: the filesystem write lives in
+    /// The filesystem write lives in
     /// [`crate::middleware::common::store::snapshot`]; this method only
-    /// materializes the running-agent projection the CLI reads.
+    /// materializes the running-agent projection the CLI reads, and does
+    /// the write with no lock held.
     pub fn save_snapshot(&self, home: &Path) {
-        let mut snap = self.snapshot.clone();
+        let mut snap = self.snapshot();
         snap.agents = self
             .units
             .running_all()
@@ -243,8 +307,10 @@ impl NodeState {
     }
 }
 
-/// Thread-safe shared NodeState.
-pub type SharedNodeState = std::sync::Arc<RwLock<NodeState>>;
+/// Thread-safe shared NodeState. The aggregate locks per fact, so this is a
+/// plain `Arc` — wrapping it in another `RwLock` would reintroduce the
+/// global lock the split removed.
+pub type SharedNodeState = Arc<NodeState>;
 
 /// Load a persisted snapshot, mapped to the crate Result for CLI use.
 pub fn read_snapshot(home: &Path) -> Result<Option<NodeRuntimeSnapshot>> {
@@ -258,7 +324,7 @@ mod tests {
     #[test]
     fn snapshot_round_trip() {
         let tmp = tempfile::tempdir().unwrap();
-        let mut state = NodeState::new(16);
+        let state = NodeState::new(16);
         state.set_connected(true, Some("127.0.0.1:19875".to_string()));
 
         state.save_snapshot(tmp.path());
@@ -276,14 +342,14 @@ mod tests {
     fn boot_epoch_advances_once_per_boot_and_is_persisted() {
         let tmp = tempfile::tempdir().unwrap();
 
-        let mut first = NodeState::new(16);
+        let first = NodeState::new(16);
         assert_eq!(first.begin_boot(tmp.path()), 1);
         assert_eq!(first.boot_epoch(), 1);
         first.save_snapshot(tmp.path());
 
         // A crash-restart path: the new process reads the counter back
         // from disk and advances it.
-        let mut second = NodeState::new(16);
+        let second = NodeState::new(16);
         assert_eq!(second.begin_boot(tmp.path()), 2);
         assert_eq!(
             NodeState::load_snapshot(tmp.path()).unwrap().boot_epoch,
@@ -304,7 +370,7 @@ mod tests {
 
     #[test]
     fn set_connected_false_keeps_last_connected_at() {
-        let mut state = NodeState::new(16);
+        let state = NodeState::new(16);
         state.set_connected(true, Some("a:1".into()));
         let first = state.snapshot().last_connected_at.unwrap();
         state.set_connected(false, None);

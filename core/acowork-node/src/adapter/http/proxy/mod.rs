@@ -80,30 +80,35 @@ pub fn router(state: NodeHttpState) -> Router {
 /// Liveness probe for the Node itself (ADR-055 §6.7 — the LSP relay
 /// watchdog target).
 ///
-/// Returns 200 `{"status":"ok"}` whenever the node HTTP server is
-/// serving AND the shared process-table lock is acquirable within
-/// 500 ms; returns 503 `{"status":"stalled"}` when a business task
-/// holds the write lock across an await (the 2026-08 reaper deadlock
-/// class). Probing the lock is what turns "accept loop alive" into
-/// "business logic can run": during that incident `/health` stayed
-/// 200 (3f688e04 hindsight) while every `/agents/*` request stalled,
-/// so neither the relay watchdog nor the node HTTP watchdog could
-/// see the hang. With the lock probe, both self-heal triggers fire
-/// on a genuine stall.
+/// Returns 200 `{"status":"ok"}` when the facts a proxied request needs
+/// are readable within the probe budget; 503 `{"status":"stalled"}`
+/// otherwise, which is what fires the relay / node HTTP watchdogs.
+///
+/// The probe used to acquire the one global `NodeState` write lock,
+/// because a business task holding it across an await stalled every
+/// `/agents/*` request while `/health` still answered 200 (the 2026-08
+/// reaper deadlock). The aggregate now locks per fact, so that class is
+/// gone structurally — but "accept loop alive" is still not "business
+/// logic can run", so the probe stays and reads exactly what a proxied
+/// request reads: the unit table and the install table. It runs on the
+/// blocking pool because those are synchronous locks; the 2 s budget
+/// covers a slow-but-valid mutation, and a genuinely stuck fact lock
+/// still reports 503.
 async fn health(State(state): State<NodeHttpState>) -> Response {
-    // 2 s timeout: covers slow-but-valid state-mutating operations
-    // (install/uninstall/clone/upgrade/upgrade_publish in control/mod.rs
-    // acquire the write lock for the full sync filesystem round-trip
-    // and can exceed 500 ms on large packages or slow disks). Anything
-    // truly stalled longer than this returns 503 and triggers the
-    // relay / node HTTP watchdogs to self-heal.
-    match tokio::time::timeout(Duration::from_millis(2000), state.node.read()).await {
-        Ok(_guard) => (
+    let node = state.node.clone();
+    let probe = tokio::task::spawn_blocking(move || {
+        let _ = node.running_slots();
+        let _ = node.installed_len();
+    });
+    match tokio::time::timeout(Duration::from_millis(2000), probe).await {
+        Ok(Ok(())) => (
             StatusCode::OK,
             axum::Json(serde_json::json!({ "status": "ok" })),
         )
             .into_response(),
-        Err(_) => (
+        // Timeout, or a poisoned fact lock (a writer panicked): both mean
+        // a request cannot be served, so both self-heal.
+        _ => (
             StatusCode::SERVICE_UNAVAILABLE,
             axum::Json(serde_json::json!({ "status": "stalled" })),
         )
@@ -131,7 +136,7 @@ async fn proxy_agent(
     // Resolve the agent's loopback HTTP port from the node unit table.
     // Only a committed `Running` unit is routable — a `Starting` or
     // `Stopping` one would forward into a socket that is not there yet.
-    let http_port = state.node.read().await.slot(&id).map(|slot| slot.http_port);
+    let http_port = state.node.slot(&id).map(|slot| slot.http_port);
 
     let Some(http_port) = http_port else {
         // ADR-055 §6.17: Node-known error (Runtime not started) → 503,
@@ -292,7 +297,7 @@ use crate::adapter::http::state::{NodeHttpState};
 
     fn http_state(node_token: Option<&str>) -> NodeHttpState {
         NodeHttpState {
-            node: Arc::new(RwLock::new(NodeState::new(16))),
+            node: Arc::new(NodeState::new(16)),
             config: NodeConfig::default(),
             identity: Arc::new(RwLock::new(NodeIdentity {
                 node_id: "0f0e0d0c-0b0a-4009-8007-060504030201".to_string(),
@@ -478,19 +483,55 @@ use crate::adapter::http::state::{NodeHttpState};
     }
 
     #[tokio::test]
-    async fn health_answers_503_when_state_write_lock_is_held() {
-        // Simulate the 2026-08 reaper deadlock: a write guard held
-        // across an await stalls every reader, and the health probe
-        // must report 503 ("stalled") instead of a healthy 200 so the
-        // LSP relay watchdog and the node HTTP watchdog can trigger
-        // recovery. The 500 ms probe timeout bounds the test.
+    async fn health_answers_503_when_a_fact_lock_is_stuck() {
+        // The stall class the probe exists for: a fact lock held longer
+        // than the budget means a proxied request cannot be served, so
+        // /health must report 503 and let the watchdogs recover. Here the
+        // install table is held by a writer that does not return.
         let state = http_state(None);
-        // Hold the write lock through the probe (borrow a local Arc so
-        // `state` can still move into the router).
         let held = state.node.clone();
-        let _guard = held.write().await;
+        let (release_tx, release_rx) = std::sync::mpsc::channel::<()>();
+        held.add_installed(crate::test_support::installed_agent("i-1", "com.test.a"));
+        let writer = std::thread::spawn(move || {
+            // Hold the install lock past the probe budget.
+            held.installed_update("i-1", |_| {
+                let _ = release_rx.recv_timeout(std::time::Duration::from_secs(5));
+            });
+        });
         let app = router(state);
         let resp = app.oneshot(health_request()).await.unwrap();
         assert_eq!(resp.status(), StatusCode::SERVICE_UNAVAILABLE);
+        let _ = release_tx.send(());
+        writer.join().unwrap();
+    }
+
+    /// The payoff of the per-fact split: the unit table stays readable
+    /// while the install table is busy, so a proxied `/agents/*` request
+    /// is no longer queued behind an install's bookkeeping.
+    #[tokio::test]
+    async fn unit_reads_do_not_wait_on_the_install_lock() {
+        let state = http_state(None);
+        let held = state.node.clone();
+        let (release_tx, release_rx) = std::sync::mpsc::channel::<()>();
+        held.add_installed(crate::test_support::installed_agent("i-1", "com.test.a"));
+        let writer = std::thread::spawn(move || {
+            held.installed_update("i-1", |_| {
+                let _ = release_rx.recv_timeout(std::time::Duration::from_secs(5));
+            });
+        });
+        // A unit-table read completes while the install writer is parked.
+        let slots = tokio::time::timeout(
+            std::time::Duration::from_millis(200),
+            tokio::task::spawn_blocking({
+                let node = state.node.clone();
+                move || node.running_slots().len()
+            }),
+        )
+        .await
+        .expect("unit read must not wait on the install lock")
+        .unwrap();
+        assert_eq!(slots, 0);
+        let _ = release_tx.send(());
+        writer.join().unwrap();
     }
 }
