@@ -4,3 +4,4 @@
 pub mod identity;
 pub mod layout;
 pub mod snapshot;
+pub mod lsp_registry;

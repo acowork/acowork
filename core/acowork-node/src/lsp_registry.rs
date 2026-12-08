@@ -26,52 +26,12 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Instant;
 
 use indexmap::IndexMap;
-use thiserror::Error;
 use tokio::sync::RwLock;
 
 use acowork_core::lsp::{
     LSP_REGISTRY_VERSION, LspInstallRecord, LspInstallState, LspRegistryFile, LspRuntimeEntry,
     LspServerEntry, LspServersConfig, LspSource, load_preset_servers,
 };
-
-/// How long a converged probe result stays authoritative before a read
-/// triggers a background re-convergence. Mirrors the relay's own status TTL
-/// default (`ACOWORK_LSP_STATUS_TTL_SECS`, 1800 s) — the relay caches the
-/// probe, this only decides when the Node asks it again.
-pub const CONVERGE_TTL: std::time::Duration = std::time::Duration::from_secs(1800);
-
-#[derive(Debug, Error)]
-pub enum RegistryError {
-    #[error("invalid LSP server name {0:?}: use 1-40 chars of [a-z0-9_-], starting with a letter or digit, no dots")]
-    InvalidName(String),
-    #[error("LSP server {0} already exists")]
-    AlreadyExists(String),
-    #[error("LSP server {0} not found")]
-    NotFound(String),
-    #[error("preset LSP server {0} cannot be removed — it comes back from the suite on the next merge")]
-    PresetNotRemovable(String),
-    #[error("LSP server {0} is already being installed on this node")]
-    InstallInFlight(String),
-    #[error("registry file error: {0}")]
-    Io(String),
-}
-
-/// Result of one live probe of a server binary, as reported by the relay
-/// (ADR-091 §5.8). Kept as a plain local struct so the Node does not import
-/// any relay type — the relay's `/api/lsp/status` JSON is the contract.
-#[derive(Debug, Clone)]
-pub struct ProbeResult {
-    pub installed: bool,
-    pub command: Option<String>,
-}
-
-/// Merged view handed to callers: the registry plus the collisions found
-/// while merging (surfaced in the UI, never silently dropped).
-#[derive(Debug, Clone)]
-pub struct RegistrySnapshot {
-    pub servers: IndexMap<String, LspRuntimeEntry>,
-    pub conflicts: Vec<String>,
-}
 
 #[derive(Debug)]
 struct Inner {
@@ -84,6 +44,15 @@ struct Inner {
     /// the first convergence completes.
     last_converged: Option<Instant>,
 }
+
+// S2: the pure rules moved to `model::lsp_registry` and the file IO to
+// `middleware::common::store::lsp_registry`; these keep every
+// `crate::lsp_registry::*` path resolving while call sites migrate.
+pub use crate::model::lsp_registry::{
+    CONVERGE_TTL, ProbeResult, RegistryError, RegistrySnapshot, merge_registry,
+};
+use crate::middleware::common::store::lsp_registry::{read_runtime_file, write_registry_file};
+use crate::model::lsp_registry::{now_epoch_ms, validate_server_name};
 
 /// The Node's LSP registry: in-memory truth + the runtime file behind it.
 ///
@@ -387,140 +356,6 @@ impl LspRegistry {
     async fn seed(&self, servers: IndexMap<String, LspRuntimeEntry>) {
         self.inner.write().await.servers = servers;
     }
-}
-
-/// preset ∪ custom ∪ state (ADR-091 §5.3).
-///
-/// Returns `(merged, conflicts)`. Ordering: preset keys in preset-file order
-/// first, then custom keys in runtime-file order — both `IndexMap`s, so the
-/// harness list is stable across restarts.
-pub fn merge_registry(
-    preset: &LspServersConfig,
-    runtime: LspRegistryFile,
-) -> (IndexMap<String, LspRuntimeEntry>, Vec<String>) {
-    let mut merged: IndexMap<String, LspRuntimeEntry> = IndexMap::new();
-    let mut conflicts = Vec::new();
-
-    for (name, preset_entry) in &preset.servers {
-        match runtime.servers.get(name) {
-            // A preset key that a user took for their own server: the user's
-            // entry wins (never silently overwrite someone's config), and the
-            // collision is surfaced so it can be resolved by hand.
-            Some(existing) if existing.is_custom() => {
-                merged.insert(name.clone(), existing.clone());
-                conflicts.push(name.clone());
-            }
-            // Preset entry: refresh metadata, keep what the user owns.
-            Some(existing) => {
-                merged.insert(
-                    name.clone(),
-                    LspRuntimeEntry {
-                        metadata: LspServerEntry {
-                            candidate_args: existing.metadata.candidate_args.clone(),
-                            ..preset_entry.clone()
-                        },
-                        source: LspSource::Preset,
-                        install: existing.install.clone(),
-                    },
-                );
-            }
-            None => {
-                merged.insert(name.clone(), LspRuntimeEntry::from_preset(preset_entry.clone()));
-            }
-        }
-    }
-
-    for (name, entry) in &runtime.servers {
-        if entry.is_custom() && !merged.contains_key(name) {
-            merged.insert(name.clone(), entry.clone());
-        }
-    }
-
-    (merged, conflicts)
-}
-
-/// Server key rules: it becomes a URL path segment, a JSON key and (for
-/// presets) an install-script name stem, so keep it to a conservative slug.
-fn validate_server_name(name: &str) -> Result<(), RegistryError> {
-    let ok = !name.is_empty()
-        && name.len() <= 40
-        && !name.contains('.')
-            && !name.contains("..")
-            && name
-                .chars()
-                .next()
-                .is_some_and(|c| c.is_ascii_lowercase() || c.is_ascii_digit())
-        && name
-            .chars()
-            .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '-' || c == '_');
-    if ok { Ok(()) } else { Err(RegistryError::InvalidName(name.to_string())) }
-}
-
-fn read_runtime_file(home: &Path) -> Result<LspRegistryFile, String> {
-    let path = home.join("lsp_servers.json");
-    if !path.exists() {
-        return Ok(LspRegistryFile::default());
-    }
-    let content = std::fs::read_to_string(&path).map_err(|e| format!("{}: {e}", path.display()))?;
-    serde_json::from_str(&content).map_err(|e| format!("{}: {e}", path.display()))
-}
-
-/// `tmp + fsync + chmod 0600 + rename` (ADR-091 §5.4).
-///
-/// On Windows the 0600 arm is a no-op — the current-user ACL is already the
-/// effective boundary for a file under `%USERPROFILE%`, and the install log
-/// this file holds is truncated to the tail (see `truncate_output`), so the
-/// residual risk is a token that survived in the last 4 KB. Warn instead of
-/// pretending.
-fn write_registry_file(
-    path: &Path,
-    servers: &IndexMap<String, LspRuntimeEntry>,
-) -> Result<(), RegistryError> {
-    let file = LspRegistryFile {
-        version: LSP_REGISTRY_VERSION,
-        servers: servers.clone(),
-    };
-    let json = serde_json::to_string_pretty(&file).map_err(|e| RegistryError::Io(e.to_string()))?;
-
-    let parent = path
-        .parent()
-        .ok_or_else(|| RegistryError::Io(format!("{} has no parent dir", path.display())))?;
-    std::fs::create_dir_all(parent).map_err(|e| RegistryError::Io(e.to_string()))?;
-
-    // Single writer per file name: a fixed `*.tmp` is enough because every
-    // write holds the registry write lock.
-    let tmp = path.with_extension("json.tmp");
-    let write_result = (|| -> Result<(), RegistryError> {
-        let mut f = std::fs::File::create(&tmp).map_err(|e| RegistryError::Io(e.to_string()))?;
-        std::io::Write::write_all(&mut f, json.as_bytes()).map_err(|e| RegistryError::Io(e.to_string()))?;
-        f.sync_all().map_err(|e| RegistryError::Io(e.to_string()))?;
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::PermissionsExt;
-            std::fs::set_permissions(&tmp, std::fs::Permissions::from_mode(0o600))
-                .map_err(|e| RegistryError::Io(e.to_string()))?;
-        }
-        #[cfg(windows)]
-        {
-            tracing::debug!(
-                path = %tmp.display(),
-                "Windows has no 0600 equivalent here — relying on the per-user ACL"
-            );
-        }
-        std::fs::rename(&tmp, path).map_err(|e| RegistryError::Io(e.to_string()))?;
-        Ok(())
-    })();
-    if write_result.is_err() {
-        let _ = std::fs::remove_file(&tmp);
-    }
-    write_result
-}
-
-fn now_epoch_ms() -> u64 {
-    std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map(|d| d.as_millis() as u64)
-        .unwrap_or_default()
 }
 
 /// Convenience handle used by the HTTP layer.

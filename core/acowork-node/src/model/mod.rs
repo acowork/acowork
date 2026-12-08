@@ -14,6 +14,7 @@ pub mod install;
 pub mod mqtt_error;
 pub mod node_info;
 pub mod lsp_relay;
+pub mod lsp_registry;
 pub mod snapshot;
 pub mod storage;
 pub mod unit;
