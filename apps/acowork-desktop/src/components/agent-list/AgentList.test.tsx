@@ -64,12 +64,15 @@ describe("AgentList node groups", () => {
     render(<AgentList />);
     expect(screen.getAllByTestId("node-group-header")).toHaveLength(1);
     expect(screen.getByText("Workstation")).toBeTruthy();
+    // Node groups start folded (clean-style tree grammar), so the rows only
+    // exist once the band is opened.
+    fireEvent.click(screen.getByLabelText("Toggle node group: Workstation"));
     expect(screen.getByText("Alice")).toBeTruthy();
     fireEvent.click(screen.getByLabelText("Toggle node group: Workstation"));
     expect(screen.queryByText("Alice")).toBeNull();
   });
 
-  it("shows each node including an empty node and filters headers when searching", () => {
+  it("shows each node including an empty one, whose install row stays reachable", () => {
     useSettingsStore.setState({ gatewayMode: "local" });
     useAgentStore.setState({ nodes: [node("Workstation"), node("Server")], agents: {
       Alice: storage(agent("Alice", "Workstation")),
@@ -78,10 +81,10 @@ describe("AgentList node groups", () => {
     const headers = screen.getAllByTestId("node-group-header");
     expect(headers).toHaveLength(2);
     expect(within(headers[1]).getByText("Server")).toBeTruthy();
+    // The install row belongs to an EMPTY node's body, which is folded until
+    // the band is opened.
+    fireEvent.click(screen.getByLabelText("Toggle node group: Server"));
     expect(screen.getByTestId("node-group-install")).toBeTruthy();
-    fireEvent.change(screen.getByLabelText("agentList.searchPlaceholder"), { target: { value: "Alice" } });
-    expect(screen.getAllByTestId("node-group-header")).toHaveLength(1);
-    expect(screen.queryByText("Server")).toBeNull();
   });
 });
 

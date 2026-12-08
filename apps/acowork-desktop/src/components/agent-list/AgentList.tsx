@@ -253,7 +253,6 @@ export function AgentList({ width, currentView = "chat", onViewChange, onOpenSet
   const activePack = useSyncExternalStore(subscribeThemePacks, getActiveThemePack);
   // Create-account palette action opens CreateAccountModal via <UserList>.
   const userListRef = useRef<UserListHandle>(null);
-  const [searchQuery, setSearchQuery] = useState("");
   // Shared with `TitleBar`, which owns the two buttons that open it (the
   // left tree no longer has a header row of its own).
   const palette = useLayoutStore((s) => s.treePalette);
@@ -645,9 +644,10 @@ export function AgentList({ width, currentView = "chat", onViewChange, onOpenSet
     // handlers are stable references from React state machinery below.
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [agentMenu.payload?.agentId, contextAgent, t]);
-  const filteredAgents = agentsList.filter((a) =>
-    a.name.toLowerCase().includes(searchQuery.toLowerCase()),
-  );
+  // Empty nodes stay listed: an agent-less machine is how you reach its
+  // "install your first agent" row. Search no longer filters this tree — it
+  // moved into the title bar and opens the unified palette (`treePalette`),
+  // which searches agents, groups and nodes together.
 
   // Project group chats (design 27 §4.4): one `project_group` session per
   // project, listed through the user service's chat surface. The section
@@ -808,12 +808,7 @@ export function AgentList({ width, currentView = "chat", onViewChange, onOpenSet
     // Depending on it re-fetches once the account lands; without it the
     // group list and DM unread badges stay blank until a nav switch.
   }, [fetchGroups, selfUserId]);
-  const visibleGroupsChats = useMemo(() => {
-    const q = searchQuery.trim().toLowerCase();
-    return q
-      ? projectGroups.filter((g) => g.title.toLowerCase().includes(q))
-      : projectGroups;
-  }, [projectGroups, searchQuery]);
+  const visibleGroupsChats = projectGroups;
   // Three separate banners (自建群 / 项目群 / 工作流群) instead of one mixed
   // "Groups" band — they were indistinguishable to scan once a user had a few
   // of each. The bucket rule lives in `splitGroupsByKind`.
@@ -954,16 +949,8 @@ export function AgentList({ width, currentView = "chat", onViewChange, onOpenSet
   // emitted in `nodes` order (Gateway's natural ordering); any agents
   // whose `node_id` is missing or unknown to the Gateway fall into a
   // trailing "unknown" bucket so they never silently disappear.
-  const nodeGroups = useMemo(
-    () => partitionAgentsByNode(filteredAgents, nodes),
-    [filteredAgents, nodes],
-  );
+  const nodeGroups = useMemo(() => partitionAgentsByNode(agentsList, nodes), [agentsList, nodes]);
 
-  // A search is an agent-first intent ("find agent X"), so agent-less node
-  // groups are dropped while one is active — otherwise the matches are
-  // buried under empty headers. Outside a search every node is listed, so
-  // an empty node stays reachable (e.g. to install its first agent).
-  const searching = searchQuery.trim().length > 0;
   // A node that has been silent past the display window is not a machine the
   // user can act on, it is a leftover record — so it is hidden by default
   // instead of sitting in the sidebar as a permanent "offline" row.
@@ -974,9 +961,7 @@ export function AgentList({ width, currentView = "chat", onViewChange, onOpenSet
   // must not silently make it undeletable.
   const [showStaleNodes, setShowStaleNodes] = useState(false);
   const { visibleGroups, staleNodeCount } = useMemo(() => {
-    const base = searching
-      ? nodeGroups.filter((g) => g.agents.length > 0)
-      : nodeGroups;
+    const base = nodeGroups;
     // A group with no `node` is the unknown-node bucket — it carries agents
     // the Gateway could not place, so it is never a stale node and must
     // never be hidden.
@@ -986,7 +971,7 @@ export function AgentList({ width, currentView = "chat", onViewChange, onOpenSet
       visibleGroups: showStaleNodes ? base : base.filter((g) => !isStaleGroup(g)),
       staleNodeCount: base.filter(isStaleGroup).length,
     };
-  }, [nodeGroups, searching, showStaleNodes]);
+  }, [nodeGroups, showStaleNodes]);
 
   const renderAgentItem = (agent: AgentInfo) => {
     // ADR-073: the sidebar row is an INSTANCE. `id` is the
@@ -1389,19 +1374,6 @@ export function AgentList({ width, currentView = "chat", onViewChange, onOpenSet
       {/* No header row: the Search / + pair moved up into the title bar's
           left zone (`TitleBar`), which let the L1 roots (Chat / Bots / …)
           start one row higher. */}
-      {searchQuery.trim() && (
-        <div className="border-b border-border-divider px-3 py-1.5 text-[11px] text-text-tertiary">
-          Filter: {searchQuery}
-          <button
-            type="button"
-            className="ml-2 underline"
-            onClick={() => setSearchQuery("")}
-          >
-            clear
-          </button>
-        </div>
-      )}
-
       {/* clean-style left tree: L1 sections (Chat / MyTodos / Projects / …) */}
       <OverlayScrollbar role="list" aria-label={t("agentList.ariaLabelAgentList")}>
         {/* ── Chat (what is running right now) ── */}
@@ -1712,7 +1684,7 @@ export function AgentList({ width, currentView = "chat", onViewChange, onOpenSet
                 );
               })}
               {pmProjects.length === 0 && (
-                <div className="px-2 py-2 text-[11px] text-text-tertiary">{t("pm.emptyTitle")}</div>
+                <div className="px-2 py-2 text-11 text-text-tertiary">{t("pm.emptyTitle")}</div>
               )}
               {/* Same trailing `+` as the Docs tree (new library): one
                   affordance per L1 list, at the end of the list. */}
@@ -1768,7 +1740,7 @@ export function AgentList({ width, currentView = "chat", onViewChange, onOpenSet
                 );
               })}
               {pmWorkflows.length === 0 && (
-                <div className="px-2 py-2 text-[11px] text-text-tertiary">{t("pm.noWorkflowsYet")}</div>
+                <div className="px-2 py-2 text-11 text-text-tertiary">{t("pm.noWorkflowsYet")}</div>
               )}
               <div className="p-1.5">
                 <button
