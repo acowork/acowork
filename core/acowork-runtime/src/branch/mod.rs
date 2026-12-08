@@ -8,40 +8,40 @@
 //! its own file and can be recalled by id.
 //!
 //! ```text
-//! {work_dir}/conversations/{session_id}/
-//!   seg-00007.jsonl          # live trunk (rotation: see the ceiling note)
-//!   index.jsonl              # one line per branch, append-only, never deleted
-//!   branches/B-00007.jsonl   # raw archived messages (audit)
-//!   branches/B-00007.detail.md
-//!   jobs/J-00003.jsonl       # subagent context (audit)
-//!   jobs/J-00003.result.md   # subagent result = the detail itself
+//! {work_dir}/conversations/
+//!   {session_id}.jsonl              # the trunk: append-only, never split
+//!   {session_id}/index.jsonl        # one line per branch, append-only
+//!   {session_id}/branches/B-00007.json        # {goal, conclusion, evidence[]}
+//!   {session_id}/branches/B-00007.detail.md   # its render (never read back)
+//!   {session_id}/branches/B-00007.jsonl       # audit copy of the span
+//!   {session_id}/jobs/J-00003.result.json     # a subagent, same schema
+//!   {session_id}/jobs/J-00003.result.md
+//!   {session_id}/jobs/J-00003.jsonl
 //! ```
 //!
-//! ## Ceiling: the trunk is an anchor, not (yet) a rotated segment
+//! ## The trunk is an anchor, not a rotated segment
 //!
-//! The current implementation keeps the whole session in the flat
-//! `conversations/{sid}.jsonl` and records the trunk start as a **byte anchor**
-//! (`keep_from_offset` on the projection row, read back by
-//! [`layout::last_branch_anchor_offset`]). Archiving therefore *copies* the span
-//! into `branches/` (that copy is what the crash-safety verify checks) and the
-//! archived bytes stay in the flat log as well.
+//! The session log is **never** split, truncated or renamed. ADR-106 D4/D5 round
+//! projection stores `RoundRecord.user/answer` as positions inside
+//! `conversations/{sid}.jsonl`, so rotating a segment would make every stored
+//! position point at the wrong row and the execution block would render a hole
+//! by design. Instead archiving *copies* the span into `branches/` (the audit
+//! copy) and records the trunk start as a **byte anchor**
+//! ([`layout::last_branch_anchor_offset`]). Every existing reader — execution
+//! block, search, export — keeps reading what it already read, unchanged.
 //!
-//! Consequences, stated so nobody re-derives them from the design doc: the read
-//! path is bounded (restore seeks to the anchor), but the file only grows, so a
-//! long session's archive + restore cost is O(file) rather than O(1), and an
-//! archived span costs its bytes twice.
+//! Cost of that choice, stated so nobody re-derives it: the log only grows, so a
+//! very long session's file is O(lifetime) and an archived span costs its bytes
+//! twice. The read path is bounded (restore seeks to the anchor), and only the
+//! frontend ever reads the disk log at all.
 //!
-//! ponytail: upgrade path — rotate on archive: `rename` the live segment into
-//! `branches/B-*.jsonl` (one atom, no copy, no verify-by-line-count), start
-//! `seg-(N+1).jsonl`, and drop the anchor from the projection row's payload.
-//! [`layout::active_segment`] and [`layout::segment_path`] already resolve the
-//! segmented shape; nothing creates a second segment yet.
-//!
-//! Layering (this module is the **data model** layer — no provider calls, no
-//! policy): paths, the index file, the boundary math, the projection renderer,
-//! the recall cost model. The transaction that talks to a model lives in
+//! //! Layering (this module is the **data model** layer — no provider calls, no
+//! policy): the schema and its validator ([`contract`]), paths and the index
+//! file ([`layout`]), the projection renderer ([`projection`]), the recall cost
+//! model ([`recall`]). The transaction that commits a branch lives in
 //! [`crate::agent::archive`]; the tools live in
-//! [`crate::tools::context_branch`].
+//! [`crate::tools::context_branch`]. Nothing in here calls a model — archiving
+//! has no model call at all, by design (ADR-129 §5).
 //!
 //! Two invariants worth restating because everything below leans on them:
 //!
@@ -50,9 +50,10 @@
 //! 2. **The projection is pure derivation.** Same index in, same text out.
 //!    Nothing is stored that could disagree with the index.
 
-pub mod boundary;
+pub mod contract;
 pub mod layout;
 pub mod projection;
 pub mod recall;
+pub mod store;
 
 pub use layout::{BranchIndexEntry, BranchKind};

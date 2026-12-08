@@ -65,26 +65,27 @@ impl BranchKind {
 ///
 /// Deliberately flat and short: a 10 000-branch session is a 4 MB file, and its
 /// 50-line window is ~4.4 K tokens (design §10). `brief` is the payload the
-/// model reads instead of the detail; `intents` is the audit trail that lets the
-/// ADR-061 §13.2 revision ("every user message stays *traceable*") be enforced
-/// without keeping the words in the trunk.
+/// model reads instead of the detail, and it is a pure function of the contract
+/// json — nothing is stored here that could disagree with the archive artifact.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 pub struct BranchIndexEntry {
     /// `B-00007` / `J-00003`; zero-padded, monotonic per kind.
     pub id: String,
     pub kind: BranchKind,
-    /// One sentence (≤[`crate::branch::projection::MAX_BRIEF_CHARS`] chars) that
-    /// answers a follow-up on its own: conclusion, values, paths, open items.
+    /// `goal → conclusion` (≤[`crate::branch::contract::MAX_BRIEF_CHARS`]).
     pub brief: String,
-    /// Every user message removed by this branch, verbatim, in order.
-    #[serde(default)]
-    pub intents: Vec<String>,
-    /// Messages the branch holds (audit count, also the verify key on commit).
+    /// `structured` / `verbose` / `unstructured` — how much to trust the shape.
+    #[serde(default = "crate::branch::contract::default_quality")]
+    pub quality: crate::branch::contract::Quality,
+    /// Messages the branch holds (0 for a job, whose span is its own log).
     #[serde(default)]
     pub messages: usize,
     /// Estimated tokens of the archived span.
     #[serde(default)]
     pub tokens: u64,
+    /// The contract json (`branches/B-00007.json`) — the machine-readable
+    /// source of truth the `.detail.md` is rendered from and never read back.
+    pub contract: String,
     /// Detail path relative to the session dir (`branches/B-00007.detail.md`).
     pub detail: String,
     /// Raw message path relative to the session dir.
@@ -185,15 +186,30 @@ pub fn read_index(session_dir: &Path) -> Vec<BranchIndexEntry> {
 /// [`recover_orphans`] repairs; an index row without its files never happens,
 /// because the files are written and fsynced first (design §2.3).
 pub fn append_index(session_dir: &Path, entry: &BranchIndexEntry) -> std::io::Result<()> {
+    append_index_batch(session_dir, std::slice::from_ref(entry))
+}
+
+/// Append several catalog rows in **one** write and **one** fsync.
+///
+/// The archive transaction needs this: the `J-*` rows and the `B-*` row are one
+/// commit, and a partial batch (jobs indexed, archive not) would leave the
+/// catalog describing a timeline that never existed.
+pub fn append_index_batch(session_dir: &Path, entries: &[BranchIndexEntry]) -> std::io::Result<()> {
+    if entries.is_empty() {
+        return Ok(());
+    }
     std::fs::create_dir_all(session_dir)?;
     let path = index_path(session_dir);
-    let line = serde_json::to_string(entry)?;
+    let mut batch = String::new();
+    for entry in entries {
+        batch.push_str(&serde_json::to_string(entry)?);
+        batch.push('\n');
+    }
     let mut file = std::fs::OpenOptions::new()
         .create(true)
         .append(true)
         .open(&path)?;
-    file.write_all(line.as_bytes())?;
-    file.write_all(b"\n")?;
+    file.write_all(batch.as_bytes())?;
     file.sync_all()
 }
 
@@ -293,32 +309,43 @@ pub fn recover_orphans(session_dir: &Path) -> Vec<String> {
                 BranchKind::Job => format!("{dir_name}/{id}.result.md"),
             };
             let raw = format!("{dir_name}/{id}.jsonl");
-            // The raw span without its detail is a crash between the two writes:
-            // indexing it would put a row in the catalog that `context_recall`
-            // cannot serve (and a brief nobody wrote). Leave the bytes alone and
-            // say so — the next archive will make a proper branch.
-            let detail_text = std::fs::read_to_string(session_dir.join(&detail)).unwrap_or_default();
-            if detail_text.trim().is_empty() {
+            let contract_path = match kind {
+                BranchKind::Archive => format!("{dir_name}/{id}.json"),
+                BranchKind::Job => format!("{dir_name}/{id}.result.json"),
+            };
+            // The catalog row is a deterministic function of the contract json,
+            // so this is a *recompute*, not a guess: no brief is invented and no
+            // text is matched. A contract file that will not parse is the one
+            // unrecoverable case — leave the bytes and say so.
+            let contract_text =
+                std::fs::read_to_string(session_dir.join(&contract_path)).unwrap_or_default();
+            let Ok(contract) =
+                serde_json::from_str::<crate::branch::contract::ArchiveContract>(&contract_text)
+            else {
                 tracing::warn!(
                     session_dir = %session_dir.display(),
                     branch = %id,
-                    raw = %raw,
-                    "branch index: raw span without its detail, not indexed"
+                    contract = %contract_path,
+                    "branch index: branch file without a readable contract, not indexed"
                 );
                 continue;
-            }
-            let brief = crate::branch::recall::brief_from_text(&detail_text);
+            };
+            let Ok(brief) = contract.brief() else {
+                tracing::warn!(
+                    session_dir = %session_dir.display(),
+                    branch = %id,
+                    "branch index: contract brief exceeds the cap, not indexed"
+                );
+                continue;
+            };
             let entry = BranchIndexEntry {
                 id: id.clone(),
                 kind,
                 brief,
-                // ADR-061 §13.2 revision: the audit trail is rebuilt from the
-                // raw span, not dropped. A healed branch that lost its intents
-                // would be the one case where "every folded user message is
-                // traceable" quietly stops holding.
-                intents: human_intents_in(&session_dir.join(&raw)),
+                quality: contract.quality,
                 messages: count_lines(&session_dir.join(&raw)),
-                tokens: crate::token::count_text(&detail_text) as u64,
+                tokens: crate::token::count_text(&contract.render_detail()) as u64,
+                contract: contract_path,
                 detail,
                 raw,
                 at: iso_now(),
@@ -342,23 +369,6 @@ pub fn recover_orphans(session_dir: &Path) -> Vec<String> {
         }
     }
     healed
-}
-
-/// Every human user message in a raw span, verbatim — the audit trail a healed
-/// branch reconstructs its `intents` from (ADR-061 §13.2 revision).
-///
-/// Unparseable lines are skipped: the span is an audit copy, and half a trail is
-/// better than an archive that refuses to open.
-fn human_intents_in(raw: &Path) -> Vec<String> {
-    let Ok(text) = std::fs::read_to_string(raw) else {
-        return Vec::new();
-    };
-    text.lines()
-        .filter_map(|line| serde_json::from_str::<crate::conversation::ConversationEntry>(line).ok())
-        .filter(crate::branch::boundary::is_human_user)
-        .map(|e| e.content.trim().to_string())
-        .filter(|c| !c.is_empty())
-        .collect()
 }
 
 /// Lines in a file (0 when it does not exist).
@@ -399,9 +409,10 @@ mod tests {
                     id: id.into(),
                     kind,
                     brief: "x".into(),
-                    intents: vec![],
+                    quality: crate::branch::contract::Quality::Structured,
                     messages: 0,
                     tokens: 0,
+                    contract: format!("branches/{id}.json"),
                     detail: format!("branches/{id}.detail.md"),
                     raw: format!("branches/{id}.jsonl"),
                     at: iso_now(),
@@ -435,14 +446,23 @@ mod tests {
 
     #[test]
     fn an_orphan_branch_file_is_healed_not_deleted() {
+        // Crash between writing the artifact and appending the index row: both
+        // files are on disk, the catalog does not know about them yet.
         let dir = tempdir("orphan");
         let bdir = dir.join(BRANCHES_DIR);
         std::fs::create_dir_all(&bdir).unwrap();
+        let contract = serde_json::json!({
+            "goal": "把移动端相机权限配上",
+            "conclusion": "确定 CAMERA 权限走运行时申请",
+            "evidence": ["dev/android/build_mobile.ps1:42 — 加了 CAMERA 权限"]
+        });
         std::fs::write(
-            bdir.join("B-00003.detail.md"),
-            "## 结论\n确定 CAMERA 权限走运行时申请\n\n## 细节\n…",
+            bdir.join("B-00003.json"),
+            serde_json::to_string(&contract).unwrap(),
         )
         .unwrap();
+        std::fs::write(bdir.join("B-00003.detail.md"), "## 结论
+…").unwrap();
         let user_row = serde_json::json!({
             "id": "m1", "ts": "2026-01-01T00:00:00.000Z",
             "role": "user", "content": "把移动端相机权限配上"
@@ -453,7 +473,9 @@ mod tests {
         });
         std::fs::write(
             bdir.join("B-00003.jsonl"),
-            format!("{user_row}\n{answer_row}\n"),
+            format!("{user_row}
+{answer_row}
+"),
         )
         .unwrap();
 
@@ -462,18 +484,20 @@ mod tests {
         let index = read_index(&dir);
         assert_eq!(index.len(), 1);
         assert_eq!(index[0].messages, 2);
+        // The brief is recomputed from the contract, never guessed from the
+        // detail's prose — one schema, one derivation.
         assert_eq!(
-            index[0].intents,
-            vec!["把移动端相机权限配上".to_string()],
-            "a healed branch keeps the intent trail (ADR-061 §13.2)"
+            index[0].brief,
+            "把移动端相机权限配上 → 确定 CAMERA 权限走运行时申请"
         );
-        assert!(index[0].brief.contains("CAMERA"), "brief comes from the detail");
+        assert_eq!(index[0].quality, crate::branch::contract::Quality::Structured);
     }
 
     #[test]
-    fn a_raw_span_without_its_detail_is_left_alone() {
-        // Crash between the two writes: indexing this would add a catalog row
-        // whose detail `context_recall` cannot serve.
+    fn a_branch_without_its_contract_is_left_alone() {
+        // Crash before the contract json was written: indexing this would add a
+        // catalog row with a brief nobody wrote, which `context_recall` cannot
+        // serve and no schema can check.
         let dir = tempdir("raw_only");
         let bdir = dir.join(BRANCHES_DIR);
         std::fs::create_dir_all(&bdir).unwrap();
@@ -495,7 +519,7 @@ mod tests {
         let dir = tempdir("corrupt");
         std::fs::write(
             index_path(&dir),
-            "{\"id\":\"B-00001\",\"kind\":\"archive\",\"brief\":\"ok\",\"detail\":\"a\",\"raw\":\"b\",\"at\":\"t\"}\nnot json\n",
+            "{\"id\":\"B-00001\",\"kind\":\"archive\",\"brief\":\"ok\",\"contract\":\"c\",\"detail\":\"a\",\"raw\":\"b\",\"at\":\"t\"}\nnot json\n",
         )
         .unwrap();
         assert_eq!(read_index(&dir).len(), 1);

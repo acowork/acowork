@@ -14,9 +14,8 @@ use super::{
     BranchHost, ContextBranchRegistry, INDEX_PAGE_LIMIT, INDEX_PAGE_MAX, INDEX_PAGES_PER_TURN,
     TOOL_ARCHIVE, TOOL_INDEX, TOOL_RECALL,
 };
-use crate::agent::archive::{self, ArchiveError, ArchiveRequest};
+use crate::agent::archive::{self, ArchiveRequest};
 use crate::branch::layout::{self, BranchKind};
-use crate::branch::projection::MAX_BRIEF_CHARS;
 use crate::branch::recall::{self, RecallGate};
 
 fn failed(message: impl Into<String>) -> ToolResult {
@@ -68,25 +67,37 @@ impl ContextArchiveTool {
     pub fn spec_value() -> ToolSpec {
         ToolSpec {
             name: TOOL_ARCHIVE.to_string(),
-            description: format!(
-                "把这段对话里【已经完成】的部分归档成分支：主干只留最近两个往返，\
-                 更早的内容变成目录里的一行（id · 结论），需要时用 context_recall 取回。\n\
-                 什么时候用：一个阶段结束了 —— 调研结束、方案定了、一个 bug 修完了、\
-                 换下一个话题之前。不要在一轮工作还没做完时归档。\n\
-                 归档会生成：一条 ≤{MAX_BRIEF_CHARS} 字符的结论（自动生成，你不用写）、\
-                 一份可取回的详情、一行目录。原始消息不会被删除，只是搬出主干。\n\
-                 至少要留两个完整往返，历史不够时会直接失败（不改任何东西）。\n\
-                 hint（可选）：告诉归档器这一段里什么最重要，只影响摘要措辞，不影响边界。"
-            ),
+            description: "把这段对话里【已经完成】的一段工作归档成分支：主干只留最新内容，\
+                 更早的部分变成目录里的一行（id · 目标 → 结论），需要时用 context_recall 取回。\n\
+                 \n什么时候用：一个阶段结束了 —— 调研结束、方案定了、一个 bug 修完了、\
+                 换下一个话题之前。判断标准是「边界清晰、有头有尾」，像一个子任务那样完整；\
+                 工作还没做完就不要归档。窗口接近上限时系统会要求你归档。\n\
+                 \n三个参数就是归档产物本身，不会有第二次模型调用来替你总结：\n\
+                 - goal：这一阶段要干什么（一段话）\n\
+                 - conclusion：结论、决策、未决项，每条一句\n\
+                 - evidence：带位置的结论性事实，形如「路径:章节/函数 —— 改了什么」。\
+                 每条必须有位置（`path:function`、`path:120`、反引号命令）。\
+                 不写调研和分析过程，只写结论；原文会作为审计副本完整保留。\n\
+                 归档不会删除任何消息，也不改日志。历史太少时会直接失败且不改动任何东西。"
+            .to_string(),
             input_schema: serde_json::json!({
                 "type": "object",
                 "properties": {
-                    "hint": {
+                    "goal": {
                         "type": "string",
-                        "description": "可选：这一段里最重要的东西（一句话）。只影响摘要措辞。"
+                        "description": "这一阶段的目标（一段话）。"
+                    },
+                    "conclusion": {
+                        "type": "string",
+                        "description": "结论 / 决策 / 未决项，每条一句。"
+                    },
+                    "evidence": {
+                        "type": "array",
+                        "items": {"type": "string"},
+                        "description": "带位置的结论性事实，每条形如「路径:函数 —— 改了什么」。"
                     }
                 },
-                "required": []
+                "required": ["goal", "conclusion", "evidence"]
             }),
         }
     }
@@ -111,22 +122,47 @@ impl Tool for ContextArchiveTool {
             Ok(v) => v,
             Err(r) => return Ok(r),
         };
-        let hint = params
-            .get("hint")
-            .and_then(|v| v.as_str())
-            .map(str::to_string);
+        let field = |name: &str| {
+            params
+                .get(name)
+                .and_then(|v| v.as_str())
+                .unwrap_or("")
+                .to_string()
+        };
+        let evidence: Vec<String> = params
+            .get("evidence")
+            .and_then(|v| v.as_array())
+            .map(|a| {
+                a.iter()
+                    .filter_map(|v| v.as_str().map(str::to_string))
+                    .collect()
+            })
+            .unwrap_or_default();
 
+        // Validation happens before anything touches the disk, and its error is
+        // handed back verbatim: it is the only feedback the model gets, so it
+        // says what to fix rather than "invalid".
+        let contract = match crate::branch::contract::validate(
+            &field("goal"),
+            &field("conclusion"),
+            &evidence,
+        ) {
+            Ok(c) => c,
+            Err(e) => return Ok(failed(e)),
+        };
+
+        // The span is the in-memory trunk: archiving must never re-read a log
+        // the loop already holds (ADR-129 §5 step 4).
+        let span = host.trunk.lock().map(|t| t.clone()).unwrap_or_default();
         let req = ArchiveRequest {
             conversations_dir: &host.conversations_dir,
             session_id: &host.session_id,
-            provider: Arc::clone(&host.provider),
-            model: host.model.clone(),
-            identity: host.identity.clone(),
+            contract: &contract,
+            span: &span,
             window: host.window,
-            hint,
         };
 
-        match archive::perform(&req).await {
+        match archive::perform(&req) {
             Ok(outcome) => {
                 self.registry.push_commit(
                     &session_id,
@@ -136,22 +172,21 @@ impl Tool for ContextArchiveTool {
                         projection: outcome.projection.clone(),
                     },
                 );
+                let jobs = if outcome.jobs > 0 {
+                    format!("，并同步了 {} 条作业记录", outcome.jobs)
+                } else {
+                    String::new()
+                };
                 Ok(ok_text(format!(
-                    "[已归档 {}] {} 条消息 → 目录第 {} 条\n{}\n主干保留：最近两个完整往返。\
+                    "[已归档 {}] {} 条消息 → 目录第 {} 条{}\n目录行：{}\n\
                      更早的内容可用 context_index 查看目录、context_recall 取回详情。",
                     outcome.entry.id,
                     outcome.entry.messages,
                     outcome.index_len,
+                    jobs,
                     outcome.entry.brief
                 )))
             }
-            Err(ArchiveError::NothingToArchive) => Ok(ToolResult {
-                ok: false,
-                content: String::new(),
-                content_parts: None,
-                error: Some(ArchiveError::NothingToArchive.to_string()),
-                token_usage: None,
-            }),
             Err(e) => Ok(failed(e.to_string())),
         }
     }
@@ -307,7 +342,7 @@ impl ContextRecallTool {
                  先看目录里的结论就够了 —— brief 里已经写了结论、路径、参数和决策。\
                  只有当你需要 brief 没写的具体细节（确切文件/行号、原始错误、完整命令、\
                  被否决方案的理由）时才调用本工具。\n\
-                 默认只返回该分支的【结论段】（约 300-400 tok；作业分支返回结果首段）。\
+                 默认只返回【目标 + 结论】（约 400 tok）。\
                  需要展开时再传 full=true。\n\
                  不要为了「了解一下背景」「确认我在哪」「多收集点素材」而调用。\
                  一次只取一个 id，不要连续取多个「以后可能用得上」的分支。"
@@ -358,8 +393,8 @@ impl Tool for ContextRecallTool {
         };
         let full = params.get("full").and_then(|v| v.as_bool()).unwrap_or(false);
 
-        let Some((entry, detail)) =
-            archive::read_detail(&host.conversations_dir, &host.session_id, &id)
+        let Some((entry, contract)) =
+            crate::branch::store::read_branch(&host.conversations_dir, &host.session_id, &id)
         else {
             let known = layout::read_index(&layout::session_dir(
                 &host.conversations_dir,
@@ -372,7 +407,10 @@ impl Tool for ContextRecallTool {
             )));
         };
 
-        let (body, served_full) = archive::detail_view(&detail, full);
+        // Rendered from the contract's fields, never parsed out of the prose —
+        // that is what makes a bilingual session and a `verbose` contract take
+        // the same path.
+        let body = recall::render_body(&contract, full);
         let tokens = crate::token::count_text(&body) as u64;
 
         // The ledger refuses before the detail is read into the answer, so a
@@ -406,7 +444,7 @@ impl Tool for ContextRecallTool {
                 .lock()
                 .map(|b| b.clone())
                 .unwrap_or_else(|_| crate::branch::recall::RecallBudget::new(0));
-            recall::render_recall(&entry.id, kind, &body, served_full, &budget)
+            recall::render_recall(&entry.id, kind, &body, full, &budget)
         };
         Ok(ok_text(text))
     }

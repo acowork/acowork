@@ -1,96 +1,61 @@
-//! Recall cost model and the two-part return (data model).
+//! Recall cost model and the two sizes a branch is served in (data model).
 //!
 //! The rule the whole design turns on: **briefs are free, details are not.**
-//! A brief is resident and answers the follow-up; a detail costs a recall. So
-//! every detail is served in two sizes (conclusion ≈400 tok by default, full
-//! ≈2 K on request) and every recall is charged against a budget the model
-//! cannot see or edit.
+//! A brief is resident and answers the follow-up; the detail costs a recall. So
+//! every branch is served in two sizes — `goal + conclusion` (≈400 tok) by
+//! default, and `goal + conclusion + evidence` (≈4 K) on `full=true` — and every
+//! recall is charged against a budget the model cannot see or edit.
 //!
-//! Arithmetic that motivated the numbers (design §5): 250 branches × 2 K full
-//! text = 500 K — a wrecked context; 250 × 400 = 100 K, still over the hard
+//! Arithmetic that motivated the numbers (design §5): 250 branches × 4 K full
+//! text = 1 M — a wrecked context; 250 × 400 = 100 K, still over the hard
 //! ceiling, which is why the ceiling exists on top of the small default. Normal
 //! sessions spend 5–15 recalls ≈ 2–6 K.
+//!
+//! Nothing here parses prose. The body is rendered from
+//! [`ArchiveContract`]'s fields, so a bilingual session, a `verbose` contract
+//! and a `unstructured` job fallback all take the same path.
 
+use crate::branch::contract::ArchiveContract;
 use crate::branch::layout::BranchKind;
-use crate::branch::projection::{one_line_brief, MAX_BRIEF_CHARS};
 
-/// Default detail size: the conclusion section only.
+/// Default recall size: `goal + conclusion`.
 pub const CONCLUSION_TOKENS: u64 = 400;
-/// `full=true` detail size.
-pub const FULL_TOKENS: u64 = 2_000;
-/// A job result this short is inlined into the trunk instead of becoming a
-/// pointer: reading a brief back costs a recall (~400 tok plus a tool round),
-/// which is more than re-stating the whole result (design §8.4).
-pub const SUBAGENT_INLINE_MAX_TOKENS: u64 = 800;
+/// `full=true` recall size: `goal + conclusion + evidence`.
+pub const FULL_TOKENS: u64 = 4_000;
 /// Recalls allowed per turn (design §5.1 L2).
 pub const MAX_RECALLS_PER_TURN: u32 = 2;
 /// Cumulative recall ceiling as a share of the usable window (soft / hard).
 pub const SOFT_SHARE: f64 = 0.20;
 pub const HARD_SHARE: f64 = 0.40;
 
-/// The first line of a detail/result, as the branch brief.
+/// Render a branch body for a recall: the conclusion by default, plus the
+/// located `evidence` list when `full`.
 ///
-/// Used for job results (the subagent's own first line is the brief, design
-/// §8.2) and as the orphan-recovery fallback. Rule-based on purpose: a brief
-/// recovered by an extra model call would be a second chance to get the most
-/// important sentence wrong.
-pub fn brief_from_text(text: &str) -> String {
-    let trimmed = text.trim_start();
-    // A detail file starts with `## 结论`; its first body line is the brief.
-    let body = if trimmed.starts_with("## ") {
-        trimmed
-            .lines()
-            .skip(1)
-            .find(|l| !l.trim().is_empty())
-            .unwrap_or("")
-    } else {
-        trimmed.lines().next().unwrap_or("")
-    };
-    one_line_brief(body)
-}
+/// The cut is announced, never silent: a model that hit [`FULL_TOKENS`] must
+/// know there is more and that asking again will not help.
+pub fn render_body(contract: &ArchiveContract, full: bool) -> String {
+    let cap = if full { FULL_TOKENS } else { CONCLUSION_TOKENS };
+    let mut out = format!("目标：{}
+结论：{}", contract.goal, contract.conclusion);
+    if full {
+        if contract.evidence.is_empty() {
+            out.push_str("
 
-/// Split a detail into `(conclusion, details)`.
-///
-/// Archive details are written as `## 结论` + `## 细节`; anything else (a job
-/// result, a hand-edited file) has no conclusion section and is its own
-/// conclusion.
-pub fn split_detail(detail: &str) -> (String, String) {
-    let mut conclusion = String::new();
-    let mut details = String::new();
-    let mut section = 0u8;
-    for line in detail.lines() {
-        if let Some(rest) = line.trim_start().strip_prefix("## ") {
-            section = if rest.trim().starts_with("结论") {
-                1
-            } else if rest.trim().starts_with("细节") {
-                2
-            } else {
-                0
-            };
-            continue;
-        }
-        match section {
-            1 => {
-                conclusion.push_str(line);
-                conclusion.push('\n');
-            }
-            2 => {
-                details.push_str(line);
-                details.push('\n');
-            }
-            _ => {
-                // Text before any heading belongs to the conclusion: a job
-                // result has no headings at all, and dropping its body would
-                // make `context_recall(J-*)` return nothing.
-                conclusion.push_str(line);
-                conclusion.push('\n');
+（本条无位置信息：结果是强制收尾的原文，没有经过 schema 校验）");
+        } else {
+            out.push_str("
+
+做了什么：
+");
+            for line in &contract.evidence {
+                out.push_str(&format!("- {line}
+"));
             }
         }
     }
-    if conclusion.trim().is_empty() {
-        conclusion = detail.to_string();
-    }
-    (conclusion.trim().to_string(), details.trim().to_string())
+    // `truncate_to_tokens` already appends the "ask for full=true" marker, so a
+    // body that hit the ceiling is never silently short.
+    truncate_to_tokens(&out, cap)
 }
 
 /// Cut `text` down to `max_tokens`, ending with an explicit marker.
@@ -236,72 +201,39 @@ pub fn refusal(gate: RecallGate, budget: &RecallBudget) -> String {
     }
 }
 
-/// The brief contract (design §2.6.1).
-///
-/// A brief that narrates process ("讨论了上下文管理") forces a recall; a brief
-/// that states the conclusion ("确认 CAMERA + 运行时申请") does not. This check
-/// is the enforcement half of that — soft, because the real judge is the model,
-/// but a brief that opens with process narration is refused outright.
-pub fn validate_brief(brief: &str) -> Result<(), String> {
-    let brief = brief.trim();
-    if brief.is_empty() {
-        return Err("brief 为空".to_string());
-    }
-    if brief.chars().count() > MAX_BRIEF_CHARS {
-        return Err(format!(
-            "brief 超过 {MAX_BRIEF_CHARS} 字符（{}）",
-            brief.chars().count()
-        ));
-    }
-    if brief.contains('\n') {
-        return Err("brief 必须是单行".to_string());
-    }
-    const PROCESS_OPENERS: [&str; 8] = [
-        "讨论了", "分析了", "研究了", "梳理了", "了解了", "查看了", "排查了", "确认了一下",
-    ];
-    if PROCESS_OPENERS.iter().any(|p| brief.starts_with(p)) {
-        return Err(format!(
-            "brief 是过程叙述（以「{}」开头）：请写结论、具体值或未决项",
-            brief.chars().take(3).collect::<String>()
-        ));
-    }
-    Ok(())
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
 
-    #[test]
-    fn a_brief_comes_from_the_conclusion_line_of_a_detail() {
-        let detail = "## 结论\n确认 CAMERA + 运行时申请，统一走 build_mobile.ps1\n\n## 细节\n…";
-        assert_eq!(
-            brief_from_text(detail),
-            "确认 CAMERA + 运行时申请，统一走 build_mobile.ps1"
-        );
+    fn contract() -> ArchiveContract {
+        crate::branch::contract::validate(
+            "把归档和子代理统一成一份 schema",
+            "一份校验器，两个调用方",
+            &[
+                "branch/contract.rs::validate — 唯一校验器".to_string(),
+                "`cargo test -p acowork-runtime branch::` 全绿".to_string(),
+            ],
+        )
+        .expect("valid contract")
     }
 
     #[test]
-    fn a_job_result_uses_its_own_first_line() {
-        let result = "CI 三平台矩阵已确认：windows-latest / macos-14 / ubuntu-22.04\n\n详情…";
-        assert_eq!(
-            brief_from_text(result),
-            "CI 三平台矩阵已确认：windows-latest / macos-14 / ubuntu-22.04"
-        );
+    fn the_default_body_is_the_conclusion_and_full_adds_the_evidence() {
+        let small = render_body(&contract(), false);
+        assert!(small.contains("目标：把归档和子代理统一成一份 schema"));
+        assert!(small.contains("结论：一份校验器，两个调用方"));
+        assert!(!small.contains("branch/contract.rs::validate"), "evidence is not free: {small}");
+
+        let full = render_body(&contract(), true);
+        assert!(full.contains("做了什么："));
+        assert!(full.contains("branch/contract.rs::validate"));
     }
 
     #[test]
-    fn split_detail_keeps_both_halves() {
-        let (c, d) = split_detail("## 结论\n结论行\n\n## 细节\n细节行\n");
-        assert_eq!(c, "结论行");
-        assert_eq!(d, "细节行");
-    }
-
-    #[test]
-    fn a_headingless_detail_is_all_conclusion() {
-        let (c, d) = split_detail("就是一段话");
-        assert_eq!(c, "就是一段话");
-        assert!(d.is_empty());
+    fn an_unstructured_job_body_says_it_has_no_locations() {
+        let raw = crate::branch::contract::unstructured("跑完预算了，结果见上");
+        let body = render_body(&raw, true);
+        assert!(body.contains("无位置信息"), "{body}");
     }
 
     #[test]
@@ -337,11 +269,4 @@ mod tests {
         assert!(refusal(RecallGate::SessionExhausted, &b).contains("brief"));
     }
 
-    #[test]
-    fn a_process_narration_brief_is_rejected() {
-        assert!(validate_brief("讨论了上下文管理的几种做法").is_err());
-        assert!(validate_brief("确认 CAMERA + 运行时申请，统一走 build_mobile.ps1").is_ok());
-        assert!(validate_brief(&"字".repeat(MAX_BRIEF_CHARS + 1)).is_err());
-        assert!(validate_brief("").is_err());
-    }
 }

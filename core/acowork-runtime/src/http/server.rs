@@ -719,6 +719,20 @@ impl RuntimeHttpServer {
                 "/sessions/{sid}/rounds/{round_id}",
                 get(crate::http::rounds::get_session_round),
             )
+            // ADR-129: the archive-card read surface — three levels, loaded on
+            // demand (L1 paged cards, L2 one card's evidence, L3 its raw rows).
+            .route(
+                "/sessions/{sid}/branches",
+                get(crate::http::branches::list_branches),
+            )
+            .route(
+                "/sessions/{sid}/branches/{id}",
+                get(crate::http::branches::get_branch),
+            )
+            .route(
+                "/sessions/{sid}/branches/{id}/raw",
+                get(crate::http::branches::get_branch_raw),
+            )
             // ADR-076 §决策 4 (second wave): user-triggered session actions.
             // These carried no ownership decision, but they carried no
             // *identity* either, so over MQTT they could be replayed into

@@ -11,16 +11,18 @@
 //! - [`AgentLoop::begin_branch_turn`] — a new user turn: reset the per-turn
 //!   recall/page allowances and re-render the catalog from `index.jsonl`.
 //! - [`AgentLoop::apply_branch_commits`] — drain the archives a tool committed
-//!   to disk and slide the live trunk over them. The window moves **between**
-//!   tool rounds, never inside one, because the in-flight round's messages are
-//!   what the next request depends on.
+//!   to disk and clear the live trunk to `[header] + [projection]`. The window
+//!   moves **after the round closes**, never inside a tool round: the in-flight
+//!   answer still needs the context it was generated from, and a mid-round
+//!   rewrite is the one thing that could lose a message.
 //!
-// ponytail: nothing fires an archive at the compaction threshold yet (ADR-129
-// §"已知边界"): the archive side call shares the distill call sequence, and the
-// ADR-060 `e2e_prompt_cache` fixture scripts the provider by call order, so one
-// extra call derails that suite. Today the model drives archiving through the
-// `context_archive` tool; the upgrade path is a `try` at
-// `compact_history_if_needed`'s entry plus fall-through to the L1-L5 plan.
+// Nothing here calls a model. The automatic half of archiving is a *nudge*: at
+// [`crate::agent::loop_context::ARCHIVE_NUDGE_PERCENT`] of the window the loop
+// injects a user-voice message asking for a `context_archive` call
+// ([`crate::agent::loop_context::AgentLoop::inject_archive_nudge`]). If the model
+// ignores it, the old L1–L5 compression still fires at 90% — a fallback, not a
+// conflict, because archiving reads the in-memory context rather than a
+// compression artifact.
 
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
@@ -30,11 +32,6 @@ use crate::branch::layout::{self, DEFAULT_INDEX_WINDOW};
 use crate::branch::projection;
 use crate::branch::recall::RecallBudget;
 use crate::tools::context_branch::{begin_turn, BranchHost};
-
-/// Complete round trips the trunk must keep after an archive (design §2.6 rule
-/// 2). Same number as [`crate::branch::boundary`]'s "keep the last two rounds",
-/// stated once here for the live path.
-pub(crate) const TRUNK_ROUNDS: usize = 2;
 
 impl AgentLoop {
     /// `{work_dir}/conversations` for this session, when it has a writer.
@@ -62,13 +59,20 @@ impl AgentLoop {
         // budget is already the reserve-subtracted window, so only the 0.85
         // honesty factor is applied here.
         let usable = (self.context_trim_budget(&model) as f64 * 0.85) as u64;
+        // The archive span is the in-memory trunk, serialized once per tool
+        // round. Cheap enough (the trunk is window-bounded) and it keeps the
+        // archive transaction off the disk entirely.
+        let trunk = self
+            .session
+            .history
+            .messages()
+            .iter()
+            .map(|m| serde_json::to_string(m).unwrap_or_default())
+            .collect::<Vec<_>>();
         let host = BranchHost {
-            provider: Arc::clone(&self.core.provider),
-            model,
-            provider_label: self.current_provider().unwrap_or("unknown").to_string(),
             conversations_dir,
             session_id: session_id.clone(),
-            identity: self.session.identity_context().map(|s| s.to_string()),
+            trunk: Arc::new(Mutex::new(trunk)),
             window: DEFAULT_INDEX_WINDOW,
             budget: Arc::new(Mutex::new(RecallBudget::new(usable))),
             pages: Arc::new(Mutex::new(0)),
@@ -127,8 +131,10 @@ impl AgentLoop {
                     &commit.branch,
                 );
             }
-            let dropped = self.session.history.drop_archived_rounds(TRUNK_ROUNDS);
-            self.session.history.set_branch_index(&commit.projection);
+            // Memory is cleared to `[header] + [projection]`: the projection is
+            // what the next request sees instead of the archived messages. The
+            // log keeps every row (ADR-129 §5) — only the window moves.
+            let dropped = self.session.history.clear_to_projection(&commit.projection);
             tracing::info!(
                 branch = %commit.branch,
                 dropped,
@@ -150,9 +156,7 @@ mod tests {
 
     use super::*;
     use crate::agent::agent_core::BuiltinToolEntry;
-    use crate::branch::layout::BranchKind;
     use crate::conversation::{ConversationSession, SessionConfig};
-    use crate::tools::context_branch::PendingCommit;
     use crate::tools::subagent::jobs::{SubagentLimits, SubagentNotice, SubagentState};
 
     const SID: &str = "sess-branch-host";
@@ -190,8 +194,9 @@ mod tests {
         agent_loop_answering("ok")
     }
 
-    /// The same loop, with the provider answering `answer` to every call — the
-    /// archive side call is the only model call these tests make.
+    /// The same loop, with the provider answering `answer` to every call. Nothing
+    /// in the archive path consumes it — the archive is a tool call — the fixture
+    /// exists because a real loop needs *a* provider.
     fn agent_loop_answering(answer: &str) -> (AgentLoop, tempfile::TempDir) {
         let dir = tempfile::tempdir().unwrap();
         let committed = Arc::new(AtomicUsize::new(0));
@@ -244,51 +249,6 @@ mod tests {
         }
     }
 
-    #[test]
-    fn a_committed_archive_slides_the_trunk_and_writes_the_anchor() {
-        let (mut loop_, _dir) = agent_loop();
-        seed_rounds(&mut loop_, 4);
-
-        loop_.core.context_branches.push_commit(
-            SID,
-            PendingCommit {
-                branch: "B-00001".to_string(),
-                keep_from_offset: 4_096,
-                projection: "B-00001 · 定下物理归档按段搬迁\n".to_string(),
-            },
-        );
-        assert_eq!(loop_.apply_branch_commits(), 1);
-        assert_eq!(
-            loop_.apply_branch_commits(),
-            0,
-            "a drained commit must not be applied twice"
-        );
-
-        let messages = loop_.history().messages();
-        assert_eq!(messages[0].role, MessageRole::System);
-        assert_eq!(
-            messages[0].content, "identity",
-            "the system head stays first"
-        );
-        assert_eq!(
-            messages[1].name.as_deref(),
-            Some("branch_index"),
-            "the catalog is the first non-system message"
-        );
-        assert!(
-            messages[1].content.starts_with(projection::PROJECTION_FRAMING),
-            "the model reads the catalog framed"
-        );
-        let contents: Vec<&str> = messages.iter().map(|m| m.content.as_str()).collect();
-        assert!(!contents.contains(&"q1") && !contents.contains(&"q2"));
-        assert!(contents.contains(&"q3") && contents.contains(&"q4"));
-
-        // The anchor is on disk, with the trunk offset the next restore seeks to.
-        let conv = loop_.session.conversation.clone().unwrap();
-        let path = conv.session_path().to_path_buf();
-        assert_eq!(layout::last_branch_anchor_offset(&path), Some(4_096));
-    }
-
     /// Four rounds on disk *and* in memory, as a real turn leaves them.
     async fn seed_disk_and_memory(loop_: &mut AgentLoop, rounds: usize) {
         let conv = loop_.session.conversation.clone().unwrap();
@@ -317,19 +277,23 @@ mod tests {
         conv.flush_pending().await.unwrap();
     }
 
+    fn archive_args() -> serde_json::Value {
+        serde_json::json!({
+            "goal": "把移动端相机权限配上",
+            "conclusion": "确定 CAMERA 权限走运行时申请，统一走 build_mobile.ps1",
+            "evidence": [
+                "dev/android/build_mobile.ps1:42 — 加了 CAMERA 权限",
+                "`cargo test -p acowork-runtime branch::` 全绿"
+            ]
+        })
+    }
+
     /// The whole chain, minus the provider's tool-call dispatch: the real
     /// `context_archive` tool commits the branch on disk, the loop — not the
-    /// tool — slides the window between rounds.
+    /// tool — clears the window after the round.
     #[tokio::test]
     async fn the_archive_tool_commits_on_disk_and_the_loop_slides_the_window() {
-        let answer = serde_json::json!({
-            "brief": "确认相机权限走运行时申请，统一在 build_mobile.ps1",
-            "conclusion": "确定 CAMERA 权限走运行时申请，统一走 build_mobile.ps1",
-            "details": "细节：apps/acowork-mobile/src/… 第 42 行",
-            "intents": ["把移动端相机权限配上", "CI 矩阵确认一下"],
-        })
-        .to_string();
-        let (mut loop_, _dir) = agent_loop_answering(&answer);
+        let (mut loop_, _dir) = agent_loop();
         seed_disk_and_memory(&mut loop_, 4).await;
         loop_.register_branch_host();
 
@@ -344,14 +308,14 @@ mod tests {
         };
 
         let out = tool
-            .execute_with_context(serde_json::json!({}), &ctx)
+            .execute_with_context(archive_args(), &ctx)
             .await
             .expect("tool runs");
-        assert!(out.ok, "archive failed: {}", out.content);
+        assert!(out.ok, "archive failed: {:?} {}", out.error, out.content);
         assert!(out.content.contains("B-00001"), "got {}", out.content);
 
         // The tool owns the disk transaction only: the in-memory trunk must not
-        // move inside a tool round (the next request depends on it).
+        // move inside a tool round (the in-flight answer depends on it).
         assert!(
             loop_.history().messages().iter().any(|m| m.content == "q1"),
             "the window slid inside the tool round"
@@ -362,17 +326,36 @@ mod tests {
         );
         assert_eq!(layout::read_index(&dir).len(), 1, "the catalog is committed");
 
-        // Between rounds the loop drains the queue and slides.
+        // After the round the loop drains the queue and clears the window.
         assert_eq!(loop_.apply_branch_commits(), 1);
-        let messages = loop_.history().messages();
-        assert_eq!(messages[0].content, "identity");
-        assert_eq!(messages[1].name.as_deref(), Some("branch_index"));
-        let contents: Vec<&str> = messages.iter().map(|m| m.content.as_str()).collect();
-        assert!(
-            !contents.contains(&"q1") && !contents.contains(&"q2"),
-            "archived rounds left the window: {contents:?}"
+        assert_eq!(
+            loop_.apply_branch_commits(),
+            0,
+            "a drained commit must not be applied twice"
         );
-        assert!(contents.contains(&"q3") && contents.contains(&"q4"));
+        let messages = loop_.history().messages();
+        assert_eq!(messages[0].role, MessageRole::System);
+        assert_eq!(messages[0].content, "identity", "the system head stays first");
+        assert_eq!(
+            messages[1].name.as_deref(),
+            Some("branch_index"),
+            "the catalog is the first non-system message"
+        );
+        assert!(
+            messages[1].content.starts_with(projection::PROJECTION_FRAMING),
+            "the model reads the catalog framed"
+        );
+        assert_eq!(messages.len(), 2, "nothing is held back: the archive is the boundary");
+        assert!(messages[1].content.contains("B-00001"));
+
+        // The anchor is on disk, with the trunk offset the next restore seeks to.
+        let conv = loop_.session.conversation.clone().unwrap();
+        let path = conv.session_path().to_path_buf();
+        let anchor = layout::last_branch_anchor_offset(&path).expect("anchor row written");
+        assert!(anchor > 0, "the anchor is the log length at archive time");
+        // And the log itself still holds every round: it was never split.
+        let log = std::fs::read_to_string(&path).unwrap();
+        assert!(log.contains("q1"), "the log keeps archived rows");
     }
 
     fn notice(result: &str) -> SubagentNotice {
@@ -381,60 +364,125 @@ mod tests {
             state: SubagentState::Completed,
             label: "check the CI matrix".to_string(),
             prompt: "查清 CI 三平台构建矩阵".to_string(),
+            result: result.to_string(),
             model: "mock-model".to_string(),
             provider: "mock".to_string(),
-            spent_tokens: 4_200,
-            turns: 6,
+            spent_tokens: 4,
+            turns: 2,
             limits: SubagentLimits::default(),
-            result: result.to_string(),
         }
     }
 
-    #[test]
-    fn a_long_job_result_becomes_one_line_and_a_job_branch() {
+    /// A finished job writes its artifacts and **one trunk line** — the index is
+    /// deliberately untouched, because it sits ahead of the conversation in the
+    /// request and a mid-session write there would break the prompt cache.
+    #[tokio::test]
+    async fn a_finished_job_writes_its_files_and_one_trunk_line_but_no_index_row() {
         let (mut loop_, _dir) = agent_loop();
         seed_rounds(&mut loop_, 2);
-        let long = format!(
-            "CI 三平台矩阵已确认：windows-latest / macos-14 / ubuntu-22.04\n\n{}",
-            "细节行\n".repeat(1_500)
-        );
-        let text = loop_.job_notice_text(&notice(&long));
+        loop_.register_branch_host();
 
+        let result = serde_json::json!({
+            "goal": "查清 CI 三平台构建矩阵",
+            "conclusion": "windows-latest / macos-14 / ubuntu-22.04",
+            "evidence": ["`.github/workflows/ci.yml:12` — matrix 三平台"]
+        })
+        .to_string();
+        let text = loop_.job_notice_text(&notice(&result));
+        assert!(text.contains("job_id=J-00001"), "got {text}");
+        assert!(text.contains("· 查清 CI 三平台构建矩阵 → "), "got {text}");
         assert!(
-            text.chars().count() < 400,
-            "a long result must cost one line, got {} chars: {text}",
-            text.chars().count()
+            !text.contains("matrix 三平台"),
+            "the evidence is behind a recall, not in the trunk: {text}"
         );
-        assert!(text.contains("J-00001 · "), "got {text}");
-        assert!(text.contains("context_recall"));
 
-        let conv = loop_.session.conversation.clone().unwrap();
-        let session_dir = layout::session_dir(conv.conversations_dir(), SID);
-        let index = layout::read_index(&session_dir);
-        assert_eq!(index.len(), 1);
-        assert_eq!(index[0].kind, BranchKind::Job);
-        assert!(index[0].brief.starts_with("CI 三平台矩阵已确认"));
-        assert!(
-            std::fs::read_to_string(index[0].detail_path(&session_dir))
-                .unwrap()
-                .contains("细节行"),
-            "the full result is the detail — nothing is lost"
+        let session_dir = layout::session_dir(
+            loop_.session.conversation.as_ref().unwrap().conversations_dir(),
+            SID,
         );
-        // The catalog now names the job, so the next request can find it.
-        let messages = loop_.history().messages();
-        assert!(messages
-            .iter()
-            .any(|m| m.name.as_deref() == Some("branch_index")
-                && m.content.contains("J-00001 · CI 三平台矩阵已确认")));
+        assert!(session_dir.join("jobs/J-00001.result.json").exists());
+        assert!(session_dir.join("jobs/J-00001.result.md").exists());
+        assert!(
+            layout::read_index(&session_dir).is_empty(),
+            "the job must not touch the catalog: that is the cache-prefix rule"
+        );
+
+        // The next archive folds it in, ahead of its own row.
+        let tool = crate::tools::context_branch::tools::all_tools(Arc::clone(
+            &loop_.core.context_branches,
+        ))
+        .into_iter()
+        .find(|t| t.spec().name == crate::tools::context_branch::TOOL_ARCHIVE)
+        .expect("archive tool");
+        let ctx = acowork_core::tools::traits::ToolContext {
+            session_id: Some(SID.to_string()),
+            ..Default::default()
+        };
+        let out = tool
+            .execute_with_context(archive_args(), &ctx)
+            .await
+            .expect("tool runs");
+        assert!(out.ok, "{:?}", out.error);
+        let ids: Vec<String> = layout::read_index(&session_dir)
+            .into_iter()
+            .map(|e| e.id)
+            .collect();
+        assert_eq!(ids, vec!["J-00001", "B-00001"]);
     }
 
-    #[test]
-    fn a_short_job_result_is_inlined_instead_of_costing_a_recall() {
+    /// ADR-129 §5.1: the loop asks, in the user's voice, once per archive cycle.
+    #[tokio::test]
+    async fn the_archive_nudge_fires_once_per_cycle_and_only_near_the_line() {
         let (mut loop_, _dir) = agent_loop();
         seed_rounds(&mut loop_, 2);
-        let short = "CI 三平台矩阵已确认：windows-latest / macos-14 / ubuntu-22.04";
-        let text = loop_.job_notice_text(&notice(short));
-        assert!(text.contains("--- result ---"), "got {text}");
-        assert!(text.contains(short), "the whole result is in the trunk");
+
+        // Far from the line: nothing is injected.
+        assert!(!loop_.should_nudge_archive(100_000, 50_000));
+        assert!(loop_.should_nudge_archive(100_000, 80_000));
+        assert!(loop_.should_nudge_archive(100_000, 95_000));
+
+        assert!(loop_.inject_archive_nudge(), "first nudge goes in");
+        let nudges = |loop_: &AgentLoop| {
+            loop_
+                .history()
+                .messages()
+                .iter()
+                .filter(|m| {
+                    m.content
+                        .starts_with(crate::prompt::ARCHIVE_NUDGE_PREFIX)
+                })
+                .count()
+        };
+        assert_eq!(nudges(&loop_), 1);
+        assert!(
+            !loop_.inject_archive_nudge(),
+            "a second nudge in the same cycle would just cost a round"
+        );
+        assert_eq!(nudges(&loop_), 1);
+
+        // It is a system notice, not a user message: archiving must not count it
+        // as one of the user's actual requests.
+        let nudge = loop_
+            .history()
+            .messages()
+            .iter()
+            .find(|m| m.content.starts_with(crate::prompt::ARCHIVE_NUDGE_PREFIX))
+            .expect("nudge")
+            .clone();
+        assert!(
+            !nudge.is_user_authored(),
+            "the nudge must not masquerade as the user"
+        );
+
+        // After an archive the cycle restarts: one more nudge is allowed.
+        loop_.history_mut().append(
+            acowork_core::providers::traits::ChatMessage {
+                role: MessageRole::User,
+                content: "B-00001 · 目录".to_string(),
+                name: Some(acowork_core::message_origin::BRANCH_INDEX_NAME.to_string()),
+                ..Default::default()
+            },
+        );
+        assert!(loop_.inject_archive_nudge(), "a new cycle may nudge again");
     }
 }

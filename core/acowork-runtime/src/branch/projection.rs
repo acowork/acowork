@@ -40,8 +40,10 @@ pub fn framed(text: &str) -> String {
 {text}")
 }
 
-/// Hard cap on a brief, in characters (design: ≤256 字符, ~95 tokens).
-pub const MAX_BRIEF_CHARS: usize = 256;
+/// The one brief cap, shared with the validator: a brief is rejected at
+/// [`MAX_BRIEF_CHARS`] when it is written, so the projection only ever clamps a
+/// hand-edited or legacy row.
+pub use crate::branch::contract::MAX_BRIEF_CHARS;
 
 /// Clamp a session-level `index_window_size` into its allowed range.
 pub fn clamp_window(size: usize) -> usize {
@@ -117,9 +119,10 @@ mod tests {
             id: id.into(),
             kind,
             brief: brief.into(),
-            intents: vec![],
+            quality: crate::branch::contract::Quality::Structured,
             messages: 2,
             tokens: 10,
+            contract: format!("x/{id}.json"),
             detail: format!("x/{id}.md"),
             raw: format!("x/{id}.jsonl"),
             at: "2026-01-01T00:00:00.000Z".into(),
@@ -175,9 +178,9 @@ mod tests {
 
     #[test]
     fn a_brief_is_collapsed_and_cut_inside_its_budget() {
-        // 400 chars of body: the cut has to happen, and it has to land inside
+        // Longer than the cap: the cut has to happen, and it has to land inside
         // the budget, ellipsis included.
-        let long = format!("{}\n\n{}", "结论".repeat(200), "细节");
+        let long = format!("{}\n\n{}", "结论".repeat(400), "细节");
         let brief = one_line_brief(&long);
         assert_eq!(brief.chars().count(), MAX_BRIEF_CHARS);
         assert!(brief.ends_with('…'));

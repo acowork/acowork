@@ -1534,42 +1534,41 @@ impl HistoryManager {
         self.recalibrate_tokens();
     }
 
-    /// Drop everything older than the last `keep_rounds` human round trips.
+    /// Clear the in-memory trunk down to `[system head] + [projection]`.
     ///
-    /// The live half of an archive (ADR-129): `context_archive` moved those
-    /// messages into a branch on disk, and this is what makes the in-memory
-    /// history agree. The cut uses the same rule as
-    /// [`crate::branch::boundary`] — the n-th human `user` message from the end
-    /// — so the live view and the next restore (which replays from the trunk
-    /// anchor) keep the same rounds.
+    /// This is the live half of an archive (ADR-129 §5 step 6), and it is
+    /// **not** a compression: nothing is summarised, nothing is dropped because
+    /// it was too old. Everything removed here is already in a branch — the
+    /// projection that replaces it names every one of those branches, so the
+    /// model can get any of it back with `context_recall`.
+    ///
+    /// Two deliberate omissions from the old `drop_archived_rounds`:
+    ///
+    /// - **no "keep the last N rounds" rule.** Archiving is the model's
+    ///   decision about a *finished* stretch of work, so the boundary is the
+    ///   archive itself; keeping a tail would leave half a task in the trunk and
+    ///   half in a branch, which is worse than either.
+    /// - **no round arithmetic.** Counting user messages to find a cut is
+    ///   compression's job, and it is what made an archive look like a
+    ///   mini-compaction.
     ///
     /// System rows at the head are never dropped: they are identity, not
     /// history. Returns how many messages went away.
-    pub fn drop_archived_rounds(&mut self, keep_rounds: usize) -> usize {
+    pub fn clear_to_projection(&mut self, projection: &str) -> usize {
         let system_count = self
             .messages
             .iter()
             .take_while(|m| matches!(m.role, MessageRole::System))
             .count();
-        let starts: Vec<usize> = self
-            .messages
-            .iter()
-            .enumerate()
-            .skip(system_count)
-            .filter(|(_, m)| matches!(m.role, MessageRole::User) && m.is_user_authored())
-            .map(|(i, _)| i)
-            .collect();
-        if starts.len() <= keep_rounds {
-            return 0;
+        let removed = self.messages.len().saturating_sub(system_count);
+        if removed > 0 {
+            self.messages_mut().drain(system_count..);
         }
-        let cut = starts[starts.len() - keep_rounds];
-        if cut <= system_count {
-            return 0;
-        }
-        let removed = cut - system_count;
-        self.messages_mut().drain(system_count..cut);
-        self.recompute_byte_counters();
-        self.recalibrate_tokens();
+        // A projection exists whenever the archive committed, so this both
+        // installs the catalog and gives the window its new first non-system
+        // message. An empty projection means a session with no branches, where
+        // clearing to nothing would be data loss — the caller never does that.
+        self.set_branch_index(projection);
         removed
     }
 
@@ -2478,35 +2477,36 @@ mod tests {
         }
     }
 
-    /// ADR-129: archiving drops the older rounds from the live history and
-    /// keeps the last two verbatim; the system head never moves.
+    /// ADR-129: archiving clears the live history to `[system head] +
+    /// [projection]`; nothing is kept back, because the archive boundary is the
+    /// model's own judgement about a finished stretch.
     #[test]
-    fn archived_rounds_leave_the_trunk_and_the_last_two_stay() {
-        let mut hm = HistoryManager::new(1_000_000);
-        hm.append(make_message(MessageRole::System, "identity"));
-        for i in 1..=4 {
-            hm.append(ChatMessage::user(format!("q{i}")));
-            hm.append(make_message(MessageRole::Assistant, &format!("a{i}")));
+    fn clearing_to_the_projection_keeps_the_system_head_and_installs_the_catalog() {
+        let mut hm = HistoryManager::new(200_000);
+        hm.messages_mut().push(ChatMessage::system("identity"));
+        for i in 0..4 {
+            hm.messages_mut().push(ChatMessage {
+                role: MessageRole::User,
+                content: format!("u{i}"),
+                ..Default::default()
+            });
+            hm.messages_mut().push(ChatMessage {
+                role: MessageRole::Assistant,
+                content: format!("a{i}"),
+                ..Default::default()
+            });
         }
-        // A runtime notice between rounds is not a round start.
-        let mut notice = ChatMessage::user("[shell job finished] job_id=sh-1");
-        notice.name = Some(acowork_core::message_origin::INJECTED_NOTICE_NAME.to_string());
-        hm.append(notice);
-
-        let removed = hm.drop_archived_rounds(2);
-        let contents: Vec<&str> = hm.messages().iter().map(|m| m.content.as_str()).collect();
-        assert_eq!(contents[0], "identity", "identity survives");
-        assert!(!contents.contains(&"q1") && !contents.contains(&"q2"));
-        assert!(contents.contains(&"q3") && contents.contains(&"a3"));
-        assert!(contents.contains(&"q4") && contents.contains(&"a4"));
-        assert_eq!(removed, 4, "q1/a1/q2/a2 went away");
-
-        // Idempotent: with only two rounds left there is nothing to drop.
-        assert_eq!(hm.drop_archived_rounds(2), 0);
+        let removed = hm.clear_to_projection("B-00001 · 归档了 8 条");
+        assert_eq!(removed, 8, "everything but the system head goes");
+        let messages = hm.messages();
+        assert_eq!(messages[0].content, "identity");
+        assert_eq!(messages.len(), 2, "system head + projection");
+        assert!(messages[1].content.contains("B-00001"));
+        // Idempotent on a session that is already clear.
+        assert_eq!(hm.clear_to_projection("B-00001 · 归档了 8 条"), 1);
+        assert_eq!(hm.messages().len(), 2);
     }
 
-    /// ADR-129 §9 / risk 10: level 5 keeps the branch catalog. Dropping it
-    /// would leave a session that cannot find the history it just forgot.
     #[test]
     fn level_5_keeps_the_branch_catalog_verbatim() {
         let mut hm = HistoryManager::new(1_000_000);

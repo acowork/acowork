@@ -1258,13 +1258,14 @@ impl AgentLoop {
 
     /// Subagent counterpart of [`Self::inject_shell_job_completions`].
     ///
-    /// A job's result is a **`kind=Job` branch**, not a resident message
-    /// (ADR-129 §8). The result text goes to `jobs/J-*.result.md`, its first
-    /// line is the brief, `index.jsonl` gains one row, and the trunk gains
-    /// **one line** — unless the result is short enough that re-stating it is
-    /// cheaper than a recall ([`SUBAGENT_INLINE_MAX_TOKENS`]). This replaces the
-    /// old "≤32 KB result as a permanent `User` row protected from L1–L4": the
-    /// protection is gone (nothing to protect), and so is the cost.
+    /// A job's result is a **`J-*` branch**, not a resident message (ADR-129 §6).
+    /// At completion the job's artifacts land (`jobs/J-*.result.json` /
+    /// `.result.md` / `.jsonl`) and the trunk gains **one line**: `J-00003 ·
+    /// brief`. The catalog row is appended by the next archive, not here — the
+    /// index sits ahead of the conversation in the request, so a mid-session
+    /// write to it would invalidate the prompt cache for the whole prefix. This
+    /// replaces the old "≤32 KB result as a permanent `User` row protected from
+    /// L1–L4": the protection is gone (nothing to protect), and so is the cost.
     ///
     /// The row is still `User`-role with the injected-notice marker, because its
     /// job is to wake the model, not to be a user's words.
@@ -1329,16 +1330,19 @@ impl AgentLoop {
         n
     }
 
-    /// What the trunk shows for one finished job (ADR-129 §8).
+    /// What the trunk shows for one finished job (ADR-129 §6).
     ///
-    /// Commits the Job branch first, then decides what the row says:
+    /// The job's artifacts (`jobs/J-*`) are written here, at completion, because
+    /// that is when the subagent knows what it produced — but **the index is not
+    /// touched and the projection is not re-rendered**. The index sits ahead of
+    /// the conversation in the request, so a mid-session write to it invalidates
+    /// the prompt cache for the whole prefix; the job's catalog row is appended
+    /// by the next `context_archive` instead, which is one write per archive
+    /// cycle rather than one per job.
     ///
-    /// - result ≤ [`SUBAGENT_INLINE_MAX_TOKENS`] — header + the whole result, as
-    ///   before (a recall would cost more than the text);
-    /// - longer — header + `J-00003 · brief` + how to read the rest.
-    ///
-    /// No conversation writer (a unit-test loop) → the old full text, because
-    /// there is nowhere to keep a branch and dropping the result would lose it.
+    /// So the trunk gets one line: `J-00003 · brief`. No writer (a unit-test
+    /// loop) → the whole result inline, because there is nowhere to keep a
+    /// branch and dropping the result would lose it.
     pub(crate) fn job_notice_text(&mut self, notice: &crate::tools::subagent::jobs::SubagentNotice) -> String {
         let Some(conv) = self.session.conversation.clone() else {
             return notice.format_text();
@@ -1346,11 +1350,13 @@ impl AgentLoop {
         let dir = conv.conversations_dir().to_path_buf();
         let session_id = conv.session_id().to_string();
 
-        // The job's own context, as far as the host still holds it: the task it
-        // was given and what it answered. ponytail: ceiling — the job's internal
-        // turns are not archived (the runner keeps them in memory only); upgrade
-        // by having the runner dump its message list here.
-        let raw = vec![
+        // The job's own context as far as the host still holds it: the task it
+        // was given and what it answered.
+        // ponytail: ceiling — the job's internal turns are not kept (the runner
+        // holds them in memory only); upgrade by having the runner dump its
+        // message list here. The conclusion and the located evidence are what
+        // make the job restorable, and those are written in full.
+        let span = vec![
             serde_json::json!({"role": "user", "content": notice.prompt}).to_string(),
             serde_json::json!({
                 "role": "assistant",
@@ -1359,15 +1365,9 @@ impl AgentLoop {
             })
             .to_string(),
         ];
-
-        let entry = match crate::agent::archive::commit_job_branch(
-            &dir,
-            &session_id,
-            &notice.result,
-            &raw,
-            notice.spent_tokens,
-        ) {
-            Ok(entry) => entry,
+        let contract = crate::agent::archive::job_contract(&notice.result);
+        let id = match crate::agent::archive::write_job(&dir, &session_id, &contract, &span) {
+            Ok(id) => id,
             Err(e) => {
                 tracing::error!(
                     job = %notice.job_id,
@@ -1377,20 +1377,14 @@ impl AgentLoop {
                 return notice.format_text();
             }
         };
-
-        // The catalog is derived: re-render it so this job's row is visible to
-        // the very next request, without waiting for the next turn's refresh.
-        let session_dir = crate::branch::layout::session_dir(&dir, &session_id);
-        let index = crate::branch::layout::read_index(&session_dir);
-        self.session.history.set_branch_index(&crate::branch::projection::render(
-            &index,
-            crate::branch::layout::DEFAULT_INDEX_WINDOW,
-        ));
+        let brief = contract
+            .brief()
+            .unwrap_or_else(|_| contract.goal.lines().next().unwrap_or("").to_string());
 
         let header = if notice.state == crate::tools::subagent::jobs::SubagentState::Completed {
             format!(
                 "[subagent finished] job_id={} state={} turns={} tokens={}",
-                entry.id,
+                id,
                 notice.state.as_str(),
                 notice.turns,
                 notice.spent_tokens
@@ -1398,30 +1392,19 @@ impl AgentLoop {
         } else {
             format!(
                 "[subagent stopped early] job_id={} state={} turns={} tokens={} guards=[{}]",
-                entry.id,
+                id,
                 notice.state.as_str(),
                 notice.turns,
                 notice.spent_tokens,
                 notice.limits.describe()
             )
         };
-
-        let tokens = crate::token::count_text(&notice.result) as u64;
-        if tokens <= crate::branch::recall::SUBAGENT_INLINE_MAX_TOKENS {
-            return format!(
-                "{header}
-task: {}
---- result ---
-{}",
-                notice.label, notice.result
-            );
-        }
         format!(
             "{header}
 task: {}
-{} · {}
-（结果 {} tok，全文已存为该作业分支；需要细节时 context_recall id={}）",
-            notice.label, entry.id, entry.brief, tokens, entry.id
+{id} · {brief}
+（结论与位置清单已存为该作业分支；需要细节时 context_recall id={id}）",
+            notice.label
         )
     }
 

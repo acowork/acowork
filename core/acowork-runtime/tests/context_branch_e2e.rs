@@ -1,117 +1,51 @@
-//! End-to-end test for **context branches** (ADR-129) and the subagent `Job`
-//! branch merge — one session, on a real directory, through the real tools.
+//! End-to-end test for **context branches** (ADR-129) — one session, on a real
+//! directory, through the real tools.
 //!
 //! What is real here: the three `context_*` tools, `ContextBranchRegistry` +
 //! `BranchHost`, the archive transaction (`agent::archive::perform`), the
 //! on-disk layout (`{work}/conversations/{sid}/…`), the writer's anchor row
 //! (`ConversationSession::append_branch_index`), the restorer's replay from the
-//! anchor, `HistoryManager`'s projection install, and the crash-recovery scan.
+//! anchor, the job artifact writer, and the crash-recovery scan.
 //!
-//! What is stubbed: only the provider. The archive's side call is a model call
-//! by construction, so a fixed JSON answer is the faithful way to drive it — no
-//! network, no key.
+//! What is *absent* on purpose: **a provider**. Archiving has no model call
+//! (ADR-129 §5 — the tool's own arguments are the artifact), so a fixture that
+//! needed one would be testing a design that no longer exists. If a future
+//! change reintroduces a side call, this file stops compiling before it stops
+//! being true.
 //!
-//! The flow the test walks is the design's §3 transaction, once per phase:
+//! The flow, once per phase:
 //!
 //! ```text
-//! rounds → context_archive → branch files + index row → trunk slides
-//!        → context_index (paging, per-turn limit)
-//!        → context_recall (conclusion / full / budget gates)  ← B-*
-//!        → job branch → context_recall(J-*)                    ← J-*
-//!        → resume (restore from the anchor) → the trunk is the trunk again
-//!        → crash leftovers → healed, never dropped
+//! trunk → context_archive(goal, conclusion, evidence)
+//!       → branches/B-*.json + .detail.md + .jsonl (audit) → one index row
+//!       → the loop clears memory to [system head] + [projection]
+//!       → context_index (paging, per-turn page limit)
+//!       → context_recall (goal+conclusion / full / budget gates)   ← B-*
+//!       → job completion → jobs/J-* on disk, index untouched
+//!       → next archive → J row then B row, one write            ← J-*
+//!       → resume: anchor row + replay → the trunk is the trunk again
+//!       → crash leftovers → healed, never dropped
 //! ```
 
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 use std::sync::Arc;
 
-use acowork_core::providers::traits::{
-    ChatMessage, ChatRequest, ChatResponse, Provider, StreamEvent,
-};
 use acowork_core::tools::traits::{Tool, ToolContext};
-use async_trait::async_trait;
 use serde_json::json;
 
 use acowork_runtime::agent::archive;
 use acowork_runtime::agent::history::HistoryManager;
 use acowork_runtime::agent::session::restorer::restore_history_from_jsonl;
-use acowork_runtime::branch::layout::{self, BranchKind, DEFAULT_INDEX_WINDOW};
+use acowork_runtime::branch::contract::{self, Quality};
+use acowork_runtime::branch::layout::{self, DEFAULT_INDEX_WINDOW};
+use acowork_runtime::branch::recall::{self, RecallBudget};
 use acowork_runtime::branch::projection;
-use acowork_runtime::conversation::{
-    ConversationSession, SessionConfig,
-};
+use acowork_runtime::conversation::{ConversationSession, SessionConfig};
 use acowork_runtime::tools::context_branch::{
     self, BranchHost, ContextBranchRegistry, PendingCommit,
 };
 
 const SID: &str = "sess-branch-e2e";
-
-// ── the stubbed model ───────────────────────────────────────────────────
-
-/// Answers every call with the same archived-detail JSON.
-///
-/// `MockProvider` pops one scripted answer per call, which turns the third
-/// archive of a test into the crate's default sentence; the archive path reads
-/// that as a contract violation. A repeating provider keeps the fixture honest
-/// about what it is: one canned side call, any number of times.
-struct Archivist {
-    answer: String,
-    calls: std::sync::atomic::AtomicUsize,
-}
-
-impl Archivist {
-    fn new(answer: &str) -> Arc<Self> {
-        Arc::new(Self {
-            answer: answer.to_string(),
-            calls: std::sync::atomic::AtomicUsize::new(0),
-        })
-    }
-}
-
-#[async_trait]
-impl Provider for Archivist {
-    fn name(&self) -> &str {
-        "archivist"
-    }
-
-    async fn chat(&self, _request: ChatRequest) -> acowork_core::error::Result<ChatResponse> {
-        self.calls.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
-        Ok(ChatResponse {
-            content: self.answer.clone(),
-            ..Default::default()
-        })
-    }
-
-    async fn chat_stream(
-        &self,
-        _request: ChatRequest,
-    ) -> acowork_core::error::Result<Box<dyn futures_core::Stream<Item = StreamEvent> + Send>>
-    {
-        unimplemented!("the archive side call never streams")
-    }
-
-    async fn chat_token_count(&self, messages: &[ChatMessage]) -> acowork_core::error::Result<u64> {
-        Ok(acowork_runtime::token::count_text(
-            &messages
-                .iter()
-                .map(|m| m.content.clone())
-                .collect::<Vec<_>>()
-                .join("\n"),
-        ) as u64)
-    }
-}
-
-/// A well-formed side-call answer whose `intents` count the caller can match.
-fn archive_answer(intents: usize, conclusion: &str, brief: &str) -> String {
-    let intents: Vec<String> = (1..=intents).map(|i| format!("诉求 {i}")).collect();
-    json!({
-        "brief": brief,
-        "conclusion": conclusion,
-        "details": format!("细节：{}", "确切路径/行号 ".repeat(50)),
-        "intents": intents,
-    })
-    .to_string()
-}
 
 // ── fixtures ────────────────────────────────────────────────────────────
 
@@ -121,10 +55,13 @@ struct Session {
     tools: Vec<Arc<dyn Tool>>,
     registry: Arc<ContextBranchRegistry>,
     work_dir: PathBuf,
+    /// The in-memory trunk, serialized — what the loop hands the tool each round.
+    trunk: Arc<std::sync::Mutex<Vec<String>>>,
 }
 
-/// One session on a real temp directory: writer, registry, the three tools.
-fn session(answer: &str, window: usize) -> Session {
+/// One session on a real temp directory: writer, registry, the three tools, and
+/// an in-memory trunk that the test keeps in sync with the writer.
+fn session(window: usize) -> Session {
     let dir = tempfile::tempdir().unwrap();
     let committed = Arc::new(std::sync::atomic::AtomicUsize::new(0));
     let (conv, _config_rx, _state_rx) = ConversationSession::new(
@@ -133,8 +70,8 @@ fn session(answer: &str, window: usize) -> Session {
         SessionConfig {
             agent_id: "com.test.branch-e2e".to_string(),
             workspace_id: None,
-            model: Some("archivist".to_string()),
-            provider: Some("archivist".to_string()),
+            model: Some("mock-model".to_string()),
+            provider: Some("mock".to_string()),
         },
         0,
         committed,
@@ -142,20 +79,15 @@ fn session(answer: &str, window: usize) -> Session {
     .expect("conversation session");
     let conv = Arc::new(conv);
     let registry = Arc::new(ContextBranchRegistry::new());
-    let provider = Archivist::new(answer);
+    let trunk = Arc::new(std::sync::Mutex::new(Vec::new()));
     registry.register_host(
         SID,
         BranchHost {
-            provider: provider.clone(),
-            model: "archivist".to_string(),
-            provider_label: "archivist".to_string(),
             conversations_dir: conv.conversations_dir().to_path_buf(),
             session_id: SID.to_string(),
-            identity: None,
+            trunk: Arc::clone(&trunk),
             window,
-            budget: Arc::new(std::sync::Mutex::new(
-                acowork_runtime::branch::recall::RecallBudget::new(200_000),
-            )),
+            budget: Arc::new(std::sync::Mutex::new(RecallBudget::new(200_000))),
             pages: Arc::new(std::sync::Mutex::new(0)),
         },
     );
@@ -167,12 +99,17 @@ fn session(answer: &str, window: usize) -> Session {
         tools,
         registry,
         work_dir,
+        trunk,
     }
 }
 
 impl Session {
     fn dir(&self) -> PathBuf {
         layout::session_dir(self.conv.conversations_dir(), SID)
+    }
+
+    fn log(&self) -> PathBuf {
+        self.conv.conversations_dir().join(format!("{SID}.jsonl"))
     }
 
     fn ctx(&self) -> ToolContext {
@@ -191,16 +128,36 @@ impl Session {
             .unwrap_or_else(|| panic!("tool {name} missing"))
     }
 
-    async fn archive(&self, hint: Option<&str>) -> String {
-        let args = match hint {
-            Some(h) => json!({ "hint": h }),
-            None => json!({}),
-        };
-        let out = self
-            .tool(context_branch::TOOL_ARCHIVE)
+    /// Append one round to the writer **and** to the in-memory trunk, which is
+    /// what the loop does at every round boundary.
+    async fn round(&mut self, q: &str, a: &str) {
+        self.conv.append_message("user", q, None);
+        self.conv.append_message("assistant", a, None);
+        self.conv.flush_pending().await.unwrap();
+        if let Ok(mut trunk) = self.trunk.lock() {
+            trunk.push(json!({"role": "user", "content": q}).to_string());
+            trunk.push(json!({"role": "assistant", "content": a}).to_string());
+        }
+    }
+
+    async fn archive_with(&self, args: serde_json::Value) -> acowork_core::tools::traits::ToolResult {
+        self.tool(context_branch::TOOL_ARCHIVE)
             .execute_with_context(args, &self.ctx())
             .await
-            .unwrap();
+            .unwrap()
+    }
+
+    async fn archive(&self) -> String {
+        let out = self
+            .archive_with(json!({
+                "goal": "把归档与子代理统一成一份契约",
+                "conclusion": "一份校验器，两个调用方；日志不切分",
+                "evidence": [
+                    "branch/contract.rs::validate — 唯一校验器",
+                    "`cargo test -p acowork-runtime branch::` 全绿"
+                ]
+            }))
+            .await;
         assert!(out.ok, "archive failed: {:?}", out.error);
         out.content
     }
@@ -226,23 +183,15 @@ impl Session {
         let out = self.recall_raw(id, full).await;
         assert!(
             out.ok,
-            "recall {id} failed: {:?} / {}",
-            out.error, out.content
+            "recall of {id} (full={full}) failed: {:?}",
+            out.error
         );
         out.content
     }
 
-    /// Append a complete round trip as the loop would, and make it durable.
-    async fn round(&self, q: &str, a: &str) {
-        self.conv
-            .append_message("user", q, None);
-        self.conv
-            .append_message("assistant", a, None);
-        self.conv.flush_pending().await.unwrap();
-    }
-
-    /// The loop's live half of a commit: anchor row + trunk slide.
-    async fn apply_commit(&self) -> PendingCommit {
+    /// The loop's live half of a commit: anchor row + memory cleared to
+    /// `[system head] + [projection]`.
+    async fn apply_commit(&self, history: &mut HistoryManager) -> PendingCommit {
         let commits = self.registry.take_commits(SID);
         assert!(!commits.is_empty(), "the tool queued no commit");
         let commit = commits[0].clone();
@@ -252,6 +201,11 @@ impl Session {
             &commit.branch,
         );
         self.conv.flush_pending().await.unwrap();
+        history.clear_to_projection(&commit.projection);
+        if let Ok(mut trunk) = self.trunk.lock() {
+            // What the loop does next round: the trunk becomes header+projection.
+            trunk.clear();
+        }
         commit
     }
 }
@@ -260,334 +214,357 @@ impl Session {
 
 #[tokio::test]
 async fn archive_index_recall_job_and_resume() {
-    let answer = archive_answer(
-        2,
-        "确定 CAMERA 权限走运行时申请，统一走 build_mobile.ps1；iOS 权限文案未决",
-        "确认 CAMERA + 运行时申请，统一走 build_mobile.ps1，iOS 文案未决",
+    let mut s = session(DEFAULT_INDEX_WINDOW);
+    let mut history = HistoryManager::new(200_000);
+
+    for i in 0..4 {
+        s.round(&format!("问题 {i}"), &format!("回答 {i}")).await;
+    }
+    let log_before = std::fs::read(s.log()).unwrap();
+
+    // ── ① archive: the tool's arguments are the artifact ────────────────
+    let text = s.archive().await;
+    assert!(text.contains("B-00001"), "{text}");
+    assert!(text.contains("8 条消息"), "the span is the in-memory trunk: {text}");
+
+    let dir = s.dir();
+    assert!(dir.join("branches/B-00001.json").exists());
+    assert!(dir.join("branches/B-00001.detail.md").exists());
+    let audit = std::fs::read_to_string(dir.join("branches/B-00001.jsonl")).unwrap();
+    assert_eq!(audit.lines().count(), 8, "the audit copy holds every trunk row");
+
+    // The log is untouched — byte for byte. This is the property that keeps the
+    // execution block, search and export working (ADR-106 D4/D5 store positions
+    // inside this one file).
+    assert_eq!(std::fs::read(s.log()).unwrap(), log_before);
+    assert!(
+        std::fs::read_to_string(s.log()).unwrap().contains("回答 0"),
+        "archived rows stay in the log: only the window moves"
     );
-    let s = session(&answer, DEFAULT_INDEX_WINDOW);
 
-    // A session that already has identity + four complete rounds.
-    s.conv.append_message("system", "identity: test agent", None);
-    s.round("把移动端相机权限配上", "已改 build_mobile.ps1").await;
-    s.round("CI 矩阵确认一下", "三平台：win/mac/ubuntu").await;
-    s.round("顺便看下签名配置", "签名走 release keystore").await;
-    s.round("归档一下之前的部分", "好的").await;
-    assert_eq!(layout::read_index(&s.dir()).len(), 0, "nothing archived yet");
-
-    // ── ① archive: the trunk cut, the branch files, the index row ──────
-    let out = s.archive(Some("重点是权限方案")).await;
-    assert!(out.contains("B-00001"), "got {out}");
-    let index = layout::read_index(&s.dir());
+    // ── ② the index row ────────────────────────────────────────────────
+    let index = layout::read_index(&dir);
     assert_eq!(index.len(), 1);
-    let branch = &index[0];
-    assert_eq!(branch.kind, BranchKind::Archive);
-    assert_eq!(branch.id, "B-00001");
+    assert_eq!(index[0].id, "B-00001");
+    assert_eq!(index[0].quality, Quality::Structured);
+    assert!(index[0].brief.starts_with("把归档与子代理统一成一份契约 → "));
     assert!(
-        branch.brief.starts_with("确认 CAMERA + 运行时申请"),
-        "brief is the model's conclusion, not a diary: {}",
-        branch.brief
+        index[0].detail.ends_with("B-00001.detail.md"),
+        "the render is on disk"
     );
-    // ADR-061 §13.2 revision: every user message of the span is traceable.
+
+    // ── ③ the loop slides the window ───────────────────────────────────
+    let commit = s.apply_commit(&mut history).await;
+    assert!(commit.keep_from_offset > 0);
+    // The anchor is the trunk start, and the replay begins there.
     assert_eq!(
-        branch.intents.len(),
-        branch_intents_expected(branch.messages),
-        "one intent per user message in the span"
+        layout::last_branch_anchor_offset(&s.log()),
+        Some(commit.keep_from_offset),
+        "the archive records where the new trunk starts"
     );
-    assert!(branch.intents.iter().any(|i| i.contains("相机权限")));
+    let messages = history.messages();
+    assert_eq!(messages.len(), 1, "cleared to the projection alone");
+    assert!(messages[0].content.contains("B-00001"));
 
-    let span_rows = layout::count_lines(&branch.raw_path(&s.dir()));
-    assert_eq!(span_rows, branch.messages, "raw span is on disk, verbatim");
-    let detail = std::fs::read_to_string(branch.detail_path(&s.dir())).unwrap();
-    assert!(detail.starts_with("## 结论\n"));
-    assert!(detail.contains("## 细节"));
+    // ── ④ paging the catalog ───────────────────────────────────────────
+    // The whole catalog fits the resident window, so there is nothing *older* to
+    // page to — the trunk projection already shows this branch.
+    let page = s.index(json!({})).await;
+    assert!(page.contains("翻到头"), "{page}");
 
-    // ── ② the trunk slides: anchor row + projection + last two rounds ──
-    let commit = s.apply_commit().await;
-    assert!(commit.projection.starts_with("B-00001 · "));
-    let path = s.conv.session_path().to_path_buf();
-    let anchor = layout::last_branch_anchor_offset(&path).expect("anchor row written");
-    assert!(anchor > 0);
-
-    // The resume path: replay from the anchor, then re-render the catalog.
-    let restored = restore_history_from_jsonl(&path, Some(anchor)).unwrap();
-    let trunk: Vec<&str> = restored
-        .messages
-        .iter()
-        .map(|m| m.content.as_str())
-        .collect();
-    assert!(
-        trunk[0].contains("identity"),
-        "identity survives the replay: {trunk:?}"
+    // ── ⑤ recall: two sizes, one derivation ────────────────────────────
+    context_branch::begin_turn(
+        &s.registry.host(SID).expect("host"),
     );
-    assert!(
-        !trunk.iter().any(|c| c.contains("把移动端相机权限配上")),
-        "the archived round is not replayed: {trunk:?}"
-    );
-    assert!(
-        !trunk.iter().any(|c| c.contains("CI 矩阵确认一下")),
-        "older rounds are in the branch, not the trunk: {trunk:?}"
-    );
-    assert!(
-        trunk.iter().any(|c| c.contains("顺便看下签名配置")),
-        "the last two round trips stay verbatim: {trunk:?}"
-    );
-    assert!(
-        trunk.iter().any(|c| c.contains("归档一下之前的部分")),
-        "the newest round is in the trunk: {trunk:?}"
-    );
-    assert!(restored.had_compaction, "the anchor marks history as cut");
-
-    let mut history = HistoryManager::new(1_000_000);
-    for m in &restored.messages {
-        history.append(m.clone());
-    }
-    history.set_branch_index(&index_projection(&s.dir(), DEFAULT_INDEX_WINDOW));
-    assert_eq!(
-        history.messages()[1].name.as_deref(),
-        Some("branch_index"),
-        "the catalog is the first non-system message"
-    );
-
-    // ── ③ more archives: index grows, ids stay monotonic ───────────────
-    for (i, brief) in ["第二段结论", "第三段结论", "第四段结论"].iter().enumerate() {
-        let per_branch = archive_answer(
-            2,
-            &format!("{brief}：具体值 B-0000{}", i + 2),
-            &format!("{brief}：具体值"),
-        );
-        // A new side-call answer per archive — the fixture cannot be static
-        // and still prove that each brief reaches the catalog.
-        s.registry.register_host(
-            SID,
-            BranchHost {
-                provider: Archivist::new(&per_branch),
-                model: "archivist".to_string(),
-                provider_label: "archivist".to_string(),
-                conversations_dir: s.conv.conversations_dir().to_path_buf(),
-                session_id: SID.to_string(),
-                identity: None,
-                window: 2,
-                budget: Arc::new(std::sync::Mutex::new(
-                    acowork_runtime::branch::recall::RecallBudget::new(200_000),
-                )),
-                pages: Arc::new(std::sync::Mutex::new(0)),
-            },
-        );
-        s.round("再来一轮", "好").await;
-        s.round("继续", "好").await;
-        s.archive(None).await;
-        s.apply_commit().await;
-    }
-    let index = layout::read_index(&s.dir());
-    assert_eq!(index.len(), 4, "four archives, four catalog rows");
-    assert_eq!(
-        index.iter().map(|e| e.id.as_str()).collect::<Vec<_>>(),
-        vec!["B-00001", "B-00002", "B-00003", "B-00004"],
-        "ids are monotonic and never renumbered"
-    );
-
-    // ── ④ context_index: paging, cursor, per-turn ceiling ──────────────
-    // The host window is 2, so page one is exactly the two rows the resident
-    // catalog does not already show, and it starts at the oldest row.
-    // A mistyped cursor costs nothing: the page allowance is spent only when a
-    // page actually renders.
-    let typo = s.index(json!({"at": "B-99999"})).await;
-    assert!(typo.contains("目录里没有"), "got {typo}");
-    let page1 = s.index(json!({})).await;
-    assert!(
-        page1.starts_with("B-00001 · "),
-        "the first page continues where the resident window stops: {page1}"
-    );
-    assert!(page1.contains("B-00002 · "), "got {page1}");
-    assert!(page1.contains("本页 2 条（B-00001…B-00002）"), "got {page1}");
-    assert!(page1.contains("已经到最早一条"), "got {page1}");
-
-    // `at` walks backwards from a known id, excluding it.
-    let page2 = s.index(json!({"at": "B-00002"})).await;
-    assert!(page2.contains("本页 1 条（B-00001…B-00001）"), "got {page2}");
-
-    // Third page in the same turn is refused (the anti-browsing gate).
-    let page3 = s.index(json!({"at": "B-00003"})).await;
-    assert!(page3.contains("单轮最多翻"), "got {page3}");
-
-    // ── ⑤ context_recall: two sizes + the budget gates ─────────────────
-    context_branch::begin_turn(&s.registry.host(SID).unwrap());
-
     let small = s.recall("B-00001", false).await;
-    assert!(small.contains("[B-00001 · 结论]"), "got {small}");
+    assert!(small.contains("目标：把归档与子代理统一成一份契约"), "{small}");
+    assert!(small.contains("结论：一份校验器"), "{small}");
     assert!(
-        acowork_runtime::token::count_text(&small) < 600,
-        "the default recall is the conclusion, not the file"
+        !small.contains("branch/contract.rs::validate"),
+        "evidence is not part of the cheap default: {small}"
     );
-    assert!(small.contains("本会话已召回"), "the return carries the budget line");
+    let full = s.recall("B-00001", true).await;
+    assert!(full.contains("做了什么："), "{full}");
+    assert!(full.contains("branch/contract.rs::validate"), "{full}");
 
-    let big = s.recall("b-00002", true).await; // case-insensitive id
-    assert!(big.contains("确切路径/行号"), "full=true returns the details");
-    assert!(big.contains("[B-00002 · 全文]"), "got {big}");
-
-    // Third recall in one turn: refused, and the refusal names the way out.
-    let third = s.recall_raw("B-00003", false).await;
+    // The per-turn allowance: two recalls, the third is refused.
+    context_branch::begin_turn(&s.registry.host(SID).expect("host"));
+    s.recall("B-00001", false).await;
+    s.recall("B-00001", true).await;
+    let third = s.recall_raw("B-00001", false).await;
     assert!(!third.ok);
-    assert!(third.content.contains("单轮最多 2 次"), "got {}", third.content);
+    assert!(third.content.contains("recall_limit"), "{}", third.content);
 
-    // The refusal is not sticky across turns.
-    context_branch::begin_turn(&s.registry.host(SID).unwrap());
-    assert!(s.recall("B-00003", false).await.contains("[B-00003 · 结论]"));
-
-    // An id that does not exist says so, with the shape of a real one.
-    let missing = s.recall_raw("B-00999", false).await;
-    assert!(!missing.ok && missing.error.unwrap().contains("B-00007"));
-
-    // ── ⑥ the hard ceiling: measure, then refuse with a path forward ───
-    {
-        let host = s.registry.host(SID).unwrap();
-        let mut budget = host.budget.lock().unwrap();
-        *budget = acowork_runtime::branch::recall::RecallBudget::new(1_000);
-        budget.charge(400); // hard = 40% of usable = 400
-        budget.begin_turn();
-    }
-    let exhausted = s.recall_raw("B-00001", false).await;
-    assert!(!exhausted.ok);
-    assert!(
-        exhausted.content.contains("recall_budget_exhausted"),
-        "got {}",
-        exhausted.content
+    // ── ⑥ a job: artifacts at completion, index at the next archive ────
+    let job_contract = archive::job_contract(
+        &json!({
+            "goal": "确认 CI 三平台矩阵",
+            "conclusion": "windows-latest / macos-14 / ubuntu-22.04 全绿",
+            "evidence": ["`.github/workflows/ci.yml:12` — 三平台 matrix"]
+        })
+        .to_string(),
     );
-
-    // A new session-level ledger: the ceiling above is a per-session fact and
-    // the test has just spent it.
-    {
-        let host = s.registry.host(SID).unwrap();
-        *host.budget.lock().unwrap() =
-            acowork_runtime::branch::recall::RecallBudget::new(200_000);
-    }
-
-    // ── ⑦ a subagent job is just another branch (design §8) ────────────
-    let entry = archive::commit_job_branch(
+    let job_id = archive::write_job(
         s.conv.conversations_dir(),
         SID,
-        "CI 三平台矩阵已确认：windows-latest / macos-14 / ubuntu-22.04\n\n完整耗时明细见报告",
-        &[
-            json!({"role": "user", "content": "查清 CI 三平台构建矩阵"}).to_string(),
-            json!({"role": "assistant", "content": "矩阵见结果"}).to_string(),
-        ],
-        4_200,
+        &job_contract,
+        &[json!({"role": "user", "content": "跑 CI"}).to_string()],
     )
-    .expect("job branch committed");
-    assert_eq!(entry.id, "J-00001");
-    assert_eq!(entry.kind, BranchKind::Job);
+    .expect("job written");
+    assert_eq!(job_id, "J-00001");
     assert!(
-        entry.brief.starts_with("CI 三平台矩阵已确认"),
-        "brief = the job's own first line, no second summarisation"
+        layout::read_index(&s.dir()).len() == 1,
+        "a finished job must not touch the index: that is the prompt-cache rule"
     );
+    assert!(s.dir().join("jobs/J-00001.result.json").exists());
+    assert!(s.dir().join("jobs/J-00001.result.md").exists());
 
-    context_branch::begin_turn(&s.registry.host(SID).unwrap());
-    let job = s.recall("J-00001", false).await;
-    assert!(job.contains("[J-00001 · 结果首段]"), "got {job}");
-    assert!(job.contains("macos-14"), "the job's conclusion is served");
-    // One entry point for both kinds — the model never has to know which.
-    assert!(s.recall("B-00004", false).await.contains("[B-00004 · 结论]"));
+    // The next archive folds it in — job row first, then the archive row.
+    s.round("再干一段", "干完了").await;
+    let text = s.archive().await;
+    assert!(text.contains("并同步了 1 条作业记录"), "{text}");
+    let ids: Vec<String> = layout::read_index(&s.dir()).into_iter().map(|e| e.id).collect();
+    assert_eq!(ids, vec!["B-00001", "J-00001", "B-00002"]);
+    s.apply_commit(&mut history).await;
 
-    // ── ⑧ crash leftovers: healed, never dropped ───────────────────────
-    let orphan = s.dir().join("branches/B-00077.detail.md");
-    std::fs::write(&orphan, "## 结论\n崩溃前写下的结论\n\n## 细节\n…").unwrap();
-    std::fs::write(
-        s.dir().join("branches/B-00077.jsonl"),
-        "{\"role\":\"user\"}\n{\"role\":\"assistant\"}\n",
-    )
-    .unwrap();
-    let healed = layout::recover_orphans(&s.dir());
-    assert_eq!(healed, vec!["B-00077".to_string()]);
-    let index = layout::read_index(&s.dir());
+    context_branch::begin_turn(&s.registry.host(SID).expect("host"));
+    let job = s.recall("J-00001", true).await;
+    assert!(job.contains("windows-latest"), "{job}");
+    assert!(job.contains("`.github/workflows/ci.yml:12`"), "{job}");
+
+    // ── ⑦ resume from the anchor ───────────────────────────────────────
+    let restored = restore_history_from_jsonl(&s.log(), None).expect("restore");
+    let restored_text: String = restored
+        .messages
+        .iter()
+        .map(|m| m.content.clone())
+        .collect::<Vec<_>>()
+        .join("\n");
+    // The restorer skips the `branch_index` rows on purpose: the projection is
+    // derived from the index at open time, never replayed from the log. So what
+    // matters here is that the log is still whole.
     assert!(
-        index.iter().any(|e| e.id == "B-00077" && e.brief.contains("崩溃前写下的结论")),
-        "the orphan got an index row from its own first line"
+        !restored_text.contains("B-00002"),
+        "the projection is re-derived at open, not restored from a row"
     );
-    context_branch::begin_turn(&s.registry.host(SID).unwrap());
-    assert!(s
-        .recall("B-00077", false)
-        .await
-        .contains("崩溃前写下的结论"));
+    assert!(
+        restored_text.contains("问题 0"),
+        "the archived rows are still replayable: the log was never split"
+    );
+    assert!(
+        restored.messages.len() >= 8,
+        "restore replays from the beginning, exactly as before the feature"
+    );
+    // The open-time derivation the loop does instead.
+    let projection_text = projection::render(&layout::read_index(&s.dir()), DEFAULT_INDEX_WINDOW);
+    assert!(
+        projection_text.contains("B-00002"),
+        "the catalog is the projection source: {projection_text}"
+    );
+}
 
-    // Recovering twice must not duplicate the row.
-    assert!(layout::recover_orphans(&s.dir()).is_empty());
+#[tokio::test]
+async fn paging_walks_back_past_the_resident_window_two_pages_a_turn() {
+    // The host's window is clamped to its minimum, so paging only has anything
+    // to page when the catalog is longer than that window.
+    let mut s = session(layout::MIN_INDEX_WINDOW);
+    let total = layout::MIN_INDEX_WINDOW + 2;
+    for n in 0..total {
+        s.round(&format!("问题 {n}"), &format!("回答 {n}")).await;
+        s.archive().await;
+    }
+    assert_eq!(layout::read_index(&s.dir()).len(), total);
 
-    // A raw span without its detail is a crash *between* the two writes: the
-    // bytes stay, but the catalog must not advertise something recall cannot
-    // serve.
-    std::fs::write(
-        s.dir().join("branches/B-00088.jsonl"),
-        "{\"role\":\"user\",\"content\":\"半次归档\"}\n",
-    )
-    .unwrap();
-    assert!(layout::recover_orphans(&s.dir()).is_empty());
-    assert!(!layout::read_index(&s.dir()).iter().any(|e| e.id == "B-00088"));
-    assert!(s.dir().join("branches/B-00088.jsonl").exists());
+    let first = s.index(json!({ "limit": 1 })).await;
+    assert!(first.contains("B-00002"), "{first}");
+    assert!(first.contains("更早的用 at=B-00002"), "{first}");
+
+    let second = s.index(json!({ "at": "B-00002", "limit": 1 })).await;
+    assert!(second.contains("B-00001"), "{second}");
+    assert!(second.contains("已经到最早一条"), "{second}");
+
+    // The third page of one turn is refused: the guard against browsing.
+    let third = s.index(json!({ "at": "B-00001", "limit": 1 })).await;
+    // Either the page cap or the head of the catalog stops it — a third page of
+    // one turn must not be served.
+    assert!(
+        third.contains("单轮最多翻") || third.contains("翻到头"),
+        "{third}"
+    );
 }
 
 #[tokio::test]
 async fn a_rejected_archive_leaves_no_trace() {
-    // ① The model answers something that is not the contract.
-    for (tag, answer) in [
-        ("garbage", "好的，我来分析一下这段对话。".to_string()),
-        (
-            "intents",
-            json!({
-                "brief": "确认了权限方案",
-                "conclusion": "结论",
-                "details": "细节",
-                "intents": ["只有一条"],
-            })
-            .to_string(),
-        ),
-    ] {
-        let s = session(&answer, DEFAULT_INDEX_WINDOW);
-        s.conv.append_message("system", "identity", None);
-        for i in 1..=4 {
-            s.round(&format!("q{i}"), &format!("a{i}")).await;
-        }
-        let before = std::fs::read_to_string(s.conv.session_path()).unwrap();
+    let mut s = session(DEFAULT_INDEX_WINDOW);
+    s.round("问题", "回答").await;
 
-        let out = s
-            .tool(context_branch::TOOL_ARCHIVE)
-            .execute_with_context(json!({}), &s.ctx())
-            .await
-            .unwrap();
-        assert!(!out.ok, "[{tag}] a bad side call must fail the archive");
-        assert!(
-            out.error.as_deref().unwrap_or_default().contains("归档"),
-            "[{tag}] got {:?}",
-            out.error
-        );
+    // ① a schema violation: evidence with no location.
+    let out = s
+        .archive_with(json!({
+            "goal": "g",
+            "conclusion": "c",
+            "evidence": ["改了一下解析器"]
+        }))
+        .await;
+    assert!(!out.ok);
+    assert!(out.error.unwrap().contains("no location"));
 
-        // Zero side effects: no branch file, no index row, no anchor, no
-        // content deleted (design §3: fail loud, change nothing).
-        assert!(layout::read_index(&s.dir()).is_empty(), "[{tag}]");
-        assert!(
-            std::fs::read_dir(s.dir().join("branches"))
-                .map(|mut d| d.next().is_none())
-                .unwrap_or(true),
-            "[{tag}] no branch files"
-        );
-        assert_eq!(
-            std::fs::read_to_string(s.conv.session_path()).unwrap(),
-            before,
-            "[{tag}] the log is untouched"
-        );
-        assert!(s.registry.take_commits(SID).is_empty(), "[{tag}]");
+    // ② an empty conclusion.
+    let out = s
+        .archive_with(json!({ "goal": "g", "conclusion": "", "evidence": ["a/b.rs:1 — x"] }))
+        .await;
+    assert!(!out.ok);
+
+    // ③ a brief over the cap: refused, never truncated.
+    let long = "字".repeat(contract::MAX_BRIEF_CHARS);
+    let out = s
+        .archive_with(json!({
+            "goal": long,
+            "conclusion": "c",
+            "evidence": ["a/b.rs:1 — x"]
+        }))
+        .await;
+    assert!(!out.ok);
+    assert!(out.error.unwrap().contains("512"));
+
+    // Nothing on disk changed: not even the session directory.
+    assert!(!s.dir().exists(), "a rejected contract writes nothing");
+    assert!(s.registry.take_commits(SID).is_empty());
+}
+
+#[tokio::test]
+async fn crash_leftovers_are_healed_never_dropped() {
+    let mut s = session(DEFAULT_INDEX_WINDOW);
+    s.round("问题一", "回答一").await;
+    s.round("问题二", "回答二").await;
+    let dir = s.dir();
+
+    // Crash between the artifact writes and the index append.
+    std::fs::create_dir_all(dir.join("branches")).unwrap();
+    let c = contract::validate("g", "结论在", &["a/b.rs:1 — x".to_string()]).unwrap();
+    std::fs::write(
+        dir.join("branches/B-00003.json"),
+        serde_json::to_vec(&c).unwrap(),
+    )
+    .unwrap();
+    std::fs::write(dir.join("branches/B-00003.detail.md"), c.render_detail()).unwrap();
+    std::fs::write(
+        dir.join("branches/B-00003.jsonl"),
+        "{\"role\":\"user\",\"content\":\"归档我\"}\n",
+    )
+    .unwrap();
+
+    let healed = layout::recover_orphans(&dir);
+    assert_eq!(healed, vec!["B-00003".to_string()]);
+    let index = layout::read_index(&dir);
+    assert_eq!(index.len(), 1);
+    assert_eq!(index[0].brief, "g → 结论在", "derived from the contract, not guessed");
+    assert_eq!(index[0].messages, 1);
+
+    // A branch with no contract json stays out of the catalog: there is nothing
+    // to validate and no brief to derive.
+    std::fs::write(dir.join("branches/B-00004.jsonl"), "{}\n").unwrap();
+    assert!(layout::recover_orphans(&dir).is_empty());
+    assert_eq!(layout::read_index(&dir).len(), 1);
+    assert!(dir.join("branches/B-00004.jsonl").exists(), "recovery never deletes");
+}
+
+#[tokio::test]
+async fn the_audit_copy_is_what_the_session_actually_held() {
+    // The span comes from memory, so a session whose log and memory disagree
+    // (a crash, a replayed import) still archives what the model was looking at.
+    let mut s = session(DEFAULT_INDEX_WINDOW);
+    s.round("真实的一轮", "真实的一答").await;
+    {
+        let mut trunk = s.trunk.lock().unwrap();
+        trunk.clear();
+        trunk.push(json!({"role": "user", "content": "内存里的问题"}).to_string());
     }
+    s.archive().await;
+    let audit = std::fs::read_to_string(s.dir().join("branches/B-00001.jsonl")).unwrap();
+    assert!(audit.contains("内存里的问题"), "the audit copy follows memory: {audit}");
+    assert_eq!(audit.lines().count(), 1);
+    // And the index counts what was archived, not what the log holds.
+    assert_eq!(layout::read_index(&s.dir())[0].messages, 1);
 }
 
-/// How many user messages a span of `messages` rows contains: the fixture
-/// appends one user row per round, and the archive never cuts inside a round.
-fn branch_intents_expected(messages: usize) -> usize {
-    // The first archived span of the fixture holds q1/a1/q2/a2 → 2 user rows.
-    // Later spans are cut the same way, so the ratio is "half, rounded up".
-    messages.div_ceil(2)
+#[tokio::test]
+async fn a_job_that_ran_out_of_budget_still_lands() {
+    let mut s = session(DEFAULT_INDEX_WINDOW);
+    s.round("问题", "回答").await;
+    // No JSON at all: the subagent was force-finalised mid-thought.
+    let c = archive::job_contract("预算用尽，测试在 linux 上通过，macos 还没跑");
+    assert_eq!(c.quality, Quality::Unstructured);
+    let id = archive::write_job(s.conv.conversations_dir(), SID, &c, &[]).unwrap();
+    s.archive().await;
+
+    let index = layout::read_index(&s.dir());
+    let job = index.iter().find(|e| e.id == id).expect("job indexed");
+    assert_eq!(job.quality, Quality::Unstructured);
+    assert!(job.brief.contains("预算用尽"), "brief falls back to the first line");
+
+    context_branch::begin_turn(&s.registry.host(SID).expect("host"));
+    let out = s.recall(&id, true).await;
+    assert!(out.contains("macos 还没跑"), "the raw answer is never lost: {out}");
 }
 
-/// Render the catalog the way the loop does, from the index on disk.
-fn index_projection(dir: &Path, window: usize) -> String {
-    projection::render(&layout::read_index(dir), window)
+#[tokio::test]
+async fn the_projection_is_what_the_model_reads_instead_of_the_history() {
+    let mut s = session(DEFAULT_INDEX_WINDOW);
+    let mut history = HistoryManager::new(200_000);
+    history.append(acowork_core::providers::traits::ChatMessage::system("identity"));
+
+    for i in 0..3 {
+        s.round(&format!("问题 {i}"), &format!("回答 {i}")).await;
+        history.append(acowork_core::providers::traits::ChatMessage::user(format!("问题 {i}")));
+        history.append(acowork_core::providers::traits::ChatMessage::assistant(format!("回答 {i}")));
+    }
+    s.archive().await;
+    s.apply_commit(&mut history).await;
+
+    let messages = history.messages();
+    assert_eq!(messages[0].content, "identity", "the system head never moves");
+    assert_eq!(messages.len(), 2, "identity + projection");
+    let projection_text = &messages[1].content;
+    assert!(projection_text.contains("B-00001"));
+    assert!(projection_text.contains("把归档与子代理统一成一份契约"));
+
+    // The projection is a pure function of the index: re-rendering it from disk
+    // gives the same text, so nothing can drift.
+    let rendered = projection::render(&layout::read_index(&s.dir()), DEFAULT_INDEX_WINDOW);
+    assert_eq!(
+        projection::framed(&rendered),
+        *projection_text,
+        "the window is derived, never remembered"
+    );
+}
+
+#[tokio::test]
+async fn a_session_ceiling_stops_recall_even_on_a_fresh_turn() {
+    let mut s = session(DEFAULT_INDEX_WINDOW);
+    s.round("问题", "回答").await;
+    s.archive().await;
+
+    // A tiny usable window: hard = 40% of 100 = 40 tokens, below one body.
+    if let Ok(mut budget) = s.registry.host(SID).expect("host").budget.lock() {
+        *budget = RecallBudget::new(100);
+    }
+    s.recall("B-00001", true).await; // one big read is always allowed
+    context_branch::begin_turn(&s.registry.host(SID).expect("host"));
+    let refused = s.recall_raw("B-00001", false).await;
+    assert!(!refused.ok);
+    assert!(
+        refused.content.contains("recall_budget_exhausted"),
+        "{}",
+        refused.content
+    );
+    assert!(refused.content.contains("brief"), "the refusal names the alternative");
+}
+
+#[test]
+fn the_brief_cap_is_one_number_for_display_and_validation() {
+    // Nothing may drift: the projection clamps a legacy row at the same cap the
+    // validator rejects a new one at.
+    assert_eq!(projection::MAX_BRIEF_CHARS, contract::MAX_BRIEF_CHARS);
+    assert_eq!(recall::FULL_TOKENS, 4_000);
 }

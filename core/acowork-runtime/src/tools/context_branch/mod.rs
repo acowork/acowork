@@ -2,9 +2,10 @@
 //! (ADR-129 §4).
 //!
 //! Three tools and no fourth: archive what is done, page through the catalog,
-//! pull one detail back. The model never writes a summary (the side call does),
-//! never picks the cut (the boundary algorithm does) and never deletes anything
-//! (the index only grows).
+//! pull one detail back. The model's archive arguments **are** the artifact (no
+//! side call summarises anything), it never picks a cut (there is none to pick —
+//! the whole live trunk is the span) and it never deletes anything (the index
+//! only grows, and the log is never touched).
 //!
 //! ## Why a per-session host snapshot
 //!
@@ -29,8 +30,6 @@ use std::collections::HashMap;
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 
-use acowork_core::providers::traits::Provider;
-
 use crate::branch::recall::RecallBudget;
 
 /// `context_archive` — compress the finished part of the conversation into a branch.
@@ -52,15 +51,18 @@ pub const INDEX_PAGE_MAX: usize = 100;
 pub const INDEX_PAGES_PER_TURN: u32 = 2;
 
 /// Everything a branch tool needs from the session it is called in.
+///
+/// Notably **not** here: a provider or a model. Archiving makes no model call,
+/// so a tool holding one would be a temptation, not a capability.
 pub struct BranchHost {
-    pub provider: Arc<dyn Provider>,
-    pub model: String,
-    pub provider_label: String,
     /// `{work_dir}/conversations` — where the session's branch store lives.
     pub conversations_dir: PathBuf,
     pub session_id: String,
-    /// User identity text, so the detail is written in the user's language.
-    pub identity: Option<String>,
+    /// The in-memory trunk, one JSON line per message, refreshed once per tool
+    /// round by the loop. This is the archive span: it is the same context the
+    /// model is looking at, and re-reading the log for it would be O(session)
+    /// for data already in hand.
+    pub trunk: Arc<Mutex<Vec<String>>>,
     /// `index_window_size` for the projection.
     pub window: usize,
     /// Recall ledger (per-turn count + cumulative tokens).

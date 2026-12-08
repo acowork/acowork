@@ -47,6 +47,10 @@ use crate::agent::session::session_manager::RuntimeConfigOverrides;
 //   CRITICAL  → post-compaction sanity log only (95%) — kept as
 //               documentation of the deleted emergency-trim safety net.
 pub(crate) const CONTEXT_WARN_PERCENT: f64 = 70.0;
+/// ADR-129 §5.1: at this share of the usable window the loop asks the model to
+/// archive — **below** the compaction line, so a well-behaved model never
+/// reaches compression at all.
+pub(crate) const ARCHIVE_NUDGE_PERCENT: f64 = 80.0;
 pub(crate) const CONTEXT_COMPACT_PERCENT: f64 = 90.0;
 pub(crate) const CONTEXT_CRITICAL_PERCENT: f64 = 95.0;
 
@@ -1815,6 +1819,14 @@ impl AgentLoop {
         let current_tokens = self.session.history.token_count();
         let projected = self.projected_input_tokens();
 
+        // ADR-129 §5.1: below the compaction line the loop *asks* the model to
+        // archive. This is the only automatic trigger in the design, and it is a
+        // user-voice message rather than a model call of ours — the archive is
+        // the model's tool call, so the summarising never leaves its hands.
+        if self.should_nudge_archive(usable, projected) && self.inject_archive_nudge() {
+            return Ok(true); // the injected message means the request is stale
+        }
+
         if self.projected_exceeds_compact_threshold(current_model, 0) {
             tracing::info!(
                 projected,
@@ -2131,6 +2143,45 @@ impl AgentLoop {
             // next LLM request (pre-request path), where the projected input
             // reflects the summary of history + this just-completed response.
         }
+    }
+
+    /// Whether the window is close enough that the model should archive now.
+    ///
+    /// Cheap on purpose: two comparisons and one forward scan of the tail.
+    pub(crate) fn should_nudge_archive(&self, usable: u64, projected: u64) -> bool {
+        projected as f64 >= usable as f64 * (ARCHIVE_NUDGE_PERCENT / 100.0)
+    }
+
+    /// Append [`ARCHIVE_NUDGE_MESSAGE`] as an injected notice, at most once per
+    /// archive cycle.
+    ///
+    /// "Once per cycle" is decided by scanning back to the last
+    /// `branch_index` projection: a nudge after that projection has already been
+    /// sent, and a second one would just cost a round. Returns `true` when a
+    /// message was appended.
+    pub(crate) fn inject_archive_nudge(&mut self) -> bool {
+        use acowork_core::message_origin::{BRANCH_INDEX_NAME, INJECTED_NOTICE_NAME};
+
+        let already = self
+            .session
+            .history
+            .messages()
+            .iter()
+            .rev()
+            .take_while(|m| m.name.as_deref() != Some(BRANCH_INDEX_NAME))
+            .any(|m| {
+                m.name.as_deref() == Some(INJECTED_NOTICE_NAME)
+                    && m.content.starts_with(crate::prompt::ARCHIVE_NUDGE_PREFIX)
+            });
+        if already {
+            return false;
+        }
+        let mut message =
+            acowork_core::providers::traits::ChatMessage::user(crate::prompt::ARCHIVE_NUDGE_MESSAGE);
+        message.name = Some(INJECTED_NOTICE_NAME.to_string());
+        self.session.history.append(message);
+        tracing::info!("context window near the archive line — asked the model to archive");
+        true
     }
 
     /// ⑥ Pre-append enforcement of the SINGLE 90% projected-input compaction
