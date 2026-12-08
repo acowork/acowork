@@ -30,6 +30,21 @@ export interface ShellSize {
   rows: number;
 }
 
+/**
+ * Why the socket ended, when it ended without an `exit` frame.
+ *
+ * The Gateway answers a *refused* upgrade (node at its session ceiling, node
+ * without the capability, node token drift) with a policy close whose reason
+ * is the only diagnostic that survives the upgrade: there is no HTTP status
+ * left to read once the client holds a socket. Dropping it means telling the
+ * user "the channel dropped" when the truth is "that machine already has four
+ * shells" — see ADR-130 §4.3.
+ */
+export interface ShellCloseInfo {
+  code: number;
+  reason: string;
+}
+
 /** Callbacks the owner (the store) supplies. Errors never throw into here. */
 export interface ShellHandlers {
   /** First control frame: the PTY is live and this is what it spawned. */
@@ -41,7 +56,7 @@ export interface ShellHandlers {
   /** The node answered the upgrade but could not start a PTY. */
   onError: (frame: Extract<ServerFrame, { t: "error" }>) => void;
   /** The socket died under us — no `exit` frame, session not resumable. */
-  onTransportLost: () => void;
+  onTransportLost: (info: ShellCloseInfo) => void;
 }
 
 /** The handle the owner keeps for the lifetime of one window. */
@@ -212,7 +227,9 @@ export function connectShell(opts: ConnectShellOptions): Promise<ShellConnection
     if (closedByUs) return;
     log.warn("[shell] declaring the session dead", { why });
     finish();
-    safely(() => opts.handlers.onTransportLost());
+    safely(() =>
+      opts.handlers.onTransportLost({ code: 1006, reason: "no_frames" }),
+    );
   };
 
   return new Promise<ShellConnection>((resolve, reject) => {
@@ -325,18 +342,30 @@ export function connectShell(opts: ConnectShellOptions): Promise<ShellConnection
       // always follows it is where the decision is made.
     };
 
-    socket.onclose = () => {
+    socket.onclose = (event: CloseEvent) => {
       if (closedByUs) return;
       closedByUs = true;
       stopClocks();
+      // 1006 is the browser's own "no close frame" code, so a peer that simply
+      // vanished still yields something a log can be searched for.
+      const info: ShellCloseInfo = {
+        code: typeof event?.code === "number" ? event.code : 1006,
+        reason: typeof event?.reason === "string" ? event.reason : "",
+      };
       if (!open) {
-        reject(new Error("shell socket closed before it opened"));
+        reject(
+          new Error(
+            info.reason
+              ? `shell socket closed before it opened: ${info.reason}`
+              : "shell socket closed before it opened",
+          ),
+        );
         return;
       }
       // An `exit` frame means the session ended on purpose; a close without
       // one means the transport died (relay tunnel loss, node restart, …) and
       // the user must be told those are different things.
-      if (!exited) opts.handlers.onTransportLost();
+      if (!exited) safely(() => opts.handlers.onTransportLost(info));
     };
   });
 }

@@ -273,12 +273,26 @@ export const useShellStore = create<ShellStore>((set, get) => {
               status: "error",
               error: { code: frame.code, message: frame.message },
             }),
-          onTransportLost: () => {
+          onTransportLost: (info) => {
             // ADR-130 §17.1③: a lost tunnel is not a resumable session. Keep
             // the scrollback, mark it lost, offer "reconnect" (new PTY).
             if (!owns()) return; // a stale socket dying is not news
-            log.warn("[shell] transport lost", { nodeId });
-            patch(nodeId, { status: "error", transportLost: true });
+            log.warn("[shell] transport lost", {
+              nodeId,
+              code: info.code,
+              reason: info.reason,
+            });
+            patchOwn({
+              status: "error",
+              transportLost: true,
+              // A refused upgrade arrives as a *policy* close, and its reason
+              // is the only thing left of the HTTP answer: keep it so the pane
+              // can say "four sessions are already running" instead of "the
+              // channel dropped".
+              error: info.reason
+                ? { code: info.reason, message: info.reason }
+                : undefined,
+            });
           },
         },
       });

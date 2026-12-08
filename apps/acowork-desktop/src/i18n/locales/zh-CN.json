@@ -623,7 +623,18 @@
       "killed": "已被 owner 断开"
     },
     "tabTooltip": "{{node}} 上的终端",
-    "sessionGone": "该会话已结束"
+    "sessionGone": "该会话已结束",
+    "errorCode": {
+      "shell_session_limit": "该机器上的 shell 数量已达上限",
+      "node_rejected": "节点拒绝了网关凭证",
+      "shell_not_supported": "该节点未启用 shell",
+      "ready_timeout": "节点未在预期时间内启动 shell",
+      "connect_timeout": "shell 连接未在预期时间内建立",
+      "connect_failed": "无法建立 shell 连接",
+      "upstream_connect_timeout": "节点未在预期时间内响应网关",
+      "upstream_rejected": "节点拒绝了 shell 通道",
+      "frame_too_large": "终端发送的帧超过通道上限"
+    }
   },
   "agentList": {
     "doubleClickToStart": "双击启动",

@@ -492,7 +492,18 @@
       "killed": "소유자가 연결을 끊었습니다"
     },
     "tabTooltip": "{{node}} 의 터미널",
-    "sessionGone": "이 세션이 종료되었습니다"
+    "sessionGone": "이 세션이 종료되었습니다",
+    "errorCode": {
+      "shell_session_limit": "이 머신의 셸 수가 한도에 도달했습니다",
+      "node_rejected": "노드가 게이트웨이 자격 증명을 거부했습니다",
+      "shell_not_supported": "이 노드에서는 셸이 활성화되지 않았습니다",
+      "ready_timeout": "노드가 시간 내에 셸을 시작하지 않았습니다",
+      "connect_timeout": "셸 연결이 시간 내에 열리지 않았습니다",
+      "connect_failed": "셸 연결을 열 수 없습니다",
+      "upstream_connect_timeout": "노드가 시간 내에 게이트웨이에 응답하지 않았습니다",
+      "upstream_rejected": "노드가 셸 채널을 거부했습니다",
+      "frame_too_large": "터미널이 채널 한도를 초과한 프레임을 보냈습니다"
+    }
   },
   "agentList": {
     "searchPlaceholder": "Bot 검색...",

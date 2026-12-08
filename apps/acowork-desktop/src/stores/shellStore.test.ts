@@ -188,11 +188,37 @@ describe("shellStore", () => {
       cwd: "/",
       proto: 1,
     });
-    first?.onTransportLost?.({});
+    first?.onTransportLost?.({ code: 1006, reason: "" });
 
     const session = useShellStore.getState().sessions["n-stale"];
     expect(session.status).toBe("connecting");
     expect(session.sessionId).toBeNull();
+  });
+
+  /**
+   * A refused upgrade has no HTTP status left to read, so the Gateway says why
+   * in the policy close's reason. It has to reach the user: "this machine
+   * already has four shells" is actionable, "the channel dropped" is not.
+   */
+  it("keeps the close reason so the pane can name a refused upgrade", async () => {
+    const { openShell } = useShellStore.getState();
+    openShell("n-full", "box");
+    await flush();
+    h.handlers.current?.onReady?.({
+      t: "ready",
+      session_id: "s",
+      shell: "pwsh",
+      cwd: "C:\\",
+      proto: 1,
+    });
+    h.handlers.current?.onTransportLost?.({
+      code: 1008,
+      reason: "shell_session_limit",
+    });
+
+    const session = useShellStore.getState().sessions["n-full"];
+    expect(session.status).toBe("error");
+    expect(session.error?.code).toBe("shell_session_limit");
   });
 
   it("does not buffer keys for a node with no session", async () => {
@@ -237,7 +263,7 @@ describe("shellStore", () => {
   it("keeps a lost transport distinct from a clean exit", async () => {
     useShellStore.getState().openShell("n-1", "box-1");
     await flush();
-    h.handlers.current?.onTransportLost?.();
+    h.handlers.current?.onTransportLost?.({ code: 1006, reason: "" });
     const s = useShellStore.getState().sessions["n-1"];
     expect(s.status).toBe("error");
     expect(s.transportLost).toBe(true);

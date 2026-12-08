@@ -96,6 +96,28 @@ export function ShellTabPane({
   );
 }
 
+/**
+ * One sentence for why the terminal is dead, most specific first.
+ *
+ * A refused upgrade reaches us as a policy close reason (`shell_session_limit`
+ * and friends) with no HTTP status left to read, so the code is translated
+ * rather than shown raw; anything else falls back to the node's own message.
+ */
+function deadReason(
+  session: ShellSessionState,
+  t: (key: string) => string,
+): string {
+  if (session.exit) return t(`shell.exitReason.${session.exit.reason}`);
+  const code = session.error?.code;
+  if (code) {
+    const key = `shell.errorCode.${code}`;
+    const translated = t(key);
+    if (translated !== key) return translated;
+  }
+  if (session.transportLost) return t("shell.transportLost");
+  return session.error?.message ?? t("shell.error");
+}
+
 function StatusDot({ status }: { status: ShellSessionState["status"] }) {
   const tone =
     status === "open"
@@ -112,11 +134,7 @@ function StatusDot({ status }: { status: ShellSessionState["status"] }) {
 function DeadOverlay({ session }: { session: ShellSessionState }) {
   const { t } = useTranslation();
   const reconnectShell = useShellStore((s) => s.reconnectShell);
-  const reason = session.transportLost
-    ? t("shell.transportLost")
-    : session.exit
-      ? t(`shell.exitReason.${session.exit.reason}`)
-      : (session.error?.message ?? t("shell.error"));
+  const reason = deadReason(session, t);
   return (
     <div className="pointer-events-none absolute inset-x-0 bottom-0 flex items-end justify-between gap-3 bg-gradient-to-t from-black/45 to-transparent px-3 py-2 text-[11px] text-white/90">
       <span className="pointer-events-auto min-w-0 truncate" data-testid="shell-dead-reason">

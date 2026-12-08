@@ -492,7 +492,18 @@
       "killed": "已被 owner 中斷"
     },
     "tabTooltip": "{{node}} 上的終端機",
-    "sessionGone": "該工作階段已結束"
+    "sessionGone": "該工作階段已結束",
+    "errorCode": {
+      "shell_session_limit": "該機器上的 shell 數量已達上限",
+      "node_rejected": "節點拒絕了閘道憑證",
+      "shell_not_supported": "該節點未啟用 shell",
+      "ready_timeout": "節點未在預期時間內啟動 shell",
+      "connect_timeout": "shell 連線未在預期時間內建立",
+      "connect_failed": "無法建立 shell 連線",
+      "upstream_connect_timeout": "節點未在預期時間內回應閘道",
+      "upstream_rejected": "節點拒絕了 shell 通道",
+      "frame_too_large": "終端送出的幀超過通道上限"
+    }
   },
   "agentList": {
     "searchPlaceholder": "搜尋 Bot...",
