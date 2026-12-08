@@ -154,3 +154,39 @@ The invariants under concurrency are guaranteed by an **explicit state machine**
 Events are neither dropped nor compensated for by waiting: every `sink.send` on the node is bounded by `SEND_TIMEOUT`, because a bare `send().await` parks the select loop **inside itself** and takes the heartbeat, the child poll and the idle watchdog down with it — exactly when they are needed. On the Desktop, three clocks (overall connect deadline, `ready` deadline, app-level heartbeat silence) cover the fact that a browser reports a dead peer only through `close`, which a half-open connection never sends. Frames across a reconnect belong to the attempt that opened the socket, so a stale frame cannot rewrite the new session.
 
 Pinned by: the transition table, kill-during-`Spawning`, idempotent drain, per-session isolation under the shared ceiling, `shutdown_all`, and an 8-thread convergence test in `shell/session.rs`; the connect deadline and stale-connection isolation in `shellStore.test.ts`; the three clocks and handler isolation in `shellConnection.test.ts`.
+
+## 7. Client contract (Desktop side)
+
+Sections 1-6 settle who may open a shell, how it opens, and when it closes. This section settles three contracts **between client and node, and inside the client** — none of them implementation details: each decides what the user sees, and each will be copied by a second platform (Android).
+
+### 7.1 Handshake query parameters: `cols` / `rows` / `cwd`
+
+The `GET /shell` query string is **part of the wire protocol**: the Gateway forwards it verbatim (`shell_proxy::shell_ws_url` only appends `?{query}` and parses nothing), so parsing and judgement live on the node, and a client must not expect any intermediate layer to normalise it.
+
+- **`cols` / `rows`** — initial geometry, clamped to `[20,500]×[5,200]` when absent or malformed (`protocol::parse_size_query`).
+- **`cwd`** — the directory the client wants its prompt to start in. The value is **percent-decoded first**, under URL semantics (`protocol::parse_cwd_query`: `%XX` and `+`), because a browser's `URLSearchParams` sends `C:\workepo` as `C%3A%5Cwork%5Crepo`. Empty is equivalent to absent: "no request".
+- **Unknown keys are ignored** — which is why `cwd` could be added as a pure increment without moving `PROTO_VERSION`: an older node still opens in `$HOME`, so a new Desktop against it loses a convenience, not correctness.
+
+`cwd` is judged on the node only (`shell_cwd`): it must be an **absolute path on this machine that is a directory**, otherwise the session is refused with `shell_spawn_failed` and a stated reason — never silently replaced by `$HOME`. The reasoning matches "the shell itself is resolved, not guessed": a terminal that quietly opens elsewhere, leaving the user with neither the directory nor an explanation, is worse than a sentence of refusal. A relative path is refused outright — it means nothing on the node.
+
+Reach does not widen: the node has no workspace concept and cannot verify that a path belongs to one, and does not need to — the same caller could `cd` there in the shell it just opened. The Desktop's only call site is the workspace panel's shell icon, and it passes the file tree's own root (`workspaceRootKey`), so "the directory the panel shows" and "the directory the shell starts in" have one source.
+
+Pinned by: percent-decoding, coexistence with `cols`/`rows`, and malformed escapes staying literal in `shell/protocol.rs`; "the request wins over the default", "not a directory is refused rather than substituted", and "a relative path is refused" in `shell/mod.rs`; Windows drive-letter/space encoding and an empty `cwd` being omitted in `shellConnection.test.ts`; cwd pass-through and "an existing session is focused, not reopened" in `shellTabs.test.ts`.
+
+### 7.2 The five verdicts and their wording (`shell_access`)
+
+The Gateway returns one of five verdicts per node: `granted` / `denied` / `node_offline` / `node_unsupported` / `gateway_disabled` (an absent field means the Gateway predates the feature — "no such capability", **not** `denied`). The client does not re-derive the verdict, it only picks words:
+
+- `granted` — the icon works and opens a session.
+- `node_offline` / `node_unsupported` / `gateway_disabled` — the icon is **greyed rather than hidden**, each with its own reason: the fix differs (wait for the machine / upgrade the node / turn the switch back on), and one generic "unavailable" sends the user after the wrong one.
+- `denied` / absent field — **render nothing**. A grey icon is itself the statement "this machine has a shell you may not use", about a machine the caller may not be entitled to know exists.
+
+Exactly one mapping exists (the Desktop's `lib/shellAccess`), shared by the sidebar's node banner and the workspace panel's toolbar, so the same verdict cannot appear in two shapes. The same holds when an upgrade is refused: the close reason is the only surviving diagnostic (the client already holds a socket, so no HTTP status is left to read) and must not be dropped.
+
+### 7.3 A shell is a tab: the session lifecycle is bound to the tab
+
+A shell **is a tab in the editor area**, not a floating window. The tab id is `shell:<nodeId>`, so "one session per node per Desktop" follows from tab uniqueness: a second click (sidebar icon or workspace panel icon) only focuses the existing tab and never spawns a second PTY; closing the tab closes the session (socket closed, node reaps the child) instead of leaving a slot held until the 20-minute idle timeout.
+
+`cwd` therefore applies to a **new** session only: an existing one is focused, not reopened — a running shell does not teleport, and killing it to honour a directory would throw away the scrollback and its children. A reconnect (lost transport, or the session restarted) still uses the same tab's `cwd`, because that is "the same session coming back".
+
+Pinned by: `shellTabs.test.ts` (open / focus / reuse, tab close ends the session), `shellSurfaces.test.ts` (a tab, not a window), `shellStore.test.ts` (connect deadline, stale-connection isolation).

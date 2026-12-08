@@ -154,3 +154,39 @@ Unix 上 shell 退出会让 PTY 读端返回 0（或 EIO），所以「读到 EO
 事件不丢、也不靠"等"来补：node 侧每一个 `sink.send` 都有 `SEND_TIMEOUT`——裸 `send().await` 会把 select 循环停在**它自己里面**，心跳、子进程轮询、空闲看门狗会一起失灵，而这恰恰是最需要它们的时刻。Desktop 侧三条钟（握手总时限、`ready` 时限、应用层心跳静默判定）补上浏览器只报 `close` 这一事实的漏洞：半开连接永远不会有 `close`。跨重连的帧按"发起它的那次尝试"归属，旧 socket 的滞后帧不能改写新会话。
 
 钉住它的用例：`shell/session.rs` 的转移表、Spawning 期被杀、Draining 幂等、共享上限下的状态隔离、`shutdown_all`、8 线程并发推进收敛；`shellStore.test.ts` 的握手总时限与陈旧连接隔离；`shellConnection.test.ts` 的三条钟与 handler 隔离。
+
+## 7. 客户端契约（Desktop 侧）
+
+ADR 前六节定的是"谁能开、怎么开、什么时候关"。本节定的是**客户端与 node 之间、以及客户端内部**的三条契约——它们都不是实现细节：每一条都决定了用户看到什么，且改动会被第二个平台（Android）复制。
+
+### 7.1 握手查询参数：`cols` / `rows` / `cwd`
+
+`GET /shell` 的查询串是**线协议的一部分**，不是实现细节：Gateway 原样转发（`shell_proxy::shell_ws_url` 只拼 `?{query}`、不解析），解析与判定都在 node 侧，客户端不能指望任何中间层替它归一化。
+
+- **`cols` / `rows`**：初始几何，缺省或非法时夹到 `[20,500]×[5,200]`（`protocol::parse_size_query`）。
+- **`cwd`**：客户端希望提示符起始的目录。取值按 URL 语义**先百分号解码**（`protocol::parse_cwd_query`：`%XX` 与 `+`），因为浏览器侧 `URLSearchParams` 会把 `C:\workepo` 发成 `C%3A%5Cwork%5Crepo`。空值与缺省等价，都表示"没提要求"。
+- **不认识的键一律忽略**——这是 `cwd` 能作为纯增量字段加入而不动 `PROTO_VERSION` 的原因：老 node 照旧开在 `$HOME`，新 Desktop 配老 node 只是少了便利，不是错误。
+
+`cwd` 的判定只在 node（`shell_cwd`）：必须是**本机绝对路径且是目录**，否则会话以 `shell_spawn_failed` + 明确 reason 拒绝，**绝不**静默回落到 `$HOME`。理由与"shell 本身是解析出来而不是猜出来的"同源：终端悄悄开在别处、用户既没得到他要的目录也没得到解释，比一句拒绝更糟。相对路径直接拒绝——它在 node 上没有意义。
+
+越权面没有扩大：node 没有 workspace 概念，也无从校验某路径属于某个 workspace；也不需要——同一个调用者本来就能在刚开的 shell 里 `cd` 过去。Desktop 侧唯一的调用点是右侧工作区面板的 shell 图标，传的是文件树自己的根目录（`workspaceRootKey`），因此"面板里显示的目录"与"shell 起始目录"同源。
+
+钉住它的用例：`shell/protocol.rs` 的百分号解码、与 `cols`/`rows` 共存、畸形转义按字面保留；`shell/mod.rs` 的"请求优先于默认""不是目录就拒绝而不是替换""相对路径拒绝"；`shellConnection.test.ts` 的 Windows 盘符/空格 URL 编码与空 `cwd` 省略；`shellTabs.test.ts` 的 cwd 穿透与"已有会话只聚焦不重开"。
+
+### 7.2 五态判定与文案（`shell_access`）
+
+Gateway 对每个 node 给出五态之一：`granted` / `denied` / `node_offline` / `node_unsupported` / `gateway_disabled`（字段缺省 = Gateway 比该功能更老，等同于"没有这个能力"，**不是** `denied`）。客户端**不重算**判定，只挑词：
+
+- `granted`：图标可用，点击开会话。
+- `node_offline` / `node_unsupported` / `gateway_disabled`：图标**灰显而非隐藏**，并给出各自的原因——三者的修复动作不同（等机器 / 升级 node / 关掉总开关），一句笼统的"不可用"会把用户引向错误的动作。
+- `denied` / 字段缺省：**不渲染**。灰图标本身就是"这台机器有 shell，但你不能用"的信息，而调用者可能无权知道这台机器的存在。
+
+映射只有一份（Desktop 的 `lib/shellAccess`），侧栏节点横幅与工作区面板工具条共用，避免两处对同一判定给出不同形态。WebSocket 升级被拒时同理：拒绝的 reason 是唯一幸存的诊断（客户端已握到 socket，没有 HTTP 状态可读），不得丢弃。
+
+### 7.3 shell 即 tab：会话生命周期绑定在 tab 上
+
+一个 shell **是编辑器区的一个 tab**，不是浮窗。tab 的 id 是 `shell:<nodeId>`，因此"同一个 node 在一个 Desktop 里只有一个会话"由 tab 的唯一性保证：第二次点击（侧栏图标或工作区面板图标）只聚焦已有 tab，不新建 PTY；关掉 tab 即关会话（关 socket，node 回收子进程），而不是留一个 20 分钟空闲超时。
+
+`cwd` 因此只对**新会话**生效：已有会话只聚焦、不重开——运行中的 shell 不会瞬移到别的目录，为满足一个目录而杀掉它会丢掉滚动缓冲与它的子进程。重连（transport 丢失或会话重开）仍用同一 tab 的 `cwd`，因为它属于"同一个会话回来了"。
+
+钉住它的用例：`shellTabs.test.ts`（开会话/聚焦/复用、tab 关闭即结束会话）、`shellSurfaces.test.ts`（tab 而非浮窗）、`shellStore.test.ts`（握手总时限、陈旧连接隔离）。

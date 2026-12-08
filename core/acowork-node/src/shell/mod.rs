@@ -140,21 +140,53 @@ fn resolve_shell(config: &NodeConfig) -> Option<ShellCandidate> {
     resolved
 }
 
-/// The shell's starting directory: the user's home, else the node's home
-/// (ADR-130 V2). A cwd that cannot be entered makes the spawn fail, which is
-/// why it is resolved here rather than left to the shell.
-fn shell_cwd(config: &NodeConfig) -> Option<PathBuf> {
+/// The shell's starting directory: the directory the client asked for, else the
+/// user's home, else the node's home (ADR-130 §7.1).
+///
+/// A client may name one because the Desktop opens a shell *for a workspace*
+/// (its workspace panel's shell icon), and starting in `$HOME` would make the
+/// user `cd` every time. The request is honoured only when it names an
+/// **existing directory on this machine**:
+///
+/// - `Err` is a refusal, not a fallback. A terminal that quietly opens
+///   somewhere else is a worse answer than a sentence saying the directory is
+///   not here — the same reason the shell itself is resolved rather than
+///   guessed.
+/// - Reach is not widened: the node has no workspace concept and cannot check
+///   that a path belongs to one, and it does not need to — the same user could
+///   `cd` there from the shell they just opened.
+fn shell_cwd(config: &NodeConfig, requested: Option<&str>) -> Result<PathBuf, String> {
+    if let Some(raw) = requested {
+        let path = PathBuf::from(raw);
+        if !path.is_absolute() {
+            return Err(format!("cwd must be an absolute path: {raw}"));
+        }
+        if !path.is_dir() {
+            return Err(format!("cwd is not a directory on this machine: {raw}"));
+        }
+        return Ok(path);
+    }
     for key in ["USERPROFILE", "HOME"] {
         if let Ok(value) = std::env::var(key)
             && !value.trim().is_empty()
         {
             let path = PathBuf::from(value);
             if path.is_dir() {
-                return Some(path);
+                return Ok(path);
             }
         }
     }
-    Some(config.home.clone())
+    Ok(config.home.clone())
+}
+
+/// What one handshake asked for: the geometry, plus the directory the client
+/// wants its prompt in (see [`shell_cwd`]).
+#[derive(Debug, Clone)]
+struct ShellRequest {
+    cols: u16,
+    rows: u16,
+    /// Percent-decoded, unvalidated. The spawn is what judges it.
+    cwd: Option<String>,
 }
 
 /// `GET /shell` — upgrade and run one session.
@@ -176,6 +208,13 @@ async fn handle_shell(
         return StatusCode::NOT_FOUND.into_response();
     };
     let (cols, rows) = protocol::parse_size_query(query.as_deref());
+    // A client may ask for a starting directory (the Desktop's workspace
+    // panel opens a shell *for* a workspace). Parsed here, judged at spawn.
+    let requested = ShellRequest {
+        cols,
+        rows,
+        cwd: protocol::parse_cwd_query(query.as_deref()),
+    };
     // Audit identity from the Gateway. Never an authorization input.
     let subject = headers
         .get("X-ACowork-Subject")
@@ -201,7 +240,7 @@ async fn handle_shell(
         )
             .into_response();
     };
-    ws.on_upgrade(move |socket| run_session(state, socket, guard, (cols, rows)))
+    ws.on_upgrade(move |socket| run_session(state, socket, guard, requested))
 }
 
 /// `GET /shell/sessions` — the owner/admin session list, and the audit query
@@ -214,7 +253,7 @@ async fn run_session(
     state: NodeHttpState,
     socket: WebSocket,
     guard: SessionGuard,
-    size: (u16, u16),
+    req: ShellRequest,
 ) {
     // The span is attached with `instrument`, not `enter()`: an entered span
     // guard is not `Send`, and the future handed to `on_upgrade` must be.
@@ -226,18 +265,23 @@ async fn run_session(
         node_id = %node_id,
         session_id = %session.id,
         subject = session.subject.as_deref().unwrap_or("-"),
-        cols = size.0,
-        rows = size.1,
+        cols = req.cols,
+        rows = req.rows,
     );
-    session_body(state, socket, guard, size).instrument(span).await
+    session_body(state, socket, guard, req).instrument(span).await
 }
 
 async fn session_body(
     state: NodeHttpState,
     socket: WebSocket,
     guard: SessionGuard,
-    (cols, rows): (u16, u16),
+    req: ShellRequest,
 ) {
+    let ShellRequest {
+        cols,
+        rows,
+        cwd: requested_cwd,
+    } = req;
     let session = guard.arc();
     tracing::info!(target: "shell", "shell session opened");
 
@@ -253,11 +297,22 @@ async fn session_body(
         .await;
         return;
     };
+    // A cwd the client asked for is honoured or refused — never silently
+    // replaced by `$HOME`, which would put the user's terminal somewhere they
+    // did not ask for and give them no sentence explaining it.
+    let cwd = match shell_cwd(&state.config, requested_cwd.as_deref()) {
+        Ok(cwd) => cwd,
+        Err(reason) => {
+            tracing::warn!(target: "shell", reason = %reason, "shell: refused, unusable cwd");
+            fail_session(&mut sink, ErrorCode::ShellSpawnFailed, &reason, Some(&session)).await;
+            return;
+        }
+    };
     let spec = PtySpec {
         shell,
         cols,
         rows,
-        cwd: shell_cwd(&state.config),
+        cwd: Some(cwd),
     };
     let mut pty = match PtySession::spawn(&spec) {
         Ok(pty) => pty,
@@ -618,8 +673,53 @@ mod tests {
             home: std::env::temp_dir(),
             ..NodeConfig::default()
         };
-        let cwd = shell_cwd(&config).expect("a cwd is always resolved");
+        let cwd = shell_cwd(&config, None).expect("a cwd is always resolved");
         assert!(cwd.is_dir(), "{} must exist", cwd.display());
+    }
+
+    #[test]
+    fn a_requested_cwd_wins_over_the_default() {
+        let config = NodeConfig {
+            home: std::env::temp_dir(),
+            ..NodeConfig::default()
+        };
+        let asked = std::env::temp_dir();
+        let asked = asked.to_string_lossy().to_string();
+        let cwd = shell_cwd(&config, Some(&asked)).expect("an existing directory is honoured");
+        assert_eq!(cwd, std::env::temp_dir());
+    }
+
+    #[test]
+    fn a_requested_cwd_that_is_not_a_directory_is_refused_not_substituted() {
+        // Refusal, not a fallback: opening in `$HOME` while the client believes
+        // it is in a workspace is the failure this test exists to prevent.
+        let config = NodeConfig {
+            home: std::env::temp_dir(),
+            ..NodeConfig::default()
+        };
+        let missing = std::env::temp_dir().join("acowork-node-no-such-dir-4f2a");
+        let err = shell_cwd(&config, Some(&missing.to_string_lossy()))
+            .expect_err("a missing directory must be refused");
+        assert!(err.contains("not a directory"), "{err}");
+
+        // A file is not a directory either.
+        let file = std::env::temp_dir().join("acowork-node-cwd-probe.txt");
+        std::fs::write(&file, b"x").expect("write probe file");
+        let err = shell_cwd(&config, Some(&file.to_string_lossy()))
+            .expect_err("a file must be refused");
+        assert!(err.contains("not a directory"), "{err}");
+        let _ = std::fs::remove_file(&file);
+    }
+
+    #[test]
+    fn a_relative_cwd_is_refused_because_it_would_mean_nothing_on_the_node() {
+        let config = NodeConfig {
+            home: std::env::temp_dir(),
+            ..NodeConfig::default()
+        };
+        let err = shell_cwd(&config, Some("repo/src"))
+            .expect_err("a relative path must be refused");
+        assert!(err.contains("absolute"), "{err}");
     }
 
     #[test]
