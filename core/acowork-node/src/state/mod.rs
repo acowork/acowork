@@ -25,6 +25,9 @@ use crate::model::install::InstallTable;
 use crate::model::snapshot::NodeRuntimeSnapshot;
 use crate::model::unit::{self};
 
+#[cfg(test)]
+mod characterization_tests;
+
 /// Node Agent in-memory state.
 #[derive(Debug)]
 pub struct NodeState {
