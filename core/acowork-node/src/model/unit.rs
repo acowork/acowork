@@ -7,9 +7,9 @@
 //! spawns nothing and knows no MQTT, no HTTP and no filesystem — the
 //! business layer ([`crate::process`]) drives it: `begin_start` → spawn →
 //! `commit_running`/`abort_start`, and [`crate::process::spawn::reap_agent`]
-//! → [`UnitTable::fence_reap`]. It lives under `state/` for exactly that
-//! reason: the previous placement in `process/` made [`crate::state::NodeState`]
-//! (data model) depend on `process` (business), i.e. the dependency pointed
+//! → [`UnitTable::fence_reap`]. It lives under `model/` for exactly that
+//! reason: the previous placement in `process/` made the state container
+//! (data side) depend on `process` (business), i.e. the dependency pointed
 //! outward.
 //!
 //! # Why this module exists
@@ -42,7 +42,7 @@
 //!   instances).
 //!
 //! The table is the single writer. `NodeState` keeps no second process
-//! map: it exposes [`AgentSlot`](crate::state::AgentSlot) views derived
+//! map: it exposes [`AgentSlot`](crate::model::agent::AgentSlot) views derived
 //! from the `Running` phase, which is what the reverse proxy, the health
 //! check and the CLI snapshot read.
 //!
@@ -113,11 +113,11 @@ impl AgentUnit {
     ///
     /// `None` while starting or stopping: a half-born process must not be
     /// routable through the reverse proxy and must not count as healthy.
-    pub fn as_slot(&self) -> Option<crate::state::AgentSlot> {
+    pub fn as_slot(&self) -> Option<crate::model::agent::AgentSlot> {
         if self.phase != AgentPhase::Running {
             return None;
         }
-        Some(crate::state::AgentSlot {
+        Some(crate::model::agent::AgentSlot {
             instance_id: self.instance_id.clone(),
             agent_id: self.agent_id.clone(),
             pid: self.pid?,
@@ -350,13 +350,13 @@ impl UnitTable {
 
     /// Finish a stop: remove the unit and hand back the slot it described
     /// so the caller can release the ports it held.
-    pub fn commit_stopped(&self, grant: &StopGrant) -> Option<crate::state::AgentSlot> {
+    pub fn commit_stopped(&self, grant: &StopGrant) -> Option<crate::model::agent::AgentSlot> {
         let mut units = self.lock();
         let current = units.get(&grant.instance_id)?;
         if current.generation != grant.generation {
             return None;
         }
-        let slot = crate::state::AgentSlot {
+        let slot = crate::model::agent::AgentSlot {
             instance_id: current.instance_id.clone(),
             agent_id: current.agent_id.clone(),
             pid: current.pid.unwrap_or(grant.pid),
@@ -382,7 +382,7 @@ impl UnitTable {
         instance_id: &str,
         generation: Option<u64>,
         pid: u32,
-    ) -> Option<crate::state::AgentSlot> {
+    ) -> Option<crate::model::agent::AgentSlot> {
         let mut units = self.lock();
         let current = units.get(instance_id)?;
         if current.pid != Some(pid) {
@@ -394,7 +394,7 @@ impl UnitTable {
             return None;
         }
         let slot = current.as_slot().or_else(|| {
-            Some(crate::state::AgentSlot {
+            Some(crate::model::agent::AgentSlot {
                 instance_id: current.instance_id.clone(),
                 agent_id: current.agent_id.clone(),
                 pid,
@@ -410,12 +410,12 @@ impl UnitTable {
     }
 
     /// The running slot for `instance_id`, if it is committed and alive.
-    pub fn running(&self, instance_id: &str) -> Option<crate::state::AgentSlot> {
+    pub fn running(&self, instance_id: &str) -> Option<crate::model::agent::AgentSlot> {
         self.lock().get(instance_id).and_then(AgentUnit::as_slot)
     }
 
     /// Every committed, running slot.
-    pub fn running_all(&self) -> Vec<crate::state::AgentSlot> {
+    pub fn running_all(&self) -> Vec<crate::model::agent::AgentSlot> {
         self.lock().values().filter_map(AgentUnit::as_slot).collect()
     }
 
@@ -438,7 +438,7 @@ impl UnitTable {
     }
 
     /// Drop every unit (shutdown). Ports are the caller's to release.
-    pub fn clear(&self) -> Vec<crate::state::AgentSlot> {
+    pub fn clear(&self) -> Vec<crate::model::agent::AgentSlot> {
         let mut units = self.lock();
         let slots = units.values().filter_map(AgentUnit::as_slot).collect();
         units.clear();

@@ -5,4 +5,7 @@
 //! lives in `middleware/common/store`, business logic in
 //! `middleware/domain` (S2) and the protocol adapters in `adapter`.
 
+pub mod agent;
 pub mod lsp_relay;
+pub mod snapshot;
+pub mod unit;
