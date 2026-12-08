@@ -9,7 +9,10 @@
 
 pub mod clone;
 pub mod install;
-pub mod install_gate;
+// Moved to `middleware/common` (S1): a pure serialization mechanism
+// (no fs / HTTP / MQTT). Re-exported so `package::install_gate::*` paths
+// keep resolving.
+pub use crate::middleware::common::install_gate;
 pub mod publish;
 pub mod skills;
 pub mod uninstall;

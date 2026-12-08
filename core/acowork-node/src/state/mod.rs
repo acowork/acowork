@@ -17,7 +17,7 @@ use tokio::sync::{RwLock, mpsc};
 
 use crate::error::Result;
 use crate::identity::NodeIdentity;
-use crate::process::spawn::PortAllocator;
+use crate::middleware::common::port_allocator::PortAllocator;
 
 /// A Runtime process slot in the node's process table.
 ///
@@ -147,7 +147,7 @@ pub struct NodeState {
     /// Node-local LSP relay process state (ADR-055 §6.7, Phase 4).
     /// Managed by `sidecar::lsp_relay_supervisor` — the Node now hosts
     /// the relay instead of the Gateway. `None` while stopped.
-    pub lsp_relay_process: Option<crate::sidecar::lsp_relay::LspRelayProcessState>,
+    pub lsp_relay_process: Option<crate::model::lsp_relay::LspRelayProcessState>,
     /// Shared Runtime loopback port registry (ADR-055 §6.4). Every
     /// `start` command allocates from here (probe + reserve under one
     /// lock) so concurrent starts can never receive the same port; the
@@ -164,7 +164,7 @@ pub struct NodeState {
     /// connected — the gate's worker publishes retained inventory, so it
     /// cannot exist before there is an MQTT client. An install command
     /// arriving in that window is refused loudly, never silently queued.
-    pub install_gate: Option<std::sync::Arc<crate::package::install_gate::InstallGate>>,
+    pub install_gate: Option<std::sync::Arc<crate::middleware::common::install_gate::InstallGate>>,
     /// This daemon's boot epoch — see [`NodeRuntimeSnapshot::boot_epoch`].
     /// `0` until [`NodeState::begin_boot`] runs; the daemon calls it once,
     /// before the control plane publishes anything.
@@ -217,13 +217,13 @@ impl NodeState {
     /// Install the gate once the control plane can service it.
     pub fn set_install_gate(
         &mut self,
-        gate: std::sync::Arc<crate::package::install_gate::InstallGate>,
+        gate: std::sync::Arc<crate::middleware::common::install_gate::InstallGate>,
     ) {
         self.install_gate = Some(gate);
     }
 
     /// The node's install gate, if the control plane has started it.
-    pub fn install_gate(&self) -> Option<std::sync::Arc<crate::package::install_gate::InstallGate>> {
+    pub fn install_gate(&self) -> Option<std::sync::Arc<crate::middleware::common::install_gate::InstallGate>> {
         self.install_gate.clone()
     }
 

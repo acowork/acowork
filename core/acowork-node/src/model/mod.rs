@@ -1,0 +1,8 @@
+//! Data model layer — pure data and the invariants on it.
+//!
+//! Nothing in this module may import another crate-internal module:
+//! no MQTT, no HTTP, no filesystem, no process spawning. Persistence
+//! lives in `middleware/common/store`, business logic in
+//! `middleware/domain` (S2) and the protocol adapters in `adapter`.
+
+pub mod lsp_relay;
