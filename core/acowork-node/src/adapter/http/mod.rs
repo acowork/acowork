@@ -5,5 +5,6 @@
 //! authenticate it.
 
 pub mod fs_browse;
+pub mod lsp;
 pub mod node_identity;
 pub mod storage;

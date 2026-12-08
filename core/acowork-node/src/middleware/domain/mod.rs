@@ -6,6 +6,7 @@
 //! service layer declares. It never sees a protocol type.
 
 pub mod fs_browse;
+pub mod lsp;
 pub mod node_identity;
 pub mod runtime_directory;
 pub mod storage;

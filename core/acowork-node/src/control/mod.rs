@@ -1453,7 +1453,7 @@ impl NodeControlPlane {
                 // *user*-level gate lives in the Gateway.
                 .merge(crate::shell::router(node_http_state.clone()))
                 // ADR-091 §5.5: the eight `/lsp/...` registry routes.
-                .merge(crate::lsp_api::router(node_http_state));
+                .merge(crate::adapter::http::lsp::router(node_http_state));
             let listener = match tokio::net::TcpListener::bind(&proxy_bind).await {
                 Ok(l) => l,
                 Err(e) => {

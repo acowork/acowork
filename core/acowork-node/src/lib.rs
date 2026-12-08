@@ -31,8 +31,6 @@
 //! │                 # gateway lifecycle/lsp_relay_supervisor.rs)
 //! ├── lsp_registry.rs # LSP server registry — the single writer of
 //! │                 # `{node_home}/lsp_servers.json` (ADR-091)
-//! ├── lsp_api.rs    # `/lsp/...` registry HTTP API (ADR-091 §5.5)
-//! ├── lsp_install.rs # install-script discovery + execution (ADR-091 D15)
 //! ├── lsp_converge.rs # relay-probe → persisted install state (ADR-091 §5.8)
 //! ├── memory_migration.rs # one-shot hand-over of the legacy workspace
 //! │                 # memory store to the memory service (ADR-101 decision 10)
@@ -47,9 +45,7 @@ pub mod config;
 pub mod control;
 pub mod error;
 pub mod identity;
-pub mod lsp_api;
 pub mod lsp_converge;
-pub mod lsp_install;
 pub mod lsp_registry;
 pub mod memory_migration;
 pub mod model;

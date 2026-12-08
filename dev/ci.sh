@@ -102,13 +102,14 @@ run_node_layer_redline() {
         exit 1
     fi
     # Domain middleware implements a service: model + middleware + service
-    # only. `crate::state` is the transitional aggregate (S2/S3 removes it).
+    # only. `crate::state` and `crate::lsp_registry` are the transitional
+    # aggregates (S2/S3 move them into the model + domain layers).
     local domain_violations
     domain_violations=$(grep -rn "crate::" acowork-node/src/middleware/domain --include="*.rs" \
         | grep -v ":[0-9]*:[[:space:]]*//" \
-        | grep -vE "crate::(model|middleware|service|state|test_support)" || true)
+        | grep -vE "crate::(model|middleware|service|state|lsp_registry|test_support)" || true)
     if [ -n "$domain_violations" ]; then
-        echo "ERROR: acowork-node middleware/domain/ may only reference model / middleware / service (+ the transitional state aggregate)"
+        echo "ERROR: acowork-node middleware/domain/ may only reference model / middleware / service (+ the transitional state and lsp_registry aggregates)"
         echo "$domain_violations"
         exit 1
     fi

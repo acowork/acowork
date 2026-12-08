@@ -2,9 +2,11 @@
 
 pub mod auth;
 pub mod install_gate;
+pub mod install_script;
 pub mod path_guard;
 pub mod mqtt_dispatcher;
 pub mod port_allocator;
+pub mod relay_seams;
 pub mod runtime_directory;
 pub mod runtime_storage;
 pub mod store;
