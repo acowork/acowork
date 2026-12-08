@@ -7,6 +7,7 @@
 
 pub mod agent;
 pub mod error;
+pub mod identity;
 pub mod mqtt_error;
 pub mod lsp_relay;
 pub mod snapshot;
