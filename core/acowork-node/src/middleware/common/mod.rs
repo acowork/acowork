@@ -4,6 +4,7 @@ pub mod auth;
 pub mod install_gate;
 pub mod install_script;
 pub mod inventory;
+pub mod package_download;
 pub mod path_guard;
 pub mod mqtt_dispatcher;
 pub mod port_allocator;

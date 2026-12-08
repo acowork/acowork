@@ -164,7 +164,7 @@ impl NodeInstallExecutor {
                     uuid::Uuid::new_v4()
                 ));
                 let token = self.identity.read().await.node_token.clone();
-                super::commands::download_package(url, &spool, token.as_deref())
+                crate::middleware::common::package_download::download_package(url, &spool, token.as_deref())
                     .await
                     .map_err(|e| format!("download failed: {e}"))?;
                 Ok((spool.clone(), Some(spool)))
