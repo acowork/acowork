@@ -1,22 +1,27 @@
 /**
- * Shell windows — which node has one open, where it sits, and what it is
- * doing (ADR-129 §7.3). This is the business layer: it owns the session
- * table keyed by node, the window geometry, the z-order and the status
- * machine, and it delegates every transport detail to `lib/shellConnection`.
+ * Shell sessions — which node has one, and what it is doing (ADR-129 §7.3).
+ * This is the business layer: it owns the session table keyed by node and the
+ * status machine, and it delegates every transport detail to
+ * `lib/shellConnection`.
+ *
+ * Where a session is *shown* is deliberately not modelled here: ADR-129 §7.3
+ * makes a shell a tab in the editor pane, so the tab model lives in
+ * `fileEditorStore` and `lib/shellTabs.ts` welds the two together (open a tab
+ * → start a session; close the tab → end it). This store knows nothing
+ * about geometry, z-order or tabs — that is what makes the tab move cheap.
  *
  * Three deliberate boundaries:
  *
- * 1. **One session per node, desktop-side.** ADR-129 §7.3 (m1): `openShell`
- *    is idempotent and merely raises + focuses an existing window. The node's
+ * 1. **One session per node, desktop-side.** `openShell` is idempotent: a
+ *    second call for the same node reuses the running session. The node's
  *    limit of 4 is a *server-side* safety ceiling for other devices, not a
  *    quota this UI is supposed to fill.
  * 2. **Terminal bytes never enter React state.** Output is pushed to whoever
- *    subscribed with `subscribeShellOutput` (one xterm per window), so a
+ *    subscribed with `subscribeShellOutput` (one xterm per tab), so a
  *    `yes`-flooded terminal re-renders nothing. Chunks that arrive before the
  *    pane mounts are buffered, not dropped.
- * 3. **Nothing is persisted.** Window geometry, z-order and sessions live in
- *    memory only: a shell session cannot survive a reload — the PTY is on the
- *    far side of a socket.
+ * 3. **Nothing is persisted.** Sessions live in memory only: a shell session
+ *    cannot survive a reload — the PTY is on the far side of a socket.
  */
 
 import { create } from "zustand";
@@ -27,26 +32,18 @@ import { acquire } from "../lib/session/tokens";
 import type { ShellSessionState, ShellSessionView } from "../lib/types";
 import { log } from "../lib/logger";
 
-/** Geometry the first window opens at, and the floor it may shrink to. */
-export const SHELL_DEFAULT_SIZE = { w: 720, h: 440 };
-export const SHELL_MIN_SIZE = { w: 420, h: 240 };
-/** Cascade step for a second, third… node's window, so they do not stack blind. */
-const CASCADE_STEP = 28;
 /** Cap on bytes buffered before a pane subscribes (one screen-ish worth). */
 const PENDING_CHUNK_LIMIT = 64;
 
 interface ShellStore {
-  /** nodeId → window state. At most one entry per node. */
+  /** nodeId → session state. At most one entry per node. */
   sessions: Record<string, ShellSessionState>;
   /** nodeId → ids of the node's *other* sessions, refreshed on demand. */
   sessionLists: Record<string, ShellSessionView[]>;
+  /** Start (or reuse) this node's session. Idempotent. */
   openShell: (nodeId: string, nodeName: string) => void;
+  /** End the session and forget it: the tab that showed it is gone. */
   closeShell: (nodeId: string) => void;
-  focusShell: (nodeId: string) => void;
-  setWindow: (
-    nodeId: string,
-    patch: Partial<ShellSessionState["window"]>,
-  ) => void;
   /** Reconnect after a lost transport or a shell that exited: fresh PTY. */
   reconnectShell: (nodeId: string) => void;
   refreshSessions: (nodeId: string) => Promise<void>;
@@ -58,7 +55,6 @@ interface ShellStore {
 const connections = new Map<string, ShellConnection>();
 const outputListeners = new Map<string, Set<(bytes: Uint8Array) => void>>();
 const pendingOutput = new Map<string, Uint8Array[]>();
-let zCounter = 10;
 
 /**
  * A connect is a multi-await chain (token lease → socket upgrade → `ready`),
@@ -67,7 +63,7 @@ let zCounter = 10;
  * with a stale one closes its own socket instead of publishing it.
  *
  * Without this, "reconnect" clicked twice leaves the first socket open and
- * unreferenced — one of the node's four PTY slots held by a window nobody can
+ * unreferenced — one of the node's four PTY slots held by a tab nobody can
  * see or close, until the 20-minute idle timeout reclaims it.
  */
 const connectGeneration = new Map<string, number>();
@@ -130,7 +126,7 @@ export function resizeShell(nodeId: string, cols: number, rows: number): void {
   connections.get(nodeId)?.resize({ cols, rows });
 }
 
-/** Byte counters for the window footer; `null` before the socket exists. */
+/** Byte counters for the pane footer; `null` before the socket exists. */
 export function shellTraffic(nodeId: string): { bytesIn: number; bytesOut: number } | null {
   const conn = connections.get(nodeId);
   return conn ? conn.stats : null;
@@ -145,12 +141,6 @@ function dropRuntime(nodeId: string): void {
   outputListeners.delete(nodeId);
 }
 
-function cascadePosition(index: number): { x: number; y: number } {
-  const baseX = 120 + index * CASCADE_STEP;
-  const baseY = 96 + index * CASCADE_STEP;
-  return { x: baseX, y: baseY };
-}
-
 export const useShellStore = create<ShellStore>((set, get) => {
   /** Patch one node's state if it still exists (frames land after close). */
   const patch = (nodeId: string, p: Partial<ShellSessionState>) =>
@@ -161,14 +151,9 @@ export const useShellStore = create<ShellStore>((set, get) => {
     });
 
   const openShell = (nodeId: string, nodeName: string) => {
-    const existing = get().sessions[nodeId];
-    if (existing) {
-      get().focusShell(nodeId);
-      return;
-    }
-    const index = Object.keys(get().sessions).length;
-    const { x, y } = cascadePosition(index);
-    zCounter += 1;
+    // Idempotent: a second click (or a tab restored before its session) must
+    // not spawn a second PTY on the machine.
+    if (get().sessions[nodeId]) return;
     set((s) => ({
       sessions: {
         ...s.sessions,
@@ -178,14 +163,6 @@ export const useShellStore = create<ShellStore>((set, get) => {
           status: "connecting",
           sessionId: null,
           attempt: 0,
-          window: {
-            x,
-            y,
-            w: SHELL_DEFAULT_SIZE.w,
-            h: SHELL_DEFAULT_SIZE.h,
-            minimized: false,
-            z: zCounter,
-          },
         },
       },
     }));
@@ -244,7 +221,7 @@ export const useShellStore = create<ShellStore>((set, get) => {
         });
         return null;
       });
-    // The window may have been closed, or another attempt started, while the
+    // The tab may have been closed, or another attempt started, while the
     // handshake was in flight: this socket is then an orphan that would hold a
     // server-side PTY slot, so it closes itself.
     if (!conn) return;
@@ -272,31 +249,6 @@ export const useShellStore = create<ShellStore>((set, get) => {
         return { sessions, sessionLists };
       });
     },
-
-    focusShell: (nodeId) =>
-      set((s) => {
-        const cur = s.sessions[nodeId];
-        if (!cur) return s;
-        zCounter += 1;
-        return {
-          sessions: {
-            ...s.sessions,
-            [nodeId]: { ...cur, window: { ...cur.window, minimized: false, z: zCounter } },
-          },
-        };
-      }),
-
-    setWindow: (nodeId, patchWindow) =>
-      set((s) => {
-        const cur = s.sessions[nodeId];
-        if (!cur) return s;
-        return {
-          sessions: {
-            ...s.sessions,
-            [nodeId]: { ...cur, window: { ...cur.window, ...patchWindow } },
-          },
-        };
-      }),
 
     reconnectShell: (nodeId) => {
       const cur = get().sessions[nodeId];

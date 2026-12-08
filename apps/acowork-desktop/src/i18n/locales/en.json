@@ -606,13 +606,11 @@
   "shell": {
     "connecting": "Connecting…",
     "reconnect": "Reconnect",
-    "minimize": "Minimize",
-    "close": "Close",
     "sessions": "Sessions on this node",
     "sessionsHint": "Live sessions (the node enforces the limit)",
     "noSessions": "No sessions",
     "anonymous": "Unknown user",
-    "thisSession": "This window",
+    "thisSession": "this tab",
     "kill": "Disconnect",
     "traffic": "{{in}} down / {{out}} up",
     "transportLost": "Connection lost — this session cannot be resumed",
@@ -623,7 +621,9 @@
       "client_closed": "Closed by the client",
       "node_shutdown": "The node shut down",
       "killed": "Disconnected by the owner"
-    }
+    },
+    "tabTooltip": "Terminal on {{node}}",
+    "sessionGone": "This session has ended"
   },
   "agentList": {
     "doubleClickToStart": "Double-click to start",

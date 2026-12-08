@@ -14,7 +14,7 @@ import { useWorkspaceFileBlob } from "../../hooks/useWorkspaceFileBlob";
 import { cn } from "../../lib/utils";
 import { DIALOG_FRAME_CLASS } from "../../lib/dialogChrome";
 import { CAPSULE_PANE_CN } from "../common/capsule";
-import { X, Save, Loader2, FileText, MessageSquarePlus, Eye, Code2, Locate, RefreshCw, XSquare, Files, AlertCircle } from "lucide-react";
+import { X, Save, Loader2, FileText, MessageSquarePlus, Eye, Code2, Locate, RefreshCw, XSquare, Files, AlertCircle, SquareTerminal } from "lucide-react";
 import Editor, { DiffEditor, type OnMount } from "@monaco-editor/react";
 import { initMonaco } from "../../lib/monacoBootstrap";
 import { getActiveThemePack, subscribeThemePacks } from "../../styles/themePacks";
@@ -44,6 +44,7 @@ import { ImageViewer } from "./ImageViewer";
 import { VisualAppPreview } from "./VisualAppPreview";
 import { isHostedPreviewCandidate, pickVisualApp, useHostedApps } from "./visualCanvas";
 import type { ImagePoint, ImageRect } from "./imageViewerGeometry";
+import { ShellTabPane } from "../shell/ShellTabPane";
 import { GitVirtualNav } from "./GitVirtualNav";
 import { CommitPicker } from "./CommitPicker";
 import { MarkdownToolbar } from "../markdown/MarkdownToolbar";
@@ -1678,7 +1679,16 @@ export function FileEditorPanel({ width, rightGutter = 0 }: { width: number; rig
                         const isPreview = file.mode === "preview";
                         return (
                             <Tooltip
-                                content={isPreview ? `${sourceRelPath(file)} · ${t("fileEditor.previewBadge")}` : sourceRelPath(file)}
+                                // A shell tab is not a path: its "file name" is
+                                // the node, and `sourceRelPath` has nothing to
+                                // strip. Say what the tab *is* instead.
+                                content={
+                                    file.kind === "shell"
+                                        ? t("shell.tabTooltip", { node: file.fileName })
+                                        : isPreview
+                                          ? `${sourceRelPath(file)} · ${t("fileEditor.previewBadge")}`
+                                          : sourceRelPath(file)
+                                }
                                 variant="plain"
                                 key={file.id}
                             >
@@ -1692,7 +1702,14 @@ export function FileEditorPanel({ width, rightGutter = 0 }: { width: number; rig
                                         URL-preview tabs (kind === "url") have no meaningful
                                         extension mapping (fileName is a hostname like "example.com"),
                                         so they fall back to a plain generic icon. */}
-                                    {file.kind === "file" ? (
+                                    {file.kind === "shell" ? (
+                                        // ADR-129 §7.3: a shell tab is a
+                                        // terminal, not a file — it gets the
+                                        // terminal glyph instead of a Seti
+                                        // file-type icon derived from a name
+                                        // that is really a node.
+                                        <SquareTerminal className="h-3 w-3 shrink-0 text-text-secondary" />
+                                    ) : file.kind === "file" ? (
                                         <SetiIcon {...getFileIcon(file.fileName)} size={14} />
                                     ) : (
                                         // Generic file glyph for URL tabs — keeps alignment with
@@ -1748,7 +1765,10 @@ export function FileEditorPanel({ width, rightGutter = 0 }: { width: number; rig
                     {/* Locate-in-tree button — only for workspace files (not URL previews).
                         Disabled (greyed out) when the file belongs to a different agent
                         or a different workspace than the currently active session. */}
-                    {activeFile && (
+                    {/* A terminal tab has no path to reveal in the tree, and its
+                        "wrong agent" tooltip would be a lie — the tab belongs
+                        to a node, not to an agent. */}
+                    {activeFile && activeFile.kind !== "shell" && (
                         <Tooltip
                             content={locateDisabledReason
                                 ? t(`fileEditor.locateDisabled.${locateDisabledReason}`)
@@ -1864,7 +1884,28 @@ export function FileEditorPanel({ width, rightGutter = 0 }: { width: number; rig
                 own `border-b` is the divider between the tab strip and the
                 Monaco surface below. */}
             <div className="relative flex flex-1 flex-col overflow-hidden">
-                {!activeFile ? (
+                {/* ADR-129 §7.3: every open shell tab keeps its terminal
+                    mounted, only the focused one visible. Unmounting on tab
+                    switch would throw away the scrollback — and the alt-screen
+                    a full-screen program (less, vim) is holding — because the
+                    xterm instance *is* the terminal state on this side. */}
+                {openFiles
+                    .filter((f) => f.kind === "shell")
+                    .map((file) => (
+                        <div
+                            key={file.id}
+                            className={cn(
+                                "min-h-0 flex-1",
+                                file.id === activeFileId ? "flex flex-col" : "hidden",
+                            )}
+                        >
+                            <ShellTabPane
+                                nodeId={file.shellNodeId ?? ""}
+                                nodeName={file.fileName}
+                            />
+                        </div>
+                    ))}
+                {activeFile?.kind === "shell" ? null : !activeFile ? (
                     <div className="flex h-full items-center justify-center text-xs text-text-tertiary ">
                         {t("fileEditor.emptyState")}
                     </div>

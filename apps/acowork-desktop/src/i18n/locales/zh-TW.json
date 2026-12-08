@@ -475,13 +475,11 @@
   "shell": {
     "connecting": "正在連線…",
     "reconnect": "重新連線",
-    "minimize": "最小化",
-    "close": "關閉",
     "sessions": "該節點上的工作階段",
     "sessionsHint": "目前工作階段（上限由節點端強制）",
     "noSessions": "尚無工作階段",
     "anonymous": "未知使用者",
-    "thisSession": "本視窗",
+    "thisSession": "本分頁",
     "kill": "中斷",
     "traffic": "{{in}} 下行 / {{out}} 上行",
     "transportLost": "連線已中斷，此工作階段無法恢復",
@@ -492,7 +490,9 @@
       "client_closed": "用戶端已關閉",
       "node_shutdown": "節點已關閉",
       "killed": "已被 owner 中斷"
-    }
+    },
+    "tabTooltip": "{{node}} 上的終端機",
+    "sessionGone": "該工作階段已結束"
   },
   "agentList": {
     "searchPlaceholder": "搜尋 Bot...",

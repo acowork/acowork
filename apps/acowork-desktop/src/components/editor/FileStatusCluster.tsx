@@ -16,7 +16,7 @@ export interface FileStatusClusterActiveFile {
     language?: string;
     mimeType?: string;
     mode: "edit" | "preview";
-    kind: "file" | "url" | "diff" | "log" | "attachment" | "doc";
+    kind: "file" | "url" | "diff" | "log" | "attachment" | "doc" | "shell";
     url?: string;
     relPath: string;
     loading?: boolean;

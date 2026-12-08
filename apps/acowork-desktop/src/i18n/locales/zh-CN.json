@@ -606,13 +606,11 @@
   "shell": {
     "connecting": "正在连接…",
     "reconnect": "重新连接",
-    "minimize": "最小化",
-    "close": "关闭",
     "sessions": "该节点上的会话",
     "sessionsHint": "当前会话（上限由节点侧强制）",
     "noSessions": "暂无会话",
     "anonymous": "未知用户",
-    "thisSession": "本窗口",
+    "thisSession": "本标签页",
     "kill": "断开",
     "traffic": "{{in}} 下行 / {{out}} 上行",
     "transportLost": "连接已断开，该会话无法恢复",
@@ -623,7 +621,9 @@
       "client_closed": "客户端已关闭",
       "node_shutdown": "节点已关停",
       "killed": "已被 owner 断开"
-    }
+    },
+    "tabTooltip": "{{node}} 上的终端",
+    "sessionGone": "该会话已结束"
   },
   "agentList": {
     "doubleClickToStart": "双击启动",

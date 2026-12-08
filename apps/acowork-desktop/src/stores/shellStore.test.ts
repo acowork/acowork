@@ -2,13 +2,14 @@
  * `shellStore` is the business layer, so what is pinned here is behaviour the
  * rest of the app depends on:
  *
- * - ADR-129 §7.3 (m1): **one window per node**. Calling `openShell` twice must
- *   raise the window, not open a second PTY — the node's limit of 4 is a
- *   server-side safety ceiling, not a quota this UI fills.
+ * - **One session per node.** Calling `openShell` twice must reuse the running
+ *   session, not open a second PTY — the node's limit of 4 is a server-side
+ *   safety ceiling, not a quota this UI fills. Where the session is *shown* is
+ *   the tab model's business (`lib/shellTabs.ts`), not this store's.
  * - The output path never touches React state: bytes go to subscribers, and
  *   bytes that arrive before a subscriber exists are buffered, not dropped.
  * - A transport loss and a clean exit are different states, because they need
- *   different sentences in the window.
+ *   different sentences in the pane.
  */
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
@@ -41,7 +42,6 @@ vi.mock("../lib/session/tokens", async (importOriginal) => {
 });
 
 import {
-  SHELL_DEFAULT_SIZE,
   subscribeShellOutput,
   useShellStore,
   writeShellInput,
@@ -58,31 +58,28 @@ describe("shellStore", () => {
     h.handlers.current = null;
   });
 
-  it("opens one window per node and merely raises it on a second click", async () => {
+  it("runs one session per node and reuses it on a second open", async () => {
     const { openShell } = useShellStore.getState();
     openShell("n-1", "box-1");
     await flush();
-    const firstZ = useShellStore.getState().sessions["n-1"].window.z;
 
     openShell("n-1", "box-1");
     await flush();
 
     const sessions = useShellStore.getState().sessions;
     expect(Object.keys(sessions)).toEqual(["n-1"]);
-    expect(sessions["n-1"].window.z).toBeGreaterThan(firstZ);
+    // One PTY on the machine, not two: the second open is a no-op.
     expect(h.connectShell).toHaveBeenCalledTimes(1);
   });
 
-  it("opens two nodes side by side with cascaded geometry", async () => {
+  it("keys one session per node, independently", async () => {
     const { openShell } = useShellStore.getState();
     openShell("n-1", "box-1");
     openShell("n-2", "box-2");
     await flush();
-    const a = useShellStore.getState().sessions["n-1"].window;
-    const b = useShellStore.getState().sessions["n-2"].window;
-    expect(a.w).toBe(SHELL_DEFAULT_SIZE.w);
-    expect(b.x).toBeGreaterThan(a.x);
-    expect(b.y).toBeGreaterThan(a.y);
+    const sessions = useShellStore.getState().sessions;
+    expect(Object.keys(sessions).sort()).toEqual(["n-1", "n-2"]);
+    expect(h.connectShell).toHaveBeenCalledTimes(2);
   });
 
   it("becomes open on ready and exited on exit", async () => {
@@ -139,7 +136,7 @@ describe("shellStore", () => {
     expect(h.conn.send).toHaveBeenCalledWith(new Uint8Array([0x03]));
   });
 
-  it("closes the socket and forgets the window", async () => {
+  it("closes the socket and forgets the session", async () => {
     useShellStore.getState().openShell("n-1", "box-1");
     await flush();
     useShellStore.getState().closeShell("n-1");
@@ -147,7 +144,7 @@ describe("shellStore", () => {
     expect(useShellStore.getState().sessions).toEqual({});
   });
 
-  it("drops a connection that arrives after its window was closed", async () => {
+  it("drops a connection that arrives after its tab was closed", async () => {
     // The handshake is async: clicking × before `ready` must not leak a PTY.
     let release: (value: unknown) => void = () => {};
     const gate = new Promise((resolve) => {

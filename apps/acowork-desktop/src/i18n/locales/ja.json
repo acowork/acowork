@@ -476,13 +476,11 @@
   "shell": {
     "connecting": "接続中…",
     "reconnect": "再接続",
-    "minimize": "最小化",
-    "close": "閉じる",
     "sessions": "このノードのセッション",
     "sessionsHint": "現在のセッション（上限はノード側で適用）",
     "noSessions": "セッションはありません",
     "anonymous": "不明なユーザー",
-    "thisSession": "このウィンドウ",
+    "thisSession": "このタブ",
     "kill": "切断",
     "traffic": "{{in}} 受信 / {{out}} 送信",
     "transportLost": "接続が切れました。このセッションは再開できません",
@@ -493,7 +491,9 @@
       "client_closed": "クライアントが閉じました",
       "node_shutdown": "ノードがシャットダウンしました",
       "killed": "所有者が切断しました"
-    }
+    },
+    "tabTooltip": "{{node}} 上のターミナル",
+    "sessionGone": "このセッションは終了しました"
   },
   "agentList": {
     "searchPlaceholder": "Botを検索...",

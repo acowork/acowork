@@ -55,17 +55,38 @@ describe("node shell icon (ADR-129 D3)", () => {
   });
 });
 
-describe("shell host mounting", () => {
-  it("is mounted once, beside the other app-wide hosts", () => {
+describe("shell is a tab, not a window (ADR-129 §7.3)", () => {
+  it("no floating host is mounted anywhere", () => {
+    // The first cut rendered non-modal windows on top of the whole app: the
+    // user could not chat while a shell was open. Regression guard — nothing
+    // may reintroduce a window host or its geometry model.
     const layout = read("../layout/AppLayout.tsx");
-    expect(layout).toContain("<ShellWindowHost />");
-    expect(layout.match(/<ShellWindowHost \/>/g)).toHaveLength(1);
+    expect(layout).not.toContain("ShellWindowHost");
+    expect(read("../editor/FileEditorPanel.tsx")).toContain("<ShellTabPane");
+  });
+
+  it("keeps every shell tab mounted, hiding the unfocused ones", () => {
+    const panel = read("../editor/FileEditorPanel.tsx");
+    // Unmounting on tab switch would drop the scrollback and the alt-screen a
+    // full-screen program is holding; `hidden` is what makes switching cheap.
+    expect(panel).toContain('filter((f) => f.kind === "shell")');
+    expect(panel).toContain(': "hidden"');
+  });
+
+  it("binds session lifetime to tab lifetime in exactly one place", () => {
+    const tabs = read("../../lib/shellTabs.ts");
+    // Opening the tab starts the PTY; closing it (from *any* path: the X, close
+    // others, close all) ends it. One subscription, not one wrapper per caller.
+    expect(tabs).toContain("useFileEditorStore.subscribe");
+    expect(tabs).toContain("closeShell(nodeId)");
+    // The session store must not *import* the tab model, or the binding has
+    // moved into the wrong layer (a doc comment naming it is fine — that is
+    // how a reader learns where the other half lives).
+    expect(read("../../stores/shellStore.ts")).not.toMatch(/from\s+"[^"]*fileEditorStore"/);
   });
 
   it("keeps transport details out of the components", () => {
-    // §7.4: a component that opens its own socket would bypass the store's
-    // one-window-per-node rule and the token handoff.
-    for (const file of ["./ShellWindowHost.tsx", "./TerminalPane.tsx"]) {
+    for (const file of ["./ShellTabPane.tsx", "./TerminalPane.tsx"]) {
       const src = read(file);
       expect(src).not.toContain("new WebSocket");
       expect(src).not.toContain("getGatewayUrl");

@@ -213,17 +213,11 @@ export interface ShellSessionView {
   bytes_out: number;
 }
 
-/** Window geometry + z-order. Memory only — never persisted. */
-export interface ShellWindowRect {
-  x: number;
-  y: number;
-  w: number;
-  h: number;
-  minimized: boolean;
-  z: number;
-}
-
-/** ADR-129 §8: one shell window's state, keyed by node in `shellStore`. */
+/** ADR-129 §8: one shell session's state, keyed by node in `shellStore`.
+ *
+ * There is no window geometry here on purpose: a shell is a **tab** in the
+ * editor pane (§7.3), so position, size, z-order and a minimize flag have
+ * nowhere to live and nothing to describe. */
 export interface ShellSessionState {
   nodeId: string;
   nodeName: string;
@@ -241,7 +235,6 @@ export interface ShellSessionState {
    * `ready` frame — which does not change the PTY — does not tear one down.
    */
   attempt: number;
-  window: ShellWindowRect;
 }
 
 // ── P1: Full-stack service diagnostics (desktop-unified-diagnostics §3.2) ──

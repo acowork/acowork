@@ -38,7 +38,7 @@ import {
 import { Play, Square, Trash2, Info, Copy, Plus, Package, Bug, ChevronRight, ChevronLeft, Check, Globe, Palette, UserCog, Settings, Server, Monitor, MessagesSquare, Contact, FolderKanban, Workflow, Eye, EyeOff, FileText, AppWindow, LayoutDashboard, RefreshCw, Smartphone, SquareTerminal, type LucideIcon } from "lucide-react";
 import { invoke } from "@tauri-apps/api/core";
 import { isProcessing, instanceIdOf, type AgentInfo, type CloneResponse, type NavView, type ShellAccess, type Theme } from "../../lib/types";
-import { useShellStore } from "../../stores/shellStore";
+import { openNodeShellTab } from "../../lib/shellTabs";
 import { gatewayAddressOptions } from "../../lib/gatewayUrl";
 import { startAgentAndSyncUI } from "../../lib/agent-start";
 import { partitionAgentsByNode, nodeDisplayName } from "./partitionAgentsByNode";
@@ -127,9 +127,9 @@ export function AgentList({ width, currentView = "chat", onViewChange, onOpenSet
   const { selectedAgentId, loading, fetchAgents, selectAgent, stopAgent, uninstallAgent, fetchLatestSession } =
     useAgentStore();
   const agentsMap = useAgentStore((s) => s.agents);
-  // ADR-129: opening a shell is a store action, not a dialog — the window
-  // layer lives in `AppLayout` and renders from `shellStore`.
-  const openShell = useShellStore((s) => s.openShell);
+  // ADR-129 §7.3: the icon opens a *tab* in the editor pane, exactly like a
+  // file does. `openNodeShellTab` is the one place that pairs "tab opened"
+  // with "PTY started"; the sidebar knows about neither.
 
   // ADR-014 derived view for the sidebar working dot — an agent shows the
   // dot when *any* of its cached sessions is not in `idle` (i.e. streaming,
@@ -1576,7 +1576,9 @@ export function AgentList({ width, currentView = "chat", onViewChange, onOpenSet
                       permissionsLabel={t("agentList.nodePermissions")}
                       compact={isCollapsed}
                       shellAccess={group.node?.shell_access}
-                      onOpenShell={() => openShell(group.nodeId, nodeDisplayName(group))}
+                      onOpenShell={() =>
+                        openNodeShellTab(group.nodeId, nodeDisplayName(group))
+                      }
                       shellLabel={t(shellAccessLabelKey(group.node?.shell_access))}
                     />
                     {!collapsed && (
