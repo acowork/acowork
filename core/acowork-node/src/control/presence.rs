@@ -8,7 +8,7 @@ use acowork_core::mqtt_proto::{data_envelope, DataEnvelope};
 use acowork_core::node::{node_ready_topic, node_status_topic};
 use rumqttc::QoS;
 
-use super::mqtt::NodeMqttClient;
+use crate::middleware::common::mqtt_client::NodeMqttClient;
 
 /// The retained NodeReady envelope. Shared by the ConnAck bootstrap path
 /// and the periodic presence re-assert so the two can never drift.

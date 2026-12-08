@@ -15,7 +15,7 @@
 //! Ownership model (ADR-033 §5): the Gateway OWNS and publishes
 //! commands; the Node OWNS and publishes execution results. Every
 //! command carries a `request_id` echoed in the reply; QoS 1
-//! duplicates are filtered by [`dedup::RequestDedup`].
+//! duplicates are filtered by [`crate::middleware::common::request_dedup::RequestDedup`].
 
 pub mod commands;
 pub mod daemon;
@@ -26,9 +26,7 @@ pub mod oneshot;
 pub mod presence;
 pub mod shutdown;
 pub mod watchdog;
-pub mod dedup;
 pub mod install_exec;
-pub mod mqtt;
 
 
 
@@ -38,7 +36,7 @@ use crate::config::NodeConfig;
 use crate::identity::NodeIdentity;
 use crate::state::{NodeState, SharedNodeState};
 
-use mqtt::NodeMqttClient;
+use crate::middleware::common::mqtt_client::NodeMqttClient;
 
 /// How often the daemon re-publishes the retained `info` heartbeat
 /// (§6.15 — keeps `agent_count` / liveness fresh and lets the

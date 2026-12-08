@@ -14,11 +14,13 @@ use acowork_core::node::{
 use rumqttc::{AsyncClient, QoS};
 use tokio::sync::{Mutex, RwLock};
 
-use super::dedup::RequestDedup;
+use crate::middleware::common::request_dedup::RequestDedup;
 use super::dispatcher;
 use super::install_exec;
 use super::incoming::handle_incoming;
-use super::mqtt::{NodeMqttClient, NodeMqttMessageCallback, SharedNodeMqttCredentials};
+use crate::middleware::common::mqtt_client::{
+    NodeMqttClient, NodeMqttMessageCallback, SharedNodeMqttCredentials,
+};
 use super::presence::node_ready_envelope;
 use super::{refresh_live_advertise_host, NodeControlPlane};
 use crate::model::config::NodeConfig;

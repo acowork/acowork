@@ -12,7 +12,7 @@ use prost::Message as _;
 use tokio::sync::{Mutex, RwLock};
 
 use super::commands::handle_command;
-use super::dedup::RequestDedup;
+use crate::middleware::common::request_dedup::RequestDedup;
 use super::dispatcher;
 use crate::model::config::NodeConfig;
 use crate::model::error::NodeError;
