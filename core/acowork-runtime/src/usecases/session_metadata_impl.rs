@@ -410,10 +410,22 @@ impl SessionMetadataService for RuntimeSessionMetadataService {
                 // for display in ALL page reads. Full content stays in JSONL
                 // for LLM context; the lazy detail read is the one intentional
                 // exception (expanding a block = wanting the full row).
+                //
+                // The coordinate is the LOG's, not the assembled timeline's: a
+                // client matches it against an explore stub's `[start, end)`
+                // span, and `get_message_detail` reads the log with the same
+                // numbers. An archive bubble has no log row, so it reports no
+                // coordinate at all rather than a logical one nobody can resolve.
                 let messages: Vec<serde_json::Value> = rows
                     .iter()
                     .zip(ids.iter())
-                    .map(|((di, e), id)| page_entry_view(e, id, Some(*di)))
+                    .map(|((di, e), id)| {
+                        page_entry_view(
+                            e,
+                            id,
+                            (*di >= page.archived).then(|| *di - page.archived),
+                        )
+                    })
                     .collect();
                 (messages, page.offset, page.limit, page.total, false)
             }
@@ -432,7 +444,27 @@ impl SessionMetadataService for RuntimeSessionMetadataService {
                 // newest rows — a pending authorization lives there, and an
                 // open run keeps growing (see `collapse_explore_runs`).
                 let reaches_tail = page.reaches_log_tail();
-                let stubs = conversation::collapse_explore_runs(page.messages, reaches_tail);
+                let mut stubs = conversation::collapse_explore_runs(page.messages, reaches_tail);
+                // A collapsed run's `[start, end)` is a LOG span — the client
+                // sends it straight back to `get_message_detail` — so the
+                // assembled timeline's prefix is taken off here. Archive bubbles
+                // carry no span and are untouched.
+                if page.archived > 0 {
+                    for entry in stubs.iter_mut() {
+                        let Some(meta) = entry.metadata.as_mut().and_then(|m| m.as_object_mut())
+                        else {
+                            continue;
+                        };
+                        for key in ["start", "end"] {
+                            if let Some(v) = meta.get(key).and_then(|v| v.as_u64()) {
+                                meta.insert(
+                                    key.to_string(),
+                                    serde_json::json!(v.saturating_sub(page.archived)),
+                                );
+                            }
+                        }
+                    }
+                }
                 // The collapse cannot be the filter: it must still SEE the
                 // hidden rows it swallows (they are inside the run's `[start,
                 // end)` and they decide whether two members are contiguous), and
