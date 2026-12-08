@@ -235,6 +235,12 @@ export interface ShellSessionState {
   error?: { code: string; message: string };
   /** Distinct from `exit`: the socket died, so there is nothing to resume. */
   transportLost?: boolean;
+  /**
+   * Which PTY attempt this window is on: 0 when opened, +1 per reconnect.
+   * The terminal is keyed by it, so a *new* PTY gets a new xterm while the
+   * `ready` frame — which does not change the PTY — does not tear one down.
+   */
+  attempt: number;
   window: ShellWindowRect;
 }
 

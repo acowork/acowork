@@ -61,6 +61,24 @@ const pendingOutput = new Map<string, Uint8Array[]>();
 let zCounter = 10;
 
 /**
+ * A connect is a multi-await chain (token lease → socket upgrade → `ready`),
+ * and the user can invalidate it halfway through by reconnecting or closing the
+ * window. Each attempt therefore carries a generation: a connect that resolves
+ * with a stale one closes its own socket instead of publishing it.
+ *
+ * Without this, "reconnect" clicked twice leaves the first socket open and
+ * unreferenced — one of the node's four PTY slots held by a window nobody can
+ * see or close, until the 20-minute idle timeout reclaims it.
+ */
+const connectGeneration = new Map<string, number>();
+
+function bumpGeneration(nodeId: string): number {
+  const next = (connectGeneration.get(nodeId) ?? 0) + 1;
+  connectGeneration.set(nodeId, next);
+  return next;
+}
+
+/**
  * Subscribe to one node's terminal output. Returns the unsubscribe function;
  * bytes buffered before the first subscriber are flushed synchronously into
  * it, so a fast shell cannot lose its banner.
@@ -119,6 +137,8 @@ export function shellTraffic(nodeId: string): { bytesIn: number; bytesOut: numbe
 }
 
 function dropRuntime(nodeId: string): void {
+  // Invalidate any connect still in flight for this node.
+  bumpGeneration(nodeId);
   connections.get(nodeId)?.close();
   connections.delete(nodeId);
   pendingOutput.delete(nodeId);
@@ -157,6 +177,7 @@ export const useShellStore = create<ShellStore>((set, get) => {
           nodeName,
           status: "connecting",
           sessionId: null,
+          attempt: 0,
           window: {
             x,
             y,
@@ -172,6 +193,7 @@ export const useShellStore = create<ShellStore>((set, get) => {
   };
 
   const startSession = async (nodeId: string) => {
+    const generation = bumpGeneration(nodeId);
     const conn = await (async () => {
       const token = await acquire();
       return connectShell({
@@ -222,9 +244,11 @@ export const useShellStore = create<ShellStore>((set, get) => {
         });
         return null;
       });
-    // The window may have been closed while the handshake was in flight.
+    // The window may have been closed, or another attempt started, while the
+    // handshake was in flight: this socket is then an orphan that would hold a
+    // server-side PTY slot, so it closes itself.
     if (!conn) return;
-    if (!get().sessions[nodeId]) {
+    if (generation !== (connectGeneration.get(nodeId) ?? 0) || !get().sessions[nodeId]) {
       conn.close();
       return;
     }
@@ -284,6 +308,9 @@ export const useShellStore = create<ShellStore>((set, get) => {
         exit: undefined,
         error: undefined,
         transportLost: false,
+        // A reconnect is a *new* PTY, so it gets a new terminal pane (the old
+        // xterm's scrollback belongs to a process that no longer exists).
+        attempt: (cur.attempt ?? 0) + 1,
       });
       void startSession(nodeId);
     },
@@ -313,8 +340,3 @@ export const useShellStore = create<ShellStore>((set, get) => {
     },
   };
 });
-
-/** True when at least one shell window is open (host render gate). */
-export function hasShellWindows(state: { sessions: Record<string, unknown> }): boolean {
-  return Object.keys(state.sessions).length > 0;
-}

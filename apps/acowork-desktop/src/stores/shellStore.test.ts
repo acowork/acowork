@@ -176,4 +176,44 @@ describe("shellStore", () => {
     expect(s.exit).toBeUndefined();
     expect(h.connectShell).toHaveBeenCalledTimes(2);
   });
+
+  it("a connect that loses the race closes its own socket", async () => {
+    // Reconnect clicked while the first handshake is still in flight: both
+    // promises resolve, but only the newest may publish. The loser would
+    // otherwise hold one of the node's four PTY slots with nobody able to see
+    // it or close it.
+    const stale = {
+      send: vi.fn(),
+      resize: vi.fn(),
+      close: vi.fn(),
+      stats: { bytesIn: 0, bytesOut: 0 },
+    };
+    const live = {
+      send: vi.fn(),
+      resize: vi.fn(),
+      close: vi.fn(),
+      stats: { bytesIn: 0, bytesOut: 0 },
+    };
+    let releaseStale: () => void = () => {};
+    const gate = new Promise<void>((resolve) => {
+      releaseStale = resolve;
+    });
+    h.connectShell.mockImplementationOnce(async () => {
+      await gate;
+      return stale;
+    });
+    h.connectShell.mockImplementationOnce(async () => live);
+
+    useShellStore.getState().openShell("n-1", "box-1");
+    useShellStore.getState().reconnectShell("n-1");
+    await flush(); // the live one published
+    releaseStale();
+    await flush(); // the stale one arrives late
+
+    expect(stale.close).toHaveBeenCalledTimes(1);
+    expect(live.close).not.toHaveBeenCalled();
+    writeShellInput("n-1", new Uint8Array([1, 2]));
+    expect(stale.send).not.toHaveBeenCalled();
+    expect(live.send).toHaveBeenCalled();
+  });
 });

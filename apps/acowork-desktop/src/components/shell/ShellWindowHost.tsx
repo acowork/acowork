@@ -32,14 +32,26 @@ export function ShellWindowHost() {
   const sessions = useShellStore((s) => s.sessions);
   const list = Object.values(sessions);
   if (list.length === 0) return null;
+  const minimized = list.filter((session) => session.window.minimized);
   return (
     <div className="pointer-events-none absolute inset-0 overflow-hidden" style={{ zIndex: LAYER_Z }}>
-      {list.map((session) =>
-        session.window.minimized ? (
-          <MinimizedChip key={session.nodeId} session={session} />
-        ) : (
+      {list
+        .filter((session) => !session.window.minimized)
+        .map((session) => (
           <ShellWindow key={session.nodeId} session={session} />
-        ),
+        ))}
+      {minimized.length > 0 && (
+        // One flex tray, not one absolutely-positioned chip per window: with
+        // every chip at the same coordinates they stacked on top of each other
+        // and only the last was clickable.
+        <div
+          className="pointer-events-none absolute bottom-3 left-4 flex max-w-[70%] flex-wrap gap-2"
+          data-testid="shell-minimized-tray"
+        >
+          {minimized.map((session) => (
+            <MinimizedChip key={session.nodeId} session={session} />
+          ))}
+        </div>
       )}
     </div>
   );
@@ -54,9 +66,8 @@ function MinimizedChip({ session }: { session: ShellSessionState }) {
       title={session.nodeName}
       data-testid="shell-minimized-chip"
       className={cn(
-        "pointer-events-auto absolute bottom-3 flex items-center gap-1.5 rounded-full border border-border-outer bg-modal-surface px-3 py-1.5 text-xs text-text-secondary shadow-[0_8px_24px_rgba(0,0,0,0.18)]",
+        "pointer-events-auto flex items-center gap-1.5 rounded-full border border-border-outer bg-modal-surface px-3 py-1.5 text-xs text-text-secondary shadow-[0_8px_24px_rgba(0,0,0,0.18)]",
       )}
-      style={{ left: 16 + 8 * 0 }}
     >
       <TerminalSquare className="h-3.5 w-3.5" aria-hidden />
       <span className="max-w-[10rem] truncate">{session.nodeName}</span>
@@ -219,7 +230,7 @@ function ShellWindow({ session }: { session: ShellSessionState }) {
       <div className="relative min-h-0 flex-1 bg-page-bg">
         <TerminalPane
           nodeId={session.nodeId}
-          sessionKey={`${session.nodeId}:${session.status === "connecting" ? "c" : (session.sessionId ?? "x")}`}
+          sessionKey={`${session.nodeId}:${session.attempt}`}
         />
         {dead && <DeadOverlay session={session} />}
       </div>
