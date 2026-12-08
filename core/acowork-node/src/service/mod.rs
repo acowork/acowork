@@ -13,8 +13,10 @@
 //! node HTTP listener and from a control-plane command without a second
 //! copy of the rules.
 
+pub mod node_identity;
 pub mod storage;
 pub mod fs_browse;
 
 pub use fs_browse::{BrowseRequest, FsBrowseError, FsBrowseService};
+pub use node_identity::{NodeIdentityService, RenameError, RenameOutcome};
 pub use storage::{StorageError, StorageService};

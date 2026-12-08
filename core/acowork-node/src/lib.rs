@@ -34,7 +34,6 @@
 //! ├── lsp_api.rs    # `/lsp/...` registry HTTP API (ADR-091 §5.5)
 //! ├── lsp_install.rs # install-script discovery + execution (ADR-091 D15)
 //! ├── lsp_converge.rs # relay-probe → persisted install state (ADR-091 §5.8)
-//! ├── node_api.rs   # node-local identity HTTP (rename, ADR-075 D4)
 //! ├── memory_migration.rs # one-shot hand-over of the legacy workspace
 //! │                 # memory store to the memory service (ADR-101 decision 10)
 //! ├── state.rs      # NodeState — the GatewayState replacement
@@ -55,7 +54,6 @@ pub mod lsp_registry;
 pub mod memory_migration;
 pub mod model;
 pub mod middleware;
-pub mod node_api;
 pub mod package;
 pub mod process;
 pub mod proxy;

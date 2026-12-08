@@ -1444,7 +1444,7 @@ impl NodeControlPlane {
             let app = crate::proxy::router(node_http_state.clone())
                 .merge(crate::adapter::http::fs_browse::router(node_http_state.clone()))
                 .merge(crate::package_http::router(node_http_state.clone()))
-                .merge(crate::node_api::router(node_http_state.clone()))
+                .merge(crate::adapter::http::node_identity::router(node_http_state.clone()))
                 // ADR-123: this node's storage rows + the fan-out over the
                 // Runtimes it hosts (Gateway → Node → Runtime).
                 .merge(crate::adapter::http::storage::router(node_http_state.clone()))
@@ -2340,8 +2340,7 @@ async fn publish_event(topic: String, event: NodeEvent) -> Result<(), NodeError>
 /// state publish stays here, because it delegates to the sidecar module.
 pub(crate) mod dispatcher {
     pub use crate::middleware::common::mqtt_dispatcher::{
-        clear_installed_info, clear_lsps_state, install, publish, publish_envelope,
-        publish_installed_info,
+        clear_installed_info, clear_lsps_state, install, publish, publish_installed_info,
     };
 
     /// Publish the retained node-local LSP relay state (ADR-055 §6.7):
