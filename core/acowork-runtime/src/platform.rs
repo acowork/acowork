@@ -145,7 +145,7 @@ fn detect_shell() -> ShellInfo {
 pub fn detected_shells() -> Vec<AvailableShell> {
     AVAILABLE_SHELLS
         .get_or_init(|| {
-            // ADR-129 M4: the machine's shells come from
+            // ADR-130 M4: the machine's shells come from
             // `acowork_core::shell_discovery`, shared with the node's
             // interactive PTY engine. This module owns only the *tool*
             // shape of that list — the `tool_name` set, the order and the

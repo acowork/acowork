@@ -1,5 +1,5 @@
 //! Session lifecycle and flow control, over a real socket + a real PTY
-//! (ADR-129 §13 — the rows the review found missing).
+//! (ADR-130 §13 — the rows the review found missing).
 //!
 //! The channel test next door proves "a session works". These prove the ways a
 //! session *ends* and the one way it is stressed, because those are the paths

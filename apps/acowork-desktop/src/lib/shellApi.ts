@@ -1,5 +1,5 @@
 /**
- * Shell session bookkeeping over plain HTTP (ADR-129 §4.4).
+ * Shell session bookkeeping over plain HTTP (ADR-130 §4.4).
  *
  * Two calls only, both owner/admin-gated on the Gateway and both riding the
  * existing `authFetch` interceptor (so no credential handling here):

@@ -51,7 +51,7 @@ reqwest = { workspace = true }
 # connection to the loopback relay (the relay's WS handler used to be
 # the upgrade's only terminator; the reverse proxy inserts a hop).
 tokio-tungstenite = { workspace = true }
-# ADR-129: the interactive shell's PTY. The ONLY reference to this crate is
+# ADR-130: the interactive shell's PTY. The ONLY reference to this crate is
 # `src/shell/pty.rs` — pulling the dependency pulls the feature, and the
 # frame protocol / routes above it are unaffected either way.
 portable-pty = { workspace = true }

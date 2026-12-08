@@ -1,4 +1,4 @@
-//! The Gateway's shell bridge, end to end over real sockets (ADR-129 §5.2/§13).
+//! The Gateway's shell bridge, end to end over real sockets (ADR-130 §5.2/§13).
 //!
 //! The bridge is the only hop that touches the bytes of every session and it
 //! is 140 lines of two-way pumping, which is exactly the shape of code whose

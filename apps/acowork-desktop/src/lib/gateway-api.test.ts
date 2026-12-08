@@ -298,7 +298,7 @@ describe("fetchNodes field normalization", () => {
         expect(nodes[0].http_endpoint).toBe("http://127.0.0.1:19900");
     });
 
-    it("carries ADR-129 shell_access — the sidebar's shell icon depends on it", async () => {
+    it("carries ADR-130 shell_access — the sidebar's shell icon depends on it", async () => {
         // Regression: the Gateway published `shell_access` from the day the
         // channel landed, but this whitelist normalizer dropped it, so
         // `NodeInfo.shell_access` was always undefined and `NodeGroupHeader`
@@ -306,7 +306,7 @@ describe("fetchNodes field normalization", () => {
         mockFetchOnce([
             { node_id: "nicholas-tb", online: true, shell_access: "granted" },
             { node_id: "gpu-1", online: true, shell_access: "node_offline" },
-            // A Gateway that predates ADR-129 omits the field entirely.
+            // A Gateway that predates ADR-130 omits the field entirely.
             { node_id: "old-gw-node", online: true },
         ]);
 

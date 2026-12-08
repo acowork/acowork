@@ -49,7 +49,7 @@ use crate::http::routes::AppState;
 /// gate inside the handler?
 ///
 /// `lsp/{*tail}` (relay passthrough), `lsp-admin/{*tail}` (registry
-/// writes) and `shell*` (ADR-129, the interactive machine shell) each
+/// writes) and `shell*` (ADR-130, the interactive machine shell) each
 /// carry their own gate; matched on the *first* segment so a node id
 /// containing a hyphen can never be confused with them.
 ///
@@ -134,7 +134,7 @@ pub fn extract_target<'a>(method: &Method, path: &'a str) -> Target<'a> {
                     // would 403 a `public` node's reader. Handled = the
                     // proxy is the single enforcement point.
                     //
-                    // ADR-129: `/shell*` joins them for the same reason —
+                    // ADR-130: `/shell*` joins them for the same reason —
                     // `shell_proxy::resolve_target` is the single
                     // enforcement point (owner ∨ admin) and owns the
                     // 404/403/409/503 shapes below.
@@ -671,7 +671,7 @@ pub(crate) fn caller_can_use(ctx: Option<&AuthContext>, rec: Option<&OwnerRecord
     }
 }
 
-/// Handler-side `can_shell` for ADR-129 — same Local-mode rule.
+/// Handler-side `can_shell` for ADR-130 — same Local-mode rule.
 ///
 /// It must keep this `(ctx, rec)` shape and not turn into a
 /// `(rec, user_id, is_admin)` triple: `ctx == None` (Local mode, a machine
@@ -891,7 +891,7 @@ mod tests {
             extract_target(&Method::DELETE, "/api/nodes/n-1/lsp-admin/servers/rust"),
             Target::None
         );
-        // ADR-129: the shell routes are handler-gated too (owner ∨ admin in
+        // ADR-130: the shell routes are handler-gated too (owner ∨ admin in
         // `shell_proxy::resolve_target`), on the WS channel and on the two
         // session endpoints alike.
         assert_eq!(
@@ -913,7 +913,7 @@ mod tests {
         assert!(is_handler_gated_node_rest("lsp"));
         assert!(is_handler_gated_node_rest("lsp/api/lsp/status"));
         assert!(is_handler_gated_node_rest("lsp-admin/servers"));
-        // ADR-129: the shell routes bypass this cascade — the proxy is
+        // ADR-130: the shell routes bypass this cascade — the proxy is
         // their single enforcement point.
         assert!(is_handler_gated_node_rest("shell"));
         assert!(is_handler_gated_node_rest("shell/sessions"));

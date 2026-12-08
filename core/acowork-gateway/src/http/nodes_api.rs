@@ -126,7 +126,7 @@ pub struct NodeResponse {
     /// ADR-087 D2: `"private"` (default — machine metadata trimmed for
     /// non-manage callers) or `"public"`.
     pub visibility: String,
-    /// ADR-129 D3: may this caller open an interactive shell on this
+    /// ADR-130 D3: may this caller open an interactive shell on this
     /// machine, and if not, why not. Computed server-side by the *same*
     /// function the route uses (`shell_proxy::shell_access`), so the icon
     /// and the click can never disagree.
@@ -152,7 +152,7 @@ pub async fn list_nodes(
     };
 
     let ctx = auth.as_ref().map(|e| &e.0);
-    // ADR-129: one kill-switch read for the whole list (the same
+    // ADR-130: one kill-switch read for the whole list (the same
     // `shell_proxy::gateway_enabled` the route calls), hoisted out of the
     // per-node closure because it takes the gateway-state lock.
     let shell_enabled = crate::http::shell_proxy::gateway_enabled(&state).await;

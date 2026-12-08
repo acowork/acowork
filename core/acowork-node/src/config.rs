@@ -71,12 +71,12 @@ pub struct NodeConfig {
     pub log_file_size_mb: u64,
     /// Maximum Runtime log files to keep (0 = unlimited).
     pub log_file_count: u64,
-    /// ADR-129: serve the interactive shell channel (`GET /shell`). `false`
+    /// ADR-130: serve the interactive shell channel (`GET /shell`). `false`
     /// (`--no-shell`) omits the `shell` capability from `NodeInfo` **and**
     /// refuses the routes — the capability bit and the route read this one
     /// field, so a client that sees the bit can always connect.
     pub shell_enabled: bool,
-    /// ADR-129 R5: operator override for the interactive shell program
+    /// ADR-130 R5: operator override for the interactive shell program
     /// (`--shell <path>`). `None` = detect (`pwsh > Git Bash > powershell >
     /// cmd` on Windows, `$SHELL > bash > sh` on Unix).
     pub shell_program: Option<String>,

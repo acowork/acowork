@@ -1,4 +1,4 @@
-//! ADR-129 §7.2: the node's interactive shell channel.
+//! ADR-130 §7.2: the node's interactive shell channel.
 //!
 //! Three routes, all behind the node token (`proxy::authorize`) and all off
 //! when the node was started with `--no-shell`:
@@ -135,7 +135,7 @@ fn resolve_shell(config: &NodeConfig) -> Option<ShellCandidate> {
 }
 
 /// The shell's starting directory: the user's home, else the node's home
-/// (ADR-129 V2). A cwd that cannot be entered makes the spawn fail, which is
+/// (ADR-130 V2). A cwd that cannot be entered makes the spawn fail, which is
 /// why it is resolved here rather than left to the shell.
 fn shell_cwd(config: &NodeConfig) -> Option<PathBuf> {
     for key in ["USERPROFILE", "HOME"] {

@@ -1,5 +1,5 @@
 /**
- * The terminal that lives in a shell **tab** (ADR-129 §7.3).
+ * The terminal that lives in a shell **tab** (ADR-130 §7.3).
  *
  * What the floating window used to own — titlebar, drag, resize, minimize,
  * z-order — is now the tab strip's business, and rightly so: a shell is a
@@ -142,7 +142,7 @@ function formatBytes(n: number): string {
 
 /**
  * The node's *other* live sessions, so the owner can see who else is on the
- * machine and reclaim it (ADR-129 §4.4/M5). Listing is a pull — refreshed each
+ * machine and reclaim it (ADR-130 §4.4/M5). Listing is a pull — refreshed each
  * time the menu opens — because the node owns that truth and the Desktop must
  * not pretend to know it.
  */

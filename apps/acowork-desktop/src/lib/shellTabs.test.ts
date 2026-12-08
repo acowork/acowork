@@ -1,5 +1,5 @@
 /**
- * The shell ⇄ tab binding (ADR-129 §7.3).
+ * The shell ⇄ tab binding (ADR-130 §7.3).
  *
  * Moving a shell from a floating window to an editor tab moved a *lifecycle*
  * with it: the tab is now the only thing that says "somebody is using this

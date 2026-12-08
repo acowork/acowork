@@ -1,4 +1,4 @@
-//! ADR-129: Gateway-side proxy for the device-node interactive shell.
+//! ADR-130: Gateway-side proxy for the device-node interactive shell.
 //!
 //! `/api/nodes/{node_id}/shell` (WS) → `ws://{node http_endpoint}/shell`
 //! `/api/nodes/{node_id}/shell/sessions` (HTTP) → the same node path, so
@@ -11,8 +11,8 @@
 //! directions, and clamp (frame size, connect timeout). It does **not**
 //! parse messages, remember sessions, retry, or keep a per-user quota —
 //! so a protocol change on the node side needs no Gateway release
-//! (ADR-129 D5), and a Gateway restart cannot disturb an open session
-//! (ADR-129 D4).
+//! (ADR-130 D5), and a Gateway restart cannot disturb an open session
+//! (ADR-130 D4).
 //!
 //! The Gateway is stateless here on purpose: the per-node concurrency
 //! ceiling belongs to the Node, which owns the PTYs.
@@ -54,11 +54,11 @@ use crate::http::routes::{ApiError, AppState};
 use crate::mqtt::node_registry::NodeInfoState;
 
 /// The capability a node announces when its shell endpoint is live
-/// (ADR-129 D3/D7). Must be the exact string `acowork-node` publishes —
+/// (ADR-130 D3/D7). Must be the exact string `acowork-node` publishes —
 /// [`crate::http::nodes_api`] and this module read it from here.
 pub(crate) const SHELL_CAPABILITY: &str = "shell";
 
-/// Per-frame ceiling, both directions (ADR-129 §5.2). The node enforces
+/// Per-frame ceiling, both directions (ADR-130 §5.2). The node enforces
 /// the same bound; this one exists because a frame that big has already
 /// crossed the wire by the time the node could reject it, and a bridge
 /// with no bound is an unbounded memory amplifier.
@@ -93,7 +93,7 @@ pub fn shell_routes() -> Router<AppState> {
 
 // ── data model: the published verdict ────────────────────────────────
 
-/// ADR-129 D3: the server computes this and the client renders from it.
+/// ADR-130 D3: the server computes this and the client renders from it.
 /// One enum replaces the client's four-part derivation
 /// (`can_shell ∧ online ∧ capabilities.contains ∧ !killswitch`), and it
 /// makes "why is the icon grey?" answerable without a bug report.
@@ -107,7 +107,7 @@ pub enum ShellAccess {
     NodeOffline,
     /// Old node, or started with `--no-shell`.
     NodeUnsupported,
-    /// The Gateway kill switch is off (ADR-129 D7).
+    /// The Gateway kill switch is off (ADR-130 D7).
     GatewayDisabled,
 }
 
@@ -149,7 +149,7 @@ pub(crate) fn shell_access(
     ShellAccess::Granted
 }
 
-/// The one kill-switch reader (ADR-129 D7). `[shell].enabled` in
+/// The one kill-switch reader (ADR-130 D7). `[shell].enabled` in
 /// `gateway.toml`, overridable by `ACOWORK_SHELL_ENABLED`.
 ///
 /// No config snapshot (minimal server / some tests) ⇒ enabled, matching
@@ -166,7 +166,7 @@ pub(crate) async fn gateway_enabled(state: &AppState) -> bool {
 // ── rejection model ─────────────────────────────────────────────────
 
 /// Every way this route refuses, each with the status and code
-/// ADR-129 §3.4 fixes. Rendered as `{error, code}` — the shape the node
+/// ADR-130 §3.4 fixes. Rendered as `{error, code}` — the shape the node
 /// endpoint probe already documents.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Rejection {
@@ -314,7 +314,7 @@ pub async fn proxy_shell(
 
 /// `GET /api/nodes/{id}/shell/sessions` — the audit/session surface. The
 /// node's JSON is passed through unchanged: the Gateway does not know
-/// what a session looks like (ADR-129 D5).
+/// what a session looks like (ADR-130 D5).
 pub async fn list_sessions(
     State(state): State<AppState>,
     Path(node_id): Path<String>,
@@ -328,7 +328,7 @@ pub async fn list_sessions(
 }
 
 /// `DELETE /api/nodes/{id}/shell/sessions/{sid}` — the owner's kill
-/// switch for somebody else's session (ADR-129 S7).
+/// switch for somebody else's session (ADR-130 S7).
 pub async fn kill_session(
     State(state): State<AppState>,
     Path((node_id, sid)): Path<(String, String)>,
@@ -528,7 +528,7 @@ enum BridgeEnd {
     UpstreamGone,
 }
 
-/// Frame passthrough (ADR-129 D5): binary in both directions, control
+/// Frame passthrough (ADR-130 D5): binary in both directions, control
 /// frames verbatim, nothing parsed.
 ///
 /// Contract — all three are review findings turned into code:
@@ -758,7 +758,7 @@ mod tests {
     }
 
     /// The published field and the click gate call this one function, so
-    /// this table is the whole drift surface (ADR-129 §6.1).
+    /// this table is the whole drift surface (ADR-130 §6.1).
     #[test]
     fn access_matrix() {
         let owned = rec(Some("alice"));

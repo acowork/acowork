@@ -302,7 +302,7 @@ pub async fn start_remote_http_listener(
 mod tests {
     use super::*;
 
-    /// ADR-129 §17.1①: the device-node shell is **deliberately** reachable
+    /// ADR-130 §17.1①: the device-node shell is **deliberately** reachable
 /// over the relay. `remote_origin_policy` is a deny table — anything not
 /// listed is allowed — so this test exists to make that a decision rather
 /// than an accident: if the guard is ever flipped to an allowlist, the

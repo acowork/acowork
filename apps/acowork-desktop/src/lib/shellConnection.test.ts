@@ -1,5 +1,5 @@
 /**
- * The shell transport's two contracts (ADR-129 §13, Desktop row 2 + §7.4).
+ * The shell transport's two contracts (ADR-130 §13, Desktop row 2 + §7.4).
  *
  * `buildShellWsUrl` is checked against the four things a hand-rolled URL gets
  * wrong: scheme swap, a doubled slash when the configured Gateway URL ends in

@@ -1,4 +1,4 @@
-//! The shell channel, end to end over a real socket (ADR-129 §13 "Node" rows).
+//! The shell channel, end to end over a real socket (ADR-130 §13 "Node" rows).
 //!
 //! Everything below the assertions is the production path: the node's own
 //! `router()`, its `proxy::authorize` gate, a real PTY process and

@@ -1,4 +1,4 @@
-//! The shell channel's frame protocol — pure data model (ADR-129 §5.2/§5.3).
+//! The shell channel's frame protocol — pure data model (ADR-130 §5.2/§5.3).
 //!
 //! Encoding rules, both of which the Gateway relies on:
 //!
@@ -11,7 +11,7 @@
 //! vocabulary and the two clamp/parse helpers, so it can be property-tested
 //! on its own and the answer to "what is on the wire" is one file.
 //!
-//! Forward compatibility (ADR-129 D5): an unknown `t` is **ignored, not
+//! Forward compatibility (ADR-130 D5): an unknown `t` is **ignored, not
 //! fatal** — that is what lets a newer node add a control message without
 //! breaking an older Desktop, or the reverse.
 //!
@@ -60,7 +60,7 @@ pub enum ServerFrame {
 }
 
 /// Why a session ended. Rendered verbatim to the user, so the vocabulary is
-/// closed (ADR-129 §4.2 has one row per value).
+/// closed (ADR-130 §4.2 has one row per value).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum ExitReason {
@@ -76,7 +76,7 @@ pub enum ExitReason {
     Killed,
 }
 
-/// Machine-readable failure code (ADR-129 §5.3).
+/// Machine-readable failure code (ADR-130 §5.3).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum ErrorCode {
@@ -95,7 +95,7 @@ pub enum ErrorCode {
 /// `None` means "not a control message I know": malformed JSON, a missing or
 /// unknown `t`, or fields of the wrong type. The caller **ignores** it and
 /// keeps the session — a protocol mismatch must not cost the user their
-/// terminal (ADR-129 §5.2).
+/// terminal (ADR-130 §5.2).
 pub fn decode_client_text(raw: &str) -> Option<ClientFrame> {
     let value: serde_json::Value = serde_json::from_str(raw).ok()?;
     match value.get("t").and_then(|t| t.as_str())? {

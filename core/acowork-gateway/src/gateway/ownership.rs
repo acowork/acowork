@@ -160,7 +160,7 @@ pub fn can_manage(rec: Option<&OwnerRecord>, user_id: &str, is_admin: bool) -> b
     rec.and_then(|r| r.owner_user_id.as_deref()) == Some(user_id)
 }
 
-/// ADR-129: authorization for an interactive shell on a node's machine.
+/// ADR-130: authorization for an interactive shell on a node's machine.
 ///
 /// Today this evaluates exactly like [`can_manage`] (owner ∨ admin), and
 /// that is deliberate rather than an oversight: it is a **separate
@@ -580,7 +580,7 @@ mod tests {
         assert!(can_manage(None, "admin", true));
     }
 
-    /// ADR-129: the shell predicate is its own function. The matrix is
+    /// ADR-130: the shell predicate is its own function. The matrix is
     /// identical to `can_manage`'s today — the point of the test is to
     /// fail loudly the day somebody widens one and not the other.
     #[test]

@@ -336,7 +336,7 @@ async fn bridge_relay_ws(client: WebSocket, url: String, node_token: String, nod
 /// form that auto-generates them is not usable here because the node
 /// token has to ride along.
 ///
-/// `pub(crate)` because the ADR-129 shell proxy makes the same
+/// `pub(crate)` because the ADR-130 shell proxy makes the same
 /// Gateway→Node hop and must not grow a second handshake builder that
 /// could drift from this header set (the missing-header bug above cost a
 /// full end-to-end debugging round).
@@ -380,7 +380,7 @@ pub(crate) fn map_to_tungstenite(m: AxumMessage) -> tungstenite::Message {
 /// tungstenite frame -> axum frame.
 ///
 /// `None` for the protocol-internal `Frame` variant, which is never
-/// surfaced to a consumer. `pub(crate)` so the ADR-129 shell bridge
+/// surfaced to a consumer. `pub(crate)` so the ADR-130 shell bridge
 /// shares this one conversion table instead of growing a second one.
 pub(crate) fn map_from_tungstenite(m: tungstenite::Message) -> Option<AxumMessage> {
     Some(match m {

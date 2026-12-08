@@ -135,7 +135,7 @@ pub struct NodeControlPlane {
     identity: NodeIdentity,
     state: SharedNodeState,
     client: NodeMqttClient,
-    /// ADR-129: the same table the HTTP routes use, so shutdown can end every
+    /// ADR-130: the same table the HTTP routes use, so shutdown can end every
     /// live PTY before the process exits.
     shell: crate::shell::SharedShellRegistry,
 }
@@ -163,7 +163,7 @@ pub fn build_node_info(
         node_version: env!("CARGO_PKG_VERSION").to_string(),
         protocol_version: NODE_PROTOCOL_VERSION,
         // Grows over the ADR-055 phases. Phase 2a: control plane only.
-        // ADR-129: `shell` is announced only when the channel is actually
+        // ADR-130: `shell` is announced only when the channel is actually
         // served — the Gateway greys the icon out on a node without it
         // (`shell_access: node_unsupported`) instead of handing the user a
         // route that answers 409. These two must read the SAME config field
@@ -1448,7 +1448,7 @@ impl NodeControlPlane {
         };
         let lsp_registry_for_supervisor = lsp_registry.clone();
 
-        // ── ADR-129: interactive shell session table ──
+        // ── ADR-130: interactive shell session table ──
         // Created HERE, not inside the HTTP task: node shutdown must reach
         // the same table to unwind live PTYs, and the HTTP task owns only a
         // clone. `--no-shell` still creates it (empty and disabled) so the
@@ -1488,7 +1488,7 @@ impl NodeControlPlane {
                 // ADR-123: this node's storage rows + the fan-out over the
                 // Runtimes it hosts (Gateway → Node → Runtime).
                 .merge(crate::storage_api::router(node_http_state.clone()))
-                // ADR-129: `/shell` (WS) + the two session endpoints. Gated
+                // ADR-130: `/shell` (WS) + the two session endpoints. Gated
                 // by the node token like every other node route; the
                 // *user*-level gate lives in the Gateway.
                 .merge(crate::shell::router(node_http_state.clone()))
@@ -1734,12 +1734,12 @@ impl NodeControlPlane {
     /// publish retained status=offline (the LWT covers the crash path),
     /// refresh the snapshot, persist identity.
     async fn shutdown(&mut self) {
-        // ADR-129: end every interactive shell first. Each session sends
+        // ADR-130: end every interactive shell first. Each session sends
         // `exit{reason:"node_shutdown"}` and kills its PTY on its own task;
         // the wait is bounded (SHUTDOWN_GRACE) because a stuck PTY must not
         // delay the node's exit. A SIGKILLed node cannot run this at all —
         // there the PTY master fd closing is what reclaims the children
-        // (ADR-129 R9: a `nohup`ed grandchild survives, same as for the
+        // (ADR-130 R9: a `nohup`ed grandchild survives, same as for the
         // Runtime processes this path already terminates).
         self.shell.shutdown_all();
         let deadline = tokio::time::Instant::now() + crate::shell::limits::SHUTDOWN_GRACE;

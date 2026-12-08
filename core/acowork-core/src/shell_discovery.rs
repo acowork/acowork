@@ -1,4 +1,4 @@
-//! Locating the shells a machine actually has (ADR-129 M4).
+//! Locating the shells a machine actually has (ADR-130 M4).
 //!
 //! Two consumers, one implementation:
 //!
@@ -8,7 +8,7 @@
 //!   runtime's own tests, so this module must describe the machine, not
 //!   decide a policy on its behalf.
 //! - `acowork-node`'s PTY engine needs an **interactive** shell for a human
-//!   (ADR-129): no `-c`, a login/interactive flag where the shell has one.
+//!   (ADR-130): no `-c`, a login/interactive flag where the shell has one.
 //!
 //! The split matters because the two want different *first choices*: the
 //! agent's tool list prefers Git Bash on Windows (its scripts are POSIX),
@@ -74,7 +74,7 @@ impl ShellCandidate {
         }
     }
 
-    /// Arguments that start this shell **interactively** (ADR-129).
+    /// Arguments that start this shell **interactively** (ADR-130).
     ///
     /// Deliberately not the runtime's `-c` / `-Command`: those make the
     /// shell run one string and exit, which is the opposite of a terminal.
@@ -268,7 +268,7 @@ pub fn detect_shells() -> Vec<ShellCandidate> {
 }
 
 /// The shell a **human** gets when they open a terminal on this machine
-/// (ADR-129): PowerShell 7, then Git Bash, then Windows PowerShell, then
+/// (ADR-130): PowerShell 7, then Git Bash, then Windows PowerShell, then
 /// `cmd`; on Unix the `$SHELL` candidate first.
 ///
 /// The ordering differs from [`detect_shells`] on purpose: the runtime's
@@ -297,7 +297,7 @@ pub fn preferred_interactive() -> Option<ShellCandidate> {
 }
 
 /// Shell by explicit program path — the node's `--shell <path>` operator
-/// override (ADR-129 R5).
+/// override (ADR-130 R5).
 ///
 /// An override is used **verbatim**: the operator named a program, so the
 /// kind is inferred for the interactive flags only, never for a

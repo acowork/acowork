@@ -1,4 +1,4 @@
-# ADR-129：设备节点远程 Shell —— owner ∨ admin 授权，relay 显式放行
+# ADR-130：设备节点远程 Shell —— owner ∨ admin 授权，relay 显式放行
 
 **状态**：已接受（2026-12-07；用户定案：admin 可开 shell；relay 模式放行；`portable-pty` 批准引入）
 **日期**：2026-12-07

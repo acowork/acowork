@@ -1,5 +1,5 @@
 /**
- * Shell ⇄ tab binding (ADR-129 §7.3).
+ * Shell ⇄ tab binding (ADR-130 §7.3).
  *
  * A shell is shown as a tab in the editor pane, so two stores have to agree:
  * `fileEditorStore` owns *tabs* and knows nothing about PTYs,

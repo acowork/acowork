@@ -1,4 +1,4 @@
-//! Every limit of the interactive shell channel, in one place (ADR-129 §5.6).
+//! Every limit of the interactive shell channel, in one place (ADR-130 §5.6).
 //!
 //! The design's rule is "no scattered magic numbers": each ceiling below is
 //! the only copy of its value, and the two that must agree with something
@@ -76,7 +76,7 @@ pub const SHUTDOWN_GRACE: Duration = Duration::from_secs(1);
 /// because "the idle timeout works" is otherwise only provable by waiting 20
 /// minutes: the fake-clock alternative would mean threading `tokio::time::pause`
 /// through a live PTY, and a configurable value is both simpler and closer to
-/// what operations will eventually want anyway (ADR-129 R7).
+/// what operations will eventually want anyway (ADR-130 R7).
 #[derive(Debug, Clone, Copy)]
 pub struct SessionLimits {
     pub idle: Duration,

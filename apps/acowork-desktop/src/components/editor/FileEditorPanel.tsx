@@ -1703,7 +1703,7 @@ export function FileEditorPanel({ width, rightGutter = 0 }: { width: number; rig
                                         extension mapping (fileName is a hostname like "example.com"),
                                         so they fall back to a plain generic icon. */}
                                     {file.kind === "shell" ? (
-                                        // ADR-129 §7.3: a shell tab is a
+                                        // ADR-130 §7.3: a shell tab is a
                                         // terminal, not a file — it gets the
                                         // terminal glyph instead of a Seti
                                         // file-type icon derived from a name
@@ -1884,7 +1884,7 @@ export function FileEditorPanel({ width, rightGutter = 0 }: { width: number; rig
                 own `border-b` is the divider between the tab strip and the
                 Monaco surface below. */}
             <div className="relative flex flex-1 flex-col overflow-hidden">
-                {/* ADR-129 §7.3: every open shell tab keeps its terminal
+                {/* ADR-130 §7.3: every open shell tab keeps its terminal
                     mounted, only the focused one visible. Unmounting on tab
                     switch would throw away the scrollback — and the alt-screen
                     a full-screen program (less, vim) is holding — because the

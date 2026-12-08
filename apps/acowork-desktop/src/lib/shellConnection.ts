@@ -1,13 +1,13 @@
 /**
  * The shell channel's transport — WS lifecycle, frame dispatch, byte
- * counting (ADR-129 §7.3). This is the *only* module in the Desktop that
+ * counting (ADR-130 §7.3). This is the *only* module in the Desktop that
  * knows a shell rides a WebSocket, and it answers to nobody:
  *
  * - it never imports `stores/*` or `components/*` — base URL and token are
  *   passed in by the caller, so a test drives it with two literals;
  * - it never touches React — handlers are plain callbacks;
  * - it never reconnects. A dropped socket is reported as `onTransportLost`,
- *   because ADR-129 §17.1③ says a tunnel loss is **not** a session resumable
+ *   because ADR-130 §17.1③ says a tunnel loss is **not** a session resumable
  *   event: the PTY is gone and the only recovery is a new session.
  *
  * Credentials: the URL carries `?access_token=` because a browser cannot set

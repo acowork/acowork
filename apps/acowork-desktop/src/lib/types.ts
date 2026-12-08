@@ -175,17 +175,17 @@ export interface NodeInfo {
   /** ADR-087 D2: "private" | "public". */
   visibility?: string;
   /**
-   * ADR-129: may the caller open an interactive shell on this node's
+   * ADR-130: may the caller open an interactive shell on this node's
    * machine? Server-computed (owner ∨ admin) and a five-way verdict so the
    * UI can explain a disabled icon instead of silently hiding it:
    * `granted` | `denied` | `node_offline` | `node_unsupported` |
-   * `gateway_disabled`. Absent on Gateways predating ADR-129 — absent means
+   * `gateway_disabled`. Absent on Gateways predating ADR-130 — absent means
    * "this Gateway has no shell feature", never "denied".
    */
   shell_access?: ShellAccess;
 }
 
-/** ADR-129 §4.3: the five verdicts the Gateway returns per node. */
+/** ADR-130 §4.3: the five verdicts the Gateway returns per node. */
 export type ShellAccess =
   | "granted"
   | "denied"
@@ -193,7 +193,7 @@ export type ShellAccess =
   | "node_unsupported"
   | "gateway_disabled";
 
-/** ADR-129 §8: why a shell session ended. */
+/** ADR-130 §8: why a shell session ended. */
 export type ShellExitReason =
   | "shell_exited"
   | "idle_timeout"
@@ -201,7 +201,7 @@ export type ShellExitReason =
   | "node_shutdown"
   | "killed";
 
-/** ADR-129 §8: one live session on one node (GET /shell/sessions). */
+/** ADR-130 §8: one live session on one node (GET /shell/sessions). */
 export interface ShellSessionView {
   session_id: string;
   subject: string | null;
@@ -213,7 +213,7 @@ export interface ShellSessionView {
   bytes_out: number;
 }
 
-/** ADR-129 §8: one shell session's state, keyed by node in `shellStore`.
+/** ADR-130 §8: one shell session's state, keyed by node in `shellStore`.
  *
  * There is no window geometry here on purpose: a shell is a **tab** in the
  * editor pane (§7.3), so position, size, z-order and a minimize flag have

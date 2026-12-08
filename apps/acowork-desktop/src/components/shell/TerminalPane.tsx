@@ -1,16 +1,16 @@
 /**
- * One xterm instance bound to one node's shell (ADR-129 §7.3).
+ * One xterm instance bound to one node's shell (ADR-130 §7.3).
  *
  * The pane owns *rendering and keys*, nothing else: bytes come from
  * `subscribeShellOutput` and keys go to `writeShellInput`, so a terminal
  * flooded by `yes` re-renders nothing in React — the only state here is the
  * mount/unmount of the emulator itself.
  *
- * `scrollback: 5000` is a hard requirement (ADR-129 §5.6/M6): the shell can
+ * `scrollback: 5000` is a hard requirement (ADR-130 §5.6/M6): the shell can
  * outlive the user's attention, and an unbounded scrollback quietly turns a
  * `while true` into an OOM. It is asserted by source scan in the test file.
  *
- * Keyboard policy (ADR-129 §7.3): `Ctrl+C` copies when there is a selection
+ * Keyboard policy (ADR-130 §7.3): `Ctrl+C` copies when there is a selection
  * and sends `0x03` (SIGINT) when there is not; `Ctrl+V` pastes. Everything
  * else is left to xterm, so the shell's own line editor keeps working.
  */
@@ -57,7 +57,7 @@ export function TerminalPane({ nodeId, sessionKey }: TerminalPaneProps) {
     if (!host) return;
 
     const term = new Terminal({
-      // ADR-129 §5.6: bounded, always.
+      // ADR-130 §5.6: bounded, always.
       scrollback: 5000,
       cursorBlink: true,
       fontSize: 12,

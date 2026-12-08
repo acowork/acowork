@@ -127,7 +127,7 @@ export function AgentList({ width, currentView = "chat", onViewChange, onOpenSet
   const { selectedAgentId, loading, fetchAgents, selectAgent, stopAgent, uninstallAgent, fetchLatestSession } =
     useAgentStore();
   const agentsMap = useAgentStore((s) => s.agents);
-  // ADR-129 §7.3: the icon opens a *tab* in the editor pane, exactly like a
+  // ADR-130 §7.3: the icon opens a *tab* in the editor pane, exactly like a
   // file does. `openNodeShellTab` is the one place that pairs "tab opened"
   // with "PTY started"; the sidebar knows about neither.
 
@@ -2126,7 +2126,7 @@ function TreeSectionHeader({
 }
 
 /**
- * ADR-129 §4.3: the icon's tooltip must distinguish "not allowed" from
+ * ADR-130 §4.3: the icon's tooltip must distinguish "not allowed" from
  * "offline" from "this node has no shell" — they have different fixes, and a
  * single generic "unavailable" would send the user looking for the wrong one.
  * Missing field = a Gateway too old to have the feature at all.
@@ -2163,7 +2163,7 @@ interface NodeGroupHeaderProps {
    *  the row's `shrink-0` children overflowed the flex button and painted the
    *  monitor on top of the permissions gear. */
   compact: boolean;
-  /** ADR-129 D3: the Gateway's five-way verdict. `undefined` = a Gateway
+  /** ADR-130 D3: the Gateway's five-way verdict. `undefined` = a Gateway
    *  older than the field, i.e. no shell feature → no icon at all. */
   shellAccess?: ShellAccess;
   /** Opens (or raises) this node's shell window. Only `granted` may call it. */
@@ -2225,7 +2225,7 @@ function NodeGroupHeader({
         />
       </button>
       {shellAccess !== undefined && shellAccess !== "denied" && !compact && (
-        // ADR-129: only `granted` is actionable. The other three states still
+        // ADR-130: only `granted` is actionable. The other three states still
         // render, disabled, because "why is there no button?" is a worse
         // answer than a greyed icon with the reason in its tooltip; `denied`
         // renders nothing at all (the settings gear beside it already says

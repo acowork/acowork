@@ -1206,7 +1206,7 @@ export function AppLayout() {
     openSettings(settingsInitialTab);
   }, [currentView, openSettings, settingsInitialTab]);
 
-  // ADR-129 §7.3: a shell is a tab in the editor pane, so closing the tab has
+  // ADR-130 §7.3: a shell is a tab in the editor pane, so closing the tab has
   // to end the PTY. The binding lives in `lib/shellTabs.ts` (one subscription,
   // every close path) and is installed once, here.
   useEffect(() => watchShellTabs(), []);

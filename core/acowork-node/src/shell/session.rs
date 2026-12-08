@@ -1,5 +1,5 @@
 //! The session table: the per-node ceiling, the timeouts, and the hooks the
-//! two HTTP session endpoints use (ADR-129 §5.4, §8).
+//! two HTTP session endpoints use (ADR-130 §5.4, §8).
 //!
 //! ## The slot is held by a guard, not by a counter
 //!
@@ -29,7 +29,7 @@ use uuid::Uuid;
 use super::limits::SessionLimits;
 use super::protocol::ExitReason;
 
-/// Where one session is in its life (ADR-129 §5.4).
+/// Where one session is in its life (ADR-130 §5.4).
 ///
 /// The states exist because the interesting failures are *ordering* failures:
 /// a kill that lands before the PTY is up, an `exit` frame that must be sent
@@ -98,7 +98,7 @@ impl SessionState {
 #[derive(Debug, Clone)]
 pub struct ShellMeta {
     /// The user who opened it (audit only — authorization happened in the
-    /// Gateway, ADR-129 D2).
+    /// Gateway, ADR-130 D2).
     pub subject: Option<String>,
     pub cols: u16,
     pub rows: u16,
@@ -343,7 +343,7 @@ pub struct ShellRegistry {
     enabled: bool,
     /// Timeouts every session in this table obeys. Production is
     /// `SessionLimits::default()`; the end-to-end tests compress them so the
-    /// idle/lifetime reclaim paths are provable in seconds (ADR-129 §5.6).
+    /// idle/lifetime reclaim paths are provable in seconds (ADR-130 §5.6).
     limits: SessionLimits,
 }
 
@@ -446,7 +446,7 @@ impl ShellRegistry {
         }
     }
 
-    /// Ask every session to end (node shutdown, ADR-129 §7.2). The sessions
+    /// Ask every session to end (node shutdown, ADR-130 §7.2). The sessions
     /// send `exit{reason:"node_shutdown"}` and kill their PTY on their own
     /// task; this call does not block.
     pub fn shutdown_all(&self) {

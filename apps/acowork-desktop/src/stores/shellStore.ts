@@ -1,10 +1,10 @@
 /**
- * Shell sessions — which node has one, and what it is doing (ADR-129 §7.3).
+ * Shell sessions — which node has one, and what it is doing (ADR-130 §7.3).
  * This is the business layer: it owns the session table keyed by node and the
  * status machine, and it delegates every transport detail to
  * `lib/shellConnection`.
  *
- * Where a session is *shown* is deliberately not modelled here: ADR-129 §7.3
+ * Where a session is *shown* is deliberately not modelled here: ADR-130 §7.3
  * makes a shell a tab in the editor pane, so the tab model lives in
  * `fileEditorStore` and `lib/shellTabs.ts` welds the two together (open a tab
  * → start a session; close the tab → end it). This store knows nothing
@@ -274,7 +274,7 @@ export const useShellStore = create<ShellStore>((set, get) => {
               error: { code: frame.code, message: frame.message },
             }),
           onTransportLost: () => {
-            // ADR-129 §17.1③: a lost tunnel is not a resumable session. Keep
+            // ADR-130 §17.1③: a lost tunnel is not a resumable session. Keep
             // the scrollback, mark it lost, offer "reconnect" (new PTY).
             if (!owns()) return; // a stale socket dying is not news
             log.warn("[shell] transport lost", { nodeId });

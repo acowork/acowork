@@ -1,5 +1,5 @@
 /**
- * Source-scan contracts for the shell surfaces (ADR-129 §13).
+ * Source-scan contracts for the shell surfaces (ADR-130 §13).
  *
  * Rendered-DOM assertions are the wrong tool for both of these:
  *
@@ -9,7 +9,7 @@
  *   produce a clickable icon*, and that is visible in the markup.
  * - `TerminalPane` needs a real xterm instance sized by layout; the
  *   `scrollback` ceiling is a literal in its options and nothing else can
- *   prove it is still there (ADR-129 §5.6/M6 — an unbounded scrollback turns
+ *   prove it is still there (ADR-130 §5.6/M6 — an unbounded scrollback turns
  *   `while true` into an OOM).
  */
 import { readFileSync } from "node:fs";
@@ -25,7 +25,7 @@ const header = (() => {
   return src.slice(src.indexOf("function NodeGroupHeader"));
 })();
 
-describe("node shell icon (ADR-129 D3)", () => {
+describe("node shell icon (ADR-130 D3)", () => {
   it("renders nothing for a denied caller or a Gateway without the field", () => {
     expect(header).toContain('shellAccess !== undefined && shellAccess !== "denied"');
   });
@@ -50,12 +50,12 @@ describe("node shell icon (ADR-129 D3)", () => {
     const src = read("../agent-list/AgentList.tsx");
     expect(src).toContain("shellAccess={group.node?.shell_access}");
     // `can_manage` is a *different* question (ADR-087); deriving shell access
-    // from it is exactly the drift ADR-129 D3 removed.
+    // from it is exactly the drift ADR-130 D3 removed.
     expect(src).not.toMatch(/onOpenShell=[^>]*can_manage/);
   });
 });
 
-describe("shell is a tab, not a window (ADR-129 §7.3)", () => {
+describe("shell is a tab, not a window (ADR-130 §7.3)", () => {
   it("no floating host is mounted anywhere", () => {
     // The first cut rendered non-modal windows on top of the whole app: the
     // user could not chat while a shell was open. Regression guard — nothing

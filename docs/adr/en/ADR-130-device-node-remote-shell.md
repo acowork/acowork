@@ -1,4 +1,4 @@
-# ADR-129: Device-Node Remote Shell — owner ∨ admin, Explicitly Allowed Through the Relay
+# ADR-130: Device-Node Remote Shell — owner ∨ admin, Explicitly Allowed Through the Relay
 
 **Status**: Accepted (2026-12-07; user rulings: admin may open a shell; the relay path stays open; `portable-pty` approved)
 **Date**: 2026-12-07

@@ -98,14 +98,14 @@ pub enum Command {
         /// relay listener beyond loopback.
         #[arg(long, env = "ACOWORK_NODE_EXPOSE_LSP_RELAY", default_value = "false")]
         expose_lsp_relay: bool,
-        /// ADR-129: do not offer the interactive shell channel. Omits the
+        /// ADR-130: do not offer the interactive shell channel. Omits the
         /// `shell` capability from `NodeInfo` and refuses `/shell*` with 409,
         /// so a Desktop on this Gateway greys the icon out instead of
         /// offering a channel that cannot work. Needs no Gateway restart —
         /// this is the per-machine emergency lever.
         #[arg(long, env = "ACOWORK_NODE_NO_SHELL", default_value = "false")]
         no_shell: bool,
-        /// ADR-129: shell program for the interactive terminal
+        /// ADR-130: shell program for the interactive terminal
         /// (`--shell /usr/bin/fish`). Default: detected
         /// (`pwsh > Git Bash > powershell > cmd`, or `$SHELL > bash > sh`).
         #[arg(long, env = "ACOWORK_NODE_SHELL")]

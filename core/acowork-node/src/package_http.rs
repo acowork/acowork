@@ -708,7 +708,7 @@ avatar = \"assets/avatar.png\"
             // unused port.
             lsp: crate::lsp_registry::for_tests(dir, None),
             lsp_relay: crate::state::LspRelayControl::detached("127.0.0.1", 1),
-            // ADR-129: no shell in these tests — a disabled table can never
+            // ADR-130: no shell in these tests — a disabled table can never
             // take a slot, so nothing depends on the build machine having a shell.
             shell: crate::shell::ShellRegistry::disabled_shared(),
         }

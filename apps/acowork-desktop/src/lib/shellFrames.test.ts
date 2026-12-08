@@ -1,5 +1,5 @@
 /**
- * The shell frame decoder's contract (ADR-129 §13, Desktop row 1).
+ * The shell frame decoder's contract (ADR-130 §13, Desktop row 1).
  *
  * The interesting cases are all *failures*: this decoder sits in front of a
  * live terminal, so anything it wrongly rejects costs the user their session,

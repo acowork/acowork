@@ -215,7 +215,7 @@ pub struct GatewayConfig {
     #[serde(default)]
     pub security: SecurityConfig,
 
-    /// ADR-129: the device-node interactive shell channel.
+    /// ADR-130: the device-node interactive shell channel.
     ///
     /// **Boot-time only**, like `security` — the kill switch must not be
     /// reachable from the Desktop UI or `PUT /api/config`, because the
@@ -685,7 +685,7 @@ impl Default for UserConfig {
     }
 }
 
-/// ADR-129: the device-node interactive shell channel.
+/// ADR-130: the device-node interactive shell channel.
 ///
 /// One field only — the feature has no tunables the operator should have
 /// to know about (per-node session ceiling, idle and hard-lifetime
@@ -1239,7 +1239,7 @@ impl GatewayConfig {
                 sec
             },
             shell: {
-                // ADR-129: same boot-time-only rule as `security`.
+                // ADR-130: same boot-time-only rule as `security`.
                 let mut shell = file_config
                     .as_ref()
                     .map(|c| c.shell.clone())

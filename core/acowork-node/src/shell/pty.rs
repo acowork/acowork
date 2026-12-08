@@ -1,4 +1,4 @@
-//! The PTY engine (ADR-129 §9) — the **only** module that touches
+//! The PTY engine (ADR-130 §9) — the **only** module that touches
 //! `portable-pty`.
 //!
 //! Two facts shape this file:
@@ -14,7 +14,7 @@
 //!    which fills the PTY buffer, which blocks the child's `write()`. That
 //!    back-pressure chain is why `yes` cannot exhaust memory.
 //!
-//! `portable-pty` is referenced nowhere else in the crate (ADR-129 §7.4): if
+//! `portable-pty` is referenced nowhere else in the crate (ADR-130 §7.4): if
 //! the dependency is ever flagged, removing this file plus one `Cargo.toml`
 //! line removes the feature, and the routes and frame protocol above it are
 //! unaffected.
@@ -284,7 +284,7 @@ fn exit_code_of(status: portable_pty::ExitStatus) -> Option<i32> {
     }
 }
 
-/// The environment a shell child is allowed to inherit (ADR-129 S3).
+/// The environment a shell child is allowed to inherit (ADR-130 S3).
 ///
 /// Keys are matched case-insensitively (Windows environment variables are),
 /// and empty values are dropped — an empty `PATH` breaks command lookup in a
@@ -354,7 +354,7 @@ mod tests {
         }
     }
 
-    /// The end-to-end byte path (ADR-129 §13): a real child on a real PTY,
+    /// The end-to-end byte path (ADR-130 §13): a real child on a real PTY,
     /// one line in, the echo back out.
     ///
     /// The shell is named explicitly rather than detected: `pwsh` starts
@@ -383,7 +383,7 @@ mod tests {
             Ok(s) => s,
             Err(e) => {
                 // Windows without ConPTY (Win10 < 1809) is out of scope
-                // (ADR-129 R5).
+                // (ADR-130 R5).
                 eprintln!("skipping: PTY spawn failed: {e}");
                 return;
             }

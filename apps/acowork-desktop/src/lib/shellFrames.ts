@@ -1,5 +1,5 @@
 /**
- * The shell channel's frame vocabulary — pure data model (ADR-129 §7.3/§8).
+ * The shell channel's frame vocabulary — pure data model (ADR-130 §7.3/§8).
  *
  * Mirrors `core/acowork-node/src/shell/protocol.rs` from the client side:
  *
@@ -12,7 +12,7 @@
  * the point: the wire format is testable without a server, and the answer to
  * "what can arrive?" is one file.
  *
- * Forward compatibility (ADR-129 D5): an unknown `t` or a malformed body
+ * Forward compatibility (ADR-130 D5): an unknown `t` or a malformed body
  * decodes to `null` and the caller **ignores** it. A protocol mismatch must
  * never cost the user their terminal. `ready.proto > 1` is still usable —
  * a newer node's extra fields are simply not read.

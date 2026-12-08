@@ -168,7 +168,7 @@ export interface OpenFile {
      *  "doc" = read-only virtual preview of a doc-service online document,
      *  fetched by `doc_id` through the Gateway doc proxy (not a workspace
      *  file) — rendered as Markdown, never saved, never dirty, no fs-watch;
-     *  "shell" = an interactive PTY session on a device node (ADR-129 §7.3).
+     *  "shell" = an interactive PTY session on a device node (ADR-130 §7.3).
      *  Like the other virtual kinds it has no workspace, no disk and no save
      *  path, and every `kind === "file"` gate in the panel skips it — the
      *  pane is a terminal, not an editor. */
@@ -302,7 +302,7 @@ interface FileEditorState {
      *
      *  Addressed as `doc:${docId}` (stable across rename/move); reopening
      *  activates the existing tab. Never saved, never dirty, no fs-watch. */
-    /** ADR-129 §7.3: show this node's shell as a tab in the editor pane.
+    /** ADR-130 §7.3: show this node's shell as a tab in the editor pane.
      *  Idempotent — an already-open shell tab is focused, not duplicated.
      *  Starting/stopping the PTY is *not* this store's job: `lib/shellTabs.ts`
      *  owns that binding, so the tab model stays free of session semantics. */

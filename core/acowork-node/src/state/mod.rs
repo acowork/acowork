@@ -425,7 +425,7 @@ pub struct NodeHttpState {
     /// The relay this node hosts: address for probe/relay calls + the restart
     /// channel (ADR-091 §5.5/§5.6).
     pub lsp_relay: LspRelayControl,
-    /// ADR-129: the interactive shell session table. Shared with the control
+    /// ADR-130: the interactive shell session table. Shared with the control
     /// plane (node shutdown calls `shutdown_all()` on it) and with the HTTP
     /// routes; `ShellRegistry::disabled()` in tests so a helper never depends
     /// on the build machine having a shell.
