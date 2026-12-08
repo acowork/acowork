@@ -5,8 +5,8 @@
 //! This is **data model**, not business logic: it holds the units, their
 //! phases and their transitions, and enforces the invariants on them. It
 //! spawns nothing and knows no MQTT, no HTTP and no filesystem — the
-//! business layer ([`crate::process`]) drives it: `begin_start` → spawn →
-//! `commit_running`/`abort_start`, and [`crate::process::spawn::reap_agent`]
+//! business layer ([`crate::middleware::domain::agent_lifecycle`]) drives it: `begin_start` → spawn →
+//! `commit_running`/`abort_start`, and [`crate::middleware::domain::agent_lifecycle::spawn`]
 //! → [`UnitTable::fence_reap`]. It lives under `model/` for exactly that
 //! reason: the previous placement in `process/` made the state container
 //! (data side) depend on `process` (business), i.e. the dependency pointed

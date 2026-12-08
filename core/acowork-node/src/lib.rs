@@ -50,7 +50,6 @@ pub mod memory_migration;
 pub mod model;
 pub mod middleware;
 pub mod package;
-pub mod process;
 pub mod proxy;
 pub mod os_service;
 pub mod service;

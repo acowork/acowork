@@ -27,7 +27,8 @@ use crate::model::config::NodeConfig;
 use crate::model::error::NodeError;
 use crate::model::identity::NodeIdentity;
 use crate::model::node_info::build_node_info;
-use crate::process::ProcessManager;
+use crate::middleware::domain::agent_lifecycle::DaemonAgentLifecycle;
+use crate::service::agent_lifecycle::{AgentLifecycleService, LaunchContext};
 use crate::state::SharedNodeState;
 use super::enroll::{handle_enroll_result, publish_enroll};
 use super::watchdog::spawn_http_watchdog;
@@ -75,16 +76,13 @@ impl NodeControlPlane {
         // subscription (which happens on ConnAck), so no start/stop
         // command races the reconciliation window (§6.19 point 5).
         let readopted = {
-            let mgr = ProcessManager::new(
-                config.log_file_size_mb,
-                config.log_file_count,
-                Some(config.gateway_mqtt_port),
-                config.gateway_host.clone(),
-                node_id.clone(),
-                Some(config.proxy_advertise_endpoint()),
-                identity.node_token.clone(),
-            );
-            mgr.readopt_orphans(&state).await
+            let service = DaemonAgentLifecycle::new(config.clone(), state.clone());
+            let ctx = LaunchContext {
+                node_id: node_id.clone(),
+                http_advertise_endpoint: Some(config.proxy_advertise_endpoint()),
+                node_token: identity.node_token.clone(),
+            };
+            service.readopt_orphans(&ctx).await
         };
         let readopted: Arc<Mutex<Option<Vec<String>>>> =
             Arc::new(Mutex::new(Some(readopted)));

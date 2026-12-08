@@ -15,7 +15,7 @@ use super::{refresh_live_advertise_host, NodeControlPlane};
 use crate::model::error::NodeError;
 use crate::model::identity::{EnrollmentState, NodeIdentity};
 use crate::model::node_info::build_node_info;
-use crate::process::spawn::kill_agent_process;
+use crate::middleware::common::process_ops::kill_agent_process;
 use super::{INFO_HEARTBEAT_INTERVAL, PRESENCE_FIRST_DELAY, PRESENCE_REASSERT_INTERVAL};
 
 impl NodeControlPlane {

@@ -645,7 +645,7 @@ async fn lsp_relay_alive(state: &SharedNodeState, host: &str, port: u16) -> bool
     let pid = state.read().await.lsp_relay_process.as_ref().map(|e| e.pid);
     match pid {
         Some(0) => check_lsp_relay_health(host, port).await.is_some(),
-        Some(pid) => crate::process::spawn::check_health(pid).await,
+        Some(pid) => crate::middleware::common::process_ops::check_health(pid).await,
         None => false,
     }
 }

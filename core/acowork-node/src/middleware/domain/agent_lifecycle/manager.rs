@@ -12,12 +12,12 @@
 //! truthful.
 
 
-use crate::error::{NodeError, Result};
-use crate::process::spawn::{
-    check_health, kill_agent_process, spawn_agent_process, PortAllocator,
-};
-use crate::state::unit::{StartRefusal, StartedRuntime, StopRefusal};
-use crate::state::{AgentSlot, SharedNodeState};
+use crate::model::error::{NodeError, Result};
+use super::spawn::{spawn_agent_process, PortAllocator};
+use crate::middleware::common::process_ops::kill_agent_process;
+use crate::model::unit::{StartRefusal, StartedRuntime, StopRefusal};
+use crate::model::agent::AgentSlot;
+use crate::state::SharedNodeState;
 
 /// Runtime process manager — spawn/kill/reap/health for agent Runtime
 /// processes hosted on this node.
@@ -281,20 +281,6 @@ impl ProcessManager {
         Ok(())
     }
 
-    /// Check health of all running agents.
-    pub async fn health_check_all(&self, state: &crate::state::NodeState) -> Vec<(String, bool)> {
-        let mut results = Vec::new();
-        // ADR-073: the process table is keyed by instance id, NOT
-        // agent id. The loop variable name reflects that — previously
-        // called `agent_id` it shadowed the slot field and made
-        // multi-instance of the same package indistinguishable.
-        for slot in state.running_slots() {
-            let healthy = check_health(slot.pid).await;
-            results.push((slot.instance_id, healthy));
-        }
-        results
-    }
-
     /// Re-adopt orphan Runtime processes left running after a Node
     /// restart (ADR-055 §6.19).
     ///
@@ -309,14 +295,14 @@ impl ProcessManager {
     /// event). Residual processes for uninstalled agents are skipped, not
     /// killed — a best-effort scan never SIGKILLs on its own.
     pub async fn readopt_orphans(&self, state: &SharedNodeState) -> Vec<String> {
-        let candidates = crate::process::reap::scan_runtime_processes().await;
+        let candidates = super::reap::scan_runtime_processes().await;
         if candidates.is_empty() {
             tracing::debug!("Re-adopt: orphan scan found no Runtime candidates");
             return Vec::new();
         }
 
         let installed = state.read().await.installed_agents.clone();
-        let (adopt, skip) = crate::process::reap::classify_candidates(candidates, &installed);
+        let (adopt, skip) = super::reap::classify_candidates(candidates, &installed);
 
         for c in &skip {
             tracing::warn!(

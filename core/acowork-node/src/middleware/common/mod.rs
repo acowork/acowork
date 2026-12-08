@@ -7,6 +7,7 @@ pub mod inventory;
 pub mod mqtt_client;
 pub mod package_download;
 pub mod path_guard;
+pub mod process_ops;
 pub mod request_dedup;
 pub mod mqtt_dispatcher;
 pub mod port_allocator;

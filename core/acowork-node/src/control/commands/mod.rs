@@ -20,7 +20,8 @@ mod uninstall;
 mod upgrade;
 
 use reply::Reply;
-use crate::process::ProcessManager;
+use crate::middleware::domain::agent_lifecycle::DaemonAgentLifecycle;
+use crate::service::agent_lifecycle::LaunchContext;
 use crate::state::SharedNodeState;
 
 /// The instance id an agent-scoped command carries (ADR-073), or `None`
@@ -44,35 +45,30 @@ pub(super) fn agent_lifecycle_instance_id(command: Option<&node_control_command:
     })
 }
 
-/// The [`ProcessManager`] a lifecycle command runs through.
+/// The launch facts a lifecycle command runs with.
 ///
-/// One construction site, because its arguments are facts that must agree:
-/// the log rotation policy, the broker address the Runtime is told to
-/// connect to, and the **current** proxy advertise endpoint (§6.3.3 — the
-/// machine may have changed networks since boot). `start`, `stop` and the
-/// declarative `ensure` all act through it, so three copies would be three
-/// chances for one of them to keep a stale endpoint.
+/// One construction site, because the facts must agree: the **current**
+/// proxy advertise endpoint (§6.3.3 — the machine may have changed
+/// networks since boot) and the credential the Runtime authenticates
+/// with. `start`, `stop` and the declarative `ensure` all use it, so
+/// three copies would be three chances to keep a stale endpoint.
 ///
-/// The manager is a command-scoped executor holding no state of its own —
-/// the state is the unit table's (`state::unit`) — which is why
-/// constructing one per command cannot lose anything, and why cross-command
-/// exclusion belongs to the table rather than to a long-lived manager.
-async fn process_manager(
+/// The service is command-scoped and holds no process map of its own —
+/// the state is the unit table's (`model::unit`) — which is why building
+/// one per command cannot lose anything, and why cross-command exclusion
+/// belongs to the table rather than to a long-lived executor.
+async fn launch_context(
     state: &SharedNodeState,
     config: &NodeConfig,
     node_id: &str,
     node_token: Option<&str>,
-) -> ProcessManager {
+) -> LaunchContext {
     let live = refresh_live_advertise_host(state.read().await, config);
-    ProcessManager::new(
-        config.log_file_size_mb,
-        config.log_file_count,
-        Some(config.gateway_mqtt_port),
-        config.gateway_host.clone(),
-        node_id.to_string(),
-        Some(config.proxy_advertise_endpoint_for(&live)),
-        node_token.map(str::to_string),
-    )
+    LaunchContext {
+        node_id: node_id.to_string(),
+        http_advertise_endpoint: Some(config.proxy_advertise_endpoint_for(&live)),
+        node_token: node_token.map(str::to_string),
+    }
 }
 
 /// Decode an incoming envelope and dispatch a command to its handler.
@@ -114,12 +110,21 @@ pub(crate) async fn handle_command(
 
     match command.command.as_ref() {
         Some(Command::Ping(_)) => reply.msg("ok", "pong".to_string()),
-        Some(Command::Start(cmd)) =>
-            lifecycle::start(&reply, state, config, cmd, node_token).await,
-        Some(Command::Stop(cmd)) =>
-            lifecycle::stop(&reply, state, config, cmd, node_token).await,
-        Some(Command::EnsureAgents(cmd)) =>
-            lifecycle::ensure_agents(&reply, state, config, cmd, node_token).await,
+        Some(Command::Start(cmd)) => {
+            let service = DaemonAgentLifecycle::new(config.clone(), state.clone());
+            let ctx = launch_context(state, config, &reply.node_id, node_token).await;
+            lifecycle::start(&reply, &service, &ctx, cmd).await
+        }
+        Some(Command::Stop(cmd)) => {
+            let service = DaemonAgentLifecycle::new(config.clone(), state.clone());
+            let ctx = launch_context(state, config, &reply.node_id, node_token).await;
+            lifecycle::stop(&reply, &service, &ctx, cmd).await
+        }
+        Some(Command::EnsureAgents(cmd)) => {
+            let service = DaemonAgentLifecycle::new(config.clone(), state.clone());
+            let ctx = launch_context(state, config, &reply.node_id, node_token).await;
+            lifecycle::ensure_agents(&reply, &service, &ctx, cmd).await
+        }
         Some(Command::Uninstall(cmd)) =>
             uninstall::handle(&reply, state, config, cmd).await,
         Some(Command::SkillsImport(cmd)) =>

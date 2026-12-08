@@ -1,48 +1,39 @@
-use acowork_core::mqtt_proto::{NodeEnsureAgents, NodeStart, NodeStop};
+//! Agent lifecycle commands: `start`, `stop`, `ensure_agents`.
+//!
+//! The adapter side of [`AgentLifecycleService`]: it turns the service's
+//! outcome vocabulary into the ADR-055 §6.2 reply vocabulary and nothing
+//! else — the single-flight gate, the snapshot and the re-adopt rules
+//! live behind the trait.
 
-use super::process_manager;
-use crate::model::error::NodeError;
-
-use acowork_core::mqtt_proto::NodeEvent;
+use acowork_core::mqtt_proto::{NodeEnsureAgents, NodeEvent, NodeStart, NodeStop};
 
 use super::reply::Reply;
-use crate::model::config::NodeConfig;
-use crate::state::SharedNodeState;
+use crate::service::agent_lifecycle::{AgentLifecycleService, LaunchContext, StartOutcome, StopOutcome};
 
 pub(super) async fn start(
     reply: &Reply,
-    state: &SharedNodeState,
-    config: &NodeConfig,
+    service: &dyn AgentLifecycleService,
+    ctx: &LaunchContext,
     cmd: &NodeStart,
-    node_token: Option<&str>,
 ) -> NodeEvent {
-    let mgr = process_manager(state, config, &reply.node_id, node_token).await;
-    // Reply vocabulary (ADR-055 §6.2 idempotency discipline). A
-    // start is idempotent, so the three "somebody already has
-    // this instance" answers are NOT errors — but they must stay
-    // distinguishable, otherwise a caller counting "started"
-    // reports work it never did (that lie hid the 2026-12-02
-    // duplicate-Runtime storm).
-    match mgr
-        .start_agent(&cmd.instance_id, &cmd.agent_id, state, cmd.dev_mode, true)
+    // Reply vocabulary (ADR-055 §6.2 idempotency discipline). A start is
+    // idempotent, so the "somebody already has this instance" answers are
+    // NOT errors — but they must stay distinguishable, otherwise a caller
+    // counting "started" reports work it never did (that lie hid the
+    // 2026-12-02 duplicate-Runtime storm).
+    match service
+        .start(ctx, &cmd.instance_id, &cmd.agent_id, cmd.dev_mode)
         .await
     {
-        Ok(generation) => {
-            state.read().await.save_snapshot(&config.home);
-            reply.msg(
-                "started",
-                format!("started '{}' (generation {generation})", cmd.instance_id),
-            )
+        Ok(StartOutcome::Started { generation }) => reply.msg(
+            "started",
+            format!("started '{}' (generation {generation})", cmd.instance_id),
+        ),
+        Ok(StartOutcome::AlreadyRunning { instance_id }) => {
+            reply.msg("already_running", format!("'{instance_id}' already running"))
         }
-        Err(NodeError::AgentAlreadyRunning(id)) => {
-            // A committed, running unit — the intent is satisfied.
-            reply.msg("already_running", format!("'{id}' already running"))
-        }
-        Err(NodeError::AgentStartInFlight(id)) => {
-            // Another start owns this instance right now. Not an
-            // error for the caller: it is coming up, and spawning
-            // a second process would break the instance identity.
-            reply.msg("in_flight", format!("'{id}' is already starting"))
+        Ok(StartOutcome::StartInFlight { instance_id }) => {
+            reply.msg("in_flight", format!("'{instance_id}' is already starting"))
         }
         Err(e) => reply.msg(
             "error",
@@ -53,115 +44,55 @@ pub(super) async fn start(
 
 pub(super) async fn stop(
     reply: &Reply,
-    state: &SharedNodeState,
-    config: &NodeConfig,
+    service: &dyn AgentLifecycleService,
+    ctx: &LaunchContext,
     cmd: &NodeStop,
-    node_token: Option<&str>,
 ) -> NodeEvent {
-    let mgr = process_manager(state, config, &reply.node_id, node_token).await;
-    match mgr
-        .stop_agent(&cmd.instance_id, &cmd.agent_id, state)
-        .await
-    {
-        Ok(()) => {
-            state.read().await.save_snapshot(&config.home);
-            reply.msg("stopped", format!("stopped '{}'", cmd.instance_id))
-        }
-        Err(NodeError::AgentNotRunning(id)) => {
+    match service.stop(ctx, &cmd.instance_id, &cmd.agent_id).await {
+        Ok(StopOutcome::Stopped) => reply.msg("stopped", format!("stopped '{}'", cmd.instance_id)),
+        Ok(StopOutcome::AlreadyStopped { instance_id }) => {
             // A stop is idempotent, but say which case it was.
-            reply.msg("already_stopped", format!("'{id}' already stopped"))
+            reply.msg("already_stopped", format!("'{instance_id}' already stopped"))
         }
-        Err(NodeError::AgentStopInFlight(id)) => {
-            reply.msg("in_flight", format!("'{id}' is already stopping"))
+        Ok(StopOutcome::StopInFlight { instance_id }) => {
+            reply.msg("in_flight", format!("'{instance_id}' is already stopping"))
         }
-        Err(e) => reply.msg(
-            "error",
-            format!("stop '{}' failed: {}", cmd.instance_id, e),
-        ),
+        Err(e) => reply.msg("error", format!("stop '{}' failed: {}", cmd.instance_id, e)),
     }
 }
 
+/// ADR-055 §6.20: declarative bring-up. The Gateway sends the SET of
+/// instances whose preference is "start with the node" and the service
+/// applies it against the node's own unit table — the only view that is
+/// authoritative. Level-triggered, so a replayed or repeated command is a
+/// no-op instead of a second spawn.
 pub(super) async fn ensure_agents(
     reply: &Reply,
-    state: &SharedNodeState,
-    config: &NodeConfig,
+    service: &dyn AgentLifecycleService,
+    ctx: &LaunchContext,
     cmd: &NodeEnsureAgents,
-    node_token: Option<&str>,
 ) -> NodeEvent {
-// ADR-055 §6.20: declarative bring-up. The Gateway sends the SET
-// of instances whose preference is "start with the node" and this
-// handler applies it against the node's own unit table — the only
-// view that is authoritative. Level-triggered, so a replayed or
-// repeated command (retained topic replay, presence heartbeat,
-// Gateway retry) is a no-op instead of a second spawn.
-//
-// Deliberately additive: an instance missing from the set is left
-// alone. The set is "ensure these are up", not "make exactly these
-// the running set", so a user-started bot or a System Agent that
-// no auto-start preference covers is never stopped by a pass.
-    let mgr = process_manager(state, config, &reply.node_id, node_token).await;
-
-    let mut started = 0usize;
-    let mut already_running = 0usize;
-    let mut failed: Vec<serde_json::Value> = Vec::new();
-    for instance_id in &cmd.instance_ids {
-        // Cheap pre-check against the authoritative table; the
-        // real gate is the single-flight start below, so a
-        // racing per-instance `start` still cannot double-spawn.
-        if state.read().await.is_running(instance_id) {
-            already_running += 1;
-            continue;
-        }
-        let agent_id = match state
-            .read()
-            .await
-            .installed_agents
-            .get(instance_id)
-            .map(|info| info.agent_id.clone())
-        {
-            Some(agent_id) => agent_id,
-            None => {
-                failed.push(serde_json::json!({
-                    "instance_id": instance_id,
-                    "error": "not installed on this node",
-                }));
-                continue;
-            }
-        };
-        match mgr
-            .start_agent(instance_id, &agent_id, state, cmd.dev_mode, true)
-            .await
-        {
-            Ok(_generation) => started += 1,
-            Err(NodeError::AgentAlreadyRunning(_))
-            | Err(NodeError::AgentStartInFlight(_)) => already_running += 1,
-            Err(e) => failed.push(serde_json::json!({
-                "instance_id": instance_id,
-                "error": e.to_string(),
-            })),
-        }
-    }
-    if started > 0 {
-        state.read().await.save_snapshot(&config.home);
-    }
-    tracing::info!(
-        requested = cmd.instance_ids.len(),
-        started,
-        already_running,
-        failed = failed.len(),
-        "ensure_agents applied against the node unit table"
-    );
+    let report = service.ensure(ctx, &cmd.instance_ids, cmd.dev_mode).await;
+    let failed: Vec<serde_json::Value> = report
+        .failed
+        .iter()
+        .map(|(instance_id, error)| {
+            serde_json::json!({ "instance_id": instance_id, "error": error })
+        })
+        .collect();
     let result = serde_json::json!({
-        "started": started,
-        "already_running": already_running,
+        "started": report.started,
+        "already_running": report.already_running,
         "failed": failed,
     })
     .to_string();
     reply.json(
-        if failed.is_empty() { "ok" } else { "partial" },
+        if report.failed.is_empty() { "ok" } else { "partial" },
         format!(
-            "ensure_agents: {started} started, {already_running} already running, {} failed",
-            failed.len()
+            "ensure_agents: {} started, {} already running, {} failed",
+            report.started,
+            report.already_running,
+            report.failed.len()
         ),
         result,
     )

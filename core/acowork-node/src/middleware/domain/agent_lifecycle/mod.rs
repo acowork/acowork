@@ -2,7 +2,7 @@
 //!
 //! **Migration landing point**: the Gateway's
 //! `lifecycle/{manager,process}.rs` migrated here in Phase 2b, re-based
-//! from `GatewayError`/`SharedState` to [`crate::error::NodeError`] /
+//! from `GatewayError`/`SharedState` to [`crate::model::error::NodeError`] /
 //! [`crate::state::SharedNodeState`]. Sibling-binary + process-group +
 //! reaper semantics unchanged.
 //!
@@ -12,11 +12,16 @@
 
 //!
 //! The process **state** these modules act on lives in
-//! [`crate::state::unit`] (the data-model layer): spawn/kill/reap read and
+//! [`crate::model::unit`] (the data-model layer): spawn/kill/reap read and
 //! commit through it, they never keep a process map of their own.
 
 pub mod manager;
+pub mod service_impl;
+
+#[cfg(test)]
+mod service_tests;
 pub mod reap;
 pub mod spawn;
 
 pub use manager::ProcessManager;
+pub use service_impl::DaemonAgentLifecycle;

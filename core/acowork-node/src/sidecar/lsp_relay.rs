@@ -4,7 +4,7 @@
 //! Migrated from the Gateway's `lifecycle/lsp_relay.rs` (the pre-cut
 //! host) with a mechanical error-type re-base: `GatewayError` →
 //! [`crate::error::NodeError`], `crate::lifecycle::process::*` →
-//! [`crate::process::spawn`]. Semantics are unchanged — the Node is now
+//! [`crate::middleware::domain::agent_lifecycle::spawn`]. Semantics are unchanged — the Node is now
 //! the host because the LSP server must share the filesystem with the
 //! agent workspace (`root_uri = file://{workspace_root}`).
 //!
@@ -265,7 +265,7 @@ pub async fn spawn_lsp_relay(
 
 /// Kill the LSP Relay process.
 pub async fn kill_lsp_relay(pid: u32) -> Result<()> {
-    crate::process::spawn::kill_agent_process(pid).await
+    crate::middleware::common::process_ops::kill_agent_process(pid).await
 }
 
 /// Check if the LSP Relay is healthy by calling its /health endpoint.

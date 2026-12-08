@@ -9,7 +9,7 @@ use acowork_core::node::{
 };
 use rumqttc::{AsyncClient, QoS};
 
-use crate::process::spawn::kill_agent_process;
+use crate::middleware::common::process_ops::kill_agent_process;
 use crate::state::NodeState;
 
 /// Clear a node's retained status/info/installed topics with zero-byte
@@ -64,7 +64,7 @@ pub(super) async fn drain_running_agents(home: &std::path::Path) {
         // Wait up to ~10s for the process to exit so the broker observes
         // the Runtime LWT before we clear the node retained set.
         for _ in 0..40 {
-            if !crate::process::spawn::is_process_alive(agent.pid) {
+            if !crate::middleware::common::process_ops::is_process_alive(agent.pid) {
                 break;
             }
             tokio::time::sleep(std::time::Duration::from_millis(250)).await;

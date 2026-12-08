@@ -914,7 +914,7 @@ fn kill_agent(home: &Path, instance_id: &str) -> Result<(), NodeError> {
         .enable_all()
         .build()
         .map_err(|e| NodeError::Config(format!("tokio runtime: {e}")))?;
-    rt.block_on(crate::process::spawn::kill_agent_process(slot.pid))?;
+    rt.block_on(crate::middleware::common::process_ops::kill_agent_process(slot.pid))?;
     println!(
         "Sent termination signal to instance '{}' ({} PID {})",
         instance_id, slot.agent_id, slot.pid
