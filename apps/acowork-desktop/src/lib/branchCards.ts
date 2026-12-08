@@ -44,51 +44,6 @@ export interface BranchDetail extends BranchCardFacts {
   evidence: string[];
 }
 
-/** `B-00007` / `J-00003` anywhere in a line of text. */
-const BRANCH_ID_RE = /[BJ]-\d{5}/;
-
-/**
- * The archive card a `context_archive` **tool call** already carries.
- *
- * This is why an archive card needs no timeline insertion of its own: archiving
- * *is* a tool call, so the call's own row in the execution block is the archive's
- * position in time — and its parameters already hold `goal`/`conclusion`/
- * `evidence`, so L1 **and** L2 cost zero requests. Only L3 (`/raw`) is fetched.
- *
- * `null` when the call did not succeed (no `B-*` in the result) or the argument
- * shape is not the contract's — the row then keeps rendering as a plain tool row.
- */
-export function archivedCardFromToolCall(
-  toolName: string,
-  rawArgs: string,
-  resultText: string,
-): (BranchCardFacts & { evidence: string[] }) | null {
-  if (toolName !== "context_archive") return null;
-  const id = resultText.match(BRANCH_ID_RE)?.[0];
-  if (!id) return null;
-  let params: Record<string, unknown>;
-  try {
-    params = JSON.parse(rawArgs || "{}") as Record<string, unknown>;
-  } catch {
-    return null;
-  }
-  const text = (v: unknown) => (typeof v === "string" ? v.trim() : "");
-  const goal = text(params.goal);
-  const conclusion = text(params.conclusion);
-  if (!goal || !conclusion) return null;
-  const evidence = Array.isArray(params.evidence)
-    ? params.evidence.filter((e): e is string => typeof e === "string" && !!e.trim())
-    : [];
-  return {
-    id,
-    kind: "archive",
-    quality: "structured",
-    brief: `${goal} → ${conclusion}`,
-    at: "",
-    evidence,
-  };
-}
-
 /** L3: one page of the archived rows, verbatim. */
 export interface BranchRawPage {
   rows: string[];

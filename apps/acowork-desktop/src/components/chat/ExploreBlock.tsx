@@ -16,8 +16,7 @@ import {
   ShellJobCompletedCard,
   shellJobCompletedFromMeta,
 } from "./ShellJobCompletedCard";
-import { BranchCard } from "./BranchCard";
-import { archivedCardFromToolCall, type BranchCoords } from "../../lib/branchCards";
+import type { BranchCoords } from "../../lib/branchCards";
 import {
   SubagentCompletedCard,
   subagentCompletedCardProps,
@@ -981,26 +980,6 @@ function ToolCallItem({ call, result, pendingApproval, currentSessionId, branchC
 
   // Detect compressed tool result (replaced by context_recall placeholder)
   const isCompressed = result?.content?.startsWith("[Tool result compressed");
-
-  // ADR-129 §7 — an archive is a *tool call*, so this row **is** its place in
-  // the timeline: no insertion logic, and L1/L2 come from the call's own
-  // arguments (zero requests; only L3 goes to `/raw`).
-  const archived = archivedCardFromToolCall(
-    toolName,
-    call.content ?? "",
-    result?.content ?? "",
-  );
-  if (archived) {
-    // The row's own timestamp is the card's time — the tool result's prose has
-    // none, and a card without a clock reads like it happened never.
-    return (
-      <BranchCard
-        {...archived}
-        at={call.timestamp ? new Date(call.timestamp).toISOString() : ""}
-        coords={branchCoords ?? null}
-      />
-    );
-  }
 
   return (
     <div className="min-w-0">
