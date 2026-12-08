@@ -29,6 +29,71 @@ use uuid::Uuid;
 use super::limits::SessionLimits;
 use super::protocol::ExitReason;
 
+/// Where one session is in its life (ADR-129 §5.4).
+///
+/// The states exist because the interesting failures are *ordering* failures:
+/// a kill that lands before the PTY is up, an `exit` frame that must be sent
+/// exactly once, a session that must leave the table without the ceiling
+/// leaking a slot. Expressing that as three booleans (`ready`, `stopping`,
+/// `closed`) is how you get a session that is "ready and closed" and no way to
+/// say which won. Transitions are forward-only and checked — an illegal one is
+/// logged and ignored, never silently applied.
+///
+/// ```text
+///      acquire
+///         │
+///         ▼
+///    ┌──────────┐  ready frame sent   ┌───────┐  stop requested or    ┌──────────┐
+///    │ Spawning │ ──────────────────► │ Ready │  the shell exited  ─► │ Draining │
+///    └──────────┘                     └───────┘                       └──────────┘
+///         │                                  │                              │
+///         │ stop requested                   │                              │ exit sent,
+///         └──────────────────────────────────┴──────────────────────────────┴─► Closed
+/// ```
+///
+/// `Draining` is entered by the session task itself, so a kill that arrives
+/// while `Spawning` is *remembered* (see [`ShellSession::request_stop`]) and
+/// acted on as soon as the task reaches its first teardown opportunity — it
+/// cannot be lost between the slot and the loop.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum SessionState {
+    /// Slot taken, PTY not confirmed to the client yet.
+    Spawning = 0,
+    /// `ready` was sent: the client holds a live terminal.
+    Ready = 1,
+    /// Ending: `exit` is being emitted and the socket closed.
+    Draining = 2,
+    /// Done. Never listed — the guard removes the row — but it is a real state
+    /// so the closing log can say what the session ended as.
+    Closed = 3,
+}
+
+impl SessionState {
+    fn from_u8(value: u8) -> Self {
+        match value {
+            1 => Self::Ready,
+            2 => Self::Draining,
+            3 => Self::Closed,
+            _ => Self::Spawning,
+        }
+    }
+
+    /// The transition table, in one place. `Spawning → Draining` is legal
+    /// because a session that never got ready still has to be reclaimed;
+    /// skipping `Draining` (e.g. `Spawning → Closed`) is not, because it would
+    /// mean leaving without sending `exit`.
+    fn may_follow(self, next: Self) -> bool {
+        matches!(
+            (self, next),
+            (Self::Spawning, Self::Ready)
+                | (Self::Spawning, Self::Draining)
+                | (Self::Ready, Self::Draining)
+                | (Self::Draining, Self::Closed)
+        )
+    }
+}
+
 /// What the caller knows when it asks for a slot.
 #[derive(Debug, Clone)]
 pub struct ShellMeta {
@@ -56,6 +121,9 @@ pub struct ShellSession {
     rows: AtomicU16,
     bytes_in: AtomicU64,
     bytes_out: AtomicU64,
+    /// The lifecycle position — see [`SessionState`]. `u8` in an atomic because
+    /// the kill path (another task) and the session task both move it.
+    state: std::sync::atomic::AtomicU8,
     /// Set by [`ShellRegistry::kill`] / [`ShellRegistry::shutdown_all`]
     /// before the notify, so a waiter that arrives late still sees it.
     stop: AtomicBool,
@@ -89,10 +157,70 @@ impl ShellSession {
             rows: AtomicU16::new(meta.rows),
             bytes_in: AtomicU64::new(0),
             bytes_out: AtomicU64::new(0),
+            state: std::sync::atomic::AtomicU8::new(SessionState::Spawning as u8),
             stop: AtomicBool::new(false),
             stop_reason: Mutex::new(None),
             stop_notify: tokio::sync::Notify::new(),
         }
+    }
+
+    pub fn state(&self) -> SessionState {
+        SessionState::from_u8(self.state.load(Ordering::SeqCst))
+    }
+
+    /// Move one step forward. Staying put is a no-op, not a violation — two
+    /// tasks are allowed to notice the same ending (`kill` and the session task
+    /// itself), and both must be able to say "we are draining" without one of
+    /// them logging a lie.
+    ///
+    /// `false` means the move was illegal and was *not*
+    /// applied — the caller is out of order, which is a bug worth a log line,
+    /// not a state worth corrupting.
+    pub fn advance(&self, next: SessionState) -> bool {
+        let next_raw = next as u8;
+        let mut current = self.state.load(Ordering::SeqCst);
+        loop {
+            let current_state = SessionState::from_u8(current);
+            if current_state == next {
+                return true;
+            }
+            if !current_state.may_follow(next) {
+                tracing::warn!(
+                    target: "shell",
+                    session_id = %self.id,
+                    from = ?current_state,
+                    to = ?next,
+                    "shell: illegal session state transition ignored"
+                );
+                return false;
+            }
+            match self.state.compare_exchange(
+                current,
+                next_raw,
+                Ordering::SeqCst,
+                Ordering::SeqCst,
+            ) {
+                Ok(_) => return true,
+                Err(actual) => current = actual, // another writer moved it; retry
+            }
+        }
+    }
+
+    /// Enter `Draining` from wherever the session is (idempotent).
+    ///
+    /// This is the *only* way to start ending a session, so "requested to stop"
+    /// and "the task is winding down" can never disagree for longer than one
+    /// atomic: the owner's kill marks it, and the session task's own teardown
+    /// path marks it too, whichever lands first.
+    pub fn begin_drain(&self) -> bool {
+        self.advance(SessionState::Draining)
+    }
+
+    /// Whether this session may still take input. A draining session must not
+    /// forward keystrokes to a PTY that is being killed — the answer is the
+    /// state, not a guess about timing.
+    pub fn accepts_input(&self) -> bool {
+        matches!(self.state(), SessionState::Ready)
     }
 
     pub fn touch_input(&self, bytes: usize) {
@@ -141,6 +269,9 @@ impl ShellSession {
                 *slot = Some(reason);
             }
         }
+        // Order matters: the reason is visible before the state says "ending",
+        // so a reader that sees `Draining` can already read why.
+        self.begin_drain();
         self.stop.store(true, Ordering::SeqCst);
         self.stop_notify.notify_waiters();
     }
@@ -179,6 +310,7 @@ impl ShellSession {
             rows: self.rows.load(Ordering::Relaxed),
             bytes_in,
             bytes_out,
+            state: self.state(),
         }
     }
 }
@@ -195,6 +327,9 @@ pub struct SessionView {
     pub rows: u16,
     pub bytes_in: u64,
     pub bytes_out: u64,
+    /// Lets the owner see *what* a listed session is doing, not just that a
+    /// row exists: a session stuck in `spawning` is a PTY that never came up.
+    pub state: SessionState,
 }
 
 /// The per-node table.
@@ -359,6 +494,17 @@ impl Drop for SessionGuard {
 mod tests {
     use super::*;
 
+    /// Drive a session future to completion from a sync test. The futures here
+    /// all return immediately once their condition holds, so a current-thread
+    /// runtime is enough.
+    fn block_on<F: std::future::Future>(future: F) -> F::Output {
+        tokio::runtime::Builder::new_current_thread()
+            .enable_time()
+            .build()
+            .expect("runtime")
+            .block_on(future)
+    }
+
     fn meta() -> ShellMeta {
         ShellMeta {
             subject: Some("alice".into()),
@@ -379,6 +525,131 @@ mod tests {
         drop(guard);
         assert_eq!(registry.len(), 0);
         assert!(registry.try_acquire(meta()).is_some());
+    }
+
+    // ── the lifecycle state machine ────────────────────────────────
+
+    #[test]
+    fn a_new_session_starts_spawning() {
+        let registry = Arc::new(ShellRegistry::new(1));
+        let guard = registry.try_acquire(meta()).unwrap();
+        assert_eq!(guard.state(), SessionState::Spawning);
+        assert!(!guard.accepts_input(), "no input before the PTY is confirmed");
+    }
+
+    #[test]
+    fn the_lifecycle_only_moves_forward_and_only_along_legal_edges() {
+        let registry = Arc::new(ShellRegistry::new(1));
+        let guard = registry.try_acquire(meta()).unwrap();
+
+        assert!(guard.advance(SessionState::Ready));
+        assert_eq!(guard.state(), SessionState::Ready);
+        assert!(guard.accepts_input());
+
+        // Ready cannot jump past the drain: skipping it would mean leaving
+        // without ever sending `exit`.
+        assert!(!guard.advance(SessionState::Closed));
+        assert_eq!(guard.state(), SessionState::Ready);
+
+        assert!(guard.begin_drain());
+        assert!(!guard.accepts_input());
+        assert!(guard.advance(SessionState::Closed));
+
+        // Closed is terminal.
+        assert!(!guard.begin_drain());
+        assert!(!guard.advance(SessionState::Ready));
+        assert_eq!(guard.state(), SessionState::Closed);
+    }
+
+    #[test]
+    fn a_kill_during_spawning_is_remembered_not_lost() {
+        let registry = Arc::new(ShellRegistry::new(1));
+        let guard = registry.try_acquire(meta()).unwrap();
+        let id = guard.id;
+
+        // The owner kills before the PTY is even up.
+        assert!(registry.kill(id));
+        assert_eq!(guard.state(), SessionState::Draining);
+        assert!(registry.sessions()[0].state == SessionState::Draining);
+
+        // ...and the session task, arriving later, still learns the reason and
+        // can drain again without an illegal-transition complaint.
+        assert!(guard.begin_drain());
+        let reason = block_on(guard.stopped());
+        assert_eq!(reason, ExitReason::Killed);
+    }
+
+    #[test]
+    fn draining_is_idempotent_so_two_writers_cannot_lie() {
+        let registry = Arc::new(ShellRegistry::new(1));
+        let guard = registry.try_acquire(meta()).unwrap();
+        guard.advance(SessionState::Ready);
+
+        // Both the kill path and the session task's teardown call this.
+        assert!(guard.begin_drain());
+        assert!(guard.begin_drain());
+        assert_eq!(guard.state(), SessionState::Draining);
+    }
+
+    #[test]
+    fn sessions_share_the_ceiling_but_not_their_state() {
+        let registry = Arc::new(ShellRegistry::new(2));
+        let a = registry.try_acquire(meta()).unwrap();
+        let b = registry.try_acquire(meta()).unwrap();
+
+        a.advance(SessionState::Ready);
+        // Two clients on one node: killing one leaves the other exactly where
+        // it was — no shared "ready" flag to fall over.
+        assert!(registry.kill(a.id));
+        assert_eq!(a.state(), SessionState::Draining);
+        assert_eq!(b.state(), SessionState::Spawning);
+        assert!(b.accepts_input() == false);
+
+        // The ceiling counts a draining session until its guard drops: its PTY
+        // is still alive, so the slot is still spent.
+        assert!(registry.try_acquire(meta()).is_none());
+        drop(a);
+        assert!(registry.try_acquire(meta()).is_some());
+    }
+
+    #[test]
+    fn shutdown_all_drains_every_session_on_the_machine() {
+        let registry = Arc::new(ShellRegistry::new(4));
+        let guards: Vec<_> = (0..3).map(|_| registry.try_acquire(meta()).unwrap()).collect();
+        guards[0].advance(SessionState::Ready);
+
+        registry.shutdown_all();
+
+        for guard in &guards {
+            assert_eq!(guard.state(), SessionState::Draining);
+        }
+        assert_eq!(block_on(guards[2].stopped()), ExitReason::NodeShutdown);
+    }
+
+    #[test]
+    fn concurrent_advancers_converge_on_one_terminal_state() {
+        use std::thread;
+        let registry = Arc::new(ShellRegistry::new(1));
+        let guard = Arc::new(registry.try_acquire(meta()).unwrap());
+        guard.advance(SessionState::Ready);
+
+        let mut handles = Vec::new();
+        for _ in 0..8 {
+            let session = guard.clone();
+            handles.push(thread::spawn(move || {
+                for _ in 0..100 {
+                    session.begin_drain();
+                    session.advance(SessionState::Closed);
+                }
+            }));
+        }
+        for handle in handles {
+            handle.join().unwrap();
+        }
+        // Whatever the interleaving, the state machine ends in Closed and never
+        // ends up claiming to be live again.
+        assert_eq!(guard.state(), SessionState::Closed);
+        assert!(!guard.accepts_input());
     }
 
     #[test]

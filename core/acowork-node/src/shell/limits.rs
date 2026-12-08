@@ -46,6 +46,20 @@ pub const PONG_TIMEOUT: Duration = Duration::from_secs(10);
 /// terminal closing, and four sessions cost four wakeups a tick.
 pub const CHILD_POLL: Duration = Duration::from_millis(250);
 
+/// Ceiling on a single `sink.send` — output, control frames, close.
+///
+/// A stalled peer (relay blackhole, laptop asleep, a proxy that stopped
+/// reading) turns `send` into an await that never returns, and the select loop
+/// is *inside* that await: the heartbeat arm stops ticking, so the node's own
+/// half-open detection stops working at exactly the moment it is needed. A send
+/// that cannot complete inside this window is treated as a dead client, which
+/// releases the registry slot and, with it, the PTY.
+///
+/// The value is above the whole keepalive budget (`PING_INTERVAL +
+/// PONG_TIMEOUT`) on purpose: a slow-but-alive client must never be mistaken
+/// for a dead one, while a dead one is noticed inside the same order of time.
+pub const SEND_TIMEOUT: Duration = Duration::from_secs(35);
+
 /// Bounded shutdown: how long a session gets to emit `exit` and its close
 /// frame before the socket is dropped anyway.
 pub const CLOSE_GRACE: Duration = Duration::from_secs(3);
@@ -131,6 +145,16 @@ mod tests {
             PING_INTERVAL + PING_INTERVAL + PONG_TIMEOUT
                 < Duration::from_secs(PIPE_IDLE_TIMEOUT_SECS)
         );
+    }
+
+    #[test]
+    fn a_send_timeout_outlives_the_keepalive_budget() {
+        // Otherwise a merely slow client is declared dead before the protocol's
+        // own pong window has even elapsed.
+        assert!(SEND_TIMEOUT > PING_INTERVAL + PONG_TIMEOUT);
+        // ...and it must not outlive the relay pipe idle timeout, or a stalled
+        // send would keep a slot hostage past the point the tunnel is gone.
+        assert!(SEND_TIMEOUT < Duration::from_secs(PIPE_IDLE_TIMEOUT_SECS));
     }
 
     #[test]

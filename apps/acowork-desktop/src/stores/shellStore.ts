@@ -81,6 +81,14 @@ const pendingInput = new Map<string, Uint8Array[]>();
 const PENDING_INPUT_LIMIT = 8192;
 
 /**
+ * Ceiling on the whole "click the icon → socket open" path: token acquisition
+ * plus the WS handshake. Without it, a wedged token service leaves the tab at
+ * `connecting` with no timer and no way out but closing it — the same silent
+ * hang the transport-level clocks exist to prevent, one layer higher.
+ */
+const CONNECT_DEADLINE_MS = 20_000;
+
+/**
  * A connect is a multi-await chain (token lease → socket upgrade → `ready`),
  * and the user can invalidate it halfway through by reconnecting or closing the
  * window. Each attempt therefore carries a generation: a connect that resolves
@@ -214,7 +222,20 @@ export const useShellStore = create<ShellStore>((set, get) => {
 
   const startSession = async (nodeId: string) => {
     const generation = bumpGeneration(nodeId);
-    const conn = await (async () => {
+    /**
+     * A connection's frames are only meaningful to the attempt that opened it.
+     * After a reconnect the *old* socket can still deliver a queued frame (or
+     * a close) while the new attempt is still connecting; patching the state
+     * from it would show the new terminal as `open` on the old PTY's word.
+     * Same reason `dispatchOutput` is gated: bytes from the dead PTY must not
+     * land in the new xterm.
+     */
+    const owns = () => generation === (connectGeneration.get(nodeId) ?? 0);
+    const patchOwn = (p: Partial<ShellSessionState>) => {
+      if (!owns()) return;
+      patch(nodeId, p);
+    };
+    const attempt = (async () => {
       const token = await acquire();
       // Read the geometry as late as possible: the pane fits itself on mount,
       // which usually lands inside this gap, and the handshake URL is what the
@@ -230,7 +251,7 @@ export const useShellStore = create<ShellStore>((set, get) => {
         size: seed,
         handlers: {
           onReady: (frame) =>
-            patch(nodeId, {
+            patchOwn({
               status: "open",
               sessionId: frame.session_id,
               shell: frame.shell,
@@ -239,20 +260,23 @@ export const useShellStore = create<ShellStore>((set, get) => {
               exit: undefined,
               transportLost: false,
             }),
-          onOutput: (bytes) => dispatchOutput(nodeId, bytes),
+          onOutput: (bytes) => {
+            if (owns()) dispatchOutput(nodeId, bytes);
+          },
           onExit: (frame) =>
-            patch(nodeId, {
+            patchOwn({
               status: "exited",
               exit: { code: frame.code, reason: frame.reason },
             }),
           onError: (frame) =>
-            patch(nodeId, {
+            patchOwn({
               status: "error",
               error: { code: frame.code, message: frame.message },
             }),
           onTransportLost: () => {
             // ADR-129 §17.1③: a lost tunnel is not a resumable session. Keep
             // the scrollback, mark it lost, offer "reconnect" (new PTY).
+            if (!owns()) return; // a stale socket dying is not news
             log.warn("[shell] transport lost", { nodeId });
             patch(nodeId, { status: "error", transportLost: true });
           },
@@ -269,6 +293,35 @@ export const useShellStore = create<ShellStore>((set, get) => {
         });
         return null;
       });
+
+    let deadline: ReturnType<typeof setTimeout> | undefined;
+    const conn = await Promise.race([
+      attempt,
+      new Promise<null>((resolve) => {
+        deadline = setTimeout(() => {
+          log.warn("[shell] connect deadline expired", { nodeId });
+          // Invalidate this attempt so the socket that may still arrive finds
+          // itself an orphan (below) and closes instead of holding a PTY slot.
+          bumpGeneration(nodeId);
+          patch(nodeId, {
+            status: "error",
+            error: {
+              code: "connect_timeout",
+              message: "the shell connection did not open in time",
+            },
+          });
+          resolve(null);
+        }, CONNECT_DEADLINE_MS);
+      }),
+    ]);
+    if (deadline !== undefined) clearTimeout(deadline);
+    if (conn === null) {
+      // The race was lost: whatever shows up later has no owner.
+      void attempt.then(
+        (late) => late?.close(),
+        () => undefined,
+      );
+    }
     // The tab may have been closed, or another attempt started, while the
     // handshake was in flight: this socket is then an orphan that would hold a
     // server-side PTY slot, so it closes itself.

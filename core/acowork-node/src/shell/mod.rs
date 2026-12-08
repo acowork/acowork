@@ -22,9 +22,10 @@
 //! output, client frames, keepalive, watchdogs, stop requests). A
 //! split-into-futures shape would have needed `&mut` access to the PTY from
 //! two places — for `resize` and for `write`. One loop also makes the
-//! back-pressure story simple: while `sink.send` is awaiting a slow client,
-//! nothing else is being consumed, so the bounded channels above do their
-//! job.
+//! back-pressure story simple: while a send is awaiting a slow client, nothing
+//! else is being consumed, so the bounded channels above do their job. Every
+//! send is bounded by [`limits::SEND_TIMEOUT`] so that same property cannot
+//! turn into "the loop is parked and every watchdog stops ticking".
 
 pub mod limits;
 pub mod protocol;
@@ -42,7 +43,9 @@ mod e2e_lifecycle;
 
 // The table's two types are the crate-facing surface (state, control plane,
 // test helpers); the rest of `session` stays behind the module.
-pub use session::{SessionGuard, SessionView, SharedShellRegistry, ShellRegistry};
+pub use session::{
+    SessionGuard, SessionState as ShellSessionState, SessionView, SharedShellRegistry, ShellRegistry,
+};
 
 use std::path::PathBuf;
 use std::time::Instant;
@@ -65,7 +68,7 @@ use crate::state::NodeHttpState;
 
 use self::protocol::{ClientFrame, ErrorCode, ExitReason, ServerFrame};
 use self::pty::{PtySession, PtySpec};
-use self::session::ShellMeta;
+use self::session::{SessionState, ShellMeta};
 
 /// Mount the shell routes. The caller merges this into the node HTTP router.
 pub fn router(state: NodeHttpState) -> Router {
@@ -324,9 +327,14 @@ async fn session_body(
         proto: protocol::PROTO_VERSION,
     };
     if send_frame(&mut sink, &ready).await.is_err() {
+        session.begin_drain();
         pty.kill();
+        session.advance(SessionState::Closed);
         return;
     }
+    // The client now holds a live terminal: everything after this point is
+    // "live session" bookkeeping, and a kill from here on is a drain.
+    session.advance(SessionState::Ready);
 
     // The stdin handle, cloned out of the session so the select loop never
     // holds a borrow of `pty` across an await (see `PtySession::writer`).
@@ -358,7 +366,7 @@ async fn session_body(
                     break ExitReason::ShellExited;
                 };
                 session.touch_output(bytes.len());
-                if sink.send(Message::Binary(bytes.into())).await.is_err() {
+                if send_bounded(&mut sink, Message::Binary(bytes.into())).await.is_err() {
                     break ExitReason::ClientClosed;
                 }
             }
@@ -372,6 +380,16 @@ async fn session_body(
                             // size here means a peer that is not the Gateway.
                             too_large = true;
                             break ExitReason::ClientClosed;
+                        }
+                        // A draining session takes no more input: the state, not
+                        // a timing guess, decides whether the PTY is still
+                        // something a human is typing into.
+                        if !session.accepts_input() {
+                            tracing::debug!(
+                                target: "shell",
+                                "shell: input after drain, dropped"
+                            );
+                            continue;
                         }
                         session.touch_input(data.len());
                         if stdin.send(data.to_vec()).await.is_err() {
@@ -413,7 +431,7 @@ async fn session_body(
                     tracing::info!(target: "shell", "shell: pong overdue, reclaiming the session");
                     break ExitReason::IdleTimeout;
                 }
-                if sink.send(Message::Ping(Vec::new().into())).await.is_err() {
+                if send_bounded(&mut sink, Message::Ping(Vec::new().into())).await.is_err() {
                     break ExitReason::ClientClosed;
                 }
             }
@@ -457,6 +475,10 @@ async fn session_body(
         // reaching this means a peer that is not the Gateway.
         tracing::warn!(target: "shell", "shell: oversized client frame, closing 1009");
     }
+    // Drain before `exit` goes out: from here the session is terminal, and the
+    // state says so even if the peer never reads the frame. Idempotent, because
+    // the kill that caused this may have marked it already.
+    session.begin_drain();
     if reason != ExitReason::ShellExited {
         pty.kill();
     }
@@ -491,17 +513,21 @@ async fn session_body(
     // 1000 (the old behaviour) is precisely the kind of lie that costs an hour
     // of debugging.
     if too_large {
-        let _ = tokio::time::timeout(
-            limits::CLOSE_GRACE,
-            sink.send(Message::Close(Some(CloseFrame {
+        // `send_bounded` already carries its own ceiling; wrapping it again
+        // would only make the effective one ambiguous.
+        let _ = send_bounded(
+            &mut sink,
+            Message::Close(Some(CloseFrame {
                 code: 1009,
                 reason: "frame_too_large".into(),
-            }))),
+            })),
         )
         .await;
     } else {
         let _ = tokio::time::timeout(limits::CLOSE_GRACE, sink.close()).await;
     }
+
+    session.advance(SessionState::Closed);
 
     let (bytes_in, bytes_out) = session.bytes();
     tracing::info!(
@@ -516,6 +542,29 @@ async fn session_body(
     drop(guard);
 }
 
+/// Send one message under [`limits::SEND_TIMEOUT`].
+///
+/// Every write in the session goes through here, because a bare `send().await`
+/// on a stalled peer parks this task *inside* the select loop: no heartbeat
+/// tick, no child poll, no idle watchdog — the node would stop noticing the
+/// very failure that stalled it, while still holding the registry slot and the
+/// PTY. A timeout converts that into `Err`, which every caller already treats
+/// as "the client is gone".
+async fn send_bounded(sink: &mut SplitSink<WebSocket, Message>, msg: Message) -> Result<(), ()> {
+    match tokio::time::timeout(limits::SEND_TIMEOUT, sink.send(msg)).await {
+        Ok(Ok(())) => Ok(()),
+        Ok(Err(_)) => Err(()),
+        Err(_) => {
+            tracing::warn!(
+                target: "shell",
+                timeout_s = limits::SEND_TIMEOUT.as_secs(),
+                "shell: send stalled past SEND_TIMEOUT, treating the client as gone"
+            );
+            Err(())
+        }
+    }
+}
+
 /// Send a control frame. `Err` means the socket is gone.
 async fn send_frame(
     sink: &mut SplitSink<WebSocket, Message>,
@@ -524,7 +573,7 @@ async fn send_frame(
     let Some(text) = protocol::encode_server(frame) else {
         return Err(());
     };
-    sink.send(Message::Text(text.into())).await.map_err(|_| ())
+    send_bounded(sink, Message::Text(text.into())).await
 }
 
 /// Report "the session could not start" after a successful upgrade, then

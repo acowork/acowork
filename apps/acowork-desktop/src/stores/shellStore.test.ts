@@ -129,6 +129,72 @@ describe("shellStore", () => {
     expect(h.conn.send).toHaveBeenCalledWith(new Uint8Array([0x6c, 0x73]));
   });
 
+  /**
+   * One layer above the transport clocks: the tab must not be able to sit at
+   * `connecting` forever because token acquisition or the handshake wedged.
+   * On expiry the attempt is invalidated, so a socket that opens afterwards is
+   * closed rather than left holding one of the node's four PTY slots.
+   */
+  it("gives up on a handshake that never finishes and closes the late socket", async () => {
+    vi.useFakeTimers();
+    try {
+      const deferred = deferConnect();
+      const { openShell } = useShellStore.getState();
+      openShell("n-slow", "box");
+      await vi.advanceTimersByTimeAsync(21_000);
+
+      const session = useShellStore.getState().sessions["n-slow"];
+      expect(session.status).toBe("error");
+      expect(session.error?.code).toBe("connect_timeout");
+
+      // The socket finally opens — with no owner left, it closes itself.
+      deferred.resolve(h.conn);
+      await vi.advanceTimersByTimeAsync(0);
+      expect(h.conn.close).toHaveBeenCalled();
+
+      // ...and it must not be adopted as this node's connection.
+      writeShellInput("n-slow", new Uint8Array([1]));
+      await vi.advanceTimersByTimeAsync(0);
+      expect(h.conn.send).not.toHaveBeenCalled();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  /**
+   * Two clients on the *same desktop* is one session per node by design, but a
+   * reconnect replaces the connection while the old socket may still deliver a
+   * queued frame. Frames from an attempt that no longer owns the session must
+   * not touch it — otherwise the new terminal says `open` on the old PTY's
+   * word, and old output lands in the new xterm.
+   */
+  it("ignores frames from a connection that no longer owns the session", async () => {
+    const { openShell, reconnectShell } = useShellStore.getState();
+    openShell("n-stale", "box");
+    await flush();
+    const first = h.handlers.current;
+    expect(first).not.toBeNull();
+
+    reconnectShell("n-stale");
+    const second = deferConnect(); // the new attempt is still connecting
+    void second;
+    await flush();
+
+    // The dead connection speaks up anyway.
+    first?.onReady?.({
+      t: "ready",
+      session_id: "old",
+      shell: "pwsh",
+      cwd: "/",
+      proto: 1,
+    });
+    first?.onTransportLost?.({});
+
+    const session = useShellStore.getState().sessions["n-stale"];
+    expect(session.status).toBe("connecting");
+    expect(session.sessionId).toBeNull();
+  });
+
   it("does not buffer keys for a node with no session", async () => {
     writeShellInput("n-none", new Uint8Array([1]));
     await flush();

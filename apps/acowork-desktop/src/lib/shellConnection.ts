@@ -16,7 +16,13 @@
  * never reaches a log line.
  */
 
-import { decodeServerFrame, encodeResize, type ServerFrame } from "./shellFrames";
+import { log } from "./logger";
+import {
+  decodeServerFrame,
+  encodePing,
+  encodeResize,
+  type ServerFrame,
+} from "./shellFrames";
 
 /** Terminal geometry in character cells. */
 export interface ShellSize {
@@ -61,7 +67,39 @@ export interface ConnectShellOptions {
   handlers: ShellHandlers;
   /** Test seam: lets a unit test supply a fake socket. Defaults to WebSocket. */
   createSocket?: (url: string) => WebSocket;
+  /** Test seam for the timers below; production uses the defaults. */
+  timings?: Partial<ShellTimings>;
 }
+
+/**
+ * The three clocks this transport runs, and why each one exists.
+ *
+ * A WebSocket `close` event is the *only* thing a browser reports about a dead
+ * peer, and it does not arrive for a half-open connection: a relay tunnel that
+ * is silently blackholed, a NAT that dropped the mapping, a node process killed
+ * with -9 on the far side of a proxy. Without these clocks the tab would sit
+ * there claiming `open` forever while nothing can reach the PTY — the failure
+ * mode that looks identical to "the shell is thinking".
+ */
+export interface ShellTimings {
+  /** From socket open to the node's `ready`; past this the pane is abandoned. */
+  readyTimeoutMs: number;
+  /** How often we ask the node to say something (any inbound frame counts). */
+  heartbeatMs: number;
+  /** Silence longer than this means the peer is gone, whatever `close` says. */
+  deadAfterMs: number;
+}
+
+export const DEFAULT_SHELL_TIMINGS: ShellTimings = {
+  // A PTY spawn is local to the node (tens of milliseconds) and the Gateway's
+  // own handshake ceiling is 5 s, so 15 s is generous without being a hang.
+  readyTimeoutMs: 15_000,
+  // The node pings every 20 s and expects a pong within 10 s (`limits.rs`);
+  // our own clock is deliberately slower than its patience, so the two never
+  // fight over who declares the session dead.
+  heartbeatMs: 20_000,
+  deadAfterMs: 50_000,
+};
 
 /**
  * Build the WS URL: `http→ws`, `https→wss`, no doubled slash when the
@@ -86,13 +124,20 @@ export function buildShellWsUrl(opts: {
   return `${scheme}/api/nodes/${encodeURIComponent(opts.nodeId)}/shell?${params.toString()}`;
 }
 
-/** `ArrayBuffer`/`Blob` → bytes, without assuming which one the socket gives. */
-async function toBytes(data: unknown): Promise<Uint8Array | null> {
+/** Bytes already in hand — the normal path, since `binaryType` is arraybuffer. */
+function bytesOf(data: unknown): Uint8Array | null {
   if (data instanceof ArrayBuffer) return new Uint8Array(data);
   if (ArrayBuffer.isView(data)) {
     const view = data as ArrayBufferView;
     return new Uint8Array(view.buffer, view.byteOffset, view.byteLength);
   }
+  return null;
+}
+
+/** `ArrayBuffer`/`Blob` → bytes, without assuming which one the socket gives. */
+async function toBytes(data: unknown): Promise<Uint8Array | null> {
+  const immediate = bytesOf(data);
+  if (immediate) return immediate;
   if (typeof Blob !== "undefined" && data instanceof Blob) {
     return new Uint8Array(await data.arrayBuffer());
   }
@@ -119,14 +164,55 @@ export function connectShell(opts: ConnectShellOptions): Promise<ShellConnection
   let exited = false;
   let open = false;
 
+  const timings: ShellTimings = { ...DEFAULT_SHELL_TIMINGS, ...opts.timings };
+  let readyTimer: ReturnType<typeof setTimeout> | null = null;
+  let heartbeatTimer: ReturnType<typeof setInterval> | null = null;
+  /** Last moment the node proved it was alive (any frame, incl. a pong). */
+  let lastInbound = 0;
+
+  const stopClocks = () => {
+    if (readyTimer !== null) clearTimeout(readyTimer);
+    if (heartbeatTimer !== null) clearInterval(heartbeatTimer);
+    readyTimer = null;
+    heartbeatTimer = null;
+  };
+
+  /**
+   * A handler is UI code: if the terminal throws while writing, that is a bug
+   * in the pane, not a reason for the transport to stop dispatching (and a
+   * throw inside `onmessage` would otherwise vanish into the browser console
+   * with the session left half-updated).
+   */
+  const safely = (fn: () => void) => {
+    try {
+      fn();
+    } catch (err) {
+      log.warn("[shell] handler threw", {
+        message: err instanceof Error ? err.message : String(err),
+      });
+    }
+  };
+
+  /** Serialise binary frames so output can never be delivered out of order. */
+  let ordered: Promise<void> = Promise.resolve();
+
   const finish = () => {
     if (closedByUs) return;
     closedByUs = true;
+    stopClocks();
     try {
       socket.close();
     } catch {
       /* already gone — nothing to do */
     }
+  };
+
+  /** The peer stopped proving it is alive: same state as a lost tunnel. */
+  const declareDead = (why: string) => {
+    if (closedByUs) return;
+    log.warn("[shell] declaring the session dead", { why });
+    finish();
+    safely(() => opts.handlers.onTransportLost());
   };
 
   return new Promise<ShellConnection>((resolve, reject) => {
@@ -146,34 +232,92 @@ export function connectShell(opts: ConnectShellOptions): Promise<ShellConnection
 
     socket.onopen = () => {
       open = true;
+      lastInbound = Date.now();
+      // Clock 1: a socket that opens and then says nothing is not a shell.
+      // The pane would otherwise show "connecting" and a blinking cursor with
+      // no explanation and no way out but closing the tab.
+      readyTimer = setTimeout(() => {
+        readyTimer = null;
+        if (closedByUs) return;
+        safely(() =>
+          opts.handlers.onError({
+            t: "error",
+            code: "ready_timeout",
+            message: "the node did not start a shell in time",
+          }),
+        );
+        finish();
+      }, timings.readyTimeoutMs);
+      // Clock 2 + 3: prove the peer is alive, and notice when it stops.
+      // A browser cannot send a WS ping frame, so the app-level one is the only
+      // thing that produces inbound traffic on an idle shell — that is what
+      // makes "silence" a usable signal.
+      heartbeatTimer = setInterval(() => {
+        if (closedByUs) return;
+        if (Date.now() - lastInbound > timings.deadAfterMs) {
+          declareDead("no frames for longer than deadAfterMs");
+          return;
+        }
+        if (socket.readyState === 1) {
+          try {
+            socket.send(encodePing(Date.now()));
+          } catch {
+            declareDead("heartbeat send failed");
+          }
+        }
+      }, timings.heartbeatMs);
       resolve(connection);
     };
 
     socket.onmessage = (event: MessageEvent) => {
+      lastInbound = Date.now();
       const data: unknown = event.data;
       if (typeof data === "string") {
         const frame = decodeServerFrame(data);
         if (frame === null) return; // unknown control frame: ignore (§5.2)
         switch (frame.t) {
           case "ready":
-            opts.handlers.onReady(frame);
+            // The connecting phase is over; from here the heartbeat alone
+            // decides whether the peer is alive.
+            if (readyTimer !== null) {
+              clearTimeout(readyTimer);
+              readyTimer = null;
+            }
+            safely(() => opts.handlers.onReady(frame));
             return;
           case "exit":
             exited = true;
-            opts.handlers.onExit(frame);
+            if (readyTimer !== null) {
+              clearTimeout(readyTimer);
+              readyTimer = null;
+            }
+            safely(() => opts.handlers.onExit(frame));
             return;
           case "error":
-            opts.handlers.onError(frame);
+            if (readyTimer !== null) {
+              clearTimeout(readyTimer);
+              readyTimer = null;
+            }
+            safely(() => opts.handlers.onError(frame));
             return;
           default:
             return; // pong: nothing to do, the socket is evidently alive
         }
       }
-      void toBytes(data).then((bytes) => {
-        if (bytes === null) return;
+      const deliver = (bytes: Uint8Array | null) => {
+        if (bytes === null || closedByUs) return;
         stats.bytesIn += bytes.byteLength;
-        opts.handlers.onOutput(bytes);
-      });
+        safely(() => opts.handlers.onOutput(bytes));
+      };
+      // Output is a stream and must stay one. Bytes already in hand are
+      // delivered now; the async Blob path is chained so it still cannot
+      // overtake an earlier frame.
+      const immediate = bytesOf(data);
+      if (immediate) {
+        deliver(immediate);
+        return;
+      }
+      ordered = ordered.then(() => toBytes(data)).then(deliver);
     };
 
     socket.onerror = () => {
@@ -184,6 +328,7 @@ export function connectShell(opts: ConnectShellOptions): Promise<ShellConnection
     socket.onclose = () => {
       if (closedByUs) return;
       closedByUs = true;
+      stopClocks();
       if (!open) {
         reject(new Error("shell socket closed before it opened"));
         return;

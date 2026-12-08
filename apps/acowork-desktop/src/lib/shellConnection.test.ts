@@ -7,7 +7,7 @@
  * guess. The dispatcher is checked with a fake socket, which is why
  * `connectShell` takes a `createSocket` seam — no jsdom WebSocket, no ports.
  */
-import { describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { buildShellWsUrl, connectShell, type ShellHandlers } from "./shellConnection";
 
 describe("buildShellWsUrl", () => {
@@ -167,6 +167,133 @@ describe("connectShell", () => {
     expect(() => socket.message('{"t":"future","x":1}')).not.toThrow();
     expect(() => socket.message("garbage")).not.toThrow();
     expect(h.onReady).not.toHaveBeenCalled();
+  });
+
+  /**
+   * A `close` event is the only thing the browser reports about a dead peer,
+   * and a half-open tunnel (relay blackhole, NAT drop, -9 on the far side of a
+   * proxy) never produces one. These three clocks are the answer: without them
+   * the tab claims `open` forever and the failure looks exactly like a shell
+   * that is thinking.
+   */
+  describe("dead-peer detection", () => {
+    const fast = { readyTimeoutMs: 100, heartbeatMs: 40, deadAfterMs: 100 };
+
+    beforeEach(() => {
+      vi.useFakeTimers();
+    });
+    afterEach(() => {
+      vi.useRealTimers();
+    });
+
+    it("gives up when the node opens the socket but never sends ready", async () => {
+      const socket = fakeSocket();
+      const h = handlers();
+      const p = connectShell({
+        ...baseOpts,
+        timings: fast,
+        handlers: h,
+        createSocket: () => socket as unknown as WebSocket,
+      });
+      socket.open();
+      await p;
+
+      await vi.advanceTimersByTimeAsync(fast.readyTimeoutMs + 1);
+
+      expect(h.onError).toHaveBeenCalledWith(
+        expect.objectContaining({ code: "ready_timeout" }),
+      );
+      expect(socket.close).toHaveBeenCalled();
+    });
+
+    it("does not time out once ready has arrived", async () => {
+      const socket = fakeSocket();
+      const h = handlers();
+      const p = connectShell({
+        ...baseOpts,
+        timings: fast,
+        handlers: h,
+        createSocket: () => socket as unknown as WebSocket,
+      });
+      socket.open();
+      await p;
+      socket.message('{"t":"ready","session_id":"s","shell":"bash","cwd":"/","proto":1}');
+
+      await vi.advanceTimersByTimeAsync(fast.readyTimeoutMs + 1);
+
+      expect(h.onError).not.toHaveBeenCalled();
+      expect(socket.close).not.toHaveBeenCalled();
+    });
+
+    it("calls a silent but open link a lost transport", async () => {
+      const socket = fakeSocket();
+      const h = handlers();
+      const p = connectShell({
+        ...baseOpts,
+        timings: fast,
+        handlers: h,
+        createSocket: () => socket as unknown as WebSocket,
+      });
+      socket.open();
+      await p;
+      socket.message('{"t":"ready","session_id":"s","shell":"bash","cwd":"/","proto":1}');
+
+      // Nothing comes back: no pong, no output, no close event.
+      await vi.advanceTimersByTimeAsync(fast.deadAfterMs + fast.heartbeatMs * 2);
+
+      expect(h.onTransportLost).toHaveBeenCalledTimes(1);
+      expect(socket.close).toHaveBeenCalled();
+    });
+
+    it("keeps the session while the node answers heartbeats", async () => {
+      const socket = fakeSocket();
+      const h = handlers();
+      const p = connectShell({
+        ...baseOpts,
+        timings: fast,
+        handlers: h,
+        createSocket: () => socket as unknown as WebSocket,
+      });
+      socket.open();
+      await p;
+      socket.message('{"t":"ready","session_id":"s","shell":"bash","cwd":"/","proto":1}');
+
+      for (let i = 0; i < 6; i += 1) {
+        await vi.advanceTimersByTimeAsync(fast.heartbeatMs);
+        socket.message('{"t":"pong","ts":1}'); // an idle shell's only traffic
+      }
+
+      expect(h.onTransportLost).not.toHaveBeenCalled();
+      // ...and the heartbeat really was asked for, not just waited on.
+      expect(
+        socket.sent.some(
+          (frame) => typeof frame === "string" && JSON.parse(frame).t === "ping",
+        ),
+      ).toBe(true);
+    });
+  });
+
+  it("keeps dispatching after a handler throws", async () => {
+    const socket = fakeSocket();
+    const h = handlers();
+    const paneBlewUp = vi.fn(() => {
+      throw new Error("xterm died mid-write");
+    });
+    const p = connectShell({
+      ...baseOpts,
+      handlers: { ...h, onOutput: paneBlewUp },
+      createSocket: () => socket as unknown as WebSocket,
+    });
+    socket.open();
+    await p;
+
+    socket.message(new Uint8Array([0x61]).buffer);
+    socket.message(new Uint8Array([0x62]).buffer);
+    socket.message('{"t":"exit","code":0,"reason":"killed"}');
+
+    // A throwing pane is a bug in the pane, not a reason to stop the stream.
+    expect(paneBlewUp).toHaveBeenCalledTimes(2);
+    expect(h.onExit).toHaveBeenCalledTimes(1);
   });
 
   it("stops sending after close", async () => {
