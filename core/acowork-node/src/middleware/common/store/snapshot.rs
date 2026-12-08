@@ -40,9 +40,11 @@ mod tests {
     #[test]
     fn round_trips_through_disk() {
         let tmp = tempfile::tempdir().unwrap();
-        let mut snap = NodeRuntimeSnapshot::default();
-        snap.connected = true;
-        snap.boot_epoch = 7;
+        let snap = NodeRuntimeSnapshot {
+            connected: true,
+            boot_epoch: 7,
+            ..NodeRuntimeSnapshot::default()
+        };
         save(&snap, tmp.path());
         let loaded = load(tmp.path()).unwrap();
         assert!(loaded.connected);

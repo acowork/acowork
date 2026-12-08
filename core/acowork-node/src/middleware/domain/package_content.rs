@@ -6,7 +6,7 @@
 //! these routes serve bytes off the machine's disk, so a regression there
 //! is a file-disclosure bug, not a bad request.
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use acowork_core::avatar::has_avatar_extension;
@@ -54,7 +54,7 @@ impl NodePackageContentService {
     /// Read an image inside the package. Every failure to read is a 404:
     /// the caller cannot distinguish "no such file" from "not an image".
     fn read_image(
-        dir: &PathBuf,
+        dir: &Path,
         relative: &str,
         freshness: AssetFreshness,
     ) -> Result<AssetImage, PackageError> {

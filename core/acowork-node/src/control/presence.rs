@@ -59,3 +59,31 @@ pub(super) async fn reassert_presence(client: &NodeMqttClient, node_id: &str, bo
         tracing::warn!(error = %e, "Failed to re-assert NodeReady (retained)");
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use acowork_core::mqtt_proto::{data_envelope, DataEnvelope};
+    use prost::Message as _;
+
+    /// ADR-113: `NodeReady` is replayable state. The ConnAck bootstrap and
+    /// the periodic presence re-assert share this builder — a wrong node id
+    /// here would make every re-assert a no-op (the Gateway drops mismatched
+    /// announcements), silently restoring the cold-start bug.
+    #[test]
+    fn node_ready_envelope_carries_the_announcing_node_id() {
+        let bytes = prost::Message::encode_to_vec(&node_ready_envelope("node-113", 7));
+        let decoded = DataEnvelope::decode(bytes.as_slice()).expect("NodeReady envelope decodes");
+        match decoded.payload {
+            Some(data_envelope::Payload::NodeReady(ready)) => {
+                assert_eq!(ready.node_id, "node-113");
+                assert_eq!(ready.protocol_version, 1);
+                // The boot epoch is what separates a boot announcement
+                // from the 5 s presence re-assert of the same boot — a
+                // re-assert that lost it would read as a new boot.
+                assert_eq!(ready.boot_epoch, 7);
+            }
+            other => panic!("unexpected payload: {other:?}"),
+        }
+    }
+}

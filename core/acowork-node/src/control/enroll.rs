@@ -152,3 +152,163 @@ pub(super) async fn handle_enroll_result(
     }
     true
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use acowork_core::mqtt_proto::{data_envelope, DataEnvelope};
+    use acowork_core::node::{node_enroll_result_topic, NODE_PROTOCOL_VERSION};
+    use std::sync::Arc;
+    use tokio::sync::RwLock;
+
+    use crate::model::identity::EnrollmentState;
+    use crate::test_support::test_config;
+
+    fn test_identity() -> NodeIdentity {
+        NodeIdentity {
+            node_id: "0f0e0d0c-0b0a-4009-8007-060504030201".to_string(),
+            node_name: "gpu-1".to_string(),
+            node_token: None,
+            gateway_addr: None,
+            enrollment: EnrollmentState::Created,
+            created_at: chrono::Utc::now(),
+            enrolled_at: None,
+        }
+    }
+
+    fn enroll_result_envelope(node_token: &str, status: &str) -> Vec<u8> {
+        let result = acowork_core::mqtt_proto::NodeEnrollResult {
+            node_id: "0f0e0d0c-0b0a-4009-8007-060504030201".to_string(),
+            node_token: node_token.to_string(),
+            status: status.to_string(),
+            message: "test reply".to_string(),
+        };
+        let envelope = DataEnvelope {
+            version: 1,
+            payload: Some(data_envelope::Payload::NodeEnrollResult(result)),
+        };
+        prost::Message::encode_to_vec(&envelope)
+    }
+
+    #[test]
+    fn build_enroll_payload_with_token() {
+        let config = NodeConfig {
+            token: Some("tok-1234".to_string()),
+            ..test_config()
+        };
+        let envelope = build_enroll_payload(&test_identity(), &config);
+        let data_envelope::Payload::NodeEnroll(enroll) = envelope.payload.unwrap() else {
+            panic!("expected NodeEnroll payload");
+        };
+        assert_eq!(enroll.node_id, "0f0e0d0c-0b0a-4009-8007-060504030201");
+        assert_eq!(enroll.enrollment_token, "tok-1234");
+        assert_eq!(enroll.protocol_version, NODE_PROTOCOL_VERSION);
+        assert!(!enroll.capabilities.is_empty());
+        assert!(!enroll.os.is_empty() && !enroll.arch.is_empty());
+    }
+
+    #[test]
+    fn build_enroll_payload_without_credential_keeps_empty_token() {
+        // No CLI token, no persisted node_token → the payload is still
+        // built, with an empty credential: the Gateway decides (auth
+        // off → mint the first token; auth on → reject). Staying
+        // silent here would strand the node with no token, and the
+        // fail-closed reverse proxy would 403 every request.
+        let envelope = build_enroll_payload(&test_identity(), &test_config());
+        let data_envelope::Payload::NodeEnroll(enroll) = envelope.payload.unwrap() else {
+            panic!("expected NodeEnroll payload");
+        };
+        assert!(enroll.enrollment_token.is_empty());
+
+        // Holds a node_token → the token doubles as the credential
+        // (idempotent re-enrollment; the Gateway can re-sync its store
+        // after a loss).
+        let mut identity = test_identity();
+        identity.node_token = Some("existing-token".to_string());
+        let config = NodeConfig {
+            token: None,
+            ..test_config()
+        };
+        let envelope = build_enroll_payload(&identity, &config);
+        let data_envelope::Payload::NodeEnroll(enroll) = envelope.payload.unwrap() else {
+            panic!("expected NodeEnroll payload");
+        };
+        assert_eq!(enroll.enrollment_token, "existing-token");
+        // The CLI-provided one-time token still wins over the persisted one.
+        identity.node_token = Some("persisted-token".to_string());
+        let config = NodeConfig {
+            token: Some("tok-1234".to_string()),
+            ..test_config()
+        };
+        let envelope = build_enroll_payload(&identity, &config);
+        let data_envelope::Payload::NodeEnroll(enroll) = envelope.payload.unwrap() else {
+            panic!("expected NodeEnroll payload");
+        };
+        assert_eq!(enroll.enrollment_token, "tok-1234");
+    }
+
+    #[tokio::test]
+    async fn enroll_result_persists_node_token_once() {
+        let tmp = tempfile::tempdir().unwrap();
+        let home = tmp.path();
+        let identity = Arc::new(RwLock::new(test_identity()));
+        let topic = node_enroll_result_topic(&identity.read().await.node_id);
+        let payload = enroll_result_envelope("tok-node-0001", "ok");
+
+        assert!(handle_enroll_result(&topic, &payload, &identity, home).await);
+        assert_eq!(
+            identity.read().await.node_token.as_deref(),
+            Some("tok-node-0001")
+        );
+        // Persisted to disk.
+        let loaded = NodeIdentity::load(home).unwrap().unwrap();
+        assert_eq!(loaded.node_token.as_deref(), Some("tok-node-0001"));
+
+        // Idempotent: a same-token reply is a no-op (no overwrite churn).
+        let same = enroll_result_envelope("tok-node-0001", "ok");
+        assert!(handle_enroll_result(&topic, &same, &identity, home).await);
+        assert_eq!(
+            identity.read().await.node_token.as_deref(),
+            Some("tok-node-0001")
+        );
+
+        // The Gateway is authoritative: a re-enrollment that mints a
+        // NEW token (its own store was lost) updates the local token.
+        let renewed = enroll_result_envelope("tok-node-0002", "ok");
+        assert!(handle_enroll_result(&topic, &renewed, &identity, home).await);
+        assert_eq!(
+            identity.read().await.node_token.as_deref(),
+            Some("tok-node-0002"),
+            "status=ok reply with a new token must re-sync the identity"
+        );
+        let loaded = NodeIdentity::load(home).unwrap().unwrap();
+        assert_eq!(loaded.node_token.as_deref(), Some("tok-node-0002"));
+    }
+
+    #[tokio::test]
+    async fn enroll_result_error_reply_does_not_write_token() {
+        let tmp = tempfile::tempdir().unwrap();
+        let identity = Arc::new(RwLock::new(test_identity()));
+        let payload = enroll_result_envelope("", "error");
+        assert!(handle_enroll_result(
+            &node_enroll_result_topic("gpu-1"),
+            &payload,
+            &identity,
+            tmp.path(),
+        )
+        .await);
+        assert_eq!(identity.read().await.node_token, None);
+    }
+
+    #[tokio::test]
+    async fn enroll_result_other_topic_is_ignored() {
+        let identity = Arc::new(RwLock::new(test_identity()));
+        assert!(!handle_enroll_result(
+            "acowork/nodes/gpu-1/info",
+            &[],
+            &identity,
+            std::path::Path::new("/tmp"),
+        )
+        .await);
+    }
+}

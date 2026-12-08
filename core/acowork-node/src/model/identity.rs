@@ -100,6 +100,25 @@ impl NodeIdentity {
 }
 
 
+/// Validate a rename target (ADR-075 D2/D4): a valid `node_name` slug
+/// (which already rejects the reserved word `"local"` and consecutive
+/// `--`), different from the current name. `node_id` is never touched.
+pub fn validate_rename_target(old_name: &str, new_name: &str) -> Result<()> {
+    if !acowork_core::node::node_name_is_valid(new_name) {
+        return Err(NodeError::Identity(format!(
+            "Invalid node name '{new_name}': must be 2-32 chars of [a-z0-9-], \
+             no consecutive '--', no leading/trailing hyphen, and must not \
+             be the reserved word 'local'"
+        )));
+    }
+    if new_name == old_name {
+        return Err(NodeError::Identity(format!(
+            "Node is already named '{old_name}'"
+        )));
+    }
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -118,23 +137,28 @@ mod tests {
         identity.mark_enrolled("10.0.0.1:19875");
         assert_eq!(identity.enrolled_at, Some(first), "timestamp must be stable");
     }
-}
 
-/// Validate a rename target (ADR-075 D2/D4): a valid `node_name` slug
-/// (which already rejects the reserved word `"local"` and consecutive
-/// `--`), different from the current name. `node_id` is never touched.
-pub fn validate_rename_target(old_name: &str, new_name: &str) -> Result<()> {
-    if !acowork_core::node::node_name_is_valid(new_name) {
-        return Err(NodeError::Identity(format!(
-            "Invalid node name '{new_name}': must be 2-32 chars of [a-z0-9-], \
-             no consecutive '--', no leading/trailing hyphen, and must not \
-             be the reserved word 'local'"
-        )));
+    #[test]
+    fn rename_target_valid_slugs_are_accepted() {
+        assert!(validate_rename_target("gpu-server", "gpu-2").is_ok());
+        assert!(validate_rename_target("gpu-server", "gpu-server-2").is_ok());
     }
-    if new_name == old_name {
-        return Err(NodeError::Identity(format!(
-            "Node is already named '{old_name}'"
-        )));
+
+    #[test]
+    fn rename_target_invalid_slug_is_rejected() {
+        assert!(validate_rename_target("gpu-server", "Bad_Name").is_err());
+        assert!(validate_rename_target("gpu-server", "-lead").is_err());
+        assert!(validate_rename_target("gpu-server", "a").is_err());
+        // "local" is the Gateway-direct agent placeholder — reserved
+        // (ADR-075 D2).
+        assert!(validate_rename_target("gpu-server", "local").is_err());
+        // Consecutive hyphens are not a valid slug.
+        assert!(validate_rename_target("gpu-server", "a--b").is_err());
     }
-    Ok(())
+
+    #[test]
+    fn rename_target_same_name_is_rejected() {
+        let err = validate_rename_target("gpu-server", "gpu-server").unwrap_err();
+        assert!(err.to_string().contains("already named"));
+    }
 }

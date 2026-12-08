@@ -11,7 +11,7 @@ use tokio::sync::RwLock;
 
 use crate::config::NodeConfig;
 use crate::identity::{EnrollmentState, NodeIdentity};
-use crate::state::{LspRelayControl, NodeHttpState, NodeState};
+use crate::state::{LspRelayControl, NodeHttpState, NodeState, SharedNodeState};
 
 /// A node HTTP state whose only variable is the enrollment token.
 pub(crate) fn http_state(node_token: Option<&str>) -> NodeHttpState {
@@ -32,3 +32,20 @@ pub(crate) fn http_state(node_token: Option<&str>) -> NodeHttpState {
         shell: crate::shell::ShellRegistry::disabled_shared(),
     }
 }
+
+pub(crate) fn test_state() -> SharedNodeState {
+    Arc::new(RwLock::new(crate::state::NodeState::new(16)))
+}
+
+pub(crate) fn test_config() -> NodeConfig {
+    let tmp = tempfile::tempdir().unwrap();
+    NodeConfig {
+        home: tmp.path().to_path_buf(),
+        ..NodeConfig::default()
+    }
+}
+
+// ── refresh_live_advertise_host (§6.3.3) ─────────────────────────
+
+/// ADR-073: any valid UUID works for lifecycle tests.
+pub(crate) const TEST_INSTANCE_ID: &str = "a1b2c3d4-e5f6-4a7b-8c9d-0e1f2a3b4c5d";

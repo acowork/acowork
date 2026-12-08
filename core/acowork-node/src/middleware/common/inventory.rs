@@ -2,7 +2,7 @@
 //!
 //! A capability that rewrites package content must be able to refresh what
 //! the Gateway renders without owning an MQTT client or the HTTP state.
-/// The concrete publisher is wired at the adapter edge.
+//! The concrete publisher is wired at the adapter edge.
 
 use async_trait::async_trait;
 

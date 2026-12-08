@@ -71,3 +71,43 @@ pub(super) fn probe_health(port: u16) -> std::io::Result<()> {
         ))
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn probe_health_accepts_200_and_rejects_silent_peer() {
+        use std::io::{Read, Write};
+
+        // A responder that returns a real HTTP 200 line.
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let server = std::thread::spawn(move || {
+            let (mut sock, _) = listener.accept().unwrap();
+            let mut buf = [0u8; 256];
+            let _ = sock.read(&mut buf);
+            sock.write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 0\r\n\r\n")
+                .unwrap();
+        });
+        assert!(probe_health(port).is_ok());
+        server.join().unwrap();
+
+        // A peer that accepts the connection but never answers must
+        // fail the probe (read timeout) — mirrors the hung-server
+        // symptom where TCP handshakes succeed but no response comes.
+        let silent = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let silent_port = silent.local_addr().unwrap().port();
+        std::thread::spawn(move || {
+            let (_sock, _) = silent.accept().unwrap();
+            // Outlives the probe by design; the handle is detached.
+            std::thread::sleep(std::time::Duration::from_secs(2));
+        });
+        let t0 = std::time::Instant::now();
+        assert!(probe_health(silent_port).is_err());
+        assert!(
+            t0.elapsed() < std::time::Duration::from_secs(5),
+            "silent peer must fail via read timeout, not hang"
+        );
+    }
+}

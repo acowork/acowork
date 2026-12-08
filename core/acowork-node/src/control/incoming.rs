@@ -152,3 +152,52 @@ pub(super) async fn publish_event(topic: String, event: NodeEvent) -> Result<(),
     // if it is missing.
     dispatcher::publish(topic, event).await
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use acowork_core::node::node_agent_control_topic;
+
+    use crate::test_support::TEST_INSTANCE_ID;
+
+    #[test]
+    fn control_topic_parsing() {
+        assert_eq!(
+            parse_control_topic("acowork/nodes/local/control/ping", "local"),
+            Some(("local".to_string(), None))
+        );
+        assert_eq!(
+            parse_control_topic(
+                &format!("acowork/nodes/local/agents/{TEST_INSTANCE_ID}/control/start"),
+                "local"
+            ),
+            Some(("local".to_string(), Some(TEST_INSTANCE_ID.to_string())))
+        );
+        // ADR-073: parse_control_topic is a routing decision only.
+        // It accepts ANY non-empty `agents/{x}/control/{cmd}` segment;
+        // UUID-shape validation is the handler's job (it can then
+        // publish an error reply). A package-id topic that lacks the
+        // `control` keyword still does not parse.
+        assert_eq!(
+            parse_control_topic(
+                "acowork/nodes/local/agents/com.example/control/start",
+                "local"
+            ),
+            Some(("local".to_string(), Some("com.example".to_string())))
+        );
+        // Other nodes' topics must not parse for us.
+        assert_eq!(parse_control_topic("acowork/nodes/other/control/ping", "local"), None);
+        // Non-control topics are ignored.
+        assert_eq!(parse_control_topic("acowork/nodes/local/status", "local"), None);
+        assert_eq!(parse_control_topic("acowork/nodes/local/info", "local"), None);
+    }
+
+    #[test]
+    fn control_topic_construction_matches_parsing() {
+        let topic = node_agent_control_topic("local", TEST_INSTANCE_ID, "start");
+        assert_eq!(
+            parse_control_topic(&topic, "local"),
+            Some(("local".to_string(), Some(TEST_INSTANCE_ID.to_string())))
+        );
+    }
+}
