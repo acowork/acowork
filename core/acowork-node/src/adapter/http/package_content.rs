@@ -23,7 +23,7 @@ use crate::middleware::domain::package_content::NodePackageContentService;
 use crate::service::package_content::{
     AssetFreshness, AssetImage, AvatarPatch, MAX_UPLOAD_BYTES, PackageContentService, PackageError,
 };
-use crate::state::NodeHttpState;
+use crate::adapter::http::state::NodeHttpState;
 
 /// Body for `POST manifest/avatar`.
 ///
@@ -51,7 +51,12 @@ struct NodeInventoryRepublish(NodeHttpState);
 #[async_trait::async_trait]
 impl InventoryRepublish for NodeInventoryRepublish {
     async fn republish(&self, instance_id: &str) -> Result<(), String> {
-        crate::middleware::domain::package::republish_installed_info(&self.0, instance_id).await
+        crate::middleware::domain::package::republish_installed_info(
+            &self.0.node,
+            &self.0.identity,
+            instance_id,
+        )
+        .await
     }
 }
 
@@ -318,8 +323,8 @@ avatar = \"assets/avatar.png\"
             identity: Arc::new(RwLock::new(node_identity(Some(TEST_TOKEN)))),
             // Not under test here: an empty registry and a relay handle on an
             // unused port.
-            lsp: crate::lsp_registry::for_tests(dir, None),
-            lsp_relay: crate::state::LspRelayControl::detached("127.0.0.1", 1),
+            lsp: crate::middleware::domain::lsp_registry::for_tests(dir, None),
+            lsp_relay: crate::adapter::http::state::LspRelayControl::detached("127.0.0.1", 1),
             // ADR-130: no shell in these tests — a disabled table can never
             // take a slot, so nothing depends on the build machine having a shell.
             shell: crate::shell::ShellRegistry::disabled_shared(),

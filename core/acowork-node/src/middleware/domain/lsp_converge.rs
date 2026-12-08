@@ -14,15 +14,15 @@
 //! |---------|-------|
 //! | the relay just became ready | [`crate::sidecar::lsp_relay_supervisor`] on the ready transition |
 //! | an install just finished | `POST /lsp/servers/{name}/install` |
-//! | a read found the state stale | `GET /lsp/servers` past [`crate::lsp_registry::CONVERGE_TTL`] |
+//! | a read found the state stale | `GET /lsp/servers` past [`crate::middleware::domain::lsp_registry::CONVERGE_TTL`] |
 //!
 //! [`spawn_converge`] collapses overlapping triggers through the registry's
 //! single-flight flag, so a UI that polls cannot stack probes.
 
 use indexmap::IndexMap;
 
-use crate::lsp_registry::{ProbeResult, SharedLspRegistry};
-use crate::sidecar::lsp_relay::http_client;
+use crate::middleware::domain::lsp_registry::{ProbeResult, SharedLspRegistry};
+use crate::middleware::common::relay_http::http_client;
 
 /// `GET /api/lsp/status?force=true` — every configured language, probed
 /// through the relay.
@@ -130,7 +130,7 @@ mod tests {
     use super::*;
     use acowork_core::lsp::LspInstallState;
     use axum::{Json, Router, routing::get};
-    use crate::lsp_registry::{LspRegistry, test_entry};
+    use crate::middleware::domain::lsp_registry::{LspRegistry, test_entry};
 
     /// Stand in for the relay: serve a fixed status array and count hits.
     fn stub_relay(statuses: serde_json::Value, hits: std::sync::Arc<std::sync::atomic::AtomicU32>) -> Router {

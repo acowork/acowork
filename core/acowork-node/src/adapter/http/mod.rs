@@ -9,4 +9,5 @@ pub mod lsp;
 pub mod node_identity;
 pub mod package_content;
 pub mod shell;
+pub mod state;
 pub mod storage;

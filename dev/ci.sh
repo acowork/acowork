@@ -134,9 +134,13 @@ run_node_layer_redline() {
     # No protocol type below the adapter edge. middleware/common/auth is
     # the router guard and is deliberately exempt.
     local protocol_violations
-    protocol_violations=$(grep -rnE "(^|[^a-z_])(axum|tower)::" \
-        acowork-node/src/model acowork-node/src/service acowork-node/src/middleware/domain --include="*.rs" \
-        | grep -v ":[0-9]*:[[:space:]]*//" || true)
+    # Test code is out of scope: a domain test that spins up an axum stub
+    # server exercises the seam, it does not put a protocol type in the
+    # layer. Per file, everything from `#[cfg(test)]` on is skipped.
+    protocol_violations=$(for f in $(find acowork-node/src/model acowork-node/src/service \
+            acowork-node/src/middleware/domain -name "*.rs"); do
+        awk '/#\[cfg\(test\)\]/{exit} /(^|[^a-z_])(axum|tower)::/ && $0 !~ /^[[:space:]]*\/\// {print FILENAME":"FNR": "$0}' "$f"
+    done || true)
     if [ -n "$protocol_violations" ]; then
         echo "ERROR: axum/tower types must stay in the adapter layer (acowork-node model / service / middleware-domain)"
         echo "$protocol_violations"

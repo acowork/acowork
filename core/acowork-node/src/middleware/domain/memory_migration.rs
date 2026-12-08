@@ -372,7 +372,7 @@ async fn upload(
     let mut request = client
         .post(&url)
         .query(&[("instance_id", instance_id)])
-        .header(axum::http::header::CONTENT_TYPE, "application/x-sqlite3")
+        .header(reqwest::header::CONTENT_TYPE, "application/x-sqlite3")
         .body(bytes);
     if let Some(token) = node_token {
         request = request.header(acowork_core::auth::NODE_TOKEN_HEADER, token);
@@ -382,7 +382,7 @@ async fn upload(
         Err(e) => return Err(MigrationError::NotReady(format!("POST {url}: {e}"))),
     };
     let status = response.status();
-    if status == axum::http::StatusCode::SERVICE_UNAVAILABLE {
+    if status == reqwest::StatusCode::SERVICE_UNAVAILABLE {
         // The Gateway is up but its memory service is not (ADR-101 §not-ready
         // contract: 503 + `Retry-After`), which is the startup race itself.
         return Err(MigrationError::NotReady(format!(
@@ -578,7 +578,7 @@ mod tests {
                 .and_then(|v| v.to_str().ok())
                 .map(str::to_string);
             *stub.last_content_type.lock().unwrap() = headers
-                .get(axum::http::header::CONTENT_TYPE)
+                .get(reqwest::header::CONTENT_TYPE)
                 .and_then(|v| v.to_str().ok())
                 .map(str::to_string);
             *stub.last_body_len.lock().unwrap() = body.len();

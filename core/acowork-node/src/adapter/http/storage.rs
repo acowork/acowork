@@ -22,7 +22,7 @@ use acowork_core::storage::{CleanupRequest, CleanupResult, StorageReport};
 use crate::middleware::domain::runtime_directory::StateRuntimePorts;
 use crate::middleware::domain::storage::NodeStorageService;
 use crate::service::storage::{StorageError, StorageService};
-use crate::state::NodeHttpState;
+use crate::adapter::http::state::NodeHttpState;
 
 /// The service handle the routes call.
 type SharedStorage = Arc<dyn StorageService>;

@@ -31,7 +31,7 @@ use futures_util::{SinkExt, StreamExt};
 use reqwest::header::HeaderValue;
 use tokio_tungstenite::tungstenite;
 
-use crate::state::NodeHttpState;
+use crate::adapter::http::state::NodeHttpState;
 
 use super::is_hop_by_hop_header;
 
@@ -282,7 +282,8 @@ mod tests {
 
     use crate::model::config::NodeConfig;
     use crate::model::identity::{EnrollmentState, NodeIdentity};
-    use crate::state::{NodeHttpState, NodeState};
+    use crate::state::{NodeState};
+use crate::adapter::http::state::{NodeHttpState};
     use crate::model::lsp_relay::LspRelayProcessState;
     use axum::extract::ws::WebSocketUpgrade;
     use axum::routing::get;
@@ -327,8 +328,8 @@ mod tests {
             })),
             // Not under test here: an empty registry and a relay handle that
             // does not point at a live relay.
-            lsp: crate::lsp_registry::for_tests(std::path::Path::new("."), None),
-            lsp_relay: crate::state::LspRelayControl::detached("127.0.0.1", port),
+            lsp: crate::middleware::domain::lsp_registry::for_tests(std::path::Path::new("."), None),
+            lsp_relay: crate::adapter::http::state::LspRelayControl::detached("127.0.0.1", port),
             // ADR-130: no shell in these tests — a disabled table can never
             // take a slot, so nothing depends on the build machine having a shell.
             shell: crate::shell::ShellRegistry::disabled_shared(),

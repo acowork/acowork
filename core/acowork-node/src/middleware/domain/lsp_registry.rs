@@ -47,7 +47,7 @@ struct Inner {
 
 // S2: the pure rules moved to `model::lsp_registry` and the file IO to
 // `middleware::common::store::lsp_registry`; these keep every
-// `crate::lsp_registry::*` path resolving while call sites migrate.
+// `super::lsp_registry::*` path resolving while call sites migrate.
 pub use crate::model::lsp_registry::{
     CONVERGE_TTL, ProbeResult, RegistryError, RegistrySnapshot, merge_registry,
 };

@@ -671,7 +671,7 @@ async fn migrate_memory(
     // pass itself, so this needs no live daemon to consult.
     let mut state = NodeState::new(config.max_agents);
     crate::middleware::domain::package::restore_installed_agents(&mut state, &config.packages_dir());
-    let mut targets = crate::memory_migration::plan(&state);
+    let mut targets = crate::middleware::domain::memory_migration::plan(&state);
     if let Some(instance) = instance {
         targets.retain(|t| t.instance_id == instance);
         if targets.is_empty() {
@@ -694,13 +694,13 @@ async fn migrate_memory(
         println!("Migrating agent memories to {gateway_http} ({} instances)", targets.len());
     }
     let identity = Arc::new(RwLock::new(identity));
-    let options = crate::memory_migration::PassOptions {
+    let options = crate::middleware::domain::memory_migration::PassOptions {
         rounds: 1,
         pause: Duration::ZERO,
         force,
     };
     let results =
-        crate::memory_migration::run_pass(&targets, &gateway_http, &identity, &options).await;
+        crate::middleware::domain::memory_migration::run_pass(&targets, &gateway_http, &identity, &options).await;
 
     let mut failed = 0usize;
     let mut rows = Vec::with_capacity(results.len());

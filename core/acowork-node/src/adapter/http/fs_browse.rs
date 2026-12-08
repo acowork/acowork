@@ -20,7 +20,7 @@ use serde::Deserialize;
 
 use crate::middleware::domain::fs_browse::NodeFsBrowseService;
 use crate::service::fs_browse::{BrowseRequest, FsBrowseError, FsBrowseResponse, FsBrowseService};
-use crate::state::NodeHttpState;
+use crate::adapter::http::state::NodeHttpState;
 
 /// Query parameters for node-local filesystem browsing.
 #[derive(Debug, Deserialize, Default)]

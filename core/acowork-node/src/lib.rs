@@ -41,9 +41,6 @@
 pub mod adapter;
 pub mod cli;
 pub mod control;
-pub mod lsp_converge;
-pub mod lsp_registry;
-pub mod memory_migration;
 pub mod model;
 pub mod middleware;
 pub mod proxy;

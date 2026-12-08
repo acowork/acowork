@@ -11,7 +11,8 @@ use tokio::sync::RwLock;
 
 use crate::model::config::NodeConfig;
 use crate::model::identity::{EnrollmentState, NodeIdentity};
-use crate::state::{LspRelayControl, NodeHttpState, NodeState, SharedNodeState};
+use crate::state::{NodeState, SharedNodeState};
+use crate::adapter::http::state::{LspRelayControl, NodeHttpState};
 
 /// A node HTTP state whose only variable is the enrollment token.
 pub(crate) fn http_state(node_token: Option<&str>) -> NodeHttpState {
@@ -27,7 +28,7 @@ pub(crate) fn http_state(node_token: Option<&str>) -> NodeHttpState {
             created_at: chrono::Utc::now(),
             enrolled_at: None,
         })),
-        lsp: crate::lsp_registry::for_tests(std::path::Path::new("."), None),
+        lsp: crate::middleware::domain::lsp_registry::for_tests(std::path::Path::new("."), None),
         lsp_relay: LspRelayControl::detached("127.0.0.1", 1),
         shell: crate::shell::ShellRegistry::disabled_shared(),
     }

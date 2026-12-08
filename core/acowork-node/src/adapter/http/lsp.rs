@@ -23,11 +23,11 @@ use serde::Deserialize;
 
 use acowork_core::lsp::LspServerEntry;
 
-use crate::lsp_registry::{RegistryError, SharedLspRegistry};
+use crate::middleware::domain::lsp_registry::{RegistryError, SharedLspRegistry};
 use crate::middleware::common::relay_seams::{ConvergeTrigger, RelayRestart};
 use crate::middleware::domain::lsp::NodeLspService;
 use crate::service::lsp::{LspError, LspService};
-use crate::state::{LspRelayControl, LspRelayRestartRequest, NodeHttpState};
+use crate::adapter::http::state::{LspRelayControl, LspRelayRestartRequest, NodeHttpState};
 
 /// `POST /lsp/servers` body: the key plus the metadata block, flat.
 #[derive(Debug, Deserialize)]
@@ -64,7 +64,7 @@ struct RegistryConverge {
 
 impl ConvergeTrigger for RegistryConverge {
     fn spawn(&self, forced: bool, reason: &'static str) {
-        crate::lsp_converge::spawn_converge(
+        crate::middleware::domain::lsp_converge::spawn_converge(
             self.registry.clone(),
             self.bind_host.clone(),
             self.port,
@@ -221,8 +221,9 @@ mod tests {
     use super::*;
     use crate::model::config::NodeConfig;
     use crate::model::identity::{EnrollmentState, NodeIdentity};
-    use crate::lsp_registry::{for_tests, test_entry};
-    use crate::state::{LspRelayControl, NodeState, SharedNodeState};
+    use crate::middleware::domain::lsp_registry::{for_tests, test_entry};
+    use crate::state::{NodeState, SharedNodeState};
+use crate::adapter::http::state::{LspRelayControl};
     use axum::body::Body;
     use axum::http::Request;
     use chrono::Utc;

@@ -23,22 +23,6 @@ use crate::model::error::{NodeError, Result};
 // Moved to `model` (S1): re-exported so `sidecar::lsp_relay::*` paths
 // keep resolving.
 
-/// Shared HTTP client for LSP Relay REST calls.
-///
-/// Single static `reqwest::Client` reused across the sidecar module to
-/// take advantage of connection pooling — mirrors the pattern the
-/// Gateway used (`http/proxy.rs::runtime_http_client`).
-pub(crate) fn http_client() -> &'static reqwest::Client {
-    static CLIENT: std::sync::OnceLock<reqwest::Client> = std::sync::OnceLock::new();
-    CLIENT.get_or_init(|| {
-        reqwest::Client::builder()
-            .timeout(std::time::Duration::from_secs(30))
-            .connect_timeout(std::time::Duration::from_secs(5))
-            .build()
-            .expect("Failed to build LSP Relay HTTP client")
-    })
-}
-
 
 /// The address the relay binds, given the node's config (ADR-089 D1).
 ///
@@ -278,7 +262,7 @@ pub async fn kill_lsp_relay(pid: u32) -> Result<()> {
 /// not responding, or invalid response).
 pub async fn check_lsp_relay_health(host: &str, port: u16) -> Option<LspRelayHealthStatus> {
     let url = format!("http://{host}:{}/health", port);
-    let client = http_client();
+    let client = crate::middleware::common::relay_http::http_client();
 
     let resp = client
         .get(&url)

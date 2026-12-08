@@ -79,7 +79,7 @@ pub enum NodeError {
     /// One-shot memory migration failure (ADR-101 decision 10): the legacy
     /// workspace store could not be read, was too large to hand over, or the
     /// memory service refused it. Never retried silently — see
-    /// [`crate::memory_migration`].
+    /// [`crate::middleware::domain::memory_migration`].
     #[error("Memory migration error: {0}")]
     MemoryMigration(String),
 }

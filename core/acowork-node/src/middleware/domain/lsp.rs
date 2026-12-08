@@ -17,7 +17,7 @@ use acowork_core::lsp::{
 };
 use async_trait::async_trait;
 
-use crate::lsp_registry::SharedLspRegistry;
+use crate::middleware::domain::lsp_registry::SharedLspRegistry;
 use crate::model::lsp_registry::RegistryError;
 use crate::middleware::common::install_script::{
     find_install_script, load_install_script, run_install_script, script_filename,
@@ -209,7 +209,7 @@ mod tests {
     use super::*;
     use std::sync::Mutex;
 
-    use crate::lsp_registry::{for_tests, test_entry};
+    use crate::middleware::domain::lsp_registry::{for_tests, test_entry};
 
     /// Records what the capability asked the sidecar to do, so a test can
     /// assert the §5.10 rule (install converges, never restarts) without a

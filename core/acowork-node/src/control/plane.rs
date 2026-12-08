@@ -428,7 +428,7 @@ impl NodeControlPlane {
         {
             let migration_state = state.clone();
             let migration_config = config.clone();
-            tokio::spawn(crate::memory_migration::startup_pass(
+            tokio::spawn(crate::middleware::domain::memory_migration::startup_pass(
                 migration_state,
                 migration_config,
                 migration_identity,
@@ -453,7 +453,7 @@ impl NodeControlPlane {
         // `{node_home}/lsp_servers.json` (§5.6 steps 1-2).
         let lsp_asset_dir = acowork_core::lsp::lsp_asset_dir_from_env();
         let lsp_registry =
-            crate::lsp_registry::LspRegistry::load(&config.home, lsp_asset_dir.clone()).await;
+            crate::middleware::domain::lsp_registry::LspRegistry::load(&config.home, lsp_asset_dir.clone()).await;
         // ADR-089 D1: spawn and probe share one bind host. ADR-091 D16: the
         // runtime dir and the preset asset dir are two separate variables.
         let lsp_bind_host = crate::sidecar::lsp_relay::relay_bind_host(
@@ -467,7 +467,7 @@ impl NodeControlPlane {
         // Config-restart channel (§5.6): the write routes send requests, the
         // supervisor owns the receiver and debounces them.
         let (restart_tx, restart_rx) = tokio::sync::mpsc::unbounded_channel();
-        let lsp_relay = crate::state::LspRelayControl {
+        let lsp_relay = crate::adapter::http::state::LspRelayControl {
             bind_host: lsp_bind_host.clone(),
             port: config.lsp_relay_port,
             restart: restart_tx,
@@ -499,7 +499,7 @@ impl NodeControlPlane {
             // ADR-055 Phase 5a §6.8: the node HTTP router carries the
             // live identity so the proxy can validate inbound
             // `X-ACowork-Node-Token` against the issued node_token.
-            let node_http_state = crate::state::NodeHttpState {
+            let node_http_state = crate::adapter::http::state::NodeHttpState {
                 node: proxy_state.clone(),
                 identity: http_identity,
                 config: proxy_config,

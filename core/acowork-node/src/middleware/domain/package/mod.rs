@@ -21,7 +21,7 @@ use std::path::Path;
 
 use acowork_core::mqtt_proto::InstalledAgentInfo;
 
-use crate::state::{NodeHttpState, NodeState};
+use crate::state::{NodeState, SharedNodeState};
 use crate::model::agent::{InstalledAgent};
 
 /// Build the retained `InstalledAgentInfo` payload for a locally-installed
@@ -134,11 +134,12 @@ pub fn build_installed_info_fresh(installed: &InstalledAgent) -> Option<Installe
 /// happen (a broker that is down, or a node whose dispatcher was never
 /// installed, used to look exactly like success from the caller's side).
 pub async fn republish_installed_info(
-    state: &NodeHttpState,
+    node_state: &SharedNodeState,
+    identity: &tokio::sync::RwLock<crate::model::identity::NodeIdentity>,
     instance_id: &str,
 ) -> Result<(), String> {
     let entry = {
-        let node = state.node.read().await;
+        let node = node_state.read().await;
         node.installed_agents.get(instance_id).cloned()
     };
     let Some(entry) = entry else {
@@ -149,7 +150,7 @@ pub async fn republish_installed_info(
             "cannot rebuild the installed info of '{instance_id}' (manifest unreadable)"
         ));
     };
-    let node_id = state.identity.read().await.node_id.clone();
+    let node_id = identity.read().await.node_id.clone();
     let topic = acowork_core::node::node_agent_installed_topic(&node_id, instance_id);
     crate::middleware::common::mqtt_dispatcher::publish_installed_info(topic, info)
         .await

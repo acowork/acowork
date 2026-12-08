@@ -34,8 +34,9 @@ use acowork_core::supervisor::{
     parse_sse_frame,
 };
 
-use crate::lsp_registry::SharedLspRegistry;
-use crate::state::{LspRelayRestartRequest, SharedNodeState};
+use crate::middleware::domain::lsp_registry::SharedLspRegistry;
+use crate::state::{SharedNodeState};
+use crate::adapter::http::state::{LspRelayRestartRequest};
 use tokio::sync::mpsc;
 
 use super::lsp_relay::{
@@ -566,7 +567,7 @@ async fn run_monitor_session(
             // probe result into `install_state`. Not forced — a fresh relay
             // has an empty status cache and will probe for real either way,
             // while a relay that merely reconnected should serve from TTL.
-            crate::lsp_converge::spawn_converge(
+            crate::middleware::domain::lsp_converge::spawn_converge(
                 cfg.lsp_registry.clone(),
                 cfg.bind_host.clone(),
                 cfg.port,
@@ -685,7 +686,7 @@ mod tests {
                 config_dir: std::path::PathBuf::from("/tmp/acowork-node"),
                 asset_dir: None,
             },
-            lsp_registry: crate::lsp_registry::for_tests(std::path::Path::new("/tmp/acowork-node"), None),
+            lsp_registry: crate::middleware::domain::lsp_registry::for_tests(std::path::Path::new("/tmp/acowork-node"), None),
         }
     }
 
@@ -710,7 +711,7 @@ mod tests {
                 config_dir: std::path::PathBuf::from("/tmp"),
                 asset_dir: Some(std::path::PathBuf::from("/tmp/assets")),
             },
-            lsp_registry: crate::lsp_registry::for_tests(std::path::Path::new("/tmp"), None),
+            lsp_registry: crate::middleware::domain::lsp_registry::for_tests(std::path::Path::new("/tmp"), None),
         };
         assert_eq!(cfg.port, 0);
         assert_eq!(cfg.advertise_host, "192.168.1.10");

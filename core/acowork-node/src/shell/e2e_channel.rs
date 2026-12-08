@@ -25,7 +25,8 @@ use super::*;
 use axum::http;
 use crate::model::config::NodeConfig;
 use crate::model::identity::{EnrollmentState, NodeIdentity};
-use crate::state::{LspRelayControl, NodeHttpState, NodeState};
+use crate::state::{NodeState};
+use crate::adapter::http::state::{LspRelayControl, NodeHttpState};
 
 pub(super) const TOKEN: &str = "e2e-node-token";
 
@@ -47,7 +48,7 @@ fn state(home: &Path, max_sessions: usize) -> NodeHttpState {
             created_at: chrono::Utc::now(),
             enrolled_at: None,
         })),
-        lsp: crate::lsp_registry::for_tests(home, None),
+        lsp: crate::middleware::domain::lsp_registry::for_tests(home, None),
         lsp_relay: LspRelayControl::detached("127.0.0.1", 1),
         shell: std::sync::Arc::new(session::ShellRegistry::new(max_sessions)),
     }

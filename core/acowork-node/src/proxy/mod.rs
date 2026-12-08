@@ -47,7 +47,7 @@ use axum::{
 };
 use reqwest::header::HeaderValue;
 
-use crate::state::NodeHttpState;
+use crate::adapter::http::state::NodeHttpState;
 
 mod relay;
 
@@ -179,7 +179,7 @@ async fn proxy_agent(
             // inventory is the only source for a stopped agent, and every
             // human-facing surface reads it.
             if status.is_success() && refreshes_inventory(&method, &rest)
-                && let Err(e) = crate::middleware::domain::package::republish_installed_info(&state, &id).await
+                && let Err(e) = crate::middleware::domain::package::republish_installed_info(&state.node, &state.identity, &id).await
             {
                 // The Runtime already answered the user; a failed republish
                 // here is not the user's problem (the Runtime's own identity
@@ -287,7 +287,8 @@ mod tests {
 
     use crate::model::config::NodeConfig;
     use crate::model::identity::{EnrollmentState, NodeIdentity};
-    use crate::state::{NodeState, NodeHttpState};
+    use crate::state::{NodeState};
+use crate::adapter::http::state::{NodeHttpState};
 
     fn http_state(node_token: Option<&str>) -> NodeHttpState {
         NodeHttpState {
@@ -304,8 +305,8 @@ mod tests {
             })),
             // Not under test here: an empty registry and a relay handle on an
             // unused port.
-            lsp: crate::lsp_registry::for_tests(std::path::Path::new("."), None),
-            lsp_relay: crate::state::LspRelayControl::detached("127.0.0.1", 1),
+            lsp: crate::middleware::domain::lsp_registry::for_tests(std::path::Path::new("."), None),
+            lsp_relay: crate::adapter::http::state::LspRelayControl::detached("127.0.0.1", 1),
             // ADR-130: no shell in these tests — a disabled table can never
             // take a slot, so nothing depends on the build machine having a shell.
             shell: crate::shell::ShellRegistry::disabled_shared(),

@@ -21,7 +21,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::middleware::domain::node_identity::DaemonNodeIdentityService;
 use crate::service::node_identity::{NodeIdentityService, RenameError};
-use crate::state::NodeHttpState;
+use crate::adapter::http::state::NodeHttpState;
 
 /// Body of `PATCH /node/name`.
 #[derive(Debug, Deserialize)]
@@ -103,8 +103,8 @@ mod tests {
             })),
             // Not under test here: an empty registry over the fixture home
             // and a relay handle on an unused port.
-            lsp: crate::lsp_registry::for_tests(home, None),
-            lsp_relay: crate::state::LspRelayControl::detached("127.0.0.1", 1),
+            lsp: crate::middleware::domain::lsp_registry::for_tests(home, None),
+            lsp_relay: crate::adapter::http::state::LspRelayControl::detached("127.0.0.1", 1),
             // ADR-130: no shell in these tests.
             shell: crate::shell::ShellRegistry::disabled_shared(),
         }
