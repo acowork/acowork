@@ -1,0 +1,61 @@
+//! Node presence: the `ready` envelope and its periodic re-assert.
+//!
+//! S3: moved out of `control/mod.rs` unchanged. Presence is what lets a
+//! Gateway distinguish a restarted node from a stale retained record.
+
+use acowork_core::mqtt_proto::{data_envelope, DataEnvelope};
+
+use acowork_core::node::{node_ready_topic, node_status_topic};
+use rumqttc::QoS;
+
+use super::mqtt::NodeMqttClient;
+
+/// The retained NodeReady envelope. Shared by the ConnAck bootstrap path
+/// and the periodic presence re-assert so the two can never drift.
+///
+/// `boot_epoch` is the discriminator between those two callers' meanings:
+/// the ConnAck publish is a boot announcement, the periodic one is a
+/// presence heartbeat of the SAME boot. Consumers that owe boot-scoped
+/// work (autostart) key on the value, not on the message count.
+pub(super) fn node_ready_envelope(node_id: &str, boot_epoch: u64) -> DataEnvelope {
+    DataEnvelope {
+        version: 1,
+        payload: Some(data_envelope::Payload::NodeReady(
+            acowork_core::mqtt_proto::NodeReady {
+                node_id: node_id.to_string(),
+                protocol_version: 1,
+                boot_epoch: u32::try_from(boot_epoch).unwrap_or(u32::MAX),
+            },
+        )),
+    }
+}
+
+/// Re-assert the node's retained presence on the CURRENT MQTT connection.
+///
+/// `NodeMqttClient` (rather than the ConnAck's captured `AsyncClient`) is
+/// used deliberately: it resolves the live connection handle, so a
+/// soft-restart / sleep-wake reconnect is covered by the same loop.
+pub(super) async fn reassert_presence(client: &NodeMqttClient, node_id: &str, boot_epoch: u64) {
+    if let Err(e) = client
+        .publish_text(
+            &node_status_topic(node_id),
+            "online",
+            QoS::AtLeastOnce,
+            true,
+        )
+        .await
+    {
+        tracing::warn!(error = %e, "Failed to re-assert node status=online");
+    }
+    if let Err(e) = client
+        .publish_envelope(
+            &node_ready_topic(node_id),
+            &node_ready_envelope(node_id, boot_epoch),
+            QoS::AtLeastOnce,
+            true,
+        )
+        .await
+    {
+        tracing::warn!(error = %e, "Failed to re-assert NodeReady (retained)");
+    }
+}

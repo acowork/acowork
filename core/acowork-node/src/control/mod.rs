@@ -18,6 +18,11 @@
 //! duplicates are filtered by [`dedup::RequestDedup`].
 
 pub mod commands;
+pub mod enroll;
+pub mod incoming;
+pub mod presence;
+pub mod shutdown;
+pub mod watchdog;
 pub mod dedup;
 pub mod install_exec;
 pub mod mqtt;
@@ -30,11 +35,11 @@ use tokio::sync::{Mutex, RwLock};
 use prost::Message as _;
 
 use acowork_core::mqtt_proto::{
-    data_envelope, DataEnvelope, NodeControlCommand, NodeEnroll, NodeEvent,
+    data_envelope, DataEnvelope, NodeEvent,
 };
 use acowork_core::node::{
-    node_agent_events_topic, node_agent_installed_topic, node_enroll_topic, node_events_topic,
-    node_info_topic, node_lsps_topic, node_ready_topic, node_sidecar_status_topic,
+    node_agent_installed_topic, node_events_topic,
+    node_info_topic, node_ready_topic,
     node_status_topic,
 };
 
@@ -77,56 +82,6 @@ const PRESENCE_REASSERT_INTERVAL: std::time::Duration = std::time::Duration::fro
 /// First re-assert lands quickly, so a cold start does not have to wait a
 /// full interval before the node becomes an installable target.
 const PRESENCE_FIRST_DELAY: std::time::Duration = std::time::Duration::from_secs(1);
-
-/// The retained NodeReady envelope. Shared by the ConnAck bootstrap path
-/// and the periodic presence re-assert so the two can never drift.
-///
-/// `boot_epoch` is the discriminator between those two callers' meanings:
-/// the ConnAck publish is a boot announcement, the periodic one is a
-/// presence heartbeat of the SAME boot. Consumers that owe boot-scoped
-/// work (autostart) key on the value, not on the message count.
-fn node_ready_envelope(node_id: &str, boot_epoch: u64) -> DataEnvelope {
-    DataEnvelope {
-        version: 1,
-        payload: Some(data_envelope::Payload::NodeReady(
-            acowork_core::mqtt_proto::NodeReady {
-                node_id: node_id.to_string(),
-                protocol_version: 1,
-                boot_epoch: u32::try_from(boot_epoch).unwrap_or(u32::MAX),
-            },
-        )),
-    }
-}
-
-/// Re-assert the node's retained presence on the CURRENT MQTT connection.
-///
-/// `NodeMqttClient` (rather than the ConnAck's captured `AsyncClient`) is
-/// used deliberately: it resolves the live connection handle, so a
-/// soft-restart / sleep-wake reconnect is covered by the same loop.
-async fn reassert_presence(client: &NodeMqttClient, node_id: &str, boot_epoch: u64) {
-    if let Err(e) = client
-        .publish_text(
-            &node_status_topic(node_id),
-            "online",
-            QoS::AtLeastOnce,
-            true,
-        )
-        .await
-    {
-        tracing::warn!(error = %e, "Failed to re-assert node status=online");
-    }
-    if let Err(e) = client
-        .publish_envelope(
-            &node_ready_topic(node_id),
-            &node_ready_envelope(node_id, boot_epoch),
-            QoS::AtLeastOnce,
-            true,
-        )
-        .await
-    {
-        tracing::warn!(error = %e, "Failed to re-assert NodeReady (retained)");
-    }
-}
 
 /// The node control plane daemon.
 pub struct NodeControlPlane {
@@ -175,180 +130,12 @@ fn refresh_live_advertise_host<S: std::ops::Deref<Target = NodeState>>(
 
 /// Extract the instance id from an agent-scoped control command
 /// (ADR-073). Returns `None` for the node-scoped commands (`Ping`,
-use commands::handle_command;
-
-/// closed, matching the pre-Phase-5a behavior.
-/// ADR-055 Phase 5a: build the NodeEnroll request envelope.
-///
-/// Enrollment is idempotent and re-run on every (re)connect: a node
-/// that already holds a Gateway-issued node_token presents it as the
-/// enrollment credential, so the Gateway can re-sync its store (e.g.
-/// after its `node_tokens.json` was lost) — the Gateway mints a fresh
-/// token in that case and the `enroll_result` reply updates the local
-/// identity. A one-shot-only enrollment could otherwise strand a node
-/// with a token the Gateway no longer recognizes, turning every
-/// reverse-proxied request into a 403 "invalid node token".
-///
-/// A node with NO credential (no `--token`, no persisted node_token)
-/// still sends the request with an empty `enrollment_token` instead
-/// of staying silent: with `mqtt.auth_enabled = false` the Gateway
-/// skips token validation (ADR-055 §6.8) and mints the first
-/// long-lived token, which is what lets the fail-closed node reverse
-/// proxy open for the Gateway. With auth on the Gateway answers
-/// `rejected` ("enrollment token required"); the node keeps failing
-fn build_enroll_payload(identity: &NodeIdentity, config: &NodeConfig) -> DataEnvelope {
-    // The one-time enrollment token (first boot, passed via CLI) wins;
-    // a persisted node_token doubles as the credential on re-enroll.
-    let token = config
-        .token
-        .as_deref()
-        .filter(|t| !t.is_empty())
-        .or(identity.node_token.as_deref())
-        .unwrap_or_default();
-    let info = build_node_info(identity, config, &config.advertise_host, 0);
-    let enroll = NodeEnroll {
-        node_id: identity.node_id.clone(),
-        os: info.os,
-        arch: info.arch,
-        node_version: info.node_version,
-        protocol_version: info.protocol_version,
-        capabilities: info.capabilities,
-        enrollment_token: token.to_string(),
-    };
-    DataEnvelope {
-        version: 1,
-        payload: Some(data_envelope::Payload::NodeEnroll(enroll)),
-    }
-}
-
-/// Publish the enrollment request on `acowork/nodes/{id}/enroll`
-/// (QoS 1, non-retained). Returns true when the request was actually
-/// published. Re-run on every (re)connect by the bootstrap —
-/// idempotent: the Gateway reuses the node's token when the presented
-/// credential still matches (see `build_enroll_payload`).
-async fn publish_enroll(
-    client: &AsyncClient,
-    identity: &NodeIdentity,
-    config: &NodeConfig,
-) -> bool {
-    let envelope = build_enroll_payload(identity, config);
-    let topic = node_enroll_topic(&identity.node_id);
-    match client
-        .publish(
-            topic.clone(),
-            QoS::AtLeastOnce,
-            false,
-            prost::Message::encode_to_vec(&envelope),
-        )
-        .await
-    {
-        Ok(()) => {
-            tracing::info!(topic = %topic, "Node enrollment request published");
-            true
-        }
-        Err(e) => {
-            tracing::warn!(error = %e, topic = %topic, "Failed to publish enrollment request");
-            false
-        }
-    }
-}
-
-/// Handle an `acowork/nodes/{id}/enroll_result` reply: persist the
-/// Gateway-issued node_token into identity.json. Returns true when
-/// the topic was an enroll_result (consumed).
-///
-/// Idempotent (ADR-055 §6.12): a same-token reply is a no-op. When
-/// the Gateway mints a NEW token (its own `node_tokens.json` was
-/// lost between restarts, so a re-enroll could not reuse the old
-/// one), the reply overwrites the local token — the Gateway is the
-/// authority, and only `status=ok` + non-empty replies reach this
-/// point, so a stale/error reply can never clear or corrupt the
-/// stored credential.
-async fn handle_enroll_result(
-    topic: &str,
-    payload: &[u8],
-    identity: &Arc<RwLock<NodeIdentity>>,
-    home: &std::path::Path,
-) -> bool {
-    let Some(node_id) = topic
-        .strip_prefix("acowork/nodes/")
-        .and_then(|rest| rest.strip_suffix("/enroll_result"))
-    else {
-        return false;
-    };
-    let Ok(envelope) = DataEnvelope::decode(payload) else {
-        tracing::warn!(topic, "Undecodable enroll_result payload");
-        return true;
-    };
-    let Some(data_envelope::Payload::NodeEnrollResult(result)) = envelope.payload else {
-        return true;
-    };
-    if result.node_id != node_id {
-        tracing::warn!(
-            topic,
-            result_node = %result.node_id,
-            "enroll_result node_id does not match topic"
-        );
-        return true;
-    }
-    if result.status != "ok" || result.node_token.is_empty() {
-        tracing::warn!(
-            topic,
-            status = %result.status,
-            message = %result.message,
-            "Enrollment rejected by Gateway — no node token issued"
-        );
-        return true;
-    }
-    let mut id = identity.write().await;
-    if id.node_token.as_deref() == Some(result.node_token.as_str()) {
-        return true; // Same token — nothing to do.
-    }
-    id.set_node_token(Some(result.node_token.clone()));
-    match id.save(home) {
-        Ok(()) => tracing::info!(
-            node_id = %id.node_id,
-            "Node token persisted to identity.json"
-        ),
-        Err(e) => tracing::warn!(error = %e, "Failed to persist node_token to identity.json"),
-    }
-    true
-}
-
-/// Extract (node_id, Some(instance_id)) from an agent-level control
-/// topic or (node_id, None) from a node-level control topic. Returns
-/// `None` for topics outside the control family.
-///
-/// ADR-073: the topic variable under `agents/` is the INSTANCE identity
-/// (`nodes/{node}/agents/{instance_id}/control/{cmd}`) and MUST parse
-/// as a UUIDv4 — package-id topics are rejected (the UUID validation
-/// gate at the command entry will reject them anyway).
-fn parse_control_topic(topic: &str, own_node_id: &str) -> Option<(String, Option<String>)> {
-    let agent_prefix = format!("acowork/nodes/{own_node_id}/agents/");
-    let node_prefix = format!("acowork/nodes/{own_node_id}/control/");
-    if let Some(rest) = topic.strip_prefix(&agent_prefix) {
-        // rest = {instance_id}/control/{cmd}
-        //
-        // Routing decision only — we intentionally do NOT validate the
-        // UUID shape of `instance_id` here. Doing so would silently
-        // drop malformed agent-scoped commands and prevent the
-        // handler from emitting an error reply, defeating ADR-073's
-        // "reject before any side effect" contract (every handler
-        // re-validates `instance_id` via `AgentInstanceId::from_string`
-        // before touching FS / process / queue).
-        let mut parts = rest.splitn(3, '/');
-        let instance_id = parts.next().unwrap_or("");
-        let control = parts.next().unwrap_or("");
-        if !instance_id.is_empty() && control == "control" {
-            return Some((own_node_id.to_string(), Some(instance_id.to_string())));
-        }
-        return None;
-    }
-    if topic.strip_prefix(&node_prefix).is_some() {
-        return Some((own_node_id.to_string(), None));
-    }
-    None
-}
+use enroll::{handle_enroll_result, publish_enroll};
+use shutdown::{clear_retained, drain_running_agents};
+use incoming::handle_incoming;
+use presence::{node_ready_envelope, reassert_presence};
+use crate::model::identity::validate_rename_target;
+use watchdog::spawn_http_watchdog;
 
 impl NodeControlPlane {
     /// Run the daemon: connect, bootstrap on every (re)connect,
@@ -900,74 +687,6 @@ impl NodeControlPlane {
         };
 
         plane.run_loop().await
-    }
-}
-
-/// Spawn a process-level watchdog thread that probes the node's own
-/// `/health` endpoint with blocking sockets.
-///
-/// Background (2026-08 incident): after a long idle period the axum
-/// accept loop can hang while the kernel still completes TCP
-/// handshakes — connects succeed but no response ever arrives, leaving
-/// every Gateway reverse-proxy request stuck at the 30 s client
-/// timeout. Because the node HTTP server shares one tokio runtime with
-/// the rest of the node, an in-runtime watchdog would hang too; a
-/// plain OS thread with blocking I/O keeps ticking, so the node can
-/// exit and let the Gateway supervisor (`node_manager.rs`) respawn it.
-fn spawn_http_watchdog(proxy_port: u16) {
-    if let Err(e) = std::thread::Builder::new()
-        .name("http-watchdog".to_string())
-        .spawn(move || {
-            const PROBE_INTERVAL: std::time::Duration = std::time::Duration::from_secs(10);
-            const MAX_CONSECUTIVE_FAILURES: u32 = 3;
-            let mut failures: u32 = 0;
-            loop {
-                std::thread::sleep(PROBE_INTERVAL);
-                match probe_health(proxy_port) {
-                    Ok(()) => failures = 0,
-                    Err(e) => {
-                        failures += 1;
-                        tracing::warn!(failures, error = %e, "Node /health probe failed");
-                        if failures >= MAX_CONSECUTIVE_FAILURES {
-                            tracing::error!(
-                                "Node HTTP server unresponsive — exiting so the Gateway respawns the node"
-                            );
-                            std::process::exit(1);
-                        }
-                    }
-                }
-            }
-        })
-    {
-        tracing::warn!(error = %e, "Failed to spawn node HTTP watchdog");
-    }
-}
-
-/// Probe `http://127.0.0.1:{port}/health` with a blocking socket.
-///
-/// A successful TCP connect is NOT sufficient — the hang symptom is
-/// connects succeeding with no application-level response — so a probe
-/// only passes when an `HTTP/1.x 200` response line arrives within the
-/// read timeout.
-fn probe_health(port: u16) -> std::io::Result<()> {
-    use std::io::{Read, Write};
-    use std::net::{SocketAddr, TcpStream};
-
-    let addr = SocketAddr::from(([127, 0, 0, 1], port));
-    let mut stream = TcpStream::connect_timeout(&addr, std::time::Duration::from_secs(3))?;
-    stream.set_read_timeout(Some(std::time::Duration::from_secs(3)))?;
-    stream.set_write_timeout(Some(std::time::Duration::from_secs(3)))?;
-    stream.write_all(b"GET /health HTTP/1.1\r\nHost: 127.0.0.1\r\nConnection: close\r\n\r\n")?;
-    let mut buf = [0u8; 64];
-    let n = stream.read(&mut buf)?;
-    let head = String::from_utf8_lossy(&buf[..n]);
-    if head.starts_with("HTTP/1.1 200") || head.starts_with("HTTP/1.0 200") {
-        Ok(())
-    } else {
-        Err(std::io::Error::new(
-            std::io::ErrorKind::UnexpectedEof,
-            format!("unexpected /health response: {head:?}"),
-        ))
     }
 }
 
@@ -1539,184 +1258,6 @@ impl NodeControlPlane {
     }
 }
 
-/// Validate a rename target (ADR-075 D2/D4): a valid `node_name` slug
-/// (which already rejects the reserved word `"local"` and consecutive
-/// `--`), different from the current name. `node_id` is never touched.
-fn validate_rename_target(old_name: &str, new_name: &str) -> Result<(), NodeError> {
-    if !acowork_core::node::node_name_is_valid(new_name) {
-        return Err(NodeError::Identity(format!(
-            "Invalid node name '{new_name}': must be 2-32 chars of [a-z0-9-], \
-             no consecutive '--', no leading/trailing hyphen, and must not \
-             be the reserved word 'local'"
-        )));
-    }
-    if new_name == old_name {
-        return Err(NodeError::Identity(format!(
-            "Node is already named '{old_name}'"
-        )));
-    }
-    Ok(())
-}
-
-/// Clear a node's retained status/info/installed topics with zero-byte
-/// publishes (MQTT delete semantics). Used by `leave` (current name).
-async fn clear_retained(
-    client: &AsyncClient,
-    node_id: &str,
-    installed: &[crate::state::InstalledAgent],
-) {
-    let _ = client
-        .publish(node_status_topic(node_id), QoS::AtLeastOnce, true, Vec::new())
-        .await;
-    let _ = client
-        .publish(node_info_topic(node_id), QoS::AtLeastOnce, true, Vec::new())
-        .await;
-    for entry in installed {
-        let _ = client
-            .publish(
-                node_agent_installed_topic(node_id, &entry.instance_id),
-                QoS::AtLeastOnce,
-                true,
-                Vec::new(),
-            )
-            .await;
-    }
-    // ADR-055 §6.7: also clear the node-local LSP relay retained set.
-    let _ = client
-        .publish(node_lsps_topic(node_id), QoS::AtLeastOnce, true, Vec::new())
-        .await;
-    let _ = client
-        .publish(
-            node_sidecar_status_topic(node_id, "lsp_relay"),
-            QoS::AtLeastOnce,
-            true,
-            Vec::new(),
-        )
-        .await;
-}
-
-/// SIGTERM every running Runtime tracked in the persisted snapshot and
-/// wait for each to exit (ADR-055 §6.13.2 `leave` graceful drain).
-async fn drain_running_agents(home: &std::path::Path) {
-    let Some(snapshot) = NodeState::load_snapshot(home) else {
-        return;
-    };
-    for agent in snapshot.agents {
-        tracing::info!(agent_id = %agent.agent_id, pid = agent.pid, "Draining Runtime for leave");
-        if let Err(e) = kill_agent_process(agent.pid).await {
-            tracing::warn!(pid = agent.pid, error = %e, "Failed to terminate Runtime during leave");
-            continue;
-        }
-        // Wait up to ~10s for the process to exit so the broker observes
-        // the Runtime LWT before we clear the node retained set.
-        for _ in 0..40 {
-            if !crate::process::spawn::is_process_alive(agent.pid) {
-                break;
-            }
-            tokio::time::sleep(std::time::Duration::from_millis(250)).await;
-        }
-    }
-}
-
-/// Process one incoming control-plane message.
-///
-/// QoS 1 duplicate discipline: if the request_id was already handled,
-/// re-send the cached reply without re-executing.
-async fn handle_incoming(
-    own_node_id: &str,
-    topic: &str,
-    payload: &[u8],
-    dedup: &Arc<Mutex<RequestDedup>>,
-    state: &SharedNodeState,
-    config: &NodeConfig,
-    identity: &Arc<RwLock<NodeIdentity>>,
-) -> Result<(), NodeError> {
-    let Some((topic_node_id, agent_id)) = parse_control_topic(topic, own_node_id) else {
-        // Not a control topic (e.g. our own retained publishes echoed
-        // back if subscribed broadly) — ignore silently.
-        return Ok(());
-    };
-
-    let command: NodeControlCommand =
-        DataEnvelope::decode(payload)
-            .map_err(|e| NodeError::Protocol(format!("Bad NodeControlCommand envelope: {e}")))?
-            .payload
-            .and_then(|p| match p {
-                data_envelope::Payload::NodeControlCommand(cmd) => Some(cmd),
-                _ => None,
-            })
-            .ok_or_else(|| {
-                NodeError::Protocol(format!(
-                    "Envelope on control topic '{topic}' is not a NodeControlCommand"
-                ))
-            })?;
-
-    if command.node_id != topic_node_id {
-        return Err(NodeError::Protocol(format!(
-            "command.node_id '{}' != topic node_id '{}'",
-            command.node_id, topic_node_id
-        )));
-    }
-
-    let request_id = command.request_id.clone();
-    if request_id.is_empty() {
-        return Err(NodeError::Protocol(
-            "NodeControlCommand without request_id".to_string(),
-        ));
-    }
-
-    // Determine the reply topic BEFORE the dedup check so duplicates
-    // are re-sent to the same place.
-    let reply_topic = match &agent_id {
-        Some(aid) => node_agent_events_topic(own_node_id, aid),
-        None => node_events_topic(own_node_id),
-    };
-
-    // Take the cached reply out of the dedup lock before publishing:
-    // `publish_event` awaits the MQTT dispatcher, so holding the dedup
-    // lock across it would stall every later control command if the
-    // publish ever blocks (same lock-discipline class as the reaper
-    // regression introduced by 261a8f77).
-    let cached = {
-        let mut d = dedup.lock().await;
-        if d.contains(&request_id) {
-            d.cached_reply(&request_id).cloned()
-        } else {
-            None
-        }
-    };
-    if let Some(cached) = cached {
-        tracing::debug!(
-            request_id = %request_id,
-            "Duplicate control command — re-sending cached reply"
-        );
-        publish_event(reply_topic, cached).await?;
-        return Ok(());
-    }
-
-    let node_token = identity.read().await.node_token.clone();
-    let reply = handle_command(state, config, &command, node_token.as_deref()).await;
-    let reply_clone = reply.clone();
-    {
-        let mut d = dedup.lock().await;
-        d.insert(&request_id, reply_clone);
-    }
-    publish_event(reply_topic, reply).await
-}
-
-/// Publish a NodeEvent envelope (QoS 1, non-retained).
-///
-/// Events are results, not state — retained semantics would make an
-/// old result shadow new ones after a Gateway restart.
-async fn publish_event(topic: String, event: NodeEvent) -> Result<(), NodeError> {
-    // The message callback (sync closure) has no return channel to the
-    // owning `NodeMqttClient`, so reply publishes are routed through
-    // the process-wide dispatcher: the daemon installs its shared
-    // client handle at startup; `publish_event` fails fast (warn log)
-    // if it is missing.
-    dispatcher::publish(topic, event).await
-}
-
 /// Process-wide event dispatcher — facade over
 /// [`crate::middleware::common::mqtt_dispatcher`] (S2).
 ///
@@ -1749,6 +1290,12 @@ pub(crate) mod dispatcher {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use super::commands::handle_command;
+    use acowork_core::mqtt_proto::NodeControlCommand;
+    use super::incoming::parse_control_topic;
+    use crate::model::identity::validate_rename_target;
+    use super::watchdog::probe_health;
+    use super::enroll::build_enroll_payload;
     use super::commands::agent_lifecycle_instance_id;
     use acowork_core::mqtt_proto::node_control_command;
     use acowork_core::node::NODE_PROTOCOL_VERSION;
