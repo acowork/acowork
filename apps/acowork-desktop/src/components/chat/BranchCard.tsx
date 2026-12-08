@@ -75,9 +75,15 @@ export function BranchCard({ id, brief, messages, at, coords, evidence }: Branch
         )}
         <Archive className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
         <span className="shrink-0 font-mono">{id}</span>
-        <span className="shrink-0 opacity-80">
-          · {t("branches.archivedRounds", { count: messages })}
-        </span>
+        {/* The round count is scraped from the tool result's prose, so a
+            reworded result leaves it 0 — showing nothing beats showing
+            "archived 0 rounds". ponytail: prose-scraped, upgrade path is to
+            carry `messages` in the tool result's structured payload. */}
+        {messages > 0 ? (
+          <span className="shrink-0 opacity-80">
+            · {t("branches.archivedRounds", { count: messages })}
+          </span>
+        ) : null}
         {clock ? <span className="shrink-0 opacity-60">· {clock}</span> : null}
         {!open ? (
           <span className="truncate opacity-80" data-branch-brief>

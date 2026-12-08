@@ -97,6 +97,7 @@ export function BranchEvidence({
   const [rawOpen, setRawOpen] = useState(false);
   const [raw, setRaw] = useState<BranchRawPage | null>(null);
   const [rawError, setRawError] = useState(false);
+  const [rawLoading, setRawLoading] = useState(false);
   const [reload, setReload] = useState(0);
 
   useEffect(() => {
@@ -117,8 +118,9 @@ export function BranchEvidence({
 
   const loadRaw = useCallback(
     async (offset: number) => {
-      if (!coords) return;
+      if (!coords || rawLoading) return;
       setRawError(false);
+      setRawLoading(true);
       try {
         const page = await fetchBranchRaw(coords, branchId, { offset });
         setRaw((prev) =>
@@ -128,9 +130,11 @@ export function BranchEvidence({
         );
       } catch {
         setRawError(true);
+      } finally {
+        setRawLoading(false);
       }
     },
-    [coords, branchId],
+    [coords, branchId, rawLoading],
   );
 
   useEffect(() => {
@@ -177,7 +181,7 @@ export function BranchEvidence({
         </button>
       ) : null}
 
-      {!error && !detail && coords ? (
+      {!error && !detail && coords && !evidenceProp?.length ? (
         <div className="flex flex-col gap-1" aria-busy="true" data-branch-skeleton>
           <span className="h-2 w-2/3 animate-pulse rounded bg-surface-subtle" />
           <span className="h-2 w-1/2 animate-pulse rounded bg-surface-subtle" />
@@ -237,7 +241,8 @@ export function BranchEvidence({
                 <button
                   type="button"
                   onClick={() => void loadRaw(raw.rows.length)}
-                  className="mt-1 text-text-tertiary hover:text-text-secondary"
+                  disabled={rawLoading}
+                  className="mt-1 text-text-tertiary hover:text-text-secondary disabled:opacity-50"
                 >
                   {t("branches.rawMore")}
                 </button>

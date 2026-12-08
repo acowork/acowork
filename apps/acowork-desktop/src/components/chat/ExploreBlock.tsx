@@ -991,7 +991,15 @@ function ToolCallItem({ call, result, pendingApproval, currentSessionId, branchC
     result?.content ?? "",
   );
   if (archived) {
-    return <BranchCard {...archived} coords={branchCoords ?? null} />;
+    // The row's own timestamp is the card's time — the tool result's prose has
+    // none, and a card without a clock reads like it happened never.
+    return (
+      <BranchCard
+        {...archived}
+        at={call.timestamp ? new Date(call.timestamp).toISOString() : ""}
+        coords={branchCoords ?? null}
+      />
+    );
   }
 
   return (
