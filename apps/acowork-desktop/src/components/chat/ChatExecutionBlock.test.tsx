@@ -25,6 +25,7 @@
 import { fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { describe, expect, it, vi, beforeEach } from "vitest";
 import { ChatExecutionBlock } from "./ChatExecutionBlock";
+import { BUBBLE_RADIUS_CLASS } from "./bubbleShape";
 import type { ChatBlockEntry } from "../../lib/chatBlocks";
 import type { ChatMessageRow } from "../../stores/chatSessionStore";
 import type { RoundItem, RunBlock } from "./chatTranscriptGroups";
@@ -937,8 +938,9 @@ describe("ChatExecutionBlock", () => {
     // message; only the half-opacity seam under it says "this is a title".
     expect(header.className).toContain("bg-chat-bubble");
     expect(header.className).toContain("border-b");
-    // The highlight color is a button background, never a border or a title.
-    expect(header.className).not.toContain("--color-accent");
+    // Accent may be the button's hover wash — that IS a button background.
+    // What it must never be is the seam: separation is the border below.
+    expect(header.className).not.toMatch(/border[^ ]*--color-accent/);
     expect(document.querySelector("[class*='border-l-2']")).toBeTruthy();
     expect(container.querySelector("[class*='border-hairline']")).toBeNull();
   });
@@ -974,7 +976,9 @@ describe("ChatExecutionBlock", () => {
     // The block is a BUBBLE, aimed at its avatar like every agent message: the
     // corner nearest the avatar square, the other three large. A card here read
     // as a box dropped into a conversation.
-    expect(card.className).toContain("rounded-xl");
+    // Same radius as every other bubble: the constant is the whole contract,
+    // so pinning "12px" here made the assertion and the design drift apart.
+    expect(card.className).toContain(BUBBLE_RADIUS_CLASS);
     expect(card.className).toContain("rounded-tl-none");
   });
 
