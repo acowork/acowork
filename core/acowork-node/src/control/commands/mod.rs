@@ -81,7 +81,7 @@ async fn process_manager(
 /// - `ping` → always succeeds (stateless);
 /// - `start`/`stop` → already-running / already-exited return success;
 /// - `install`/`uninstall`/`skills_import` → local package operations;
-pub(super) async fn handle_command(
+pub(crate) async fn handle_command(
     state: &SharedNodeState,
     config: &NodeConfig,
     command: &NodeControlCommand,

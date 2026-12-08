@@ -15,7 +15,7 @@ use tokio::sync::{Mutex, RwLock};
 use crate::middleware::common::request_dedup::RequestDedup;
 use super::dispatcher;
 use super::enroll::{handle_enroll_result, publish_enroll};
-use super::incoming::handle_incoming;
+use crate::adapter::mqtt::incoming::handle_incoming;
 use crate::middleware::common::mqtt_client::{
     NodeMqttClient, NodeMqttMessageCallback, SharedNodeMqttCredentials,
 };

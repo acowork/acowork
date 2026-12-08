@@ -5,7 +5,8 @@
 //! holds no rules: what a category means, what may be deleted and what a
 //! refusal costs all live behind the trait.
 //!
-//! `http` is the node listener (`:19900`); the MQTT control plane and the
-//! CLI join it in S3 / S4.
+//! `http` is the node listener (`:19900`), `mqtt` the control plane; the
+//! CLI joins them in S4.
 
 pub mod http;
+pub mod mqtt;

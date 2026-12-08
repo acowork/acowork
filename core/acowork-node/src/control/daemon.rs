@@ -10,7 +10,7 @@ use acowork_core::node::{node_info_topic, node_ready_topic, node_status_topic};
 use rumqttc::QoS;
 
 use super::dispatcher;
-use super::presence::reassert_presence;
+use crate::adapter::mqtt::presence::reassert_presence;
 use super::{refresh_live_advertise_host, NodeControlPlane};
 use crate::model::error::NodeError;
 use crate::model::identity::{EnrollmentState, NodeIdentity};

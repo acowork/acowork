@@ -1,8 +1,10 @@
 //! Inbound control-plane message handling: topic routing, envelope
 //! decode, QoS 1 duplicate discipline and reply publish.
 //!
-//! S3: moved out of `control/mod.rs` unchanged. Command execution itself
-//! lives in `control::commands`.
+//! This is the MQTT edge: it owns topic shape, envelope decoding and the
+//! QoS 1 reply discipline, and nothing about what a command does.
+//! Command execution lives in `control::commands` (moving behind a
+//! service trait is the agent_lifecycle step).
 
 use std::sync::Arc;
 
@@ -11,9 +13,9 @@ use acowork_core::node::{node_agent_events_topic, node_events_topic};
 use prost::Message as _;
 use tokio::sync::{Mutex, RwLock};
 
-use super::commands::handle_command;
+use crate::control::commands::handle_command;
 use crate::middleware::common::request_dedup::RequestDedup;
-use super::dispatcher;
+use crate::control::dispatcher;
 use crate::model::config::NodeConfig;
 use crate::model::error::NodeError;
 use crate::model::identity::NodeIdentity;
@@ -27,7 +29,7 @@ use crate::state::SharedNodeState;
 /// (`nodes/{node}/agents/{instance_id}/control/{cmd}`) and MUST parse
 /// as a UUIDv4 — package-id topics are rejected (the UUID validation
 /// gate at the command entry will reject them anyway).
-pub(super) fn parse_control_topic(topic: &str, own_node_id: &str) -> Option<(String, Option<String>)> {
+pub(crate) fn parse_control_topic(topic: &str, own_node_id: &str) -> Option<(String, Option<String>)> {
     let agent_prefix = format!("acowork/nodes/{own_node_id}/agents/");
     let node_prefix = format!("acowork/nodes/{own_node_id}/control/");
     if let Some(rest) = topic.strip_prefix(&agent_prefix) {
@@ -58,7 +60,7 @@ pub(super) fn parse_control_topic(topic: &str, own_node_id: &str) -> Option<(Str
 ///
 /// QoS 1 duplicate discipline: if the request_id was already handled,
 /// re-send the cached reply without re-executing.
-pub(super) async fn handle_incoming(
+pub(crate) async fn handle_incoming(
     own_node_id: &str,
     topic: &str,
     payload: &[u8],
@@ -144,7 +146,7 @@ pub(super) async fn handle_incoming(
 ///
 /// Events are results, not state — retained semantics would make an
 /// old result shadow new ones after a Gateway restart.
-pub(super) async fn publish_event(topic: String, event: NodeEvent) -> Result<(), NodeError> {
+pub(crate) async fn publish_event(topic: String, event: NodeEvent) -> Result<(), NodeError> {
     // The message callback (sync closure) has no return channel to the
     // owning `NodeMqttClient`, so reply publishes are routed through
     // the process-wide dispatcher: the daemon installs its shared

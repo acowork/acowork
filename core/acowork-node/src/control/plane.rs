@@ -17,11 +17,11 @@ use tokio::sync::{Mutex, RwLock};
 use crate::middleware::common::request_dedup::RequestDedup;
 use super::dispatcher;
 use super::install_exec;
-use super::incoming::handle_incoming;
+use crate::adapter::mqtt::incoming::handle_incoming;
 use crate::middleware::common::mqtt_client::{
     NodeMqttClient, NodeMqttMessageCallback, SharedNodeMqttCredentials,
 };
-use super::presence::node_ready_envelope;
+use crate::adapter::mqtt::presence::node_ready_envelope;
 use super::{refresh_live_advertise_host, NodeControlPlane};
 use crate::model::config::NodeConfig;
 use crate::model::error::NodeError;

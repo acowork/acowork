@@ -1,7 +1,7 @@
 //! Node presence: the `ready` envelope and its periodic re-assert.
 //!
-//! S3: moved out of `control/mod.rs` unchanged. Presence is what lets a
-//! Gateway distinguish a restarted node from a stale retained record.
+//! Presence is what lets a Gateway distinguish a restarted node from a
+//! stale retained record (ADR-113).
 
 use acowork_core::mqtt_proto::{data_envelope, DataEnvelope};
 
@@ -17,7 +17,7 @@ use crate::middleware::common::mqtt_client::NodeMqttClient;
 /// the ConnAck publish is a boot announcement, the periodic one is a
 /// presence heartbeat of the SAME boot. Consumers that owe boot-scoped
 /// work (autostart) key on the value, not on the message count.
-pub(super) fn node_ready_envelope(node_id: &str, boot_epoch: u64) -> DataEnvelope {
+pub(crate) fn node_ready_envelope(node_id: &str, boot_epoch: u64) -> DataEnvelope {
     DataEnvelope {
         version: 1,
         payload: Some(data_envelope::Payload::NodeReady(
@@ -35,7 +35,7 @@ pub(super) fn node_ready_envelope(node_id: &str, boot_epoch: u64) -> DataEnvelop
 /// `NodeMqttClient` (rather than the ConnAck's captured `AsyncClient`) is
 /// used deliberately: it resolves the live connection handle, so a
 /// soft-restart / sleep-wake reconnect is covered by the same loop.
-pub(super) async fn reassert_presence(client: &NodeMqttClient, node_id: &str, boot_epoch: u64) {
+pub(crate) async fn reassert_presence(client: &NodeMqttClient, node_id: &str, boot_epoch: u64) {
     if let Err(e) = client
         .publish_text(
             &node_status_topic(node_id),
