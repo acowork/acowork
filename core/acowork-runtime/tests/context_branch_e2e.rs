@@ -89,6 +89,16 @@ fn session(window: usize) -> Session {
             window,
             budget: Arc::new(std::sync::Mutex::new(RecallBudget::new(200_000))),
             pages: Arc::new(std::sync::Mutex::new(0)),
+            // The session's catalog is loaded when the host is built, exactly
+            // like a real session load.
+            index: Arc::new(std::sync::Mutex::new(
+                acowork_runtime::branch::layout::read_index(
+                    &acowork_runtime::branch::layout::session_dir(
+                        conv.conversations_dir(),
+                        SID,
+                    ),
+                ),
+            )),
         },
     );
     let tools = context_branch::tools::all_tools(registry.clone());

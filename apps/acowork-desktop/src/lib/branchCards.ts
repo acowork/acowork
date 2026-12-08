@@ -24,16 +24,15 @@ export type BranchKind = "archive" | "job";
  *  evidence list to show. */
 export type BranchQuality = "structured" | "verbose" | "unstructured";
 
-/** One L1 card: what the folded row needs, and nothing more. */
+/** One folded card: what the pill needs, and nothing more. There is no card
+ *  list endpoint — the card is drawn from the `context_archive` tool row, so the
+ *  facts here are the call's own arguments. */
 export interface BranchCardFacts {
   id: string;
   kind: BranchKind;
   quality: BranchQuality;
-  /** `goal → conclusion`, composed server-side. */
+  /** `goal → conclusion`. */
   brief: string;
-  /** Messages in the archived span (0 for a job, whose span is its own log). */
-  messages: number;
-  tokens: number;
   /** ISO-8601 — the timeline position of the card. */
   at: string;
 }
@@ -80,14 +79,11 @@ export function archivedCardFromToolCall(
   const evidence = Array.isArray(params.evidence)
     ? params.evidence.filter((e): e is string => typeof e === "string" && !!e.trim())
     : [];
-  const messages = Number(resultText.match(/(\d+)\s*条消息/)?.[1] ?? 0) || 0;
   return {
     id,
     kind: "archive",
     quality: "structured",
     brief: `${goal} → ${conclusion}`,
-    messages,
-    tokens: 0,
     at: "",
     evidence,
   };
@@ -108,8 +104,6 @@ export interface BranchCoords {
   sessionId: string;
 }
 
-/** Default L1 page size — mirrors the Runtime's `PAGE_DEFAULT`. */
-export const BRANCH_PAGE_DEFAULT = 20;
 /** L3 page size — mirrors the Runtime's `RAW_PAGE`. */
 export const BRANCH_RAW_PAGE = 50;
 
@@ -133,18 +127,6 @@ async function getJson<T>(url: string, signal?: AbortSignal): Promise<T> {
   return (await resp.json()) as T;
 }
 
-/** L1 — the newest cards, toward older ones with `before`. */
-export async function fetchBranchCards(
-  coords: BranchCoords,
-  opts?: { limit?: number; before?: string; signal?: AbortSignal },
-): Promise<{ cards: BranchCardFacts[]; next: string | null; total: number }> {
-  const q = new URLSearchParams();
-  q.set("limit", String(opts?.limit ?? BRANCH_PAGE_DEFAULT));
-  if (opts?.before) q.set("before", opts.before);
-  return getJson(base(coords, coords.sessionId) + `?${q.toString()}`, opts?.signal);
-}
-
-/** L2 — one card's evidence list. One request per card, cached by id upstream. */
 export async function fetchBranchDetail(
   coords: BranchCoords,
   branchId: string,

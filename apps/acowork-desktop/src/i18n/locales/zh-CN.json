@@ -3328,8 +3328,6 @@
     "palettePickProject": "选择要新建任务的项目…"
   },
   "branches": {
-    "archivedRounds": "已归档 {{count}} 条",
-    "archivedRounds_one": "已归档 {{count}} 条",
     "evidence": "做了什么",
     "raw": "原始记录",
     "rawMore": "加载更多",

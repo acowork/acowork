@@ -239,13 +239,10 @@ pub fn proxy_routes() -> Router<AppState> {
             "/api/agents/{id}/sessions/{sid}/rounds/{round_id}",
             get(proxy_get_round),
         )
-        // ADR-129: the archive-card read surface, three levels loaded on demand
-        // (paged cards / one card's evidence / its raw rows). Transparent like
-        // `rounds`: a branch is Runtime-private data (ADR-009 §5).
-        .route(
-            "/api/agents/{id}/sessions/{sid}/branches",
-            get(proxy_list_branches),
-        )
+        // ADR-129: the archive-card read surface, loaded on demand (one card's
+        // contract / its raw rows). Transparent like `rounds`: a branch is
+        // Runtime-private data (ADR-009 §5). No card *list* route — the card is
+        // drawn by the `context_archive` tool row itself.
         .route(
             "/api/agents/{id}/sessions/{sid}/branches/{branch_id}",
             get(proxy_get_branch),
@@ -1084,18 +1081,6 @@ async fn proxy_list_rounds(
     headers: HeaderMap,
 ) -> Response {
     let path = format!("/sessions/{}/rounds", sid);
-    let query = build_query_string(&params);
-    proxy_to_runtime(&state, &id, &path, &query, &headers).await
-}
-
-/// Reverse-proxy `GET .../sessions/{sid}/branches` — ADR-129 L1.
-async fn proxy_list_branches(
-    State(state): State<AppState>,
-    Path((id, sid)): Path<(String, String)>,
-    Query(params): Query<HashMap<String, String>>,
-    headers: HeaderMap,
-) -> Response {
-    let path = format!("/sessions/{}/branches", sid);
     let query = build_query_string(&params);
     proxy_to_runtime(&state, &id, &path, &query, &headers).await
 }

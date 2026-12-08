@@ -69,6 +69,17 @@ pub struct BranchHost {
     pub budget: Arc<Mutex<RecallBudget>>,
     /// Catalog pages read this turn.
     pub pages: Arc<Mutex<u32>>,
+    /// The session's branch catalog, in memory: read once when the session
+    /// loads, refreshed when an archive commits. `index.jsonl` is append-only
+    /// and only an archive writes it, so parsing it per request (or per turn)
+    /// was pure waste — every reader below goes through this instead.
+    pub index: Arc<Mutex<Vec<crate::branch::layout::BranchIndexEntry>>>,
+}
+
+/// A snapshot of the session's catalog. Cloned rather than borrowed so a caller
+/// never holds the lock while it renders or awaits.
+pub fn catalog(host: &BranchHost) -> Vec<crate::branch::layout::BranchIndexEntry> {
+    host.index.lock().map(|v| v.clone()).unwrap_or_default()
 }
 
 /// A finished subagent job, as the transcript needs it (ADR-129 §6).
@@ -123,6 +134,9 @@ impl ContextBranchRegistry {
             Some(previous) => Arc::new(BranchHost {
                 budget: Arc::clone(&previous.budget),
                 pages: Arc::clone(&previous.pages),
+                // The catalog outlives a host rebuild: it changes only when an
+                // archive commits, and that path updates it in place.
+                index: Arc::clone(&previous.index),
                 ..host
             }),
             None => Arc::new(host),

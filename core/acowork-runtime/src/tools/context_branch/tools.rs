@@ -15,7 +15,7 @@ use super::{
     TOOL_ARCHIVE, TOOL_INDEX, TOOL_RECALL,
 };
 use crate::agent::archive::{self, ArchiveRequest};
-use crate::branch::layout::{self, BranchKind};
+use crate::branch::layout::BranchKind;
 use crate::branch::recall::{self, RecallGate};
 
 fn failed(message: impl Into<String>) -> ToolResult {
@@ -172,6 +172,15 @@ impl Tool for ContextArchiveTool {
                         projection: outcome.projection.clone(),
                     },
                 );
+                // The catalog on disk just grew (this branch + any job rows
+                // queued behind it). Refresh the session's in-memory copy here,
+                // at the commit, so no reader ever re-parses the index file.
+                if let Ok(mut index) = host.index.lock() {
+                    *index = crate::branch::layout::read_index(&crate::branch::layout::session_dir(
+                        &host.conversations_dir,
+                        &host.session_id,
+                    ));
+                }
                 let jobs = if outcome.jobs > 0 {
                     format!("，并同步了 {} 条作业记录", outcome.jobs)
                 } else {
@@ -251,8 +260,9 @@ impl Tool for ContextIndexTool {
             Ok(v) => v,
             Err(r) => return Ok(r),
         };
-        let session_dir = layout::session_dir(&host.conversations_dir, &host.session_id);
-        let index = layout::read_index(&session_dir);
+        // The session's catalog, already in memory (ADR-129 §5.2): a catalog
+        // page must not re-parse the append-only index file.
+        let index = crate::tools::context_branch::catalog(&host);
         if index.is_empty() {
             return Ok(ok_text("目录还是空的：这个会话还没有归档过任何内容。".to_string()));
         }
@@ -393,14 +403,10 @@ impl Tool for ContextRecallTool {
         };
         let full = params.get("full").and_then(|v| v.as_bool()).unwrap_or(false);
 
-        let Some((entry, contract)) =
+        let Some((kind, contract)) =
             crate::branch::store::read_branch(&host.conversations_dir, &host.session_id, &id)
         else {
-            let known = layout::read_index(&layout::session_dir(
-                &host.conversations_dir,
-                &host.session_id,
-            ))
-            .len();
+            let known = crate::tools::context_branch::catalog(&host).len();
             return Ok(failed(format!(
                 "没有分支 {id}（目录里共 {known} 条）。id 形如 B-00007 / J-00003；\
                  用 context_index 查看目录。"
@@ -437,14 +443,14 @@ impl Tool for ContextRecallTool {
             });
         }
 
-        let kind = entry.kind;
+        // `kind` came with the contract — no catalog read, no id parsing here.
         let text = {
             let budget = host
                 .budget
                 .lock()
                 .map(|b| b.clone())
                 .unwrap_or_else(|_| crate::branch::recall::RecallBudget::new(0));
-            recall::render_recall(&entry.id, kind, &body, full, &budget)
+            recall::render_recall(&id, kind, &body, full, &budget)
         };
         Ok(ok_text(text))
     }

@@ -2712,8 +2712,6 @@
     "palettePickProject": "新しいタスクのプロジェクトを選択…"
   },
   "branches": {
-    "archivedRounds": "{{count}} 件をアーカイブ",
-    "archivedRounds_one": "{{count}} 件をアーカイブ",
     "evidence": "実施内容",
     "raw": "元の記録",
     "rawMore": "さらに読み込む",

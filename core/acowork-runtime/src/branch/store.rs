@@ -57,24 +57,23 @@ pub fn pending_jobs(session_dir: &Path, index: &[BranchIndexEntry]) -> Vec<Branc
         .collect()
 }
 
-/// Read one branch's catalog row and contract, for `context_recall` and the L2
-/// HTTP endpoint. Missing files are `None` — a branch whose artifact vanished
-/// stays in the catalog (the projection must keep saying it existed).
+/// Read one branch's kind and contract, for `context_recall` and the L2 HTTP
+/// endpoint.
+///
+/// **No catalog read.** The contract's path is a function of the id
+/// ([`layout::contract_rel_path`]), so opening one card costs one file instead
+/// of parsing every index line — the index is the list the model reads, not the
+/// address a reader needs.
 pub fn read_branch(
     conversations_dir: &Path,
     session_id: &str,
     id: &str,
-) -> Option<(BranchIndexEntry, ArchiveContract)> {
-    if !layout::is_branch_id(id) {
-        return None;
-    }
+) -> Option<(crate::branch::layout::BranchKind, ArchiveContract)> {
+    let kind = layout::kind_of_id(id)?;
     let session_dir = layout::session_dir(conversations_dir, session_id);
-    let entry = layout::read_index(&session_dir)
-        .into_iter()
-        .find(|e| e.id == id)?;
-    let text = std::fs::read_to_string(session_dir.join(&entry.contract)).ok()?;
+    let text = std::fs::read_to_string(session_dir.join(layout::contract_rel_path(kind, id))).ok()?;
     let contract = serde_json::from_str(&text).ok()?;
-    Some((entry, contract))
+    Some((kind, contract))
 }
 
 /// The audit copy of a branch's span (`branches/B-*.jsonl`), for the L3 view.

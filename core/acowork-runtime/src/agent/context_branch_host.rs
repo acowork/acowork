@@ -31,7 +31,7 @@ use crate::agent::loop_::AgentLoop;
 use crate::branch::layout::{self, DEFAULT_INDEX_WINDOW};
 use crate::branch::projection;
 use crate::branch::recall::RecallBudget;
-use crate::tools::context_branch::{begin_turn, BranchHost};
+use crate::tools::context_branch::{begin_turn, catalog, BranchHost};
 
 impl AgentLoop {
     /// `{work_dir}/conversations` for this session, when it has a writer.
@@ -69,9 +69,13 @@ impl AgentLoop {
             .iter()
             .map(|m| serde_json::to_string(m).unwrap_or_default())
             .collect::<Vec<_>>();
+        let session_dir = layout::session_dir(&conversations_dir, &session_id);
         let host = BranchHost {
             conversations_dir,
             session_id: session_id.clone(),
+            // Read the catalog here, once per session load — not per turn and
+            // not per request.
+            index: Arc::new(Mutex::new(layout::read_index(&session_dir))),
             trunk: Arc::new(Mutex::new(trunk)),
             window: DEFAULT_INDEX_WINDOW,
             budget: Arc::new(Mutex::new(RecallBudget::new(usable))),
@@ -80,24 +84,23 @@ impl AgentLoop {
         self.core.context_branches.register_host(&session_id, host);
     }
 
-    /// Start of a user turn: reset the per-turn allowances and refresh the
-    /// catalog the model reads.
+    /// Start of a user turn: reset the per-turn allowances and re-render the
+    /// catalog the model reads from the session's in-memory copy.
     ///
-    /// The catalog is re-rendered rather than remembered: `index.jsonl` is the
-    /// only truth, and a job branch may have landed since the last render (a
-    /// subagent completing while the session was idle).
+    /// No disk read: the catalog is loaded when the session loads and updated
+    /// when an archive commits ([`Self::apply_branch_commits`]). A finished
+    /// subagent job deliberately does not touch it — its row enters the catalog
+    /// at the next archive, one appended batch, so the cached prompt prefix
+    /// stays valid (ADR-129 §5.2).
     pub(crate) fn begin_branch_turn(&mut self) {
         let Some(session_id) = self.session_core.session_id.clone() else {
             return;
         };
-        if let Some(host) = self.core.context_branches.host(&session_id) {
-            begin_turn(&host);
-        }
-        let Some(dir) = self.branch_conversations_dir() else {
+        let Some(host) = self.core.context_branches.host(&session_id) else {
             return;
         };
-        let session_dir = layout::session_dir(&dir, &session_id);
-        let index = layout::read_index(&session_dir);
+        begin_turn(&host);
+        let index = catalog(&host);
         if index.is_empty() {
             return;
         }

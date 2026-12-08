@@ -254,6 +254,17 @@ pub fn is_branch_id(id: &str) -> bool {
 }
 
 /// Kind of an id, or `None` when it is not a branch id.
+/// The contract json of one branch, relative to the session dir. The name is a
+/// function of the id and its kind, which is what lets a read find a branch
+/// **without** walking the catalog — the index is a list, not an address.
+pub fn contract_rel_path(kind: BranchKind, id: &str) -> String {
+    match kind {
+        BranchKind::Archive => format!("{BRANCHES_DIR}/{id}.json"),
+        BranchKind::Job => format!("{JOBS_DIR}/{id}.result.json"),
+    }
+}
+
+/// `kind_of_id` + [`contract_rel_path`], the pair every reader needs.
 pub fn kind_of_id(id: &str) -> Option<BranchKind> {
     if !is_branch_id(id) {
         return None;
@@ -309,10 +320,7 @@ pub fn recover_orphans(session_dir: &Path) -> Vec<String> {
                 BranchKind::Job => format!("{dir_name}/{id}.result.md"),
             };
             let raw = format!("{dir_name}/{id}.jsonl");
-            let contract_path = match kind {
-                BranchKind::Archive => format!("{dir_name}/{id}.json"),
-                BranchKind::Job => format!("{dir_name}/{id}.result.json"),
-            };
+            let contract_path = contract_rel_path(kind, &id);
             // The catalog row is a deterministic function of the contract json,
             // so this is a *recompute*, not a guess: no brief is invented and no
             // text is matched. A contract file that will not parse is the one

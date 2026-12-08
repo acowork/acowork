@@ -118,26 +118,30 @@
 返全部 `evidence`（≤4000 tok，超出明确标注）；单轮 ≤2 次；会话级软阈 20% / 硬阈 40% 窗口。
 `context_index` 负责窗口之外的分页（单页 20，上限 100，单轮 2 页）。
 
-### 九、前端呈现：归档卡片三级渐进加载
+### 九、前端呈现：归档卡片按需加载
 
 归档产物同时是**聊天呈现**：`goal` / `conclusion` 天然构成一对 user/assistant 气泡。
 
-- **L1（默认折叠）**：气泡对 = `goal` + `conclusion`，卡头 `B-00007 · 已归档 N 轮 · 时间`；按时间线
-  出现在被归档段落原来的位置（分支 `at` / 段首行时间戳），因此用户看到「若干卡片 → 当前聊天」。
-- **L2（展开 conclusion）**：`detail` 的 `evidence` 列表，逐条可核对。
+- **L1（默认折叠）**：气泡对 = `goal` + `conclusion`，卡头 `B-00007 · 时间`。
+- **L2（展开）**：`evidence` 列表，逐条可核对。
 - **L3（再展开）**：归档原文的只读分页。
 
-**性能是硬约束，沿用执行 session explore 块的渐进加载策略**：
+**归档卡片不需要自己的时间线位置，也不需要卡片列表接口。** 归档本身就是一次
+`context_archive` 工具调用，那一次调用在执行块里的行**就是**它的位置；它的参数就是
+契约（`goal` / `conclusion` / `evidence`），因此：
 
-| 层 | 接口 | 加载时机与上限 |
+| 层 | 数据来源 | 加载时机与上限 |
 |---|---|---|
-| L1 | `GET /sessions/{sid}/branches?limit=&cursor=` | 只取视口内一页（默认 20），响应结构与 round projection 同形（`{user, answer, card, terminal:true}`），复用现有气泡与缓存管线 |
-| L2 | `GET /sessions/{sid}/branches/{id}` | 用户展开才请求，返回 `evidence`；按 id 缓存，一张卡只拉一次 |
-| L3 | `GET /sessions/{sid}/branches/{id}/raw?limit=&cursor=` | 再展开才请求，每页 50 行，只读不预取 |
+| L1 | 工具调用的参数 + 行自身的时间戳 | 零请求。日志永不切分，所以历史 session 打开时这一行本来就在 transcript 里 |
+| L2 | 同上（参数里就有 `evidence`） | 零请求；参数缺失时才走 `GET /sessions/{sid}/branches/{id}` 取契约（按 id 缓存，一张卡一次） |
+| L3 | `GET /sessions/{sid}/branches/{id}/raw?offset=&limit=` | 再展开才请求，每页 50 行，只读不预取 |
 
-折叠时不预取；展开显示骨架、失败只影响该卡并可重试；卡片行挂在 `VirtualRowList`，`React.memo` 与稳定
-id 按现行规则，展开状态是组件本地状态，不写 session、不触发整表重渲染。服务端侧 L1 顺序扫描
-`index.jsonl` 到 `limit + cursor` 即停，不载入全表。
+因此**没有**「归档列表」接口：不存在的请求不会拖慢首屏，也不会出现「前端拼一份、后端存两份」的
+两套排序逻辑。折叠时不预取；展开显示骨架、失败只影响该卡并可重试；卡片行挂在 `VirtualRowList`，
+`React.memo` 与稳定 id 按现行规则，展开状态是组件本地状态，不写 session、不触发整表重渲染。
+
+**目录只在两处读盘**：session 加载时把 `index.jsonl` 整体读入内存（会话级，随会话销毁），以及
+归档提交时刷新这份内存副本。`context_index` / `context_recall` 一律读内存，不重新解析文件。
 
 ### 十、模块归属
 
@@ -148,7 +152,7 @@ id 按现行规则，展开状态是组件本地状态，不写 session、不触
 | 数据模型 | `branch/contract` | `{goal, conclusion, evidence}` 与校验（纯函数） | 无 IO |
 | 数据模型 | `branch/projection` | 上下文侧目录渲染 | 无 IO |
 | 中间件 | `transcript/stream`（新增） | **唯一**知道「两份是一份」的地方：有序 source、逻辑序号、锚点截断、统一分页读取 | 只 import 两侧存储 |
-| 中间件 | `rounds`、`http/rounds`、`http/branches` | 轮投影与卡片三级接口都从 `stream` 读 | 不直接摸存储 |
+| 中间件 | `rounds`、`http/rounds`、`http/branches` | 轮投影与卡片按需接口（L2/L3）都从 `stream` / `store` 读 | 不直接摸存储 |
 | 中间件 | `branch/recall`、`tools/context_branch` | 模型侧取回预算与三个工具 | 走 host 快照 |
 | 业务 | `agent/archive`、`agent/jobs`、`agent/context_branch_host` | 归档事务、作业落地、每轮 host 与清零时机 | 组合以上两层 |
 | 业务 | `tools/subagent`、`prompt` | 子代理输出契约、80% 引导 | 文案与约束 |
@@ -195,4 +199,4 @@ id 按现行规则，展开状态是组件本地状态，不写 session、不触
 `core/acowork-runtime/src/transcript/stream.rs`、`rounds.rs`、`http/{rounds,branches}.rs`；业务
 `core/acowork-runtime/src/agent/{archive,jobs,context_branch_host}.rs`、
 `core/acowork-runtime/src/tools/{context_branch,subagent}/`；前端
-`apps/acowork-desktop/src/components/chat/`（归档卡片三级展开，复用 `VirtualRowList` 与轮投影缓存）。
+`apps/acowork-desktop/src/components/chat/`（归档卡片按需展开，复用 `VirtualRowList` 与轮投影缓存）。

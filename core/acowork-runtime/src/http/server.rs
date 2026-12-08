@@ -719,12 +719,9 @@ impl RuntimeHttpServer {
                 "/sessions/{sid}/rounds/{round_id}",
                 get(crate::http::rounds::get_session_round),
             )
-            // ADR-129: the archive-card read surface — three levels, loaded on
-            // demand (L1 paged cards, L2 one card's evidence, L3 its raw rows).
-            .route(
-                "/sessions/{sid}/branches",
-                get(crate::http::branches::list_branches),
-            )
+            // ADR-129: the archive-card read surface, loaded on demand. There is
+            // no card *list* endpoint on purpose — the card is drawn by the
+            // `context_archive` tool row, so the timeline is already complete.
             .route(
                 "/sessions/{sid}/branches/{id}",
                 get(crate::http::branches::get_branch),

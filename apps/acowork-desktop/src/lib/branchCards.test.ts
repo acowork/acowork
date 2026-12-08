@@ -30,13 +30,20 @@ describe("archivedCardFromToolCall", () => {
     const card = archivedCardFromToolCall("context_archive", ARCHIVE_ARGS, OK_RESULT);
     expect(card).not.toBeNull();
     expect(card!.id).toBe("B-00007");
-    expect(card!.messages).toBe(12);
     expect(card!.evidence).toHaveLength(2);
     // The folded line is the pair, composed the same way the server composes it.
     expect(splitBrief(card!.brief)).toEqual({
       goal: "让归档与 subagent 共用一份结构化契约",
       conclusion: "两处都写 {goal,conclusion,evidence}，校验只查结构与定位符",
     });
+  });
+
+  it("carries the contract's three fields and nothing scraped from prose", () => {
+    // The result's wording ("12 条消息") is display text, not data: a reworded
+    // result must not change what the card shows.
+    const card = archivedCardFromToolCall("context_archive", ARCHIVE_ARGS, OK_RESULT);
+    expect(card).not.toHaveProperty("messages");
+    expect(card).not.toHaveProperty("tokens");
   });
 
   it("returns null when the call did not archive anything", () => {

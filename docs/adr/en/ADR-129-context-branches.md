@@ -138,29 +138,34 @@ goal, the boundary, the completion criterion and this output format.
 calls per turn; session soft threshold 20% / hard threshold 40% of the window. `context_index` pages the catalog
 outside the window (20 per page, 100 max, 2 pages per turn).
 
-### 9. Frontend: archive cards, three levels of progressive loading
+### 9. Frontend: archive cards, loaded on demand
 
 The archived artifact is also the **chat rendering**: `goal` / `conclusion` naturally form a user/assistant
 bubble pair.
 
-- **L1 (collapsed, default)**: the bubble pair = `goal` + `conclusion`, with a header
-  `B-00007 · N rounds archived · time`; it sits in the timeline where the archived stretch used to be (branch
-  `at` / the span's first-row timestamp), so the user sees "a few cards, then the current chat".
-- **L2 (expand the conclusion)**: the `detail` `evidence` list, each entry checkable.
+- **L1 (collapsed, default)**: the bubble pair = `goal` + `conclusion`, with a header `B-00007 · time`.
+- **L2 (expand)**: the `evidence` list, each entry checkable.
 - **L3 (expand again)**: a read-only paginated view of the archived original.
 
-**Performance is a hard constraint; this follows the explore block's progressive loading strategy:**
+**An archive card needs neither a timeline position of its own nor a card-list endpoint.** Archiving *is* a
+`context_archive` tool call, so that call's row in the execution block **is** the card's position, and its
+arguments are the contract (`goal` / `conclusion` / `evidence`):
 
-| Level | Endpoint | When it loads, and its cap |
+| Level | Source | When it loads, and its cap |
 |---|---|---|
-| L1 | `GET /sessions/{sid}/branches?limit=&cursor=` | one viewport page only (20 by default); the response is shaped like a round projection (`{user, answer, card, terminal:true}`) so the existing bubble and cache pipeline is reused |
-| L2 | `GET /sessions/{sid}/branches/{id}` | only when the user expands; returns `evidence`; cached by id, one fetch per card |
-| L3 | `GET /sessions/{sid}/branches/{id}/raw?limit=&cursor=` | only on a second expand; 50 rows per page, read-only, never prefetched |
+| L1 | the tool call's arguments + the row's own timestamp | zero requests — and because the log is never split, that row is already in the transcript of a historical session |
+| L2 | the same arguments (they already carry `evidence`) | zero requests; only when they are missing does it fall back to `GET /sessions/{sid}/branches/{id}` for the contract (cached by id, one fetch per card) |
+| L3 | `GET /sessions/{sid}/branches/{id}/raw?offset=&limit=` | only on a second expand; 50 rows per page, read-only, never prefetched |
 
-No prefetch while collapsed; expanding shows a skeleton and a failure affects only that card and is retryable;
-card rows live in `VirtualRowList` under the existing `React.memo` and stable-id rules, and expansion state is
-component-local — never written to the session, never causing a whole-list re-render. Server-side, L1 scans
-`index.jsonl` in order and stops at `limit + cursor` instead of materialising the table.
+So there is **no** archive-list endpoint: a request that never happens cannot slow the first paint, and there is
+no second ordering implementation on the frontend that has to agree with the backend's. No prefetch while
+collapsed; expanding shows a skeleton and a failure affects only that card and is retryable; card rows live in
+`VirtualRowList` under the existing `React.memo` and stable-id rules, and expansion state is component-local —
+never written to the session, never causing a whole-list re-render.
+
+**The catalog is read from disk in exactly two places**: when a session loads, `index.jsonl` is read once into
+memory (session-scoped, destroyed with the session), and when an archive commits that copy is refreshed.
+`context_index` / `context_recall` always read memory and never re-parse the file.
 
 ### 10. Module ownership
 
