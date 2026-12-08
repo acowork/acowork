@@ -38,6 +38,7 @@ import type {
   CompactModelRef,
   DefaultCompactModelResponse,
   NodeInfo,
+  ShellAccess,
 } from "./types";
 import { getGatewayUrl } from "./config";
 import { httpApiError } from "./api-error";
@@ -1043,7 +1044,29 @@ function normalizeNode(raw: Record<string, unknown>): NodeInfo {
     can_manage: raw.can_manage as boolean | undefined,
     is_guest: raw.is_guest as boolean | undefined,
     visibility: raw.visibility as string | undefined,
+    // ADR-129: this field is *whitelisted* here, so a Gateway that publishes
+    // it and a sidebar that renders it still disagreed while the normalizer
+    // dropped it — the shell icon simply never appeared. Absence stays
+    // absence ("this Gateway has no shell channel"), never `denied`.
+    shell_access: asShellAccess(snakeOrCamel("shell_access", "shellAccess")),
   };
+}
+
+/** ADR-129: the five verdicts, validated rather than cast — a Gateway from a
+ *  future revision must degrade to "no verdict" (no icon) instead of putting a
+ *  string this build cannot interpret into `NodeInfo`. */
+const SHELL_ACCESS_VALUES: readonly ShellAccess[] = [
+  "granted",
+  "denied",
+  "node_offline",
+  "node_unsupported",
+  "gateway_disabled",
+];
+
+function asShellAccess(value: unknown): ShellAccess | undefined {
+  return typeof value === "string" && (SHELL_ACCESS_VALUES as readonly string[]).includes(value)
+    ? (value as ShellAccess)
+    : undefined;
 }
 
 // ── ADR-087: node / agent permissions (owner · guests · visibility) ───
