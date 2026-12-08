@@ -8,6 +8,7 @@
 pub mod agent;
 pub mod config;
 pub mod error;
+pub mod fs_browse;
 pub mod identity;
 pub mod install;
 pub mod mqtt_error;

@@ -5,5 +5,6 @@
 //! (persistence, loopback clients, gates) and implements the trait the
 //! service layer declares. It never sees a protocol type.
 
+pub mod fs_browse;
 pub mod runtime_directory;
 pub mod storage;

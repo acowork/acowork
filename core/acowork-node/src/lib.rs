@@ -29,7 +29,6 @@
 //! │                 # (Phase 2c)
 //! ├── sidecar/      # LSP relay supervisor (Phase 4 — migrated from
 //! │                 # gateway lifecycle/lsp_relay_supervisor.rs)
-//! ├── fs_browse.rs  # node-local filesystem browsing (Phase 3, L7-1)
 //! ├── lsp_registry.rs # LSP server registry — the single writer of
 //! │                 # `{node_home}/lsp_servers.json` (ADR-091)
 //! ├── lsp_api.rs    # `/lsp/...` registry HTTP API (ADR-091 §5.5)
@@ -48,7 +47,6 @@ pub mod cli;
 pub mod config;
 pub mod control;
 pub mod error;
-pub mod fs_browse;
 pub mod identity;
 pub mod lsp_api;
 pub mod lsp_converge;

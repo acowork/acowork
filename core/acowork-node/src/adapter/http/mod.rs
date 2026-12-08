@@ -4,4 +4,5 @@
 //! ([`crate::middleware::common::auth`]) — mounting a router does not
 //! authenticate it.
 
+pub mod fs_browse;
 pub mod storage;

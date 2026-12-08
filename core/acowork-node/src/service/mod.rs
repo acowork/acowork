@@ -14,5 +14,7 @@
 //! copy of the rules.
 
 pub mod storage;
+pub mod fs_browse;
 
+pub use fs_browse::{BrowseRequest, FsBrowseError, FsBrowseService};
 pub use storage::{StorageError, StorageService};
