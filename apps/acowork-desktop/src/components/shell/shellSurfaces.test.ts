@@ -117,6 +117,22 @@ describe("TerminalPane", () => {
     expect(src).toContain("term.scrollToBottom()");
   });
 
+  /**
+   * The "blinking cursor, no prompt" hang: subscribing to output *replays* the
+   * bytes the node sent before this pane mounted, and on Windows the very first
+   * one is ConPTY's DSR (`ESC[6n`), which it will not paint past until answered.
+   * xterm answers through `onData`, so a pane that subscribes first renders the
+   * question into a void — intermittent, and gone after a reopen because by then
+   * the DSR is not buffered any more. Ordering is the contract.
+   */
+  it("binds input before it replays buffered output", () => {
+    const src = read("./TerminalPane.tsx");
+    const input = src.indexOf("term.onData(");
+    const output = src.indexOf("subscribeShellOutput(nodeId");
+    expect(input).toBeGreaterThan(-1);
+    expect(output).toBeGreaterThan(input);
+  });
+
   it("keeps Ctrl+C as copy-or-SIGINT, never as a swallowed key", () => {
     const src = read("./TerminalPane.tsx");
     expect(src).toContain("attachCustomKeyEventHandler");

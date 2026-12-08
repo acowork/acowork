@@ -71,6 +71,14 @@ export function TerminalPane({ nodeId, sessionKey }: TerminalPaneProps) {
     term.loadAddon(fit);
     term.open(host);
 
+    // Input bindings before any byte can reach the emulator — see below.
+    const dataSub = term.onData((data) => writeShellInput(nodeId, encoder.encode(data)));
+    const binarySub = term.onBinary((data) => {
+      const bytes = new Uint8Array(data.length);
+      for (let i = 0; i < data.length; i += 1) bytes[i] = data.charCodeAt(i) & 0xff;
+      writeShellInput(nodeId, bytes);
+    });
+
     // Fit is expensive (font metrics + a full reflow) and `ResizeObserver`
     // fires on every layout tick, so a window drag would otherwise fit *and*
     // resize the PTY dozens of times per second. Coalesce to one per frame.
@@ -95,14 +103,6 @@ export function TerminalPane({ nodeId, sessionKey }: TerminalPaneProps) {
     };
     runSync();
 
-    const unsubscribe = subscribeShellOutput(nodeId, (bytes) => term.write(bytes));
-    const dataSub = term.onData((data) => writeShellInput(nodeId, encoder.encode(data)));
-    const binarySub = term.onBinary((data) => {
-      const bytes = new Uint8Array(data.length);
-      for (let i = 0; i < data.length; i += 1) bytes[i] = data.charCodeAt(i) & 0xff;
-      writeShellInput(nodeId, bytes);
-    });
-
     // Ctrl+C / Ctrl+V: the two combinations a terminal and an application
     // both want. Everything else falls through to the shell.
     term.attachCustomKeyEventHandler((event) => {
@@ -123,6 +123,13 @@ export function TerminalPane({ nodeId, sessionKey }: TerminalPaneProps) {
       }
       return true;
     });
+
+    // Output last: subscribing replays whatever the node sent before this pane
+    // existed, and the first thing a Windows PTY sends is a DSR (`ESC[6n`) —
+    // ConPTY paints nothing until it is answered, and xterm answers it through
+    // `onData`. Wiring the input bindings first is what keeps that reply from
+    // being generated into nothing (a blinking cursor and no prompt).
+    const unsubscribe = subscribeShellOutput(nodeId, (bytes) => term.write(bytes));
 
     const observer = new ResizeObserver(() => syncSize());
     observer.observe(host);
