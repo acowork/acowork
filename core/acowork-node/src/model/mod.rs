@@ -12,6 +12,7 @@ pub mod fs_browse;
 pub mod identity;
 pub mod install;
 pub mod mqtt_error;
+pub mod node_info;
 pub mod lsp_relay;
 pub mod snapshot;
 pub mod storage;

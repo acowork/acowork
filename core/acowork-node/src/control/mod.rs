@@ -30,16 +30,15 @@ use prost::Message as _;
 
 use acowork_core::mqtt_proto::{
     data_envelope, node_control_command, DataEnvelope, NodeControlCommand, NodeEnroll, NodeEvent,
-    NodeInfo,
 };
 use acowork_core::node::{
     node_agent_events_topic, node_agent_installed_topic, node_enroll_topic, node_events_topic,
     node_info_topic, node_lsps_topic, node_ready_topic, node_sidecar_status_topic,
-    node_status_topic, NODE_PROTOCOL_VERSION,
+    node_status_topic,
 };
 use acowork_core::AgentInstanceId;
 
-use crate::config::{system_hostname, NodeConfig};
+use crate::config::NodeConfig;
 use crate::error::NodeError;
 use crate::identity::{EnrollmentState, NodeIdentity};
 use crate::process::spawn::kill_agent_process;
@@ -140,46 +139,7 @@ pub struct NodeControlPlane {
     shell: crate::shell::SharedShellRegistry,
 }
 
-/// Build the NodeInfo snapshot published on the retained info topic.
-///
-/// `advertise_host` is the *live* public host (§6.3.3): the configured
-/// `advertise_host`, or — when `advertise_host_auto` is set — the LAN
-/// IP detected at connect time / heartbeat. Pass the value held in
-/// `state.live_advertise_host`.
-pub fn build_node_info(
-    identity: &NodeIdentity,
-    config: &NodeConfig,
-    advertise_host: &str,
-    agent_count: u32,
-) -> NodeInfo {
-    NodeInfo {
-        node_id: identity.node_id.clone(),
-        node_name: identity.node_name.clone(),
-        // ADR-113: no `gateway_managed` field. NodeInfo describes a node,
-        // never the process that launched it.
-        hostname: system_hostname(),
-        os: std::env::consts::OS.to_string(),
-        arch: std::env::consts::ARCH.to_string(),
-        node_version: env!("CARGO_PKG_VERSION").to_string(),
-        protocol_version: NODE_PROTOCOL_VERSION,
-        // Grows over the ADR-055 phases. Phase 2a: control plane only.
-        // ADR-130: `shell` is announced only when the channel is actually
-        // served — the Gateway greys the icon out on a node without it
-        // (`shell_access: node_unsupported`) instead of handing the user a
-        // route that answers 409. These two must read the SAME config field
-        // (asserted in the tests below).
-        capabilities: if config.shell_enabled {
-            vec!["control_plane".to_string(), "shell".to_string()]
-        } else {
-            vec!["control_plane".to_string()]
-        },
-        max_agents: config.max_agents,
-        agent_count,
-        // ADR-055 §6.3 / L7-1: the reverse-proxy base URL the Gateway
-        // uses to reach node-local HTTP services (fs_browse).
-        http_endpoint: config.proxy_advertise_endpoint_for(advertise_host),
-    }
-}
+pub use crate::model::node_info::build_node_info;
 
 /// §6.3.3 self-healing: compute and store the node's *current* public
 /// host. With `advertise_host_auto` the LAN IP is re-detected on every
@@ -2373,48 +2333,16 @@ async fn publish_event(topic: String, event: NodeEvent) -> Result<(), NodeError>
     dispatcher::publish(topic, event).await
 }
 
-/// Process-wide event dispatcher for command replies.
+/// Process-wide event dispatcher — facade over
+/// [`crate::middleware::common::mqtt_dispatcher`] (S2).
 ///
-/// Holds the daemon's SHARED client handle (not a snapshot of the
-/// client) so replies keep flowing through the current connection
-/// after a soft-restart swaps the inner `AsyncClient`.
+/// The publish seam itself is reusable middleware; only the LSP-relay
+/// state publish stays here, because it delegates to the sidecar module.
 pub(crate) mod dispatcher {
-    use std::sync::{Arc, OnceLock};
-    use acowork_core::mqtt_proto::{data_envelope, DataEnvelope, InstalledAgentInfo, NodeEvent};
-    use rumqttc::{AsyncClient, QoS};
-    use tokio::sync::Mutex;
-
-    static CLIENT: OnceLock<Arc<Mutex<AsyncClient>>> = OnceLock::new();
-
-    pub fn install(shared: Arc<Mutex<AsyncClient>>) {
-        let _ = CLIENT.set(shared);
-    }
-
-    pub async fn publish(topic: String, event: NodeEvent) -> Result<(), crate::error::NodeError> {
-        let envelope = DataEnvelope {
-            version: 1,
-            payload: Some(data_envelope::Payload::NodeEvent(event)),
-        };
-        publish_envelope(topic, envelope, false).await
-    }
-
-    /// Publish a retained installed-agent inventory entry (ADR-055 §6.5).
-    pub async fn publish_installed_info(
-        topic: String,
-        info: InstalledAgentInfo,
-    ) -> Result<(), crate::error::NodeError> {
-        let envelope = DataEnvelope {
-            version: 1,
-            payload: Some(data_envelope::Payload::InstalledAgentInfo(info)),
-        };
-        publish_envelope(topic, envelope, true).await
-    }
-
-    /// Clear a retained installed-agent entry (uninstall) — an empty
-    /// retained payload removes the broker's retained message.
-    pub async fn clear_installed_info(topic: String) -> Result<(), crate::error::NodeError> {
-        publish_raw(topic, Vec::new(), true).await
-    }
+    pub use crate::middleware::common::mqtt_dispatcher::{
+        clear_installed_info, clear_lsps_state, install, publish, publish_envelope,
+        publish_installed_info,
+    };
 
     /// Publish the retained node-local LSP relay state (ADR-055 §6.7):
     /// the per-node `lsps` envelope + sidecar status topic. Delegates
@@ -2426,65 +2354,19 @@ pub(crate) mod dispatcher {
         port: u16,
         ready: bool,
     ) -> Result<(), crate::error::NodeError> {
-        let Some(shared) = CLIENT.get() else {
+        let Some(shared) = crate::middleware::common::mqtt_dispatcher::shared_client() else {
             tracing::warn!("Node event dispatcher not installed — dropping lsps publish");
             return Ok(());
         };
         let client = shared.lock().await.clone();
         crate::sidecar::publish_lsps_state(&client, &node_id, &advertise_host, port, ready).await
     }
-
-    /// Clear the retained node-local LSP relay state (shutdown / leave)
-    /// — empty retained payloads remove the broker's retained messages.
-    pub async fn clear_lsps_state(node_id: &str) -> Result<(), crate::error::NodeError> {
-        use acowork_core::node::{node_lsps_topic, node_sidecar_status_topic};
-        publish_raw(node_lsps_topic(node_id), Vec::new(), true).await?;
-        publish_raw(node_sidecar_status_topic(node_id, "lsp_relay"), Vec::new(), true).await
-    }
-
-    /// Publish an arbitrary retained envelope on the daemon's shared
-    /// MQTT client (the node HTTP services use it to republish a
-    /// snapshot after a local mutation — e.g. the ADR-075 D4 rename).
-    pub async fn publish_envelope(
-        topic: String,
-        envelope: DataEnvelope,
-        retained: bool,
-    ) -> Result<(), crate::error::NodeError> {
-        let payload = prost::Message::encode_to_vec(&envelope);
-        publish_raw(topic, payload, retained).await
-    }
-
-    async fn publish_raw(
-        topic: String,
-        payload: Vec<u8>,
-        retained: bool,
-    ) -> Result<(), crate::error::NodeError> {
-        match CLIENT.get() {
-            Some(shared) => {
-                let client = shared.lock().await.clone();
-                client
-                    .publish(topic.clone(), QoS::AtLeastOnce, retained, payload)
-                    .await
-                    .map_err(|e| {
-                        crate::error::NodeError::Mqtt(format!("Node publish '{topic}': {e}"))
-                    })
-            }
-            // A publish with no dispatcher is a message that did NOT leave
-            // this process. Reporting it as `Ok` is how "the inventory was
-            // refreshed" became a lie one layer above (the identity-refresh
-            // route answered 200 while nothing was published, and the Runtime
-            // then reported `Projected`). Callers that want to ignore it may
-            // — but they cannot do so by accident any more.
-            None => Err(crate::error::NodeError::Mqtt(format!(
-                "node MQTT dispatcher is not installed — cannot publish '{topic}'"
-            ))),
-        }
-    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use acowork_core::node::NODE_PROTOCOL_VERSION;
     use acowork_core::node::{node_agent_control_topic, node_enroll_result_topic};
     use std::sync::Arc;
     use tokio::sync::RwLock;
