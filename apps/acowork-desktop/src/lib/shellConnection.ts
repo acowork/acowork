@@ -38,7 +38,7 @@ export interface ShellSize {
  * is the only diagnostic that survives the upgrade: there is no HTTP status
  * left to read once the client holds a socket. Dropping it means telling the
  * user "the channel dropped" when the truth is "that machine already has four
- * shells" — see ADR-130 §4.3.
+ * shells" — see ADR-130 §7.2.
  */
 export interface ShellCloseInfo {
   code: number;
@@ -79,6 +79,15 @@ export interface ConnectShellOptions {
   token: string | null;
   /** Initial geometry; the node applies it before the first output. */
   size: ShellSize;
+  /**
+   * Where the prompt should start (ADR-130 §7.1 `cwd`).
+   *
+   * Omitted = the node's own default (the user's home, else the node home).
+   * A path the node cannot enter is **refused**, not replaced: the session
+   * fails with a sentence instead of opening somewhere else than the caller
+   * asked for.
+   */
+  cwd?: string;
   handlers: ShellHandlers;
   /** Test seam: lets a unit test supply a fake socket. Defaults to WebSocket. */
   createSocket?: (url: string) => WebSocket;
@@ -126,6 +135,8 @@ export function buildShellWsUrl(opts: {
   nodeId: string;
   token: string | null;
   size: ShellSize;
+  /** Directory the node should start the PTY in; omitted = the node's own default. */
+  cwd?: string;
 }): string {
   const base = opts.baseUrl.trim().replace(/\/+$/, "");
   const scheme = /^https:/i.test(base)
@@ -135,6 +146,13 @@ export function buildShellWsUrl(opts: {
     cols: String(Math.max(1, Math.round(opts.size.cols))),
     rows: String(Math.max(1, Math.round(opts.size.rows))),
   });
+  // Percent-encoded by `URLSearchParams`, which is the only way a Windows path
+  // (`C:\work\repo`) or a space survives the query string; the node decodes
+  // it (`shell::protocol::parse_cwd_query`). Never interpolated raw.
+  // A blank value means "no request", not "the empty directory": trimmed here
+  // once so no caller has to remember it.
+  const cwd = opts.cwd?.trim();
+  if (cwd) params.set("cwd", cwd);
   if (opts.token) params.set("access_token", opts.token);
   return `${scheme}/api/nodes/${encodeURIComponent(opts.nodeId)}/shell?${params.toString()}`;
 }

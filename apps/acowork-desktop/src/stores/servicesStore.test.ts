@@ -26,7 +26,7 @@ vi.mock("../lib/config", () => ({
 
 import { probeAllServices, probeService } from "../lib/servicesApi";
 import { useServicesStore } from "./servicesStore";
-import type { ServiceHealth } from "../lib/types";
+import type { ServiceHealth, ServiceType } from "../lib/types";
 
 const mockedProbeAll = vi.mocked(probeAllServices);
 const mockedProbeOne = vi.mocked(probeService);
@@ -76,7 +76,7 @@ describe("servicesStore.diagnose", () => {
     const s = useServicesStore.getState();
     expect(s.loading).toBe(false);
     expect(s.report).not.toBeNull();
-    expect(s.report?.services.gateway.version).toBe("0.9.1");
+    expect(s.report?.services.gateway?.version).toBe("0.9.1");
     expect(s.report?.gateway_reachable).toBe(true);
     // P2: the probe source tag must survive the store write — it drives
     // the "via Gateway snapshot / direct probes" badge on the panel.
@@ -146,6 +146,7 @@ describe("servicesStore.probe (per-row retry)", () => {
     useServicesStore.setState({
       report: {
         services: FULL_REPORT as never,
+        apps: [],
         source: "direct",
         started_at: 1,
         finished_at: 1,
@@ -163,10 +164,10 @@ describe("servicesStore.probe (per-row retry)", () => {
     await useServicesStore.getState().probe("mqtt");
 
     const s = useServicesStore.getState();
-    expect(s.report?.services.mqtt.online).toBe(false);
-    expect(s.report?.services.mqtt.last_error).toMatch(/broker unreachable/);
+    expect(s.report?.services.mqtt?.online).toBe(false);
+    expect(s.report?.services.mqtt?.last_error).toMatch(/broker unreachable/);
     // Other rows untouched.
-    expect(s.report?.services.gateway.online).toBe(true);
+    expect(s.report?.services.gateway?.online).toBe(true);
     expect(s.probing.mqtt).toBe(false);
   });
 
@@ -243,6 +244,7 @@ describe("servicesStore.reset", () => {
     useServicesStore.setState({
       report: {
         services: FULL_REPORT as never,
+        apps: [],
         source: "direct",
         started_at: 1,
         finished_at: 1,
@@ -274,6 +276,7 @@ describe("servicesStore lifecycle on Gateway death (diagnose is the one probe pa
     // never throws; it resolves per-row offline health. This is the
     // lifecycle the Gateway-drop edge drives automatically.
     mockedProbeAll.mockResolvedValueOnce({
+      apps: [],
       services: {
         gateway: mkRow({ service_type: "gateway", online: false }),
         mqtt: mkRow({ service_type: "mqtt", online: false }),
@@ -291,8 +294,8 @@ describe("servicesStore lifecycle on Gateway death (diagnose is the one probe pa
     const report = useServicesStore.getState().report;
     expect(report).not.toBeNull();
     expect(report!.gateway_reachable).toBe(false);
-    for (const type of Object.keys(report!.services) as (keyof typeof report.services)[]) {
-      expect(report!.services[type].online, `${String(type)} should be offline`).toBe(false);
+    for (const type of Object.keys(report!.services) as ServiceType[]) {
+      expect(report!.services[type]!.online, `${String(type)} should be offline`).toBe(false);
     }
     expect(useServicesStore.getState().loading).toBe(false);
   });

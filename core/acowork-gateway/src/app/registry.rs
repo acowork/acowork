@@ -11,6 +11,7 @@ use std::path::{Path, PathBuf};
 use acowork_core::app::{
     APPS_DIR_NAME, AppInstallState, AppManifest, AppRuntime, APP_STATE_FILE, default_package_entry,
 };
+use serde::Serialize;
 
 use crate::gateway::state::GatewayState;
 use crate::lifecycle::process::sibling_binary;
@@ -21,6 +22,46 @@ pub struct AppProcessState {
     pub pid: u32,
     pub port: u16,
     pub ready: bool,
+}
+
+/// One app + its supervised process state — the projection the service
+/// diagnostics snapshot renders as one row per app.
+#[derive(Debug, Clone, Serialize)]
+pub struct AppProcessRow {
+    pub app_id: String,
+    pub name: String,
+    pub version: String,
+    /// Whether the supervisor holds a live process entry.
+    pub running: bool,
+    /// Whether the process completed its startup health check.
+    pub ready: bool,
+    pub port: u16,
+    pub pid: u32,
+}
+
+/// Project every **enabled generic-runtime** app and its process state.
+///
+/// The legacy `pm` / `doc` slots are excluded on purpose: they are
+/// reported as their own service rows, not as apps — otherwise the same
+/// process would show up twice in the diagnostics panel.
+pub fn app_process_rows(gw: &GatewayState) -> Vec<AppProcessRow> {
+    let reg = gw.app_registry.read().unwrap_or_else(|e| e.into_inner());
+    reg.all()
+        .filter(|m| m.process.runtime == AppRuntime::Generic)
+        .filter(|m| reg.is_enabled(&m.id))
+        .map(|m| {
+            let p = gw.app_processes.get(&m.id);
+            AppProcessRow {
+                app_id: m.id.clone(),
+                name: m.name.clone(),
+                version: m.version.clone(),
+                running: p.is_some(),
+                ready: p.is_some_and(|p| p.ready),
+                port: p.map(|p| p.port).unwrap_or(0),
+                pid: p.map(|p| p.pid).unwrap_or(0),
+            }
+        })
+        .collect()
 }
 
 /// Stable runtime projection stored on [`GatewayState`].

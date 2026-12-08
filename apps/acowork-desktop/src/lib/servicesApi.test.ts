@@ -73,6 +73,15 @@ function stubFetchRoutes(
   return fn;
 }
 
+/** The snapshot reports every row the panel knows; the Partial type only
+ *  exists so an older Gateway may omit rows. The fixtures here always
+ *  carry the full set, so the cast is safe. */
+function rows(
+  services: Partial<Record<ServiceType, ServiceHealth>>,
+): Record<ServiceType, ServiceHealth> {
+  return services as Record<ServiceType, ServiceHealth>;
+}
+
 const SNAPSHOT_URL = "/api/services/diagnose";
 const STATUS_URL = "/api/status";
 const NODES_URL = "/api/nodes";
@@ -296,7 +305,7 @@ describe("fetchGatewayDiagnose (P2 snapshot path)", () => {
     const result = await fetchGatewayDiagnose("http://gw");
     expect(result).not.toBeNull();
     expect(result?.source).toBe("gateway-api");
-    const map = result!.services;
+    const map = rows(result!.services);
     expect(map.gateway.online).toBe(true);
     expect(map.gateway.version).toBe("0.9.2");
     expect(map.gateway.detail).toMatch(/2\/3 agents/);
@@ -316,6 +325,53 @@ describe("fetchGatewayDiagnose (P2 snapshot path)", () => {
     expect(map["lsp-relay"].detail).toMatch(
       /1\/1 online nodes advertise relay/,
     );
+  });
+
+  // ADR-084 / ADR-101 / ADR-116: the account service, the memory
+  // service and the hosted-app processes are part of the snapshot.
+  it("maps the user / memory rows and the per-app process rows", async () => {
+    const payload = snapshotPayload();
+    payload.memory = { running: true, ready: true, port: 18084, pid: 333 };
+    payload.user = { running: true, ready: true, port: 18085, pid: 444 };
+    payload.apps = [
+      {
+        app_id: "wordcraft",
+        name: "Word Craft",
+        version: "1.2.0",
+        running: true,
+        ready: true,
+        port: 18100,
+        pid: 555,
+      },
+      {
+        app_id: "gridcraft",
+        name: "Grid Craft",
+        version: "0.3.0",
+        running: true,
+        ready: false,
+        port: 18101,
+        pid: 556,
+      },
+    ];
+    stubFetchRoutes([[SNAPSHOT_URL, () => jsonResponse(payload)]]);
+    mockedInvoke.mockResolvedValueOnce({
+      known: true,
+      connected: true,
+      reason: null,
+    });
+
+    const result = await fetchGatewayDiagnose("http://gw");
+    const map = rows(result!.services);
+    expect(map.user.online).toBe(true);
+    expect(map.user.detail).toMatch(/pid 444/);
+    expect(map.memory.online).toBe(true);
+    expect(map.memory.detail).toMatch(/port 18084/);
+    expect(result!.apps).toHaveLength(2);
+    expect(result!.apps[0].online).toBe(true);
+    expect(result!.apps[0].detail).toMatch(/pid 555/);
+    // Starting = not ready → red, with a reason.
+    expect(result!.apps[1].online).toBe(false);
+    expect(result!.apps[1].last_error).toMatch(/starting/);
   });
 
   it("resolves null on 404 (pre-P2 Gateway) without throwing", async () => {
@@ -350,8 +406,8 @@ describe("fetchGatewayDiagnose (P2 snapshot path)", () => {
     });
 
     const result = await fetchGatewayDiagnose("http://gw");
-    expect(result!.services.embed.online).toBe(false);
-    expect(result!.services.embed.last_error).toMatch(/not ready/);
+    expect(rows(result!.services).embed.online).toBe(false);
+    expect(rows(result!.services).embed.last_error).toMatch(/not ready/);
   });
 
   it("marks mqtt offline when the broker is down even if the client connected", async () => {
@@ -365,8 +421,8 @@ describe("fetchGatewayDiagnose (P2 snapshot path)", () => {
     });
 
     const result = await fetchGatewayDiagnose("http://gw");
-    expect(result!.services.mqtt.online).toBe(false);
-    expect(result!.services.mqtt.last_error).toMatch(/broker not running/);
+    expect(rows(result!.services).mqtt.online).toBe(false);
+    expect(rows(result!.services).mqtt.last_error).toMatch(/broker not running/);
   });
 
   it("marks mqtt offline when the local client is down even if the broker runs", async () => {
@@ -378,9 +434,9 @@ describe("fetchGatewayDiagnose (P2 snapshot path)", () => {
     });
 
     const result = await fetchGatewayDiagnose("http://gw");
-    expect(result!.services.mqtt.online).toBe(false);
-    expect(result!.services.mqtt.last_error).toMatch(/broker unreachable/);
-    expect(result!.services.mqtt.detail).toMatch(/client disconnected/);
+    expect(rows(result!.services).mqtt.online).toBe(false);
+    expect(rows(result!.services).mqtt.last_error).toMatch(/broker unreachable/);
+    expect(rows(result!.services).mqtt.detail).toMatch(/client disconnected/);
   });
 
   it("marks mqtt offline when the local client read fails", async () => {
@@ -392,9 +448,9 @@ describe("fetchGatewayDiagnose (P2 snapshot path)", () => {
     // row exists to catch (broker reports healthy while the chat input
     // is dead) — it must fail red instead of falling back to the broker
     // half alone, matching `probeMqtt`'s direct-path verdict.
-    expect(result!.services.mqtt.online).toBe(false);
-    expect(result!.services.mqtt.detail).toMatch(/client unreadable/);
-    expect(result!.services.mqtt.last_error).toMatch(/unreadable/);
+    expect(rows(result!.services).mqtt.online).toBe(false);
+    expect(rows(result!.services).mqtt.detail).toMatch(/client unreadable/);
+    expect(rows(result!.services).mqtt.last_error).toMatch(/unreadable/);
   });
 
   it("marks lsp-relay offline when no online node advertises it", async () => {
@@ -419,8 +475,8 @@ describe("fetchGatewayDiagnose (P2 snapshot path)", () => {
     });
 
     const result = await fetchGatewayDiagnose("http://gw");
-    expect(result!.services["lsp-relay"].online).toBe(false);
-    expect(result!.services["lsp-relay"].last_error).toMatch(
+    expect(rows(result!.services)["lsp-relay"].online).toBe(false);
+    expect(rows(result!.services)["lsp-relay"].last_error).toMatch(
       /advertises lsp-relay/,
     );
   });
@@ -439,8 +495,8 @@ describe("probeAllServices (snapshot-first, P2)", () => {
 
     const result = await probeAllServices("http://gw");
     expect(result.source).toBe("gateway-api");
-    expect(result.services.gateway.online).toBe(true);
-    expect(result.services.doc.online).toBe(false);
+    expect(rows(result.services).gateway.online).toBe(true);
+    expect(rows(result.services).doc.online).toBe(false);
     // The snapshot must not fan out to the per-service endpoints.
     expect(fetchMock).toHaveBeenCalledTimes(1);
     expect(String(fetchMock.mock.calls[0][0])).toContain(SNAPSHOT_URL);
@@ -459,10 +515,10 @@ describe("probeAllServices (snapshot-first, P2)", () => {
 
     const result = await probeAllServices("http://gw");
     expect(result.source).toBe("direct");
-    expect(result.services.gateway.online).toBe(true);
-    expect(result.services.embed.online).toBe(true);
-    expect(result.services.node.online).toBe(false);
-    expect(result.services.node.last_error).toMatch(/no nodes registered/);
+    expect(rows(result.services).gateway.online).toBe(true);
+    expect(rows(result.services).embed.online).toBe(true);
+    expect(rows(result.services).node.online).toBe(false);
+    expect(rows(result.services).node.last_error).toMatch(/no nodes registered/);
   });
 
   it("falls back when a 200 body does not match the contract", async () => {
@@ -479,7 +535,7 @@ describe("probeAllServices (snapshot-first, P2)", () => {
 
     const result = await probeAllServices("http://gw");
     expect(result.source).toBe("direct");
-    expect(result.services.gateway.online).toBe(true);
+    expect(rows(result.services).gateway.online).toBe(true);
   });
 
   it("returns 7 rows — one per ServiceType — even when the gateway is down", async () => {
@@ -498,7 +554,7 @@ describe("probeAllServices (snapshot-first, P2)", () => {
     });
 
     const result = await probeAllServices("http://gw");
-    const map = result.services;
+    const map = rows(result.services);
     expect(result.source).toBe("direct");
     const expectedTypes: ServiceType[] = [
       "gateway",
@@ -529,7 +585,7 @@ describe("probeAllServices (snapshot-first, P2)", () => {
       reason: "irrelevant",
     });
 
-    const map = (await probeAllServices("http://gw")).services;
+    const map = (await probeAllServices("http://gw")).services as Record<ServiceType, ServiceHealth>;
     for (const t of Object.keys(map) as ServiceType[]) {
       if (t === "gateway") continue; // gateway carries its own error
       const row = map[t];
@@ -553,7 +609,7 @@ describe("probeAllServices (snapshot-first, P2)", () => {
       reason: null,
     });
 
-    const map = (await probeAllServices("http://gw")).services;
+    const map = (await probeAllServices("http://gw")).services as Record<ServiceType, ServiceHealth>;
     expect(map.gateway.online).toBe(true);
     expect(map.mqtt.online).toBe(true);
     // nodes: 0 online → offline, but for a different reason than "gateway offline"
@@ -611,7 +667,7 @@ describe("probeService (snapshot-first, then per-type dispatch)", () => {
       connected: true,
       reason: null,
     });
-    const map = (await probeAllServices("http://gw")).services;
+    const map = (await probeAllServices("http://gw")).services as Record<ServiceType, ServiceHealth>;
     const now = Date.now();
     for (const t of Object.keys(map) as ServiceType[]) {
       const row: ServiceHealth = map[t];

@@ -1130,6 +1130,7 @@
     "newFile": "New file",
     "newFolder": "New folder",
     "refresh": "Refresh",
+    "openShell": "이 워크스페이스에서 셸 열기",
     "addWorkspace": "워크스페이스 추가",
     "title": "워크스페이스",
     "remoteBrowseTitle": "원격 서버 탐색",

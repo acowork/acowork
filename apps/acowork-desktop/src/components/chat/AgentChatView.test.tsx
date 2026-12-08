@@ -1055,6 +1055,16 @@ describe("AgentChatView `@` composer gesture", () => {
     expect(composer()).toBeTruthy();
   });
 
+  // Regression: the text row was flipped to `items-center`, so a wrapped draft
+  // floated `+` and send into the middle of the block. The field is one line
+  // tall when empty, so the flip is invisible at rest and nothing else catches
+  // it — the row must stay bottom-aligned (`items-end`) for the circles to hold
+  // their place while the field grows upward.
+  it("pins the + / send circles to the row's bottom edge", () => {
+    render(<AgentChatView agentId={AGENT} sessionId={SESSION} />);
+    expect(composer().closest(".items-end")).toBeTruthy();
+  });
+
   it("typing `@` opens the task list and writes nothing into the draft", () => {
     render(<AgentChatView agentId={AGENT} sessionId={SESSION} />);
     const ta = composer();

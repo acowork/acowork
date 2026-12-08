@@ -46,6 +46,29 @@ pub const PONG_TIMEOUT: Duration = Duration::from_secs(10);
 /// terminal closing, and four sessions cost four wakeups a tick.
 pub const CHILD_POLL: Duration = Duration::from_millis(250);
 
+/// How long a freshly created shell may stay **unexecuted** before the spawn
+/// counts as failed and is retried.
+///
+/// `CreateProcess` returning is not evidence that the shell started. Measured
+/// on a Windows node (2026-12-08): a session was announced `ready`, the console
+/// emitted its opening `ESC[6n`, and the child then sat for eight minutes with
+/// **one thread, 0 ms of CPU and only ntdll/kernel32/kernelbase mapped** — the
+/// loader stopped before any user code ran, so no prompt, no echo, no error;
+/// the client showed a blank terminal forever. CPU time is the only thing that
+/// separates "created" from "started", and two seconds is far longer than the
+/// loader needs on a cold machine while staying far below the client's own
+/// 20 s connect deadline.
+pub const STARTUP_LIVENESS: Duration = Duration::from_secs(2);
+
+/// Poll granularity inside the startup gate. Small enough that a healthy child
+/// opens the gate almost immediately (it burns CPU within milliseconds).
+pub const STARTUP_POLL: Duration = Duration::from_millis(50);
+
+/// Spawn attempts per session. A wedged `CreateProcess` is a lottery — the same
+/// node spawns the same shell successfully seconds later — so one retry turns
+/// "restart the app and hope" into "the node tried twice".
+pub const SPAWN_ATTEMPTS: u32 = 2;
+
 /// Ceiling on a single `sink.send` — output, control frames, close.
 ///
 /// A stalled peer (relay blackhole, laptop asleep, a proxy that stopped
@@ -84,6 +107,9 @@ pub struct SessionLimits {
     /// How often the watchdog re-evaluates. A compressed test sets it to a
     /// fraction of `idle`, or it would still wait `TIMEOUT_TICK`.
     pub watchdog_tick: Duration,
+    /// The startup gate: how long a created-but-unexecuted child may stay
+    /// silent before the spawn is retried (see [`STARTUP_LIVENESS`]).
+    pub startup_liveness: Duration,
 }
 
 impl Default for SessionLimits {
@@ -92,6 +118,7 @@ impl Default for SessionLimits {
             idle: IDLE_TIMEOUT,
             max_lifetime: MAX_LIFETIME,
             watchdog_tick: TIMEOUT_TICK,
+            startup_liveness: STARTUP_LIVENESS,
         }
     }
 }
@@ -155,6 +182,19 @@ mod tests {
         // ...and it must not outlive the relay pipe idle timeout, or a stalled
         // send would keep a slot hostage past the point the tunnel is gone.
         assert!(SEND_TIMEOUT < Duration::from_secs(PIPE_IDLE_TIMEOUT_SECS));
+    }
+
+    #[test]
+    fn the_startup_gate_cannot_outlast_the_client_connect_deadline() {
+        // The Desktop gives one shell open 20 s (`shellStore.connectShell`).
+        // If both attempts could wedge for longer, the user would see the
+        // client's generic timeout instead of the real reason — the whole
+        // point of reporting a wedged spawn is that it arrives first.
+        assert!(STARTUP_LIVENESS * SPAWN_ATTEMPTS < Duration::from_secs(20));
+        assert!(
+            STARTUP_LIVENESS > STARTUP_POLL,
+            "the deadline must outlast at least one poll, or no child is ever judged"
+        );
     }
 
     #[test]

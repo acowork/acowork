@@ -2,15 +2,18 @@
 //!
 //! `GET /api/services/diagnose` — a **Gateway-perspective** snapshot of
 //! every service the Desktop's diagnostic panel renders (gateway, mqtt,
-//! embed, pm, doc, memory, nodes). This is the "server-side aggregate" half
-//! of P2: instead of the Desktop issuing 3+ separate probes (each with its
-//! own timeout budget) it can fetch this one endpoint and learn the
-//! Gateway's ground truth about its own subsystems.
+//! embed, pm, doc, memory, user, hosted apps, nodes). This is the
+//! "server-side aggregate" half of P2: instead of the Desktop issuing 3+
+//! separate probes (each with its own timeout budget) it can fetch this one
+//! endpoint and learn the Gateway's ground truth about its own subsystems.
 //!
 //! Why the Gateway (and not the Node) answers this:
-//! - The Gateway *supervises* embed / pm / doc / memory (`embed_process`,
-//!   `pm_process`, `doc_process`, `memory_process`) — it holds their
-//!   pid / port / ready state. No other process has this view.
+//! - The Gateway *supervises* embed / pm / doc / memory / user
+//!   (`embed_process`, `pm_process`, `doc_process`, `memory_process`,
+//!   `user_process`) — it holds their pid / port / ready state. No other
+//!   process has this view.
+//! - The hosted-app processes (ADR-116) live in the Gateway's
+//!   `app_processes` table; the app module projects them.
 //! - The Gateway's `NodeRegistry` is the LWT-driven source of truth for
 //!   node online state.
 //! - LSP relay is a **node-local** sidecar (ADR-055 §6.7) — the Gateway
@@ -34,6 +37,7 @@ use axum::{extract::State, routing::get, Json, Router};
 
 use serde::Serialize;
 
+use crate::app::registry::AppProcessRow;
 use crate::http::routes::AppState;
 
 /// One supervised-subsystem row (embed / pm / doc share this shape).
@@ -111,6 +115,10 @@ pub struct ServicesDiagnoseResponse {
     pub doc: SubsystemSnapshot,
     /// ADR-101: the standalone memory service (Gateway-spawned supervisor).
     pub memory: SubsystemSnapshot,
+    /// ADR-084: the standalone account service (`acowork-user`).
+    pub user: SubsystemSnapshot,
+    /// ADR-116: one row per enabled generic-runtime app process.
+    pub apps: Vec<AppProcessRow>,
     pub nodes: NodesSnapshot,
     /// RFC 3339 UTC timestamp of this snapshot.
     pub diagnosed_at: String,
@@ -187,6 +195,21 @@ pub async fn diagnose_services(State(state): State<AppState>) -> Json<ServicesDi
         },
         None => not_running(),
     };
+    // ADR-084: the account service is supervised like doc / memory.
+    let user = match gw.user_process.as_ref() {
+        Some(p) => SubsystemSnapshot {
+            running: true,
+            ready: p.ready,
+            port: p.port,
+            pid: p.pid,
+            active_model_id: None,
+        },
+        None => not_running(),
+    };
+
+    // ADR-116: enabled generic-runtime apps. The legacy `pm` / `doc`
+    // slots are excluded — they already have their own service rows.
+    let apps = crate::app::registry::app_process_rows(&gw);
 
     // Agent online count — same source as `/api/status` (ADR-033).
     let agents_running = if let Some(ref reg) = state.agent_registry {
@@ -255,6 +278,8 @@ pub async fn diagnose_services(State(state): State<AppState>) -> Json<ServicesDi
         pm,
         doc,
         memory,
+        user,
+        apps,
         nodes,
         diagnosed_at: chrono::Utc::now().to_rfc3339(),
     })
@@ -371,6 +396,36 @@ mod tests {
             resp.embed.active_model_id.as_deref(),
             Some("bge-small-zh-v1.5")
         );
+    }
+
+    /// ADR-084: the account service row mirrors the doc / memory rows —
+    /// supervised process state, verbatim.
+    #[tokio::test]
+    async fn diagnose_reports_user_service_process() {
+        let state = test_app_state();
+        {
+            let mut gw = state.gateway_state.write().await;
+            gw.user_process = Some(crate::lifecycle::user_supervisor::UserProcessState {
+                pid: 5150,
+                port: 18085,
+                ready: true,
+            });
+        }
+        let Json(resp) = diagnose_services(State(state)).await;
+        assert!(resp.user.running);
+        assert!(resp.user.ready);
+        assert_eq!(resp.user.pid, 5150);
+        assert_eq!(resp.user.port, 18085);
+    }
+
+    /// ADR-116: the built-in `pm` / `doc` slots are **legacy** runtime —
+    /// they must not show up again as app rows (they already have their
+    /// own service rows).
+    #[tokio::test]
+    async fn diagnose_lists_no_app_rows_for_legacy_slots() {
+        let state = test_app_state();
+        let Json(resp) = diagnose_services(State(state)).await;
+        assert!(resp.apps.is_empty());
     }
 
     /// Build a retained `AvailableLsps` envelope exactly like the Node

@@ -1,4 +1,4 @@
-//! The PTY engine (ADR-130 §9) — the **only** module that touches
+//! The PTY engine (ADR-130 §8) — the **only** module that touches
 //! `portable-pty`.
 //!
 //! Two facts shape this file:
@@ -255,6 +255,28 @@ impl PtySession {
         }
     }
 
+    /// The child's process id, when the platform hands one out.
+    pub fn process_id(&self) -> Option<u32> {
+        self.child.process_id()
+    }
+
+    /// CPU time the child has burned so far — the only observable difference
+    /// between "created" and "started".
+    ///
+    /// `None` means *unknown*, not "did not run": a platform that cannot answer
+    /// must not turn the startup gate into a spawn failure. On Unix the answer
+    /// is always `None` today; the failure this serves is ConPTY's (see
+    /// [`STARTUP_LIVENESS`](super::limits::STARTUP_LIVENESS)).
+    #[cfg(windows)]
+    pub fn cpu_time(&self) -> Option<std::time::Duration> {
+        cpu_time_of(self.child.process_id()?)
+    }
+
+    #[cfg(not(windows))]
+    pub fn cpu_time(&self) -> Option<std::time::Duration> {
+        None
+    }
+
     /// Reap the child and report its exit code. Consumes the session, so it
     /// must be the last thing that happens to it.
     ///
@@ -269,6 +291,143 @@ impl PtySession {
             // than pretending.
             Err(_) => None,
         }
+    }
+}
+
+/// The cursor-position query ConPTY opens every session with.
+///
+/// ConPTY's console host asks the *terminal* for the cursor position before it
+/// will paint, and the shell process does not execute a single instruction
+/// until that answer arrives — measured: 0 ms of CPU, one thread, and the
+/// banner only appears the instant the reply is written. The answer therefore
+/// cannot be left to whoever happens to be holding the other end of the socket:
+/// a client that closes, remounts or never mounts takes the shell's start with
+/// it, and the failure looks exactly like a hung machine (see ADR-130 §8).
+const CURSOR_QUERY: &[u8] = b"[6n";
+
+/// The reply ConPTY accepts — the position the terminal is assumed to be at.
+const CURSOR_REPLY: &[u8] = b"[1;1R";
+
+/// Answers ConPTY's opening cursor-position query on the client's behalf, and
+/// keeps the query out of the stream so nobody answers it twice.
+///
+/// Stateful because the query may straddle two reads: a tail that could still
+/// become a query is held back for one round instead of being forwarded and
+/// then answered by the client as well. Once answered, everything passes
+/// through untouched — after the shell runs, `ESC[6n` belongs to whatever
+/// full-screen program asked for it.
+#[derive(Debug, Default)]
+pub struct StartupFilter {
+    carry: Vec<u8>,
+    answered: bool,
+}
+
+impl StartupFilter {
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// Feed one PTY read. Returns what the client should see and, when this
+    /// chunk completed the query, the bytes that must be written back to the
+    /// PTY (exactly once per session).
+    pub fn feed(&mut self, chunk: &[u8]) -> (Vec<u8>, Option<&'static [u8]>) {
+        let mut data = std::mem::take(&mut self.carry);
+        data.extend_from_slice(chunk);
+        if self.answered {
+            return (data, None);
+        }
+        let mut out = Vec::with_capacity(data.len());
+        let mut i = 0;
+        while i < data.len() {
+            if data[i..].starts_with(CURSOR_QUERY) {
+                // Everything after the query is real output: keep it.
+                out.extend_from_slice(&data[i + CURSOR_QUERY.len()..]);
+                self.answered = true;
+                return (out, Some(CURSOR_REPLY));
+            }
+            let tail = &data[i..];
+            if tail.len() < CURSOR_QUERY.len() && CURSOR_QUERY.starts_with(tail) {
+                // Might be the start of a query: hold it, do not lose it.
+                self.carry = tail.to_vec();
+                return (out, None);
+            }
+            out.push(data[i]);
+            i += 1;
+        }
+        (out, None)
+    }
+
+    /// Whatever is still held back, for the path that stops reading.
+    pub fn finish(&mut self) -> Vec<u8> {
+        std::mem::take(&mut self.carry)
+    }
+}
+
+/// CPU time any process has burned so far, by pid.
+///
+/// Split out of [`PtySession::cpu_time`] so the same measurement can be taken
+/// of *this* process (see `shell::startup_gate` tests) — if the reading is
+/// broken, the gate must be proven broken before it is trusted.
+#[cfg(windows)]
+pub fn cpu_time_of(pid: u32) -> Option<std::time::Duration> {
+    use windows_sys::Win32::Foundation::{CloseHandle, FILETIME};
+    use windows_sys::Win32::System::Threading::{
+        GetProcessTimes, OpenProcess, PROCESS_QUERY_LIMITED_INFORMATION,
+    };
+
+    // SAFETY: FFI on a borrowed pid. `OpenProcess` either fails (null) or
+    // returns a handle this function closes on every path below; all four
+    // FILETIME out-parameters are written by the call only when it succeeds.
+    unsafe {
+        let handle = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, pid);
+        if handle.is_null() {
+            return None;
+        }
+        let mut created: FILETIME = std::mem::zeroed();
+        let mut exited: FILETIME = std::mem::zeroed();
+        let mut kernel: FILETIME = std::mem::zeroed();
+        let mut user: FILETIME = std::mem::zeroed();
+        let ok = GetProcessTimes(handle, &mut created, &mut exited, &mut kernel, &mut user);
+        CloseHandle(handle);
+        if ok == 0 {
+            return None;
+        }
+        let ticks = |t: FILETIME| ((t.dwHighDateTime as u64) << 32) | t.dwLowDateTime as u64;
+        // FILETIME counts 100 ns intervals.
+        Some(std::time::Duration::from_nanos(
+            ticks(kernel).saturating_add(ticks(user)) * 100,
+        ))
+    }
+}
+
+/// What one look at a freshly spawned child says about it having started.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum StartupVerdict {
+    /// It has executed: this is a live shell, let the session proceed.
+    Running,
+    /// Not yet — keep looking until the gate's deadline.
+    Silent,
+    /// It is already gone, with this exit code (`None` = no code available).
+    Exited(Option<i32>),
+    /// The platform cannot tell (see [`PtySession::cpu_time`]): the gate has
+    /// nothing to judge, so it must not judge.
+    Unknown,
+}
+
+/// Judge one observation of a spawned child.
+///
+/// Pure and total so the interesting case — "created but never executed" —
+/// is testable without a wedged process: an exit code wins over everything,
+/// then CPU time, and "cannot tell" is never treated as "did not start".
+pub fn judge_startup(cpu: Option<std::time::Duration>, exit: Option<Option<i32>>) -> StartupVerdict {
+    if let Some(code) = exit {
+        return StartupVerdict::Exited(code);
+    }
+    match cpu {
+        // Any executed instruction at all — the loader alone burns milliseconds.
+        Some(cpu) if !cpu.is_zero() => StartupVerdict::Running,
+        Some(_) => StartupVerdict::Silent,
+        None => StartupVerdict::Unknown,
     }
 }
 
@@ -313,6 +472,100 @@ pub fn sanitized_env() -> BTreeMap<String, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_startup_cursor_query_is_answered_by_the_node_not_the_client() {
+        // The query must not be forwarded: a client that sees it replies too,
+        // and that second reply lands at the prompt as literal input.
+        let mut filter = StartupFilter::new();
+        let (kept, reply) = filter.feed(b"[6nbanner");
+        assert_eq!(kept, b"banner");
+        assert_eq!(reply, Some(b"[1;1R".as_slice()));
+    }
+
+    #[test]
+    fn the_query_is_answered_once_and_never_filtered_again() {
+        let mut filter = StartupFilter::new();
+        assert!(filter.feed(b"[6n").1.is_some());
+        // A later query belongs to a full-screen program: forward it, do not
+        // answer for it.
+        let (kept, reply) = filter.feed(b"[6n");
+        assert_eq!(kept, b"[6n");
+        assert_eq!(reply, None);
+    }
+
+    #[test]
+    fn a_startup_chunk_without_a_query_passes_through_whole() {
+        let mut filter = StartupFilter::new();
+        let (kept, reply) = filter.feed(b"Microsoft Windows
+");
+        assert_eq!(kept, b"Microsoft Windows
+");
+        assert_eq!(reply, None);
+    }
+
+    #[test]
+    fn a_query_split_across_reads_is_still_answered_and_not_lost() {
+        // ConPTY writes the four bytes in one go, but a filter that only works
+        // on that coincidence would be waiting to break.
+        let mut filter = StartupFilter::new();
+        let (a, ra) = filter.feed(b"");
+        let (b, rb) = filter.feed(b"[6");
+        let (c, rc) = filter.feed(b"nbanner");
+        assert_eq!((a.len(), ra, b.len(), rb), (0, None, 0, None));
+        assert_eq!(c, b"banner");
+        assert_eq!(rc, Some(b"[1;1R".as_slice()));
+    }
+
+    #[test]
+    fn held_back_bytes_are_never_silently_dropped() {
+        let mut filter = StartupFilter::new();
+        let (kept, _) = filter.feed(b"done[");
+        assert_eq!(kept, b"done");
+        assert_eq!(filter.finish(), b"[");
+    }
+
+    #[test]
+    fn a_child_that_burned_any_cpu_has_started() {
+        // The loader alone burns milliseconds, so the smallest non-zero
+        // observation is already proof of execution.
+        assert_eq!(
+            judge_startup(Some(std::time::Duration::from_millis(1)), None),
+            StartupVerdict::Running
+        );
+    }
+
+    #[test]
+    fn a_child_with_no_cpu_and_no_exit_is_only_silent_so_far() {
+        // `Silent` is "not yet", never "broken": the loop decides when the
+        // deadline has passed.
+        assert_eq!(
+            judge_startup(Some(std::time::Duration::ZERO), None),
+            StartupVerdict::Silent
+        );
+    }
+
+    #[test]
+    fn an_exit_code_wins_over_cpu_time() {
+        // A child can burn CPU and then die; reporting `Running` there would
+        // hand the client a terminal whose process is already gone.
+        assert_eq!(
+            judge_startup(Some(std::time::Duration::from_millis(500)), Some(Some(1))),
+            StartupVerdict::Exited(Some(1))
+        );
+        assert_eq!(
+            judge_startup(None, Some(None)),
+            StartupVerdict::Exited(None),
+            "a signal death has no code, and that is still an exit"
+        );
+    }
+
+    #[test]
+    fn a_platform_with_no_answer_must_not_be_judged() {
+        // Unix today. Turning "cannot tell" into "did not start" would kill
+        // working shells on every platform whose CPU accounting is missing.
+        assert_eq!(judge_startup(None, None), StartupVerdict::Unknown);
+    }
 
     #[test]
     fn sanitized_env_carries_no_credentials() {

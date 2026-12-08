@@ -11,7 +11,7 @@
  * - A transport loss and a clean exit are different states, because they need
  *   different sentences in the pane.
  */
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 const h = vi.hoisted(() => {
   const conn = {
@@ -41,6 +41,7 @@ vi.mock("../lib/session/tokens", async (importOriginal) => {
   return { ...actual, acquire: async () => "token-1" };
 });
 
+import { __resetShellDiagnosticsForTests } from "../lib/shellDiagnostics";
 import {
   resizeShell,
   subscribeShellOutput,
@@ -69,6 +70,10 @@ describe("shellStore", () => {
     h.conn.close.mockClear();
     h.handlers.current = null;
   });
+
+  // Every `openShell` starts a shell open timeline; its report timer belongs to
+  // this file's test, not to whatever runs next.
+  afterEach(() => __resetShellDiagnosticsForTests());
 
   it("runs one session per node and reuses it on a second open", async () => {
     const { openShell } = useShellStore.getState();

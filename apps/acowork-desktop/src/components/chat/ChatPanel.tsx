@@ -2970,7 +2970,7 @@ export function ChatPanel({ embedded = false }: { embedded?: boolean }) {
                 positioning context and the `:hover` reveal, the viewport class
                 on the textarea hides the OS bar, and `OverlayScrollTarget`
                 paints the same floating thumb the rest of the app uses. */}
-          <div className="flex items-center gap-1.5 p-0">
+          <div className="flex items-end gap-1.5 p-0">
               {/* `+` menu — one trigger for everything the message can carry:
                   skills, MCP server / tool switches, builtin tool switches and
                   attachments (ADR-076: every entry is a session write, so a

@@ -1128,6 +1128,7 @@
     "newFile": "New file",
     "newFolder": "New folder",
     "refresh": "Refresh",
+    "openShell": "在此工作區開啟 Shell",
     "addWorkspace": "新增工作區",
     "title": "工作區",
     "remoteBrowseTitle": "瀏覽遠端伺服器",

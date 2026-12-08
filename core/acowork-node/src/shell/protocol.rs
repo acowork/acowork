@@ -159,6 +159,83 @@ pub fn parse_size_query(query: Option<&str>) -> (u16, u16) {
     )
 }
 
+/// The directory a client asks the session to start in, if it asked.
+///
+/// A client that opens a shell *for a workspace* (the Desktop's workspace
+/// panel does) knows where it wants the prompt; leaving the node to guess
+/// `$HOME` would make the user `cd` on every open.
+///
+/// The value is percent-decoded **here**, next to the rest of the query rules,
+/// because the wire form is a URL: a browser's `URLSearchParams` sends
+/// `C:\work\repo` as `C%3A%5Cwork%5Crepo` and a space as `+`, and a node that
+/// spawned on the raw bytes would look for a directory literally named
+/// `C%3A%5Cwork%5Crepo`.
+///
+/// `None` means "no request" — not "the filesystem root". An empty value is
+/// the same as absent: the caller keeps its own default (the user's home, else
+/// the node's home).
+///
+/// Nothing here decides whether the path is *usable*: existence, absoluteness
+/// and the refusal of anything else belong to the caller that spawns, because
+/// only it has a filesystem.
+pub fn parse_cwd_query(query: Option<&str>) -> Option<String> {
+    let query = query?;
+    for pair in query.split('&') {
+        let Some((key, value)) = pair.split_once('=') else {
+            continue;
+        };
+        if key != "cwd" {
+            continue;
+        }
+        let decoded = percent_decode(value);
+        return if decoded.is_empty() { None } else { Some(decoded) };
+    }
+    None
+}
+
+/// `%XX` → its byte, `+` → space, anything else literal.
+///
+/// A malformed escape stays as written rather than failing the request: a path
+/// with a stray `%` is a path problem the spawn will report with a real
+/// message, not a reason to reject the whole handshake.
+fn percent_decode(raw: &str) -> String {
+    fn hex(byte: u8) -> Option<u8> {
+        match byte {
+            b'0'..=b'9' => Some(byte - b'0'),
+            b'a'..=b'f' => Some(byte - b'a' + 10),
+            b'A'..=b'F' => Some(byte - b'A' + 10),
+            _ => None,
+        }
+    }
+
+    let bytes = raw.as_bytes();
+    let mut out: Vec<u8> = Vec::with_capacity(bytes.len());
+    let mut i = 0;
+    while i < bytes.len() {
+        match bytes[i] {
+            b'+' => {
+                out.push(b' ');
+                i += 1;
+            }
+            b'%' if i + 2 < bytes.len() => match (hex(bytes[i + 1]), hex(bytes[i + 2])) {
+                (Some(high), Some(low)) => {
+                    out.push(high * 16 + low);
+                    i += 3;
+                }
+                _ => {
+                    out.push(b'%');
+                    i += 1;
+                }
+            },
+            byte => {
+                out.push(byte);
+                i += 1;
+            }
+        }
+    }
+    String::from_utf8_lossy(&out).into_owned()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -286,5 +363,63 @@ mod tests {
         assert_eq!(clamp_size(501, 201), (500, 200));
         assert_eq!(clamp_size(0, 0), (20, 5));
         assert_eq!(clamp_size(u16::MAX, u16::MAX), (500, 200));
+    }
+
+    #[test]
+    fn cwd_query_absent_or_empty_means_no_request() {
+        assert_eq!(parse_cwd_query(None), None);
+        assert_eq!(parse_cwd_query(Some("")), None);
+        assert_eq!(parse_cwd_query(Some("cols=120&rows=40")), None);
+        assert_eq!(parse_cwd_query(Some("cwd=")), None);
+    }
+
+    #[test]
+    fn cwd_query_is_percent_decoded() {
+        // What a browser's `URLSearchParams` puts on the wire for a Windows
+        // path, and what the node must hand to the spawner.
+        assert_eq!(
+            parse_cwd_query(Some("cwd=C%3A%5Cwork%5Crepo&cols=120")),
+            Some(r"C:\work\repo".to_string())
+        );
+        // `+` is form-encoded space; a real plus arrives as `%2B`.
+        assert_eq!(
+            parse_cwd_query(Some("cwd=%2Fhome%2Fa+b")),
+            Some("/home/a b".to_string())
+        );
+        assert_eq!(
+            parse_cwd_query(Some("cwd=%2Fhome%2Fa%2Bb")),
+            Some("/home/a+b".to_string())
+        );
+        // Non-ASCII survives the round trip (a path may be any UTF-8).
+        assert_eq!(
+            parse_cwd_query(Some("cwd=%E9%A1%B9%E7%9B%AE")),
+            Some("项目".to_string())
+        );
+    }
+
+    #[test]
+    fn a_malformed_escape_stays_literal() {
+        // The spawn will report a real error for a real path; mangling the
+        // request here would only make that error harder to read.
+        assert_eq!(
+            parse_cwd_query(Some("cwd=%2Ftmp%2F100%")),
+            Some("/tmp/100%".to_string())
+        );
+        assert_eq!(
+            parse_cwd_query(Some("cwd=%zz")),
+            Some("%zz".to_string())
+        );
+    }
+
+    #[test]
+    fn cwd_query_coexists_with_the_size_pair() {
+        assert_eq!(
+            parse_size_query(Some("cwd=%2Fwork&cols=120&rows=40")),
+            (120, 40)
+        );
+        assert_eq!(
+            parse_cwd_query(Some("cwd=%2Fwork&cols=120&rows=40")),
+            Some("/work".to_string())
+        );
     }
 }
