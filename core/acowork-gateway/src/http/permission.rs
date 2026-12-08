@@ -45,13 +45,24 @@ use crate::http::acl::{self, Op};
 use crate::http::auth_middleware::AuthContext;
 use crate::http::routes::AppState;
 
-/// Does this node-scoped remainder address one of the LSP proxies?
+/// Does this node-scoped remainder address a route that enforces its own
+/// gate inside the handler?
 ///
-/// `lsp/{*tail}` (relay passthrough) and `lsp-admin/{*tail}` (registry
-/// writes) both carry their own gate; matched on the *first* segment so
-/// a node id containing a hyphen can never be confused with them.
-fn is_lsp_proxy_rest(rest: &str) -> bool {
-    matches!(rest.split('/').next(), Some("lsp") | Some("lsp-admin"))
+/// `lsp/{*tail}` (relay passthrough), `lsp-admin/{*tail}` (registry
+/// writes) and `shell*` (ADR-130, the interactive machine shell) each
+/// carry their own gate; matched on the *first* segment so a node id
+/// containing a hyphen can never be confused with them.
+///
+/// A second generic gate here would **disagree** with those handlers:
+/// they must decide the 404-vs-403 shape themselves (no existence leak
+/// for an invisible node, 403 for a visible one the caller does not own),
+/// and a `shell` route placed in the manage tier would let a future
+/// narrowing of `can_shell` be silently overridden by this cascade.
+fn is_handler_gated_node_rest(rest: &str) -> bool {
+    matches!(
+        rest.split('/').next(),
+        Some("lsp") | Some("lsp-admin") | Some("shell")
+    )
 }
 
 /// Query/segment extraction outcome for the resource a request targets.
@@ -122,7 +133,12 @@ pub fn extract_target<'a>(method: &Method, path: &'a str) -> Target<'a> {
                     // the handler deliberately tiers, and a manage-only arm
                     // would 403 a `public` node's reader. Handled = the
                     // proxy is the single enforcement point.
-                    (_, rest) if is_lsp_proxy_rest(rest) => Target::None,
+                    //
+                    // ADR-130: `/shell*` joins them for the same reason —
+                    // `shell_proxy::resolve_target` is the single
+                    // enforcement point (owner ∨ admin) and owns the
+                    // 404/403/409/503 shapes below.
+                    (_, rest) if is_handler_gated_node_rest(rest) => Target::None,
                     _ => Target::None,
                 }
             }
@@ -655,6 +671,20 @@ pub(crate) fn caller_can_use(ctx: Option<&AuthContext>, rec: Option<&OwnerRecord
     }
 }
 
+/// Handler-side `can_shell` for ADR-130 — same Local-mode rule.
+///
+/// It must keep this `(ctx, rec)` shape and not turn into a
+/// `(rec, user_id, is_admin)` triple: `ctx == None` (Local mode, a machine
+/// actor, the bootstrap paths) has to answer `true`, or an unauthenticated
+/// install would see `shell_access: denied` in the node list while the
+/// route itself happily allows it — the exact drift ADR-087 §7 recorded.
+pub(crate) fn caller_can_shell(ctx: Option<&AuthContext>, rec: Option<&OwnerRecord>) -> bool {
+    match ctx {
+        Some(c) => ownership::can_shell(rec, &c.user_id, c.is_admin()),
+        None => true,
+    }
+}
+
 /// Drop the ownership row when the instance disappears (ADR-087 D7 —
 /// uninstall / retained-inventory clear).
 pub(crate) fn remove_agent_owner(state: &AppState, instance_id: &str) {
@@ -861,13 +891,34 @@ mod tests {
             extract_target(&Method::DELETE, "/api/nodes/n-1/lsp-admin/servers/rust"),
             Target::None
         );
+        // ADR-130: the shell routes are handler-gated too (owner ∨ admin in
+        // `shell_proxy::resolve_target`), on the WS channel and on the two
+        // session endpoints alike.
+        assert_eq!(
+            extract_target(&Method::GET, "/api/nodes/n-1/shell"),
+            Target::None
+        );
+        assert_eq!(
+            extract_target(&Method::GET, "/api/nodes/n-1/shell/sessions"),
+            Target::None
+        );
+        assert_eq!(
+            extract_target(&Method::DELETE, "/api/nodes/n-1/shell/sessions/s-1"),
+            Target::None
+        );
         // A node route whose first segment merely starts with those letters
         // stays on the normal (currently ungated) node path.
-        assert!(!is_lsp_proxy_rest("lsps-state"));
-        assert!(!is_lsp_proxy_rest(""));
-        assert!(is_lsp_proxy_rest("lsp"));
-        assert!(is_lsp_proxy_rest("lsp/api/lsp/status"));
-        assert!(is_lsp_proxy_rest("lsp-admin/servers"));
+        assert!(!is_handler_gated_node_rest("lsps-state"));
+        assert!(!is_handler_gated_node_rest(""));
+        assert!(is_handler_gated_node_rest("lsp"));
+        assert!(is_handler_gated_node_rest("lsp/api/lsp/status"));
+        assert!(is_handler_gated_node_rest("lsp-admin/servers"));
+        // ADR-130: the shell routes bypass this cascade — the proxy is
+        // their single enforcement point.
+        assert!(is_handler_gated_node_rest("shell"));
+        assert!(is_handler_gated_node_rest("shell/sessions"));
+        assert!(is_handler_gated_node_rest("shell/sessions/abc-123"));
+        assert!(!is_handler_gated_node_rest("shells"));
         // fs browse carries the node id in the query, not the path.
         assert_eq!(
             extract_target(&Method::GET, "/api/fs/browse"),

@@ -473,6 +473,39 @@
   "chatUsage": {
     "usedNotMeasured": "まだ計測されていません — 次回のターンで履歴サイズが記録されます"
   },
+  "shell": {
+    "connecting": "接続中…",
+    "reconnect": "再接続",
+    "sessions": "このノードのセッション",
+    "sessionsHint": "現在のセッション（上限はノード側で適用）",
+    "noSessions": "セッションはありません",
+    "anonymous": "不明なユーザー",
+    "thisSession": "このタブ",
+    "kill": "切断",
+    "traffic": "{{in}} 受信 / {{out}} 送信",
+    "transportLost": "接続が切れました。このセッションは再開できません",
+    "error": "シェルを起動できませんでした",
+    "exitReason": {
+      "shell_exited": "シェルが終了しました",
+      "idle_timeout": "アイドルタイムアウトで終了しました",
+      "client_closed": "クライアントが閉じました",
+      "node_shutdown": "ノードがシャットダウンしました",
+      "killed": "所有者が切断しました"
+    },
+    "tabTooltip": "{{node}} 上のターミナル",
+    "sessionGone": "このセッションは終了しました",
+    "errorCode": {
+      "shell_session_limit": "このマシンのシェル数が上限に達しています",
+      "node_rejected": "ノードがゲートウェイの認証情報を拒否しました",
+      "shell_not_supported": "このノードではシェルが有効になっていません",
+      "ready_timeout": "ノードがシェルを時間内に起動しませんでした",
+      "connect_timeout": "シェル接続が時間内に確立されませんでした",
+      "connect_failed": "シェル接続を確立できませんでした",
+      "upstream_connect_timeout": "ノードがゲートウェイに時間内に応答しませんでした",
+      "upstream_rejected": "ノードがシェルチャネルを拒否しました",
+      "frame_too_large": "端末がチャネル上限を超えるフレームを送信しました"
+    }
+  },
   "agentList": {
     "searchPlaceholder": "Botを検索...",
     "stopConfirm": "{{agent}} を停止しますか？現在の会話状態は保持されます。",
@@ -519,6 +552,11 @@
     "node": "Node",
     "contextPermissions": "権限",
     "nodePermissions": "ノードの権限",
+    "nodeShell": "このマシンでシェルを開く",
+    "nodeShellOffline": "このノードはオフラインです",
+    "nodeShellUnsupported": "このノードはシェルを提供していません",
+    "nodeShellDisabled": "ゲートウェイでシェルが無効です",
+    "nodeShellUnavailable": "シェルを利用できません",
     "noAccess": "アクセス権がありません",
     "botsAndUsers": "ボットとユーザー",
     "chatGroupsBanner": "作成したグループ",

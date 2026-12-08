@@ -7,7 +7,6 @@
 //! On Windows, this module also detects Git Bash availability to support
 //! multiple shell tools (bash + powershell) for LLM fallback chains.
 
-use std::path::PathBuf;
 use std::sync::OnceLock;
 
 /// Detected shell information
@@ -43,88 +42,6 @@ pub struct AvailableShell {
 
 static SHELL_INFO: OnceLock<ShellInfo> = OnceLock::new();
 static AVAILABLE_SHELLS: OnceLock<Vec<AvailableShell>> = OnceLock::new();
-
-// ---------------------------------------------------------------------------
-// Git Bash detection (Windows only)
-// ---------------------------------------------------------------------------
-
-/// Known installation paths for Git Bash on Windows.
-///
-/// Checked in priority order — first match wins.
-fn git_bash_candidates() -> Vec<PathBuf> {
-    vec![
-        // Default Git for Windows 64-bit
-        PathBuf::from(r"C:\Program Files\Git\bin\bash.exe"),
-        // Git for Windows 32-bit on 64-bit OS
-        PathBuf::from(r"C:\Program Files (x86)\Git\bin\bash.exe"),
-        // Chocolatey
-        PathBuf::from(r"C:\ProgramData\chocolatey\bin\bash.exe"),
-    ]
-}
-
-/// Try to locate a Git Bash installation on Windows.
-///
-/// Checks known install locations first, then falls back to PATH lookup
-/// using `where bash` (Windows equivalent of `which`).
-///
-/// **WSL filtering**: `where bash` on Windows may find WSL's bash.exe
-/// (e.g. `C:\Windows\System32\bash.exe`). This function explicitly skips
-/// WSL bash entries because they resolve to `/bin/bash` inside the WSL VM
-/// and cannot access Windows filesystem paths correctly.
-///
-/// Returns `(binary_name, full_path)` on success.
-pub fn find_git_bash() -> Option<(String, String)> {
-    if std::env::consts::OS != "windows" {
-        return None;
-    }
-
-    // Check known install locations
-    for candidate in git_bash_candidates() {
-        if candidate.exists() {
-            let path = candidate.to_string_lossy().to_string();
-            tracing::info!(path = %path, "Found Git Bash at known location");
-            return Some(("bash".to_string(), path));
-        }
-    }
-
-    // Fallback: check PATH using Windows "where" command.
-    // Filter out WSL bash entries — they are NOT Git Bash.
-    if let Ok(output) = std::process::Command::new("where").arg("bash").output()
-        && output.status.success()
-    {
-        let stdout = String::from_utf8_lossy(&output.stdout);
-        for line in stdout.lines() {
-            let trimmed = line.trim();
-            if trimmed.is_empty() {
-                continue;
-            }
-            // Skip WSL bash (C:\Windows\System32\bash.exe or SysWOW64)
-            if is_wsl_bash(trimmed) {
-                tracing::debug!(
-                    path = %trimmed,
-                    "Skipping WSL bash entry from 'where bash'"
-                );
-                continue;
-            }
-            tracing::info!(path = %trimmed, "Found Git Bash via PATH (where bash)");
-            return Some(("bash".to_string(), trimmed.to_string()));
-        }
-    }
-
-    tracing::debug!("Git Bash not found");
-    None
-}
-
-/// Check whether a bash.exe path is the WSL entry point (not Git Bash).
-///
-/// WSL installs a stub `bash.exe` in the Windows system directories.
-/// Invoking this binary launches bash *inside* the WSL VM, where
-/// Windows filesystem paths (e.g. `/f/work/...`) are not accessible.
-fn is_wsl_bash(path: &str) -> bool {
-    let lower = path.to_lowercase();
-    // WSL bash is always under System32 or SysWOW64
-    lower.contains("\\system32\\bash.exe") || lower.contains("\\syswow64\\bash.exe")
-}
 
 // ---------------------------------------------------------------------------
 // Shell detection (cached)
@@ -228,69 +145,65 @@ fn detect_shell() -> ShellInfo {
 pub fn detected_shells() -> Vec<AvailableShell> {
     AVAILABLE_SHELLS
         .get_or_init(|| {
-            let mut shells = Vec::new();
+            // ADR-130 M4: the machine's shells come from
+            // `acowork_core::shell_discovery`, shared with the node's
+            // interactive PTY engine. This module owns only the *tool*
+            // shape of that list — the `tool_name` set, the order and the
+            // `-c` style flags the agent's shell tools are built from,
+            // all pinned by the tests below.
+            let candidates = acowork_core::shell_discovery::detect_shells();
+            let mut shells: Vec<AvailableShell> = Vec::new();
 
-            match std::env::consts::OS {
-                "windows" => {
-                    // Git Bash as primary tool (if available)
-                    if let Some((binary, path)) = find_git_bash() {
-                        shells.push(AvailableShell {
-                            tool_name: "bash".to_string(),
-                            display_name: "Git Bash".to_string(),
-                            binary,
-                            path,
-                            arg: "-c".to_string(),
-                            is_primary: true,
-                        });
-                    }
+            if std::env::consts::OS == "windows" {
+                // Git Bash as primary tool (if available).
+                if let Some(git_bash) = candidates
+                    .iter()
+                    .find(|c| c.kind == acowork_core::shell_discovery::ShellKind::GitBash)
+                {
+                    shells.push(AvailableShell {
+                        tool_name: "bash".to_string(),
+                        display_name: git_bash.display_name(),
+                        binary: git_bash.program.clone(),
+                        path: git_bash.path.to_string_lossy().to_string(),
+                        arg: "-c".to_string(),
+                        is_primary: true,
+                    });
+                }
 
-                    // PowerShell as secondary / fallback tool
-                    let (pwsh_binary, pwsh_display) = if std::process::Command::new("pwsh")
-                        .arg("--version")
-                        .output()
-                        .is_ok()
-                    {
-                        ("pwsh", "PowerShell 7 (pwsh)")
-                    } else {
-                        ("powershell", "Windows PowerShell 5.1")
-                    };
-
-                    // Resolve full path for PowerShell using "where" on Windows
-                    let pwsh_path = std::process::Command::new("where")
-                        .arg(pwsh_binary)
-                        .output()
-                        .ok()
-                        .and_then(|out| {
-                            if out.status.success() {
-                                let stdout = String::from_utf8_lossy(&out.stdout);
-                                stdout.lines().next().map(|s| s.trim().to_string())
-                            } else {
-                                None
-                            }
+                // PowerShell as secondary / fallback tool. `pwsh` when it
+                // answers, Windows PowerShell 5.1 otherwise — the tool is
+                // always registered on Windows.
+                let powershell = candidates
+                    .iter()
+                    .find(|c| c.kind == acowork_core::shell_discovery::ShellKind::Pwsh)
+                    .or_else(|| {
+                        candidates.iter().find(|c| {
+                            c.kind == acowork_core::shell_discovery::ShellKind::WindowsPowerShell
                         })
-                        .unwrap_or_else(|| pwsh_binary.to_string());
-
+                    });
+                if let Some(powershell) = powershell {
                     shells.push(AvailableShell {
                         tool_name: "powershell".to_string(),
-                        display_name: pwsh_display.to_string(),
-                        binary: pwsh_binary.to_string(),
-                        path: pwsh_path,
+                        display_name: powershell.display_name(),
+                        binary: powershell.program.clone(),
+                        path: powershell.path.to_string_lossy().to_string(),
                         arg: "-Command".to_string(),
                         is_primary: shells.is_empty(), // primary only if no Git Bash
                     });
                 }
-                _ => {
-                    // Linux / macOS: single unified "shell" tool
-                    let info = detect_shell();
-                    shells.push(AvailableShell {
-                        tool_name: "shell".to_string(),
-                        display_name: info.display_name.to_string(),
-                        binary: info.binary.to_string(),
-                        path: info.binary.to_string(), // on Unix, binary name is in PATH
-                        arg: info.arg.to_string(),
-                        is_primary: true,
-                    });
-                }
+            } else {
+                // Linux / macOS: single unified "shell" tool. `detect_shell`
+                // stays the authority on which one, so the tool list and
+                // `ShellInfo` can never name different binaries.
+                let info = detect_shell();
+                shells.push(AvailableShell {
+                    tool_name: "shell".to_string(),
+                    display_name: info.display_name.to_string(),
+                    binary: info.binary.to_string(),
+                    path: info.binary.to_string(), // on Unix, binary name is in PATH
+                    arg: info.arg.to_string(),
+                    is_primary: true,
+                });
             }
 
             tracing::info!(

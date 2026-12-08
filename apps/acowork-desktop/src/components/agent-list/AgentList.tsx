@@ -35,9 +35,10 @@ import {
   SIDEBAR_GROUP_HEADER_ICON_CN,
   TREE_NEST_CN,
 } from "../common/sidebarGroupBanner";
-import { Play, Square, Trash2, Info, Copy, Plus, Package, Bug, ChevronRight, ChevronLeft, Check, Globe, Palette, UserCog, Settings, Server, Monitor, MessagesSquare, Contact, FolderKanban, Workflow, Eye, EyeOff, FileText, AppWindow, LayoutDashboard, RefreshCw, Smartphone, type LucideIcon } from "lucide-react";
+import { Play, Square, Trash2, Info, Copy, Plus, Package, Bug, ChevronRight, ChevronLeft, Check, Globe, Palette, UserCog, Settings, Server, Monitor, MessagesSquare, Contact, FolderKanban, Workflow, Eye, EyeOff, FileText, AppWindow, LayoutDashboard, RefreshCw, Smartphone, SquareTerminal, type LucideIcon } from "lucide-react";
 import { invoke } from "@tauri-apps/api/core";
-import { isProcessing, instanceIdOf, type AgentInfo, type CloneResponse, type NavView, type Theme } from "../../lib/types";
+import { isProcessing, instanceIdOf, type AgentInfo, type CloneResponse, type NavView, type ShellAccess, type Theme } from "../../lib/types";
+import { openNodeShellTab } from "../../lib/shellTabs";
 import { gatewayAddressOptions } from "../../lib/gatewayUrl";
 import { startAgentAndSyncUI } from "../../lib/agent-start";
 import { partitionAgentsByNode, nodeDisplayName } from "./partitionAgentsByNode";
@@ -126,6 +127,9 @@ export function AgentList({ width, currentView = "chat", onViewChange, onOpenSet
   const { selectedAgentId, loading, fetchAgents, selectAgent, stopAgent, uninstallAgent, fetchLatestSession } =
     useAgentStore();
   const agentsMap = useAgentStore((s) => s.agents);
+  // ADR-130 §7.3: the icon opens a *tab* in the editor pane, exactly like a
+  // file does. `openNodeShellTab` is the one place that pairs "tab opened"
+  // with "PTY started"; the sidebar knows about neither.
 
   // ADR-014 derived view for the sidebar working dot — an agent shows the
   // dot when *any* of its cached sessions is not in `idle` (i.e. streaming,
@@ -1582,6 +1586,11 @@ export function AgentList({ width, currentView = "chat", onViewChange, onOpenSet
                       }
                       permissionsLabel={t("agentList.nodePermissions")}
                       compact={isCollapsed}
+                      shellAccess={group.node?.shell_access}
+                      onOpenShell={() =>
+                        openNodeShellTab(group.nodeId, nodeDisplayName(group))
+                      }
+                      shellLabel={t(shellAccessLabelKey(group.node?.shell_access))}
                     />
                     {!collapsed && (
                       <div className={TREE_NEST_CN}>
@@ -2127,6 +2136,27 @@ function TreeSectionHeader({
   );
 }
 
+/**
+ * ADR-130 §4.3: the icon's tooltip must distinguish "not allowed" from
+ * "offline" from "this node has no shell" — they have different fixes, and a
+ * single generic "unavailable" would send the user looking for the wrong one.
+ * Missing field = a Gateway too old to have the feature at all.
+ */
+function shellAccessLabelKey(access: ShellAccess | undefined): string {
+  switch (access) {
+    case "granted":
+      return "agentList.nodeShell";
+    case "node_offline":
+      return "agentList.nodeShellOffline";
+    case "node_unsupported":
+      return "agentList.nodeShellUnsupported";
+    case "gateway_disabled":
+      return "agentList.nodeShellDisabled";
+    default:
+      return "agentList.nodeShellUnavailable";
+  }
+}
+
 interface NodeGroupHeaderProps {
   nodeName: string;
   online: boolean;
@@ -2144,6 +2174,13 @@ interface NodeGroupHeaderProps {
    *  the row's `shrink-0` children overflowed the flex button and painted the
    *  monitor on top of the permissions gear. */
   compact: boolean;
+  /** ADR-130 D3: the Gateway's five-way verdict. `undefined` = a Gateway
+   *  older than the field, i.e. no shell feature → no icon at all. */
+  shellAccess?: ShellAccess;
+  /** Opens (or raises) this node's shell window. Only `granted` may call it. */
+  onOpenShell: () => void;
+  /** Tooltip/aria text for the shell icon — says *why* it is unavailable. */
+  shellLabel: string;
 }
 
 function NodeGroupHeader({
@@ -2156,6 +2193,9 @@ function NodeGroupHeader({
   onManagePermissions,
   permissionsLabel,
   compact,
+  shellAccess,
+  onOpenShell,
+  shellLabel,
 }: NodeGroupHeaderProps) {
   return (
     <div
@@ -2195,6 +2235,30 @@ function NodeGroupHeader({
           aria-hidden
         />
       </button>
+      {shellAccess !== undefined && shellAccess !== "denied" && !compact && (
+        // ADR-130: only `granted` is actionable. The other three states still
+        // render, disabled, because "why is there no button?" is a worse
+        // answer than a greyed icon with the reason in its tooltip; `denied`
+        // renders nothing at all (the settings gear beside it already says
+        // everything the caller may know about this node).
+        <button
+          type="button"
+          onClick={shellAccess === "granted" ? onOpenShell : undefined}
+          disabled={shellAccess !== "granted"}
+          title={shellLabel}
+          aria-label={shellLabel}
+          data-testid="node-shell-btn"
+          data-shell-access={shellAccess}
+          className={cn(
+            "mr-1 flex h-7 w-7 shrink-0 items-center justify-center rounded-md text-text-tertiary transition-colors",
+            shellAccess === "granted"
+              ? "hover:bg-[var(--color-accent)]/10 dark:hover:bg-[var(--color-accent)]/15 hover:text-text-secondary"
+              : "cursor-not-allowed opacity-40",
+          )}
+        >
+          <SquareTerminal className="h-3.5 w-3.5" />
+        </button>
+      )}
       {canManage && (
         <button
           type="button"

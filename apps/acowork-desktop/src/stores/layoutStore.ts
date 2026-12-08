@@ -237,8 +237,11 @@ interface LayoutState {
      * never appear) — "I picked it and nothing happened". A pin holds the
      * row for `CONVERSATION_PIN_MS` after it leaves the foreground.
      *
-     * Never persisted: after a restart the section is back to "busy or
-     * unread", which is the correct cold-start answer.
+     * Persisted (per account, like `dockedAppIds`), because the Chat section's
+     * OTHER two inputs — busy state and unread counts — are both live-only: a
+     * restart left the strip holding just the one bot whose last message was
+     * still unread. The stamp is an absolute time, so a pin that died while the
+     * app was closed is dropped on load instead of resurrecting a stale row.
      */
     conversationPins: Record<string, number>;
     pinConversation: (key: string) => void;
@@ -317,6 +320,7 @@ export interface TreePalette {
 }
 
 const DOCKED_APPS_KEY = "acowork.dockedAppIds";
+const CONVERSATION_PINS_KEY = "acowork.conversationPins";
 
 /** Concurrent keep-alive hosted webviews (each holds a large Wasm + fonts).
  *  Apps workbench tabs keep one iframe per open app (singleton); raise the
@@ -371,6 +375,37 @@ function loadDockedAppIds(): string[] {
             : [];
     } catch {
         return [];
+    }
+}
+
+/** The pins still inside the TTL at `now`. One rule for both doors into the
+ *  map — read at boot (a pin whose 24h ran out while the app was closed is
+ *  gone, not resurrected) and rewrite on every pin (the map cannot grow for
+ *  the lifetime of the window). */
+function livePins(pins: Record<string, number>, now: number): Record<string, number> {
+    const out: Record<string, number> = {};
+    for (const [k, at] of Object.entries(pins)) {
+        if (now - at < CONVERSATION_PIN_MS) out[k] = at;
+    }
+    return out;
+}
+
+/** Read this account's conversation pins. Same degradation contract as
+ *  {@link loadDockedAppIds}: an unreadable or hand-edited value means "no
+ *  pins", never a boot failure. */
+export function loadConversationPins(): Record<string, number> {
+    const raw = readPref(CONVERSATION_PINS_KEY);
+    if (!raw) return {};
+    try {
+        const parsed: unknown = JSON.parse(raw);
+        if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) return {};
+        const pins: Record<string, number> = {};
+        for (const [k, at] of Object.entries(parsed as Record<string, unknown>)) {
+            if (typeof at === "number" && Number.isFinite(at)) pins[k] = at;
+        }
+        return livePins(pins, Date.now());
+    } catch {
+        return {};
     }
 }
 
@@ -527,24 +562,34 @@ export const useLayoutStore = create<LayoutState>((set) => ({
     treePalette: { open: false, mode: "search" },
     setTreePalette: (next) => set({ treePalette: next }),
 
-    conversationPins: {},
+    conversationPins: loadConversationPins(),
     pinConversation: (key) =>
         set((state) => {
             const now = Date.now();
-            // Drop the ones that already expired on the way in, so the map
-            // cannot grow for the lifetime of the window.
-            const next: Record<string, number> = {};
-            for (const [k, at] of Object.entries(state.conversationPins)) {
-                if (now - at < CONVERSATION_PIN_MS) next[k] = at;
-            }
+            // Pruned on the way in (see `livePins`), then written through to
+            // storage: the pin is the only Chat-section input that has to
+            // survive a restart.
+            //
+            // ponytail: ceiling — the whole map is rewritten on every pin, so
+            // two webviews (this window + a secondary Tauri window) would
+            // clobber each other's newest entry, last writer wins. Upgrade
+            // path if that ever matters: merge on `storage`, or keep the pins
+            // on the Gateway per account.
+            const next = livePins(state.conversationPins, now);
             next[key] = now;
+            writePref(CONVERSATION_PINS_KEY, JSON.stringify(next));
             return { conversationPins: next };
         }),
 }));
 
 // The scope is resolved from the token at import, but sign-in happens later and
 // does not reload the page: re-read the rail under the account that just signed
-// in (same contract as settingsStore's user-level prefs).
+// in (same contract as settingsStore's user-level prefs). The conversation
+// pins are account-scoped for the same reason — they belong to whoever did the
+// talking — so the Chat strip swaps to the new account's set on sign-in.
 onScopeChange(() => {
-    useLayoutStore.setState({ dockedAppIds: loadDockedAppIds() });
+    useLayoutStore.setState({
+        dockedAppIds: loadDockedAppIds(),
+        conversationPins: {},
+    });
 });

@@ -126,6 +126,15 @@ pub struct NodeResponse {
     /// ADR-087 D2: `"private"` (default — machine metadata trimmed for
     /// non-manage callers) or `"public"`.
     pub visibility: String,
+    /// ADR-130 D3: may this caller open an interactive shell on this
+    /// machine, and if not, why not. Computed server-side by the *same*
+    /// function the route uses (`shell_proxy::shell_access`), so the icon
+    /// and the click can never disagree.
+    ///
+    /// Absent on the wire = an old Gateway that has no shell channel; the
+    /// client then renders nothing (no icon, no tooltip).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub shell_access: Option<crate::http::shell_proxy::ShellAccess>,
 }
 
 /// `GET /api/nodes` — list all known nodes (online + offline).
@@ -143,6 +152,10 @@ pub async fn list_nodes(
     };
 
     let ctx = auth.as_ref().map(|e| &e.0);
+    // ADR-130: one kill-switch read for the whole list (the same
+    // `shell_proxy::gateway_enabled` the route calls), hoisted out of the
+    // per-node closure because it takes the gateway-state lock.
+    let shell_enabled = crate::http::shell_proxy::gateway_enabled(&state).await;
     let resp = nodes
         .into_iter()
         .filter_map(|n| {
@@ -172,6 +185,12 @@ pub async fn list_nodes(
                 return None;
             }
             let can_manage = permission::caller_can_manage(ctx, rec.as_ref());
+            let shell_access = Some(crate::http::shell_proxy::shell_access(
+                &n,
+                rec.as_ref(),
+                ctx,
+                shell_enabled,
+            ));
             let is_guest = ownership::is_guest(rec.as_ref(), ctx.map(|c| c.user_id.as_str()));
             // ADR-087 D5 table: machine-identifying metadata (hostname /
             // OS / arch / endpoint) is manage-list only. Local mode (no
@@ -245,6 +264,7 @@ pub async fn list_nodes(
                 visibility: rec
                     .map(|r| r.visibility.as_str().to_string())
                     .unwrap_or_else(|| "private".into()),
+                shell_access,
             })
         })
         .collect();
@@ -1239,6 +1259,7 @@ mod tests {
             can_manage: true,
             is_guest: false,
             visibility: "private".to_string(),
+            shell_access: Some(crate::http::shell_proxy::ShellAccess::NodeUnsupported),
         }
     }
 
@@ -1273,6 +1294,7 @@ mod tests {
             "agent_count",
             "http_endpoint",
             "lsp_endpoint",
+            "shell_access",
         ] {
             assert!(obj.contains_key(key), "missing snake_case field `{key}`");
         }

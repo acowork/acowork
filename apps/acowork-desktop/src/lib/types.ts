@@ -174,6 +174,67 @@ export interface NodeInfo {
   is_guest?: boolean;
   /** ADR-087 D2: "private" | "public". */
   visibility?: string;
+  /**
+   * ADR-130: may the caller open an interactive shell on this node's
+   * machine? Server-computed (owner ∨ admin) and a five-way verdict so the
+   * UI can explain a disabled icon instead of silently hiding it:
+   * `granted` | `denied` | `node_offline` | `node_unsupported` |
+   * `gateway_disabled`. Absent on Gateways predating ADR-130 — absent means
+   * "this Gateway has no shell feature", never "denied".
+   */
+  shell_access?: ShellAccess;
+}
+
+/** ADR-130 §4.3: the five verdicts the Gateway returns per node. */
+export type ShellAccess =
+  | "granted"
+  | "denied"
+  | "node_offline"
+  | "node_unsupported"
+  | "gateway_disabled";
+
+/** ADR-130 §8: why a shell session ended. */
+export type ShellExitReason =
+  | "shell_exited"
+  | "idle_timeout"
+  | "client_closed"
+  | "node_shutdown"
+  | "killed";
+
+/** ADR-130 §8: one live session on one node (GET /shell/sessions). */
+export interface ShellSessionView {
+  session_id: string;
+  subject: string | null;
+  started_at_ms: number;
+  last_activity_ms: number;
+  cols: number;
+  rows: number;
+  bytes_in: number;
+  bytes_out: number;
+}
+
+/** ADR-130 §8: one shell session's state, keyed by node in `shellStore`.
+ *
+ * There is no window geometry here on purpose: a shell is a **tab** in the
+ * editor pane (§7.3), so position, size, z-order and a minimize flag have
+ * nowhere to live and nothing to describe. */
+export interface ShellSessionState {
+  nodeId: string;
+  nodeName: string;
+  status: "connecting" | "open" | "exited" | "error";
+  sessionId: string | null;
+  shell?: string;
+  cwd?: string;
+  exit?: { code: number | null; reason: ShellExitReason };
+  error?: { code: string; message: string };
+  /** Distinct from `exit`: the socket died, so there is nothing to resume. */
+  transportLost?: boolean;
+  /**
+   * Which PTY attempt this window is on: 0 when opened, +1 per reconnect.
+   * The terminal is keyed by it, so a *new* PTY gets a new xterm while the
+   * `ready` frame — which does not change the PTY — does not tear one down.
+   */
+  attempt: number;
 }
 
 // ── P1: Full-stack service diagnostics (desktop-unified-diagnostics §3.2) ──

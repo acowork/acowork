@@ -59,6 +59,7 @@ pub mod package;
 pub mod process;
 pub mod proxy;
 pub mod service;
+pub mod shell;
 pub mod sidecar;
 pub mod state;
 pub mod storage_api;

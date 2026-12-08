@@ -642,7 +642,10 @@ run_permission_route_redline() {
     # `lsp` is the ADR-089 relay passthrough and `lsp-admin` the ADR-091
     # registry proxy — both gated in http/lsp_admin_proxy.rs; anything else
     # is NodeManage by the route_requirement default).
-    local known_node_segments="claim owner guests visibility permissions lsp lsp-admin"
+    # `shell` is the ADR-130 interactive shell (WS + session endpoints):
+    # gated in http/shell_proxy.rs by `resolve_target` (owner or admin),
+    # so it belongs with the handler-gated segments, not with NodeManage.
+    local known_node_segments="claim owner guests visibility permissions lsp lsp-admin shell"
     local nsegs nseg
     nsegs=$(grep -rhoE '\.route\("/api/nodes/\{id\}/[^"{]*' --include='*.rs' "$root"         | sed -E 's|.*\{id\}/||; s|/.*$||'         | grep -v '^$' | sort -u)
     for nseg in $nsegs; do
@@ -1564,6 +1567,98 @@ run_craft_bridge_redline() {
     echo "craft bridge red line: OK"
 }
 
+# ADR-130 §10 S4 red line: the device-node shell is the one place in this
+# platform that hands out an interactive login on somebody's machine, and it
+# must stay un-programmable. "Un-programmable" is not a documentation claim here
+# - it is a URL nobody else may build: exactly seven files are allowed to know
+# that a shell lives at `/api/nodes/{id}/shell`, and every one of them is a
+# transport or a UI. An agent tool, an MCP wrapper, an intent handler or a
+# second component that assembles this path would turn "the owner may open a
+# terminal" into "any automation may", which is a different product decision.
+#
+# Three assertions:
+#   1. no file outside the allowlist both names `/api/nodes/` and `shell`;
+#   2. `portable-pty` has exactly one reference (`shell/pty.rs`) - that is what
+#      makes the rollback in ADR-130 §15 "delete one module, not a feature";
+#   3. the frame vocabulary stays pure data (`protocol.rs` imports neither the
+#      PTY nor axum) and the components stay off the socket (no `new WebSocket`
+#      in `components/shell/`), both of which are load-bearing for testability.
+run_shell_redline() {
+    echo "Checking ADR-130 device-node shell red line..."
+    local root="$SCRIPT_DIR/.."
+    # The allowlist is the files that legitimately know the path. Test
+    # code is extra: a unit test that pins `/api/nodes/n-1/shell` (the
+    # permission bypass table, the relay origin policy, the Desktop URL
+    # builder) is evidence the design holds, not a way around it - so
+    # `*.test.ts(x)` files and everything under a Rust `#[cfg(test)]` module
+    # are out of scope for assertion 1.
+    local allow="core/acowork-gateway/src/http/shell_proxy.rs
+core/acowork-gateway/src/http/shell_proxy_bridge_e2e.rs
+core/acowork-node/src/shell/
+apps/acowork-desktop/src/components/shell/
+apps/acowork-desktop/src/lib/shellConnection.ts
+apps/acowork-desktop/src/lib/shellApi.ts
+apps/acowork-desktop/src/lib/shellFrames.ts
+apps/acowork-desktop/src/stores/shellStore.ts"
+
+    local offenders=""
+    local file a ok hits
+    for file in $(cd "$root" && grep -rl --include='*.rs' --include='*.ts' --include='*.tsx'         -e '/api/nodes/' core apps/acowork-desktop/src 2>/dev/null); do
+        case "$file" in
+            *.test.ts|*.test.tsx) continue ;;
+        esac
+        ok=0
+        while IFS= read -r a; do
+            [ -z "$a" ] && continue
+            case "$file" in
+                *"$a"*) ok=1 ;;
+            esac
+        done <<< "$allow"
+        [ "$ok" -eq 1 ] && continue
+        case "$file" in
+            *.rs) hits=$(awk '/#\[cfg\(test\)\]/{exit} {print FNR": "$0}' "$root/$file"                     | grep -F '/api/nodes/' | grep -i 'shell'                     | grep -vE ':[[:space:]]*(//|/\*|\*)' || true) ;;
+            *) hits=$(grep -nF '/api/nodes/' "$root/$file" | grep -i 'shell'                     | grep -vE ':[[:space:]]*(//|/\*|\*)' || true) ;;
+        esac
+        if [ -n "$hits" ]; then
+            offenders="$offenders$file
+$hits
+"
+        fi
+    done
+
+    if [ -n "$offenders" ]; then
+        echo "ERROR: the device-node shell path is being assembled outside its"
+        echo "       seven allowed files (ADR-130 §10 S4). Offenders:"
+        printf '%s' "$offenders"
+        echo "       A shell is not an API: keep the path inside shell_proxy.rs,"
+        echo "       acowork-node/src/shell/, or the Desktop shell modules."
+        exit 1
+    fi
+
+    local pty_refs
+    pty_refs=$(cd "$root" && grep -rln --include='*.rs' 'portable_pty\|portable-pty' core 2>/dev/null \
+        | grep -v '/target/' || true)
+    if [ "$pty_refs" != "core/acowork-node/src/shell/pty.rs" ]; then
+        echo "ERROR: portable-pty must have exactly one reference (shell/pty.rs)."
+        echo "       Found: ${pty_refs:-none}"
+        echo "       ADR-130 §15 rolls the feature back by deleting that module."
+        exit 1
+    fi
+
+    if cd "$root" && grep -qE 'use (super::pty|axum)' core/acowork-node/src/shell/protocol.rs 2>/dev/null; then
+        echo "ERROR: core/acowork-node/src/shell/protocol.rs must stay pure data"
+        echo "       (no pty, no axum) - it is the module the frame tests own."
+        exit 1
+    fi
+    if cd "$root" && grep -rn 'new WebSocket' apps/acowork-desktop/src/components/shell 2>/dev/null         | grep -v '\.test\.' | grep -q .; then
+        echo "ERROR: a shell component opened its own socket (ADR-130 §7.4)."
+        echo "       Transport belongs to lib/shellConnection.ts, behind shellStore."
+        exit 1
+    fi
+
+    echo "Device-node shell red line: OK"
+}
+
 run_all_redlines() {
     run_node_redline
     run_mqtt_redline
@@ -1578,6 +1673,7 @@ run_all_redlines() {
     run_user_chat_path_redline
     run_chat_projection_redline
     run_permission_route_redline
+    run_shell_redline
     run_lsp_registry_redline
     run_ort_api_redline
     run_agent_skill_tool_redline

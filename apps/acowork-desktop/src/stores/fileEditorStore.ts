@@ -167,8 +167,12 @@ export interface OpenFile {
      *  never saved, never dirty, no fs-watch;
      *  "doc" = read-only virtual preview of a doc-service online document,
      *  fetched by `doc_id` through the Gateway doc proxy (not a workspace
-     *  file) — rendered as Markdown, never saved, never dirty, no fs-watch. */
-    kind: "file" | "url" | "diff" | "log" | "attachment" | "doc";
+     *  file) — rendered as Markdown, never saved, never dirty, no fs-watch;
+     *  "shell" = an interactive PTY session on a device node (ADR-130 §7.3).
+     *  Like the other virtual kinds it has no workspace, no disk and no save
+     *  path, and every `kind === "file"` gate in the panel skips it — the
+     *  pane is a terminal, not an editor. */
+    kind: "file" | "url" | "diff" | "log" | "attachment" | "doc" | "shell";
     /** The doc-service document id (only for kind === "doc"). Stable across
      *  rename/move, so it — not the path — keys the tab. */
     docId?: string;
@@ -179,6 +183,11 @@ export interface OpenFile {
     docEntry?: DocEntryRef;
     /** Document version last loaded (only for kind === "doc"). */
     docVersion?: number;
+    /** The device node this terminal is attached to (only for kind ===
+     *  "shell"). The tab id is `shell:${nodeId}`, so one node has at most one
+     *  shell tab — the same singleton rule the node's own 4-session ceiling
+     *  implies for a single Desktop. */
+    shellNodeId?: string;
     /** The URL to load (only for kind === "url") */
     url?: string;
     /** ADR-078: git diff classification for kind === "diff" virtual
@@ -293,6 +302,11 @@ interface FileEditorState {
      *
      *  Addressed as `doc:${docId}` (stable across rename/move); reopening
      *  activates the existing tab. Never saved, never dirty, no fs-watch. */
+    /** ADR-130 §7.3: show this node's shell as a tab in the editor pane.
+     *  Idempotent — an already-open shell tab is focused, not duplicated.
+     *  Starting/stopping the PTY is *not* this store's job: `lib/shellTabs.ts`
+     *  owns that binding, so the tab model stays free of session semantics. */
+    openShellTab: (nodeId: string, nodeName: string) => void;
     openDocEntry: (entry: DocEntryRef) => void;
     /** Open a URL in a new tab (rendered in an iframe). Does nothing if the URL is invalid. */
     openUrl: (agentId: string, url: string) => void;
@@ -767,6 +781,37 @@ export const useFileEditorStore = create<FileEditorState>((set, get) => ({
             kind: "attachment",
         };
 
+        set((state) => ({
+            openFiles: [...state.openFiles, newFile],
+            activeFileId: fileId,
+        }));
+    },
+
+    openShellTab: (nodeId, nodeName) => {
+        const fileId = `shell:${nodeId}`;
+        if (get().openFiles.some((f) => f.id === fileId)) {
+            set({ activeFileId: fileId });
+            return;
+        }
+        const newFile: OpenFile = {
+            id: fileId,
+            // A node is not a workspace: no agent, no workspace root, nothing
+            // to save. Same shape the attachment/doc virtual tabs use, so every
+            // `kind === "file"` gate in the panel skips this tab by itself.
+            agentId: "",
+            workspaceId: "",
+            relPath: `shell:${nodeName}`,
+            fileName: nodeName,
+            content: "",
+            originalContent: "",
+            loading: false,
+            saving: false,
+            language: "shell",
+            dirty: false,
+            mode: "preview",
+            kind: "shell",
+            shellNodeId: nodeId,
+        };
         set((state) => ({
             openFiles: [...state.openFiles, newFile],
             activeFileId: fileId,

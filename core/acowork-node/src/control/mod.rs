@@ -135,6 +135,9 @@ pub struct NodeControlPlane {
     identity: NodeIdentity,
     state: SharedNodeState,
     client: NodeMqttClient,
+    /// ADR-130: the same table the HTTP routes use, so shutdown can end every
+    /// live PTY before the process exits.
+    shell: crate::shell::SharedShellRegistry,
 }
 
 /// Build the NodeInfo snapshot published on the retained info topic.
@@ -160,7 +163,16 @@ pub fn build_node_info(
         node_version: env!("CARGO_PKG_VERSION").to_string(),
         protocol_version: NODE_PROTOCOL_VERSION,
         // Grows over the ADR-055 phases. Phase 2a: control plane only.
-        capabilities: vec!["control_plane".to_string()],
+        // ADR-130: `shell` is announced only when the channel is actually
+        // served — the Gateway greys the icon out on a node without it
+        // (`shell_access: node_unsupported`) instead of handing the user a
+        // route that answers 409. These two must read the SAME config field
+        // (asserted in the tests below).
+        capabilities: if config.shell_enabled {
+            vec!["control_plane".to_string(), "shell".to_string()]
+        } else {
+            vec!["control_plane".to_string()]
+        },
         max_agents: config.max_agents,
         agent_count,
         // ADR-055 §6.3 / L7-1: the reverse-proxy base URL the Gateway
@@ -1435,6 +1447,20 @@ impl NodeControlPlane {
             restart: restart_tx,
         };
         let lsp_registry_for_supervisor = lsp_registry.clone();
+
+        // ── ADR-130: interactive shell session table ──
+        // Created HERE, not inside the HTTP task: node shutdown must reach
+        // the same table to unwind live PTYs, and the HTTP task owns only a
+        // clone. `--no-shell` still creates it (empty and disabled) so the
+        // routes answer 409 rather than not existing.
+        let shell_registry: crate::shell::SharedShellRegistry = if config.shell_enabled {
+            std::sync::Arc::new(crate::shell::ShellRegistry::new(
+                crate::shell::limits::MAX_SESSIONS_PER_NODE,
+            ))
+        } else {
+            crate::shell::ShellRegistry::disabled_shared()
+        };
+        let shell_for_http = shell_registry.clone();
         // Signals that the node HTTP server (hosting `/health`) is
         // bound — the LSP relay sidecar start waits for this so the
         // relay's parent-health watchdog has a live target from birth.
@@ -1453,6 +1479,7 @@ impl NodeControlPlane {
                 config: proxy_config,
                 lsp: lsp_registry,
                 lsp_relay,
+                shell: shell_for_http.clone(),
             };
             let app = crate::proxy::router(node_http_state.clone())
                 .merge(crate::fs_browse::router(node_http_state.clone()))
@@ -1461,6 +1488,10 @@ impl NodeControlPlane {
                 // ADR-123: this node's storage rows + the fan-out over the
                 // Runtimes it hosts (Gateway → Node → Runtime).
                 .merge(crate::storage_api::router(node_http_state.clone()))
+                // ADR-130: `/shell` (WS) + the two session endpoints. Gated
+                // by the node token like every other node route; the
+                // *user*-level gate lives in the Gateway.
+                .merge(crate::shell::router(node_http_state.clone()))
                 // ADR-091 §5.5: the eight `/lsp/...` registry routes.
                 .merge(crate::lsp_api::router(node_http_state));
             let listener = match tokio::net::TcpListener::bind(&proxy_bind).await {
@@ -1521,6 +1552,7 @@ impl NodeControlPlane {
             identity,
             state,
             client,
+            shell: shell_registry,
         };
 
         plane.run_loop().await
@@ -1702,6 +1734,25 @@ impl NodeControlPlane {
     /// publish retained status=offline (the LWT covers the crash path),
     /// refresh the snapshot, persist identity.
     async fn shutdown(&mut self) {
+        // ADR-130: end every interactive shell first. Each session sends
+        // `exit{reason:"node_shutdown"}` and kills its PTY on its own task;
+        // the wait is bounded (SHUTDOWN_GRACE) because a stuck PTY must not
+        // delay the node's exit. A SIGKILLed node cannot run this at all —
+        // there the PTY master fd closing is what reclaims the children
+        // (ADR-130 R9: a `nohup`ed grandchild survives, same as for the
+        // Runtime processes this path already terminates).
+        self.shell.shutdown_all();
+        let deadline = tokio::time::Instant::now() + crate::shell::limits::SHUTDOWN_GRACE;
+        while !self.shell.is_empty() && tokio::time::Instant::now() < deadline {
+            tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+        }
+        if !self.shell.is_empty() {
+            tracing::warn!(
+                remaining = self.shell.len(),
+                "shell sessions still unwinding at node shutdown"
+            );
+        }
+
         // Terminate every tracked Runtime before we go offline. SIGTERM
         // lets each Runtime perform its own graceful exit (idle-sleep
         // bookkeeping, LWT); the broker emits their retained "offline"

@@ -472,6 +472,39 @@
   "chatUsage": {
     "usedNotMeasured": "아직 측정되지 않음 — 다음 턴에서 기록됩니다"
   },
+  "shell": {
+    "connecting": "연결 중…",
+    "reconnect": "다시 연결",
+    "sessions": "이 노드의 세션",
+    "sessionsHint": "현재 세션(한도는 노드에서 적용)",
+    "noSessions": "세션이 없습니다",
+    "anonymous": "알 수 없는 사용자",
+    "thisSession": "이 탭",
+    "kill": "연결 끊기",
+    "traffic": "{{in}} 수신 / {{out}} 송신",
+    "transportLost": "연결이 끊겼습니다. 이 세션은 재개할 수 없습니다",
+    "error": "셸을 시작하지 못했습니다",
+    "exitReason": {
+      "shell_exited": "셸이 종료되었습니다",
+      "idle_timeout": "유휴 시간 초과로 닫혔습니다",
+      "client_closed": "클라이언트가 닫았습니다",
+      "node_shutdown": "노드가 종료되었습니다",
+      "killed": "소유자가 연결을 끊었습니다"
+    },
+    "tabTooltip": "{{node}} 의 터미널",
+    "sessionGone": "이 세션이 종료되었습니다",
+    "errorCode": {
+      "shell_session_limit": "이 머신의 셸 수가 한도에 도달했습니다",
+      "node_rejected": "노드가 게이트웨이 자격 증명을 거부했습니다",
+      "shell_not_supported": "이 노드에서는 셸이 활성화되지 않았습니다",
+      "ready_timeout": "노드가 시간 내에 셸을 시작하지 않았습니다",
+      "connect_timeout": "셸 연결이 시간 내에 열리지 않았습니다",
+      "connect_failed": "셸 연결을 열 수 없습니다",
+      "upstream_connect_timeout": "노드가 시간 내에 게이트웨이에 응답하지 않았습니다",
+      "upstream_rejected": "노드가 셸 채널을 거부했습니다",
+      "frame_too_large": "터미널이 채널 한도를 초과한 프레임을 보냈습니다"
+    }
+  },
   "agentList": {
     "searchPlaceholder": "Bot 검색...",
     "stopConfirm": "{{agent}}을(를) 중지하시겠습니까？현재 대화 상태는 보존됩니다。",
@@ -518,6 +551,11 @@
     "node": "Node",
     "contextPermissions": "권한",
     "nodePermissions": "노드 권한",
+    "nodeShell": "이 머신에서 셸 열기",
+    "nodeShellOffline": "이 노드는 오프라인입니다",
+    "nodeShellUnsupported": "이 노드는 셸을 제공하지 않습니다",
+    "nodeShellDisabled": "게이트웨이에서 셸이 비활성화되었습니다",
+    "nodeShellUnavailable": "셸을 사용할 수 없습니다",
     "noAccess": "접근 권한 없음",
     "botsAndUsers": "봇 및 사용자",
     "chatGroupsBanner": "직접 만든 그룹",

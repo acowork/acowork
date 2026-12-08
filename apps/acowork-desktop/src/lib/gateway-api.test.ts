@@ -298,6 +298,39 @@ describe("fetchNodes field normalization", () => {
         expect(nodes[0].http_endpoint).toBe("http://127.0.0.1:19900");
     });
 
+    it("carries ADR-130 shell_access — the sidebar's shell icon depends on it", async () => {
+        // Regression: the Gateway published `shell_access` from the day the
+        // channel landed, but this whitelist normalizer dropped it, so
+        // `NodeInfo.shell_access` was always undefined and `NodeGroupHeader`
+        // rendered no icon at all — a feature that looked unimplemented.
+        mockFetchOnce([
+            { node_id: "nicholas-tb", online: true, shell_access: "granted" },
+            { node_id: "gpu-1", online: true, shell_access: "node_offline" },
+            // A Gateway that predates ADR-130 omits the field entirely.
+            { node_id: "old-gw-node", online: true },
+        ]);
+
+        const nodes = await fetchNodes("http://gw");
+
+        expect(nodes[0].shell_access).toBe("granted");
+        expect(nodes[1].shell_access).toBe("node_offline");
+        // Absent must stay absent: "no shell channel", not "denied".
+        expect(nodes[2].shell_access).toBeUndefined();
+    });
+
+    it("ignores a shell_access value this build cannot interpret", async () => {
+        mockFetchOnce([
+            { node_id: "n-1", online: true, shell_access: "granted_for_someone_else" },
+            { nodeId: "n-2", online: true, shellAccess: "denied" },
+        ]);
+
+        const nodes = await fetchNodes("http://gw");
+
+        expect(nodes[0].shell_access).toBeUndefined();
+        // The legacy camelCase spelling works too.
+        expect(nodes[1].shell_access).toBe("denied");
+    });
+
     it("carries lsp_endpoint so the harness panel can offer a node picker", async () => {
         // ADR-055 §6.7: the panel needs every node's relay address, not just
         // the selected agent's, or the node dropdown has nothing to list.

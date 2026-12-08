@@ -215,6 +215,15 @@ pub struct GatewayConfig {
     #[serde(default)]
     pub security: SecurityConfig,
 
+    /// ADR-130: the device-node interactive shell channel.
+    ///
+    /// **Boot-time only**, like `security` — the kill switch must not be
+    /// reachable from the Desktop UI or `PUT /api/config`, because the
+    /// whole point of an emergency off is that a caller who is already
+    /// authorized cannot talk you out of it.
+    #[serde(default)]
+    pub shell: ShellConfig,
+
     /// Cloud relay client (design doc 24 §8): outbound WSS tunnel to an
     /// acowork-relay server so Desktop clients on the public internet can
     /// reach this Gateway through device-domain byte pipes. Disabled by
@@ -672,6 +681,67 @@ impl Default for UserConfig {
             port: default_user_port(),
             data_dir: None,
             config: None,
+        }
+    }
+}
+
+/// ADR-130: the device-node interactive shell channel.
+///
+/// One field only — the feature has no tunables the operator should have
+/// to know about (per-node session ceiling, idle and hard-lifetime
+/// timeouts are node-side safety limits, not deployment knobs). This is
+/// the Gateway-wide kill switch, in the same spirit as `[security]`:
+/// boot-time, out-of-band, not writable through the API.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ShellConfig {
+    /// `false` ⇒ `/api/nodes/{id}/shell*` answers 404 and every node row
+    /// reports `shell_access: gateway_disabled`.
+    ///
+    /// Default on: the feature ships enabled and the operator turns it
+    /// off deliberately. Env override: `ACOWORK_SHELL_ENABLED=false`.
+    ///
+    /// For a *single* machine the faster lever is `acowork-node
+    /// --no-shell` (no Gateway restart — and restarting the Gateway
+    /// momentarily drops every node/runtime MQTT connection).
+    #[serde(default = "default_true")]
+    pub enabled: bool,
+}
+
+impl Default for ShellConfig {
+    fn default() -> Self {
+        Self { enabled: true }
+    }
+}
+
+impl ShellConfig {
+    /// Env override: `ACOWORK_SHELL_ENABLED=false|0|no|off` disables,
+    /// anything else (or absence) leaves the TOML/default value alone.
+    /// An unparseable value is logged and ignored rather than treated as
+    /// `false`: silently killing a feature on a typo is worse than
+    /// keeping the documented default.
+    pub fn apply_env_overrides(&mut self) {
+        let Ok(raw) = std::env::var("ACOWORK_SHELL_ENABLED") else {
+            return;
+        };
+        let raw = raw.trim();
+        if raw.is_empty() {
+            return;
+        }
+        match raw.to_ascii_lowercase().as_str() {
+            "false" | "0" | "no" | "off" => {
+                self.enabled = false;
+                tracing::info!("shell.enabled disabled from ACOWORK_SHELL_ENABLED");
+            }
+            "true" | "1" | "yes" | "on" => {
+                self.enabled = true;
+                tracing::info!("shell.enabled enabled from ACOWORK_SHELL_ENABLED");
+            }
+            other => {
+                tracing::warn!(
+                    value = other,
+                    "ACOWORK_SHELL_ENABLED is not a boolean; ignoring it"
+                );
+            }
         }
     }
 }
@@ -1168,6 +1238,15 @@ impl GatewayConfig {
                 sec.apply_env_overrides();
                 sec
             },
+            shell: {
+                // ADR-130: same boot-time-only rule as `security`.
+                let mut shell = file_config
+                    .as_ref()
+                    .map(|c| c.shell.clone())
+                    .unwrap_or_default();
+                shell.apply_env_overrides();
+                shell
+            },
             relay: file_config
                 .as_ref()
                 .map(|c| c.relay.clone())
@@ -1306,6 +1385,7 @@ impl Default for GatewayConfig {
             user: UserConfig::default(),
             memory: MemoryConfig::default(),
             security: SecurityConfig::default(),
+            shell: ShellConfig::default(),
             relay: RelayClientConfig::default(),
             apps: AppsConfig::default(),
             cache: CacheConfig::default(),

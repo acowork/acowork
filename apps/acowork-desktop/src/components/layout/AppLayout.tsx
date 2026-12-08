@@ -72,6 +72,7 @@ import { MIN_FILE_WIDTH, MIN_RIGHT_WIDTH, clampFileWidth, filePaneCeiling, fitPa
 import { splitHandleClass, splitHandleHitClass } from "./layoutGeometry";
 import { initFilePanelAutoState, reduceFilePanelAuto } from "./filePanelAutoCollapse";
 import { DocSaveAsHost } from "../doc/DocSaveAsHost";
+import { watchShellTabs } from "../../lib/shellTabs";
 import { SaveAsDialog } from "../apps/SaveAsDialog";
 import { DiskAlarmDialog } from "../common/DiskAlarmDialog";
 
@@ -1204,6 +1205,11 @@ export function AppLayout() {
     setCurrentView("chat");
     openSettings(settingsInitialTab);
   }, [currentView, openSettings, settingsInitialTab]);
+
+  // ADR-130 §7.3: a shell is a tab in the editor pane, so closing the tab has
+  // to end the PTY. The binding lives in `lib/shellTabs.ts` (one subscription,
+  // every close path) and is installed once, here.
+  useEffect(() => watchShellTabs(), []);
 
   // clean-style: title bar paints the same zone colours as the panels under
   // it (left tree / centre / right) so the strip merges into the flush shell.

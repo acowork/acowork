@@ -1,0 +1,60 @@
+/**
+ * Shell ⇄ tab binding (ADR-130 §7.3).
+ *
+ * A shell is shown as a tab in the editor pane, so two stores have to agree:
+ * `fileEditorStore` owns *tabs* and knows nothing about PTYs,
+ * `shellStore` owns *sessions* and knows nothing about tabs. This module is
+ * the only place that couples them, in one direction each way:
+ *
+ *   open a shell tab   →  start (or reuse) that node's session
+ *   close a shell tab  →  end that node's session
+ *
+ * Why a subscription instead of wrapping every close path: tabs are closed
+ * from the × button, "close others", "close all", a batch-confirm dialog and
+ * (in time) any other caller. A wrapper would have to be remembered by each
+ * one; comparing `openFiles` before/after catches the *fact* that the tab is
+ * gone regardless of who removed it. `shellStore` has no import of this file,
+ * so the dependency graph stays acyclic: business glue → both models.
+ */
+import { useFileEditorStore } from "../stores/fileEditorStore";
+import { useShellStore } from "../stores/shellStore";
+
+/** `shell:<nodeId>` — the tab id this module owns. */
+const SHELL_TAB_PREFIX = "shell:";
+
+/**
+ * Show `nodeId`'s shell: open (or focus) its tab, then make sure a session is
+ * running for it. Both halves are idempotent, so a double click — or a tab
+ * that survived a reconnect — never spawns a second PTY on the machine.
+ */
+export function openNodeShellTab(nodeId: string, nodeName: string): void {
+  useFileEditorStore.getState().openShellTab(nodeId, nodeName);
+  useShellStore.getState().openShell(nodeId, nodeName);
+}
+
+/** The node ids of open shell tabs, in tab order. */
+function shellNodeIdsOf(files: ReadonlyArray<{ id: string; kind: string }>): string[] {
+  return files
+    .filter((f) => f.kind === "shell")
+    .map((f) => f.id.slice(SHELL_TAB_PREFIX.length));
+}
+
+/**
+ * Keep session lifetime equal to tab lifetime. Returns an unsubscribe.
+ *
+ * Mounted once, from the app layout: a module-level side effect would run
+ * (and keep a subscription alive) in every test that imports a store.
+ */
+export function watchShellTabs(): () => void {
+  return useFileEditorStore.subscribe((state, prev) => {
+    if (state.openFiles === prev.openFiles) return;
+    const open = new Set(shellNodeIdsOf(state.openFiles));
+    for (const nodeId of shellNodeIdsOf(prev.openFiles)) {
+      if (open.has(nodeId)) continue;
+      // The tab is gone: the PTY is what the tab was *for*. This closes the
+      // socket, which makes the node reap the child — a shell nobody can see
+      // must not keep holding one of the machine's four slots.
+      useShellStore.getState().closeShell(nodeId);
+    }
+  });
+}

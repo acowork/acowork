@@ -603,6 +603,39 @@
     "cancel": "取消",
     "windowRangeError": "请输入 {{floor}}K~{{ceiling}}K 之间的值"
   },
+  "shell": {
+    "connecting": "正在连接…",
+    "reconnect": "重新连接",
+    "sessions": "该节点上的会话",
+    "sessionsHint": "当前会话（上限由节点侧强制）",
+    "noSessions": "暂无会话",
+    "anonymous": "未知用户",
+    "thisSession": "本标签页",
+    "kill": "断开",
+    "traffic": "{{in}} 下行 / {{out}} 上行",
+    "transportLost": "连接已断开，该会话无法恢复",
+    "error": "终端启动失败",
+    "exitReason": {
+      "shell_exited": "终端已退出",
+      "idle_timeout": "空闲超时已关闭",
+      "client_closed": "客户端已关闭",
+      "node_shutdown": "节点已关停",
+      "killed": "已被 owner 断开"
+    },
+    "tabTooltip": "{{node}} 上的终端",
+    "sessionGone": "该会话已结束",
+    "errorCode": {
+      "shell_session_limit": "该机器上的 shell 数量已达上限",
+      "node_rejected": "节点拒绝了网关凭证",
+      "shell_not_supported": "该节点未启用 shell",
+      "ready_timeout": "节点未在预期时间内启动 shell",
+      "connect_timeout": "shell 连接未在预期时间内建立",
+      "connect_failed": "无法建立 shell 连接",
+      "upstream_connect_timeout": "节点未在预期时间内响应网关",
+      "upstream_rejected": "节点拒绝了 shell 通道",
+      "frame_too_large": "终端发送的帧超过通道上限"
+    }
+  },
   "agentList": {
     "doubleClickToStart": "双击启动",
     "dotBusy": "该 Bot 正在工作",
@@ -654,6 +687,11 @@
     "node": "节点",
     "contextPermissions": "权限",
     "nodePermissions": "节点权限",
+    "nodeShell": "在此机器上打开终端",
+    "nodeShellOffline": "该节点已离线",
+    "nodeShellUnsupported": "该节点未提供终端能力",
+    "nodeShellDisabled": "网关已关闭终端功能",
+    "nodeShellUnavailable": "终端不可用",
     "noAccess": "无访问权限",
     "botsAndUsers": "Bot 与用户",
     "chatGroupsBanner": "自建群",

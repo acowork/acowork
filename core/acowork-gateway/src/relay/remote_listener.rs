@@ -302,6 +302,28 @@ pub async fn start_remote_http_listener(
 mod tests {
     use super::*;
 
+    /// ADR-130 §17.1①: the device-node shell is **deliberately** reachable
+/// over the relay. `remote_origin_policy` is a deny table — anything not
+/// listed is allowed — so this test exists to make that a decision rather
+/// than an accident: if the guard is ever flipped to an allowlist, the
+/// shell must be carried over explicitly, and this test is where the
+/// intention is recorded.
+    #[test]
+    fn policy_allows_the_device_shell_on_purpose() {
+        assert_eq!(
+            remote_origin_policy("/api/nodes/n-1/shell", "GET", false),
+            RemoteDecision::Allow
+        );
+        assert_eq!(
+            remote_origin_policy("/api/nodes/n-1/shell/sessions", "GET", false),
+            RemoteDecision::Allow
+        );
+        assert_eq!(
+            remote_origin_policy("/api/nodes/n-1/shell/sessions/s-1", "DELETE", false),
+            RemoteDecision::Allow
+        );
+    }
+
     #[test]
     fn policy_blocks_debug_fs_and_config_writes() {
         // Debug endpoints — any method.

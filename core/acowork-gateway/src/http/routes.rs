@@ -372,6 +372,10 @@ pub fn build_router(state: AppState) -> Router {
         // ADR-091 §5.7: LSP *registry* admin proxy (`can_manage` on writes,
         // and deliberately not gated on the relay being up).
         .merge(crate::http::lsp_admin_proxy::lsp_admin_routes())
+        // ADR-130: device-node interactive shell — WS channel plus the two
+        // session endpoints. The proxy is the single authorization point
+        // (`owner ∨ admin`); see `permission::is_handler_gated_node_rest`.
+        .merge(crate::http::shell_proxy::shell_routes())
         // Plan §3.3 P2-2: Gateway-perspective service diagnostics
         // (`GET /api/services/diagnose`) — one-fetch aggregate of
         // gateway / mqtt / embed / pm / doc / nodes for the Desktop
