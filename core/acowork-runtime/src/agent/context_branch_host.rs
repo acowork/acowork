@@ -187,6 +187,12 @@ mod tests {
 
     /// A real loop on a real temp work dir, with a real conversation writer.
     fn agent_loop() -> (AgentLoop, tempfile::TempDir) {
+        agent_loop_answering("ok")
+    }
+
+    /// The same loop, with the provider answering `answer` to every call — the
+    /// archive side call is the only model call these tests make.
+    fn agent_loop_answering(answer: &str) -> (AgentLoop, tempfile::TempDir) {
         let dir = tempfile::tempdir().unwrap();
         let committed = Arc::new(AtomicUsize::new(0));
         let (conv, _config_rx, _state_rx) = ConversationSession::new(
@@ -202,7 +208,7 @@ mod tests {
             committed,
         )
         .expect("conversation session");
-        let provider = Arc::new(MockProvider::single_text("ok"));
+        let provider = Arc::new(MockProvider::single_text(answer));
         let (mut loop_, _inbound) = AgentLoop::new(
             crate::config::RuntimeConfig::default(),
             manifest(),
@@ -281,6 +287,92 @@ mod tests {
         let conv = loop_.session.conversation.clone().unwrap();
         let path = conv.session_path().to_path_buf();
         assert_eq!(layout::last_branch_anchor_offset(&path), Some(4_096));
+    }
+
+    /// Four rounds on disk *and* in memory, as a real turn leaves them.
+    async fn seed_disk_and_memory(loop_: &mut AgentLoop, rounds: usize) {
+        let conv = loop_.session.conversation.clone().unwrap();
+        loop_
+            .history_mut()
+            .append(acowork_core::providers::traits::ChatMessage {
+                role: MessageRole::System,
+                content: "identity".to_string(),
+                ..Default::default()
+            });
+        conv.append_message("system", "identity", None);
+        for i in 1..=rounds {
+            loop_
+                .history_mut()
+                .append(acowork_core::providers::traits::ChatMessage::user(format!("q{i}")));
+            conv.append_message("user", &format!("q{i}"), None);
+            loop_
+                .history_mut()
+                .append(acowork_core::providers::traits::ChatMessage {
+                    role: MessageRole::Assistant,
+                    content: format!("a{i}"),
+                    ..Default::default()
+                });
+            conv.append_message("assistant", &format!("a{i}"), None);
+        }
+        conv.flush_pending().await.unwrap();
+    }
+
+    /// The whole chain, minus the provider's tool-call dispatch: the real
+    /// `context_archive` tool commits the branch on disk, the loop — not the
+    /// tool — slides the window between rounds.
+    #[tokio::test]
+    async fn the_archive_tool_commits_on_disk_and_the_loop_slides_the_window() {
+        let answer = serde_json::json!({
+            "brief": "确认相机权限走运行时申请，统一在 build_mobile.ps1",
+            "conclusion": "确定 CAMERA 权限走运行时申请，统一走 build_mobile.ps1",
+            "details": "细节：apps/acowork-mobile/src/… 第 42 行",
+            "intents": ["把移动端相机权限配上", "CI 矩阵确认一下"],
+        })
+        .to_string();
+        let (mut loop_, _dir) = agent_loop_answering(&answer);
+        seed_disk_and_memory(&mut loop_, 4).await;
+        loop_.register_branch_host();
+
+        let registry = Arc::clone(&loop_.core.context_branches);
+        let tool = crate::tools::context_branch::tools::all_tools(registry)
+            .into_iter()
+            .find(|t| t.spec().name == crate::tools::context_branch::TOOL_ARCHIVE)
+            .expect("archive tool");
+        let ctx = acowork_core::tools::traits::ToolContext {
+            session_id: Some(SID.to_string()),
+            ..Default::default()
+        };
+
+        let out = tool
+            .execute_with_context(serde_json::json!({}), &ctx)
+            .await
+            .expect("tool runs");
+        assert!(out.ok, "archive failed: {}", out.content);
+        assert!(out.content.contains("B-00001"), "got {}", out.content);
+
+        // The tool owns the disk transaction only: the in-memory trunk must not
+        // move inside a tool round (the next request depends on it).
+        assert!(
+            loop_.history().messages().iter().any(|m| m.content == "q1"),
+            "the window slid inside the tool round"
+        );
+        let dir = layout::session_dir(
+            loop_.session.conversation.as_ref().unwrap().conversations_dir(),
+            SID,
+        );
+        assert_eq!(layout::read_index(&dir).len(), 1, "the catalog is committed");
+
+        // Between rounds the loop drains the queue and slides.
+        assert_eq!(loop_.apply_branch_commits(), 1);
+        let messages = loop_.history().messages();
+        assert_eq!(messages[0].content, "identity");
+        assert_eq!(messages[1].name.as_deref(), Some("branch_index"));
+        let contents: Vec<&str> = messages.iter().map(|m| m.content.as_str()).collect();
+        assert!(
+            !contents.contains(&"q1") && !contents.contains(&"q2"),
+            "archived rounds left the window: {contents:?}"
+        );
+        assert!(contents.contains(&"q3") && contents.contains(&"q4"));
     }
 
     fn notice(result: &str) -> SubagentNotice {

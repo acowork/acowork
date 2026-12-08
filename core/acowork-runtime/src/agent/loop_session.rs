@@ -390,6 +390,10 @@ impl super::loop_::AgentLoop {
             // Subagent jobs cascade with the session they belong to: a torn-down
             // session has no conversation to deliver a notice to (design §8).
             self.core.subagent_jobs.forget_session(&session_id);
+            // Same for the branch host: it holds an `Arc<dyn Provider>` and the
+            // session's paths for the tool round, and nothing else would ever
+            // drop it — one leaked snapshot per closed session.
+            self.core.context_branches.forget_session(&session_id);
         }
         if let Some(ref conversation) = self.session.conversation {
             let session_id = conversation.session_id().to_string();

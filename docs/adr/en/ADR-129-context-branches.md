@@ -32,8 +32,8 @@ implementations produce three real consequences:
 ## Decision
 
 Context management keeps exactly one model: **branches**. A session is no longer a `.jsonl`
-file but a directory; "folding" no longer produces a summary, it moves a span of messages into
-a branch file and leaves one pointer row in the index.
+file but a directory; "folding" no longer produces a summary, it moves (currently: copies) a span
+of messages into a branch file and leaves one pointer row in the index.
 
 ### Layout
 
@@ -48,9 +48,10 @@ a branch file and leaves one pointer row in the index.
   jobs/J-0001.result.md     # Job result; first line is the conclusion
 ```
 
-Read compatibility: the old flat `conversations/{session_id}.jsonl` is lazily migrated to
-`seg-00001.jsonl` on first open. The migration is **copy then index**: the source file is deleted
-only after the index row is committed. Crash-recovery scanning depends on one fact only: an index
+Read compatibility: segment resolution (`active_segment`) wins over the flat file, but **there is
+no migration step today** — a session is still written to `conversations/{session_id}.jsonl`, and
+the trunk start is a byte anchor carried on the projection row, so one log holds both archived and
+live rows. Segment rotation is the target shape and is not wired (see "Known limits"). Crash-recovery scanning depends on one fact only: an index
 row means the branch is committed; a branch file without an index row is an orphan and may be
 discarded.
 
@@ -58,8 +59,8 @@ discarded.
 
 | # | Invariant |
 |---|---|
-| 1 | Segment and Archive branch are **1:1**. Archiving once = close `seg-NNNNN.jsonl`, `rename` it into `branches/`, open a fresh `seg-(N+1).jsonl`. |
-| 2 | Archiving is **O(1) file relocation**; never a span rewrite, never in-place summary replacement. |
+| 1 | Segment and Archive branch are **1:1** (target shape). Archiving once = close `seg-NNNNN.jsonl`, `rename` it into `branches/`, open a fresh `seg-(N+1).jsonl`. **The current implementation is the anchor variant**: the whole history stays in one flat log, archiving copies the span into `branches/`, and the trunk start is recorded as a byte anchor (`keep_from_offset`) on the projection row. Segment rotation is not wired (see "Known limits"). |
+| 2 | Archiving **never rewrites the live messages and never replaces a span with a summary in place**. In the target shape that step is an O(1) `rename`; in the anchor variant it is one copy plus a line-count verify — the read path is bounded by the anchor, but the file itself only grows. |
 | 3 | The boundary only ever lands **before a user message**; the most recent complete round always stays in the active segment. |
 | 4 | The projection is **one** `user` message, `name="branch_index"`, always the first message of the context, carrying the tail `index_window_size` rows of `id · brief` plus one footer line. |
 | 5 | There is one commit point: **write the branch file → verify → append the index row → only then delete the source segment**. The index is the only source of truth. |
@@ -175,6 +176,7 @@ retrievable by id.
 
 **Known limits (not in this version; upgrade path attached)**
 
+- **Segment rotation is not wired.** `active_segment` / `segment_path` in `branch/layout.rs` can resolve the segmented shape, but nothing creates `seg-00002.jsonl`: archiving takes the copy-and-anchor variant. The cost is O(file) archive and restore for a long session, and an archived span occupying twice its bytes (live log plus branch copy). The upgrade path is the ceiling note at the top of `core/acowork-runtime/src/branch/mod.rs`: `rename` the active segment into `branches/B-*.jsonl` on archive, start a fresh segment, and drop the anchor from the projection row.
 - **No automatic archive at the threshold.** The compaction entry point
   (`compact_history_if_needed`) still runs L1–L5 directly. One factual reason: the archive's
   summary side call shares the provider call sequence with compaction's distill calls, and the

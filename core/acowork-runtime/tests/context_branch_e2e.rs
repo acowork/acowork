@@ -390,6 +390,10 @@ async fn archive_index_recall_job_and_resume() {
     // ── ④ context_index: paging, cursor, per-turn ceiling ──────────────
     // The host window is 2, so page one is exactly the two rows the resident
     // catalog does not already show, and it starts at the oldest row.
+    // A mistyped cursor costs nothing: the page allowance is spent only when a
+    // page actually renders.
+    let typo = s.index(json!({"at": "B-99999"})).await;
+    assert!(typo.contains("目录里没有"), "got {typo}");
     let page1 = s.index(json!({})).await;
     assert!(
         page1.starts_with("B-00001 · "),
@@ -508,6 +512,18 @@ async fn archive_index_recall_job_and_resume() {
 
     // Recovering twice must not duplicate the row.
     assert!(layout::recover_orphans(&s.dir()).is_empty());
+
+    // A raw span without its detail is a crash *between* the two writes: the
+    // bytes stay, but the catalog must not advertise something recall cannot
+    // serve.
+    std::fs::write(
+        s.dir().join("branches/B-00088.jsonl"),
+        "{\"role\":\"user\",\"content\":\"半次归档\"}\n",
+    )
+    .unwrap();
+    assert!(layout::recover_orphans(&s.dir()).is_empty());
+    assert!(!layout::read_index(&s.dir()).iter().any(|e| e.id == "B-00088"));
+    assert!(s.dir().join("branches/B-00088.jsonl").exists());
 }
 
 #[tokio::test]

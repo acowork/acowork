@@ -216,18 +216,6 @@ impl Tool for ContextIndexTool {
             Ok(v) => v,
             Err(r) => return Ok(r),
         };
-        let Ok(mut pages) = host.pages.lock() else {
-            return Ok(failed("目录分页计数不可用。"));
-        };
-        if *pages >= INDEX_PAGES_PER_TURN {
-            return Ok(failed(format!(
-                "单轮最多翻 {INDEX_PAGES_PER_TURN} 页目录。请基于已有的 brief 继续；\
-                 确实需要更多上下文时，先说明缺什么。"
-            )));
-        }
-        *pages += 1;
-        drop(pages);
-
         let session_dir = layout::session_dir(&host.conversations_dir, &host.session_id);
         let index = layout::read_index(&session_dir);
         if index.is_empty() {
@@ -260,6 +248,20 @@ impl Tool for ContextIndexTool {
                 "已经翻到头了：更早没有别的分支。".to_string(),
             ));
         }
+
+        // Charged here, not on entry: an empty catalog or a mistyped `at` must
+        // not spend one of the two pages this turn is allowed.
+        let Ok(mut pages) = host.pages.lock() else {
+            return Ok(failed("目录分页计数不可用。"));
+        };
+        if *pages >= INDEX_PAGES_PER_TURN {
+            return Ok(failed(format!(
+                "单轮最多翻 {INDEX_PAGES_PER_TURN} 页目录。请基于已有的 brief 继续；\
+                 确实需要更多上下文时，先说明缺什么。"
+            )));
+        }
+        *pages += 1;
+        drop(pages);
 
         let page = &index[start..end];
         let mut out = String::new();

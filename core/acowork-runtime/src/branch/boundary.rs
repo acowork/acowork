@@ -39,7 +39,7 @@ impl Boundary {
 /// markers/digests wear it too; neither is a person speaking, and neither may
 /// count as a round start — otherwise "keep the last round" would measure
 /// against a notice the runtime injected.
-fn is_human_user(entry: &ConversationEntry) -> bool {
+pub(crate) fn is_human_user(entry: &ConversationEntry) -> bool {
     entry.role == "user"
         && entry.kind.is_none()
         && acowork_core::message_origin::persisted_user_row_name(

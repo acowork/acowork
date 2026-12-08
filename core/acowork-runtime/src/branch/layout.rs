@@ -293,13 +293,30 @@ pub fn recover_orphans(session_dir: &Path) -> Vec<String> {
                 BranchKind::Job => format!("{dir_name}/{id}.result.md"),
             };
             let raw = format!("{dir_name}/{id}.jsonl");
+            // The raw span without its detail is a crash between the two writes:
+            // indexing it would put a row in the catalog that `context_recall`
+            // cannot serve (and a brief nobody wrote). Leave the bytes alone and
+            // say so — the next archive will make a proper branch.
             let detail_text = std::fs::read_to_string(session_dir.join(&detail)).unwrap_or_default();
+            if detail_text.trim().is_empty() {
+                tracing::warn!(
+                    session_dir = %session_dir.display(),
+                    branch = %id,
+                    raw = %raw,
+                    "branch index: raw span without its detail, not indexed"
+                );
+                continue;
+            }
             let brief = crate::branch::recall::brief_from_text(&detail_text);
             let entry = BranchIndexEntry {
                 id: id.clone(),
                 kind,
                 brief,
-                intents: Vec::new(),
+                // ADR-061 §13.2 revision: the audit trail is rebuilt from the
+                // raw span, not dropped. A healed branch that lost its intents
+                // would be the one case where "every folded user message is
+                // traceable" quietly stops holding.
+                intents: human_intents_in(&session_dir.join(&raw)),
                 messages: count_lines(&session_dir.join(&raw)),
                 tokens: crate::token::count_text(&detail_text) as u64,
                 detail,
@@ -325,6 +342,23 @@ pub fn recover_orphans(session_dir: &Path) -> Vec<String> {
         }
     }
     healed
+}
+
+/// Every human user message in a raw span, verbatim — the audit trail a healed
+/// branch reconstructs its `intents` from (ADR-061 §13.2 revision).
+///
+/// Unparseable lines are skipped: the span is an audit copy, and half a trail is
+/// better than an archive that refuses to open.
+fn human_intents_in(raw: &Path) -> Vec<String> {
+    let Ok(text) = std::fs::read_to_string(raw) else {
+        return Vec::new();
+    };
+    text.lines()
+        .filter_map(|line| serde_json::from_str::<crate::conversation::ConversationEntry>(line).ok())
+        .filter(crate::branch::boundary::is_human_user)
+        .map(|e| e.content.trim().to_string())
+        .filter(|c| !c.is_empty())
+        .collect()
 }
 
 /// Lines in a file (0 when it does not exist).
@@ -409,14 +443,51 @@ mod tests {
             "## 结论\n确定 CAMERA 权限走运行时申请\n\n## 细节\n…",
         )
         .unwrap();
-        std::fs::write(bdir.join("B-00003.jsonl"), "{}\n{}\n").unwrap();
+        let user_row = serde_json::json!({
+            "id": "m1", "ts": "2026-01-01T00:00:00.000Z",
+            "role": "user", "content": "把移动端相机权限配上"
+        });
+        let answer_row = serde_json::json!({
+            "id": "m2", "ts": "2026-01-01T00:00:01.000Z",
+            "role": "assistant", "content": "已改 build_mobile.ps1"
+        });
+        std::fs::write(
+            bdir.join("B-00003.jsonl"),
+            format!("{user_row}\n{answer_row}\n"),
+        )
+        .unwrap();
 
         let healed = recover_orphans(&dir);
         assert_eq!(healed, vec!["B-00003".to_string()]);
         let index = read_index(&dir);
         assert_eq!(index.len(), 1);
         assert_eq!(index[0].messages, 2);
+        assert_eq!(
+            index[0].intents,
+            vec!["把移动端相机权限配上".to_string()],
+            "a healed branch keeps the intent trail (ADR-061 §13.2)"
+        );
         assert!(index[0].brief.contains("CAMERA"), "brief comes from the detail");
+    }
+
+    #[test]
+    fn a_raw_span_without_its_detail_is_left_alone() {
+        // Crash between the two writes: indexing this would add a catalog row
+        // whose detail `context_recall` cannot serve.
+        let dir = tempdir("raw_only");
+        let bdir = dir.join(BRANCHES_DIR);
+        std::fs::create_dir_all(&bdir).unwrap();
+        std::fs::write(bdir.join("B-00009.jsonl"), "{}\n").unwrap();
+
+        assert!(recover_orphans(&dir).is_empty());
+        assert!(
+            read_index(&dir).is_empty(),
+            "nothing half-made reaches the catalog"
+        );
+        assert!(
+            bdir.join("B-00009.jsonl").exists(),
+            "the bytes stay: recovery never deletes"
+        );
     }
 
     #[test]
@@ -435,9 +506,9 @@ mod tests {
 /// The projection row is appended *after* the rows it protects, so the anchor
 /// cannot be the row's own file position: it is the byte offset the row carries
 /// in `metadata.keep_from_offset`, meaning "the trunk starts here". Reading it
-/// back gives restore an O(1) start point in a log that also contains every
-/// archived row (design §2.4 shim, current-ceiling variant — see the module note
-/// in `agent::archive`).
+/// back gives restore a start point in a log that also contains every archived
+/// row. This is the current ceiling rather than the design's rotated segment —
+/// see the ceiling note at the top of [`crate::branch`].
 pub fn last_branch_anchor_offset(path: &Path) -> Option<u64> {
     let text = std::fs::read_to_string(path).ok()?;
     let mut anchor = None;
