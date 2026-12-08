@@ -36,6 +36,10 @@ pub mod session;
 #[cfg(test)]
 mod e2e_channel;
 
+/// Session lifecycle and flow control over the same real socket.
+#[cfg(test)]
+mod e2e_lifecycle;
+
 // The table's two types are the crate-facing surface (state, control plane,
 // test helpers); the rest of `session` stays behind the module.
 pub use session::{SessionGuard, SessionView, SharedShellRegistry, ShellRegistry};
@@ -44,7 +48,7 @@ use std::path::PathBuf;
 use std::time::Instant;
 
 use axum::extract::ws::rejection::WebSocketUpgradeRejection;
-use axum::extract::ws::{Message, WebSocket, WebSocketUpgrade};
+use axum::extract::ws::{CloseFrame, Message, WebSocket, WebSocketUpgrade};
 use axum::extract::{Path, RawQuery, State};
 use axum::http::{header, HeaderMap, StatusCode};
 use axum::response::{IntoResponse, Response};
@@ -330,10 +334,20 @@ async fn session_body(
 
     let mut heartbeat = tokio::time::interval(limits::PING_INTERVAL);
     heartbeat.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
-    let mut watchdog = tokio::time::interval(limits::TIMEOUT_TICK);
+    // Timeouts come from the session table, not the constants: production
+    // reads `SessionLimits::default()` (the very same values), the end-to-end
+    // tests compress them so the reclaim paths are provable in seconds.
+    let session_limits = state.shell.limits();
+    let mut watchdog = tokio::time::interval(session_limits.watchdog_tick);
     watchdog.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
     let mut last_pong = Instant::now();
     let mut too_large = false;
+    // How the shell's own status reaches the loop — see the `child status` arm
+    // and `PtySession::try_exit_code` for why the reader cannot be trusted to
+    // report it on Windows.
+    let mut exit_code_hint: Option<Option<i32>> = None;
+    let mut child_poll = tokio::time::interval(limits::CHILD_POLL);
+    child_poll.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
 
     let reason = loop {
         tokio::select! {
@@ -406,8 +420,8 @@ async fn session_body(
 
             // ── idle / hard-lifetime watchdog ─────────────────────
             _ = watchdog.tick() => {
-                if session.idle_for() >= limits::IDLE_TIMEOUT
-                    || session.age() >= limits::MAX_LIFETIME
+                if session.idle_for() >= session_limits.idle
+                    || session.age() >= session_limits.max_lifetime
                 {
                     tracing::info!(
                         target: "shell",
@@ -419,6 +433,19 @@ async fn session_body(
                 }
             }
 
+            // ── child status ──────────────────────────────────────
+            // The authority on "the shell is gone". The read half reports EOF
+            // on Unix but **not** on Windows, where the ConPTY output pipe
+            // stays open after the child exits; without this arm `exit` in the
+            // terminal would leave the session (and its slot) alive until the
+            // idle timeout, twenty minutes later.
+            _ = child_poll.tick() => {
+                if let Some(code) = pty.try_exit_code() {
+                    exit_code_hint = Some(code);
+                    break ExitReason::ShellExited;
+                }
+            }
+
             // ── killed from the session list / during node shutdown ──
             stop = session.stopped() => break stop,
         }
@@ -426,20 +453,55 @@ async fn session_body(
 
     // ── one tail for every exit path ─────────────────────────────
     if too_large {
+        // Defensive path: the Gateway clamps at the same ceiling first, so
+        // reaching this means a peer that is not the Gateway.
         tracing::warn!(target: "shell", "shell: oversized client frame, closing 1009");
     }
     if reason != ExitReason::ShellExited {
         pty.kill();
     }
-    let code = tokio::task::spawn_blocking(move || pty.wait_exit_code())
+    // Reaping must not be able to hold the slot hostage: `Child::wait` blocks
+    // until the process is gone, and a child that ignores termination would
+    // otherwise pin this task — and therefore the registry slot — forever.
+    let code = match exit_code_hint {
+        // Already reaped by the child poll: its real code is in hand.
+        Some(code) => code,
+        None => match tokio::time::timeout(
+            limits::SHUTDOWN_GRACE,
+            tokio::task::spawn_blocking(move || pty.wait_exit_code()),
+        )
         .await
-        .ok()
-        .flatten();
+        {
+            Ok(joined) => joined.ok().flatten(),
+            Err(_) => {
+                tracing::warn!(
+                    target: "shell",
+                    "shell: child did not reap within SHUTDOWN_GRACE; releasing the slot anyway"
+                );
+                None
+            }
+        },
+    };
 
     let exit = ServerFrame::Exit { code, reason };
     let _ = send_frame(&mut sink, &exit).await;
-    // Bounded close: a peer that never reads must not pin the session.
-    let _ = tokio::time::timeout(limits::CLOSE_GRACE, sink.close()).await;
+    // Bounded close: a peer that never reads must not pin the session. The
+    // oversized case sends 1009 — the same code the Gateway closes with, and
+    // the one `limits::MAX_FRAME_BYTES` documents. Logging 1009 while closing
+    // 1000 (the old behaviour) is precisely the kind of lie that costs an hour
+    // of debugging.
+    if too_large {
+        let _ = tokio::time::timeout(
+            limits::CLOSE_GRACE,
+            sink.send(Message::Close(Some(CloseFrame {
+                code: 1009,
+                reason: "frame_too_large".into(),
+            }))),
+        )
+        .await;
+    } else {
+        let _ = tokio::time::timeout(limits::CLOSE_GRACE, sink.close()).await;
+    }
 
     let (bytes_in, bytes_out) = session.bytes();
     tracing::info!(

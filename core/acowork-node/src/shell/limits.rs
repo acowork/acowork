@@ -39,6 +39,13 @@ pub const PING_INTERVAL: Duration = Duration::from_secs(20);
 /// gone even though its socket still looks open (half-open connection).
 pub const PONG_TIMEOUT: Duration = Duration::from_secs(10);
 
+/// How often the session loop asks the OS whether the shell child is still
+/// alive. This is the *authority* on "the shell exited": the PTY read half
+/// reports EOF on Unix but not on Windows, where the ConPTY output pipe stays
+/// open after the child is gone. 250 ms is far below human perception for a
+/// terminal closing, and four sessions cost four wakeups a tick.
+pub const CHILD_POLL: Duration = Duration::from_millis(250);
+
 /// Bounded shutdown: how long a session gets to emit `exit` and its close
 /// frame before the socket is dropped anyway.
 pub const CLOSE_GRACE: Duration = Duration::from_secs(3);
@@ -46,6 +53,34 @@ pub const CLOSE_GRACE: Duration = Duration::from_secs(3);
 /// How long `shutdown_all()` waits for sessions to unwind during node
 /// shutdown. Best effort — a stuck PTY must not delay the node's exit.
 pub const SHUTDOWN_GRACE: Duration = Duration::from_secs(1);
+
+// ── injectable timeouts ─────────────────────────────────────────────
+
+/// The three timeouts a session obeys, bundled so a test can compress them.
+///
+/// Production always uses [`Default`] (the constants above). The struct exists
+/// because "the idle timeout works" is otherwise only provable by waiting 20
+/// minutes: the fake-clock alternative would mean threading `tokio::time::pause`
+/// through a live PTY, and a configurable value is both simpler and closer to
+/// what operations will eventually want anyway (ADR-129 R7).
+#[derive(Debug, Clone, Copy)]
+pub struct SessionLimits {
+    pub idle: Duration,
+    pub max_lifetime: Duration,
+    /// How often the watchdog re-evaluates. A compressed test sets it to a
+    /// fraction of `idle`, or it would still wait `TIMEOUT_TICK`.
+    pub watchdog_tick: Duration,
+}
+
+impl Default for SessionLimits {
+    fn default() -> Self {
+        Self {
+            idle: IDLE_TIMEOUT,
+            max_lifetime: MAX_LIFETIME,
+            watchdog_tick: TIMEOUT_TICK,
+        }
+    }
+}
 
 // ── flow control ────────────────────────────────────────────────────
 

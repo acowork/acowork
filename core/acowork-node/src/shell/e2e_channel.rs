@@ -27,7 +27,7 @@ use crate::config::NodeConfig;
 use crate::identity::{EnrollmentState, NodeIdentity};
 use crate::state::{LspRelayControl, NodeHttpState, NodeState};
 
-const TOKEN: &str = "e2e-node-token";
+pub(super) const TOKEN: &str = "e2e-node-token";
 
 fn state(home: &Path, max_sessions: usize) -> NodeHttpState {
     NodeHttpState {
@@ -53,8 +53,15 @@ fn state(home: &Path, max_sessions: usize) -> NodeHttpState {
     }
 }
 
+/// A ready-made state for the sibling test modules: real config, enrolled
+/// identity, full session ceiling. Callers that care about the ceiling or the
+/// timeouts overwrite `state.shell` before serving.
+pub(super) fn state_for_test(home: &Path) -> NodeHttpState {
+    state(home, limits::MAX_SESSIONS_PER_NODE)
+}
+
 /// Serve the shell router on an ephemeral port; returns its address.
-async fn serve(state: NodeHttpState) -> SocketAddr {
+pub(super) async fn serve(state: NodeHttpState) -> SocketAddr {
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let addr = listener.local_addr().unwrap();
     tokio::spawn(async move {
@@ -63,11 +70,11 @@ async fn serve(state: NodeHttpState) -> SocketAddr {
     addr
 }
 
-type Ws = tokio_tungstenite::WebSocketStream<
+pub(super) type Ws = tokio_tungstenite::WebSocketStream<
     tokio_tungstenite::MaybeTlsStream<tokio::net::TcpStream>,
 >;
 
-async fn connect(addr: SocketAddr, token: Option<&str>, query: &str) -> Ws {
+pub(super) async fn connect(addr: SocketAddr, token: Option<&str>, query: &str) -> Ws {
     let url = format!("ws://{addr}/shell{query}");
     let mut req = url.into_client_request().unwrap();
     if let Some(token) = token {
@@ -84,15 +91,45 @@ async fn connect(addr: SocketAddr, token: Option<&str>, query: &str) -> Ws {
 /// bridge and not merely a socket: without a reply there is nothing to read.
 const DSR_QUERY: &str = "\u{1b}[6n";
 
-async fn answer_dsr(ws: &mut Ws, chunk: &str) {
+pub(super) async fn answer_dsr(ws: &mut Ws, chunk: &str) {
     if chunk.contains(DSR_QUERY) {
         let _ = ws.send(Message::Binary(b"\x1b[1;1R".to_vec().into())).await;
     }
 }
 
+/// Wait until the shell is ready for input.
+///
+/// On Windows, ConPTY asks the terminal for its cursor position (DSR) before
+/// it paints or reads anything, and **input sent before the answer is
+/// dropped** — a test that types immediately after `ready` loses the command
+/// and then waits forever for output that was never produced. A real client
+/// answers while the user is still reading the window; a test has to do it
+/// explicitly. On Unix this settles in one quiet tick.
+pub(super) async fn settle(ws: &mut Ws) {
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(10);
+    while tokio::time::Instant::now() < deadline {
+        match tokio::time::timeout(Duration::from_millis(250), ws.next()).await {
+            Ok(Some(Ok(Message::Binary(bytes)))) => {
+                let chunk = String::from_utf8_lossy(&bytes).to_string();
+                let asked = chunk.contains(DSR_QUERY);
+                answer_dsr(ws, &chunk).await;
+                if asked {
+                    // Give the shell the tick it needs to process the answer
+                    // and print its prompt before the caller types.
+                    tokio::time::sleep(Duration::from_millis(80)).await;
+                    return;
+                }
+            }
+            // Anything else (a text frame, ping, close) or a quiet 250 ms:
+            // nothing left to settle.
+            _ => return,
+        }
+    }
+}
+
 /// Next control frame (text), decoded. Binary frames are skipped: the caller
 /// that cares about output accumulates it separately.
-async fn next_control(ws: &mut Ws, budget: Duration) -> Value {
+pub(super) async fn next_control(ws: &mut Ws, budget: Duration) -> Value {
     let deadline = tokio::time::Instant::now() + budget;
     loop {
         let remaining = deadline.saturating_duration_since(tokio::time::Instant::now());
@@ -115,7 +152,7 @@ async fn next_control(ws: &mut Ws, budget: Duration) -> Value {
 
 /// Read output until `needle` appears (the shell echoes the command, so the
 /// marker proves the round trip through the PTY, not merely the socket).
-async fn read_until(ws: &mut Ws, needle: &str, budget: Duration) -> String {
+pub(super) async fn read_until(ws: &mut Ws, needle: &str, budget: Duration) -> String {
     let mut seen = String::new();
     let deadline = tokio::time::Instant::now() + budget;
     while !seen.contains(needle) {
@@ -139,7 +176,7 @@ async fn read_until(ws: &mut Ws, needle: &str, budget: Duration) -> String {
     seen
 }
 
-async fn echo_line(ws: &mut Ws, marker: &str) -> String {
+pub(super) async fn echo_line(ws: &mut Ws, marker: &str) -> String {
     ws.send(Message::Binary(
         format!("echo {marker}\r\n").into_bytes().into(),
     ))

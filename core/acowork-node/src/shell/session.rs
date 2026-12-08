@@ -26,6 +26,7 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use serde::Serialize;
 use uuid::Uuid;
 
+use super::limits::SessionLimits;
 use super::protocol::ExitReason;
 
 /// What the caller knows when it asks for a slot.
@@ -205,6 +206,10 @@ pub struct ShellRegistry {
     /// `false` = the node was started with `--no-shell` (or a test helper
     /// wants a table that can never take a slot).
     enabled: bool,
+    /// Timeouts every session in this table obeys. Production is
+    /// `SessionLimits::default()`; the end-to-end tests compress them so the
+    /// idle/lifetime reclaim paths are provable in seconds (ADR-129 §5.6).
+    limits: SessionLimits,
 }
 
 pub type SharedShellRegistry = Arc<ShellRegistry>;
@@ -216,6 +221,15 @@ impl ShellRegistry {
             next_seq: AtomicU64::new(0),
             max,
             enabled: true,
+            limits: SessionLimits::default(),
+        }
+    }
+
+    /// A table with compressed timeouts — tests only, never the daemon.
+    pub fn with_limits(max: usize, limits: SessionLimits) -> Self {
+        Self {
+            limits,
+            ..Self::new(max)
         }
     }
 
@@ -227,6 +241,7 @@ impl ShellRegistry {
             next_seq: AtomicU64::new(0),
             max: 0,
             enabled: false,
+            limits: SessionLimits::default(),
         }
     }
 
@@ -265,6 +280,11 @@ impl ShellRegistry {
         rows.sort_by_key(|(seq, _)| *seq);
         let views: Vec<SessionView> = rows.into_iter().map(|(_, v)| v).collect();
         views
+    }
+
+    /// The timeouts sessions from this table obey.
+    pub fn limits(&self) -> SessionLimits {
+        self.limits
     }
 
     pub fn len(&self) -> usize {

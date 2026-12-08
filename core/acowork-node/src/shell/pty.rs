@@ -88,6 +88,20 @@ pub struct PtySession {
     shell: ShellCandidate,
 }
 
+/// The child dies with its session.
+///
+/// Every exit path in `session_body` calls [`PtySession::kill`] explicitly, but
+/// "every path remembers" is not a guarantee: a cancelled task, a panic, or a
+/// future exit path that forgets would leave a live shell on the node with no
+/// owner. `Drop` makes it structural — whatever drops the session kills the
+/// child. `kill` stays (idempotent) for the paths that must do it before they
+/// await.
+impl Drop for PtySession {
+    fn drop(&mut self) {
+        let _ = self.child.kill();
+    }
+}
+
 impl PtySession {
     /// Spawn the shell. Blocking calls are confined to the two threads this
     /// starts; the spawn itself is cheap (fork/exec, no I/O wait).
@@ -222,6 +236,25 @@ impl PtySession {
         let _ = self.child.kill();
     }
 
+    /// Has the child already exited? `Some(code)` means it is gone (and
+    /// already reaped), `None` means it is still running.
+    ///
+    /// This exists because **the read half is not the authority on the child
+    /// ending**. On Windows the ConPTY output pipe stays open after the shell
+    /// exits, so `read()` never returns 0 and a session that only watched the
+    /// reader would linger until the idle timeout — pressing `exit` in the
+    /// terminal appeared to do nothing for twenty minutes. The child's own
+    /// status is the fact; the pipe is a channel that happens to close on
+    /// Unix.
+    pub fn try_exit_code(&mut self) -> Option<Option<i32>> {
+        match self.child.try_wait() {
+            Ok(Some(status)) => Some(exit_code_of(status)),
+            // Still running — or the poll failed, in which case `wait()` in
+            // the tail is the backstop.
+            Ok(None) | Err(_) => None,
+        }
+    }
+
     /// Reap the child and report its exit code. Consumes the session, so it
     /// must be the last thing that happens to it.
     ///
@@ -230,20 +263,24 @@ impl PtySession {
     /// its real exit code.
     pub fn wait_exit_code(mut self) -> Option<i32> {
         match self.child.wait() {
-            Ok(status) => {
-                // `u32::MAX` is portable-pty's "no exit code" sentinel (the
-                // child was killed by a signal), and the protocol carries
-                // `Option<i32>` so the client can say "terminated" rather
-                // than invent a number.
-                let code = status.exit_code();
-                if code == u32::MAX || code > i32::MAX as u32 {
-                    None
-                } else {
-                    Some(code as i32)
-                }
-            }
+            Ok(status) => exit_code_of(status),
+            // The child could not be reaped (already gone and collected
+            // elsewhere, or the platform refused): report "no code" rather
+            // than pretending.
             Err(_) => None,
         }
+    }
+}
+
+/// portable-pty reports "no code" as `u32::MAX` when the child died from a
+/// signal; the protocol carries `Option<i32>` so the client can say
+/// "terminated" rather than invent a number.
+fn exit_code_of(status: portable_pty::ExitStatus) -> Option<i32> {
+    let code = status.exit_code();
+    if code == u32::MAX || code > i32::MAX as u32 {
+        None
+    } else {
+        Some(code as i32)
     }
 }
 
@@ -396,3 +433,5 @@ mod tests {
         let _ = session.wait_exit_code();
     }
 }
+
+
