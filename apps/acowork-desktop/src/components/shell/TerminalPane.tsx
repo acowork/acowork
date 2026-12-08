@@ -22,8 +22,11 @@ import "@xterm/xterm/css/xterm.css";
 import {
   resizeShell,
   subscribeShellOutput,
+  useShellStore,
   writeShellInput,
 } from "../../stores/shellStore";
+import { markTerminalPaneMounted, markTerminalPaneUnmounted } from "../../lib/shellPanes";
+import { log } from "../../lib/logger";
 
 interface TerminalPaneProps {
   nodeId: string;
@@ -32,6 +35,17 @@ interface TerminalPaneProps {
 }
 
 const encoder = new TextEncoder();
+
+/**
+ * Whether this page load has already reported a terminal's geometry.
+ *
+ * The blank-terminal report that motivated this ("first shell after a restart
+ * shows nothing, closing and reopening works") is a *first pane* phenomenon,
+ * and the only place that can say so is the pane itself. One warn line per
+ * page load keeps a permanent diagnostic from becoming noise, while every
+ * genuinely anomalous pane reports on its own (see `emitGeometry`).
+ */
+let reportedGeometryThisPage = false;
 
 function themeFor(colorScheme: "dark" | "light") {
   return colorScheme === "dark"
@@ -55,6 +69,62 @@ export function TerminalPane({ nodeId, sessionKey }: TerminalPaneProps) {
   useEffect(() => {
     const host = hostRef.current;
     if (!host) return;
+    markTerminalPaneMounted(nodeId);
+
+    const mountedAt = performance.now();
+    /**
+     * The geometry timeline. An xterm whose host has no box paints nothing —
+     * its whole grid is derived from the container — and an idle prompt sends
+     * no further bytes to trigger a repaint, so "sizeless at mount" is the
+     * one failure a user experiences as "it never loads" while the node has
+     * already drawn its prompt. These four numbers say whether that happened,
+     * whether it recovered, and how long the screen was blank.
+     */
+    const geometry = {
+      nodeId,
+      mountW: host.clientWidth,
+      mountH: host.clientHeight,
+      fitErrors: 0,
+      /** First successful fit: the moment the terminal could actually paint. */
+      firstFit: null as null | { cols: number; rows: number; afterMs: number },
+      /** Bytes the node had already sent while nothing could be drawn. */
+      bytesBeforeFit: 0,
+      /** The grid xterm chose at `open()`, before any fit. A sizeless host
+       *  makes it fall back to its own 80x24 default — which is also the
+       *  handshake seed, so this is what decouples the two. */
+      openedWith: { cols: 0, rows: 0 },
+      reported: false,
+    };
+    const sizelessAtMount = geometry.mountW === 0 || geometry.mountH === 0;
+
+    const emitGeometry = (why: string) => {
+      if (geometry.reported) return;
+      geometry.reported = true;
+      const payload = {
+        why,
+        nodeId,
+        mountW: geometry.mountW,
+        mountH: geometry.mountH,
+        // 0 = the container had no box when the emulator was opened; the
+        // screen cannot be painted until a fit succeeds.
+        fitErrors: geometry.fitErrors,
+        firstFit: geometry.firstFit,
+        bytesBeforeFit: geometry.bytesBeforeFit,
+        openedWith: geometry.openedWith,
+        sessionStatus: useShellStore.getState().sessions[nodeId]?.status ?? null,
+        visibility: document.visibilityState,
+      };
+      // Anomalous panes always report; a healthy first pane reports once per
+      // page load so the "cold start" case is never silent either.
+      const anomalous =
+        sizelessAtMount || geometry.fitErrors > 0 || geometry.firstFit === null;
+      if (anomalous || !reportedGeometryThisPage) {
+        reportedGeometryThisPage = true;
+        log.warn("[shell] terminal geometry", payload);
+      } else {
+        log.debug("[shell] terminal geometry", payload);
+      }
+    };
 
     const term = new Terminal({
       // ADR-130 §5.6: bounded, always.
@@ -70,6 +140,7 @@ export function TerminalPane({ nodeId, sessionKey }: TerminalPaneProps) {
     const fit = new FitAddon();
     term.loadAddon(fit);
     term.open(host);
+    geometry.openedWith = { cols: term.cols, rows: term.rows };
 
     // Input bindings before any byte can reach the emulator — see below.
     const dataSub = term.onData((data) => writeShellInput(nodeId, encoder.encode(data)));
@@ -87,8 +158,39 @@ export function TerminalPane({ nodeId, sessionKey }: TerminalPaneProps) {
       frame = 0;
       try {
         fit.fit();
-      } catch {
-        return; // host not laid out yet (window minimized or zero-size)
+      } catch (err) {
+        // Host not laid out yet (window minimized, tab still hidden, or the
+        // pane's own first commit before its parent sized the slot). Counted
+        // rather than swallowed: this used to be a silent `return`, which is
+        // why a blank terminal left no trace anywhere.
+        geometry.fitErrors += 1;
+        if (geometry.fitErrors === 1) {
+          log.warn("[shell] fit() failed — the terminal host has no box yet", {
+            nodeId,
+            w: host.clientWidth,
+            h: host.clientHeight,
+            error: err instanceof Error ? err.message : String(err),
+          });
+        }
+        return;
+      }
+      if (geometry.firstFit === null) {
+        geometry.firstFit = {
+          cols: term.cols,
+          rows: term.rows,
+          afterMs: Math.round(performance.now() - mountedAt),
+        };
+        // Recovery after a sizeless mount is worth a line of its own: it dates
+        // the blank screen. A clean first fit stays in the summary.
+        if (sizelessAtMount) {
+          log.warn("[shell] terminal became measurable after a sizeless mount", {
+            nodeId,
+            afterMs: geometry.firstFit.afterMs,
+            cols: term.cols,
+            rows: term.rows,
+            bytesAlreadyWritten: geometry.bytesBeforeFit,
+          });
+        }
       }
       resizeShell(nodeId, term.cols, term.rows);
       // Reflow after a resize can leave the viewport scrolled up mid-buffer;
@@ -129,13 +231,25 @@ export function TerminalPane({ nodeId, sessionKey }: TerminalPaneProps) {
     // ConPTY paints nothing until it is answered, and xterm answers it through
     // `onData`. Wiring the input bindings first is what keeps that reply from
     // being generated into nothing (a blinking cursor and no prompt).
-    const unsubscribe = subscribeShellOutput(nodeId, (bytes) => term.write(bytes));
+    const unsubscribe = subscribeShellOutput(nodeId, (bytes) => {
+      // Bytes that land while the grid has no measured size are the ones the
+      // user never sees: they are written, then no further output repaints.
+      if (geometry.firstFit === null) geometry.bytesBeforeFit += bytes.byteLength;
+      term.write(bytes);
+    });
 
     const observer = new ResizeObserver(() => syncSize());
     observer.observe(host);
     term.focus();
 
+    // Report once the pane has had time to settle (a healthy one fits on the
+    // first frame, so this is a ceiling, not a race with the summary).
+    const reportTimer = setTimeout(() => emitGeometry("settled"), 3_000);
+
     return () => {
+      clearTimeout(reportTimer);
+      emitGeometry("unmounted");
+      markTerminalPaneUnmounted(nodeId);
       if (frame) cancelAnimationFrame(frame);
       observer.disconnect();
       unsubscribe();

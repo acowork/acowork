@@ -24,6 +24,12 @@ vi.mock("./shellConnection", () => ({
   connectShell: h.connectShell.mockImplementation(async () => h.conn),
 }));
 
+// Partial: other modules in the graph import this logger's level API.
+vi.mock("./logger", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("./logger")>()),
+  log: { trace: vi.fn(), debug: vi.fn(), info: vi.fn(), warn: vi.fn(), error: vi.fn() },
+}));
+
 vi.mock("./session/tokens", async (importOriginal) => {
   const actual = await importOriginal<typeof import("./session/tokens")>();
   return { ...actual, acquire: async () => "token-1" };
@@ -32,6 +38,8 @@ vi.mock("./session/tokens", async (importOriginal) => {
 import { useFileEditorStore } from "../stores/fileEditorStore";
 import { useShellStore } from "../stores/shellStore";
 import { openNodeShellTab, watchShellTabs } from "./shellTabs";
+import { markTerminalPaneMounted, __resetShellPanesForTests } from "./shellPanes";
+import { log } from "./logger";
 
 const flush = () => new Promise((resolve) => setTimeout(resolve, 0));
 
@@ -135,6 +143,61 @@ describe("openNodeShellTab", () => {
 
     expect(useFileEditorStore.getState().openFiles).toHaveLength(2);
     expect(useFileEditorStore.getState().activeFileId).toBe("shell:node-1");
+  });
+});
+
+/**
+ * "The tab is open, the session is healthy, and nothing is drawing it."
+ *
+ * Nothing else can report this: the pane that would log is the one missing.
+ * The watchdog must therefore be precise in both directions — it fires when no
+ * pane attaches, and it stays quiet when the user has simply closed the tab.
+ */
+describe("the pane watchdog", () => {
+  const advance = (ms: number) => vi.advanceTimersByTime(ms);
+
+  beforeEach(() => {
+    __resetShellPanesForTests();
+    vi.mocked(log.warn).mockClear();
+  });
+
+  const paneWarnings = () =>
+    vi.mocked(log.warn).mock.calls.filter(([msg]) => String(msg).includes("no terminal pane mounted"));
+
+  it("warns when a tab outlives its pane", async () => {
+    vi.useFakeTimers();
+    try {
+      openNodeShellTab("node-1", "box-1");
+      advance(3_000);
+      expect(paneWarnings()).toHaveLength(1);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("stays quiet once a pane attaches", async () => {
+    vi.useFakeTimers();
+    try {
+      openNodeShellTab("node-1", "box-1");
+      markTerminalPaneMounted("node-1");
+      advance(3_000);
+      expect(paneWarnings()).toHaveLength(0);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("stays quiet when the tab was closed again", async () => {
+    vi.useFakeTimers();
+    try {
+      openNodeShellTab("node-1", "box-1");
+      // Closing the tab is a legitimate reason for no pane to exist.
+      useFileEditorStore.setState({ openFiles: [], activeFileId: null });
+      advance(3_000);
+      expect(paneWarnings()).toHaveLength(0);
+    } finally {
+      vi.useRealTimers();
+    }
   });
 });
 
