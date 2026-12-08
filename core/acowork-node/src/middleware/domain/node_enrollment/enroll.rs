@@ -34,7 +34,7 @@ use tokio::sync::RwLock;
 /// long-lived token, which is what lets the fail-closed node reverse
 /// proxy open for the Gateway. With auth on the Gateway answers
 /// `rejected` ("enrollment token required"); the node keeps failing
-pub(super) fn build_enroll_payload(identity: &NodeIdentity, config: &NodeConfig) -> DataEnvelope {
+pub(crate) fn build_enroll_payload(identity: &NodeIdentity, config: &NodeConfig) -> DataEnvelope {
     // The one-time enrollment token (first boot, passed via CLI) wins;
     // a persisted node_token doubles as the credential on re-enroll.
     let token = config
@@ -64,7 +64,7 @@ pub(super) fn build_enroll_payload(identity: &NodeIdentity, config: &NodeConfig)
 /// published. Re-run on every (re)connect by the bootstrap —
 /// idempotent: the Gateway reuses the node's token when the presented
 /// credential still matches (see `build_enroll_payload`).
-pub(super) async fn publish_enroll(
+pub(crate) async fn publish_enroll(
     client: &AsyncClient,
     identity: &NodeIdentity,
     config: &NodeConfig,
@@ -102,7 +102,7 @@ pub(super) async fn publish_enroll(
 /// authority, and only `status=ok` + non-empty replies reach this
 /// point, so a stale/error reply can never clear or corrupt the
 /// stored credential.
-pub(super) async fn handle_enroll_result(
+pub(crate) async fn handle_enroll_result(
     topic: &str,
     payload: &[u8],
     identity: &Arc<RwLock<NodeIdentity>>,

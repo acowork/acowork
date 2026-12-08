@@ -31,7 +31,7 @@ use crate::model::node_info::build_node_info;
 use crate::middleware::domain::agent_lifecycle::DaemonAgentLifecycle;
 use crate::service::agent_lifecycle::{AgentLifecycleService, LaunchContext};
 use crate::state::SharedNodeState;
-use super::enroll::{handle_enroll_result, publish_enroll};
+use crate::middleware::domain::node_enrollment::enroll::{handle_enroll_result, publish_enroll};
 use super::watchdog::spawn_http_watchdog;
 
 impl NodeControlPlane {

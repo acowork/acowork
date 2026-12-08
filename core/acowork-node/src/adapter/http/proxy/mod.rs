@@ -491,13 +491,20 @@ use crate::adapter::http::state::{NodeHttpState};
         let state = http_state(None);
         let held = state.node.clone();
         let (release_tx, release_rx) = std::sync::mpsc::channel::<()>();
+        let (acquired_tx, acquired_rx) = std::sync::mpsc::channel::<()>();
         held.add_installed(crate::test_support::installed_agent("i-1", "com.test.a"));
         let writer = std::thread::spawn(move || {
-            // Hold the install lock past the probe budget.
+            // Hold the install lock past the probe budget. The handshake
+            // is what makes this a stall test rather than a race: without
+            // it the probe can win on a loaded machine and see 200.
             held.installed_update("i-1", |_| {
-                let _ = release_rx.recv_timeout(std::time::Duration::from_secs(5));
+                let _ = acquired_tx.send(());
+                let _ = release_rx.recv_timeout(std::time::Duration::from_secs(10));
             });
         });
+        acquired_rx
+            .recv_timeout(std::time::Duration::from_secs(10))
+            .expect("writer must hold the install lock before the probe");
         let app = router(state);
         let resp = app.oneshot(health_request()).await.unwrap();
         assert_eq!(resp.status(), StatusCode::SERVICE_UNAVAILABLE);
@@ -513,12 +520,17 @@ use crate::adapter::http::state::{NodeHttpState};
         let state = http_state(None);
         let held = state.node.clone();
         let (release_tx, release_rx) = std::sync::mpsc::channel::<()>();
+        let (acquired_tx, acquired_rx) = std::sync::mpsc::channel::<()>();
         held.add_installed(crate::test_support::installed_agent("i-1", "com.test.a"));
         let writer = std::thread::spawn(move || {
             held.installed_update("i-1", |_| {
-                let _ = release_rx.recv_timeout(std::time::Duration::from_secs(5));
+                let _ = acquired_tx.send(());
+                let _ = release_rx.recv_timeout(std::time::Duration::from_secs(10));
             });
         });
+        acquired_rx
+            .recv_timeout(std::time::Duration::from_secs(10))
+            .expect("writer must hold the install lock before the read");
         // A unit-table read completes while the install writer is parked.
         let slots = tokio::time::timeout(
             std::time::Duration::from_millis(200),

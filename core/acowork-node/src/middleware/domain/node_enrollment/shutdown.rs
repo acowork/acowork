@@ -1,7 +1,6 @@
 //! `leave` teardown: clear the node's retained MQTT set and drain the
 //! running Runtimes before the daemon exits (ADR-055 §6.13.2).
 //!
-//! S3: moved out of `control/mod.rs` unchanged.
 
 use acowork_core::node::{
     node_agent_installed_topic, node_info_topic, node_lsps_topic, node_sidecar_status_topic,
@@ -14,7 +13,7 @@ use crate::state::NodeState;
 
 /// Clear a node's retained status/info/installed topics with zero-byte
 /// publishes (MQTT delete semantics). Used by `leave` (current name).
-pub(super) async fn clear_retained(
+pub(crate) async fn clear_retained(
     client: &AsyncClient,
     node_id: &str,
     installed: &[crate::model::agent::InstalledAgent],
@@ -51,7 +50,7 @@ pub(super) async fn clear_retained(
 
 /// SIGTERM every running Runtime tracked in the persisted snapshot and
 /// wait for each to exit (ADR-055 §6.13.2 `leave` graceful drain).
-pub(super) async fn drain_running_agents(home: &std::path::Path) {
+pub(crate) async fn drain_running_agents(home: &std::path::Path) {
     let Some(snapshot) = NodeState::load_snapshot(home) else {
         return;
     };

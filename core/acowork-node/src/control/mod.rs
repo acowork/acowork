@@ -19,9 +19,7 @@
 
 pub mod daemon;
 pub mod plane;
-pub mod enroll;
 pub mod oneshot;
-pub mod shutdown;
 pub mod watchdog;
 
 
@@ -78,6 +76,4 @@ pub struct NodeControlPlane {
 
 
 
-impl NodeControlPlane {
-}
 

@@ -14,12 +14,12 @@ use tokio::sync::{Mutex, RwLock};
 
 use crate::middleware::common::request_dedup::RequestDedup;
 use crate::middleware::common::mqtt_dispatcher as dispatcher;
-use super::enroll::{handle_enroll_result, publish_enroll};
+use crate::middleware::domain::node_enrollment::enroll::{handle_enroll_result, publish_enroll};
 use crate::adapter::mqtt::incoming::handle_incoming;
 use crate::middleware::common::mqtt_client::{
     NodeMqttClient, NodeMqttMessageCallback, SharedNodeMqttCredentials,
 };
-use super::shutdown::{clear_retained, drain_running_agents};
+use crate::middleware::domain::node_enrollment::shutdown::{clear_retained, drain_running_agents};
 use super::NodeControlPlane;
 use crate::middleware::domain::node_control::advertise::refresh_live_advertise_host;
 use crate::model::config::NodeConfig;
