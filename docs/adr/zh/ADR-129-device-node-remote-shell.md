@@ -106,9 +106,9 @@ relay 模式下 owner 就是"远程的本人"。禁掉等于按拓扑阉割功�
 
 ---
 
-## 5. 落地时发现并已钉住的两个事实
+## 5. 落地时发现并已钉住的三个事实
 
-这两条是实现期才暴露的，但它们是**契约级的**，不是实现细节——所以写进 ADR，而不是留在 PR 描述里。
+这几条是实现期才暴露的，但它们是**契约级的**，不是实现细节——所以写进 ADR，而不是留在 PR 描述里。
 
 **5.1 Windows ConPTY 要求客户端回答 DSR（`ESC[6n`）**
 
@@ -116,6 +116,14 @@ ConPTY 建会话时会向**终端**查询光标位置（DSR），在收到回答
 
 这条被两个测试钉住：`shell/pty.rs` 的 `pty_round_trip` 与 `shell/e2e_channel.rs` 的 `a_real_shell_round_trips_over_the_node_socket`（后者是真实 socket + 真实 PTY 的端到端用例，客户端手写 DSR 回答）。Node 侧**不做**代答：光标位置只有终端自己知道，代答等于让 PTY 与真实屏幕坐标错位。
 
-**5.2 桥接的三条契约有独立端到端用例**
+**5.2 子进程退出时 PTY 读端**不会**在 Windows 上给 EOF——「shell 退出了」必须以子进程状态为准**
+
+Unix 上 shell 退出会让 PTY 读端返回 0（或 EIO），所以「读到 EOF 即会话结束」是成立的；Windows ConPTY **不是**：`exit` 打出 `exit`、进程确实退出（`try_wait` 立刻返回状态码 0），但读端管道仍开着，`read()` 永远不再返回数据也永不返回 0。
+
+实现的第一版只监听读端，后果是用户在终端里敲 `exit` 之后窗口毫无反应——会话要等 20 分钟空闲超时才被回收，期间占着一个槽位并持续发 ping。因此 `run_session` 的 `select!` 多了一条 250 ms 的「子进程存活」腿（`PtySession::try_exit_code` → `Child::try_wait`），由它产生 `shell_exited` 并携带**真实退出码**；读端 EOF 那条腿保留（Unix 上是更快的那条）。
+
+钉住它的用例：`shell/e2e_lifecycle.rs` 的 `a_shell_that_exits_reports_its_real_exit_code`（真实 socket + 真实 PTY，断言 `reason=shell_exited, code=0` 且槽位已释放）。
+
+**5.3 桥接的三条契约有独立端到端用例**
 
 `http/shell_proxy_bridge_e2e.rs`（`#[cfg(test)]`，真实上游 + 真实客户端，两端都是 tungstenite）覆盖：字节与文本帧双向透传、**128 KiB 帧本地关闭 1009 且不转发**、上游接受 TCP 却不应答握手时 **5 s 内 1011** 关闭。桥是唯一一段会碰到每条会话全部字节的代码，光有分支单测不足以下结论。

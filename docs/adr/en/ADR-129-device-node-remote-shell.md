@@ -106,9 +106,9 @@ The only reference to `portable-pty` is `shell/pty.rs`: if the dependency is fla
 
 ---
 
-## 5. Two facts discovered while building this, now pinned
+## 5. Three facts discovered while building this, now pinned
 
-Both surfaced only during implementation, and both are **contract-level** rather than implementation detail — which is why they are recorded here and not left in a PR description.
+They surfaced only during implementation, and all are **contract-level** rather than implementation detail — which is why they are recorded here and not left in a PR description.
 
 **5.1 On Windows, ConPTY requires the client to answer DSR (`ESC[6n`)**
 
@@ -116,6 +116,14 @@ When ConPTY opens a session it asks the *terminal* for its cursor position and p
 
 Two tests pin this: `pty_round_trip` in `shell/pty.rs` and `a_real_shell_round_trips_over_the_node_socket` in `shell/e2e_channel.rs` (the latter is a real socket plus a real PTY, with the test client hand-writing the DSR reply). The Node deliberately does **not** answer on the client's behalf: only the terminal knows where the cursor is, and a fabricated answer would desynchronise the PTY from the real screen.
 
-**5.2 The bridge's three contracts have their own end-to-end case**
+**5.2 The PTY read half does *not* report EOF on Windows — the child's own status is the authority**
+
+On Unix a shell that exits makes the PTY read end return 0 (or EIO), so "EOF means the session is over" holds. Windows ConPTY is **not** like that: `exit` echoes `exit`, the process really is gone (`try_wait` immediately reports code 0), and yet the read pipe stays open — `read()` never returns data and never returns 0.
+
+The first implementation watched only the read end, and the consequence was that typing `exit` in the window did nothing visible: the session lingered until the 20-minute idle timeout, holding a slot and answering pings. So `run_session`'s `select!` grew a 250 ms "is the child still alive" arm (`PtySession::try_exit_code` → `Child::try_wait`) that produces `shell_exited` with the **real exit code**; the reader-EOF arm stays, because on Unix it is the faster path.
+
+Pinned by `shell/e2e_lifecycle.rs::a_shell_that_exits_reports_its_real_exit_code` (real socket, real PTY, asserts `reason=shell_exited, code=0` and that the slot came back).
+
+**5.3 The bridge's three contracts have their own end-to-end case**
 
 `http/shell_proxy_bridge_e2e.rs` (`#[cfg(test)]`, real upstream plus real client, both tungstenite) covers: bytes and text frames crossing both hops, a **128 KiB frame closed locally with 1009 and never forwarded**, and an upstream that accepts TCP but never answers the handshake closing the client with **1011 within 5 s**. The bridge is the only code that touches every byte of every session, and per-branch unit tests are not enough to conclude that.
