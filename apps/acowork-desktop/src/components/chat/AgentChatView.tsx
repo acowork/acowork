@@ -1661,13 +1661,12 @@ export function AgentChatView({ agentId, sessionId }: AgentChatViewProps) {
               `scope="agent"`: the switches are the right panel's own (a Chat
               session has no tool layer of its own), and the Skills row drops out
               because skills have no agent-level setting. */}
-          {/* `items-center`: + / send are 32px circles; with a one-line
-              field they share the capsule midline. `items-end` only helped
-              once the field grew past one line, and on a wrongly-tall empty
-              field it parked the circles on the bottom edge. Multi-line
-              drafts still look fine — the circles sit mid-block, same as
-              common IM composers. */}
-          <div className="flex items-center gap-1.5 p-0">
+          {/* `items-end`: + / send are 32px circles which are exactly the
+              empty field's height, so a one-line composer is unchanged; once
+              the draft wraps, the row grows UPWARD and both circles stay on
+              the bottom edge. `items-center` floated them to the middle of a
+              six-line block, which read as the buttons coming loose. */}
+          <div className="flex items-end gap-1.5 p-0">
             <ComposerPlusMenu
               scope="agent"
               agentId={agentId}

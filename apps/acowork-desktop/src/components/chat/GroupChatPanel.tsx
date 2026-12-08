@@ -2133,7 +2133,7 @@ export function GroupChatPanel() {
                 chat has no model / reasoning / workspace / visibility to put
                 there (the turn's execution config comes from the participant's
                 own session), so the card is the whole composer. */}
-            <div className="flex items-center gap-1.5 p-0">
+            <div className="flex items-end gap-1.5 p-0">
               <Tooltip content={t("chatPanel.attach")} variant="plain">
                 <button
                   className={cn(toolbarIconButton, composerPlusButton, uploading && "opacity-50")}
