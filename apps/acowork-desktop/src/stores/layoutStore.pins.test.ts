@@ -5,12 +5,13 @@
 // invisible when it works and invisible when it fails — rows would either
 // never leave the strip (nobody notices, the section quietly stops meaning
 // "what needs me") or leave immediately (which is the bug pins exist to fix).
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import {
   CONVERSATION_PIN_MS,
   SESSION_TS_MS,
   activeRecently,
   livePinnedIds,
+  loadConversationPins,
   useLayoutStore,
 } from "./layoutStore";
 
@@ -76,5 +77,52 @@ describe("pinConversation", () => {
     expect(pins["agent:a"]).toBeGreaterThan(0);
     // Pruned on write, so the map cannot grow for the life of the window.
     expect(pins["agent:old"]).toBeUndefined();
+  });
+});
+
+// The bug these cover: the strip's other two inputs (busy, unread) are live
+// only, so a memory-only pin meant a restart came back holding just the last
+// bot — the whole point of the 24h window is that it outlives the process.
+describe("pin persistence", () => {
+  it("writes through, so a boot reads the same set back", () => {
+    localStorage.clear();
+    const { pinConversation } = useLayoutStore.getState();
+    pinConversation("agent:a");
+    pinConversation("group:g1");
+
+    const stored = JSON.parse(localStorage.getItem("acowork.conversationPins")!);
+    expect(Object.keys(stored).sort()).toEqual(["agent:a", "group:g1"]);
+    expect(loadConversationPins()).toEqual(stored);
+  });
+
+  it("drops a pin whose window closed while the app was shut", () => {
+    localStorage.setItem(
+      "acowork.conversationPins",
+      JSON.stringify({ "agent:old": expired(), "agent:a": fresh() }),
+    );
+    const pins = loadConversationPins();
+    expect(pins["agent:old"]).toBeUndefined();
+    expect(livePinnedIds(pins, "agent:", Date.now())).toEqual(new Set(["a"]));
+  });
+
+  it("degrades to no pins rather than a boot failure", () => {
+    localStorage.setItem("acowork.conversationPins", "{not json");
+    expect(loadConversationPins()).toEqual({});
+    localStorage.setItem("acowork.conversationPins", JSON.stringify([1, 2]));
+    expect(loadConversationPins()).toEqual({});
+  });
+
+  // The claim the fix makes is about BOOT, not about the loader being right:
+  // a fresh module (what the next launch gets) must come up holding the pins
+  // the last session wrote. Last in the file because it resets the module
+  // registry — every test above still holds the original store instance.
+  it("starts a fresh store with the pins the last session left", async () => {
+    localStorage.clear();
+    const written = { "agent:a": Date.now(), "group:g1": Date.now() };
+    localStorage.setItem("acowork.conversationPins", JSON.stringify(written));
+
+    vi.resetModules();
+    const booted = await import("./layoutStore");
+    expect(booted.useLayoutStore.getState().conversationPins).toEqual(written);
   });
 });
