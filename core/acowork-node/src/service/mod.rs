@@ -16,6 +16,7 @@
 pub mod node_identity;
 pub mod package_content;
 pub mod lsp;
+pub mod shell;
 pub mod storage;
 pub mod agent_lifecycle;
 pub mod fs_browse;

@@ -52,16 +52,15 @@ use std::time::Instant;
 
 use axum::extract::ws::rejection::WebSocketUpgradeRejection;
 use axum::extract::ws::{CloseFrame, Message, WebSocket, WebSocketUpgrade};
-use axum::extract::{Path, RawQuery, State};
+use axum::extract::{RawQuery, State};
 use axum::http::{header, HeaderMap, StatusCode};
 use axum::response::{IntoResponse, Response};
-use axum::routing::{delete, get};
+use axum::routing::get;
 use axum::{Json, Router};
 use acowork_core::shell_discovery::ShellCandidate;
 use futures_util::stream::SplitSink;
 use futures_util::{SinkExt, StreamExt};
 use tracing::Instrument as _;
-use uuid::Uuid;
 
 use crate::config::NodeConfig;
 use crate::state::NodeHttpState;
@@ -73,11 +72,16 @@ use self::session::{SessionState, ShellMeta};
 /// Mount the shell routes. The caller merges this into the node HTTP router.
 pub fn router(state: NodeHttpState) -> Router {
     let identity = state.identity.clone();
+    let control = crate::adapter::http::shell::routes(std::sync::Arc::new(
+        crate::middleware::domain::shell::NodeShellService::new(
+            state.shell.clone(),
+            state.config.shell_enabled,
+        ),
+    ));
     let router = Router::new()
         .route("/shell", get(handle_shell))
-        .route("/shell/sessions", get(list_sessions))
-        .route("/shell/sessions/{sid}", delete(kill_session))
-        .with_state(state);
+        .with_state(state)
+        .merge(control);
     crate::middleware::common::auth::guard(router, identity)
 }
 
@@ -203,40 +207,6 @@ async fn handle_shell(
 /// `GET /shell/sessions` — the owner/admin session list, and the audit query
 /// surface ("who opened a shell on this machine, when, with how much
 /// traffic").
-async fn list_sessions(State(state): State<NodeHttpState>) -> Response {
-    if !state.config.shell_enabled {
-        return json_error(
-            StatusCode::CONFLICT,
-            "shell_not_supported",
-            "this node does not offer a shell",
-        );
-    }
-    Json(state.shell.sessions()).into_response()
-}
-
-/// `DELETE /shell/sessions/{sid}` — end somebody else's session.
-async fn kill_session(
-    State(state): State<NodeHttpState>,
-    Path(sid): Path<String>,
-) -> Response {
-    if !state.config.shell_enabled {
-        return json_error(
-            StatusCode::CONFLICT,
-            "shell_not_supported",
-            "this node does not offer a shell",
-        );
-    }
-    let Ok(id) = Uuid::parse_str(&sid) else {
-        return json_error(StatusCode::NOT_FOUND, "session_not_found", "no such session");
-    };
-    if state.shell.kill(id) {
-        tracing::info!(target: "shell", session_id = %id, "shell: session killed from the session list");
-        Json(serde_json::json!({ "killed": true, "session_id": id.to_string() })).into_response()
-    } else {
-        json_error(StatusCode::NOT_FOUND, "session_not_found", "no such session")
-    }
-}
-
 /// Run one session to completion. Every exit path funnels through the tail of
 /// this function, and `guard` frees the slot on drop — including when this
 /// task panics.

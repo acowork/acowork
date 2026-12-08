@@ -104,12 +104,16 @@ run_node_layer_redline() {
     # Domain middleware implements a service: model + middleware + service
     # only. `crate::state` and `crate::lsp_registry` are the transitional
     # aggregates (S2/S3 move them into the model + domain layers).
+    # `crate::shell` is not transitional but pinned: ADR-130 §15 keeps the
+    # PTY and frame modules at `shell/pty.rs` / `shell/protocol.rs` so the
+    # feature can be rolled back by deleting that directory, so the shell
+    # session table stays there and the domain wraps it.
     local domain_violations
     domain_violations=$(grep -rn "crate::" acowork-node/src/middleware/domain --include="*.rs" \
         | grep -v ":[0-9]*:[[:space:]]*//" \
-        | grep -vE "crate::(model|middleware|service|state|lsp_registry|test_support)" || true)
+        | grep -vE "crate::(model|middleware|service|state|lsp_registry|shell|test_support)" || true)
     if [ -n "$domain_violations" ]; then
-        echo "ERROR: acowork-node middleware/domain/ may only reference model / middleware / service (+ the transitional state and lsp_registry aggregates)"
+        echo "ERROR: acowork-node middleware/domain/ may only reference model / middleware / service (+ the transitional state / lsp_registry aggregates and the ADR-130-pinned shell table)"
         echo "$domain_violations"
         exit 1
     fi
