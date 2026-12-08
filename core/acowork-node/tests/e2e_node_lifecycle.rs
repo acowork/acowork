@@ -106,6 +106,18 @@ fn config_for(broker: &TestBroker, home: &std::path::Path) -> NodeConfig {
     }
 }
 
+/// Serializes the tests that start a real MQTT *session* in this process.
+///
+/// Reply publishing goes through a process-wide dispatcher
+/// (`middleware::common::mqtt_dispatcher`) that the session installs at
+/// startup, because the message callback is a sync closure with no return
+/// channel to its client. One process therefore has exactly one such
+/// session — fine for a daemon (one per machine), but two tests running
+/// concurrently each install their own and the second steals the first's
+/// replies. Found by running the suite with default parallelism: the ping
+/// reply went out on the other test's broker.
+static E2E_LOCK: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+
 /// A peer connected to the broker, standing in for the Gateway / daemon.
 async fn peer(broker: &TestBroker, client_id: &str) -> (AsyncClient, rumqttc::EventLoop) {
     let mut options = MqttOptions::new(client_id, "127.0.0.1", broker.port);
@@ -154,6 +166,7 @@ fn decode_node_info(payload: &[u8]) -> acowork_core::mqtt_proto::NodeInfo {
 /// snapshot so the Gateway's display converges immediately.
 #[tokio::test]
 async fn rename_persists_the_name_and_republishes_the_retained_info() {
+    let _serial = E2E_LOCK.lock().await;
     let broker = TestBroker::start();
     let tmp = tempfile::tempdir().unwrap();
     let config = config_for(&broker, tmp.path());
@@ -220,6 +233,7 @@ async fn rename_persists_the_name_and_republishes_the_retained_info() {
 /// be overwritten by that daemon on its next start.
 #[tokio::test]
 async fn rename_refuses_an_offline_node_and_leaves_identity_untouched() {
+    let _serial = E2E_LOCK.lock().await;
     let broker = TestBroker::start();
     let tmp = tempfile::tempdir().unwrap();
     let config = config_for(&broker, tmp.path());
@@ -252,6 +266,7 @@ async fn rename_refuses_an_offline_node_and_leaves_identity_untouched() {
 /// semantics), which is what drops the node from the Gateway's view.
 #[tokio::test]
 async fn leave_clears_the_retained_topics() {
+    let _serial = E2E_LOCK.lock().await;
     let broker = TestBroker::start();
     let tmp = tempfile::tempdir().unwrap();
     let config = config_for(&broker, tmp.path());
@@ -325,6 +340,7 @@ async fn leave_clears_the_retained_topics() {
 async fn enroll_persists_the_token_issued_by_the_gateway() {
     use acowork_core::mqtt_proto::{data_envelope, DataEnvelope, NodeEnrollResult};
 
+    let _serial = E2E_LOCK.lock().await;
     let broker = TestBroker::start();
     let tmp = tempfile::tempdir().unwrap();
     let config = config_for(&broker, tmp.path());
@@ -389,4 +405,127 @@ async fn enroll_persists_the_token_issued_by_the_gateway() {
         reloaded.enrolled_at.is_some(),
         "a completed handshake marks the identity enrolled"
     );
+}
+
+/// The daemon itself, end to end: `NodeControlPlane::run` connects to a
+/// real broker, announces itself, subscribes to its control topics, and
+/// answers a command. This is the assembly (`control::plane` +
+/// `control::daemon` + `adapter::mqtt` + `domain::node_control`) that no
+/// unit test reaches, and the one the Gateway actually talks to.
+///
+/// The node is aborted rather than shut down: `run` waits for Ctrl-C, and
+/// a test has no console signal to send. Everything asserted here happens
+/// while it is alive.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn daemon_answers_a_ping_command_over_mqtt() {
+    use acowork_core::mqtt_proto::{data_envelope, DataEnvelope, NodeControlCommand};
+    use prost::Message as _;
+
+    let _serial = E2E_LOCK.lock().await;
+    let broker = TestBroker::start();
+    let tmp = tempfile::tempdir().unwrap();
+    let mut config = config_for(&broker, tmp.path());
+    // The daemon binds the node HTTP server and the relay port; both must
+    // be free or it fails to start.
+    config.proxy_port = free_port();
+    config.lsp_relay_port = free_port();
+    let identity = NodeIdentity::load_or_create(tmp.path(), Some("e2e-daemon"), None).unwrap();
+    let node_id = identity.node_id.clone();
+
+    // A Gateway peer: it must be subscribed before the node announces,
+    // and it is also who sends the command.
+    let (gateway, mut gateway_loop) = peer(&broker, "fake-gateway-daemon").await;
+    let status_topic = acowork_core::node::node_status_topic(&node_id);
+    let events_topic = acowork_core::node::node_events_topic(&node_id);
+    let ready_topic = acowork_core::node::node_ready_topic(&node_id);
+    for topic in [status_topic.as_str(), events_topic.as_str(), ready_topic.as_str()] {
+        gateway.subscribe(topic, QoS::AtLeastOnce).await.unwrap();
+    }
+
+    let daemon =
+        tokio::spawn(async move { acowork_node::control::NodeControlPlane::run(config).await });
+
+    // 1. It comes online (retained status "online").
+    let online = wait_for_publish(&mut gateway_loop, Duration::from_secs(20), |p| {
+        p.topic == status_topic && String::from_utf8_lossy(&p.payload).trim() == "online"
+    })
+    .await
+    .expect("the daemon announces status=online");
+    assert_eq!(String::from_utf8_lossy(&online.payload).trim(), "online");
+    // MQTT does not set the retain flag on a live delivery, so the flag
+    // above proves nothing about persistence — a subscriber that arrives
+    // AFTER the publish is what proves the status was retained.
+    let (late, mut late_loop) = peer(&broker, "gateway-that-starts-late").await;
+    late.subscribe(&status_topic, QoS::AtLeastOnce).await.unwrap();
+    let retained = wait_for_publish(&mut late_loop, Duration::from_secs(10), |p| {
+        p.topic == status_topic
+    })
+    .await
+    .expect("a late subscriber still learns the node is online");
+    assert_eq!(String::from_utf8_lossy(&retained.payload).trim(), "online");
+
+    // 2. Wait for NodeReady before commanding. It is published AFTER the
+    // control subscriptions are submitted (ADR-059 §7.2), and the status
+    // announce is not: sending a command on `status=online` races the
+    // subscription and the broker drops it silently. That race is what
+    // made this test fail under a loaded machine and pass alone.
+    wait_for_publish(&mut gateway_loop, Duration::from_secs(20), |p| {
+        p.topic == ready_topic
+    })
+    .await
+    .expect("the daemon announces NodeReady once its control topics are subscribed");
+
+    // 3. A control command gets an answer with the same request_id.
+    let command = DataEnvelope {
+        version: 1,
+        payload: Some(data_envelope::Payload::NodeControlCommand(
+            NodeControlCommand {
+                node_id: node_id.clone(),
+                request_id: "req-e2e-ping".to_string(),
+                // The command is a oneof: the topic says "ping", the
+                // payload carries the matching variant.
+                command: Some(acowork_core::mqtt_proto::node_control_command::Command::Ping(
+                    acowork_core::mqtt_proto::NodePing {},
+                )),
+            },
+        )),
+    };
+    gateway
+        .publish(
+            format!("acowork/nodes/{node_id}/control/ping"),
+            QoS::AtLeastOnce,
+            false,
+            prost::Message::encode_to_vec(&command),
+        )
+        .await
+        .unwrap();
+
+    assert!(
+        !daemon.is_finished(),
+        "the daemon exited before it could answer (port taken?): {:?}",
+        daemon.await
+    );
+    let reply = wait_for_publish(&mut gateway_loop, Duration::from_secs(20), |p| {
+        p.topic == events_topic
+    })
+    .await
+    .expect("the daemon replies on its events topic");
+    let event_envelope = DataEnvelope::decode(&reply.payload[..]).expect("reply is an envelope");
+    match event_envelope.payload {
+        Some(data_envelope::Payload::NodeEvent(event)) => {
+            assert_eq!(
+                event.request_id, "req-e2e-ping",
+                "the reply echoes the request"
+            );
+            assert_eq!(event.node_id, node_id);
+            assert!(
+                !event.status.is_empty(),
+                "a reply carries a status the Gateway can act on"
+            );
+        }
+        other => panic!("expected a NodeEvent reply, got {other:?}"),
+    }
+
+    daemon.abort();
+    let _ = daemon.await;
 }

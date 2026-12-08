@@ -183,6 +183,22 @@ run_node_layer_redline() {
         echo "$global_lock_violations"
         exit 1
     fi
+    # The MQTT reply-path slot is a CURRENT binding, not a first-wins fact:
+    # `install` replaces, `release` is owner-scoped. With a `OnceLock::set`
+    # the binding depended on *who asked first*, so a second control plane in
+    # the same process (a node restarted in-process, `enroll` then `start`)
+    # published every reply through the first one's dead connection — and the
+    # caller was told "sent". The e2e daemon test failed 4/5 in the full suite
+    # and passed alone for exactly this reason.
+    local dispatcher_violations
+    dispatcher_violations=$(grep -nE "OnceLock" \
+        acowork-node/src/middleware/common/mqtt_dispatcher.rs \
+        | grep -vE "^[0-9]+:[[:space:]]*//" || true)
+    if [ -n "$dispatcher_violations" ]; then
+        echo "ERROR: acowork-node reply-path slot is a current binding — install replaces, release is owner-scoped; no OnceLock"
+        echo "$dispatcher_violations"
+        exit 1
+    fi
     echo "acowork-node layer red lines: OK"
 }
 

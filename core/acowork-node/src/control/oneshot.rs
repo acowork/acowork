@@ -191,7 +191,10 @@ impl NodeControlPlane {
             Some(message_callback),
         )
         .await?;
-        dispatcher::install(client.shared_handle());
+        // Reply path for this one-shot command. Bound and released by this
+        // function — see `mqtt_dispatcher`'s ownership note.
+        let reply_handle = client.shared_handle();
+        dispatcher::install(reply_handle.clone());
 
         // Give the QoS 1 publishes time to flush through the event
         // loop, then wait for the Gateway's enroll_result rather than
@@ -230,6 +233,7 @@ impl NodeControlPlane {
             gateway = %gateway_addr,
             "Node enrolled (identity persisted)"
         );
+        dispatcher::release(&reply_handle);
         Ok(())
     }
 

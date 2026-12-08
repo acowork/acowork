@@ -385,8 +385,15 @@ impl NodeControlPlane {
         )
         .await?;
 
-        // Route command replies through this connection.
-        dispatcher::install(client.shared_handle());
+        // Route command replies through this connection. The dispatcher
+        // re-binds rather than first-wins, so a later plane in the same
+        // process (a restart after a fatal, `enroll` then `start`) owns the
+        // replies it publishes; `release` below is identity-scoped for the
+        // same reason. The handle is the connection's SHARED `Arc`, whose
+        // inner client is swapped on a soft restart — publishing keeps
+        // working across reconnects without re-installing.
+        let reply_handle = client.shared_handle();
+        dispatcher::install(reply_handle.clone());
 
         // ADR-073 install atomicity: one install slot per node. Started
         // here rather than in `NodeState::new()` because the gate's
@@ -572,6 +579,11 @@ impl NodeControlPlane {
             shell: shell_registry,
         };
 
-        plane.run_loop().await
+        let result = plane.run_loop().await;
+        // Teardown: drop OUR binding only. Leaving a dead handle bound would
+        // make every later publish report `Ok` into nothing — the failure
+        // mode the ownership rule above exists to prevent.
+        dispatcher::release(&reply_handle);
+        result
     }
 }
