@@ -1672,16 +1672,11 @@ impl SessionManager {
                         conv.session_id(),
                     ));
                 }
-                // Two anchors, one truth: replay starts at whichever cut is
-                // LATER in the file. Byte offsets grow with position, so the
-                // larger value is the more recent cut — an archive taken after
-                // a compaction must not be replayed from the compaction marker,
-                // which would re-import every archived row.
-                let branch_abs = crate::branch::layout::last_branch_anchor_offset(path);
-                let replay_abs = match (compaction_abs, branch_abs) {
-                    (Some(a), Some(b)) => Some(a.max(b)),
-                    (a, b) => a.or(b),
-                };
+                // ADR-129: archiving removes its span from the log itself, so
+                // the only cut left to honour is the compaction marker. There is
+                // no archive anchor to compare against — the log already starts
+                // where the un-archived window starts.
+                let replay_abs = compaction_abs;
                 match crate::agent::session::restorer::restore_history_from_jsonl(
                     path,
                     replay_abs,

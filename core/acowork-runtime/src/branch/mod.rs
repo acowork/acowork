@@ -9,7 +9,7 @@
 //!
 //! ```text
 //! {work_dir}/conversations/
-//!   {session_id}.jsonl              # the trunk: append-only, never split
+//!   {session_id}.jsonl              # the trunk: append-only, prefix-dropped on archive
 //!   {session_id}/index.jsonl        # one line per branch, append-only
 //!   {session_id}/branches/B-00007.json        # {goal, conclusion, evidence[]}
 //!   {session_id}/branches/B-00007.detail.md   # its render (never read back)
@@ -21,19 +21,27 @@
 //!
 //! ## The trunk is an anchor, not a rotated segment
 //!
-//! The session log is **never** split, truncated or renamed. ADR-106 D4/D5 round
-//! projection stores `RoundRecord.user/answer` as positions inside
-//! `conversations/{sid}.jsonl`, so rotating a segment would make every stored
-//! position point at the wrong row and the execution block would render a hole
-//! by design. Instead archiving *copies* the span into `branches/` (the audit
-//! copy) and records the trunk start as a **byte anchor**
-//! ([`layout::last_branch_anchor_offset`]). Every existing reader — execution
-//! block, search, export — keeps reading what it already read, unchanged.
+//! The session log **is** split: archiving moves the span out of
+//! `conversations/{sid}.jsonl` and leaves only the surviving trunk behind, so
+//! the branch files are the one copy of the archived stretch rather than a
+//! duplicate of it. The log and the index stay two strictly-append-ordered
+//! halves of one timeline — every archive happened before everything still in
+//! the log — which is what lets the read side concatenate them with no boundary
+//! inference at all.
 //!
-//! Cost of that choice, stated so nobody re-derives it: the log only grows, so a
-//! very long session's file is O(lifetime) and an archived span costs its bytes
-//! twice. The read path is bounded (restore seeks to the anchor), and only the
-//! frontend ever reads the disk log at all.
+//! ADR-106 D4/D5 round projection stores `RoundRecord.user/answer` as positions
+//! inside `conversations/{sid}.jsonl`, so truncation invalidates those
+//! positions. [`crate::conversation::ConversationWriter::truncate_front`] owns
+//! that consequence: it rebuilds the log index and deletes the
+//! `{sid}.jsonl.rounds` side table, which the next read rebuilds from the rows
+//! that survived. Truncation is the last step of the transaction for that
+//! reason.
+//!
+//! Ceiling, stated so nobody re-derives it: the read side learns the archived
+//! prefix by reading `{sid}/index.jsonl` in full (it is per-session, loaded
+//! once when the session opens and appended to on commit). A session with tens
+//! of thousands of archives would pay that on every open; the upgrade path is a
+//! byte offset in a footer, not a second index.
 //!
 //! //! Layering (this module is the **data model** layer — no provider calls, no
 //! policy): the schema and its validator ([`contract`]), paths and the index

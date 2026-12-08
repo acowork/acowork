@@ -36,6 +36,7 @@ pub mod skills;
 pub mod startup;
 pub mod token;
 pub mod tools;
+pub mod transcript;
 pub mod usecases;
 pub mod util;
 pub mod workspace;

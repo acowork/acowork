@@ -17,16 +17,23 @@
 //! 5. **Commit point**: one append holding the not-yet-indexed `J-*` rows (in
 //!    finish order) followed by this `B-*` row, one fsync.
 //! 6. (the loop) clear memory to `[header] + [projection]` after the round ends
-//!    and append one projection row carrying the new trunk anchor.
+//!    and drop the archived prefix from the live log.
 //!
-//! ## Why the log is never split
+//! ## The log is split, on purpose
 //!
-//! ADR-106 D4/D5 round projection reads `conversations/{sid}.jsonl` and stores
-//! `RoundRecord.user/answer` as *positions inside that one file*. Rotating or
-//! renaming a segment makes every stored position point at the wrong row, and
-//! the execution block renders a hole (`row_is_the_rounds` fails by design).
-//! So the log only ever grows: archiving copies the span out, records the trunk
-//! start as a byte anchor, and every existing reader keeps working untouched.
+//! Archiving means the archived stretch is *moved*, not copied: the trunk is
+//! truncated at [`ArchiveOutcome::keep_from_offset`], so `{sid}.jsonl` holds
+//! only what is not archived and `branches/` is the single copy of the rest.
+//! The audit copy written in step 4 is what the truncation leaves behind.
+//!
+//! ADR-106 D4/D5 round projection stores `RoundRecord.user/answer` as positions
+//! inside the one file, so truncation invalidates every stored position. The
+//! writer owns that consequence in one place
+//! ([`crate::conversation::ConversationWriter::truncate_front`]): it rebuilds
+//! the log index, deletes the `{sid}.jsonl.rounds` side table so the next read
+//! rebuilds it from the surviving rows, and clears the compaction offset. That
+//! is why truncation is the **last** step of the transaction — everything the
+//! other readers share is repaired before the commit returns.
 
 use std::path::{Path, PathBuf};
 
@@ -56,8 +63,9 @@ pub struct ArchiveRequest<'a> {
 #[derive(Debug, Clone)]
 pub struct ArchiveOutcome {
     pub entry: BranchIndexEntry,
-    /// Byte offset in the live log of the trunk start. The log itself is
-    /// untouched, so this is simply "everything up to here is in a branch".
+    /// Byte offset in the live log where the surviving trunk starts — the
+    /// archived rows live at `[0, keep_from_offset)` and are dropped from the
+    /// log once the loop commits (ADR-129 §5).
     pub keep_from_offset: u64,
     /// The freshly rendered projection (index window + tail note).
     pub projection: String,

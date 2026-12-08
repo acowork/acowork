@@ -23,9 +23,7 @@
 use axum::extract::{Path, Query, State};
 use axum::http::{HeaderMap, StatusCode};
 use axum::Json;
-use std::path::PathBuf;
 
-use crate::branch::layout;
 use crate::branch::store;
 use crate::http::server::HttpState;
 use crate::http::session_control::{authorize_read, scope_from_headers};
@@ -35,10 +33,6 @@ const RAW_PAGE: usize = 50;
 
 fn err(status: StatusCode, message: impl Into<String>) -> (StatusCode, Json<serde_json::Value>) {
     (status, Json(serde_json::json!({ "error": message.into() })))
-}
-
-fn session_dir(state: &HttpState, sid: &str) -> PathBuf {
-    layout::session_dir(&state.work_dir.join("conversations"), sid)
 }
 
 pub(crate) async fn get_branch(

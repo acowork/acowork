@@ -394,6 +394,12 @@ impl super::loop_::AgentLoop {
             // session's paths for the tool round, and nothing else would ever
             // drop it — one leaked snapshot per closed session.
             self.core.context_branches.forget_session(&session_id);
+            // And the read-side bubble cache: the assembled timeline is
+            // per-session state too (ADR-129 §十), keyed by a file that outlives
+            // the process.
+            if let Some(conv) = &self.session.conversation {
+                crate::transcript::stream::forget_session(conv.conversations_dir(), &session_id);
+            }
         }
         if let Some(ref conversation) = self.session.conversation {
             let session_id = conversation.session_id().to_string();

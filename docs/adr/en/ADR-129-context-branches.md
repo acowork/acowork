@@ -41,21 +41,25 @@ Every change to them invalidates the prompt cache from that line onward. Therefo
   this `B-*`, in one go;
 - Within one archive cycle the index grows at most once and the projection is re-rendered at most once.
 
-### 3. Storage: the session log only ever grows
+### 3. Storage: archiving MOVES the span out of the log
 
-- The session log (`conversations/{sid}.jsonl`) is **never split, renamed or pruned**. It is the complete
-  history for the frontend and for search, and it is the premise of ADR-106 D4/D5 round-projection coordinates
-  (`RoundRecord.user/answer`, a position index inside that one file).
-- **The trunk start is a byte anchor**: archiving records "the offset of the first row that stays" on the
-  projection row. Restart replays from it, and round projection skips the archived prefix with it. The anchor is
-  therefore not merely a restore optimisation — it is part of the composition rule.
-- The archived span is **taken from the in-memory trunk** (the window threshold guarantees it is in memory) and
-  written as an audit copy under `branches/B-*.jsonl`. Nothing reads the whole log and nothing moves bytes in it.
+- Archiving really does move that stretch of the context: the audit copy goes to `branches/B-*.jsonl` first,
+  then `conversations/{sid}.jsonl` is truncated at `keep_from_offset`. Afterwards the log holds only what is
+  **not** archived, and the branch files are the single copy of the archived span, not a duplicate of it.
+- So the two sides are strictly linear and never interleave: **every archive happened before everything the log
+  still holds**. That one sentence is the whole composition rule — no anchors, no boundary inference, no dedup —
+  and a live session and a re-opened historical one take the same read path.
+- Truncation invalidates the ADR-106 D4/D5 round-projection positions (`RoundRecord.user/answer` are indices
+  inside that one file). One place owns that consequence, `ConversationWriter::truncate_front`: it rebuilds the
+  log index, deletes the `{sid}.jsonl.rounds` side table so the next read rebuilds it from the surviving rows,
+  and clears the compaction offset. That is why truncation is the **last** step of the archive transaction.
+- The archived span is **taken from the in-memory trunk** (the window threshold guarantees it is in memory);
+  nothing reads the whole log.
 - Branch storage is a separate directory that does not affect the log:
 
 ```
 {work_dir}/conversations/
-  {session_id}.jsonl            # complete session log, append-only (frontend/search/export read this)
+  {session_id}.jsonl            # the un-archived log, append-only (archiving drops its prefix)
   {session_id}/
     index.jsonl                 # one line per branch, append-only; its window is what the model sees
     branches/B-00007.json       # the model's own text: {goal, conclusion, evidence[]}
@@ -143,18 +147,23 @@ outside the window (20 per page, 100 max, 2 pages per turn).
 The archived artifact is also the **chat rendering**: `goal` / `conclusion` naturally form a user/assistant
 bubble pair.
 
-- **L1 (collapsed, default)**: the bubble pair = `goal` + `conclusion`, with a header `B-00007 · time`.
+- **L1 (default)**: `goal` / `conclusion` are just two messages in the stream, no longer hung under a tool row.
 - **L2 (expand)**: the `evidence` list, each entry checkable.
 - **L3 (expand again)**: a read-only paginated view of the archived original.
 
-**An archive card needs neither a timeline position of its own nor a card-list endpoint.** Archiving *is* a
-`context_archive` tool call, so that call's row in the execution block **is** the card's position, and its
-arguments are the contract (`goal` / `conclusion` / `evidence`):
+**An archive card does not come from a tool row.** Once the archive commits, that stretch — including
+`context_archive`'s own rows — has left the log, so in a historical session the call does not exist at all.
+Rendering the card from the tool result welds the two sides together and guarantees two divergent code paths.
+The source is the **archive record**: the read-side middleware `transcript/stream` expands `index.jsonl` into
+**two** messages — `goal` (user) and `conclusion` (assistant) — in front of what the log still holds, and hands
+one message stream to the frontend. This is **view composition only; no persisted data changes**: an archive is
+not a user turn (a subagent's goal was written by an agent), so writing a `user` row to disk would make the disk
+lie.
 
 | Level | Source | When it loads, and its cap |
 |---|---|---|
-| L1 | the tool call's arguments + the row's own timestamp | zero requests — and because the log is never split, that row is already in the transcript of a historical session |
-| L2 | the same arguments (they already carry `evidence`) | zero requests; only when they are missing does it fall back to `GET /sessions/{sid}/branches/{id}` for the contract (cached by id, one fetch per card) |
+| L1 | the bubble pair `stream` composes (`index.jsonl` → `goal`/`conclusion` from `branches/B-*.json`) | with the `/messages` page, zero extra requests; live and history take the same path |
+| L2 | `evidence` from `GET /sessions/{sid}/branches/{id}` | only on expand, cached by id, one fetch per card |
 | L3 | `GET /sessions/{sid}/branches/{id}/raw?offset=&limit=` | only on a second expand; 50 rows per page, read-only, never prefetched |
 
 So there is **no** archive-list endpoint: a request that never happens cannot slow the first paint, and there is
@@ -175,7 +184,7 @@ memory (session-scoped, destroyed with the session), and when an archive commits
 | Data model | `branch/layout` | branch storage: `index.jsonl`, `branches/`, `jobs/` | **does not know the trunk** |
 | Data model | `branch/contract` | the `{goal, conclusion, evidence}` schema and validator (pure) | no IO |
 | Data model | `branch/projection` | catalog rendering for the context side | no IO |
-| Middleware | `transcript/stream` (new) | the **only** place that knows two stores are one story: ordered sources, logical numbering, anchor truncation, one paginated read | imports both stores, nothing else |
+| Middleware | `transcript/stream` (new) | the **only** place that knows two stores are one story: the archived prefix expanded into a bubble pair, logical numbering, one paginated read | imports both stores, nothing else |
 | Middleware | `rounds`, `http/rounds`, `http/branches` | round projection and the three card levels both read from `stream` | never touches storage directly |
 | Middleware | `branch/recall`, `tools/context_branch` | model-side retrieval budget and the three tools | via the host snapshot |
 | Business | `agent/archive`, `agent/jobs`, `agent/context_branch_host` | archive transaction, job landing, per-round host and clearing timing | composes the layers above |

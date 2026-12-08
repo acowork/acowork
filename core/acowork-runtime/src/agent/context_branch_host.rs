@@ -127,16 +127,17 @@ impl AgentLoop {
         }
         let mut applied = 0;
         for commit in commits {
+            // The commit, in the only order that leaves one copy of the rows:
+            // the branch artifacts are already durable (`archive::perform`), so
+            // the log drops the span it just handed over. No anchor row, no
+            // boundary inference — the log simply holds what is not archived.
             if let Some(conv) = &self.session.conversation {
-                conv.append_branch_index(
-                    &commit.projection,
-                    commit.keep_from_offset,
-                    &commit.branch,
-                );
+                conv.truncate_front(commit.keep_from_offset);
             }
             // Memory is cleared to `[header] + [projection]`: the projection is
             // what the next request sees instead of the archived messages. The
-            // log keeps every row (ADR-129 §5) — only the window moves.
+            // log has already dropped them (above), so memory and disk agree on
+            // what this session still holds.
             let dropped = self.session.history.clear_to_projection(&commit.projection);
             tracing::info!(
                 branch = %commit.branch,
@@ -351,14 +352,20 @@ mod tests {
         assert_eq!(messages.len(), 2, "nothing is held back: the archive is the boundary");
         assert!(messages[1].content.contains("B-00001"));
 
-        // The anchor is on disk, with the trunk offset the next restore seeks to.
+        // Archiving is a move, not a copy: the span left the log, which now holds
+        // only what has not been archived. No anchor row, no boundary to infer.
         let conv = loop_.session.conversation.clone().unwrap();
         let path = conv.session_path().to_path_buf();
-        let anchor = layout::last_branch_anchor_offset(&path).expect("anchor row written");
-        assert!(anchor > 0, "the anchor is the log length at archive time");
-        // And the log itself still holds every round: it was never split.
         let log = std::fs::read_to_string(&path).unwrap();
-        assert!(log.contains("q1"), "the log keeps archived rows");
+        assert!(
+            !log.contains("\"content\":\"q1\""),
+            "the archived rows are still in the log: {log}"
+        );
+        assert!(
+            crate::branch::store::read_raw(conv.conversations_dir(), SID, "B-00001", 0, 100)
+                .is_some_and(|(rows, _)| rows.iter().any(|r| r.contains("q1"))),
+            "the audit copy holds what the log gave up"
+        );
     }
 
     fn notice(result: &str) -> SubagentNotice {

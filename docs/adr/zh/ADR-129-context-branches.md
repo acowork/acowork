@@ -35,19 +35,23 @@
 - **归档时只做一件与索引有关的事**：把这段时间攒下的 `J-*` 连同本次 `B-*` 一次性 append；
 - 一个归档周期内索引最多追加一次、投影最多重渲染一次。
 
-### 三、存储形态：会话日志只增不减
+### 三、存储形态：归档 = 把那段从日志里搬走
 
-- 会话日志（`conversations/{sid}.jsonl`）**不切分、不改名、不删行**。它是前端与搜索的完整历史来源，
-  也是 ADR-106 D4/D5 轮投影坐标（`RoundRecord.user/answer` 的单文件内位置下标）的前提。
-- **主干起点是一次字节锚点**：归档时把「第一条留在主干的行的偏移」记在投影行上；重启按它重放，
-  轮投影按它跳过已归档前缀。锚点因此不只是恢复优化，它是**拼接规则**的一部分。
-- 归档的跨度**取自内存主干**（窗口阈值保证被归档的内容一定在内存），另存一份审计副本
-  `branches/B-*.jsonl`；不去读整份日志，也不搬动日志里的字节。
+- 归档**真的搬走**主上下文的那一段：先写 `branches/B-*.jsonl` 审计副本，再把
+  `conversations/{sid}.jsonl` 截断到 `keep_from_offset`。归档之后日志里只剩**未归档**的部分，
+  分支文件是被归档跨度**唯一**的一份，不是副本。
+- 因此两侧严格线性、永不交错：**每一次归档都发生在日志现存内容之前**。拼接规则只有这一句，
+  没有锚点、没有边界推断、没有去重。实时会话与历史会话走同一条读路径。
+- 截断会作废 ADR-106 D4/D5 轮投影的位置下标（`RoundRecord.user/answer` 是单文件内下标）。
+  这个后果由 `ConversationWriter::truncate_front` 一处兜住：重建日志索引、删掉
+  `{sid}.jsonl.rounds` 侧表让下次读取从存活行重建、清掉压缩偏移。这也是截断必须是归档事务
+  **最后一步**的原因——其它读者依赖的东西先修好，提交才返回。
+- 归档的跨度**取自内存主干**（窗口阈值保证被归档的内容一定在内存），不去读整份日志。
 - 分支存储独立成目录，与主日志互不影响：
 
 ```
 {work_dir}/conversations/
-  {session_id}.jsonl            # 完整会话日志，只增不减（前端/搜索/导出读它）
+  {session_id}.jsonl            # 未归档的会话日志，只 append（归档时丢前缀）
   {session_id}/
     index.jsonl                 # 每分支一行，append-only，最前面是它喂给模型的窗口
     branches/B-00007.json       # 模型原文：{goal, conclusion, evidence[]}
@@ -122,22 +126,25 @@
 
 归档产物同时是**聊天呈现**：`goal` / `conclusion` 天然构成一对 user/assistant 气泡。
 
-- **L1（默认折叠）**：气泡对 = `goal` + `conclusion`，卡头 `B-00007 · 时间`。
+- **L1（默认）**：`goal` / `conclusion` 就是消息流里的两条消息，不再挂在一条工具行下。
 - **L2（展开）**：`evidence` 列表，逐条可核对。
 - **L3（再展开）**：归档原文的只读分页。
 
-**归档卡片不需要自己的时间线位置，也不需要卡片列表接口。** 归档本身就是一次
-`context_archive` 工具调用，那一次调用在执行块里的行**就是**它的位置；它的参数就是
-契约（`goal` / `conclusion` / `evidence`），因此：
+**归档卡片不来自工具行。** 归档提交后那段（含 `context_archive` 的自己那几行）就离开了日志，
+同一次调用在历史会话里根本不存在——拿工具返回去渲染卡片，等于把前后端焊在一起，且实时与历史
+必然两套逻辑。渲染源是**归档记录**：读侧中间件 `transcript/stream` 把 `index.jsonl` 展开成
+`goal`（user）与 `conclusion`（assistant）**两条消息**，拼在日志现存内容之前，一条消息流喂给
+前端。这一点**只在视图层合成，不改持久化数据**：归档本质上不是用户轮次（subagent 的目标是
+agent 给的），把它写成 user 行会让磁盘撒谎。
 
 | 层 | 数据来源 | 加载时机与上限 |
 |---|---|---|
-| L1 | 工具调用的参数 + 行自身的时间戳 | 零请求。日志永不切分，所以历史 session 打开时这一行本来就在 transcript 里 |
-| L2 | 同上（参数里就有 `evidence`） | 零请求；参数缺失时才走 `GET /sessions/{sid}/branches/{id}` 取契约（按 id 缓存，一张卡一次） |
+| L1 | `stream` 合成的一对气泡（`index.jsonl` → `branches/B-*.json` 的 `goal`/`conclusion`） | 随 `/messages` 分页一起返回，零额外请求。实时与历史同一条路 |
+| L2 | `GET /sessions/{sid}/branches/{id}` 的 `evidence` | 展开才请求，按 id 缓存，一张卡一次 |
 | L3 | `GET /sessions/{sid}/branches/{id}/raw?offset=&limit=` | 再展开才请求，每页 50 行，只读不预取 |
 
-因此**没有**「归档列表」接口：不存在的请求不会拖慢首屏，也不会出现「前端拼一份、后端存两份」的
-两套排序逻辑。折叠时不预取；展开显示骨架、失败只影响该卡并可重试；卡片行挂在 `VirtualRowList`，
+因此**没有**「归档列表」接口：归档随消息流一起到，不存在的请求不会拖慢首屏，也不会出现
+「前端拼一份、后端存两份」的两套排序逻辑。折叠时不预取；展开显示骨架、失败只影响该卡并可重试；卡片行挂在 `VirtualRowList`，
 `React.memo` 与稳定 id 按现行规则，展开状态是组件本地状态，不写 session、不触发整表重渲染。
 
 **目录只在两处读盘**：session 加载时把 `index.jsonl` 整体读入内存（会话级，随会话销毁），以及
@@ -151,7 +158,7 @@
 | 数据模型 | `branch/layout` | 分支存储：`index.jsonl`、`branches/`、`jobs/` | **不认识主干** |
 | 数据模型 | `branch/contract` | `{goal, conclusion, evidence}` 与校验（纯函数） | 无 IO |
 | 数据模型 | `branch/projection` | 上下文侧目录渲染 | 无 IO |
-| 中间件 | `transcript/stream`（新增） | **唯一**知道「两份是一份」的地方：有序 source、逻辑序号、锚点截断、统一分页读取 | 只 import 两侧存储 |
+| 中间件 | `transcript/stream`（新增） | **唯一**知道「两份是一份」的地方：归档前缀展开成气泡对、逻辑序号、统一分页读取 | 只 import 两侧存储 |
 | 中间件 | `rounds`、`http/rounds`、`http/branches` | 轮投影与卡片按需接口（L2/L3）都从 `stream` / `store` 读 | 不直接摸存储 |
 | 中间件 | `branch/recall`、`tools/context_branch` | 模型侧取回预算与三个工具 | 走 host 快照 |
 | 业务 | `agent/archive`、`agent/jobs`、`agent/context_branch_host` | 归档事务、作业落地、每轮 host 与清零时机 | 组合以上两层 |

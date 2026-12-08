@@ -328,10 +328,8 @@ impl SessionMetadataService for RuntimeSessionMetadataService {
         from_tail: bool,
         groups: MessageGroups,
     ) -> Result<MessagesResponse> {
-        let file_path = self
-            .work_dir
-            .join("conversations")
-            .join(format!("{}.jsonl", session_id));
+        let conversations_dir = self.work_dir.join("conversations");
+        let file_path = conversations_dir.join(format!("{}.jsonl", session_id));
 
         let off = offset.unwrap_or(0);
         let lim = limit
@@ -352,8 +350,9 @@ impl SessionMetadataService for RuntimeSessionMetadataService {
                 // coordinate is how a client matches a row against an explore
                 // stub's `[start, end)` span — the server's own fact — instead of
                 // guessing from block ids that two producers can disagree about.
-                let page = conversation::read_messages_paginated_indexed(
-                    &file_path,
+                let page = crate::transcript::read_page(
+                    &conversations_dir,
+                    session_id,
                     off,
                     lim,
                     from_tail,
@@ -382,11 +381,31 @@ impl SessionMetadataService for RuntimeSessionMetadataService {
                 // in the middle of a run: the seed is that run's first row, read
                 // from the log, so a run keeps ONE block id whichever page its
                 // rows land in.
-                let ids = conversation::annotate_record_identities_from(
-                    conversation::record_seed_at(&file_path, page.offset),
-                    rows.iter().map(|(_, e)| *e),
-                    page.offset + u64::from(page.limit) >= page.total,
-                );
+                //
+                // The archive bubbles are not log rows: they are whole records
+                // by construction (each is one `goal` or one `conclusion`), so
+                // they are annotated separately and the seed is taken in LOG
+                // coordinates — `page.offset` is logical and would name the
+                // wrong row.
+                let split = rows
+                    .iter()
+                    .position(|(di, _)| *di >= page.archived)
+                    .unwrap_or(rows.len());
+                let (archived_rows, logged_rows) = rows.split_at(split);
+                let ids: Vec<_> = conversation::annotate_record_identities(
+                    archived_rows.iter().map(|(_, e)| *e),
+                    false,
+                )
+                .into_iter()
+                .chain(conversation::annotate_record_identities_from(
+                    conversation::record_seed_at(
+                        &file_path,
+                        page.offset.saturating_sub(page.archived),
+                    ),
+                    logged_rows.iter().map(|(_, e)| *e),
+                    page.reaches_log_tail(),
+                ))
+                .collect();
                 // ADR-035 D9.2: truncate tool_result content to first 5 lines
                 // for display in ALL page reads. Full content stays in JSONL
                 // for LLM context; the lazy detail read is the one intentional
@@ -401,8 +420,9 @@ impl SessionMetadataService for RuntimeSessionMetadataService {
             MessageGroups::Stub => {
                 // `Records`: this projection's unit is the record, so the page
                 // never cuts an explore run (docs/protocols/zh/http.md §5.2.1).
-                let page = conversation::read_messages_paginated_indexed(
-                    &file_path,
+                let page = crate::transcript::read_page(
+                    &conversations_dir,
+                    session_id,
                     off,
                     lim,
                     from_tail,

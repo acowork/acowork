@@ -122,6 +122,19 @@ impl Session {
         self.conv.conversations_dir().join(format!("{SID}.jsonl"))
     }
 
+    /// The archived rows as they now live on disk (L3's source).
+    fn audit_copy(&self, id: &str) -> Vec<String> {
+        acowork_runtime::branch::store::read_raw(
+            self.conv.conversations_dir(),
+            SID,
+            id,
+            0,
+            usize::MAX,
+        )
+        .map(|(rows, _)| rows)
+        .unwrap_or_default()
+    }
+
     fn ctx(&self) -> ToolContext {
         ToolContext {
             session_id: Some(SID.to_string()),
@@ -199,17 +212,13 @@ impl Session {
         out.content
     }
 
-    /// The loop's live half of a commit: anchor row + memory cleared to
-    /// `[system head] + [projection]`.
+    /// The loop's live half of a commit: the archived span leaves the log, and
+    /// memory is cleared to `[system head] + [projection]`.
     async fn apply_commit(&self, history: &mut HistoryManager) -> PendingCommit {
         let commits = self.registry.take_commits(SID);
         assert!(!commits.is_empty(), "the tool queued no commit");
         let commit = commits[0].clone();
-        self.conv.append_branch_index(
-            &commit.projection,
-            commit.keep_from_offset,
-            &commit.branch,
-        );
+        self.conv.truncate_front(commit.keep_from_offset);
         self.conv.flush_pending().await.unwrap();
         history.clear_to_projection(&commit.projection);
         if let Ok(mut trunk) = self.trunk.lock() {
@@ -243,14 +252,9 @@ async fn archive_index_recall_job_and_resume() {
     let audit = std::fs::read_to_string(dir.join("branches/B-00001.jsonl")).unwrap();
     assert_eq!(audit.lines().count(), 8, "the audit copy holds every trunk row");
 
-    // The log is untouched — byte for byte. This is the property that keeps the
-    // execution block, search and export working (ADR-106 D4/D5 store positions
-    // inside this one file).
+    // The tool round owns the disk transaction only; the log moves at the commit
+    // (the in-flight answer still reads the rows it is answering from).
     assert_eq!(std::fs::read(s.log()).unwrap(), log_before);
-    assert!(
-        std::fs::read_to_string(s.log()).unwrap().contains("回答 0"),
-        "archived rows stay in the log: only the window moves"
-    );
 
     // ── ② the index row ────────────────────────────────────────────────
     let index = layout::read_index(&dir);
@@ -266,11 +270,15 @@ async fn archive_index_recall_job_and_resume() {
     // ── ③ the loop slides the window ───────────────────────────────────
     let commit = s.apply_commit(&mut history).await;
     assert!(commit.keep_from_offset > 0);
-    // The anchor is the trunk start, and the replay begins there.
-    assert_eq!(
-        layout::last_branch_anchor_offset(&s.log()),
-        Some(commit.keep_from_offset),
-        "the archive records where the new trunk starts"
+    // The archived span is gone from the log — archiving is a move, not a copy,
+    // so nothing downstream has to infer a boundary.
+    let log = std::fs::read_to_string(s.log()).unwrap_or_default();
+    assert!(log.is_empty(), "the log should hold only unarchived rows: {log:?}");
+    let audit = s.audit_copy("B-00001");
+    assert_eq!(audit.len(), 8, "the audit copy holds every archived row");
+    assert!(
+        audit.iter().any(|r| r.contains("回答 0")),
+        "the audit copy holds what the log gave up: {audit:?}"
     );
     let messages = history.messages();
     assert_eq!(messages.len(), 1, "cleared to the projection alone");
@@ -350,20 +358,16 @@ async fn archive_index_recall_job_and_resume() {
         .map(|m| m.content.clone())
         .collect::<Vec<_>>()
         .join("\n");
-    // The restorer skips the `branch_index` rows on purpose: the projection is
-    // derived from the index at open time, never replayed from the log. So what
-    // matters here is that the log is still whole.
+    // Restore replays what the log still holds — the un-archived tail. The
+    // archived rows are not replayed because they are no longer in the log, and
+    // the catalog is re-derived from the index at open time, never from a row.
     assert!(
         !restored_text.contains("B-00002"),
         "the projection is re-derived at open, not restored from a row"
     );
     assert!(
-        restored_text.contains("问题 0"),
-        "the archived rows are still replayable: the log was never split"
-    );
-    assert!(
-        restored.messages.len() >= 8,
-        "restore replays from the beginning, exactly as before the feature"
+        !restored_text.contains("问题 0"),
+        "archived rows are gone from the log, so they cannot be replayed: {restored_text}"
     );
     // The open-time derivation the loop does instead.
     let projection_text = projection::render(&layout::read_index(&s.dir()), DEFAULT_INDEX_WINDOW);

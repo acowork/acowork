@@ -674,19 +674,6 @@ pub enum WriterCommand {
         entry: ConversationEntry,
         done: std::sync::mpsc::SyncSender<()>,
     },
-    /// Append a structural anchor row **without** claiming
-    /// `last_compaction_offset` (ADR-129).
-    ///
-    /// The branch-index projection is appended like a compaction marker — same
-    /// synchronous write, same "rare, block for durability" cost — but it must
-    /// not move the compaction restore offset: the projection row sits *after*
-    /// the trunk rows it protects, and pointing the restore at it would drop
-    /// the very rounds the archive was careful to keep. The trunk anchor lives
-    /// in the row's own `metadata.keep_from_offset` instead.
-    AppendProjection {
-        entry: ConversationEntry,
-        done: std::sync::mpsc::SyncSender<()>,
-    },
     /// ADR-060 v2 §5.4: synchronous flush — call `file.flush()` and reply on
     /// `done` once all previously-enqueued `AppendEntry` commands have been
     /// physically written to disk. Used by the compact-and-inject path to
@@ -749,6 +736,19 @@ pub enum WriterCommand {
         round_id: String,
         done: std::sync::mpsc::SyncSender<()>,
     },
+    /// Replace the log with its tail from `from_offset`.
+    ///
+    /// Everything before it has been archived into `branches/B-*.jsonl` and must
+    /// not be read as context again — **this** is what makes an archive real. If
+    /// the span stayed in the log, every reader would have to infer where the
+    /// archived part ends, which is why a byte anchor existed at all.
+    ///
+    /// Synchronous: the caller commits the branch artifacts first and must not
+    /// return to the loop before the log agrees with them.
+    TruncateFront {
+        from_offset: u64,
+        done: std::sync::mpsc::SyncSender<()>,
+    },
     /// Flush and shut down the writer.
     Shutdown(oneshot::Sender<()>),
 }
@@ -758,7 +758,9 @@ pub enum WriterCommand {
 /// ADR-024: the writer no longer manages a metadata header line.
 /// Metadata is stored in a separate per-session file (`meta/{session_id}.json`).
 pub struct ConversationWriter {
-    file: std::fs::File,
+    /// `None` only for the instant a truncate holds it closed: Windows refuses to
+    /// replace a file that a handle still has open.
+    file: Option<std::fs::File>,
     receiver: mpsc::UnboundedReceiver<WriterCommand>,
     /// ADR-024: absolute byte offset of the most recent compaction marker,
     /// shared with `ConversationSession` (the writer updates it on every
@@ -797,7 +799,7 @@ impl ConversationWriter {
         active_round: Arc<Mutex<crate::rounds::ActiveRound>>,
     ) -> Self {
         Self {
-            file,
+            file: Some(file),
             receiver,
             last_compaction_offset,
             committed_lines,
@@ -806,6 +808,14 @@ impl ConversationWriter {
             rounds_path,
             active_round,
         }
+    }
+
+    /// The open log handle. Panics only if a truncate left it closed, which would
+    /// be a bug in this file rather than a runtime condition.
+    fn file(&mut self) -> &mut std::fs::File {
+        self.file
+            .as_mut()
+            .expect("writer file is closed (truncate did not reopen)")
     }
 
     /// §6/§7 fast path: fold the line just written into the log index without
@@ -906,6 +916,68 @@ impl ConversationWriter {
     /// A continuation (the round is already the tracked one) keeps its coordinates; a
     /// round the index already knows is resumed *as recorded*, so a turn that writes no
     /// user row cannot erase the coordinate the transcript still has.
+    /// Drop everything before `from_offset` from the log (see
+    /// [`WriterCommand::TruncateFront`]).
+    ///
+    /// Three things are positional and all three die with those bytes: the log
+    /// index (reconciled from what is left), the round side table (its
+    /// coordinates address rows that no longer exist — deleted, so the first
+    /// reader rebuilds it), and the compaction offset.
+    fn truncate_front(&mut self, from_offset: u64) -> std::io::Result<()> {
+        let bytes = std::fs::read(&self.log_path)?;
+        let mut cut = from_offset.min(bytes.len() as u64) as usize;
+        if cut > 0 && bytes.get(cut - 1) != Some(&b'\n') {
+            // A byte inside a JSON line would leave half a row behind: land on the
+            // next newline instead.
+            cut = match bytes
+                .get(cut..)
+                .and_then(|tail| tail.iter().position(|b| *b == b'\n'))
+            {
+                Some(i) => cut + i + 1,
+                None => bytes.len(),
+            };
+        }
+        let tmp = self.log_path.with_extension("jsonl.cut");
+        {
+            let mut f = std::fs::File::create(&tmp)?;
+            std::io::Write::write_all(&mut f, &bytes[cut..])?;
+            f.sync_data()?;
+        }
+        self.file = None; // Windows will not replace a file that is still open
+        std::fs::rename(&tmp, &self.log_path)?;
+        self.file = Some(std::fs::OpenOptions::new().append(true).open(&self.log_path)?);
+
+        {
+            let mut idx = self
+                .log
+                .lock()
+                .map_err(|_| std::io::Error::other("log index poisoned"))?;
+            *idx = LogIndex::default();
+            reconcile_log(&self.log_path, &mut idx)?;
+            self.committed_lines.store(idx.spans.len(), Ordering::Relaxed);
+        }
+        let _ = std::fs::remove_file(&self.rounds_path);
+        if let Ok(mut offset) = self.last_compaction_offset.lock() {
+            *offset = None;
+        }
+        if let Ok(mut round) = self.active_round.lock() {
+            *round = crate::rounds::ActiveRound {
+                round_id: String::new(),
+                user: None,
+                answer: None,
+                status: None,
+                card: None,
+            };
+        }
+        tracing::info!(
+            path = %self.log_path.display(),
+            dropped = cut,
+            kept = bytes.len() - cut,
+            "archive: trunk truncated to the unarchived tail"
+        );
+        Ok(())
+    }
+
     fn announce_round(&mut self, round_id: &str) {
         let ts = crate::rounds::now_ts();
         // Index first: the marker only says "this round exists", so it is safe even if
@@ -956,7 +1028,7 @@ impl ConversationWriter {
                     // Capture absolute offset before writing (seek(End(0))
                     // positions us at the byte where the entry will land).
                     let abs_offset = if is_compaction {
-                        match self.file.seek(std::io::SeekFrom::End(0)) {
+                        match self.file().seek(std::io::SeekFrom::End(0)) {
                             Ok(pos) => Some(pos),
                             Err(e) => {
                                 tracing::error!("Failed to seek for compaction entry: {}", e);
@@ -1004,7 +1076,7 @@ impl ConversationWriter {
                     // `ConversationSession::append_compaction_event`) block
                     // on `done` so the very next `write_meta()` is
                     // guaranteed to read a fresh `last_compaction_offset`.
-                    let abs_offset = match self.file.seek(std::io::SeekFrom::End(0)) {
+                    let abs_offset = match self.file().seek(std::io::SeekFrom::End(0)) {
                         Ok(pos) => Some(pos),
                         Err(e) => {
                             tracing::error!("Failed to seek for compaction entry: {}", e);
@@ -1039,28 +1111,16 @@ impl ConversationWriter {
                     // `recv`), which we treat as benign.
                     let _ = done.send(());
                 }
-                // ADR-106 D3/D4: announce before the Chat references the round.
-                // Always reply, so a caller waiting on `done` cannot deadlock.
-                WriterCommand::AppendProjection { entry, done } => {
-                    // Same synchronous write as the compaction marker, minus
-                    // the offset claim: the branch anchor is metadata on the
-                    // row, not a byte position the reader may seek to.
-                    match self.file.seek(std::io::SeekFrom::End(0)) {
-                        Ok(_) => match self.write_entry(&entry, true) {
-                            Err(e) => tracing::error!("Failed to write projection entry: {}", e),
-                            Ok((start, len)) => {
-                                let _ = self.commit_appended_line(
-                                    start,
-                                    len,
-                                    continues_record(&entry),
-                                    starts_turn(&entry),
-                                );
-                                self.committed_lines.fetch_add(1, Ordering::Relaxed);
-                            }
-                        },
-                        Err(e) => {
-                            tracing::error!("Failed to seek for projection entry: {}", e)
-                        }
+                WriterCommand::TruncateFront { from_offset, done } => {
+                    if let Err(e) = self.truncate_front(from_offset) {
+                        // The branch artifacts are already durable, so the archive
+                        // itself is not lost — only the log still carries the span.
+                        tracing::error!(
+                            path = %self.log_path.display(),
+                            from_offset,
+                            error = %e,
+                            "archive: log truncate failed; archived rows are still in the log"
+                        );
                     }
                     let _ = done.send(());
                 }
@@ -1145,7 +1205,7 @@ impl ConversationWriter {
                     }
                 }
                 WriterCommand::Shutdown(tx) => {
-                    if let Err(e) = self.file.flush() {
+                    if let Err(e) = self.file().flush() {
                         tracing::error!("Failed to flush conversation file: {}", e);
                     }
                     let _ = tx.send(());
@@ -1156,7 +1216,7 @@ impl ConversationWriter {
                     // first by the simple fact that this arm is reached AFTER
                     // them in FIFO channel order — we are the single consumer
                     // thread. Then `flush()` so the OS commits the writes.
-                    if let Err(e) = self.file.flush() {
+                    if let Err(e) = self.file().flush() {
                         tracing::error!(
                             "Failed to flush conversation file on Flush command: {}",
                             e
@@ -1172,7 +1232,7 @@ impl ConversationWriter {
                     // `append_record`. Flush the JSONL too so a caller that
                     // depends on transcript durability is covered by the same
                     // barrier, then reply.
-                    if let Err(e) = self.file.flush() {
+                    if let Err(e) = self.file().flush() {
                         tracing::error!(
                             "Failed to flush conversation file on SyncBarrier: {}",
                             e
@@ -1203,17 +1263,17 @@ impl ConversationWriter {
     ) -> std::io::Result<(u64, u64)> {
         if !already_positioned {
             // Seek to end for append; handles resume where file position may be at 0
-            self.file.seek(std::io::SeekFrom::End(0))?;
+            self.file().seek(std::io::SeekFrom::End(0))?;
         }
-        let start = self.file.stream_position()?;
+        let start = self.file().stream_position()?;
         // Build the complete line in memory first to ensure atomic write
         let mut line = serde_json::to_string(entry)
             .map_err(|e| std::io::Error::new(std::io::ErrorKind::InvalidData, e))?;
         line.push('\n');
         let len = line.len() as u64;
         // Single write_all call — OS-level atomicity for small writes
-        self.file.write_all(line.as_bytes())?;
-        self.file.sync_data()?;
+        self.file().write_all(line.as_bytes())?;
+        self.file().sync_data()?;
         Ok((start, len))
     }
 }
@@ -2874,30 +2934,18 @@ impl ConversationSession {
     /// Written as `role="system"` + `metadata.internal=true`: the transcript
     /// surfaces filter it, so the user's chat does not grow an unexplained clock
     /// row every time history is archived.
-    pub fn append_branch_index(&self, projection: &str, keep_from_offset: u64, branch: &str) {
-        let entry = ConversationEntry {
-            id: uuid::Uuid::new_v4().to_string(),
-            ts: chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Millis, true),
-            role: "system".to_string(),
-            content: projection.to_string(),
-            metadata: Some(serde_json::json!({
-                META_KEY_INTERNAL: true,
-                "keep_from_offset": keep_from_offset,
-                "branch": branch,
-            })),
-            kind: Some(ENTRY_KIND_BRANCH_INDEX.to_string()),
-        };
-        drop(self.observe_record(&entry));
+     /// Archive hand-off: the log keeps only what comes after `from_offset`.
+    ///
+    /// Called at the commit, once the branch artifacts are durable, so the
+    /// archived rows exist in exactly one place.
+    pub fn truncate_front(&self, from_offset: u64) {
         let (done_tx, done_rx) = std::sync::mpsc::sync_channel::<()>(0);
         if self
             .sender
-            .send(WriterCommand::AppendProjection {
-                entry,
-                done: done_tx,
-            })
+            .send(WriterCommand::TruncateFront { from_offset, done: done_tx })
             .is_err()
         {
-            tracing::error!("branch index: writer gone, projection row not persisted");
+            tracing::error!("archive: writer gone, log not truncated");
             return;
         }
         let _ = done_rx.recv();
@@ -6041,6 +6089,67 @@ mod tests {
         assert!(!starts_turn_log_row(notice));
         assert!(!starts_turn_log_row(assistant));
         assert!(!starts_turn_log_row(b"{not json"));
+    }
+
+    #[test]
+    fn the_writer_drops_the_archived_prefix_and_keeps_writing() {
+        // What archiving means at the only layer that can make it true: the rows
+        // before the cut leave the log (they live in `branches/B-*.jsonl` now), the
+        // log index and the round side table stop describing rows that no longer
+        // exist, and the next append still lands.
+        let temp_dir = TempDir::new().unwrap();
+        let work_dir = temp_dir.path();
+        let session_id = generate_session_id();
+        let (session, _cfg, _state) = ConversationSession::new(
+            work_dir,
+            &session_id,
+            SessionConfig {
+                agent_id: "com.test.agent".to_string(),
+                workspace_id: None,
+                model: None,
+                provider: None,
+            },
+            0,
+            Arc::new(AtomicUsize::new(0)),
+        )
+        .unwrap();
+        session.append_message("user", "archived goal", None);
+        session.append_message("assistant", "archived conclusion", None);
+        let path = work_dir
+            .join("conversations")
+            .join(format!("{}.jsonl", session_id));
+
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+        let cut = loop {
+            std::thread::sleep(std::time::Duration::from_millis(20));
+            let text = std::fs::read_to_string(&path).unwrap_or_default();
+            if text.lines().count() >= 2 || std::time::Instant::now() > deadline {
+                break text.len() as u64;
+            }
+        };
+        session.truncate_front(cut);
+
+        let after = std::fs::read_to_string(&path).unwrap();
+        assert!(after.is_empty(), "the archived prefix must be gone, got {after:?}");
+        assert!(
+            !work_dir
+                .join("conversations")
+                .join(format!("{}.jsonl.rounds", session_id))
+                .exists(),
+            "round coordinates addressed the dropped rows: the side table must go"
+        );
+
+        session.append_message("user", "after the archive", None);
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+        loop {
+            std::thread::sleep(std::time::Duration::from_millis(20));
+            let text = std::fs::read_to_string(&path).unwrap_or_default();
+            if text.contains("after the archive") || std::time::Instant::now() > deadline {
+                assert!(text.contains("after the archive"), "append lost the row: {text:?}");
+                assert!(!text.contains("archived goal"), "the prefix came back: {text:?}");
+                break;
+            }
+        }
     }
 
     #[test]
