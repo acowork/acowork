@@ -72,11 +72,13 @@ use self::session::{SessionState, ShellMeta};
 
 /// Mount the shell routes. The caller merges this into the node HTTP router.
 pub fn router(state: NodeHttpState) -> Router {
-    Router::new()
+    let identity = state.identity.clone();
+    let router = Router::new()
         .route("/shell", get(handle_shell))
         .route("/shell/sessions", get(list_sessions))
         .route("/shell/sessions/{sid}", delete(kill_session))
-        .with_state(state)
+        .with_state(state);
+    crate::middleware::common::auth::guard(router, identity)
 }
 
 fn json_error(status: StatusCode, code: &'static str, message: &'static str) -> Response {
@@ -158,9 +160,6 @@ async fn handle_shell(
     RawQuery(query): RawQuery,
     ws: Result<WebSocketUpgrade, WebSocketUpgradeRejection>,
 ) -> Response {
-    if let Some(denied) = crate::proxy::authorize(&state, &headers, "shell").await {
-        return denied;
-    }
     if !state.config.shell_enabled {
         return json_error(
             StatusCode::CONFLICT,
@@ -204,10 +203,7 @@ async fn handle_shell(
 /// `GET /shell/sessions` — the owner/admin session list, and the audit query
 /// surface ("who opened a shell on this machine, when, with how much
 /// traffic").
-async fn list_sessions(State(state): State<NodeHttpState>, headers: HeaderMap) -> Response {
-    if let Some(denied) = crate::proxy::authorize(&state, &headers, "shell").await {
-        return denied;
-    }
+async fn list_sessions(State(state): State<NodeHttpState>) -> Response {
     if !state.config.shell_enabled {
         return json_error(
             StatusCode::CONFLICT,
@@ -222,11 +218,7 @@ async fn list_sessions(State(state): State<NodeHttpState>, headers: HeaderMap) -
 async fn kill_session(
     State(state): State<NodeHttpState>,
     Path(sid): Path<String>,
-    headers: HeaderMap,
 ) -> Response {
-    if let Some(denied) = crate::proxy::authorize(&state, &headers, "shell").await {
-        return denied;
-    }
     if !state.config.shell_enabled {
         return json_error(
             StatusCode::CONFLICT,

@@ -54,6 +54,7 @@ pub mod lsp_converge;
 pub mod lsp_install;
 pub mod lsp_registry;
 pub mod memory_migration;
+pub mod middleware;
 pub mod node_api;
 pub mod package;
 pub mod process;
@@ -63,4 +64,6 @@ pub mod shell;
 pub mod sidecar;
 pub mod state;
 pub mod storage_api;
+#[cfg(test)]
+mod test_support;
 

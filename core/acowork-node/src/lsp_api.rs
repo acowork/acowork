@@ -22,7 +22,7 @@
 use axum::{
     Json, Router,
     extract::{Path, State},
-    http::{HeaderMap, StatusCode},
+    http::StatusCode,
     response::{IntoResponse, Response},
     routing::{get, post, put},
 };
@@ -108,7 +108,8 @@ struct InstallStatusResponse {
 }
 
 pub fn router(state: NodeHttpState) -> Router {
-    Router::new()
+    let identity = state.identity.clone();
+    let router = Router::new()
         .route("/lsp/servers", get(list_servers).post(add_server))
         .route("/lsp/presets", get(list_presets))
         .route("/lsp/servers/{name}/script", get(get_script))
@@ -118,7 +119,8 @@ pub fn router(state: NodeHttpState) -> Router {
             "/lsp/servers/{name}/install/status",
             get(install_status),
         )
-        .with_state(state)
+        .with_state(state);
+    crate::middleware::common::auth::guard(router, identity)
 }
 
 /// Map a registry error onto an HTTP status. The messages are already
@@ -140,22 +142,13 @@ fn registry_error(e: RegistryError) -> Response {
         .into_response()
 }
 
-/// Every route here is node-scoped: the token is the whole auth story on this
-/// side of the boundary (§5.7).
-async fn check_token(state: &NodeHttpState, headers: &HeaderMap) -> Option<Response> {
-    crate::proxy::authorize(state, headers, "lsp").await
-}
-
 /// `GET /lsp/servers` — merged registry (preset ∪ custom ∪ persisted state).
 ///
 /// Also trigger (c) of §5.8: when the persisted probe state is past
 /// [`crate::lsp_registry::CONVERGE_TTL`], a background convergence is started
 /// (non-forced, so the relay may serve it from its own TTL cache). The
 /// response never waits for it — a full probe is seconds.
-async fn list_servers(State(state): State<NodeHttpState>, headers: HeaderMap) -> Response {
-    if let Some(denied) = check_token(&state, &headers).await {
-        return denied;
-    }
+async fn list_servers(State(state): State<NodeHttpState>) -> Response {
     let registry = state.lsp.clone();
     let snapshot = registry.snapshot().await;
     let installing = registry.installing_names().await;
@@ -180,10 +173,7 @@ async fn list_servers(State(state): State<NodeHttpState>, headers: HeaderMap) ->
 
 /// `GET /lsp/presets` — the read-only shipped registry, the candidate source
 /// for the "add server" form (D1: preset metadata is never editable).
-async fn list_presets(State(state): State<NodeHttpState>, headers: HeaderMap) -> Response {
-    if let Some(denied) = check_token(&state, &headers).await {
-        return denied;
-    }
+async fn list_presets(State(state): State<NodeHttpState>) -> Response {
     Json(state.lsp.presets().await).into_response()
 }
 
@@ -191,12 +181,8 @@ async fn list_presets(State(state): State<NodeHttpState>, headers: HeaderMap) ->
 /// shows what it is about to run before running it).
 async fn get_script(
     State(state): State<NodeHttpState>,
-    headers: HeaderMap,
     Path(name): Path<String>,
 ) -> Response {
-    if let Some(denied) = check_token(&state, &headers).await {
-        return denied;
-    }
     let entry = state.lsp.get(&name).await;
     let script = match entry.as_ref().and_then(|e| e.metadata.install_script.as_deref()) {
         Some(script) => script,
@@ -253,12 +239,8 @@ async fn get_script(
 /// preset-collision refusal are the registry's (`RegistryError` → status).
 async fn add_server(
     State(state): State<NodeHttpState>,
-    headers: HeaderMap,
     Json(body): Json<AddCustomBody>,
 ) -> Response {
-    if let Some(denied) = check_token(&state, &headers).await {
-        return denied;
-    }
     let name = body.name.clone();
     match state.lsp.add_custom(&name, body.metadata).await {
         Ok(()) => mutation_response(&state, name, true, "custom-server-added").await,
@@ -273,13 +255,9 @@ async fn add_server(
 /// a promise the Node cannot keep).
 async fn update_server(
     State(state): State<NodeHttpState>,
-    headers: HeaderMap,
     Path(name): Path<String>,
     Json(metadata): Json<LspServerEntry>,
 ) -> Response {
-    if let Some(denied) = check_token(&state, &headers).await {
-        return denied;
-    }
     match state.lsp.update(&name, metadata).await {
         Ok(server) => {
             let will_restart = restart_relay(&state, "server-instance-changed");
@@ -302,12 +280,8 @@ async fn update_server(
 /// suite).
 async fn delete_server(
     State(state): State<NodeHttpState>,
-    headers: HeaderMap,
     Path(name): Path<String>,
 ) -> Response {
-    if let Some(denied) = check_token(&state, &headers).await {
-        return denied;
-    }
     match state.lsp.delete(&name).await {
         Ok(()) => mutation_response(&state, name, true, "custom-server-removed").await,
         Err(e) => registry_error(e),
@@ -317,12 +291,8 @@ async fn delete_server(
 /// `POST /lsp/servers/{name}/install` — the single install entry point (D15).
 async fn run_install(
     State(state): State<NodeHttpState>,
-    headers: HeaderMap,
     Path(name): Path<String>,
 ) -> Response {
-    if let Some(denied) = check_token(&state, &headers).await {
-        return denied;
-    }
     let registry = state.lsp.clone();
     let entry = match registry.get(&name).await {
         Some(entry) => entry,
@@ -422,12 +392,8 @@ async fn run_install(
 /// `GET /lsp/servers/{name}/install/status` — the in-flight phase (D10).
 async fn install_status(
     State(state): State<NodeHttpState>,
-    headers: HeaderMap,
     Path(name): Path<String>,
 ) -> Response {
-    if let Some(denied) = check_token(&state, &headers).await {
-        return denied;
-    }
     let Some(entry) = state.lsp.get(&name).await else {
         return registry_error(RegistryError::NotFound(name.clone()));
     };

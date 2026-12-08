@@ -12,12 +12,13 @@
 //! offline equivalent stays the CLI (`acowork-node rename <name>`).
 //!
 //! Auth: `X-ACowork-Node-Token`, validated by the shared fail-closed
-//! [`crate::proxy::authorize`] — one policy for every node-local route.
+//! node-token middleware ([`crate::middleware::common::auth`]) — one
+//! policy for every node-local route.
 
 use axum::{
     Json, Router,
     extract::State,
-    http::{HeaderMap, StatusCode},
+    http::StatusCode,
     response::{IntoResponse, Response},
     routing::patch,
 };
@@ -44,23 +45,18 @@ struct RenameNodeResponse {
 }
 
 pub fn router(state: NodeHttpState) -> Router {
-    Router::new()
+    let identity = state.identity.clone();
+    let router = Router::new()
         .route("/node/name", patch(rename_node))
-        .with_state(state)
+        .with_state(state);
+    crate::middleware::common::auth::guard(router, identity)
 }
 
 /// `PATCH /node/name` — `{ "nodeName": "gpu-2" }`.
 async fn rename_node(
     State(state): State<NodeHttpState>,
-    headers: HeaderMap,
     Json(body): Json<RenameNodeBody>,
 ) -> Response {
-    // `own_node_id` is the auth-failure label only; this route is
-    // node-scoped so there is no agent id in the path.
-    if let Some(denied) = crate::proxy::authorize(&state, &headers, "node").await {
-        return denied;
-    }
-
     let new_name = body.node_name.trim().to_string();
     if !node_name_is_valid(&new_name) {
         return (

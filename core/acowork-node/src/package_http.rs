@@ -28,7 +28,7 @@ use std::path::{Path, PathBuf};
 use axum::{
     Json, Router,
     extract::{DefaultBodyLimit, Multipart, Path as AxumPath, Query, State},
-    http::{HeaderMap, StatusCode, header},
+    http::{StatusCode, header},
     response::{IntoResponse, Response},
     routing::{get, post},
 };
@@ -85,7 +85,8 @@ pub struct AvatarAssetsResponse {
 
 /// Build the read-only asset router.
 pub fn router(state: NodeHttpState) -> Router {
-    Router::new()
+    let identity = state.identity.clone();
+    let router = Router::new()
         .route("/agents/{id}/avatar", get(get_avatar))
         .route(
             "/agents/{id}/avatar-file",
@@ -106,7 +107,8 @@ pub fn router(state: NodeHttpState) -> Router {
             "/agents/{id}/manifest/file",
             post(upload_package_file).layer(DefaultBodyLimit::max(MAX_UPLOAD_BYTES + 2 * 1024 * 1024)),
         )
-        .with_state(state)
+        .with_state(state);
+    crate::middleware::common::auth::guard(router, identity)
 }
 
 // ── Handlers ──────────────────────────────────────────────────────────
@@ -124,11 +126,7 @@ pub fn router(state: NodeHttpState) -> Router {
 async fn get_avatar(
     State(state): State<NodeHttpState>,
     AxumPath(id): AxumPath<String>,
-    headers: HeaderMap,
 ) -> Response {
-    if let Some(denied) = crate::proxy::authorize(&state, &headers, &id).await {
-        return denied;
-    }
     let dir = match install_dir(&state, &id).await {
         Ok(dir) => dir,
         Err(resp) => return *resp,
@@ -156,11 +154,7 @@ async fn get_avatar_file(
     State(state): State<NodeHttpState>,
     AxumPath(id): AxumPath<String>,
     Query(query): Query<AvatarFileQuery>,
-    headers: HeaderMap,
 ) -> Response {
-    if let Some(denied) = crate::proxy::authorize(&state, &headers, &id).await {
-        return denied;
-    }
     let dir = match install_dir(&state, &id).await {
         Ok(dir) => dir,
         Err(resp) => return *resp,
@@ -179,11 +173,7 @@ async fn get_avatar_file(
 async fn list_avatar_assets(
     State(state): State<NodeHttpState>,
     AxumPath(id): AxumPath<String>,
-    headers: HeaderMap,
 ) -> Response {
-    if let Some(denied) = crate::proxy::authorize(&state, &headers, &id).await {
-        return denied;
-    }
     // ADR-073: `id` is the instance id; `info.agent_id` is the package
     // id. Returning both keeps the response self-describing.
     let info = match installed_agent(&state, &id).await {
@@ -248,12 +238,8 @@ async fn list_avatar_assets(
 async fn put_manifest_avatar(
     State(state): State<NodeHttpState>,
     AxumPath(id): AxumPath<String>,
-    headers: HeaderMap,
     Json(req): Json<UpdateAvatarRequest>,
 ) -> Response {
-    if let Some(denied) = crate::proxy::authorize(&state, &headers, &id).await {
-        return denied;
-    }
     // ADR-073: capture the package id so the response advertises the
     // actual package this instance belongs to, not the URL instance id.
     let info = match installed_agent(&state, &id).await {
@@ -332,11 +318,7 @@ async fn put_manifest_avatar(
 async fn refresh_identity(
     State(state): State<NodeHttpState>,
     AxumPath(id): AxumPath<String>,
-    headers: HeaderMap,
 ) -> Response {
-    if let Some(denied) = crate::proxy::authorize(&state, &headers, &id).await {
-        return denied;
-    }
     let info = match installed_agent(&state, &id).await {
         Ok(info) => info,
         Err(resp) => return *resp,
@@ -358,12 +340,8 @@ async fn upload_package_file(
     State(state): State<NodeHttpState>,
     AxumPath(id): AxumPath<String>,
     Query(query): Query<AvatarFileQuery>,
-    headers: HeaderMap,
     mut multipart: Multipart,
 ) -> Response {
-    if let Some(denied) = crate::proxy::authorize(&state, &headers, &id).await {
-        return denied;
-    }
     let info = match installed_agent(&state, &id).await {
         Ok(info) => info,
         Err(resp) => return *resp,
@@ -440,11 +418,7 @@ async fn delete_avatar_file(
     State(state): State<NodeHttpState>,
     AxumPath(id): AxumPath<String>,
     Query(query): Query<AvatarFileQuery>,
-    headers: HeaderMap,
 ) -> Response {
-    if let Some(denied) = crate::proxy::authorize(&state, &headers, &id).await {
-        return denied;
-    }
     let info = match installed_agent(&state, &id).await {
         Ok(info) => info,
         Err(resp) => return *resp,

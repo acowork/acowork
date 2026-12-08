@@ -26,9 +26,9 @@
 //! npm/rustup caches, outside any directory this Node owns. A row for it would
 //! be a number that never explains a full disk.
 //!
-//! Auth is the Node's existing boundary: this router is mounted on the same
-//! `:19900` listener as `/fs/browse`, so a caller must present the Gateway's
-//! node token (ADR-055 §6.8).
+//! Auth is the Node's existing boundary: this router is guarded by the
+//! node-token middleware ([`crate::middleware::common::auth`]), so a
+//! caller must present the Gateway's node token (ADR-055 §6.8).
 
 use std::time::Duration;
 
@@ -223,10 +223,96 @@ async fn forward_cleanup(client: &reqwest::Client, port: u16, id: &str) -> u64 {
 }
 
 /// Routes for the node HTTP listener (`:19900`).
+///
+/// Guarded by the node-token middleware: cleanup deletes files, so it
+/// must not be reachable by anyone who can open the port.
 pub fn router(state: NodeHttpState) -> axum::Router {
     use axum::routing::{get, post};
-    axum::Router::new()
+    let identity = state.identity.clone();
+    let router = axum::Router::new()
         .route("/storage/report", get(storage_report))
         .route("/storage/cleanup", post(storage_cleanup))
-        .with_state(state)
+        .with_state(state);
+    crate::middleware::common::auth::guard(router, identity)
+}
+
+#[cfg(test)]
+mod tests {
+    use axum::body::Body;
+    use tower::ServiceExt;
+
+    use super::*;
+
+    fn request(method: &str, uri: &str, token: Option<&str>, body: Body) -> axum::http::Request<Body> {
+        let mut builder = axum::http::Request::builder().uri(uri).method(method);
+        if let Some(token) = token {
+            builder = builder.header("X-ACowork-Node-Token", token);
+        }
+        builder
+            .header("content-type", "application/json")
+            .body(body)
+            .unwrap()
+    }
+
+    /// Regression: this router used to be merged onto `:19900` without
+    /// any token check — the module comment claimed the shared listener
+    /// was the boundary, but mounting a router does not authenticate it.
+    /// Cleanup deletes files, so the hole was a write hole.
+    #[tokio::test]
+    async fn report_and_cleanup_refuse_a_missing_or_wrong_token() {
+        for token in [None, Some("wrong-token")] {
+            let report = router(crate::test_support::http_state(Some("secret-token")))
+                .oneshot(request("GET", "/storage/report", token, Body::empty()))
+                .await
+                .unwrap();
+            assert_eq!(report.status(), StatusCode::FORBIDDEN);
+
+            let cleanup = router(crate::test_support::http_state(Some("secret-token")))
+                .oneshot(request(
+                    "POST",
+                    "/storage/cleanup",
+                    token,
+                    Body::from(r#"{"ids":["node-logs"]}"#),
+                ))
+                .await
+                .unwrap();
+            assert_eq!(cleanup.status(), StatusCode::FORBIDDEN);
+        }
+    }
+
+    #[tokio::test]
+    async fn both_routes_refuse_everything_before_enrollment() {
+        let report = router(crate::test_support::http_state(None))
+            .oneshot(request("GET", "/storage/report", Some("anything"), Body::empty()))
+            .await
+            .unwrap();
+        assert_eq!(report.status(), StatusCode::FORBIDDEN);
+    }
+
+    #[tokio::test]
+    async fn the_matching_token_reaches_the_handler() {
+        let report = router(crate::test_support::http_state(Some("secret-token")))
+            .oneshot(request(
+                "GET",
+                "/storage/report",
+                Some("secret-token"),
+                Body::empty(),
+            ))
+            .await
+            .unwrap();
+        assert_eq!(report.status(), StatusCode::OK);
+
+        // An empty id list is the handler's own 400 — proof the gate let
+        // the request through to routing rather than answering for it.
+        let cleanup = router(crate::test_support::http_state(Some("secret-token")))
+            .oneshot(request(
+                "POST",
+                "/storage/cleanup",
+                Some("secret-token"),
+                Body::from(r#"{"ids":[]}"#),
+            ))
+            .await
+            .unwrap();
+        assert_eq!(cleanup.status(), StatusCode::BAD_REQUEST);
+    }
 }

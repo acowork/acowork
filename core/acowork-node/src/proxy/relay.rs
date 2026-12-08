@@ -7,8 +7,9 @@
 //! `/relay/{tail}` and is forwarded to `http://127.0.0.1:{relay_port}/{tail}`.
 //!
 //! Same auth boundary as the Runtime reverse proxy: the inbound request
-//! MUST carry `X-ACowork-Node-Token` ([`super::authorize`]) — the
-//! Gateway injects it, nothing else on the LAN can use this route.
+//! MUST carry `X-ACowork-Node-Token` (the router-level gate in
+//! [`crate::middleware::common::auth`]) — the Gateway injects it, nothing
+//! else on the LAN can use this route.
 //!
 //! Two transports:
 //! - **HTTP** (servers / status / install / project-root): buffered
@@ -32,7 +33,7 @@ use tokio_tungstenite::tungstenite;
 
 use crate::state::NodeHttpState;
 
-use super::{authorize, is_hop_by_hop_header};
+use super::is_hop_by_hop_header;
 
 #[axum::debug_handler]
 /// Forward `/relay/{*rest}` to the loopback LSP relay.
@@ -47,10 +48,8 @@ pub(crate) async fn proxy_relay(
     ws: Result<WebSocketUpgrade, axum::extract::ws::rejection::WebSocketUpgradeRejection>,
     body: axum::body::Bytes,
 ) -> Response {
-    // Same node-token boundary as every other node-exposed route.
-    if let Some(denied) = authorize(&state, &headers, "lsp-relay").await {
-        return denied;
-    }
+    // The node-token boundary is the router-level middleware
+    // (`middleware::common::auth`), same as every other node route.
 
     let relay_port = state
         .node

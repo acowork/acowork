@@ -1,0 +1,34 @@
+//! Shared test fixtures for the node HTTP routers (`#[cfg(test)]` only).
+//!
+//! Router tests need a `NodeHttpState` whose identity carries (or lacks)
+//! a node token; the process table, LSP registry, relay handle and shell
+//! table are inert so a route test never depends on the build machine
+//! having a shell or a relay.
+
+use std::sync::Arc;
+
+use tokio::sync::RwLock;
+
+use crate::config::NodeConfig;
+use crate::identity::{EnrollmentState, NodeIdentity};
+use crate::state::{LspRelayControl, NodeHttpState, NodeState};
+
+/// A node HTTP state whose only variable is the enrollment token.
+pub(crate) fn http_state(node_token: Option<&str>) -> NodeHttpState {
+    NodeHttpState {
+        node: Arc::new(RwLock::new(NodeState::new(16))),
+        config: NodeConfig::default(),
+        identity: Arc::new(RwLock::new(NodeIdentity {
+            node_id: "0f0e0d0c-0b0a-4009-8007-060504030201".to_string(),
+            node_name: "node-1".to_string(),
+            node_token: node_token.map(str::to_string),
+            gateway_addr: None,
+            enrollment: EnrollmentState::Enrolled,
+            created_at: chrono::Utc::now(),
+            enrolled_at: None,
+        })),
+        lsp: crate::lsp_registry::for_tests(std::path::Path::new("."), None),
+        lsp_relay: LspRelayControl::detached("127.0.0.1", 1),
+        shell: crate::shell::ShellRegistry::disabled_shared(),
+    }
+}

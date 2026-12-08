@@ -56,7 +56,8 @@ mod relay;
 /// `state` is the node process table (read-only here) providing the
 /// `{instance_id} → http_port` mapping.
 pub fn router(state: NodeHttpState) -> Router {
-    Router::new()
+    let identity = state.identity.clone();
+    let router = Router::new()
         // ADR-055 §6.7: node liveness endpoint — the LSP relay's
         // self-exit watchdog (`--gateway-health-url`) probes this, so
         // the relay dies with its parent Node.
@@ -70,7 +71,10 @@ pub fn router(state: NodeHttpState) -> Router {
         // and Runtime global cap (64 MiB); per-service limits stay the source of
         // truth for user-facing caps.
         .layer(DefaultBodyLimit::max(64 * 1024 * 1024))
-        .with_state(state)
+        .with_state(state);
+    // ADR-055 Phase 5a §6.8: the node-token gate guards every route on
+    // this router (`/health` is the documented exception).
+    crate::middleware::common::auth::guard(router, identity)
 }
 
 /// Liveness probe for the Node itself (ADR-055 §6.7 — the LSP relay
@@ -120,11 +124,9 @@ async fn proxy_agent(
     RawQuery(query): RawQuery,
     body: axum::body::Bytes,
 ) -> Response {
-    // ADR-055 Phase 5a §6.8: a Gateway-issued node_token turns this
-    // proxy into an auth boundary.
-    if let Some(denied) = authorize(&state, &headers, &id).await {
-        return denied;
-    }
+    // ADR-055 Phase 5a §6.8: the node-token gate is a router-level
+    // middleware (`middleware::common::auth`), so this handler only
+    // forwards.
 
     // Resolve the agent's loopback HTTP port from the node unit table.
     // Only a committed `Running` unit is routable — a `Starting` or
@@ -245,64 +247,6 @@ fn refreshes_inventory(method: &Method, rest: &str) -> bool {
     *method == Method::PUT && rest.rsplit('/').next() == Some("avatar-config")
 }
 
-/// ADR-055 Phase 5a §6.8: validate the inbound `X-ACowork-Node-Token`.
-///
-/// Every route that exposes node-local state is an auth boundary:
-/// inbound requests MUST present the Gateway-issued `node_token`
-/// (constant-time compare).
-///
-/// **Fail closed.** A node without a token has not enrolled, and the
-/// Gateway cannot address it (it learns the endpoint from the
-/// enrollment handshake), so no legitimate caller exists. Refusing is
-/// what keeps a freshly started node from serving `/fs/browse` and the
-/// package write routes to anyone who can reach `proxy_bind` (default
-/// `0.0.0.0:19900`).
-///
-/// Returns `None` when the request is authorized, or the `403` response
-/// to send back otherwise. Shared by the Runtime reverse proxy, the
-/// read-only asset service and the package routes so every hop has one
-/// policy, not three.
-pub(crate) async fn authorize(
-    state: &NodeHttpState,
-    headers: &HeaderMap,
-    id: &str,
-) -> Option<Response> {
-    let Some(expected) = state.identity.read().await.node_token.clone() else {
-        tracing::warn!(
-            instance_id = %id,
-            "Node rejected request: this node has not enrolled yet (no token)"
-        );
-        return Some(forbidden(id, "node has no enrollment token yet"));
-    };
-    let provided = headers
-        .get("X-ACowork-Node-Token")
-        .and_then(|v| v.to_str().ok());
-    if provided.is_some_and(|p| constant_time_eq(p.as_bytes(), expected.as_bytes())) {
-        return None;
-    }
-    tracing::warn!(
-        instance_id = %id,
-        "Node rejected request: missing/invalid X-ACowork-Node-Token"
-    );
-    Some(forbidden(id, "invalid node token"))
-}
-
-/// The `403` every auth failure answers with.
-fn forbidden(id: &str, reason: &str) -> Response {
-    (
-        StatusCode::FORBIDDEN,
-        [(
-            HeaderName::from_static("x-error-origin"),
-            HeaderValue::from_static("node"),
-        )],
-        axum::Json(serde_json::json!({
-            "error": reason,
-            "id": id,
-        })),
-    )
-        .into_response()
-}
-
 /// Strip hop-by-hop headers (RFC 7230 §6.1) — same list as the
 /// Gateway's `proxy.rs` so both hops apply identical semantics.
 fn is_hop_by_hop_header(name: &HeaderName) -> bool {
@@ -319,20 +263,6 @@ fn is_hop_by_hop_header(name: &HeaderName) -> bool {
             | "host"
             | "content-length"
     )
-}
-
-/// Constant-time byte equality — same discipline as the Gateway's
-/// `EnrollmentTokenStore::validate_token`: never leaks prefix/length
-/// mismatch timing to a remote attacker probing the header value.
-fn constant_time_eq(a: &[u8], b: &[u8]) -> bool {
-    if a.len() != b.len() {
-        return false;
-    }
-    let mut result = 0u8;
-    for (x, y) in a.iter().zip(b.iter()) {
-        result |= x ^ y;
-    }
-    result == 0
 }
 
 /// Shared reqwest client with connection pooling (ADR-055 §6.17:
@@ -434,14 +364,6 @@ mod tests {
         assert!(!is_hop_by_hop_header(&HeaderName::from_static("content-type")));
         assert!(!is_hop_by_hop_header(&HeaderName::from_static("authorization")));
         assert!(!is_hop_by_hop_header(&HeaderName::from_static("x-trace-id")));
-    }
-
-    #[test]
-    fn constant_time_eq_matches_and_rejects() {
-        assert!(constant_time_eq(b"abc", b"abc"));
-        assert!(!constant_time_eq(b"abc", b"abd"));
-        assert!(!constant_time_eq(b"abc", b"abcd"));
-        assert!(!constant_time_eq(b"", b"x"));
     }
 
     #[tokio::test]

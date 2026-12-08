@@ -291,12 +291,15 @@ pub async fn browse_fs(
 
 /// Node-local filesystem browsing routes (ADR-055 L7-1).
 ///
-/// `state` is threaded through for symmetry with the reverse-proxy router
-/// (the Phase 5a auth boundary); browsing itself is stateless.
+/// Guarded by the node-token middleware like every other node route:
+/// browsing reads the whole machine's directory tree, which ADR-087
+/// classifies as node-manage sensitive.
 pub fn router(state: NodeHttpState) -> Router {
-    Router::new()
+    let identity = state.identity.clone();
+    let router = Router::new()
         .route("/fs/browse", get(browse_fs))
-        .with_state(state)
+        .with_state(state);
+    crate::middleware::common::auth::guard(router, identity)
 }
 
 #[cfg(test)]
@@ -392,5 +395,61 @@ mod tests {
                 "root_entries() must not list `/` as its own child"
             );
         }
+    }
+
+    // ── Auth boundary (ADR-055 §6.8) ──────────────────────────────────
+    //
+    // Regression: this router used to be merged onto `:19900` without
+    // any token check, so the whole machine's directory tree was
+    // enumerable by anyone who could reach `proxy_bind` (default
+    // `0.0.0.0`). The gate is now a router-level middleware.
+
+    use axum::body::Body;
+    use tower::ServiceExt;
+
+    fn browse_request(path: &str, token: Option<&str>) -> axum::http::Request<Body> {
+        let mut builder = axum::http::Request::builder()
+            .uri(format!("/fs/browse?path={path}"))
+            .method("GET");
+        if let Some(token) = token {
+            builder = builder.header("X-ACowork-Node-Token", token);
+        }
+        builder.body(Body::empty()).unwrap()
+    }
+
+    #[tokio::test]
+    async fn browse_refuses_a_missing_or_wrong_token() {
+        let dir = fresh_dir("auth");
+        let path = dir.to_string_lossy().replace('\\', "/");
+        for token in [None, Some("wrong-token")] {
+            let resp = router(crate::test_support::http_state(Some("secret-token")))
+                .oneshot(browse_request(&path, token))
+                .await
+                .unwrap();
+            assert_eq!(resp.status(), StatusCode::FORBIDDEN);
+        }
+    }
+
+    #[tokio::test]
+    async fn browse_refuses_everything_before_enrollment() {
+        let dir = fresh_dir("auth-unenrolled");
+        let path = dir.to_string_lossy().replace('\\', "/");
+        let resp = router(crate::test_support::http_state(None))
+            .oneshot(browse_request(&path, Some("anything")))
+            .await
+            .unwrap();
+        assert_eq!(resp.status(), StatusCode::FORBIDDEN);
+    }
+
+    #[tokio::test]
+    async fn browse_with_the_matching_token_lists_the_directory() {
+        let dir = fresh_dir("auth-ok");
+        std::fs::write(dir.join("visible.txt"), b"x").unwrap();
+        let path = dir.to_string_lossy().replace('\\', "/");
+        let resp = router(crate::test_support::http_state(Some("secret-token")))
+            .oneshot(browse_request(&path, Some("secret-token")))
+            .await
+            .unwrap();
+        assert_eq!(resp.status(), StatusCode::OK);
     }
 }
