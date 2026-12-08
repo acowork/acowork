@@ -42,6 +42,7 @@
 //! └── cli.rs        # §6.13.2 command surface (thin orchestration shell)
 //! ```
 
+pub mod adapter;
 pub mod package_http;
 pub mod cli;
 pub mod config;
@@ -60,11 +61,11 @@ pub mod node_api;
 pub mod package;
 pub mod process;
 pub mod proxy;
+pub mod os_service;
 pub mod service;
 pub mod shell;
 pub mod sidecar;
 pub mod state;
-pub mod storage_api;
 #[cfg(test)]
 mod test_support;
 

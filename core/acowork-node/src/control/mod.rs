@@ -1487,7 +1487,7 @@ impl NodeControlPlane {
                 .merge(crate::node_api::router(node_http_state.clone()))
                 // ADR-123: this node's storage rows + the fan-out over the
                 // Runtimes it hosts (Gateway → Node → Runtime).
-                .merge(crate::storage_api::router(node_http_state.clone()))
+                .merge(crate::adapter::http::storage::router(node_http_state.clone()))
                 // ADR-130: `/shell` (WS) + the two session endpoints. Gated
                 // by the node token like every other node route; the
                 // *user*-level gate lives in the Gateway.

@@ -13,3 +13,4 @@
 //! command dispatcher, CLI).
 
 pub mod common;
+pub mod domain;

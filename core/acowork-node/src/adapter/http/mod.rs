@@ -1,0 +1,7 @@
+//! HTTP adapters for the node listener (`:19900`, ADR-055 §6.4).
+//!
+//! Every router here is mounted behind the node-token middleware
+//! ([`crate::middleware::common::auth`]) — mounting a router does not
+//! authenticate it.
+
+pub mod storage;

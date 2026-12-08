@@ -1,0 +1,9 @@
+//! Domain middleware — one implementation module per service.
+//!
+//! This is the sub-layer that actually realises a capability: it reads and
+//! writes the data model, calls [`super::common`] for the reusable parts
+//! (persistence, loopback clients, gates) and implements the trait the
+//! service layer declares. It never sees a protocol type.
+
+pub mod runtime_directory;
+pub mod storage;

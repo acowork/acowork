@@ -80,7 +80,7 @@ run_node_redline() {
 # adapter or the state container. Comment lines are ignored so module
 # docs may still name the modules that drive them.
 run_node_layer_redline() {
-    echo "Checking acowork-node layer red lines (model / middleware-common)..."
+    echo "Checking acowork-node layer red lines (model / middleware / service)..."
     local violations
     violations=$(grep -rn "crate::" acowork-node/src/model acowork-node/src/middleware/common --include="*.rs" \
         | grep -v ":[0-9]*:[[:space:]]*//" \
@@ -88,6 +88,39 @@ run_node_layer_redline() {
     if [ -n "$violations" ]; then
         echo "ERROR: acowork-node model/ and middleware/common/ may only reference crate::model (dependencies point inward)"
         echo "$violations"
+        exit 1
+    fi
+    # The service layer is traits + DTOs + typed errors: it may not reach
+    # an implementation, an adapter or the state aggregate.
+    local service_violations
+    service_violations=$(grep -rn "crate::" acowork-node/src/service --include="*.rs" \
+        | grep -v ":[0-9]*:[[:space:]]*//" \
+        | grep -vE "crate::(model|service)" || true)
+    if [ -n "$service_violations" ]; then
+        echo "ERROR: acowork-node service/ may only reference crate::model and crate::service (adapters depend on it, never the reverse)"
+        echo "$service_violations"
+        exit 1
+    fi
+    # Domain middleware implements a service: model + middleware + service
+    # only. `crate::state` is the transitional aggregate (S2/S3 removes it).
+    local domain_violations
+    domain_violations=$(grep -rn "crate::" acowork-node/src/middleware/domain --include="*.rs" \
+        | grep -v ":[0-9]*:[[:space:]]*//" \
+        | grep -vE "crate::(model|middleware|service|state|test_support)" || true)
+    if [ -n "$domain_violations" ]; then
+        echo "ERROR: acowork-node middleware/domain/ may only reference model / middleware / service (+ the transitional state aggregate)"
+        echo "$domain_violations"
+        exit 1
+    fi
+    # No protocol type below the adapter edge. middleware/common/auth is
+    # the router guard and is deliberately exempt.
+    local protocol_violations
+    protocol_violations=$(grep -rnE "(^|[^a-z_])(axum|tower)::" \
+        acowork-node/src/model acowork-node/src/service acowork-node/src/middleware/domain --include="*.rs" \
+        | grep -v ":[0-9]*:[[:space:]]*//" || true)
+    if [ -n "$protocol_violations" ]; then
+        echo "ERROR: axum/tower types must stay in the adapter layer (acowork-node model / service / middleware-domain)"
+        echo "$protocol_violations"
         exit 1
     fi
     echo "acowork-node layer red lines: OK"
