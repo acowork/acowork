@@ -29,6 +29,7 @@ import { getGatewayUrl } from "../lib/config";
 import { connectShell, type ShellConnection } from "../lib/shellConnection";
 import { killShellSession, listShellSessions } from "../lib/shellApi";
 import { acquire } from "../lib/session/tokens";
+import { beginShellAttempt, noteShellStage } from "../lib/shellDiagnostics";
 import type { ShellSessionState, ShellSessionView } from "../lib/types";
 import { log } from "../lib/logger";
 
@@ -222,6 +223,10 @@ export const useShellStore = create<ShellStore>((set, get) => {
     // Idempotent: a second click (or a tab restored before its session) must
     // not spawn a second PTY on the machine.
     if (get().sessions[nodeId]) return;
+    // The user's half of the timeline starts here — every stage below is
+    // stamped against this instant, which is what makes "30 seconds" divisible
+    // into "before the socket" and "after it".
+    beginShellAttempt(nodeId);
     // Recorded before the socket exists: the connect below reads it, and so
     // does every later reconnect (see `requestedCwd`).
     if (opts?.cwd) requestedCwd.set(nodeId, opts.cwd);
@@ -257,11 +262,15 @@ export const useShellStore = create<ShellStore>((set, get) => {
     };
     const attempt = (async () => {
       const token = await acquire();
+      // The timeline's second stage: everything the user waits for before the
+      // socket even exists happens here and leaves no other trace.
+      noteShellStage(nodeId, "token", get().sessions[nodeId]?.status);
       // Read the geometry as late as possible: the pane fits itself on mount,
       // which usually lands inside this gap, and the handshake URL is what the
       // node spawns the PTY with. Asking the store at the last moment is what
       // makes that first prompt the right shape instead of 80×24.
       const seed = lastSize.get(nodeId) ?? SEED_SIZE;
+      noteShellStage(nodeId, "socket", get().sessions[nodeId]?.status);
       return connectShell({
         baseUrl: getGatewayUrl(),
         nodeId,
@@ -271,7 +280,8 @@ export const useShellStore = create<ShellStore>((set, get) => {
         size: seed,
         cwd: requestedCwd.get(nodeId),
         handlers: {
-          onReady: (frame) =>
+          onReady: (frame) => {
+            noteShellStage(nodeId, "ready", "open");
             patchOwn({
               status: "open",
               sessionId: frame.session_id,
@@ -280,8 +290,12 @@ export const useShellStore = create<ShellStore>((set, get) => {
               error: undefined,
               exit: undefined,
               transportLost: false,
-            }),
+            });
+          },
           onOutput: (bytes) => {
+            // The stage the user actually sees: the first byte the node sent.
+            // Whether it was *drawn* is the pane's half of the timeline.
+            noteShellStage(nodeId, "firstByte", get().sessions[nodeId]?.status);
             if (owns()) dispatchOutput(nodeId, bytes);
           },
           onExit: (frame) =>
@@ -399,6 +413,9 @@ export const useShellStore = create<ShellStore>((set, get) => {
     reconnectShell: (nodeId) => {
       const cur = get().sessions[nodeId];
       if (!cur) return;
+      // A reconnect is a fresh PTY on a fresh socket, so it gets its own
+      // timeline rather than inheriting the first click's.
+      beginShellAttempt(nodeId);
       dropRuntime(nodeId);
       patch(nodeId, {
         status: "connecting",

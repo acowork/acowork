@@ -26,6 +26,11 @@ import {
   writeShellInput,
 } from "../../stores/shellStore";
 import { markTerminalPaneMounted, markTerminalPaneUnmounted } from "../../lib/shellPanes";
+import {
+  beginShellPaneInstance,
+  disposeShellPaneInstance,
+  noteShellPaneBytes,
+} from "../../lib/shellDiagnostics";
 import { log } from "../../lib/logger";
 
 interface TerminalPaneProps {
@@ -35,17 +40,6 @@ interface TerminalPaneProps {
 }
 
 const encoder = new TextEncoder();
-
-/**
- * Whether this page load has already reported a terminal's geometry.
- *
- * The blank-terminal report that motivated this ("first shell after a restart
- * shows nothing, closing and reopening works") is a *first pane* phenomenon,
- * and the only place that can say so is the pane itself. One warn line per
- * page load keeps a permanent diagnostic from becoming noise, while every
- * genuinely anomalous pane reports on its own (see `emitGeometry`).
- */
-let reportedGeometryThisPage = false;
 
 function themeFor(colorScheme: "dark" | "light") {
   return colorScheme === "dark"
@@ -70,6 +64,13 @@ export function TerminalPane({ nodeId, sessionKey }: TerminalPaneProps) {
     const host = hostRef.current;
     if (!host) return;
     markTerminalPaneMounted(nodeId);
+    /**
+     * This emulator's own ledger. A remount (a reconnect, or a tab re-key)
+     * creates a *second* instance while the first is still subscribed, so
+     * "which xterm did the prompt go to" is a per-instance question — see
+     * `lib/shellDiagnostics`.
+     */
+    const instance = beginShellPaneInstance(nodeId);
 
     const mountedAt = performance.now();
     /**
@@ -103,6 +104,13 @@ export function TerminalPane({ nodeId, sessionKey }: TerminalPaneProps) {
       const payload = {
         why,
         nodeId,
+        // Which of the attempt's emulators this line is about: an attempt that
+        // remounted has one line per instance, and the bytes say which of them
+        // was actually on screen when the prompt arrived.
+        paneId: instance.paneId,
+        attempt: instance.attemptId,
+        received: instance.received,
+        disposed: instance.disposed,
         mountW: geometry.mountW,
         mountH: geometry.mountH,
         // 0 = the container had no box when the emulator was opened; the
@@ -114,16 +122,13 @@ export function TerminalPane({ nodeId, sessionKey }: TerminalPaneProps) {
         sessionStatus: useShellStore.getState().sessions[nodeId]?.status ?? null,
         visibility: document.visibilityState,
       };
-      // Anomalous panes always report; a healthy first pane reports once per
-      // page load so the "cold start" case is never silent either.
+      // This line reports one pane's own facts only. The cross-pane judgement
+      // ("the disposed emulator took the prompt and the live one got nothing")
+      // needs to see every instance, so it lives in `lib/shellDiagnostics`.
       const anomalous =
         sizelessAtMount || geometry.fitErrors > 0 || geometry.firstFit === null;
-      if (anomalous || !reportedGeometryThisPage) {
-        reportedGeometryThisPage = true;
-        log.warn("[shell] terminal geometry", payload);
-      } else {
-        log.debug("[shell] terminal geometry", payload);
-      }
+      if (anomalous) log.warn("[shell] terminal geometry", payload);
+      else log.debug("[shell] terminal geometry", payload);
     };
 
     const term = new Terminal({
@@ -235,6 +240,9 @@ export function TerminalPane({ nodeId, sessionKey }: TerminalPaneProps) {
       // Bytes that land while the grid has no measured size are the ones the
       // user never sees: they are written, then no further output repaints.
       if (geometry.firstFit === null) geometry.bytesBeforeFit += bytes.byteLength;
+      // Counted per instance, not per node: bytes handed to a sibling xterm
+      // that is about to be disposed are on screen nowhere.
+      noteShellPaneBytes(instance, bytes.byteLength);
       term.write(bytes);
     });
 
@@ -248,6 +256,7 @@ export function TerminalPane({ nodeId, sessionKey }: TerminalPaneProps) {
 
     return () => {
       clearTimeout(reportTimer);
+      disposeShellPaneInstance(instance);
       emitGeometry("unmounted");
       markTerminalPaneUnmounted(nodeId);
       if (frame) cancelAnimationFrame(frame);
