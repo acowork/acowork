@@ -39,6 +39,10 @@ const shellTabs = () =>
   useFileEditorStore.getState().openFiles.filter((f) => f.kind === "shell");
 
 beforeEach(() => {
+  // Through the store, not `setState`: `closeShell` is what clears the
+  // module-level "requested directory" bookkeeping, so a test that skips it
+  // would carry one case's cwd into the next.
+  useShellStore.getState().closeShell("node-1");
   useFileEditorStore.setState({ openFiles: [], activeFileId: null });
   useShellStore.setState({ sessions: {}, sessionLists: {} });
   h.connectShell.mockClear();
@@ -70,6 +74,38 @@ describe("openNodeShellTab", () => {
     expect(shellTabs()).toHaveLength(1);
     expect(useFileEditorStore.getState().activeFileId).toBe("shell:node-1");
     expect(h.connectShell).toHaveBeenCalledTimes(1);
+  });
+
+  // ADR-130 §7.1: the workspace panel passes the directory it is showing, so the
+  // prompt lands where the user is looking instead of the node's home.
+  it("passes the workspace directory through to the session", async () => {
+    openNodeShellTab("node-1", "box-1", { cwd: "/home/dev/proj" });
+    await flush();
+
+    expect(h.connectShell).toHaveBeenCalledTimes(1);
+    expect(h.connectShell.mock.calls[0][0]).toMatchObject({ nodeId: "node-1", cwd: "/home/dev/proj" });
+  });
+
+  // The tab id is `shell:<nodeId>`, so the panel icon and the sidebar banner
+  // icon are the *same* terminal. A second click must not restart it with the
+  // new cwd either — a running shell does not teleport, and killing it to
+  // honour a directory would throw away the user's scrollback and its children.
+  it("reuses a live session instead of restarting it in the new directory", async () => {
+    openNodeShellTab("node-1", "box-1", { cwd: "/a" });
+    await flush();
+    openNodeShellTab("node-1", "box-1", { cwd: "/b" });
+    await flush();
+
+    expect(h.connectShell).toHaveBeenCalledTimes(1);
+    expect(h.connectShell.mock.calls[0][0]).toMatchObject({ cwd: "/a" });
+    expect(h.conn.close).not.toHaveBeenCalled();
+  });
+
+  it("opens at the node's own default when no directory is known", async () => {
+    openNodeShellTab("node-1", "box-1");
+    await flush();
+
+    expect(h.connectShell.mock.calls[0][0].cwd).toBeUndefined();
   });
 
   it("does not disturb file tabs that are already open", async () => {

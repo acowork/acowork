@@ -42,8 +42,15 @@ interface ShellStore {
   sessions: Record<string, ShellSessionState>;
   /** nodeId → ids of the node's *other* sessions, refreshed on demand. */
   sessionLists: Record<string, ShellSessionView[]>;
-  /** Start (or reuse) this node's session. Idempotent. */
-  openShell: (nodeId: string, nodeName: string) => void;
+  /**
+   * Start (or reuse) this node's session. Idempotent.
+   *
+   * `cwd` is where the prompt should start (ADR-130 §7.1). It applies to a
+   * **new** session only: the session table is keyed by node (ADR-130 §7.3,
+   * one session per node desktop-side), so a second caller reuses whatever is
+   * already running and its request is dropped — the user can `cd`.
+   */
+  openShell: (nodeId: string, nodeName: string, opts?: { cwd?: string }) => void;
   /** End the session and forget it: the tab that showed it is gone. */
   closeShell: (nodeId: string) => void;
   /** Reconnect after a lost transport or a shell that exited: fresh PTY. */
@@ -68,6 +75,16 @@ const pendingOutput = new Map<string, Uint8Array[]>();
  * painted a narrow screen into a wide viewport.
  */
 const lastSize = new Map<string, { cols: number; rows: number }>();
+
+/**
+ * The directory each node's session was asked to start in, per node.
+ *
+ * Outside React for the same reason as `lastSize`: it has to survive the gap
+ * between the click and the handshake, and a **reconnect** is a new PTY that
+ * belongs to the same tab — a workspace shell that came back in `$HOME` would
+ * be a different thing than the one the user was in.
+ */
+const requestedCwd = new Map<string, string>();
 /**
  * Keys typed while the session was still `connecting`, per node.
  *
@@ -201,10 +218,13 @@ export const useShellStore = create<ShellStore>((set, get) => {
       return { sessions: { ...s.sessions, [nodeId]: { ...cur, ...p } } };
     });
 
-  const openShell = (nodeId: string, nodeName: string) => {
+  const openShell = (nodeId: string, nodeName: string, opts?: { cwd?: string }) => {
     // Idempotent: a second click (or a tab restored before its session) must
     // not spawn a second PTY on the machine.
     if (get().sessions[nodeId]) return;
+    // Recorded before the socket exists: the connect below reads it, and so
+    // does every later reconnect (see `requestedCwd`).
+    if (opts?.cwd) requestedCwd.set(nodeId, opts.cwd);
     set((s) => ({
       sessions: {
         ...s.sessions,
@@ -249,6 +269,7 @@ export const useShellStore = create<ShellStore>((set, get) => {
         // The pane reports its real geometry on mount; this is the seed both
         // sides agree on before the first pixel.
         size: seed,
+        cwd: requestedCwd.get(nodeId),
         handlers: {
           onReady: (frame) =>
             patchOwn({
@@ -362,6 +383,9 @@ export const useShellStore = create<ShellStore>((set, get) => {
 
     closeShell: (nodeId) => {
       dropRuntime(nodeId);
+      // The tab is gone, so is the workspace it belonged to: a later session
+      // must not inherit a directory nobody asked for this time.
+      requestedCwd.delete(nodeId);
       set((s) => {
         if (!s.sessions[nodeId]) return s;
         const sessions = { ...s.sessions };

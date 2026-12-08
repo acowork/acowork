@@ -1129,6 +1129,7 @@
     "newFile": "New file",
     "newFolder": "New folder",
     "refresh": "Refresh",
+    "openShell": "このワークスペースでシェルを開く",
     "addWorkspace": "ワークスペースを追加",
     "title": "ワークスペース",
     "remoteBrowseTitle": "リモートサーバーを閲覧",

@@ -1420,6 +1420,7 @@
     "newFile": "新建文件",
     "newFolder": "新建文件夹",
     "refresh": "刷新",
+    "openShell": "在此工作区打开 Shell",
     "addWorkspace": "添加工作区",
     "title": "工作区",
     "remoteBrowseTitle": "浏览远程服务器",

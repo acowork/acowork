@@ -72,6 +72,7 @@ import { DocTreeSidebar } from "../../views/doc/DocTreeSidebar";
 import { DocLibraryDialog } from "../../views/doc/DocLibraryDialog";
 import { AppsTreeLeaves } from "./AppsTreeLeaves";
 import { ThemeModeIcon } from "../../lib/themeModeIcons";
+import { shellAccessLabelKey } from "../../lib/shellAccess";
 import {
   DEFAULT_THEME_PACK,
   TINTED_PACKS,
@@ -2123,27 +2124,6 @@ function TreeSectionHeader({
       )}
     </button>
   );
-}
-
-/**
- * ADR-130 §4.3: the icon's tooltip must distinguish "not allowed" from
- * "offline" from "this node has no shell" — they have different fixes, and a
- * single generic "unavailable" would send the user looking for the wrong one.
- * Missing field = a Gateway too old to have the feature at all.
- */
-function shellAccessLabelKey(access: ShellAccess | undefined): string {
-  switch (access) {
-    case "granted":
-      return "agentList.nodeShell";
-    case "node_offline":
-      return "agentList.nodeShellOffline";
-    case "node_unsupported":
-      return "agentList.nodeShellUnsupported";
-    case "gateway_disabled":
-      return "agentList.nodeShellDisabled";
-    default:
-      return "agentList.nodeShellUnavailable";
-  }
 }
 
 interface NodeGroupHeaderProps {

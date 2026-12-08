@@ -1,8 +1,8 @@
 import { useState, useCallback, useRef, useEffect } from "react";
-import { Search, RefreshCw, FolderOpen, FilePlus, FolderPlus, X, MessageSquarePlus, FileSearch, TextSearch, CaseSensitive, WholeWord } from "lucide-react";
+import { Search, RefreshCw, FolderOpen, FilePlus, FolderPlus, X, MessageSquarePlus, FileSearch, TextSearch, CaseSensitive, WholeWord, SquareTerminal } from "lucide-react";
 import { useAgentStore } from "../../stores/agentStore";
 import { useWorkspaceStore } from "../../stores/workspaceStore";
-import { useFileTreeStore, treeKey, isReadyNode, type TreeEntry, getCachedWorkspaceRoot } from "../../stores/fileTree";
+import { useFileTreeStore, treeKey, isReadyNode, workspaceRootKey, type TreeEntry, getCachedWorkspaceRoot } from "../../stores/fileTree";
 import { useChatStore } from "../../stores/chatStore";
 import { useChatSessionStore } from "../../stores/chatSessionStore";
 import { useFileEditorStore } from "../../stores/fileEditorStore";
@@ -27,6 +27,8 @@ import { GitStatusPanel } from "./git/GitStatusPanel";
 import { useGitStore } from "../../stores/gitStore";
 import { getGatewayUrl } from "../../lib/config";
 import { fileContentSearchUrl } from "../search/GlobalSearchDialog";
+import { openNodeShellTab } from "../../lib/shellTabs";
+import { shellAccessLabelKey, shellIconState } from "../../lib/shellAccess";
 
 /** Search box mode — the two halves of the box are mutually exclusive
  *  (a radio pair, not two filters): `files` answers "where is this file",
@@ -223,6 +225,48 @@ export function WorkspaceExplorer() {
         activeSessionId, sessionWorkspaceMap, chatDraft?.workspace,
         chatSurface,
     );
+    // ADR-130 §7.3: the panel's own shell entry. It opens a terminal *in this
+    // workspace* on the machine that hosts the agent, so the two facts it needs
+    // are both server answers — the agent's `node_id` and the Gateway's
+    // `shell_access` verdict for that node (D3: the UI never re-derives it).
+    // The tree's own root, not the registry entry: it is literally the
+    // directory the list below is showing (and `__agent_home__` resolves to the
+    // real home path here instead of the sentinel).
+    const workspacePath = useFileTreeStore((s) => {
+        const node = selectedAgentId
+            ? s.nodes[workspaceRootKey(selectedAgentId, currentWorkspaceId)]
+            : undefined;
+        return isReadyNode(node) ? node.root : "";
+    });
+    const shellNode = useAgentStore((s) =>
+        selectedAgent?.node_id
+            ? s.nodes.find((n) => n.node_id === selectedAgent.node_id)
+            : undefined,
+    );
+    const shellAccess = shellNode?.shell_access;
+    // Same decision the sidebar's node banner makes, from one place
+    // (`lib/shellAccess`): visible-but-disabled for the four reachability
+    // states, nothing at all for "no such verdict" and `denied`.
+    const shellIcon = shellIconState(shellAccess);
+    // Our own sentence when the icon is actionable, the Gateway's reason when it
+    // is not — the mapping lives in `lib/shellAccess` (same keys as the sidebar).
+    const shellLabel =
+        shellAccess === "granted"
+            ? t("workspace.openShell")
+            : t(shellAccessLabelKey(shellAccess));
+    const openShellHere = useCallback(() => {
+        if (!shellNode || shellAccess !== "granted") return;
+        openNodeShellTab(
+            shellNode.node_id,
+            shellNode.node_name || shellNode.node_id,
+            // The workspace directory *as the node sees it* — the registry path
+            // of the selected workspace, not a Desktop path. Empty (agent home,
+            // or a workspace the Gateway has not described) means "let the node
+            // pick its own default", which is the behaviour before this icon.
+            { cwd: workspacePath || undefined },
+        );
+    }, [shellNode, shellAccess, workspacePath]);
+
     // ADR-076 + design 27 Wave 5: a reference goes to the composer that is on
     // screen (Chat session or execution session). Read-only execution sessions
     // cannot send the next message, so they are not a target — but a Chat
@@ -1031,6 +1075,37 @@ export function WorkspaceExplorer() {
                         The previous per-icon accent / yellow hover colors
                         were dropped here — visual differentiation was
                         costing family parity for negligible gain. */}
+                    {/* ADR-130 §7.3 — the panel's own shell entry: a terminal in
+                        *this* workspace, on the machine hosting the agent. Its
+                        states mirror the sidebar's node-banner icon: rendered
+                        disabled rather than hidden when the machine cannot offer
+                        one, because "why is there no icon?" is a worse answer
+                        than a greyed icon carrying the reason; `denied` renders
+                        nothing (the caller may learn nothing about this node). */}
+                    {shellIcon.visible && (
+                        // `Tooltip`, not a native `title`: a disabled button
+                        // receives no pointer events, so the one state that
+                        // *needs* to explain itself is exactly the one a native
+                        // tooltip never shows. The wrapper carries the hover.
+                        <Tooltip content={shellLabel} variant="plain">
+                            <button
+                                type="button"
+                                onClick={openShellHere}
+                                disabled={!shellIcon.enabled}
+                                aria-label={shellLabel}
+                                data-testid="workspace-shell-btn"
+                                data-shell-access={shellAccess}
+                                className={cn(
+                                    "inline-flex items-center justify-center rounded h-6 w-6 transition-colors text-text-tertiary",
+                                    shellIcon.enabled
+                                        ? "hover:bg-[var(--color-accent)]/10 hover:text-text-tertiary dark:hover:bg-[var(--color-accent)]/15"
+                                        : "cursor-not-allowed opacity-40",
+                                )}
+                            >
+                                <SquareTerminal className="h-3.5 w-3.5" />
+                            </button>
+                        </Tooltip>
+                    )}
                     <div className="relative inline-flex">
                         <Tooltip content={t("workspace.newFile")} variant="plain">
                             <button

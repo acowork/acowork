@@ -45,6 +45,37 @@ describe("buildShellWsUrl", () => {
     const without = new URL(buildShellWsUrl({ baseUrl: "http://h:1", nodeId: "n-1", token: null, size }));
     expect(without.searchParams.has("access_token")).toBe(false);
   });
+
+  // The requested directory is a *path*, not a string to concatenate: a Windows
+  // drive letter, a backslash and a space all have to survive the round trip or
+  // the node opens the wrong place (or refuses a cwd that was never malformed).
+  it("carries the requested cwd percent-encoded, separators intact", () => {
+    const url = new URL(
+      buildShellWsUrl({
+        baseUrl: "http://h:1",
+        nodeId: "n-1",
+        token: null,
+        size,
+        cwd: "C:\Users\a b\proj&x",
+      }),
+    );
+    expect(url.searchParams.get("cwd")).toBe("C:\Users\a b\proj&x");
+    expect(url.search).not.toContain("proj&x");
+  });
+
+  it("carries a POSIX cwd unchanged", () => {
+    const url = new URL(
+      buildShellWsUrl({ baseUrl: "http://h:1", nodeId: "n-1", token: null, size, cwd: "/home/dev/work" }),
+    );
+    expect(url.searchParams.get("cwd")).toBe("/home/dev/work");
+  });
+
+  it("omits cwd entirely when the caller has no workspace directory", () => {
+    for (const cwd of [undefined, null, "", "   "]) {
+      const url = new URL(buildShellWsUrl({ baseUrl: "http://h:1", nodeId: "n-1", token: null, size, cwd }));
+      expect(url.searchParams.has("cwd")).toBe(false);
+    }
+  });
 });
 
 /** Minimal socket the transport drives; the test plays the node. */

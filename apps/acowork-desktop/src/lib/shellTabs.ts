@@ -26,10 +26,20 @@ const SHELL_TAB_PREFIX = "shell:";
  * Show `nodeId`'s shell: open (or focus) its tab, then make sure a session is
  * running for it. Both halves are idempotent, so a double click — or a tab
  * that survived a reconnect — never spawns a second PTY on the machine.
+ *
+ * `opts.cwd` is the directory the prompt should start in (ADR-130 §7.1) — the
+ * workspace panel passes the workspace root so its shell icon opens *in* the
+ * workspace. It lands only when no session exists yet for that node: the tab
+ * id is `shell:<nodeId>`, so an already-open shell is focused rather than
+ * re-rooted.
  */
-export function openNodeShellTab(nodeId: string, nodeName: string): void {
+export function openNodeShellTab(
+  nodeId: string,
+  nodeName: string,
+  opts?: { cwd?: string },
+): void {
   useFileEditorStore.getState().openShellTab(nodeId, nodeName);
-  useShellStore.getState().openShell(nodeId, nodeName);
+  useShellStore.getState().openShell(nodeId, nodeName, opts);
 }
 
 /** The node ids of open shell tabs, in tab order. */

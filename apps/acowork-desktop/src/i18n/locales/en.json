@@ -932,6 +932,7 @@
     "newFile": "New file",
     "newFolder": "New folder",
     "refresh": "Refresh",
+    "openShell": "Open a shell in this workspace",
     "addWorkspace": "Add Workspace",
     "title": "Workspace",
     "remoteBrowseTitle": "Browse Remote Server",
