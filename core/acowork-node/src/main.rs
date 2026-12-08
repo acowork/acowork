@@ -1,6 +1,6 @@
 //! acowork-node CLI entry point.
 
-use acowork_node::cli::Cli;
+use acowork_node::adapter::cli::Cli;
 use clap::Parser;
 
 fn main() {

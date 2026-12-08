@@ -74,6 +74,134 @@ run_node_redline() {
     echo "acowork-node dependency red line: OK"
 }
 
+# acowork-node layering (refactor S1): `model/` is pure data + invariants
+# and `middleware/common/` is business-agnostic mechanism. Both may only
+# depend inward on `crate::model` — never on a business module, a protocol
+# adapter or the state container. Comment lines are ignored so module
+# docs may still name the modules that drive them.
+run_node_layer_redline() {
+    echo "Checking acowork-node layer red lines (model / middleware / service)..."
+    local violations
+    violations=$(grep -rn "crate::" acowork-node/src/model acowork-node/src/middleware/common --include="*.rs" \
+        | grep -v ":[0-9]*:[[:space:]]*//" \
+        | grep -v "crate::model" || true)
+    if [ -n "$violations" ]; then
+        echo "ERROR: acowork-node model/ and middleware/common/ may only reference crate::model (dependencies point inward)"
+        echo "$violations"
+        exit 1
+    fi
+    # The service layer is traits + DTOs + typed errors: it may not reach
+    # an implementation, an adapter or the state aggregate.
+    local service_violations
+    service_violations=$(grep -rn "crate::" acowork-node/src/service --include="*.rs" \
+        | grep -v ":[0-9]*:[[:space:]]*//" \
+        | grep -vE "crate::(model|service)" || true)
+    if [ -n "$service_violations" ]; then
+        echo "ERROR: acowork-node service/ may only reference crate::model and crate::service (adapters depend on it, never the reverse)"
+        echo "$service_violations"
+        exit 1
+    fi
+    # Domain middleware implements a service: model + middleware + service
+    # only. `crate::state` and `crate::lsp_registry` are the transitional
+    # aggregates (S2/S3 move them into the model + domain layers).
+    # `crate::shell` is not transitional but pinned: ADR-130 §15 keeps the
+    # PTY and frame modules at `shell/pty.rs` / `shell/protocol.rs` so the
+    # feature can be rolled back by deleting that directory, so the shell
+    # session table stays there and the domain wraps it.
+    local domain_violations
+    domain_violations=$(grep -rn "crate::" acowork-node/src/middleware/domain --include="*.rs" \
+        | grep -v ":[0-9]*:[[:space:]]*//" \
+        | grep -vE "crate::(model|middleware|service|state|shell|test_support)" || true)
+    if [ -n "$domain_violations" ]; then
+        echo "ERROR: acowork-node middleware/domain/ may only reference model / middleware / service (+ the transitional state / lsp_registry aggregates and the ADR-130-pinned shell table)"
+        echo "$domain_violations"
+        exit 1
+    fi
+    # The adapter edge translates protocols into service calls. It may
+    # wire an implementation (that is what an edge does) but never reach
+    # the daemon internals: `control`, `cli`, `sidecar`, `memory_migration`
+    # and `os_service` are off limits. `state` / `shell` / `lsp_registry`
+    # are the aggregates the HTTP state still carries, `proxy` /
+    # `lsp_converge` the two seams wired at the edge; both groups shrink
+    # as the remaining S1/S4 steps land.
+    local adapter_violations
+    adapter_violations=$(grep -rn "crate::" acowork-node/src/adapter --include="*.rs"         | grep -v ":[0-9]*:[[:space:]]*//"         | grep -vE "crate::(adapter|service|model|middleware|state|shell|control|test_support)" || true)
+    if [ -n "$adapter_violations" ]; then
+        echo "ERROR: acowork-node adapter/ may only reach services and the wiring seams, never the daemon internals"
+        echo "$adapter_violations"
+        exit 1
+    fi
+    # `control` is allowed above only because the CLI is the process entry
+    # that starts the daemon. The protocol edges themselves may never
+    # reach it: an HTTP route or an MQTT message goes through a service.
+    local edge_violations
+    edge_violations=$(grep -rn "crate::control" acowork-node/src/adapter/http acowork-node/src/adapter/mqtt --include="*.rs" \
+        | grep -v ":[0-9]*:[[:space:]]*//" || true)
+    if [ -n "$edge_violations" ]; then
+        echo "ERROR: acowork-node http/mqtt adapters must call a service, not the control plane"
+        echo "$edge_violations"
+        exit 1
+    fi
+    # The CLI is the process entry, so it may start the daemon and run the
+    # one-shot enrollment session (both are composition). Every other
+    # operator command goes through a service: rename / leave are node
+    # administration, not control-plane assembly.
+    local cli_violations
+    cli_violations=$(grep -rnE "NodeControlPlane::(rename|leave)" acowork-node/src/adapter --include="*.rs"         | grep -v ":[0-9]*:[[:space:]]*//" || true)
+    if [ -n "$cli_violations" ]; then
+        echo "ERROR: acowork-node CLI rename/leave must call NodeAdminService, not the control plane"
+        echo "$cli_violations"
+        exit 1
+    fi
+    # No protocol type below the adapter edge. middleware/common/auth is
+    # the router guard and is deliberately exempt.
+    local protocol_violations
+    # Test code is out of scope: a domain test that spins up an axum stub
+    # server exercises the seam, it does not put a protocol type in the
+    # layer. Per file, everything from `#[cfg(test)]` on is skipped.
+    protocol_violations=$(for f in $(find acowork-node/src/model acowork-node/src/service \
+            acowork-node/src/middleware/domain -name "*.rs"); do
+        awk '/#\[cfg\(test\)\]/{exit} /(^|[^a-z_])(axum|tower)::/ && $0 !~ /^[[:space:]]*\/\// {print FILENAME":"FNR": "$0}' "$f"
+    done || true)
+    if [ -n "$protocol_violations" ]; then
+        echo "ERROR: axum/tower types must stay in the adapter layer (acowork-node model / service / middleware-domain)"
+        echo "$protocol_violations"
+        exit 1
+    fi
+    # The node fact aggregate locks per fact (unit table / install table /
+    # relay / snapshot). Wrapping it in one shared lock again reintroduces
+    # the class the split removed: a business task holding the global write
+    # lock across a filesystem round-trip stalls every reader, which is why
+    # /health used to need a two-second lock probe. `SharedNodeState` is a
+    # plain Arc, and no accessor may hand a guard out.
+    local global_lock_violations
+    global_lock_violations=$(grep -rnE "(RwLock|Mutex)<(crate::state::)?NodeState>|RwLock::new\((crate::state::)?NodeState|RwLock::new\((node_state|state)\)\)|-> *(tokio::sync::)?RwLock(Read|Write)Guard" \
+        acowork-node/src acowork-node/tests --include="*.rs" \
+        | grep -v ":[0-9]*:[[:space:]]*//" || true)
+    if [ -n "$global_lock_violations" ]; then
+        echo "ERROR: acowork-node NodeState locks per fact — never wrap it in a shared lock or return a lock guard"
+        echo "$global_lock_violations"
+        exit 1
+    fi
+    # The MQTT reply-path slot is a CURRENT binding, not a first-wins fact:
+    # `install` replaces, `release` is owner-scoped. With a `OnceLock::set`
+    # the binding depended on *who asked first*, so a second control plane in
+    # the same process (a node restarted in-process, `enroll` then `start`)
+    # published every reply through the first one's dead connection — and the
+    # caller was told "sent". The e2e daemon test failed 4/5 in the full suite
+    # and passed alone for exactly this reason.
+    local dispatcher_violations
+    dispatcher_violations=$(grep -nE "OnceLock" \
+        acowork-node/src/middleware/common/mqtt_dispatcher.rs \
+        | grep -vE "^[0-9]+:[[:space:]]*//" || true)
+    if [ -n "$dispatcher_violations" ]; then
+        echo "ERROR: acowork-node reply-path slot is a current binding — install replaces, release is owner-scoped; no OnceLock"
+        echo "$dispatcher_violations"
+        exit 1
+    fi
+    echo "acowork-node layer red lines: OK"
+}
+
 # ADR-065 §7 #1 red line: ErrorKind::MqttState MUST NOT appear outside
 # acowork-mqtt-session. Reintroducing this literal in any consumer
 # crate (Node / Gateway / Desktop / Runtime) recreates the original
@@ -1661,6 +1789,7 @@ $hits
 
 run_all_redlines() {
     run_node_redline
+    run_node_layer_redline
     run_mqtt_redline
     run_gateway_fs_redline
     run_user_boundary_redline

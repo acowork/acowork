@@ -67,3 +67,6 @@ tempfile = { workspace = true }
 acowork-memory = { workspace = true }
 # Router oneshot tests (proxy auth gate).
 tower = { workspace = true }
+# End-to-end tests: an embedded broker so the enrollment / rename / leave /
+# daemon flows run against a real MQTT server instead of a stub.
+rumqttd = { workspace = true }

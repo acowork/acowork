@@ -23,15 +23,16 @@ use tokio_tungstenite::tungstenite::Message;
 
 use super::*;
 use axum::http;
-use crate::config::NodeConfig;
-use crate::identity::{EnrollmentState, NodeIdentity};
-use crate::state::{LspRelayControl, NodeHttpState, NodeState};
+use crate::model::config::NodeConfig;
+use crate::model::identity::{EnrollmentState, NodeIdentity};
+use crate::state::{NodeState};
+use crate::adapter::http::state::{LspRelayControl, NodeHttpState};
 
 pub(super) const TOKEN: &str = "e2e-node-token";
 
 fn state(home: &Path, max_sessions: usize) -> NodeHttpState {
     NodeHttpState {
-        node: std::sync::Arc::new(tokio::sync::RwLock::new(NodeState::new(4))),
+        node: std::sync::Arc::new(NodeState::new(4)),
         config: NodeConfig {
             home: home.to_path_buf(),
             shell_enabled: true,
@@ -47,7 +48,7 @@ fn state(home: &Path, max_sessions: usize) -> NodeHttpState {
             created_at: chrono::Utc::now(),
             enrolled_at: None,
         })),
-        lsp: crate::lsp_registry::for_tests(home, None),
+        lsp: crate::middleware::domain::lsp_registry::for_tests(home, None),
         lsp_relay: LspRelayControl::detached("127.0.0.1", 1),
         shell: std::sync::Arc::new(session::ShellRegistry::new(max_sessions)),
     }
@@ -127,6 +128,33 @@ pub(super) async fn settle(ws: &mut Ws) {
     }
 }
 
+/// Assert the registry slot came back, within a bounded wait.
+///
+/// The server sends `exit` BEFORE it closes the socket and drops its
+/// `SessionGuard` (see the tail of `shell::session_body`), so "the client
+/// saw exit" does not mean "the table is empty already" — the close
+/// handshake (`limits::CLOSE_GRACE`) and the log line sit in between.
+/// Asserting emptiness synchronously is a race that a loaded runner wins;
+/// the property these tests actually own is that the slot is released
+/// **on its own**, which is what this waits for.
+///
+/// The budget is the production close grace plus scheduler slack, so it
+/// can never be shorter than the path it is waiting on.
+pub(super) async fn assert_slot_released(state: &NodeHttpState) {
+    let budget = super::limits::CLOSE_GRACE + Duration::from_secs(7);
+    let deadline = tokio::time::Instant::now() + budget;
+    loop {
+        let held = state.shell.len();
+        if held == 0 {
+            return;
+        }
+        if tokio::time::Instant::now() >= deadline {
+            panic!("the shell slot was never released ({held} still held after {budget:?})");
+        }
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+}
+
 /// Next control frame (text), decoded. Binary frames are skipped: the caller
 /// that cares about output accumulates it separately.
 pub(super) async fn next_control(ws: &mut Ws, budget: Duration) -> Value {
@@ -188,7 +216,8 @@ pub(super) async fn echo_line(ws: &mut Ws, marker: &str) -> String {
 #[tokio::test(flavor = "multi_thread")]
 async fn a_real_shell_round_trips_over_the_node_socket() {
     let home = tempfile::tempdir().unwrap();
-    let addr = serve(state(home.path(), limits::MAX_SESSIONS_PER_NODE)).await;
+    let st = state(home.path(), limits::MAX_SESSIONS_PER_NODE);
+    let addr = serve(st.clone()).await;
 
     let mut ws = connect(addr, Some(TOKEN), "?cols=100&rows=30").await;
 
@@ -242,7 +271,11 @@ async fn a_real_shell_round_trips_over_the_node_socket() {
     assert_eq!(exit["t"], "exit", "got {exit}");
     assert_eq!(exit["reason"], "killed");
 
-    // 6. The slot was released (RAII), so the table is empty again.
+    // 6. The slot was released (RAII), so the table is empty again. Waited
+    //    for, not asserted synchronously: `exit` goes out BEFORE the guard
+    //    drops (the RFC 6455 close handshake sits in between), so "the client
+    //    saw exit" has never implied "the table is already empty".
+    assert_slot_released(&st).await;
     let listed: Value = reqwest::Client::new()
         .get(format!("http://{addr}/shell/sessions"))
         .header("X-ACowork-Node-Token", TOKEN)

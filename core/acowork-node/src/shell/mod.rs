@@ -52,19 +52,18 @@ use std::time::Instant;
 
 use axum::extract::ws::rejection::WebSocketUpgradeRejection;
 use axum::extract::ws::{CloseFrame, Message, WebSocket, WebSocketUpgrade};
-use axum::extract::{Path, RawQuery, State};
+use axum::extract::{RawQuery, State};
 use axum::http::{header, HeaderMap, StatusCode};
 use axum::response::{IntoResponse, Response};
-use axum::routing::{delete, get};
+use axum::routing::get;
 use axum::{Json, Router};
 use acowork_core::shell_discovery::ShellCandidate;
 use futures_util::stream::SplitSink;
 use futures_util::{SinkExt, StreamExt};
 use tracing::Instrument as _;
-use uuid::Uuid;
 
-use crate::config::NodeConfig;
-use crate::state::NodeHttpState;
+use crate::model::config::NodeConfig;
+use crate::adapter::http::state::NodeHttpState;
 
 use self::protocol::{ClientFrame, ErrorCode, ExitReason, ServerFrame};
 use self::pty::{PtySession, PtySpec};
@@ -72,11 +71,18 @@ use self::session::{SessionState, ShellMeta};
 
 /// Mount the shell routes. The caller merges this into the node HTTP router.
 pub fn router(state: NodeHttpState) -> Router {
-    Router::new()
+    let identity = state.identity.clone();
+    let control = crate::adapter::http::shell::routes(std::sync::Arc::new(
+        crate::middleware::domain::shell::NodeShellService::new(
+            state.shell.clone(),
+            state.config.shell_enabled,
+        ),
+    ));
+    let router = Router::new()
         .route("/shell", get(handle_shell))
-        .route("/shell/sessions", get(list_sessions))
-        .route("/shell/sessions/{sid}", delete(kill_session))
         .with_state(state)
+        .merge(control);
+    crate::middleware::common::auth::guard(router, identity)
 }
 
 fn json_error(status: StatusCode, code: &'static str, message: &'static str) -> Response {
@@ -158,9 +164,6 @@ async fn handle_shell(
     RawQuery(query): RawQuery,
     ws: Result<WebSocketUpgrade, WebSocketUpgradeRejection>,
 ) -> Response {
-    if let Some(denied) = crate::proxy::authorize(&state, &headers, "shell").await {
-        return denied;
-    }
     if !state.config.shell_enabled {
         return json_error(
             StatusCode::CONFLICT,
@@ -204,47 +207,6 @@ async fn handle_shell(
 /// `GET /shell/sessions` — the owner/admin session list, and the audit query
 /// surface ("who opened a shell on this machine, when, with how much
 /// traffic").
-async fn list_sessions(State(state): State<NodeHttpState>, headers: HeaderMap) -> Response {
-    if let Some(denied) = crate::proxy::authorize(&state, &headers, "shell").await {
-        return denied;
-    }
-    if !state.config.shell_enabled {
-        return json_error(
-            StatusCode::CONFLICT,
-            "shell_not_supported",
-            "this node does not offer a shell",
-        );
-    }
-    Json(state.shell.sessions()).into_response()
-}
-
-/// `DELETE /shell/sessions/{sid}` — end somebody else's session.
-async fn kill_session(
-    State(state): State<NodeHttpState>,
-    Path(sid): Path<String>,
-    headers: HeaderMap,
-) -> Response {
-    if let Some(denied) = crate::proxy::authorize(&state, &headers, "shell").await {
-        return denied;
-    }
-    if !state.config.shell_enabled {
-        return json_error(
-            StatusCode::CONFLICT,
-            "shell_not_supported",
-            "this node does not offer a shell",
-        );
-    }
-    let Ok(id) = Uuid::parse_str(&sid) else {
-        return json_error(StatusCode::NOT_FOUND, "session_not_found", "no such session");
-    };
-    if state.shell.kill(id) {
-        tracing::info!(target: "shell", session_id = %id, "shell: session killed from the session list");
-        Json(serde_json::json!({ "killed": true, "session_id": id.to_string() })).into_response()
-    } else {
-        json_error(StatusCode::NOT_FOUND, "session_not_found", "no such session")
-    }
-}
-
 /// Run one session to completion. Every exit path funnels through the tail of
 /// this function, and `guard` frees the slot on drop — including when this
 /// task panics.
@@ -526,6 +488,7 @@ async fn session_body(
     } else {
         let _ = tokio::time::timeout(limits::CLOSE_GRACE, sink.close()).await;
     }
+    drain_peer_close(&mut stream).await;
 
     session.advance(SessionState::Closed);
 
@@ -539,7 +502,49 @@ async fn session_body(
         exit_code = ?code,
         "shell session closed"
     );
+    // Free the slot BEFORE the close handshake below: how long that takes is
+    // the peer's business (up to `CLOSE_GRACE` for one that never answers),
+    // and a node sitting at its session ceiling must not stay there because a
+    // rude client did not reply. Only the socket lingers.
     drop(guard);
+    drain_peer_close(&mut stream).await;
+}
+
+/// Read the peer's half of the close handshake, bounded by
+/// [`limits::CLOSE_GRACE`].
+///
+/// RFC 6455 §7.1.1: whoever sends `Close` first still waits for the peer's
+/// `Close` before the TCP connection goes away. Skipping that wait is not a
+/// tidy-up detail — it loses the `exit` frame:
+///
+/// - the peer answers our `Close` (and may still be writing terminal input or
+///   a DSR reply) into a socket we have already dropped;
+/// - the OS answers that data with RST, and on Windows an RST *discards*
+///   whatever was still queued for us, so the client's `recv` reports
+///   "connection reset" instead of the `exit` frame that was already in its
+///   buffer.
+///
+/// That is exactly how `node_shutdown_ends_sessions_with_its_own_reason` and
+/// `the_lifetime_ceiling_reclaims_a_session_that_never_goes_idle` failed
+/// intermittently (~20%, only under load): a client that is still typing when
+/// the session ends beat the exit frame to the socket. Draining turns the
+/// reset into an ordinary FIN. The grace keeps a peer that never replies from
+/// pinning the session — and with it the registry slot and the PTY.
+async fn drain_peer_close(stream: &mut futures_util::stream::SplitStream<WebSocket>) {
+    let drained = tokio::time::timeout(limits::CLOSE_GRACE, async {
+        while let Some(Ok(frame)) = stream.next().await {
+            if matches!(frame, Message::Close(_)) {
+                break;
+            }
+        }
+    })
+    .await;
+    if drained.is_err() {
+        tracing::debug!(
+            target: "shell",
+            "shell: peer did not answer the close handshake inside CLOSE_GRACE"
+        );
+    }
 }
 
 /// Send one message under [`limits::SEND_TIMEOUT`].
