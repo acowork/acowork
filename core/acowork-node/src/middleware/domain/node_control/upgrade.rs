@@ -2,7 +2,7 @@ use acowork_core::mqtt_proto::NodeUpgrade;
 use acowork_core::node::node_agent_installed_topic;
 
 use crate::middleware::common::package_download::download_package;
-use crate::control::dispatcher;
+use crate::middleware::common::mqtt_dispatcher as dispatcher;
 
 use acowork_core::mqtt_proto::NodeEvent;
 
@@ -58,7 +58,7 @@ pub(super) async fn handle(
     // outside it (261a8f77 lock-discipline class).
     let (result, upgraded_info) = {
         let mut node = state.write().await;
-        let result = crate::package::upgrade::upgrade_package(
+        let result = crate::middleware::domain::package::upgrade::upgrade_package(
             &cmd.instance_id,
             &cmd.agent_id,
             &source_path,
@@ -81,7 +81,7 @@ pub(super) async fn handle(
             // Republish retained inventory with the new version so
             // the Gateway refreshes its installed_agents entry.
             if let Some(info) = upgraded_info
-                && let Some(entry) = crate::package::build_installed_info(&info)
+                && let Some(entry) = crate::middleware::domain::package::build_installed_info(&info)
             {
                 let installed_topic =
                     node_agent_installed_topic(&reply.node_id, &info.instance_id);

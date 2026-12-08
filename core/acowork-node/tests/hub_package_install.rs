@@ -26,7 +26,7 @@
 
 use std::path::{Path, PathBuf};
 
-use acowork_node::package::install::install_package;
+use acowork_node::middleware::domain::package::install::install_package;
 use acowork_node::state::NodeState;
 
 /// The directory holding the hub-built `.bot` packages.

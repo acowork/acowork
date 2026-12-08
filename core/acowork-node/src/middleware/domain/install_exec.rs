@@ -1,10 +1,10 @@
 //! Node-side install executor (ADR-073 install atomicity).
 //!
-//! [`InstallGate`](crate::package::install_gate::InstallGate) owns
+//! [`InstallGate`](crate::middleware::common::install_gate::InstallGate) owns
 //! **when** an install runs (one slot per node); this module owns
 //! **what** running one means on a Node: resolve the package source,
 //! land it in `{packages_dir}/{agent_id}/{instance_id}/` through the
-//! shared [`install_package`](crate::package::install::install_package)
+//! shared [`install_package`](crate::middleware::domain::package::install::install_package)
 //! path, and publish the retained inventory entry the Gateway
 //! aggregates.
 //!
@@ -12,7 +12,7 @@
 //! serialization mechanism (no filesystem, no HTTP, no MQTT) so its
 //! invariants stay unit-testable against a fake executor, while every
 //! side effect lives here behind the
-//! [`InstallExecutor`](crate::package::install_gate::InstallExecutor)
+//! [`InstallExecutor`](crate::middleware::common::install_gate::InstallExecutor)
 //! seam.
 
 use std::path::PathBuf;
@@ -24,10 +24,10 @@ use acowork_core::node::node_agent_installed_topic;
 use async_trait::async_trait;
 use tokio::sync::RwLock;
 
-use super::dispatcher;
-use crate::config::NodeConfig;
-use crate::identity::NodeIdentity;
-use crate::package::install_gate::{InstallExecutor, InstallOutcomeSink};
+use crate::middleware::common::mqtt_dispatcher as dispatcher;
+use crate::model::config::NodeConfig;
+use crate::model::identity::NodeIdentity;
+use crate::middleware::common::install_gate::{InstallExecutor, InstallOutcomeSink};
 use crate::state::{NodeState, SharedNodeState};
 
 /// Resolve an existing instance of `agent_id` from the install table.
@@ -186,7 +186,7 @@ impl InstallExecutor for NodeInstallExecutor {
         // lock-discipline class as 261a8f77).
         let result = {
             let mut node = self.state.write().await;
-            crate::package::install::install_package(
+            crate::middleware::domain::package::install::install_package(
                 &source_path,
                 &self.packages_dir,
                 &mut node,
@@ -202,7 +202,7 @@ impl InstallExecutor for NodeInstallExecutor {
             Ok(info) => {
                 // Publish retained inventory (ADR-055 §6.5) — the
                 // Gateway aggregates this into installed_agents.
-                if let Some(entry) = crate::package::build_installed_info(&info) {
+                if let Some(entry) = crate::middleware::domain::package::build_installed_info(&info) {
                     let topic = node_agent_installed_topic(&self.node_id, &info.instance_id);
                     if let Err(e) = dispatcher::publish_installed_info(topic, entry).await {
                         tracing::warn!(error = %e, "Failed to publish retained installed info");
@@ -230,7 +230,7 @@ impl InstallExecutor for NodeInstallExecutor {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::state::InstalledAgent;
+    use crate::model::agent::InstalledAgent;
 
     fn installed(agent_id: &str, instance_id: &str) -> InstalledAgent {
         let manifest = acowork_core::AgentManifest::from_toml(&format!(

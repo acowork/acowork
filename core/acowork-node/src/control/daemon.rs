@@ -9,9 +9,10 @@ use acowork_core::mqtt_proto::{data_envelope, DataEnvelope};
 use acowork_core::node::{node_info_topic, node_ready_topic, node_status_topic};
 use rumqttc::QoS;
 
-use super::dispatcher;
+use crate::middleware::common::mqtt_dispatcher as dispatcher;
 use crate::adapter::mqtt::presence::reassert_presence;
-use super::{refresh_live_advertise_host, NodeControlPlane};
+use super::NodeControlPlane;
+use crate::middleware::domain::node_control::advertise::refresh_live_advertise_host;
 use crate::model::error::NodeError;
 use crate::model::identity::{EnrollmentState, NodeIdentity};
 use crate::model::node_info::build_node_info;

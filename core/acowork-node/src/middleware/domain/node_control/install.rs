@@ -1,7 +1,7 @@
 use acowork_core::mqtt_proto::NodeInstall;
 use acowork_core::AgentInstanceId;
 
-use crate::control::install_exec;
+use crate::middleware::domain::install_exec;
 
 use acowork_core::mqtt_proto::NodeEvent;
 

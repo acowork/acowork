@@ -9,8 +9,8 @@ use std::sync::Arc;
 
 use tokio::sync::RwLock;
 
-use crate::config::NodeConfig;
-use crate::identity::{EnrollmentState, NodeIdentity};
+use crate::model::config::NodeConfig;
+use crate::model::identity::{EnrollmentState, NodeIdentity};
 use crate::state::{LspRelayControl, NodeHttpState, NodeState, SharedNodeState};
 
 /// A node HTTP state whose only variable is the enrollment token.

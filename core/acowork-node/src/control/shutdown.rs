@@ -17,7 +17,7 @@ use crate::state::NodeState;
 pub(super) async fn clear_retained(
     client: &AsyncClient,
     node_id: &str,
-    installed: &[crate::state::InstalledAgent],
+    installed: &[crate::model::agent::InstalledAgent],
 ) {
     let _ = client
         .publish(node_status_topic(node_id), QoS::AtLeastOnce, true, Vec::new())

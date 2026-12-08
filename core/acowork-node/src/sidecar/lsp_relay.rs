@@ -3,7 +3,7 @@
 //!
 //! Migrated from the Gateway's `lifecycle/lsp_relay.rs` (the pre-cut
 //! host) with a mechanical error-type re-base: `GatewayError` →
-//! [`crate::error::NodeError`], `crate::lifecycle::process::*` →
+//! [`crate::model::error::NodeError`], `crate::lifecycle::process::*` →
 //! [`crate::middleware::domain::agent_lifecycle::spawn`]. Semantics are unchanged — the Node is now
 //! the host because the LSP server must share the filesystem with the
 //! agent workspace (`root_uri = file://{workspace_root}`).
@@ -13,15 +13,15 @@
 //! `/health` to the Node's own `/health` endpoint — the parent liveness
 //! signal is now the Node, not the Gateway.
 
+use crate::model::lsp_relay::{LspRelayHealthStatus, LspRelayProcessState};
 use std::fs;
 use std::path::Path;
 use std::process::Stdio;
 
-use crate::error::{NodeError, Result};
+use crate::model::error::{NodeError, Result};
 
 // Moved to `model` (S1): re-exported so `sidecar::lsp_relay::*` paths
 // keep resolving.
-pub use crate::model::lsp_relay::{LspRelayHealthStatus, LspRelayProcessState, LSP_RELAY_DEFAULT_PORT};
 
 /// Shared HTTP client for LSP Relay REST calls.
 ///
@@ -330,6 +330,7 @@ pub async fn wait_for_lsp_relay_ready(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::model::lsp_relay::LSP_RELAY_DEFAULT_PORT;
 
     /// Pull the value following `flag` out of the argv.
     fn argv_value(argv: &[String], flag: &str) -> String {

@@ -5,7 +5,7 @@
 //! Runtime process table (migrated from gateway `lifecycle/`) and the
 //! local install table (migrated from gateway `package_manager/`)
 //! land here — `SharedState` / `GatewayError` references are
-//! re-based onto this type + [`crate::error::NodeError`].
+//! re-based onto this type + [`crate::model::error::NodeError`].
 
 use std::path::Path;
 use std::sync::Arc;
@@ -13,22 +13,18 @@ use std::sync::Arc;
 use chrono::Utc;
 use tokio::sync::{RwLock, mpsc};
 
-use crate::error::Result;
-use crate::identity::NodeIdentity;
+use crate::model::error::Result;
+use crate::model::identity::NodeIdentity;
 use crate::middleware::common::port_allocator::PortAllocator;
 
 
-// S1: the pure data types moved to `model/`; these re-exports keep the
-// existing `crate::state::*` paths resolving while call sites migrate.
-pub use crate::model::agent::{AgentSlot, AgentSnapshot, InstalledAgent};
-pub use crate::model::install::InstallTable;
-pub use crate::model::snapshot::NodeRuntimeSnapshot;
-pub use crate::model::unit;
-
-pub use unit::{
-    AgentPhase, AgentUnit, StartGrant, StartRefusal, StartedRuntime, StopGrant, StopRefusal,
-    UnitTable,
-};
+// The process/install/snapshot data models live in `crate::model`; this
+// module is the aggregate handle over them (its split into independent
+// handles is the remaining S1 step).
+use crate::model::agent::{AgentSlot, AgentSnapshot, InstalledAgent};
+use crate::model::install::InstallTable;
+use crate::model::snapshot::NodeRuntimeSnapshot;
+use crate::model::unit::{self};
 
 /// Node Agent in-memory state.
 #[derive(Debug)]
@@ -313,7 +309,7 @@ pub struct NodeHttpState {
     pub identity: Arc<RwLock<NodeIdentity>>,
     /// Node config — the rename route persists `identity.json` under
     /// `config.home` and rebuilds the `NodeInfo` snapshot with it.
-    pub config: crate::config::NodeConfig,
+    pub config: crate::model::config::NodeConfig,
     /// LSP server registry — the single writer of
     /// `{home}/lsp_servers.json` (ADR-091 D11).
     pub lsp: crate::lsp_registry::SharedLspRegistry,

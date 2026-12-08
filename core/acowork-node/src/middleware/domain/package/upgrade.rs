@@ -24,7 +24,7 @@ use super::install::install_package;
 use std::io::Read;
 use std::path::Path;
 
-use crate::error::{NodeError, Result};
+use crate::model::error::{NodeError, Result};
 use crate::state::NodeState;
 
 /// Upgrade a .bot package (signature fingerprint consistency check required)
@@ -169,7 +169,7 @@ fn parse_manifest_from_zip(package_path: &Path) -> Result<acowork_core::AgentMan
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::state::InstalledAgent;
+    use crate::model::agent::InstalledAgent;
     use std::io::Write;
     use std::path::PathBuf;
 
@@ -333,7 +333,7 @@ mod tests {
     /// name* — is neither touched nor merged into the package copy.
     #[test]
     fn upgrade_updates_the_packaged_skill_without_touching_the_instance_override() {
-        use crate::package::skills::{agent_skills_dir, install_skill_package};
+        use crate::middleware::domain::package::skills::{agent_skills_dir, install_skill_package};
 
         let temp_dir = std::env::temp_dir().join(format!(
             "acowork-test-upgrade-both-layers-{}",
@@ -448,7 +448,7 @@ mod tests {
     /// which the upgrade branch below deletes wholesale.
     #[test]
     fn upgrade_keeps_imported_instance_skill() {
-        use crate::package::skills::{agent_skills_dir, install_skill_package, load_skills_from_dir};
+        use crate::middleware::domain::package::skills::{agent_skills_dir, install_skill_package, load_skills_from_dir};
 
         let temp_dir = std::env::temp_dir().join(format!(
             "acowork-test-upgrade-skill-{}",

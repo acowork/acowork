@@ -16,7 +16,7 @@ pub(super) async fn handle(
     let skills_dir = {
         let node = state.read().await;
         match node.installed_agents.get(&key) {
-            Some(info) => crate::package::skills::agent_skills_dir(&info.install_path),
+            Some(info) => crate::middleware::domain::package::skills::agent_skills_dir(&info.install_path),
             None => {
                 return reply.msg(
                     "error",
@@ -25,7 +25,7 @@ pub(super) async fn handle(
             }
         }
     };
-    match crate::package::skills::install_skill_package(
+    match crate::middleware::domain::package::skills::install_skill_package(
         std::path::Path::new(&cmd.zip_path),
         &skills_dir,
     ) {

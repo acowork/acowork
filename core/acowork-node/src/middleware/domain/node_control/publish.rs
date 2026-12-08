@@ -12,7 +12,7 @@ pub(super) async fn prepare(
     cmd: &NodePublishPrepare,
 ) -> NodeEvent {
     let mut node = state.write().await;
-    match crate::package::publish::prepare_publish(
+    match crate::middleware::domain::package::publish::prepare_publish(
         &cmd.instance_id,
         cmd.clean,
         &mut node,
@@ -53,7 +53,7 @@ pub(super) async fn build(
         Some(std::path::Path::new(&cmd.key_dir))
     };
     let node = state.read().await;
-    match crate::package::publish::build_package(
+    match crate::middleware::domain::package::publish::build_package(
         &cmd.instance_id,
         &cmd.agent_id,
         &output_dir,

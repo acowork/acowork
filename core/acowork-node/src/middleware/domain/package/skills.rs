@@ -13,7 +13,7 @@ use std::collections::HashMap;
 use std::io::Read;
 use std::path::{Path, PathBuf};
 
-use crate::error::{NodeError, Result};
+use crate::model::error::{NodeError, Result};
 
 /// A single skill entry in a list result.
 #[derive(Debug, Clone)]
@@ -106,7 +106,7 @@ pub fn load_skills_from_dir(skills_dir: &Path) -> HashMap<String, ParsedSkill> {
 /// distinction is the whole reason this function exists (ADR-124 D5):
 ///
 /// - `{install_path}/skills` is *package content*. An upgrade replaces it
-///   wholesale (see [`crate::package::upgrade`]), so anything written there is
+///   wholesale (see [`crate::middleware::domain::package::upgrade`]), so anything written there is
 ///   silently gone at the next upgrade, and it is signed material besides.
 /// - `{install_path}/workspace/skills` is *instance data*. It is the one
 ///   directory an upgrade preserves, and it travels with the instance when it

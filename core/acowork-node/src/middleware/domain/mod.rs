@@ -7,8 +7,11 @@
 
 pub mod agent_lifecycle;
 pub mod fs_browse;
+pub mod install_exec;
 pub mod lsp;
+pub mod node_control;
 pub mod node_identity;
+pub mod package;
 pub mod package_content;
 pub mod runtime_directory;
 pub mod shell;

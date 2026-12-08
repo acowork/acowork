@@ -280,7 +280,7 @@ async fn scan_windows(bin_name: &str) -> Vec<RuntimeCandidate> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::state::InstalledAgent;
+    use crate::model::agent::InstalledAgent;
 
     fn args(v: &[&str]) -> Vec<String> {
         v.iter().map(|s| s.to_string()).collect()

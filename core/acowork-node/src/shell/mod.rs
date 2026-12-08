@@ -62,7 +62,7 @@ use futures_util::stream::SplitSink;
 use futures_util::{SinkExt, StreamExt};
 use tracing::Instrument as _;
 
-use crate::config::NodeConfig;
+use crate::model::config::NodeConfig;
 use crate::state::NodeHttpState;
 
 use self::protocol::{ClientFrame, ErrorCode, ExitReason, ServerFrame};

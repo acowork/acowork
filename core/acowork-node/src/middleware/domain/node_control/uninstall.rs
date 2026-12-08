@@ -1,7 +1,7 @@
 use acowork_core::mqtt_proto::NodeUninstall;
 use acowork_core::node::node_agent_installed_topic;
 
-use crate::control::dispatcher;
+use crate::middleware::common::mqtt_dispatcher as dispatcher;
 
 use acowork_core::mqtt_proto::NodeEvent;
 
@@ -23,7 +23,7 @@ pub(super) async fn handle(
     // reaper regression).
     let result = {
         let mut node = state.write().await;
-        crate::package::uninstall::uninstall_package(
+        crate::middleware::domain::package::uninstall::uninstall_package(
             &cmd.instance_id,
             &cmd.agent_id,
             &install_dir,

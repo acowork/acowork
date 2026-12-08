@@ -52,9 +52,9 @@ pub(crate) fn build_lsps_payload(advertise_host: &str, port: u16, ready: bool) -
 /// (ADR-055 §6.7).
 ///
 /// Takes the client explicitly so the bootstrap closure can use its
-/// ConnAck-time client before `control::dispatcher` is installed; the
+/// ConnAck-time client before the shared dispatcher is installed; the
 /// supervisor path goes through
-/// [`crate::control::dispatcher::publish_lsps_state`] which delegates
+/// [`crate::sidecar::publish_lsps_state_shared`] which delegates
 /// here with the process-wide shared handle.
 pub(crate) async fn publish_lsps_state(
     client: &AsyncClient,
@@ -62,7 +62,7 @@ pub(crate) async fn publish_lsps_state(
     advertise_host: &str,
     port: u16,
     ready: bool,
-) -> Result<(), crate::error::NodeError> {
+) -> Result<(), crate::model::error::NodeError> {
     let payload = build_lsps_payload(advertise_host, port, ready);
     let envelope = DataEnvelope {
         version: 1,
@@ -76,7 +76,7 @@ pub(crate) async fn publish_lsps_state(
             prost::Message::encode_to_vec(&envelope),
         )
         .await
-        .map_err(|e| crate::error::NodeError::Mqtt(format!("Node publish lsps: {e}")))?;
+        .map_err(|e| crate::model::error::NodeError::Mqtt(format!("Node publish lsps: {e}")))?;
 
     let endpoint = if ready {
         format!("http://{advertise_host}:{port}")
@@ -96,7 +96,25 @@ pub(crate) async fn publish_lsps_state(
             serde_json::to_vec(&status).unwrap_or_default(),
         )
         .await
-        .map_err(|e| crate::error::NodeError::Mqtt(format!("Node publish sidecar status: {e}")))
+        .map_err(|e| crate::model::error::NodeError::Mqtt(format!("Node publish sidecar status: {e}")))
+}
+
+/// Publish the retained node-local LSP relay state (ADR-055 §6.7):
+/// the per-node `lsps` envelope + sidecar status topic. Delegates
+/// to [`publish_lsps_state`] with the process-wide
+/// shared handle (used by the sidecar supervisor's transitions).
+pub async fn publish_lsps_state_shared(
+    node_id: String,
+    advertise_host: String,
+    port: u16,
+    ready: bool,
+) -> Result<(), crate::model::error::NodeError> {
+    let Some(shared) = crate::middleware::common::mqtt_dispatcher::shared_client() else {
+        tracing::warn!("Node event dispatcher not installed — dropping lsps publish");
+        return Ok(());
+    };
+    let client = shared.lock().await.clone();
+    publish_lsps_state(&client, &node_id, &advertise_host, port, ready).await
 }
 
 #[cfg(test)]

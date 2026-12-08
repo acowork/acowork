@@ -219,8 +219,8 @@ async fn install_status(State(service): State<SharedLsp>, Path(name): Path<Strin
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::config::NodeConfig;
-    use crate::identity::{EnrollmentState, NodeIdentity};
+    use crate::model::config::NodeConfig;
+    use crate::model::identity::{EnrollmentState, NodeIdentity};
     use crate::lsp_registry::{for_tests, test_entry};
     use crate::state::{LspRelayControl, NodeState, SharedNodeState};
     use axum::body::Body;

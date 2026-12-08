@@ -55,9 +55,9 @@ use serde_json::Value;
 use thiserror::Error;
 use tokio::sync::RwLock;
 
-use crate::config::NodeConfig;
-use crate::error::{NodeError, Result};
-use crate::identity::NodeIdentity;
+use crate::model::config::NodeConfig;
+use crate::model::error::{NodeError, Result};
+use crate::model::identity::NodeIdentity;
 use crate::state::{NodeState, SharedNodeState};
 
 /// How many rounds a pass waits for the memory service to answer, and how long
@@ -604,15 +604,15 @@ mod tests {
             node_name: "migration-test".into(),
             node_token: Some("node-token-1".into()),
             gateway_addr: None,
-            enrollment: crate::identity::EnrollmentState::Enrolled,
+            enrollment: crate::model::identity::EnrollmentState::Enrolled,
             created_at: chrono::Utc::now(),
             enrolled_at: None,
         }))
     }
 
     /// A process-table entry, so `plan` can flag a running instance.
-    fn slot(instance_id: &str) -> crate::state::AgentSlot {
-        crate::state::AgentSlot {
+    fn slot(instance_id: &str) -> crate::model::agent::AgentSlot {
+        crate::model::agent::AgentSlot {
             instance_id: instance_id.to_string(),
             agent_id: "com.acowork.x".into(),
             pid: 4242,
@@ -645,7 +645,7 @@ mod tests {
         let root = std::env::temp_dir();
         let mut state = NodeState::new(16);
         for id in ["bbb", "aaa"] {
-            state.add_installed(crate::state::InstalledAgent {
+            state.add_installed(crate::model::agent::InstalledAgent {
                 instance_id: id.to_string(),
                 agent_id: "com.acowork.x".into(),
                 version: "1.0.0".into(),

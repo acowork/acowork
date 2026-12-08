@@ -1,7 +1,7 @@
 use acowork_core::mqtt_proto::NodeClone;
 use acowork_core::node::node_agent_installed_topic;
 
-use crate::control::dispatcher;
+use crate::middleware::common::mqtt_dispatcher as dispatcher;
 
 use acowork_core::mqtt_proto::NodeEvent;
 
@@ -20,15 +20,15 @@ pub(super) async fn handle(
     // directly (cross-machine memory export/import is a separate
     // §6.18 concern).
     let mode = match cmd.mode.as_str() {
-        "full" => crate::package::clone::CloneMode::Full,
-        _ => crate::package::clone::CloneMode::Skeleton,
+        "full" => crate::middleware::domain::package::clone::CloneMode::Full,
+        _ => crate::middleware::domain::package::clone::CloneMode::Skeleton,
     };
     let install_dir = config.packages_dir();
     // Scoped write lock: the retained-inventory publish below
     // must run without the state guard (261a8f77 class).
     let result = {
         let mut node = state.write().await;
-        crate::package::clone::clone_agent(
+        crate::middleware::domain::package::clone::clone_agent(
             &cmd.instance_id,
             &cmd.agent_id,
             &cmd.new_agent_id,
@@ -43,7 +43,7 @@ pub(super) async fn handle(
             // Publish retained inventory so the Gateway aggregates
             // the new agent into installed_agents (and registers
             // cron via the install-completed is_new hook).
-            if let Some(entry) = crate::package::build_installed_info(&info) {
+            if let Some(entry) = crate::middleware::domain::package::build_installed_info(&info) {
                 let installed_topic =
                     node_agent_installed_topic(&reply.node_id, &info.instance_id);
                 let _ = dispatcher::publish_installed_info(installed_topic, entry).await;

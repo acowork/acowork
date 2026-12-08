@@ -30,7 +30,7 @@
 //!   and the package write routes.
 //!
 //! **Node keeps the `{instance_id} → loopback port` mapping private**
-//! (§6.4): the port comes from [`crate::state::AgentSlot::http_port`],
+//! (§6.4): the port comes from [`crate::model::agent::AgentSlot::http_port`],
 //! allocated by the Node at spawn time. ADR-073: the `{id}` in
 //! `/agents/{id}/*` is the runtime instance id (UUIDv4), NOT the
 //! package id.
@@ -179,7 +179,7 @@ async fn proxy_agent(
             // inventory is the only source for a stopped agent, and every
             // human-facing surface reads it.
             if status.is_success() && refreshes_inventory(&method, &rest)
-                && let Err(e) = crate::package::republish_installed_info(&state, &id).await
+                && let Err(e) = crate::middleware::domain::package::republish_installed_info(&state, &id).await
             {
                 // The Runtime already answered the user; a failed republish
                 // here is not the user's problem (the Runtime's own identity
@@ -285,8 +285,8 @@ mod tests {
     use tokio::sync::RwLock;
     use tower::ServiceExt;
 
-    use crate::config::NodeConfig;
-    use crate::identity::{EnrollmentState, NodeIdentity};
+    use crate::model::config::NodeConfig;
+    use crate::model::identity::{EnrollmentState, NodeIdentity};
     use crate::state::{NodeState, NodeHttpState};
 
     fn http_state(node_token: Option<&str>) -> NodeHttpState {

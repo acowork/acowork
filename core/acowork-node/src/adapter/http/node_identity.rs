@@ -79,8 +79,8 @@ mod tests {
     use std::sync::Arc;
     use tower::ServiceExt;
 
-    use crate::config::NodeConfig;
-    use crate::identity::{EnrollmentState, NodeIdentity};
+    use crate::model::config::NodeConfig;
+    use crate::model::identity::{EnrollmentState, NodeIdentity};
     use crate::state::NodeState;
 
     const TEST_TOKEN: &str = "test-token";

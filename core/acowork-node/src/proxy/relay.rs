@@ -280,10 +280,10 @@ mod tests {
     // non-trivial logic; this is its one runnable check: a fake relay
     // behind the real node proxy router, exercised over the wire.
 
-    use crate::config::NodeConfig;
-    use crate::identity::{EnrollmentState, NodeIdentity};
+    use crate::model::config::NodeConfig;
+    use crate::model::identity::{EnrollmentState, NodeIdentity};
     use crate::state::{NodeHttpState, NodeState};
-    use crate::sidecar::lsp_relay::LspRelayProcessState;
+    use crate::model::lsp_relay::LspRelayProcessState;
     use axum::extract::ws::WebSocketUpgrade;
     use axum::routing::get;
     use std::sync::Arc;

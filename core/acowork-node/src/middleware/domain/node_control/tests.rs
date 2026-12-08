@@ -148,7 +148,7 @@
         state
             .write()
             .await
-            .set_install_gate(crate::package::install_gate::InstallGate::new());
+            .set_install_gate(crate::middleware::common::install_gate::InstallGate::new());
         state
     }
 
@@ -182,7 +182,7 @@
         let state = gated_state().await;
         let config = test_config();
         let existing = uuid::Uuid::new_v4().to_string();
-        state.write().await.add_installed(crate::state::InstalledAgent {
+        state.write().await.add_installed(crate::model::agent::InstalledAgent {
             instance_id: existing.clone(),
             agent_id: "com.test.agent".to_string(),
             version: "1.0.0".to_string(),
@@ -233,8 +233,8 @@
     }
 
     /// A slot for an instance this node is not spawning (adopted / fixture).
-    fn running_slot(instance_id: &str) -> crate::state::AgentSlot {
-        crate::state::AgentSlot {
+    fn running_slot(instance_id: &str) -> crate::model::agent::AgentSlot {
+        crate::model::agent::AgentSlot {
             instance_id: instance_id.to_string(),
             agent_id: "com.test.agent".to_string(),
             pid: 4242,

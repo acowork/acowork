@@ -25,9 +25,9 @@ use std::path::PathBuf;
 #[cfg(not(windows))]
 use std::path::Path;
 
-use crate::config::NodeConfig;
-use crate::error::{NodeError, Result};
-use crate::identity::NodeIdentity;
+use crate::model::config::NodeConfig;
+use crate::model::error::{NodeError, Result};
+use crate::model::identity::NodeIdentity;
 
 /// The launchd label, fixed for the node agent (macOS-only: the systemd
 /// unit hard-codes its `Description=` instead of deriving from this).

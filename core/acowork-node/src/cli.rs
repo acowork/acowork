@@ -21,10 +21,10 @@ use std::path::{Path, PathBuf};
 
 use clap::{Parser, Subcommand};
 
-use crate::config::{resolve_home, NodeConfig};
+use crate::model::config::{resolve_home, NodeConfig};
 use crate::control::NodeControlPlane;
-use crate::error::NodeError;
-use crate::identity::NodeIdentity;
+use crate::model::error::NodeError;
+use crate::model::identity::NodeIdentity;
 use crate::state::NodeState;
 
 /// ACowork Node Agent — per-machine Runtime host (ADR-055).
@@ -619,7 +619,7 @@ impl Cli {
     }
 }
 
-fn print_status(identity: &Option<NodeIdentity>, snapshot: Option<&crate::state::NodeRuntimeSnapshot>) {
+fn print_status(identity: &Option<NodeIdentity>, snapshot: Option<&crate::model::snapshot::NodeRuntimeSnapshot>) {
     match identity {
         Some(id) => {
             println!("node_id     : {}", id.node_id);
@@ -670,7 +670,7 @@ async fn migrate_memory(
     // `agents list` build it (§6.5). A running agent's store is skipped by the
     // pass itself, so this needs no live daemon to consult.
     let mut state = NodeState::new(config.max_agents);
-    crate::package::restore_installed_agents(&mut state, &config.packages_dir());
+    crate::middleware::domain::package::restore_installed_agents(&mut state, &config.packages_dir());
     let mut targets = crate::memory_migration::plan(&state);
     if let Some(instance) = instance {
         targets.retain(|t| t.instance_id == instance);
@@ -749,7 +749,7 @@ async fn migrate_memory(
 fn print_agents(home: &Path, packages_dir: &Path) {
     // Rebuild the install table from disk (same logic the daemon uses).
     let mut state = NodeState::new(16);
-    crate::package::restore_installed_agents(&mut state, packages_dir);
+    crate::middleware::domain::package::restore_installed_agents(&mut state, packages_dir);
 
     let snapshot = NodeState::load_snapshot(home);
 
@@ -815,7 +815,7 @@ fn tail_logs(
     // relying on a stale state.json (which only persists running-agent
     // PIDs, not the install inventory).
     let mut state = NodeState::new(16);
-    crate::package::restore_installed_agents(&mut state, packages_dir);
+    crate::middleware::domain::package::restore_installed_agents(&mut state, packages_dir);
     let info = state
         .installed_agents
         .get(instance_id)

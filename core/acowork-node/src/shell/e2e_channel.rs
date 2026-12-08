@@ -23,8 +23,8 @@ use tokio_tungstenite::tungstenite::Message;
 
 use super::*;
 use axum::http;
-use crate::config::NodeConfig;
-use crate::identity::{EnrollmentState, NodeIdentity};
+use crate::model::config::NodeConfig;
+use crate::model::identity::{EnrollmentState, NodeIdentity};
 use crate::state::{LspRelayControl, NodeHttpState, NodeState};
 
 pub(super) const TOKEN: &str = "e2e-node-token";

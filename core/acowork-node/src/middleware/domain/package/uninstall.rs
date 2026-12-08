@@ -7,7 +7,7 @@
 
 use std::path::Path;
 
-use crate::error::{NodeError, Result};
+use crate::model::error::{NodeError, Result};
 use crate::state::NodeState;
 
 /// Uninstall a .bot package

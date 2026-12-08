@@ -15,14 +15,15 @@ use rumqttc::{AsyncClient, QoS};
 use tokio::sync::{Mutex, RwLock};
 
 use crate::middleware::common::request_dedup::RequestDedup;
-use super::dispatcher;
-use super::install_exec;
+use crate::middleware::common::mqtt_dispatcher as dispatcher;
+use crate::middleware::domain::install_exec;
 use crate::adapter::mqtt::incoming::handle_incoming;
 use crate::middleware::common::mqtt_client::{
     NodeMqttClient, NodeMqttMessageCallback, SharedNodeMqttCredentials,
 };
 use crate::adapter::mqtt::presence::node_ready_envelope;
-use super::{refresh_live_advertise_host, NodeControlPlane};
+use super::NodeControlPlane;
+use crate::middleware::domain::node_control::advertise::refresh_live_advertise_host;
 use crate::model::config::NodeConfig;
 use crate::model::error::NodeError;
 use crate::model::identity::NodeIdentity;
@@ -62,7 +63,7 @@ impl NodeControlPlane {
             s.begin_boot(&config.home);
             // Rebuild the local install table from the packages dir so a
             // restart re-discovers installed agents (ADR-055 §6.5).
-            crate::package::restore_installed_agents(&mut s, &config.packages_dir());
+            crate::middleware::domain::package::restore_installed_agents(&mut s, &config.packages_dir());
             s
         };
         let state: SharedNodeState = Arc::new(RwLock::new(node_state));
@@ -188,7 +189,7 @@ impl NodeControlPlane {
                     .cloned()
                     .collect();
                 for entry in installed {
-                    let Some(info) = crate::package::build_installed_info(&entry) else {
+                    let Some(info) = crate::middleware::domain::package::build_installed_info(&entry) else {
                         continue;
                     };
                     let installed_topic = node_agent_installed_topic(&node_id, &entry.instance_id);
@@ -333,15 +334,17 @@ impl NodeControlPlane {
         // Incoming control command dispatch.
         let dispatch_node_id = node_id.clone();
         let dispatch_dedup = dedup.clone();
-        let dispatch_state = state.clone();
-        let dispatch_config = config.clone();
+        let dispatch_service: std::sync::Arc<dyn crate::service::node_control::NodeControlService> =
+            std::sync::Arc::new(crate::middleware::domain::node_control::DaemonNodeControl::new(
+                config.clone(),
+                state.clone(),
+            ));
         let dispatch_home = config.home.clone();
         let dispatch_credentials = bs_credentials.clone();
         let message_callback: NodeMqttMessageCallback = Arc::new(move |topic, payload| {
             let node_id = dispatch_node_id.clone();
             let dedup = dispatch_dedup.clone();
-            let state = dispatch_state.clone();
-            let config = dispatch_config.clone();
+            let service = dispatch_service.clone();
             let identity = dispatch_identity.clone();
             let home = dispatch_home.clone();
             let credentials = dispatch_credentials.clone();
@@ -367,8 +370,7 @@ impl NodeControlPlane {
                     &topic,
                     &payload,
                     &dedup,
-                    &state,
-                    &config,
+                    service.as_ref(),
                     &identity,
                 )
                 .await
@@ -401,7 +403,7 @@ impl NodeControlPlane {
         // created above. Until this runs, an install command is refused
         // with a clear error instead of being silently queued.
         {
-            let executor: Arc<dyn crate::package::install_gate::InstallExecutor> =
+            let executor: Arc<dyn crate::middleware::common::install_gate::InstallExecutor> =
                 Arc::new(install_exec::NodeInstallExecutor::new(
                     state.clone(),
                     &config,
@@ -410,9 +412,9 @@ impl NodeControlPlane {
                 ));
             // The sink completes the caller's operation once the slot has
             // processed the job — the immediate reply only says "queued".
-            let sink: Arc<dyn crate::package::install_gate::InstallOutcomeSink> =
+            let sink: Arc<dyn crate::middleware::common::install_gate::InstallOutcomeSink> =
                 Arc::new(install_exec::NodeInstallOutcomeSink::new(node_id.clone()));
-            let gate = crate::package::install_gate::InstallGate::new();
+            let gate = crate::middleware::common::install_gate::InstallGate::new();
             state.write().await.set_install_gate(gate.clone());
             tokio::spawn(async move { gate.run_worker(executor, sink).await });
         }

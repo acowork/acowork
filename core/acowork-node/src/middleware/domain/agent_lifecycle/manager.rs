@@ -2,7 +2,7 @@
 //! gateway `lifecycle/manager.rs`).
 //!
 //! Re-based from `GatewayError` / `SharedState` to
-//! [`crate::error::NodeError`] / [`crate::state::SharedNodeState`].
+//! [`crate::model::error::NodeError`] / [`crate::state::SharedNodeState`].
 //!
 //! Note the scope change vs. the Gateway: the node is NOT the authority
 //! for agent policy (e.g. "system agent cannot be stopped" or
@@ -13,7 +13,8 @@
 
 
 use crate::model::error::{NodeError, Result};
-use super::spawn::{spawn_agent_process, PortAllocator};
+use super::spawn::spawn_agent_process;
+use crate::middleware::common::port_allocator::PortAllocator;
 use crate::middleware::common::process_ops::kill_agent_process;
 use crate::model::unit::{StartRefusal, StartedRuntime, StopRefusal};
 use crate::model::agent::AgentSlot;
@@ -85,7 +86,7 @@ impl ProcessManager {
     ///
     /// Takes `&self`: the manager is immutable configuration plus an
     /// executor, and cross-command exclusion lives in the unit table
-    /// ([`crate::state::unit`]), not in a mutable borrow. `&mut self` used
+    /// ([`crate::model::unit`]), not in a mutable borrow. `&mut self` used
     /// to *look* like the thing serialising starts, which is exactly the
     /// misreading that let two of them race.
     ///

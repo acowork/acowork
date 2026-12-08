@@ -51,7 +51,7 @@ struct NodeInventoryRepublish(NodeHttpState);
 #[async_trait::async_trait]
 impl InventoryRepublish for NodeInventoryRepublish {
     async fn republish(&self, instance_id: &str) -> Result<(), String> {
-        crate::package::republish_installed_info(&self.0, instance_id).await
+        crate::middleware::domain::package::republish_installed_info(&self.0, instance_id).await
     }
 }
 
@@ -270,9 +270,10 @@ mod tests {
     use tokio::sync::RwLock;
     use tower::ServiceExt;
 
-    use crate::config::NodeConfig;
-    use crate::identity::{EnrollmentState, NodeIdentity};
-    use crate::state::{InstalledAgent, NodeState};
+    use crate::model::config::NodeConfig;
+    use crate::model::identity::{EnrollmentState, NodeIdentity};
+    use crate::state::{NodeState};
+use crate::model::agent::{InstalledAgent};
 
     /// Every route is behind `authorize`, which is fail-closed, so the
     /// default fixture is an enrolled node and the default request

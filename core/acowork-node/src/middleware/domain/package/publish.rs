@@ -10,7 +10,7 @@ use std::path::Path;
 
 use acowork_core::packaging::PackageOptions;
 
-use crate::error::{NodeError, Result};
+use crate::model::error::{NodeError, Result};
 use crate::state::NodeState;
 
 // ── S4.2: Publish prepare ──────────────────────────────────────────────
@@ -489,7 +489,7 @@ fn is_valid_agent_id(agent_id: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::state::InstalledAgent;
+    use crate::model::agent::InstalledAgent;
 
     fn create_test_agent(state: &mut NodeState, agent_id: &str, install_path: &str) {
         let install_path = Path::new(install_path);

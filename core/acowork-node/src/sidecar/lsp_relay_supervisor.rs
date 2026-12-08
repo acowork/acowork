@@ -127,7 +127,7 @@ pub struct LspRelaySupervisorConfig {
 /// logged, never fatal (the next transition or node re-bootstrap
 /// re-asserts it).
 async fn publish_lsps_state(cfg: &LspRelaySupervisorConfig, ready: bool) {
-    let _ = crate::control::dispatcher::publish_lsps_state(
+    let _ = crate::sidecar::publish_lsps_state_shared(
         cfg.node_id.clone(),
         cfg.advertise_host.clone(),
         cfg.port,

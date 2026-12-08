@@ -1,15 +1,14 @@
 //! Command execution for the node control plane (ADR-055 §6.2).
 //!
-//! S3 step 1: the dispatcher moved out of `control/mod.rs` unchanged so the
-//! daemon loop and the command surface can be reviewed separately. The
-//! per-command split (one module per capability) is the next step; this one
-//! is pure file surgery.
+//! One module per command; `handle` is the UUID gate plus the dispatch.
+//! The MQTT edge reaches this through [`crate::service::node_control`].
 
 use acowork_core::mqtt_proto::{node_control_command, NodeControlCommand, NodeEvent};
 use acowork_core::AgentInstanceId;
 
-use crate::config::NodeConfig;
-use super::refresh_live_advertise_host;
+use crate::model::config::NodeConfig;
+use advertise::refresh_live_advertise_host;
+pub(crate) mod advertise;
 mod clone;
 mod install;
 mod lifecycle;
@@ -145,3 +144,27 @@ pub(crate) async fn handle_command(
 
 #[cfg(test)]
 mod tests;
+
+/// The daemon's command executor: node configuration plus the shared
+/// state handle, one command at a time.
+pub struct DaemonNodeControl {
+    config: NodeConfig,
+    state: SharedNodeState,
+}
+
+impl DaemonNodeControl {
+    pub fn new(config: NodeConfig, state: SharedNodeState) -> Self {
+        Self { config, state }
+    }
+}
+
+#[async_trait::async_trait]
+impl crate::service::node_control::NodeControlService for DaemonNodeControl {
+    async fn handle(
+        &self,
+        command: &NodeControlCommand,
+        node_token: Option<&str>,
+    ) -> NodeEvent {
+        handle_command(&self.state, &self.config, command, node_token).await
+    }
+}

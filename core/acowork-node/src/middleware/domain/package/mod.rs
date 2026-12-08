@@ -12,7 +12,6 @@ pub mod install;
 // Moved to `middleware/common` (S1): a pure serialization mechanism
 // (no fs / HTTP / MQTT). Re-exported so `package::install_gate::*` paths
 // keep resolving.
-pub use crate::middleware::common::install_gate;
 pub mod publish;
 pub mod skills;
 pub mod uninstall;
@@ -22,7 +21,8 @@ use std::path::Path;
 
 use acowork_core::mqtt_proto::InstalledAgentInfo;
 
-use crate::state::{InstalledAgent, NodeHttpState, NodeState};
+use crate::state::{NodeHttpState, NodeState};
+use crate::model::agent::{InstalledAgent};
 
 /// Build the retained `InstalledAgentInfo` payload for a locally-installed
 /// agent (ADR-055 §6.5). Returns `None` if the manifest fails to serialize
@@ -151,7 +151,7 @@ pub async fn republish_installed_info(
     };
     let node_id = state.identity.read().await.node_id.clone();
     let topic = acowork_core::node::node_agent_installed_topic(&node_id, instance_id);
-    crate::control::dispatcher::publish_installed_info(topic, info)
+    crate::middleware::common::mqtt_dispatcher::publish_installed_info(topic, info)
         .await
         .map_err(|e| format!("cannot publish the installed info of '{instance_id}': {e}"))
 }

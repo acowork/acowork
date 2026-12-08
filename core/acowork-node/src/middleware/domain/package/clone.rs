@@ -20,8 +20,9 @@
 
 use std::path::Path;
 
-use crate::error::{NodeError, Result};
-use crate::state::{InstalledAgent, NodeState};
+use crate::model::error::{NodeError, Result};
+use crate::state::{NodeState};
+use crate::model::agent::{InstalledAgent};
 
 /// Clone mode: what to copy from the source agent
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

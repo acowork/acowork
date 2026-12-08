@@ -13,13 +13,11 @@ use acowork_core::node::{node_agent_events_topic, node_events_topic};
 use prost::Message as _;
 use tokio::sync::{Mutex, RwLock};
 
-use crate::control::commands::handle_command;
+use crate::service::node_control::NodeControlService;
 use crate::middleware::common::request_dedup::RequestDedup;
-use crate::control::dispatcher;
-use crate::model::config::NodeConfig;
+use crate::middleware::common::mqtt_dispatcher as dispatcher;
 use crate::model::error::NodeError;
 use crate::model::identity::NodeIdentity;
-use crate::state::SharedNodeState;
 
 /// Extract (node_id, Some(instance_id)) from an agent-level control
 /// topic or (node_id, None) from a node-level control topic. Returns
@@ -65,8 +63,7 @@ pub(crate) async fn handle_incoming(
     topic: &str,
     payload: &[u8],
     dedup: &Arc<Mutex<RequestDedup>>,
-    state: &SharedNodeState,
-    config: &NodeConfig,
+    service: &dyn NodeControlService,
     identity: &Arc<RwLock<NodeIdentity>>,
 ) -> Result<(), NodeError> {
     let Some((topic_node_id, agent_id)) = parse_control_topic(topic, own_node_id) else {
@@ -133,7 +130,7 @@ pub(crate) async fn handle_incoming(
     }
 
     let node_token = identity.read().await.node_token.clone();
-    let reply = handle_command(state, config, &command, node_token.as_deref()).await;
+    let reply = service.handle(&command, node_token.as_deref()).await;
     let reply_clone = reply.clone();
     {
         let mut d = dedup.lock().await;

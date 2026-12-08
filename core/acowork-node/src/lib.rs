@@ -40,16 +40,12 @@
 
 pub mod adapter;
 pub mod cli;
-pub mod config;
 pub mod control;
-pub mod error;
-pub mod identity;
 pub mod lsp_converge;
 pub mod lsp_registry;
 pub mod memory_migration;
 pub mod model;
 pub mod middleware;
-pub mod package;
 pub mod proxy;
 pub mod os_service;
 pub mod service;

@@ -9,7 +9,7 @@
 //! spool to a temp file first.
 //!
 //! Re-based from `GatewayError`/`GatewayState` to
-//! [`crate::error::NodeError`]/[`crate::state::NodeState`]. The
+//! [`crate::model::error::NodeError`]/[`crate::state::NodeState`]. The
 //! Gateway-side cron registration (S3.3) is intentionally NOT carried
 //! over — cron scheduling is a Gateway global-resource concern
 //! (ADR-055 §6.5); the Gateway registers cron triggers from the
@@ -18,8 +18,9 @@
 use std::io::Read;
 use std::path::Path;
 
-use crate::error::{NodeError, Result};
-use crate::state::{InstalledAgent, NodeState};
+use crate::model::error::{NodeError, Result};
+use crate::state::{NodeState};
+use crate::model::agent::{InstalledAgent};
 
 /// Install a .bot package from a file path.
 ///

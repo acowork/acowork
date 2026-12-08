@@ -117,6 +117,20 @@ run_node_layer_redline() {
         echo "$domain_violations"
         exit 1
     fi
+    # The adapter edge translates protocols into service calls. It may
+    # wire an implementation (that is what an edge does) but never reach
+    # the daemon internals: `control`, `cli`, `sidecar`, `memory_migration`
+    # and `os_service` are off limits. `state` / `shell` / `lsp_registry`
+    # are the aggregates the HTTP state still carries, `proxy` /
+    # `lsp_converge` the two seams wired at the edge; both groups shrink
+    # as the remaining S1/S4 steps land.
+    local adapter_violations
+    adapter_violations=$(grep -rn "crate::" acowork-node/src/adapter --include="*.rs"         | grep -v ":[0-9]*:[[:space:]]*//"         | grep -vE "crate::(adapter|service|model|middleware|state|shell|lsp_registry|proxy|lsp_converge|test_support)" || true)
+    if [ -n "$adapter_violations" ]; then
+        echo "ERROR: acowork-node adapter/ may only reach services and the wiring seams, never the daemon internals"
+        echo "$adapter_violations"
+        exit 1
+    fi
     # No protocol type below the adapter edge. middleware/common/auth is
     # the router guard and is deliberately exempt.
     local protocol_violations

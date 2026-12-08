@@ -7,8 +7,8 @@
 use acowork_core::mqtt_proto::{data_envelope, DataEnvelope, NodeEnroll};
 use acowork_core::node::node_enroll_topic;
 
-use crate::config::NodeConfig;
-use crate::identity::NodeIdentity;
+use crate::model::config::NodeConfig;
+use crate::model::identity::NodeIdentity;
 use crate::model::node_info::build_node_info;
 use prost::Message as _;
 use rumqttc::{AsyncClient, QoS};

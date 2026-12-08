@@ -2,7 +2,7 @@
 //! §6.20 — migrated from gateway `lifecycle/process.rs` + `manager.rs`).
 //!
 //! Re-based from `GatewayError` / `SharedState` to
-//! [`crate::error::NodeError`] / [`crate::state::SharedNodeState`].
+//! [`crate::model::error::NodeError`] / [`crate::state::SharedNodeState`].
 //! Sibling-binary location, process-group isolation, reaper and health
 //! semantics are unchanged from the Gateway implementation.
 //!
@@ -19,7 +19,6 @@ use crate::state::SharedNodeState;
 
 // Moved to `middleware/common` (S1): re-exported so existing
 // `process::spawn::PortAllocator` paths keep resolving.
-pub use crate::middleware::common::port_allocator::PortAllocator;
 
 /// Handle to a spawned agent process.
 ///

@@ -13,14 +13,15 @@ use rumqttc::{AsyncClient, QoS};
 use tokio::sync::{Mutex, RwLock};
 
 use crate::middleware::common::request_dedup::RequestDedup;
-use super::dispatcher;
+use crate::middleware::common::mqtt_dispatcher as dispatcher;
 use super::enroll::{handle_enroll_result, publish_enroll};
 use crate::adapter::mqtt::incoming::handle_incoming;
 use crate::middleware::common::mqtt_client::{
     NodeMqttClient, NodeMqttMessageCallback, SharedNodeMqttCredentials,
 };
 use super::shutdown::{clear_retained, drain_running_agents};
-use super::{refresh_live_advertise_host, NodeControlPlane};
+use super::NodeControlPlane;
+use crate::middleware::domain::node_control::advertise::refresh_live_advertise_host;
 use crate::model::config::NodeConfig;
 use crate::model::error::NodeError;
 use crate::model::node_info::build_node_info;
@@ -112,8 +113,11 @@ impl NodeControlPlane {
 
         let dispatch_node_id = node_id.clone();
         let dispatch_dedup = dedup.clone();
-        let dispatch_state = state.clone();
-        let dispatch_config = config.clone();
+        let dispatch_service: std::sync::Arc<dyn crate::service::node_control::NodeControlService> =
+            std::sync::Arc::new(crate::middleware::domain::node_control::DaemonNodeControl::new(
+                config.clone(),
+                state.clone(),
+            ));
         let dispatch_home = config.home.clone();
         let dispatch_credentials = bs_credentials.clone();
         // Kept for the final persist below — message_callback moves
@@ -122,8 +126,7 @@ impl NodeControlPlane {
         let message_callback: NodeMqttMessageCallback = Arc::new(move |topic, payload| {
             let node_id = dispatch_node_id.clone();
             let dedup = dispatch_dedup.clone();
-            let state = dispatch_state.clone();
-            let config = dispatch_config.clone();
+            let service = dispatch_service.clone();
             let identity = dispatch_identity.clone();
             let home = dispatch_home.clone();
             let credentials = dispatch_credentials.clone();
@@ -147,8 +150,7 @@ impl NodeControlPlane {
                     &topic,
                     &payload,
                     &dedup,
-                    &state,
-                    &config,
+                    service.as_ref(),
                     &identity,
                 )
                 .await;
@@ -354,7 +356,7 @@ impl NodeControlPlane {
         // Rebuild the install table to enumerate the retained `installed`
         // topics that must be cleared.
         let mut state = NodeState::new(config.max_agents);
-        crate::package::restore_installed_agents(&mut state, &config.packages_dir());
+        crate::middleware::domain::package::restore_installed_agents(&mut state, &config.packages_dir());
         let installed: Vec<_> = state.installed_agents.values().cloned().collect();
 
         let node_id_for_cb = node_id.clone();
