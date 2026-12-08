@@ -35,6 +35,7 @@ import { invoke } from "@tauri-apps/api/core";
 
 import { fetchNodes } from "./gateway-api";
 import type {
+  AppProcessHealth,
   NodeInfo,
   ProbeSource,
   ServiceHealth,
@@ -86,6 +87,16 @@ interface GatewayNodeDiagnosticRow {
   has_lsp_relay: boolean;
 }
 
+interface GatewayAppProcessRow {
+  app_id: string;
+  name: string;
+  version: string;
+  running: boolean;
+  ready: boolean;
+  port: number;
+  pid: number;
+}
+
 interface GatewayDiagnosePayload {
   gateway: {
     version: string;
@@ -99,6 +110,12 @@ interface GatewayDiagnosePayload {
   embed: GatewaySubsystemSnapshot;
   pm: GatewaySubsystemSnapshot;
   doc: GatewaySubsystemSnapshot;
+  /** ADR-101: the standalone memory service. */
+  memory?: GatewaySubsystemSnapshot;
+  /** ADR-084: the standalone account service (`acowork-user`). */
+  user?: GatewaySubsystemSnapshot;
+  /** ADR-116: one row per enabled generic-runtime app process. */
+  apps?: GatewayAppProcessRow[];
   nodes: {
     total: number;
     online: number;
@@ -423,6 +440,11 @@ function isGatewayDiagnosePayload(v: unknown): v is GatewayDiagnosePayload {
     isSubsystemSnapshot(d.embed) &&
     isSubsystemSnapshot(d.pm) &&
     isSubsystemSnapshot(d.doc) &&
+    // `memory` / `user` / `apps` are optional: a Gateway build without
+    // them (older release) must still map, just with fewer rows.
+    (d.memory === undefined || isSubsystemSnapshot(d.memory)) &&
+    (d.user === undefined || isSubsystemSnapshot(d.user)) &&
+    (d.apps === undefined || Array.isArray(d.apps)) &&
     !!nodes &&
     typeof nodes.total === "number" &&
     typeof nodes.online === "number" &&
@@ -435,7 +457,7 @@ function isGatewayDiagnosePayload(v: unknown): v is GatewayDiagnosePayload {
  *  process that hasn't completed its startup health check is still
  *  unusable to callers. */
 function subsystemRow(
-  service_type: "embed" | "pm" | "doc",
+  service_type: "embed" | "pm" | "doc" | "memory" | "user",
   group: ServiceHealth["group"],
   sub: GatewaySubsystemSnapshot,
   version: string,
@@ -482,7 +504,7 @@ function mapGatewaySnapshot(
   latency: number,
   client: MqttStatusSnapshot | null,
   now: number,
-): Record<ServiceType, ServiceHealth> {
+): { services: Partial<Record<ServiceType, ServiceHealth>>; apps: AppProcessHealth[] } {
   const gwVersion = payload.gateway.version || "unknown";
 
   // gateway — reaching this endpoint at all IS the liveness proof.
@@ -586,6 +608,50 @@ function mapGatewaySnapshot(
     latency,
     now,
   );
+  // memory / user — standalone supervised services (ADR-101 / ADR-084).
+  // Absent in the payload means "this Gateway build does not report
+  // it" — the row is omitted, never rendered red.
+  const memory = payload.memory
+    ? subsystemRow("memory", "important", payload.memory, gwVersion, latency, now)
+    : undefined;
+  const user = payload.user
+    ? subsystemRow("user", "important", payload.user, gwVersion, latency, now)
+    : undefined;
+
+  // apps (ADR-116) — one row per hosted app process.
+  const apps: AppProcessHealth[] = (payload.apps ?? []).map((a) => {
+    if (!a.running) {
+      return {
+        app_id: a.app_id,
+        name: a.name,
+        version: a.version,
+        online: false,
+        detail: "not running",
+        last_error: "app process not running",
+        probed_at: now,
+      };
+    }
+    if (!a.ready) {
+      return {
+        app_id: a.app_id,
+        name: a.name,
+        version: a.version,
+        online: false,
+        detail: `pid ${a.pid} · port ${a.port} · starting`,
+        last_error: "app process starting (not ready)",
+        probed_at: now,
+      };
+    }
+    return {
+      app_id: a.app_id,
+      name: a.name,
+      version: a.version,
+      online: true,
+      detail: `pid ${a.pid} · port ${a.port}`,
+      last_error: null,
+      probed_at: now,
+    };
+  });
 
   // lsp-relay — node-local sidecar (ADR-055 §6.7); the snapshot only
   // carries the per-node capability flag, so the row aggregates it
@@ -616,13 +682,27 @@ function mapGatewaySnapshot(
           now,
         );
 
-  return { gateway, mqtt, node, embed, pm, doc, "lsp-relay": lspRelay };
+  return {
+    services: {
+      gateway,
+      mqtt,
+      node,
+      embed,
+      pm,
+      doc,
+      "lsp-relay": lspRelay,
+      ...(memory ? { memory } : {}),
+      ...(user ? { user } : {}),
+    },
+    apps,
+  };
 }
 
-/** Result of a snapshot fetch: the 7 rows plus the source tag the
+/** Result of a snapshot fetch: the rows plus the source tag the
  *  report carries for the `ServicesPanel` badge (P2-C). */
 export interface GatewayDiagnoseResult {
-  services: Record<ServiceType, ServiceHealth>;
+  services: Partial<Record<ServiceType, ServiceHealth>>;
+  apps: AppProcessHealth[];
   source: "gateway-api";
 }
 
@@ -647,8 +727,10 @@ export async function fetchGatewayDiagnose(
     const latency = Date.now() - started;
     const outcome = await localMqttSnapshot();
     const client = outcome.ok ? outcome.snapshot : null;
+    const mapped = mapGatewaySnapshot(payload, latency, client, now);
     return {
-      services: mapGatewaySnapshot(payload, latency, client, now),
+      services: mapped.services,
+      apps: mapped.apps,
       source: "gateway-api",
     };
   } catch {
@@ -659,7 +741,8 @@ export async function fetchGatewayDiagnose(
 /** Full-pass result envelope: the 7 rows plus which source produced
  *  them (surfaced as the source badge in `ServicesPanel`). */
 export interface ProbeAllResult {
-  services: Record<ServiceType, ServiceHealth>;
+  services: Partial<Record<ServiceType, ServiceHealth>>;
+  apps: AppProcessHealth[];
   source: ProbeSource;
 }
 
@@ -704,6 +787,7 @@ export async function probeAllServices(
         doc: override(optional.doc),
         "lsp-relay": override(optional["lsp-relay"]),
       },
+      apps: [],
       source: "direct",
     };
   }
@@ -717,6 +801,8 @@ export async function probeAllServices(
       doc: optional.doc,
       "lsp-relay": optional["lsp-relay"],
     },
+    // The legacy direct path cannot see supervised app processes.
+    apps: [],
     source: "direct",
   };
 }
@@ -732,7 +818,15 @@ export async function probeService(
   now: number = Date.now(),
 ): Promise<ServiceHealth> {
   const snap = await fetchGatewayDiagnose(gatewayUrl, now);
-  if (snap) return snap.services[service_type];
+  // The Gateway may not supervise this subsystem at all (older build,
+  // or a service that is not part of this deployment) — report it as
+  // "not reported" rather than pretending it is down.
+  if (snap) {
+    return (
+      snap.services[service_type] ??
+      emptyHealth(service_type, "optional", "not reported by this gateway", now)
+    );
+  }
   switch (service_type) {
     case "gateway":
       return probeGateway(gatewayUrl, now);
@@ -748,5 +842,15 @@ export async function probeService(
       const map = await probeOptionalSubsystems(gatewayUrl, now);
       return map[service_type];
     }
+    // memory / user are Gateway-supervised services: without the
+    // snapshot endpoint there is nothing to probe them against.
+    case "memory":
+    case "user":
+      return emptyHealth(
+        service_type,
+        "important",
+        "not reported by this gateway",
+        now,
+      );
   }
 }

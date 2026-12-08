@@ -185,7 +185,7 @@ export interface NodeInfo {
   shell_access?: ShellAccess;
 }
 
-/** ADR-130 §4.3: the five verdicts the Gateway returns per node. */
+/** ADR-130 §7.2: the five verdicts the Gateway returns per node. */
 export type ShellAccess =
   | "granted"
   | "denied"
@@ -252,7 +252,9 @@ export type ServiceType =
   | "embed"
   | "pm"
   | "doc"
-  | "lsp-relay";
+  | "lsp-relay"
+  | "memory"
+  | "user";
 
 /** How important a service is for the user-facing chat experience. */
 export type ServiceGroup = "critical" | "important" | "optional";
@@ -286,10 +288,35 @@ export interface ServiceHealth {
  *  Drives the source badge on `ServicesPanel` (P2-C). */
 export type ProbeSource = "gateway-api" | "direct";
 
+/** One hosted-app process row (ADR-116). Apps are variable-length, so
+ *  they live in an array next to the fixed `services` map instead of
+ *  being squeezed into the `ServiceType` union. */
+export interface AppProcessHealth {
+  /** App id from its manifest (stable key for the row). */
+  app_id: string;
+  /** Display name from the manifest. */
+  name: string;
+  /** Manifest version. */
+  version: string;
+  /** Whether the app process is running **and** ready. */
+  online: boolean;
+  /** Free-text detail (e.g. "pid 1234 · port 18100"). */
+  detail?: string;
+  /** Last error when `online === false`; `null` when healthy. */
+  last_error: string | null;
+  /** When this row was last probed (ms epoch). */
+  probed_at: number;
+}
+
 /** The full diagnostic snapshot. */
 export interface DiagnoseReport {
-  /** Per-service rows, keyed by `service_type` for O(1) lookup. */
-  services: Record<ServiceType, ServiceHealth>;
+  /** Per-service rows, keyed by `service_type` for O(1) lookup.
+   *  Partial: a Gateway that does not supervise a given subsystem
+   *  (or an old build without the snapshot endpoint) simply omits the
+   *  row — an absent row means "not reported", never "down". */
+  services: Partial<Record<ServiceType, ServiceHealth>>;
+  /** Hosted-app process rows (ADR-116) — variable-length, one per app. */
+  apps: AppProcessHealth[];
   /** Which probe path produced this report (see `ProbeSource`). */
   source: ProbeSource;
   /** When the full diagnose pass started (ms epoch). */

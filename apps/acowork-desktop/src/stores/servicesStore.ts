@@ -82,7 +82,7 @@ export const useServicesStore = create<ServicesState>((set, get) => ({
     set({ loading: true, lastError: null });
     const gatewayUrl = getGatewayUrl();
     try {
-      const { services, source } = await probeAllServices(
+      const { services, apps, source } = await probeAllServices(
         gatewayUrl,
         startedAt,
       );
@@ -93,10 +93,11 @@ export const useServicesStore = create<ServicesState>((set, get) => ({
       set({
         report: {
           services,
+          apps: apps ?? [],
           source,
           started_at: startedAt,
           finished_at: finishedAt,
-          gateway_reachable: services.gateway.online,
+          gateway_reachable: services.gateway?.online ?? false,
         },
         loading: false,
         lastProbeAt: finishedAt,
