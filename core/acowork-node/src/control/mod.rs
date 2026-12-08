@@ -1443,7 +1443,7 @@ impl NodeControlPlane {
             };
             let app = crate::proxy::router(node_http_state.clone())
                 .merge(crate::adapter::http::fs_browse::router(node_http_state.clone()))
-                .merge(crate::package_http::router(node_http_state.clone()))
+                .merge(crate::adapter::http::package_content::router(node_http_state.clone()))
                 .merge(crate::adapter::http::node_identity::router(node_http_state.clone()))
                 // ADR-123: this node's storage rows + the fan-out over the
                 // Runtimes it hosts (Gateway → Node → Runtime).

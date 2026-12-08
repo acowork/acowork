@@ -8,5 +8,6 @@
 pub mod fs_browse;
 pub mod lsp;
 pub mod node_identity;
+pub mod package_content;
 pub mod runtime_directory;
 pub mod storage;

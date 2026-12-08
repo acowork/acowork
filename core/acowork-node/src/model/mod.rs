@@ -13,6 +13,7 @@ pub mod identity;
 pub mod install;
 pub mod mqtt_error;
 pub mod node_info;
+pub mod package_assets;
 pub mod lsp_relay;
 pub mod lsp_registry;
 pub mod snapshot;

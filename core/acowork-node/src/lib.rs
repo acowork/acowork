@@ -39,7 +39,6 @@
 //! ```
 
 pub mod adapter;
-pub mod package_http;
 pub mod cli;
 pub mod config;
 pub mod control;

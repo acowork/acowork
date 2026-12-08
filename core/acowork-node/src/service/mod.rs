@@ -14,11 +14,13 @@
 //! copy of the rules.
 
 pub mod node_identity;
+pub mod package_content;
 pub mod lsp;
 pub mod storage;
 pub mod fs_browse;
 
 pub use fs_browse::{BrowseRequest, FsBrowseError, FsBrowseService};
 pub use lsp::{LspError, LspService};
+pub use package_content::{PackageContentService, PackageError};
 pub use node_identity::{NodeIdentityService, RenameError, RenameOutcome};
 pub use storage::{StorageError, StorageService};
