@@ -20,6 +20,7 @@ import { CopyButton } from "../common/CopyButton";
 import { useTranslation } from "../../i18n/useTranslation";
 import { useEscapeClose } from "../../hooks/useEscapeClose";
 import { cn } from "../../lib/utils";
+import { OverlayScrollbar } from "../common/OverlayScrollbar";
 import { DIALOG_BACKDROP_CLASS, DIALOG_SHEET_CLASS } from "../../lib/dialogChrome";
 
 /** Title line + chips. `data-pending-jobs` is the anchor tests and the
@@ -238,14 +239,13 @@ export function PendingJobCopyBlock({
 }) {
   return (
     <div className="group/copy relative">
-      <pre
-        className={cn(
-          "overflow-auto whitespace-pre-wrap break-all font-mono text-xs text-text",
-          maxHeightClass,
-        )}
+      <OverlayScrollbar
+        fill="flex"
+        containerClassName={maxHeightClass}
+        className="font-mono text-xs text-text"
       >
-        {text}
-      </pre>
+        <pre className="whitespace-pre-wrap break-all">{text}</pre>
+      </OverlayScrollbar>
       <span className="absolute right-0 top-0 rounded bg-modal-surface opacity-0 transition-opacity group-hover/copy:opacity-100 focus-within:opacity-100">
         <CopyButton text={text} iconOnly ariaLabel={copyLabel} />
       </span>

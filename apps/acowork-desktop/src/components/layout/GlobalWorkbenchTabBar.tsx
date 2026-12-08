@@ -166,13 +166,13 @@ export function GlobalWorkbenchTabBar({
                     src={iconSrc}
                     className="h-full w-full object-cover"
                     fallback={
-                      <span className="text-[9px] font-semibold text-text-tertiary">
+                      <span className="text-9 font-semibold text-text-tertiary">
                         {hostedAppLetter(app)}
                       </span>
                     }
                   />
                 ) : (
-                  <span className="text-[9px] font-semibold text-text-tertiary">
+                  <span className="text-9 font-semibold text-text-tertiary">
                     {hostedAppLetter(app)}
                   </span>
                 )}

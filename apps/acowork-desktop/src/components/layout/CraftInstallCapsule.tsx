@@ -81,7 +81,7 @@ function CraftInstallCapsuleItem({
                 onClick={() => reopen(session.id)}
                 aria-label={tip}
                 className={cn(
-                    "inline-flex h-6 max-w-[9rem] items-center gap-1.5 rounded-full border px-2 text-[11px] tabular-nums transition-colors",
+                    "inline-flex h-6 max-w-[9rem] items-center gap-1.5 rounded-full border px-2 text-11 tabular-nums transition-colors",
                     error
                         ? "border-danger-border/70 bg-danger-surface-hover text-danger-text hover:bg-danger-surface-hover/80"
                         : "border-border-divider bg-nav-surface text-text-secondary hover:bg-[var(--color-accent)]/10",

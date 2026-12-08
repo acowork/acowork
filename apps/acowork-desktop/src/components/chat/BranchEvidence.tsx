@@ -20,6 +20,7 @@ import { useCallback, useEffect, useState } from "react";
 import { ChevronDown, ChevronRight, RotateCw } from "lucide-react";
 import { useTranslation } from "../../i18n/useTranslation";
 import { cn } from "../../lib/utils";
+import { OverlayScrollbar } from "../common/OverlayScrollbar";
 import {
   fetchBranchDetail,
   fetchBranchRaw,
@@ -248,9 +249,15 @@ export function BranchEvidence({
             <span className="block h-2 w-full animate-pulse rounded bg-surface-subtle" />
           ) : (
             <>
-              <pre className="max-h-72 overflow-auto overscroll-contain rounded bg-surface-subtle p-2 font-mono text-text-tertiary whitespace-pre-wrap break-all">
-                {raw.rows.join("\n")}
-              </pre>
+              <OverlayScrollbar
+                maxHeight="18rem"
+                containerClassName="rounded bg-surface-subtle"
+                className="p-2 font-mono text-text-tertiary"
+              >
+                <pre className="whitespace-pre-wrap break-all">
+                  {raw.rows.join("\n")}
+                </pre>
+              </OverlayScrollbar>
               {!raw.eof ? (
                 <button
                   type="button"

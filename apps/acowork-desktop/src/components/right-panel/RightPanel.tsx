@@ -576,7 +576,7 @@ export function RightPanel({ width = 0, isDebugMode = false, onResizeStart, acti
                 aria-selected={tab === stripTab}
                 onClick={() => onTabChange(stripTab)}
                 className={cn(
-                  "rounded-full px-2.5 py-1 text-[11.5px] font-semibold leading-none transition-colors",
+                  "rounded-full px-2.5 py-1 text-11 font-semibold leading-none transition-colors",
                   tab === stripTab
                     ? "bg-panel-block text-text-primary"
                     : "text-text-tertiary hover:text-text-secondary",

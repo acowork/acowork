@@ -16,6 +16,7 @@ import { useState } from "react";
 import { ChevronDown, ChevronRight } from "lucide-react";
 import { useTranslation } from "../../i18n/useTranslation";
 import { cn } from "../../lib/utils";
+import { OverlayScrollbar } from "../common/OverlayScrollbar";
 import {
   SUBAGENT_COMPLETED_META_TYPE,
   subagentCompletedFromMeta,
@@ -170,12 +171,11 @@ export function SubagentCompletedCard({
               nested={nested}
             />
           ) : result ? (
-            <div
-              className="max-h-72 overflow-auto overscroll-contain"
-              data-subagent-result
-            >
-              <ChatMarkdown content={result} />
-            </div>
+            <OverlayScrollbar maxHeight="18rem">
+              <div data-subagent-result>
+                <ChatMarkdown content={result} />
+              </div>
+            </OverlayScrollbar>
           ) : (
             <p className="text-text-tertiary">{t("subagentJobs.emptyResult")}</p>
           )}
