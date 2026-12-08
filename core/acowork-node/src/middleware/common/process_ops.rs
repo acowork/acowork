@@ -105,3 +105,57 @@ pub fn is_process_alive(pid: u32) -> bool {
 pub fn is_process_alive(_pid: u32) -> bool {
     true // fallback: assume alive if we have a PID record
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The reaper's correctness rests on this answering honestly for a
+    /// live process: a probe that reported "dead" for its own pid would
+    /// make it fence off healthy Runtimes.
+    #[tokio::test]
+    async fn check_health_sees_this_test_process() {
+        assert!(
+            check_health(std::process::id()).await,
+            "our own pid must read as alive"
+        );
+    }
+
+    /// A pid that cannot exist must read as dead — the case the reaper
+    /// uses to retire a unit whose process is gone.
+    #[tokio::test]
+    async fn check_health_reports_a_pid_that_cannot_exist_as_dead() {
+        assert!(!check_health(u32::MAX).await);
+    }
+
+    /// Kill errors must be errors. Silently reporting success for a pid
+    /// nobody killed would leave the caller's unit table believing a
+    /// process is gone when it never was.
+    #[tokio::test]
+    async fn kill_reports_a_failure_for_a_pid_that_cannot_exist() {
+        let err = kill_agent_process(u32::MAX)
+            .await
+            .expect_err("there is no such process to kill");
+        assert!(
+            matches!(err, NodeError::Lifecycle(_)),
+            "kill failures are lifecycle errors: {err:?}"
+        );
+    }
+
+    /// Documented fallback: off Linux the synchronous variant cannot ask
+    /// the OS, so it assumes alive and self-corrects on the next async
+    /// probe. Pinned because a caller relies on it never being a false
+    /// "dead" inside a lock.
+    #[cfg(not(target_os = "linux"))]
+    #[test]
+    fn is_process_alive_assumes_alive_off_linux() {
+        assert!(is_process_alive(u32::MAX));
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn is_process_alive_reads_proc() {
+        assert!(is_process_alive(std::process::id()));
+        assert!(!is_process_alive(u32::MAX));
+    }
+}

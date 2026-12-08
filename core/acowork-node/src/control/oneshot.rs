@@ -123,8 +123,16 @@ impl NodeControlPlane {
             });
         });
 
+        // Set when the Gateway's enroll_result has been consumed, so the
+        // one-shot can wait for the answer instead of guessing with a
+        // sleep. Without it, a slow Gateway means "enrolled" is printed
+        // for a node that never received a token (found by the
+        // end-to-end enroll test).
+        let enroll_replied = Arc::new(std::sync::atomic::AtomicBool::new(false));
+
         let dispatch_node_id = node_id.clone();
         let dispatch_dedup = dedup.clone();
+        let dispatch_replied = enroll_replied.clone();
         let dispatch_service: std::sync::Arc<dyn crate::service::node_control::NodeControlService> =
             std::sync::Arc::new(crate::middleware::domain::node_control::DaemonNodeControl::new(
                 config.clone(),
@@ -142,11 +150,13 @@ impl NodeControlPlane {
             let identity = dispatch_identity.clone();
             let home = dispatch_home.clone();
             let credentials = dispatch_credentials.clone();
+            let replied = dispatch_replied.clone();
             tokio::spawn(async move {
                 // ADR-055 Phase 5a: persist the node_token and switch
                 // the live CONNECT credential before the one-shot
                 // exits.
                 if handle_enroll_result(&topic, &payload, &identity, &home).await {
+                    replied.store(true, std::sync::atomic::Ordering::SeqCst);
                     // Snapshot the token before the awaited credential
                     // swap: a guard held across await (if-let scrutinee
                     // temporary) would stall the identity writer
@@ -184,8 +194,25 @@ impl NodeControlPlane {
         dispatcher::install(client.shared_handle());
 
         // Give the QoS 1 publishes time to flush through the event
-        // loop before publishing offline + exiting.
+        // loop, then wait for the Gateway's enroll_result rather than
+        // assuming it arrives inside that flush window. The handshake is
+        // what this command exists for; reporting success without it
+        // leaves a node that every later request is rejected for.
         tokio::time::sleep(std::time::Duration::from_millis(500)).await;
+        let reply_deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(3);
+        while !enroll_replied.load(std::sync::atomic::Ordering::SeqCst)
+            && tokio::time::Instant::now() < reply_deadline
+        {
+            tokio::time::sleep(std::time::Duration::from_millis(25)).await;
+        }
+        if !enroll_replied.load(std::sync::atomic::Ordering::SeqCst) {
+            // Not fatal: a Gateway with auth disabled mints no token, and
+            // a first-boot enroll without one is still a valid state.
+            tracing::warn!(
+                node_id = %node_id,
+                "No enroll_result received — enrollment handshake did not complete"
+            );
+        }
 
         let status_topic = node_status_topic(&node_id);
         let _ = client
