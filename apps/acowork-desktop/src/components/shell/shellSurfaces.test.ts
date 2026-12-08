@@ -100,6 +100,23 @@ describe("TerminalPane", () => {
     expect(read("./TerminalPane.tsx")).toContain("scrollback: 5000");
   });
 
+  /**
+   * The bug the user hit: a full-screen `ls` left the prompt painted into the
+   * middle of the listing and the viewport stuck above the bottom. Two causes,
+   * both pinned here — a refit on every layout tick (the reflow that moves the
+   * viewport happened *because* of the refit) and a viewport left above `baseY`
+   * (from then on xterm stops following new output, so the shell looks frozen
+   * mid-buffer while it keeps writing below).
+   */
+  it("coalesces refits to one per frame and re-pins the viewport after a fit", () => {
+    const src = read("./TerminalPane.tsx");
+    expect(src).toContain("requestAnimationFrame(runSync)");
+    expect(src).toContain("cancelAnimationFrame(frame)");
+    // Only when the user has not scrolled back deliberately.
+    expect(src).toContain("buffer.viewportY >= buffer.baseY");
+    expect(src).toContain("term.scrollToBottom()");
+  });
+
   it("keeps Ctrl+C as copy-or-SIGINT, never as a swallowed key", () => {
     const src = read("./TerminalPane.tsx");
     expect(src).toContain("attachCustomKeyEventHandler");

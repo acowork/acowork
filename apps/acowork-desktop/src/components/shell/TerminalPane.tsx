@@ -71,15 +71,29 @@ export function TerminalPane({ nodeId, sessionKey }: TerminalPaneProps) {
     term.loadAddon(fit);
     term.open(host);
 
-    const syncSize = () => {
+    // Fit is expensive (font metrics + a full reflow) and `ResizeObserver`
+    // fires on every layout tick, so a window drag would otherwise fit *and*
+    // resize the PTY dozens of times per second. Coalesce to one per frame.
+    let frame = 0;
+    const runSync = () => {
+      frame = 0;
       try {
         fit.fit();
       } catch {
         return; // host not laid out yet (window minimized or zero-size)
       }
       resizeShell(nodeId, term.cols, term.rows);
+      // Reflow after a resize can leave the viewport scrolled up mid-buffer;
+      // a shell is a "tail" surface, so stay pinned to the prompt unless the
+      // user deliberately scrolled back (that is `viewportY < baseY`).
+      const buffer = term.buffer.active;
+      if (buffer.viewportY >= buffer.baseY) term.scrollToBottom();
     };
-    syncSize();
+    const syncSize = () => {
+      if (frame) return;
+      frame = requestAnimationFrame(runSync);
+    };
+    runSync();
 
     const unsubscribe = subscribeShellOutput(nodeId, (bytes) => term.write(bytes));
     const dataSub = term.onData((data) => writeShellInput(nodeId, encoder.encode(data)));
@@ -115,6 +129,7 @@ export function TerminalPane({ nodeId, sessionKey }: TerminalPaneProps) {
     term.focus();
 
     return () => {
+      if (frame) cancelAnimationFrame(frame);
       observer.disconnect();
       unsubscribe();
       dataSub.dispose();

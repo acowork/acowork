@@ -32,6 +32,8 @@ import { acquire } from "../lib/session/tokens";
 import type { ShellSessionState, ShellSessionView } from "../lib/types";
 import { log } from "../lib/logger";
 
+/** What the node is told before the pane has measured itself. */
+const SEED_SIZE = { cols: 80, rows: 24 };
 /** Cap on bytes buffered before a pane subscribes (one screen-ish worth). */
 const PENDING_CHUNK_LIMIT = 64;
 
@@ -55,6 +57,28 @@ interface ShellStore {
 const connections = new Map<string, ShellConnection>();
 const outputListeners = new Map<string, Set<(bytes: Uint8Array) => void>>();
 const pendingOutput = new Map<string, Uint8Array[]>();
+/**
+ * The geometry the pane last reported, per node.
+ *
+ * Kept outside React and outside the connection because it has to survive the
+ * gap *before* there is a connection: the pane mounts, measures itself and
+ * reports 120×44 while the socket is still handshaking. Seeding the handshake
+ * with that number is what makes the first prompt the right shape — with the
+ * old constant seed the node stayed 80×24 for the whole session and ConPTY
+ * painted a narrow screen into a wide viewport.
+ */
+const lastSize = new Map<string, { cols: number; rows: number }>();
+/**
+ * Keys typed while the session was still `connecting`, per node.
+ *
+ * The transport cannot help here: until `connectShell` resolves there is no
+ * `ShellConnection` to hand bytes to, so `writeShellInput` used to drop them.
+ * The window is small but real — acquring the token and the WS handshake both
+ * happen inside it — and silently eating keystrokes is not acceptable when a
+ * few bytes of buffer fixes it. Bounded so a dead connection cannot grow it.
+ */
+const pendingInput = new Map<string, Uint8Array[]>();
+const PENDING_INPUT_LIMIT = 8192;
 
 /**
  * A connect is a multi-await chain (token lease → socket upgrade → `ready`),
@@ -116,14 +140,32 @@ function dispatchOutput(nodeId: string, bytes: Uint8Array): void {
   pendingOutput.set(nodeId, buffered);
 }
 
-/** Write stdin to the node's live session. No-op when it is not open. */
+/** Write stdin to the node's live session, or buffer it while connecting. */
 export function writeShellInput(nodeId: string, bytes: Uint8Array): void {
-  connections.get(nodeId)?.send(bytes);
+  const conn = connections.get(nodeId);
+  if (conn) {
+    conn.send(bytes);
+    return;
+  }
+  // No session at all means the user is not looking at a shell on this node
+  // any more — drop rather than grow a buffer nobody will ever flush.
+  if (!useShellStore.getState().sessions[nodeId]) return;
+  const buffered = pendingInput.get(nodeId) ?? [];
+  const total = buffered.reduce((n, b) => n + b.byteLength, 0);
+  if (total + bytes.byteLength > PENDING_INPUT_LIMIT) return;
+  buffered.push(bytes.slice());
+  pendingInput.set(nodeId, buffered);
 }
 
 /** Tell the node the terminal became this size (it clamps). */
 export function resizeShell(nodeId: string, cols: number, rows: number): void {
-  connections.get(nodeId)?.resize({ cols, rows });
+  const size = {
+    cols: Math.max(1, Math.round(cols)),
+    rows: Math.max(1, Math.round(rows)),
+  };
+  // Remembered even with no connection yet — see `lastSize`.
+  lastSize.set(nodeId, size);
+  connections.get(nodeId)?.resize(size);
 }
 
 /** Byte counters for the pane footer; `null` before the socket exists. */
@@ -138,6 +180,7 @@ function dropRuntime(nodeId: string): void {
   connections.get(nodeId)?.close();
   connections.delete(nodeId);
   pendingOutput.delete(nodeId);
+  pendingInput.delete(nodeId);
   outputListeners.delete(nodeId);
 }
 
@@ -173,13 +216,18 @@ export const useShellStore = create<ShellStore>((set, get) => {
     const generation = bumpGeneration(nodeId);
     const conn = await (async () => {
       const token = await acquire();
+      // Read the geometry as late as possible: the pane fits itself on mount,
+      // which usually lands inside this gap, and the handshake URL is what the
+      // node spawns the PTY with. Asking the store at the last moment is what
+      // makes that first prompt the right shape instead of 80×24.
+      const seed = lastSize.get(nodeId) ?? SEED_SIZE;
       return connectShell({
         baseUrl: getGatewayUrl(),
         nodeId,
         token,
         // The pane reports its real geometry on mount; this is the seed both
         // sides agree on before the first pixel.
-        size: { cols: 80, rows: 24 },
+        size: seed,
         handlers: {
           onReady: (frame) =>
             patch(nodeId, {
@@ -230,6 +278,13 @@ export const useShellStore = create<ShellStore>((set, get) => {
       return;
     }
     connections.set(nodeId, conn);
+    // Keys typed during the handshake are delivered now, in order, before
+    // anything else can arrive.
+    const queued = pendingInput.get(nodeId);
+    if (queued) {
+      pendingInput.delete(nodeId);
+      for (const bytes of queued) conn.send(bytes);
+    }
   };
 
   return {

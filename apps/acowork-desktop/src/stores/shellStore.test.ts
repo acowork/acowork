@@ -42,6 +42,7 @@ vi.mock("../lib/session/tokens", async (importOriginal) => {
 });
 
 import {
+  resizeShell,
   subscribeShellOutput,
   useShellStore,
   writeShellInput,
@@ -49,11 +50,22 @@ import {
 
 const flush = () => new Promise((resolve) => setTimeout(resolve, 0));
 
+/** Hold `connectShell` open so a test can act during the handshake. */
+function deferConnect() {
+  let release: (value: typeof h.conn) => void = () => {};
+  const promise = new Promise<typeof h.conn>((resolve) => {
+    release = resolve as (value: typeof h.conn) => void;
+  });
+  h.connectShell.mockImplementationOnce(async () => promise);
+  return { resolve: release };
+}
+
 describe("shellStore", () => {
   beforeEach(() => {
     useShellStore.setState({ sessions: {}, sessionLists: {} });
     h.connectShell.mockClear();
     h.conn.send.mockClear();
+    h.conn.resize.mockClear();
     h.conn.close.mockClear();
     h.handlers.current = null;
   });
@@ -70,6 +82,57 @@ describe("shellStore", () => {
     expect(Object.keys(sessions)).toEqual(["n-1"]);
     // One PTY on the machine, not two: the second open is a no-op.
     expect(h.connectShell).toHaveBeenCalledTimes(1);
+  });
+
+  /**
+   * Regression (found on a real node, not in a unit test): the terminal pane
+   * measures itself on mount, which is *while* the socket is still
+   * handshaking. That resize used to be dropped — there was no connection
+   * object yet — so the PTY stayed at the 80×24 seed while xterm was the real
+   * size. ConPTY then painted an 80-column screen with absolute cursor moves
+   * into a much larger viewport: the prompt showed up in the middle of a
+   * full-screen `ls`, and the viewport never looked scrolled to the bottom.
+   * The measured geometry must therefore be *state* that survives the gap.
+   */
+  it("sends the geometry the pane measured before the socket opened", async () => {
+    const deferred = deferConnect();
+    const { openShell } = useShellStore.getState();
+    openShell("n-geom", "box");
+    // The pane mounts and fits itself before `connectShell` resolves.
+    resizeShell("n-geom", 120, 40);
+    await flush();
+
+    deferred.resolve(h.conn);
+    await flush();
+
+    // The handshake URL is what the node spawns the PTY with, so the measured
+    // size has to be in it — not a hard-coded 80×24 seed.
+    const size = h.connectShell.mock.calls.at(-1)?.[0].size;
+    expect(size).toEqual({ cols: 120, rows: 40 });
+    // A later fit still goes over the wire as a resize frame.
+    resizeShell("n-geom", 100, 30);
+    expect(h.conn.resize).toHaveBeenCalledWith({ cols: 100, rows: 30 });
+  });
+
+  it("delivers keys typed while the session is still connecting", async () => {
+    const deferred = deferConnect();
+    const { openShell } = useShellStore.getState();
+    openShell("n-keys", "box");
+    writeShellInput("n-keys", new Uint8Array([0x6c, 0x73])); // "ls"
+    await flush();
+    expect(h.conn.send).not.toHaveBeenCalled();
+
+    deferred.resolve(h.conn);
+    await flush();
+
+    expect(h.conn.send).toHaveBeenCalledTimes(1);
+    expect(h.conn.send).toHaveBeenCalledWith(new Uint8Array([0x6c, 0x73]));
+  });
+
+  it("does not buffer keys for a node with no session", async () => {
+    writeShellInput("n-none", new Uint8Array([1]));
+    await flush();
+    expect(h.conn.send).not.toHaveBeenCalled();
   });
 
   it("keys one session per node, independently", async () => {
