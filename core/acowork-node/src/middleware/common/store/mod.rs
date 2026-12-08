@@ -2,4 +2,5 @@
 //! written on behalf of the data model. Depends on `model` only.
 
 pub mod identity;
+pub mod layout;
 pub mod snapshot;
