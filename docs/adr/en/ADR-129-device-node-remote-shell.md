@@ -34,10 +34,11 @@
 | D6 | Relay is allowed | `remote_origin_policy` returns `Allow` for `/api/nodes/{id}/shell*`, and that is **pinned by a unit test** so a future switch of the guard to an allowlist cannot silently drop it |
 | D7 | Emergency off | Gateway `[shell].enabled` (overridable by `ACOWORK_SHELL_ENABLED`) → route 404 plus `gateway_disabled` on every node; Node `--no-shell` → the capability bit is not announced (single machine, no Gateway restart) |
 | D8 | Not programmable | It exposes no MCP tool, no builtin tool and no Intent action. `dev/ci.sh` red line: outside a named whitelist, any concatenation of `/api/nodes/` with `/shell` fails the build |
+| D9 | Presentation | A shell is **a file tab in the editor pane** — the same strip that holds open workspace files, sitting between the chat pane and the right-hand workspace panel — **not** a window of its own. A floating non-modal window covers the whole UI, so the most common combination ("chat while a shell runs") is the one thing it makes impossible; as a tab it sits beside files and chat, and the tab's lifetime *is* the session's lifetime |
 
 ### 1.3 Invariants (red lines)
 
-1. **One WS connection = one PTY child process.** No shared session, no tmux semantics; closing the window kills the session.
+1. **One WS connection = one PTY child process.** No shared session, no tmux semantics; **closing the tab kills the session** (presentation is D9: a shell is a tab in the editor pane, not a floating window).
 2. **No unbounded queue.** Both directions are bounded (32 frames); the PTY reader blocks when WS sends fall behind, and the child process blocks in turn — `yes` cannot exhaust memory.
 3. **Frame contents never reach a log.** Audit records `node_id` / `session_id` / `subject` / byte counts / duration / exit reason only.
 4. **Environment allowlist.** The child's environment is built from an allowlist, and **every `ACOWORK_*` variable is stripped** (the child must not be able to read the node token or an enrollment token).

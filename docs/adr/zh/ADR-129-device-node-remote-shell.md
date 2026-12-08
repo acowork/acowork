@@ -33,11 +33,12 @@
 | D5 | 协议演进 | Gateway **不解析**帧。控制消息是 text 帧 JSON，字节流是 binary 帧原样双向搬运；新增消息 = 纯增量，改字节语义必须递增 `ready.proto` |
 | D6 | relay 放行 | `remote_origin_policy` 对 `/api/nodes/{id}/shell*` 返回 `Allow`，并**用单测钉住**，防止将来把 guard 改成白名单时被静默带走 |
 | D7 | 紧急关闭 | Gateway `[shell].enabled`（环境变量 `ACOWORK_SHELL_ENABLED` 覆盖）→ 路由 404 + 全部节点 `gateway_disabled`；Node `--no-shell` → 能力位不广播（单机、无需重启 Gateway） |
+| D9 | 呈现形态 | shell 是**编辑器面板里的一个 file tab**（与打开的工作区文件同一条 tab 条，位置在聊天面板与右侧工作区之间），**不是**自有浮窗。理由：浮窗/非模态窗口会盖住整个界面，"开着 shell 的同时聊天"这个最常用的组合被它自己挡住了；换成 tab 后可以与文件、聊天并列，且 tab 的生命周期天然就是会话的生命周期 |
 | D8 | 不可编程化 | 不为它提供任何 MCP tool / builtin tool / Intent action。`dev/ci.sh` 红线：除白名单文件外，任何位置出现 `/api/nodes/` 与 `/shell` 的拼接即失败 |
 
 ### 1.3 不变量（红线）
 
-1. **一个 WS 连接 = 一个 PTY 子进程。** 没有"共享会话"，没有 tmux 语义；窗口关即会话亡。
+1. **一个 WS 连接 = 一个 PTY 子进程。** 没有"共享会话"，没有 tmux 语义；**标签页关即会话亡**（呈现形态见 D9：shell 是编辑器面板里的一个 tab，不是浮窗）。
 2. **无无界队列。** 上行与下行都有界（32 帧），PTY 读线程随 WS 发送慢而阻塞，子进程随之阻塞——`yes` 打不爆内存。
 3. **帧内容永不入日志。** 审计只记 `node_id` / `session_id` / `subject` / 字节数 / 时长 / 退出原因。
 4. **环境白名单。** 子进程环境变量按白名单构造，**任何 `ACOWORK_*` 一律剔除**（node token、enrollment token 不能被子进程读到）。
