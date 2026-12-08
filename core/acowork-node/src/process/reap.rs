@@ -17,9 +17,7 @@
 //! re-derived from the install table (`{install_path}/workspace`), the
 //! same expression `ProcessManager::start_agent` uses.
 
-use std::collections::HashMap;
 
-use crate::state::InstalledAgent;
 
 /// A candidate Runtime process discovered by scanning the local process
 /// list.
@@ -126,11 +124,11 @@ pub fn parse_runtime_args(pid: u32, args: &[String]) -> Option<RuntimeCandidate>
 /// Returns `(adopt, skip)` — the skip set is for diagnostics only.
 pub fn classify_candidates(
     candidates: Vec<RuntimeCandidate>,
-    installed: &HashMap<String, InstalledAgent>,
+    installed: &crate::model::install::InstallTable,
 ) -> (Vec<RuntimeCandidate>, Vec<RuntimeCandidate>) {
     candidates
         .into_iter()
-        .partition(|c| installed.contains_key(&c.instance_id))
+        .partition(|c| installed.contains(&c.instance_id))
 }
 
 /// Scan the local process list for `acowork-runtime` processes and
@@ -282,6 +280,7 @@ async fn scan_windows(bin_name: &str) -> Vec<RuntimeCandidate> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::state::InstalledAgent;
 
     fn args(v: &[&str]) -> Vec<String> {
         v.iter().map(|s| s.to_string()).collect()
@@ -448,19 +447,16 @@ mod tests {
 
     #[test]
     fn classify_adopts_installed_and_skips_unknown() {
-        let mut installed: HashMap<String, InstalledAgent> = HashMap::new();
+        let mut installed = crate::model::install::InstallTable::new();
         let keep_id = "550e8400-e29b-41d4-a716-446655440000";
-        installed.insert(
-            keep_id.to_string(),
-            InstalledAgent {
-                instance_id: keep_id.to_string(),
-                agent_id: "com.example.keep".to_string(),
-                version: "1.0.0".to_string(),
-                name: "Keep".to_string(),
-                install_path: "/tmp/com.example.keep".to_string(),
-                manifest: test_manifest("com.example.keep"),
-            },
-        );
+        installed.insert(InstalledAgent {
+            instance_id: keep_id.to_string(),
+            agent_id: "com.example.keep".to_string(),
+            version: "1.0.0".to_string(),
+            name: "Keep".to_string(),
+            install_path: "/tmp/com.example.keep".to_string(),
+            manifest: test_manifest("com.example.keep"),
+        });
 
         let candidates = vec![
             RuntimeCandidate {

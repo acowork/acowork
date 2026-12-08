@@ -260,7 +260,7 @@ mod tests {
     fn insert(state: &mut NodeState, agent_id: &str, instance_id: &str) {
         state
             .installed_agents
-            .insert(instance_id.to_string(), installed(agent_id, instance_id));
+            .insert(installed(agent_id, instance_id));
     }
 
     /// ADR-073: two instances of one package are a legal state, so the

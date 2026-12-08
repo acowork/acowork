@@ -11,14 +11,13 @@
 //! spawns/kills what it is told and keeps its local process table
 //! truthful.
 
-use std::collections::HashMap;
 
 use crate::error::{NodeError, Result};
 use crate::process::spawn::{
     check_health, kill_agent_process, spawn_agent_process, PortAllocator,
 };
 use crate::state::unit::{StartRefusal, StartedRuntime, StopRefusal};
-use crate::state::{AgentSlot, InstalledAgent, SharedNodeState};
+use crate::state::{AgentSlot, SharedNodeState};
 
 /// Runtime process manager — spawn/kill/reap/health for agent Runtime
 /// processes hosted on this node.
@@ -316,9 +315,7 @@ impl ProcessManager {
             return Vec::new();
         }
 
-        let installed: HashMap<String, InstalledAgent> = {
-            state.read().await.installed_agents.clone()
-        };
+        let installed = state.read().await.installed_agents.clone();
         let (adopt, skip) = crate::process::reap::classify_candidates(candidates, &installed);
 
         for c in &skip {

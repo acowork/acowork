@@ -7,7 +7,6 @@
 //! land here — `SharedState` / `GatewayError` references are
 //! re-based onto this type + [`crate::error::NodeError`].
 
-use std::collections::HashMap;
 use std::path::Path;
 use std::sync::Arc;
 
@@ -22,6 +21,7 @@ use crate::middleware::common::port_allocator::PortAllocator;
 // S1: the pure data types moved to `model/`; these re-exports keep the
 // existing `crate::state::*` paths resolving while call sites migrate.
 pub use crate::model::agent::{AgentSlot, AgentSnapshot, InstalledAgent};
+pub use crate::model::install::InstallTable;
 pub use crate::model::snapshot::NodeRuntimeSnapshot;
 pub use crate::model::unit;
 
@@ -49,7 +49,8 @@ pub struct NodeState {
     units: Arc<unit::UnitTable>,
     /// Local install table (installed instances, `instance_id` → info).
     /// ADR-073: key is the instance identity, never the package id.
-    pub installed_agents: HashMap<String, InstalledAgent>,
+    /// S1: the map and its invariants live in [`InstallTable`].
+    pub installed_agents: InstallTable,
     /// Node-local LSP relay process state (ADR-055 §6.7, Phase 4).
     /// Managed by `sidecar::lsp_relay_supervisor` — the Node now hosts
     /// the relay instead of the Gateway. `None` while stopped.
@@ -83,7 +84,7 @@ impl NodeState {
         Self {
             max_agents,
             units: Arc::new(unit::UnitTable::new()),
-            installed_agents: HashMap::new(),
+            installed_agents: InstallTable::new(),
             lsp_relay_process: None,
             port_allocator: std::sync::Arc::new(PortAllocator::new()),
             live_advertise_host: std::sync::Arc::new(std::sync::Mutex::new(String::new())),
@@ -136,7 +137,7 @@ impl NodeState {
     /// Whether an agent instance is installed on this node.
     /// `instance_id` is the install-table key (ADR-073).
     pub fn is_installed(&self, instance_id: &str) -> bool {
-        self.installed_agents.contains_key(instance_id)
+        self.installed_agents.contains(instance_id)
     }
 
     /// Whether an agent instance process is tracked as running on this
@@ -171,7 +172,7 @@ impl NodeState {
     /// Add an installed agent instance to the local install table.
     /// Keyed by the instance identity (ADR-073).
     pub fn add_installed(&mut self, info: InstalledAgent) {
-        self.installed_agents.insert(info.instance_id.clone(), info);
+        self.installed_agents.insert(info);
     }
 
     /// Remove an installed agent instance from the local install table.

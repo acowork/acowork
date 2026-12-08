@@ -9,6 +9,7 @@ pub mod agent;
 pub mod config;
 pub mod error;
 pub mod identity;
+pub mod install;
 pub mod mqtt_error;
 pub mod lsp_relay;
 pub mod snapshot;

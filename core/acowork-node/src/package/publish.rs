@@ -686,7 +686,7 @@ model = "gpt-4"
         let result = prepare_publish("inst-com.test.dev", true, &mut state).unwrap();
         assert!(result.cleaned, "Should have performed cleanup");
         assert!(
-            !state.installed_agents["inst-com.test.dev"].manifest.dev,
+            !state.installed_agents.get("inst-com.test.dev").unwrap().manifest.dev,
             "dev should be cleared"
         );
 
