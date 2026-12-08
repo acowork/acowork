@@ -127,6 +127,33 @@ pub(super) async fn settle(ws: &mut Ws) {
     }
 }
 
+/// Assert the registry slot came back, within a bounded wait.
+///
+/// The server sends `exit` BEFORE it closes the socket and drops its
+/// `SessionGuard` (see the tail of `shell::session_body`), so "the client
+/// saw exit" does not mean "the table is empty already" — the close
+/// handshake (`limits::CLOSE_GRACE`) and the log line sit in between.
+/// Asserting emptiness synchronously is a race that a loaded runner wins;
+/// the property these tests actually own is that the slot is released
+/// **on its own**, which is what this waits for.
+///
+/// The budget is the production close grace plus scheduler slack, so it
+/// can never be shorter than the path it is waiting on.
+pub(super) async fn assert_slot_released(state: &NodeHttpState) {
+    let budget = super::limits::CLOSE_GRACE + Duration::from_secs(7);
+    let deadline = tokio::time::Instant::now() + budget;
+    loop {
+        let held = state.shell.len();
+        if held == 0 {
+            return;
+        }
+        if tokio::time::Instant::now() >= deadline {
+            panic!("the shell slot was never released ({held} still held after {budget:?})");
+        }
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+}
+
 /// Next control frame (text), decoded. Binary frames are skipped: the caller
 /// that cares about output accumulates it separately.
 pub(super) async fn next_control(ws: &mut Ws, budget: Duration) -> Value {

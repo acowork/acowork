@@ -26,7 +26,6 @@ use tokio_tungstenite::tungstenite::Message;
 
 use super::limits::{SessionLimits, MAX_FRAME_BYTES};
 use super::session::ShellRegistry;
-use super::*;
 
 struct Harness {
     state: NodeHttpState,
@@ -78,7 +77,7 @@ async fn the_idle_watchdog_reclaims_a_quiet_session() {
     assert_eq!(exit["t"], "exit", "got {exit}");
     assert_eq!(exit["reason"], "idle_timeout");
     // The slot came back on its own — the whole point of the RAII guard.
-    assert_eq!(h.state.shell.len(), 0);
+    super::e2e_channel::assert_slot_released(&h.state).await;
 }
 
 /// Traffic that does not depend on the shell printing anything: an empty
@@ -159,7 +158,7 @@ async fn the_lifetime_ceiling_reclaims_a_session_that_never_goes_idle() {
     // inputs landed: with `idle` at ten minutes, nothing but the ceiling can
     // have produced this exit.
     assert!(typed >= 1, "no input reached the session at all");
-    assert_eq!(h.state.shell.len(), 0);
+    super::e2e_channel::assert_slot_released(&h.state).await;
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -180,7 +179,7 @@ async fn node_shutdown_ends_sessions_with_its_own_reason() {
         exit["reason"], "node_shutdown",
         "a shutdown must not be reported as a vanished client: {exit}"
     );
-    assert_eq!(h.state.shell.len(), 0);
+    super::e2e_channel::assert_slot_released(&h.state).await;
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -201,7 +200,7 @@ async fn a_shell_that_exits_reports_its_real_exit_code() {
     assert_eq!(exit["t"], "exit", "got {exit}");
     assert_eq!(exit["reason"], "shell_exited", "got {exit}");
     assert_eq!(exit["code"], 0, "a clean `exit` must report code 0: {exit}");
-    assert_eq!(h.state.shell.len(), 0);
+    super::e2e_channel::assert_slot_released(&h.state).await;
 }
 
 #[tokio::test(flavor = "multi_thread")]
