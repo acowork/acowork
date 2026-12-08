@@ -66,6 +66,20 @@ pub async fn leave(config: NodeConfig, force: bool) -> Result<(), NodeError> {
     )
     .await?;
     tokio::time::sleep(std::time::Duration::from_millis(500)).await;
+    // Disconnect gracefully. The node session installs a retained LastWill
+    // ("offline"); letting the socket die without a DISCONNECT makes the
+    // broker publish that will, which re-creates the status topic this
+    // operation just deleted — the node would stay registered, merely
+    // offline, instead of disappearing (ADR-055 §6.13.2: "drop the node
+    // from the Gateway's view"). Found by the end-to-end leave test.
+    {
+        let handle = client.shared_handle();
+        let guard = handle.lock().await;
+        if let Err(e) = guard.disconnect().await {
+            tracing::warn!(error = %e, "leave: graceful disconnect failed");
+        }
+    }
+    tokio::time::sleep(std::time::Duration::from_millis(300)).await;
     drop(client);
 
     tracing::info!(node_id = %node_id, "Node left (retained cleared)");

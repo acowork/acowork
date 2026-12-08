@@ -110,4 +110,43 @@ mod tests {
             "silent peer must fail via read timeout, not hang"
         );
     }
+
+    /// `/health` returns 503 "stalled" when a fact lock is stuck. A probe
+    /// that treated any response as healthy would leave the very stall the
+    /// endpoint exists to report invisible to the watchdog.
+    #[test]
+    fn probe_health_rejects_a_non_200_response() {
+        use std::io::{Read, Write};
+
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let server = std::thread::spawn(move || {
+            let (mut sock, _) = listener.accept().unwrap();
+            let mut buf = [0u8; 256];
+            let _ = sock.read(&mut buf);
+            sock.write_all(b"HTTP/1.1 503 Service Unavailable\r\n\r\n")
+                .unwrap();
+        });
+        let err = probe_health(port).expect_err("503 is not a healthy probe");
+        assert!(format!("{err}").contains("503"), "{err}");
+        server.join().unwrap();
+    }
+
+    /// A dead server must fail by connection refusal, not by hanging: the
+    /// watchdog runs on a fixed interval and a probe that blocks would
+    /// stop the self-heal loop from ever firing again.
+    #[test]
+    fn probe_health_fails_fast_on_a_closed_port() {
+        let port = {
+            let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+            listener.local_addr().unwrap().port()
+            // listener dropped here: nothing is listening on the port.
+        };
+        let t0 = std::time::Instant::now();
+        assert!(probe_health(port).is_err());
+        assert!(
+            t0.elapsed() < std::time::Duration::from_secs(4),
+            "a closed port must be refused, not waited on"
+        );
+    }
 }

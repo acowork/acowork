@@ -95,6 +95,22 @@ impl NodeControlPlane {
                     )
                     .await;
                 // ADR-055 Phase 5a: request the long-lived node token.
+                //
+                // Subscribe to the reply BEFORE asking: the message
+                // callback that persists the token only ever sees topics
+                // this client subscribed to, and the daemon's bootstrap is
+                // not running here. Without this SUBSCRIBE the handshake
+                // is one-way — the request goes out, the token never
+                // lands, and every later request is rejected with
+                // "invalid node token". Found by the end-to-end enroll
+                // test; the previous code subscribed only in
+                // `control::plane`'s daemon bootstrap.
+                let _ = client
+                    .subscribe(
+                        acowork_core::node::node_enroll_result_topic(&id.node_id),
+                        QoS::AtLeastOnce,
+                    )
+                    .await;
                 publish_enroll(&client, &id, &config).await;
                 {
                     let mut id = identity.write().await;

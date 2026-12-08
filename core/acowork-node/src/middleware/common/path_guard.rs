@@ -86,4 +86,118 @@ mod tests {
         assert!(!has_parent_traversal("/tmp/a..b"));
         assert!(!has_parent_traversal("/tmp/..."));
     }
+
+    // ── read side: a regression here is a file-disclosure bug ──────────
+
+    #[test]
+    fn read_guard_allows_a_file_inside_the_root() {
+        let tmp = tempfile::tempdir().unwrap();
+        std::fs::create_dir_all(tmp.path().join("assets/nested")).unwrap();
+        std::fs::write(tmp.path().join("assets/nested/logo.png"), b"x").unwrap();
+
+        let resolved = resolve_within(tmp.path(), "assets/nested/logo.png").unwrap();
+        assert!(resolved.ends_with("logo.png"));
+        assert!(resolved.starts_with(std::fs::canonicalize(tmp.path()).unwrap()));
+    }
+
+    #[test]
+    fn read_guard_refuses_traversal_out_of_the_root() {
+        let tmp = tempfile::tempdir().unwrap();
+        std::fs::write(tmp.path().join("inside.txt"), b"x").unwrap();
+        // The file exists, but it is the sibling of the root.
+        let outside = tmp.path().parent().unwrap().join("outside.txt");
+        let _ = std::fs::write(&outside, b"secret");
+        let err = resolve_within(tmp.path(), "../outside.txt").unwrap_err();
+        assert!(
+            err.contains("escapes") || err.contains("not found"),
+            "unexpected error: {err}"
+        );
+    }
+
+    #[test]
+    fn read_guard_refuses_an_absolute_path_and_an_empty_one() {
+        let tmp = tempfile::tempdir().unwrap();
+        // Built from the tempdir so it is absolute on every platform
+        // (`/etc/passwd` is NOT absolute to `Path` on Windows).
+        let absolute = tmp.path().join("inside.txt");
+        std::fs::write(&absolute, b"x").unwrap();
+        assert!(
+            resolve_within(tmp.path(), &absolute.to_string_lossy())
+                .unwrap_err()
+                .contains("relative"),
+            "an absolute path must be refused by name, not resolved"
+        );
+        assert!(
+            resolve_within(tmp.path(), "   ")
+                .unwrap_err()
+                .contains("Missing")
+        );
+    }
+
+    #[test]
+    fn read_guard_reports_a_missing_file_by_name() {
+        let tmp = tempfile::tempdir().unwrap();
+        let err = resolve_within(tmp.path(), "nope.txt").unwrap_err();
+        assert!(err.contains("nope.txt"), "{err}");
+    }
+
+    /// A symlink is the one traversal a component check cannot see: it
+    /// names an innocent path and points elsewhere. Canonicalization is
+    /// what catches it, so this is the assertion that keeps that true.
+    #[cfg(unix)]
+    #[test]
+    fn read_guard_refuses_a_symlink_pointing_outside_the_root() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path().join("pkg");
+        std::fs::create_dir_all(&root).unwrap();
+        let outside = tmp.path().join("secret.txt");
+        std::fs::write(&outside, b"secret").unwrap();
+        std::os::unix::fs::symlink(&outside, root.join("link.txt")).unwrap();
+
+        let err = resolve_within(&root, "link.txt").unwrap_err();
+        assert!(err.contains("escapes"), "{err}");
+    }
+
+    // ── write side: the target need not exist yet ─────────────────────
+
+    #[test]
+    fn write_guard_creates_the_parent_and_resolves_a_new_file() {
+        let tmp = tempfile::tempdir().unwrap();
+        let resolved = resolve_for_write(tmp.path(), "avatars/new/deep/logo.png").unwrap();
+        assert!(resolved.ends_with("logo.png"));
+        assert!(resolved.parent().unwrap().is_dir(), "parent created");
+    }
+
+    #[test]
+    fn write_guard_refuses_a_parent_component_up_front() {
+        let tmp = tempfile::tempdir().unwrap();
+        std::fs::create_dir_all(tmp.path().join("assets")).unwrap();
+        // Harmless in effect, but it hides intent — refused by name.
+        let err = resolve_for_write(tmp.path(), "assets/../assets/x.png").unwrap_err();
+        assert!(err.contains("'..'"), "{err}");
+    }
+
+    #[test]
+    fn write_guard_refuses_an_absolute_path_and_an_empty_one() {
+        let tmp = tempfile::tempdir().unwrap();
+        let absolute = tmp.path().join("x.png");
+        assert!(
+            resolve_for_write(tmp.path(), &absolute.to_string_lossy())
+                .unwrap_err()
+                .contains("relative")
+        );
+        assert!(
+            resolve_for_write(tmp.path(), "")
+                .unwrap_err()
+                .contains("Missing")
+        );
+    }
+
+    #[test]
+    fn write_guard_fails_when_the_root_does_not_exist() {
+        let tmp = tempfile::tempdir().unwrap();
+        let missing = tmp.path().join("not-there");
+        let err = resolve_for_write(&missing, "x.png").unwrap_err();
+        assert!(err.contains("unavailable"), "{err}");
+    }
 }

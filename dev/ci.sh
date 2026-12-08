@@ -111,7 +111,7 @@ run_node_layer_redline() {
     local domain_violations
     domain_violations=$(grep -rn "crate::" acowork-node/src/middleware/domain --include="*.rs" \
         | grep -v ":[0-9]*:[[:space:]]*//" \
-        | grep -vE "crate::(model|middleware|service|state|lsp_registry|shell|test_support)" || true)
+        | grep -vE "crate::(model|middleware|service|state|shell|test_support)" || true)
     if [ -n "$domain_violations" ]; then
         echo "ERROR: acowork-node middleware/domain/ may only reference model / middleware / service (+ the transitional state / lsp_registry aggregates and the ADR-130-pinned shell table)"
         echo "$domain_violations"
@@ -125,7 +125,7 @@ run_node_layer_redline() {
     # `lsp_converge` the two seams wired at the edge; both groups shrink
     # as the remaining S1/S4 steps land.
     local adapter_violations
-    adapter_violations=$(grep -rn "crate::" acowork-node/src/adapter --include="*.rs"         | grep -v ":[0-9]*:[[:space:]]*//"         | grep -vE "crate::(adapter|service|model|middleware|state|shell|lsp_registry|proxy|lsp_converge|control|test_support)" || true)
+    adapter_violations=$(grep -rn "crate::" acowork-node/src/adapter --include="*.rs"         | grep -v ":[0-9]*:[[:space:]]*//"         | grep -vE "crate::(adapter|service|model|middleware|state|shell|control|test_support)" || true)
     if [ -n "$adapter_violations" ]; then
         echo "ERROR: acowork-node adapter/ may only reach services and the wiring seams, never the daemon internals"
         echo "$adapter_violations"
