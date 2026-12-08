@@ -185,7 +185,7 @@ async fn app_proxy_handler(
             // ADR-127 D7: never buffer the upstream body — stream it through.
             let stream = upstream
                 .bytes_stream()
-                .map_err(|e| std::io::Error::other(e));
+                .map_err(std::io::Error::other);
             builder.body(Body::from_stream(stream)).unwrap_or_else(|_| {
                 (
                     StatusCode::INTERNAL_SERVER_ERROR,

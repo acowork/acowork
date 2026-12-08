@@ -509,15 +509,17 @@ impl SessionMetadataService for RuntimeSessionMetadataService {
             groups,
             previews,
         } = request;
-        let file_path = self
-            .work_dir
-            .join("conversations")
-            .join(format!("{}.jsonl", session_id));
+        let conversations_dir = self.work_dir.join("conversations");
+        let file_path = conversations_dir.join(format!("{}.jsonl", session_id));
+        // Rows the archived prefix contributes. Every coordinate this function
+        // emits is the LOG's, because that is what `get_message_detail` opens.
+        let archived = crate::transcript::archived_rows(&conversations_dir, session_id);
 
-        // The turn sequence comes from the shared log index — the same scan that
-        // assigns pagination coordinates, so a turn can never describe rows a
-        // `/messages` page numbers differently.
-        let spans = conversation::turn_spans(&file_path)?;
+        // The turn sequence comes from the shared read seam — the same one
+        // `/messages` pages over — so a turn can never describe rows a
+        // `/messages` page numbers differently, and an archived stretch stays
+        // navigable after its rows left the log.
+        let spans = crate::transcript::turn_spans(&conversations_dir, session_id)?;
         let turn_total = spans.len() as u64;
         let message_total = spans.last().map(|s| s.end).unwrap_or(0);
         // `limit = 0` is a metadata probe (envelope only), not an error and not a
@@ -549,7 +551,15 @@ impl SessionMetadataService for RuntimeSessionMetadataService {
             // the client then loads it by index, which is the honest fallback.
             if !include_rows {
                 let head_end = span.end.min(span.start + TURNS_KEY_PROBE_ROWS);
-                let head = conversation::read_entries_indexed(&file_path, span.start, head_end)?;
+                let head = crate::transcript::read_page(
+                    &conversations_dir,
+                    session_id,
+                    span.start,
+                    (head_end - span.start) as u32,
+                    false,
+                    conversation::PageUnit::Rows,
+                )?
+                .messages;
                 turns.push(TurnResponse {
                     turn_index: span.index,
                     turn_key: head
@@ -577,7 +587,15 @@ impl SessionMetadataService for RuntimeSessionMetadataService {
             // human rows, and a "record" (bubble or explore run) never straddles
             // one, so the read lands on record boundaries without any snapping —
             // which is what makes `groups=stub` honest here with no extra work.
-            let entries = conversation::read_entries_indexed(&file_path, span.start, span.end)?;
+            let entries = crate::transcript::read_page(
+                &conversations_dir,
+                session_id,
+                span.start,
+                (span.end - span.start) as u32,
+                false,
+                conversation::PageUnit::Rows,
+            )?
+            .messages;
             let reaches_tail = span.end >= message_total;
             // Raw mode is the one that can explode (a turn with a hundred thousand
             // tool rows); stub mode collapses those into one row each. The ceiling
@@ -606,19 +624,55 @@ impl SessionMetadataService for RuntimeSessionMetadataService {
                         .into_iter()
                         .filter(|(_, e)| visible(e))
                         .collect();
-                    let ids = conversation::annotate_record_identities_from(
-                        conversation::record_seed_at(&file_path, span.start),
-                        visible_rows.iter().map(|(_, e)| e),
+                    // Archive bubbles are whole records of their own and have no
+                    // log row, so they are annotated apart from the logged ones.
+                    let split = visible_rows
+                        .iter()
+                        .position(|(di, _)| *di >= archived)
+                        .unwrap_or(visible_rows.len());
+                    let (archived_rows, logged_rows) = visible_rows.split_at(split);
+                    let ids: Vec<_> = conversation::annotate_record_identities(
+                        archived_rows.iter().map(|(_, e)| e),
+                        false,
+                    )
+                    .into_iter()
+                    .chain(conversation::annotate_record_identities_from(
+                        conversation::record_seed_at(&file_path, span.start.saturating_sub(archived)),
+                        logged_rows.iter().map(|(_, e)| e),
                         reaches_tail,
-                    );
+                    ))
+                    .collect();
                     visible_rows
                         .iter()
                         .zip(ids.iter())
-                        .map(|((di, e), id)| page_entry_view(e, id, Some(*di)))
+                        .map(|((di, e), id)| {
+                            page_entry_view(
+                                e,
+                                id,
+                                (*di >= archived).then(|| *di - archived),
+                            )
+                        })
                         .collect()
                 }
                 MessageGroups::Stub => {
-                    let stubs = conversation::collapse_explore_runs(entries, reaches_tail);
+                    let mut stubs = conversation::collapse_explore_runs(entries, reaches_tail);
+                    if archived > 0 {
+                        for entry in stubs.iter_mut() {
+                            let Some(meta) =
+                                entry.metadata.as_mut().and_then(|m| m.as_object_mut())
+                            else {
+                                continue;
+                            };
+                            for key in ["start", "end"] {
+                                if let Some(v) = meta.get(key).and_then(|v| v.as_u64()) {
+                                    meta.insert(
+                                        key.to_string(),
+                                        serde_json::json!(v.saturating_sub(archived)),
+                                    );
+                                }
+                            }
+                        }
+                    }
                     let visible_rows: Vec<&ConversationEntry> =
                         stubs.iter().filter(|e| visible(e)).collect();
                     let ids = conversation::annotate_record_identities(

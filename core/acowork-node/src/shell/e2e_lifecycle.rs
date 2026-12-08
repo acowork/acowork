@@ -26,7 +26,6 @@ use tokio_tungstenite::tungstenite::Message;
 
 use super::limits::{SessionLimits, MAX_FRAME_BYTES};
 use super::session::ShellRegistry;
-use super::*;
 
 struct Harness {
     state: NodeHttpState,

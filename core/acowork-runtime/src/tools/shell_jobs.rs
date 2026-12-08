@@ -5,7 +5,6 @@
 //! wait, and pending completion notices for the LLM (conversation injection,
 //! not MQTT).
 
-use regex::Regex;
 use std::collections::HashMap;
 use std::fs::{File, OpenOptions};
 use std::io::{Read, Write};
@@ -686,7 +685,7 @@ impl ShellJobManager {
         };
 
         let compiled = match pattern {
-            Some(p) if !p.is_empty() => match Regex::new(p) {
+            Some(p) if !p.is_empty() => match regex::Regex::new(p) {
                 Ok(r) => Some(r),
                 Err(e) => {
                     return AwaitResult::Error {
@@ -873,19 +872,19 @@ fn spawn_reader<R: Read + Send + 'static>(
                 Ok(0) => break,
                 Ok(n) => {
                     let chunk = &buf[..n];
-                    if let Ok(mut slot) = log_file.lock() {
-                        if let Ok(mut b) = body.lock() {
-                            append_capped_chunk(
-                                chunk,
-                                slot.as_mut(),
-                                &mut b,
-                                &file_bytes,
-                                &truncated,
-                                MAX_OUTPUT_BYTES,
-                            );
-                            if let Some(f) = slot.as_mut() {
-                                let _ = f.flush();
-                            }
+                    if let Ok(mut slot) = log_file.lock()
+                        && let Ok(mut b) = body.lock()
+                    {
+                        append_capped_chunk(
+                            chunk,
+                            slot.as_mut(),
+                            &mut b,
+                            &file_bytes,
+                            &truncated,
+                            MAX_OUTPUT_BYTES,
+                        );
+                        if let Some(f) = slot.as_mut() {
+                            let _ = f.flush();
                         }
                     }
                 }

@@ -4,4 +4,4 @@
 
 pub mod stream;
 
-pub use stream::{TimelinePage, read_page};
+pub use stream::{TimelinePage, archived_rows, read_page, turn_spans};

@@ -62,8 +62,8 @@ impl TimelinePage {
 /// `metadata()` per page. `ponytail:` the cache never evicts; a process that
 /// opens thousands of distinct sessions pays one entry each. Upgrade path is an
 /// LRU keyed the same way, once someone measures it.
-static BUBBLES: LazyLock<Mutex<HashMap<PathBuf, (u64, Option<SystemTime>, Arc<Vec<ConversationEntry>>)>>> =
-    LazyLock::new(Default::default);
+type BubbleCache = HashMap<PathBuf, (u64, Option<SystemTime>, Arc<Vec<ConversationEntry>>)>;
+static BUBBLES: LazyLock<Mutex<BubbleCache>> = LazyLock::new(Default::default);
 
 fn bubbles(session_dir: &Path) -> Arc<Vec<ConversationEntry>> {
     let index_path = layout::index_path(session_dir);
@@ -229,6 +229,49 @@ pub fn read_page(
         messages.extend(page.messages.into_iter().map(|(di, e)| (di + prefix, e)));
     }
     Ok(TimelinePage { messages, offset, limit: width as u32, total, archived: prefix })
+}
+
+/// How many rows the archived prefix contributes to this session's timeline
+/// (`2 × index length`). Callers that report their own coordinates subtract it
+/// so the numbers they emit stay the log's own.
+pub fn archived_rows(conversations_dir: &Path, session_id: &str) -> u64 {
+    bubbles(&layout::session_dir(conversations_dir, session_id)).len() as u64
+}
+
+/// The session's turn sequence over the **assembled** timeline.
+///
+/// One archive is one turn: its `goal` row opens it and its `conclusion` row
+/// closes it, which is exactly what an archived exchange is. Without this the
+/// turn navigator sees only what the log still holds, and once a session has
+/// archived its first stretch the navigator cannot reach the archives at all —
+/// the pair would be rendered but unreachable.
+///
+/// The archived turns come first because every archive happened before anything
+/// the log still holds; the log's own turns are shifted by the prefix and keep
+/// their internal shape untouched.
+pub fn turn_spans(
+    conversations_dir: &Path,
+    session_id: &str,
+) -> Result<Vec<conversation::TurnSpan>> {
+    let session_dir = layout::session_dir(conversations_dir, session_id);
+    let prefix = bubbles(&session_dir).len() as u64;
+    let log_path = layout::live_messages_path(conversations_dir, session_id);
+
+    let mut spans: Vec<conversation::TurnSpan> = (0..prefix / 2)
+        .map(|i| conversation::TurnSpan {
+            index: i,
+            start: 2 * i,
+            end: 2 * i + 2,
+        })
+        .collect();
+    let base = spans.len() as u64;
+    for mut span in conversation::turn_spans(&log_path)? {
+        span.index += base;
+        span.start += prefix;
+        span.end += prefix;
+        spans.push(span);
+    }
+    Ok(spans)
 }
 
 #[cfg(test)]

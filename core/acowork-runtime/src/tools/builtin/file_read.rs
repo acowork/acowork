@@ -47,10 +47,8 @@ impl FileReadTool {
                     },
                     "offset": {
                         "type": "integer",
-                        "description": format!(
-                            "1-based line to start reading from. Defaults to 1. \
+                        "description": "1-based line to start reading from. Defaults to 1. \
                              Only needed for large files or pagination."
-                        )
                     },
                     "limit": {
                         "type": "integer",

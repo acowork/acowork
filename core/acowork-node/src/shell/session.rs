@@ -603,7 +603,7 @@ mod tests {
         assert!(registry.kill(a.id));
         assert_eq!(a.state(), SessionState::Draining);
         assert_eq!(b.state(), SessionState::Spawning);
-        assert!(b.accepts_input() == false);
+        assert!(!b.accepts_input());
 
         // The ceiling counts a draining session until its guard drops: its PTY
         // is still alive, so the slot is still spent.
