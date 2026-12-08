@@ -23,6 +23,7 @@ use clap::{Parser, Subcommand};
 
 use crate::model::config::{resolve_home, NodeConfig};
 use crate::control::NodeControlPlane;
+use crate::service::node_admin::NodeAdminService;
 use crate::model::error::NodeError;
 use crate::model::identity::NodeIdentity;
 use crate::state::NodeState;
@@ -536,7 +537,7 @@ impl Cli {
                     .enable_all()
                     .build()
                     .map_err(|e| NodeError::Config(format!("tokio runtime: {e}")))?;
-                rt.block_on(NodeControlPlane::rename(config, &new_name))
+                rt.block_on(crate::middleware::domain::node_admin::DaemonNodeAdmin.rename(config, &new_name))
             }
             Some(Command::Leave {
                 force,
@@ -557,7 +558,7 @@ impl Cli {
                     .enable_all()
                     .build()
                     .map_err(|e| NodeError::Config(format!("tokio runtime: {e}")))?;
-                rt.block_on(NodeControlPlane::leave(config, force))
+                rt.block_on(crate::middleware::domain::node_admin::DaemonNodeAdmin.leave(config, force))
             }
             Some(Command::Service { cmd }) => match cmd {
                 ServiceCommands::Install { home } => {

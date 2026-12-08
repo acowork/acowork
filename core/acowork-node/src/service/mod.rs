@@ -13,6 +13,7 @@
 //! node HTTP listener and from a control-plane command without a second
 //! copy of the rules.
 
+pub mod node_admin;
 pub mod node_control;
 pub mod node_identity;
 pub mod package_content;

@@ -12,6 +12,7 @@ pub mod lsp;
 pub mod lsp_converge;
 pub mod lsp_registry;
 pub mod memory_migration;
+pub mod node_admin;
 pub mod node_control;
 pub mod node_enrollment;
 pub mod node_identity;

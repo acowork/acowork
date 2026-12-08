@@ -142,6 +142,17 @@ run_node_layer_redline() {
         echo "$edge_violations"
         exit 1
     fi
+    # The CLI is the process entry, so it may start the daemon and run the
+    # one-shot enrollment session (both are composition). Every other
+    # operator command goes through a service: rename / leave are node
+    # administration, not control-plane assembly.
+    local cli_violations
+    cli_violations=$(grep -rnE "NodeControlPlane::(rename|leave)" acowork-node/src/adapter --include="*.rs"         | grep -v ":[0-9]*:[[:space:]]*//" || true)
+    if [ -n "$cli_violations" ]; then
+        echo "ERROR: acowork-node CLI rename/leave must call NodeAdminService, not the control plane"
+        echo "$cli_violations"
+        exit 1
+    fi
     # No protocol type below the adapter edge. middleware/common/auth is
     # the router guard and is deliberately exempt.
     local protocol_violations
