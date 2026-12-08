@@ -163,3 +163,106 @@ async fn a_silent_upstream_ends_in_1011_within_the_handshake_ceiling() {
         "the bridge hung instead of timing out"
     );
 }
+// ── the two buffered session routes, against a real upstream node ──────
+
+/// `GET /shell/sessions` on a node that answers with more than the Gateway
+/// will hold, and on one that accepts the connection and then says nothing.
+mod forward {
+    use super::super::{forward_to_node_with, ForwardLimits, ShellTarget};
+    use super::serve;
+    use axum::http::{Method, StatusCode};
+    use axum::routing::get;
+    use axum::Router;
+    use std::time::Duration;
+
+    fn target(base: String) -> ShellTarget {
+        ShellTarget {
+            base: format!("http://{base}"),
+            node_token: "node-token".into(),
+            subject: Some("alice".into()),
+        }
+    }
+
+    #[tokio::test]
+    async fn a_node_body_over_the_ceiling_is_refused() {
+        // A "list of sessions" is a few KiB; a node that sends half a megabyte
+        // is either broken or hostile, and either way the Gateway's heap is
+        // not the place to find out.
+        let big = "x".repeat(512 * 1024);
+        let base = serve(Router::new().route(
+            "/shell/sessions",
+            get(move || {
+                let big = big.clone();
+                async move { big }
+            }),
+        ))
+        .await;
+
+        let response = forward_to_node_with(
+            &target(base),
+            Method::GET,
+            "/shell/sessions",
+            "n-1",
+            ForwardLimits {
+                timeout: Duration::from_secs(5),
+                body_limit: 4096,
+            },
+        )
+        .await;
+        assert_eq!(response.status(), StatusCode::BAD_GATEWAY);
+    }
+
+    #[tokio::test]
+    async fn a_node_that_never_answers_times_out() {
+        // Accepts the TCP connection, never completes the response: the exact
+        // shape of a node whose process is wedged.
+        let base = serve(Router::new().route(
+            "/shell/sessions",
+            get(|| async {
+                tokio::time::sleep(Duration::from_secs(30)).await;
+                "late"
+            }),
+        ))
+        .await;
+
+        let started = std::time::Instant::now();
+        let response = forward_to_node_with(
+            &target(base),
+            Method::GET,
+            "/shell/sessions",
+            "n-1",
+            ForwardLimits {
+                timeout: Duration::from_millis(300),
+                body_limit: 4096,
+            },
+        )
+        .await;
+        assert_eq!(response.status(), StatusCode::GATEWAY_TIMEOUT);
+        assert!(
+            started.elapsed() < Duration::from_secs(5),
+            "the deadline did not shorten the wait: {:?}",
+            started.elapsed()
+        );
+    }
+
+    #[tokio::test]
+    async fn a_normal_answer_is_forwarded_with_its_status() {
+        let base = serve(Router::new().route(
+            "/shell/sessions",
+            get(|| async { ([("content-type", "application/json")], "[]") }),
+        ))
+        .await;
+        let response = forward_to_node_with(
+            &target(base),
+            Method::GET,
+            "/shell/sessions",
+            "n-1",
+            ForwardLimits {
+                timeout: Duration::from_secs(5),
+                body_limit: 4096,
+            },
+        )
+        .await;
+        assert_eq!(response.status(), StatusCode::OK);
+    }
+}

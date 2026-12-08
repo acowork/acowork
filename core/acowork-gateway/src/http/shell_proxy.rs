@@ -68,6 +68,16 @@ const MAX_FRAME_BYTES: usize = 64 * 1024;
 /// leaves the client hanging on a socket the Gateway never answers.
 const UPSTREAM_CONNECT_TIMEOUT: Duration = Duration::from_secs(5);
 
+/// Ceiling on a buffered session-list/kill round trip. Without it a node that
+/// accepts the TCP connection and then says nothing pins this Gateway task —
+/// and the Desktop's request — until the client gives up.
+const FORWARD_TIMEOUT: Duration = Duration::from_secs(10);
+
+/// Ceiling on the buffered body of those two responses. They carry a JSON
+/// array of at most `MAX_SESSIONS_PER_NODE` rows; anything larger is not a
+/// node we want to trust with the Gateway's heap.
+const FORWARD_BODY_LIMIT: usize = 64 * 1024;
+
 /// Empty `reason` slots in a close frame are legal but uninformative, so
 /// every close the Gateway initiates carries one of these tokens.
 const CLOSE_INTERNAL: u16 = 1011;
@@ -348,6 +358,35 @@ async fn forward_to_node(
     path: &str,
     node_id: &str,
 ) -> Response {
+    forward_to_node_with(
+        target,
+        method,
+        path,
+        node_id,
+        ForwardLimits {
+            timeout: FORWARD_TIMEOUT,
+            body_limit: FORWARD_BODY_LIMIT,
+        },
+    )
+    .await
+}
+
+/// The bounded forward. The deadlines are parameters, not constants, for the
+/// same reason `SessionLimits` is injectable on the node: a ten-second ceiling
+/// provable only by a ten-second test is a ceiling nobody tests.
+#[derive(Clone, Copy)]
+struct ForwardLimits {
+    timeout: Duration,
+    body_limit: usize,
+}
+
+async fn forward_to_node_with(
+    target: &ShellTarget,
+    method: Method,
+    path: &str,
+    node_id: &str,
+    limits: ForwardLimits,
+) -> Response {
     let url = format!("{}{}", target.base.trim_end_matches('/'), path);
     let mut request = relay_proxy_client()
         .request(method, &url)
@@ -355,11 +394,20 @@ async fn forward_to_node(
     if let Some(subject) = target.subject.as_deref() {
         request = request.header("X-ACowork-Subject", subject);
     }
-    match request.send().await {
-        Ok(response) => {
-            let status = StatusCode::from_u16(response.status().as_u16())
+    // One deadline for the whole exchange (connect + headers + body), and a
+    // bounded body: both a silent node and a streaming one are bounded here,
+    // because the Gateway must not be the place a broken node exhausts memory.
+    let exchange = tokio::time::timeout(limits.timeout, async move {
+        let response = request.send().await.map_err(ForwardError::Transport)?;
+        let status = response.status();
+        let body = read_capped(response, limits.body_limit).await?;
+        Ok::<_, ForwardError>((status, body))
+    })
+    .await;
+    match exchange {
+        Ok(Ok((raw_status, body))) => {
+            let status = StatusCode::from_u16(raw_status.as_u16())
                 .unwrap_or(StatusCode::INTERNAL_SERVER_ERROR);
-            let body = response.bytes().await.unwrap_or_default();
             // A node-side 403 means the tokens drifted apart (the Gateway
             // holds one the node no longer accepts). That is an ops
             // signal, not a user error, so it gets its own code — the
@@ -377,7 +425,21 @@ async fn forward_to_node(
                 .body(axum::body::Body::from(body))
                 .unwrap_or_else(|_| ApiError::internal("failed to build shell proxy response").into_response())
         }
-        Err(e) => {
+        Ok(Err(ForwardError::TooLarge)) => {
+            tracing::warn!(
+                target: "shell",
+                node_id = %node_id,
+                url = %url,
+                limit = limits.body_limit,
+                "shell: node session endpoint answered more than the shell proxy accepts"
+            );
+            unavailable(
+                StatusCode::BAD_GATEWAY,
+                "node_response_too_large",
+                "the node's shell endpoint answered more than the Gateway accepts",
+            )
+        }
+        Ok(Err(ForwardError::Transport(e))) => {
             tracing::warn!(
                 target: "shell",
                 node_id = %node_id,
@@ -387,7 +449,51 @@ async fn forward_to_node(
             );
             unavailable(StatusCode::BAD_GATEWAY, "node_unreachable", "failed to reach the node shell endpoint")
         }
+        Err(_) => {
+            tracing::warn!(
+                target: "shell",
+                node_id = %node_id,
+                url = %url,
+                timeout_ms = limits.timeout.as_millis() as u64,
+                "shell: node session endpoint timed out"
+            );
+            unavailable(
+                StatusCode::GATEWAY_TIMEOUT,
+                "node_timeout",
+                "the node did not answer the shell request in time",
+            )
+        }
     }
+}
+
+/// Why a buffered forward did not produce a body.
+enum ForwardError {
+    /// The node could not be reached, or the exchange failed mid-flight.
+    Transport(reqwest::Error),
+    /// The body exceeded [`FORWARD_BODY_LIMIT`] — refused before the whole
+    /// thing is in memory.
+    TooLarge,
+}
+
+/// Read a response body, refusing to grow past `limit`.
+///
+/// `Response::bytes()` cannot be asked for a ceiling, so the body is consumed
+/// chunk by chunk and abandoned the moment it crosses one.
+async fn read_capped(
+    mut response: reqwest::Response,
+    limit: usize,
+) -> Result<Vec<u8>, ForwardError> {
+    if response.content_length().is_some_and(|n| n > limit as u64) {
+        return Err(ForwardError::TooLarge);
+    }
+    let mut body: Vec<u8> = Vec::new();
+    while let Some(chunk) = response.chunk().await.map_err(ForwardError::Transport)? {
+        if body.len() + chunk.len() > limit {
+            return Err(ForwardError::TooLarge);
+        }
+        body.extend_from_slice(&chunk);
+    }
+    Ok(body)
 }
 
 // ── URL ─────────────────────────────────────────────────────────────
