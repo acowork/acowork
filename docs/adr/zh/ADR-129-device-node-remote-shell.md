@@ -128,3 +128,29 @@ Unix 上 shell 退出会让 PTY 读端返回 0（或 EIO），所以「读到 EO
 **5.3 桥接的三条契约有独立端到端用例**
 
 `http/shell_proxy_bridge_e2e.rs`（`#[cfg(test)]`，真实上游 + 真实客户端，两端都是 tungstenite）覆盖：字节与文本帧双向透传、**128 KiB 帧本地关闭 1009 且不转发**、上游接受 TCP 却不应答握手时 **5 s 内 1011** 关闭。桥是唯一一段会碰到每条会话全部字节的代码，光有分支单测不足以下结论。
+
+## 6. 会话生命周期与并发（状态机是契约，不是实现细节）
+
+一个 node 上**可以并存多个 client 会话**（上限 `MAX_SESSIONS_PER_NODE = 4`，服务端安全上限而非配额），彼此完全独立：各自的 PTY、任务、槽位守卫、状态与超时。一个 Desktop **可以同时连多个 node**（store 以 `nodeId` 为键：`sessions`/`connections`/tab 各一份），但同一个 node 在同一个 Desktop 里只开**一个**会话——多出来的那个是第二台 Desktop 或同账号的第二个人，这正是 4 存在的理由。Gateway 对每个请求独立做归属判定（`caller_can_shell`），无权者的请求根本到不了 node。
+
+并发下的不变量由**显式状态机**保证，而不是靠几个布尔量的先后顺序：
+
+```
+   acquire                    ready 帧已发出               收到 kill / shell 退出
+     │                              │                              │
+     ▼                              ▼                              ▼
+ Spawning ───────────────────► Ready ─────────────────────► Draining ──► Closed
+     │                                                                      ▲
+     └──────────────────── 收到 kill（同样进入 Draining）──────────────────┘
+```
+
+- **只进不退**：转移表写在一处（`SessionState::may_follow`），`advance()` 用 CAS 推进；非法转移被记录并**拒绝应用**，绝不"尽力而为"地写坏状态。
+- **Draining 进入幂等**：`kill()` 与话任务自己的收尾路径都会调 `begin_drain()`，谁先到都一样——这正是"两个写者不能说两句不同的话"。
+- **kill 不会被吞**：`request_stop` 先把退出原因写进 mutex，再置 `Draining` 并唤醒等待者；因此**在 Spawning 阶段被杀**的会话，原因也一定被带上，且不会浮在表里冒充存活。
+- **Draining 不再接受输入**：`accepts_input()` 只看状态，不看时间差——即将被杀掉的 PTY 不该再收到按键。
+- **槽位与 PTY 同生共死**：`SessionGuard` 的 `Drop` 移除表项，`spawn_blocking` 的回收也有 `SHUTDOWN_GRACE` 上限；处于 `Draining` 的会话**仍占槽位**，因为它的 PTY 还在。
+- **状态可观测**：`SessionView.state` 让所有者能区分"卡在 Spawning"（PTY 没起来）与"活着"。
+
+事件不丢、也不靠"等"来补：node 侧每一个 `sink.send` 都有 `SEND_TIMEOUT`——裸 `send().await` 会把 select 循环停在**它自己里面**，心跳、子进程轮询、空闲看门狗会一起失灵，而这恰恰是最需要它们的时刻。Desktop 侧三条钟（握手总时限、`ready` 时限、应用层心跳静默判定）补上浏览器只报 `close` 这一事实的漏洞：半开连接永远不会有 `close`。跨重连的帧按"发起它的那次尝试"归属，旧 socket 的滞后帧不能改写新会话。
+
+钉住它的用例：`shell/session.rs` 的转移表、Spawning 期被杀、Draining 幂等、共享上限下的状态隔离、`shutdown_all`、8 线程并发推进收敛；`shellStore.test.ts` 的握手总时限与陈旧连接隔离；`shellConnection.test.ts` 的三条钟与 handler 隔离。

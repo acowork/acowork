@@ -128,3 +128,29 @@ Pinned by `shell/e2e_lifecycle.rs::a_shell_that_exits_reports_its_real_exit_code
 **5.3 The bridge's three contracts have their own end-to-end case**
 
 `http/shell_proxy_bridge_e2e.rs` (`#[cfg(test)]`, real upstream plus real client, both tungstenite) covers: bytes and text frames crossing both hops, a **128 KiB frame closed locally with 1009 and never forwarded**, and an upstream that accepts TCP but never answers the handshake closing the client with **1011 within 5 s**. The bridge is the only code that touches every byte of every session, and per-branch unit tests are not enough to conclude that.
+
+## 6. Session lifecycle and concurrency (the state machine is a contract, not an implementation detail)
+
+**Several client sessions can coexist on one node** (`MAX_SESSIONS_PER_NODE = 4`, a server-side safety ceiling rather than a quota) and they are fully independent: their own PTY, task, slot guard, state and timeouts. One Desktop **can hold sessions on several nodes at once** (the store is keyed by `nodeId`: `sessions`, `connections` and the tab each have one entry per node), but it opens **one** session per node — a second one is a second Desktop or a second person on the same account, which is exactly what the limit of four is for. The Gateway authorizes every request independently (`caller_can_shell`); an unauthorized caller never reaches the node.
+
+The invariants under concurrency are guaranteed by an **explicit state machine**, not by the ordering of a few booleans:
+
+```
+   acquire                ready frame sent            kill / shell exited
+     │                          │                            │
+     ▼                          ▼                            ▼
+ Spawning ───────────────► Ready ───────────────────► Draining ──► Closed
+     │                                                              ▲
+     └─────────────── kill (also enters Draining) ──────────────────┘
+```
+
+- **Forward only**: the transition table lives in one place (`SessionState::may_follow`) and `advance()` performs it with a CAS. An illegal transition is logged and **not applied** — never "best effort".
+- **Entering `Draining` is idempotent**: `kill()` and the session task's own teardown both call `begin_drain()`, and whichever lands first is fine — two writers cannot say two different things.
+- **A kill is never swallowed**: `request_stop` stores the exit reason first, then marks `Draining` and wakes the waiter, so a session killed while still `Spawning` carries its reason and cannot linger in the table pretending to be alive.
+- **`Draining` accepts no input**: `accepts_input()` reads the state, not a time delta — a PTY about to be killed must not receive keystrokes.
+- **The slot and the PTY live and die together**: `SessionGuard`'s `Drop` removes the row, and the `spawn_blocking` reap is bounded by `SHUTDOWN_GRACE`. A `Draining` session still **holds** its slot, because its PTY is still there.
+- **The state is observable**: `SessionView.state` lets the owner tell a stuck `Spawning` (the PTY never came up) from a live session.
+
+Events are neither dropped nor compensated for by waiting: every `sink.send` on the node is bounded by `SEND_TIMEOUT`, because a bare `send().await` parks the select loop **inside itself** and takes the heartbeat, the child poll and the idle watchdog down with it — exactly when they are needed. On the Desktop, three clocks (overall connect deadline, `ready` deadline, app-level heartbeat silence) cover the fact that a browser reports a dead peer only through `close`, which a half-open connection never sends. Frames across a reconnect belong to the attempt that opened the socket, so a stale frame cannot rewrite the new session.
+
+Pinned by: the transition table, kill-during-`Spawning`, idempotent drain, per-session isolation under the shared ceiling, `shutdown_all`, and an 8-thread convergence test in `shell/session.rs`; the connect deadline and stale-connection isolation in `shellStore.test.ts`; the three clocks and handler isolation in `shellConnection.test.ts`.
