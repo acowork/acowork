@@ -40,9 +40,12 @@ vi.mock("../stores/fileEditorStore", () => ({
   useFileEditorStore: { getState: () => ({ openFiles: mocks.openFiles }) },
 }));
 
-vi.mock("../stores/layoutStore", () => ({
-  useLayoutStore: { getState: () => mocks.layout },
-}));
+// Partial: the module also exports the panel-tab constants `rightPanelGate`
+// reads at import time, and a wholesale replace hides them from the graph.
+vi.mock("../stores/layoutStore", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("../stores/layoutStore")>();
+  return { ...actual, useLayoutStore: { getState: () => mocks.layout } };
+});
 
 vi.mock("../stores/chatStore", () => ({
   useChatStore: { getState: () => mocks.chat },

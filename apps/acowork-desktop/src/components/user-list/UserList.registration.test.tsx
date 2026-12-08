@@ -109,6 +109,12 @@ describe("UserList invite affordance (ADR-076 §决策 6)", () => {
     await act(async () => {
       render(<UserList />);
     });
+    // The user band is collapsed by default (clean-style sidebar groups all
+    // start folded), so open it before looking for rows — after the account
+    // fetch has settled, or there is no band yet.
+    await act(async () => {
+      fireEvent.click(screen.getByTestId("user-group-header"));
+    });
     const selfRow = screen.getByTestId(`user-row-${useAuthStore.getState().account!.user_id}`);
     const peerRow = screen.getByTestId(`user-row-${peer.user_id}`);
     // Clicking yourself is a no-op (you can't DM yourself).
@@ -153,6 +159,12 @@ describe("UserList invite affordance (ADR-076 §决策 6)", () => {
     });
     await act(async () => {
       render(<UserList />);
+    });
+    // The user band is collapsed by default (clean-style sidebar groups all
+    // start folded), so open it before looking for rows — after the account
+    // fetch has settled, or there is no band yet.
+    await act(async () => {
+      fireEvent.click(screen.getByTestId("user-group-header"));
     });
     const peerRow = screen.getByTestId(`user-row-${peer.user_id}`);
     await act(async () => {
@@ -200,6 +212,12 @@ describe("UserList invite affordance (ADR-076 §决策 6)", () => {
     await act(async () => {
       render(<UserList />);
     });
+    // The user band is collapsed by default (clean-style sidebar groups all
+    // start folded), so open it before looking for rows — after the account
+    // fetch has settled, or there is no band yet.
+    await act(async () => {
+      fireEvent.click(screen.getByTestId("user-group-header"));
+    });
     // Directory excludes the caller themselves, so the peer row is the
     // only one rendered — and is clickable to open the DM session.
     const peerRow = screen.getByTestId(`user-row-${peer.user_id}`);
@@ -231,6 +249,12 @@ describe("UserList invite affordance (ADR-076 §决策 6)", () => {
     useProjectGroupStore.setState({ groups: [], dms: [], activeGroupId: null });
     await act(async () => {
       render(<UserList />);
+    });
+    // The user band is collapsed by default (clean-style sidebar groups all
+    // start folded), so open it before looking for rows — after the account
+    // fetch has settled, or there is no band yet.
+    await act(async () => {
+      fireEvent.click(screen.getByTestId("user-group-header"));
     });
     const peerRowA = screen.getByTestId(`user-row-${peer.user_id}`);
     // The default-locale i18n resolves `userList.roleUser` to "user" and
@@ -277,6 +301,12 @@ describe("UserList invite affordance (ADR-076 §决策 6)", () => {
     await act(async () => {
       render(<UserList />);
     });
+    // The user band is collapsed by default (clean-style sidebar groups all
+    // start folded), so open it before looking for rows — after the account
+    // fetch has settled, or there is no band yet.
+    await act(async () => {
+      fireEvent.click(screen.getByTestId("user-group-header"));
+    });
     const peerRow = screen.getByTestId(`user-row-${peer.user_id}`);
     expect(peerRow.textContent).toContain("Hello from peer");
     expect(peerRow.textContent).not.toContain("admin");
@@ -318,6 +348,12 @@ describe("UserList invite affordance (ADR-076 §决策 6)", () => {
 
     await act(async () => {
       render(<UserList />);
+    });
+    // The user band is collapsed by default (clean-style sidebar groups all
+    // start folded), so open it before looking for rows — after the account
+    // fetch has settled, or there is no band yet.
+    await act(async () => {
+      fireEvent.click(screen.getByTestId("user-group-header"));
     });
     expect(fetchMock).toHaveBeenCalledTimes(1);
 

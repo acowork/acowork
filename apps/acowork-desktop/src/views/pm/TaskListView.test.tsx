@@ -153,7 +153,9 @@ const button = (container: HTMLElement, ariaLabel: string) =>
 /** The confirm button inside the delete confirmation dialog (role=alertdialog). */
 const confirmDeleteButton = () => {
   const dialog = document.querySelector('[role="alertdialog"]');
-  const btn = dialog?.querySelector("button.btn-accent") as HTMLButtonElement | null;
+  // The footer CTA wears the shared dialog chrome (`bg-accent-strong` pill),
+  // not the old `btn-accent` utility — clean-style unified every dialog CTA.
+  const btn = dialog?.querySelector("button.bg-accent-strong") as HTMLButtonElement | null;
   if (!btn) throw new Error("no confirm dialog");
   return btn;
 };

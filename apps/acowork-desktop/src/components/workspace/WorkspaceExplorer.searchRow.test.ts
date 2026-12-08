@@ -31,7 +31,7 @@ const SRC = readFileSync(resolve(__dirname, "WorkspaceExplorer.tsx"), "utf8");
 
 /** The search row: from the magnifier to the clear button. */
 function searchRow(): string {
-  const start = SRC.indexOf("min-h-[2.5rem]");
+  const start = SRC.indexOf("min-h-[2rem]");
   expect(start, "search row not found").toBeGreaterThan(-1);
   const end = SRC.indexOf("ariaLabelClearSearch", start);
   expect(end, "search row end not found").toBeGreaterThan(start);

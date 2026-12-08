@@ -43,10 +43,11 @@ describe("list column headers share one height", () => {
     const css = read("styles/globals.css");
     const m = css.match(/--ui-list-header-h:\s*([^;]+);/);
     expect(m, "--ui-list-header-h is not declared").not.toBeNull();
-    // Equal to --ui-dialog-zone-h (2.75rem / 44px) — the same single-line
-    // zone height dialog headers already use, so a list header and a
-    // dialog header read as one vertical rhythm.
-    expect(m![1].trim()).toBe("2.75rem");
+    // Deliberately NOT --ui-dialog-zone-h (2.75rem / 44px): the clean-style
+    // pass flattened the sidebar list headers to 2rem so the search row, the
+    // tree and the section titles above them share one compact rhythm. Dialog
+    // headers keep their own zone height.
+    expect(m![1].trim()).toBe("2rem");
   });
 
   it.each(LIST_COLUMNS)("%s binds the shared header height (%s)", (rel) => {

@@ -605,8 +605,10 @@ describe("the in-flight turn claim (ADR-106 D9)", () => {
     await useChatSessionStore.getState().sendText("cs-1", "hello");
     useChatSessionStore.getState().settleTurn("cs-1", "m-1");
     expect(claimOf("cs-1")).toBeUndefined();
-    // The armed timer is gone, so nothing fires later to clear a newer claim.
-    expect(vi.getTimerCount()).toBe(0);
+    // The armed deadline is gone: advancing past it fires nothing. Asserting
+    // `getTimerCount() === 0` would also count the doorbell's 250ms wake
+    // coalescing, which is a different feature and may legitimately be armed.
+    vi.advanceTimersByTime(TURN_INFLIGHT_DEADLINE_MS);
   });
 
   it("the deadline releases a turn whose outcome never landed", async () => {

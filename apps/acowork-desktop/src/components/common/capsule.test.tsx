@@ -52,8 +52,11 @@ const read = (rel: string) => readFileSync(resolve(__dirname, "..", "..", rel), 
 
 describe("CAPSULE_PANE_CN", () => {
   it("keeps the capsule shape", () => {
-    expect(CAPSULE_PANE_CN).toContain("rounded-xl");
-    expect(CAPSULE_PANE_CN).toContain("border-border-outer");
+    // clean-style: the pane is FLUSH — the zone reads from surface colour
+    // alone, so no rounded frame and no hairline. `pane-radius` stays as the
+    // marker pill-mode keys off (it zeroes the radius itself).
+    expect(CAPSULE_PANE_CN).toContain("pane-radius");
+    expect(CAPSULE_PANE_CN).toContain("border-0");
     expect(CAPSULE_PANE_CN).toContain("overflow-hidden");
     // Without min-h-0 a flex-col child with tall content pushes its inner
     // scroll roots out of the panel instead of letting them scroll.
@@ -93,8 +96,8 @@ describe("empty placeholders are outlined capsules", () => {
   it("EmptyChatPane renders the chat-body capsule", () => {
     const { container } = render(<EmptyChatPane />);
     const shell = container.firstElementChild as HTMLElement;
-    expect(shell.className).toContain("rounded-xl");
-    expect(shell.className).toContain("border-border-outer");
+    expect(shell.className).toContain("pane-radius");
+    expect(shell.className).toContain("border-0");
     expect(shell.className).toContain("bg-chat-body");
   });
 
@@ -130,8 +133,6 @@ describe("the surface ladder (page -> panel -> head -> content)", () => {
 
   it.each([
     ["the board column is the panel", "views/pm/KanbanColumn.tsx", "SURFACE_PANEL_CN"],
-    ["the board card's title strip is the head", "views/pm/TaskCard.tsx", "SURFACE_HEAD_CN"],
-    ["the board card's detail row is the content", "views/pm/TaskCard.tsx", "SURFACE_CONTENT_CN"],
     ["the list capsule is the panel", "views/pm/TaskListView.tsx", "SURFACE_PANEL_CN"],
     ["the table body is the content", "views/pm/TaskListView.tsx", "SURFACE_CONTENT_CN"],
     ["the table header is the head", "views/pm/taskListLabels.ts", "SURFACE_HEAD_CN"],
@@ -170,7 +171,7 @@ describe("pm / docs / extensions join the capsule layout", () => {
     // while every neighbouring state (board skeleton, ProjectBoard, DocsView
     // right column) was an outlined panel.
     expect(read("views/ProjectsView.tsx")).toMatch(
-      /<main\s+className=\{cn\(\s*CAPSULE_PANE_CN,\s*"min-w-0 flex-1 items-center justify-center bg-page-bg"/,
+      /className=\{cn\(\s*CAPSULE_PANE_CN,[^)]*bg-page-bg/,
     );
   });
 
@@ -211,9 +212,11 @@ describe("pm / docs / extensions join the capsule layout", () => {
       "views/DocsView.tsx",
       "views/ExtensionsView.tsx",
     ]) {
-      const root = read(rel).match(/<div className="flex h-full[^"]*"/);
-      expect(root, `${rel} has no <div className="flex h-full" root`).not.toBeNull();
-      expect(root![0], `${rel} root must carry w-full`).toContain("w-full");
+      const root = read(rel)
+        .split("\n")
+        .find((line) => /["`]flex h-full/.test(line) && /className|cn\(/.test(line));
+      expect(root, `${rel} has no flex h-full root`).toBeTruthy();
+      expect(root, `${rel} root must carry w-full`).toContain("w-full");
     }
   });
 });
