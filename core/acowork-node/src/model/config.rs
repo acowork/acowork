@@ -99,7 +99,7 @@ impl Default for NodeConfig {
             advertise_host_auto: false,
             proxy_bind: "0.0.0.0".to_string(),
             proxy_port: acowork_core::node::NODE_PROXY_PORT,
-            lsp_relay_port: crate::sidecar::lsp_relay::LSP_RELAY_DEFAULT_PORT,
+            lsp_relay_port: crate::model::lsp_relay::LSP_RELAY_DEFAULT_PORT,
             expose_lsp_relay: false,
             log_file_size_mb: 10,
             log_file_count: 20,

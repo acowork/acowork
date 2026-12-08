@@ -29,7 +29,7 @@ use axum::response::{IntoResponse, Response};
 use axum::Router;
 use tokio::sync::RwLock;
 
-use crate::identity::NodeIdentity;
+use crate::model::identity::NodeIdentity;
 
 /// The header the Gateway injects on every node-scoped request.
 pub const NODE_TOKEN_HEADER: &str = "X-ACowork-Node-Token";
@@ -126,7 +126,7 @@ mod tests {
     use axum::routing::get;
     use tower::ServiceExt;
 
-    use crate::identity::EnrollmentState;
+    use crate::model::identity::EnrollmentState;
 
     fn identity(node_token: Option<&str>) -> SharedIdentity {
         Arc::new(RwLock::new(NodeIdentity {

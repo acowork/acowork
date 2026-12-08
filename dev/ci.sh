@@ -74,6 +74,25 @@ run_node_redline() {
     echo "acowork-node dependency red line: OK"
 }
 
+# acowork-node layering (refactor S1): `model/` is pure data + invariants
+# and `middleware/common/` is business-agnostic mechanism. Both may only
+# depend inward on `crate::model` — never on a business module, a protocol
+# adapter or the state container. Comment lines are ignored so module
+# docs may still name the modules that drive them.
+run_node_layer_redline() {
+    echo "Checking acowork-node layer red lines (model / middleware-common)..."
+    local violations
+    violations=$(grep -rn "crate::" acowork-node/src/model acowork-node/src/middleware/common --include="*.rs" \
+        | grep -v ":[0-9]*:[[:space:]]*//" \
+        | grep -v "crate::model" || true)
+    if [ -n "$violations" ]; then
+        echo "ERROR: acowork-node model/ and middleware/common/ may only reference crate::model (dependencies point inward)"
+        echo "$violations"
+        exit 1
+    fi
+    echo "acowork-node layer red lines: OK"
+}
+
 # ADR-065 §7 #1 red line: ErrorKind::MqttState MUST NOT appear outside
 # acowork-mqtt-session. Reintroducing this literal in any consumer
 # crate (Node / Gateway / Desktop / Runtime) recreates the original
@@ -1661,6 +1680,7 @@ $hits
 
 run_all_redlines() {
     run_node_redline
+    run_node_layer_redline
     run_mqtt_redline
     run_gateway_fs_redline
     run_user_boundary_redline
