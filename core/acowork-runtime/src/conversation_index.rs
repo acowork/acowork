@@ -399,6 +399,14 @@ impl ConversationIndexer {
                 // Truncated / rotated below the tail pointer (the JSONL is
                 // append-only in normal operation, so this is exceptional):
                 // drop the session's index and rebuild from byte 0.
+                //
+                // ponytail: an archive now REALLY cuts the log's prefix
+                // (`ConversationWriter::truncate_front`), so this rebuild only
+                // re-indexes what is still on disk — the archived stretch stays
+                // searchable only inside `{sid}/branches/B-*.jsonl`, which this
+                // index never reads. Invisible today because the global search
+                // dialog is retired; if it returns, index the branch files here
+                // rather than widening this scan.
                 self.index.remove_session(sid);
                 next = 0;
                 offset = 0;
