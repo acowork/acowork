@@ -133,7 +133,10 @@ describe("LspTab node picker placement (ADR-055 6.7)", () => {
     await waitFor(() => expect(picker()).toBeTruthy());
 
     const header = cardHeader();
-    expect(within(header).getByLabelText(i18n.t("harnessLsp.node"))).toBe(picker());
+    // The disclosure title is its own button; the trailing slot (picker, add,
+    // refresh) is its SIBLING inside the same header row, not a child of the
+    // title button — a nested control inside a button is invalid HTML.
+    expect(header.closest("div")?.contains(picker())).toBe(true);
   });
 
   it("still renders the card when no node is online, so the picker stays reachable", async () => {

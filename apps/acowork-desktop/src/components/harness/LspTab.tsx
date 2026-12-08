@@ -561,6 +561,7 @@ export function LspTab() {
           slot (both wrapped in stopPropagation so neither toggles the
           fold). */}
       <SettingsSection
+        collapsible
         title={t("harnessLsp.lspServerManagement", { count: serverEntries.length })}
         trailing={
           <div className="flex items-center gap-1.5">

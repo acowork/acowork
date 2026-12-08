@@ -208,9 +208,12 @@ describe("ExtensionsView install jobs", () => {
     h.listInstallJobs.mockResolvedValue([RUNNING]);
     render(<ExtensionsView />);
 
-    const progress = await screen.findByText("extensions.downloading");
-    expect(progress).toBeTruthy();
-    expect(screen.getByText("13%")).toBeTruthy();
+    // The same phase line is rendered on the card AND in the detail pane;
+    // either one proves the view reattached to the Gateway's job.
+    const progress = await screen.findAllByText("extensions.downloading");
+    expect(progress.length).toBeGreaterThan(0);
+    // Card AND detail pane both draw the bar for the same job.
+    expect(screen.getAllByText("13%").length).toBeGreaterThan(0);
     // The card is still offering its install action, but the button is busy
     // and reads as progress rather than "Install".
     fireEvent.click(screen.getByRole("option", { name: /FigCraft/ }));
@@ -228,8 +231,8 @@ describe("ExtensionsView install jobs", () => {
     h.startAppInstallFromUrl.mockResolvedValue(job);
     render(<ExtensionsView />);
 
-    await screen.findByText("extensions.downloading");
-    const [, , fill] = screen.getByRole("status").querySelectorAll("div");
+    await screen.findAllByText("extensions.downloading");
+    const [, , fill] = screen.getAllByRole("status")[0].querySelectorAll("div");
     expect((fill as HTMLElement).style.width).toBe("0%");
   });
 
@@ -262,6 +265,9 @@ describe("ExtensionsView install jobs", () => {
     ]);
     render(<ExtensionsView />);
 
+    // A failed job's copy lives in the detail pane, so the card has to be
+    // selected first — the list row only carries a status dot.
+    await waitFor(() => expect(screen.queryByText(/应用包格式无效/)).toBeTruthy());
     const line = await screen.findByText(/应用包格式无效/);
     expect(line.textContent).toContain("connection reset");
   });
@@ -304,10 +310,12 @@ describe("ExtensionsView app status", () => {
     render(<ExtensionsView />);
 
     // Colour alone says nothing: the dot carries the status as a label.
-    expect(await screen.findByLabelText("extensions.statusStarting")).toBeTruthy();
-    await waitFor(() => expect(screen.getByLabelText("extensions.statusReady")).toBeTruthy(), {
-      timeout: 4000,
-    });
+    // The dot is rendered per surface (card + detail), so match the set.
+    expect((await screen.findAllByLabelText("extensions.statusStarting")).length).toBeGreaterThan(0);
+    await waitFor(
+      () => expect(screen.getAllByLabelText("extensions.statusReady").length).toBeGreaterThan(0),
+      { timeout: 4000 },
+    );
   });
 });
 

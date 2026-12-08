@@ -379,7 +379,21 @@ export function ExtensionsView({ hideSidebar = false }: { hideSidebar?: boolean 
         }
         return map;
     }, [jobs]);
+    // A job that already failed stays attached to its card so the reason outlives
+    // the mount. The completion effect below only fires for jobs this mount has
+    // not seen (it seeds `settledRef` from the first snapshot), so a panel
+    // re-entered after a failure used to show nothing at all: no progress, no
+    // error, just an Install button that looked like the attempt never happened.
+    const failedByCard = useMemo(() => {
+        const map = new Map<string, InstallJobDto>();
+        for (const job of jobs) {
+            if (job.hint_id && job.phase === "failed") map.set(job.hint_id, job);
+        }
+        return map;
+    }, [jobs]);
     const selectedJob = selected ? jobsByCard.get(selected.id) : undefined;
+    const selectedFailure =
+        selected && !selectedJob ? failedByCard.get(selected.id) : undefined;
     /** One of the recommended-missing apps already has a job running here. */
     const batchActive = installable.some((c) => jobsByCard.has(c.id));
     const polling = useMemo(() => jobs.some(installJobActive), [jobs]);
@@ -838,7 +852,9 @@ export function ExtensionsView({ hideSidebar = false }: { hideSidebar?: boolean 
                 >
                     {visible.map((card) => {
                         const active = card.id === selectedId;
-                        const job = jobsByCard.get(card.id);
+                        // A failed job keeps the card's status line, so the reason is
+                        // visible in the list and not only in the detail pane.
+                        const job = jobsByCard.get(card.id) ?? failedByCard.get(card.id);
                         return (
                             <button
                                 key={card.id}
@@ -972,9 +988,9 @@ export function ExtensionsView({ hideSidebar = false }: { hideSidebar?: boolean 
                                 </button>
                             </div>
 
-                            {selectedJob && (
+                            {(selectedJob ?? selectedFailure) && (
                                 <div className="mt-3">
-                                    <InstallProgress job={selectedJob} />
+                                    <InstallProgress job={(selectedJob ?? selectedFailure)!} />
                                 </div>
                             )}
                             {jobsByCard.has(LOCAL_INSTALL) && !selectedJob && (
