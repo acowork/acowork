@@ -215,10 +215,11 @@ impl NodeState {
     /// Persist the snapshot to `{home}/state.json` (best-effort:
     /// failures are logged, never fatal — the status command simply
     /// sees stale data).
+    ///
+    /// S1: the filesystem write lives in
+    /// [`crate::middleware::common::store::snapshot`]; this method only
+    /// materializes the running-agent projection the CLI reads.
     pub fn save_snapshot(&self, home: &Path) {
-        let path = home.join("state.json");
-        // Materialize a snapshot that includes the running-agent table
-        // so the node-local CLI can list/kill without the daemon.
         let mut snap = self.snapshot.clone();
         snap.agents = self
             .units
@@ -234,25 +235,12 @@ impl NodeState {
             })
             .collect();
         snap.agent_count = snap.agents.len();
-        match serde_json::to_string_pretty(&snap) {
-            Ok(content) => {
-                if let Err(e) = std::fs::write(&path, content) {
-                    tracing::warn!(
-                        path = %path.display(),
-                        error = %e,
-                        "Failed to persist node runtime snapshot"
-                    );
-                }
-            }
-            Err(e) => tracing::warn!(error = %e, "Failed to serialize node runtime snapshot"),
-        }
+        crate::middleware::common::store::snapshot::save(&snap, home);
     }
 
     /// Load the persisted snapshot written by a daemon run.
     pub fn load_snapshot(home: &Path) -> Option<NodeRuntimeSnapshot> {
-        let path = home.join("state.json");
-        let content = std::fs::read_to_string(path).ok()?;
-        serde_json::from_str(&content).ok()
+        crate::middleware::common::store::snapshot::load(home)
     }
 }
 

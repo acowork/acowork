@@ -1,0 +1,4 @@
+//! Persistence middleware: the only place node-local files are read and
+//! written on behalf of the data model. Depends on `model` only.
+
+pub mod snapshot;

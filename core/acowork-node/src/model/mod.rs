@@ -6,6 +6,8 @@
 //! `middleware/domain` (S2) and the protocol adapters in `adapter`.
 
 pub mod agent;
+pub mod error;
+pub mod mqtt_error;
 pub mod lsp_relay;
 pub mod snapshot;
 pub mod unit;

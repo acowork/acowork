@@ -19,30 +19,11 @@ use rumqttc::{AsyncClient, LastWill, QoS};
 use tokio::sync::Mutex;
 
 use acowork_core::mqtt_proto::DataEnvelope;
-use acowork_mqtt_session::{
-    ErrClass, MqttClient, MqttClientConfig, MqttClientError, MqttClientHandler,
-};
+use acowork_mqtt_session::{ErrClass, MqttClient, MqttClientConfig, MqttClientHandler};
 
-/// Error type for the node MQTT client.
-#[derive(Debug, thiserror::Error)]
-pub enum NodeMqttClientError {
-    #[error("MQTT connection error: {0}")]
-    Connection(String),
-    #[error("MQTT publish error: {0}")]
-    Publish(String),
-    #[error("MQTT subscribe error: {0}")]
-    Subscribe(String),
-}
-
-impl From<MqttClientError> for NodeMqttClientError {
-    fn from(e: MqttClientError) -> Self {
-        match e {
-            MqttClientError::Connection(s) => NodeMqttClientError::Connection(s),
-            MqttClientError::Publish(s) => NodeMqttClientError::Publish(s),
-            MqttClientError::Subscribe(s) => NodeMqttClientError::Subscribe(s),
-        }
-    }
-}
+// S1: the error type moved to `model`; re-exported so
+// `control::mqtt::NodeMqttClientError` paths keep resolving.
+pub use crate::model::mqtt_error::NodeMqttClientError;
 
 /// Callback invoked for every incoming PUBLISH on the node's
 /// subscriptions.
