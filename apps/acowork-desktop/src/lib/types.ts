@@ -1050,6 +1050,10 @@ export interface ChatMessage {
   endTime?: number;
   /** For type=compaction: structured metadata parsed from CompactionEventMeta */
   compactionMeta?: CompactionEventMeta;
+  /** ADR-129 §十: set on a synthesised archive row (`kind: "branch"`). The
+   *  bubble is the archive's `goal`/`conclusion` itself; this id is what the
+   *  card under it reads L2 (`evidence`) and L3 (the raw rows) by. */
+  branchId?: string;
   /** For type=error: raw error detail (shown in expandable "Details" section) */
   errorDetail?: string;
   /** For type=error: error type string for conditional rendering */

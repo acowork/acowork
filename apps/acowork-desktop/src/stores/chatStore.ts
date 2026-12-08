@@ -4881,6 +4881,14 @@ export function convertConversationEntry(
     base.endTime = (meta.endTime as number) ?? undefined;
   }
 
+  // ADR-129 §十: an archive arrives as ordinary `goal`/`conclusion` rows
+  // (`kind: "branch"`), and the conclusion row carries the branch id so the
+  // bubble can offer the L2/L3 drill-down. There is no separate archive list —
+  // the pair came with the page.
+  if (entry.kind === "branch" && typeof meta.branch_id === "string") {
+    base.branchId = meta.branch_id;
+  }
+
   return base;
 }
 

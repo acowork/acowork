@@ -1,4 +1,4 @@
-import React, { useEffect, useLayoutEffect, useRef, useState, useCallback } from "react";
+import React, { useEffect, useLayoutEffect, useMemo, useRef, useState, useCallback } from "react";
 import { useVirtualizer } from "@tanstack/react-virtual";
 import { transcriptScrollPolicy } from "./transcriptScrollPolicy";
 import { firstVisibleIndexAt, lastVisibleIndexAt, spansOf, visibleSpanOverlaps, type ScrollAnchor } from "./visibleBlockRange";
@@ -26,6 +26,7 @@ import { zeroSizedItems } from "./virtualItemSizes";
 import { StreamingSourceBlock } from "./StreamingSourceBlock";
 import { EmptyState } from "./EmptyState";
 import type { SpeakerKind } from "./speakerBubble";
+import type { BranchCoords } from "../../lib/branchCards";
 // ADR-050 post-C5 fix: StreamingSourceBlock is used by VML to render
 // isLive assistant blocks (streaming preview).  Thought streaming
 // previews are still rendered inside ExploreBlock via ThinkBlock.
@@ -288,6 +289,15 @@ export const VirtualMessageList = React.forwardRef<
     </>
   );
   const hasPendingJobs = pendingJobs.length > 0 || pendingSubagents.length > 0;
+  /** ADR-129 §十: an archive's bubbles read L2/L3 from this same agent session.
+   *  One memo for every row, so the cards keep their `React.memo` identity. */
+  const branchCoords = useMemo<BranchCoords | null>(
+    () =>
+      currentSessionId && selectedAgentId
+        ? { agentInstanceId: selectedAgentId, sessionId: currentSessionId }
+        : null,
+    [currentSessionId, selectedAgentId],
+  );
 
   // ── Refs ────────────────────────────────────────────────────────
 
@@ -985,6 +995,7 @@ export const VirtualMessageList = React.forwardRef<
                         speakerKind={userSpeakerKind}
                         senderAgentId={userAgentId}
                         senderAgentVersion={userAgentVersion}
+                        branchCoords={branchCoords}
                       />
                       {tipPending ? pendingStrip : null}
                     </>

@@ -714,7 +714,7 @@ export const ExploreBlock = React.memo(function ExploreBlock({ items, isStreamin
               </div>
             )}
             {pairedItems.map((paired, idx) => (
-              <PairedExploreItem key={idx} item={paired} isStreaming={isStreaming} pendingApproval={pendingApproval} currentSessionId={currentSessionId} branchCoords={branchCoords} onApprove={handleApprove} onCancelTool={onCancelTool} toolProgress={toolProgress} />
+              <PairedExploreItem key={idx} item={paired} isStreaming={isStreaming} pendingApproval={pendingApproval} currentSessionId={currentSessionId} onApprove={handleApprove} onCancelTool={onCancelTool} toolProgress={toolProgress} />
             ))}
             {/* Live thought anchored at the BOTTOM (after paired items).
                 Rationale:  the live thought is the freshest item currently
@@ -866,7 +866,7 @@ function buildPairedItems(items: ChatMessage[]): PairedItem[] {
 }
 
 /** Render a paired item */
-function PairedExploreItem({ item, isStreaming, pendingApproval, currentSessionId, branchCoords, onApprove, onCancelTool, toolProgress }: { item: PairedItem; isStreaming: boolean; pendingApproval?: Record<string, ToolApprovalNeededEvent> | null; currentSessionId?: string | null; branchCoords?: BranchCoords | null; onApprove?: (action: "allow" | "deny", approval: ToolApprovalNeededEvent) => void; onCancelTool?: (toolCallId: string) => void; toolProgress?: Record<string, { elapsedMs: number; timeoutMs: number }> }) {
+function PairedExploreItem({ item, isStreaming, pendingApproval, currentSessionId, onApprove, onCancelTool, toolProgress }: { item: PairedItem; isStreaming: boolean; pendingApproval?: Record<string, ToolApprovalNeededEvent> | null; currentSessionId?: string | null; onApprove?: (action: "allow" | "deny", approval: ToolApprovalNeededEvent) => void; onCancelTool?: (toolCallId: string) => void; toolProgress?: Record<string, { elapsedMs: number; timeoutMs: number }> }) {
   // Convergent model: content always comes from the frozen message.
   if (item.kind === "thought") {
     const content = item.msg.content;
@@ -882,7 +882,7 @@ function PairedExploreItem({ item, isStreaming, pendingApproval, currentSessionI
   }
 
   if (item.kind === "tool") {
-    return <ToolCallItem call={item.call} result={item.result} pendingApproval={pendingApproval} currentSessionId={currentSessionId} branchCoords={branchCoords} onApprove={onApprove} onCancelTool={onCancelTool} toolProgress={toolProgress} />;
+    return <ToolCallItem call={item.call} result={item.result} pendingApproval={pendingApproval} currentSessionId={currentSessionId} onApprove={onApprove} onCancelTool={onCancelTool} toolProgress={toolProgress} />;
   }
 
   // Fallback
@@ -894,7 +894,7 @@ function PairedExploreItem({ item, isStreaming, pendingApproval, currentSessionI
 }
 
 /** Tool call + result paired display: icon + tool name + status indicator + expandable details */
-function ToolCallItem({ call, result, pendingApproval, currentSessionId, branchCoords, onApprove, onCancelTool, toolProgress }: { call: ChatMessage; result?: ChatMessage; pendingApproval?: Record<string, ToolApprovalNeededEvent> | null; currentSessionId?: string | null; branchCoords?: BranchCoords | null; onApprove?: (action: "allow" | "deny", approval: ToolApprovalNeededEvent) => void; onCancelTool?: (toolCallId: string) => void; toolProgress?: Record<string, { elapsedMs: number; timeoutMs: number }> }) {
+function ToolCallItem({ call, result, pendingApproval, currentSessionId, onApprove, onCancelTool, toolProgress }: { call: ChatMessage; result?: ChatMessage; pendingApproval?: Record<string, ToolApprovalNeededEvent> | null; currentSessionId?: string | null; onApprove?: (action: "allow" | "deny", approval: ToolApprovalNeededEvent) => void; onCancelTool?: (toolCallId: string) => void; toolProgress?: Record<string, { elapsedMs: number; timeoutMs: number }> }) {
   // ADR-045: local "cancelling" UI state for button feedback
   const [cancelling, setCancelling] = useState(false);
 

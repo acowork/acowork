@@ -3,6 +3,8 @@ import { Copy, ChevronDown, ChevronRight, Wrench, AlertTriangle, RotateCcw } fro
 import ReactMarkdown from "react-markdown";
 import remarkGfm from "remark-gfm";
 import type { ChatMessage } from "../../lib/types";
+import { BranchCard } from "./BranchCard";
+import type { BranchCoords } from "../../lib/branchCards";
 import { useTranslation } from "../../i18n/useTranslation";
 import { useAgentStore } from "../../stores/agentStore";
 import { useChatStore } from "../../stores/chatStore";
@@ -118,9 +120,14 @@ const MessageBubble = React.memo(function MessageBubble({
   speakerKind = "user",
   senderAgentId = null,
   senderAgentVersion = null,
+  branchCoords = null,
 }: {
   message: ChatMessage;
   currentSessionId: string;
+  /** ADR-129 §十: the address an archive card's L2/L3 reads go to. The chat is
+   *  already inside this agent's session — this is the same pair ExploreBlock
+   *  sends, just resolved here instead of one layer down. */
+  branchCoords?: BranchCoords | null;
   liveUserName?: string;
   liveUserAvatarUrl?: string | null;
   liveUserBuiltinAvatarId?: string | null;
@@ -515,6 +522,19 @@ const MessageBubble = React.memo(function MessageBubble({
               <StreamMarkdown content={displayContent} />
             </div>
           </div>
+          {/* The archived stretch's conclusion bubble, with its drill-down
+              folded underneath. `brief=""`: the pair IS the two bubbles, so the
+              card only has to name the branch and open the evidence. */}
+          {message.branchId ? (
+            <BranchCard
+              id={message.branchId}
+              brief=""
+              kind="archive"
+              quality="structured"
+              at={new Date(message.timestamp).toISOString()}
+              coords={branchCoords}
+            />
+          ) : null}
         </div>
         <ContextMenu
           isOpen={menu.isOpen}
