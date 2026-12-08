@@ -34,6 +34,20 @@ const BODY_FONT_SIZE = "calc(var(--ui-font-size, 0.875rem) * 0.8)";
  *  part of the key: two sessions of the same agent must not share a card. */
 const detailCache = new Map<string, BranchDetail>();
 const inFlight = new Map<string, Promise<BranchDetail>>();
+/** Bounded: the cache is keyed by session, so an unbounded one would hold every
+ *  session the user ever opened. A card scrolled off and back is the case worth
+ *  caching, and that never spans more than a screen or two. ponytail: fixed cap,
+ *  upgrade path is an explicit per-session drop when the chat unmounts. */
+const CACHE_MAX = 50;
+
+function remember(key: string, detail: BranchDetail): void {
+  detailCache.set(key, detail);
+  while (detailCache.size > CACHE_MAX) {
+    const oldest = detailCache.keys().next();
+    if (oldest.done) break;
+    detailCache.delete(oldest.value);
+  }
+}
 
 function cacheKey(coords: BranchCoords, id: string): string {
   return `${coords.agentInstanceId}|${coords.sessionId}|${id}`;
@@ -47,7 +61,7 @@ function loadDetail(coords: BranchCoords, id: string): Promise<BranchDetail> {
   if (running) return running;
   const p = fetchBranchDetail(coords, id)
     .then((detail) => {
-      detailCache.set(key, detail);
+      remember(key, detail);
       return detail;
     })
     .finally(() => inFlight.delete(key));
