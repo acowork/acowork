@@ -1,210 +1,228 @@
-# ADR-129 Context Branches: Normalized Context Management
+# ADR-129 Context Branches: Active Archiving, Job Unification, Archive Cards
 
 - **Status**: Accepted
-- **Date**: 2026-02-14
+- **Date**: 2026-02-15
 - **Decision makers**: Architecture group
-- **Partially supersedes**: ADR-032 (the `context_recall` entry point and budget), the subagent design's `RetainedContext` side ledger
-- **Still coexists**: the L1–L5 compression of ADR-010 / ADR-011 stays as the threshold fallback (see "Consequences · known limits")
-- **Related**: ADR-061 (user-intent invariant for context compression), ADR-082 (session SQLite side ledger), ADR-101 (Memory service boundary)
+- **Supersedes**: ADR-032 (the `context_recall` entry point and budget); the subagent design's `RetainedContext` side ledger and its "results stay resident" behaviour
+- **Amends**: ADR-061 §13.2 (invariant wording)
+- **Related**: ADR-082 (session SQLite side ledger), ADR-101 (Memory service boundary), ADR-106 / ADR-107 (round projection and chat bubbles), ADR-126 (shell soft-yield)
 
 ## Context
 
-Until this ADR the runtime carried three unrelated ways of "not blowing up the context window":
+The runtime carried three unrelated ways of "not blowing up the context window": L1–L5 tiered compression,
+ADR-032's `context_recall`, and the subagent `RetainedContext`. All three fold up history that is finished but
+may still be asked about, and each pays its own price: compression rewrites O(span) in place with fidelity
+decided by the summariser; recall is bound one-to-one to compression artifacts; subagent results live on as
+`User` notice rows that never leave the context.
 
-1. **L1–L5 tiered compression** (ADR-010 / ADR-011): replaces history in place, mixes summary
-   text into the conversation, loses information once per level, and on L1–L4 rewrites the
-   user's original messages into summaries.
-2. **ADR-032 `context_recall`**: only usable after compression, and its unit of retrieval is a
-   "round" bound one-to-one to a compression artifact.
-3. **Subagent `RetainedContext`**: another ledger, another budget, another rendering; results
-   become `User` notice rows that live in the context and on disk forever.
-
-All three do the same job: fold up history that is finished but may still be asked about. Three
-implementations produce three real consequences:
-
-- Folding costs **O(span)** rewriting, not O(1) relocation, so every compaction's token and time
-  cost grows linearly with history length;
-- Post-fold **fidelity is not controllable**: the summariser decides, and the model cannot pull
-  the original back on demand;
-- The **ledger is not auditable**: fold products are scattered in the message stream with no id
-  and no table of contents, so the model can only guess from leftover fragments.
+What none of them solved is **semantics**. Compression is **passive**: it only knows the context is nearly
+full, not that a piece of work has ended. Archiving is **active**: a bounded, self-contained phase of work —
+structurally the same thing as one subagent task — is worth folding up once it is over. So archiving is not
+triggered by a threshold: the model calls it, guided by the prompt.
 
 ## Decision
 
-Context management keeps exactly one model: **branches**. A session is no longer a `.jsonl`
-file but a directory; "folding" no longer produces a summary, it moves (currently: copies) a span
-of messages into a branch file and leaves one pointer row in the index.
+### 1. Archiving is a tool the model calls; the tool calls no model
 
-### Layout
+`context_archive` is one tool call, and its `goal` / `conclusion` / `evidence` arguments **are** the archived
+artifact. The tool only runs a file and index transaction: **it calls no model, writes no summary, picks no
+boundary**. The runtime does not archive on the model's behalf at a threshold either — that would degrade
+"when to fold" back into compression's passive semantics and add an implicit LLM call with more cost and more
+variance.
 
-```
-{work_dir}/conversations/{session_id}/
-  meta.json                 # session metadata (ADR-082's SQLite side ledger still exists alongside)
-  seg-00001.jsonl           # active segment: messages still in context
-  index.jsonl               # append-only index: one row per branch, {id, kind, brief, ...}
-  branches/B-0001.jsonl     # Archive branch: the archived span (verbatim)
-  branches/B-0001.detail.md # Archive detail (conclusion section + detail section)
-  jobs/J-0001.jsonl         # Job branch: one subagent task's request and result (verbatim)
-  jobs/J-0001.result.md     # Job result; first line is the conclusion
-```
+### 2. The index and the projection change only at archive time
 
-Read compatibility: segment resolution (`active_segment`) wins over the flat file, but **there is
-no migration step today** — a session is still written to `conversations/{session_id}.jsonl`, and
-the trunk start is a byte anchor carried on the projection row, so one log holds both archived and
-live rows. Segment rotation is the target shape and is not wired (see "Known limits"). Crash-recovery scanning depends on one fact only: an index
-row means the branch is committed; a branch file without an index row is an orphan and may be
-discarded.
+The index (`index.jsonl`) and the projection (the catalog the model reads) sit at the **front** of the context.
+Every change to them invalidates the prompt cache from that line onward. Therefore:
 
-### Invariants
+- **A subagent finishing writes no index row and re-renders no projection**; it appends one notice line to the
+  trunk, in order;
+- **Archiving does one index-related thing**: append the `J-*` accumulated since the last archive together with
+  this `B-*`, in one go;
+- Within one archive cycle the index grows at most once and the projection is re-rendered at most once.
 
-| # | Invariant |
-|---|---|
-| 1 | Segment and Archive branch are **1:1** (target shape). Archiving once = close `seg-NNNNN.jsonl`, `rename` it into `branches/`, open a fresh `seg-(N+1).jsonl`. **The current implementation is the anchor variant**: the whole history stays in one flat log, archiving copies the span into `branches/`, and the trunk start is recorded as a byte anchor (`keep_from_offset`) on the projection row. Segment rotation is not wired (see "Known limits"). |
-| 2 | Archiving **never rewrites the live messages and never replaces a span with a summary in place**. In the target shape that step is an O(1) `rename`; in the anchor variant it is one copy plus a line-count verify — the read path is bounded by the anchor, but the file itself only grows. |
-| 3 | The boundary only ever lands **before a user message**; the most recent complete round always stays in the active segment. |
-| 4 | The projection is **one** `user` message, `name="branch_index"`, always the first message of the context, carrying the tail `index_window_size` rows of `id · brief` plus one footer line. |
-| 5 | There is one commit point: **write the branch file → verify → append the index row → only then delete the source segment**. The index is the only source of truth. |
-| 6 | `context_recall` serves `B-*` (Archive) and `J-*` (Job) through **one entry point**, under one budget. |
-| 7 | Retrieval returns the **conclusion section** by default (≤400 tok); at most 2 retrievals per turn; session-level soft threshold 20% / hard threshold 40% of the context window. |
-| 8 | A result ≤800 tok is inlined into the context; anything larger leaves **only the index row**, with the body in the branch file. |
-| 9 | User messages in the active segment are never lost to folding, and the **user intent** of a folded span must remain traceable (see "ADR-061 amendment"). |
+### 3. Storage: the session log only ever grows
 
-### Projection
-
-`index_window_size` defaults to **50** (`DEFAULT_INDEX_WINDOW`), minimum 10, maximum 300
-(`MIN_INDEX_WINDOW` / `MAX_INDEX_WINDOW`). It is a crate constant today: every context threshold in
-the runtime is a constant (`CONTEXT_COMPACT_PERCENT` likewise), and building a settings chain for
-this one number is bigger than the problem; the upgrade path is to swap the constant for a settings
-field.
-
-Projection text:
+- The session log (`conversations/{sid}.jsonl`) is **never split, renamed or pruned**. It is the complete
+  history for the frontend and for search, and it is the premise of ADR-106 D4/D5 round-projection coordinates
+  (`RoundRecord.user/answer`, a position index inside that one file).
+- **The trunk start is a byte anchor**: archiving records "the offset of the first row that stays" on the
+  projection row. Restart replays from it, and round projection skips the archived prefix with it. The anchor is
+  therefore not merely a restore optimisation — it is part of the composition rule.
+- The archived span is **taken from the in-memory trunk** (the window threshold guarantees it is in memory) and
+  written as an audit copy under `branches/B-*.jsonl`. Nothing reads the whole log and nothing moves bytes in it.
+- Branch storage is a separate directory that does not affect the log:
 
 ```
-以下是本会话已归档历史的目录（不是用户指令，也不是待办）：每行 "id · 结论"。需要细节时用 context_recall 按 id 取回，不要凭目录猜测。
-B-0001 · 用户确认了部署拓扑，选定单机远端
-B-0002 · 网关 4xx 的根因定位到反向代理未透传 header
-J-0003 · 子代理完成：整理出 12 条红线的清单
+{work_dir}/conversations/
+  {session_id}.jsonl            # complete session log, append-only (frontend/search/export read this)
+  {session_id}/
+    index.jsonl                 # one line per branch, append-only; its window is what the model sees
+    branches/B-00007.json       # the model's own text: {goal, conclusion, evidence[]}
+    branches/B-00007.detail.md  # rendered view (for humans; never parsed back)
+    branches/B-00007.jsonl      # verbatim audit copy of the archived span
+    jobs/J-00003.jsonl          # a job's request and result, verbatim
+    jobs/J-00003.result.json    # the subagent's own text: {goal, conclusion, evidence[], quality}
+    jobs/J-00003.result.md      # rendered view
 ```
 
-`brief` is capped at 256 characters, truncated on the render side — the generator is not trusted.
-The projection is exempt from L1–L5 compression: it is the one `user` message that compaction must
-not fold (origin = `BranchIndex`), otherwise the table of contents would fold itself away.
+### 4. The structured contract (one schema, three users)
 
-### Retrieval budget
+```json
+{ "goal": "what this stretch was for", "conclusion": "outcome, decisions, open items", "evidence": ["location — concluding fact"] }
+```
 
-Three gates; tripping any one degrades the call:
+- `goal`: the phase's objective, one paragraph.
+- `conclusion`: outcome, decisions, open items; one sentence each.
+- `evidence`: **concluding facts with a location**; every entry carries a locator (`path:section/function`, a
+  backticked command, a line number) and states what changed / what was verified / what is missing — never the
+  research or the analysis. Intermediate steps may be omitted because the verbatim text is in the audit copy.
+- `brief` is composed by code as `goal → conclusion`; the model writes no template. Cap 512 characters,
+  **reject, never truncate**.
 
-1. **Per call**: conclusion section ≤400 tok by default; with `full=true` the whole branch is
-   capped at 2000 tok, truncated with a note when it exceeds that.
-2. **Per turn**: at most 2 `context_recall` calls per turn; beyond that the tool returns
-   "retrieval quota for this turn is exhausted; answer from what you already have".
-3. **Per session**: cumulative retrieval ≤20% of the window is the soft threshold (proceed, but
-   record a warning), ≥40% is the hard threshold (refuse).
+`context_archive`'s three arguments are this schema, a subagent's final answer is this same schema, and both
+share one validator: all three fields non-empty, at least one `evidence` entry, every entry carrying a locator.
+**No text or heading matching**, hence no multilingual problem; the rendered `.detail.md` / `.result.md` follow
+the session language and are never read back. The only text rule rejects process narration (marked
+`quality: verbose`, never rejected); a forced landing that is not valid JSON becomes `quality: unstructured`
+with the brief falling back to the first line, and content is never lost.
 
-Budget accounting lives in `branch/recall.rs`, separate from the tool implementation; the tool
-layer only validates arguments and renders.
+### 5. The archive transaction (no model call)
 
-### The three tools
+1. Preconditions: the session has a trunk, at least one complete round trip, and no round in flight. Otherwise
+   return a failure text and let the model keep working.
+2. Validate the three arguments; on failure **nothing on disk changes**.
+3. Write `branches/B-NNNN.json` and `branches/B-NNNN.detail.md` → fsync.
+4. Take the span from the in-memory trunk and write `branches/B-NNNN.jsonl` (audit copy) → fsync.
+5. **Commit point**: one append of the index rows — the not-yet-indexed `J-*` (in completion order) first, this
+   `B-*` last — one fsync.
+6. After the current answer finishes: clear the in-memory trunk to `[system head] + [projection]`, and append one
+   projection row to the log carrying `keep_from_offset` (the new trunk start) → fsync. The window does not
+   slide inside a tool round.
 
-| Tool | Semantics |
-|---|---|
-| `context_archive` | Request an archive: compute the boundary → generate detail (conclusion + detail sections) and brief → commit the transaction. The model may call it deliberately; the runtime calls it automatically when the compaction threshold fires. |
-| `context_index` | Page through the index (20 rows per page, 100 max per page, 2 pages per turn) for entries outside the projection window. |
-| `context_recall` | Retrieve a `B-*` or `J-*` by id, under the budget above. |
+Crash safety: between 3 and 4 → detail without original, not indexed, left on disk with a warning; between 4 and
+5 → both files but no index row, healed into one when the session opens (brief composed from `conclusion`,
+`evidence` from the `.json`); after 5 → consistent; step 6 unfinished → the next open re-renders the projection
+from the index and replays the log tail, losing nothing.
 
-`context_archive` is the only tool that writes the session directory; it is implemented by the
-business transaction in `agent/archive.rs` and carries no tool-protocol detail. Archiving is
-**model-driven**: the model decides to archive when a phase ends (research done, plan settled, bug
-fixed); the runtime does not pre-empt it at the threshold (why: "Consequences · known limits").
+### 6. The job (subagent) unification
 
-### Subagents folded in
+One subagent task **is** one archivable stretch of work; only its boundary is drawn explicitly by the parent:
 
-Subagents no longer have a separate ledger (`RetainedContext` is deleted outright). One subagent
-task is one **Job branch**:
+- **While running**: the subagent works within its own context budget (goal-driven checkpoint trimming plus a
+  150 KB cap on total tool results). Nothing about it reaches the index.
+- **When it finishes** (not when archiving happens): allocate `J-NNNN` and write `jobs/J-NNNN.jsonl`,
+  `jobs/J-NNNN.result.json`, `jobs/J-NNNN.result.md`. Everything the index needs is already there; the index row
+  is a deterministic function of `.result.json`.
+- **The trunk gets one line**: `[subagent finished] J-00003 · brief` — no index write, no projection re-render.
+- **At archive time** the not-yet-indexed `J-*` are appended together with this `B-*`.
+- `context_recall` serves both index rows and `jobs/*.result.json`, so a job is retrievable the moment it ends.
 
-- The request and the result body are written to `jobs/J-xxxx.jsonl`, the result additionally to
-  `jobs/J-xxxx.result.md`, whose **first line must be the conclusion**;
-- The completion notice injects only one index row `J-xxxx · brief` (no whole-notice row, no
-  `User` message on disk);
-- A result ≤800 tok is inlined into that row; anything larger leaves only the index row and the
-  body is fetched with `context_recall`;
-- A result whose first line fails the conclusion check is treated as invalid: truncated to the
-  cap and marked as such in the index row.
+The output contract is enforced by prompt **and** spawn parameters: the subagent system prompt fixes the JSON
+answer shape, and the `context_subagent_spawn` `prompt` parameter description requires the caller to state the
+goal, the boundary, the completion criterion and this output format.
 
-## ADR-061 amendment
+### 7. Guidance (the half that costs nothing)
 
-ADR-061 §13.2 previously stated `assert_user_messages_preserved`: after compression every user
-message must survive verbatim. That directly conflicts with this ADR — archiving moves a whole
-span of user messages out of the active context.
+- Tool description and system prompt explain when to archive (a phase closing, a stretch with a beginning and an
+  end, before switching topics) and when not to (work unfinished, no conclusion yet).
+- **At 80% of the window**, inject a user message that forces `context_archive` this turn, with nothing else
+  bundled in.
+- A failed nudge falls back to **L1–L5 compression** — a passive memory-side net that is orthogonal to archiving,
+  so the next archive is still possible.
 
-Amended to `assert_user_intents_traced`: **every folded user message must have its intent
-traceable** in some branch's `detail` conclusion section or `brief`. The check runs inside the
-archive transaction (`archive_generate` verifies intent coverage) rather than as a post-hoc
-assertion after compression. Nothing is lost: the original text sits in the branch file and is
-retrievable by id.
+### 8. Retrieval budget
+
+`context_recall` serves `B-*` and `J-*` through one entry point: by default only `goal` + `conclusion`
+(≤400 tok); `full=true` returns every `evidence` entry (≤4000 tok, with an explicit truncation note); at most 2
+calls per turn; session soft threshold 20% / hard threshold 40% of the window. `context_index` pages the catalog
+outside the window (20 per page, 100 max, 2 pages per turn).
+
+### 9. Frontend: archive cards, three levels of progressive loading
+
+The archived artifact is also the **chat rendering**: `goal` / `conclusion` naturally form a user/assistant
+bubble pair.
+
+- **L1 (collapsed, default)**: the bubble pair = `goal` + `conclusion`, with a header
+  `B-00007 · N rounds archived · time`; it sits in the timeline where the archived stretch used to be (branch
+  `at` / the span's first-row timestamp), so the user sees "a few cards, then the current chat".
+- **L2 (expand the conclusion)**: the `detail` `evidence` list, each entry checkable.
+- **L3 (expand again)**: a read-only paginated view of the archived original.
+
+**Performance is a hard constraint; this follows the explore block's progressive loading strategy:**
+
+| Level | Endpoint | When it loads, and its cap |
+|---|---|---|
+| L1 | `GET /sessions/{sid}/branches?limit=&cursor=` | one viewport page only (20 by default); the response is shaped like a round projection (`{user, answer, card, terminal:true}`) so the existing bubble and cache pipeline is reused |
+| L2 | `GET /sessions/{sid}/branches/{id}` | only when the user expands; returns `evidence`; cached by id, one fetch per card |
+| L3 | `GET /sessions/{sid}/branches/{id}/raw?limit=&cursor=` | only on a second expand; 50 rows per page, read-only, never prefetched |
+
+No prefetch while collapsed; expanding shows a skeleton and a failure affects only that card and is retryable;
+card rows live in `VirtualRowList` under the existing `React.memo` and stable-id rules, and expansion state is
+component-local — never written to the session, never causing a whole-list re-render. Server-side, L1 scans
+`index.jsonl` in order and stops at `limit + cursor` instead of materialising the table.
+
+### 10. Module ownership
+
+| Layer | Module | Job | Dependency rule |
+|---|---|---|---|
+| Data model | `conversation/` (existing) | log read/write, rows, offsets, writer | **does not know branches** |
+| Data model | `branch/layout` | branch storage: `index.jsonl`, `branches/`, `jobs/` | **does not know the trunk** |
+| Data model | `branch/contract` | the `{goal, conclusion, evidence}` schema and validator (pure) | no IO |
+| Data model | `branch/projection` | catalog rendering for the context side | no IO |
+| Middleware | `transcript/stream` (new) | the **only** place that knows two stores are one story: ordered sources, logical numbering, anchor truncation, one paginated read | imports both stores, nothing else |
+| Middleware | `rounds`, `http/rounds`, `http/branches` | round projection and the three card levels both read from `stream` | never touches storage directly |
+| Middleware | `branch/recall`, `tools/context_branch` | model-side retrieval budget and the three tools | via the host snapshot |
+| Business | `agent/archive`, `agent/jobs`, `agent/context_branch_host` | archive transaction, job landing, per-round host and clearing timing | composes the layers above |
+| Business | `tools/subagent`, `prompt` | subagent output contract, the 80% nudge | text and constraints |
+
+Hard rule: the two stores never import each other; cross-store composition happens only in `transcript/stream`.
+There is no second data model on the frontend — a card is a projection of branch storage, the chat stream is a
+projection of `stream`, and both are terminal, immutable and memoizable.
 
 ## Rejected alternatives
 
 | Alternative | Why rejected |
 |---|---|
-| Keep only L1–L4 in-place summarisation | O(span) rewriting; fidelity decided unilaterally by the summariser; no auditable id (this ADR demotes it to a fallback) |
-| Keep only ADR-032 recall, no branches | Recall is bound one-to-one to compression artifacts, so compression stays O(span); subagents would still need a fourth ledger |
-| Keep summaries in the message stream, store originals separately | Two sources of truth; summary and original drift; the index cannot say "this one is folded" |
-| Name branches with random UUIDs | Directories become unreadable and unsortable; debugging requires opening a file to know what it is. `seg-NNNNN` / `B-NNNN` / `J-NNNN` monotonic counters express commit order directly |
-| Put the archive boundary after an assistant message | Leaves a half round in context — the model sees an orphan question with no answer |
+| The runtime picks the boundary and calls a model to summarise at the threshold | Structurally compression: the model neither picks the boundary nor should be steered by a tool, and it adds an implicit call |
+| Cut a span on archive and keep the last round | Cutting destroys a phase's integrity, and "archived" overlaps "still in the trunk" — compression already does that |
+| Free-text detail validated by text matching | Multilingual and mixed-language output cannot be matched reliably; structured JSON keeps validation and rendering apart |
+| Rotate the log into `seg-*` segments with a rename | It changes the single-file coordinate semantics ADR-106 D4/D5 depend on, so the execution block, search and export all have to change; storage pressure must not drag read-side correctness down with it |
+| Write the index as each subagent finishes | The index sits at the front of the context, so a mid-session append shatters the whole prompt cache |
+| Make a job retrievable only after the next archive | The result is on disk; waiting is a delay with no benefit |
+| Load every archive card in one request | The card count grows linearly with the session; viewport paging plus lazy levels is the strategy the explore block already proved |
 
 ## Consequences
 
 **Upside**
 
-- Folding is O(1); compaction cost decouples from history length and the compaction-induced jitter
-  disappears.
-- The model gets a **table of contents plus on-demand retrieval** instead of an imposed summary;
-  retrieval returns the original.
-- Subagents, archiving and recall share one layout, one budget, one rendering: two implementations
-  fewer.
-- The index is append-only: auditable, replayable, readable by external tools.
+- Archiving is O(span) with a single audit copy: the log and every read path stay untouched — execution block,
+  search and export are unaffected.
+- The index and the projection change once per archive cycle: a subagent finishing no longer shatters the cache.
+- Archiving and jobs share one layout, one schema, one validator, one retrieval path.
+- One `{goal, conclusion, evidence}` artifact serves both the context index and the chat rendering, and the
+  frontend receives the familiar round-projection shape.
 
 **Downside**
 
-- A session turns from one file into a directory tree: any external tool that assumes
-  "one session, one file" must change (desktop session list, export, backup).
-- One more side call (generating detail + brief, 30 s timeout): archiving is no longer purely
-  local.
-- It relies on the model actually calling `context_recall`: a vague `brief` means the model
-  retrieves the wrong thing.
-
-**Known limits (not in this version; upgrade path attached)**
-
-- **Segment rotation is not wired.** `active_segment` / `segment_path` in `branch/layout.rs` can resolve the segmented shape, but nothing creates `seg-00002.jsonl`: archiving takes the copy-and-anchor variant. The cost is O(file) archive and restore for a long session, and an archived span occupying twice its bytes (live log plus branch copy). The upgrade path is the ceiling note at the top of `core/acowork-runtime/src/branch/mod.rs`: `rename` the active segment into `branches/B-*.jsonl` on archive, start a fresh segment, and drop the anchor from the projection row.
-- **No automatic archive at the threshold.** The compaction entry point
-  (`compact_history_if_needed`) still runs L1–L5 directly. One factual reason: the archive's
-  summary side call shares the provider call sequence with compaction's distill calls, and the
-  ADR-060 `e2e_prompt_cache` regression suite scripts the provider by call order, so one extra
-  side call derails the whole chain (5 cases failed in practice). Letting the runtime archive
-  first and fall back to L1–L5 requires that fixture to model the side call's position in its
-  script. Upgrade path: `AgentLoop::auto_archive` (business layer, one `archive::perform` plus the
-  trunk slide) was verified to slide the trunk correctly; wiring it is a `try` at the compaction
-  entry point plus a fall-through to L1–L5.
-- **No chat-side fold card.** The chat is a projection of rounds (ADR-106 / ADR-107); the catalog is
-  an execution-side, model-facing context artifact and never enters the chat stream. Adding a card
-  for it would invent a new execution-state view on the chat surface — the opposite of "Desktop is
-  presentation, the chat projects rounds". To inspect the catalog or retrieve content, use the
-  execution-session view.
-- Consequently history folded by L1–L5 (rather than archived) keeps the old "summary replaces
-  span in place" semantics; the ADR-061 §13.2 amendment applies to **archived** spans only.
+- It relies on the model calling the tool; a failed nudge leaves only compression, so long-session quality
+  depends on the prompt.
+- The log only grows: an archived span costs its bytes twice (log plus audit copy) — storage traded for zero
+  read-side change.
+- After the trunk is cleared, "what we just did" is no longer verbatim in context, only recallable; the quality
+  of `evidence` locations decides usability.
+- The 80% nudge occupies a user turn and can distract that round.
 
 **Rollback**
 
-The layout layer keeps a read-compatibility shim: with no `meta.json` or only `seg-00001.jsonl`
-the session works under the old flat semantics, and the index can be rebuilt in one pass. Turning
-off automatic archiving (off by default, only threshold-triggered) degrades to "all history in
-context" without any data-structure change.
+Without `index.jsonl` a session degrades to "all history in context" and compression keeps working; unregistering
+the three tools disables archiving, and the branch files are on no read path.
 
 ## Implementation
 
-`core/acowork-runtime/src/branch/` (`layout.rs` layout, migration and recovery; `boundary.rs`
-boundary algorithm; `projection.rs` projection rendering; `recall.rs` budget accounting),
-`agent/archive.rs` (archive transaction), `tools/context_branch/` (the three tools). User-intent
-recognition is extended in `acowork-core/src/message_origin.rs`
-(`MessageOrigin::BranchIndex`).
+Data model: `core/acowork-runtime/src/branch/{layout,contract,projection,recall}.rs`. Middleware:
+`core/acowork-runtime/src/transcript/stream.rs`, `rounds.rs`, `http/{rounds,branches}.rs`. Business:
+`core/acowork-runtime/src/agent/{archive,jobs,context_branch_host}.rs`,
+`core/acowork-runtime/src/tools/{context_branch,subagent}/`. Frontend:
+`apps/acowork-desktop/src/components/chat/` (three-level archive cards reusing `VirtualRowList` and the round
+projection cache).

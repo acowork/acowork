@@ -460,15 +460,15 @@ Any successful compression must satisfy `compression_ratio >= min_ratio` (defaul
 
 **Implementation**: validated by `assert_user_messages_preserved(plan, original)`; a violation returns `CompressError::BugInPlan`.
 
-> **Amended (ADR-129, 2026-02-14)**: this invariant becomes `assert_user_intents_traced`. Archiving
-> moves a whole span of user messages out of the active context (ADR-129 invariant 9), so
-> "preserve verbatim" conflicts with it directly. The new statement: **every folded user message
-> must have its intent traceable** in some branch's detail conclusion section or `brief`, checked
-> inside the archive transaction (`archive_generate` verifies intent coverage) rather than as a
-> post-hoc assertion after compression; the original text is kept in the branch file and
-> retrievable by id. The rest of this section still governs history that is not archived: the
-> in-place L1–L4 summaries and level 5 (full distillation) both stay; ADR-129 adds one more path —
-> the archived span — whose intent check runs inside the archive transaction.
+> **Amended (ADR-129, 2026-02-15)**: this invariant now constrains **compression only**. Archiving
+> is a different path and needs none of the "still traceable after folding" compromises: it
+> rewrites, summarises and deletes nothing. The archived span stays in the session log verbatim
+> (the log only ever grows), a verbatim audit copy is written to `branches/B-*.jsonl`, and the model
+> supplies `goal` / `conclusion` / `evidence` (concluding facts with locations) as the index. So on
+> the archive path "every user message is preserved verbatim" holds **by construction** rather than
+> being weakened to traceability.
+> Every other constraint in this section stands: the in-place L1–L4 summaries, level 5 (full
+> distillation), and the post-compression user-message check.
 
 ### 13.3 The Summary Must Contain user_intent
 
