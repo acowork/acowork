@@ -39,15 +39,11 @@
 //! ```
 
 pub mod adapter;
-pub mod cli;
 pub mod control;
 pub mod model;
 pub mod middleware;
-pub mod proxy;
-pub mod os_service;
 pub mod service;
 pub mod shell;
-pub mod sidecar;
 pub mod state;
 #[cfg(test)]
 mod test_support;

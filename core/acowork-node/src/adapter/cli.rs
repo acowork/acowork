@@ -565,14 +565,14 @@ impl Cli {
                         home: resolve_home(home.as_deref()),
                         ..NodeConfig::default()
                     };
-                    crate::os_service::install_service(&config)
+                    crate::adapter::os_service::install_service(&config)
                 }
                 ServiceCommands::Uninstall { home } => {
                     let config = NodeConfig {
                         home: resolve_home(home.as_deref()),
                         ..NodeConfig::default()
                     };
-                    crate::os_service::uninstall_service(&config)
+                    crate::adapter::os_service::uninstall_service(&config)
                 }
             },
             Some(Command::MigrateMemory {

@@ -12,7 +12,7 @@
 //!
 //! | trigger | where |
 //! |---------|-------|
-//! | the relay just became ready | [`crate::sidecar::lsp_relay_supervisor`] on the ready transition |
+//! | the relay just became ready | [`crate::middleware::domain::sidecar::lsp_relay_supervisor`] on the ready transition |
 //! | an install just finished | `POST /lsp/servers/{name}/install` |
 //! | a read found the state stale | `GET /lsp/servers` past [`crate::middleware::domain::lsp_registry::CONVERGE_TTL`] |
 //!

@@ -25,3 +25,14 @@ pub struct LspRelayHealthStatus {
     /// Number of configured languages (from /health details).
     pub language_count: Option<usize>,
 }
+
+/// The relay has no hot reload (`OnceLock`, one config read per process), so
+/// propagating a server-list change costs a restart — which drops the
+/// editors' LSP Websockets. That is why this is a message to the supervisor
+/// rather than something the write handler does inline: the supervisor
+/// coalesces a burst into one restart and owns the kill/respawn pairing.
+#[derive(Debug, Clone)]
+pub struct LspRelayRestartRequest {
+    /// What asked for it, for the log line only.
+    pub reason: &'static str,
+}

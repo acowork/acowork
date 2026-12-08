@@ -54,7 +54,7 @@ pub(crate) fn build_lsps_payload(advertise_host: &str, port: u16, ready: bool) -
 /// Takes the client explicitly so the bootstrap closure can use its
 /// ConnAck-time client before the shared dispatcher is installed; the
 /// supervisor path goes through
-/// [`crate::sidecar::publish_lsps_state_shared`] which delegates
+/// [`crate::middleware::domain::sidecar::publish_lsps_state_shared`] which delegates
 /// here with the process-wide shared handle.
 pub(crate) async fn publish_lsps_state(
     client: &AsyncClient,

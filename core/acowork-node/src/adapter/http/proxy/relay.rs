@@ -346,7 +346,7 @@ use crate::adapter::http::state::{NodeHttpState};
         });
 
         // Node proxy in front of it.
-        let app = crate::proxy::router(state_with_relay(relay_port, "t0k3n"));
+        let app = crate::adapter::http::proxy::router(state_with_relay(relay_port, "t0k3n"));
         let proxy_listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let proxy_port = proxy_listener.local_addr().unwrap().port();
         tokio::spawn(async move { axum::serve(proxy_listener, app).await.unwrap() });

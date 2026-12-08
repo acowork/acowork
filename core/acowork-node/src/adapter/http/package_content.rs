@@ -389,7 +389,7 @@ avatar = \"assets/avatar.png\"
     async fn asset_routes_win_over_the_runtime_proxy() {
         let dir = fixture_package();
         let state = state_with_package(&dir);
-        let app = crate::proxy::router(state.clone()).merge(router(state.clone()));
+        let app = crate::adapter::http::proxy::router(state.clone()).merge(router(state.clone()));
 
         let resp = app
             .clone()

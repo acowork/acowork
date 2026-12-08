@@ -223,7 +223,7 @@ impl NodeControlPlane {
                     .as_ref()
                     .map(|p| p.ready)
                     .unwrap_or(false);
-                if let Err(e) = crate::sidecar::publish_lsps_state(
+                if let Err(e) = crate::middleware::domain::sidecar::publish_lsps_state(
                     &client,
                     &node_id,
                     &config.advertise_host,
@@ -456,11 +456,11 @@ impl NodeControlPlane {
             crate::middleware::domain::lsp_registry::LspRegistry::load(&config.home, lsp_asset_dir.clone()).await;
         // ADR-089 D1: spawn and probe share one bind host. ADR-091 D16: the
         // runtime dir and the preset asset dir are two separate variables.
-        let lsp_bind_host = crate::sidecar::lsp_relay::relay_bind_host(
+        let lsp_bind_host = crate::middleware::domain::sidecar::lsp_relay::relay_bind_host(
             config.expose_lsp_relay,
             &config.advertise_host,
         );
-        let lsp_dirs = crate::sidecar::lsp_relay::LspRelayDirs {
+        let lsp_dirs = crate::middleware::domain::sidecar::lsp_relay::LspRelayDirs {
             config_dir: config.home.clone(),
             asset_dir: lsp_asset_dir,
         };
@@ -507,7 +507,7 @@ impl NodeControlPlane {
                 lsp_relay,
                 shell: shell_for_http.clone(),
             };
-            let app = crate::proxy::router(node_http_state.clone())
+            let app = crate::adapter::http::proxy::router(node_http_state.clone())
                 .merge(crate::adapter::http::fs_browse::router(node_http_state.clone()))
                 .merge(crate::adapter::http::package_content::router(node_http_state.clone()))
                 .merge(crate::adapter::http::node_identity::router(node_http_state.clone()))
@@ -547,7 +547,7 @@ impl NodeControlPlane {
         // self-exit watchdog target). Best-effort — a failed bind
         // leaves the node running without codebase tooling.
         if health_rx.await.is_ok() {
-            let sup_cfg = crate::sidecar::lsp_relay_supervisor::LspRelaySupervisorConfig {
+            let sup_cfg = crate::middleware::domain::sidecar::lsp_relay_supervisor::LspRelaySupervisorConfig {
                 data_dir: config.home.clone(),
                 port: config.lsp_relay_port,
                 health_url: format!("http://127.0.0.1:{}/health", config.proxy_port),
@@ -560,7 +560,7 @@ impl NodeControlPlane {
                 dirs: lsp_dirs,
                 lsp_registry: lsp_registry_for_supervisor,
             };
-            crate::sidecar::lsp_relay_supervisor::start_lsp_relay_supervisor(
+            crate::middleware::domain::sidecar::lsp_relay_supervisor::start_lsp_relay_supervisor(
                 sup_cfg,
                 state.clone(),
                 restart_rx,

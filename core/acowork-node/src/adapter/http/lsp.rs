@@ -27,7 +27,8 @@ use crate::middleware::domain::lsp_registry::{RegistryError, SharedLspRegistry};
 use crate::middleware::common::relay_seams::{ConvergeTrigger, RelayRestart};
 use crate::middleware::domain::lsp::NodeLspService;
 use crate::service::lsp::{LspError, LspService};
-use crate::adapter::http::state::{LspRelayControl, LspRelayRestartRequest, NodeHttpState};
+use crate::adapter::http::state::{LspRelayControl, NodeHttpState};
+use crate::model::lsp_relay::LspRelayRestartRequest;
 
 /// `POST /lsp/servers` body: the key plus the metadata block, flat.
 #[derive(Debug, Deserialize)]

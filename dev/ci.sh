@@ -125,10 +125,21 @@ run_node_layer_redline() {
     # `lsp_converge` the two seams wired at the edge; both groups shrink
     # as the remaining S1/S4 steps land.
     local adapter_violations
-    adapter_violations=$(grep -rn "crate::" acowork-node/src/adapter --include="*.rs"         | grep -v ":[0-9]*:[[:space:]]*//"         | grep -vE "crate::(adapter|service|model|middleware|state|shell|lsp_registry|proxy|lsp_converge|test_support)" || true)
+    adapter_violations=$(grep -rn "crate::" acowork-node/src/adapter --include="*.rs"         | grep -v ":[0-9]*:[[:space:]]*//"         | grep -vE "crate::(adapter|service|model|middleware|state|shell|lsp_registry|proxy|lsp_converge|control|test_support)" || true)
     if [ -n "$adapter_violations" ]; then
         echo "ERROR: acowork-node adapter/ may only reach services and the wiring seams, never the daemon internals"
         echo "$adapter_violations"
+        exit 1
+    fi
+    # `control` is allowed above only because the CLI is the process entry
+    # that starts the daemon. The protocol edges themselves may never
+    # reach it: an HTTP route or an MQTT message goes through a service.
+    local edge_violations
+    edge_violations=$(grep -rn "crate::control" acowork-node/src/adapter/http acowork-node/src/adapter/mqtt --include="*.rs" \
+        | grep -v ":[0-9]*:[[:space:]]*//" || true)
+    if [ -n "$edge_violations" ]; then
+        echo "ERROR: acowork-node http/mqtt adapters must call a service, not the control plane"
+        echo "$edge_violations"
         exit 1
     fi
     # No protocol type below the adapter edge. middleware/common/auth is

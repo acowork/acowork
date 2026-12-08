@@ -184,7 +184,7 @@ impl NodeControlPlane {
         if let Some(pid) = lsp_pid
             && pid != 0
         {
-            let _ = crate::sidecar::lsp_relay::kill_lsp_relay(pid).await;
+            let _ = crate::middleware::domain::sidecar::lsp_relay::kill_lsp_relay(pid).await;
         }
         {
             let mut s = self.state.write().await;

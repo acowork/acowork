@@ -9,18 +9,9 @@ use std::sync::Arc;
 use tokio::sync::{mpsc, RwLock};
 
 use crate::model::identity::NodeIdentity;
+use crate::model::lsp_relay::LspRelayRestartRequest;
 use crate::state::SharedNodeState;
 
-/// The relay has no hot reload (`OnceLock`, one config read per process), so
-/// propagating a server-list change costs a restart — which drops the
-/// editors' LSP Websockets. That is why this is a message to the supervisor
-/// rather than something the write handler does inline: the supervisor
-/// coalesces a burst into one restart and owns the kill/respawn pairing.
-#[derive(Debug, Clone)]
-pub struct LspRelayRestartRequest {
-    /// What asked for it, for the log line only.
-    pub reason: &'static str,
-}
 
 /// The node HTTP layer's handle on the LSP relay sidecar (ADR-091 §5.5/§5.6).
 ///
@@ -31,7 +22,7 @@ pub struct LspRelayRestartRequest {
 /// process lifecycle.
 #[derive(Clone)]
 pub struct LspRelayControl {
-    /// Address the relay binds and is reached at — [`crate::sidecar::lsp_relay::relay_bind_host`].
+    /// Address the relay binds and is reached at — [`crate::middleware::domain::sidecar::lsp_relay::relay_bind_host`].
     pub bind_host: String,
     /// Port the relay listens on (`--lsp-relay-port`).
     pub port: u16,

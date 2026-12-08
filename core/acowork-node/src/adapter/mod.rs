@@ -8,5 +8,7 @@
 //! `http` is the node listener (`:19900`), `mqtt` the control plane; the
 //! CLI joins them in S4.
 
+pub mod cli;
 pub mod http;
+pub mod os_service;
 pub mod mqtt;
