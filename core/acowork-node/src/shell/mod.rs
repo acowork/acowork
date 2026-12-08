@@ -488,6 +488,7 @@ async fn session_body(
     } else {
         let _ = tokio::time::timeout(limits::CLOSE_GRACE, sink.close()).await;
     }
+    drain_peer_close(&mut stream).await;
 
     session.advance(SessionState::Closed);
 
@@ -501,7 +502,49 @@ async fn session_body(
         exit_code = ?code,
         "shell session closed"
     );
+    // Free the slot BEFORE the close handshake below: how long that takes is
+    // the peer's business (up to `CLOSE_GRACE` for one that never answers),
+    // and a node sitting at its session ceiling must not stay there because a
+    // rude client did not reply. Only the socket lingers.
     drop(guard);
+    drain_peer_close(&mut stream).await;
+}
+
+/// Read the peer's half of the close handshake, bounded by
+/// [`limits::CLOSE_GRACE`].
+///
+/// RFC 6455 §7.1.1: whoever sends `Close` first still waits for the peer's
+/// `Close` before the TCP connection goes away. Skipping that wait is not a
+/// tidy-up detail — it loses the `exit` frame:
+///
+/// - the peer answers our `Close` (and may still be writing terminal input or
+///   a DSR reply) into a socket we have already dropped;
+/// - the OS answers that data with RST, and on Windows an RST *discards*
+///   whatever was still queued for us, so the client's `recv` reports
+///   "connection reset" instead of the `exit` frame that was already in its
+///   buffer.
+///
+/// That is exactly how `node_shutdown_ends_sessions_with_its_own_reason` and
+/// `the_lifetime_ceiling_reclaims_a_session_that_never_goes_idle` failed
+/// intermittently (~20%, only under load): a client that is still typing when
+/// the session ends beat the exit frame to the socket. Draining turns the
+/// reset into an ordinary FIN. The grace keeps a peer that never replies from
+/// pinning the session — and with it the registry slot and the PTY.
+async fn drain_peer_close(stream: &mut futures_util::stream::SplitStream<WebSocket>) {
+    let drained = tokio::time::timeout(limits::CLOSE_GRACE, async {
+        while let Some(Ok(frame)) = stream.next().await {
+            if matches!(frame, Message::Close(_)) {
+                break;
+            }
+        }
+    })
+    .await;
+    if drained.is_err() {
+        tracing::debug!(
+            target: "shell",
+            "shell: peer did not answer the close handshake inside CLOSE_GRACE"
+        );
+    }
 }
 
 /// Send one message under [`limits::SEND_TIMEOUT`].

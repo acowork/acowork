@@ -216,7 +216,8 @@ pub(super) async fn echo_line(ws: &mut Ws, marker: &str) -> String {
 #[tokio::test(flavor = "multi_thread")]
 async fn a_real_shell_round_trips_over_the_node_socket() {
     let home = tempfile::tempdir().unwrap();
-    let addr = serve(state(home.path(), limits::MAX_SESSIONS_PER_NODE)).await;
+    let st = state(home.path(), limits::MAX_SESSIONS_PER_NODE);
+    let addr = serve(st.clone()).await;
 
     let mut ws = connect(addr, Some(TOKEN), "?cols=100&rows=30").await;
 
@@ -270,7 +271,11 @@ async fn a_real_shell_round_trips_over_the_node_socket() {
     assert_eq!(exit["t"], "exit", "got {exit}");
     assert_eq!(exit["reason"], "killed");
 
-    // 6. The slot was released (RAII), so the table is empty again.
+    // 6. The slot was released (RAII), so the table is empty again. Waited
+    //    for, not asserted synchronously: `exit` goes out BEFORE the guard
+    //    drops (the RFC 6455 close handshake sits in between), so "the client
+    //    saw exit" has never implied "the table is already empty".
+    assert_slot_released(&st).await;
     let listed: Value = reqwest::Client::new()
         .get(format!("http://{addr}/shell/sessions"))
         .header("X-ACowork-Node-Token", TOKEN)
