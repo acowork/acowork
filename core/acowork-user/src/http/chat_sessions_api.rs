@@ -966,6 +966,8 @@ async fn post_message(
     // A submitted id is the store's idempotency key (see `PostMessageRequest`);
     // an empty one means "mint it", the pre-existing behavior.
     let message_id = req.message_id.trim().to_string();
+    let ring_dir = dir.clone();
+    let ring_id = session_id.clone();
     let message = offload(move || {
         let msg = SessionMessage {
             seq: 0,
@@ -984,6 +986,7 @@ async fn post_message(
         write_entry(&dir, &session_id, &from, &msg)
     })
     .await?;
+    ring_participants(&ring_dir, &ring_id);
     Ok((StatusCode::CREATED, Json(message)))
 }
 
@@ -1443,11 +1446,14 @@ async fn system_append_message(
     chat_sessions::check_write_contract(&req.message)
         .map_err(|e| ApiError::unprocessable_entity(&e))?;
     let dir = data_dir_any(&state).await;
+    let ring_id = req.session_id.clone();
+    let ring_dir = dir.clone();
     let message = offload(move || {
         chat_sessions::append_message(&dir, &req.session_id, &req.message, now_unix())
             .map(|(m, _)| m)
     })
     .await?;
+    ring_participants(&ring_dir, &ring_id);
     Ok((StatusCode::CREATED, Json(message)))
 }
 
@@ -2031,6 +2037,23 @@ fn read_messages_guarded(
         }
     }
     chat_view::read_page(dir, session_id, offset, limit, alerts)
+}
+
+/// Ring every participant's surface: a row landed (design 27 §4.6).
+///
+/// EVERY writer calls this. The bell used to be rung by the governance routes
+/// only, so a transcript append — the human's POST and the Gateway's/agent's
+/// `/internal` append alike — notified nobody. A surface that loads rows once
+/// (a workspace card, a second device, the sidebar) then stayed on the page it
+/// read at mount, while the block reads the same surface shows kept updating:
+/// the answers looked live and the questions sat several messages behind. An
+/// `agent` participant has no listener; ringing it is a no-op.
+fn ring_participants(data_dir: &std::path::Path, session_id: &str) {
+    if let Ok(session) = chat_sessions::load(data_dir, session_id) {
+        for p in &session.participants {
+            crate::mqtt_publisher::notify_chat_changed(&p.id);
+        }
+    }
 }
 
 /// The single backend write entry as reached from HTTP: participation is
@@ -3825,6 +3848,78 @@ mod tests {
         assert_eq!(rows.len(), 2, "the retry appended nothing");
         assert_eq!(rows[0]["kind"], "user_message");
         assert_eq!(rows[0]["body"], "first words");
+    }
+
+    /// Design 27 §4.6: a row is written by two doors — the human's POST and the
+    /// Gateway's `/internal` append (agent-origin rows) — and BOTH must ring the
+    /// participants' doorbell. Only the governance routes rang it, so a surface
+    /// that loads rows once (a workspace card, a second device, the sidebar)
+    /// never re-read them: the card's answers stayed live (block reads) while
+    /// its questions sat several messages behind.
+    #[tokio::test]
+    async fn an_append_rings_every_participant_on_both_writers() {
+        let dir = test_support::temp_dir("chatbellappend");
+        let app = router(&dir);
+        let admin = login(&app, "root", test_support::PWD).await;
+        let (alice, alice_token) = make_user(&app, &admin, "bellalice").await;
+        let (bob, _bob_token) = make_user(&app, &admin, "bellbob").await;
+        let resp = app
+            .clone()
+            .oneshot(req(
+                "POST",
+                "/api/chat-sessions",
+                Some(&format!(
+                    r#"{{"kind":"user_group","participants":["{alice}","{bob}"]}}"#
+                )),
+                Some(&alice_token),
+            ))
+            .await
+            .unwrap();
+        assert_eq!(resp.status(), StatusCode::CREATED);
+        let session_id = json(resp).await["session_id"]
+            .as_str()
+            .unwrap()
+            .to_string();
+
+        let before = crate::mqtt_publisher::test_signals().len();
+        let posted = app
+            .clone()
+            .oneshot(req(
+                "POST",
+                &format!("/api/chat-sessions/{session_id}/messages"),
+                Some(r#"{"body":"typed by hand","message_id":"bell-1"}"#),
+                Some(&alice_token),
+            ))
+            .await
+            .unwrap();
+        assert_eq!(posted.status(), StatusCode::CREATED);
+        let heard = crate::mqtt_publisher::test_signals()[before..].to_vec();
+        assert!(
+            heard.contains(&acowork_core::mqtt_proto::user_chat_changed_topic(&bob)),
+            "the human POST must wake the other participant too: {heard:?}"
+        );
+
+        let before = crate::mqtt_publisher::test_signals().len();
+        let appended = app
+            .clone()
+            .oneshot(req(
+                "POST",
+                "/internal/chat-sessions/messages",
+                Some(&format!(
+                    r#"{{"session_id":"{session_id}","message":{{"seq":0,"ts":0,"from":"{alice}","kind":"user_message","body":"written by the delivery pipeline","to":"","meta":{{"message_id":"bell-2"}}}}}}"#
+                )),
+                None,
+            ))
+            .await
+            .unwrap();
+        if appended.status() != StatusCode::CREATED {
+            panic!("internal append refused: {}", json(appended).await);
+        }
+        let heard = crate::mqtt_publisher::test_signals()[before..].to_vec();
+        assert!(
+            heard.contains(&acowork_core::mqtt_proto::user_chat_changed_topic(&bob)),
+            "the internal append must ring as well: {heard:?}"
+        );
     }
 
     #[tokio::test]
