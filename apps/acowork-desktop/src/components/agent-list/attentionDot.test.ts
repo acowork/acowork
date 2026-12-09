@@ -26,7 +26,7 @@ const zh = JSON.parse(read("src/i18n/locales/zh-CN.json")) as Record<string, any
 
 describe("agent row attention dot", () => {
   it("is derived from the session attention rule, not from a bespoke status check", () => {
-    expect(agentList).toContain('import { attentionByAgent } from "../../lib/sessionAttention"');
+    expect(agentList).toMatch(/import \{[^}]*attentionByAgent[^}]*\} from "\.\.\/\.\.\/lib\/sessionAttention"/);
     expect(agentList).toContain("attentionByAgent(sessionStatesByAgent, visible)");
     // One dot per agent comes from the shared map, so the sidebar and the tab
     // strip cannot disagree about what "parked" means.

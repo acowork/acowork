@@ -82,6 +82,20 @@ interface LayoutState {
     setRightPanelCollapsed: (collapsed: boolean | ((prev: boolean) => boolean)) => void;
 
     /**
+     * The middle chat pane is showing the multi-chat GRID (design §2/§3).
+     *
+     * Layout, not chat, which is why it lives here rather than in the chat
+     * stores: it decides how much room the pane gets. The grid replaces the
+     * side panel's reason to exist — a workbench / memory / tasks surface
+     * belongs to ONE session, and the grid is the view of all of them — so the
+     * right panel folds away while it is open and every pixel it held goes to
+     * the cards. Not persisted: reopening the app lands on a conversation, not
+     * on a wall of cards.
+     */
+    chatGridOpen: boolean;
+    setChatGridOpen: (open: boolean) => void;
+
+    /**
      * The tab the hover drawer is currently previewing, or `null`.
      *
      * The drawer is a *preview*: it floats over the row while
@@ -314,6 +328,69 @@ export function livePinnedIds(
     return live;
 }
 
+/** What {@link selectChatInbox} needs from a bot. Structural, like the
+ *  attention rules: the caller passes whatever it already holds (`AgentInfo`
+ *  in the sidebar, the same row again in the grid). */
+export interface ChatInboxAgent {
+    instance_id: string;
+}
+
+/** What {@link selectChatInbox} needs from a group / DM chat row. */
+export interface ChatInboxGroup {
+    session_id: string;
+    unread?: Record<string, number>;
+    last_active_at: number;
+}
+
+/**
+ * Who belongs in the Chat section — THE rule, shared by the two surfaces that
+ * draw it: the L1 avatar strip and the multi-chat grid.
+ *
+ * A conversation is in while any of four things holds, and each answers a
+ * different question: it is working (watch it), it has speech you have not seen
+ * (read it), you pinned it (you chose it), or it spoke inside the retention
+ * window (it is part of today). Bots then order working-before-the-rest so the
+ * ones that will change on their own sit first; groups keep the caller's order
+ * (`projectGroupStore` already sorts them by activity).
+ *
+ * The grid draws cards for exactly this list, which is why it lives here rather
+ * than inline in the sidebar: the two lists are one fact, and a second copy of
+ * the rule is precisely how "the cards show bots the sidebar does not" happens.
+ */
+export function selectChatInbox<
+    A extends ChatInboxAgent,
+    G extends ChatInboxGroup,
+>(input: {
+    agents: readonly A[];
+    groups: readonly G[];
+    busyIds: ReadonlySet<string>;
+    unreadIds: Readonly<Record<string, true>>;
+    pinnedAgentIds: ReadonlySet<string>;
+    pinnedGroupIds: ReadonlySet<string>;
+    selfUserId: string;
+    nowMs: number;
+}): { bots: A[]; groups: G[] } {
+    const { agents, groups, busyIds, unreadIds, pinnedAgentIds, pinnedGroupIds, selfUserId, nowMs } = input;
+    const shown = agents.filter(
+        (a) =>
+            busyIds.has(a.instance_id) ||
+            unreadIds[a.instance_id] === true ||
+            pinnedAgentIds.has(a.instance_id),
+    );
+    return {
+        bots: [
+            ...shown.filter((a) => busyIds.has(a.instance_id)),
+            ...shown.filter((a) => !busyIds.has(a.instance_id)),
+        ],
+        groups: groups.filter(
+            (g) =>
+                (!!selfUserId && (g.unread?.[selfUserId] ?? 0) > 0) ||
+                pinnedGroupIds.has(g.session_id) ||
+                activeRecently(g.last_active_at, nowMs),
+        ),
+    };
+}
+
 export interface TreePalette {
     open: boolean;
     mode: PaletteMode;
@@ -428,6 +505,8 @@ export const useLayoutStore = create<LayoutState>((set) => ({
     setActivePanelTab: (tab) => set({ activePanelTab: tab }),
 
     rightPanelCollapsed: false,
+    chatGridOpen: false,
+    setChatGridOpen: (open) => set({ chatGridOpen: open }),
     setRightPanelCollapsed: (collapsed) =>
         set((state) => ({
             rightPanelCollapsed:

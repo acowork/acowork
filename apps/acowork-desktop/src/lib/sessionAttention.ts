@@ -28,7 +28,7 @@
  * an older Runtime), and unknown is never attention: a badge that appears from
  * an absence is a badge nobody trusts.
  */
-import type { SessionStatus } from "./types";
+import { isProcessing, type SessionStatus } from "./types";
 
 /**
  * Why a session is waiting on a human. The distinction exists for the badge's
@@ -116,6 +116,31 @@ export function attentionSessions(
   const out = new Set<string>();
   for (const [sessionId, state] of Object.entries(sessionStates)) {
     if (needsAttention(state?.sessionStatus)) out.add(sessionId);
+  }
+  return out;
+}
+
+/**
+ * Agents with at least one session mid-turn — the sidebar's working dot, and
+ * the reason a bot is in the Chat section at all while it thinks.
+ *
+ * Agent-scoped and independent of which session is on screen: an agent churning
+ * through tools is worth knowing about even while you read it. Shared by the
+ * sidebar and the multi-chat grid (one rule, two surfaces) — a copy in each was
+ * how the two lists would drift apart.
+ */
+export function agentsMidTurn(
+  agentStates: Record<string, AgentAttentionSource | undefined>,
+): Set<string> {
+  const out = new Set<string>();
+  for (const [agentId, agent] of Object.entries(agentStates)) {
+    if (!agent) continue;
+    for (const state of Object.values(agent.sessionStates)) {
+      if (isProcessing(state?.sessionStatus)) {
+        out.add(agentId);
+        break;
+      }
+    }
   }
   return out;
 }

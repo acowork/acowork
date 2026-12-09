@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useRef } from "react";
 import { AgentPage } from "../chat/AgentPage";
 import { GroupChatPanel } from "../chat/GroupChatPanel";
 import { EmptyChatPane } from "../chat/EmptyChatPane";
@@ -8,6 +8,7 @@ import { CAPSULE_PANE_CN } from "../common/capsule";
 import { cn } from "../../lib/utils";
 import { useAgentStore } from "../../stores/agentStore";
 import { useProjectGroupStore } from "../../stores/projectGroupStore";
+import { useLayoutStore } from "../../stores/layoutStore";
 
 /** Same shell `AgentPage` / `GroupChatPanel` wear — the grid is the third
  *  view of ONE pane, so it cannot look like a different window. */
@@ -29,8 +30,11 @@ const SHELL_CN = cn(CAPSULE_PANE_CN, "min-w-[338px] flex-1 bg-chat-body");
  * states for its own list — `key={currentScrollKey}` — and the reason
  * `AgentPage` keys `AgentChatView` by chat session.
  *
- * The grid state lives HERE, and only here: it is a way of looking at the pane,
- * not a fact about a chat, so it is not in a store. Which session each card
+ * The grid state is layout state (`layoutStore.chatGridOpen`), not pane-local:
+ * it is a way of looking at the pane rather than a fact about a chat, but it
+ * also decides how much room the pane has — the side panel is one SESSION's
+ * workbench and the grid is all of them, so `AppLayout` folds the right panel
+ * away while the grid is open. Which session each card
  * shows is the pair's Chat session straight from `chatSessionStore` — the same
  * one the fullscreen surface shows, so "minimise" and "restore" never have to
  * carry a session anywhere (design §7.4: no second cache).
@@ -48,7 +52,8 @@ export function MiddleChatPane({
   groupId: string | null;
 }) {
   const entries = useChatWorkspaceEntries();
-  const [grid, setGrid] = useState(false);
+  const grid = useLayoutStore((s) => s.chatGridOpen);
+  const setGrid = useLayoutStore((s) => s.setChatGridOpen);
 
   // A selection change that did NOT come from this pane (a sidebar click, the
   // palette, a deep link) always means "show me that chat full screen". The

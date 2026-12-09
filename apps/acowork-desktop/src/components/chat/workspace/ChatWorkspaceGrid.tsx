@@ -2,11 +2,8 @@
  * ChatWorkspaceGrid — the grid state of the middle chat pane (design §3).
  *
  * Three columns, cards in the LEFT LIST'S order (see
- * `useChatWorkspaceEntries`), two card rows on screen by default; more chats
+ * `useChatWorkspaceEntries`), two card rows (6 cards) on screen; more chats
  * than that scroll the grid, never the cards (a card has no scrollbar at all).
- * `auto-rows-[minmax(240px,1fr)]` is what makes "two rows fill the pane" and
- * "a short card is still readable" the same rule: `fr` distributes the pane
- * height while the minimum keeps a card from collapsing when the list is long.
  *
  * No per-card, per-message event plumbing: a card is ONE click target
  * (design §7.6 — the grid must not scale listeners with messages).
@@ -24,9 +21,14 @@ export function ChatWorkspaceGrid({
   return (
     <div
       data-testid="chat-workspace-grid"
-      className="min-h-0 flex-1 overflow-y-auto overflow-x-hidden p-3"
+      className="min-h-0 flex-1 overflow-y-auto overflow-x-hidden p-4"
     >
-      <div className="grid h-full auto-rows-[minmax(240px,1fr)] grid-cols-3 gap-3">
+      {/* A row is 360px, never a share of the pane: `1fr` shrank every card as
+          soon as there were three rows of them, which is the wrong trade —
+          nine postage stamps on one screen read as a wall, not as chats. With
+          a fixed row height the FIRST six fill the pane and the rest scroll,
+          so each card keeps room for its messages (design §3: 6 per screen). */}
+      <div className="grid auto-rows-[360px] grid-cols-3 gap-4">
         {entries.map((entry) => (
           <MiniChatCard key={`${entry.kind}:${entry.id}`} entry={entry} onOpen={onOpen} />
         ))}

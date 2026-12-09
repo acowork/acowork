@@ -37,12 +37,12 @@ import {
 } from "../common/sidebarGroupBanner";
 import { Play, Square, Trash2, Info, Copy, Plus, Package, Bug, ChevronRight, ChevronLeft, Check, Globe, Palette, UserCog, Settings, Server, Monitor, MessagesSquare, Contact, FolderKanban, Workflow, Eye, EyeOff, FileText, AppWindow, LayoutDashboard, RefreshCw, Smartphone, SquareTerminal, type LucideIcon } from "lucide-react";
 import { invoke } from "@tauri-apps/api/core";
-import { isProcessing, instanceIdOf, type AgentInfo, type CloneResponse, type NavView, type ShellAccess, type Theme } from "../../lib/types";
+import { instanceIdOf, type AgentInfo, type CloneResponse, type NavView, type ShellAccess, type Theme } from "../../lib/types";
 import { openNodeShellTab } from "../../lib/shellTabs";
 import { gatewayAddressOptions } from "../../lib/gatewayUrl";
 import { startAgentAndSyncUI } from "../../lib/agent-start";
 import { partitionAgentsByNode, nodeDisplayName } from "./partitionAgentsByNode";
-import { attentionByAgent } from "../../lib/sessionAttention";
+import { agentsMidTurn, attentionByAgent } from "../../lib/sessionAttention";
 import { UserList, type UserListHandle } from "../user-list/UserList";
 import { GroupAvatarStack } from "../chat/GroupAvatarStack";
 import { NewGroupDialog } from "../chat/NewGroupDialog";
@@ -52,6 +52,7 @@ import {
   PIN_REFRESH_MS,
   activeRecently,
   livePinnedIds,
+  selectChatInbox,
   useLayoutStore,
 } from "../../stores/layoutStore";
 import { useAuthStore } from "../../stores/authStore";
@@ -151,18 +152,7 @@ export function AgentList({ width, currentView = "chat", onViewChange, onOpenSet
   // and a `waiting_approval` session carries no new message to announce
   // itself — it would be invisible under a message-count rule.
   const sessionStatesByAgent = useChatStore((s) => s.agentStates);
-  const busyAgentIds = useMemo(() => {
-    const ids = new Set<string>();
-    for (const [agentId, agentState] of Object.entries(sessionStatesByAgent)) {
-      for (const sess of Object.values(agentState.sessionStates ?? {})) {
-        if (isProcessing(sess.sessionStatus)) {
-          ids.add(agentId);
-          break;
-        }
-      }
-    }
-    return ids;
-  }, [sessionStatesByAgent]);
+  const busyAgentIds = useMemo(() => agentsMidTurn(sessionStatesByAgent), [sessionStatesByAgent]);
 
   // The RED dot — "this agent is holding a turn open waiting for you", which is
   // a different fact from the emerald working dot above and is why it lives in
@@ -886,37 +876,23 @@ export function AgentList({ width, currentView = "chat", onViewChange, onOpenSet
     return () => clearInterval(id);
   }, [liveKeys]);
 
-  const inbox = useMemo(() => {
-    const active = agentsList.filter((a) => {
-      const id = instanceIdOf(a);
-      return busyAgentIds.has(id) || unreadAgentIds[id] === true || pinnedAgentIds.has(id);
-    });
-    const working = active.filter((a) => busyAgentIds.has(instanceIdOf(a)));
-    const unread = active.filter((a) => !busyAgentIds.has(instanceIdOf(a)));
-    // A group's three ways in, in the order they decay when there is nothing to
-    // show: an unread count (chat speech the reader has not seen), a pin
-    // (picked, then left), and ACTIVITY — any row appended to it inside the
-    // window. Activity is the one that covers a group where a bot is working
-    // but has not spoken yet: the dispatch and the round references are
-    // bookkeeping rows, exempt from unread on purpose, so unread alone cannot
-    // see them. `last_active_at` is bumped by every append on the server.
-    return {
-      bots: [...working, ...unread],
-      groups: visibleGroupsChats.filter(
-        (g) =>
-          (selfUserId && (g.unread?.[selfUserId] ?? 0) > 0) ||
-          pinnedGroupIds.has(g.session_id) ||
-          activeRecently(g.last_active_at, pinNow),
-      ),
-    };
-  }, [
-    agentsList,
-    busyAgentIds,
-    unreadAgentIds,
-    visibleGroupsChats,
-    selfUserId,
+  const inbox = useMemo(() => selectChatInbox({
+    agents: agentsList,
+    groups: visibleGroupsChats,
+    busyIds: busyAgentIds,
+    unreadIds: unreadAgentIds,
     pinnedAgentIds,
     pinnedGroupIds,
+    selfUserId,
+    nowMs: pinNow,
+  }), [
+    agentsList,
+    visibleGroupsChats,
+    busyAgentIds,
+    unreadAgentIds,
+    pinnedAgentIds,
+    pinnedGroupIds,
+    selfUserId,
     pinNow,
   ]);
   // An empty strip collapses to a bare header with no way in, so the

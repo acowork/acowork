@@ -152,6 +152,12 @@ export function AppLayout() {
   const activeTab = useLayoutStore((s) => s.activePanelTab);
   const setActiveTab = useLayoutStore((s) => s.setActivePanelTab);
   const rightPanelCollapsed = useLayoutStore((s) => s.rightPanelCollapsed);
+  // The multi-chat grid is a view of ALL sessions, so the side panel — one
+  // session's workbench, memory, tasks — has nothing to be the panel OF while
+  // it is open. It folds away for the same reason the grid exists: the width
+  // goes to the cards. Decided below (`rightSlotOccupied`) as well, so every
+  // width budget agrees with what is actually mounted.
+  const chatGridOpen = useLayoutStore((s) => s.chatGridOpen);
   const setRightPanelCollapsed = useLayoutStore((s) => s.setRightPanelCollapsed);
   // Which surface the group chat's one right slot holds (members by default,
   // i.e. exactly what the single tile used to show). Not persisted: it is a
@@ -209,7 +215,8 @@ export function AppLayout() {
   // (`!rightPanelCollapsed && (selectedAgentId || (activeGroupId &&
   // !activeIsDm))`) — counting it while it is not mounted would clamp the
   // file pane against ~340px that nothing is using.
-  const rightSlotOccupied = !!selectedAgentId || (!!activeGroupId && !activeIsDm);
+  const rightSlotOccupied =
+    !chatGridOpen && (!!selectedAgentId || (!!activeGroupId && !activeIsDm));
   const rightPaneWidth = !rightPanelCollapsed && rightSlotOccupied ? rightWidth : 0;
 
   // ── Live window width ────────────────────────────────────────────────
@@ -514,6 +521,7 @@ export function AppLayout() {
   const peekable =
     (currentView === "chat" &&
       rightPanelCollapsed &&
+      !chatGridOpen &&
       (!!selectedAgentId || (!!activeGroupId && !activeIsDm))) ||
     (currentView === "projects" && !pmPanelOpen && !pmNoContainerPane) ||
     (currentView === "docs" && !docPanelOpen);
@@ -1373,11 +1381,11 @@ export function AppLayout() {
                   </>
                 )}
 
-                {!rightPanelCollapsed && selectedAgentId && (
+                {!rightPanelCollapsed && !chatGridOpen && selectedAgentId && (
                   <RightPanel width={rightWidth} isDebugMode={isDebugMode} onResizeStart={handleMouseDownRight} activeTab={activeTab} onTabChange={setActiveTab} tabs={PINNED_PANEL_TABS} />
                 )}
 
-                {!rightPanelCollapsed && !selectedAgentId && activeGroupId && !activeIsDm && (
+                {!rightPanelCollapsed && !chatGridOpen && !selectedAgentId && activeGroupId && !activeIsDm && (
                   groupPanelTab === "tasks" ? (
                     <GroupTasksPanel width={rightWidth} onResizeStart={handleMouseDownRight} />
                   ) : (
