@@ -66,6 +66,7 @@ import {
   COMPOSER_SHELL_CN,
   COMPOSER_WRAP_CN,
   composerChip,
+  composerModelPill,
   composerPlusButton,
   composerSendButton,
   toolbarIconButton,
@@ -92,10 +93,8 @@ import {
   VirtualRowList,
   type VirtualRowListHandle,
 } from "../common/VirtualRowList";
-import { ModelMenu, ReasoningEffortMenu } from "./ChatPanel";
-import { useToolbarCollapse } from "../common/useToolbarCollapse";
+import { ModelMenu } from "./ChatPanel";
 import { defaultEffortOf } from "../../lib/modelCapabilities";
-import { WorkspaceSelector } from "../workspace/WorkspaceSelector";
 import { ChatNoticeEventRow } from "./ChatNoticeEventRow";
 import { ChatUsageIcon } from "./ChatUsageIcon";
 import { AttachedContextChips } from "./AttachedContextChips";
@@ -1309,10 +1308,6 @@ export function AgentChatView({ agentId, sessionId }: AgentChatViewProps) {
   // `reasoning_options`). Undefined = unknown (custom model) -> the generic
   // level set.
   const reasoningLevels = currentModelEntry?.reasoning_efforts;
-  // Toolbar responsive collapse — same engine the execution-session
-  // composer uses (shared `useToolbarCollapse`); folds model → reasoning →
-  // workspace labels left-to-right when the pane narrows.
-  const { setToolbarRef, textHidden } = useToolbarCollapse();
 
   // Auto-pagination: reaching the top band triggers the next older page — no
   // click. Guarded by `hasMore` and the in-flight `loadingOlder` flag so it
@@ -1725,7 +1720,47 @@ export function AgentChatView({ agentId, sessionId }: AgentChatViewProps) {
               />
               <OverlayScrollTarget targetRef={textareaRef} />
             </div>
-            <div className="flex shrink-0 items-center gap-1">
+            {/* Squeezable, and only the model pill gives — same reason as
+                the Chat composer's cluster: the pill caps its own label at
+                the row's width instead of running past it, while the icon
+                wrappers (`min-w-0` Tooltip boxes) must not shrink or the
+                send button slides off the padding. */}
+            <div className="flex min-w-0 items-center gap-1">
+              {/* Model + reasoning depth. Writable, unlike the execution
+                  composer's: a pick becomes a per-message draft that seeds the
+                  execution session on send (design 27 §4.5). The depth lives
+                  inside this menu as a second-level row, so the composer row
+                  carries one control instead of two. */}
+              {availableModels.length > 0 && (
+                <ModelMenu
+                  models={availableModels}
+                  accountsByProvider={providerAccounts}
+                  currentModel={currentModelId}
+                  currentProvider={currentProviderId}
+                  currentAccountId={null}
+                  onSelect={(m, p) =>
+                    // Whole-draft replace: picking a model keeps the rest of
+                    // the draft but resets the effort (the previous level may
+                    // not exist on the new model). Persisted to the session row.
+                    void saveDraft(agentId, {
+                      ...draft,
+                      model: m,
+                      provider: p,
+                      reasoning_effort: undefined,
+                    })
+                  }
+                  btnId="model"
+                  buttonClassName={composerModelPill}
+                  drawerLabel
+                  effort={reasoningEffort}
+                  effortLevels={reasoningLevels}
+                  onEffortChange={(e) =>
+                    void saveDraft(agentId, { ...draft, reasoning_effort: e })
+                  }
+                />
+              )}
+              {/* Icons never shrink — see the cluster header. */}
+              <div className="flex shrink-0 items-center gap-1">
               {/* Per-chat ledger read (plan §4.6 phase two): the pair's
                   router spend lives on this one agent. */}
               <ChatUsageIcon
@@ -1750,64 +1785,7 @@ export function AgentChatView({ agentId, sessionId }: AgentChatViewProps) {
                   <Send size={16} />
                 </button>
               </Tooltip>
-            </div>
-          </div>
-        </div>
-        {/* Bottom strip — same layout as the execution composer, including
-            `pl-[38px]`: the strip hangs off the paperclip's right edge
-            (1px border + 5px inner padding + the 32px circle) instead of
-            starting under it. Model /
-            reasoning / workspace are WRITABLE: a pick becomes a per-message
-            draft that seeds the execution session on send (design 27 §4.5).
-            Skills are intentionally absent — not session-seeded, no chat-message
-            channel, so nothing to show here (hidden, not disabled). */}
-        <div ref={setToolbarRef} className="@container/tb mt-0.5 flex min-w-[264px] items-center gap-2 pl-[38px] pr-3 py-0.5">
-          <div
-            data-toolbar-cluster="left"
-            className="flex min-w-0 items-center gap-1 overflow-visible"
-          >
-            {availableModels.length > 0 && agentModel && (
-              <ModelMenu
-                wrapperRef={undefined}
-                textHidden={textHidden.model}
-                models={availableModels}
-                accountsByProvider={providerAccounts}
-                currentModel={currentModelId}
-                currentProvider={currentProviderId}
-                currentAccountId={null}
-                onSelect={(m, p) =>
-                  // Whole-draft replace: picking a model keeps the rest of
-                  // the draft but resets the effort (the previous level may
-                  // not exist on the new model). Persisted to the session row.
-                  void saveDraft(agentId, {
-                    ...draft,
-                    model: m,
-                    provider: p,
-                    reasoning_effort: undefined,
-                  })
-                }
-                btnId="model"
-              />
-            )}
-            {reasoningEffort != null && (
-              <ReasoningEffortMenu
-                textHidden={textHidden.effort}
-                effort={reasoningEffort}
-                onChange={(e) =>
-                  void saveDraft(agentId, { ...draft, reasoning_effort: e })
-                }
-                btnId="effort"
-                supportedLevels={reasoningLevels}
-              />
-            )}
-            <div className="min-w-0">
-              <WorkspaceSelector
-                textHidden={textHidden.ws}
-                value={draft.workspace}
-                onChange={(id) =>
-                  void saveDraft(agentId, { ...draft, workspace: id })
-                }
-              />
+              </div>
             </div>
           </div>
         </div>

@@ -1,4 +1,12 @@
-import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import {
+  type ReactNode,
+  useCallback,
+  useEffect,
+  useLayoutEffect,
+  useMemo,
+  useRef,
+  useState,
+} from "react";
 import { createPortal } from "react-dom";
 import {
   Sparkles,
@@ -142,6 +150,7 @@ export function ComposerPlusMenu({
   readOnly,
   onPickAttachments,
   onCreateSession,
+  visibilityItem,
   disabled,
   agentId,
   sessionId,
@@ -163,6 +172,12 @@ export function ComposerPlusMenu({
    *  offer it — creating a session there would be a write nobody asked for.
    *  When omitted the row is not rendered at all. */
   onCreateSession?: () => void;
+  /** Session read-visibility row (ADR-076 §4), slotted in by the caller that
+   *  owns a session: the row's state lives in the visibility hook, and a slot
+   *  keeps that hook from running on the menus that do not offer it (the
+   *  Chat block's action row already renders its own toggle). Rendered last,
+   *  after the content rows — it is a session setting, not message content. */
+  visibilityItem?: ReactNode;
   /** No session / agent yet. */
   disabled?: boolean;
   /** Target agent (ADR-073 instance id). Absent = the surface's selected
@@ -540,6 +555,7 @@ export function ComposerPlusMenu({
                   }}
                 />
               )}
+              {visibilityItem}
             </div>
           ) : (
             <>

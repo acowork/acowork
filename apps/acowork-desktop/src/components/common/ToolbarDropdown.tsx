@@ -95,6 +95,9 @@ export function ToolbarDropdownTrigger({
                     disabled={disabled}
                     aria-disabled={disabled || undefined}
                     aria-pressed={ariaPressed}
+                    // `textHidden` takes the label out of the DOM, which would
+                    // take the button's only accessible name with it.
+                    aria-label={textHidden ? label : undefined}
                     className={cn(
                         // Caller may swap the bordered toolbar chip for a
                         // clean-style borderless composer pill.

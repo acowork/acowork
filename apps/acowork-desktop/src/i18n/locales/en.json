@@ -395,6 +395,7 @@
     "reasoningMax": "max",
     "addModel": "Add Model",
     "modelMenuTitle": "Model",
+    "modelMenuBack": "Back to models",
     "modelMenuSearchAccount": "Search accounts",
     "modelMenuNoMatch": "No match",
     "modelMenuLastUsed": "last used",

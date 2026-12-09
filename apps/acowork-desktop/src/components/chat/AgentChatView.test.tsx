@@ -141,11 +141,11 @@ vi.mock("../../i18n/useTranslation", () => ({
 
 // Toolbar / editor deps that pull unrelated stores — neutral stubs.
 vi.mock("./ChatPanel", () => ({
-  ModelMenu: () => <div data-testid="model-menu" />,
-  ReasoningEffortMenu: () => <div data-testid="effort-menu" />,
-}));
-vi.mock("../workspace/WorkspaceSelector", () => ({
-  WorkspaceSelector: () => <div data-testid="workspace-selector" />,
+  // The reasoning depth now travels WITH the model menu (second-level row), so
+  // the stub surfaces it as an attribute — that is what the effort tests read.
+  ModelMenu: ({ effort }: { effort?: string | null }) => (
+    <div data-testid="model-menu" data-effort={effort ?? ""} />
+  ),
 }));
 vi.mock("./CodeBlock", () => ({ CodeBlock: () => <div /> }));
 vi.mock("../common/UserAvatar", () => ({ UserAvatar: () => <div /> }));
@@ -1009,24 +1009,24 @@ describe("AgentChatView reasoning-effort toggle", () => {
     vi.stubGlobal("fetch", vi.fn().mockRejectedValue(new Error("no network in test")));
   });
 
-  it("shows the toggle for a reasoning-capable model with no default effort", () => {
+  it("shows the depth for a reasoning-capable model with no default effort", () => {
     availableModels = [{ name: "qwen3.8-flash", provider: "custom-loostone", reasoning: true }];
     render(<AgentChatView agentId={AGENT} sessionId={SESSION} />);
-    expect(screen.getByTestId("effort-menu")).toBeTruthy();
+    expect(screen.getByTestId("model-menu").getAttribute("data-effort")).toBe("auto");
   });
 
-  it("shows the toggle when the model has a configured default effort", () => {
+  it("shows the depth when the model has a configured default effort", () => {
     availableModels = [
       { name: "qwen3.8-flash", provider: "custom-loostone", reasoning: true, default_reasoning_effort: "medium" },
     ];
     render(<AgentChatView agentId={AGENT} sessionId={SESSION} />);
-    expect(screen.getByTestId("effort-menu")).toBeTruthy();
+    expect(screen.getByTestId("model-menu").getAttribute("data-effort")).toBe("medium");
   });
 
-  it("hides the toggle for a model that does not support reasoning", () => {
+  it("shows no depth for a model that does not support reasoning", () => {
     availableModels = [{ name: "qwen3.8-flash", provider: "custom-loostone", reasoning: false }];
     render(<AgentChatView agentId={AGENT} sessionId={SESSION} />);
-    expect(screen.queryByTestId("effort-menu")).toBeNull();
+    expect(screen.getByTestId("model-menu").getAttribute("data-effort")).toBe("");
   });
 });
 

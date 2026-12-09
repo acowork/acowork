@@ -1811,7 +1811,7 @@ export function AgentList({ width, currentView = "chat", onViewChange, onOpenSet
           answers lived behind the same gesture. */}
       <div
         className={cn(
-          "relative flex items-center gap-1 pb-2 pt-1",
+          "relative flex items-center gap-1 pb-3.5 pt-1",
           // Collapsed rail (64px) fits avatar + gear only — the 6px side
           // padding came out of the avatar's own width.
           isCollapsed ? "px-1" : "px-1.5",

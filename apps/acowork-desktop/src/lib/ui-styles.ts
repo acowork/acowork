@@ -192,6 +192,30 @@ export const composerSendButton =
   `h-[32px] w-[32px] rounded-full bg-text text-bg hover:bg-text-secondary hover:text-bg`;
 
 /**
+ * Model pill on a composer's input row (right cluster, left of the usage
+ * icon). Borderless on purpose: inside the capsule a bordered toolbar chip
+ * reads as a second frame.
+ *
+ * It is a DRAWER: a `rounded-full` circle with only the logo until the cursor
+ * enters, then it draws out to fit the model name in full. The collapse is
+ * `textHidden` (the trigger hides the label + chevron outright — a `display:
+ * none` child costs no width, so the circle really is just the icon); the
+ * class only owns the round frame, the fixed idle width and the child
+ * override that lifts the trigger's 120px label cap for long model ids.
+ * `h-8` (not `h-7`) puts the pill on the same 32px centreline as the round
+ * usage and send buttons beside it.
+ *
+ * The 16rem label cap is only an upper bound: the pill must also SHRINK, so
+ * the row can squeeze it back to whatever the composer actually has. Do not
+ * put `shrink-0` back — on a narrow composer (a phone, a split pane) the
+ * name then runs past the input box instead of ellipsizing inside it. The
+ * callers' trailing cluster carries `min-w-0` for the same reason, and
+ * `min-w-8` keeps the idle circle from being crushed below its own size.
+ */
+export const composerModelPill =
+  "inline-flex h-8 w-8 min-w-8 shrink items-center justify-center gap-1 overflow-hidden rounded-full px-0 text-text-tertiary transition-[width,background-color,color] duration-200 ease-out hover:w-auto hover:justify-start hover:px-1.5 hover:bg-surface-hover hover:text-text-secondary [&>[data-toolbar-text]]:max-w-[16rem]";
+
+/**
  * Composer chrome — keep the pre-clean-style capsule exactly (border +
  * `mx-6`). Visual retunes of this surface are out of scope for the shell
  * polish; the field's + / send alignment depends on this geometry.
@@ -200,7 +224,7 @@ export const COMPOSER_SHELL_CN =
   "min-h-[44px] rounded-[22px] border border-chat-input-border bg-chat-input-top px-[5px] py-[5px]";
 
 /** Outer composer column — same inset as the execution / chat surfaces. */
-export const COMPOSER_WRAP_CN = "relative mx-6 mb-0.5";
+export const COMPOSER_WRAP_CN = "relative mx-6 mb-2";
 
 // Toolbar "open / active" chrome now lives in
 // `components/common/dropdownTheme.ts` (`DROPDOWN_TRIGGER_ACTIVE_CLASS`).

@@ -131,11 +131,11 @@ vi.mock("../../i18n/useTranslation", () => ({
 }));
 
 vi.mock("./ChatPanel", () => ({
-  ModelMenu: () => <div data-testid="model-menu" />,
-  ReasoningEffortMenu: () => <div data-testid="effort-menu" />,
-}));
-vi.mock("../workspace/WorkspaceSelector", () => ({
-  WorkspaceSelector: () => <div data-testid="workspace-selector" />,
+  // The reasoning depth now travels WITH the model menu (second-level row), so
+  // the stub surfaces it as an attribute — that is what the effort tests read.
+  ModelMenu: ({ effort }: { effort?: string | null }) => (
+    <div data-testid="model-menu" data-effort={effort ?? ""} />
+  ),
 }));
 vi.mock("../common/AgentAvatar", () => ({ AgentAvatar: () => <div /> }));
 vi.mock("../common/UserAvatar", () => ({ UserAvatar: () => <div /> }));

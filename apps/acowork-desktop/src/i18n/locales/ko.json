@@ -390,6 +390,7 @@
     "reasoningMax": "최대",
     "addModel": "모델 추가",
     "modelMenuTitle": "모델",
+    "modelMenuBack": "모델 목록으로 돌아가기",
     "modelMenuSearchAccount": "계정 검색",
     "modelMenuNoMatch": "일치하는 항목 없음",
     "modelMenuLastUsed": "마지막 사용",

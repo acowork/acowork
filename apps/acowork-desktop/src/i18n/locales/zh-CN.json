@@ -490,6 +490,7 @@
     "reasoningMax": "最高",
     "addModel": "添加模型",
     "modelMenuTitle": "模型",
+    "modelMenuBack": "返回模型列表",
     "modelMenuSearchAccount": "搜索账号",
     "modelMenuNoMatch": "无匹配项",
     "modelMenuLastUsed": "上次使用",

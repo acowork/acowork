@@ -4,8 +4,8 @@ import { useTranslation } from "react-i18next";
 import { useAgentStore } from "../../stores/agentStore";
 import { useToast } from "../common/ToastProvider";
 import { Tooltip } from "../common/Tooltip";
-import { ToolbarDropdownTrigger } from "../common/ToolbarDropdown";
-import { toolbarIconButton } from "../../lib/ui-styles";
+import { toolbarIconButton, menuItemHover } from "../../lib/ui-styles";
+import { cn } from "../../lib/utils";
 
 type Visibility = "public" | "private";
 
@@ -85,50 +85,48 @@ function useSessionVisibility(agentId: string, sessionId: string) {
 }
 
 /**
- * Composer-strip affordance: `Lock` / `Unlock` + the state's name, a plain
+ * `+`-menu row (the composer's only session-setting surface since the strip
+ * below the input was removed): `Lock` / `Unlock` + the state's name, a plain
  * toggle.
  *
  * There is nothing to choose — two states, one write, no third thing to read —
- * so a dropdown was a click tax: open, look, click the other row. Naming the
- * states in the label is still what makes this usable: a bare lock glyph pair
- * does NOT read at icon size (see the toggle below), and here the text carries
- * the meaning instead of the shape.
+ * so a dropdown inside the menu would be a click tax. Naming the state is what
+ * makes it usable: a bare lock glyph pair does NOT read at icon size (see the
+ * toggle below), and here the label carries the meaning instead of the shape.
  */
-export function SessionVisibilityButton({
+export function SessionVisibilityMenuItem({
   agentId,
   sessionId,
-  textHidden,
-  btnId,
 }: {
   agentId: string;
   sessionId: string;
-  /** Fold state from `useToolbarCollapse` — the label folds with its neighbours. */
-  textHidden?: boolean;
-  /** Toolbar button id used by ChatPanel's collapse observer */
-  btnId?: string;
 }) {
   const { t } = useTranslation();
   const { isPrivate, canWrite, label, setVisibility } = useSessionVisibility(agentId, sessionId);
 
-  // `lock` = private (owner + admins), `unlock` = readable by everyone. The
-  // button shows the current state; a click flips it.
   return (
-    <ToolbarDropdownTrigger
-      icon={isPrivate ? <Lock size={14} /> : <LockOpen size={14} />}
-      label={isPrivate ? t("sessionVisibility.lock") : t("sessionVisibility.unlock")}
-      tooltip={
-        canWrite
-          ? `${label} — ${t("sessionVisibility.hintToggle")}`
-          : t("chatPanel.readOnlySession")
-      }
-      open={false}
-      onToggle={() => void setVisibility(isPrivate ? "public" : "private")}
+    <button
+      type="button"
+      role="menuitem"
+      // `lock` = private (owner + admins), `unlock` = readable by everyone.
+      // The row shows the current state; a click flips it.
+      onClick={() => void setVisibility(isPrivate ? "public" : "private")}
       disabled={!canWrite}
-      showChevron={false}
-      ariaPressed={isPrivate}
-      textHidden={textHidden}
-      btnId={btnId}
-    />
+      aria-pressed={isPrivate}
+      aria-label={label}
+      className={cn(
+        "flex w-full items-center gap-2 rounded px-2 py-1.5 text-left text-xs text-text-secondary transition-colors disabled:cursor-not-allowed disabled:opacity-50",
+        menuItemHover,
+      )}
+    >
+      <span className="shrink-0 text-text-tertiary">
+        {isPrivate ? <Lock className="h-3.5 w-3.5" /> : <LockOpen className="h-3.5 w-3.5" />}
+      </span>
+      <span className="min-w-0 flex-1 truncate">{label}</span>
+      <span className="shrink-0 text-10 text-text-tertiary">
+        {t("sessionVisibility.hintToggle")}
+      </span>
+    </button>
   );
 }
 
@@ -144,8 +142,8 @@ export function SessionVisibilityButton({
  * (x=10 -> x=9.9) does not survive rasterisation at all. Shape has to carry
  * this toggle, so the pair must differ in outline, not in one 2px arc: `Eye`
  * vs `EyeOff` (eyelid + strike-through) stays legible because the whole
- * silhouette moves. (The composer strip avoids the problem entirely by
- * naming the states in `SessionVisibilityMenu`.)
+ * silhouette moves. (The composer avoids the problem entirely by naming the
+ * state in `SessionVisibilityMenuItem`.)
  *
  * Size is 16, not the cluster's usual 14, and BOTH states use the same size.
  * lucide gives every glyph the same 24-unit box but fills it very unevenly —
