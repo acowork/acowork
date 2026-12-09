@@ -1367,7 +1367,7 @@ impl AgentLoop {
                     .as_deref()
                     .map(str::trim)
                     .filter(|s| !s.is_empty())
-                    .map(crate::rounds::mint_round_id)
+                    .map(crate::rounds::round_id_of)
             }) {
                 Some(id) => {
                     self.open_round(&id).await?;

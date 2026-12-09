@@ -954,13 +954,15 @@ impl SessionTask {
                         injected,
                         "ShellJobsCompleted (post-turn drain): waking idle session"
                     );
-                    let wake_id = format!(
-                        "shell-wake-{}",
-                        std::time::SystemTime::now()
-                            .duration_since(std::time::UNIX_EPOCH)
-                            .map(|d| d.as_millis())
-                            .unwrap_or(0)
-                    );
+                    // ADR-126 D8 + ADR-106 D2: a wake is a CONTINUATION of the
+                    // round whose job it lost, never a round of its own. Minting
+                    // `shell-wake-<ms>` gave the continuation a round the Chat
+                    // holds no reference row for (`open_round` skips that publish
+                    // when the replay carries no chat surface), so everything the
+                    // agent said after a background job finished was invisible to
+                    // every Chat surface — measured: 0 `shell-wake` rows in the
+                    // chat log, while the execution view showed the reply.
+                    let wake_id = continuation_round_id(&agent_loop);
                     // Must NOT share the notice body's `[shell job finished]`
                     // prefix — Desktop keys only on metadata.type, and this
                     // string is replay-only (not persisted). Keep it distinct.
@@ -2083,13 +2085,10 @@ impl SessionTask {
                         "ShellJobsCompleted: waking idle session"
                     );
                     agent_loop.apply_pending_config_effects(&mut context_builder);
-                    let wake_id = format!(
-                        "shell-wake-{}",
-                        std::time::SystemTime::now()
-                            .duration_since(std::time::UNIX_EPOCH)
-                            .map(|d| d.as_millis())
-                            .unwrap_or(0)
-                    );
+                    // Same continuation rule as the post-turn drain above: the
+                    // wake answers the round its job came from, so the Chat can
+                    // see the reply (a fresh `shell-wake-*` round has no chat row).
+                    let wake_id = continuation_round_id(&agent_loop);
                     // Notices are already in history — replay so we do not
                     // append a duplicate user row.
                     let wake_hint = "Background shell job(s) completed; see the system notice(s) above and continue.";
@@ -3704,5 +3703,30 @@ mod tests {
         // The blobs landed in the agent-home `files/` dir.
         let files_dir = dir.path().join("files");
         assert!(std::fs::read_dir(&files_dir).unwrap().count() >= 2);
+    }
+}
+
+/// The round a shell-job wake CONTINUES (ADR-126 D8 + ADR-106 D2).
+///
+/// The job was started by a turn, and that turn's round is still the last one
+/// this session wrote: `turn_surface` is replaced only when the next inbound
+/// message arrives, so at a wake it names exactly the round the reply belongs
+/// to. `replay` treats a named round as a continuation and re-opens it, which
+/// moves its answer coordinate onto the new reply and republishes its state —
+/// the Chat block then shows the reply instead of a question with nothing after
+/// it. Empty (a wake that follows a surface resetting transport) falls back to a
+/// minted id, which is the old behaviour: visible in the execution view only.
+fn continuation_round_id(agent_loop: &AgentLoop) -> String {
+    let round = agent_loop.turn_surface.round_id.clone();
+    if round.is_empty() {
+        format!(
+            "shell-wake-{}",
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map(|d| d.as_millis())
+                .unwrap_or(0)
+        )
+    } else {
+        round
     }
 }

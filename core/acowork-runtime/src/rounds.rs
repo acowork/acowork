@@ -74,6 +74,15 @@ const REBUILD_PAGE: u32 = 512;
 /// Bounded window read after the user row to fold attachment rows (D4).
 const ATTACHMENT_WINDOW: u32 = 32;
 
+/// How far past its opener a terminal round's answer is looked for when the side
+/// table lost the closing coordinate (see [`recovered_answer`]).
+const ANSWER_RECOVERY_SPAN: u64 = 512;
+
+/// The round id a post-turn shell-job wake used to mint for itself. Rounds minted
+/// this way have no Chat reference row, so their rows are read as a continuation
+/// of the round that was in flight when the job started.
+const WAKE_ROUND_PREFIX: &str = "shell-wake-";
+
 /// The five `AttachmentMeta` tag values (ADR-046). An entry in the window after the
 /// user row counts as an attachment only when its metadata `type` is one of these —
 /// a `system` row that is not an attachment must not leak into the block.
@@ -90,6 +99,23 @@ const ATTACHMENT_TYPES: [&str; 5] = [
 /// Deterministic by contract: the same `message_id` re-delivered (MQTT QoS
 /// redelivery, an HTTP retry) maps to the same round. That is why no protocol field
 /// is needed and why the chat-side reference row deduplicates by construction.
+/// The round a continuation belongs to.
+///
+/// Two shapes reach the replay path: a raw inbound message id (the round is
+/// *derived* from it by [`mint_round_id`]), and a round id that already exists
+/// — a post-turn wake continues the round whose background job it just lost,
+/// so it names that round directly. Minting the second shape would prefix a
+/// second `r:` onto it and invent a round the Chat holds no reference row for,
+/// which is exactly how an agent's reply after a finished background job became
+/// invisible to every Chat surface.
+pub fn round_id_of(id_or_message_id: &str) -> String {
+    let trimmed = id_or_message_id.trim();
+    if trimmed.starts_with(ROUND_ID_PREFIX) {
+        return trimmed.to_string();
+    }
+    mint_round_id(trimmed)
+}
+
 pub fn mint_round_id(inbound_message_id: &str) -> String {
     let trimmed = inbound_message_id.trim();
     if trimmed.is_empty() {
@@ -750,8 +776,19 @@ pub fn project(jsonl: &Path, rec: &RoundRecord) -> Result<Option<RoundProjection
         );
         return Ok(None);
     }
-    let attachments = fold_attachments(jsonl, user_index, rec.answer, &rec.round_id)?;
-    let answer = match rec.answer {
+    let answer_index = match rec.answer {
+        Some(idx) => Some(idx),
+        // A terminal round whose closing coordinate was never recorded — the turn
+        // died, or open-time repair force-closed it — still has its words in the
+        // transcript, on the row `rebuild_from_log` would have found. Answering
+        // "no answer" here renders a finished run as a finished run with nothing in
+        // it, and D5 caches that forever: a card (or a reloaded block) then shows
+        // every reply except the last few.
+        None if rec.terminal => recovered_answer(jsonl, &rec.round_id, user_index + 1)?,
+        None => None,
+    };
+    let attachments = fold_attachments(jsonl, user_index, answer_index, &rec.round_id)?;
+    let answer = match answer_index {
         Some(idx) => {
             let Some(entry) = read_entry_at(jsonl, idx)? else {
                 tracing::warn!(
@@ -761,7 +798,7 @@ pub fn project(jsonl: &Path, rec: &RoundRecord) -> Result<Option<RoundProjection
                 );
                 return Ok(None);
             };
-            if !row_is_the_rounds(&entry, "assistant", &rec.round_id) {
+            if !row_answers_the_round(&entry, &rec.round_id) {
                 // Half a round is not a round: an answer-less `completed` block would
                 // claim the agent replied. The hole is the honest rendering.
                 tracing::warn!(
@@ -834,10 +871,69 @@ fn row_is_the_rounds(entry: &ConversationEntry, role: &str, round_id: &str) -> b
             == Some(round_id)
 }
 
+/// Does the row at a coordinate speak for this round?
+///
+/// Its own stamp, or the `shell-wake-*` continuation that carries the reply a
+/// finished background job woke the agent for. A row stamped with a DIFFERENT
+/// message round is still a drifted coordinate — half a round is a hole, not a
+/// borrowed answer.
+fn row_answers_the_round(entry: &ConversationEntry, round_id: &str) -> bool {
+    entry.role == "assistant"
+        && entry
+            .metadata
+            .as_ref()
+            .and_then(|m| m.get(META_KEY_ROUND_ID))
+            .and_then(|v| v.as_str())
+            .is_some_and(|stamp| stamp == round_id || is_wake_round(stamp))
+}
+
 /// Fold the attachment rows that trail the user row (ADR-046 §2.1).
 ///
 /// The window is bounded twice over: by [`ATTACHMENT_WINDOW`] and by the round's own
 /// answer position, so a long round never turns this into a range scan.
+/// The last assistant row of `round_id` within [`ANSWER_RECOVERY_SPAN`] of its opener.
+///
+/// Same rule as [`rebuild_from_log`] (role `assistant`, stamped with the round id,
+/// not internal), scoped to the one round being projected.
+fn recovered_answer(jsonl: &Path, round_id: &str, from: u64) -> Result<Option<u64>> {
+    let end = from.saturating_add(ANSWER_RECOVERY_SPAN);
+    let mut found = None;
+    for (index, entry) in crate::conversation::read_entries_indexed(jsonl, from, end)? {
+        let tagged = entry
+            .metadata
+            .as_ref()
+            .and_then(|m| m.get(META_KEY_ROUND_ID))
+            .and_then(|v| v.as_str());
+        // A row stamped with ANOTHER message round is where the next turn starts;
+        // everything up to it was produced by this one.
+        let continues = match tagged {
+            Some(s) if s == round_id => true,
+            Some(s) => is_wake_round(s),
+            None => true,
+        };
+        if !continues {
+            break;
+        }
+        if entry.role != "assistant" || entry.is_internal() {
+            continue;
+        }
+        found = Some(index);
+    }
+    Ok(found)
+}
+
+/// A background shell job that outlives its turn wakes the session under a round
+/// of its own (`r:shell-wake-*`). That round exists only in this transcript: the
+/// wake writes no Chat reference row (`open_round` skips it when the replay
+/// carries no chat surface), so the round the human actually asked in stays
+/// answerless and the reply is invisible to every Chat surface. Its rows are the
+/// round's own continuation, which is why [`recovered_answer`] follows them.
+fn is_wake_round(round_id: &str) -> bool {
+    round_id
+        .strip_prefix(ROUND_ID_PREFIX)
+        .is_some_and(|rest| rest.starts_with(WAKE_ROUND_PREFIX))
+}
+
 fn fold_attachments(
     jsonl: &Path,
     user: u64,
@@ -898,6 +994,16 @@ pub fn now_ts() -> String {
 mod tests {
     use super::*;
     use tempfile::TempDir;
+
+    /// A wake continues the round it names; only a raw inbound id is minted.
+    /// Minting an id that is already a round invents a second round — the bug
+    /// that hid every reply written after a background job finished.
+    #[test]
+    fn a_named_round_is_kept_and_an_inbound_id_is_minted() {
+        assert_eq!(round_id_of(&format!("{ROUND_ID_PREFIX}msg-1")), format!("{ROUND_ID_PREFIX}msg-1"));
+        assert_eq!(round_id_of("msg-1"), format!("{ROUND_ID_PREFIX}msg-1"));
+        assert_eq!(round_id_of("  msg-1  "), format!("{ROUND_ID_PREFIX}msg-1"));
+    }
 
     fn entry(role: &str, content: &str, round: Option<&str>) -> ConversationEntry {
         let metadata = round.map(|r| serde_json::json!({ META_KEY_ROUND_ID: r }));
@@ -1452,6 +1558,70 @@ mod tests {
         let p = project(&jsonl, &good).unwrap().expect("projectable");
         assert_eq!(p.user.as_ref().unwrap().body, "mine");
         assert_eq!(p.answer.as_ref().unwrap().body, "my answer");
+    }
+
+    /// The side table can lose a round's closing coordinate (the turn died and
+    /// open-time repair force-closed the record). The words are still in the
+    /// transcript: a projection must find them rather than report a finished run
+    /// with no answer — that empty answer is what a terminal block caches forever.
+    #[test]
+    fn a_terminal_round_without_its_answer_coordinate_recovers_the_row() {
+        let dir = TempDir::new().unwrap();
+        let jsonl = write_jsonl(
+            &dir,
+            &[
+                entry("user", "ask one", Some("r:1")),
+                entry("assistant", "first draft", Some("r:1")),
+                entry("assistant", "the real answer", Some("r:1")),
+                entry("user", "ask two", Some("r:2")),
+            ],
+        );
+        let p = project(&jsonl, &rec("r:1", 0, true))
+            .unwrap()
+            .expect("projectable");
+        assert_eq!(
+            p.answer.as_ref().map(|a| a.body.as_str()),
+            Some("the real answer"),
+            "the LAST assistant row of the round is the answer"
+        );
+
+        // A round that really has no answer row keeps its hole-free empty answer.
+        let p = project(&jsonl, &rec("r:2", 3, true))
+            .unwrap()
+            .expect("projectable");
+        assert!(p.answer.is_none());
+    }
+
+    /// The reply a background job woke the agent for was written under a
+    /// `shell-wake-*` round — a round no Chat surface can see. The round the
+    /// human asked in must take it as its own answer, or every turn that ended
+    /// on a finished background job reads as "question, then nothing".
+    #[test]
+    fn a_wake_round_continuation_is_the_rounds_answer() {
+        let dir = TempDir::new().unwrap();
+        let jsonl = write_jsonl(
+            &dir,
+            &[
+                entry("user", "run it in the background", Some("r:1")),
+                entry("assistant", "started it", Some("r:1")),
+                entry("assistant", "the job finished: all green", Some("r:shell-wake-1")),
+                entry("user", "next question", Some("r:2")),
+                entry("assistant", "not this round's", Some("r:2")),
+            ],
+        );
+        let p = project(&jsonl, &rec("r:1", 0, true))
+            .unwrap()
+            .expect("projectable");
+        assert_eq!(
+            p.answer.as_ref().map(|a| a.body.as_str()),
+            Some("the job finished: all green"),
+            "the wake continuation answers the round its job interrupted"
+        );
+        // …and the recovery stops at the next round: it never borrows a later answer.
+        let p = project(&jsonl, &rec("r:2", 3, true))
+            .unwrap()
+            .expect("projectable");
+        assert_eq!(p.answer.as_ref().map(|a| a.body.as_str()), Some("not this round's"));
     }
 
     #[test]
