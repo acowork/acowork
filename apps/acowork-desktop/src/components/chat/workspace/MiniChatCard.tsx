@@ -86,9 +86,15 @@ export function MiniChatCard({
   const { t } = useTranslation();
   const chatSessionId = entry.chatSessionId;
 
-  // ONE card, ONE conversation: the newest round's execution session. A Chat
-  // session accumulates rounds from many execution sessions, and drawing the
-  // whole log put two conversations' answers side by side in a single card.
+  // ONE card, ONE conversation: the pair's Chat session, whole — the same
+  // "unscoped" unit a group card draws, and for the same reason.
+  //
+  // Scoping it to an EXECUTION session was the wrong unit twice over. It cannot
+  // agree with the fullscreen (that surface shows exec sessions; a chat window
+  // is not one), so the card either disagreed with the foreground or, following
+  // it, went blank — an exec session's log is not in this window at all. A pair
+  // card is the pair's conversation; which work session produced a round is the
+  // round block's business, not the card's.
   //
   // The dropdown therefore does NOT pick a session to draw here. An execution
   // session is a different message model (its own `read_messages` log, its own
@@ -99,22 +105,22 @@ export function MiniChatCard({
   // Rows, session scoping, the block read and the conversation itself are the
   // SHARED model (`lib/chatConversation` + `hooks/useChatConversation`): the
   // card decides how much of it to draw, never what it says.
+  const pairCard = entry.kind === "agent";
+  // The tab the fullscreen has in front, for the dropdown to mark as current.
+  // The card does not DRAW this session (see above); it only says which one a
+  // pick would be no-op against.
+  const foregroundExecId = useChatStore((s) =>
+    pairCard ? (s.agentStates[entry.id]?.activeSessionId ?? null) : null,
+  );
   const {
-    session: activeSession,
     scopedRows: rows,
     messages,
     askRow,
     latest: newestEntry,
-  } = useChatConversation(chatSessionId, null, entry.kind === "agent");
-  // The header names the SESSION, not the agent's last-known one: switch the
-  // card's conversation and the line above it has to switch with it.
-  const sessionTitle = useAgentStore(
-    (s) =>
-      (activeSession
-        ? s.agents[entry.id]?.sessions?.find((x) => x.session_id === activeSession)
-            ?.title
-        : undefined) ?? "",
-  );
+  } = useChatConversation(chatSessionId, null, false);
+  // The header names the Chat session. It used to name an execution session,
+  // which the card no longer draws (see above) — a title for something that is
+  // not on the card is how "which conversation is this?" got asked twice.
 
   // Mount the session READ-ONLY: the same store calls the fullscreen surface
   // makes (`openAgent` resolves the pair's Chat session, `openGroup` registers
@@ -148,7 +154,6 @@ export function MiniChatCard({
   // raw `Pending jobs ({{count}})` label) on a project chat that was not
   // running anything. A group card reports its rounds' outcomes and stops
   // there: the group itself has no session to have a status about.
-  const pairCard = entry.kind === "agent";
   const newestRound = newestRoundRow(rows);
   const runStatus = useChatStore((s) => {
     if (!pairCard) return null;
@@ -228,7 +233,10 @@ export function MiniChatCard({
     // drew both sessions' answers interleaved, which is exactly what "old and new
     // mixed together" looked like. `targetSession` is the 1:1 form of "continue
     // THIS one" (ADR-106 D6 level 2).
-    const continuing = activeSession ?? undefined;
+    // The session the visible conversation is running in: the newest round's,
+    // which is what the reader is looking at. `targetSession` is the 1:1 form of
+    // "continue THIS one" (ADR-106 D6 level 2).
+    const continuing = newestRound?.meta?.agent_session_id ?? undefined;
     const ok =
       entry.kind === "group"
         ? await store.sendGroupText(chatSessionId, text, [])
@@ -296,9 +304,7 @@ export function MiniChatCard({
               missing thing that is not missing. */}
           {entry.kind === "agent" ? (
             <div className="truncate text-10 text-text-tertiary">
-              {sessionTitle.trim() ||
-                entry.sessionTitle?.trim() ||
-                t("chatWorkspace.untitledSession")}
+              {entry.sessionTitle?.trim() || t("chatWorkspace.untitledSession")}
             </div>
           ) : null}
         </div>
@@ -324,7 +330,7 @@ export function MiniChatCard({
           <div onClick={(e) => e.stopPropagation()}>
             <SessionListDropdown
               agentId={entry.id}
-              activeSessionId={activeSession ?? undefined}
+              activeSessionId={foregroundExecId ?? undefined}
               onClose={() => setListOpen(false)}
               // Opening the picked session IS the point: its tab joins the
               // fullscreen strip and that surface draws it. The card stays the

@@ -432,10 +432,12 @@ describe("MiniChatCard", () => {
     expect(said).toEqual(["第 1 条消息，内容用来占位。", "第一次答", "第二次答"]);
   });
 
-  it("draws ONE session on a 1:1 card, never two conversations side by side", () => {
-    // The complaint this pins: the card showed a stack of the reader's own
-    // questions with one reply at the bottom — the answers were never drawn, so
-    // it said nothing the fullscreen transcript says.
+  it("draws its chat's conversation; execution-session edges do not split it", () => {
+    // Two rounds, two execution sessions, ONE conversation. The card briefly
+    // scoped itself to a single execution session: first that made it disagree
+    // with the fullscreen's foreground, then — following the foreground — it
+    // went blank, because an execution session's read_messages log is not in the
+    // chat window at all. The chat window is the conversation; draw it whole.
     useChatBlocks.mockReturnValue({
       "agent-1|exec-7|r2": blockEntry("agent-1|exec-7|r2", "ok", "第一轮的回答", "completed"),
       "agent-1|exec-8|r4": blockEntry("agent-1|exec-8|r4", "ok", "第二轮的回答", "completed"),
@@ -450,10 +452,12 @@ describe("MiniChatCard", () => {
     const said = Array.from(
       screen.getByTestId("mini-card-body").querySelectorAll(".bg-chat-bubble, .bg-chat-user"),
     ).map((n) => n.textContent);
-    // The card speaks for ONE execution session — the newest round's, unless the
-    // dropdown picked another. Mixing them was the reported bug: two
-    // conversations' answers interleaved in one card.
-    expect(said).toEqual(["第 3 条消息，内容用来占位。", "第二轮的回答"]);
+    expect(said).toEqual([
+      "第 1 条消息，内容用来占位。",
+      "第一轮的回答",
+      "第 3 条消息，内容用来占位。",
+      "第二轮的回答",
+    ]);
   });
 
   it("draws the GROUP's conversation, not one member's execution session", () => {
