@@ -19,7 +19,7 @@
 //! trunk → context_archive(goal, conclusion, evidence)
 //!       → branches/B-*.json + .detail.md + .jsonl (audit) → one index row
 //!       → the loop clears memory to [system head] + [projection]
-//!       → context_index (paging, per-turn page limit)
+//!       → context_list (paging, per-turn page limit)
 //!       → context_recall (goal+conclusion / full / budget gates)   ← B-*
 //!       → job completion → jobs/J-* on disk, index untouched
 //!       → next archive → J row then B row, one write            ← J-*
@@ -187,7 +187,7 @@ impl Session {
 
     async fn index(&self, args: serde_json::Value) -> String {
         let out = self
-            .tool(context_branch::TOOL_INDEX)
+            .tool(context_branch::TOOL_LIST)
             .execute_with_context(args, &self.ctx())
             .await
             .unwrap();

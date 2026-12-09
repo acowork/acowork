@@ -71,7 +71,7 @@ pub const MAX_RESULT_BYTES: usize = 32 * 1024;
 ///   peers are the host's, not the job's;
 /// - `self_evolve` — identity changes stay in the foreground where they are
 ///   approved;
-/// - `context_archive` / `context_index` / `context_recall` (ADR-129 §8) — the
+/// - `context_archive` / `context_list` / `context_recall` (ADR-129 §8) — the
 ///   branch store belongs to the **host** session, and a job's `ToolContext`
 ///   carries the host's session id, so a job could otherwise archive or page
 ///   through the conversation it was started from.
@@ -83,7 +83,7 @@ pub const FORBIDDEN_TOOL_NAMES: &[&str] = &[
     "chat_history_read",
     "self_evolve",
     crate::tools::context_branch::TOOL_ARCHIVE,
-    crate::tools::context_branch::TOOL_INDEX,
+    crate::tools::context_branch::TOOL_LIST,
     crate::tools::context_branch::TOOL_RECALL,
 ];
 

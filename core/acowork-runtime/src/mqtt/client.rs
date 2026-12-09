@@ -23,7 +23,7 @@ use tokio::sync::Mutex;
 
 use acowork_core::defaults;
 use acowork_core::mqtt_proto::{
-    AgentConfig, AgentLifecycleState, AgentMeta, AgentStatus, AskQuestionPayload, ChunkPayload,
+    AgentConfig, AgentLifecycleState, AgentMeta, AgentStatus, ArchiveCompletePayload, AskQuestionPayload, ChunkPayload,
     CompactionCancelledPayload, CompactingPayload,
     CompactionCancelReason as ProtoCompactionCancelReason, ContextUsagePayload, DataEnvelope,
     DonePayload, ErrorPayload, IterationLimitPausedPayload, LoopDetectedPausedPayload,
@@ -2242,6 +2242,30 @@ impl MqttChunkPublisher {
         };
         let bytes = prost::Message::encode_to_vec(&envelope);
         self.publish(&sid, event_type, &bytes).await;
+    }
+
+    /// Publish an `archive_complete` event via MQTT (ADR-129 §5).
+    ///
+    /// Sent after the commit is applied — the branch artifacts are on disk, the
+    /// catalog has its row, and the live log no longer holds the archived span —
+    /// so a surface that re-reads on receipt necessarily sees the post-archive
+    /// timeline. Published from the commit, not from the tool, for exactly that
+    /// reason: the tool's own round is still writing when it returns.
+    pub(crate) async fn publish_archive_complete(&self, session_id: &str, branch_id: &str) {
+        let sid = session_id.to_string();
+        let agent_id = self.agent_id.clone();
+        let payload = ArchiveCompletePayload { branch_id: branch_id.to_string() };
+        let envelope = DataEnvelope {
+            version: 1,
+            payload: Some(data_envelope::Payload::SessionMessage(SessionMessage {
+                agent_id,
+                session_id: sid.clone(),
+                event: Some(session_message::Event::ArchiveComplete(payload)),
+            })),
+        };
+        let bytes = prost::Message::encode_to_vec(&envelope);
+        self.publish_with_qos(&sid, "archive_complete", &bytes, QoS::AtLeastOnce, false)
+            .await;
     }
 
     /// Publish a `compaction_cancelled` event (ADR-083, QoS 1).

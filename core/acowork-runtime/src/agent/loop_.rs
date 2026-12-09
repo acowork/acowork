@@ -336,6 +336,20 @@ pub enum ChunkEvent {
         /// D10 binding instead of trusting the topic it received on.
         chat_session_id: String,
     },
+    /// ADR-129 §5: an archive committed — the live log no longer holds the
+    /// span that was handed to the branch, and the two bubbles that replaced it
+    /// (`goal` / `conclusion`) are synthesised at read time. A surface's cached
+    /// window therefore describes a trunk that no longer exists: it must
+    /// re-read, not append.
+    ///
+    /// Emitted from `apply_branch_commits` — after the artifacts are durable,
+    /// the catalog has its row, the log is truncated and memory has slid to the
+    /// projection — so a client that re-reads on receipt cannot race the
+    /// truncation.
+    ArchiveComplete {
+        /// The catalog row the read will return (`B-00012`).
+        branch_id: String,
+    },
 }
 
 /// Unified control signal returned by `poll_control()`.
@@ -2879,12 +2893,16 @@ task: {}
         // frontend derives the deliverables banner from them (no turn-end row).
         // The outputs are the single source of truth for both content and
         // produced facts — no parallel slice to keep index-aligned.
-        self.persist_and_emit_tool_results(&deduped_calls, &tagged_results);
-        // ADR-129: an archive tool call in this round committed its branch to
-        // disk; slide the live trunk over it now — between rounds, so the
-        // in-flight round's tool results are never cut out from under the next
-        // request.
-        self.apply_branch_commits();
+        // ADR-129 §5: an archive tool call in this round committed its branch to
+        // disk. Slide the live trunk over it BEFORE this round's rows are
+        // written, not after: the cut point was taken while the tools were
+        // running, so these rows are on the surviving side either way — but
+        // sliding first is what lets the archive's own row be dropped from the
+        // transcript (it *is* the card now), and it rings `archive_complete`
+        // strictly after the truncation, so a client that re-reads on the
+        // doorbell cannot catch a half-applied archive.
+        let archived = self.apply_branch_commits() > 0;
+        self.persist_and_emit_tool_results(&deduped_calls, &tagged_results, archived);
         // Single 90% projected-input line, enforced again before appending
         // tool results (the tool-loop's next LLM call is guarded pre-request,
         // but compacting here keeps the results from ever landing in history

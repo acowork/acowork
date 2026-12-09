@@ -1,4 +1,4 @@
-//! Context-branch tools: `context_archive`, `context_index`, `context_recall`
+//! Context-branch tools: `context_archive`, `context_list`, `context_recall`
 //! (ADR-129 §4).
 //!
 //! Three tools and no fourth: archive what is done, page through the catalog,
@@ -34,16 +34,16 @@ use crate::branch::recall::RecallBudget;
 
 /// `context_archive` — compress the finished part of the conversation into a branch.
 pub const TOOL_ARCHIVE: &str = "context_archive";
-/// `context_index` — page through the branch catalog.
-pub const TOOL_INDEX: &str = "context_index";
+/// `context_list` — page through the branch catalog.
+pub const TOOL_LIST: &str = "context_list";
 /// `context_recall` — read one branch's detail back.
 pub const TOOL_RECALL: &str = "context_recall";
 
 /// The tools a subagent may never be handed (design §8: a job does not archive
 /// its host) — see [`crate::tools::subagent::FORBIDDEN_TOOL_NAMES`] for the rest.
-pub const BRANCH_TOOL_NAMES: [&str; 3] = [TOOL_ARCHIVE, TOOL_INDEX, TOOL_RECALL];
+pub const BRANCH_TOOL_NAMES: [&str; 3] = [TOOL_ARCHIVE, TOOL_LIST, TOOL_RECALL];
 
-/// Default paging step of `context_index` (design §7.2).
+/// Default paging step of `context_list` (design §7.2).
 pub const INDEX_PAGE_LIMIT: usize = 20;
 /// Hard ceiling on one page.
 pub const INDEX_PAGE_MAX: usize = 100;

@@ -1746,6 +1746,67 @@ describe("event_cleared drops pending blocking cards", () => {
   });
 });
 
+// ADR-129 §5: an archive commits and the live trunk slides over it, so the
+// cached window describes a trunk that no longer exists (the archived rows left
+// the log; the `goal`/`conclusion` bubbles are synthesised at read time). The
+// event is a doorbell, never a row to append: the cache is released and the tail
+// window is fetched whole — the same path as re-entering the session, which is
+// the only reaction that also drops the `context_archive` row it replaced.
+describe("archive_complete re-reads the transcript", () => {
+  // My stubs replace real store actions: restore them or every later test in
+  // this file inherits a loadSessionMessages that never loads.
+  const originals = {
+    clearSessionMessages: useChatStore.getState().clearSessionMessages,
+    loadSessionMessages: useChatStore.getState().loadSessionMessages,
+    probeTurnTotal: useChatStore.getState().probeTurnTotal,
+  };
+
+  beforeEach(() => clearTestState());
+  afterEach(() => {
+    useChatStore.setState(originals as never);
+    clearTestState();
+  });
+
+  it("releases the window and refuses to append", () => {
+    seedSessionState([]);
+
+    const cleared: string[] = [];
+    const loads: unknown[][] = [];
+    const probed: string[] = [];
+    useChatStore.setState({
+      clearSessionMessages: (agentId: string, sessionId: string) => {
+        cleared.push(`${agentId}:${sessionId}`);
+      },
+      loadSessionMessages: async (
+        agentId: string,
+        sessionId: string,
+        offset?: number,
+        limit?: number,
+        replaceCache?: boolean,
+      ) => {
+        loads.push([agentId, sessionId, offset, limit, replaceCache]);
+        return undefined;
+      },
+      probeTurnTotal: async (agentId: string, sessionId: string) => {
+        probed.push(`${agentId}:${sessionId}`);
+      },
+    } as never);
+
+    handleMessageEvent(
+      { type: "archive_complete", session_id: SESSION, branch_id: "B-00012" },
+      useChatStore.setState,
+      useChatStore.getState,
+      AGENT,
+    );
+
+    expect(cleared).toEqual([`${AGENT}:${SESSION}`]);
+    // offset undefined = tail window, limit 50, replaceCache = true.
+    expect(loads).toEqual([[AGENT, SESSION, undefined, 50, true]]);
+    // The rail counted turns over the timeline that just changed.
+    expect(probed).toEqual([`${AGENT}:${SESSION}`]);
+  });
+});
+
 // ─────────────────────────────────────────────────────────────────────
 // MQTT connection watchdog (P0 of unified-diagnostics plan §3.1.2)
 //

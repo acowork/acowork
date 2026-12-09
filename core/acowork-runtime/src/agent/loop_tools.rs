@@ -137,7 +137,7 @@ impl AgentLoop {
         );
 
         // ADR-129: publish this round's branch host (provider, model, language,
-        // recall ledger) so `context_archive` / `context_index` /
+        // recall ledger) so `context_archive` / `context_list` /
         // `context_recall` act on this very session. Registered before any call
         // is spawned for the same reason as the subagent host above.
         self.register_branch_host();
@@ -1443,10 +1443,18 @@ impl AgentLoop {
     /// branch in `dispatch_and_merge_tools`). The frontend uses this flag
     /// to color the tool_result bubble red and to compute the success/
     /// failure counter on the tool_call pairing header.
+    ///
+    /// `archived`: did this round commit a branch ([`AgentLoop::apply_branch_commits`],
+    /// which the loop runs first)? Then the archive call's own row is not a
+    /// transcript row — the branch card is the record of it, and a row here
+    /// would be an orphaned second copy whose `tool_call` half the slide has
+    /// already cut. A refused archive commits nothing, so its error row is
+    /// written as usual and the rejection stays visible.
     pub(crate) fn persist_and_emit_tool_results(
         &mut self,
         deduped_calls: &[ToolCall],
         outputs: &[ToolOutput],
+        archived: bool,
     ) {
         // Persist tool results to JSONL
         if let Some(ref conversation) = self.session.conversation {
@@ -1461,6 +1469,14 @@ impl AgentLoop {
                 crate::agent::turn_deliverables::roots_from_resolver(&guard)
             });
             for (tc, output) in deduped_calls.iter().zip(outputs.iter()) {
+                // ADR-129 §5: a committed archive leaves no row. The branch card
+                // is what the human reads, and the call's own row would outlive
+                // the span it archived as an unpaired tool_result (the slide cut
+                // the `tool_call` half). The model still gets the result — that
+                // goes through history, not through this writer.
+                if archived && tc.function.name == crate::tools::context_branch::TOOL_ARCHIVE {
+                    continue;
+                }
                 let result_content = &output.content;
                 let mut metadata = serde_json::json!({
                     "tool_name": tc.function.name,

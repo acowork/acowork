@@ -27,7 +27,7 @@
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 
-use crate::agent::loop_::AgentLoop;
+use crate::agent::loop_::{AgentLoop, ChunkEvent};
 use crate::branch::layout::{self, DEFAULT_INDEX_WINDOW};
 use crate::branch::projection;
 use crate::branch::recall::RecallBudget;
@@ -145,6 +145,13 @@ impl AgentLoop {
                 keep_from_offset = commit.keep_from_offset,
                 "context branch committed: trunk slid"
             );
+            // The doorbell, and it has to ring here rather than in the tool: the
+            // branch artifacts, the catalog row and the truncated log are all in
+            // place by now, so a client that re-reads on this event cannot see a
+            // half-applied archive.
+            let _ = self.session_core.try_send_chunk(ChunkEvent::ArchiveComplete {
+                branch_id: commit.branch.clone(),
+            });
             applied += 1;
         }
         applied
@@ -365,6 +372,98 @@ mod tests {
             crate::branch::store::read_raw(conv.conversations_dir(), SID, "B-00001", 0, 100)
                 .is_some_and(|(rows, _)| rows.iter().any(|r| r.contains("q1"))),
             "the audit copy holds what the log gave up"
+        );
+    }
+
+    /// ADR-129 §5: the archive's own row is not a transcript row.
+    ///
+    /// A tool round writes the `tool_call` row before it runs the tool and the
+    /// `tool_result` row after — so the cut point taken during execution falls
+    /// *between* them, and before this rule the transcript kept a `tool_result`
+    /// with no call beside the card that already folded it away.
+    #[tokio::test]
+    async fn a_committed_archive_leaves_no_tool_row_behind() {
+        let (mut loop_, _dir) = agent_loop();
+        seed_disk_and_memory(&mut loop_, 4).await;
+        loop_.register_branch_host();
+        let conv = loop_.session.conversation.clone().unwrap();
+        let args = archive_args();
+
+        // The dispatch half of the round: the call row is on disk before the
+        // tool runs (flushed, so the cut point the archive takes is past it).
+        conv.append_message_with_id(
+            "tool_call",
+            &args.to_string(),
+            Some(serde_json::json!({
+                "tool_name": crate::tools::context_branch::TOOL_ARCHIVE,
+                "tool_call_id": "call-1",
+            })),
+            Some("call-1".to_string()),
+        );
+        conv.flush_pending().await.unwrap();
+
+        let tool = crate::tools::context_branch::tools::all_tools(Arc::clone(
+            &loop_.core.context_branches,
+        ))
+        .into_iter()
+        .find(|t| t.spec().name == crate::tools::context_branch::TOOL_ARCHIVE)
+        .expect("archive tool");
+        let out = tool
+            .execute_with_context(
+                args.clone(),
+                &acowork_core::tools::traits::ToolContext {
+                    session_id: Some(SID.to_string()),
+                    ..Default::default()
+                },
+            )
+            .await
+            .expect("tool runs");
+        assert!(out.ok, "archive failed: {:?}", out.error);
+
+        // The loop's order, in the loop's order: slide, then write the rows.
+        let archived = loop_.apply_branch_commits() > 0;
+        assert!(archived, "the commit must have been applied");
+        let call = acowork_core::providers::traits::ToolCall {
+            id: "call-1".to_string(),
+            call_type: "function".to_string(),
+            function: acowork_core::providers::traits::FunctionCall {
+                name: crate::tools::context_branch::TOOL_ARCHIVE.to_string(),
+                arguments: args.to_string(),
+            },
+        };
+        let output = crate::agent::loop_tools::ToolOutput::from((out.content.clone(), false));
+        loop_.persist_and_emit_tool_results(&[call], &[output], archived);
+        conv.flush_pending().await.unwrap();
+
+        let log = std::fs::read_to_string(conv.session_path()).unwrap();
+        assert!(
+            !log.contains(crate::tools::context_branch::TOOL_ARCHIVE),
+            "the archive left a row behind: {log}"
+        );
+
+        // What the client reads is the card and nothing else: two synthesised
+        // rows (`goal` / `conclusion`), no orphan tool_result between them.
+        let page = crate::transcript::stream::read_page(
+            conv.conversations_dir(),
+            SID,
+            0,
+            50,
+            false,
+            crate::conversation::PageUnit::Rows,
+        )
+        .expect("timeline");
+        let shape: Vec<(&str, Option<&str>)> = page
+            .messages
+            .iter()
+            .map(|(_, e)| (e.role.as_str(), e.kind.as_deref()))
+            .collect();
+        assert_eq!(
+            shape,
+            vec![
+                ("user", Some(crate::transcript::stream::KIND_BRANCH)),
+                ("assistant", Some(crate::transcript::stream::KIND_BRANCH)),
+            ],
+            "the transcript is the archive card, not the call that made it"
         );
     }
 

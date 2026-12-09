@@ -4920,6 +4920,7 @@ const CONTENT_EVENT_TYPES = new Set([
   "stream_delta", "record_complete",
   "tool_progress",
   "event_cleared",
+  "archive_complete",
 ]);
 
 
@@ -5351,6 +5352,24 @@ export function handleMessageEvent(
         get().loadSessionMessages(agentId, sid);  // ADR-035 Phase 3: no incremental
       }
       break;
+
+    // ADR-129 §5: an archive committed and the live trunk slid over it — the
+    // archived rows left `{sid}.jsonl` and the `goal` / `conclusion` pair that
+    // replaced them is synthesised when the timeline is read. Appending here
+    // would keep the pre-archive trunk (including the `context_archive` row that
+    // already folded it away), so this is a re-read, not an append: the cache is
+    // released and the tail window is fetched whole, exactly like re-entering
+    // the session. The row count SHRANK, so `realignOnDivergence` — which only
+    // fires when the server total grows — can never reach this case.
+    case "archive_complete": {
+      if (!sid) break;
+      get().clearSessionMessages(agentId, sid);
+      void get().loadSessionMessages(agentId, sid, undefined, 50, true);
+      // The rail's marks were counted over the timeline that just changed
+      // (one archive = one turn fewer of raw rows, one more card turn).
+      void get().probeTurnTotal(agentId, sid);
+      break;
+    }
 
     // ADR-083: the compaction ended without a summary (user cancel, deadline
     // expiry, or every distill tier failed). Reset the dual-state button —

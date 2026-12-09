@@ -216,7 +216,7 @@ pub fn append_index_batch(session_dir: &Path, entries: &[BranchIndexEntry]) -> s
 /// Next id for `kind`: highest number already in the index + 1.
 ///
 /// Ids are never reused and never renumbered (design §6 invariant 5): a recall
-/// by guessed id, and `context_index`'s `at` jump, both depend on it.
+/// by guessed id, and `context_list`'s `at` jump, both depend on it.
 pub fn next_id(session_dir: &Path, kind: BranchKind) -> String {
     let prefix = kind.prefix();
     let max = read_index(session_dir)

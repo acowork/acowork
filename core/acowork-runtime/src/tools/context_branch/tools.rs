@@ -12,7 +12,7 @@ use serde_json::Value;
 
 use super::{
     BranchHost, ContextBranchRegistry, INDEX_PAGE_LIMIT, INDEX_PAGE_MAX, INDEX_PAGES_PER_TURN,
-    TOOL_ARCHIVE, TOOL_INDEX, TOOL_RECALL,
+    TOOL_ARCHIVE, TOOL_LIST, TOOL_RECALL,
 };
 use crate::agent::archive::{self, ArchiveRequest};
 use crate::branch::layout::BranchKind;
@@ -75,26 +75,39 @@ impl ContextArchiveTool {
                  \n三个参数就是归档产物本身，不会有第二次模型调用来替你总结：\n\
                  - goal：这一阶段要干什么（一段话）\n\
                  - conclusion：结论、决策、未决项，每条一句\n\
-                 - evidence：带位置的结论性事实，形如「路径:章节/函数 —— 改了什么」。\
+                 - evidence：带位置的结论性事实，形如「路径:行/函数 —— 改了什么」。\
                  每条必须有位置（`path:function`、`path:120`、反引号命令）。\
                  不写调研和分析过程，只写结论；原文会作为审计副本完整保留。\n\
-                 归档不会删除任何消息，也不改日志。历史太少时会直接失败且不改动任何东西。"
+                 \n硬限制：goal + conclusion 合计不超过 512 字符。目录行就是两者拼接，\
+                 超了整次调用被拒（不是截断），所以要少说 —— 细节移进 evidence。\n\
+                 \n例（全部字段都是字符串，evidence 是字符串数组）：\n\
+                 goal: 把移动端相机权限配上\n\
+                 conclusion: CAMERA 权限走运行时申请；构建脚本统一到 build_mobile.ps1\n\
+                 evidence: [\"dev/android/build_mobile.ps1:42 — 加了 CAMERA 权限\", \
+                 \"`cargo test -p acowork-runtime branch::` 全绿\"]\n\
+                 反例：evidence 写「我改了权限配置，测试都过了」会被拒 —— 没有位置，\
+                 事后谁也回不去那一行。\n\
+                 \n归档不会删除任何消息，也不改日志。历史太少时会直接失败且不改动任何东西。"
             .to_string(),
             input_schema: serde_json::json!({
                 "type": "object",
                 "properties": {
                     "goal": {
                         "type": "string",
-                        "description": "这一阶段的目标（一段话）。"
+                        "description": "这一阶段的目标（一段话）。与 conclusion 合计 ≤ 512 字符。"
                     },
                     "conclusion": {
                         "type": "string",
-                        "description": "结论 / 决策 / 未决项，每条一句。"
+                        "description": "结论 / 决策 / 未决项，每条一句。与 goal 合计 ≤ 512 字符，\
+                                        细节放 evidence。"
                     },
                     "evidence": {
                         "type": "array",
                         "items": {"type": "string"},
-                        "description": "带位置的结论性事实，每条形如「路径:函数 —— 改了什么」。"
+                        "description": "带位置的结论性事实，每条形如「路径:行 或 函数 — 改了什么」，\
+                                        如 `branch/store.rs:120 — 加了 raw 分页`、\
+                                        `cargo test -p acowork-runtime` 全绿。\
+                                        没有位置的叙述句（「我改了 X」「测试都过了」）会让整次调用被拒。"
                     }
                 },
                 "required": ["goal", "conclusion", "evidence"]
@@ -188,7 +201,7 @@ impl Tool for ContextArchiveTool {
                 };
                 Ok(ok_text(format!(
                     "[已归档 {}] {} 条消息 → 目录第 {} 条{}\n目录行：{}\n\
-                     更早的内容可用 context_index 查看目录、context_recall 取回详情。",
+                     更早的内容可用 context_list 查看目录、context_recall 取回详情。",
                     outcome.entry.id,
                     outcome.entry.messages,
                     outcome.index_len,
@@ -201,21 +214,21 @@ impl Tool for ContextArchiveTool {
     }
 }
 
-// ──────────────────────────── context_index ────────────────────────────
+// ──────────────────────────── context_list ────────────────────────────
 
-/// `context_index` — page through the branch catalog.
-pub struct ContextIndexTool {
+/// `context_list` — page through the branch catalog.
+pub struct ContextListTool {
     registry: Arc<ContextBranchRegistry>,
 }
 
-impl ContextIndexTool {
+impl ContextListTool {
     pub fn new(registry: Arc<ContextBranchRegistry>) -> Self {
         Self { registry }
     }
 
     pub fn spec_value() -> ToolSpec {
         ToolSpec {
-            name: TOOL_INDEX.to_string(),
+            name: TOOL_LIST.to_string(),
             description: format!(
                 "查看更早的历史目录（每行：id · 结论，含对话段 B-* 与作业 J-*）。\n\
                  主干里只有最近的一窗口。不传 at 时返回比干净的那一页更早的一页；\
@@ -242,13 +255,13 @@ impl ContextIndexTool {
 }
 
 #[async_trait]
-impl Tool for ContextIndexTool {
+impl Tool for ContextListTool {
     fn spec(&self) -> ToolSpec {
         Self::spec_value()
     }
 
     async fn execute(&self, _params: Value, _work_dir: Option<&str>) -> acowork_core::error::Result<ToolResult> {
-        Ok(failed("context_index 需要会话上下文。"))
+        Ok(failed("context_list 需要会话上下文。"))
     }
 
     async fn execute_with_context(
@@ -409,7 +422,7 @@ impl Tool for ContextRecallTool {
             let known = crate::tools::context_branch::catalog(&host).len();
             return Ok(failed(format!(
                 "没有分支 {id}（目录里共 {known} 条）。id 形如 B-00007 / J-00003；\
-                 用 context_index 查看目录。"
+                 用 context_list 查看目录。"
             )));
         };
 
@@ -460,7 +473,7 @@ impl Tool for ContextRecallTool {
 pub fn all_tools(registry: Arc<ContextBranchRegistry>) -> Vec<Arc<dyn Tool>> {
     vec![
         Arc::new(ContextArchiveTool::new(Arc::clone(&registry))),
-        Arc::new(ContextIndexTool::new(Arc::clone(&registry))),
+        Arc::new(ContextListTool::new(Arc::clone(&registry))),
         Arc::new(ContextRecallTool::new(registry)),
     ]
 }
@@ -468,7 +481,7 @@ pub fn all_tools(registry: Arc<ContextBranchRegistry>) -> Vec<Arc<dyn Tool>> {
 /// `true` for the three branch tool names — the subagent runner uses this to
 /// refuse handing a job the host's context management.
 pub fn is_branch_tool(name: &str) -> bool {
-    matches!(name, TOOL_ARCHIVE | TOOL_INDEX | TOOL_RECALL)
+    matches!(name, TOOL_ARCHIVE | TOOL_LIST | TOOL_RECALL)
 }
 
 /// Kind of a branch id, for callers that need to label a recall.

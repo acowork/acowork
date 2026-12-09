@@ -87,8 +87,12 @@
 3. 写 `branches/B-NNNN.json` + `branches/B-NNNN.detail.md` → fsync。
 4. 从内存主干取跨度，写 `branches/B-NNNN.jsonl`（审计副本）→ fsync。
 5. **提交点**：一次 append 索引行——未入索引的 `J-*`（按结束顺序）在前，本次 `B-*` 在后——一次 fsync。
-6. 本轮回答结束之后：内存清零为 `[system 头部] + [投影]`；日志 append 一行投影行，携带
-   `keep_from_offset`（新主干起点）→ fsync。工具轮内不滑动。
+6. 工具轮末尾（`apply_branch_commits`，在本轮结果行写盘之前）：日志
+   `truncate_front(keep_from_offset)` 丢掉已归档跨度 → fsync——不写锚点行、不做边界推断，日志留下的
+   就是没归档的；内存清零为 `[system 头部] + [投影]`；随后发 `archive_complete` 门铃（payload 只有
+   `branch_id`，QoS 1、非 retained）——界面据此**重读**，不是追加。
+7. 本轮 `context_archive` 自己的 `tool_result` 行不落盘：那张卡片就是这一行，留下只会成为与被截断的
+   `tool_call` 失配的孤儿行。模型仍通过 history 拿到工具结果。
 
 崩溃安全：3/4 之间 → 只有 detail 没有原文，不入目录、留盘告警；4/5 之间 → 两件套齐全但无索引行，
 开档自愈成索引行（brief 从 `conclusion` 拼、`evidence` 从 `.json` 读）；5 之后 → 一致；第 6 步未完成 →
@@ -120,7 +124,7 @@
 
 `context_recall` 对 `B-*` / `J-*` 统一入口：默认只返 `goal` + `conclusion`（≤400 tok）；`full=true`
 返全部 `evidence`（≤4000 tok，超出明确标注）；单轮 ≤2 次；会话级软阈 20% / 硬阈 40% 窗口。
-`context_index` 负责窗口之外的分页（单页 20，上限 100，单轮 2 页）。
+`context_list` 负责窗口之外的分页（单页 20，上限 100，单轮 2 页）。
 
 ### 九、前端呈现：归档卡片按需加载
 
@@ -148,7 +152,7 @@ agent 给的），把它写成 user 行会让磁盘撒谎。
 `React.memo` 与稳定 id 按现行规则，展开状态是组件本地状态，不写 session、不触发整表重渲染。
 
 **目录只在两处读盘**：session 加载时把 `index.jsonl` 整体读入内存（会话级，随会话销毁），以及
-归档提交时刷新这份内存副本。`context_index` / `context_recall` 一律读内存，不重新解析文件。
+归档提交时刷新这份内存副本。`context_list` / `context_recall` 一律读内存，不重新解析文件。
 
 ### 十、模块归属
 

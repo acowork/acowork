@@ -88,7 +88,7 @@ pub fn render(index: &[BranchIndexEntry], window: usize) -> String {
     out
 }
 
-/// `更早 35 段（B-00001…B-00034、J-00001…）可用 context_index 查看`
+/// `更早 35 段（B-00001…B-00034、J-00001…）可用 context_list 查看`
 ///
 /// The counts are derived from the index, never a stored number: a tail line
 /// that disagrees with the catalog is exactly the kind of small lie a model
@@ -105,7 +105,7 @@ fn tail_note(index: &[BranchIndexEntry], hidden: usize) -> String {
         ranges.push(format!("{j_id}…", j_id = j.id));
     }
     format!(
-        "更早 {hidden} 段（{}）可用 context_index 查看",
+        "更早 {hidden} 段（{}）可用 context_list 查看",
         ranges.join("、")
     )
 }
@@ -170,7 +170,7 @@ mod tests {
             lines[0]
         );
         assert!(
-            lines[MIN_INDEX_WINDOW].starts_with("更早 2 段（B-00001…、J-00001…）可用 context_index 查看"),
+            lines[MIN_INDEX_WINDOW].starts_with("更早 2 段（B-00001…、J-00001…）可用 context_list 查看"),
             "got {:?}",
             lines[MIN_INDEX_WINDOW]
         );

@@ -576,6 +576,10 @@ async fn relay_chunk_event_mqtt(
                 .publish_round_state(sid, &round_id, &chat_session_id)
                 .await;
         }
+
+        ChunkEvent::ArchiveComplete { branch_id } => {
+            publisher.publish_archive_complete(sid, &branch_id).await;
+        }
     }
 }
 

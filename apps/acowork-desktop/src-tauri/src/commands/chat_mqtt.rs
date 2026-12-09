@@ -1778,6 +1778,17 @@ fn session_message_to_flat(
             );
             Some(serde_json::Value::Object(m))
         }
+        session_message::Event::ArchiveComplete(p) => {
+            // ADR-129 §5: the archived span left the live log, and the two
+            // bubbles that replaced it are synthesised at read time — so the
+            // cached window describes a trunk that no longer exists. Pure
+            // doorbell: `branch_id` names the card the re-read will draw; the
+            // content itself comes from `GET /sessions/{sid}/messages`.
+            let mut m = base.as_object().unwrap().clone();
+            m.insert("type".into(), serde_json::Value::String("archive_complete".into()));
+            m.insert("branch_id".into(), serde_json::Value::String(p.branch_id.clone()));
+            Some(serde_json::Value::Object(m))
+        }
     }
 }
 

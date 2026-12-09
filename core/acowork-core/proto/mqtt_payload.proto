@@ -772,6 +772,14 @@ message SessionMessage {
     // would otherwise only learn its own round had finished on the next read.
     // It carries coordinates only, never content.
     RoundStatePayload           round_state             = 34;
+    // ADR-129 §5: an archive committed — the live trunk slid over the span it
+    // handed to the branch. Like `record_complete` this is a doorbell, not
+    // content: the transcript the client holds is no longer the transcript the
+    // session has (the archived span left the log, and the two bubbles that
+    // replaced it are synthesised at read time), so the only correct reaction
+    // is a re-read. Without it a surface renders the pre-archive trunk plus a
+    // tool row for the call that already folded it away.
+    ArchiveCompletePayload      archive_complete        = 35;
   }
 }
 
@@ -799,6 +807,23 @@ message RoundStatePayload {
   /// same binding D10 checks. A surface that is not this chat drops the signal
   /// without a read.
   string chat_session_id = 2;
+}
+
+/// An archive committed and the live trunk slid over it (ADR-129 §5).
+/// Topic: acowork/agents/{id}/sessions/{sid}/messages/archive_complete
+///
+/// The archived span is *moved*, not copied: the rows left `{sid}.jsonl`, the
+/// contract files are the single copy, and the two bubbles a surface draws
+/// (`goal` as a user turn, `conclusion` as the answer) are synthesised when the
+/// timeline is read. So a client's cached window is not merely out of date, it
+/// describes a trunk that no longer exists — this event is the doorbell that
+/// makes it re-read instead of appending.
+///
+/// `branch_id` is the catalog row the read will return (`B-00012`); it is
+/// carried so a surface can name the card it is about to draw, not to fetch
+/// anything with — there is no card list endpoint (ADR-129 §十).
+message ArchiveCompletePayload {
+  string branch_id = 1;
 }
 
 message ChunkPayload {

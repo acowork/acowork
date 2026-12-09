@@ -100,9 +100,14 @@ with the brief falling back to the first line, and content is never lost.
 4. Take the span from the in-memory trunk and write `branches/B-NNNN.jsonl` (audit copy) → fsync.
 5. **Commit point**: one append of the index rows — the not-yet-indexed `J-*` (in completion order) first, this
    `B-*` last — one fsync.
-6. After the current answer finishes: clear the in-memory trunk to `[system head] + [projection]`, and append one
-   projection row to the log carrying `keep_from_offset` (the new trunk start) → fsync. The window does not
-   slide inside a tool round.
+6. At the end of the tool round (`apply_branch_commits`, before this round's result rows are written): the log
+   drops the archived span with `truncate_front(keep_from_offset)` → fsync — no anchor row, no boundary
+   inference, the log simply holds what is not archived; the in-memory trunk is cleared to
+   `[system head] + [projection]`; then the `archive_complete` doorbell goes out (payload carries only
+   `branch_id`, QoS 1, not retained) — a surface **re-reads** on it, never appends.
+7. The round's own `context_archive` `tool_result` row is not written: the card *is* that row, and keeping it
+   would leave an orphan result paired with a `tool_call` that was truncated away. The model still gets the
+   result through history.
 
 Crash safety: between 3 and 4 → detail without original, not indexed, left on disk with a warning; between 4 and
 5 → both files but no index row, healed into one when the session opens (brief composed from `conclusion`,
@@ -139,7 +144,7 @@ goal, the boundary, the completion criterion and this output format.
 
 `context_recall` serves `B-*` and `J-*` through one entry point: by default only `goal` + `conclusion`
 (≤400 tok); `full=true` returns every `evidence` entry (≤4000 tok, with an explicit truncation note); at most 2
-calls per turn; session soft threshold 20% / hard threshold 40% of the window. `context_index` pages the catalog
+calls per turn; session soft threshold 20% / hard threshold 40% of the window. `context_list` pages the catalog
 outside the window (20 per page, 100 max, 2 pages per turn).
 
 ### 9. Frontend: archive cards, loaded on demand
@@ -174,7 +179,7 @@ never written to the session, never causing a whole-list re-render.
 
 **The catalog is read from disk in exactly two places**: when a session loads, `index.jsonl` is read once into
 memory (session-scoped, destroyed with the session), and when an archive commits that copy is refreshed.
-`context_index` / `context_recall` always read memory and never re-parse the file.
+`context_list` / `context_recall` always read memory and never re-parse the file.
 
 ### 10. Module ownership
 
