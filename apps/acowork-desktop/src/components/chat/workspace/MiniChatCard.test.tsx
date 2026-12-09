@@ -37,6 +37,16 @@ const useChatBlocks = vi.hoisted(() =>
 );
 vi.mock("../../../stores/chatBlockStore", () => ({ useChatBlocks }));
 
+/** The dropdown is the fullscreen's own (it lives in `SessionTabBar`); what the
+ *  CARD owes it is a way out, so the stamp stands in for opening a session. */
+vi.mock("../SessionTabBar", () => ({
+  SessionListDropdown: ({ onOpened }: { onOpened?: () => void }) => (
+    <button data-testid="pick-session" onClick={onOpened}>
+      pick
+    </button>
+  ),
+}));
+
 /** One round's pointer row (ADR-106 D3) — what the explore line is drawn from. */
 function roundRow(
   seq: number,
@@ -551,6 +561,19 @@ describe("MiniChatCard", () => {
     const explore = screen.getByTestId("mini-card-explore");
     expect(explore.textContent).toBe("pendingJobs.title · 探索");
     expect(explore.querySelector("svg.animate-spin")).not.toBeNull();
+  });
+
+  it("leaves the grid when the dropdown opens another session", () => {
+    // An execution session is a different message model, so the card cannot
+    // draw it: the pick asks for the fullscreen surface instead. It used to set
+    // card-local state, which changed nothing on screen and was gone after the
+    // next remount.
+    seed([messageRow(1), roundRow(3, "探索")]);
+    const onOpen = vi.fn();
+    render(<MiniChatCard entry={agentEntry} onOpen={onOpen} />);
+    fireEvent.click(screen.getByLabelText("chatWorkspace.switchSession"));
+    fireEvent.click(screen.getByTestId("pick-session"));
+    expect(onOpen).toHaveBeenCalledTimes(1);
   });
 
   it("never reports another session's live status on a group card", () => {

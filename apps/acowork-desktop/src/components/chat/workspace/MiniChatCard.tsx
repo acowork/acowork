@@ -86,13 +86,16 @@ export function MiniChatCard({
   const { t } = useTranslation();
   const chatSessionId = entry.chatSessionId;
 
-  // ONE card, ONE conversation. A Chat session accumulates rounds from many
-  // execution sessions (each turn the router starts one), and drawing the whole
-  // log put two conversations' answers side by side in a single card. The card
-  // therefore shows the session it picked (top-right dropdown), defaulting to
-  // the newest round's — a Chat session's log and its rounds are not the same
-  // unit, and the card's unit is the round's session.
-  const [picked, setPicked] = useState<string | null>(null);
+  // ONE card, ONE conversation: the newest round's execution session. A Chat
+  // session accumulates rounds from many execution sessions, and drawing the
+  // whole log put two conversations' answers side by side in a single card.
+  //
+  // The dropdown therefore does NOT pick a session to draw here. An execution
+  // session is a different message model (its own `read_messages` log, its own
+  // tab in the fullscreen strip), so "show me session X" is a request for the
+  // fullscreen surface — the card sent it to its own `scopedRows` instead, which
+  // is why picking one changed nothing on screen and the choice evaporated on
+  // the next remount.
   // Rows, session scoping, the block read and the conversation itself are the
   // SHARED model (`lib/chatConversation` + `hooks/useChatConversation`): the
   // card decides how much of it to draw, never what it says.
@@ -102,7 +105,7 @@ export function MiniChatCard({
     messages,
     askRow,
     latest: newestEntry,
-  } = useChatConversation(chatSessionId, picked, entry.kind === "agent");
+  } = useChatConversation(chatSessionId, null, entry.kind === "agent");
   // The header names the SESSION, not the agent's last-known one: switch the
   // card's conversation and the line above it has to switch with it.
   const sessionTitle = useAgentStore(
@@ -323,10 +326,10 @@ export function MiniChatCard({
               agentId={entry.id}
               activeSessionId={activeSession ?? undefined}
               onClose={() => setListOpen(false)}
-              // A pick selects the conversation THIS card shows. It must not
-              // open the global session: that is how a card ended up drawing
-              // two sessions' answers at once.
-              onPick={setPicked}
+              // Opening the picked session IS the point: its tab joins the
+              // fullscreen strip and that surface draws it. The card stays the
+              // summary it is, so the grid is left in the same step.
+              onOpened={() => onOpen(entry)}
             />
           </div>
         ) : null}
