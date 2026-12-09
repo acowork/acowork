@@ -20,6 +20,7 @@ import {
   type Window as ChatWindow,
 } from "../../../stores/chatSessionStore";
 import { useChatStore } from "../../../stores/chatStore";
+import { useAgentStore } from "../../../stores/agentStore";
 import type { ChatBlockEntry } from "../../../lib/chatBlocks";
 
 const ME = "user-me";
@@ -179,6 +180,40 @@ describe("MiniChatCard", () => {
     expect(explore.textContent).not.toContain("旧的探索");
     // Collapsed: every step list / expander is absent from the DOM.
     expect(explore.querySelector("button")).toBeNull();
+  });
+
+  it("names the drawn session with its LIVE title, not the listed snapshot", () => {
+    // The Runtime titles a session after its first exchange, long after
+    // `fetchSessions` took the snapshot `agents[id].sessionTitle` holds, and it
+    // never re-pushes it. The tab strip and the sidebar row read the live
+    // overlay first for exactly this reason; the card read the snapshot alone
+    // and sat on the old name while its neighbour showed the new one.
+    useAgentStore.setState({
+      agents: { [AGENT]: { sessions: [{ session_id: "exec-7", title: "快照标题" }] } },
+    } as never);
+    useChatStore.setState({
+      agentStates: { [AGENT]: { sessionStates: { "exec-7": { title: "实时标题" } } } },
+    } as never);
+    seed([messageRow(1)]);
+    render(<MiniChatCard entry={agentEntry} onOpen={() => {}} />);
+    expect(screen.getByTestId("mini-card-session-title").textContent).toBe("实时标题");
+  });
+
+  it("names the execution session the card is drawing, not the latest one", () => {
+    useAgentStore.setState({
+      agents: { [AGENT]: { sessions: [{ session_id: "exec-7", title: "最新的" }] } },
+    } as never);
+    useChatStore.setState({
+      agentStates: {
+        [AGENT]: {
+          activeSessionId: "exec-9",
+          sessionStates: { "exec-9": { title: "九号会话" } },
+        },
+      },
+    } as never);
+    seed([messageRow(1)]);
+    render(<MiniChatCard entry={agentEntry} onOpen={() => {}} />);
+    expect(screen.getByTestId("mini-card-session-title").textContent).toBe("九号会话");
   });
 
   it("pins a pending decision as the body's last child, with a live button (A10)", () => {

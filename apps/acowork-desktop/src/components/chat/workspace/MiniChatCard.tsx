@@ -123,9 +123,25 @@ export function MiniChatCard({
     // fullscreen finds the same session in front when it is opened.
     void useChatStore.getState().openSession(entry.id, sessionId);
   };
-  // The header names the Chat session. It used to name an execution session,
-  // which the card no longer draws (see above) — a title for something that is
-  // not on the card is how "which conversation is this?" got asked twice.
+  // The header's second line names the session the card is DRAWING: the exec
+  // session in front when one is, the agent's latest session on the pinned Chat
+  // tab (the same thing its sidebar row says).
+  //
+  // `live ?? snapshot`, in that order — the order the tab strip and that row
+  // use. The card read `agents[id].sessionTitle` alone, which is a snapshot
+  // `fetchSessions` took ONCE, while a session gets its title after its first
+  // exchange and is never re-pushed: the line sat on an old name (or on
+  // "Untitled") while the tab right next to it showed the new one.
+  const sessions = useAgentStore((s) => s.agents[entry.id]?.sessions);
+  const liveTitles = useChatStore((s) => s.agentStates[entry.id]?.sessionStates);
+  const namedSessionId = execTab ? foreground : (sessions?.[0]?.session_id ?? null);
+  const sessionLabel =
+    (namedSessionId ? liveTitles?.[namedSessionId]?.title?.trim() : "") ||
+    (namedSessionId
+      ? sessions?.find((x) => x.session_id === namedSessionId)?.title?.trim()
+      : "") ||
+    entry.sessionTitle?.trim() ||
+    "";
 
   // Mount the session READ-ONLY: the same store calls the fullscreen surface
   // makes (`openAgent` resolves the pair's Chat session, `openGroup` registers
@@ -319,8 +335,8 @@ export function MiniChatCard({
               conversation, so printing "No session yet" under it states a
               missing thing that is not missing. */}
           {entry.kind === "agent" ? (
-            <div className="truncate text-10 text-text-tertiary">
-              {entry.sessionTitle?.trim() || t("chatWorkspace.untitledSession")}
+            <div data-testid="mini-card-session-title" className="truncate text-10 text-text-tertiary">
+              {sessionLabel || t("chatWorkspace.untitledSession")}
             </div>
           ) : null}
         </div>
