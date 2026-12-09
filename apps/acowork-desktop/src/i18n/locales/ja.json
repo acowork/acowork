@@ -304,6 +304,8 @@
       "noAnswer": "この実行から応答はありませんでした",
       "systemFallback": "システムによる補完: {{name}} から応答期限までに返信がありませんでした",
       "turnRoutedNew": "新しいタスクを開始：{{task}}",
+      "docReviewApproved": "ドキュメントレビューは承認されました",
+      "docReviewRejected": "ドキュメントレビューは却下されました",
       "turnRoutedContinue": "前のタスクを続行：{{task}}"
     },
     "execSessionGone": "この実行セッションは削除されたため表示できません"

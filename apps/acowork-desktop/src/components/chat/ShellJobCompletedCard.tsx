@@ -9,8 +9,8 @@
 import { useState } from "react";
 import { ChevronDown, ChevronRight, Terminal } from "lucide-react";
 import { useTranslation } from "../../i18n/useTranslation";
-import { cn } from "../../lib/utils";
 import { OverlayScrollbar } from "../common/OverlayScrollbar";
+import { cn } from "../../lib/utils";
 
 const CARD_FONT_SIZE = "calc(var(--ui-font-size, 0.875rem) * 0.9)";
 const DETAIL_FONT_SIZE = "calc(var(--ui-font-size, 0.875rem) * 0.8)";

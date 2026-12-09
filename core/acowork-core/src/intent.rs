@@ -278,6 +278,24 @@ pub mod chat_kinds {
     /// second-level `@` rather than a new reply mechanism.
     pub const SYSTEM_NOTICE: &str = "system_notice";
 
+    /// `notice_type` of a document-review receipt: the library telling the
+    /// proposer's Chat that its `doc_write` proposal was approved / rejected
+    /// (plan §7 G5).
+    ///
+    /// The one notice that names a **proposal** instead of a row: the ask it
+    /// answers happened inside an execution session, never as a chat row, so
+    /// there is no `message_id` it could thread to and it is deliberately
+    /// absent from [`THREADED_NOTICES`] (a coordinate invented for it is what
+    /// the write contract refuses).
+    ///
+    /// Two types rather than one type plus a status field: the verdict IS the
+    /// type, so a surface renders its own sentence from the type alone and no
+    /// wording travels over the wire. The row's body carries the facts (the
+    /// document path), never a sentence — that is what makes the line read in
+    /// the reader's own language.
+    pub const DOC_REVIEW_APPROVED: &str = "doc_review_approved";
+    pub const DOC_REVIEW_REJECTED: &str = "doc_review_rejected";
+
     /// The kinds `POST /api/intents/chat-append` admits (ADR-106 D1's split of
     /// producers): everything a cross-process writer may own. `user_message` is
     /// deliberately absent — a human utterance is written by the Gateway's own

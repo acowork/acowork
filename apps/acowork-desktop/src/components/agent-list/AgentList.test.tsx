@@ -66,6 +66,7 @@ describe("AgentList node groups", () => {
     expect(screen.getByText("Workstation")).toBeTruthy();
     // Node groups start folded (clean-style tree grammar), so the rows only
     // exist once the band is opened.
+    expect(screen.queryByText("Alice")).toBeNull();
     fireEvent.click(screen.getByLabelText("Toggle node group: Workstation"));
     expect(screen.getByText("Alice")).toBeTruthy();
     fireEvent.click(screen.getByLabelText("Toggle node group: Workstation"));

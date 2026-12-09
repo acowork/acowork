@@ -140,6 +140,15 @@ describe("the surface ladder (page -> panel -> head -> content)", () => {
     expect(read(rel)).toContain(token);
   });
 
+  it("the board card is ONE soft fill, not two ladder steps", () => {
+    // clean-style flattened the board card: one fill for the whole card
+    // (title strip + detail row), so it deliberately does NOT walk the
+    // head/content ladder the pm list still uses.
+    const src = read("views/pm/TaskCard.tsx");
+    expect(src).not.toContain("SURFACE_HEAD_CN");
+    expect(src).not.toContain("SURFACE_CONTENT_CN");
+  });
+
   it("never re-picks a surface fill by hand", () => {
     for (const rel of [
       "views/pm/KanbanColumn.tsx",
@@ -170,6 +179,9 @@ describe("pm / docs / extensions join the capsule layout", () => {
     // so its icon + copy + button floated directly on the window vibrancy
     // while every neighbouring state (board skeleton, ProjectBoard, DocsView
     // right column) was an outlined panel.
+    // It is a `<div>` now (constant `<main>` raised a11y nesting warnings) and
+    // the class list gained `flex flex-col gap-3 p-6`; what matters is that the
+    // pane still applies the capsule shell and its own fill.
     expect(read("views/ProjectsView.tsx")).toMatch(
       /className=\{cn\(\s*CAPSULE_PANE_CN,[^)]*bg-page-bg/,
     );
@@ -207,6 +219,8 @@ describe("pm / docs / extensions join the capsule layout", () => {
     // ExtensionsView's root may carry extra classes between `h-full` and
     // `w-full` (it has `min-h-0` to let the two-column split shrink), so
     // match the two tokens independently rather than one exact string.
+    // The root is a `cn(...)` call (the sidebar can be hidden, so the
+    // width token is a branch), so match the CALL, not one literal string.
     for (const rel of [
       "views/ProjectsView.tsx",
       "views/DocsView.tsx",

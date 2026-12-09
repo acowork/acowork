@@ -13,6 +13,7 @@ import { readFileSync, existsSync } from "node:fs";
 import { resolve } from "node:path";
 import { render, screen, act, fireEvent } from "@testing-library/react";
 import { UserList } from "./UserList";
+import { SIDEBAR_GROUP_BANNER_CN } from "../common/sidebarGroupBanner";
 import { useAuthStore } from "../../stores/authStore";
 import { useProjectGroupStore } from "../../stores/projectGroupStore";
 import type { Role, UserAccount } from "../../lib/types";
@@ -158,7 +159,8 @@ describe("UserList rows carry the agent-list hairline", () => {
     const header = screen.getByTestId("user-group-header");
     const glyph = header.querySelector("svg.lucide-users");
     expect(glyph).not.toBeNull();
-    // ...and after the chevron, which is the collapse toggle. Ordering is
+    // ...and the collapse chevron after it — the same order as the node band
+    // (Monitor → chevron), so the two bands read as siblings. Ordering is
     // read off the DOM index rather than compareDocumentPosition: the glyph
     // and the chevron are siblings inside a flex row, but the button also
     // holds text nodes, so the bitmask carries DOCUMENT_POSITION_CONTAINED
@@ -192,6 +194,7 @@ describe("UserList rows carry the agent-list hairline", () => {
 
     const band = screen.getByTestId("user-group-header").parentElement!;
     expect(band.className).not.toContain("bg-panel-block");
+    expect(band.className).toContain(SIDEBAR_GROUP_BANNER_CN);
     expect(band.className).not.toMatch(/dark:bg-/);
     expect(band.className).toContain("flex w-full items-center");
   });

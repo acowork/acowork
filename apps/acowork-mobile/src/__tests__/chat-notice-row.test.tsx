@@ -176,4 +176,14 @@ describe('the facts about the channel', () => {
     const html = render(notice('', { status: 'truncated' }))
     expect(html).toContain('truncated')
   })
+
+  it('a doc review receipt reads as a verdict plus the document, in this reader\'s language', () => {
+    // The row carries the FACTS — the type says which verdict, the body names
+    // the document — so the sentence is the surface's, not the wire's.
+    const html = render(notice('doc_review_approved', {}, '测试/banner验证doc.md'))
+    expect(html).toContain('文档评审已通过')
+    expect(html).toContain('测试/banner验证doc.md')
+    const rejected = render(notice('doc_review_rejected', {}, '测试/banner验证doc.md'))
+    expect(rejected).toContain('文档评审未通过')
+  })
 })

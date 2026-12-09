@@ -112,6 +112,23 @@ export function ChatNoticeRow({ row, onChoose }: ChatNoticeRowProps) {
     )
   }
 
+  // A doc review receipt: the row carries the FACTS (the notice type says
+  // which verdict, the body names the document) and the sentence is ours — the
+  // wire never carries one, so the line reads in the reader's own language.
+  if (noticeType === 'doc_review_approved' || noticeType === 'doc_review_rejected') {
+    const verdict = tr(
+      noticeType === 'doc_review_approved'
+        ? 'chat.notice.docReviewApproved'
+        : 'chat.notice.docReviewRejected'
+    )
+    const text = row.body ? `${verdict} · ${row.body}` : verdict
+    return (
+      <div className="chat-notice">
+        <span className="chat-notice-pill">{text}</span>
+      </div>
+    )
+  }
+
   const text = row.body || row.meta?.status || ''
   if (!text) return null
   return (

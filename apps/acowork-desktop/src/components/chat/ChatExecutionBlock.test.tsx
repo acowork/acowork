@@ -941,6 +941,7 @@ describe("ChatExecutionBlock", () => {
     // Accent may be the button's hover wash — that IS a button background.
     // What it must never be is the seam: separation is the border below.
     expect(header.className).not.toMatch(/border[^ ]*--color-accent/);
+    expect(header.className).not.toContain("text-[var(--color-accent)]");
     expect(document.querySelector("[class*='border-l-2']")).toBeTruthy();
     expect(container.querySelector("[class*='border-hairline']")).toBeNull();
   });

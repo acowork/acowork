@@ -265,11 +265,8 @@ describe("ExtensionsView install jobs", () => {
     ]);
     render(<ExtensionsView />);
 
-    // A failed job's copy lives in the detail pane, so the card has to be
-    // selected first — the list row only carries a status dot.
-    await waitFor(() => expect(screen.queryByText(/应用包格式无效/)).toBeTruthy());
-    const line = await screen.findByText(/应用包格式无效/);
-    expect(line.textContent).toContain("connection reset");
+    const lines = await screen.findAllByText(/应用包格式无效/);
+    expect(lines[0].textContent).toContain("connection reset");
   });
 
   it("uninstalling keeps the card selected and flips it to Install", async () => {
@@ -309,12 +306,16 @@ describe("ExtensionsView app status", () => {
     h.fetchGalleryIndex.mockResolvedValue(galleryIndex("") as never);
     render(<ExtensionsView />);
 
-    // Colour alone says nothing: the dot carries the status as a label.
-    // The dot is rendered per surface (card + detail), so match the set.
+    // Colour alone says nothing: the dot carries the status as a label. The
+    // same app can be painted in more than one list (sidebar + shelf), so match
+    // the set, not one node.
     expect((await screen.findAllByLabelText("extensions.statusStarting")).length).toBeGreaterThan(0);
     await waitFor(
-      () => expect(screen.getAllByLabelText("extensions.statusReady").length).toBeGreaterThan(0),
-      { timeout: 4000 },
+        () => {
+            expect(screen.getAllByLabelText("extensions.statusReady").length).toBeGreaterThan(0);
+            expect(screen.queryAllByLabelText("extensions.statusStarting")).toHaveLength(0);
+        },
+        { timeout: 4000 },
     );
   });
 });

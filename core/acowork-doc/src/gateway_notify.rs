@@ -4,8 +4,9 @@
 //! `request_id` and then went silent: the review landing produced only
 //! `acowork/doc/tree/changed`, a UI event no agent subscribes to. The
 //! Gateway's `/api/intents/doc-review` route turns the durable review fact
-//! into one intent wake at the proposer's instance; this module is the
-//! doc-side caller.
+//! into one `system_notice` row in the proposer's 1:1 Chat with its owner
+//! (never an execution session — a notification is not work); this module is
+//! the doc-side caller.
 //!
 //! The push is **fire-and-forget by contract**: the review decision is
 //! already durable in the request record when this runs, so nothing here
@@ -19,6 +20,7 @@
 //! error — there is nobody to push to and no agent could have reached this
 //! service over MCP without the Gateway in the loop anyway.
 
+use crate::service::path_renderer::DocPathRenderer;
 use crate::state::DocState;
 use crate::types::UpdateRequest;
 
@@ -39,8 +41,20 @@ pub fn spawn_review_receipt(state: &DocState, req: &UpdateRequest, result: &'sta
     let submitted_by = req.submitted_by.clone();
     let reviewed_by = req.reviewed_by.clone().unwrap_or_default();
     let review_note = req.review_note.clone();
+    let dirs = state.dirs.clone();
 
     tokio::spawn(async move {
+        // The receipt is read by a human, so it carries the path they can
+        // open (`测试/banner验证doc.md`) — not the store's `{dir_id}/{file}`
+        // layout, which resolves to nothing outside the service. Same
+        // renderer REST / MCP / refs use, so there is one implementation.
+        let path = match DocPathRenderer::new(dirs.as_ref()).humanize(&path).await {
+            Ok(human) => human,
+            Err(e) => {
+                tracing::warn!(error = %e, "doc review receipt path render failed");
+                path.clone()
+            }
+        };
         let body = serde_json::json!({
             "request_id": request_id,
             "doc_id": doc_id,

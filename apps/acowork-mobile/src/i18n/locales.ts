@@ -34,6 +34,8 @@ const zhCN: Dict = {
   'common.retry': '重试',
   'common.checking': '检测中…',
   'common.desktopOnly': '仅桌面端',
+  'chat.notice.docReviewApproved': '文档评审已通过',
+  'chat.notice.docReviewRejected': '文档评审未通过',
 
   'tab.chat': '聊天',
   'tab.projects': '项目',
@@ -165,6 +167,8 @@ const zhTW: Dict = {
   'common.retry': '重試',
   'common.checking': '偵測中…',
   'common.desktopOnly': '僅桌面端',
+  'chat.notice.docReviewApproved': '文件審核已通過',
+  'chat.notice.docReviewRejected': '文件審核未通過',
 
   'tab.chat': '聊天',
   'tab.projects': '專案',
@@ -296,6 +300,8 @@ const en: Dict = {
   'common.retry': 'Retry',
   'common.checking': 'Checking…',
   'common.desktopOnly': 'Desktop only',
+  'chat.notice.docReviewApproved': 'Doc review approved',
+  'chat.notice.docReviewRejected': 'Doc review rejected',
 
   'tab.chat': 'Chats',
   'tab.projects': 'Projects',
@@ -427,6 +433,8 @@ const ja: Dict = {
   'common.retry': '再試行',
   'common.checking': '確認中…',
   'common.desktopOnly': 'デスクトップのみ',
+  'chat.notice.docReviewApproved': 'ドキュメントレビューは承認されました',
+  'chat.notice.docReviewRejected': 'ドキュメントレビューは却下されました',
 
   'tab.chat': 'チャット',
   'tab.projects': 'プロジェクト',
@@ -558,6 +566,8 @@ const ko: Dict = {
   'common.retry': '다시 시도',
   'common.checking': '확인 중…',
   'common.desktopOnly': '데스크톱 전용',
+  'chat.notice.docReviewApproved': '문서 검토가 승인되었습니다',
+  'chat.notice.docReviewRejected': '문서 검토가 거부되었습니다',
 
   'tab.chat': '채팅',
   'tab.projects': '프로젝트',

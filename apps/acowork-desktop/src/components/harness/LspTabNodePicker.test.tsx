@@ -100,10 +100,13 @@ function stubFetch() {
   );
 }
 
-/** The card header row — the clickable fold control that carries the picker.
- *  The count badge varies with the loaded list, so match the title alone. */
+/** The card header — the section title row that carries the picker in its
+ *  trailing slot. clean-style turned the fold into a plain `SettingsSection`
+ *  title (a heading, not a button); the count in the label varies with the
+ *  loaded list, so match the title alone. */
 function cardHeader(): HTMLElement {
-  return screen.getByRole("button", { name: /^LSP Server Management/ });
+  const heading = screen.getByRole("heading", { name: /^LSP Server Management/ });
+  return heading.closest("section") as HTMLElement;
 }
 
 function picker(): HTMLSelectElement {

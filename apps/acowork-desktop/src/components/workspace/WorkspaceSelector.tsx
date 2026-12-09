@@ -362,8 +362,13 @@ export function WorkspaceSelector({ dropDirection = "up", textHidden, readOnly, 
           <div
             ref={menuRef}
             className={cn(
-              // clean-style soft sheet — quieter than hard border + shadow-lg.
-              "dialog-radius w-80 max-w-[calc(100vw-2rem)] overflow-hidden rounded-xl border border-black/[0.06] bg-modal-surface shadow-[0_16px_48px_rgba(0,0,0,0.18)] dark:border-white/[0.1]",
+              // Same frame as every other menu (the Reasoning-effort / model /
+              // `+` popovers): `border-border-outer` draws the 1px edge that
+              // separates the sheet from the page behind it. The soft
+              // `border-black/[0.06]` this used to carry was invisible in
+              // light mode — the workspace menu was the only popup without a
+              // border line.
+              "dialog-radius w-80 max-w-[calc(100vw-2rem)] overflow-hidden rounded-xl border border-border-outer bg-modal-surface shadow-[0_16px_48px_rgba(0,0,0,0.18)]",
               // Stay hidden until the layout effect has measured us,
               // otherwise the first frame paints at (0,0).
               menuPos ? "visible" : "invisible",

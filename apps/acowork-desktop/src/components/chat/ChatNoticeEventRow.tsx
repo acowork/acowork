@@ -402,6 +402,20 @@ export function ChatNoticeEventRow({
       </div>
     );
   }
+  // A doc review receipt: the library's verdict on a proposal. The row carries
+  // the FACTS — the notice type says which verdict, the body names the
+  // document — and the sentence is ours: the wire never carries a sentence, so
+  // the line reads in the reader's own language (the same rule the addressing
+  // cards follow).
+  if (noticeType === "doc_review_approved" || noticeType === "doc_review_rejected") {
+    const verdict = t(
+      noticeType === "doc_review_approved"
+        ? "chatView.notice.docReviewApproved"
+        : "chatView.notice.docReviewRejected",
+    );
+    const text = row.body ? `${verdict} · ${row.body}` : verdict;
+    return <ChatEventText text={text} className={className} />;
+  }
   // A channel receipt has no subject: `budget_exhausted` / `truncated` /
   // `unavailable` report a limit of the channel, and the request they name never
   // became a row (design 31 §9-3). So it is a centered line about the transcript.
