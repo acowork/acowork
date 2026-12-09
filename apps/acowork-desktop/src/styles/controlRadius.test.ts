@@ -318,11 +318,12 @@ describe("control radius pill mode", () => {
     // (`dialog-radius` → --radius-dialog), or it reads as a square box
     // next to the usage popover that shares its toolbar.
     const chatPanel = read("components", "chat", "ChatPanel.tsx");
-    // Model menu + reasoning menu (same frame) + the account fly-out.
-    const menus = chatPanel.match(
-      /"dialog-radius absolute bottom-full left-0 z-50 mb-1 overflow-hidden rounded-md border shadow-lg"/g,
+    // Model menu — ONE frame now (the reasoning depth is a view of the same
+    // box, not a second menu), portalled + `fixed` so an `overflow-hidden`
+    // pane cannot crop it. The account fly-out keeps its own fixed frame.
+    expect(chatPanel).toContain(
+      '"dialog-radius z-[100] overflow-hidden rounded-md border shadow-lg",',
     );
-    expect(menus?.length, "model / reasoning menu frames").toBe(2);
     expect(chatPanel).toMatch(
       /className="dialog-radius fixed z-50 overflow-hidden rounded-md border shadow-lg/,
     );

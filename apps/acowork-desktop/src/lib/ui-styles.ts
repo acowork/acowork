@@ -192,6 +192,44 @@ export const composerSendButton =
   `h-[32px] w-[32px] rounded-full bg-text text-bg hover:bg-text-secondary hover:text-bg`;
 
 /**
+ * Model pill on a composer's input row (right cluster, left of the usage
+ * icon). Borderless on purpose: inside the capsule a bordered toolbar chip
+ * reads as a second frame.
+ *
+ * It is a DRAWER with two states, and the owner picks one per render —
+ * `composerModelPill` (a circle with only the logo) and
+ * `composerModelPillDrawer` (drawn out to show the model name). The state is
+ * NOT CSS `:hover`: while the model menu is open the pointer sits inside the
+ * menu, `:hover` on the pill is gone, and a hover-only chrome collapsed its
+ * padding and background around a name that was still (correctly) visible.
+ * The pill's owner knows both halves (pointer inside, menu open) and says so
+ * with the class it passes.
+ *
+ * Exactly ONE of the two is ever applied, so the two never fight over the
+ * same property — do not merge them into a base plus an override.
+ *
+ * The 16rem label cap is only an upper bound: the pill must also SHRINK, so
+ * the row can squeeze it back to whatever the composer actually has. Do not
+ * put `shrink-0` back — on a narrow composer (a phone, a split pane) the
+ * name then runs past the input box instead of ellipsizing inside it. The
+ * callers' trailing cluster carries `min-w-0` for the same reason.
+ *
+ * There is deliberately no `min-w-8` floor here: the trigger appends
+ * `min-w-0 max-w-full` after the caller's class, and `cn` is tailwind-merge,
+ * so a floor in this string is silently eaten. The logo's own `shrink-0` is
+ * what keeps the circle from collapsing to nothing.
+ *
+ * `h-8` (not `h-7`) puts the pill on the same 32px centreline as the round
+ * usage and send buttons beside it.
+ */
+const COMPOSER_PILL_FRAME =
+  "inline-flex h-8 shrink items-center gap-1 overflow-hidden rounded-full transition-[width,background-color,color] duration-200 ease-out [&>[data-toolbar-text]]:max-w-[16rem]";
+export const composerModelPill =
+  `${COMPOSER_PILL_FRAME} w-8 justify-center px-0 text-text-tertiary`;
+export const composerModelPillDrawer =
+  `${COMPOSER_PILL_FRAME} w-auto justify-start px-1.5 bg-surface-hover text-text-secondary`;
+
+/**
  * Composer chrome — keep the pre-clean-style capsule exactly (border +
  * `mx-6`). Visual retunes of this surface are out of scope for the shell
  * polish; the field's + / send alignment depends on this geometry.
@@ -200,7 +238,7 @@ export const COMPOSER_SHELL_CN =
   "min-h-[44px] rounded-[22px] border border-chat-input-border bg-chat-input-top px-[5px] py-[5px]";
 
 /** Outer composer column — same inset as the execution / chat surfaces. */
-export const COMPOSER_WRAP_CN = "relative mx-6 mb-0.5";
+export const COMPOSER_WRAP_CN = "relative mx-6 mb-2";
 
 // Toolbar "open / active" chrome now lives in
 // `components/common/dropdownTheme.ts` (`DROPDOWN_TRIGGER_ACTIVE_CLASS`).

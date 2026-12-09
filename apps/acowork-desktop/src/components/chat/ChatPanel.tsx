@@ -1,4 +1,5 @@
 import React, { useEffect, useInsertionEffect, useLayoutEffect, useRef, useState, useCallback, useMemo } from "react";
+import { createPortal } from "react-dom";
 import { Channel, invoke, convertFileSrc } from "@tauri-apps/api/core";
 import { uploadPercent } from "./uploadProgress";
 import { listen, type UnlistenFn } from "@tauri-apps/api/event";
@@ -23,7 +24,7 @@ import { blobToBase64, extensionForFile } from "./clipboardImageExt";
 import { useChatComposerBridge } from "../../hooks/useChatComposerBridge";
 import { COMPOSER_FIELD_ONE_LINE_PX, useAutoGrowTextarea } from "../../hooks/useAutoGrowTextarea";
 import { detectPaste } from "./pasteDetect";
-import { COMPOSER_SHELL_CN, COMPOSER_WRAP_CN, composerChip, composerPlusButton, composerSendButton, listRowHover, menuItemHover, menuItemSelected, toolbarIconButton } from "../../lib/ui-styles";
+import { COMPOSER_SHELL_CN, COMPOSER_WRAP_CN, composerChip, composerModelPill, composerModelPillDrawer, composerPlusButton, composerSendButton, listRowHover, menuItemHover, menuItemSelected, toolbarIconButton } from "../../lib/ui-styles";
 import { AddProviderFlow } from "../harness/AddProviderFlow";
 import * as sessionControl from "../../lib/session-control";
 import { useActiveSessionReadOnly } from "../../lib/session-write-access";
@@ -32,7 +33,7 @@ import type { SpeakerKind } from "./speakerBubble";
 import { Bot, Play, Send, ChevronDown, ChevronRight, ChevronLeft, ChevronsDown, ChevronsUp, Wrench, AlertTriangle, X, Square, Plus, Layers, Loader, Image, Brain, Circle, CircleDot, Clipboard, Upload, Check, Clock, RefreshCw } from "lucide-react";
 import type { ChatMessage, ModelEntry, ProviderAccount } from "../../lib/types";
 import { ContextUsageIcon } from "./ContextUsageIcon";
-import { SessionVisibilityButton } from "./SessionVisibilityToggle";
+import { SessionVisibilityMenuItem } from "./SessionVisibilityToggle";
 import { blockIndexOfRawMessage } from "./messageFolder";
 import { PlaceholderBar } from "./PlaceholderBar";
 import { useSessionScope } from "./useSessionScope";
@@ -107,11 +108,10 @@ import { DebugPausedBanner } from "./DebugPausedBanner";
 import { RetryWaitBanner } from "./RetryWaitBanner";
 import { SessionTabBar } from "./SessionTabBar";
 import { ComposerPlusMenu } from "./ComposerPlusMenu";
-import { WorkspaceSelector } from "../workspace/WorkspaceSelector";
-import { useToolbarCollapse } from "../common/useToolbarCollapse";
 import { DocumentChip } from "./DocumentChip";
 import { AttachedContextChips } from "./AttachedContextChips";
 import { ToolbarDropdownTrigger } from "../common/ToolbarDropdown";
+import { computeDropdownPlacement } from "../../lib/dropdownPosition";
 import { Tooltip } from "../common/Tooltip";
 import { log } from "../../lib/logger";
 import {
@@ -367,20 +367,6 @@ export function ChatPanel({ embedded = false }: { embedded?: boolean }) {
   // the messages container's onScroll; setting the same boolean value is
   // a no-op re-render, so updating it on every scroll event is cheap.
   const [chatScrolledFromTop, setChatScrolledFromTop] = useState(false);
-
-  // ── Toolbar responsive collapse ──────────────────────────────────
-  // The bottom toolbar (model / think / workspace / skills + upload buttons)
-  // must keep all buttons non-overlapping when the panel width narrows.
-  // The measurement/fold engine is shared with the Chat surface composer
-  // (see `useToolbarCollapse`); here we only wire it to this toolbar.
-  // Per-button refs kept ONLY for the inner Menu components' click-outside
-  // detection (ModelMenu/ReasoningEffortMenu use useMergedRef internally).
-  // The toolbar collapse measurement no longer reads these — it queries
-  // the DOM via [data-toolbar-btn] for a timing-independent answer.
-  const modelBtnRef = useRef<HTMLDivElement>(null);
-  const effortBtnRef = useRef<HTMLDivElement>(null);
-  const wsBtnRef = useRef<HTMLDivElement>(null);
-  const { setToolbarRef, textHidden } = useToolbarCollapse();
 
 
   // Per-agent + per-session state selectors.
@@ -2981,6 +2967,14 @@ export function ChatPanel({ embedded = false }: { embedded?: boolean }) {
                 disabled={!selectedAgentId || !currentSessionId}
                 onPickAttachments={() => void handleFileUpload()}
                 onCreateSession={handleCreateSession}
+                visibilityItem={
+                  selectedAgentId && currentSessionId ? (
+                    <SessionVisibilityMenuItem
+                      agentId={selectedAgentId}
+                      sessionId={currentSessionId}
+                    />
+                  ) : undefined
+                }
                 buttonClassName={cn(toolbarIconButton, composerPlusButton)}
               />
               <div className={cn(OVERLAY_SCROLL_HOST_CLASS, "min-h-0 min-w-0 flex-1")}>
@@ -3027,11 +3021,41 @@ export function ChatPanel({ embedded = false }: { embedded?: boolean }) {
                 />
                 <OverlayScrollTarget targetRef={textareaRef} />
               </div>
-              {/* Icon cluster — context usage, send/stop. Fixed-width and
-                  icon-only, so it sits on the input row: the fold engine only
-                  ever folds LABELS, and there are none here. Read visibility
-                  is NOT here — it is a labelled menu in the strip below. */}
-              <div className="flex shrink-0 items-center gap-1">
+              {/* Trailing cluster — model, context usage, send/stop. All of it
+                  lives on the input row: there is no strip below the capsule
+                  any more, so nothing may hang off its bottom edge. */}
+              {/* Two groups on purpose. The model pill is a drawer that
+                  widens to its label, so the row must be able to squeeze it
+                  back inside the input box — but ONLY it: `shrink-0` on the
+                  cluster alone pushed the label past the card, and letting
+                  the whole cluster give squeezed the icon wrappers instead
+                  (they are `min-w-0` Tooltip boxes), which slid the send
+                  button off the padding and onto the border line. So the
+                  pill shrinks, the icons never do. */}
+              <div className="flex min-w-0 items-center gap-1">
+                {/* Model switcher — the button doubles as the current-model
+                    indicator (single-model setups still need to SEE which model
+                    is in use) and carries the reasoning depth as a second-level
+                    menu, plus the "Add Models" entry point. Only enabled when
+                    the agent is running. */}
+                {availableModels.length > 0 && selectedAgent?.alive && (
+                  <ModelMenu
+                    models={availableModels}
+                    accountsByProvider={providerAccounts}
+                    currentModel={currentModel}
+                    currentProvider={currentProvider}
+                    currentAccountId={currentAccountId}
+                    onSelect={(m, p, a) => selectedAgentId && setCurrentModel(m, p, selectedAgentId, a)}
+                    btnId="model"
+                    readOnly={readOnlySession}
+                    drawerLabel
+                    effort={currentReasoningEffort}
+                    effortLevels={currentModelReasoningLevels}
+                    onEffortChange={(e) => selectedAgentId && setReasoningEffort(e, selectedAgentId)}
+                  />
+                )}
+                {/* Icons never shrink — see the cluster header. */}
+                <div className="flex shrink-0 items-center gap-1">
                 {/* Context usage icon — shown when session is active */}
                 {selectedAgentId && currentSessionId && <ContextUsageIcon agentId={selectedAgentId} sessionId={currentSessionId} />}
 
@@ -3059,6 +3083,7 @@ export function ChatPanel({ embedded = false }: { embedded?: boolean }) {
                     {composer.mode === "stop" ? <Square size={16} fill="currentColor" /> : <Send size={16} />}
                   </button>
                 </Tooltip>
+                </div>
               </div>
             </div>
           </div>
@@ -3073,75 +3098,6 @@ export function ChatPanel({ embedded = false }: { embedded?: boolean }) {
             onClose={textareaMenu.close}
           />
 
-          {/* Bottom strip — model / reasoning / workspace / read visibility,
-              transparent on the page background just below the capsule, its
-              first button starting where the `+` circle ends: `pl-[38px]` is
-              the capsule's left border (1) + inner padding (5) + the 32px
-              circle, so the strip hangs off that circle's right edge instead
-              of starting under it.
-              `@container/tb` + `setToolbarRef` stay here: the fold engine
-              measures THIS row and folds the labelled buttons to icons as the
-              panel narrows, left to right (`data-toolbar-cluster="left"`,
-              per-button `data-toolbar-btn`, and the `textHidden` props below
-              are the whole contract). The icon-only cluster sits on the input
-              row instead, so the engine measures no right cluster and hands the
-              labels the full width. */}
-          <div
-            ref={setToolbarRef}
-            className="@container/tb mt-0.5 flex items-center gap-2 pl-[38px] pr-3 py-0.5 min-w-[264px]"
-          >
-            <div
-              data-toolbar-cluster="left"
-              className="flex items-center gap-1 min-w-0 overflow-visible"
-            >
-             {/* Model switcher — shown for any configured model(s); the
-                  button doubles as the current-model indicator (ADR:
-                  single-model setups still need to SEE which model is in
-                  use), plus the "Add Models" entry point. Only enabled
-                  when agent is running. */}
-              {availableModels.length > 0 && selectedAgent?.alive && (
-                <ModelMenu
-                  wrapperRef={modelBtnRef}
-                  textHidden={textHidden.model}
-                  models={availableModels}
-                  accountsByProvider={providerAccounts}
-                  currentModel={currentModel}
-                  currentProvider={currentProvider}
-                  currentAccountId={currentAccountId}
-                  onSelect={(m, p, a) => selectedAgentId && setCurrentModel(m, p, selectedAgentId, a)}
-                  btnId="model"
-                  readOnly={readOnlySession}
-                />
-              )}
-              {/* Reasoning effort toggle — shown when session has a non-null reasoningEffort (null = provider doesn't support reasoning) */}
-              {selectedAgent?.alive && currentReasoningEffort != null && (
-                <ReasoningEffortMenu
-                  wrapperRef={effortBtnRef}
-                  textHidden={textHidden.effort}
-                  effort={currentReasoningEffort}
-                  onChange={(e) => selectedAgentId && setReasoningEffort(e, selectedAgentId)}
-                  btnId="effort"
-                  readOnly={readOnlySession}
-                  supportedLevels={currentModelReasoningLevels}
-                />
-              )}
-              {/* Workspace button */}
-              <div ref={wsBtnRef} className="min-w-0">
-                <WorkspaceSelector textHidden={textHidden.ws} readOnly={readOnlySession} />
-              </div>
-              {/* ADR-076 §决策 4: per-session read visibility (owner only) —
-                  a two-state toggle, so no menu; the last label to fold,
-                  since it is touched least often. */}
-              {selectedAgentId && currentSessionId && (
-                <SessionVisibilityButton
-                  agentId={selectedAgentId}
-                  sessionId={currentSessionId}
-                  textHidden={textHidden.visibility}
-                  btnId="visibility"
-                />
-              )}
-            </div>
-          </div>
         </div>
       </div>
 
@@ -3272,6 +3228,18 @@ export function groupModelsByProvider<
     .sort(([a], [b]) => cmp(a, b));
 }
 
+/** Dot colour per declared depth level, so the same level keeps the same dot
+ *  wherever it is shown. Values are lowercase to match the backend
+ *  `ReasoningEffort` serde serialization. */
+const LEVEL_COLORS: Record<string, string> = {
+  minimal: "#0ea5e9",
+  low: "#3b82f6",
+  medium: "#8b5cf6",
+  high: "#ef4444",
+  xhigh: "#f97316",
+  max: "#dc2626",
+};
+
 /**
  * Model selector popup. Models are grouped by provider (sticky header);
  * when a provider holds more than one API key, picking a model drills into
@@ -3290,9 +3258,12 @@ export function ModelMenu({
   btnId,
   readOnly,
   readOnlyTip,
-  buttonClassName,
+  effort,
+  effortLevels,
+  onEffortChange,
+  drawerLabel,
 }: {
-  models: { name: string; provider: string; tool_call?: boolean; reasoning?: boolean; input_modalities?: string[] }[];
+  models: { name: string; provider: string; tool_call?: boolean; reasoning?: boolean; reasoning_efforts?: readonly string[]; input_modalities?: string[] }[];
   /** Accounts per provider id; provider missing or single-entry = no account level */
   accountsByProvider: Record<string, ProviderAccount[]>;
   currentModel: string | null;
@@ -3312,51 +3283,64 @@ export function ModelMenu({
    *  of the agent's config, not shared-session locks), so it passes its
    *  own wording here. */
   readOnlyTip?: string;
-  /** Replaces the default toolbar chip chrome (clean-style composer pills). */
-  buttonClassName?: string;
+  /** Current reasoning depth. Non-null = the model reasons, so the menu opens
+   *  with a "reasoning depth" row whose fly-out lists the levels. Null/absent
+   *  = the menu is a plain model list. */
+  effort?: string | null;
+  /** The depth levels the current model declares (models.dev
+   *  `reasoning_options`). Undefined = unknown -> the generic level set. */
+  effortLevels?: readonly string[];
+  onEffortChange?: (effort: string) => void;
+/** Drawer trigger (the composer pill): a circle with only the logo until the
+   *  pointer is inside (or its own menu is open), then the full capsule — see
+   *  `composerModelPill` / `composerModelPillDrawer`. */
+  drawerLabel?: boolean;
 }) {
   const { t } = useTranslation();
+  // Reasoning depth options: `Auto` / `Off` carry no depth level, so they are
+  // valid for every model; the rest are the levels the model declares. `Off`
+  // means "do not control reasoning" — the parameter is omitted from the
+  // request (the backend never sends `none`, which some vendors reject).
+  const effortOptions: { value: string; label: string; color: string }[] =
+    effort == null
+      ? []
+      : [
+          { value: "auto", label: t("chatPanel.reasoningAuto"), color: "#22c55e" },
+          { value: "off", label: t("chatPanel.reasoningOff"), color: "#9ca3af" },
+          ...reasoningLevelsFor(effortLevels).map((level) => ({
+            value: level,
+            label: t(`chatPanel.reasoning${level[0].toUpperCase()}${level.slice(1)}`),
+            color: LEVEL_COLORS[level] ?? "#3b82f6",
+          })),
+        ];
+  // An effort the current model does not declare (an older session, a model
+  // swapped under it) falls back to the "auto" label rather than a hard-coded
+  // English one that would then disagree with the menu.
+  const currentEffort = effortOptions.find((o) => o.value === effort) ?? effortOptions[0];
   const [open, setOpen] = useState(false);
+  /** Drawer (composer pill): the capsule shows its label only while the
+   *  pointer is inside, or while the menu is open (see `drawerLabel`). */
+  const [labelOpen, setLabelOpen] = useState(false);
   const [showAddDialog, setShowAddDialog] = useState(false);
-  /** Set while drilling into a multi-key provider's accounts. */
-  const [pending, setPending] = useState<{ name: string; provider: string } | null>(null);
+  /** Which fly-out is open: a multi-key model's accounts, or the reasoning
+   *  levels. One slot, because only one can be open at a time. */
+  const [pending, setPending] = useState<
+    { kind: "accounts"; name: string; provider: string } | { kind: "effort" } | null
+  >(null);
   const internalRef = useRef<HTMLDivElement>(null);
   const ref = useMergedRef(internalRef, externalRef);
 
-  // Calculate menu width based on the longest model row OR the longest
-  // provider sticky header — whichever is wider. Provider moved to the
-  // header so the row calc dropped its term, but the header itself
-  // (logo + uppercase provider name + padding) can exceed the row for
-  // long ids like `minimax-cn-coding-plan`.
-  // Ponytail — ceiling: ~max(modelName * 7.5 + 86px, providerName * 7px + 42px).
-  const menuWidth = useMemo(() => {
-    const CHAR_WIDTH = 7.5; // px per char for text-xs (model rows)
-    const HEADER_CHAR_WIDTH = 7.5; // px per char for text-10 uppercase + tracking-wide
-    const PADDING = 24; // px-3 on each side
-    const ROW_CHROME = 78; // leading logo + feature icons + check slot + chevron + gaps on model rows
-    const HEADER_CHROME = 18; // 12 logo + 6 gap, before the provider name
-    let maxWidth = 0;
-
-    for (const m of models) {
-      const displayName = m.name.includes('/') && m.name.split('/')[0].length < m.name.split('/').slice(1).join('/').length
-        ? m.name.split('/').slice(1).join('/')
-        : m.name;
-      const rowWidth = displayName.length * CHAR_WIDTH + ROW_CHROME + PADDING;
-      const headerWidth = HEADER_CHROME + m.provider.length * HEADER_CHAR_WIDTH + PADDING;
-      maxWidth = Math.max(maxWidth, rowWidth, headerWidth);
-    }
-
-    return Math.max(maxWidth, 180); // Minimum 180px
-  }, [models]);
 
   // Close on outside click — also resets drill-down state so the fly-out
   // doesn't reappear stale on the next open.
   useEffect(() => {
     if (!open) return;
     const handler = (e: MouseEvent) => {
-      if (internalRef.current && !internalRef.current.contains(e.target as Node)) {
-        closeMenu();
-      }
+      const target = e.target as Node;
+      // The panel is portalled out of the trigger wrapper, so it has to be
+      // checked separately — otherwise every click inside the menu closes it.
+      if (internalRef.current?.contains(target) || panelRef.current?.contains(target)) return;
+      closeMenu();
     };
     document.addEventListener("mousedown", handler);
     return () => document.removeEventListener("mousedown", handler);
@@ -3404,9 +3388,73 @@ export function ModelMenu({
   // `groupModelsByProvider` for why stable ordering is required here.
   const groups = useMemo(() => groupModelsByProvider(models, ""), [models]);
 
-  // `pending` drives a side fly-out, not a panel swap. The fly-out shows
-  // every account of the picked model without re-applying a query.
-  const accounts = pending ? (accountsByProvider[pending.provider] ?? []) : [];
+  // The reasoning level replaces the panel body instead of flying out — a
+  // second-level *view* of the same box, so nothing can be clipped or painted
+  // over by a neighbouring pane.
+  const effortView = pending?.kind === "effort";
+
+  // ── Portal placement ──────────────────────────────────────────────
+  // The panel is rendered through a `document.body` portal with fixed
+  // coordinates, the same rule `ComposerPlusMenu` / `ContextUsageIcon`
+  // follow: the composer lives inside an `overflow-hidden` pane, so an
+  // absolutely-positioned panel is HARD-CROPPED at the pane's edge — which
+  // is exactly what happened once the model chip moved to the right end of
+  // the input row. Placement is clamped to the viewport, so nothing crops
+  // the menu and nothing can be painted over by a neighbouring pane.
+  const panelRef = useRef<HTMLDivElement>(null);
+  const [panelPos, setPanelPos] = useState<{ top: number; left: number } | null>(null);
+  const computePanelPos = useCallback(() => {
+    const anchorEl = internalRef.current;
+    const panelEl = panelRef.current;
+    if (!anchorEl || !panelEl) return;
+    const r = anchorEl.getBoundingClientRect();
+    const p = computeDropdownPlacement({
+      anchor: { left: r.left, right: r.right, top: r.top, bottom: r.bottom },
+      menuWidth: panelEl.offsetWidth,
+      menuHeight: panelEl.offsetHeight,
+      viewportWidth: window.innerWidth,
+      viewportHeight: window.innerHeight,
+      direction: "up",
+      // Grow rightward from the trigger's left edge (the chip sits at the
+      // right end of the row, so this is the only side with room).
+      align: "left",
+    });
+    setPanelPos({ top: p.top, left: p.left });
+  }, []);
+
+  // Measure before paint so the panel never flashes at (0, 0).
+  useLayoutEffect(() => {
+    if (open) computePanelPos();
+    else setPanelPos(null);
+  }, [open, computePanelPos]);
+
+  // Re-measure while open: the drill-down changes the panel's height, the
+  // window resizes, the transcript scrolls under it.
+  useEffect(() => {
+    if (!open) return;
+    const panelEl = panelRef.current;
+    const ro =
+      typeof ResizeObserver !== "undefined" && panelEl
+        ? new ResizeObserver(() => computePanelPos())
+        : null;
+    if (ro && panelEl) ro.observe(panelEl);
+    window.addEventListener("resize", computePanelPos);
+    window.addEventListener("scroll", computePanelPos, true);
+    return () => {
+      ro?.disconnect();
+      window.removeEventListener("resize", computePanelPos);
+      window.removeEventListener("scroll", computePanelPos, true);
+    };
+  }, [open, computePanelPos]);
+
+  // The ACCOUNT level is a side fly-out (it shows every key of the picked
+  // model without re-applying a query). The REASONING level is NOT: it swaps
+  // the panel body instead. A fly-out is placed from measured viewport
+  // coordinates, and the model chip now sits at the far right of the input
+  // row — a second floating panel opens past the pane's edge, where the
+  // neighbouring panel paints over it. One box, one scroll container, a back
+  // chevron: nothing to clip (same rule as `ComposerPlusMenu`).
+  const accounts = pending?.kind === "accounts" ? (accountsByProvider[pending.provider] ?? []) : [];
   const visibleAccounts = accounts;
 
   // Fly-out placement effect — runs after `accounts` is in scope so the
@@ -3414,7 +3462,7 @@ export function ModelMenu({
   // it stays glued when the list scrolls. Direction picks the side with
   // enough room, else the larger side.
   useLayoutEffect(() => {
-    if (!pending) {
+    if (pending?.kind !== "accounts") {
       setFlyoutPos(null);
       return;
     }
@@ -3422,8 +3470,9 @@ export function ModelMenu({
     // capped by the scrollable list's max-h-[420px]. If wrong by a few
     // px the next paint re-measures via the actual DOM rect.
     const flyoutHeight = Math.min(accounts.length * 36 + 50, 420);
+    const rowKey = `${pending.name}::${pending.provider}`;
     const compute = () => {
-      const row = rowRefs.current.get(`${pending.name}::${pending.provider}`);
+      const row = rowRefs.current.get(rowKey);
       if (!row) return;
       const rowRect = row.getBoundingClientRect();
       const spaceBelow = window.innerHeight - rowRect.bottom;
@@ -3444,7 +3493,14 @@ export function ModelMenu({
         direction = "up";
         top = rowRect.bottom - flyoutHeight;
       }
-      setFlyoutPos({ top, left: rowRect.right + 4, direction });
+      // Flip to the row's left edge when the right side runs off the window:
+      // the model chip now sits at the pane's right edge, so "always right"
+      // put the fly-out under the neighbouring panel.
+      const FLYOUT_W = 200;
+      const right = rowRect.right + 4;
+      const left =
+        right + FLYOUT_W > window.innerWidth - 8 ? rowRect.left - FLYOUT_W - 4 : right;
+      setFlyoutPos({ top, left, direction });
     };
     compute();
     window.addEventListener("scroll", compute, true);
@@ -3465,7 +3521,7 @@ export function ModelMenu({
   const pickModel = (name: string, provider: string) => {
     const list = accountsByProvider[provider] ?? [];
     if (list.length > 1) {
-      setPending({ name, provider });
+      setPending({ kind: "accounts", name, provider });
       return;
     }
     onSelect(name, provider, list[0]?.accountId);
@@ -3473,21 +3529,42 @@ export function ModelMenu({
   };
 
   const pickAccount = (accountId: string) => {
-    if (!pending) return;
+    if (pending?.kind !== "accounts") return;
     try { localStorage.setItem(`acowork:last-account:${pending.provider}`, accountId); } catch { /* ignore */ }
     onSelect(pending.name, pending.provider, accountId);
     closeMenu();
   };
 
   const modelDisplayName = (() => {
-    if (!currentModel || !currentModel.includes('/')) return currentModel ?? t("chatPanel.modelFallback");
+    // An empty string is "no model known yet" (a session whose config has
+    // not landed, right after the model was picked elsewhere). It must stay
+    // empty: `?? t("modelFallback")` let `""` through, so the pill drew a
+    // chevron with no name next to it — and a chevron is the affordance for
+    // "there is a name in here", not for "there is a list".
+    if (currentModel === "") return "";
+    if (!currentModel || !currentModel.includes('/')) return currentModel || t("chatPanel.modelFallback");
     const parts = currentModel.split('/');
     const prefix = parts[0];
     const modelName = parts.slice(1).join('/');
     return modelName.length > prefix.length ? modelName : currentModel;
   })();
+  // Nothing to draw out: the drawer stays a bare logo circle, hover and open
+  // menu included. See `modelDisplayName` for why the label can be empty.
+  const labelAbsent = !modelDisplayName;
+
+// The drawer's two states, decided HERE: only this component knows both
+  // halves — the pointer inside the pill, or the pill's own menu open. The
+  // chrome used to be CSS `:hover`, so moving the pointer into the open menu
+  // dropped the padding and the background around a name that stayed
+  // (correctly) visible.
+  const drawerOut = !!drawerLabel && !labelAbsent && (labelOpen || open);
 
   return (
+    <div
+      className="inline-flex min-w-0"
+      onMouseEnter={drawerLabel ? () => setLabelOpen(true) : undefined}
+      onMouseLeave={drawerLabel ? () => setLabelOpen(false) : undefined}
+    >
     <ToolbarDropdownTrigger
       // The button shows a MODEL, so the icon is resolved from the model
       // name first (claude-* → anthropic, gemini-* → google, …) and only then
@@ -3510,38 +3587,130 @@ export function ModelMenu({
       onToggle={() => !readOnly && (open ? closeMenu() : setOpen(true))}
       disabled={readOnly}
       wrapperRef={ref}
-      textHidden={textHidden}
+      textHidden={textHidden || labelAbsent || (!!drawerLabel && !drawerOut)}
       btnId={btnId}
-      buttonClassName={buttonClassName}
+      // One of the two pill states for the drawer surfaces; every other
+      // caller keeps the trigger's own toolbar-chip default.
+      buttonClassName={
+        drawerLabel ? (drawerOut ? composerModelPillDrawer : composerModelPill) : undefined
+      }
     >
       {/* Popup menu */}
-      {open && (
+      {open && createPortal(
         <>
-        {/* Main panel — model list. Always shown. The account fly-out
-            (below) anchors to the same `bottom-full` baseline, so the
-            two panels share a top edge without manual offset maths. */}
+        {/* Main panel — model list (or the reasoning levels, see `effortView`).
+            Portalled to `document.body` and `fixed`: see `computePanelPos`. */}
         <div
+          ref={panelRef}
           className={cn(
             // `dialog-radius`: a popover frame steps up with the dialog
             // frames in capsule mode, so the model / reasoning menus carry
             // the same corner as the usage menu beside them.
-            "dialog-radius absolute bottom-full left-0 z-50 mb-1 overflow-hidden rounded-md border shadow-lg",
+            "dialog-radius z-[100] overflow-hidden rounded-md border shadow-lg",
             "border-border-outer bg-modal-surface dark:border-border-outer",
           )}
-          style={{ width: `${menuWidth}px` }}
+          style={{
+            position: "fixed",
+            top: panelPos?.top ?? 0,
+            left: panelPos?.left ?? 0,
+            // Sized by its CONTENT, not by a char-width estimate: the old
+            // `longestName * 7.5px` guess over-reserved by roughly a third of
+            // the box, so every row carried dead space before its check mark.
+            // `max-content` measures the real text; `maxWidth` truncates the
+            // ids that are genuinely too long for a popover.
+            width: "max-content",
+            minWidth: "168px",
+            maxWidth: "min(300px, calc(100vw - 8px))",
+            visibility: panelPos ? "visible" : "hidden",
+          }}
         >
-          {/* Menu title */}
-          <div className="px-3 pt-2.5 pb-1">
-            <h2 className="text-sm font-normal text-text-secondary ">
-              {t("chatPanel.modelMenuTitle")}
-            </h2>
-          </div>
-          {/* Title / content divider — same token as the provider-section
-              dividers below so the menu reads as one visual surface. */}
-          <div className="border-t border-border-divider" />
+          {/* Title — swaps to a back header on the reasoning level, so the
+              panel is one box at one depth at any moment. */}
+          {effortView ? (
+            <div className="flex items-center gap-1 px-3 pt-2.5 pb-1">
+              <button
+                type="button"
+                onClick={() => setPending(null)}
+                aria-label={t("chatPanel.modelMenuBack")}
+                className="mr-0.5 inline-flex h-4 w-4 items-center justify-center rounded-sm text-text-tertiary transition-colors hover:text-text"
+              >
+                <ChevronLeft size={14} />
+              </button>
+              <h2 className="text-sm font-normal text-text-secondary">
+                {t("chatPanel.reasoningMenuTitle")}
+              </h2>
+            </div>
+          ) : (
+            <div className="px-3 pt-2.5 pb-1">
+              <h2 className="text-sm font-normal text-text-secondary ">
+                {t("chatPanel.modelMenuTitle")}
+              </h2>
+            </div>
+          )}
+          {/* Reasoning depth — at the TOP, because it is the second half of
+              "which model am I talking to" and the level only exists for the
+              model selected right below it. Clicking it swaps this panel to
+              the level list (see `effortView`); absent for a model that does
+              not reason. */}
+          {!effortView && effort != null && onEffortChange && (
+            <>
+              <button
+                type="button"
+                onClick={() => setPending({ kind: "effort" })}
+                className={cn(
+                  "flex w-full items-center justify-between px-3 py-1.5 text-xs font-medium transition-colors",
+                  menuItemHover,
+                )}
+              >
+                <span className="flex min-w-0 items-center gap-1.5">
+                  <Brain size={12} style={{ color: currentEffort?.color }} />
+                  <span className="truncate">{t("chatPanel.reasoningMenuTitle")}</span>
+                </span>
+                <span className="ml-2 flex shrink-0 items-center gap-1">
+                  <span className="text-10 text-text-tertiary">{currentEffort?.label}</span>
+                  <ChevronRight size={12} className="text-text-tertiary" />
+                </span>
+              </button>
+              {/* Title / content divider — same token as the provider-section
+                  dividers below so the menu reads as one visual surface. */}
+              <div className="border-t border-border-divider" />
+            </>
+          )}
+          {!effortView && effort == null && <div className="border-t border-border-divider" />}
 
-          {/* Level 1: grouped model list (level 2 — accounts — flies out on
-              the right; this panel no longer swaps to show it). */}
+          {effortView ? (
+            <div className="py-1" data-testid="effort-levels">
+              {effortOptions.map((opt) => {
+                const isActive = opt.value === effort;
+                return (
+                  <button
+                    key={opt.value}
+                    type="button"
+                    onClick={() => {
+                      onEffortChange?.(opt.value);
+                      closeMenu();
+                    }}
+                    className={cn(
+                      "flex w-full items-center gap-2 px-3 py-1.5 text-xs font-medium transition-colors",
+                      isActive ? menuItemSelected : menuItemHover,
+                    )}
+                  >
+                    <span
+                      className="h-2 w-2 shrink-0 rounded-full"
+                      style={{ backgroundColor: opt.color }}
+                    />
+                    <span className="font-medium">{opt.label}</span>
+                    {isActive && (
+                      <Check size={12} className="ml-auto text-[var(--color-accent)]" />
+                    )}
+                  </button>
+                );
+              })}
+            </div>
+          ) : (
+          <>
+          {/* Level 1: grouped model list (level 2 — accounts / levels — flies
+              out on the right; this panel never swaps to show it). */}
           <OverlayScrollbar maxHeight={420} className="py-1">
             {groups.length === 0 ? (
               <div className="px-3 py-2 text-xs text-text-tertiary">{t("chatPanel.modelMenuNoMatch")}</div>
@@ -3573,11 +3742,14 @@ export function ModelMenu({
                           else rowRefs.current.delete(k);
                         }}
                         onClick={() => pickModel(m.name, m.provider)}
+                        // The box width is capped, so a long id truncates —
+                        // hover is where the full one lives.
+                        title={m.name}
                         onMouseEnter={
                           drillsDown
                             ? () => {
                                 cancelClose();
-                                setPending({ name: m.name, provider: m.provider });
+                                setPending({ kind: "accounts", name: m.name, provider: m.provider });
                               }
                             : undefined
                         }
@@ -3697,16 +3869,18 @@ export function ModelMenu({
             <Plus className="h-3.5 w-3.5" />
             {t("chatPanel.addModel")}
           </button>
+          </>
+          )}
         </div>
 
-        {/* Level 2 fly-out — accounts for the multi-key model the user
-            drilled into. Anchored to the same `bottom-full` baseline as
-            the main panel so the two top edges align without manual
-            offset. Rendered as a sibling (not a child) so the main
-            panel's `overflow-hidden` doesn't clip it. No back button:
-            the main panel stays visible and clicking another multi-key
-            row swaps this fly-out to the new model. */}
-        {pending && (
+        {/* Account fly-out — the keys of the multi-key model the user drilled
+            into. Anchored to the same `bottom-full` baseline as the main panel
+            so the two top edges align without manual offset. Rendered as a
+            sibling (not a child) so the main panel's `overflow-hidden` doesn't
+            clip it. No back button: the main panel stays visible and hovering
+            another multi-key row swaps this fly-out. (The reasoning level is
+            NOT a fly-out — see `effortView`; it swaps the panel body.) */}
+        {pending?.kind === "accounts" && (
           <div
             ref={flyoutRef}
             onMouseEnter={cancelClose}
@@ -3762,7 +3936,8 @@ export function ModelMenu({
             </OverlayScrollbar>
           </div>
         )}
-        </>
+        </>,
+        document.body,
       )}
 
       {/* Add Provider Flow */}
@@ -3774,148 +3949,6 @@ export function ModelMenu({
         }}
       />
     </ToolbarDropdownTrigger>
-  );
-}
-
-/** Reasoning effort selector.
- *
- * The depth levels offered are the ones the current model declares
- * (models.dev `reasoning_options[].values`); a model without a declaration
- * (custom provider) gets the generic set. `Auto` and `Off` are always
- * offered — they carry no depth level, so they are valid for every model.
- *
- * `Off` means "do not control reasoning": the reasoning parameter is
- * omitted from the request (the backend never sends `none`, which some
- * vendors reject with HTTP 400).
- */
-export function ReasoningEffortMenu({
-  effort,
-  onChange,
-  textHidden,
-  wrapperRef: externalRef,
-  btnId,
-  readOnly,
-  supportedLevels,
-  buttonClassName,
-}: {
-  effort: string | null;
-  onChange: (effort: string) => void;
-  textHidden?: boolean;
-  /** Optional external ref merged with the internal click-outside ref */
-  wrapperRef?: React.Ref<HTMLDivElement>;
-  /** Toolbar button id used by ChatPanel's collapse observer */
-  btnId?: string;
-  /** ADR-076 §决策 4: session is not writable by the signed-in account. */
-  readOnly?: boolean;
-  /** The depth levels the current model supports (models.dev
-   *  `reasoning_options`). Undefined = unknown -> the generic level set. */
-  supportedLevels?: readonly string[];
-  /** Replaces the default toolbar chip chrome (clean-style composer pills). */
-  buttonClassName?: string;
-}) {
-  const { t } = useTranslation();
-  const [open, setOpen] = useState(false);
-  const internalRef = useRef<HTMLDivElement>(null);
-  const ref = useMergedRef(internalRef, externalRef);
-
-  // Values are lowercase to match backend ReasoningEffort serde serialization.
-  const LEVEL_COLORS: Record<string, string> = {
-    minimal: "#0ea5e9",
-    low: "#3b82f6",
-    medium: "#8b5cf6",
-    high: "#ef4444",
-    xhigh: "#f97316",
-    max: "#dc2626",
-  };
-  const OPTIONS: { value: string; label: string; color: string }[] = [
-    { value: "auto", label: t("chatPanel.reasoningAuto"), color: "#22c55e" },
-    { value: "off", label: t("chatPanel.reasoningOff"), color: "#9ca3af" },
-    ...reasoningLevelsFor(supportedLevels).map((level) => ({
-      value: level,
-      label: t(`chatPanel.reasoning${level[0].toUpperCase()}${level.slice(1)}`),
-      color: LEVEL_COLORS[level] ?? "#3b82f6",
-    })),
-  ];
-
-  const currentOpt = OPTIONS.find((o) => o.value === effort);
-  // An effort the current model does not declare (an older session, a model
-  // swapped under it) falls back to the "auto" label rather than a hard-coded
-  // English one that would then disagree with the menu.
-  const effortLabel = currentOpt?.label ?? OPTIONS[0].label;
-  const currentColor = currentOpt?.color ?? "#22c55e";
-
-  useEffect(() => {
-    if (!open) return;
-    const handler = (e: MouseEvent) => {
-      if (internalRef.current && !internalRef.current.contains(e.target as Node)) {
-        setOpen(false);
-      }
-    };
-    document.addEventListener("mousedown", handler);
-    return () => document.removeEventListener("mousedown", handler);
-  }, [open]);
-
-  return (
-    <ToolbarDropdownTrigger
-      icon={<Brain size={14} style={{ color: currentColor }} />}
-      label={effortLabel}
-      collapseClass="tb-effort-text"
-      tipClass="tb-effort-tip"
-      tooltip={readOnly ? t("chatPanel.readOnlySession") : (t("chatPanel.selectReasoningEffort") ?? "Reasoning effort")}
-      open={open}
-      onToggle={() => !readOnly && setOpen(!open)}
-      disabled={readOnly}
-      wrapperRef={ref}
-      textHidden={textHidden}
-      btnId={btnId}
-      buttonClassName={buttonClassName}
-    >
-      {open && (
-        <div
-          className={cn(
-            // `dialog-radius` — same frame corner as the model menu.
-            "dialog-radius absolute bottom-full left-0 z-50 mb-1 overflow-hidden rounded-md border shadow-lg",
-            "border-border-outer bg-modal-surface dark:border-border-outer",
-          )}
-          style={{ width: "140px" }}
-        >
-          {/* Menu title */}
-          <div className="px-3 pt-2.5 pb-1">
-            <h2 className="text-sm font-normal text-text-secondary ">
-              {t("chatPanel.reasoningMenuTitle")}
-            </h2>
-          </div>
-          <div className="border-t border-border-divider" />
-
-          {/* Options */}
-          <div className="py-1">
-            {OPTIONS.map((opt) => {
-              const isActive = opt.value === effort;
-              return (
-                <button
-                  key={opt.value}
-                  type="button"
-                  onClick={() => {
-                    onChange(opt.value);
-                    setOpen(false);
-                  }}
-                  className={cn(
-                    "flex w-full items-center gap-2 px-3 py-1.5 text-xs font-medium transition-colors",
-                    isActive ? menuItemSelected : menuItemHover,
-                  )}
-                >
-                  <span
-                    className="h-2 w-2 rounded-full shrink-0"
-                    style={{ backgroundColor: opt.color }}
-                  />
-                  <span className="font-medium">{opt.label}</span>
-                  {isActive && <Check size={12} className="ml-auto text-[var(--color-accent)]" />}
-                </button>
-              );
-            })}
-          </div>
-        </div>
-      )}
-    </ToolbarDropdownTrigger>
+    </div>
   );
 }

@@ -1,8 +1,8 @@
 /**
- * The composer strip's read-visibility control is a TOGGLE over the same two
- * states the icon toggle uses. The mapping is the whole risk: `Lock` must mean
- * private and `Unlock` public, one click must write the opposite of what is
- * shown, and a read-only session must not write at all.
+ * The `+` menu's read-visibility row is a TOGGLE over the same two states the
+ * icon toggle uses. The mapping is the whole risk: `Lock` must mean private and
+ * `Unlock` public, one click must write the opposite of what is shown, and a
+ * read-only session must not write at all.
  */
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
@@ -30,7 +30,7 @@ vi.mock("../common/ToastProvider", () => ({
 }));
 
 import { cleanup, fireEvent, render, screen } from "@testing-library/react";
-import { SessionVisibilityButton } from "./SessionVisibilityToggle";
+import { SessionVisibilityMenuItem } from "./SessionVisibilityToggle";
 
 beforeEach(() => {
   cleanup();
@@ -39,23 +39,23 @@ beforeEach(() => {
   h.session.can_write = true;
 });
 
-describe("SessionVisibilityButton", () => {
-  it("labels a private session 'lock' and one click writes 'public'", () => {
-    render(<SessionVisibilityButton agentId="a1" sessionId="s1" />);
+describe("SessionVisibilityMenuItem", () => {
+  it("names a private session and one click writes 'public'", () => {
+    render(<SessionVisibilityMenuItem agentId="a1" sessionId="s1" />);
 
     // The label reads the current state, not the action.
-    const button = screen.getByRole("button", { name: /sessionVisibility.lock/ });
+    const button = screen.getByRole("menuitem", { name: /sessionVisibility.private/ });
     expect(button.getAttribute("aria-pressed")).toBe("true");
 
     fireEvent.click(button);
     expect(h.setSessionVisibility).toHaveBeenCalledWith("a1", "s1", "public");
   });
 
-  it("labels a public session 'unlock' and one click writes 'private'", () => {
+  it("names a public session and one click writes 'private'", () => {
     h.session.visibility = "public";
-    render(<SessionVisibilityButton agentId="a1" sessionId="s1" />);
+    render(<SessionVisibilityMenuItem agentId="a1" sessionId="s1" />);
 
-    const button = screen.getByRole("button", { name: /sessionVisibility.unlock/ });
+    const button = screen.getByRole("menuitem", { name: /sessionVisibility.public/ });
     expect(button.getAttribute("aria-pressed")).toBe("false");
 
     fireEvent.click(button);
@@ -65,10 +65,10 @@ describe("SessionVisibilityButton", () => {
   // A viewer must still SEE the current state, but a click is not a write.
   it("renders disabled and writes nothing on a read-only session", () => {
     h.session.can_write = false;
-    render(<SessionVisibilityButton agentId="a1" sessionId="s1" />);
+    render(<SessionVisibilityMenuItem agentId="a1" sessionId="s1" />);
 
-    const button = screen.getByRole("button", {
-      name: /sessionVisibility.lock/,
+    const button = screen.getByRole("menuitem", {
+      name: /sessionVisibility.private/,
     }) as HTMLButtonElement;
     expect(button.disabled).toBe(true);
 
