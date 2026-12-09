@@ -59,6 +59,7 @@ export function TopContextCapsule({ view }: { view: NavView }) {
   );
   const pane = usePmWorkflowStore((s) => s.activePane);
   const setPanelsDialogOpen = useLayoutStore((s) => s.setPanelsDialogOpen);
+  const setActivePanelTab = useLayoutStore((s) => s.setActivePanelTab);
   // 待审批的任务：胶囊上挂一颗红点，用户点进来就能直接看到要裁决的卡片。
   const pendingReview = usePendingReviewCount(
     view === "chat" ? selectedAgentId : null,
@@ -123,7 +124,16 @@ export function TopContextCapsule({ view }: { view: NavView }) {
       <button
         type="button"
         data-testid="top-context-capsule"
-        onClick={() => setPanelsDialogOpen(true)}
+        onClick={() => {
+          // A dot means "a card is waiting for YOUR decision" — open the
+          // dialog on that page instead of making the user hunt for it.
+          // Decided HERE, not in the dialog: this capsule holds the count
+          // already, while the dialog only starts fetching one after it
+          // mounts, so deciding there would open on the remembered page and
+          // then snap to Tasks a round trip later.
+          if (pendingReview > 0) setActivePanelTab("tasks");
+          setPanelsDialogOpen(true);
+        }}
         aria-haspopup="dialog"
         title={t("rightPanel.panelsDialog")}
         className={`${CAPSULE_CN} fixed-radius pointer-events-auto pl-1 transition-colors ${interactiveHover}`}
