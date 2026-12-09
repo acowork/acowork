@@ -1,21 +1,39 @@
+import { useEffect, useRef, useState } from "react";
 import { AgentPage } from "../chat/AgentPage";
 import { GroupChatPanel } from "../chat/GroupChatPanel";
 import { EmptyChatPane } from "../chat/EmptyChatPane";
+import { ChatWorkspaceGrid } from "../chat/workspace/ChatWorkspaceGrid";
+import { useChatWorkspaceEntries } from "../chat/workspace/useChatWorkspaceEntries";
+import { CAPSULE_PANE_CN } from "../common/capsule";
+import { cn } from "../../lib/utils";
+import { useAgentStore } from "../../stores/agentStore";
+import { useProjectGroupStore } from "../../stores/projectGroupStore";
+
+/** Same shell `AgentPage` / `GroupChatPanel` wear — the grid is the third
+ *  view of ONE pane, so it cannot look like a different window. */
+const SHELL_CN = cn(CAPSULE_PANE_CN, "min-w-[338px] flex-1 bg-chat-body");
 
 /**
  * The middle pane's view selection for `AppLayout`: an agent session page, an
- * open group / DM transcript, or the empty state.
+ * open group / DM transcript, the empty state — or the multi-chat GRID that
+ * mirrors the left list (design §2/§3).
  *
- * The `key` is the point of this component, not a detail. Both panes own
- * per-view scroll state — each holds a `FollowController` (`useStickToBottom`)
- * and the `useVirtualizer` inside `VirtualRowList`, whose baselines are the
- * scroll offset, the armed jump anchor and the measured row heights. Rendering
- * either one for a DIFFERENT view without a key reuses the instance and applies
- * the previous view's geometry to the new one: an agent switch then parked its
- * transcript mid-list or at the top while a fresh mount (agent startup) always
- * positioned correctly. It is the same rule `ChatPanel` states for its own
- * list — `key={currentScrollKey}` — and the reason `AgentPage` keys
- * `AgentChatView` by chat session.
+ * The `key` on the two fullscreen panes is the point of this component, not a
+ * detail. Both panes own per-view scroll state — each holds a `FollowController`
+ * (`useStickToBottom`) and the `useVirtualizer` inside `VirtualRowList`, whose
+ * baselines are the scroll offset, the armed jump anchor and the measured row
+ * heights. Rendering either one for a DIFFERENT view without a key reuses the
+ * instance and applies the previous view's geometry to the new one: an agent
+ * switch then parked its transcript mid-list or at the top while a fresh mount
+ * (agent startup) always positioned correctly. It is the same rule `ChatPanel`
+ * states for its own list — `key={currentScrollKey}` — and the reason
+ * `AgentPage` keys `AgentChatView` by chat session.
+ *
+ * The grid state lives HERE, and only here: it is a way of looking at the pane,
+ * not a fact about a chat, so it is not in a store. Which session each card
+ * shows is the pair's Chat session straight from `chatSessionStore` — the same
+ * one the fullscreen surface shows, so "minimise" and "restore" never have to
+ * carry a session anywhere (design §7.4: no second cache).
  *
  * Its own module, rather than an inline ternary in `AppLayout`, so this
  * identity rule stays reviewable and testable without mounting the whole shell.
@@ -29,7 +47,44 @@ export function MiddleChatPane({
   agentId: string | null;
   groupId: string | null;
 }) {
-  if (agentId) return <AgentPage key={agentId} />;
-  if (groupId) return <GroupChatPanel key={groupId} />;
+  const entries = useChatWorkspaceEntries();
+  const [grid, setGrid] = useState(false);
+
+  // A selection change that did NOT come from this pane (a sidebar click, the
+  // palette, a deep link) always means "show me that chat full screen". The
+  // grid's own card clicks clear the flag directly, so this only fires on the
+  // outside paths.
+  const selectionRef = useRef(`${agentId ?? ""}|${groupId ?? ""}`);
+  useEffect(() => {
+    const next = `${agentId ?? ""}|${groupId ?? ""}`;
+    if (next === selectionRef.current) return;
+    selectionRef.current = next;
+    setGrid(false);
+  }, [agentId, groupId]);
+
+  if (grid) {
+    return (
+      <div className={SHELL_CN}>
+        <ChatWorkspaceGrid
+          entries={entries}
+          onOpen={(entry) => {
+            if (entry.kind === "agent") {
+              useAgentStore.getState().selectAgent(entry.id);
+            } else {
+              useProjectGroupStore.getState().selectGroup(entry.id);
+            }
+            setGrid(false);
+          }}
+        />
+      </div>
+    );
+  }
+
+  if (agentId) {
+    return <AgentPage key={agentId} onMinimize={() => setGrid(true)} />;
+  }
+  if (groupId) {
+    return <GroupChatPanel key={groupId} onMinimize={() => setGrid(true)} />;
+  }
   return <EmptyChatPane />;
 }

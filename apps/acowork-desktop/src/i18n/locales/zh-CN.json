@@ -539,6 +539,19 @@
     "sidebarNoSessionsYet": "暂无会话",
     "untitled": "未命名"
   },
+  "chatWorkspace": {
+    "minimize": "最小化到网格",
+    "untitledSession": "暂无会话",
+    "switchSession": "切换会话",
+    "composerHint": "给 {{name}} 发消息…",
+    "readOnlyHint": "卡内只读 — 双击进全屏后发送",
+    "readOnlyToast": "卡内只读：进入全屏才能发送",
+    "noMessages": "暂无消息",
+    "exploring": "正在探索…",
+    "explored": "已探索",
+    "needsDecision": "等待你处理",
+    "handleDecision": "打开处理"
+  },
   "chatHistory": {
     "loadEarlier": "加载更早消息",
     "loadingEarlier": "加载更早消息…",

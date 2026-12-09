@@ -444,6 +444,19 @@
     "sidebarNoSessionsYet": "No sessions yet",
     "untitled": "Untitled"
   },
+  "chatWorkspace": {
+    "minimize": "Minimise to grid",
+    "untitledSession": "No session yet",
+    "switchSession": "Switch session",
+    "composerHint": "Message {{name}}…",
+    "readOnlyHint": "Read-only here — double-click to send in full screen",
+    "readOnlyToast": "Read-only card: open the chat full screen to send",
+    "noMessages": "Nothing here yet",
+    "exploring": "Exploring…",
+    "explored": "Explored",
+    "needsDecision": "Waiting for you",
+    "handleDecision": "Open"
+  },
   "chatHistory": {
     "loadEarlier": "Load earlier",
     "loadingEarlier": "Loading earlier…",

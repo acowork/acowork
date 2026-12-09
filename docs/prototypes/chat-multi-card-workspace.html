@@ -1,0 +1,881 @@
+<!DOCTYPE html>
+<html lang="zh" class="theme-default">
+<head>
+<meta charset="UTF-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<title>多卡多 Bot 并行工作区 — 交互原型</title>
+<style>
+  /* ─────────────────────────────────────────────────────────────────────
+     Token layer — copied VERBATIM from the app, so the prototype cannot
+     drift from the product it previews.
+
+       * surface / text / border / accent values: apps/acowork-desktop/src/styles/themes/default.css
+         (`:root.theme-default` and `:root.theme-default.dark`)
+       * accent / chat-user / radius values: apps/acowork-desktop/src/styles/globals.css
+         (`:root`, `.dark`, `@theme`)
+       * shape constants (14px nested panel, 22px composer shell, surface
+         ladder): apps/acowork-desktop/src/components/common/capsule.ts
+         and apps/acowork-desktop/src/lib/ui-styles.ts
+
+     No bespoke colours and no bespoke radii are declared below this block.
+     Icons are lucide (lucide-react 0.469) SVG geometry, inline.
+     ───────────────────────────────────────────────────────────────────── */
+
+  :root.theme-default {
+    --color-bg: white;
+    --color-page-bg: hsl(0 0% 100%);
+    --color-panel-block: hsl(0 0% 98%);
+    --color-panel-inset: hsl(0 0% 100%);
+    --color-panel-inset-2: hsl(0 0% 98%);
+    --color-modal-surface: hsl(0 0% 100%);
+    --color-editor-canvas: #FFFFFF;
+    --color-nav-surface: hsl(0 0% 95%);
+    --color-nav-item-hover: hsl(240 6% 90%);
+    --color-nav-divider: hsl(0 0% 78%);
+    --color-right-panel: hsl(0 0% 95%);
+    --color-chat-body: hsl(0 0% 99%);
+    --color-chat-bubble: hsl(240 4.8% 95.9% / 0.6);
+    --color-chat-title: hsl(240 4.8% 86.1% / 0.3);
+    --color-chat-input-bg: hsl(0 0% 97%);
+    --color-chat-input-top: hsl(0 0% 100%);
+    --color-chat-input-border: var(--color-border-outer);
+    --color-input-bg: hsl(0 0% 98%);
+    --color-input-border: hsl(240 5.9% 90.6%);
+    --color-border-outer: hsl(240 5.9% 93%);
+    --color-border-divider: hsl(240 5.9% 88%);
+    --color-menu-divider: hsl(240 5% 90%);
+    --color-text: hsl(240 10% 10%);
+    --color-text-secondary: hsl(0 0% 25%);
+    --color-text-tertiary: hsl(0 0% 40%);
+    --color-text-disabled: hsl(0 0% 70%);
+    --color-menu-text: hsl(240 4% 25%);
+    --color-menu-icon: hsl(240 4% 65%);
+    --color-danger-text: hsl(0 74% 42%);
+    --color-accent: #3B82F6;
+    /* globals.css:454 — light mixes 90% of the accent with black */
+    --color-accent-strong: color-mix(in srgb, var(--color-accent) 90%, black);
+    --color-chat-user: color-mix(in srgb, var(--color-accent-strong) 90%, transparent);
+    --color-chat-user-text: hsl(240 100% 100% / 1.0);
+    --color-ok-solid: #10b981;
+    --color-warning-solid: #f59e0b;
+    --color-danger-solid: #dc2626;
+    --radius-sm: 4px;
+    --radius-md: 6px;
+    --radius-lg: 8px;
+    --radius-xl: 12px;
+    --radius-2xl: 16px;
+    --radius-pill: 9999px;
+    --shadow-menu: 0 4px 6px -1px rgb(0 0 0 / 0.1), 0 2px 4px -2px rgb(0 0 0 / 0.1);
+  }
+
+  :root.theme-default.dark {
+    --color-bg: hsl(240 10% 3.9%);
+    --color-page-bg: hsl(240 3.8% 8%);
+    --color-panel-block: hsl(240 3.8% 16.7%);
+    --color-panel-inset: hsl(240 3.8% 8%);
+    --color-panel-inset-2: hsl(240 3.8% 4%);
+    --color-modal-surface: hsl(240 5% 10%);
+    --color-editor-canvas: #1E1E1E;
+    --color-nav-surface: hsl(0 0% 11.7%);
+    --color-nav-item-hover: hsl(0 0% 22%);
+    --color-nav-divider: hsl(240 4% 35%);
+    --color-right-panel: hsl(0 0% 11.7%);
+    --color-chat-body: hsl(240 3.8% 8%);
+    --color-chat-bubble: hsl(240 3.8% 15.7% / 0.3);
+    --color-chat-title: hsl(240 5.2% 26.1% / 0.3);
+    --color-chat-input-bg: hsl(0 0% 11.7%);
+    --color-chat-input-top: hsl(240 3.8% 16.7%);
+    --color-chat-input-border: var(--color-border-outer);
+    --color-input-bg: hsl(240 3.8% 12%);
+    --color-input-border: hsl(0 0% 20%);
+    --color-border-outer: hsl(0 0% 13%);
+    --color-border-divider: hsl(240 5% 17%);
+    --color-menu-divider: hsl(0 0% 20%);
+    --color-text: hsl(0 0% 90%);
+    --color-text-secondary: hsl(0 0% 80%);
+    --color-text-tertiary: hsl(0 0% 65%);
+    --color-text-disabled: hsl(0 0% 38%);
+    --color-menu-text: hsl(240 5% 85%);
+    --color-menu-icon: hsl(240 4% 46%);
+    --color-danger-text: hsl(0 91% 71%);
+    /* globals.css:783 accent-blue preset + globals.css:813 (.dark mixes 62%) */
+    --color-accent: #3B82F6;
+    --color-accent-strong: color-mix(in srgb, var(--color-accent) 62%, black);
+    --color-chat-user: color-mix(in srgb, var(--color-accent-strong) 90%, transparent);
+    --color-chat-user-text: hsl(240 100% 100% / 1.0);
+    /* globals.css:971-978 — dark flips the solid pills one step deeper */
+    --color-ok-solid: #34d399;
+    --color-warning-solid: #fbbf24;
+    --color-danger-solid: #ef4444;
+    --shadow-menu-dark: 0 4px 6px -1px rgb(0 0 0 / 0.5), 0 2px 4px -2px rgb(0 0 0 / 0.5);
+  }
+  /* globals.css:2444-2449 — dark menus drop the heavier elevation */
+  .dark .sess-menu, .dark #toast { box-shadow: var(--shadow-menu-dark); }
+  * { box-sizing: border-box; margin: 0; padding: 0; }
+  html, body { height: 100%; }
+  body {
+    font-family: -apple-system, "Inter", "Segoe UI", "PingFang SC", sans-serif;
+    font-size: 13px;
+    background: var(--color-page-bg);
+    color: var(--color-text);
+    overflow: hidden;
+    line-height: 1.5;
+  }
+  button { font: inherit; color: inherit; background: none; border: none; cursor: pointer; }
+  input  { font: inherit; color: inherit; }
+  .ic { width: 16px; height: 16px; flex: 0 0 auto; stroke: currentColor; fill: none;
+        stroke-width: 2; stroke-linecap: round; stroke-linejoin: round; }
+  .ic.sm { width: 13px; height: 13px; }
+  .ic.xs { width: 11px; height: 11px; }
+
+  /* ── App shell ── */
+  #app { display: flex; flex-direction: column; height: 100vh; }
+
+  .topbar {
+    display: flex; align-items: center; gap: 14px;
+    height: 44px; padding: 0 14px;
+    background: var(--color-panel-block);
+    border-bottom: 1px solid var(--color-border-outer);
+    flex: 0 0 auto;
+  }
+  .topbar .brand { font-weight: 600; font-size: 13px; display: inline-flex; align-items: center; gap: 7px; }
+  .topbar .hint { color: var(--color-text-tertiary); font-size: 12px; }
+  .spacer { flex: 1; }
+
+  .seg { display: inline-flex; border: 1px solid var(--color-border-outer); border-radius: var(--radius-md); overflow: hidden; }
+  .seg button { padding: 3px 10px; font-size: 12px; color: var(--color-text-secondary); }
+  .seg button + button { border-left: 1px solid var(--color-border-outer); }
+  .seg button[aria-pressed="true"] { background: var(--color-chat-user); color: var(--color-accent-strong); font-weight: 600; }
+  .ctrl { display: inline-flex; align-items: center; gap: 6px; font-size: 12px; color: var(--color-text-secondary); }
+
+  .body { flex: 1; display: flex; min-height: 0; }
+
+  /* ── Sidebar（左栏 Chat 列表，nav-surface）── */
+  .sidebar {
+    width: 248px; flex: 0 0 248px;
+    border-right: 1px solid var(--color-border-divider);
+    background: var(--color-nav-surface);
+    display: flex; flex-direction: column; min-height: 0;
+  }
+  .sidebar h4 {
+    padding: 10px 12px 6px; font-size: 11px; text-transform: uppercase;
+    letter-spacing: .8px; color: var(--color-text-tertiary);
+  }
+  .sb-list { flex: 1; overflow: auto; padding: 0 6px 12px; }
+  .sb-row {
+    display: flex; align-items: center; gap: 10px;
+    padding: 7px 8px; border-radius: var(--radius-lg); cursor: pointer;
+  }
+  .sb-row:hover { background: var(--color-nav-item-hover); }
+  .sb-row.active { background: var(--color-chat-user); }
+  .sb-ava {
+    width: 32px; height: 32px; border-radius: 50%; flex: 0 0 32px;
+    display: grid; place-items: center; font-size: 12px; font-weight: 600; color: #fff;
+    position: relative;
+  }
+  .sb-meta { min-width: 0; flex: 1; }
+  .sb-name { font-size: 13px; font-weight: 600; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .sb-sub { font-size: 11px; color: var(--color-text-tertiary); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .dot { position: absolute; right: -1px; bottom: -1px; width: 9px; height: 9px; border-radius: 50%; border: 2px solid var(--color-nav-surface); }
+  .dot.idle { background: var(--color-ok-solid); }
+  .dot.wait { background: var(--color-warning-solid); }
+  .dot.error { background: var(--color-danger-solid); }
+  .dot.running { background: var(--color-accent); animation: pulse 1.4s infinite; }
+  @keyframes pulse { 0%,100% { opacity: 1 } 50% { opacity: .35 } }
+  @keyframes spin { to { transform: rotate(360deg); } }
+
+  .stack { display: flex; }
+  .stack .sb-ava { margin-left: -10px; border: 2px solid var(--color-nav-surface); }
+  .stack .sb-ava:first-child { margin-left: 0; }
+
+  /* ── Right pane（page-bg 平面）── */
+  .pane { flex: 1; min-width: 0; display: flex; flex-direction: column; background: var(--color-page-bg); }
+
+  .pane-head {
+    display: flex; align-items: center; gap: 10px;
+    height: 40px; padding: 0 14px; flex: 0 0 auto;
+    border-bottom: 1px solid var(--color-border-outer);
+    background: var(--color-panel-block);
+  }
+  .pane-title { font-size: 13px; font-weight: 600; }
+  .pane-sub { font-size: 11px; color: var(--color-text-tertiary); }
+
+  .btn {
+    display: inline-flex; align-items: center; gap: 6px;
+    padding: 4px 10px; border-radius: var(--radius-md);
+    border: 1px solid var(--color-border-outer); background: var(--color-panel-block);
+    font-size: 12px; color: var(--color-text-secondary);
+  }
+  .btn:hover { border-color: var(--color-accent); color: var(--color-accent-strong); }
+
+  /* ── Grid mode ── */
+  .grid-wrap { flex: 1; min-height: 0; overflow: auto; padding: 12px; }
+  .grid { display: grid; grid-template-columns: repeat(3, minmax(320px, 1fr)); gap: 12px; }
+  .grid.dense { grid-template-columns: repeat(4, minmax(260px, 1fr)); }
+
+  /* ── Card（NESTED_PANEL_CN：14px 圆角 + 发丝线；表面阶梯 right-panel → panel-block → panel-inset）── */
+  .card {
+    background: var(--color-right-panel);
+    border: 1px solid var(--color-border-outer);
+    border-radius: 14px;
+    display: flex; flex-direction: column;
+    height: 320px; overflow: hidden;
+    /* 网格里只渲染视口内的卡片：离屏卡片跳过渲染，滚动进入时再排版 */
+    content-visibility: auto;
+    contain-intrinsic-size: 320px;
+  }
+  .grid.dense .card { height: 250px; contain-intrinsic-size: 250px; }
+  .card.focused { border-color: var(--color-accent); }
+
+  .card-head {
+    display: flex; align-items: center; gap: 8px;
+    padding: 8px 10px; flex: 0 0 auto;
+    border-bottom: 1px solid var(--color-border-divider);
+    background: var(--color-panel-block);
+  }
+  .card-ava {
+    width: 26px; height: 26px; border-radius: 50%; flex: 0 0 26px;
+    display: grid; place-items: center; font-size: 11px; font-weight: 600; color: #fff;
+    cursor: pointer; position: relative;
+  }
+  .card-ava::after {
+    content: "双击最大化"; position: absolute; top: 30px; left: 50%; transform: translateX(-50%);
+    background: var(--color-modal-surface); border: 1px solid var(--color-border-outer); border-radius: var(--radius-sm);
+    padding: 2px 6px; font-size: 10px; color: var(--color-text-secondary); white-space: nowrap;
+    opacity: 0; pointer-events: none; transition: opacity .15s; z-index: 20;
+  }
+  .card-ava:hover::after { opacity: 1; }
+  .card-id { min-width: 0; flex: 1; }
+  .card-name { font-size: 12px; font-weight: 600; display: flex; align-items: center; gap: 5px; }
+  .role { font-size: 10px; color: var(--color-text-tertiary); border: 1px solid var(--color-border-outer); border-radius: var(--radius-sm); padding: 0 4px; font-weight: 500; }
+  .card-session {
+    font-size: 11px; color: var(--color-text-tertiary); white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+  }
+  .card-session b { color: var(--color-text-secondary); font-weight: 600; }
+  .chev {
+    width: 22px; height: 22px; border-radius: var(--radius-sm); display: grid; place-items: center;
+    color: var(--color-text-tertiary); flex: 0 0 22px; border: none; background: none;
+  }
+  .chev:hover { background: var(--color-nav-item-hover); color: var(--color-text); }
+
+  /* session dropdown（menu 表面 + shadow-menu） */
+  .sess-menu {
+    position: fixed; z-index: 40; min-width: 220px;
+    background: var(--color-modal-surface); border: 1px solid var(--color-border-outer);
+    border-radius: var(--radius-lg); box-shadow: var(--shadow-menu);
+    padding: 4px; display: none;
+  }
+  .sess-menu.open { display: block; }
+  .sess-item { padding: 6px 8px; border-radius: var(--radius-sm); font-size: 12px; cursor: pointer; display: flex; gap: 8px; align-items: center; color: var(--color-menu-text); }
+  .sess-item:hover { background: var(--color-nav-item-hover); }
+  .sess-item.on { background: var(--color-chat-user); color: var(--color-accent-strong); }
+  .sess-item span { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .sess-item .t { margin-left: auto; font-size: 10px; color: var(--color-text-tertiary); flex: 0 0 auto; }
+
+  /* ── Card body (mini transcript, panel-inset)
+     不滚动、不分页：消息区只有一屏高度，底部对齐，
+     放不下的旧消息从顶部裁掉；要看详情一律双击头像最大化。 ── */
+  .card-body {
+    flex: 1; min-height: 0; overflow: hidden;
+    padding: 8px 10px; display: flex; flex-direction: column; justify-content: flex-end; gap: 6px;
+    background: var(--color-panel-inset);
+    font-size: 11.5px; line-height: 1.45;
+  }
+  .bubble { max-width: 92%; padding: 5px 8px; border-radius: var(--radius-xl); word-break: break-word; }
+  .bubble.user { align-self: flex-end; background: var(--color-chat-user); color: var(--color-chat-user-text); border-bottom-right-radius: var(--radius-sm); }
+  .bubble.bot  { align-self: flex-start; background: var(--color-chat-bubble); color: var(--color-text); border-bottom-left-radius: var(--radius-sm); }
+  .bubble .meta { font-size: 10px; color: var(--color-text-tertiary); margin-top: 2px; }
+  .bubble.user .meta { color: var(--color-chat-user-text); opacity: .8; }
+  /* 卡内文本按剩余行数截断（--lines 由填充算法算出）——正文不全量进 DOM */
+  .bubble .tx {
+    display: -webkit-box; -webkit-line-clamp: var(--lines, 3); -webkit-box-orient: vertical;
+    overflow: hidden;
+  }
+
+  /* 需要用户确认的动作块：永远贴在卡片底部（最后一段），不因裁剪而消失，
+     按钮可点。原型里模拟「批准 / 拒绝」这类审批弹块。 */
+  .card-prompt {
+    margin-top: 2px; flex: 0 0 auto;
+    border: 1px solid var(--color-border-outer); border-radius: var(--radius-lg);
+    background: var(--color-panel-block); padding: 6px 8px;
+    display: flex; align-items: center; gap: 6px;
+  }
+  .card-prompt .q { font-size: 11px; color: var(--color-text-secondary); flex: 1; min-width: 0;
+                    white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .card-prompt .act {
+    font-size: 11px; padding: 2px 8px; border-radius: var(--radius-sm);
+    border: 1px solid var(--color-border-outer); background: var(--color-panel-inset);
+    color: var(--color-text-secondary); flex: 0 0 auto;
+  }
+  .card-prompt .act:hover { border-color: var(--color-accent); color: var(--color-accent-strong); }
+  .card-prompt .act.ok { background: var(--color-accent-strong); border-color: var(--color-accent-strong); color: #fff; }
+  .card-prompt .act.ok:hover { filter: brightness(1.06); color: #fff; }
+
+  /* explore — 恒折叠，只显示最新 step */
+  .explore {
+    align-self: stretch; border: 1px solid var(--color-border-divider); border-radius: var(--radius-lg);
+    padding: 4px 8px; font-size: 11px; color: var(--color-text-secondary);
+    background: var(--color-panel-block); display: flex; align-items: center; gap: 6px; cursor: default;
+  }
+  .explore .spin { animation: spin 1.1s linear infinite; color: var(--color-accent); }
+  .explore .step { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; flex: 1; }
+  .explore .step b { color: var(--color-text); font-weight: 600; }
+  .explore .cnt { font-size: 10px; color: var(--color-text-tertiary); flex: 0 0 auto; }
+  .explore .locked { font-size: 10px; color: var(--color-text-disabled); flex: 0 0 auto; display: inline-flex; align-items: center; gap: 3px; }
+
+  .more { align-self: center; font-size: 10px; color: var(--color-text-tertiary); }
+
+  /* ── Mini composer（COMPOSER_SHELL_CN 缩比：22px → 14px 圆角，chat-input-top 卡面）── */
+  .card-foot {
+    flex: 0 0 auto; padding: 6px 8px 8px;
+    border-top: 1px solid var(--color-border-divider);
+    background: var(--color-right-panel);
+  }
+  .composer {
+    display: flex; align-items: center; gap: 6px;
+    border: 1px solid var(--color-chat-input-border); border-radius: 14px;
+    background: var(--color-chat-input-top); padding: 4px 6px;
+  }
+  .composer input { flex: 1; border: none; background: none; outline: none; font-size: 11.5px; min-width: 0; color: var(--color-text); }
+  .composer input::placeholder { color: var(--color-text-disabled); }
+  .send {
+    width: 20px; height: 20px; border-radius: 50%; display: grid; place-items: center;
+    background: var(--color-text); color: var(--color-bg); flex: 0 0 20px; border: none;
+  }
+  .send .ic { width: 12px; height: 12px; }
+  .card-foot .tip { font-size: 10px; color: var(--color-text-tertiary); margin-top: 4px; display: inline-flex; align-items: center; gap: 4px; }
+
+  /* ── Fullscreen mode（现有全屏聊天原样）── */
+  .full { flex: 1; min-height: 0; display: flex; flex-direction: column; background: var(--color-chat-body); }
+  .full-body {
+    flex: 1; min-height: 0; overflow: auto; padding: 16px 22px;
+    display: flex; flex-direction: column; gap: 10px; font-size: 13.5px;
+  }
+  .full .bubble { max-width: 78%; padding: 8px 12px; }
+  .full-body .explore { font-size: 12.5px; padding: 6px 10px; }
+  .full-foot { border-top: 1px solid var(--color-border-outer); background: var(--color-chat-input-bg); padding: 10px 22px 12px; }
+  .full-foot .composer { border-radius: 22px; padding: 8px 10px; min-height: 44px; }
+  .full-foot .composer input { font-size: 13.5px; }
+  .full-foot .send { width: 32px; height: 32px; flex: 0 0 32px; }
+  .full-foot .send .ic { width: 16px; height: 16px; }
+  .full-foot .strip { display: flex; gap: 8px; margin-top: 6px; font-size: 11px; color: var(--color-text-tertiary); align-items: center; }
+  .pill { border: 1px solid var(--color-border-outer); border-radius: var(--radius-pill); padding: 1px 8px; background: var(--color-panel-inset); }
+
+  /* ── Toast ── */
+  #toast {
+    position: fixed; left: 50%; bottom: 26px; transform: translateX(-50%) translateY(20px);
+    background: var(--color-modal-surface); border: 1px solid var(--color-border-outer); border-radius: var(--radius-lg);
+    padding: 8px 14px; font-size: 12px; color: var(--color-text);
+    box-shadow: var(--shadow-menu); opacity: 0; pointer-events: none;
+    transition: opacity .2s, transform .2s; z-index: 90;
+  }
+  #toast.show { opacity: 1; transform: translateX(-50%) translateY(0); }
+
+  .legend { font-size: 11px; color: var(--color-text-tertiary); display: inline-flex; align-items: center; gap: 5px; }
+</style>
+</head>
+<body>
+<div id="app">
+  <div class="topbar">
+    <span class="brand" id="brand"><!-- icon injected --></span>
+    <span class="hint">交互原型 · 对应 t-8e2cea09 布局设计稿</span>
+    <span class="spacer"></span>
+
+    <span class="ctrl">视图
+      <span class="seg" id="seg-view">
+        <button data-v="grid" aria-pressed="true">网格</button>
+        <button data-v="full" aria-pressed="false">全屏</button>
+      </span>
+    </span>
+    <span class="ctrl">每屏
+      <span class="seg" id="seg-count">
+        <button data-n="6" aria-pressed="true">6</button>
+        <button data-n="12" aria-pressed="false">12</button>
+      </span>
+    </span>
+    <span class="ctrl">卡内发送
+      <span class="seg" id="seg-send">
+        <button data-s="ro" aria-pressed="true">只读</button>
+        <button data-s="rw" aria-pressed="false">可发</button>
+      </span>
+    </span>
+    <button class="btn" id="theme-btn"><span id="theme-ic"></span><span id="theme-label">暗色</span></button>
+  </div>
+
+  <div class="body">
+    <!-- 左栏：Chat 下的 Bot / Group 列表 -->
+    <aside class="sidebar">
+      <h4>Chat</h4>
+      <div class="sb-list" id="sb-list"></div>
+    </aside>
+
+    <!-- 右栏：网格态 / 全屏态 -->
+    <section class="pane">
+      <div class="pane-head">
+        <span class="pane-title" id="pane-title">并行工作区</span>
+        <span class="pane-sub" id="pane-sub">左侧有 N 个 Bot/Group，右侧同屏 N 张卡</span>
+        <span class="spacer"></span>
+        <span class="legend" id="legend"></span>
+        <button class="btn" id="grid-btn"><span id="grid-ic"></span>网格视图</button>
+      </div>
+      <div class="grid-wrap" id="grid-wrap">
+        <div class="grid" id="grid"></div>
+      </div>
+      <div class="full" id="full" style="display:none">
+        <div class="full-body" id="full-body"></div>
+        <div class="full-foot">
+          <div class="composer">
+            <input placeholder="发给当前 Bot…" id="full-input" />
+            <button class="send" id="full-send"><span id="full-send-ic"></span></button>
+          </div>
+          <div class="strip">
+            <span class="pill">模型</span><span class="pill">推理档位</span><span class="pill">工作区</span>
+            <span>↑ Enter 发送</span>
+          </div>
+        </div>
+      </div>
+    </section>
+  </div>
+</div>
+
+<div id="toast"></div>
+<div class="sess-menu" id="sess-menu"></div>
+
+<script>
+/* ── Lucide icons (lucide-react 0.469 geometry, inlined) ────────────── */
+const ICONS = {
+  "chevron-down": '<path d="m6 9 6 6 6-6"/>',
+  "layout-grid": '<rect width="7" height="7" x="3" y="3" rx="1"/><rect width="7" height="7" x="14" y="3" rx="1"/><rect width="7" height="7" x="14" y="14" rx="1"/><rect width="7" height="7" x="3" y="14" rx="1"/>',
+  "moon": '<path d="M12 3a6 6 0 0 0 9 9 9 9 0 1 1-9-9Z"/>',
+  "sun": '<circle cx="12" cy="12" r="4"/><path d="M12 2v2"/><path d="M12 20v2"/><path d="m4.93 4.93 1.41 1.41"/><path d="m17.66 17.66 1.41 1.41"/><path d="M2 12h2"/><path d="M20 12h2"/><path d="m6.34 17.66-1.41 1.41"/><path d="m19.07 4.93-1.41 1.41"/>',
+  "send": '<path d="M14.536 21.686a.5.5 0 0 0 .937-.024l6.5-19a.496.496 0 0 0-.635-.635l-19 6.5a.5.5 0 0 0-.024.937l7.93 3.18a2 2 0 0 1 1.112 1.11z"/><path d="m21.854 2.147-10.94 10.939"/>',
+  "lock": '<rect width="18" height="11" x="3" y="11" rx="2" ry="2"/><path d="M7 11V7a5 5 0 0 1 10 0v4"/>',
+  "users": '<path d="M16 21v-2a4 4 0 0 0-4-4H6a4 4 0 0 0-4 4v2"/><circle cx="9" cy="7" r="4"/><path d="M22 21v-2a4 4 0 0 0-3-3.87"/><path d="M16 3.13a4 4 0 0 1 0 7.75"/>',
+  "bot": '<path d="M12 8V4H8"/><rect width="16" height="12" x="4" y="8" rx="2"/><path d="M2 14h2"/><path d="M20 14h2"/><path d="M15 13v2"/><path d="M9 13v2"/>',
+  "maximize-2": '<polyline points="15 3 21 3 21 9"/><polyline points="9 21 3 21 3 15"/><line x1="21" x2="14" y1="3" y2="10"/><line x1="3" x2="10" y1="21" y2="14"/>',
+  "minimize-2": '<polyline points="4 14 10 14 10 20"/><polyline points="20 10 14 10 14 4"/><line x1="14" x2="21" y1="10" y2="3"/><line x1="3" x2="10" y1="21" y2="14"/>',
+  "loader-circle": '<path d="M21 12a9 9 0 1 1-6.219-8.56"/>',
+  "message-square": '<path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z"/>',
+};
+function icon(name, cls) {
+  return `<svg class="ic${cls ? " " + cls : ""}" viewBox="0 0 24 24" aria-hidden="true">${ICONS[name] || ""}</svg>`;
+}
+
+/* ── Mock data ─────────────────────────────────────────────────────── */
+const BOTS = [
+  { id: "prd",  name: "PRD.Lucy",  role: "产品经理",   color: "#6366F1", state: "running",
+    sessions: ["t-8e2cea09 布局设计 v1", "会话拆分方案讨论", "Q4 路线图评审"] },
+  { id: "arch", name: "Architect", role: "架构师",     color: "#0EA5E9", state: "idle",
+    sessions: ["ADR-125 状态机评审", "网关边界重构"] },
+  { id: "sse",  name: "SSE.Dev",   role: "高级工程师", color: "#10B981", state: "running",
+    sessions: ["桌面端 chat 渲染性能", "修复 transcript 抖动"] },
+  { id: "qa",   name: "QA.Tom",    role: "质量保障",   color: "#F59E0B", state: "wait",
+    sessions: ["多卡工作区验收用例", "回归测试报告"] },
+  { id: "docs", name: "Docs",      role: "文档管理",   color: "#EC4899", state: "idle",
+    sessions: ["PRD 归档"] },
+  { id: "pony", name: "Ponytail",  role: "高级工程师", color: "#8B5CF6", state: "error",
+    sessions: ["CI 失败排查"] },
+  { id: "ux",   name: "UX.Kate",   role: "体验设计",   color: "#F97316", state: "idle",
+    sessions: ["卡片信息密度评审", "空态与加载态走查"] },
+  { id: "sec",  name: "Sec.Owl",   role: "安全合规",   color: "#14B8A6", state: "idle",
+    sessions: ["权限模型评审"] },
+  { id: "data", name: "Data.Mia",  role: "数据分析",   color: "#0F766E", state: "wait",
+    sessions: ["埋点方案对齐"] },
+  { id: "ops",  name: "Ops.Rex",   role: "运维",       color: "#64748B", state: "idle",
+    sessions: ["发布窗口确认"] },
+];
+
+const GROUPS = [
+  { id: "g1", name: "研发小队", color: "#64748B", members: ["sse", "arch", "docs"],
+    sessions: ["多卡工作区联调", "发布前检查"] },
+  { id: "g2", name: "产品讨论组", color: "#64748B", members: ["prd", "qa"],
+    sessions: ["卡片信息密度评审"] },
+];
+
+function seedMessages(n) {
+  const out = [];
+  const texts = [
+    "帮我看下这次改动的边界。",
+    "已确认：网格态卡片与左栏列表一一对应，超出部分可滚动。",
+    "字号缩比后气泡没有横向溢出。",
+    "Explore 块在卡内恒折叠，只显示最新 step。",
+    "收到，我把验收标准补齐。",
+  ];
+  for (let i = 0; i < n; i++) {
+    out.push({ who: i % 2 === 0 ? "user" : "bot", text: texts[i % texts.length] });
+  }
+  return out;
+}
+const DATA = {};
+BOTS.forEach(b => DATA[b.id] = { msgs: seedMessages(5), explore: b.state === "running" ? 3 : 0 });
+GROUPS.forEach(g => DATA[g.id] = { msgs: seedMessages(4), explore: 0 });
+/* 一个待确认的动作块（模拟审批弹块）——卡内必须可见且可点 */
+DATA.qa.msgs.push({ who: "bot", text: "需要确认：是否把 v3 设计稿提交评审？", actions: true });
+
+/* ── State ─────────────────────────────────────────────────────────── */
+const state = {
+  view: "grid",            // grid | full
+  focusId: null,           // fullscreen target
+  cardCount: 6,
+  cardSend: "ro",          // ro | rw
+  sessions: {},            // id -> session title
+  resolved: {},            // id -> 动作块已处理
+};
+BOTS.concat(GROUPS).forEach(o => state.sessions[o.id] = o.sessions[0]);
+
+const ALL = BOTS.concat(GROUPS);
+const byId = id => ALL.find(o => o.id === id);
+
+/* ── Helpers ───────────────────────────────────────────────────────── */
+const $ = s => document.querySelector(s);
+function toast(msg) {
+  const t = $("#toast"); t.textContent = msg; t.classList.add("show");
+  clearTimeout(toast._t); toast._t = setTimeout(() => t.classList.remove("show"), 2200);
+}
+function avatarHTML(o, cls) {
+  if (o.members) {
+    return `<div class="stack">${o.members.map(m => {
+      const b = byId(m);
+      return `<div class="sb-ava" style="background:${b.color}">${b.name.slice(0,2)}</div>`;
+    }).join("")}</div>`;
+  }
+  return `<div class="${cls}" style="background:${o.color}">${o.name.slice(0,2)}</div>`;
+}
+function stateDot(o, inline) {
+  if (o.state === "running") {
+    return `<span class="dot running" style="${inline ? "position:static;border:none" : ""}"></span>`;
+  }
+  return `<span class="dot ${o.state}" style="${inline ? "position:static;border:none" : ""}"></span>`;
+}
+
+/* ── Sidebar ───────────────────────────────────────────────────────── */
+function renderSidebar() {
+  $("#sb-list").innerHTML =
+    BOTS.map(o => `
+      <div class="sb-row ${state.view === "full" && state.focusId === o.id ? "active" : ""}" data-id="${o.id}">
+        ${avatarHTML(o, "sb-ava")}
+        <div class="sb-meta">
+          <div class="sb-name">${o.name}</div>
+          <div class="sb-sub">${o.role} · ${state.sessions[o.id]}</div>
+        </div>
+        ${stateDot(o, true)}
+      </div>`).join("") +
+    GROUPS.map(o => `
+      <div class="sb-row ${state.view === "full" && state.focusId === o.id ? "active" : ""}" data-id="${o.id}">
+        ${avatarHTML(o, "")}
+        <div class="sb-meta">
+          <div class="sb-name">${o.name}</div>
+          <div class="sb-sub">${o.members.length} 位成员 · ${state.sessions[o.id]}</div>
+        </div>
+        ${icon("users", "xs")}
+      </div>`).join("");
+  $("#sb-list").querySelectorAll(".sb-row").forEach(r => {
+    r.addEventListener("click", () => openFull(r.dataset.id));
+  });
+}
+
+/* ── Grid ──────────────────────────────────────────────────────────── */
+/* 卡内不滚动、不分页：消息区只有一屏高度，按「可用高度」换算成行数预算，
+   从最新一条往回填，最后一条按剩余行数截断——填满一屏，不多不少。
+   不按条数限制：消息长短不一，按条数要么露白、要么装不下。 */
+const HARD_CAP = 30;          /* 会话再长，也只把最近 30 条带进 DOM */
+const FIT = { bodyH: 0, bodyW: 0, charW: 6, lineH: 17, bubblePad: 10, gap: 6, cpl: 18 };
+
+function measureFit() {
+  const body = $("#grid").querySelector(".card-body");
+  if (!body) return;
+  const cs = getComputedStyle(body);
+  const bubble = body.querySelector(".bubble");
+  if (bubble) {
+    const bs = getComputedStyle(bubble);
+    FIT.bubblePad = (parseFloat(bs.paddingTop) || 0) + (parseFloat(bs.paddingBottom) || 0);
+    FIT.lineH = (parseFloat(getComputedStyle(bubble.querySelector(".tx") || bubble).lineHeight) || 17);
+  }
+  FIT.gap = parseFloat(cs.rowGap || cs.gap || 6) || 6;
+  FIT.bodyH = body.clientHeight;
+  FIT.bodyW = body.clientWidth;
+  if (!FIT.bodyH) { FIT.bodyH = 210; FIT.bodyW = 190; }   /* 无布局环境兜底 */
+  const probe = document.createElement("span");
+  probe.style.cssText = "position:absolute;visibility:hidden;white-space:pre;font-size:11.5px";
+  probe.textContent = "字字字字字字字字字字";
+  document.body.appendChild(probe);
+  const w = probe.getBoundingClientRect().width / 10;
+  probe.remove();
+  FIT.charW = w > 0 ? w : 11.5;
+  FIT.cpl = Math.max(4, Math.floor((FIT.bodyW - 22) / FIT.charW));
+}
+
+function msgLines(text) {
+  return Math.max(1, Math.ceil(text.length / FIT.cpl));
+}
+function trunc(t, max) {
+  max = max || 46;
+  return t.length > max ? t.slice(0, max) + "…" : t;
+}
+function promptHTML(o) {
+  const m = DATA[o.id].msgs.filter(x => x.actions).slice(-1)[0];
+  if (!m || state.resolved[o.id]) return "";
+  return `
+    <div class="card-prompt">
+      <span class="q">${icon("bot", "xs")}${trunc(m.text, 28)}</span>
+      <button class="act ok" data-act="approve" data-id="${o.id}">批准</button>
+      <button class="act" data-act="reject" data-id="${o.id}">拒绝</button>
+    </div>`;
+}
+
+/* 从最新一条往回填，直到用完可用高度；最后一条按剩余行数截断 */
+function fitMessages(o) {
+  const d = DATA[o.id];
+  const pool = d.msgs.slice(-HARD_CAP);
+  const hasPrompt = d.msgs.some(x => x.actions) && !state.resolved[o.id];
+  const hasExplore = !!d.explore;
+  let budget = FIT.bodyH - 16 - (hasPrompt ? 34 : 0) - (hasExplore ? 26 : 0);
+  const chosen = [];
+  let used = 0;
+  for (let i = pool.length - 1; i >= 0; i--) {
+    const m = pool[i];
+    const lines = msgLines(m.text);
+    const h = lines * FIT.lineH + FIT.bubblePad + FIT.gap;
+    if (used + h <= budget) { chosen.push({ m, clamp: 0 }); used += h; continue; }
+    const remaining = Math.max(0, budget - used);
+    const maxLines = Math.floor((remaining - FIT.bubblePad - FIT.gap) / FIT.lineH);
+    if (maxLines >= 1) chosen.push({ m, clamp: maxLines });
+    break;
+  }
+  chosen.reverse();
+  return { items: chosen, hidden: d.msgs.length - chosen.length };
+}
+
+function cardHTML(o) {
+  const d = DATA[o.id];
+  const sess = state.sessions[o.id];
+  const fit = fitMessages(o);
+  const msgs = fit.items.map(it => `
+    <div class="bubble ${it.m.who}" data-lines="${it.clamp || msgLines(it.m.text)}">
+      <span class="tx"${it.clamp ? ` style="--lines:${it.clamp}"` : ""}>${it.m.text}</span>
+    </div>`).join("") +
+    (d.explore ? `
+      <div class="explore">
+        <span class="spin">${icon("loader-circle", "xs")}</span>
+        <span class="step">正在探索… <b>${["读取 session 列表","更新卡片状态","校验字号覆写"][d.explore % 3]}</b></span>
+        <span class="cnt">${d.explore} steps</span>
+        <span class="locked">${icon("lock", "xs")}折叠</span>
+      </div>` : "") +
+    promptHTML(o);
+  return `
+  <div class="card" data-id="${o.id}">
+    <div class="card-head">
+      ${o.members ? avatarHTML(o, "") : `<div class="card-ava" data-dbl="${o.id}" style="background:${o.color}">${o.name.slice(0,2)}${stateDot(o, false)}</div>`}
+      <div class="card-id">
+        <div class="card-name">${o.name} ${o.role ? `<span class="role">${o.role}</span>` : ""}</div>
+        <div class="card-session">session：<b>${sess}</b></div>
+      </div>
+      <button class="chev" data-sess="${o.id}" title="切换 session">${icon("chevron-down", "sm")}</button>
+    </div>
+    <div class="card-body">${msgs}</div>
+    <div class="card-foot">
+      <div class="composer">
+        <input placeholder="给 ${o.name} 发消息…" data-in="${o.id}" ${state.cardSend === "ro" ? "readonly" : ""} />
+        <button class="send" data-send="${o.id}" title="发送">${icon("send")}</button>
+      </div>
+      ${state.cardSend === "ro"
+        ? `<div class="tip">${icon("lock", "xs")}只读占位：卡内不发送，双击头像进全屏后发送</div>`
+        : `<div class="tip">${icon("message-square", "xs")}可发送：消息直接进入该 Bot 的当前 session</div>`}
+      ${fit.hidden > 0 ? `<div class="tip">${icon("maximize-2", "xs")}前面还有 ${fit.hidden} 条，双击头像看全部</div>` : ""}
+    </div>
+  </div>`;
+}
+
+function renderGrid() {
+  const items = ALL.slice(0, state.cardCount);
+  const grid = $("#grid");
+  grid.className = "grid" + (state.cardCount === 12 ? " dense" : "");
+  grid.innerHTML = items.map(cardHTML).join("");
+}
+
+/* 渲染后按真实高度复核：仍溢出就把最老一条的显示行数往下压，压到 1 行还溢出就丢弃；
+   动作块（.card-prompt）永远不参与裁剪。 */
+function verifyFit() {
+  $("#grid").querySelectorAll(".card-body").forEach(body => {
+    let guard = 0;
+    while (body.scrollHeight > body.clientHeight && guard++ < 12) {
+      const bubbles = body.querySelectorAll(".bubble");
+      if (!bubbles.length) break;
+      const oldest = bubbles[0];
+      const others = body.scrollHeight - oldest.offsetHeight;
+      const avail = body.clientHeight - others;
+      const maxLines = Math.floor((avail - FIT.bubblePad) / FIT.lineH);
+      const cur = +(oldest.dataset.lines || 1);
+      if (maxLines >= 1 && maxLines < cur) {
+        oldest.dataset.lines = maxLines;
+        oldest.querySelector(".tx").style.setProperty("--lines", maxLines);
+        continue;
+      }
+      oldest.remove();
+    }
+  });
+}
+
+function sendMini(id, input) {
+  if (state.cardSend === "ro") { toast("只读模式：进入全屏后才能发送"); return; }
+  const v = (input.value || "").trim();
+  if (!v) return;
+  DATA[id].msgs.push({ who: "user", text: v });
+  input.value = "";
+  renderGrid(); renderSidebar();
+  toast("已发送到 " + byId(id).name);
+}
+
+/* ── Delegated events（网格只有三个监听器，与卡片数量无关）───────── */
+const grid = $("#grid");
+grid.addEventListener("click", e => {
+  const act = e.target.closest("[data-act]");
+  if (act) {
+    e.stopPropagation();
+    const id = act.dataset.id;
+    state.resolved[id] = true;
+    toast(act.dataset.act === "approve" ? `已批准 · ${byId(id).name}` : `已拒绝 · ${byId(id).name}`);
+    renderGrid(); if (state.view === "full") renderFull();
+    return;
+  }
+  const sess = e.target.closest("[data-sess]");
+  if (sess) { e.stopPropagation(); openSessMenu(sess, sess.dataset.sess); return; }
+  const send = e.target.closest("[data-send]");
+  if (send) {
+    const id = send.dataset.send;
+    sendMini(id, grid.querySelector(`[data-in="${id}"]`));
+  }
+});
+grid.addEventListener("dblclick", e => {
+  const ava = e.target.closest("[data-dbl]");
+  if (ava) { openFull(ava.dataset.dbl); return; }
+  if (e.target.closest(".composer") || e.target.closest(".chev")) return;
+  const card = e.target.closest(".card");
+  if (card) openFull(card.dataset.id);
+});
+grid.addEventListener("keydown", e => {
+  const inp = e.target.closest("[data-in]");
+  if (inp && e.key === "Enter") { e.preventDefault(); sendMini(inp.dataset.in, inp); }
+});
+
+/* ── Session dropdown ──────────────────────────────────────────────── */
+function openSessMenu(anchor, id) {
+  const o = byId(id), menu = $("#sess-menu");
+  menu.innerHTML = o.sessions.map(s => `
+    <div class="sess-item ${s === state.sessions[id] ? "on" : ""}" data-s="${s}">
+      <span>${s}</span><span class="t">${s === state.sessions[id] ? "当前" : ""}</span>
+    </div>`).join("");
+  const r = anchor.getBoundingClientRect();
+  menu.style.left = Math.min(r.right - 220, window.innerWidth - 232) + "px";
+  menu.style.top = (r.bottom + 4) + "px";
+  menu.classList.add("open");
+  menu.querySelectorAll(".sess-item").forEach(it => {
+    it.addEventListener("click", () => {
+      state.sessions[id] = it.dataset.s;
+      menu.classList.remove("open");
+      renderGrid(); renderSidebar();
+      if (state.view === "full") renderFull();
+      toast(`${o.name} 切换到 session「${it.dataset.s}」`);
+    });
+  });
+}
+document.addEventListener("click", e => {
+  if (!e.target.closest("#sess-menu") && !e.target.closest("[data-sess]")) $("#sess-menu").classList.remove("open");
+});
+
+/* ── Fullscreen ────────────────────────────────────────────────────── */
+function openFull(id) {
+  state.view = "full"; state.focusId = id;
+  $("#seg-view").querySelectorAll("button").forEach(b => b.setAttribute("aria-pressed", b.dataset.v === "full"));
+  renderAll(); renderFull();
+}
+function closeFull() {
+  state.view = "grid"; state.focusId = null;
+  $("#seg-view").querySelectorAll("button").forEach(b => b.setAttribute("aria-pressed", b.dataset.v === "grid"));
+  renderAll();
+}
+function renderFull() {
+  const o = byId(state.focusId); if (!o) return;
+  const d = DATA[o.id];
+  $("#pane-title").textContent = o.name;
+  $("#pane-sub").textContent = `全屏聊天 · session「${state.sessions[o.id]}」`;
+
+  $("#full-body").innerHTML =
+    d.msgs.map(m => `<div class="bubble ${m.who}">${m.text}<div class="meta">${m.who === "user" ? "我" : o.name}</div></div>`).join("") +
+    (d.explore ? `<div class="explore"><span class="spin">${icon("loader-circle")}</span><span class="step">正在探索… <b>更新卡片状态</b></span><span class="cnt">${d.explore} steps</span><span class="locked">${icon("lock", "sm")}卡内折叠 / 全屏可展开</span></div>` : "") +
+    promptHTML(o);
+  $("#full-body").scrollTop = $("#full-body").scrollHeight;
+}
+/* 全屏态的动作块同样可点 */
+$("#full-body").addEventListener("click", e => {
+  const act = e.target.closest("[data-act]");
+  if (!act) return;
+  const id = act.dataset.id;
+  state.resolved[id] = true;
+  toast(act.dataset.act === "approve" ? `已批准 · ${byId(id).name}` : `已拒绝 · ${byId(id).name}`);
+  renderGrid(); renderFull();
+});
+
+/* ── Render orchestrator ───────────────────────────────────────────── */
+function renderAll() {
+  const gridMode = state.view === "grid";
+  $("#grid-wrap").style.display = gridMode ? "" : "none";
+  $("#full").style.display = gridMode ? "none" : "flex";
+  $("#pane-title").textContent = gridMode ? "并行工作区" : (byId(state.focusId)?.name || "");
+  $("#pane-sub").textContent = gridMode
+    ? `左侧有 ${ALL.length} 个 Bot/Group，右侧同屏 ${Math.min(ALL.length, state.cardCount)} 张卡`
+    : `全屏聊天 · session「${state.sessions[state.focusId] || ""}」`;
+  $("#legend").innerHTML = gridMode
+    ? `${icon("maximize-2", "xs")}双击卡片头像 = 最大化`
+    : `${icon("minimize-2", "xs")}全屏态`;
+  renderSidebar();
+  renderGrid();
+}
+
+/* ── Controls ──────────────────────────────────────────────────────── */
+$("#seg-view").addEventListener("click", e => {
+  const b = e.target.closest("button"); if (!b) return;
+  if (b.dataset.v === "grid") { state.view = "grid"; state.focusId = null; renderAll(); }
+  else { if (!state.focusId) state.focusId = ALL[0].id; state.view = "full"; renderAll(); renderFull(); }
+});
+$("#seg-count").addEventListener("click", e => {
+  const b = e.target.closest("button"); if (!b) return;
+  state.cardCount = +b.dataset.n;
+  $("#seg-count").querySelectorAll("button").forEach(x => x.setAttribute("aria-pressed", x === b));
+  renderGrid(); renderAll();
+});
+$("#seg-send").addEventListener("click", e => {
+  const b = e.target.closest("button"); if (!b) return;
+  state.cardSend = b.dataset.s;
+  $("#seg-send").querySelectorAll("button").forEach(x => x.setAttribute("aria-pressed", x === b));
+  renderGrid();
+  toast(state.cardSend === "ro" ? "卡内发送：只读（建议方案）" : "卡内发送：可发送（备选方案）");
+});
+$("#grid-btn").addEventListener("click", () => {
+  if (state.view === "full") closeFull();
+  else { state.view = "grid"; state.focusId = null; renderAll(); }
+});
+$("#theme-btn").addEventListener("click", () => {
+  const dark = document.documentElement.classList.toggle("dark");
+  $("#theme-ic").innerHTML = icon(dark ? "sun" : "moon", "sm");
+  $("#theme-label").textContent = dark ? "亮色" : "暗色";
+});
+
+/* ── Boot ──────────────────────────────────────────────────────────── */
+$("#brand").innerHTML = `${icon("bot")}<span>ACowork · 多卡并行工作区</span>`;
+$("#grid-ic").innerHTML = icon("layout-grid", "sm");
+$("#full-send-ic").innerHTML = icon("send");
+$("#theme-ic").innerHTML = icon("moon", "sm");
+renderAll();
+
+/* 先按估算填，再按真实高度复核：两遍之后卡内恰好满一屏 */
+function refit() {
+  measureFit();
+  renderGrid();
+  verifyFit();
+}
+requestAnimationFrame(refit);
+window.addEventListener("resize", () => { if (state.view === "grid") refit(); });
+</script>
+</body>
+</html>

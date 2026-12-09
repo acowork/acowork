@@ -6,13 +6,13 @@ import { isProcessing } from "../../lib/types";
 import { needsAttention } from "../../lib/sessionAttention";
 import { cn } from "../../lib/utils";
 import { DIALOG_FRAME_CLASS } from "../../lib/dialogChrome";
-import { listRowHover } from "../../lib/ui-styles";
+import { listRowHover, toolbarIconButton } from "../../lib/ui-styles";
 import {
   ContextMenu,
   useContextMenu,
   type ContextMenuItem,
 } from "../common/ContextMenu";
-import { Plus, Clock, X, Trash2, ChevronLeft, ChevronRight, Search, TriangleAlert, XSquare, Pencil } from "lucide-react";
+import { Plus, Clock, X, Trash2, ChevronLeft, ChevronRight, Search, TriangleAlert, XSquare, Pencil, Minimize2 } from "lucide-react";
 import { OutlineChatIcon, FilledChatIcon } from "../common/ChatIcon";
 import { OutlineBrainIcon, FilledBrainIcon } from "../common/BrainIcon";
 import { OutlineChatHistoryIcon } from "../common/ChatHistoryIcon";
@@ -399,9 +399,18 @@ interface SessionTabBarProps {
    *  transcript, so it is meaningless over an execution session. When omitted
    *  (local mode / chat surface unreachable) the bar renders no history tile. */
   onOpenChatHistory?: () => void;
+  /** Collapse this page to the multi-chat grid (design §6). Omitted where the
+   *  page has no grid to collapse into (local mode, the legacy rollback
+   *  surface), so the strip stays exactly as it was there. */
+  onMinimize?: () => void;
 }
 
-export function SessionTabBar({ agentId, chatTab, onOpenChatHistory }: SessionTabBarProps) {
+export function SessionTabBar({
+  agentId,
+  chatTab,
+  onOpenChatHistory,
+  onMinimize,
+}: SessionTabBarProps) {
   const { t } = useTranslation();
   const agent = useChatStore((s) => s.agentStates[agentId]);
   const openSessionIds = agent?.openSessionIds ?? [];
@@ -961,6 +970,23 @@ export function SessionTabBar({ agentId, chatTab, onOpenChatHistory }: SessionTa
             />
           )}
         </div>
+
+        {/* Minimise to the grid: a view switch of THIS pane, so it sits with
+            the other pane-level controls rather than in the window chrome.
+            24px tile, same geometry as its neighbours. */}
+        {onMinimize ? (
+          <Tooltip content={t("chatWorkspace.minimize")} variant="plain">
+            <button
+              type="button"
+              aria-label={t("chatWorkspace.minimize")}
+              data-testid="chat-minimize"
+              className={cn(toolbarIconButton, "h-6 w-6")}
+              onClick={onMinimize}
+            >
+              <Minimize2 className="h-3.5 w-3.5" aria-hidden />
+            </button>
+          </Tooltip>
+        ) : null}
 
         {/* Right-panel toggle — right of 🕐, same 24px tile geometry as its
             siblings. The panel it collapses is this chat surface's own right
