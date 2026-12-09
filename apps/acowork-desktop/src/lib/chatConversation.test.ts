@@ -142,4 +142,13 @@ describe("session scoping", () => {
     expect(scopeToSession(rows, "exec-8").map((r) => r.seq)).toEqual([3, 4]);
     expect(scopeToSession(rows, "exec-7").map((r) => r.seq)).toEqual([1, 2]);
   });
+
+  it("keeps a question no round has answered yet", () => {
+    // The send path writes the human's row BEFORE the round that answers it
+    // exists, so "unanswered" must not mean "another session's". Dropping it
+    // left the card on the previous exchange: the message the reader had just
+    // typed was the one row the card refused to draw.
+    const justSent = [...rows, message(5, "user_message", ME)];
+    expect(scopeToSession(justSent, "exec-8").map((r) => r.seq)).toEqual([3, 4, 5]);
+  });
 });

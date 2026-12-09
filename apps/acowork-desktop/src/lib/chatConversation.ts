@@ -123,16 +123,31 @@ export function scopeToSession<T extends ConversationRow>(
   session: string | null,
 ): T[] {
   if (!session) return [...rows];
-  const rounds = rows.filter(
-    (r) => isRound(r) && r.meta?.agent_session_id === session,
+  const allRounds = rows.filter(isRound);
+  const answeredHere = new Set(
+    allRounds
+      .filter((r) => r.meta?.agent_session_id === session)
+      .map((r) => r.meta?.in_reply_to)
+      .filter((id): id is string => !!id),
   );
-  const answered = new Set(
-    rounds.map((r) => r.meta?.in_reply_to).filter((id): id is string => !!id),
+  // Which questions ANOTHER session claimed. A question no round has answered
+  // yet is not "another session's": it is the newest thing the human said, and
+  // the send path writes it before the round that will answer it exists. The
+  // first version asked "is it answered by this session?", which dropped
+  // exactly that row — the card sat on the previous exchange until the round
+  // appeared, and a question asked and left unanswered could never be seen.
+  const answeredElsewhere = new Set(
+    allRounds
+      .filter((r) => r.meta?.agent_session_id !== session)
+      .map((r) => r.meta?.in_reply_to)
+      .filter((id): id is string => !!id),
   );
   return rows.filter((r) => {
     if (isRound(r)) return r.meta?.agent_session_id === session;
     if (r.kind === "user_message") {
-      return !!r.meta?.message_id && answered.has(r.meta.message_id);
+      const id = r.meta?.message_id;
+      if (!id) return true;
+      return answeredHere.has(id) || !answeredElsewhere.has(id);
     }
     return true;
   });

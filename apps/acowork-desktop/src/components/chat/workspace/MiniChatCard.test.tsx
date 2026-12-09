@@ -496,7 +496,7 @@ describe("MiniChatCard", () => {
       } as never,
     });
     seed([messageRow(1), roundRow(3, "探索")]);
-    render(<MiniChatCard entry={entry} onOpen={() => {}} />);
+    render(<MiniChatCard entry={agentEntry} onOpen={() => {}} />);
     expect(screen.getByTestId("mini-card-explore").textContent).toBe(
       "chatWorkspace.idle · 探索",
     );
@@ -545,10 +545,38 @@ describe("MiniChatCard", () => {
       },
     } as never);
     seed([messageRow(1), roundRow(3, "探索")]);
-    render(<MiniChatCard entry={entry} onOpen={() => {}} />);
+    // A PAIR card: the execution session whose jobs these are is the card's own
+    // agent. A group card must not report it (see the next test).
+    render(<MiniChatCard entry={agentEntry} onOpen={() => {}} />);
     const explore = screen.getByTestId("mini-card-explore");
     expect(explore.textContent).toBe("pendingJobs.title · 探索");
     expect(explore.querySelector("svg.animate-spin")).not.toBeNull();
+  });
+
+  it("never reports another session's live status on a group card", () => {
+    // The group's newest round belongs to ONE member's execution session, so
+    // "Running command" / "Pending jobs" there is that bot's own state — it was
+    // showing up on project chats that were running nothing.
+    useChatBlocks.mockReturnValue({
+      "agent-1|exec-7|r3": blockEntry("agent-1|exec-7|r3", "ok", "答完了", "completed"),
+    });
+    useChatStore.setState({
+      agentStates: {
+        [AGENT]: {
+          sessionStates: {
+            "exec-7": {
+              sessionStatus: { status: "tool_executing" },
+              backgroundShellJobs: [{ job_id: "sh-279", command: "cargo test" }],
+            },
+          },
+        },
+      },
+    } as never);
+    seed([messageRow(1), roundRow(3, "探索")]);
+    render(<MiniChatCard entry={entry} onOpen={() => {}} />);
+    const explore = screen.getByTestId("mini-card-explore");
+    expect(explore.textContent).toBe("chatView.block.completed · 探索");
+    expect(explore.querySelector("svg.animate-spin")).toBeNull();
   });
 
   it("says the run is waiting for the human when it is parked on a card", () => {

@@ -138,8 +138,17 @@ export function MiniChatCard({
 
   // The round the STATUS speaks for. `newestEntry` is the read the model picked
   // (a hole is not evidence); this row is only the session it speaks about.
+  //
+  // ONLY on a pair card. A group's newest round is ONE member's execution
+  // session, so its live status and its background jobs are that bot's, not the
+  // group's — drawing them here put another session's "Running command" (and a
+  // raw `Pending jobs ({{count}})` label) on a project chat that was not
+  // running anything. A group card reports its rounds' outcomes and stops
+  // there: the group itself has no session to have a status about.
+  const pairCard = entry.kind === "agent";
   const newestRound = newestRoundRow(rows);
   const runStatus = useChatStore((s) => {
+    if (!pairCard) return null;
     const instanceId = newestRound?.meta?.agent_instance_id;
     const execSessionId = newestRound?.meta?.agent_session_id;
     if (!instanceId || !execSessionId) return null;
@@ -151,6 +160,7 @@ export function MiniChatCard({
   // session record the fullscreen's "Pending jobs" strip reads, so the two
   // surfaces cannot disagree about whether the work is still going.
   const pendingJobs = useChatStore((s) => {
+    if (!pairCard) return 0;
     const instanceId = newestRound?.meta?.agent_instance_id;
     const execSessionId = newestRound?.meta?.agent_session_id;
     if (!instanceId || !execSessionId) return 0;
@@ -183,7 +193,7 @@ export function MiniChatCard({
   //   4. nothing: no read and no session state is not evidence of anything.
   const statusWord = useMemo(() => {
     if (isProcessing(runStatus)) return agentActivity(runStatus, t).text;
-    if (pendingJobs > 0) return t("pendingJobs.title");
+    if (pendingJobs > 0) return t("pendingJobs.title", { count: pendingJobs });
     if (runStatus?.status === "idle") return t("chatWorkspace.idle");
     if (outcomeStatus === "unknown") {
       return newestEntry ? t("chatWorkspace.explored") : "";
