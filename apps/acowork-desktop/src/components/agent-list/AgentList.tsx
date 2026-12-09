@@ -807,10 +807,9 @@ export function AgentList({ width, currentView = "chat", onViewChange, onOpenSet
    *  the strip answers "anything for me?". Working bots come first: a turn in
    *  flight is the one thing that cannot wait for a scroll.
    *
-   *  The bot and group circles are drawn in TWO rows, each wrapping on its own
-   *  (`chat-strip-row-bots` / `chat-strip-row-groups`): one shared wrap made a
-   *  busy bot push every group onto a second line and vice versa, so the two
-   *  kinds traded places as traffic moved. */
+   *  The bot and group circles share ONE row in DOM order bots-then-groups
+   *  (`chat-strip-row`), so a wrap never leaves the two kinds in two columns
+   *  that look like two separate lists. */
   // ── Conversation pins ────────────────────────────────────────────────
   // A pin is written by the store action that puts a conversation in the
   // foreground (`agentStore.selectAgent` / `projectGroupStore.selectGroup`),
@@ -1403,17 +1402,16 @@ export function AgentList({ width, currentView = "chat", onViewChange, onOpenSet
               <span className="min-w-0 truncate">{t("agentList.addConversation")}</span>
             </button>
           )}
-          {/* Row gap 8px (`gap-2`) against the 6px inside a row (`gap-1.5`):
-              the two rows have to read as two bands, and 4px — the old
-              `gap-1` — was inside the avatars' own optical spacing. */}
+          {/* One shared wrap: bots then groups, in that DOM order. */}
           {runningOpen && !chatSectionEmpty && (
-            <div className={cn(TREE_NEST_CN, "flex flex-col gap-2 py-1")}>
-              {/* Bots row — its own wrap. */}
+            <div
+              data-testid="chat-strip-row"
+              className={cn(TREE_NEST_CN, "flex flex-wrap items-center gap-1.5 py-1")}
+            >
+              {/* Bots first, groups after — one shared wrap, so a long bot row
+                  pushes a group to the next line instead of leaving a gap. */}
               {inbox.bots.length > 0 && (
-                <div
-                  data-testid="chat-strip-row-bots"
-                  className="flex flex-wrap items-center gap-1.5"
-                >
+                <>
                   {inbox.bots.map((agent) => {
                     const id = instanceIdOf(agent);
                     const working = busyAgentIds.has(id);
@@ -1464,15 +1462,11 @@ export function AgentList({ width, currentView = "chat", onViewChange, onOpenSet
                       </Tooltip>
                     );
                   })}
-                </div>
+                </>
               )}
-              {/* Groups row — separate wrap, so a busy bot can never push a
-                  group onto the line below it (and vice versa). */}
+              {/* Groups come after the bots in the same row. */}
               {inbox.groups.length > 0 && (
-                <div
-                  data-testid="chat-strip-row-groups"
-                  className="flex flex-wrap items-center gap-1.5"
-                >
+                <>
                   {inbox.groups.map((g) => {
                     const hasUnread = !!selfUserId && (g.unread?.[selfUserId] ?? 0) > 0;
                     const label = `${g.title || g.session_id.slice(0, 8)} — ${t(
@@ -1503,7 +1497,7 @@ export function AgentList({ width, currentView = "chat", onViewChange, onOpenSet
                       </Tooltip>
                     );
                   })}
-                </div>
+                </>
               )}
             </div>
           )}

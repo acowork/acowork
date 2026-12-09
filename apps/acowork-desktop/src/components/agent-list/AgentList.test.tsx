@@ -371,7 +371,7 @@ describe("AgentList chat strip group activity", () => {
     expect(screen.getByTestId("chat-empty-add")).toBeTruthy();
   });
 
-  it("wraps bots and groups in two independent rows", () => {
+  it("keeps bots and groups in one row, bots first", () => {
     useAgentStore.setState({
       nodes: [node("Workstation")],
       agents: { Alice: storage(agent("Alice", "Workstation")) },
@@ -380,14 +380,12 @@ describe("AgentList chat strip group activity", () => {
     useProjectGroupStore.setState({ groups: [projectGroup("grp-1", nowSec())], dms: [] });
     render(<AgentList currentView="chat" />);
 
-    const botsRow = screen.getByTestId("chat-strip-row-bots");
-    const groupsRow = screen.getByTestId("chat-strip-row-groups");
-    expect(within(botsRow).getAllByTestId("chat-strip-bot")).toHaveLength(1);
-    expect(within(botsRow).queryAllByTestId("chat-strip-group")).toHaveLength(0);
-    expect(within(groupsRow).getAllByTestId("chat-strip-group")).toHaveLength(1);
-    expect(within(groupsRow).queryAllByTestId("chat-strip-bot")).toHaveLength(0);
-    // Two wrappers, not one: each kind overflows on its own line.
-    expect(botsRow.className).toContain("flex-wrap");
-    expect(groupsRow.className).toContain("flex-wrap");
+    const row = screen.getByTestId("chat-strip-row");
+    expect(row.className).toContain("flex-wrap");
+    const bot = within(row).getByTestId("chat-strip-bot");
+    const group = within(row).getByTestId("chat-strip-group");
+    // One shared wrap, bots ahead of groups — no wrapper per kind.
+    expect(row.querySelectorAll("[data-testid^='chat-strip-row-']")).toHaveLength(0);
+    expect(bot.compareDocumentPosition(group) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
   });
 });
