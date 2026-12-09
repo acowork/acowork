@@ -108,7 +108,16 @@ export function MiniChatCard({
   const foreground = useChatStore((s) =>
     pairCard ? (s.agentStates[entry.id]?.activeSessionId ?? null) : null,
   );
-  const execTab = pairCard && !!foreground && foreground !== chatSessionId;
+  // `mode` is the OTHER half of "what is in front": the Chat tab is a MODE, not
+  // a session id, so `activeSessionId` alone keeps pointing at the last
+  // execution session while the fullscreen is showing Chat. Reading it here is
+  // what makes the two surfaces agree again — picking Chat in the fullscreen
+  // moves the card too, without either of them writing the other's state.
+  const mode = useChatSessionStore((s) =>
+    pairCard ? s.byAgent[entry.id]?.mode : undefined,
+  );
+  const execTab =
+    pairCard && mode !== "chat" && !!foreground && foreground !== chatSessionId;
   const {
     scopedRows: rows,
     messages: chatMessages,
@@ -135,11 +144,16 @@ export function MiniChatCard({
   const messages = execTab && chatMessages.length === 0 ? exec.messages : chatMessages;
   const runSaid = messages.some((m) => m.kind === "run");
   const switchTo = (sessionId: string) => {
-    // The fullscreen's own activation path (tab + foreground + backend open +
-    // history load) and nothing else: the card stays in the grid, and the
+    // The fullscreen's own activation path (mode + tab + foreground + backend
+    // open + history load) and nothing else: the card stays in the grid, and the
     // fullscreen finds the same session in front when it is opened.
+    useChatSessionStore.getState().setMode(entry.id, "exec");
     void useChatStore.getState().openSession(entry.id, sessionId);
   };
+  /** Back to the pinned Chat tab — the same `mode` flip the fullscreen's chat
+   *  tab makes. Without this row the card's list of execution sessions was a
+   *  one-way door. */
+  const switchToChat = () => useChatSessionStore.getState().setMode(entry.id, "chat");
   // The header's second line names the session the card is DRAWING: the exec
   // session in front when one is, the agent's latest session on the pinned Chat
   // tab (the same thing its sidebar row says).
@@ -386,6 +400,11 @@ export function MiniChatCard({
               // `onOpened`: the latter was wired to "leave the grid", which made
               // a session switch look like a navigation.
               onPick={switchTo}
+              chatTab={{
+                label: t("navBar.chat"),
+                active: !execTab,
+                onPick: switchToChat,
+              }}
             />
           </div>
         ) : null}

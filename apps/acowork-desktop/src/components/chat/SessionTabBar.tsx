@@ -63,9 +63,14 @@ interface SessionListDropdownProps {
    *  session (they are separate conversations, not slices of one), so a pick
    *  there changes what the card shows rather than opening a global tab. */
   onPick?: (sessionId: string) => void;
+  /** The pinned Chat tab, as a row. The fullscreen strip already HAS it as a
+   *  tab, so this is for a surface that switches session by listing them — a
+   *  grid card — where a list of execution sessions with no way back to `Chat`
+   *  is a one-way door. */
+  chatTab?: { label: string; active: boolean; onPick: () => void };
 }
 
-export function SessionListDropdown({ agentId, activeSessionId, onClose, onOpened, onPick }: SessionListDropdownProps) {
+export function SessionListDropdown({ agentId, activeSessionId, onClose, onOpened, onPick, chatTab }: SessionListDropdownProps) {
   const { t } = useTranslation();
   const agentStorage = useAgentStore((s) => s.agents[agentId]);
   const sessions = agentStorage?.sessions ?? [];
@@ -214,6 +219,35 @@ export function SessionListDropdown({ agentId, activeSessionId, onClose, onOpene
       </div>
 
       <OverlayScrollbar maxHeight={320} className="py-1">
+        {chatTab ? (
+          <div className={`flex items-center gap-2 px-3 py-2 transition-colors ${listRowHover}`}>
+            <button
+              type="button"
+              data-testid="dropdown-chat-tab"
+              onClick={() => {
+                chatTab.onPick();
+                onClose();
+              }}
+              className="flex min-w-0 flex-1 items-center gap-2 text-left"
+            >
+              {chatTab.active ? (
+                <FilledChatIcon className="h-3.5 w-3.5 shrink-0 text-[var(--color-accent)]" />
+              ) : (
+                <OutlineChatIcon className="h-3.5 w-3.5 shrink-0 text-text-tertiary" />
+              )}
+              <span
+                className={cn(
+                  "min-w-0 flex-1 truncate text-xs",
+                  chatTab.active
+                    ? "text-[var(--color-accent)]"
+                    : "text-text-secondary",
+                )}
+              >
+                {chatTab.label}
+              </span>
+            </button>
+          </div>
+        ) : null}
         {filteredSessions.length === 0 && (
           <div className="px-3 py-4 text-center text-xs text-text-tertiary ">
             {t("sessionTabBar.sidebarNoSessionsYet")}

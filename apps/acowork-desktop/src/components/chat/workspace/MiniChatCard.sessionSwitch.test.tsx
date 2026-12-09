@@ -33,10 +33,23 @@ vi.mock("../../../lib/session-control", () => ({
 
 /** The dropdown lives in `SessionTabBar`; the card hands it `onPick`. */
 vi.mock("../SessionTabBar", () => ({
-  SessionListDropdown: ({ onPick }: { onPick?: (id: string) => void }) => (
-    <button data-testid="pick-session" onClick={() => onPick?.(PICKED)}>
-      pick
-    </button>
+  SessionListDropdown: ({
+    onPick,
+    chatTab,
+  }: {
+    onPick?: (id: string) => void;
+    chatTab?: { label: string; active: boolean; onPick: () => void };
+  }) => (
+    <>
+      {chatTab ? (
+        <button data-testid="pick-chat" onClick={chatTab.onPick}>
+          {chatTab.label}
+        </button>
+      ) : null}
+      <button data-testid="pick-session" onClick={() => onPick?.(PICKED)}>
+        pick
+      </button>
+    </>
   ),
 }));
 
@@ -179,6 +192,54 @@ describe("MiniChatCard session switch", () => {
     await waitFor(() =>
       expect(screen.getByTestId("mini-card-body").textContent).toContain(
         "群聊卡片要显示头像",
+      ),
+    );
+  });
+
+  it("follows the fullscreen back to Chat, and can go there itself", async () => {
+    // The fullscreen's Chat tab is a MODE, not a session id: `activeSessionId`
+    // keeps naming the last execution session while Chat is in front. A card
+    // reading only the session id stayed on the old session forever — and its
+    // list of execution sessions offered no way back.
+    useChatSessionStore.setState({
+      byAgent: { [AGENT]: { chatSessionId: CHAT, mode: "exec", resolved: true } },
+    } as never);
+    useChatStore.setState({
+      agentStates: { [AGENT]: { activeSessionId: PICKED, sessionStates: {} } },
+    } as never);
+    useChatSessionStore.setState({
+      windows: {
+        [CHAT]: {
+          older: [],
+          tail: [
+            {
+              seq: 1,
+              ts: 1,
+              from: "user-me",
+              kind: "user_message",
+              body: "聊天会话里的问题",
+              to: AGENT,
+              meta: { message_id: "m1" },
+            },
+          ],
+          total: 1,
+          firstPos: 0,
+          lastPos: 0,
+          loadingOlder: false,
+          loadingNewer: false,
+          pendingLocateSeq: null,
+        },
+      },
+    } as never);
+
+    render(<MiniChatCard entry={ENTRY} onOpen={() => {}} />);
+    fireEvent.click(screen.getByLabelText("chatWorkspace.switchSession"));
+    fireEvent.click(screen.getByTestId("pick-chat"));
+    // `mode` is what the card now reads, so the chat conversation is in front.
+    expect(useChatSessionStore.getState().byAgent[AGENT]?.mode).toBe("chat");
+    await waitFor(() =>
+      expect(screen.getByTestId("mini-card-body").textContent).toContain(
+        "聊天会话里的问题",
       ),
     );
   });
