@@ -11,6 +11,8 @@
  */
 import { useMemo } from "react";
 import { useChatSessionStore, type ChatMessageRow } from "../stores/chatSessionStore";
+import { useChatStore } from "../stores/chatStore";
+import { execConversationMessages } from "../lib/chatConversation.exec";
 import { useChatBlocks } from "../stores/chatBlockStore";
 import { useAuthStore } from "../stores/authStore";
 import type { ChatBlockEntry } from "../lib/chatBlocks";
@@ -23,6 +25,10 @@ import {
   scopeToSession,
   type ConversationMessage,
 } from "../lib/chatConversation";
+
+/** Stable empty value: a surface reading a session with no lines yet must not
+ *  re-render on every store touch. */
+const EMPTY_MESSAGES: ConversationMessage[] = [];
 
 export interface ChatConversation {
   /** The session actually shown: the pick made on this surface, or the newest
@@ -111,4 +117,30 @@ export function useChatConversation(
     latest,
     askRow,
   };
+}
+
+/**
+ * The OTHER foreground a pair can have in front: one execution session's log.
+ *
+ * Same middleware, same return type — the difference is the source, and it is a
+ * data-source difference, not a rendering one: an execution session keeps its
+ * log in `chatStore` (`ChatPanel`'s model), the Chat tab keeps it in the chat
+ * window. A card that switched session by scoping the chat window went blank
+ * for exactly this reason. `null` session (or a session with no cache slot yet)
+ * yields no lines, and the caller's mount effect calls `openSession`, which is
+ * the call that loads them.
+ */
+export function useExecConversation(
+  agentId: string | null | undefined,
+  sessionId: string | null | undefined,
+): ConversationMessage[] {
+  const raw = useChatStore((s) =>
+    agentId && sessionId
+      ? s.agentStates[agentId]?.sessionStates[sessionId]?.messages
+      : undefined,
+  );
+  return useMemo(
+    () => (raw?.length ? execConversationMessages(raw) : EMPTY_MESSAGES),
+    [raw],
+  );
 }

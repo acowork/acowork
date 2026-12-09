@@ -37,11 +37,12 @@ const useChatBlocks = vi.hoisted(() =>
 );
 vi.mock("../../../stores/chatBlockStore", () => ({ useChatBlocks }));
 
-/** The dropdown is the fullscreen's own (it lives in `SessionTabBar`); what the
- *  CARD owes it is a way out, so the stamp stands in for opening a session. */
+/** The dropdown is the fullscreen's own (it lives in `SessionTabBar`). The card
+ *  hands it `onPick` — the foreground moves, the grid stays put — so the stamp
+ *  picks a session id and nothing else. */
 vi.mock("../SessionTabBar", () => ({
-  SessionListDropdown: ({ onOpened }: { onOpened?: () => void }) => (
-    <button data-testid="pick-session" onClick={onOpened}>
+  SessionListDropdown: ({ onPick }: { onPick?: (sessionId: string) => void }) => (
+    <button data-testid="pick-session" onClick={() => onPick?.("exec-9")}>
       pick
     </button>
   ),
@@ -415,11 +416,13 @@ describe("MiniChatCard", () => {
     );
   });
 
-  it("draws every answer of a session, including two in a row", () => {
+  it("draws the session's newest answer, once, not one bubble per round", () => {
     // A turn can answer twice with no human row between: a background job
     // finishing wakes the agent for a second round (the async shell notice), and
-    // its answer is a round of its own. Two consecutive assistant bubbles are
-    // therefore normal, and dropping the second one is not.
+    // its answer is a round of its own. ONE execution session is ONE card, so
+    // the card narrates the session's newest round — the older answer is the
+    // drill-down, not a second bubble. (This is the shape that used to flatten
+    // a 48-round session into 48 bubbles on the card and one block fullscreen.)
     useChatBlocks.mockReturnValue({
       "agent-1|exec-7|r2": blockEntry("agent-1|exec-7|r2", "ok", "第一次答", "completed"),
       "agent-1|exec-7|r3": blockEntry("agent-1|exec-7|r3", "ok", "第二次答", "completed"),
@@ -429,7 +432,7 @@ describe("MiniChatCard", () => {
     const said = Array.from(
       screen.getByTestId("mini-card-body").querySelectorAll(".bg-chat-bubble, .bg-chat-user"),
     ).map((n) => n.textContent);
-    expect(said).toEqual(["第 1 条消息，内容用来占位。", "第一次答", "第二次答"]);
+    expect(said).toEqual(["第 1 条消息，内容用来占位。", "第二次答"]);
   });
 
   it("draws its chat's conversation; execution-session edges do not split it", () => {
@@ -524,18 +527,18 @@ describe("MiniChatCard", () => {
     expect(screen.queryByTestId("mini-card-explore")).toBeNull();
   });
 
-  it("names the run's outcome when only an older round of it resolved", () => {
-    // The host answers for finished rounds; the round just written has no answer
-    // yet. One card said "Done" and its neighbour said nothing for exactly this
-    // reason — the line must read the newest round that DID resolve.
+  it("names no outcome while the newest round has no read", () => {
+    // The host answers for finished rounds; the round just written has none yet.
+    // The card narrates the NEWEST round of its session and reads that one round,
+    // so an older round's "completed" cannot be borrowed to describe it — that
+    // older answer is behind the drill-down. Only the round's own name is left to
+    // say, which is honest: nothing about the newest round has resolved.
     useChatBlocks.mockReturnValue({
       "agent-1|exec-7|r2": blockEntry("agent-1|exec-7|r2", "ok", "上一轮的答", "completed"),
     });
     seed([messageRow(1), roundRow(2, "旧"), messageRow(3), roundRow(4, "新")]);
     render(<MiniChatCard entry={entry} onOpen={() => {}} />);
-    expect(screen.getByTestId("mini-card-explore").textContent).toBe(
-      "chatView.block.completed · 新",
-    );
+    expect(screen.getByTestId("mini-card-explore").textContent).toBe("新");
   });
 
   it("says a job is still running instead of the finished round's word", () => {
@@ -567,17 +570,22 @@ describe("MiniChatCard", () => {
     expect(explore.querySelector("svg.animate-spin")).not.toBeNull();
   });
 
-  it("leaves the grid when the dropdown opens another session", () => {
-    // An execution session is a different message model, so the card cannot
-    // draw it: the pick asks for the fullscreen surface instead. It used to set
-    // card-local state, which changed nothing on screen and was gone after the
-    // next remount.
+  it("moves the FOREGROUND on a pick and stays in the grid", () => {
+    // The card draws whichever session is in front (a Chat's window, or an
+    // execution session's own log through `useExecConversation`), so a pick is
+    // the fullscreen's own activation path — `openSession` — and NOT a
+    // navigation. Drawing a card-local pick was the state that changed nothing
+    // on screen and was gone after the next remount; leaving the grid was the
+    // fix that turned a session switch into a jump.
     seed([messageRow(1), roundRow(3, "探索")]);
+    const openSession = vi.fn(async () => {});
+    useChatStore.setState({ openSession });
     const onOpen = vi.fn();
     render(<MiniChatCard entry={agentEntry} onOpen={onOpen} />);
     fireEvent.click(screen.getByLabelText("chatWorkspace.switchSession"));
     fireEvent.click(screen.getByTestId("pick-session"));
-    expect(onOpen).toHaveBeenCalledTimes(1);
+    expect(openSession).toHaveBeenCalledWith(AGENT, "exec-9");
+    expect(onOpen).not.toHaveBeenCalled();
   });
 
   it("never reports another session's live status on a group card", () => {

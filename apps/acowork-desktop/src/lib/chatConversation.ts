@@ -47,18 +47,34 @@ export interface ConversationRow {
   } | null;
 }
 
-/** One line of the conversation, ready to render. */
-export interface ConversationMessage {
-  /** Stable across reads: the block ref for a round's two lines, the seq for a
-   *  chat row. React keys and the fitter's identity both hang off this. */
-  key: string;
-  /** Draw it as the reader's own (right, own bubble). */
-  own: boolean;
-  text: string;
-  /** The participant who said it, for the avatar. Empty when unknown — a
-   *  message with no author still has a side. */
-  from: string;
-}
+/**
+ * One thing said in the conversation, ready to render. THREE kinds and no
+ * fourth, because that is what a chat log holds: the human's message, the
+ * agent's plain answer, and a card standing for an execution session.
+ *
+ * The card is the session, not the round. A surface that needs the turn-by-turn
+ * inside it drills in (`onJumpToExec` → the execution log), which is why this
+ * model costs ONE block read per session instead of one per round — a long
+ * session's 48 rounds were 48 reads to draw a single answer line.
+ */
+export type ConversationMessage =
+  | { kind: "user"; key: string; own: boolean; text: string; from: string }
+  | { kind: "reply"; key: string; own: false; text: string; from: string }
+  | {
+      kind: "run";
+      key: string;
+      own: false;
+      /** What the card names: the execution session it stands for. */
+      session: string;
+      instanceId: string;
+      /** The session's newest round — the ONE read its collapsed form needs. */
+      ref: string;
+      /** How many rounds the session has in this window; the card's count. */
+      rounds: number;
+      /** The newest round's answer, "" while it has none. */
+      text: string;
+      from: string;
+    };
 
 /** The sentence a human typed for this round, as a paragraph (the collapsed
  *  block's title line is {@link askedLine}). */
@@ -174,47 +190,67 @@ export function conversationMessages(
   for (const item of items) {
     if (item.kind === "row") {
       const row = item.row;
-      if (row.kind !== "user_message" && row.kind !== "agent_message") continue;
       const text = (row.body ?? "").trim();
       if (!text) continue;
-      out.push({
-        key: String(row.seq),
-        own: row.kind === "user_message" && (!me || row.from === me),
-        text,
-        from: row.from ?? "",
-      });
-      continue;
-    }
-    for (const round of item.rounds) {
-      const entry = entries[round.ref];
-      // `questionOnTranscript`: the trigger row stands as its own bubble, so the
-      // block must not claim the same sentence again.
-      if (!round.questionOnTranscript) {
-        const row = round.showUserLine ? round.triggerRow : undefined;
-        const said = (row?.body ?? "").trim() || (row ? "" : askedParagraph(entry?.projection));
-        if (said) {
-          const author = row ? row.from : askedBy(entry?.projection);
-          out.push({
-            key: `ask:${round.ref}`,
-            own: author ? author === me : true,
-            text: said,
-            from: author || "",
-          });
-        }
-      }
-      const text = answeredText(entry);
-      if (text) {
+      if (row.kind === "user_message") {
         out.push({
-          key: `round:${round.ref}`,
+          kind: "user",
+          key: `u:${row.seq}`,
+          own: !me || row.from === me,
+          text,
+          from: row.from ?? "",
+        });
+      } else if (row.kind === "agent_message") {
+        out.push({
+          kind: "reply",
+          key: `a:${row.seq}`,
           own: false,
           text,
-          // The ANSWERER is the round's own agent, named by the block ref: a
-          // round row's `from` is not that id on every write path, and an author
-          // the registry cannot resolve paints a blank face.
-          from: (round.roundRow.meta?.agent_instance_id ?? round.roundRow.from) || "",
+          from: row.from ?? "",
+        });
+      }
+      // Everything else (`system_notice`, `interaction_request`) is not speech:
+      // its content reaches the reader through the card it belongs to.
+      continue;
+    }
+    // A block IS one message now — the execution session as a card. The rounds
+    // inside it are the card's own drill-down, not N messages of the chat: that
+    // flattening is what made a page of 48 rounds render as 48 bubbles here and
+    // one block there.
+    const newest = item.rounds[item.rounds.length - 1];
+    if (!newest) continue;
+    const entry = entries[newest.ref];
+    // The human's turn still has to be SAID. An ORIGIN round — a turn composed
+    // in the execution view — writes no `user_message` row at all, so its
+    // sentence exists only in `projection.user`; a card that swallowed it would
+    // leave the agent answering a question nobody in the chat can see.
+    if (!newest.questionOnTranscript) {
+      const said = (newest.triggerRow?.body ?? "").trim() || askedParagraph(entry?.projection);
+      if (said) {
+        const author = newest.triggerRow ? newest.triggerRow.from : askedBy(entry?.projection);
+        out.push({
+          kind: "user",
+          key: `ask:${newest.ref}`,
+          own: author ? author === me : true,
+          text: said,
+          from: author || "",
         });
       }
     }
+    out.push({
+      kind: "run",
+      key: `run:${item.execSessionId}`,
+      own: false,
+      session: item.execSessionId,
+      instanceId: item.instanceId,
+      ref: newest.ref,
+      rounds: item.rounds.length,
+      text: answeredText(entry),
+      // The ANSWERER is the round's own agent, named by the block ref: a round
+      // row's `from` is not that id on every write path, and an author the
+      // registry cannot resolve paints a blank face.
+      from: (newest.roundRow.meta?.agent_instance_id ?? newest.roundRow.from) || "",
+    });
   }
   return out;
 }
@@ -244,7 +280,11 @@ export function roundRefsOf(items: readonly TranscriptItem[]): string[] {
   const refs: string[] = [];
   for (const item of items) {
     if (item.kind !== "run") continue;
-    for (const round of item.rounds) refs.push(round.ref);
+    // The NEWEST round of the session: what a collapsed card draws. A round
+    // older than that lives behind the card's drill-down (its execution log),
+    // so reading it here would pay one request per round to render one line.
+    const newest = item.rounds[item.rounds.length - 1];
+    if (newest) refs.push(newest.ref);
   }
   return refs;
 }

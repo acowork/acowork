@@ -91,6 +91,25 @@ describe("loadOlder: page back from firstPos (replaces the old tailLoaded math)"
   });
 });
 
+describe("refresh: a doorbell keeps the OLDER pages a reader loaded", () => {
+  it("paged-back history survives the newest-page re-read a bell triggers", async () => {
+    await useChatSessionStore.getState().refresh("cs-1", true); // [70,119]
+    await useChatSessionStore.getState().loadOlder("cs-1"); // [20,69] into `older`
+    expect(win("cs-1").older).toHaveLength(50);
+
+    // The agent appends a row and the backend rings the participants; the
+    // reader is parked mid-history at that moment. The re-read must add the new
+    // tail, not throw away the pages scrolled into view.
+    await useChatSessionStore.getState().refresh("cs-1");
+
+    const w = win("cs-1");
+    expect(w.older).toHaveLength(50); // the pages the reader loaded
+    expect(seqs(w.older)[0]).toBe(20);
+    expect(w.firstPos).toBe(20);
+    expect(w.lastPos).toBe(w.total - 1);
+  });
+});
+
 describe("jumpToMessage: land mid-history around a target line_pos", () => {
   it("centers the target (LEAD above) and parks the cursor over it", async () => {
     await useChatSessionStore.getState().refresh("cs-1", true); // total=120

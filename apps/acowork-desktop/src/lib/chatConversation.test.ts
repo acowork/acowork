@@ -81,14 +81,22 @@ function block(
 }
 
 describe("conversationMessages", () => {
-  it("draws an origin round's question from the projection, and never doubles a named row's", () => {
+  it("draws the newest round's projection question, and never doubles a named row's", () => {
     // A turn composed in the execution view writes no `user_message` row: the
-    // sentence lives only in `projection.user`. A round that names its row
-    // (`in_reply_to`) already has that row drawn above it.
+    // sentence lives only in `projection.user`, so the card must still say it.
+    // A round that names its row (`in_reply_to`) already has that row drawn
+    // above it and must not be projected a second time.
+    //
+    // ONE session, two rounds: the card stands for the session, so its newest
+    // round is the one it narrates. The older round's question and answer are
+    // the card's drill-down, not two more lines of the chat — that flattening is
+    // what turned a 48-round session into 48 bubbles on the card and one block
+    // on the fullscreen.
     const rows = [round(1, "exec-1"), message(2, "user_message", ME), round(3, "exec-1", "m2", "r3")];
     const entries = { ...block("agent-1|exec-1|r1", "答一", { body: "问一" }), ...block("agent-1|exec-1|r3", "答二", { body: "问二" }) };
     const said = conv(rows, entries, { me: ME }).map((m) => m.text);
-    expect(said).toEqual(["问一", "答一", "m2", "答二"]);
+    expect(said).toEqual(["m2", "答二"]);
+    expect(said).not.toContain("问一");
   });
 
   it("puts a question on the side of who asked it", () => {

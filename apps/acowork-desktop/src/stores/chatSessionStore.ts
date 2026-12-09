@@ -1266,7 +1266,6 @@ export const useChatSessionStore = create<ChatSessionStore>((set, get) => ({
       if (
         cur &&
         !force &&
-        cur.older.length === 0 &&
         cur.total === page.total &&
         cur.tail.length === page.messages.length &&
         (lastOld?.seq ?? -1) === (lastNew?.seq ?? -2)
@@ -1276,13 +1275,24 @@ export const useChatSessionStore = create<ChatSessionStore>((set, get) => ({
       // Rows that survived are handed back their old object identities
       // (structural sharing): a doorbell that appended one row repaints one
       // memoized row, not every mounted one.
+      //
+      // The loaded OLDER span survives with them. A bell says "a row appended at
+      // the end", never "your earlier pages are invalid" — but spreading
+      // `emptyWindow()` below dropped `older` on the floor, so the first append
+      // after a reader had paged back threw the history away and the "Scroll up
+      // to load earlier" bar came back at the top. That was invisible while an
+      // append notified nobody; it became every doorbell once the backend started
+      // ringing the participants (design 27 §4.6), which made a session's history
+      // impossible to page through at all while an agent was working.
+      const older = cur?.older ?? [];
       const tail = shareRowIdentities(cur?.tail ?? [], page.messages);
-      const n = tail.length;
+      const n = older.length + tail.length;
       set((s) => ({
         windows: {
           ...s.windows,
           [chatSessionId]: {
             ...emptyWindow(),
+            older,
             tail,
             total: page.total,
             firstPos: page.total - n,

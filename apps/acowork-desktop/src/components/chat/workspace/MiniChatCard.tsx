@@ -62,7 +62,10 @@ import { agentActivity, statusKey } from "../../../lib/agentActivity";
 import { bubbleShapeClass } from "../bubbleShape";
 import { SessionListDropdown } from "../SessionTabBar";
 import { newestRoundRow, type ConversationMessage } from "../../../lib/chatConversation";
-import { useChatConversation } from "../../../hooks/useChatConversation";
+import {
+  useChatConversation,
+  useExecConversation,
+} from "../../../hooks/useChatConversation";
 import type { ChatWorkspaceEntry } from "./useChatWorkspaceEntries";
 
 /** The bubble's own text class — also what the measurement probe wears, so the
@@ -86,38 +89,40 @@ export function MiniChatCard({
   const { t } = useTranslation();
   const chatSessionId = entry.chatSessionId;
 
-  // ONE card, ONE conversation: the pair's Chat session, whole — the same
-  // "unscoped" unit a group card draws, and for the same reason.
+  // A card is the FULLSCREEN, scaled down — so its foreground is the same
+  // foreground, and it draws whichever of the pair's two session kinds is in
+  // front:
   //
-  // Scoping it to an EXECUTION session was the wrong unit twice over. It cannot
-  // agree with the fullscreen (that surface shows exec sessions; a chat window
-  // is not one), so the card either disagreed with the foreground or, following
-  // it, went blank — an exec session's log is not in this window at all. A pair
-  // card is the pair's conversation; which work session produced a round is the
-  // round block's business, not the card's.
+  //   the pinned Chat tab   -> the chat window (`useChatConversation`)
+  //   an execution session  -> that session's own log (`useExecConversation`)
   //
-  // The dropdown therefore does NOT pick a session to draw here. An execution
-  // session is a different message model (its own `read_messages` log, its own
-  // tab in the fullscreen strip), so "show me session X" is a request for the
-  // fullscreen surface — the card sent it to its own `scopedRows` instead, which
-  // is why picking one changed nothing on screen and the choice evaporated on
-  // the next remount.
-  // Rows, session scoping, the block read and the conversation itself are the
-  // SHARED model (`lib/chatConversation` + `hooks/useChatConversation`): the
-  // card decides how much of it to draw, never what it says.
+  // Both are the shared model; only the SOURCE differs. Scoping the chat window
+  // by an execution session was the mistake that cost three rounds of this
+  // ticket: an execution session's log is not in a chat window at all, so the
+  // card went blank (or, before that, ignored the pick entirely), and the fix
+  // looked like "leave the grid" — which is not a session switch.
   const pairCard = entry.kind === "agent";
-  // The tab the fullscreen has in front, for the dropdown to mark as current.
-  // The card does not DRAW this session (see above); it only says which one a
-  // pick would be no-op against.
-  const foregroundExecId = useChatStore((s) =>
+  // The foreground the fullscreen strip has in front. One store field, so the
+  // card and the fullscreen cannot disagree about which session is showing, and
+  // a pick on the card moves both.
+  const foreground = useChatStore((s) =>
     pairCard ? (s.agentStates[entry.id]?.activeSessionId ?? null) : null,
   );
+  const execTab = pairCard && !!foreground && foreground !== chatSessionId;
   const {
     scopedRows: rows,
-    messages,
+    messages: chatMessages,
     askRow,
     latest: newestEntry,
   } = useChatConversation(chatSessionId, null, false);
+  const execMessages = useExecConversation(pairCard ? entry.id : null, execTab ? foreground : null);
+  const messages = execTab ? execMessages : chatMessages;
+  const switchTo = (sessionId: string) => {
+    // The fullscreen's own activation path (tab + foreground + backend open +
+    // history load) and nothing else: the card stays in the grid, and the
+    // fullscreen finds the same session in front when it is opened.
+    void useChatStore.getState().openSession(entry.id, sessionId);
+  };
   // The header names the Chat session. It used to name an execution session,
   // which the card no longer draws (see above) — a title for something that is
   // not on the card is how "which conversation is this?" got asked twice.
@@ -132,6 +137,13 @@ export function MiniChatCard({
   // the FIRST mount loaded — switch cards and the stale window comes back
   // verbatim, which is how a card ends up several exchanges behind forever.
   useEffect(() => {
+    if (execTab) {
+      // Same call a fullscreen tab click makes: it loads the session's history
+      // into `chatStore`. Idempotent and single-flight, so a mount storm (a
+      // grid of cards) is one read per session.
+      void useChatStore.getState().openSession(entry.id, foreground);
+      return;
+    }
     const store = useChatSessionStore.getState();
     if (entry.kind === "agent" && !store.byAgent[entry.id]?.resolved) {
       void store.openAgent(entry.id); // resolves AND reads
@@ -142,7 +154,7 @@ export function MiniChatCard({
       return;
     }
     if (chatSessionId) void store.refresh(chatSessionId, true);
-  }, [entry.kind, entry.id, chatSessionId]);
+  }, [entry.kind, entry.id, chatSessionId, execTab, foreground]);
 
 
   // The round the STATUS speaks for. `newestEntry` is the read the model picked
@@ -158,7 +170,7 @@ export function MiniChatCard({
   const runStatus = useChatStore((s) => {
     if (!pairCard) return null;
     const instanceId = newestRound?.meta?.agent_instance_id;
-    const execSessionId = newestRound?.meta?.agent_session_id;
+    const execSessionId = execTab ? foreground : newestRound?.meta?.agent_session_id;
     if (!instanceId || !execSessionId) return null;
     return (
       s.agentStates?.[instanceId]?.sessionStates?.[execSessionId]?.sessionStatus ?? null
@@ -170,7 +182,7 @@ export function MiniChatCard({
   const pendingJobs = useChatStore((s) => {
     if (!pairCard) return 0;
     const instanceId = newestRound?.meta?.agent_instance_id;
-    const execSessionId = newestRound?.meta?.agent_session_id;
+    const execSessionId = execTab ? foreground : newestRound?.meta?.agent_session_id;
     if (!instanceId || !execSessionId) return 0;
     return (
       s.agentStates?.[instanceId]?.sessionStates?.[execSessionId]
@@ -236,7 +248,11 @@ export function MiniChatCard({
     // The session the visible conversation is running in: the newest round's,
     // which is what the reader is looking at. `targetSession` is the 1:1 form of
     // "continue THIS one" (ADR-106 D6 level 2).
-    const continuing = newestRound?.meta?.agent_session_id ?? undefined;
+    // Continue what is IN FRONT: the execution session on display, or (on the
+    // Chat tab, which has no execution session of its own) the newest round's.
+    const continuing = execTab
+      ? (foreground ?? undefined)
+      : (newestRound?.meta?.agent_session_id ?? undefined);
     const ok =
       entry.kind === "group"
         ? await store.sendGroupText(chatSessionId, text, [])
@@ -330,12 +346,13 @@ export function MiniChatCard({
           <div onClick={(e) => e.stopPropagation()}>
             <SessionListDropdown
               agentId={entry.id}
-              activeSessionId={foregroundExecId ?? undefined}
+              activeSessionId={foreground ?? undefined}
               onClose={() => setListOpen(false)}
-              // Opening the picked session IS the point: its tab joins the
-              // fullscreen strip and that surface draws it. The card stays the
-              // summary it is, so the grid is left in the same step.
-              onOpened={() => onOpen(entry)}
+              // Picking a session moves the FOREGROUND — the card draws it, the
+              // fullscreen draws it, and the grid stays put. `onPick` and not
+              // `onOpened`: the latter was wired to "leave the grid", which made
+              // a session switch look like a navigation.
+              onPick={switchTo}
             />
           </div>
         ) : null}

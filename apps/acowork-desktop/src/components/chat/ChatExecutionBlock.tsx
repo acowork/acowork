@@ -269,7 +269,17 @@ export const ChatExecutionBlock = memo(function ChatExecutionBlock({
   const { t } = useTranslation();
   const instanceId = block.instanceId;
   const execSid = block.execSessionId;
-  const refs = useMemo(() => block.rounds.map((r) => r.ref), [block]);
+  const [expanded, setExpanded] = useState(false);
+  // One read while collapsed, all of them once the reader opens the card: the
+  // folded row is a single LINE (the session's newest answer), so reading its
+  // whole round list to draw that line cost one request per round — 48 of them
+  // for a session that had been working all day, on every surface, at every
+  // mount. The turns inside are the card's drill-down, loaded when asked for.
+  const refs = useMemo(() => {
+    const newestRound = block.rounds[block.rounds.length - 1];
+    if (!expanded) return newestRound ? [newestRound.ref] : [];
+    return block.rounds.map((r) => r.ref);
+  }, [block, expanded]);
   /** The addressing question hung on this run (layout's `pendingAsk`), or none. */
   const pendingAsk = block.pendingAsk;
   const entries = useChatBlocks(chatSessionId, refs);
@@ -341,7 +351,6 @@ export const ChatExecutionBlock = memo(function ChatExecutionBlock({
   // precondition for reading it. The ONE condition that opens the block on its
   // own is an unanswered card — an answerable control behind a fold is not
   // answerable (D8) — and it is not a "default", it is the human being asked.
-  const [expanded, setExpanded] = useState(false);
   const contentRef = useRef<HTMLDivElement | null>(null);
 
   useEffect(() => {
