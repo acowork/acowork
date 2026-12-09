@@ -53,7 +53,7 @@ export function ShellTabPane({
 
   return (
     <div className="relative flex h-full min-h-0 flex-col" data-testid="shell-tab-pane">
-      <div className="flex h-7 shrink-0 items-center gap-2 border-b border-right-panel-border px-2 text-[11px] text-text-tertiary">
+      <div className="flex h-7 shrink-0 items-center gap-2 border-b border-right-panel-border px-2 text-11 text-text-tertiary">
         <TerminalSquare className="h-3 w-3 shrink-0" aria-hidden />
         <StatusDot status={session.status} />
         <span className="min-w-0 flex-1 truncate" data-testid="shell-session-fact">
@@ -136,7 +136,7 @@ function DeadOverlay({ session }: { session: ShellSessionState }) {
   const reconnectShell = useShellStore((s) => s.reconnectShell);
   const reason = deadReason(session, t);
   return (
-    <div className="pointer-events-none absolute inset-x-0 bottom-0 flex items-end justify-between gap-3 bg-gradient-to-t from-black/45 to-transparent px-3 py-2 text-[11px] text-white/90">
+    <div className="pointer-events-none absolute inset-x-0 bottom-0 flex items-end justify-between gap-3 bg-gradient-to-t from-black/45 to-transparent px-3 py-2 text-11 text-white/90">
       <span className="pointer-events-auto min-w-0 truncate" data-testid="shell-dead-reason">
         {reason}
         {session.exit?.code != null ? ` (${session.exit.code})` : ""}

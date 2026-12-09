@@ -606,6 +606,9 @@ describe("the in-flight turn claim (ADR-106 D9)", () => {
     useChatSessionStore.getState().settleTurn("cs-1", "m-1");
     expect(claimOf("cs-1")).toBeUndefined();
     // The armed timer is gone, so nothing fires later to clear a newer claim.
+    // Flush the 0 ms tick jsdom's localStorage write schedules first — it is
+    // not a claim timer, but it would sit in the count.
+    vi.advanceTimersByTime(0);
     expect(vi.getTimerCount()).toBe(0);
   });
 

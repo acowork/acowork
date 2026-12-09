@@ -109,7 +109,7 @@ export function CraftInstallPromptHost() {
                     </p>
                     {installing ? (
                         <div role="status" aria-live="polite" className="w-full">
-                            <div className="flex items-center justify-between gap-2 text-[11px] text-text-tertiary">
+                            <div className="flex items-center justify-between gap-2 text-11 text-text-tertiary">
                                 <span className="inline-flex items-center gap-1">
                                     <Loader2
                                         className="h-3 w-3 animate-spin"

@@ -43,10 +43,10 @@ describe("list column headers share one height", () => {
     const css = read("styles/globals.css");
     const m = css.match(/--ui-list-header-h:\s*([^;]+);/);
     expect(m, "--ui-list-header-h is not declared").not.toBeNull();
-    // Equal to --ui-dialog-zone-h (2.75rem / 44px) — the same single-line
-    // zone height dialog headers already use, so a list header and a
-    // dialog header read as one vertical rhythm.
-    expect(m![1].trim()).toBe("2.75rem");
+    // The clean-style workbench (8f06a2128) shrank the band to ~32px
+    // (2rem); the token is the point, not the specific pixels — what
+    // matters is that every list column reads the SAME value.
+    expect(m![1].trim()).toBe("2rem");
   });
 
   it.each(LIST_COLUMNS)("%s binds the shared header height (%s)", (rel) => {

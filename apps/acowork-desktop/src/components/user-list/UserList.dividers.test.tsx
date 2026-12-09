@@ -11,8 +11,9 @@ import { describe, it, expect, vi, beforeEach } from "vitest";
 import { execSync } from "node:child_process";
 import { readFileSync, existsSync } from "node:fs";
 import { resolve } from "node:path";
-import { render, screen, act } from "@testing-library/react";
+import { render, screen, act, fireEvent } from "@testing-library/react";
 import { UserList } from "./UserList";
+import { SIDEBAR_GROUP_BANNER_CN } from "../common/sidebarGroupBanner";
 import { useAuthStore } from "../../stores/authStore";
 import { useProjectGroupStore } from "../../stores/projectGroupStore";
 import type { Role, UserAccount } from "../../lib/types";
@@ -102,6 +103,11 @@ describe("UserList rows carry the agent-list hairline", () => {
     await act(async () => {
       render(<UserList />);
     });
+    // ADR-076 §决策 7: the Users band starts collapsed — open it, then look
+    // at the rows it holds.
+    await act(async () => {
+      fireEvent.click(screen.getByTestId("user-group-header"));
+    });
 
     // The sidebar's row separators were removed: the agent rows, the
     // project-group rows and the user rows all read as one column now, so
@@ -126,6 +132,9 @@ describe("UserList rows carry the agent-list hairline", () => {
     await act(async () => {
       render(<UserList />);
     });
+    await act(async () => {
+      fireEvent.click(screen.getByTestId("user-group-header"));
+    });
 
     expect(screen.getByTestId("user-row-u-self").className).not.toContain(DIVIDER);
   });
@@ -143,7 +152,8 @@ describe("UserList rows carry the agent-list hairline", () => {
     const header = screen.getByTestId("user-group-header");
     const glyph = header.querySelector("svg.lucide-users");
     expect(glyph).not.toBeNull();
-    // ...and after the chevron, which is the collapse toggle. Ordering is
+    // ...and the collapse chevron after it — the same order as the node band
+    // (Monitor → chevron), so the two bands read as siblings. Ordering is
     // read off the DOM index rather than compareDocumentPosition: the glyph
     // and the chevron are siblings inside a flex row, but the button also
     // holds text nodes, so the bitmask carries DOCUMENT_POSITION_CONTAINED
@@ -153,22 +163,23 @@ describe("UserList rows carry the agent-list hairline", () => {
     const order = [...header.querySelectorAll("svg")].map((el) =>
       el.classList.contains("lucide-users") ? "users" : "chevron",
     );
-    expect(order).toEqual(["chevron", "users"]);
+    expect(order).toEqual(["users", "chevron"]);
     // Decorative: the band's own aria-label already names it, so a hidden
     // glyph must not be announced twice.
     expect(glyph!.getAttribute("aria-hidden")).toBe("true");
   });
 
   it("raises the group header on the same fill as the node header", async () => {
-    // The Users band must match the Agents node band (NodeGroupHeader) and
-    // the right-panel card title bars: one `panel-block` fill. Both themes
-    // auto-flip, so a `dark:bg-*` pair here would drift from the token.
+    // The Users band must match the Agents node band (NodeGroupHeader): one
+    // shared banner token, so neither drifts into its own fill. clean-style
+    // made both transparent rows — the assertion is that they are the SAME
+    // class list, not that either one paints a capsule.
     await act(async () => {
       render(<UserList />);
     });
 
     const band = screen.getByTestId("user-group-header").parentElement!;
-    expect(band.className).toContain("bg-panel-block");
+    expect(band.className).toContain(SIDEBAR_GROUP_BANNER_CN);
     expect(band.className).not.toMatch(/dark:bg-/);
   });
 });

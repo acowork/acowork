@@ -52,8 +52,11 @@ const read = (rel: string) => readFileSync(resolve(__dirname, "..", "..", rel), 
 
 describe("CAPSULE_PANE_CN", () => {
   it("keeps the capsule shape", () => {
-    expect(CAPSULE_PANE_CN).toContain("rounded-xl");
-    expect(CAPSULE_PANE_CN).toContain("border-border-outer");
+    // clean-style: a top-level pane is FLUSH — the zone is drawn by its
+    // surface colour, not by a floating rounded frame with a hairline.
+    expect(CAPSULE_PANE_CN).toContain("pane-radius");
+    expect(CAPSULE_PANE_CN).toContain("rounded-none");
+    expect(CAPSULE_PANE_CN).toContain("border-0");
     expect(CAPSULE_PANE_CN).toContain("overflow-hidden");
     // Without min-h-0 a flex-col child with tall content pushes its inner
     // scroll roots out of the panel instead of letting them scroll.
@@ -93,8 +96,8 @@ describe("empty placeholders are outlined capsules", () => {
   it("EmptyChatPane renders the chat-body capsule", () => {
     const { container } = render(<EmptyChatPane />);
     const shell = container.firstElementChild as HTMLElement;
-    expect(shell.className).toContain("rounded-xl");
-    expect(shell.className).toContain("border-border-outer");
+    expect(shell.className).toContain("pane-radius");
+    expect(shell.className).toContain("rounded-none");
     expect(shell.className).toContain("bg-chat-body");
   });
 
@@ -130,13 +133,20 @@ describe("the surface ladder (page -> panel -> head -> content)", () => {
 
   it.each([
     ["the board column is the panel", "views/pm/KanbanColumn.tsx", "SURFACE_PANEL_CN"],
-    ["the board card's title strip is the head", "views/pm/TaskCard.tsx", "SURFACE_HEAD_CN"],
-    ["the board card's detail row is the content", "views/pm/TaskCard.tsx", "SURFACE_CONTENT_CN"],
     ["the list capsule is the panel", "views/pm/TaskListView.tsx", "SURFACE_PANEL_CN"],
     ["the table body is the content", "views/pm/TaskListView.tsx", "SURFACE_CONTENT_CN"],
     ["the table header is the head", "views/pm/taskListLabels.ts", "SURFACE_HEAD_CN"],
   ])("%s", (_name, rel, token) => {
     expect(read(rel)).toContain(token);
+  });
+
+  it("the board card is ONE soft fill, not two ladder steps", () => {
+    // clean-style flattened the board card: one fill for the whole card
+    // (title strip + detail row), so it deliberately does NOT walk the
+    // head/content ladder the pm list still uses.
+    const src = read("views/pm/TaskCard.tsx");
+    expect(src).not.toContain("SURFACE_HEAD_CN");
+    expect(src).not.toContain("SURFACE_CONTENT_CN");
   });
 
   it("never re-picks a surface fill by hand", () => {
@@ -169,8 +179,11 @@ describe("pm / docs / extensions join the capsule layout", () => {
     // so its icon + copy + button floated directly on the window vibrancy
     // while every neighbouring state (board skeleton, ProjectBoard, DocsView
     // right column) was an outlined panel.
+    // It is a `<div>` now (constant `<main>` raised a11y nesting warnings) and
+    // the class list gained `flex flex-col gap-3 p-6`; what matters is that the
+    // pane still applies the capsule shell and its own fill.
     expect(read("views/ProjectsView.tsx")).toMatch(
-      /<main\s+className=\{cn\(\s*CAPSULE_PANE_CN,\s*"min-w-0 flex-1 items-center justify-center bg-page-bg"/,
+      /className=\{cn\(\s*CAPSULE_PANE_CN,\s*"[^"]*justify-center[^"]*bg-page-bg/,
     );
   });
 
@@ -206,13 +219,15 @@ describe("pm / docs / extensions join the capsule layout", () => {
     // ExtensionsView's root may carry extra classes between `h-full` and
     // `w-full` (it has `min-h-0` to let the two-column split shrink), so
     // match the two tokens independently rather than one exact string.
+    // The root is a `cn(...)` call (the sidebar can be hidden, so the
+    // width token is a branch), so match the CALL, not one literal string.
     for (const rel of [
       "views/ProjectsView.tsx",
       "views/DocsView.tsx",
       "views/ExtensionsView.tsx",
     ]) {
-      const root = read(rel).match(/<div className="flex h-full[^"]*"/);
-      expect(root, `${rel} has no <div className="flex h-full" root`).not.toBeNull();
+      const root = read(rel).match(/className=\{cn\(\s*"flex h-full[^)]*\)/);
+      expect(root, `${rel} has no "flex h-full" root`).not.toBeNull();
       expect(root![0], `${rel} root must carry w-full`).toContain("w-full");
     }
   });

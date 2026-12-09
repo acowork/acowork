@@ -1380,7 +1380,7 @@ export function AgentList({ width, currentView = "chat", onViewChange, onOpenSet
           left zone (`TitleBar`), which let the L1 roots (Chat / Bots / …)
           start one row higher. */}
       {searchQuery.trim() && (
-        <div className="border-b border-border-divider px-3 py-1.5 text-[11px] text-text-tertiary">
+        <div className="border-b border-border-divider px-3 py-1.5 text-11 text-text-tertiary">
           Filter: {searchQuery}
           <button
             type="button"
@@ -1702,7 +1702,7 @@ export function AgentList({ width, currentView = "chat", onViewChange, onOpenSet
                 );
               })}
               {pmProjects.length === 0 && (
-                <div className="px-2 py-2 text-[11px] text-text-tertiary">{t("pm.emptyTitle")}</div>
+                <div className="px-2 py-2 text-11 text-text-tertiary">{t("pm.emptyTitle")}</div>
               )}
               {/* Same trailing `+` as the Docs tree (new library): one
                   affordance per L1 list, at the end of the list. */}
@@ -1758,7 +1758,7 @@ export function AgentList({ width, currentView = "chat", onViewChange, onOpenSet
                 );
               })}
               {pmWorkflows.length === 0 && (
-                <div className="px-2 py-2 text-[11px] text-text-tertiary">{t("pm.noWorkflowsYet")}</div>
+                <div className="px-2 py-2 text-11 text-text-tertiary">{t("pm.noWorkflowsYet")}</div>
               )}
               <div className="p-1.5">
                 <button

@@ -153,7 +153,10 @@ const button = (container: HTMLElement, ariaLabel: string) =>
 /** The confirm button inside the delete confirmation dialog (role=alertdialog). */
 const confirmDeleteButton = () => {
   const dialog = document.querySelector('[role="alertdialog"]');
-  const btn = dialog?.querySelector("button.btn-accent") as HTMLButtonElement | null;
+  // Cancel comes first, the primary action last — the dialog's own class
+  // constants own the styling, so match the position, not a class name.
+  const buttons = dialog?.querySelectorAll("button");
+  const btn = buttons?.[buttons.length - 1] as HTMLButtonElement | undefined;
   if (!btn) throw new Error("no confirm dialog");
   return btn;
 };

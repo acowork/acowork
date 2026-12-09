@@ -65,7 +65,7 @@ export function RightSettingsShell({
       )}
 
       <div className={cn(CAPSULE_PANE_CN, "flex-1 bg-right-panel")}>
-        <div className="flex min-h-[var(--ui-list-header-h)] shrink-0 items-center justify-between gap-2 px-3.5">
+        <div className="flex min-h-[var(--ui-list-header-h)] shrink-0 items-center justify-between gap-2 border-b border-border-divider px-3.5">
           <h2 className="min-w-0 truncate text-[length:var(--ui-font-size)] font-semibold text-text-primary">
             {title}
           </h2>

@@ -394,13 +394,19 @@ export function ExtensionsView({ hideSidebar = false }: { hideSidebar?: boolean 
     //
     // Seed `settledRef` from that first snapshot so already-done jobs do NOT
     // replay `ui_install` / selection side effects on every Extensions remount.
+    // A FAILED job is deliberately left out of the seed: it has no done-side
+    // effects to replay, and seeding it would swallow the only report of a
+    // rejected package — the card falls back to "Install" and the reason the
+    // last attempt died would never reach the screen.
     useEffect(() => {
         let cancelled = false;
         void listInstallJobs()
             .then((next) => {
                 if (cancelled) return;
                 settledRef.current = new Set(
-                    next.filter((j) => !installJobActive(j)).map((j) => j.job_id),
+                    next
+                        .filter((j) => !installJobActive(j) && j.phase !== "failed")
+                        .map((j) => j.job_id),
                 );
                 setJobs((prev) => (sameJobs(prev, next) ? prev : next));
             })

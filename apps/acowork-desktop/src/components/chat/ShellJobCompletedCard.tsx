@@ -9,6 +9,7 @@
 import { useState } from "react";
 import { ChevronDown, ChevronRight, Terminal } from "lucide-react";
 import { useTranslation } from "../../i18n/useTranslation";
+import { OverlayScrollbar } from "../common/OverlayScrollbar";
 import { cn } from "../../lib/utils";
 
 const CARD_FONT_SIZE = "calc(var(--ui-font-size, 0.875rem) * 0.9)";
@@ -81,9 +82,11 @@ export function ShellJobCompletedCard({
               <div className="mb-0.5 text-text-tertiary">
                 {t("pendingJobs.command")}
               </div>
-              <pre className="max-h-28 overflow-auto whitespace-pre-wrap break-all font-mono text-[11px] leading-relaxed text-text-primary">
-                {command}
-              </pre>
+              <OverlayScrollbar maxHeight="7rem">
+                <pre className="whitespace-pre-wrap break-all font-mono text-11 leading-relaxed text-text-primary">
+                  {command}
+                </pre>
+              </OverlayScrollbar>
             </div>
           ) : null}
           {summary ? (
@@ -91,9 +94,11 @@ export function ShellJobCompletedCard({
               <div className="mb-0.5 text-text-tertiary">
                 {t("pendingJobs.completedSummary")}
               </div>
-              <pre className="max-h-48 overflow-auto whitespace-pre-wrap break-all font-mono text-[11px] leading-relaxed text-text-secondary">
-                {summary}
-              </pre>
+              <OverlayScrollbar maxHeight="12rem">
+                <pre className="whitespace-pre-wrap break-all font-mono text-11 leading-relaxed text-text-secondary">
+                  {summary}
+                </pre>
+              </OverlayScrollbar>
             </div>
           ) : (
             <p className="text-text-tertiary">{t("pendingJobs.completedEmpty")}</p>

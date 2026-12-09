@@ -758,7 +758,7 @@ function AppTile({
 }) {
   const src = hostedAppIconSrc(app, galleryIcons);
   return (
-    <span className="flex h-8 w-8 shrink-0 items-center justify-center overflow-hidden rounded-md bg-black/[0.06] text-[11px] font-semibold text-text-tertiary dark:bg-white/10">
+    <span className="flex h-8 w-8 shrink-0 items-center justify-center overflow-hidden rounded-md bg-black/[0.06] text-11 font-semibold text-text-tertiary dark:bg-white/10">
       {src ? (
         <RemoteArtwork
           src={src}

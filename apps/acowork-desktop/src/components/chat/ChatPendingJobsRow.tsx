@@ -9,6 +9,7 @@ import { useEffect, useRef, useState, type ReactNode } from "react";
 import { createPortal } from "react-dom";
 import { Terminal } from "lucide-react";
 import { CopyButton } from "../common/CopyButton";
+import { OverlayScrollbar } from "../common/OverlayScrollbar";
 import type { BackgroundShellJob } from "../../stores/chatStore";
 import { useTranslation } from "../../i18n/useTranslation";
 import { useEscapeClose } from "../../hooks/useEscapeClose";
@@ -191,9 +192,11 @@ function PendingJobDetailDialog({
             label={t("pendingJobs.command")}
             value={
               <div className="group/cmd relative">
-                <pre className="max-h-40 overflow-auto whitespace-pre-wrap break-all font-mono text-xs text-text">
-                  {job.command}
-                </pre>
+                <OverlayScrollbar maxHeight="10rem">
+                  <pre className="whitespace-pre-wrap break-all font-mono text-xs text-text">
+                    {job.command}
+                  </pre>
+                </OverlayScrollbar>
                 <span className="absolute right-0 top-0 rounded bg-modal-surface opacity-0 transition-opacity group-hover/cmd:opacity-100 focus-within:opacity-100">
                   <CopyButton
                     text={job.command}

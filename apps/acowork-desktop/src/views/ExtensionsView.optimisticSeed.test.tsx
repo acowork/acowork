@@ -208,9 +208,10 @@ describe("ExtensionsView install jobs", () => {
     h.listInstallJobs.mockResolvedValue([RUNNING]);
     render(<ExtensionsView />);
 
-    const progress = await screen.findByText("extensions.downloading");
-    expect(progress).toBeTruthy();
-    expect(screen.getByText("13%")).toBeTruthy();
+    // The same job is rendered twice on purpose: a chip on the catalog card and
+    // the progress row in the detail pane.
+    expect((await screen.findAllByText("extensions.downloading")).length).toBeGreaterThan(0);
+    expect((await screen.findAllByText("13%")).length).toBeGreaterThan(0);
     // The card is still offering its install action, but the button is busy
     // and reads as progress rather than "Install".
     fireEvent.click(screen.getByRole("option", { name: /FigCraft/ }));
@@ -228,8 +229,8 @@ describe("ExtensionsView install jobs", () => {
     h.startAppInstallFromUrl.mockResolvedValue(job);
     render(<ExtensionsView />);
 
-    await screen.findByText("extensions.downloading");
-    const [, , fill] = screen.getByRole("status").querySelectorAll("div");
+    await screen.findAllByText("extensions.downloading");
+    const [, , fill] = screen.getAllByRole("status")[0].querySelectorAll("div");
     expect((fill as HTMLElement).style.width).toBe("0%");
   });
 
@@ -262,8 +263,8 @@ describe("ExtensionsView install jobs", () => {
     ]);
     render(<ExtensionsView />);
 
-    const line = await screen.findByText(/应用包格式无效/);
-    expect(line.textContent).toContain("connection reset");
+    const lines = await screen.findAllByText(/应用包格式无效/);
+    expect(lines[0].textContent).toContain("connection reset");
   });
 
   it("uninstalling keeps the card selected and flips it to Install", async () => {
@@ -303,11 +304,17 @@ describe("ExtensionsView app status", () => {
     h.fetchGalleryIndex.mockResolvedValue(galleryIndex("") as never);
     render(<ExtensionsView />);
 
-    // Colour alone says nothing: the dot carries the status as a label.
-    expect(await screen.findByLabelText("extensions.statusStarting")).toBeTruthy();
-    await waitFor(() => expect(screen.getByLabelText("extensions.statusReady")).toBeTruthy(), {
-      timeout: 4000,
-    });
+    // Colour alone says nothing: the dot carries the status as a label. The
+    // same app can be painted in more than one list (sidebar + shelf), so match
+    // the set, not one node.
+    expect((await screen.findAllByLabelText("extensions.statusStarting")).length).toBeGreaterThan(0);
+    await waitFor(
+        () => {
+            expect(screen.getAllByLabelText("extensions.statusReady").length).toBeGreaterThan(0);
+            expect(screen.queryAllByLabelText("extensions.statusStarting")).toHaveLength(0);
+        },
+        { timeout: 4000 },
+    );
   });
 });
 

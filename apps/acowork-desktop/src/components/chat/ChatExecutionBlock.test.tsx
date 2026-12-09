@@ -937,8 +937,10 @@ describe("ChatExecutionBlock", () => {
     // message; only the half-opacity seam under it says "this is a title".
     expect(header.className).toContain("bg-chat-bubble");
     expect(header.className).toContain("border-b");
-    // The highlight color is a button background, never a border or a title.
-    expect(header.className).not.toContain("--color-accent");
+    // The highlight color is a button background, never a border or a title —
+    // the banner may tint its hover fill with it, but no border may wear it.
+    expect(header.className).not.toMatch(/border-[a-z-]*\[var\(--color-accent\)\]/);
+    expect(header.className).not.toContain("text-[var(--color-accent)]");
     expect(document.querySelector("[class*='border-l-2']")).toBeTruthy();
     expect(container.querySelector("[class*='border-hairline']")).toBeNull();
   });
@@ -974,7 +976,7 @@ describe("ChatExecutionBlock", () => {
     // The block is a BUBBLE, aimed at its avatar like every agent message: the
     // corner nearest the avatar square, the other three large. A card here read
     // as a box dropped into a conversation.
-    expect(card.className).toContain("rounded-xl");
+    expect(card.className).toContain("rounded-[14px]");
     expect(card.className).toContain("rounded-tl-none");
   });
 

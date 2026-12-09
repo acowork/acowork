@@ -42,6 +42,8 @@ vi.mock("../stores/fileEditorStore", () => ({
 
 vi.mock("../stores/layoutStore", () => ({
   useLayoutStore: { getState: () => mocks.layout },
+  // rightPanelGate (pulled in transitively) reads this at module scope.
+  SETUP_SECTION_TABS: [] as string[],
 }));
 
 vi.mock("../stores/chatStore", () => ({

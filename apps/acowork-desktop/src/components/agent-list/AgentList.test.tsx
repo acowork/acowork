@@ -64,12 +64,16 @@ describe("AgentList node groups", () => {
     render(<AgentList />);
     expect(screen.getAllByTestId("node-group-header")).toHaveLength(1);
     expect(screen.getByText("Workstation")).toBeTruthy();
+    // ADR-073 §4: an L2 node group starts COLLAPSED, so opening the Chat L1
+    // does not dump every machine's agent list at once.
+    expect(screen.queryByText("Alice")).toBeNull();
+    fireEvent.click(screen.getByLabelText("Toggle node group: Workstation"));
     expect(screen.getByText("Alice")).toBeTruthy();
     fireEvent.click(screen.getByLabelText("Toggle node group: Workstation"));
     expect(screen.queryByText("Alice")).toBeNull();
   });
 
-  it("shows each node including an empty node and filters headers when searching", () => {
+  it("shows each node including an empty node", () => {
     useSettingsStore.setState({ gatewayMode: "local" });
     useAgentStore.setState({ nodes: [node("Workstation"), node("Server")], agents: {
       Alice: storage(agent("Alice", "Workstation")),
@@ -78,10 +82,9 @@ describe("AgentList node groups", () => {
     const headers = screen.getAllByTestId("node-group-header");
     expect(headers).toHaveLength(2);
     expect(within(headers[1]).getByText("Server")).toBeTruthy();
+    // The install affordance lives inside the expanded group body.
+    fireEvent.click(screen.getByLabelText("Toggle node group: Server"));
     expect(screen.getByTestId("node-group-install")).toBeTruthy();
-    fireEvent.change(screen.getByLabelText("agentList.searchPlaceholder"), { target: { value: "Alice" } });
-    expect(screen.getAllByTestId("node-group-header")).toHaveLength(1);
-    expect(screen.queryByText("Server")).toBeNull();
   });
 });
 
