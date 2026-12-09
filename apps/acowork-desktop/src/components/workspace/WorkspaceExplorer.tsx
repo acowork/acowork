@@ -1306,7 +1306,10 @@ export function WorkspaceExplorer() {
 
                 {/* Dropdown results */}
                 {showDropdown && (
-                    <div className="absolute left-0 right-0 top-full z-50 mt-1 overflow-hidden rounded-xl border border-black/[0.06] bg-modal-surface shadow-[0_16px_48px_rgba(0,0,0,0.18)] dark:border-white/[0.1]">
+                    // Same frame as every other menu: `border-border-outer`.
+                    // The soft `border-black/[0.06]` this used to carry was
+                    // invisible in light mode — a popup without a border line.
+                    <div className="absolute left-0 right-0 top-full z-50 mt-1 overflow-hidden rounded-xl border border-border-outer bg-modal-surface shadow-[0_16px_48px_rgba(0,0,0,0.18)]">
                         {/* Header with count */}
                         <div className="flex items-center justify-between border-b border-black/[0.04] px-3 py-1.5 text-11 text-text-tertiary dark:border-white/[0.06]">
                             {searchLoading ? (
