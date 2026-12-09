@@ -101,6 +101,7 @@ import {
   type PmListValueCtx,
 } from "../../lib/pm-list-columns";
 import type { TaskOrigin } from "../../lib/pm-my-todo";
+import { isAwaitingApprovalToStart } from "../../lib/pm-types";
 import type {
   PmProjectMember,
   PmTaskResponse,
@@ -466,7 +467,7 @@ export function TaskListView({
   const applyBulkApprove = useCallback(async () => {
     const ids = [...selected].filter((id) => {
       const t0 = byId.get(id);
-      return t0 && t0.status === "pending" && t0.review_status === "pending";
+      return t0 && isAwaitingApprovalToStart(t0);
     });
     let applied = 0;
     const failed: string[] = [];
@@ -930,7 +931,7 @@ export function TaskListView({
           if (!task) return null;
           // 审批闸门与看板同一套：Agent 新建、人类未批准的任务不能直接进
           // in_progress（服务端 ensure_creation_approved 会 409），改列「批准」。
-          const gated = task.status === "pending" && task.review_status === "pending";
+          const gated = isAwaitingApprovalToStart(task);
           const targets = STATUS_TRANSITIONS[task.status].filter(
             (s) => !(gated && s === "in_progress"),
           );
@@ -1147,7 +1148,7 @@ export function TaskListView({
           count={selected.size}
           approveCount={[...selected].filter((id) => {
             const t0 = byId.get(id);
-            return t0 && t0.status === "pending" && t0.review_status === "pending";
+            return t0 && isAwaitingApprovalToStart(t0);
           }).length}
           onApprove={() => void applyBulkApprove()}
           onOpen={(field) => openAt({ kind: "bulk", field })}

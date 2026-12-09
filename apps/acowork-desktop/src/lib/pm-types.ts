@@ -491,12 +491,17 @@ export interface SubmitInput {
 // ── 看板分组辅助 ───────────────────────────────────────────────────────
 
 /**
- * 待人类审核 —— 服务端两段式审批的客户端镜像，三处（看板卡片 / 列表行 /
- * 任务弹框）必须同一个判断，否则同一个任务在列表上有裁决按钮、在弹框里没有：
- *  - `submitted`：Agent 交活等验收 → 批准 = done
- *  - `pending` + `review_status=pending`：Agent 新建等批准开工 → 批准只翻
- *    review_status，状态留给 Agent 自己 claim
+ * Agent 新建、人类尚未批准开工 —— ADR-125 修订（2026-12）恢复的创建审批
+ * 闸门的客户端镜像。服务端 `ensure_creation_approved` 拦的就是这一个谓词，
+ * 所有需要"这张卡要先批准"的界面（看板 / 列表 / 状态菜单 / 批量条）必须
+ * 调用本函数，不得各自内联——谓词一散，就会再次出现 D6 式的语义漂移。
  */
+export function isAwaitingApprovalToStart(
+  task: Pick<PmTaskResponse, "status" | "review_status">,
+): boolean {
+  return task.status === "pending" && task.review_status === "pending";
+}
+
 /**
  * Does this card show the review strip?
  *
@@ -505,13 +510,14 @@ export interface SubmitInput {
  * 裁决按钮、在弹框里没有：
  *  - `submitted`：Agent 交活待验收 → 批准 = done（旁路，不卡下游，D1–D4）
  *  - `pending` + `review_status=pending`：Agent 新建待批准开工 → 批准只翻
- *    review_status，状态留给扫描器派发 / Agent claim（流程前，可批量）
+ *    review_status，状态留给扫描器派发 / Agent claim（流程前，可批量，
+ *    判据即 `isAwaitingApprovalToStart`）
  */
 export function needsHumanReview(
   task: Pick<PmTaskResponse, "status" | "review_status">,
 ): boolean {
   if (task.status === "submitted") return true;
-  return task.status === "pending" && task.review_status === "pending";
+  return isAwaitingApprovalToStart(task);
 }
 
 /** 看板列定义（对齐服务端 board_column + 审核语义） */

@@ -22,6 +22,7 @@ import { usePmBoardStore } from "../../stores/pm/boardStore";
 import { useTranslation } from "../../i18n/useTranslation";
 import { Dropdown } from "../../components/common/Dropdown";
 import { showToast } from "../../components/common/ToastProvider";
+import { isAwaitingApprovalToStart } from "../../lib/pm-types";
 import type { PmTaskResponse, TaskStatus } from "../../lib/pm-types";
 
 const STATUS_I18N: Record<TaskStatus, string> = {
@@ -67,7 +68,7 @@ export function TaskStatusMove({ task, onMoved }: TaskStatusMoveProps) {
   const [picked, setPicked] = useState("");
 
   // Agent 新建、人类未批准 —— 进 in_progress 会被服务端闸门拒绝。
-  const gated = task.status === "pending" && task.review_status === "pending";
+  const gated = isAwaitingApprovalToStart(task);
 
   const options = useMemo(() => {
     const targets = STATUS_TRANSITIONS[task.status].filter(

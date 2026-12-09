@@ -83,9 +83,12 @@ pub fn validate_transition(from: TaskStatus, to: TaskStatus, task_id: &TaskId) -
 /// 对任务本身的 review 机会。依赖侧的修复（D1–D4：边级 `unblocks_on`，默认
 /// submitted 解锁）保留不变。
 ///
-/// 判据是 `status == Pending` 而非"曾经未批过"：批准只翻 `review_status`
-/// （见 `review_task` 的创建审批分支），驳回/取消后重开（rejected → pending）
-/// 同样需要重新入闸。
+/// 判据是 `review_status == Pending ∧ status == Pending`，即**只挡首次开
+/// 工**：人类裁决一次就永久放行——批准把 `review_status` 翻成 `Approved`，
+/// 驳回翻成 `Rejected`，之后无论 rejected → pending 重开还是级联重排
+/// （`rearm_invalidated_consumers` 写 `NotRequired`），谓词都不再命中，
+/// 不会二次入闸（ADR-125 §10.3 不变量 1）。把 rejected 卡挪回 pending
+/// 本身就是一次裁决后的重排动作，创建闸门不负责对其再把关。
 pub fn ensure_creation_approved(task: &Task) -> Result<()> {
     if task.review_status == ReviewStatus::Pending && task.status == TaskStatus::Pending {
         return Err(PmError::ReviewNotApproved {
