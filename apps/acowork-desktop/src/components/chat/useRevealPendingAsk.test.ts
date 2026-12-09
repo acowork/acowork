@@ -11,7 +11,7 @@ import { renderHook } from "@testing-library/react";
 import { describe, expect, it, vi } from "vitest";
 import { useRevealPendingAsk } from "./useRevealPendingAsk";
 import type { VirtualRowListHandle } from "../common/VirtualRowList";
-import type { RunBlock, TranscriptItem } from "./chatTranscriptGroups";
+import type { RunBlock, TranscriptItem } from "../../lib/chatTranscript";
 import type { ChatMessageRow } from "../../stores/chatSessionStore";
 
 function row(seq: number, id: string): ChatMessageRow {

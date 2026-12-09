@@ -14,7 +14,7 @@ import { render, screen } from "@testing-library/react";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { GroupChatPanel } from "./GroupChatPanel";
 import type { ChatDeliveryView, ChatMessageRow } from "../../stores/chatSessionStore";
-import type { RunBlock } from "./chatTranscriptGroups";
+import type { RunBlock } from "../../lib/chatTranscript";
 
 const AGENT = "agent-1";
 const ME = "user-me";

@@ -4,7 +4,7 @@
  * 27 §5.5).
  *
  * The chat holds no copy of the work. Its transcript carries one bodyless
- * reference row per round, and the layout layer (`chatTranscriptGroups`) folds a
+ * reference row per round, and the layout layer (`chatTranscript`) folds a
  * session's rows into ONE block: drawing a card per row turned a long-lived run
  * into a stack of near-identical boxes, which is neither the transcript's nor the
  * execution surface's grammar.
@@ -59,8 +59,9 @@ import {
 } from "lucide-react";
 import { useTranslation } from "../../i18n/useTranslation";
 import type { BlockCard, ChatBlockEntry, RoundProjection } from "../../lib/chatBlocks";
-import type { RunBlock } from "./chatTranscriptGroups";
+import type { RunBlock } from "../../lib/chatTranscript";
 import { useChatBlockStore, useChatBlocks } from "../../stores/chatBlockStore";
+import { askedLine, askedParagraph, answeredText } from "../../lib/chatConversation";
 import { useChatStore } from "../../stores/chatStore";
 import { useChatSessionStore } from "../../stores/chatSessionStore";
 import { useAgentStore } from "../../stores/agentStore";
@@ -69,7 +70,7 @@ import { SpeakerBadge } from "./speakerNames";
 import { sendAnswer, sendApproval } from "../../lib/session-control";
 import { deriveSessionTitle } from "../../lib/sessionConfigMapper";
 import { isProcessing, type SessionStatus } from "../../lib/types";
-import { agentActivity } from "../../lib/agentActivity";
+import { agentActivity, statusKey } from "../../lib/agentActivity";
 import { AgentAvatar } from "../common/AgentAvatar";
 import { OverlayScrollbar } from "../common/OverlayScrollbar";
 import { RunBlockActionRow } from "./RunBlockActionRow";
@@ -145,33 +146,6 @@ interface ChatExecutionBlockProps {
   className?: string;
 }
 
-/** Outcome copy for a settled round. The settled outcomes reuse the turn-tier
- *  notice keys — "how a round ended" reads the same whether it is a status line
- *  or a block header, and a second copy of that copy would drift. */
-function statusKey(status: string): string {
-  switch (status) {
-    case "completed":
-      return "chatView.block.completed";
-    case "failed":
-      return "chatView.notice.failed";
-    case "aborted":
-    case "interrupted":
-      return "chatView.notice.interrupted";
-    case "timeout":
-      return "chatView.notice.timeout";
-    case "waiting":
-      return "chatView.notice.waiting";
-    case "in_progress":
-      return "chatView.block.inProgress";
-    case "unknown":
-      return "chatView.block.unknown";
-    default:
-      // "in progress" is a claim that needs evidence (D9): an unrecognised — or
-      // missing — status is an unknown outcome, never a running one.
-      return "chatView.block.unknown";
-  }
-}
-
 /** The session's live state, in as few words as the header can carry. This is
  *  `session_state` talk, not the round's: D9's "is this still running" stays a
  *  `pending` read, and this only says what a run that IS in flight is doing.
@@ -234,14 +208,10 @@ function questionOf(
           round.roundRow.meta?.assignment_brief ??
           "")
       : "") ||
-    // An agent-origin round (design 27 §5.4.5): the row body is the machine
-    // envelope, and the display projection beside it is the sentence a human
-    // reads. `summary` first (a title when the sender gave one) and the body
-    // after it, because a round row's line is a name, not a paragraph.
-    projection?.user?.display?.summary ||
-    projection?.user?.display?.body ||
-    projection?.user?.body ||
-    ""
+    // An agent-origin round (design 27 §5.4.5): the display projection beside
+    // the machine envelope is the sentence a human reads — `askedLine` is the
+    // one answer to "which text", shared with the grid card.
+    askedLine(projection)
   );
 }
 
@@ -259,13 +229,9 @@ function questionBodyOf(
   // and its empty `body` means the producer wrote only a one-line `summary`.
   // Falling through to `user.body` there painted the machine envelope into the
   // expanded panel — the very text the display exists to replace.
-  const display = projection?.user?.display;
-  if (display) return display.body || display.summary;
-  return (
-    (round.showUserLine ? (round.triggerRow?.body ?? "") : "") ||
-    projection?.user?.body ||
-    ""
-  );
+  // `askedParagraph` is that rule, shared with the grid card.
+  if (round.showUserLine && round.triggerRow?.body) return round.triggerRow.body;
+  return askedParagraph(projection);
 }
 
 /**
@@ -447,7 +413,7 @@ export const ChatExecutionBlock = memo(function ChatExecutionBlock({
         rounds: block.rounds.map((round, i) => {
           const entry = entries[round.ref];
           const projection = entry?.projection;
-          const answer = projection?.answer?.body.trim() ?? "";
+          const answer = answeredText(entry);
           const status = roundStatus(entry);
           return {
             index: i + 1,

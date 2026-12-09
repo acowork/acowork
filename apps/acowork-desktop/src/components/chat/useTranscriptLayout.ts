@@ -1,7 +1,7 @@
 /**
  * The virtualized-transcript adapters both Chat surfaces need, in one place.
  *
- * The layout is not the transcript (`chatTranscriptGroups`), and it is not the
+ * The layout is not the transcript (`chatTranscript`), and it is not the
  * list shell (`VirtualRowList`): it is the membrane between them — keys, height
  * estimates, per-item attributes and the seq→item index a locate jump needs.
  * Every Chat surface (the 1:1 view and the group panel) renders the same
@@ -24,9 +24,9 @@ import { useCallback, useMemo, useRef, type RefObject } from "react";
 import type { ChatMessageRow } from "../../stores/chatSessionStore";
 import {
   blockSeqs,
-  buildTranscriptItems,
+  type buildTranscriptItems,
   type TranscriptItem,
-} from "./chatTranscriptGroups";
+} from "../../lib/chatTranscript";
 
 export interface TranscriptLayoutView {
   /** `buildTranscriptItems`'s output: the ordered items plus the seq→key index. */
@@ -45,13 +45,18 @@ export interface TranscriptLayoutView {
 }
 
 /**
- * @param rows the loaded window, oldest first.
+ * @param rows the loaded window, oldest first (for `rowsRef` only).
  * @param scopeKey the conversation the rows belong to (chat session id, group
  *   id): part of every key, because heights are cached per key process-wide.
+ * @param layout the ONE fold (`buildTranscriptItems`), built by the middleware
+ *   (`useChatConversation`) with these same `scopeKey` keys. It is passed in, not
+ *   re-derived: two folds over the same rows is how one surface came to hold an
+ *   item the other did not.
  */
 export function useTranscriptLayout(
   rows: ChatMessageRow[],
   scopeKey: string,
+  layout: ReturnType<typeof buildTranscriptItems>,
 ): TranscriptLayoutView {
   const rowKeyOf = useCallback(
     (r: ChatMessageRow) => `${scopeKey}:${r.seq}`,
@@ -77,14 +82,6 @@ export function useTranscriptLayout(
     const lines = Math.max(1, Math.ceil(body.length / 70));
     return Math.min(480, 32 + lines * 22);
   }, []);
-  // The session-level fold (ADR-106's presentation contract): the reference rows
-  // of one execution session become ONE block item, and the chat's own question
-  // rows they were built from fold inside it. Memoized on the window, so a
-  // composer keystroke keeps every item identity that the row views' memo needs.
-  const layout = useMemo(
-    () => buildTranscriptItems(rows, rowKeyOf, blockKeyOf),
-    [rows, rowKeyOf, blockKeyOf],
-  );
   const items = layout.items;
   const keyOfSeqRef = useRef(layout.keyOfSeq);
   keyOfSeqRef.current = layout.keyOfSeq;

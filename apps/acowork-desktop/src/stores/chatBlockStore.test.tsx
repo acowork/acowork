@@ -111,6 +111,40 @@ describe("the pending backstop", () => {
     expect(fetchMock).toHaveBeenCalledTimes(3);
   });
 
+  it("re-reads a hole on the next mount — `not_found` is provisional, not a fact", async () => {
+    // The read that raced the round's write caches `not_found`. Skipping it left
+    // the newest rounds' answers permanently blank while older ones drew fine.
+    useChatBlockStore.setState({ blocks: { [REF]: entryOf("not_found") } });
+    renderHook(() => useChatBlocks(CHAT, [REF]));
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(BATCH_SLACK);
+    });
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+    expect(fetchMock).toHaveBeenCalledWith(CHAT, [REF]);
+  });
+
+  it("re-reads a terminal block that has no answer", async () => {
+    // Terminal-but-empty is the shape a read takes when the execution record
+    // lost its answer coordinate. Cached as history it stayed empty forever, and
+    // the surface that mounted after that read drew one answer fewer than the
+    // one that had seen the round live.
+    useChatBlockStore.setState({
+      blocks: {
+        [REF]: entryOf("ok", {
+          round_id: "r:1",
+          terminal: true,
+          status: "completed",
+          answer: null,
+        }),
+      },
+    });
+    renderHook(() => useChatBlocks(CHAT, [REF]));
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(BATCH_SLACK);
+    });
+    expect(fetchMock).toHaveBeenCalledWith(CHAT, [REF]);
+  });
+
   it("never re-reads a terminal block (D5)", async () => {
     useChatBlockStore.setState({ blocks: { [REF]: done() } });
     renderHook(() => useChatBlocks(CHAT, [REF]));

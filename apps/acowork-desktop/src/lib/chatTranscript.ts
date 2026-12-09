@@ -33,9 +33,9 @@
  *   claimed by the first group only, so it stays visible once instead of twice.
  */
 
-import type { ChatMessageRow } from "../../stores/chatSessionStore";
-import { isCardNotice, mayAnswerCard } from "../../lib/chatCardAnswer";
-import type { CardAnswerHandler } from "../../lib/chatCardAnswer";
+import type { ChatMessageRow } from "../stores/chatSessionStore";
+import { isCardNotice, mayAnswerCard } from "./chatCardAnswer";
+import type { CardAnswerHandler } from "./chatCardAnswer";
 
 /** One round as the block sees it. */
 export interface RoundItem {

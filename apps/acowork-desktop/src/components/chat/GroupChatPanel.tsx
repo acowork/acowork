@@ -89,10 +89,11 @@ import { agentActivity, liveActivityStatus } from "../../lib/agentActivity";
 import { ChatTurnHeader, type TurnIdentity } from "./ChatTurnHeader";
 import { turnInflight, resolveExpectedResponders } from "../../lib/chatTurnInflight";
 import { ChatExecutionBlock } from "./ChatExecutionBlock";
-import { cardAnswerFor, activeAsk, type TranscriptItem } from "./chatTranscriptGroups";
+import { cardAnswerFor, activeAsk, type TranscriptItem } from "../../lib/chatTranscript";
 import { ChatAskDock } from "./ChatAskDock";
 import { useRevealPendingAsk } from "./useRevealPendingAsk";
 import { useTranscriptLayout } from "./useTranscriptLayout";
+import { useChatConversation } from "../../hooks/useChatConversation";
 import {
   ChatAddressPicker,
   MAX_PICK_REFS,
@@ -986,10 +987,10 @@ export function GroupChatPanel({
   // The stream is now a straight durable log: every retired milestone renders
   // as nothing (the shared renderer returns null) and the only state line the
   // surface adds is derived below. No projection layer is needed.
-  const rows = useMemo(
-    () => [...(win?.older ?? []), ...(win?.tail ?? [])],
-    [win],
-  );
+  // The conversation is BOUND by the same middleware the grid card and the 1:1
+  // view use: window, fold and block reads are one object, so a group card
+  // cannot draw a different conversation than the panel it opens into.
+  const { rows, layout, items } = useChatConversation(activeGroupId, null, false);
   // D9's claim read against this transcript: the send is owed its first visible
   // outcome until a row answers its id. `sending` alone only covers the POST, so
   // the wait between delivery and the round's reference row showed nothing — and
@@ -1031,14 +1032,13 @@ export function GroupChatPanel({
   // Virtualization adapters (render-perf L2): the same keys, estimates and
   // seq→item index the 1:1 view uses, scoped to this group.
   const {
-    items,
     rowsRef,
     keyOfSeqRef,
     virtualKeyOf,
     virtualEstimate,
     virtualAttrs,
     seqsByItem,
-  } = useTranscriptLayout(rows, activeGroupId ?? "");
+  } = useTranscriptLayout(rows, activeGroupId ?? "", layout);
   // The router's open question, and the run it asks about (ADR-106 revision
   // 2026-11-11): it is docked at the bottom of this surface, and the run wears
   // a badge so the question still has a subject.

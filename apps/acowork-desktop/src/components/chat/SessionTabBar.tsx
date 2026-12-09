@@ -59,9 +59,13 @@ interface SessionListDropdownProps {
    *  an execution session must flip the surface to exec — the tab bar
    *  itself does not care (it already lives there). */
   onOpened?: () => void;
+  /** Pick a session WITHOUT leaving this surface. A grid card draws its own
+   *  session (they are separate conversations, not slices of one), so a pick
+   *  there changes what the card shows rather than opening a global tab. */
+  onPick?: (sessionId: string) => void;
 }
 
-export function SessionListDropdown({ agentId, activeSessionId, onClose, onOpened }: SessionListDropdownProps) {
+export function SessionListDropdown({ agentId, activeSessionId, onClose, onOpened, onPick }: SessionListDropdownProps) {
   const { t } = useTranslation();
   const agentStorage = useAgentStore((s) => s.agents[agentId]);
   const sessions = agentStorage?.sessions ?? [];
@@ -104,6 +108,11 @@ export function SessionListDropdown({ agentId, activeSessionId, onClose, onOpene
   // We delegate to `chatStore.openSession`, which combines the UI half
   // (open tab) with the backend half (MQTT open_session + HTTP reload).
   const handleSelect = async (sessionId: string) => {
+    if (onPick) {
+      onPick(sessionId);
+      onClose();
+      return;
+    }
     await useChatStore.getState().openSession(agentId, sessionId);
     onOpened?.();
     onClose();

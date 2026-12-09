@@ -13,7 +13,7 @@
  *      (ADR-097) would scroll to nothing.
  */
 import { describe, expect, it } from "vitest";
-import { buildTranscriptItems, cardAnswerFor } from "./chatTranscriptGroups";
+import { buildTranscriptItems, cardAnswerFor } from "./chatTranscript";
 import type { ChatMessageRow } from "../../stores/chatSessionStore";
 
 const A = "agent-a";

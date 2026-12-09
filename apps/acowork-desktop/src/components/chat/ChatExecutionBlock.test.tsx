@@ -27,7 +27,7 @@ import { describe, expect, it, vi, beforeEach } from "vitest";
 import { ChatExecutionBlock } from "./ChatExecutionBlock";
 import type { ChatBlockEntry } from "../../lib/chatBlocks";
 import type { ChatMessageRow } from "../../stores/chatSessionStore";
-import type { RoundItem, RunBlock } from "./chatTranscriptGroups";
+import type { RoundItem, RunBlock } from "../../lib/chatTranscript";
 
 const reload = vi.fn();
 const useChatBlocks = vi.fn();

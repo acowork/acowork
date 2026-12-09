@@ -3,7 +3,7 @@
  *
  * The layout hangs an addressing question on the block it belongs to
  * (`RunBlock.pendingAsk`), and the block is anchored where its exchange STARTED
- * (see `chatTranscriptGroups`). Both are deliberate: a block that moves is a
+ * (see `chatTranscript`). Both are deliberate: a block that moves is a
  * block that breaks the question/answer pairing, and a question drawn at the
  * transcript's newest row asks about a run the reader cannot see.
  *
@@ -18,7 +18,7 @@
  */
 import { useEffect, useRef, type RefObject } from "react";
 import type { VirtualRowListHandle } from "../common/VirtualRowList";
-import type { TranscriptItem } from "./chatTranscriptGroups";
+import type { TranscriptItem } from "../../lib/chatTranscript";
 
 /** How to land on the block: centred, so the question at its tail is on screen
  *  with the rounds above it rather than alone at the edge. */

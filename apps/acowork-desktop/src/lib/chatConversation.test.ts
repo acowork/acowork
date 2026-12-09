@@ -1,0 +1,145 @@
+/**
+ * The conversation model's own contract: what the surfaces are allowed to
+ * DISAGREE about (how much they draw) is nothing, because the shape comes from
+ * here. Every case below is a bug the card actually shipped.
+ */
+import { describe, expect, it } from "vitest";
+import {
+  conversationMessages,
+  latestSession,
+  scopeToSession,
+  type ConversationRow,
+} from "./chatConversation";
+import { buildTranscriptItems } from "./chatTranscript";
+import type { ChatBlockEntry } from "./chatBlocks";
+
+const ME = "user-me";
+
+/** The conversation is derived from the FOLD, never from raw rows: a human
+ *  sentence that a run block claims is drawn by that block, and a projection-only
+ *  question (an ORIGIN round) exists nowhere else. These call sites go through
+ *  the same fold the surfaces use, so what is asserted here is the real path. */
+function conv(
+  rows: ConversationRow[],
+  entries: Record<string, ChatBlockEntry>,
+  opts: { me?: string | null } = {},
+) {
+  const { items } = buildTranscriptItems(
+    rows as never,
+    (r) => String(r.seq),
+    (b) => `${b.instanceId}|${b.execSessionId}`,
+  );
+  return conversationMessages(items, entries, opts);
+}
+
+function round(
+  seq: number,
+  exec: string,
+  inReplyTo = "",
+  roundId = `r${seq}`,
+): ConversationRow {
+  return {
+    seq,
+    from: "agent-1",
+    kind: "execution_round",
+    body: "",
+    meta: {
+      message_id: `round:${exec}|${roundId}`,
+      agent_instance_id: "agent-1",
+      agent_session_id: exec,
+      round_id: roundId,
+      in_reply_to: inReplyTo,
+    },
+  };
+}
+
+function message(seq: number, kind: "user_message" | "agent_message", from: string): ConversationRow {
+  return { seq, from, kind, body: `m${seq}`, meta: { message_id: `m${seq}` } };
+}
+
+function block(
+  ref: string,
+  answer: string,
+  user?: { body: string; speaker?: { origin: "human" | "agent"; author: string } },
+): Record<string, ChatBlockEntry> {
+  return {
+    [ref]: {
+      ref,
+      agent_instance_id: "agent-1",
+      agent_session_id: "exec-1",
+      round_id: "r1",
+      status: "ok",
+      projection: {
+        round_id: "r1",
+        user: user ? { body: user.body, ts: "t", speaker: user.speaker } : null,
+        answer: answer ? { body: answer, ts: "t" } : null,
+        terminal: true,
+        status: "completed",
+      },
+    },
+  };
+}
+
+describe("conversationMessages", () => {
+  it("draws an origin round's question from the projection, and never doubles a named row's", () => {
+    // A turn composed in the execution view writes no `user_message` row: the
+    // sentence lives only in `projection.user`. A round that names its row
+    // (`in_reply_to`) already has that row drawn above it.
+    const rows = [round(1, "exec-1"), message(2, "user_message", ME), round(3, "exec-1", "m2", "r3")];
+    const entries = { ...block("agent-1|exec-1|r1", "答一", { body: "问一" }), ...block("agent-1|exec-1|r3", "答二", { body: "问二" }) };
+    const said = conv(rows, entries, { me: ME }).map((m) => m.text);
+    expect(said).toEqual(["问一", "答一", "m2", "答二"]);
+  });
+
+  it("puts a question on the side of who asked it", () => {
+    const own = conv([round(1, "exec-1")], block("agent-1|exec-1|r1", "a", { body: "我问的" }), { me: ME })[0]!;
+    expect(own.own).toBe(true);
+    const other = conv(
+      [round(1, "exec-1")],
+      block("agent-1|exec-1|r1", "a", {
+        body: "他问的",
+        speaker: { origin: "human", author: "user-other" },
+      }),
+      { me: ME },
+    )[0]!;
+    expect(other.own).toBe(false);
+    expect(other.from).toBe("user-other");
+  });
+
+  it("names the ANSWERER by the round's own agent, not by the row's `from`", () => {
+    const said = conv(
+      [{ ...round(1, "exec-1"), from: "" }],
+      block("agent-1|exec-1|r1", "答完了"),
+      { me: ME },
+    );
+    expect(said).toHaveLength(1);
+    expect(said[0]!.from).toBe("agent-1");
+  });
+
+  it("keeps a group's other members' messages off the reader's side", () => {
+    const said = conv(
+      [message(1, "user_message", "user-other"), message(2, "user_message", ME)],
+      {},
+      { me: ME },
+    );
+    expect(said.map((m) => m.own)).toEqual([false, true]);
+  });
+});
+
+describe("session scoping", () => {
+  const rows = [
+    message(1, "user_message", ME),
+    round(2, "exec-7", "m1"),
+    message(3, "user_message", ME),
+    round(4, "exec-8", "m3"),
+  ];
+
+  it("opens on the newest run's session", () => {
+    expect(latestSession(rows)).toBe("exec-8");
+  });
+
+  it("keeps one session's rounds and the questions they answer", () => {
+    expect(scopeToSession(rows, "exec-8").map((r) => r.seq)).toEqual([3, 4]);
+    expect(scopeToSession(rows, "exec-7").map((r) => r.seq)).toEqual([1, 2]);
+  });
+});

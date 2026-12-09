@@ -60,6 +60,7 @@ export function TopContextCapsule({ view }: { view: NavView }) {
   const pane = usePmWorkflowStore((s) => s.activePane);
   const setPanelsDialogOpen = useLayoutStore((s) => s.setPanelsDialogOpen);
   const setActivePanelTab = useLayoutStore((s) => s.setActivePanelTab);
+  const gridOpen = useLayoutStore((s) => s.chatGridOpen);
   // 待审批的任务：胶囊上挂一颗红点，用户点进来就能直接看到要裁决的卡片。
   const pendingReview = usePendingReviewCount(
     view === "chat" ? selectedAgentId : null,
@@ -106,6 +107,13 @@ export function TopContextCapsule({ view }: { view: NavView }) {
     );
   }
   if (view !== "chat") return null;
+
+  // ── The multi-chat grid ──
+  // No capsule at all: the grid IS the "what am I looking at" — every chat in
+  // the left list on one screen — so naming one of them up here would point at
+  // a chat the reader is not in. The capsule comes back with the fullscreen
+  // surface (`chatGridOpen` is cleared by opening a card).
+  if (gridOpen) return null;
 
   // ── A bot ──
   // A bot wins over a group: the stores keep them mutually exclusive, but the

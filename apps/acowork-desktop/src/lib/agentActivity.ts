@@ -137,3 +137,35 @@ export function liveActivityStatus(
   if (busy.length !== 1) return null;
   return busy[0];
 }
+/**
+ * Outcome copy for a settled round. The settled outcomes reuse the turn-tier
+ * notice keys — "how a round ended" reads the same whether it is a status line
+ * or a block header, and a second copy of that copy would drift.
+ *
+ * Shared by every surface that reports a run's outcome (the run block's header
+ * and the workspace mini card): a card that spelled its own word for the same
+ * round read "explored" over a run the fullscreen surface called "failed".
+ */
+export function statusKey(status: string): string {
+  switch (status) {
+    case "completed":
+      return "chatView.block.completed";
+    case "failed":
+      return "chatView.notice.failed";
+    case "aborted":
+    case "interrupted":
+      return "chatView.notice.interrupted";
+    case "timeout":
+      return "chatView.notice.timeout";
+    case "waiting":
+      return "chatView.notice.waiting";
+    case "in_progress":
+      return "chatView.block.inProgress";
+    case "unknown":
+      return "chatView.block.unknown";
+    default:
+      // "in progress" is a claim that needs evidence (D9): an unrecognised — or
+      // missing — status is an unknown outcome, never a running one.
+      return "chatView.block.unknown";
+  }
+}

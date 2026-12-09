@@ -4,7 +4,7 @@
  * "it jumps right after loading a page" report came from.
  *
  * A folded block's anchor row is the execution session's OLDEST row *in the
- * loaded window* (`anchorOf` in chatTranscriptGroups), so `loadOlder` moves it
+ * loaded window* (`anchorOf` in chatTranscript), so `loadOlder` moves it
  * for any session whose older rounds the new page brings in. Keying the virtual
  * item by that row handed the list a brand-new item at that position: the
  * block's measured height was gone, its estimate took over, and everything
@@ -15,7 +15,19 @@
 import { renderHook } from "@testing-library/react";
 import { describe, expect, it } from "vitest";
 import { useTranscriptLayout } from "./useTranscriptLayout";
+import { buildTranscriptItems } from "../../lib/chatTranscript";
 import type { ChatMessageRow } from "../../stores/chatSessionStore";
+
+/** The ONE fold, spelled the way the middleware (`useChatConversation`) spells
+ *  it: the same scope-qualified keys, so what these tests assert about identity
+ *  is what the surfaces actually get. */
+function layoutOf(rows: ChatMessageRow[], scope: string) {
+  return buildTranscriptItems(
+    rows,
+    (r) => `${scope}:${r.seq}`,
+    (b) => `${scope}:run:${b.instanceId}|${b.execSessionId}`,
+  );
+}
 
 const A = "agent-a";
 const ME = "user-me";
@@ -53,7 +65,9 @@ function round(seq: number, roundId: string, trigger: string): ChatMessageRow {
 /** The one run block's key, after checking that every seq it owns resolves to
  *  it — the contract `useLocateMessage` relies on. */
 function blockKeyIn(rows: ChatMessageRow[], scope = "chat-1") {
-  const { result } = renderHook(() => useTranscriptLayout(rows, scope));
+  const { result } = renderHook(() =>
+    useTranscriptLayout(rows, scope, layoutOf(rows, scope)),
+  );
   const block = result.current.items.find((i) => i.kind === "run");
   if (block?.kind !== "run") throw new Error("expected one run block");
   const key = result.current.virtualKeyOf(block);
@@ -100,8 +114,9 @@ describe("useTranscriptLayout", () => {
         in_reply_to: "u1",
       },
     };
+    const rows = [ask(1, "both"), round(2, "r1", "u1"), otherRound];
     const { result } = renderHook(() =>
-      useTranscriptLayout([ask(1, "both"), round(2, "r1", "u1"), otherRound], "chat-1"),
+      useTranscriptLayout(rows, "chat-1", layoutOf(rows, "chat-1")),
     );
     const keys = result.current.items
       .filter((i) => i.kind === "run")

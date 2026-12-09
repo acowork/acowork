@@ -445,15 +445,14 @@
     "untitled": "Untitled"
   },
   "chatWorkspace": {
+    "idle": "Idle",
     "minimize": "Minimise to grid",
     "untitledSession": "No session yet",
     "switchSession": "Switch session",
     "composerHint": "Message {{name}}…",
-    "readOnlyHint": "Read-only here — double-click to send in full screen",
-    "readOnlyToast": "Read-only card: open the chat full screen to send",
-    "noMessages": "Nothing here yet",
-    "exploring": "Exploring…",
+    "send": "Send",
     "explored": "Explored",
+    "noMessages": "Nothing here yet",
     "needsDecision": "Waiting for you",
     "handleDecision": "Open"
   },

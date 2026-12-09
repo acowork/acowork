@@ -2,7 +2,7 @@ import { fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { AgentChatView } from "./AgentChatView";
 import type { ChatDeliveryView, ChatMessageRow } from "../../stores/chatSessionStore";
-import type { RunBlock } from "./chatTranscriptGroups";
+import type { RunBlock } from "../../lib/chatTranscript";
 import { openAttachedRef } from "../../lib/openWorkspaceRef";
 
 const AGENT = "agent-1";

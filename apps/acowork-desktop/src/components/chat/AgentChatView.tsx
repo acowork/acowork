@@ -98,12 +98,13 @@ import { ChatNoticeEventRow } from "./ChatNoticeEventRow";
 import { ChatUsageIcon } from "./ChatUsageIcon";
 import { AttachedContextChips } from "./AttachedContextChips";
 import { ChatExecutionBlock } from "./ChatExecutionBlock";
-import { cardAnswerFor, activeAsk, type TranscriptItem } from "./chatTranscriptGroups";
+import { cardAnswerFor, activeAsk, type TranscriptItem } from "../../lib/chatTranscript";
 import { ChatAskDock } from "./ChatAskDock";
 import { TranscriptBottomSpace } from "./TranscriptBottomSpace";
 import { TRANSCRIPT_VIEWPORT_ANCHOR_CLASS } from "./transcriptViewportClass";
 import { useRevealPendingAsk } from "./useRevealPendingAsk";
 import { useTranscriptLayout } from "./useTranscriptLayout";
+import { useChatConversation } from "../../hooks/useChatConversation";
 import {
   ChatAddressPicker,
   MAX_PICK_REFS,
@@ -467,7 +468,7 @@ const RowView = memo(function RowView({
 /**
  * One item of the folded transcript: either a session's block or a row.
  *
- * The layout layer (`chatTranscriptGroups`) decides the fold; this is where it
+ * The layout layer (`chatTranscript`) decides the fold; this is where it
  * becomes a component. Memoized for the same reason as `RowView` — a keystroke in
  * the composer re-renders the host, and the window must not re-paint (plan L1).
  * `item` references come from the memoized layout, so they hold their identity
@@ -664,7 +665,15 @@ export function AgentChatView({ agentId, sessionId }: AgentChatViewProps) {
     };
   }, [agentId, gatewayConnected]);
 
-  const rows = useMemo(() => (win ? [...win.older, ...win.tail] : []), [win]);
+  // The conversation is BOUND here by the same middleware the grid card uses
+  // (`useChatConversation`): the window, the fold and the block reads are one
+  // object, so this surface and a card of the same chat cannot hold different
+  // conversations — the card merely draws fewer of the same items.
+  const {
+    rows,
+    layout,
+    items,
+  } = useChatConversation(sessionId, null, false);
   // D9's claim read against the transcript: this device's send is owed its
   // first visible outcome until a row answers its id (the round's reference
   // row, the router's reply, a receipt). `sending` alone only covers the POST —
@@ -707,14 +716,13 @@ export function AgentChatView({ agentId, sessionId }: AgentChatViewProps) {
   // Virtualization adapters (render-perf L2): keys, estimates, per-item
   // attributes and the seq→item index shared with the group panel.
   const {
-    items,
     rowsRef,
     keyOfSeqRef,
     virtualKeyOf,
     virtualEstimate,
     virtualAttrs,
     seqsByItem,
-  } = useTranscriptLayout(rows, sessionId);
+  } = useTranscriptLayout(rows, sessionId, layout);
   const isBubble = (item: TranscriptItem | undefined) =>
     item?.kind === "row" && item.row.kind === "agent_message";
   // The router's open question, and the run it asks about (ADR-106 revision

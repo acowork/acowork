@@ -1534,6 +1534,16 @@ function wakeCoalesced(get: () => ChatSessionStore): Promise<void> {
         if (st.chatSessionId) ids.add(st.chatSessionId);
       }
       for (const sid of Object.keys(s.openGroupIds)) ids.add(sid);
+      // Every window this webview has loaded is on some screen — the fullscreen
+      // chat, a workspace card, the history dialog. Pinning only `byAgent` and
+      // open groups left the workspace CARDS frozen at mount: their answers
+      // kept arriving (block reads are live) while their questions sat several
+      // messages behind, because nobody re-read their window.
+      // ponytail: ceiling — a window loaded once and left behind is re-read on
+      // every bell until the webview reloads (`windows` is never pruned).
+      // Upgrade: refcount mounted readers if a long session's bells ever show
+      // up as a burst of GETs.
+      for (const sid of Object.keys(s.windows)) ids.add(sid);
       Promise.allSettled([...ids].map((id) => s.refresh(id))).then(() => resolve());
     }, WAKE_DEBOUNCE_MS);
   });

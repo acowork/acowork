@@ -76,7 +76,13 @@ export function MiddleChatPane({
             if (entry.kind === "agent") {
               useAgentStore.getState().selectAgent(entry.id);
             } else {
+              // Both selections live in their own store and this pane renders
+              // the AGENT first, so a stale `selectedAgentId` kept the bot's
+              // 1:1 session on screen after a group was picked — "the group
+              // opens my bot's session". Clearing it is the same pair the
+              // sidebar's group row and `UserList.openThread` perform.
               useProjectGroupStore.getState().selectGroup(entry.id);
+              useAgentStore.getState().selectAgent(null);
             }
             setGrid(false);
           }}

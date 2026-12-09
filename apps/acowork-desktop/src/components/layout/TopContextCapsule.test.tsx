@@ -43,6 +43,19 @@ describe("TopContextCapsule", () => {
     useAgentStore.setState({ agents: {}, selectedAgentId: null });
     useProjectGroupStore.setState({ groups: [], dms: [], activeGroupId: null });
     usePmWorkflowStore.setState({ activePane: "projects" });
+    useLayoutStore.setState({ chatGridOpen: false });
+  });
+
+  it("says nothing while the multi-chat grid owns the pane", () => {
+    // The grid already names every chat; a capsule pointing at whichever bot
+    // was selected last would name a chat the reader is not in.
+    useAgentStore.setState({
+      selectedAgentId: "agent-1",
+      agents: { "agent-1": { meta: { name: "Ponytail.Rel" }, sessions: [] } as never },
+    });
+    useLayoutStore.setState({ chatGridOpen: true });
+    render(<TopContextCapsule view="chat" />);
+    expect(screen.queryByTestId("top-context-capsule")).toBeNull();
   });
 
   it("names the selected bot with its avatar and name", () => {

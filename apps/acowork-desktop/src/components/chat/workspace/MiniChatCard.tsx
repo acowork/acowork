@@ -12,14 +12,14 @@
  *   foot      a scaled-down twin of the composer
  *
  * What this card deliberately is NOT: a second store, a second cache, or a
- * second transcript renderer. Rows come from `chatSessionStore.windows` (the
- * same window the fullscreen surface reads, mounted read-only), the fold into
- * runs / questions is `useTranscriptLayout` + `activeAsk` (the same projection
- * the group panel uses), and the bubble shape is `bubbleShapeClass` — so the
- * card cannot drift from the surfaces it mirrors.
+ * second transcript renderer. Everything it says comes from
+ * `useChatConversation` — the same middleware the fullscreen surfaces bind — and
+ * the SHARED model on top of it (`lib/chatConversation`). The card's only
+ * decision is how much of that one conversation fits on a card; it derives no
+ * text, no order, no author and no status of its own.
  *
  * Resource ceiling (design §12.2): at most 30 messages in the DOM
- * (`MINI_FIT_HARD_CAP`), no listener per message (the card is one click
+ * (`MAX_BUBBLES`), no listener per message (the card is one click
  * target), no scroll measurement, and `content-visibility: auto` so offscreen
  * cards are not laid out at all.
  */
@@ -28,50 +28,51 @@ import {
   ChevronDown,
   Check,
   Loader2,
-  Lock,
+  Plus,
   Send,
   TriangleAlert,
   Users,
 } from "lucide-react";
 import { AgentAvatar } from "../../common/AgentAvatar";
+import { UserAvatar } from "../../common/UserAvatar";
 import { Tooltip } from "../../common/Tooltip";
-import { showToast } from "../../common/ToastProvider";
 import { useTranslation } from "../../../i18n/useTranslation";
 import { cn } from "../../../lib/utils";
-import { listRowHover } from "../../../lib/ui-styles";
+import {
+  composerPlusButton,
+  composerSendButton,
+  listRowHover,
+  toolbarIconButton,
+} from "../../../lib/ui-styles";
 import { isProcessing } from "../../../lib/types";
 import {
   useChatSessionStore,
   type ChatMessageRow,
 } from "../../../stores/chatSessionStore";
 import { useChatStore } from "../../../stores/chatStore";
-import { useTranscriptLayout } from "../useTranscriptLayout";
-import { activeAsk } from "../chatTranscriptGroups";
+import { useAgentStore } from "../../../stores/agentStore";
+import { useAuthStore } from "../../../stores/authStore";
+import { useUserProfileStore } from "../../../stores/userProfileStore";
+import {
+  resolveInitiatorIdentity,
+  useUserDirectory,
+  type InitiatorAgent,
+} from "../../../lib/sessionInitiator";
+import { agentActivity, statusKey } from "../../../lib/agentActivity";
 import { bubbleShapeClass } from "../bubbleShape";
 import { SessionListDropdown } from "../SessionTabBar";
+import { newestRoundRow, type ConversationMessage } from "../../../lib/chatConversation";
+import { useChatConversation } from "../../../hooks/useChatConversation";
 import type { ChatWorkspaceEntry } from "./useChatWorkspaceEntries";
-import {
-  fitMiniMessages,
-  shrinkMiniFit,
-  type MiniFitLine,
-  type MiniFitMetrics,
-} from "../../../lib/miniTranscriptFit";
-
-/** One message the card draws. Plain text on purpose: a card is a glance, and
- *  markdown/measurement here is a cost the fullscreen surface already pays. */
-interface MiniMessage {
-  key: string;
-  own: boolean;
-  text: string;
-}
 
 /** The bubble's own text class — also what the measurement probe wears, so the
  *  line height it reads is the one the bubbles render at. */
 const BUBBLE_TEXT_CN = "text-11 leading-[1.45]";
-/** `py-1` on the bubble plus the flex gap between bubbles: this component's own
- *  layout constants, not theme facts. */
-const BUBBLE_PAD = 8;
-const BUBBLE_GAP = 4;
+/** How many bubbles may reach the DOM at all (design §12.2). A memory
+ *  ceiling, not a display rule: the clip decides what is visible. */
+const MAX_BUBBLES = 30;
+/** The group avatar's column: a 20px face. */
+const AVATAR_SIZE = 20;
 
 export function MiniChatCard({
   entry,
@@ -84,56 +85,151 @@ export function MiniChatCard({
 }) {
   const { t } = useTranslation();
   const chatSessionId = entry.chatSessionId;
-  const win = useChatSessionStore((s) =>
-    chatSessionId ? s.windows[chatSessionId] : undefined,
+
+  // ONE card, ONE conversation. A Chat session accumulates rounds from many
+  // execution sessions (each turn the router starts one), and drawing the whole
+  // log put two conversations' answers side by side in a single card. The card
+  // therefore shows the session it picked (top-right dropdown), defaulting to
+  // the newest round's — a Chat session's log and its rounds are not the same
+  // unit, and the card's unit is the round's session.
+  const [picked, setPicked] = useState<string | null>(null);
+  // Rows, session scoping, the block read and the conversation itself are the
+  // SHARED model (`lib/chatConversation` + `hooks/useChatConversation`): the
+  // card decides how much of it to draw, never what it says.
+  const {
+    session: activeSession,
+    scopedRows: rows,
+    messages,
+    askRow,
+    latest: newestEntry,
+  } = useChatConversation(chatSessionId, picked, entry.kind === "agent");
+  // The header names the SESSION, not the agent's last-known one: switch the
+  // card's conversation and the line above it has to switch with it.
+  const sessionTitle = useAgentStore(
+    (s) =>
+      (activeSession
+        ? s.agents[entry.id]?.sessions?.find((x) => x.session_id === activeSession)
+            ?.title
+        : undefined) ?? "",
   );
-  const rows = useMemo(() => (win ? [...win.older, ...win.tail] : []), [win]);
 
   // Mount the session READ-ONLY: the same store calls the fullscreen surface
   // makes (`openAgent` resolves the pair's Chat session, `openGroup` registers
   // the window for the doorbell), never a parallel fetch of our own.
+  //
+  // A re-entry READ on every mount (design 27 §5.1, same as the block store's
+  // `ensure`): `openAgent` returns early once the pair is resolved and
+  // `openGroup` once the window exists, so without this a card shows whatever
+  // the FIRST mount loaded — switch cards and the stale window comes back
+  // verbatim, which is how a card ends up several exchanges behind forever.
   useEffect(() => {
     const store = useChatSessionStore.getState();
-    if (entry.kind === "agent") {
-      if (!store.byAgent[entry.id]?.resolved) void store.openAgent(entry.id);
+    if (entry.kind === "agent" && !store.byAgent[entry.id]?.resolved) {
+      void store.openAgent(entry.id); // resolves AND reads
       return;
     }
-    if (!store.windows[entry.id]) void store.openGroup(entry.id);
-  }, [entry.kind, entry.id]);
-
-  const { items } = useTranscriptLayout(rows, entry.id);
-  const ask = useMemo(() => activeAsk(items), [items]);
-  const askRow = ask?.pendingAsk ?? null;
-  const run = useMemo(() => {
-    for (let i = items.length - 1; i >= 0; i--) {
-      const it = items[i];
-      if (it.kind === "run") return it;
+    if (entry.kind !== "agent" && !store.windows[entry.id]) {
+      void store.openGroup(entry.id); // registers AND reads
+      return;
     }
-    return null;
-  }, [items]);
-  const runStatus = useChatStore((s) =>
-    run
-      ? (s.agentStates?.[run.instanceId]?.sessionStates?.[run.execSessionId]
-          ?.sessionStatus ?? null)
-      : null,
-  );
-  const exploring = isProcessing(runStatus);
+    if (chatSessionId) void store.refresh(chatSessionId, true);
+  }, [entry.kind, entry.id, chatSessionId]);
 
-  const messages = useMemo<MiniMessage[]>(() => {
-    const out: MiniMessage[] = [];
-    for (const it of items) {
-      if (it.kind !== "row") continue;
-      const row = it.row;
-      if (row.kind !== "user_message" && row.kind !== "agent_message") continue;
-      const text = (row.body ?? "").trim();
-      if (!text) continue;
-      out.push({ key: String(row.seq), own: row.kind === "user_message", text });
+
+  // The round the STATUS speaks for. `newestEntry` is the read the model picked
+  // (a hole is not evidence); this row is only the session it speaks about.
+  const newestRound = newestRoundRow(rows);
+  const runStatus = useChatStore((s) => {
+    const instanceId = newestRound?.meta?.agent_instance_id;
+    const execSessionId = newestRound?.meta?.agent_session_id;
+    if (!instanceId || !execSessionId) return null;
+    return (
+      s.agentStates?.[instanceId]?.sessionStates?.[execSessionId]?.sessionStatus ?? null
+    );
+  });
+  // ADR-126: background jobs still running after the turn ended. The same
+  // session record the fullscreen's "Pending jobs" strip reads, so the two
+  // surfaces cannot disagree about whether the work is still going.
+  const pendingJobs = useChatStore((s) => {
+    const instanceId = newestRound?.meta?.agent_instance_id;
+    const execSessionId = newestRound?.meta?.agent_session_id;
+    if (!instanceId || !execSessionId) return 0;
+    return (
+      s.agentStates?.[instanceId]?.sessionStates?.[execSessionId]
+        ?.backgroundShellJobs?.length ?? 0
+    );
+  });
+  // A round parked on a card is waiting for the HUMAN, not running — the same
+  // distinction the fullscreen header draws.
+  const parked = newestEntry?.status === "pending" && !!newestEntry.projection?.card;
+  const outcomeStatus = !newestEntry
+    ? "unknown"
+    : newestEntry.status === "pending"
+      ? parked
+        ? "waiting"
+        : "in_progress"
+      : newestEntry.status === "ok"
+        ? (newestEntry.projection?.status ?? "unknown")
+        : "unknown";
+  const live =
+    outcomeStatus === "in_progress" || isProcessing(runStatus) || pendingJobs > 0;
+  // Four kinds of evidence, in that order of authority:
+  //   1. the session says what it is doing right now (the most useful word);
+  //   2. a background job is still running (ADR-126). The round IS over, so the
+  //      read says "done" — but "done" under a card whose command is still
+  //      running is a lie the fullscreen never tells;
+  //   3. the round's own outcome — `unknown` (a rebuilt round) still means the
+  //      run is over, and the card says so rather than falling silent;
+  //   4. nothing: no read and no session state is not evidence of anything.
+  const statusWord = useMemo(() => {
+    if (isProcessing(runStatus)) return agentActivity(runStatus, t).text;
+    if (pendingJobs > 0) return t("pendingJobs.title");
+    if (runStatus?.status === "idle") return t("chatWorkspace.idle");
+    if (outcomeStatus === "unknown") {
+      return newestEntry ? t("chatWorkspace.explored") : "";
     }
-    return out;
-  }, [items]);
+    return t(statusKey(outcomeStatus));
+  }, [runStatus, pendingJobs, outcomeStatus, newestEntry, t]);
 
   const [listOpen, setListOpen] = useState(false);
   const [draft, setDraft] = useState("");
+  // Send through the SAME store action the fullscreen composer uses: one writer,
+  // one claim, one re-read. The card adds no send path of its own — it just has
+  // a smaller input.
+  const sending = useChatSessionStore((s) =>
+    chatSessionId ? !!s.sending[chatSessionId] : false,
+  );
+  const send = async () => {
+    const text = draft.trim();
+    if (!text || !chatSessionId || sending) return;
+    setDraft("");
+    const store = useChatSessionStore.getState();
+    // A group takes the intent channel with no `@` (ADR-105: the group's own
+    // default responder answers); a 1:1 takes the pair channel AND names the
+    // execution session the card is showing.
+    //
+    // Naming it is not decoration: without an address the router treats a plain
+    // message as new work and starts a FRESH execution session — measured on a
+    // live card send, which put the round in a session created that second while
+    // every round this conversation already had lives in another. The card then
+    // drew both sessions' answers interleaved, which is exactly what "old and new
+    // mixed together" looked like. `targetSession` is the 1:1 form of "continue
+    // THIS one" (ADR-106 D6 level 2).
+    const continuing = activeSession ?? undefined;
+    const ok =
+      entry.kind === "group"
+        ? await store.sendGroupText(chatSessionId, text, [])
+        : await store.sendText(
+            chatSessionId,
+            text,
+            undefined,
+            undefined,
+            undefined,
+            continuing ? { targetSession: continuing } : undefined,
+          );
+    // Nothing was delivered: give the words back rather than eating them.
+    if (!ok) setDraft(text);
+  };
 
   return (
     <article
@@ -182,9 +278,16 @@ export function MiniChatCard({
               <span className="truncate text-10 text-text-tertiary">{entry.role}</span>
             ) : null}
           </div>
-          <div className="truncate text-10 text-text-tertiary">
-            {entry.sessionTitle?.trim() || t("chatWorkspace.untitledSession")}
-          </div>
+          {/* A group has no execution session to name: its second line is the
+              conversation, so printing "No session yet" under it states a
+              missing thing that is not missing. */}
+          {entry.kind === "agent" ? (
+            <div className="truncate text-10 text-text-tertiary">
+              {sessionTitle.trim() ||
+                entry.sessionTitle?.trim() ||
+                t("chatWorkspace.untitledSession")}
+            </div>
+          ) : null}
         </div>
         {entry.kind === "agent" ? (
           <Tooltip content={t("chatWorkspace.switchSession")} variant="plain">
@@ -208,15 +311,12 @@ export function MiniChatCard({
           <div onClick={(e) => e.stopPropagation()}>
             <SessionListDropdown
               agentId={entry.id}
-              activeSessionId={undefined}
+              activeSessionId={activeSession ?? undefined}
               onClose={() => setListOpen(false)}
-              // An execution session cannot be drawn by a mini card (it is a
-              // different transcript model), so picking one is the drill into
-              // the fullscreen surface rather than a second renderer here.
-              onOpened={() => {
-                setListOpen(false);
-                onOpen(entry);
-              }}
+              // A pick selects the conversation THIS card shows. It must not
+              // open the global session: that is how a card ended up drawing
+              // two sessions' answers at once.
+              onPick={setPicked}
             />
           </div>
         ) : null}
@@ -225,43 +325,58 @@ export function MiniChatCard({
       {/* ── Band 2: body (never scrolls) ─────────────────────────────── */}
       <MiniBody
         messages={messages}
-        run={run ? { exploring, name: runName(run.rounds) } : null}
+        showAvatars={entry.kind === "group"}
+        run={newestRound ? { live, name: roundName(newestRound), status: statusWord } : null}
         hasDecision={!!askRow}
         onHandleDecision={() => onOpen(entry)}
       />
 
       {/* ── Band 3: composer, scaled down ────────────────────────────── */}
       <footer className="shrink-0 px-2 pb-1.5">
-        <div className="flex items-center gap-1 rounded-[14px] border border-chat-input-border bg-chat-input-top px-2 py-1">
+        <div className="flex items-center gap-1 rounded-full border border-chat-input-border bg-chat-input-top p-0.5">
+          {/* The fullscreen composer's own two circles, same tokens: the pill's
+              ends are what make it read as the same control scaled down, not a
+              second composer with its own ideas. */}
+          <button
+            type="button"
+            aria-label={t("plusMenu")}
+            className={cn(toolbarIconButton, composerPlusButton)}
+            onClick={(e) => {
+              e.stopPropagation();
+              // Attachments need the fullscreen composer's file surface; the
+              // card's plus is the way there, not a second uploader.
+              onOpen(entry);
+            }}
+          >
+            <Plus size={16} />
+          </button>
           <input
             value={draft}
             onChange={(e) => setDraft(e.target.value)}
             onClick={(e) => e.stopPropagation()}
             onKeyDown={(e) => {
               e.stopPropagation();
-              if (e.key === "Enter") {
-                showToast({ type: "info", message: t("chatWorkspace.readOnlyToast") });
+              if (e.key === "Enter" && !e.shiftKey && !e.nativeEvent.isComposing) {
+                e.preventDefault();
+                void send();
               }
             }}
             placeholder={t("chatWorkspace.composerHint", { name: entry.name })}
             aria-label={t("chatWorkspace.composerHint", { name: entry.name })}
-            className="min-w-0 flex-1 bg-transparent text-11 text-text outline-none placeholder:text-text-tertiary"
+            className="min-w-0 flex-1 bg-transparent px-1 text-11 text-text outline-none placeholder:text-text-tertiary"
           />
           <button
             type="button"
-            aria-label={t("chatWorkspace.readOnlyToast")}
-            className="inline-flex shrink-0 items-center justify-center rounded text-text-tertiary hover:text-text-secondary"
+            aria-label={t("chatWorkspace.send")}
+            disabled={sending || !draft.trim()}
+            className={cn(toolbarIconButton, composerSendButton)}
             onClick={(e) => {
               e.stopPropagation();
-              showToast({ type: "info", message: t("chatWorkspace.readOnlyToast") });
+              void send();
             }}
           >
-            <Send className="h-3 w-3" aria-hidden />
+            <Send size={16} />
           </button>
-        </div>
-        <div className="mt-1 flex items-center gap-1 overflow-hidden whitespace-nowrap text-10 text-text-tertiary">
-          <Lock className="h-2.5 w-2.5 shrink-0" aria-hidden />
-          <span className="truncate">{t("chatWorkspace.readOnlyHint")}</span>
         </div>
       </footer>
     </article>
@@ -270,165 +385,151 @@ export function MiniChatCard({
 
 /** The newest round's one-line name — the "latest step" the collapsed explore
  *  row reports (design §4: one step, never the step list). */
-function runName(rounds: { roundRow: ChatMessageRow }[]): string {
-  const row = rounds[rounds.length - 1]?.roundRow;
-  return row?.meta?.round_name ?? row?.meta?.assignment_brief ?? "";
+function roundName(row: ChatMessageRow): string {
+  return row.meta?.round_name ?? row.meta?.assignment_brief ?? "";
 }
 
 /**
- * Height measurement plus the two-pass fill (design §13).
+ * The body: the newest messages, drawn from the shared conversation model and
+ * clipped by CSS.
  *
- * Pass 1 (`fitMiniMessages`) estimates from text length against the measured
- * column; pass 2 reads the real `scrollHeight` and hands the difference back
- * through `shrinkMiniFit`. Both are pure and live in `lib/miniTranscriptFit`
- * with the test; this component only measures and draws.
+ * It used to ESTIMATE how many lines fit (characters per line, bubble padding,
+ * a two-pass reconcile). The estimate was wrong in both directions and the
+ * corrections it applied left the card with a band of empty space — above it
+ * when the fill was bottom-anchored, below it when it was top-anchored. The
+ * browser already knows how tall the text is, so there is exactly one measured
+ * fact left here: does the content overflow its box?
+ *
+ *   overflowing → anchor the bottom, so the row that gets cut is the OLDEST one
+ *                 and the newest reply is never hidden;
+ *   fits        → start at the top, because a short card anchored to the bottom
+ *                 is a card with a hole above it.
  */
 function MiniBody({
   messages,
+  showAvatars,
   run,
   hasDecision,
   onHandleDecision,
 }: {
-  messages: MiniMessage[];
-  run: { exploring: boolean; name: string } | null;
+  messages: ConversationMessage[];
+  showAvatars: boolean;
+  run: { live: boolean; name: string; status: string } | null;
   hasDecision: boolean;
   onHandleDecision: () => void;
 }) {
   const { t } = useTranslation();
+  const speakerOf = useSpeakerLookup();
   const bodyRef = useRef<HTMLDivElement | null>(null);
-  const [metrics, setMetrics] = useState<MiniFitMetrics | null>(null);
-  /** Measured overrun, accumulated: the fill is shrunk by exactly what the
-   *  browser says it overran, so an estimation error can never eat into the
-   *  newest message. */
-  const [overflow, setOverflow] = useState(0);
-  const [passes, setPasses] = useState(0);
-
+  // How many bubbles may reach the DOM at all (design §12.2 memory ceiling).
+  const shown =
+    messages.length > MAX_BUBBLES ? messages.slice(-MAX_BUBBLES) : messages;
+  // The fullscreen transcript's own rule, scaled down: a scroll container
+  // pinned to its bottom. Long content scrolls (the oldest row goes out of
+  // sight at the top, the newest reply is always in view); content that FITS
+  // does not scroll at all, so it sits at the top with nothing to correct.
+  // There is nothing to measure, and nothing to get wrong.
   useLayoutEffect(() => {
     const el = bodyRef.current;
     if (!el) return;
-    const measure = () => {
-      if (!el.clientWidth || !el.clientHeight) return;
-      const probe = document.createElement("span");
-      probe.className = BUBBLE_TEXT_CN;
-      probe.style.cssText =
-        "position:absolute;visibility:hidden;white-space:pre;pointer-events:none";
-      probe.textContent = "中文abc123中文abc123";
-      el.appendChild(probe);
-      const rect = probe.getBoundingClientRect();
-      probe.remove();
-      const charW = rect.width / 16;
-      if (!charW || !rect.height) return;
-      // Rows that are never clipped (explore line, decision block) are taken
-      // out of the message column's budget before it is filled.
-      const pinned = Array.from(
-        el.querySelectorAll<HTMLElement>("[data-mini-pinned]"),
-      ).reduce((sum, node) => sum + node.offsetHeight, 0);
-      setMetrics({
-        available: Math.max(0, el.clientHeight - pinned - 2 * BUBBLE_GAP),
-        lineHeight: rect.height,
-        charsPerLine: Math.max(6, Math.floor((el.clientWidth - 16) / charW)),
-        bubblePadding: BUBBLE_PAD,
-        gap: BUBBLE_GAP,
-      });
+    const pin = () => {
+      el.scrollTop = el.scrollHeight;
     };
-    measure();
-    const ro = new ResizeObserver(measure);
-    ro.observe(el);
-    return () => ro.disconnect();
-  }, [messages.length, !!run, hasDecision]);
-
-  // A new measurement (card resized, conversation changed) starts pass 2 over.
-  useEffect(() => {
-    setOverflow(0);
-    setPasses(0);
-  }, [metrics]);
-
-  const fitted = useMemo<MiniFitLine[]>(() => {
-    if (!metrics) return [];
-    const fit = fitMiniMessages(messages, metrics);
-    return overflow > 0 ? shrinkMiniFit(fit, overflow, metrics.lineHeight) : fit;
-  }, [messages, metrics, overflow]);
-
-  // Pass 2, bounded: each round only ever shrinks the fill.
-  useLayoutEffect(() => {
-    const el = bodyRef.current;
-    if (!el || !metrics || passes > 3) return;
-    const over = el.scrollHeight - el.clientHeight;
-    if (over > 0) {
-      setOverflow((prev) => prev + over);
-      setPasses((p) => p + 1);
-    }
-  }, [fitted, metrics, passes]);
+    pin();
+    // The content grows without the BUBBLE COUNT changing: a markdown body that
+    // finishes rendering, a font that lands, a bubble whose text was a one-line
+    // preview and then arrived in full. A count-keyed effect then left the
+    // newest line half out of view (the "half a message until I refresh"
+    // report), because the clip is `scrollTop` and nothing re-set it. The box
+    // knows when it changed; measure it instead of guessing what moved.
+    if (typeof ResizeObserver === "undefined") return;
+    const observer = new ResizeObserver(pin);
+    for (const child of Array.from(el.children)) observer.observe(child);
+    return () => observer.disconnect();
+  }, [shown.length, !!run, hasDecision, showAvatars]);
 
   return (
     <div
       ref={bodyRef}
       data-testid="mini-card-body"
-      className="mx-2 mb-1 flex min-h-0 flex-1 flex-col justify-end gap-1 overflow-hidden"
+      // `overflow-hidden` with a scrollTop write, not `overflow-auto`: the card
+      // has no scrollbar and no scroll gesture (design §12.1), but it scrolls
+      // programmatically exactly like the fullscreen surface does.
+      className="mx-2 mb-1 flex min-h-0 flex-1 flex-col gap-1 overflow-hidden"
     >
-      {fitted.length === 0 && messages.length === 0 ? (
+      {shown.length === 0 ? (
         <div className="py-2 text-center text-10 text-text-tertiary">
           {t("chatWorkspace.noMessages")}
         </div>
       ) : null}
-      {fitted.map((line) => {
-        const m = messages[line.index];
-        const clamped = line.lines < line.naturalLines;
-        return (
+      {shown.map((m) => (
+        <div
+          key={m.key}
+          className={cn(
+            // `shrink-0`: a flex column compresses its children instead of
+            // overflowing them, and a squeezed bubble has no clip to scroll to.
+            "flex w-full shrink-0",
+            m.own ? "justify-end" : "justify-start",
+            showAvatars && "items-start",
+          )}
+        >
+          {showAvatars && !m.own ? (
+            <MiniAvatar who={speakerOf(m.from)} id={m.from} />
+          ) : null}
           <div
-            key={m.key}
-            className={cn("flex w-full", m.own ? "justify-end" : "justify-start")}
+            className={cn(
+              // Same clamp as the fullscreen transcript's bubbles: the reader
+              // sets a percentage, and a card that filled its width edge to
+              // edge would be a second, disagreeing answer to that setting.
+              "max-w-[var(--content-max-width)] whitespace-pre-wrap break-words px-1.5 py-1",
+              m.own
+                ? cn(bubbleShapeClass("own"), "bg-chat-user text-chat-user-text")
+                : cn(bubbleShapeClass("peer"), "bg-chat-bubble text-text"),
+              BUBBLE_TEXT_CN,
+            )}
           >
-            <div
-              className={cn(
-                "max-w-full whitespace-pre-wrap break-words px-1.5 py-1",
-                m.own
-                  ? cn(bubbleShapeClass("own"), "bg-chat-user text-chat-user-text")
-                  : cn(bubbleShapeClass("peer"), "bg-chat-bubble text-text"),
-                BUBBLE_TEXT_CN,
-                clamped && "overflow-hidden",
-              )}
-              style={
-                clamped
-                  ? ({
-                      display: "-webkit-box",
-                      WebkitBoxOrient: "vertical",
-                      WebkitLineClamp: line.lines,
-                    } as React.CSSProperties)
-                  : undefined
-              }
-            >
-              {m.text}
-            </div>
+            {m.text}
           </div>
-        );
-      })}
-      {run ? <ExploreLine exploring={run.exploring} name={run.name} /> : null}
+          {showAvatars && m.own ? <MiniMeAvatar /> : null}
+        </div>
+      ))}
+      {run ? (
+        <ExploreLine live={run.live} name={run.name} status={run.status} />
+      ) : null}
       {hasDecision ? <DecisionBlock onHandle={onHandleDecision} /> : null}
     </div>
   );
 }
 
-/** Collapsed forever: the card reports the newest step and never expands a run
- *  (design §4/§5). The lock says so instead of offering a dead chevron. */
-function ExploreLine({ exploring, name }: { exploring: boolean; name: string }) {
-  const { t } = useTranslation();
+/** Collapsed forever: the card reports the run's state and newest step and
+ *  never expands a run (design §4/§5). The lock says so instead of offering a
+ *  dead chevron. */
+function ExploreLine({
+  live,
+  name,
+  status,
+}: {
+  live: boolean;
+  name: string;
+  status: string;
+}) {
+  if (!live && !status && !name) return null;
   return (
     <div
       data-mini-pinned
       data-testid="mini-card-explore"
       className="flex shrink-0 items-center gap-1 px-0.5 text-10 text-text-tertiary"
     >
-      {exploring ? (
+      {live ? (
         <Loader2 className="h-2.5 w-2.5 shrink-0 animate-spin" aria-hidden />
-      ) : (
+      ) : status ? (
         <Check className="h-2.5 w-2.5 shrink-0" aria-hidden />
-      )}
+      ) : null}
       <span className="min-w-0 flex-1 truncate">
-        {exploring ? t("chatWorkspace.exploring") : t("chatWorkspace.explored")}
-        {name ? ` · ${name}` : ""}
+        {status}
+        {status && name ? " · " : ""}
+        {name}
       </span>
-      <Lock className="h-2.5 w-2.5 shrink-0" aria-hidden />
     </div>
   );
 }
@@ -466,5 +567,73 @@ function DecisionBlock({ onHandle }: { onHandle: () => void }) {
         {t("chatWorkspace.handleDecision")}
       </button>
     </div>
+  );
+}
+/** One participant id → the face and name to draw. Built once per card body and
+ *  closed over, so a bubble row costs a map lookup rather than a hook. */
+function useSpeakerLookup() {
+  const directory = useUserDirectory();
+  const agents = useAgentStore((s) => s.agents);
+  const me = useAuthStore((s) => s.account?.user_id ?? null);
+  return useMemo(() => {
+    const agentOf = (id: string): InitiatorAgent | undefined =>
+      agents[id]?.meta as InitiatorAgent | undefined;
+    return (id: string) =>
+      resolveInitiatorIdentity(id, me, directory, agentOf);
+  }, [agents, directory, me]);
+}
+
+/** A 20px face in the left gutter of a peer bubble. Same primitives and the
+ *  same registry lookup as the fullscreen group panel — a card that invented
+ *  its own identity resolution would be the one surface that mislabels people. */
+function MiniAvatar({
+  id,
+  who,
+}: {
+  id: string;
+  who: ReturnType<ReturnType<typeof useSpeakerLookup>>;
+}) {
+  // `resolveInitiatorIdentity` answers `null` for the viewer and for an id
+  // neither registry knows. In a group card, an unknown participant still needs
+  // a face-shaped hole — a blank gutter reads as "this one has no author" and
+  // throws the column out of line.
+  if (!who) return <span className="w-5 shrink-0" />;
+  const cls = "mt-0.5 shrink-0";
+  if (who?.kind === "agent")
+    return (
+      <AgentAvatar
+        agentId={id}
+        displayName={who.displayName}
+        avatarUrl={who.avatarUrl}
+        version={who.version}
+        builtinAvatarId={who.builtinAvatarId}
+        size={AVATAR_SIZE}
+        className={cls}
+      />
+    );
+  return (
+    <UserAvatar
+      displayName={who?.displayName ?? ""}
+      avatarUrl={who?.avatarUrl ?? null}
+      builtinAvatarId={who?.builtinAvatarId ?? undefined}
+      size={AVATAR_SIZE}
+      className={cls}
+    />
+  );
+}
+
+/** The viewer's own face, in the right-hand gutter. The avatar set is only
+ *  symmetric if mine is there too — a group card with faces on the left and
+ *  bare bubbles on the right reads as "everyone else is somebody". */
+function MiniMeAvatar() {
+  const profile = useUserProfileStore((s) => s.profile);
+  return (
+    <UserAvatar
+      displayName={profile.displayName}
+      avatarUrl={profile.backendAvatarUrl ?? null}
+      builtinAvatarId={profile.backendBuiltinAvatarId ?? undefined}
+      size={AVATAR_SIZE}
+      className="ml-1 mt-0.5 shrink-0"
+    />
   );
 }

@@ -135,6 +135,27 @@ describe("chatSessionStore freshness loop", () => {
     await vi.waitFor(() => expect(calls("/messages").length).toBe(1));
     expect(useChatSessionStore.getState().windows["cs-1"]!.tail).toEqual([]);
   });
+
+  it("wake() also re-reads a window that is on screen but not pinned — a workspace card is never stale", async () => {
+    useChatSessionStore.setState({
+      byAgent: {},
+      windows: {
+        "cs-card": {
+          older: [],
+          tail: [],
+          total: 0,
+          firstPos: 0,
+          lastPos: -1,
+          loadingOlder: false,
+          loadingNewer: false,
+          pendingLocateSeq: null,
+        } as never,
+      },
+    });
+    fetchMock.mockClear();
+    wakeAgentChat();
+    await vi.waitFor(() => expect(calls("/messages").length).toBe(1));
+  });
 });
 
 describe("chatSessionStore seed draft (design 27 §4.5 — backend-persisted, store is a cache)", () => {

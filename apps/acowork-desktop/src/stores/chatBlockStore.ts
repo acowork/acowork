@@ -98,7 +98,21 @@ function unwatchRefs(chatId: string, refs: string[], key: string) {
  * — it must be re-read whenever the block is asked for, not cached as an answer.
  */
 function isLiveBlock(e: ChatBlockEntry): boolean {
-  return e.status === "ok" && (e.projection?.terminal === false || !!e.projection?.card);
+  if (e.status !== "ok") return false;
+  const p = e.projection;
+  if (!p) return true;
+  if (p.terminal === false || p.card) return true;
+  // A terminal round with NO answer is not history either — it is the shape a
+  // read takes when the execution record lost its answer coordinate (a turn that
+  // died, then got force-closed), which is exactly the round whose answer the
+  // reader is missing. Holding it made the loss permanent: the projection is
+  // cached, no signal ever names it again, and the surface that mounted later
+  // than the read drew one answer fewer than the one that saw it live.
+  //
+  // ponytail: ceiling — a genuinely interrupted round has no answer either, so
+  // each mount pays one extra read for it. Upgrade: remember healed refs in a
+  // module-level Set if a chat with many interrupts ever shows up in a profile.
+  return !p.answer?.body;
 }
 
 export const useChatBlockStore = create<ChatBlockState>((set, get) => {
@@ -173,9 +187,19 @@ export const useChatBlockStore = create<ChatBlockState>((set, get) => {
     // Continue rendered after the run had been resumed — the withdrawal
     // happened while this surface was away, the bell reached no watcher, and
     // the held `waiting` copy was never re-read.
+    // A HOLE is provisional too. `not_found` is what a read that raced the
+    // round's own write returns (the chat row is written when the round STARTS,
+    // the execution record a beat later), and `unreachable` is a batch that
+    // failed — neither is a fact about the round, so holding one must not stop
+    // the next read. It did: the hole was cached for the webview's lifetime, so
+    // the newest rounds' answers were the two that never appeared, on every
+    // surface, no matter how often the card was remounted.
     const wanted = refs.filter(
       (r) =>
-        force || !held[r] || held[r]!.status === "pending" || isLiveBlock(held[r]!),
+        force ||
+        !held[r] ||
+        held[r]!.status !== "ok" ||
+        isLiveBlock(held[r]!),
     );
     if (wanted.length === 0) return;
     const queue = new Set(state.pending[chatId] ?? []);
@@ -251,25 +275,43 @@ export function useChatBlocks(
     return () => unwatchRefs(chatId, refsList, key);
   }, [chatId, key]);
 
-  const anyPending = refs.some((r) => entries[r]?.status === "pending");
+  // "Unsettled" is wider than `pending`, on purpose. A round's block can be
+  // `not_found` because the read raced the runtime's own write, `unreachable`
+  // because the batch failed, or ABSENT because this render's refs are newer
+  // than the last read — and none of those is a fact about the round. The poll
+  // therefore asks again for anything that is not a settled `ok`, which is what
+  // makes the surface converge on its own: the reported "the newest answer never
+  // appears, the one before it does" was a single `not_found` that no signal
+  // would ever name again (the round row never changes, so neither does the ref
+  // set, so `ensure` is never called for it a second time).
+  const unsettled = (held: Record<string, ChatBlockEntry | undefined>) =>
+    key
+      .split(REF_SET_SEP)
+      .filter((r) => !held[r] || held[r]!.status !== "ok" || isLiveBlock(held[r]!));
+  const anyUnsettled = refs.some(
+    (r) => !entries[r] || entries[r]!.status !== "ok" || isLiveBlock(entries[r]!),
+  );
   useEffect(() => {
-    if (!chatId || !key || !anyPending) return;
+    if (!chatId || !key || !anyUnsettled) return;
     // Recurring, never one-shot. A block that stays `pending` sees no change in
     // any dependency — ADR-106's zero-write means the transcript gains no row
     // while a run finishes — so a `setTimeout` armed by this effect fired once
     // and was never re-armed: the block sat at "running" until an unmount /
     // remount (the "view run → back" round trip) armed it again.
+    //
+    // ponytail: ceiling — a `not_found` no write will ever fill (a round older
+    // than the execution record) keeps this timer alive for as long as the
+    // surface is mounted. Upgrade: give up on a ref after N consecutive holes if
+    // a long-lived grid is ever seen polling in a profile.
     const timer = setInterval(() => {
       // Read the pending set at fire time: a block whose round settled while the
       // timer ran must not be re-requested (D5 — a finished round is history).
       const held = useChatBlockStore.getState().blocks;
-      const pending = key
-        .split(REF_SET_SEP)
-        .filter((r) => held[r]?.status === "pending");
-      if (pending.length) reload(chatId, pending);
+      const again = unsettled(held);
+      if (again.length) reload(chatId, again);
     }, PENDING_POLL_MS);
     return () => clearInterval(timer);
-  }, [chatId, key, anyPending, reload]);
+  }, [chatId, key, anyUnsettled, reload]);
 
   return entries;
 }
