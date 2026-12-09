@@ -43,7 +43,16 @@
   --color-chat-input-border: var(--color-border-outer);
   --color-input-bg: hsl(0 0% 98%);
   --color-input-border: hsl(240 5.9% 90.6%);
-  --color-border-outer: hsl(240 5.9% 90.6%);
+  /* The outer edge of every raised container (dialog / menu / popover /
+     dropdown / folded card). One rung fainter than it used to be: at 90.6%
+     the hairline read as an outline around a menu, next to a card whose own
+     `--color-chat-border` is the same shade at 30% alpha and almost
+     invisible. 93% keeps the edge findable (it is the only boundary a dark
+     surface can rely on) while stopping the menu reading as "outlined box".
+     `--color-border-divider` stays at 88%: an internal seam must stay
+     stronger than the container edge, the same direction the dark scope
+     already uses (outer 13% / divider 17%). */
+  --color-border-outer: hsl(240 5.9% 93%);
   --color-border-divider: hsl(240 5.9% 88%);
   --color-menu-divider: hsl(240 5% 90%);
   --color-text: hsl(240 10% 10%);

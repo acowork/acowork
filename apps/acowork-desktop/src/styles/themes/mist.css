@@ -32,7 +32,7 @@
   --color-chat-input-border: hsl(213 calc(var(--theme-chroma) * 0.55) 85%);
   --color-input-bg: hsl(211 var(--theme-chroma) 96%);
   --color-input-border: hsl(210 calc(var(--theme-chroma) * 0.85) 88%);
-  --color-border-outer: hsl(213 calc(var(--theme-chroma) * 0.85) 76%);
+  --color-border-outer: hsl(213 calc(var(--theme-chroma) * 0.85) 91%);
   --color-border-divider: hsl(213 calc(var(--theme-chroma) * 0.85) 83%);
   --color-menu-divider: hsl(213 calc(var(--theme-chroma) * 0.85) 81%);
   --color-text: hsl(216 calc(var(--theme-chroma) * 0.45) 28%);
