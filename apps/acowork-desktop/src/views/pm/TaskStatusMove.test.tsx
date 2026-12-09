@@ -110,32 +110,42 @@ describe("the legal targets", () => {
   });
 });
 
-describe("no gate before work starts (ADR-125 D5)", () => {
-  it("offers in_progress for an agent-created task that nobody approved", () => {
+describe("the creation gate (ADR-125 revision 2026-12)", () => {
+  it("offers 批准 instead of in_progress for an unapproved agent task", () => {
     render(
       <TaskStatusMove
         task={row({ status: "pending", review_status: "pending" })}
         onMoved={() => {}}
       />,
     );
-    // 创建闸门取消后，`pending → in_progress` 是服务端接受的转移；这里曾经
-    // 换成"批准"（`__approve__`），而那个动作在新状态机里已是非法的
-    // `pending → done`，点下去必然失败。
-    expect(options()).toEqual(["", "in_progress", "rejected", "cancelled"]);
+    // in_progress would 409 (ensure_creation_approved) — never offer it.
+    expect(options()).toEqual(["", "__approve__", "rejected", "cancelled"]);
   });
 
-  it("never routes a status change through reviewTask", async () => {
+  it("approving goes through reviewTask, not a status write", async () => {
+    const onMoved = vi.fn();
     render(
       <TaskStatusMove
         task={row({ status: "pending", review_status: "pending" })}
-        onMoved={() => {}}
+        onMoved={onMoved}
       />,
     );
     fireEvent.change(screen.getByRole("combobox"), {
-      target: { value: "in_progress" },
+      target: { value: "__approve__" },
     });
-    await waitFor(() => expect(mocks.moveTask).toHaveBeenCalledWith("t-1", "in_progress"));
-    expect(mocks.reviewTask).not.toHaveBeenCalled();
+    await waitFor(() => expect(mocks.reviewTask).toHaveBeenCalledWith("t-1", true));
+    expect(mocks.moveTask).not.toHaveBeenCalled();
+    await waitFor(() => expect(onMoved).toHaveBeenCalled());
+  });
+
+  it("offers in_progress directly once the card is approved", () => {
+    render(
+      <TaskStatusMove
+        task={row({ status: "pending", review_status: "approved" })}
+        onMoved={() => {}}
+      />,
+    );
+    expect(options()).toEqual(["", "in_progress", "rejected", "cancelled"]);
   });
 });
 

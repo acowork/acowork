@@ -171,13 +171,13 @@ describe("审核条带", () => {
     );
   });
 
-  // ADR-125 D5/D6：创建审批闸门取消后，"等人类"只有一种形态 —— 已提交待验收。
-  // `pending + review_status=pending` 是那个死掉语义的残留形状，它既不该有裁决
-  // 入口（服务端 `pending → done` 已是非法转移），也不该出现在验收积压里。
-  it("pending + 残留 review_status=pending 不再算待审（创建闸门已取消）", () => {
+  // ADR-125 修订（2026-12）：创建审批闸门恢复。`pending + review_status=pending`
+  // 再次是"等人类"的一种形态（批准开工）；`reviewTask` 的创建审批分支只翻
+  // review_status，不动状态，与验收条带走同一个入口。
+  it("pending + review_status=pending 也算待审（Agent 新建等批准开工）", () => {
     mocks.detail = row({ status: "pending", review_status: "pending" });
     render(<TaskEditDialog onClose={() => {}} />);
-    expect(screen.queryByRole("button", { name: /pm\.review\.approve/ })).toBeNull();
+    expect(approveButton()).toBeTruthy();
   });
 
   it("裁决入口只在「基本信息」—— 元信息条的右端，读完这一页的字段再决定", () => {

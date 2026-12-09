@@ -1566,13 +1566,18 @@ run_output_budget_redline() {
     echo "output-budget rule presence: OK"
 }
 
-# ADR-125 §1.4 invariant 9: "has this upstream released the consumer?" has
-# exactly one implementation — `store::rules::dependency_satisfied`. The two
-# copies that predated it (`compute_blocked_by`, `dispatch_blocked`) are how a
+# ADR-125 §1.4 invariant 9 (as revised 2026-12): "has this upstream released
+# the consumer?" has exactly one implementation — `store::rules::dependency_satisfied`.
+# The two copies that predated it (`compute_blocked_by`, `dispatch_blocked`) are how a
 # dependency can be declared in the UI, obeyed by the claim gate, and silently
-# ignored by the dispatch scanner. Two assertions, both structural:
+# ignored by the dispatch scanner. Three assertions, all structural:
 #   1. the `Done | Cancelled => satisfied` match arm exists at most once;
-#   2. the creation gate that ADR-125 D5 deleted never comes back.
+#   2. the creation-approval gate exists in exactly one rule
+#      (`store::rules::ensure_creation_approved`) and every write path that
+#      enters `in_progress` calls it;
+#   3. the dispatch candidate set filters unapproved creations — the gate lives
+#      in two places on purpose (claim AND scanner), because a card the scanner
+#      dispatches without waiting for approval bypasses the human entirely.
 #
 # The arm's right-hand side is part of the pattern on purpose. The status pair
 # `Done | Cancelled` also spells "this task is settled" in the run lifecycle —
@@ -1601,17 +1606,37 @@ run_pm_dependency_gate_redline() {
         failed=1
     fi
 
-    local gate
-    gate=$(grep -rn 'ensure_creation_approved' --include='*.rs' "$root"         | grep -vE ':[0-9]+:[[:space:]]*//' || true)
-    if [ -n "$gate" ]; then
-        echo "ERROR: the creation approval gate is back (ADR-125 D5 removed it — work must not wait for a human before it starts):"
-        echo "$gate"
+    # 2. the gate is one rule, defined once, called on both in_progress paths.
+    local gate_defs
+    gate_defs=$(grep -rln 'pub fn ensure_creation_approved' --include='*.rs' "$root" || true)
+    local gate_def_files
+    gate_def_files=$(printf '%s' "$gate_defs" | grep -c . || true)
+    if [ "$gate_def_files" -ne 1 ]; then
+        echo "ERROR: the creation-approval gate must be exactly one rule in store/rules.rs (ADR-125 revision 2026-12), found ${gate_def_files}:"
+        echo "$gate_defs"
+        failed=1
+    fi
+    local gate_calls
+    gate_calls=$(grep -rn 'ensure_creation_approved(&task)' --include='*.rs' "$root"         | grep -vE ':[0-9]+:[[:space:]]*//' || true)
+    local gate_call_files
+    gate_call_files=$(printf '%s' "$gate_calls" | cut -d: -f1 | sort -u | grep -c . || true)
+    if [ "$gate_call_files" -lt 1 ]; then
+        echo "ERROR: no write path calls ensure_creation_approved — claim/update_task must not enter in_progress without it:"
+        failed=1
+    fi
+
+    # 3. the scanner must not dispatch a creation that awaits approval.
+    local scanner_gate
+    scanner_gate=$(grep -rn 'review_status != ReviewStatus::Pending' --include='*.rs' "$root/store/sqlite/mod.rs"         | grep -vE ':[0-9]+:[[:space:]]*//' || true)
+    if [ -z "$scanner_gate" ]; then
+        echo "ERROR: the dispatch candidate set lost its creation-approval filter (ADR-125 revision 2026-12) — unapproved agent cards must not be dispatched:"
         failed=1
     fi
 
     if [ "$failed" -ne 0 ]; then
         echo ""
-        echo "The dependency gate is one predicate: core/acowork-pm/src/store/rules.rs:88 dependency_satisfied."
+        echo "The dependency gate is one predicate: core/acowork-pm/src/store/rules.rs dependency_satisfied."
+        echo "The creation gate is one rule: core/acowork-pm/src/store/rules.rs ensure_creation_approved."
         exit 1
     fi
     echo "PM dependency-gate red line: OK"

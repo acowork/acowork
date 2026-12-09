@@ -1,7 +1,8 @@
 # ADR-125：无人值守任务链 —— 依赖闸门分级与验收后置
 
 **状态**：已接受（2026-11-29，Nicholas 拍板：① 开关放依赖边上；② 默认值取"提交即解锁"；③ 设置权归消费方任务的创建者（含 Agent），人类随时可改回；④ 目标唯一——流水线必须能跑，卡只允许卡在任务 `submitted` 之后的审批上，**不允许卡在任务执行前**，故创建审批闸门一并取消）
-**日期**：2026-11-29
+**修订**：2026-12，Nicholas 确认撤销拍板 ④ 并恢复创建审批闸门（见 §10）。拍板 ①②③ 与依赖侧全部决策（D1–D4、D7–D10）不变。
+**日期**：2026-11-29（修订 2026-12）
 **决策者**：Nicholas
 
 **关联**：
@@ -48,8 +49,8 @@ Agent 7x24 工作，审批的人类不是。取证显示卡住流水线的是**�
 | D2 | 默认值 | `#[serde(default)] unblocks_on = Submitted`。**默认即"提交即解锁"**——这是本 ADR 的行为变更本身，不是兼容缺口：漏写开关而静默停摆，比默认放行更不可接受（fail-open 于开工）。旧数据无该字段 ⇒ 升级后同样按 `Submitted` 解释 |
 | D3 | 判据单点 | `store/rules.rs::dependency_satisfied(upstream, gate)` 是**唯一**实现；`compute_blocked_by` 与 `dispatch_blocked` 改为调用它（顺带消除 D1.2.1 的重复实现缺陷） |
 | D4 | 无抢占 | 闸门只在**进入 `in_progress` 时**判定一次。上游事后回退（`submitted → rejected`）不会把已在执行的任务拽回来；失效传播由 D9 级联负责，不由判据负责 |
-| D5 | 取消创建审批闸门 | 删除 `ensure_creation_approved` 及其两处调用（`claim_task` / `update_task(status)`）与派发候选集的 `review_status != Pending` 过滤。Agent 创建的任务创建即可排期、可派发、可 claim。**这是"不能卡在任务执行前"的必要条件**：只做 D1–D4，PM 动态建的下游仍卡死在闸门 A |
-| D6 | `review_status` 语义收敛 | 该字段此前身兼二义（创建审批 / 结果审核）。自本 ADR 起它**只表示结果审核态**：`create` 一律 `not_required`；`submit` 写 `pending`；`review` 写 `approved/rejected`。副作用（正向）：`pm_list_tasks(review_status=pending)` 从"只有创建积压"变成真正的**验收积压**查询 |
+| D5 | ~~取消创建审批闸门~~ **已被 §10 修订撤销** | 创建审批闸门恢复：Agent 创建的任务落 `review_status=pending`，人类批准（可批量）前不派发、不可 claim。人类创建仍 `not_required` |
+| D6 | `review_status` 语义收敛 → **修订为两段式** | 修订后该字段重新身兼二义，由 `status` 消歧：`pending` 卡上的 `pending` = 待批准开工，`submitted` 卡上的 `pending` = 待验收。`pm_list_tasks(review_status=pending)` 需叠加 `status` 过滤才是验收积压 |
 | D7 | 不可绕过的边 | 上游 `type ∈ {checkpoint, bug}` 时，指向它的边**必须** `approved`，写 `submitted` 返回 400。判据复用既有 `TaskType::requires_review()`（`types.rs:206`，此前无消费者）——checkpoint 存在的意义就是人类检查点，绕过它等于删掉它。落点：边规则已有单点 `store/rules.rs:138 normalize_dependencies`（创建/更新两条写路径共用），但校验需要上游 `type`，故判定放在图校验段 `store/sqlite/mod.rs:371 validate_dependency_graph` 内，MUST NOT 在 `create` / `update` 两处各写一遍 |
 | D8 | 消费版本快照 | `Task.consumed_inputs: Vec<{ task_id, submitted_at }>`，在 **claim 时**对所有 `unblocks_on=submitted` 的上游写入。`submitted_at` 每次提交刷新，天然是提交代次标识；没有它就无法回答"下游吃的是上游 v1 还是 v2"，只能全链重审 |
 | D9 | 驳回级联（分级、不静默、不毁数据） | 人类驳回一个 `submitted` 任务时，沿 `unblocks_on=submitted` 的边做一次传递闭包（BFS），按下游状态分级——见 §4.2 表。核心：`submitted` 的下游自动 `submitted → rejected` 并打 `basis_invalid`；`in_progress` 只标记不打断；`done` 只标记不退回 |
@@ -61,7 +62,7 @@ Agent 7x24 工作，审批的人类不是。取证显示卡住流水线的是**�
 ### 1.4 不变量（MUST / MUST NOT）
 
 1. 任务进入 `in_progress` 的唯一前置是"上游已产出"，**不是**"上游已验收"（除非该边显式 `approved`）。
-2. 人类把关点**唯一**：`submitted → done`。MUST NOT 存在第二个执行前置闸门（创建审批、超时自动批准、Agent 自批均在此列）。
+2. ~~人类把关点**唯一**：`submitted → done`。MUST NOT 存在第二个执行前置闸门~~ **（§10 修订）** 人类把关点两处、分工不同：`pending` 卡上的批准开工（流程开始之前，可批量，不占关键路径）与 `submitted → done` 验收（旁路，永不作为下游依赖的解锁条件）。MUST NOT 存在第三道执行前置闸门（超时自动批准、Agent 自批仍在此列）。
 3. **开工 fail-open，验收 fail-closed**：`done` 只能由人类给出，MCP 侧 MUST NOT 暴露 review 能力。
 4. 失效必须可见：因上游驳回而失效的产出 MUST 带 `basis_invalid`，MUST NOT 静默。
 5. MUST NOT 静默撤销已交付工作：`done` 下游只标记，退回由人类点。
@@ -243,3 +244,37 @@ pub fn dependency_satisfied(upstream: Option<&Task>, gate: DependencyGate) -> bo
 | §7 红线 | ✅ 落地 | `dev/ci.sh:run_pm_dependency_gate_redline`（判据实现数 ≤ 1、创建闸门不得复活），已并入 `run_all_redlines` |
 
 **升级即生效**的提醒仍然有效（§6）：存量 `review_status=pending` 的 Agent 任务升级后立刻可派发；要保护某条链，把那条边在升级前改成 `approved`。
+
+---
+
+## 10. 修订（2026-12）：恢复创建审批闸门
+
+### 10.1 误诊在哪
+
+本 ADR 的原始问题只有一个：**依赖闸门（闸门 B）等的是验收后的 `done`，把人类验收塞进了执行关键路径**，任务链在第一个 `submitted` 处停摆。修法是把解锁条件放到依赖边上（D1–D4），这个修法是对的、全部保留。
+
+错在拍板 ④ 把目标泛化成了"不允许卡在任务执行前"，于是连闸门 A（创建审批）也一并拆掉（D5）。这是把两类闸门混为一谈：
+
+- **创建审批在任务流开始之前。** PM 批量建完卡，人类一次性批准整批，流程才启动——它不占关键路径，N 次点击压缩成一次批量操作，与 7x24 不冲突。
+- **验收审批在任务流中间。** 把它当依赖解锁条件才会停摆——这才是当初的病。
+
+拆掉闸门 A 的实际后果：PM 一建卡 Bot 立刻开跑，人类对**任务本身**（标题、验收标准、依赖声明是否成立）完全没有 review 机会；D11 的配额与会话刹车只是止损，不是把关。
+
+### 10.2 改了什么 / 没改什么
+
+| 项 | 处置 |
+|---|---|
+| D1–D4（边级 `unblocks_on`、默认 submitted 解锁、单点判据、无抢占） | **不变**——这才是治停摆的药 |
+| D5（取消创建审批） | **撤销**。`create_task_as` 对 Agent 创建恢复 `review_status=Pending`（人类创建仍 `NotRequired`）；`claim_task` / `update_task(status→in_progress)` 恢复 `ensure_creation_approved`（409 `review_not_approved`）；派发候选集恢复 `review_status != Pending` 过滤 |
+| D6（`review_status` 单义） | **撤销**。字段重新两段式，由 `status` 消歧（见 §1.4 D6 修订行）；原 D6 回填改为**反向回填**（`migrate_restore_creation_review`：Agent 建、仍 `pending`、被误清成 `not_required` 的存量卡重新入闸；人类卡与已开工/已提交卡不动） |
+| D7–D10（checkpoint 强制边、消费快照、驳回级联、重驱动） | **不变**。级联打回再重排的下游不需要重新批准开工——创建审批批的是"这张卡可以做"，一次即够 |
+| D11（配额 + 会话刹车） | **保留**，定位从"闸门 A 的替代控制"降回"防刷屏的独立防线" |
+| D12（可见性） | 恢复"批准开工"入口（看板 / 列表 / 弹框三处同一 `needsHumanReview`），并新增**批量批准**：列表批量条上对选区内的待批准卡一键放行——这是闸门 A 不卡流程的前提 |
+| D13②（`review_status=pending` = 验收积压） | 撤销该说法：需叠加 `status=submitted` 才是验收积压 |
+| §7 红线 | 反转：从"禁止 `ensure_creation_approved` 复活"改为"要求创建闸门单点定义、两条 in_progress 写路径都调用、派发候选集不得丢过滤" |
+
+### 10.3 修订后的不变量补充
+
+1. 创建审批只挡**首次开工**：批准是永久性的（`review_status=Approved`），rejected→pending 重开、级联重排都不再二次入闸（被驳回的卡重新排期时 `review_status=NotRequired`，见 `rearm_invalidated_consumers`）。
+2. 验收永远不解锁依赖的**反面也成立**：创建审批永远不参与依赖判定——下游是否被挡只看上游 `status` 与边的 `unblocks_on`，与上游是否被批准过无关。
+3. 批量批准是闸门 A 的**义务配套**：没有批量入口的创建审批就是变相的 2N 次点击，红线与测试都按"两处把关、一处可批量"验收。

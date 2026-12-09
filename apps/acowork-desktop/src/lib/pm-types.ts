@@ -498,15 +498,20 @@ export interface SubmitInput {
  *    review_status，状态留给 Agent 自己 claim
  */
 /**
- * Does this card show the acceptance strip?
+ * Does this card show the review strip?
  *
- * ADR-125 D5/D6: exactly one thing waits for a human — a **submission**. The
- * old second case (`pending` + `review_status=pending`, the creation approval)
- * is gone with the gate it served; keeping it would draw an approve button whose
- * `pending → done` transition the server now rejects.
+ * ADR-125 修订（2026-12）：人类把关点恢复为两处，由 `status` 消歧，三处
+ * （看板卡片 / 列表行 / 任务弹框）必须同一个判断，否则同一个任务在列表上有
+ * 裁决按钮、在弹框里没有：
+ *  - `submitted`：Agent 交活待验收 → 批准 = done（旁路，不卡下游，D1–D4）
+ *  - `pending` + `review_status=pending`：Agent 新建待批准开工 → 批准只翻
+ *    review_status，状态留给扫描器派发 / Agent claim（流程前，可批量）
  */
-export function needsHumanReview(task: Pick<PmTaskResponse, "status">): boolean {
-  return task.status === "submitted";
+export function needsHumanReview(
+  task: Pick<PmTaskResponse, "status" | "review_status">,
+): boolean {
+  if (task.status === "submitted") return true;
+  return task.status === "pending" && task.review_status === "pending";
 }
 
 /** 看板列定义（对齐服务端 board_column + 审核语义） */

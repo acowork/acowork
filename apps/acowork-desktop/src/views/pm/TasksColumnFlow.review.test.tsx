@@ -93,9 +93,8 @@ describe("TasksColumnFlow auto-expand", () => {
   it("opens exactly the columns holding review items", () => {
     store.tasks = [
       task("t-1", "submitted", "pending"),
-      // ADR-125 D5/D6: 这一行曾经也撑开"待办"列 —— 它是创建审批的残留形状。
-      // 创建闸门取消后，`pending` 列里没有任何东西等人裁决，撑开它只会把注意力
-      // 引到一张无事可做的卡上，而真正要看的 `submitted` 列已在上一条。
+      // ADR-125 修订（2026-12）：`pending` + `review_status=pending` 是创建
+      // 审批的形状，闸门恢复后它再次撑开"待办"列 —— 人类批量批准就从这里进。
       task("t-2", "pending", "pending"),
       task("t-3", "pending", "approved"),
       task("t-4", "in_progress", "not_required"),
@@ -103,7 +102,7 @@ describe("TasksColumnFlow auto-expand", () => {
     render(<TasksColumnFlow ready pageSize={20} scopeKey="p-1" />);
 
     expect(collapsed("submitted")).toBe("false");
-    expect(collapsed("pending")).toBe("true");
+    expect(collapsed("pending")).toBe("false");
     expect(collapsed("in_progress")).toBe("true");
     expect(collapsed("done")).toBe("true");
   });

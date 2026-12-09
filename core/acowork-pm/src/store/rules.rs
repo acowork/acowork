@@ -7,8 +7,8 @@ use std::path::{Component, Path};
 
 use crate::error::{PmError, Result};
 use crate::types::{
-    Dependency, DependencyGate, DependencyKind, Priority, Task, TaskActivity, TaskId, TaskStatus,
-    WorkflowDefinition,
+    Dependency, DependencyGate, DependencyKind, Priority, ReviewStatus, Task, TaskActivity, TaskId,
+    TaskStatus, WorkflowDefinition,
 };
 
 /// 校验 ID 格式：`{prefix}{suffix}`，suffix 字符集 `[a-zA-Z0-9-]`，长度 3-64。
@@ -70,6 +70,29 @@ pub fn validate_transition(from: TaskStatus, to: TaskStatus, task_id: &TaskId) -
         to: to.board_column().to_string(),
         allowed,
     })
+}
+
+/// **创建审批闸门**（ADR-125 修订，2026-12）：Agent 创建的任务在人类批准
+/// 开工前，不得进入 `in_progress`。挂在所有进入该状态的写路径上（claim /
+/// update_task）。
+///
+/// 修订理由：ADR-125 初版（D5）把本闸门连同依赖闸门一起拆掉，是对原始问题
+/// 的过度修正——要治的只是**依赖判据等验收**（submitted 的下游被 `done` 卡
+/// 住，任务链停摆）。创建审批发生在任务流开始**之前**：PM 批量建卡、人类批
+/// 量批准，不占关键路径；拆掉它换来的只是"Bot 立刻开跑"，代价是人类失去
+/// 对任务本身的 review 机会。依赖侧的修复（D1–D4：边级 `unblocks_on`，默认
+/// submitted 解锁）保留不变。
+///
+/// 判据是 `status == Pending` 而非"曾经未批过"：批准只翻 `review_status`
+/// （见 `review_task` 的创建审批分支），驳回/取消后重开（rejected → pending）
+/// 同样需要重新入闸。
+pub fn ensure_creation_approved(task: &Task) -> Result<()> {
+    if task.review_status == ReviewStatus::Pending && task.status == TaskStatus::Pending {
+        return Err(PmError::ReviewNotApproved {
+            task_id: task.id.to_string(),
+        });
+    }
+    Ok(())
 }
 
 /// **The** dependency-release predicate (ADR-125 D3).

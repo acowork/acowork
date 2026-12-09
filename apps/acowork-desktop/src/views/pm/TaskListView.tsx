@@ -459,6 +459,34 @@ export function TaskListView({
   }, [selected, tasks, byId, removeTask, t, deletingRows]);
 
   /**
+   * 批量批准开工（ADR-125 修订 2026-12 的创建审批闸门）。只放行选区里真正
+   * 待批准的卡（pending + review_status=pending）；逐条走 `reviewTask`
+   * （服务端创建审批分支：只翻 review_status，不动状态），失败保留选中态。
+   */
+  const applyBulkApprove = useCallback(async () => {
+    const ids = [...selected].filter((id) => {
+      const t0 = byId.get(id);
+      return t0 && t0.status === "pending" && t0.review_status === "pending";
+    });
+    let applied = 0;
+    const failed: string[] = [];
+    for (const id of ids) {
+      if (await reviewTask(id, true)) applied += 1;
+      else failed.push(id);
+    }
+    if (!failed.length) {
+      setSelected(new Set());
+      showToast({ type: "success", message: t("pm.list.bulkApproved", { count: applied }) });
+      return;
+    }
+    setSelected(new Set(failed));
+    showToast({
+      type: "warning",
+      message: t("pm.list.bulkPartial", { applied, failed: failed.length }),
+    });
+  }, [selected, byId, reviewTask, t]);
+
+  /**
    * 批量改字段。
    *
    * 状态走 `moveTask`（与看板同一套乐观 + 回滚）；优先级 / 负责人 PATCH 后
@@ -1117,6 +1145,11 @@ export function TaskListView({
       {selected.size > 0 && !offline && (
         <TaskListBulkBar
           count={selected.size}
+          approveCount={[...selected].filter((id) => {
+            const t0 = byId.get(id);
+            return t0 && t0.status === "pending" && t0.review_status === "pending";
+          }).length}
+          onApprove={() => void applyBulkApprove()}
           onOpen={(field) => openAt({ kind: "bulk", field })}
           onDelete={() => setConfirmBulkDelete(true)}
           onClear={() => setSelected(new Set())}

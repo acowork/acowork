@@ -3,7 +3,8 @@
 //! Every mutation is load → mutate → save on the verbatim `props` JSON, with
 //! the projected columns refreshed in the same statement. Validation and
 //! state-machine helpers come from `store::rules` — `validate_transition`,
-//! `dependency_satisfied`, `parse_task_id`, `priority_rank` and
+//! `dependency_satisfied`, `ensure_creation_approved`, `parse_task_id`,
+//! `priority_rank` and
 //! `seeded_activity` — so there is exactly one definition of each rule.
 //!
 //! Two places where the DB is deliberately *not* a mechanical translation of
@@ -40,8 +41,8 @@ use indexmap::IndexMap;
 use super::{SqlitePmStore, db_err, load_task_from, update_task_row, validate_dependency_graph};
 use crate::store::contract::PmStore;
 use crate::store::rules::{
-    CascadeAction, cascade_action, dependency_satisfied, normalize_dependencies, parse_task_id,
-    priority_rank, seeded_activity, validate_transition,
+    CascadeAction, cascade_action, dependency_satisfied, ensure_creation_approved,
+    normalize_dependencies, parse_task_id, priority_rank, seeded_activity, validate_transition,
 };
 
 /// Map an upstream instance node's approval / type onto ADR-125 `unblocks_on`
@@ -1560,11 +1561,15 @@ impl PmStore for SqlitePmStore {
         let depends_on = normalize_dependencies(&task_id, std::mem::take(&mut input.depends_on))?;
         self.with_conn(|conn| validate_dependency_graph(conn, &task_id, &depends_on))?;
 
-        // ADR-125 D5/D6: creation is never a human gate any more. An Agent's
-        // task is dispatchable and claimable the moment it exists; `review_status`
-        // carries exactly one meaning now — the *result* review state, written by
-        // `submit_task` and cleared by `review_task`.
-        let review_status = ReviewStatus::NotRequired;
+        // ADR-125 修订（2026-12）：创建审批闸门恢复（原 D5 撤销）。Agent 建的
+        // 任务以 `review_status=Pending` 落库，人类批准（可批量）后才可派发 /
+        // claim；人类自己建的卡不需要自我审批。依赖侧的修复不变：submitted
+        // 即解锁下游（`dependency_satisfied`），验收永远不卡任务链。
+        let review_status = if created_by_kind == MemberKind::User {
+            ReviewStatus::NotRequired
+        } else {
+            ReviewStatus::Pending
+        };
         let task = Task {
             id: task_id.clone(),
             project_id: Some(project_id.clone()),
@@ -1710,11 +1715,12 @@ impl PmStore for SqlitePmStore {
         if let Some(s) = input.status {
             validate_transition(task.status, s, id)?;
             if s == TaskStatus::InProgress {
-                // ADR-125 invariant 1: entering `in_progress` has exactly one
-                // precondition — the dependencies are released — and it holds
-                // on *every* write path. This branch used to carry the creation
-                // gate; leaving it empty would let `pm_update_task` walk around
-                // the dependency gate that `claim` enforces.
+                // Entering `in_progress` has two preconditions, enforced on
+                // *every* write path: the creation approval gate (ADR-125
+                // revision 2026-12 — restored here as well, so `pm_update_task`
+                // cannot walk around what `claim` enforces) and the dependency
+                // release (ADR-125 D1–D4 — a submitted upstream is enough).
+                ensure_creation_approved(&task)?;
                 if let Some(b) = self.compute_blocked_by(id).await?.first() {
                     return Err(PmError::DependencyNotSatisfied {
                         task_id: id.to_string(),
@@ -1919,6 +1925,9 @@ impl PmStore for SqlitePmStore {
             )));
         }
         validate_transition(task.status, TaskStatus::InProgress, id)?;
+        // ADR-125 修订：创建审批闸门恢复——Agent 建的卡在人类批准开工前
+        // 不得 claim（409 `review_not_approved`）。
+        ensure_creation_approved(&task)?;
         let blocked = self.compute_blocked_by(id).await?;
         if let Some(b) = blocked.first() {
             return Err(PmError::DependencyNotSatisfied {
@@ -2014,27 +2023,52 @@ impl PmStore for SqlitePmStore {
             .load_task(id)?
             .ok_or_else(|| PmError::TaskNotFound(id.to_string()))?;
         let before = task.clone();
-        // ADR-125 D6: a review has exactly one subject now — a submission.
-        // `submitted → done` (approve) / `submitted → rejected` (reject). The
-        // old creation-approval branch (approve while still `pending`, status
-        // untouched) is gone together with the gate it served (D5): no state
-        // waits for a human before work may start.
+        // ADR-125 修订（2026-12）：`review` 重新身兼两处把关，由 `status` 消歧——
+        // `pending` 上的批准是**创建审批**（只翻 `review_status`，status 留在
+        // `pending`，等扫描器派发）；`submitted` 上的批准是**结果验收**
+        // （`submitted → done`）。原 D5/D6 把创建审批分支删除是对"验收卡下游"
+        // 问题的过度修正；依赖侧修复（submitted 即解锁）保留。
         let to = if approved {
-            TaskStatus::Done
+            if task.status == TaskStatus::Pending {
+                None
+            } else {
+                Some(TaskStatus::Done)
+            }
         } else {
-            TaskStatus::Rejected
+            Some(TaskStatus::Rejected)
         };
-        validate_transition(task.status, to, id)?;
-        if to != task.status {
+        // Set only by the creation-approval branch below: a repeat approval
+        // that actually re-armed the dispatch is a write, everything else keeps
+        // the historical no-op idempotency of a second review call.
+        let mut rearmed = false;
+        if let Some(to) = to {
+            validate_transition(task.status, to, id)?;
+            if to != task.status {
+                task.clear_dispatch_generation();
+            }
+            task.status = to;
+        } else if approved && task.dispatched_at.is_none() {
+            // Creation approval is the green light for the *dispatch*, and it
+            // changes no status (the task stays `pending` for the scanner), so
+            // nothing else would end the generation — and the scanner skips a
+            // task whose review is pending, so approval is the only moment it
+            // could ever be dispatched. Clearing the generation here is what
+            // makes approval a real recovery action instead of a no-op: a task
+            // that already burned its attempts (a failure since fixed, e.g. the
+            // self-dispatch 422) is back in the candidate set on the next tick.
+            // `dispatched_at` guard: a task the scanner already delivered keeps
+            // its generation, or a repeat approval would dispatch it twice.
+            rearmed = before.dispatch_message_id.is_some()
+                || before.dispatch_attempts > 0
+                || before.dispatch_error.is_some();
             task.clear_dispatch_generation();
         }
-        task.status = to;
         let new_review = if approved {
             ReviewStatus::Approved
         } else {
             ReviewStatus::Rejected
         };
-        if before.status == task.status && before.review_status == new_review {
+        if before.status == task.status && before.review_status == new_review && !rearmed {
             return Ok(task);
         }
         task.review_status = new_review;
@@ -2902,11 +2936,12 @@ mod tests {
         assert_eq!(err.error_code(), "project_not_found");
     }
 
-    /// ADR-125 D5/D6: an Agent-created task is dispatchable the moment it
-    /// exists (no creation approval), and `retry_dispatch` is the *only*
-    /// re-arm — re-approving a `pending` task is no longer a legal review.
+    /// ADR-125 修订（2026-12）：Agent 建的卡以 `review_status=pending` 落库，
+    /// 人类批准（只翻审批态，status 留在 `pending`）后才进派发候选集；
+    /// 批准同时是一次恢复动作（重燃已烧尽的派发代次）。`retry_dispatch`
+    /// 仍是显式重派入口。
     #[tokio::test]
-    async fn an_agent_created_task_dispatches_at_once_and_retry_rearms_it() {
+    async fn an_agent_created_task_waits_for_approval_then_dispatches() {
         let tmp = tempfile::tempdir().unwrap();
         let db = new_store(tmp.path());
         let project = db
@@ -2933,8 +2968,20 @@ mod tests {
             .unwrap();
         assert_eq!(task.created_by, "agent-1");
 
-        // No human approval stands between creation and dispatch any more.
-        assert_eq!(task.review_status, ReviewStatus::NotRequired);
+        // The creation gate holds: unapproved, not dispatchable, not claimable.
+        assert_eq!(task.review_status, ReviewStatus::Pending);
+        assert!(
+            db.dispatch_due_ids(Utc::now(), 10).is_empty(),
+            "an unapproved agent card must not be dispatched"
+        );
+        let err = db.claim_task(&task.id, "agent-1").await.unwrap_err();
+        assert_eq!(err.error_code(), "review_not_approved");
+
+        // A human approves: review_status flips, status stays `pending` for
+        // the scanner, and the card enters the candidate set.
+        let approved = db.review_task(&task.id, true, "human", None).await.unwrap();
+        assert_eq!(approved.review_status, ReviewStatus::Approved);
+        assert_eq!(approved.status, TaskStatus::Pending);
         assert_eq!(db.dispatch_due_ids(Utc::now(), 10), vec![task.id.clone()]);
 
         // Five failures abandon it — the scanner drops it entirely.
@@ -2945,7 +2992,16 @@ mod tests {
         }
         assert!(db.dispatch_due_ids(Utc::now(), 10).is_empty(), "abandoned");
 
-        // The explicit retry entry re-arms it, without touching the status.
+        // A repeat approval is a real recovery action for a card the scanner
+        // still owns (never dispatched): it re-arms the burned generation.
+        let re_approved = db.review_task(&task.id, true, "human", None).await.unwrap();
+        assert_eq!(re_approved.dispatch_attempts, 0);
+        assert_eq!(db.dispatch_due_ids(Utc::now(), 10), vec![task.id.clone()]);
+        // Approving it a third time changes nothing (idempotent review).
+        let again = db.review_task(&task.id, true, "human", None).await.unwrap();
+        assert_eq!(again.updated_at, re_approved.updated_at);
+
+        // The explicit retry entry re-arms it too, without touching the status.
         let retried = db.retry_dispatch(&task.id, "human").await.unwrap();
         assert_eq!(retried.dispatch_attempts, 0);
         assert!(retried.dispatch_error.is_none());
@@ -3655,34 +3711,44 @@ mod tests {
             .unwrap();
     }
 
+    /// ADR-125 修订（2026-12）：原 D6 回填把"待批准开工"一律清成
+    /// `not_required`，闸门恢复后这些存量 Agent 卡必须重新入闸；人类建的卡
+    /// 与已开工 / 已提交的卡不受影响。幂等。
     #[tokio::test]
-    async fn legacy_creation_review_status_is_realigned_to_submissions() {
+    async fn unapproved_agent_tasks_are_re_gated_by_the_creation_review_migration() {
         let tmp = tempfile::tempdir().unwrap();
         let db = new_store(tmp.path());
         let pid = project_with_members(&db, "legacy review").await;
-        let task = db
-            .create_task(&pid, task_input("legacy", None), "human")
+        // 存量形状：D6 回填误放的 Agent 卡——pending + not_required。
+        let agent_task = db
+            .create_task_as(&pid, task_input("agent legacy", None), "agent-1", MemberKind::Agent)
             .await
             .unwrap();
-        // 存量形状：创建审批时代留下的 `pending`，且不在 submitted。
-        let mut legacy = task.clone();
-        legacy.review_status = ReviewStatus::Pending;
-        let id = legacy.id.clone();
+        let mut released = agent_task.clone();
+        released.review_status = ReviewStatus::NotRequired;
+        let id = released.id.clone();
         db.with_conn(|conn| {
             conn.execute(
-                "UPDATE tasks SET review_status = 'pending', props = ?2 WHERE id = ?1",
-                rusqlite::params![id.as_str(), serde_json::to_string(&legacy)?],
+                "UPDATE tasks SET review_status = 'not_required', props = ?2 WHERE id = ?1",
+                rusqlite::params![id.as_str(), serde_json::to_string(&released)?],
             )
             .map_err(db_err)?;
             Ok(())
         })
         .unwrap();
+        // 人类建的卡：同样 not_required，但绝不能被重新入闸。
+        let human_task = db
+            .create_task(&pid, task_input("human card", None), "human")
+            .await
+            .unwrap();
 
-        assert_eq!(db.migrate_submission_only_review_status().await.unwrap(), 1);
-        let fixed = db.get_task(&task.id).await.unwrap().unwrap();
-        assert_eq!(fixed.review_status, ReviewStatus::NotRequired);
+        assert_eq!(db.migrate_restore_creation_review().await.unwrap(), 1);
+        let fixed = db.get_task(&agent_task.id).await.unwrap().unwrap();
+        assert_eq!(fixed.review_status, ReviewStatus::Pending);
+        let untouched = db.get_task(&human_task.id).await.unwrap().unwrap();
+        assert_eq!(untouched.review_status, ReviewStatus::NotRequired);
         // 幂等：第二次无事可做。
-        assert_eq!(db.migrate_submission_only_review_status().await.unwrap(), 0);
+        assert_eq!(db.migrate_restore_creation_review().await.unwrap(), 0);
     }
 
     /// Design 36 M3: spawn materialises instance nodes into tasks with

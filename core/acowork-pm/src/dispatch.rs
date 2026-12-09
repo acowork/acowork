@@ -92,6 +92,7 @@ pub fn build_assignment_brief(task: &Task) -> String {
             rejects theirs later.\n\
          \n\
          If `pm_claim_task` fails:\n\
+         - 409 review_not_approved → a human has not approved this card for work yet; say so in this chat and stop, do not retry.\n\
          - 409 dependency_not_satisfied → a blocking task has not produced anything yet; say so in this chat and stop.\n\
          Do not retry the claim in a loop."
     )

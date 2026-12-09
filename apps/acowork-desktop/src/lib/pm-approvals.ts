@@ -6,9 +6,9 @@
  *   `reviewer_id ?? 容器 owner`）。前端**不自己算** —— 转让群主后审批人跟着
  *   走，这条规则只有服务端一处实现（`crate::reviewer`）。这里只做相等判定。
  * - **批的是什么**：`status === "submitted"`（Agent 交活等验收）。
- *   `review_status` 单独看会多算：老口径里 `pending + review_status=pending`
- *   （新建等批准开工）也算等人验收，那道闸已经随 ADR-125 D5/D6 拆掉了
- *   （`needsHumanReview` 是同一份判断）。
+ *   创建审批（`pending + review_status=pending`，ADR-125 修订 2026-12 恢复）是
+ *   **另一条队列**——批准开工，不是验收产出；这张卡量的是验收积压，不把两者
+ *   混算（`needsHumanReview` 是"有没有裁决入口"的判断，口径不同，勿混用）。
  *
  * 纯函数放这里而不是视图里：视图只负责画，判定直接被测试钉住。
  */

@@ -1,7 +1,8 @@
 # ADR-125: The Unattended Task Chain — Per-Edge Dependency Gates and Deferred Acceptance
 
 **Status**: Accepted (2026-11-29, settled by Nicholas: ① the switch lives on the dependency edge; ② its default is "unblock on submit"; ③ the setter is the creator of the *consuming* task (Agents included), and a human may flip it back at any time; ④ the goal is singular — the pipeline must run, so a chain may only be blocked by the approval that comes **after** every task is `submitted`, never before a task starts executing, which is why the creation-approval gate is abolished here as well)
-**Date**: 2026-11-29
+**Revision**: 2026-12, confirmed by Nicholas — ④ is withdrawn and the creation-approval gate is restored (see §10). ①②③ and every dependency-side decision (D1–D4, D7–D10) stand unchanged.
+**Date**: 2026-11-29 (revised 2026-12)
 **Deciders**: Nicholas
 
 **Related**:
@@ -19,7 +20,7 @@
 
 ### 1.1 In one sentence
 
-**A dependency is an ordering of deliverables, not an approval state: a `blocks` edge unblocks its consumer as soon as the upstream reaches `submitted` (`unblocks_on: submitted`, the default), and only an edge explicitly written `approved` waits for a human; the human checkpoint collapses to the single place `submitted → done`, and rejecting an upstream automatically demotes and re-queues the `submitted` tasks that were built on it.**
+**A dependency is an ordering of deliverables, not an approval state: a `blocks` edge unblocks its consumer as soon as the upstream reaches `submitted` (`unblocks_on: submitted`, the default), and only an edge explicitly written `approved` waits for a human; the human checkpoint collapses to the single place `submitted → done`, and rejecting an upstream automatically demotes and re-queues the `submitted` tasks that were built on it.** *(Revised 2026-12, §10: the dependency half stands; "the checkpoint collapses to one place" is withdrawn — approval-to-start on newly created tasks is restored as a pre-flow, batchable checkpoint.)*
 
 What this ADR actually changes, in one line: **the number of human clicks per chain does not change (an N-task chain is still N approvals) — only their position moves, off the critical path and onto a side branch.**
 
@@ -29,7 +30,7 @@ Agents work 7x24; the human who approves does not. The evidence shows **three** 
 
 | # | Gate | Evidence | Effect |
 |---|---|---|---|
-| A | Creation approval | `create_task_as` writes `review_status=pending` for Agent-created tasks (`store/sqlite/business.rs:518`); the dispatch candidate set filters it out (`store/sqlite/mod.rs:545`); `claim` returns 409 through `ensure_creation_approved` (`store/rules.rs:75`) | An Agent-created task is **neither dispatched nor claimable** until a human clicks "approve to start" |
+| A | Creation approval | `create_task_as` writes `review_status=pending` for Agent-created tasks (`store/sqlite/business.rs:518`); the dispatch candidate set filters it out (`store/sqlite/mod.rs:545`); `claim` returns 409 through `ensure_creation_approved` (`store/rules.rs:75`) | An Agent-created task is **neither dispatched nor claimable** until a human clicks "approve to start". **Kept** (§10): this gate sits before the flow starts and is batchable, so it never stalls the chain — only gate B was on the critical path |
 | B | Dependency gate | the predicate `upstream.status ∈ {Done, Cancelled}` is implemented **twice**: `compute_blocked_by` (`business.rs:1008`, serving claim / `is_blocked` / `only_blocked`) and `dispatch_blocked` (`mod.rs:460`, serving the dispatch scanner) | Upstream unaccepted ⇒ downstream never starts |
 | C | Result acceptance | the only path `submitted → done` is a human calling `POST /tasks/:id/review` (`api/tasks.rs:280`; MCP exposes no review) | N clicks pile up at the end of every chain |
 
@@ -48,8 +49,8 @@ Two implementation facts determine the shape of the solution:
 | D2 | Default | `#[serde(default)] unblocks_on = Submitted`. **The default is "unblock on submit"** — this behaviour change is the decision itself, not a compatibility gap: a chain silently stalling because somebody forgot a flag is less acceptable than defaulting open (fail-open on *starting* work). Rows without the field are read as `Submitted` after the upgrade |
 | D3 | One predicate | `store/rules.rs::dependency_satisfied(upstream, gate)` is the **only** implementation; `compute_blocked_by` and `dispatch_blocked` call it (removing the duplicated implementation found in §1.2.1 as a side effect) |
 | D4 | No preemption | The gate is evaluated **once, on entering `in_progress`**. An upstream that later regresses (`submitted → rejected`) does not drag a running task back; invalidation propagation is D9's job, not the predicate's |
-| D5 | Creation-approval gate abolished | Delete `ensure_creation_approved` and its two call sites (`claim_task` / `update_task(status)`) plus the `review_status != Pending` filter in the dispatch candidate set. An Agent-created task is schedulable, dispatchable and claimable immediately. **This is a necessary condition for "never blocked before execution"**: with D1–D4 alone, a task the PM creates dynamically still dies at gate A |
-| D6 | `review_status` means one thing | The field previously carried two meanings (creation approval / result review). From now on it is **only the result-review state**: `create` writes `not_required`; `submit` writes `pending`; `review` writes `approved/rejected`. Positive side effect: `pm_list_tasks(review_status=pending)` becomes a real **acceptance backlog** query instead of a creation-only one |
+| D5 | ~~Creation-approval gate abolished~~ **withdrawn by §10** | The gate is restored: agent-created tasks land with `review_status=Pending` and are neither dispatched nor claimable until a human approves (in bulk, if desired). Human-created tasks still get `NotRequired` |
+| D6 | `review_status` means one thing → **revised to two-phase** | The field again carries two meanings, disambiguated by `status`: `pending` on a `pending` card = awaiting approval-to-start, `pending` on a `submitted` card = awaiting acceptance. `pm_list_tasks(review_status=pending)` needs a `status` filter to answer the acceptance backlog |
 | D7 | Edges that cannot be bypassed | When the upstream `type ∈ {checkpoint, bug}`, an edge pointing at it MUST be `approved`; writing `submitted` returns 400. The test reuses the existing `TaskType::requires_review()` (`types.rs:206`, previously unconsumed) — a checkpoint exists precisely to be a human checkpoint; bypassing it deletes it. Hook point: edge rules already have a single entry, `store/rules.rs:138 normalize_dependencies` (shared by the create and update write paths), but the check needs the upstream's `type`, so it is evaluated inside the graph-validation step `store/sqlite/mod.rs:371 validate_dependency_graph` — never duplicated across `create` and `update` |
 | D8 | Consumed-version snapshot | `Task.consumed_inputs: Vec<{ task_id, submitted_at }>`, written **at claim** for every upstream with `unblocks_on=submitted`. `submitted_at` is refreshed on each submit and is therefore a natural submission generation; without it the question "did this consumer read upstream v1 or v2?" is unanswerable and the only remedy is re-reviewing the whole chain |
 | D9 | Rejection cascade (graded, never silent, never destructive) | When a human rejects a `submitted` task, take one transitive closure along `unblocks_on=submitted` edges (BFS) and act per downstream state — table in §4.2. Core: a `submitted` downstream is auto-demoted `submitted → rejected` and marked `basis_invalid`; an `in_progress` one is only marked, not interrupted; a `done` one is only marked, never reopened |
@@ -61,7 +62,7 @@ Two implementation facts determine the shape of the solution:
 ### 1.4 Invariants (MUST / MUST NOT)
 
 1. The only precondition for entering `in_progress` is "the upstream produced something", **not** "the upstream was accepted" — unless that edge explicitly says `approved`.
-2. The human checkpoint is **unique**: `submitted → done`. There MUST NOT be a second pre-execution gate (creation approval, timeout auto-approval and self-approval are all on this list).
+2. ~~The human checkpoint is **unique**: `submitted → done`.~~ **(revised by §10)** There are two human checkpoints with different jobs: approval-to-start on a `pending` card (before the flow runs, batchable, off the critical path) and acceptance `submitted → done` (a side path that is never a dependency-release condition). A **third** pre-execution gate MUST NOT exist (timeout auto-approval and self-approval remain on the forbidden list).
 3. **Fail-open on starting work, fail-closed on accepting it**: `done` comes only from a human, and MCP MUST NOT expose a review capability.
 4. Invalidation MUST be visible: output invalidated by an upstream rejection MUST carry `basis_invalid` and MUST NOT be silent.
 5. Delivered work MUST NOT be silently revoked: a `done` downstream is only marked; reopening is a human click.
@@ -231,8 +232,8 @@ Decision-by-decision. **What is not landed says so here instead of reading as do
 | D2 submission releases by default | ✅ landed | `store/rules.rs:dependency_satisfied` (the only predicate) |
 | D3 the dispatch leg moves with it | ✅ landed | `store/sqlite/mod.rs:dispatch_blocked` calls the same predicate; the duplicate implementation is gone |
 | D4 no preemption | ✅ landed | the predicate reads status only when claim / dispatch is decided; no rollback action |
-| D5 creation gate removed | ✅ landed | `ensure_creation_approved` deleted; the dispatch scanner no longer filters `review_status`; e2e assertions rewritten |
-| D6 `review_status` meaning collapsed | ✅ landed | `submit_task` always writes `Pending`; legacy rows realigned by `migrate_submission_only_review_status` (run at startup from `server.rs`, `meta`-marker idempotent) |
+| D5 creation gate removed | ↩ **reversed by §10 (2026-12)** | `ensure_creation_approved` restored as the single creation gate; `create_task_as` writes `Pending` for agent-created tasks again; the dispatch scanner filters `review_status != Pending` again |
+| D6 `review_status` meaning collapsed | ↩ **reversed by §10** | the field is two-phase again (`status` disambiguates); `migrate_submission_only_review_status` replaced by the reverse backfill `migrate_restore_creation_review` (agent-created, still `pending`, wrongly `not_required` → `pending`; `meta`-marker idempotent) |
 | D7 no `submitted` edge into a checkpoint/bug | ✅ landed | `store/rules.rs:edge_gate_allowed` + `validate_dependency_graph` (reads the upstream `type`) |
 | D8 consumed-version snapshot | ✅ landed | `claim_task` writes `consumed_inputs` |
 | D9 rejection cascade (four buckets) | ✅ landed | `propagate_rejection` (inherent); the blast radius is written back onto **the card the human rejected** as an activity entry |
@@ -243,3 +244,37 @@ Decision-by-decision. **What is not landed says so here instead of reading as do
 | §7 red line | ✅ landed | `dev/ci.sh:run_pm_dependency_gate_redline` (≤ 1 gate implementation; the creation gate must not come back), wired into `run_all_redlines` |
 
 **In effect on upgrade** still applies (§6): agent tasks sitting in `review_status=pending` become dispatchable the moment the new binary starts. To protect a chain, flip its edges to `approved` before upgrading.
+
+---
+
+## 10. Revision (2026-12): the creation-approval gate is restored
+
+### 10.1 Where the diagnosis went wrong
+
+The original problem was exactly one thing: **the dependency gate (gate B) waited on post-acceptance `done`, putting human review on the execution critical path**, so a chain stalled at its first `submitted`. The fix — move the release condition onto the dependency edge (D1–D4) — was correct and all of it stands.
+
+The error is decision ④, which generalized the goal into "nothing may block before execution" and tore down gate A (creation approval) with it (old D5). That conflates two kinds of gate:
+
+- **Creation approval sits before the task flow starts.** The PM creates the cards in bulk, a human approves the batch in one action, and only then does the flow run — it never occupies the critical path, and N clicks collapse into one bulk operation. This is compatible with 7x24.
+- **Acceptance approval sits in the middle of the task flow.** Making *that* a dependency-release condition is what stalls a pipeline — the actual disease.
+
+The consequence of removing gate A: the moment the PM created a task, Bots started executing, and a human had **no chance to review the task itself** — title, acceptance criteria, whether the declared dependency is real. D11's quota and session brake are damage control, not a checkpoint.
+
+### 10.2 What changed / what did not
+
+| Item | Disposition |
+|---|---|
+| D1–D4 (edge-level `unblocks_on`, submit-unblock default, single-source predicate, no preemption) | **Unchanged** — this is the actual cure for the stall |
+| D5 (creation gate abolished) | **Withdrawn.** `create_task_as` writes `review_status=Pending` for agent-created tasks again (human-created stays `NotRequired`); `claim_task` / `update_task(status→in_progress)` call `ensure_creation_approved` again (409 `review_not_approved`); the dispatch candidate set filters `review_status != Pending` again |
+| D6 (`review_status` single meaning) | **Withdrawn.** The field is two-phase again, disambiguated by `status` (see the revised D6 row in §1.4); the D6 backfill is replaced by a **reverse backfill** (`migrate_restore_creation_review`: agent-created cards still sitting `pending` with `not_required` — cleared by the wrong migration — re-enter the gate; human-created cards and anything already in flight are untouched) |
+| D7–D10 (checkpoint-forced edges, snapshot consumption, reject cascade, re-drive) | **Unchanged.** A cascade-reopened, re-scheduled downstream does not need re-approval to start — creation approval says "this card may be worked", once is enough; the re-arm in `rearm_invalidated_consumers` is what clears it on reject→re-schedule |
+| D11 (quota + session brake) | **Kept**, repositioned from "the substitute for gate A" back to "an independent anti-spam defence" |
+| D12 (visibility) | The approve-to-start affordance returns (board / list / dialog, all through the single `needsHumanReview` source), plus **bulk approve** on the list batch bar — the precondition for gate A not clogging the flow |
+| D13② (`review_status=pending` = acceptance backlog) | Withdrawn: it is the acceptance backlog only when combined with `status=submitted` |
+| §7 red line | Inverted: from "ban `ensure_creation_approved`'s return" to "the creation gate must stay a single pure function, called by both `in_progress` write paths, and the dispatch candidate set must not lose the filter" |
+
+### 10.3 Invariants added by the revision
+
+1. Creation approval blocks **first start only**: the approval is permanent (`Approved`); reject→pending re-runs and cascade re-schedules do not re-gate an already-approved card.
+2. "Acceptance never unlocks a dependency" cuts both ways: **creation approval never participates in dependency evaluation** — whether a task is blocked depends only on upstream `status` and the edge's `unblocks_on`, never on whether the upstream was ever approved.
+3. Bulk approve is the gate's **obligatory companion**: a creation gate without a bulk entry is a disguised 2N-click process. The design is accepted only as "two checkpoints, one of them batchable".

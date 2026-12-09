@@ -1,8 +1,9 @@
 /**
  * useTaskReviewBadge — 右侧 rail 任务 tile 上的审批红点。
  *
- * 只回答一个问题：「这个会话的任务列表里，有几张卡在等人类验收」
- * （`needsHumanReview`：`submitted` —— ADR-125 D5/D6 之后这是唯一一种等人形态）。
+ * 只回答一个问题：「这个会话的任务列表里，有几张卡在等人类裁决」
+ * （`needsHumanReview`：`submitted` 待验收 + `pending` 待批准开工 ——
+ * ADR-125 修订 2026-12 恢复了后者，两者都由这里计数）。
  * 红点由 rail 决定藏不藏（面板正显示任务时就别提示了）。
  *
  * 调用点只有一处（`AppLayout` 的 rail），所以它同时是这份数据的**唯一**装载口：

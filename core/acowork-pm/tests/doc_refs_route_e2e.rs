@@ -36,6 +36,7 @@ use std::sync::Arc;
 
 use acowork_doc::config::DocConfig;
 use acowork_doc::server::DocService;
+use acowork_pm::store::contract::PmStore;
 use acowork_pm::SqlitePmStore;
 use acowork_pm::{AgentDirectory, PmConfig};
 use axum::Router;
@@ -151,7 +152,7 @@ async fn seed_doc(doc_base: &str) -> String {
 #[tokio::test(flavor = "multi_thread")]
 async fn pm_doc_refs_validation_reaches_the_real_doc_route() {
     let (doc_base, _doc_data) = spawn_doc_behind_gateway_prefix().await;
-    let (router, _store, _pm_data) = pm_mcp(doc_base.clone()).await;
+    let (router, store, _pm_data) = pm_mcp(doc_base.clone()).await;
 
     // A real document in the real doc service — the deliverable the
     // submission will name.
@@ -182,7 +183,12 @@ async fn pm_doc_refs_validation_reaches_the_real_doc_route() {
     assert!(created["error"].is_null(), "create task: {created}");
     let tid = tool_text(&created)["id"].as_str().unwrap().to_string();
 
-    // ADR-125 D5: an agent-created task needs no approval to start.
+    // ADR-125 修订（2026-12）: the human approves the creation before the
+    // agent may claim.
+    store
+        .review_task(&tid.parse().unwrap(), true, "human", None)
+        .await
+        .unwrap();
     let claimed = call(&router, 3, "pm_claim_task", json!({ "task_id": tid })).await;
     assert!(claimed["error"].is_null(), "claim task: {claimed}");
 
@@ -235,7 +241,7 @@ async fn pm_doc_refs_validation_reaches_the_real_doc_route() {
 #[tokio::test(flavor = "multi_thread")]
 async fn an_unresolvable_ref_is_still_refused() {
     let (doc_base, _doc_data) = spawn_doc_behind_gateway_prefix().await;
-    let (router, _store, _pm_data) = pm_mcp(doc_base).await;
+    let (router, store, _pm_data) = pm_mcp(doc_base).await;
 
     let project = call(
         &router,
@@ -257,6 +263,11 @@ async fn an_unresolvable_ref_is_still_refused() {
     )
     .await;
     let tid = tool_text(&created)["id"].as_str().unwrap().to_string();
+    // ADR-125 修订（2026-12）: approve the creation before the claim.
+    store
+        .review_task(&tid.parse().unwrap(), true, "human", None)
+        .await
+        .unwrap();
     let claimed = call(&router, 3, "pm_claim_task", json!({ "task_id": tid })).await;
     assert!(claimed["error"].is_null(), "claim task: {claimed}");
 

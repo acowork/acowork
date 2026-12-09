@@ -34,18 +34,19 @@ pub trait PmMaintenance: Send + Sync {
     /// `types::DependencyKind`.
     async fn migrate_dependency_kinds(&self) -> Result<usize>;
 
-    /// One-shot realignment of `review_status` to its one remaining meaning
-    /// (ADR-125 D6): "a submission is waiting for acceptance".
+    /// One-shot re-arming of the creation-approval gate (ADR-125 revision,
+    /// 2026-12).
     ///
-    /// Before ADR-125 the field carried two unrelated questions — "was this
-    /// creation approved by a human?" on `pending`/`in_progress` cards and "is
-    /// this submission reviewed?" on `submitted` ones. The creation gate is
-    /// gone (D5), so the first meaning is dead: any non-`submitted` card still
-    /// carrying `pending` would show up in the acceptance backlog
-    /// (`review_status=pending`) while having nothing to accept. Returns the
-    /// number of cards corrected. Idempotent, marker-guarded like
-    /// [`Self::migrate_dependency_kinds`].
-    async fn migrate_submission_only_review_status(&self) -> Result<usize>;
+    /// The original D5/D6 removed the gate and realigned every non-`submitted`
+    /// card carrying `review_status=pending` to `not_required` — including
+    /// agent-created cards no human had ever approved. With the gate restored,
+    /// those cards must wait for approval again before dispatch. This pass
+    /// rewrites `status=pending AND review_status=not_required AND created_by
+    /// is an agent` back to `pending`; human-created cards, already-approved
+    /// cards, and anything past `pending` (running, submitted, done) are left
+    /// alone — re-gating in-flight work would strand it. Idempotent,
+    /// marker-guarded like [`Self::migrate_dependency_kinds`].
+    async fn migrate_restore_creation_review(&self) -> Result<usize>;
 
     /// Flush pending writes before the process exits.
     async fn shutdown(&self) -> Result<()>;

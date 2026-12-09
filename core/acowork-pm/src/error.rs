@@ -137,6 +137,18 @@ pub enum PmError {
     #[error("dependency not satisfied: task {task_id} is blocked by {blocker}")]
     DependencyNotSatisfied { task_id: String, blocker: String },
 
+    /// Agent 创建的任务尚未经人类批准开工（`status=pending` 且
+    /// `review_status=pending`），试图 `claim` / 改状态进入 `in_progress`。
+    ///
+    /// 与 [`Self::InvalidStateTransition`] 的区别：状态机本身允许该流转
+    /// （`pending → in_progress` 合法），拦住它的是**创建审批闸门**——语义上
+    /// 是"要重试"（先请人类点批准），故映射 409 而非 400。
+    /// ADR-125 修订（2026-12）：创建闸门恢复，本变体随之恢复。
+    #[error(
+        "task {task_id} is awaiting human approval (review_status=pending); a human must approve it before it can be claimed or moved to in_progress"
+    )]
+    ReviewNotApproved { task_id: String },
+
     /// ADR-125 D11 — the brake that replaces the creation gate (D5). A 409 with
     /// its own code, not a silent truncation: the agent must be able to tell
     /// "you are looping" from "the server is unhappy".
@@ -292,6 +304,7 @@ impl PmError {
             | PmError::Conflict(_) => 409,
 
             PmError::DependencyNotSatisfied { .. } => 409,
+            PmError::ReviewNotApproved { .. } => 409,
             PmError::TaskQuotaExceeded { .. } => 429,
 
             // 依赖的种类与目标都是**请求形状**：调用方改参数就能过，不是权限
@@ -341,6 +354,7 @@ impl PmError {
             PmError::Conflict(_) => "conflict",
             PmError::DependencyCycle(_) => "dependency_cycle",
             PmError::DependencyNotSatisfied { .. } => "dependency_not_satisfied",
+            PmError::ReviewNotApproved { .. } => "review_not_approved",
             PmError::TaskQuotaExceeded { .. } => "task_quota_exceeded",
             PmError::UnsupportedDependencyKind { .. } => "unsupported_dependency_kind",
             PmError::DependencyGateNotAllowed { .. } => "dependency_gate_not_allowed",
@@ -555,6 +569,13 @@ mod tests {
                 "dependency_not_satisfied",
             ),
             (
+                PmError::ReviewNotApproved {
+                    task_id: "t-z".into(),
+                },
+                409,
+                "review_not_approved",
+            ),
+            (
                 PmError::UnsupportedDependencyKind {
                     kind: "relates".into(),
                 },
@@ -631,9 +652,9 @@ mod tests {
                 expected_code
             );
         }
-        // 39 error codes (prior 37 + reviewer_not_member /
-        // reviewer_not_human).
-        assert_eq!(seen_codes.len(), 39);
+        // 40 error codes (prior 39 + the restored `review_not_approved`,
+        // ADR-125 revision 2026-12).
+        assert_eq!(seen_codes.len(), 40);
     }
 
     /// `IntoResponse` 生成的 JSON body 包含 code 与 message。
@@ -693,6 +714,9 @@ mod tests {
             PmError::DependencyNotSatisfied {
                 task_id: "a".into(),
                 blocker: "b".into(),
+            },
+            PmError::ReviewNotApproved {
+                task_id: "t".into(),
             },
             PmError::UnsupportedDependencyKind {
                 kind: "relates".into(),
