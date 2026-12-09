@@ -96,6 +96,42 @@ describe("MiniChatCard session switch", () => {
     );
   });
 
+  it("names the WORK a session of pure thoughts and tool calls is doing", async () => {
+    // The report behind this: the card said "Nothing here yet" while the
+    // fullscreen showed the same rows as "Exploring… 31 steps" — a session that
+    // has been thinking and calling tools has no plain sentence in it yet.
+    globalThis.fetch = vi.fn(async (input: RequestInfo | URL) => {
+      const url = String(input);
+      const body = url.includes("/messages")
+        ? {
+            messages: [
+              { id: "t1", role: "think", content: "先看看", ts: new Date(1000).toISOString() },
+              { id: "c1", role: "tool_call", content: "grep", ts: new Date(2000).toISOString() },
+              { id: "r1", role: "tool_result", content: "ok", ts: new Date(3000).toISOString() },
+            ],
+            offset: 0,
+            limit: 50,
+            total: 3,
+          }
+        : {};
+      return { ok: true, status: 200, json: async () => body } as unknown as Response;
+    }) as unknown as typeof fetch;
+    renderCard();
+    await waitFor(() =>
+      expect(screen.getByTestId("mini-card-explore").textContent).toContain(
+        "exploreBlock.step",
+      ),
+    );
+    // The line is the fold's own: "Exploring…/Explored · N steps". 1 thought +
+    // 1 tool call is 2 steps — a tool RESULT is not a step the agent took.
+    expect(screen.getByTestId("mini-card-explore").textContent).toMatch(
+      /exploreBlock\.(exploring|explored)/,
+    );
+    expect(screen.getByTestId("mini-card-body").textContent).not.toContain(
+      "chatWorkspace.noMessages",
+    );
+  });
+
   it("says the load failed, and retries it in place", async () => {
     failFirstLoad = true;
     renderCard();

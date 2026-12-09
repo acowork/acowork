@@ -116,6 +116,7 @@ export function MiniChatCard({
     latest: newestEntry,
   } = useChatConversation(chatSessionId, null, false);
   const exec = useExecConversation(pairCard ? entry.id : null, execTab ? foreground : null);
+
   const messages = execTab ? exec.messages : chatMessages;
   const switchTo = (sessionId: string) => {
     // The fullscreen's own activation path (tab + foreground + backend open +
@@ -378,8 +379,26 @@ export function MiniChatCard({
       <MiniBody
         messages={messages}
         showAvatars={entry.kind === "group"}
-        run={newestRound ? { live, name: roundName(newestRound), status: statusWord } : null}
-        hasDecision={!!askRow}
+        // An exec tab narrates ITS session: a run of thoughts and tool calls has
+        // no sentence in it at all, and the line the fullscreen draws for those
+        // rows is "Exploring… 31 steps". Same words here, or the card reads as
+        // an empty conversation while the session is working.
+        run={
+          execTab
+            ? exec.steps > 0
+              ? {
+                  live: isProcessing(runStatus),
+                  name: t("exploreBlock.step", { count: exec.steps }),
+                  status: isProcessing(runStatus)
+                    ? t("exploreBlock.exploring")
+                    : t("exploreBlock.explored"),
+                }
+              : null
+            : newestRound
+              ? { live, name: roundName(newestRound), status: statusWord }
+              : null
+        }
+        hasDecision={execTab ? false : !!askRow}
         onHandleDecision={() => onOpen(entry)}
         empty={
           execTab && exec.phase !== "ready"
@@ -533,7 +552,7 @@ function MiniBody({
       // on the header's band they were barely distinguishable from it.
       className="flex min-h-0 flex-1 flex-col gap-1 overflow-hidden bg-chat-body px-2"
     >
-      {shown.length === 0 ? (
+      {shown.length === 0 && !run ? (
         <div className="py-2 text-center text-10 text-text-tertiary">
           {empty?.text ?? t("chatWorkspace.noMessages")}
           {empty?.onRetry ? (

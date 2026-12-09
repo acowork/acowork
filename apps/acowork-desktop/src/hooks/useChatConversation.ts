@@ -36,6 +36,13 @@ export interface ExecConversation {
   /** Why the list is empty: still loading, the load failed, or the session
    *  genuinely has nothing to say. */
   phase: "loading" | "error" | "ready";
+  /** How much WORK the log holds (`thought` + `tool_call` rows).
+   *
+   *  An execution session can consist of nothing else: a run that has been
+   *  thinking and calling tools for an hour has no plain sentence in it yet, and
+   *  a card that draws only speech called that "Nothing here yet" while the
+   *  fullscreen was showing the same rows as "Exploring… 31 steps". */
+  steps: number;
 }
 
 export interface ChatConversation {
@@ -161,5 +168,12 @@ export function useExecConversation(
       : slot?.isLoadingSession || !slot
         ? "loading"
         : "ready";
-  return { messages, phase };
+  const steps = useMemo(
+    () =>
+      (slot?.messages ?? []).filter(
+        (m) => m.type === "thought" || m.type === "tool_call",
+      ).length,
+    [slot?.messages],
+  );
+  return { messages, phase, steps };
 }
