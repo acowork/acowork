@@ -114,10 +114,26 @@ export function MiniChatCard({
     messages: chatMessages,
     askRow,
     latest: newestEntry,
-  } = useChatConversation(chatSessionId, null, false);
+  } = useChatConversation(
+    chatSessionId,
+    // ONE source, two scopes. On the Chat tab it is the chat's own conversation
+    // (`scope: false`, the whole log); on an exec tab it is that chat SCOPED to
+    // the session the card is drawing — which is where the human's question
+    // lives. The execution log has no user row at all (one session's 52 rows
+    // were thoughts and tool calls), so a card reading only the exec log showed
+    // the work and dropped the question that started it. A group's log is the
+    // conversation itself (several members, one session each), so only a pair
+    // card is ever scoped.
+    execTab ? foreground : null,
+    pairCard && execTab,
+  );
+  // The exec log is the FALLBACK, not the source: a session started from the
+  // execution surface wrote no chat rows, and then its thoughts and tool calls
+  // are all there is to say.
   const exec = useExecConversation(pairCard ? entry.id : null, execTab ? foreground : null);
 
-  const messages = execTab ? exec.messages : chatMessages;
+  const messages = execTab && chatMessages.length === 0 ? exec.messages : chatMessages;
+  const runSaid = messages.some((m) => m.kind === "run");
   const switchTo = (sessionId: string) => {
     // The fullscreen's own activation path (tab + foreground + backend open +
     // history load) and nothing else: the card stays in the grid, and the
@@ -385,7 +401,7 @@ export function MiniChatCard({
         // an empty conversation while the session is working.
         run={
           execTab
-            ? exec.steps > 0
+            ? !runSaid && exec.steps > 0
               ? {
                   live: isProcessing(runStatus),
                   name: t("exploreBlock.step", { count: exec.steps }),

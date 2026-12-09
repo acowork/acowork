@@ -132,6 +132,57 @@ describe("MiniChatCard session switch", () => {
     );
   });
 
+  it("keeps the QUESTION on an exec tab, where the exec log has no user row", async () => {
+    // The reported shape: picking a session drew "Explored · 31 steps" and
+    // dropped the message that started the run — the question is a chat row, the
+    // work is an exec row, and the card must draw both.
+    useChatSessionStore.setState({
+      windows: {
+        [CHAT]: {
+          older: [],
+          tail: [
+            {
+              seq: 1,
+              ts: 1,
+              from: "user-me",
+              kind: "user_message",
+              body: "群聊卡片要显示头像",
+              to: AGENT,
+              meta: { message_id: "m1" },
+            },
+            {
+              seq: 2,
+              ts: 2,
+              from: AGENT,
+              kind: "execution_round",
+              body: "",
+              to: "user-me",
+              meta: {
+                message_id: `round:${PICKED}|r1`,
+                agent_instance_id: AGENT,
+                agent_session_id: PICKED,
+                round_id: "r1",
+                in_reply_to: "m1",
+              },
+            },
+          ],
+          total: 2,
+          firstPos: 0,
+          lastPos: 1,
+          loadingOlder: false,
+          loadingNewer: false,
+          pendingLocateSeq: null,
+        },
+      },
+    } as never);
+    renderCard();
+    await waitFor(() =>
+      expect(screen.getByTestId("mini-card-body").textContent).toContain(
+        "群聊卡片要显示头像",
+      ),
+    );
+  });
+
   it("says the load failed, and retries it in place", async () => {
     failFirstLoad = true;
     renderCard();
