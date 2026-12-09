@@ -92,10 +92,10 @@ export function MiddleChatPane({
   }
 
   if (agentId) {
-    return <AgentPage key={agentId} onMinimize={() => setGrid(true)} />;
+    return <AgentPage key={agentId} />;
   }
   if (groupId) {
-    return <GroupChatPanel key={groupId} onMinimize={() => setGrid(true)} />;
+    return <GroupChatPanel key={groupId} />;
   }
   return <EmptyChatPane />;
 }

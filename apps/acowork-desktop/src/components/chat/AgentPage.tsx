@@ -37,9 +37,7 @@ const SHELL_CN = cn(CAPSULE_PANE_CN, "min-w-[338px] flex-1 bg-chat-body");
 export function AgentPage({
   /** Collapse to the multi-chat grid (design §6). Absent where this page has no
    *  grid to collapse into — local mode and the legacy rollback surface. */
-  onMinimize,
 }: {
-  onMinimize?: () => void;
 } = {}) {
   const { t } = useTranslation();
   const selectedAgentId = useAgentStore((s) => s.selectedAgentId);
@@ -111,7 +109,6 @@ export function AgentPage({
           onSelect: () => useChatSessionStore.getState().setMode(selectedAgentId, "chat"),
         }}
         onOpenChatHistory={() => setHistoryOpen(true)}
-        onMinimize={onMinimize}
       />
       {st.mode === "chat" ? (
         // key on the SESSION, not just a prop (the VirtualMessageList

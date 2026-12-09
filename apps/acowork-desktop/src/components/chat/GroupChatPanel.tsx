@@ -48,7 +48,6 @@ import {
   ChevronsDown,
   ArrowRight,
   Quote,
-  Minimize2,
 } from "lucide-react";
 import { useTranslation } from "../../i18n/useTranslation";
 import type { Components } from "react-markdown";
@@ -842,9 +841,7 @@ export function buildChatAddress(
 export function GroupChatPanel({
   /** Collapse to the multi-chat grid (design §6). Absent where there is no grid
    *  (mobile, tests) — the toolbar then looks exactly as it did. */
-  onMinimize,
 }: {
-  onMinimize?: () => void;
 } = {}) {
   const { t } = useTranslation();
   const activeGroupId = useProjectGroupStore((s) => s.activeGroupId);
@@ -1821,19 +1818,6 @@ export function GroupChatPanel({
           title bar's centre capsule now, so repeating them here put two
           identical titles on one screen. */}
       <header className="flex min-h-[34px] shrink-0 items-center justify-end gap-2 px-3.5">
-        {onMinimize ? (
-          <Tooltip content={t("chatWorkspace.minimize")} variant="plain">
-            <button
-              type="button"
-              aria-label={t("chatWorkspace.minimize")}
-              data-testid="chat-minimize"
-              className={cn(toolbarIconButton, "h-6 w-6")}
-              onClick={onMinimize}
-            >
-              <Minimize2 className="h-3.5 w-3.5" aria-hidden />
-            </button>
-          </Tooltip>
-        ) : null}
         <div className="inline-flex shrink-0 items-center">
           <Tooltip content={t("chatHistory.title")} variant="plain">
             <button

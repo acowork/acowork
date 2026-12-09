@@ -14,14 +14,14 @@
 // already live in stores. Only `view` comes in as a prop — the active
 // NavView is AppLayout's local state, not a store.
 
-import { useMemo } from "react";
+import { useMemo, type ReactNode } from "react";
 import {
   AppWindow,
-  ChevronDown,
   FileText,
   FolderKanban,
   LayoutDashboard,
   MessagesSquare,
+  Minimize2,
   Workflow,
 } from "lucide-react";
 import { useTranslation } from "../../i18n/useTranslation";
@@ -41,7 +41,57 @@ import type { NavView } from "../../lib/types";
 
 /** One capsule shape for every case — only the content differs. */
 const CAPSULE_CN =
-  "inline-flex h-8 max-w-[24rem] items-center gap-2 rounded-full border border-border-divider bg-nav-surface px-3 text-sm font-medium text-text-primary";
+  "inline-flex h-8 max-w-[24rem] items-center rounded-full border border-border-divider bg-nav-surface text-sm font-medium text-text-primary";
+
+/**
+ * Fold the fullscreen conversation back into the grid — the pill's trailing
+ * segment, where the panels chevron used to sit.
+ *
+ * One control, not two: the capsule and this button share one border and one
+ * background, the way the segments of a single control read. Two bordered pills
+ * side by side looked like two unrelated things, and a bare icon next to a
+ * bordered pill looked like a stray. Trailing, because that is where a pill's
+ * "one more thing you can do here" affordance lives — it held the panels chevron
+ * before, and a chevron that opens a dialog rather than a menu was a lie anyway.
+ *
+ * It has to be a SEGMENT rather than a child of the capsule: the capsule is a
+ * `<button>` (it opens the panels dialog) and buttons do not nest.
+ */
+function CollapseButton() {
+  const { t } = useTranslation();
+  const setChatGridOpen = useLayoutStore((s) => s.setChatGridOpen);
+  const label = t("chatWorkspace.minimize");
+  return (
+    <button
+      type="button"
+      data-testid="chat-minimize"
+      aria-label={label}
+      title={label}
+      onClick={() => setChatGridOpen(true)}
+      className={`mr-1 grid h-6 w-6 shrink-0 place-items-center rounded-full text-text-tertiary transition-colors ${interactiveHover}`}
+    >
+      <Minimize2 className="h-3.5 w-3.5" aria-hidden />
+    </button>
+  );
+}
+
+/**
+ * The chat pill: [whatever names the conversation][fold].
+ *
+ * `pointer-events-auto` because the title bar wraps this in a
+ * `pointer-events-none` centring layer; `fixed-radius` opts out of the
+ * pill-radius rule in `styles/globals.css` that squares off a button with a
+ * direct `<img>` child (the avatar) — the marker sits in that rule's `:not()`
+ * list, so `rounded-full` stays in charge.
+ */
+function ChatCapsuleRow({ children }: { children: ReactNode }) {
+  return (
+    <div className={`${CAPSULE_CN} pointer-events-auto fixed-radius gap-1 pl-0`}>
+      {children}
+      <CollapseButton />
+    </div>
+  );
+}
 
 export function TopContextCapsule({ view }: { view: NavView }) {
   const { t } = useTranslation();
@@ -73,7 +123,7 @@ export function TopContextCapsule({ view }: { view: NavView }) {
     // 「项目」，否则标题说的是一件事、页面是另一件。
     if (pane === "dashboard") {
       return (
-        <div data-testid="top-context-capsule" className={CAPSULE_CN}>
+        <div data-testid="top-context-capsule" className={`${CAPSULE_CN} gap-2 px-3`}>
           <LayoutDashboard className="h-4.5 w-4.5 shrink-0" aria-hidden />
           <span className="min-w-0 truncate">{t("pm.dashboard")}</span>
         </div>
@@ -82,7 +132,7 @@ export function TopContextCapsule({ view }: { view: NavView }) {
     const isWorkflow = pane === "workflows";
     const Icon = isWorkflow ? Workflow : FolderKanban;
     return (
-      <div data-testid="top-context-capsule" className={CAPSULE_CN}>
+      <div data-testid="top-context-capsule" className={`${CAPSULE_CN} gap-2 px-3`}>
         <Icon className="h-4.5 w-4.5 shrink-0" aria-hidden />
         <span className="min-w-0 truncate">
           {isWorkflow ? t("pm.workflows") : t("navBar.projects")}
@@ -92,7 +142,7 @@ export function TopContextCapsule({ view }: { view: NavView }) {
   }
   if (view === "docs") {
     return (
-      <div data-testid="top-context-capsule" className={CAPSULE_CN}>
+      <div data-testid="top-context-capsule" className={`${CAPSULE_CN} gap-2 px-3`}>
         <FileText className="h-4.5 w-4.5 shrink-0" aria-hidden />
         <span className="min-w-0 truncate">{t("navBar.docs")}</span>
       </div>
@@ -100,7 +150,7 @@ export function TopContextCapsule({ view }: { view: NavView }) {
   }
   if (view === "extensions" || view === "app") {
     return (
-      <div data-testid="top-context-capsule" className={CAPSULE_CN}>
+      <div data-testid="top-context-capsule" className={`${CAPSULE_CN} gap-2 px-3`}>
         <AppWindow className="h-4.5 w-4.5 shrink-0" aria-hidden />
         <span className="min-w-0 truncate">{t("navBar.extensions")}</span>
       </div>
@@ -129,42 +179,51 @@ export function TopContextCapsule({ view }: { view: NavView }) {
   //     `:not()` list, so `rounded-full` stays in charge.
   if (selectedAgentId && agentMeta) {
     return (
-      <button
-        type="button"
-        data-testid="top-context-capsule"
-        onClick={() => {
-          // A dot means "a card is waiting for YOUR decision" — open the
-          // dialog on that page instead of making the user hunt for it.
-          // Decided HERE, not in the dialog: this capsule holds the count
-          // already, while the dialog only starts fetching one after it
-          // mounts, so deciding there would open on the remembered page and
-          // then snap to Tasks a round trip later.
-          if (pendingReview > 0) setActivePanelTab("tasks");
-          setPanelsDialogOpen(true);
-        }}
-        aria-haspopup="dialog"
-        title={t("rightPanel.panelsDialog")}
-        className={`${CAPSULE_CN} fixed-radius pointer-events-auto pl-1 transition-colors ${interactiveHover}`}
-      >
-        <AgentAvatar
-          agentId={selectedAgentId}
-          displayName={agentMeta.name}
-          avatarUrl={agentMeta.avatar ?? null}
-          version={agentMeta.version ?? null}
-          builtinAvatarId={agentMeta.builtin_avatar ?? null}
-          size={24}
-          className="shrink-0"
-        />
-        <span className="min-w-0 truncate">{agentMeta.name}</span>
-        {pendingReview > 0 && (
-          <span
-            aria-hidden
-            data-testid="top-capsule-review-dot"
-            className="h-2 w-2 shrink-0 rounded-full bg-[var(--color-destructive)]"
-          />
-        )}
-        <ChevronDown className="h-3.5 w-3.5 shrink-0 text-text-tertiary" aria-hidden />
-      </button>
+      <ChatCapsuleRow>
+        <button
+          type="button"
+          data-testid="top-context-capsule"
+          onClick={() => {
+            // A dot means "a card is waiting for YOUR decision" — open the
+            // dialog on that page instead of making the user hunt for it.
+            // Decided HERE, not in the dialog: this capsule holds the count
+            // already, while the dialog only starts fetching one after it
+            // mounts, so deciding there would open on the remembered page and
+            // then snap to Tasks a round trip later.
+            if (pendingReview > 0) setActivePanelTab("tasks");
+            setPanelsDialogOpen(true);
+          }}
+          aria-haspopup="dialog"
+          title={t("rightPanel.panelsDialog")}
+          className={`inline-flex h-full min-w-0 items-center gap-2 rounded-full pl-1 pr-2 transition-colors ${interactiveHover}`}
+        >
+          {/* The dot is pinned to the FACE, not floated in the text row: it is
+              a fact about this bot (a card is waiting for your decision), so it
+              belongs to the avatar, and the name row keeps its width — the dot
+              used to push `name ● ⌄` apart on every pending count. The ring is
+              the pill's own background, which keeps the dot legible on a dark
+              avatar. */}
+          <span className="relative shrink-0">
+            <AgentAvatar
+              agentId={selectedAgentId}
+              displayName={agentMeta.name}
+              avatarUrl={agentMeta.avatar ?? null}
+              version={agentMeta.version ?? null}
+              builtinAvatarId={agentMeta.builtin_avatar ?? null}
+              size={24}
+              className="shrink-0"
+            />
+            {pendingReview > 0 && (
+              <span
+                aria-hidden
+                data-testid="top-capsule-review-dot"
+                className="absolute -right-0.5 -top-0.5 h-2 w-2 rounded-full border border-nav-surface bg-[var(--color-destructive)]"
+              />
+            )}
+          </span>
+          <span className="min-w-0 truncate">{agentMeta.name}</span>
+        </button>
+      </ChatCapsuleRow>
     );
   }
 
@@ -173,13 +232,17 @@ export function TopContextCapsule({ view }: { view: NavView }) {
   // (and loads the account directory), so it must not run in the section views
   // above, which return before it.
   if (activeGroupId) {
-    return <GroupCapsule group={group} sessionId={activeGroupId} />;
+    return (
+      <ChatCapsuleRow>
+        <GroupCapsule group={group} sessionId={activeGroupId} />
+      </ChatCapsuleRow>
+    );
   }
 
   // Nothing selected — the middle pane is the empty chat. Say so rather than
   // leaving the bar blank.
   return (
-    <div data-testid="top-context-capsule" className={CAPSULE_CN}>
+    <div data-testid="top-context-capsule" className={`${CAPSULE_CN} gap-2 px-3`}>
       <MessagesSquare className="h-4.5 w-4.5 shrink-0" aria-hidden />
       <span className="min-w-0 truncate">{t("navBar.chat")}</span>
     </div>
@@ -212,7 +275,7 @@ function GroupCapsule({
   const label = group?.title || peer?.displayName || sessionId.slice(0, 8);
 
   return (
-    <div data-testid="top-context-capsule" className={`${CAPSULE_CN} pl-1`}>
+    <div data-testid="top-context-capsule" className="inline-flex h-full min-w-0 items-center gap-2 rounded-full pl-1 pr-2">
       {peer ? (
         <MemberAvatar member={peer} size={24} className="shrink-0" />
       ) : (

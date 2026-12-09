@@ -85,13 +85,32 @@ describe("TopContextCapsule", () => {
     // A real <button>, not a div with a click handler: the title bar's
     // drag-region layer only lets clickable elements through.
     expect(capsule().tagName).toBe("BUTTON");
-    // `fixed-radius` opts out of the pill-mode `:has(> img)` rule that squares
-    // off a button wrapping an avatar — the regression this pins is the
-    // capsule turning into a rounded rectangle.
+    // The pill's chrome — one border, one background, `rounded-full` — lives on
+    // the row that holds BOTH segments (the capsule and the fold button), so the
+    // pair reads as one control. `fixed-radius` opts that row out of the
+    // pill-mode `:has(> img)` rule that squares off a button wrapping an avatar:
+    // the regression it pins is the capsule turning into a rounded rectangle.
+    const pill = capsule().parentElement!;
+    expect(pill.className).toContain("rounded-full");
+    expect(pill.className).toContain("fixed-radius");
     expect(capsule().className).toContain("rounded-full");
-    expect(capsule().className).toContain("fixed-radius");
     fireEvent.click(capsule());
     expect(useLayoutStore.getState().panelsDialogOpen).toBe(true);
+  });
+
+  it("puts the collapse button beside the capsule, and it folds back to the grid", () => {
+    useAgentStore.setState({
+      selectedAgentId: "agent-1",
+      agents: { "agent-1": { meta: { name: "Ponytail.Rel" }, sessions: [] } as never },
+    });
+    render(<TopContextCapsule view="chat" />);
+    const collapse = screen.getByTestId("chat-minimize");
+    // A sibling segment, never a child: the capsule is a button itself
+    // (buttons do not nest), and the pair shares the one pill around them.
+    expect(collapse.contains(capsule())).toBe(false);
+    expect(collapse.parentElement).toBe(capsule().parentElement);
+    fireEvent.click(collapse);
+    expect(useLayoutStore.getState().chatGridOpen).toBe(true);
   });
 
   it("names the selected group and shows the composite member grid", () => {
@@ -111,6 +130,9 @@ describe("TopContextCapsule", () => {
     });
     render(<TopContextCapsule view="chat" />);
     expect(capsule().textContent).toContain("Team");
+    // The group branch gets the same pair — a capsule with no way back to the
+    // grid is the regression this pins.
+    expect(screen.getByTestId("chat-minimize")).toBeTruthy();
     // The group's face is the member grid, not a generic glyph: it is a square
     // box sized to the avatar slot (24px) inside the pill.
     const grid = capsule().querySelector("div[aria-hidden]");
