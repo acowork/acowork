@@ -227,6 +227,28 @@ describe("ChatNoticeEventRow", () => {
     expect(screen.getByText("Out of budget")).toBeTruthy();
   });
 
+  it("renders a doc review receipt from the notice type and the body, not from a sentence on the wire", () => {
+    // The row carries the FACTS — the type says which verdict, the body names
+    // the document — so the line reads in the reader's own language. A body
+    // that already contains a verdict is the wire's old English sentence: it
+    // must not be what the surface shows.
+    render(
+      <ChatNoticeEventRow
+        row={noticeRow("doc_review_approved", "测试/banner验证doc.md")}
+        identity="own"
+      />,
+    );
+    expect(screen.getByText("chatView.notice.docReviewApproved · 测试/banner验证doc.md")).toBeTruthy();
+
+    render(
+      <ChatNoticeEventRow
+        row={noticeRow("doc_review_rejected", "测试/banner验证doc.md")}
+        identity="own"
+      />,
+    );
+    expect(screen.getByText("chatView.notice.docReviewRejected · 测试/banner验证doc.md")).toBeTruthy();
+  });
+
   it("falls back to the status field when the body is empty", () => {
     const row = noticeRow("unavailable");
     row.meta = { ...row.meta, status: "agent unavailable" };

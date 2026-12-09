@@ -1601,19 +1601,21 @@ async fn close_task_context(
 /// A `doc_write` that returned `pending_review` + `request_id` left the agent
 /// with nothing to wait on: the approval landing produced only
 /// `acowork/doc/tree/changed`, a UI event no agent subscribes to. This route
-/// turns the durable review fact into one intent wake at the proposer's
-/// instance. Auth is the internal-service boundary (same rule as
-/// `/api/intents/task-dispatch`): the doc service acts from its own request
-/// record — the Gateway does not re-validate `submitted_by` against the doc
-/// store, and the receipt text is built from the fields the service owns.
+/// turns the durable review fact into one `system_notice` row in the
+/// proposer's 1:1 Chat with its owner — the transcript the human already
+/// reads, and the only place a notification belongs. Auth is the
+/// internal-service boundary (same rule as `/api/intents/task-dispatch`): the
+/// doc service acts from its own request record — the Gateway does not
+/// re-validate `submitted_by` against the doc store, and the receipt text is
+/// built from the fields the service owns.
 ///
-/// Offline semantics are the Gateway's, not the caller's: `wake_and_deliver`
-/// starts a stopped Runtime (ADR-085), so a proposer that logged off before
-/// the review lands still receives the receipt on its next wake. A target
-/// that is not an installed agent (a human actor, an uninstalled package)
-/// answers `skipped`, not `failed` — the review decision is already durable
-/// in the request record, and a receipt nobody can address must never turn
-/// into a review error the human would see.
+/// No turn is delivered, so no execution session is created: a notification
+/// is not work, and the session it used to open was one nobody asked for (see
+/// the failure note in the handler). A target that is not an installed agent
+/// (a human actor, an uninstalled package) or that has no owner to write to
+/// answers `skipped`, not `failed` — the review decision is already durable in
+/// the request record, and a receipt nobody can address must never turn into a
+/// review error the human would see.
 #[derive(Debug, Deserialize)]
 struct DocReviewReceiptRequest {
     /// The `request_id` the proposer was handed at `doc_write` time — the
@@ -1627,7 +1629,9 @@ struct DocReviewReceiptRequest {
     result: String,
     /// The proposer's agent instance id (`X-MCP-Actor` at submit time).
     submitted_by: String,
-    /// The reviewing human identity; the session's initiator voice.
+    /// The reviewing human's display string (`human:xxx`). Audit only — it is
+    /// **not** an account id, so it must never become a session's initiator
+    /// (that is what made the receipt's session unreadable to everyone).
     #[serde(default)]
     reviewed_by: String,
     #[serde(default)]
@@ -1672,98 +1676,138 @@ async fn doc_review_receipt(
         })));
     };
 
-    let (Some(mqtt), Some(registry)) = (
-        state.mqtt_gateway_client.as_ref(),
-        state.agent_registry.as_ref(),
-    ) else {
+    // A receipt is a **notification, not work** (2026-12-09 defect). Waking
+    // the proposer for it opened an execution session nobody asked for — and
+    // since `reviewed_by` is a free-form display string (`human:desktop` from
+    // the Desktop's review button), that session was stamped `private` to an
+    // account that does not exist: absent from every list (the listing filter
+    // is `is_readable_by`), 404 on read, with the tab its own `session_created`
+    // event had just opened sitting there empty.
+    //
+    // Its durable home is the Chat the human already reads: the proposer's 1:1
+    // Chat with its owner (the person who can act on the decision), written as
+    // the notice kind the vocabulary already has — the same shape
+    // `write_limit_receipt` uses. No turn runs, so there is no session to
+    // mis-own; the agent learns the outcome the way `doc_write` told it to,
+    // through `doc_check_request` (plan §7 T2).
+    let owner = state.agent_owners.as_ref().and_then(|store| {
+        crate::gateway::ownership::lock(store)
+            .get(&req.submitted_by)
+            .and_then(|r| r.owner_user_id.clone())
+    });
+    let user_port = {
+        let gw = state.gateway_state.read().await;
+        gw.user_process.as_ref().filter(|p| p.ready).map(|p| p.port)
+    };
+    let (Some(owner), Some(port)) = (owner, user_port) else {
+        tracing::info!(
+            request_id = %req.request_id,
+            submitted_by = %req.submitted_by,
+            reviewed_by = %req.reviewed_by,
+            "doc review receipt skipped: no owner chat to write it in"
+        );
         return Ok(Json(serde_json::json!({
-            "status": "failed", "error_code": "delivery_unavailable",
+            "status": "skipped", "reason": "no_owner_chat",
         })));
     };
-    let gw = state.gateway_state.read().await;
-    let mailbox = gw.intent_mailbox.clone();
-    drop(gw);
-    let ctx = DeliveryContext {
-        state: &state.gateway_state,
-        registry,
-        node_control: state.node_control.as_ref(),
-        mqtt: Some(mqtt),
-        mailbox: mailbox.as_deref(),
-    };
 
-    let message_id = uuid::Uuid::new_v4().to_string();
-    // The request IS the conversation for this receipt: one proposal gets
-    // exactly one terminal outcome, and the coordinate makes a retried
-    // notification land in the same execution session instead of forking
-    // a second one.
-    let conversation_id = format!("docreq:{}", req.request_id);
-    let reviewed_by = if req.reviewed_by.trim().is_empty() {
-        "human".to_string()
-    } else {
-        req.reviewed_by.clone()
-    };
-    let dreq = delivery::DeliveryRequest {
-        message_id: message_id.clone(),
-        conversation_id: conversation_id.clone(),
-        // The reviewer is the human whose decision this is; the receiving
-        // Runtime reads the turn as human input (`kind` below keeps the
-        // full tool set).
-        from_instance: reviewed_by.clone(),
-        from_session_id: String::new(),
-        target_instance: req.submitted_by.clone(),
-        action: "doc_review_receipt".to_string(),
-        params_json: serde_json::json!({
-            "request_id": req.request_id,
-            "doc_id": req.doc_id,
-            "path": req.path,
-            "result": result,
-            "review_note": req.review_note.clone().unwrap_or_default(),
-        })
-        .to_string(),
-        source_chat_session_id: String::new(),
-        // No Chat surface: a doc proposal is not bound to a conversation
-        // the reviewer speaks in. The receipt is one-way — the proposer
-        // owes no answer row.
-        chat_grant: delivery::ChatGrant::default(),
-        repo: String::new(),
-        session_config_json: String::new(),
-        // A human decision, spoken by the doc service — the same origin a
-        // PM dispatch declares, so the turn runs with initiator semantics
-        // (full tool set) rather than peer-responder trimming. There is no
-        // task behind it, so the conversation coordinate above is the key.
-        kind: acowork_core::intent::TurnOrigin::PmTask.as_str().to_string(),
-        in_reply_to: String::new(),
-        status: String::new(),
-        has_human: Some(true),
-        chat_attachment_ids: Vec::new(),
-        // No durable Chat row exists for this delivery.
-        chat_row_id: String::new(),
-        interrupt: None,
-        aware_users: Vec::new(),
-    };
-    let outcome = delivery::wake_and_deliver(
-        &ctx,
-        &dreq,
-        acowork_core::timeout_config::constants::INTENT_DEFAULT,
-    )
-    .await;
-    let (status, error_code) = match &outcome {
-        Ok(()) => ("delivered", None),
-        Err(e) => ("failed", Some(e.code().to_string())),
+    // `ensure_pair` is idempotent — the same 1:1 Chat the Chat surface opens
+    // on demand, created here if this is the first thing anyone says in it.
+    let session =
+        match chat_client::ensure_pair(port, &owner, &req.submitted_by, "user_agent").await {
+            Ok(s) => s,
+            Err(e) => {
+                tracing::warn!(
+                    error = %e,
+                    request_id = %req.request_id,
+                    "doc review receipt: proposer chat unavailable"
+                );
+                return Ok(Json(serde_json::json!({
+                    "status": "failed", "error_code": "chat_unavailable",
+                })));
+            }
+        };
+
+    let row = review_receipt_row(&owner, &req, &result);
+    let status = match chat_client::append_message(port, &session.session_id, &row).await {
+        Ok(_) => "notified",
+        Err(e) => {
+            tracing::warn!(
+                error = %e,
+                session_id = %session.session_id,
+                request_id = %req.request_id,
+                "doc review receipt append failed"
+            );
+            "failed"
+        }
     };
     tracing::info!(
         request_id = %req.request_id,
+        doc_id = %req.doc_id,
         target = %req.submitted_by,
+        reviewed_by = %req.reviewed_by,
         %result,
+        chat_session_id = %session.session_id,
         status,
-        "doc review receipt delivered to proposer"
+        "doc review receipt written to the proposer's chat"
     );
     Ok(Json(serde_json::json!({
-        "message_id": message_id,
         "status": status,
-        "conversation_id": conversation_id,
-        "error_code": error_code,
+        "chat_session_id": session.session_id,
     })))
+}
+
+/// The chat row a review receipt is.
+///
+/// `from` is the proposer, not the reviewer: a `system_notice` is written by
+/// the system on an agent's behalf and carries no identity constraint, but the
+/// writer must still be a participant of the session — the one:one pair holds
+/// exactly the proposer and its owner.
+///
+/// No `in_reply_to`: the proposal was made inside an execution session, never
+/// as a chat row, and inventing a coordinate for a row that does not exist is
+/// what the write contract refuses (design 31 §5). The library path, the doc
+/// id and the request id are in the body because those are what the human
+/// needs to act on the line.
+fn review_receipt_row(
+    owner: &str,
+    req: &DocReviewReceiptRequest,
+    result: &str,
+) -> chat_client::AppendMessage {
+    // The row carries FACTS, never a sentence: the verdict is the
+    // `notice_type` (two types, one per outcome) and the body is the document
+    // path (plus the reviewer's own words, which are already in whatever
+    // language they were written in). Each surface renders the verdict in its
+    // own language — that is the same rule the addressing cards follow
+    // ("the surfaces own the wording"), and it is why the Gateway does not
+    // hardcode a sentence here.
+    let notice_type = match result {
+        "approved" => acowork_core::intent::chat_kinds::DOC_REVIEW_APPROVED,
+        _ => acowork_core::intent::chat_kinds::DOC_REVIEW_REJECTED,
+    };
+    let mut body = req.path.trim().to_string();
+    if let Some(note) = req
+        .review_note
+        .as_deref()
+        .map(str::trim)
+        .filter(|n| !n.is_empty())
+    {
+        body.push_str(&format!(" — {note}"));
+    }
+    chat_client::AppendMessage {
+        from: req.submitted_by.clone(),
+        to: owner.to_string(),
+        kind: acowork_core::intent::chat_kinds::SYSTEM_NOTICE.to_string(),
+        body,
+        meta: serde_json::json!({
+            "message_id": uuid::Uuid::new_v4().to_string(),
+            // One proposal, one terminal outcome: the coordinate is the same
+            // one a retried notification would carry.
+            "conversation_id": format!("docreq:{}", req.request_id),
+            "notice_type": notice_type,
+        }),
+        attachment_ids: Vec::new(),
+    }
 }
 
 /// §6.5 R4 receipt: a `budget_exhausted` notice naming the would-be request
@@ -5282,5 +5326,41 @@ mod doc_review_receipt_tests {
         assert_eq!(status, StatusCode::OK, "{body}");
         assert_eq!(body["status"], "skipped");
         assert_eq!(body["reason"], "proposer_not_installed");
+    }
+
+    /// The receipt is a **chat notice, not a turn** (the 2026-12-09 defect was
+    /// an orphan execution session): it must not claim a threading coordinate
+    /// it has no row for, and it speaks as the proposer inside the
+    /// proposer↔owner pair so the owner can read the line at all.
+    ///
+    /// It also carries **facts, not a sentence**: the verdict is the notice
+    /// type (one type per outcome) and the body is the document path, so every
+    /// surface renders the line in its own language.
+    #[test]
+    fn the_receipt_is_an_unthreaded_notice_of_facts_not_a_sentence() {
+        let req: DocReviewReceiptRequest =
+            serde_json::from_value(receipt_body("agent-1")).expect("receipt body");
+        let row = review_receipt_row("u-owner", &req, "approved");
+        assert_eq!(row.kind, acowork_core::intent::chat_kinds::SYSTEM_NOTICE);
+        assert_eq!(row.from, "agent-1", "the writer must be a participant");
+        assert_eq!(row.to, "u-owner");
+        assert_eq!(row.meta["notice_type"], "doc_review_approved");
+        assert!(
+            row.meta.get("in_reply_to").is_none(),
+            "the proposal was never a chat row — there is nothing to thread to"
+        );
+        assert_eq!(row.meta["conversation_id"], "docreq:r-abc123");
+        for needle in ["项目管理/p-1/技术方案/x.md", "ok"] {
+            assert!(row.body.contains(needle), "{needle} missing: {}", row.body);
+        }
+        assert!(
+            !row.body.contains("approved"),
+            "the verdict belongs to the notice type, not to the body: {}",
+            row.body
+        );
+        // The other outcome is its own type — a surface reads the verdict off
+        // the type alone.
+        let rejected = review_receipt_row("u-owner", &req, "rejected");
+        assert_eq!(rejected.meta["notice_type"], "doc_review_rejected");
     }
 }

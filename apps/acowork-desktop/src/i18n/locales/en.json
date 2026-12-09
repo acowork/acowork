@@ -224,6 +224,8 @@
       "noAnswer": "This run produced no reply",
       "systemFallback": "System receipt: no reply from {{name}} before the response deadline",
       "turnRoutedNew": "Starting a new task: {{task}}",
+      "docReviewApproved": "Doc review approved",
+      "docReviewRejected": "Doc review rejected",
       "turnRoutedContinue": "Continuing the previous task: {{task}}"
     },
     "block": {
