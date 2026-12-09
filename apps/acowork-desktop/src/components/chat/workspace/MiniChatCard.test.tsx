@@ -562,18 +562,19 @@ describe("MiniChatCard", () => {
     expect(screen.queryByTestId("mini-card-explore")).toBeNull();
   });
 
-  it("names no outcome while the newest round has no read", () => {
-    // The host answers for finished rounds; the round just written has none yet.
-    // The card narrates the NEWEST round of its session and reads that one round,
-    // so an older round's "completed" cannot be borrowed to describe it — that
-    // older answer is behind the drill-down. Only the round's own name is left to
-    // say, which is honest: nothing about the newest round has resolved.
+  it("names the run's outcome when only an older round of it resolved", () => {
+    // The host answers for finished rounds; the round just written has no answer
+    // yet. One card said "Done" and its neighbour said nothing for exactly this
+    // reason — the line must read the newest round that DID resolve, which is
+    // why a collapsed card reads a tail of rounds and not only the newest one.
     useChatBlocks.mockReturnValue({
       "agent-1|exec-7|r2": blockEntry("agent-1|exec-7|r2", "ok", "上一轮的答", "completed"),
     });
     seed([messageRow(1), roundRow(2, "旧"), messageRow(3), roundRow(4, "新")]);
     render(<MiniChatCard entry={entry} onOpen={() => {}} />);
-    expect(screen.getByTestId("mini-card-explore").textContent).toBe("新");
+    expect(screen.getByTestId("mini-card-explore").textContent).toBe(
+      "chatView.block.completed · 新",
+    );
   });
 
   it("says a job is still running instead of the finished round's word", () => {

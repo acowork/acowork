@@ -7,7 +7,9 @@ import { describe, expect, it } from "vitest";
 import {
   conversationMessages,
   latestSession,
+  roundRefsOf,
   scopeToSession,
+  TAIL_ROUNDS,
   type ConversationRow,
 } from "./chatConversation";
 import { buildTranscriptItems } from "./chatTranscript";
@@ -97,6 +99,35 @@ describe("conversationMessages", () => {
     const said = conv(rows, entries, { me: ME }).map((m) => m.text);
     expect(said).toEqual(["m2", "答二"]);
     expect(said).not.toContain("问一");
+  });
+
+  it("says the session's newest ANSWER when its newest round has none yet", () => {
+    // The normal live state: round 2 is being worked on, so its projection has a
+    // question and no answer. Narrating ONLY the newest round drew the card as a
+    // title, a round count and no body — the agent appeared to have said nothing
+    // — which is what "卡片只显示用户消息" was.
+    const rows = [round(1, "exec-1", "", "r1"), round(2, "exec-1", "", "r2")];
+    const entries = {
+      ...block("agent-1|exec-1|r1", "上一轮的回答"),
+      ...block("agent-1|exec-1|r2", ""),
+    };
+    const run = conv(rows, entries, { me: ME }).filter((m) => m.kind === "run");
+    expect(run.map((m) => (m.kind === "run" ? m.text : ""))).toEqual(["上一轮的回答"]);
+    // The count and the name still speak about the whole session.
+    expect(run.map((m) => (m.kind === "run" ? m.rounds : 0))).toEqual([2]);
+  });
+
+  it("reads a bounded tail of a long session, not one ref and not 48", () => {
+    // One ref was the bug above; every ref was 48 requests to draw one line.
+    const rows = Array.from({ length: 48 }, (_, i) => round(i + 1, "exec-1", "", `r${i + 1}`));
+    const { items } = buildTranscriptItems(
+      rows as never,
+      (r) => String(r.seq),
+      (b) => `${b.instanceId}|${b.execSessionId}`,
+    );
+    const refs = roundRefsOf(items);
+    expect(refs).toHaveLength(TAIL_ROUNDS);
+    expect(refs[refs.length - 1]).toBe("agent-1|exec-1|r48");
   });
 
   it("puts a question on the side of who asked it", () => {

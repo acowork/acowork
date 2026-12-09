@@ -245,7 +245,7 @@ export function conversationMessages(
       instanceId: item.instanceId,
       ref: newest.ref,
       rounds: item.rounds.length,
-      text: answeredText(entry),
+      text: newestAnswer(item.rounds, entries),
       // The ANSWERER is the round's own agent, named by the block ref: a round
       // row's `from` is not that id on every write path, and an author the
       // registry cannot resolve paints a blank face.
@@ -275,16 +275,43 @@ export function newestSettledEntry(
   return undefined;
 }
 
+/**
+ * How many of a session's newest rounds a COLLAPSED card reads.
+ *
+ * The card's body is the session's newest answer, and the newest round has none
+ * while the agent is still working on it — so reading exactly one ref drew a run
+ * mid-turn as a card with a question, a round count and no answer at all. The
+ * window covers "the last round is still running" without paying for the 48
+ * rounds behind it (a terminal projection is cached; a live one is the only
+ * read). ponytail: ceiling is a session whose last 3 rounds all have no answer —
+ * the body then stays empty until one lands, and the fix is a bigger window, not
+ * a per-round read.
+ */
+export const TAIL_ROUNDS = 3;
+
+/** The newest answer among the rounds a surface could read. */
+function newestAnswer(
+  rounds: readonly { ref: string }[],
+  entries: Record<string, ChatBlockEntry | undefined>,
+): string {
+  for (let i = rounds.length - 1; i >= 0; i -= 1) {
+    const said = answeredText(entries[rounds[i]!.ref]);
+    if (said) return said;
+  }
+  return "";
+}
+
 /** Every round's block ref, in fold order — the ONE ref list a surface reads. */
 export function roundRefsOf(items: readonly TranscriptItem[]): string[] {
   const refs: string[] = [];
   for (const item of items) {
     if (item.kind !== "run") continue;
-    // The NEWEST round of the session: what a collapsed card draws. A round
-    // older than that lives behind the card's drill-down (its execution log),
-    // so reading it here would pay one request per round to render one line.
-    const newest = item.rounds[item.rounds.length - 1];
-    if (newest) refs.push(newest.ref);
+    // The session's newest rounds ({@link TAIL_ROUNDS}): what a collapsed card
+    // draws is the newest ANSWER, and the newest round is unanswered for as long
+    // as the agent is working. Rounds older than the window live behind the
+    // card's drill-down (its execution log). Same window, same reason, in
+    // `ChatExecutionBlock`.
+    for (const round of item.rounds.slice(-TAIL_ROUNDS)) refs.push(round.ref);
   }
   return refs;
 }

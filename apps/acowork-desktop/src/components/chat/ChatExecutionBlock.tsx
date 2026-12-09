@@ -61,7 +61,7 @@ import { useTranslation } from "../../i18n/useTranslation";
 import type { BlockCard, ChatBlockEntry, RoundProjection } from "../../lib/chatBlocks";
 import type { RunBlock } from "../../lib/chatTranscript";
 import { useChatBlockStore, useChatBlocks } from "../../stores/chatBlockStore";
-import { askedLine, askedParagraph, answeredText } from "../../lib/chatConversation";
+import { askedLine, askedParagraph, answeredText, TAIL_ROUNDS } from "../../lib/chatConversation";
 import { useChatStore } from "../../stores/chatStore";
 import { useChatSessionStore } from "../../stores/chatSessionStore";
 import { useAgentStore } from "../../stores/agentStore";
@@ -270,14 +270,13 @@ export const ChatExecutionBlock = memo(function ChatExecutionBlock({
   const instanceId = block.instanceId;
   const execSid = block.execSessionId;
   const [expanded, setExpanded] = useState(false);
-  // One read while collapsed, all of them once the reader opens the card: the
-  // folded row is a single LINE (the session's newest answer), so reading its
+  // A tail window while collapsed, all of them once the reader opens the card:
+  // the folded row is a single LINE (the session's newest answer), so reading its
   // whole round list to draw that line cost one request per round — 48 of them
   // for a session that had been working all day, on every surface, at every
   // mount. The turns inside are the card's drill-down, loaded when asked for.
   const refs = useMemo(() => {
-    const newestRound = block.rounds[block.rounds.length - 1];
-    if (!expanded) return newestRound ? [newestRound.ref] : [];
+    if (!expanded) return block.rounds.slice(-TAIL_ROUNDS).map((r) => r.ref);
     return block.rounds.map((r) => r.ref);
   }, [block, expanded]);
   /** The addressing question hung on this run (layout's `pendingAsk`), or none. */
