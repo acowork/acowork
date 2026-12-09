@@ -24,7 +24,7 @@ import { blobToBase64, extensionForFile } from "./clipboardImageExt";
 import { useChatComposerBridge } from "../../hooks/useChatComposerBridge";
 import { COMPOSER_FIELD_ONE_LINE_PX, useAutoGrowTextarea } from "../../hooks/useAutoGrowTextarea";
 import { detectPaste } from "./pasteDetect";
-import { COMPOSER_SHELL_CN, COMPOSER_WRAP_CN, composerChip, composerModelPill, composerPlusButton, composerSendButton, listRowHover, menuItemHover, menuItemSelected, toolbarIconButton } from "../../lib/ui-styles";
+import { COMPOSER_SHELL_CN, COMPOSER_WRAP_CN, composerChip, composerModelPill, composerModelPillDrawer, composerPlusButton, composerSendButton, listRowHover, menuItemHover, menuItemSelected, toolbarIconButton } from "../../lib/ui-styles";
 import { AddProviderFlow } from "../harness/AddProviderFlow";
 import * as sessionControl from "../../lib/session-control";
 import { useActiveSessionReadOnly } from "../../lib/session-write-access";
@@ -3046,8 +3046,7 @@ export function ChatPanel({ embedded = false }: { embedded?: boolean }) {
                     onSelect={(m, p, a) => selectedAgentId && setCurrentModel(m, p, selectedAgentId, a)}
                     btnId="model"
                     readOnly={readOnlySession}
-                    buttonClassName={composerModelPill}
-                  drawerLabel
+                    drawerLabel
                     effort={currentReasoningEffort}
                     effortLevels={currentModelReasoningLevels}
                     onEffortChange={(e) => selectedAgentId && setReasoningEffort(e, selectedAgentId)}
@@ -3257,7 +3256,6 @@ export function ModelMenu({
   btnId,
   readOnly,
   readOnlyTip,
-  buttonClassName,
   effort,
   effortLevels,
   onEffortChange,
@@ -3283,8 +3281,6 @@ export function ModelMenu({
    *  of the agent's config, not shared-session locks), so it passes its
    *  own wording here. */
   readOnlyTip?: string;
-  /** Replaces the default toolbar chip chrome (clean-style composer pills). */
-  buttonClassName?: string;
   /** Current reasoning depth. Non-null = the model reasons, so the menu opens
    *  with a "reasoning depth" row whose fly-out lists the levels. Null/absent
    *  = the menu is a plain model list. */
@@ -3293,8 +3289,9 @@ export function ModelMenu({
    *  `reasoning_options`). Undefined = unknown -> the generic level set. */
   effortLevels?: readonly string[];
   onEffortChange?: (effort: string) => void;
-  /** Drawer trigger (the composer pill): a circle with only the logo until the
-   *  pointer is inside, then the full capsule — see `composerModelPill`. */
+/** Drawer trigger (the composer pill): a circle with only the logo until the
+   *  pointer is inside (or its own menu is open), then the full capsule — see
+   *  `composerModelPill` / `composerModelPillDrawer`. */
   drawerLabel?: boolean;
 }) {
   const { t } = useTranslation();
@@ -3537,12 +3534,28 @@ export function ModelMenu({
   };
 
   const modelDisplayName = (() => {
-    if (!currentModel || !currentModel.includes('/')) return currentModel ?? t("chatPanel.modelFallback");
+    // An empty string is "no model known yet" (a session whose config has
+    // not landed, right after the model was picked elsewhere). It must stay
+    // empty: `?? t("modelFallback")` let `""` through, so the pill drew a
+    // chevron with no name next to it — and a chevron is the affordance for
+    // "there is a name in here", not for "there is a list".
+    if (currentModel === "") return "";
+    if (!currentModel || !currentModel.includes('/')) return currentModel || t("chatPanel.modelFallback");
     const parts = currentModel.split('/');
     const prefix = parts[0];
     const modelName = parts.slice(1).join('/');
     return modelName.length > prefix.length ? modelName : currentModel;
   })();
+  // Nothing to draw out: the drawer stays a bare logo circle, hover and open
+  // menu included. See `modelDisplayName` for why the label can be empty.
+  const labelAbsent = !modelDisplayName;
+
+// The drawer's two states, decided HERE: only this component knows both
+  // halves — the pointer inside the pill, or the pill's own menu open. The
+  // chrome used to be CSS `:hover`, so moving the pointer into the open menu
+  // dropped the padding and the background around a name that stayed
+  // (correctly) visible.
+  const drawerOut = !!drawerLabel && !labelAbsent && (labelOpen || open);
 
   return (
     <div
@@ -3572,12 +3585,13 @@ export function ModelMenu({
       onToggle={() => !readOnly && (open ? closeMenu() : setOpen(true))}
       disabled={readOnly}
       wrapperRef={ref}
-      textHidden={textHidden || (drawerLabel && !labelOpen && !open)}
+      textHidden={textHidden || labelAbsent || (!!drawerLabel && !drawerOut)}
       btnId={btnId}
-      // The drawer (see `composerModelPill`) is hover-driven; a menu that is
-      // still anchored to the pill must not leave it collapsed, so an open
-      // menu pins the drawn-out width.
-      buttonClassName={cn(buttonClassName, open && "w-auto")}
+      // One of the two pill states for the drawer surfaces; every other
+      // caller keeps the trigger's own toolbar-chip default.
+      buttonClassName={
+        drawerLabel ? (drawerOut ? composerModelPillDrawer : composerModelPill) : undefined
+      }
     >
       {/* Popup menu */}
       {open && createPortal(

@@ -66,7 +66,6 @@ import {
   COMPOSER_SHELL_CN,
   COMPOSER_WRAP_CN,
   composerChip,
-  composerModelPill,
   composerPlusButton,
   composerSendButton,
   toolbarIconButton,
@@ -1750,7 +1749,6 @@ export function AgentChatView({ agentId, sessionId }: AgentChatViewProps) {
                     })
                   }
                   btnId="model"
-                  buttonClassName={composerModelPill}
                   drawerLabel
                   effort={reasoningEffort}
                   effortLevels={reasoningLevels}
