@@ -734,7 +734,13 @@ export function SessionTabBar({
   const foregroundExecId = chatTab?.active ? undefined : activeSessionId;
 
   return (
-    <div className="flex min-h-[42px] select-none items-center gap-0.5 px-0.5 pb-1 pt-[5px]">
+    // The grammar is `FileEditorPanel`'s tab strip, character for character:
+    // top padding instead of margin, and the divider owned by the strip itself.
+    // That is what puts `TabUnderline`'s `-bottom-px` ON the hairline, and it
+    // is why both strips are the same height — with `min-h-[42px] pb-1` this
+    // one was taller, so its underline floated a few pixels above a hairline
+    // that also did not line up with the file pane's beside it.
+    <div className="flex select-none items-center gap-0.5 px-0.5 pt-[5px] border-b border-border-divider">
       <ScrollableTabBar
         ref={scrollableRef}
         activeItemSelector={

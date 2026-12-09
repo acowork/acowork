@@ -455,7 +455,11 @@ function MiniBody({
       // `overflow-hidden` with a scrollTop write, not `overflow-auto`: the card
       // has no scrollbar and no scroll gesture (design §12.1), but it scrolls
       // programmatically exactly like the fullscreen surface does.
-      className="mx-2 mb-1 flex min-h-0 flex-1 flex-col gap-1 overflow-hidden"
+      //
+      // The transcript's own surface (`bg-chat-body`), full-bleed, NOT the
+      // card's panel colour: peer bubbles are drawn for that background, and
+      // on the header's band they were barely distinguishable from it.
+      className="flex min-h-0 flex-1 flex-col gap-1 overflow-hidden bg-chat-body px-2"
     >
       {shown.length === 0 ? (
         <div className="py-2 text-center text-10 text-text-tertiary">

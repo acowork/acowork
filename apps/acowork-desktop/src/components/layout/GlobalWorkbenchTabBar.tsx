@@ -70,8 +70,9 @@ export function GlobalWorkbenchTabBar({
   return (
     <div
       // Same band as DocSettingsPanel / PmSettingsPanel (`--ui-list-header-h`)
-      // so the hairline meets the right pane header — not the taller chat
-      // SessionTabBar grammar (`min-h-[42px] pt-[5px] pb-1`).
+      // so the hairline meets the right pane header — not the chat
+      // `SessionTabBar` strip (`pt-[5px]` + tab + its own border), which is
+      // sized to line up with the file pane's strip, in a different column.
       className="flex min-h-[var(--ui-list-header-h)] shrink-0 select-none items-center gap-0.5 border-b border-border-divider px-[var(--tab-px)]"
       data-testid="global-workbench-tab-bar"
     >
