@@ -115,8 +115,8 @@ export function MiniChatCard({
     askRow,
     latest: newestEntry,
   } = useChatConversation(chatSessionId, null, false);
-  const execMessages = useExecConversation(pairCard ? entry.id : null, execTab ? foreground : null);
-  const messages = execTab ? execMessages : chatMessages;
+  const exec = useExecConversation(pairCard ? entry.id : null, execTab ? foreground : null);
+  const messages = execTab ? exec.messages : chatMessages;
   const switchTo = (sessionId: string) => {
     // The fullscreen's own activation path (tab + foreground + backend open +
     // history load) and nothing else: the card stays in the grid, and the
@@ -381,6 +381,22 @@ export function MiniChatCard({
         run={newestRound ? { live, name: roundName(newestRound), status: statusWord } : null}
         hasDecision={!!askRow}
         onHandleDecision={() => onOpen(entry)}
+        empty={
+          execTab && exec.phase !== "ready"
+            ? {
+                text:
+                  exec.phase === "error"
+                    ? t("messages.loadFailed")
+                    : t("chatHistory.loading"),
+                // The load is the only thing that was missing, so retrying is
+                // re-running it — the same call the pick made, which until now
+                // happened exactly once per (card, session) and left a failed
+                // load on screen until the card remounted.
+                onRetry:
+                  exec.phase === "error" ? () => switchTo(foreground!) : undefined,
+              }
+            : undefined
+        }
       />
 
       {/* ── Band 3: composer, scaled down ────────────────────────────── */}
@@ -463,12 +479,16 @@ function MiniBody({
   run,
   hasDecision,
   onHandleDecision,
+  empty,
 }: {
   messages: ConversationMessage[];
   showAvatars: boolean;
   run: { live: boolean; name: string; status: string } | null;
   hasDecision: boolean;
   onHandleDecision: () => void;
+  /** What an empty body MEANS, when the caller knows. Absent = "nothing said",
+   *  which is the honest default and what a Chat tab with no exchange shows. */
+  empty?: { text: string; onRetry?: () => void };
 }) {
   const { t } = useTranslation();
   const speakerOf = useSpeakerLookup();
@@ -515,7 +535,20 @@ function MiniBody({
     >
       {shown.length === 0 ? (
         <div className="py-2 text-center text-10 text-text-tertiary">
-          {t("chatWorkspace.noMessages")}
+          {empty?.text ?? t("chatWorkspace.noMessages")}
+          {empty?.onRetry ? (
+            <button
+              type="button"
+              data-testid="mini-card-retry"
+              className="ml-1 underline hover:text-text-secondary"
+              onClick={(e) => {
+                e.stopPropagation();
+                empty.onRetry?.();
+              }}
+            >
+              {t("common.retry")}
+            </button>
+          ) : null}
         </div>
       ) : null}
       {shown.map((m) => (

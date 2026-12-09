@@ -30,6 +30,14 @@ import {
  *  re-render on every store touch. */
 const EMPTY_MESSAGES: ConversationMessage[] = [];
 
+/** One execution session's log, as the card draws it. */
+export interface ExecConversation {
+  messages: ConversationMessage[];
+  /** Why the list is empty: still loading, the load failed, or the session
+   *  genuinely has nothing to say. */
+  phase: "loading" | "error" | "ready";
+}
+
 export interface ChatConversation {
   /** The session actually shown: the pick made on this surface, or the newest
    *  run's when nothing was picked (`null` for a group, which is not scoped). */
@@ -133,14 +141,25 @@ export function useChatConversation(
 export function useExecConversation(
   agentId: string | null | undefined,
   sessionId: string | null | undefined,
-): ConversationMessage[] {
-  const raw = useChatStore((s) =>
-    agentId && sessionId
-      ? s.agentStates[agentId]?.sessionStates[sessionId]?.messages
-      : undefined,
+): ExecConversation {
+  const slot = useChatStore((s) =>
+    agentId && sessionId ? s.agentStates[agentId]?.sessionStates[sessionId] : undefined,
   );
-  return useMemo(
-    () => (raw?.length ? execConversationMessages(raw) : EMPTY_MESSAGES),
-    [raw],
+  const messages = useMemo(
+    () => (slot?.messages?.length ? execConversationMessages(slot.messages) : EMPTY_MESSAGES),
+    [slot?.messages],
   );
+  // "Nothing to say" and "nothing arrived" are different facts, and a surface
+  // that draws no lines for both is a blank nobody can act on: the load of a
+  // session that had never been opened can fail once (a Runtime still closed, a
+  // 503 in its boot window) and the surface then looked like an empty
+  // conversation until a remount happened to retry it.
+  const phase: ExecConversation["phase"] = messages.length
+    ? "ready"
+    : slot?.loadError
+      ? "error"
+      : slot?.isLoadingSession || !slot
+        ? "loading"
+        : "ready";
+  return { messages, phase };
 }
