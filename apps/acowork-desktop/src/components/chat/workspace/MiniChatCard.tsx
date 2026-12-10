@@ -27,6 +27,7 @@ import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import {
   ChevronDown,
   Check,
+  Clock,
   Loader2,
   Plus,
   Send,
@@ -214,13 +215,21 @@ export function MiniChatCard({
   // running anything. A group card reports its rounds' outcomes and stops
   // there: the group itself has no session to have a status about.
   const newestRound = newestRoundRow(rows);
+  // Both halves of the status address. The session depends on the tab (the
+  // foreground on an exec tab, the newest round's on a Chat tab), but the
+  // INSTANCE of a pair card is the entry's own agent — `foreground` above is
+  // read from `agentStates[entry.id]`, so the two keys are one namespace.
+  // Taking the instance from the round row's meta was a second, lazier way to
+  // address the same fact, and it failed whenever that row was absent: a
+  // session started from the execution surface writes no chat rows, and a
+  // round still running may not be stamped yet — the card then read "Explored"
+  // while its exec steps streamed past it.
   const runStatus = useChatStore((s) => {
     if (!pairCard) return null;
-    const instanceId = newestRound?.meta?.agent_instance_id;
     const execSessionId = execTab ? foreground : newestRound?.meta?.agent_session_id;
-    if (!instanceId || !execSessionId) return null;
+    if (!execSessionId) return null;
     return (
-      s.agentStates?.[instanceId]?.sessionStates?.[execSessionId]?.sessionStatus ?? null
+      s.agentStates?.[entry.id]?.sessionStates?.[execSessionId]?.sessionStatus ?? null
     );
   });
   // ADR-126: background jobs still running after the turn ended. The same
@@ -228,11 +237,10 @@ export function MiniChatCard({
   // surfaces cannot disagree about whether the work is still going.
   const pendingJobs = useChatStore((s) => {
     if (!pairCard) return 0;
-    const instanceId = newestRound?.meta?.agent_instance_id;
     const execSessionId = execTab ? foreground : newestRound?.meta?.agent_session_id;
-    if (!instanceId || !execSessionId) return 0;
+    if (!execSessionId) return 0;
     return (
-      s.agentStates?.[instanceId]?.sessionStates?.[execSessionId]
+      s.agentStates?.[entry.id]?.sessionStates?.[execSessionId]
         ?.backgroundShellJobs?.length ?? 0
     );
   });
@@ -331,9 +339,16 @@ export function MiniChatCard({
         // carries `overflow-hidden`, which would clip the header's session
         // dropdown — a popover that has to escape the card. Clipping belongs to
         // the message body alone, which keeps its own `overflow-hidden`.
-        "flex h-full min-w-0 cursor-pointer flex-col rounded-[14px]",
-        "border border-border-divider",
-        "bg-right-panel text-text hover:border-border-strong",
+        "flex h-full min-w-0 cursor-pointer flex-col rounded-[14px] transition-colors",
+        "border",
+        // A working card wears its state on the FRAME, not only on the 10px
+        // foot line: an accent hairline while the round runs, the resting
+        // divider otherwise. The grid is read at a glance, and grey-on-grey
+        // running/idle was invisible there.
+        live
+          ? "border-[var(--color-accent)]/50"
+          : "border-border-divider hover:border-border-strong",
+        "bg-right-panel text-text",
         // Offscreen cards skip layout and paint entirely (design §7.5).
         "[content-visibility:auto] [contain-intrinsic-size:auto_320px_240px]",
       )}
@@ -420,17 +435,31 @@ export function MiniChatCard({
         // an empty conversation while the session is working.
         run={
           execTab
-            ? !runSaid && exec.steps > 0
+            ? // `runSaid` suppresses the line only when the run is OVER — the
+              // body's folded run bubble already carries that answer. While the
+              // session processes, the bubble narrates the PREVIOUS round and
+              // the lamp is the only live signal the card has; gating it on
+              // `runSaid` left a working card with an accent frame and no word.
+              (live || !runSaid) && exec.steps > 0
               ? {
-                  live: isProcessing(runStatus),
+                  live,
+                  waiting: false,
                   name: t("exploreBlock.step", { count: exec.steps }),
-                  status: isProcessing(runStatus)
+                  status: live
                     ? t("exploreBlock.exploring")
                     : t("exploreBlock.explored"),
                 }
               : null
             : newestRound
-              ? { live, name: roundName(newestRound), status: statusWord }
+              ? {
+                  live,
+                  // A round parked on a card waits for the HUMAN, not for the
+                  // runtime — the lamp says so in the warning tone instead of
+                  // resting grey.
+                  waiting: !live && outcomeStatus === "waiting",
+                  name: roundName(newestRound),
+                  status: statusWord,
+                }
               : null
         }
         hasDecision={execTab ? false : !!askRow}
@@ -537,7 +566,7 @@ function MiniBody({
 }: {
   messages: ConversationMessage[];
   showAvatars: boolean;
-  run: { live: boolean; name: string; status: string } | null;
+  run: { live: boolean; waiting: boolean; name: string; status: string } | null;
   hasDecision: boolean;
   onHandleDecision: () => void;
   /** What an empty body MEANS, when the caller knows. Absent = "nothing said",
@@ -637,7 +666,12 @@ function MiniBody({
         </div>
       ))}
       {run ? (
-        <ExploreLine live={run.live} name={run.name} status={run.status} />
+        <ExploreLine
+          live={run.live}
+          waiting={run.waiting}
+          name={run.name}
+          status={run.status}
+        />
       ) : null}
       {hasDecision ? <DecisionBlock onHandle={onHandleDecision} /> : null}
     </div>
@@ -646,13 +680,20 @@ function MiniBody({
 
 /** Collapsed forever: the card reports the run's state and newest step and
  *  never expands a run (design §4/§5). The lock says so instead of offering a
- *  dead chevron. */
+ *  dead chevron.
+ *
+ *  The line is the card's status LAMP, so the tone carries the state, not just
+ *  the glyph: accent while the round runs, warning while it waits for a human,
+ *  resting grey once it is over. Shape-only signalling (spinner vs check at
+ *  10px) was indistinguishable in the grid. */
 function ExploreLine({
   live,
+  waiting,
   name,
   status,
 }: {
   live: boolean;
+  waiting: boolean;
   name: string;
   status: string;
 }) {
@@ -661,10 +702,19 @@ function ExploreLine({
     <div
       data-mini-pinned
       data-testid="mini-card-explore"
-      className="flex shrink-0 items-center gap-1 px-0.5 text-10 text-text-tertiary"
+      className={cn(
+        "flex shrink-0 items-center gap-1 px-0.5 text-10 transition-colors",
+        live
+          ? "text-[var(--color-accent)]"
+          : waiting
+            ? "text-warning"
+            : "text-text-tertiary",
+      )}
     >
       {live ? (
         <Loader2 className="h-2.5 w-2.5 shrink-0 animate-spin" aria-hidden />
+      ) : waiting ? (
+        <Clock className="h-2.5 w-2.5 shrink-0" aria-hidden />
       ) : status ? (
         <Check className="h-2.5 w-2.5 shrink-0" aria-hidden />
       ) : null}

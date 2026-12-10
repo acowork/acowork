@@ -668,4 +668,128 @@ describe("MiniChatCard", () => {
     expect(explore.textContent).toContain("chatView.notice.waiting");
     expect(explore.querySelector("svg.animate-spin")).toBeNull();
   });
+
+  it("wears the accent lamp and frame while the session is working", () => {
+    // Running vs idle was grey-on-grey at 10px — invisible across the grid.
+    // The status line carries the accent tone and the card frame answers it,
+    // so either distance tells the state apart.
+    useChatStore.setState({
+      agentStates: {
+        [AGENT]: {
+          sessionStates: { "exec-7": { sessionStatus: { status: "tool_executing" } } },
+        },
+      },
+    } as never);
+    seed([messageRow(1), roundRow(3, "探索")]);
+    render(<MiniChatCard entry={agentEntry} onOpen={() => {}} />);
+    expect(screen.getByTestId("mini-card-explore").className).toContain(
+      "text-[var(--color-accent)]",
+    );
+    expect(screen.getByTestId("mini-chat-card").className).toContain(
+      "border-[var(--color-accent)]/50",
+    );
+  });
+
+  it("rests lamp and frame in grey when the session is idle", () => {
+    useChatStore.setState({
+      agentStates: {
+        [AGENT]: { sessionStates: { "exec-7": { sessionStatus: { status: "idle" } } } },
+      },
+    } as never);
+    seed([messageRow(1), roundRow(3, "探索")]);
+    render(<MiniChatCard entry={agentEntry} onOpen={() => {}} />);
+    expect(screen.getByTestId("mini-card-explore").className).toContain(
+      "text-text-tertiary",
+    );
+    const card = screen.getByTestId("mini-chat-card");
+    expect(card.className).toContain("border-border-divider");
+    expect(card.className).not.toContain("border-[var(--color-accent)]");
+  });
+
+  it("reads the live status by the card's own agent when the round carries no instance stamp", () => {
+    // The pair's agent is the entry — the round row's `agent_instance_id` was
+    // a second, lazier address for the same fact, and it died on rows that
+    // never stamp it (a session started from the execution surface, a round
+    // not yet stamped): the card read "Explored" while its exec steps streamed.
+    const row = roundRow(3, "探索");
+    const unstamped: typeof row = {
+      ...row,
+      meta: { ...row.meta, agent_instance_id: undefined },
+    };
+    useChatStore.setState({
+      agentStates: {
+        [AGENT]: {
+          sessionStates: { "exec-7": { sessionStatus: { status: "tool_executing" } } },
+        },
+      },
+    } as never);
+    seed([messageRow(1), unstamped]);
+    render(<MiniChatCard entry={agentEntry} onOpen={() => {}} />);
+    expect(screen.getByTestId("mini-card-explore").className).toContain(
+      "text-[var(--color-accent)]",
+    );
+    expect(screen.getByTestId("mini-chat-card").className).toContain(
+      "border-[var(--color-accent)]/50",
+    );
+  });
+
+  it("keeps the lamp on an exec tab whose body already carries the previous answer", () => {
+    // The folded run bubble narrates the PREVIOUS round; gating the exec-tab
+    // line on `runSaid` silenced a working card — accent frame, no word.
+    useChatSessionStore.setState((s) => ({
+      byAgent: {
+        ...s.byAgent,
+        [AGENT]: {
+          ...(s.byAgent as Record<string, object>)[AGENT],
+          chatSessionId: GROUP,
+          mode: "exec",
+          resolved: true,
+        },
+      },
+    }));
+    useChatStore.setState({
+      agentStates: {
+        [AGENT]: {
+          activeSessionId: "exec-7",
+          sessionStates: {
+            "exec-7": {
+              sessionStatus: { status: "tool_executing" },
+              messages: [
+                { type: "thought", content: "先看下现状" },
+                { type: "tool_call", name: "bash" },
+              ],
+            },
+          },
+        },
+      },
+    } as never);
+    useChatBlocks.mockReturnValue({
+      "agent-1|exec-7|r3": blockEntry("agent-1|exec-7|r3", "ok", "上一轮的答案", "completed"),
+    });
+    seed([messageRow(1), roundRow(3, "探索")]);
+    render(<MiniChatCard entry={agentEntry} onOpen={() => {}} />);
+    const explore = screen.getByTestId("mini-card-explore");
+    expect(explore.textContent).toContain("exploreBlock.exploring");
+    expect(explore.className).toContain("text-[var(--color-accent)]");
+    expect(explore.querySelector("svg.animate-spin")).not.toBeNull();
+  });
+
+  it("tints the waiting lamp in the warning tone without spinning", () => {
+    // Parked waits for the HUMAN: the lamp says waiting (warning), not
+    // running (accent spinner) and not resting (grey check).
+    useChatBlocks.mockReturnValue({
+      "agent-1|exec-7|r3": blockEntry(
+        "agent-1|exec-7|r3",
+        "pending",
+        "",
+        "in_progress",
+        true,
+      ),
+    });
+    seed([messageRow(1), roundRow(3, "探索")]);
+    render(<MiniChatCard entry={entry} onOpen={() => {}} />);
+    const explore = screen.getByTestId("mini-card-explore");
+    expect(explore.className).toContain("text-warning");
+    expect(explore.querySelector("svg.animate-spin")).toBeNull();
+  });
 });
