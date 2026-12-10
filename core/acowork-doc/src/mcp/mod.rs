@@ -206,7 +206,30 @@ pub async fn jsonrpc_endpoint(
         );
     }
 
-    handle_request(state, actor, req).await
+    mcp_guarded(req.id.clone(), handle_request(state, actor, req)).await
+}
+
+/// 分发 JSON-RPC 方法到协议处理，并在 handler panic 时给出 JSON-RPC 错误。
+///
+/// A panic inside a tool unwinds the connection's task, and hyper then
+/// closes the socket **without a response** — the caller sees a transport
+/// failure and no error code at all. The guard turns that into a normal
+/// JSON-RPC error, so a broken tool is reported as a broken tool instead of
+/// looking like a dead server. See [`crate::panic_guard`].
+async fn mcp_guarded<F>(id: Option<Value>, fut: F) -> Response
+where
+    F: std::future::Future<Output = Response>,
+{
+    match crate::panic_guard::catch_panic(fut).await {
+        Ok(resp) => resp,
+        Err(msg) => {
+            tracing::error!(
+                panic = %msg,
+                "MCP request panicked — answered with a JSON-RPC error instead of dropping the connection"
+            );
+            rpc_error(id, INTERNAL_ERROR, format!("internal error: {msg}"))
+        }
+    }
 }
 
 /// 分发 JSON-RPC 方法到协议处理。
@@ -379,6 +402,33 @@ mod tests {
         };
         let state = DocState::new(cfg).await.unwrap();
         (mcp_router(state.clone()), tmp, state)
+    }
+
+    /// A panicking tool must still produce a **response**: a JSON-RPC error
+    /// the caller can read, not a dropped connection.
+    ///
+    /// This is the shape the `doc_search` panic had — the caller saw the MCP
+    /// server as unreachable and could not tell a broken tool from a dead
+    /// service.
+    #[tokio::test]
+    async fn a_panicking_request_answers_with_a_jsonrpc_error() {
+        let resp = mcp_guarded(Some(json!(7)), async { panic!("boom") }).await;
+        assert_eq!(resp.status(), StatusCode::OK);
+        let bytes = to_bytes(resp.into_body(), 1 << 20).await.unwrap();
+        let v: Value = serde_json::from_slice(&bytes).unwrap();
+        assert_eq!(v["id"], json!(7));
+        assert_eq!(v["error"]["code"], json!(INTERNAL_ERROR));
+        let msg = v["error"]["message"].as_str().unwrap();
+        assert!(msg.contains("boom"), "message should name the panic: {msg}");
+    }
+
+    /// The guard must not change the answer of a request that works.
+    #[tokio::test]
+    async fn a_working_request_is_untouched_by_the_guard() {
+        let resp = mcp_guarded(Some(json!(8)), async { rpc_result(Some(json!(8)), json!({"ok": true})) }).await;
+        let bytes = to_bytes(resp.into_body(), 1 << 20).await.unwrap();
+        let v: Value = serde_json::from_slice(&bytes).unwrap();
+        assert_eq!(v["result"]["ok"], json!(true));
     }
 
     /// Seed a top-level library the way the human client does it

@@ -157,5 +157,8 @@ pub fn doc_router(state: DocState) -> Router {
         // ── permissions (design §9) ───────────────────────────────────
         .route("/permissions/{kind}/{id}", get(p::get_permissions))
         .route("/permissions/{kind}/{id}", put(p::put_permissions))
+        // A panicking handler must answer with the standard error envelope,
+        // not drop the connection (see `crate::panic_guard`).
+        .layer(axum::middleware::from_fn(crate::panic_guard::rest_guard))
         .with_state(state)
 }

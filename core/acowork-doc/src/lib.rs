@@ -42,6 +42,7 @@ pub mod health;
 pub mod limit;
 pub mod mcp;
 pub mod mqtt_publisher;
+pub mod panic_guard;
 pub mod path;
 pub mod server;
 pub mod service;
