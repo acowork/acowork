@@ -3711,46 +3711,6 @@ mod tests {
             .unwrap();
     }
 
-    /// ADR-125 修订（2026-12）：原 D6 回填把"待批准开工"一律清成
-    /// `not_required`，闸门恢复后这些存量 Agent 卡必须重新入闸；人类建的卡
-    /// 与已开工 / 已提交的卡不受影响。幂等。
-    #[tokio::test]
-    async fn unapproved_agent_tasks_are_re_gated_by_the_creation_review_migration() {
-        let tmp = tempfile::tempdir().unwrap();
-        let db = new_store(tmp.path());
-        let pid = project_with_members(&db, "legacy review").await;
-        // 存量形状：D6 回填误放的 Agent 卡——pending + not_required。
-        let agent_task = db
-            .create_task_as(&pid, task_input("agent legacy", None), "agent-1", MemberKind::Agent)
-            .await
-            .unwrap();
-        let mut released = agent_task.clone();
-        released.review_status = ReviewStatus::NotRequired;
-        let id = released.id.clone();
-        db.with_conn(|conn| {
-            conn.execute(
-                "UPDATE tasks SET review_status = 'not_required', props = ?2 WHERE id = ?1",
-                rusqlite::params![id.as_str(), serde_json::to_string(&released)?],
-            )
-            .map_err(db_err)?;
-            Ok(())
-        })
-        .unwrap();
-        // 人类建的卡：同样 not_required，但绝不能被重新入闸。
-        let human_task = db
-            .create_task(&pid, task_input("human card", None), "human")
-            .await
-            .unwrap();
-
-        assert_eq!(db.migrate_restore_creation_review().await.unwrap(), 1);
-        let fixed = db.get_task(&agent_task.id).await.unwrap().unwrap();
-        assert_eq!(fixed.review_status, ReviewStatus::Pending);
-        let untouched = db.get_task(&human_task.id).await.unwrap().unwrap();
-        assert_eq!(untouched.review_status, ReviewStatus::NotRequired);
-        // 幂等：第二次无事可做。
-        assert_eq!(db.migrate_restore_creation_review().await.unwrap(), 0);
-    }
-
     /// Design 36 M3: spawn materialises instance nodes into tasks with
     /// depends_on edges; entry nodes get `start_at`, downstream stay unscheduled
     /// until the advancer sees an unlocked dependency.

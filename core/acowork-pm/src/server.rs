@@ -103,22 +103,6 @@ impl PmService {
             Err(e) => tracing::warn!(error = %e, "PM dependency-kind migration failed"),
         }
 
-        // ADR-125 revision (2026-12): the creation-approval gate is restored.
-        // The original D5/D6 shipped a one-shot pass that cleared every
-        // creation-review `pending`; agent-created cards that were never
-        // approved by a human must wait for the gate again. Idempotent,
-        // marker-guarded.
-        match store.migrate_restore_creation_review().await {
-            Ok(n) if n > 0 => {
-                tracing::info!(
-                    count = n,
-                    "PM re-armed the creation-approval gate on unapproved agent tasks"
-                )
-            }
-            Ok(_) => {}
-            Err(e) => tracing::warn!(error = %e, "PM creation-review re-arm migration failed"),
-        }
-
         Ok(Self {
             config,
             store,

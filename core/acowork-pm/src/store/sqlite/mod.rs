@@ -28,7 +28,7 @@ use serde_json::{Value, json};
 use crate::config::PmConfig;
 use crate::error::{PmError, Result};
 use crate::types::{
-    ActivityKind, DependencyKind, MemberKind, NodeTemplate, NodeTemplateId, Project, ProjectId,
+    ActivityKind, DependencyKind, NodeTemplate, NodeTemplateId, Project, ProjectId,
     ReviewStatus, Task, TaskActivity, TaskId, TaskStatus, Workflow, WorkflowId, WorkflowRun,
     WorkflowRunId,
 };
@@ -39,8 +39,6 @@ use crate::store::rules::{dependency_satisfied, edge_gate_allowed, parse_task_id
 /// `meta` 里的一次性标记键：依赖种类改写完成后置为 `done`（见
 /// `PmMaintenance::migrate_dependency_kinds`）。
 const DEPENDENCY_KIND_MIGRATION_KEY: &str = "migrate_dependency_kinds";
-/// ADR-125 revision marker for [`PmMaintenance::migrate_restore_creation_review`].
-const RESTORE_CREATION_REVIEW_KEY: &str = "migrate_restore_creation_review";
 
 /// Convert a `rusqlite` failure into the PM error envelope without adding a
 /// new `PmError` variant (which would ripple through `http_status` and
@@ -978,73 +976,6 @@ impl PmMaintenance for SqlitePmStore {
             .map_err(db_err)?;
             tx.commit().map_err(db_err)?;
             Ok(rewritten)
-        })
-    }
-
-    /// See [`PmMaintenance::migrate_restore_creation_review`] (ADR-125 修订,
-    /// 2026-12).
-    ///
-    /// Marker-guarded for the same reason as the dependency-kind rewrite: it
-    /// can only be needed once. The projected columns `status` /
-    /// `review_status` pre-filter the scan; the authoritative record (the
-    /// `props` JSON) is rewritten together with the projection.
-    async fn migrate_restore_creation_review(&self) -> Result<usize> {
-        self.with_conn_mut(|conn| {
-            let tx = conn.transaction().map_err(db_err)?;
-            let done: Option<String> = tx
-                .query_row(
-                    "SELECT value FROM meta WHERE key = ?1",
-                    params![RESTORE_CREATION_REVIEW_KEY],
-                    |row| row.get(0),
-                )
-                .optional()
-                .map_err(db_err)?;
-            if done.as_deref() == Some("done") {
-                return Ok(0);
-            }
-            let mut stmt = tx
-                .prepare(
-                    "SELECT id, props FROM tasks
-                     WHERE status = 'pending' AND review_status = 'not_required'",
-                )
-                .map_err(db_err)?;
-            let rows = stmt
-                .query_map([], |row| {
-                    Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
-                })
-                .map_err(db_err)?
-                .collect::<std::result::Result<Vec<_>, _>>()
-                .map_err(db_err)?;
-            drop(stmt);
-            let mut fixed = 0usize;
-            for (id, json) in &rows {
-                let mut task: Task = serde_json::from_str(json)?;
-                // Only agent-created cards re-enter the gate: a human's own
-                // card was never meant to be approved by anyone, and
-                // `create_task_as` records humans as `NotRequired` too.
-                if MemberKind::from_actor(&task.created_by) != MemberKind::Agent {
-                    continue;
-                }
-                task.review_status = ReviewStatus::Pending;
-                tx.execute(
-                    "UPDATE tasks SET review_status = ?2, props = ?3 WHERE id = ?1",
-                    params![
-                        id,
-                        enum_text(&task.review_status)?,
-                        serde_json::to_string(&task)?
-                    ],
-                )
-                .map_err(db_err)?;
-                fixed += 1;
-            }
-            tx.execute(
-                "INSERT INTO meta (key, value) VALUES (?1, 'done')
-                 ON CONFLICT(key) DO UPDATE SET value = excluded.value",
-                params![RESTORE_CREATION_REVIEW_KEY],
-            )
-            .map_err(db_err)?;
-            tx.commit().map_err(db_err)?;
-            Ok(fixed)
         })
     }
 

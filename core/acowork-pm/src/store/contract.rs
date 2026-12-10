@@ -34,20 +34,6 @@ pub trait PmMaintenance: Send + Sync {
     /// `types::DependencyKind`.
     async fn migrate_dependency_kinds(&self) -> Result<usize>;
 
-    /// One-shot re-arming of the creation-approval gate (ADR-125 revision,
-    /// 2026-12).
-    ///
-    /// The original D5/D6 removed the gate and realigned every non-`submitted`
-    /// card carrying `review_status=pending` to `not_required` — including
-    /// agent-created cards no human had ever approved. With the gate restored,
-    /// those cards must wait for approval again before dispatch. This pass
-    /// rewrites `status=pending AND review_status=not_required AND created_by
-    /// is an agent` back to `pending`; human-created cards, already-approved
-    /// cards, and anything past `pending` (running, submitted, done) are left
-    /// alone — re-gating in-flight work would strand it. Idempotent,
-    /// marker-guarded like [`Self::migrate_dependency_kinds`].
-    async fn migrate_restore_creation_review(&self) -> Result<usize>;
-
     /// Flush pending writes before the process exits.
     async fn shutdown(&self) -> Result<()>;
 
