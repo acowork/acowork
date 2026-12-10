@@ -43,6 +43,13 @@ pub const UPLOAD_CEILING: usize = 64 * 1024 * 1024;
 
 /// Maximum size of an HTTP request body that may carry `content_max` bytes of
 /// document content once JSON-escaped.
+/// Default document ceiling, mirroring `DocConfig::max_doc_size_bytes`.
+///
+/// Lives here (not in `config`) because the services need a value even when no
+/// config was loaded — tests construct them directly. `DocConfig`'s serde
+/// default defers to this constant, so the two cannot drift.
+pub const DEFAULT_MAX_DOC_SIZE_BYTES: usize = 2 * 1024 * 1024;
+
 pub fn transport_ceiling(content_max: usize) -> usize {
     content_max
         .saturating_mul(JSON_ESCAPE_WORST_CASE)

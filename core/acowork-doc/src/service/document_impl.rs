@@ -9,10 +9,12 @@ use tokio::fs;
 
 use crate::error::{DocError, Result};
 use crate::path::{validate_dir_id, validate_doc_id, validate_doc_name};
+use crate::service::doc_locks::DocLocks;
 use crate::service::document::{
-    AppendDocumentInput, CreateDocumentInput, CreateFileInput, DocStat, DocumentService,
-    UpdateDocumentInput,
+    AppendDocumentInput, CreateDocumentInput, CreateFileInput, DocGrep, DocStat, DocumentEdit,
+    DocumentService, EditDocumentInput, EditOutcome, EditPreview, UpdateDocumentInput,
 };
+use crate::service::grep::GrepQuery;
 use crate::store::library::LibraryStore;
 use crate::store::trash::TrashStore;
 use crate::types::{
@@ -26,6 +28,14 @@ pub struct LibraryDocumentService {
     store: LibraryStore,
     trash: TrashStore,
     clock: Clock,
+    /// Serializes the read-modify-write window of body mutations per document
+    /// (see [`DocLocks`]). Shared by REST and MCP callers because they all
+    /// reach the same `Arc<dyn DocumentService>`.
+    locks: DocLocks,
+    /// Document ceiling, enforced on the *resulting* body. `edit` is the one
+    /// mutation whose result size is only knowable here, so the ceiling has to
+    /// travel with the service instead of staying at the transport boundary.
+    max_doc_size_bytes: usize,
 }
 
 impl LibraryDocumentService {
@@ -36,12 +46,20 @@ impl LibraryDocumentService {
             store,
             trash,
             clock,
+            locks: DocLocks::new(),
+            max_doc_size_bytes: crate::limit::DEFAULT_MAX_DOC_SIZE_BYTES,
         }
     }
 
     /// Inject a custom clock (used by tests for deterministic timestamps).
     pub fn with_clock(mut self, clock: Clock) -> Self {
         self.clock = clock;
+        self
+    }
+
+    /// Set the document ceiling from the loaded [`crate::config::DocConfig`].
+    pub fn with_max_doc_size(mut self, max_doc_size_bytes: usize) -> Self {
+        self.max_doc_size_bytes = max_doc_size_bytes;
         self
     }
 
@@ -54,13 +72,62 @@ impl LibraryDocumentService {
         self.write_bytes(path, content.as_bytes()).await
     }
 
-    /// Write raw bytes (imported files, and rollback copies of a displaced
-    /// file body).
+    /// Run a [`DocumentEdit`] against `body`, the shared matcher doing the
+    /// work. Kept here (not in the trait methods) so the rejection is mapped to
+    /// `DocError` in exactly one place for both the commit and the preview.
+    fn splice(
+        &self,
+        body: &str,
+        edit: &DocumentEdit,
+    ) -> Result<acowork_core::textedit::EditOutcome> {
+        acowork_core::textedit::apply(
+            body,
+            acowork_core::textedit::TextEdit {
+                old: &edit.old_string,
+                new: &edit.new_string,
+                replace_all: edit.replace_all,
+            },
+        )
+        .map_err(|error| DocError::EditRejected {
+            reason: error.message(),
+        })
+    }
+
+    /// Write raw bytes atomically: temp file in the same directory, then
+    /// rename onto the target.
+    ///
+    /// `fs::write` truncates first, so a crash or power loss mid-write leaves a
+    /// half-written body — with the library index still advertising the old
+    /// version. A targeted `edit` turns "small frequent writes" into the normal
+    /// path, which multiplies that window, so the body gets the same
+    /// temp+rename treatment the index (`store::atomic`) and `doc_move`'s
+    /// publish already use. Same-directory temp keeps the rename on one
+    /// filesystem (a cross-device rename is not atomic).
+    ///
+    /// The suffix is unique per call rather than per document: an imported
+    /// file's write-back (`save_file`) is not serialized by [`DocLocks`], so two
+    /// concurrent writers must not share a temp name either.
     async fn write_bytes(&self, path: &Path, bytes: &[u8]) -> Result<()> {
         if let Some(parent) = path.parent() {
             fs::create_dir_all(parent).await?;
         }
-        fs::write(path, bytes).await?;
+        let mut tmp_name = path.file_name().unwrap_or_default().to_os_string();
+        tmp_name.push(format!(
+            ".{}.{}.tmp",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map(|d| d.as_nanos())
+                .unwrap_or(0)
+        ));
+        let tmp = path.with_file_name(tmp_name);
+        fs::write(&tmp, bytes).await?;
+        if let Err(e) = fs::rename(&tmp, path).await {
+            // Do not leave the temp behind: an orphan in the library directory
+            // would sit next to the real file forever.
+            let _ = fs::remove_file(&tmp).await;
+            return Err(DocError::Io(e));
+        }
         Ok(())
     }
 
@@ -290,6 +357,10 @@ impl DocumentService for LibraryDocumentService {
     }
 
     async fn update(&self, doc_id: &str, input: UpdateDocumentInput) -> Result<DocMeta> {
+        // Same critical section as `edit` / `append`: the version check below
+        // is read-then-write, so without the lock two writers that both located
+        // before either bumped would both pass it.
+        let _guard = self.locks.acquire(doc_id).await;
         let (parent_dir_id, file_path, mut entry, mut idx) = self.locate(doc_id).await?;
         if entry.is_file() {
             return Err(DocError::BadRequest(format!(
@@ -345,6 +416,8 @@ impl DocumentService for LibraryDocumentService {
     }
 
     async fn append(&self, doc_id: &str, input: AppendDocumentInput) -> Result<DocMeta> {
+        // See `edit`: this is a read-modify-write, so it takes the same lock.
+        let _guard = self.locks.acquire(doc_id).await;
         let (_parent_dir_id, file_path, mut entry, mut idx) = self.locate(doc_id).await?;
         if entry.is_file() {
             return Err(DocError::BadRequest(format!(
@@ -398,6 +471,87 @@ impl DocumentService for LibraryDocumentService {
         Ok(files)
     }
 
+    async fn edit(&self, doc_id: &str, input: EditDocumentInput) -> Result<EditOutcome> {
+        let _guard = self.locks.acquire(doc_id).await;
+        let (_parent_dir_id, file_path, mut entry, mut idx) = self.locate(doc_id).await?;
+        if entry.is_file() {
+            return Err(DocError::BadRequest(format!(
+                "{} is an imported file, not an editable document",
+                entry.file_name()
+            )));
+        }
+        if entry.version != input.base_version {
+            return Err(DocError::VersionConflict {
+                base_version: input.base_version,
+                current_version: entry.version,
+            });
+        }
+        let body = fs::read_to_string(&file_path).await.map_err(DocError::Io)?;
+        let outcome = self.splice(&body, &input.edit)?;
+        // The ceiling is on the *result*: an edit can grow a document just as
+        // `append` can, so checking the payload would leave the door open.
+        crate::limit::ensure_document_size(outcome.content.len(), self.max_doc_size_bytes)?;
+
+        entry.version += 1;
+        entry.updated_at = self.now();
+        self.write_content(&file_path, &outcome.content).await?;
+        if let Some(slot) = idx.files.iter_mut().find(|f| f.doc_id == doc_id) {
+            *slot = entry.clone();
+        }
+        self.store.save(&idx).await?;
+        // A targeted edit never changes the tree shape (name unchanged), so no
+        // `notify_tree_changed` — same rule as a content-only `update`.
+        Ok(EditOutcome {
+            meta: entry,
+            replaced: outcome.replaced,
+            whitespace_flex: outcome.whitespace_flex,
+        })
+    }
+
+    async fn grep(
+        &self,
+        doc_id: &str,
+        query: &GrepQuery,
+        offset: usize,
+        max_matches: usize,
+    ) -> Result<DocGrep> {
+        let (_parent_dir_id, file_path, entry, _idx) = self.locate(doc_id).await?;
+        if entry.is_file() {
+            return Err(DocError::BadRequest(format!(
+                "{} is an imported file; there is no text body to search",
+                entry.file_name()
+            )));
+        }
+        let body = fs::read_to_string(&file_path).await.map_err(DocError::Io)?;
+        let outcome = crate::service::grep::grep(&body, query, offset, max_matches)
+            .map_err(|e| DocError::BadRequest(e.message()))?;
+        Ok(DocGrep {
+            meta: entry,
+            outcome,
+        })
+    }
+
+    async fn preview_edit(&self, doc_id: &str, edit: &DocumentEdit) -> Result<EditPreview> {
+        // No lock and no version check: this reads and computes only. The
+        // proposal it returns is checked against `base_version` when it is
+        // eventually applied, so a concurrent writer surfaces there.
+        let (_parent_dir_id, file_path, entry, _idx) = self.locate(doc_id).await?;
+        if entry.is_file() {
+            return Err(DocError::BadRequest(format!(
+                "{} is an imported file, not an editable document",
+                entry.file_name()
+            )));
+        }
+        let body = fs::read_to_string(&file_path).await.map_err(DocError::Io)?;
+        let outcome = self.splice(&body, edit)?;
+        crate::limit::ensure_document_size(outcome.content.len(), self.max_doc_size_bytes)?;
+        Ok(EditPreview {
+            content: outcome.content,
+            replaced: outcome.replaced,
+            whitespace_flex: outcome.whitespace_flex,
+        })
+    }
+
     async fn rename(&self, doc_id: &str, new_title: &str, base_version: u64) -> Result<DocMeta> {
         validate_doc_name(new_title)?;
         let (parent_dir_id, file_path, mut entry, mut idx) = self.locate(doc_id).await?;
@@ -439,6 +593,7 @@ impl DocumentService for LibraryDocumentService {
         overwrite: bool,
     ) -> Result<DocMeta> {
         validate_dir_id(target_dir_id)?;
+        let _guard = self.locks.acquire(doc_id).await;
         let (source_dir_id, file_path, mut entry, mut source_idx) = self.locate(doc_id).await?;
         let name = match new_name {
             Some(n) => {
@@ -555,6 +710,7 @@ impl DocumentService for LibraryDocumentService {
     }
 
     async fn delete(&self, doc_id: &str) -> Result<()> {
+        let _guard = self.locks.acquire(doc_id).await;
         let (parent_dir_id, file_path, mut entry, mut idx) = self.locate(doc_id).await?;
         // Soft delete (design §3.3): record the doc into `.trash/` with a
         // `TrashEntry` sidecar, drop the original file, and mark the
@@ -661,6 +817,383 @@ mod tests {
         let read = docs.read(&meta.doc_id).await.unwrap();
         assert_eq!(read.meta.name, "hello");
         assert_eq!(read.content, "# hi");
+    }
+
+    /// Create a document in the library root and return its meta.
+    async fn seed(docs: &LibraryDocumentService, title: &str, content: &str) -> DocMeta {
+        docs.create(CreateDocumentInput {
+            parent_dir_id: crate::types::ROOT_DIR_ID.into(),
+            title: title.into(),
+            content: content.into(),
+            import: None,
+            creator: Some("agent:a".into()),
+        })
+        .await
+        .unwrap()
+    }
+
+    fn edit_of(old: &str, new: &str) -> DocumentEdit {
+        DocumentEdit {
+            old_string: old.into(),
+            new_string: new.into(),
+            replace_all: false,
+        }
+    }
+
+    /// A targeted edit touches only the named block: the surrounding bytes are
+    /// preserved and the version bumps exactly once.
+    #[tokio::test]
+    async fn edit_replaces_one_block_and_bumps_once() {
+        let (_tmp, docs, _dirs) = setup().await;
+        let meta = seed(&docs, "spec", "# 标题\n\n旧正文\n\n尾注\n").await;
+
+        let outcome = docs
+            .edit(
+                &meta.doc_id,
+                EditDocumentInput {
+                    base_version: meta.version,
+                    edit: edit_of("旧正文", "新正文"),
+                },
+            )
+            .await
+            .unwrap();
+
+        assert_eq!(outcome.replaced, 1);
+        assert_eq!(outcome.meta.version, meta.version + 1);
+        let read = docs.read(&meta.doc_id).await.unwrap();
+        assert_eq!(read.content, "# 标题\n\n新正文\n\n尾注\n");
+        assert_eq!(read.meta.version, meta.version + 1);
+    }
+
+    /// The caller never has to hold the rest of the body — the same guarantee
+    /// `file_edit` gives on a workspace file.
+    #[tokio::test]
+    async fn edit_does_not_need_the_whole_body() {
+        let (_tmp, docs, _dirs) = setup().await;
+        let mut body = String::new();
+        for i in 0..500 {
+            body.push_str(&format!("line {i}\n"));
+        }
+        body.push_str("TARGET\n");
+        let meta = seed(&docs, "big", &body).await;
+
+        let outcome = docs
+            .edit(
+                &meta.doc_id,
+                EditDocumentInput {
+                    base_version: meta.version,
+                    edit: edit_of("TARGET", "REPLACED"),
+                },
+            )
+            .await
+            .unwrap();
+        assert_eq!(outcome.replaced, 1);
+        let read = docs.read(&meta.doc_id).await.unwrap();
+        assert!(read.content.ends_with("REPLACED\n"));
+        assert_eq!(read.content.lines().count(), 501);
+    }
+
+    #[tokio::test]
+    async fn edit_rejects_a_stale_base_version() {
+        let (_tmp, docs, _dirs) = setup().await;
+        let meta = seed(&docs, "spec", "正文\n").await;
+        let err = docs
+            .edit(
+                &meta.doc_id,
+                EditDocumentInput {
+                    base_version: meta.version + 7,
+                    edit: edit_of("正文", "x"),
+                },
+            )
+            .await
+            .unwrap_err();
+        assert!(
+            matches!(err, DocError::VersionConflict { base_version, current_version }
+                if base_version == meta.version + 7 && current_version == meta.version),
+            "got {err:?}"
+        );
+    }
+
+    /// A missing or ambiguous `old_string` is an error with its own code — the
+    /// caller must re-read, never guess. A silent no-op would be worse than a
+    /// failure: the caller would believe its change landed.
+    #[tokio::test]
+    async fn edit_reports_not_found_and_ambiguity() {
+        let (_tmp, docs, _dirs) = setup().await;
+        let meta = seed(&docs, "spec", "A\nsame\nB\nsame\n").await;
+
+        let missing = docs
+            .edit(
+                &meta.doc_id,
+                EditDocumentInput {
+                    base_version: meta.version,
+                    edit: edit_of("nowhere", "x"),
+                },
+            )
+            .await
+            .unwrap_err();
+        assert!(
+            matches!(missing, DocError::EditRejected { .. }),
+            "got {missing:?}"
+        );
+        assert_eq!(missing.code(), "edit_rejected");
+
+        let ambiguous = docs
+            .edit(
+                &meta.doc_id,
+                EditDocumentInput {
+                    base_version: meta.version,
+                    edit: edit_of("same", "x"),
+                },
+            )
+            .await
+            .unwrap_err();
+        let DocError::EditRejected { reason } = &ambiguous else {
+            panic!("expected EditRejected, got {ambiguous:?}");
+        };
+        assert!(reason.contains("matches 2 times"), "{reason}");
+
+        // Nothing was written and the version did not move.
+        let read = docs.read(&meta.doc_id).await.unwrap();
+        assert_eq!(read.content, "A\nsame\nB\nsame\n");
+        assert_eq!(read.meta.version, meta.version);
+    }
+
+    /// An edit can grow a document, so the ceiling is checked on the *result* —
+    /// the same rule `append` follows, and the reason the service carries the
+    /// ceiling instead of leaving it at the transport boundary.
+    #[tokio::test]
+    async fn edit_checks_the_resulting_size_against_the_ceiling() {
+        let tmp = TempDir::new().unwrap();
+        let store = LibraryStore::new(tmp.path().to_path_buf());
+        store.ensure_root().await.unwrap();
+        let docs = LibraryDocumentService::new(store)
+            .with_clock(fixed_clock())
+            .with_max_doc_size(16);
+        let meta = seed(&docs, "small", "0123456789\n").await;
+
+        let err = docs
+            .edit(
+                &meta.doc_id,
+                EditDocumentInput {
+                    base_version: meta.version,
+                    edit: edit_of("0123456789", &"x".repeat(32)),
+                },
+            )
+            .await
+            .unwrap_err();
+        assert!(
+            matches!(err, DocError::PayloadTooLarge { .. }),
+            "got {err:?}"
+        );
+        let read = docs.read(&meta.doc_id).await.unwrap();
+        assert_eq!(read.content, "0123456789\n", "nothing was written");
+    }
+
+    /// An imported file has no Markdown body to edit.
+    #[tokio::test]
+    async fn edit_refuses_an_imported_file() {
+        let (_tmp, docs, _dirs) = setup().await;
+        let meta = docs
+            .create_file(CreateFileInput {
+                parent_dir_id: crate::types::ROOT_DIR_ID.into(),
+                name: "report".into(),
+                ext: "pdf".into(),
+                bytes: b"%PDF-1.4".to_vec(),
+                creator: Some("agent:a".into()),
+            })
+            .await
+            .unwrap();
+        let err = docs
+            .edit(
+                &meta.doc_id,
+                EditDocumentInput {
+                    base_version: meta.version,
+                    edit: edit_of("x", "y"),
+                },
+            )
+            .await
+            .unwrap_err();
+        assert!(matches!(err, DocError::BadRequest(_)), "got {err:?}");
+    }
+
+    /// `preview_edit` computes the resulting body without committing: the
+    /// review flow needs that body as its proposal.
+    #[tokio::test]
+    async fn preview_edit_computes_without_writing() {
+        let (_tmp, docs, _dirs) = setup().await;
+        let meta = seed(&docs, "spec", "旧\n").await;
+
+        let preview = docs
+            .preview_edit(&meta.doc_id, &edit_of("旧", "新"))
+            .await
+            .unwrap();
+        assert_eq!(preview.content, "新\n");
+        assert_eq!(preview.replaced, 1);
+
+        let read = docs.read(&meta.doc_id).await.unwrap();
+        assert_eq!(read.content, "旧\n", "preview must not write");
+        assert_eq!(read.meta.version, meta.version, "preview must not bump");
+    }
+
+    /// Regression: N concurrent edits to disjoint blocks of ONE document must
+    /// all survive. Without the per-document lock every writer splices into the
+    /// same starting body, so the last write silently discards the others while
+    /// each call reports success.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn concurrent_edits_of_one_document_all_apply() {
+        let (_tmp, docs, _dirs) = setup().await;
+        let meta = seed(&docs, "spec", "AAA\nBBB\nCCC\nDDD\nEEE\n").await;
+
+        let mut handles = Vec::new();
+        for target in ["AAA", "BBB", "CCC", "DDD", "EEE"] {
+            let docs = docs.clone();
+            let doc_id = meta.doc_id.clone();
+            handles.push(tokio::spawn(async move {
+                for _ in 0..5 {
+                    let version = docs.stat(&doc_id).await.unwrap().meta.version;
+                    match docs
+                        .edit(
+                            &doc_id,
+                            EditDocumentInput {
+                                base_version: version,
+                                edit: edit_of(target, &format!("{target}_x")),
+                            },
+                        )
+                        .await
+                    {
+                        Ok(_) => return,
+                        Err(DocError::VersionConflict { .. }) => continue,
+                        Err(e) => panic!("unexpected error: {e:?}"),
+                    }
+                }
+                panic!("edit of {target} never applied");
+            }));
+        }
+        for h in handles {
+            h.await.unwrap();
+        }
+
+        let read = docs.read(&meta.doc_id).await.unwrap();
+        assert_eq!(read.content, "AAA_x\nBBB_x\nCCC_x\nDDD_x\nEEE_x\n");
+        assert_eq!(read.meta.version, meta.version + 5);
+    }
+
+    /// Regression for the lock's other two callers: `append` is the same
+    /// read-modify-write as `edit`, so N concurrent appenders must all land.
+    /// Before the lock every appender read the same body and the last write
+    /// won — silently losing every earlier chunk.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn concurrent_appends_all_land() {
+        let (_tmp, docs, _dirs) = setup().await;
+        let meta = seed(&docs, "log", "start\n").await;
+
+        let mut handles = Vec::new();
+        for i in 0..5 {
+            let docs = docs.clone();
+            let doc_id = meta.doc_id.clone();
+            handles.push(tokio::spawn(async move {
+                docs.append(
+                    &doc_id,
+                    AppendDocumentInput {
+                        base_version: None,
+                        content: format!("chunk{i}\n"),
+                    },
+                )
+                .await
+                .unwrap();
+            }));
+        }
+        for h in handles {
+            h.await.unwrap();
+        }
+
+        let read = docs.read(&meta.doc_id).await.unwrap();
+        assert_eq!(read.content.lines().count(), 6, "body: {:?}", read.content);
+        for i in 0..5 {
+            assert!(
+                read.content.contains(&format!("chunk{i}\n")),
+                "chunk{i} was lost: {:?}",
+                read.content
+            );
+        }
+        assert_eq!(read.meta.version, meta.version + 5);
+    }
+
+    /// A concurrent `update` must not interleave with an `edit`: both are
+    /// version-guarded, so the loser reports a conflict instead of silently
+    /// overwriting the winner's body.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn update_and_edit_serialize_on_one_document() {
+        let (_tmp, docs, _dirs) = setup().await;
+        let meta = seed(&docs, "spec", "AAA\n").await;
+
+        let edits = docs.clone();
+        let updates = docs.clone();
+        let doc_id = meta.doc_id.clone();
+        let edit_task = tokio::spawn(async move {
+            edits
+                .edit(
+                    &doc_id,
+                    EditDocumentInput {
+                        base_version: 1,
+                        edit: edit_of("AAA", "BBB"),
+                    },
+                )
+                .await
+        });
+        let doc_id = meta.doc_id.clone();
+        let update_task = tokio::spawn(async move {
+            updates
+                .update(
+                    &doc_id,
+                    UpdateDocumentInput {
+                        base_version: 1,
+                        title: None,
+                        content: "ZZZ\n".into(),
+                    },
+                )
+                .await
+        });
+        let (edit_result, update_result) = (edit_task.await.unwrap(), update_task.await.unwrap());
+
+        // Exactly one of the two wins; the other sees a version conflict. What
+        // must not happen is both succeeding (a lost body) or a lost update
+        // sequence.
+        let winners = usize::from(edit_result.is_ok()) + usize::from(update_result.is_ok());
+        assert_eq!(winners, 1, "exactly one writer may win: {edit_result:?} / {update_result:?}");
+        let loser_is_conflict = match (&edit_result, &update_result) {
+            (Err(e), _) => matches!(e, DocError::VersionConflict { .. }),
+            (_, Err(e)) => matches!(e, DocError::VersionConflict { .. }),
+            _ => false,
+        };
+        assert!(loser_is_conflict, "the loser must be a version conflict");
+        assert_eq!(docs.read(&meta.doc_id).await.unwrap().meta.version, 2);
+    }
+
+    /// An imported file has no text body: grep refuses it rather than trying to
+    /// decode binary bytes as UTF-8.
+    #[tokio::test]
+    async fn grep_refuses_an_imported_file() {
+        let (_tmp, docs, _dirs) = setup().await;
+        let meta = docs
+            .create_file(CreateFileInput {
+                parent_dir_id: crate::types::ROOT_DIR_ID.into(),
+                name: "manual".into(),
+                ext: "pdf".into(),
+                bytes: b"%PDF-1.4 binary".to_vec(),
+                creator: Some("agent:a".into()),
+            })
+            .await
+            .unwrap();
+        let query = GrepQuery {
+            pattern: "PDF".into(),
+            regex: false,
+            ignore_case: false,
+            context: 0,
+        };
+        let err = docs.grep(&meta.doc_id, &query, 0, 10).await.unwrap_err();
+        assert!(matches!(err, DocError::BadRequest(_)), "got {err:?}");
     }
 
     /// The size is a read-time projection: the listing reports what is on

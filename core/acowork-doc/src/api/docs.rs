@@ -16,7 +16,8 @@ use crate::limit;
 use serde::Deserialize;
 
 use crate::api::dto::{
-    CopyBody, CreateDocBody, DocMetaDto, DocReadDto, MoveDocBody, RenameDocBody, UpdateDocBody,
+    CopyBody, CreateDocBody, DocMetaDto, DocReadDto, EditDocBody, MoveDocBody, RenameDocBody,
+    UpdateDocBody,
 };
 use crate::api::{ApiError, ApiResult, ApiState, actor_from};
 use crate::error::DocError;
@@ -24,7 +25,8 @@ use crate::path::{parse_import_file_name, validate_doc_id};
 use crate::service::acl::AclTarget;
 use crate::service::copy;
 use crate::service::document::{
-    CreateDocumentInput, CreateFileInput, DocumentService, UpdateDocumentInput,
+    CreateDocumentInput, CreateFileInput, DocumentEdit, DocumentService, EditDocumentInput,
+    UpdateDocumentInput,
 };
 use crate::service::path_renderer::DocPathRenderer;
 use crate::types::{AclRole, DocMeta};
@@ -117,6 +119,44 @@ pub async fn update_doc(
         .await
         .map_err(ApiError::from)?;
     Ok(Json(DocMetaDto::from(meta)))
+}
+
+/// `PATCH /api/docs/:doc_id/content` — targeted replacement inside the body.
+///
+/// The REST counterpart of the `doc_edit` MCP tool, and the narrow alternative
+/// to `PUT /api/docs/:doc_id`: the caller sends only the block it changes, so a
+/// large document costs a small request. Same ACL (`Edit`) and the same
+/// `base_version` guard as the whole-body update, because it is the same
+/// optimistic contract — only the payload size differs.
+pub async fn edit_doc(
+    state: ApiState,
+    headers: HeaderMap,
+    Path(doc_id): Path<String>,
+    DocJson(body): DocJson<EditDocBody>,
+) -> ApiResult<Json<DocMetaDto>> {
+    validate_doc_id(&doc_id)?;
+    let actor = actor_from(&headers);
+    state
+        .acl
+        .check(&actor, AclTarget::Doc(&doc_id), AclRole::Edit)
+        .await
+        .map_err(ApiError::from)?;
+    let outcome = state
+        .docs
+        .edit(
+            &doc_id,
+            EditDocumentInput {
+                base_version: body.base_version,
+                edit: DocumentEdit {
+                    old_string: body.old_string,
+                    new_string: body.new_string,
+                    replace_all: body.replace_all,
+                },
+            },
+        )
+        .await
+        .map_err(ApiError::from)?;
+    Ok(Json(DocMetaDto::from(outcome.meta)))
 }
 
 /// `PATCH /api/docs/:doc_id/title` — rename a document.

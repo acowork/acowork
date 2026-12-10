@@ -13,7 +13,9 @@
 //! | `doc_list` | `ls`（含 query 过滤 + 分页） | 只读 |
 //! | `doc_read` | `read`（全文 + 元数据） | 只读 |
 //! | `doc_stat` | `stat`（仅元数据，不读正文） | 只读 |
+//! | `doc_grep` | `grep`（文档内定位：行号 + 命中行 + 字符偏移） | 只读 |
 //! | `doc_write` | `open(O_CREAT\|O_TRUNC)` / `>>` / `O_EXCL` + `write` | 写 |
+//! | `doc_edit` | `sed -i` / `patch(1)`（块替换，不传全文） | 写 |
 //! | `doc_move` | `mv`（含 rename；temp+rename = 原子发布） | 写（需所有权；无主文档按 ACL） |
 //! | `doc_remove` | `unlink`（进回收站，可恢复） | 写（需所有权；无主文档按 ACL） |
 //! | `doc_mkdir` | `mkdir -p` | 写 |
@@ -113,7 +115,7 @@ pub const DOC_TOOL_MANIFEST: &str = r#"{
     },
     {
       "name": "doc_write",
-      "description": "Write a document's content. One tool for create / overwrite / append; whether the write takes effect immediately or becomes a human review request is decided by policy, not by this tool's name. Returns status \"applied\" with the new version, or status \"pending_review\" with a request_id to poll via doc_check_request. For content larger than one call: write chunk 1 with mode=\"create\" to a temporary name, append the rest with mode=\"append\", then publish atomically with doc_move. Every document lives INSIDE a library: a `ref` with no `/` sits on the library shelf (the root), which takes no new documents from an agent — such a create is rejected; write inside a library, e.g. \"研发/纪要.md\". Existing root-level documents can still be edited by path.",
+      "description": "Write a document's content. One tool for create / overwrite / append; whether the write takes effect immediately or becomes a human review request is decided by policy, not by this tool's name. Returns status \"applied\" with the new version, or status \"pending_review\" with a request_id to poll via doc_check_request. For content larger than one call: write chunk 1 with mode=\"create\" to a temporary name, append the rest with mode=\"append\", then publish atomically with doc_move. Every document lives INSIDE a library: a `ref` with no `/` sits on the library shelf (the root), which takes no new documents from an agent — such a create is rejected; write inside a library, e.g. \"研发/纪要.md\". Existing root-level documents can still be edited by path. For changing part of an EXISTING document, use doc_edit — it needs only the block you change, not the whole body.",
       "inputSchema": {
         "type": "object",
         "required": ["ref", "content"],
@@ -144,6 +146,38 @@ pub const DOC_TOOL_MANIFEST: &str = r#"{
           "source_path": {
             "type": "string",
             "description": "Create-only provenance: original file path the content came from (recorded on the new document)."
+          }
+        }
+      }
+    },
+    {
+      "name": "doc_edit",
+      "description": "Replace text in an existing document (old_string → new_string). old_string must uniquely match unless replace_all=true. Prefer doc_read on the target first, and doc_stat for its version. The whole body never travels: only the fragment you name, so editing a long document costs the same as editing a line. Matching is exact first, then whitespace-flexible per line, so indentation differences survive; a match that is absent or ambiguous is an error, never a silent no-op. Returns status \"applied\" with the new version, or status \"pending_review\" with a request_id when the document belongs to someone else. Use doc_write to create a new document or to replace one's entire body.",
+      "inputSchema": {
+        "type": "object",
+        "required": ["ref", "old_string", "new_string"],
+        "properties": {
+          "ref": {
+            "type": "string",
+            "description": "Target document: doc_id (doc-xxxx) or relative path ending in .md, e.g. \"研发/纪要.md\"."
+          },
+          "old_string": {
+            "type": "string",
+            "description": "Exact text to find. Must match exactly once unless replace_all=true. Include the surrounding lines you need to disambiguate; include the trailing newline to replace whole lines."
+          },
+          "new_string": {
+            "type": "string",
+            "description": "Replacement text. Empty deletes old_string."
+          },
+          "replace_all": {
+            "type": "boolean",
+            "default": false,
+            "description": "Replace every exact occurrence of old_string (default false; requires a unique match when false)"
+          },
+          "if_version": {
+            "type": "integer",
+            "minimum": 0,
+            "description": "Optimistic concurrency guard: fail with a version conflict unless the document is still at this version. Omit to edit the current version."
           }
         }
       }
@@ -195,6 +229,54 @@ pub const DOC_TOOL_MANIFEST: &str = r#"{
           "path": {
             "type": "string",
             "description": "Full relative path of the new directory, e.g. \"研发/文档库\". Must sit inside an existing library, so it always contains at least one `/`."
+          }
+        }
+      }
+    },
+    {
+      "name": "doc_grep",
+      "description": "Find WHERE a text occurs inside ONE document: matching lines with their 1-based line number, column, the line verbatim, and the character offset to pass to doc_read. Literal match by default (like grep -F); set regex=true for a pattern (like grep -E). One hit per line; report the full matching-line count even when the page is capped. This is the step before doc_edit: grep to locate, read the hit's window, then edit with the exact text. Requires view on the document.",
+      "inputSchema": {
+        "type": "object",
+        "required": ["ref", "pattern"],
+        "properties": {
+          "ref": {
+            "type": "string",
+            "description": "Target document: doc_id (doc-xxxx) or relative path ending in .md, e.g. \"研发/纪要.md\"."
+          },
+          "pattern": {
+            "type": "string",
+            "description": "Text to find. Matched literally unless regex=true."
+          },
+          "regex": {
+            "type": "boolean",
+            "default": false,
+            "description": "Treat pattern as a regular expression instead of literal text."
+          },
+          "ignore_case": {
+            "type": "boolean",
+            "default": false,
+            "description": "Case-insensitive matching."
+          },
+          "context": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 20,
+            "default": 0,
+            "description": "Lines of context to return around each hit (capped at 20)."
+          },
+          "offset": {
+            "type": "integer",
+            "minimum": 0,
+            "default": 0,
+            "description": "How many matching lines to skip first (paging over hits). `notice` names the offset to resume from."
+          },
+          "limit": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 20,
+            "default": 10,
+            "description": "Maximum hits to return. `match_lines` reports the true total, and `truncated` is set when the page cut it short."
           }
         }
       }
@@ -343,8 +425,8 @@ mod tests {
         let tools = manifest_tools();
         assert_eq!(
             tools.len(),
-            13,
-            "9 filesystem/review tools + 4 P2 additions (requests, trash, restore, rmdir)"
+            15,
+            "11 filesystem/review tools (incl. doc_edit, doc_grep) + 4 P2 additions (requests, trash, restore, rmdir)"
         );
         for t in &tools {
             assert!(t["name"].as_str().unwrap().starts_with("doc_"));
@@ -440,7 +522,7 @@ mod tests {
                 "`{banned}` encodes a use case or a gate in the verb; use doc_write + policy instead (tools: {names:?})"
             );
         }
-        for required in ["doc_write", "doc_stat", "doc_move", "doc_remove"] {
+        for required in ["doc_write", "doc_edit", "doc_stat", "doc_move", "doc_remove"] {
             assert!(
                 names.contains(&required.to_string()),
                 "missing filesystem primitive `{required}` (tools: {names:?})"

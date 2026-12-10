@@ -32,6 +32,17 @@ pub enum DocError {
     #[error("bad request: {0}")]
     BadRequest(String),
 
+    /// A targeted edit ([`crate::service::document::DocumentEdit`]) could not
+    /// be applied: `old_string` is empty, absent, ambiguous, or its line
+    /// endings contradict the document's.
+    ///
+    /// A distinct variant rather than `BadRequest` because the caller's next
+    /// move is specific and the tool layer needs to say it: re-read the
+    /// document and retry with the exact text — **not** fall back to rewriting
+    /// the whole body (which is the cost this primitive exists to avoid).
+    #[error("edit rejected: {reason}")]
+    EditRejected { reason: String },
+
     #[error("path traversal detected: {0}")]
     PathTraversal(String),
 
@@ -135,9 +146,11 @@ impl DocError {
         use DocError::*;
         match self {
             DocNotFound(_) | DirNotFound(_) | RequestNotFound(_) => StatusCode::NOT_FOUND,
-            InvalidId(_) | BadRequest(_) | PathTraversal(_) | ReservedName(_) => {
-                StatusCode::BAD_REQUEST
-            }
+            InvalidId(_)
+            | BadRequest(_)
+            | EditRejected { .. }
+            | PathTraversal(_)
+            | ReservedName(_) => StatusCode::BAD_REQUEST,
             PayloadTooLarge { .. } => StatusCode::PAYLOAD_TOO_LARGE,
             NameConflict(_) | VersionConflict { .. } => StatusCode::CONFLICT,
             AlreadyReviewed(_) | RequestExpired(_) | TrashMissing(_) => StatusCode::NOT_FOUND,
@@ -157,6 +170,7 @@ impl DocError {
             RequestNotFound(_) => "request_not_found",
             InvalidId(_) => "invalid_id",
             BadRequest(_) => "bad_request",
+            EditRejected { .. } => "edit_rejected",
             PathTraversal(_) => "path_traversal",
             ReservedName(_) => "reserved_name",
             PayloadTooLarge { .. } => "payload_too_large",

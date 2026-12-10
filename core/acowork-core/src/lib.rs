@@ -95,6 +95,7 @@ pub mod shell_discovery;
 pub mod shutdown;
 pub mod storage;
 pub mod supervisor;
+pub mod textedit;
 pub mod timeout_config;
 pub mod tools;
 pub mod turn_speaker;

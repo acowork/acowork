@@ -39,6 +39,21 @@ pub struct UpdateDocBody {
     pub content: String,
 }
 
+/// Body of `PATCH /api/docs/{id}/content` — a targeted replacement inside the
+/// existing body, as opposed to [`UpdateDocBody`]'s whole-document replacement.
+#[derive(Debug, Deserialize)]
+pub struct EditDocBody {
+    /// Last-known version for optimistic concurrency.
+    pub base_version: u64,
+    /// Exact text to replace. Must match exactly once unless `replace_all`.
+    pub old_string: String,
+    /// Replacement text (empty deletes `old_string`).
+    pub new_string: String,
+    /// Replace every exact occurrence.
+    #[serde(default)]
+    pub replace_all: bool,
+}
+
 #[derive(Debug, Deserialize)]
 pub struct RenameDocBody {
     /// Last-known version (required — renaming changes the disk name).

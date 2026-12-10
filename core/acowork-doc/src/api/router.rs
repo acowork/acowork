@@ -83,6 +83,7 @@ pub fn doc_router(state: DocState) -> Router {
         .route("/docs/{doc_id}", put(c::update_doc))
         .route("/docs/{doc_id}", delete(c::delete_doc))
         .route("/docs/{doc_id}/title", patch(c::rename_doc))
+        .route("/docs/{doc_id}/content", patch(c::edit_doc))
         .route("/docs/{doc_id}/move", post(c::move_doc))
         .route("/docs/{doc_id}/copy", post(c::copy_doc))
         .route(

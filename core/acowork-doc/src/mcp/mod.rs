@@ -96,11 +96,16 @@ const CODE_FORBIDDEN: i32 = -32002;
 impl DocError {
     /// MCP JSON-RPC error code（协议级之外的业务错误映射）。
     ///
-    /// - `Forbidden` → -32002（客户端分类为 `[permission]`，不重试）
+    /// - `Forbidden` / `AclDenied` → -32002（客户端分类为 `[permission]`，不重试）
     /// - 其余 `DocError` → -32603（内部错误）
+    ///
+    /// `AclDenied` 必须走权限码：它是**节点 ACL** 的拒绝（"你能看但不能改"），
+    /// 而 `-32603` 会让客户端把一次权限拒绝当成服务端故障去重试——正是这类写入
+    /// 最不该重试。早先只有 `Forbidden` 在映射里，ACL 拒绝因此一直被误分类。
     pub fn mcp_error_code(&self) -> i32 {
         match self {
             DocError::Forbidden(_)
+            | DocError::AclDenied { .. }
             | DocError::RootLibraryForbidden
             | DocError::RootDocumentForbidden => CODE_FORBIDDEN,
             _ => INTERNAL_ERROR,
@@ -537,13 +542,15 @@ mod tests {
         .await;
         assert_eq!(status, StatusCode::OK);
         let tools = value["result"]["tools"].as_array().unwrap();
-        assert_eq!(tools.len(), 13);
+        assert_eq!(tools.len(), 15);
         let names: Vec<&str> = tools.iter().map(|t| t["name"].as_str().unwrap()).collect();
         for expected in [
             "doc_list",
             "doc_read",
             "doc_stat",
+            "doc_grep",
             "doc_write",
+            "doc_edit",
             "doc_move",
             "doc_remove",
             "doc_check_request",

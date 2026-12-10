@@ -46,8 +46,15 @@ function lightness(css: string, scopeStart: number, scopeEnd: number, token: str
   // writes `hsl(0 0% <L>%)`. Either way the lightness is the LAST number
   // before the closing paren, so match it that way.
   const decl = new RegExp(`^\\s*${token}:\\s*hsl\\([^;]*?(\\d+(?:\\.\\d+)?)%\\s*\\);`, "m").exec(body);
-  expect(decl, `token ${token} not found in scope`).not.toBeNull();
-  return Number(decl![1]);
+  if (decl) return Number(decl[1]);
+  // The default palette writes the editor canvas / Monaco backgrounds in hex
+  // (`#FFFFFF`, `#1E1E1E`), so fall back to an exact HSL lightness for them:
+  // L = (max + min) / 2 of the channels, rounded to a tenth.
+  const hex = new RegExp(`^\\s*${token}:\\s*#([0-9a-fA-F]{6})\\s*;`, "m").exec(body);
+  expect(hex, `token ${token} not found in scope`).not.toBeNull();
+  const n = parseInt(hex![1], 16);
+  const channels = [(n >> 16) & 255, (n >> 8) & 255, n & 255];
+  return Math.round(((Math.max(...channels) + Math.min(...channels)) / 2 / 255) * 1000) / 10;
 }
 
 /** The text between a scope's selector and its matching close brace. */
@@ -115,6 +122,27 @@ describe("theme pack surface ladder", () => {
       expect(l("--color-input-border"), `${pack.id} dark field border`).toBeGreaterThan(
         l("--color-input-bg"),
       );
+    }
+  });
+
+  it("keeps the document canvas lighter than the chat plane in every pack", () => {
+    // The Bug: the default palette puts the file pane's canvas (#FFFFFF) one
+    // step above the chat plane (#FCFCFC), so the two panes read as separate
+    // surfaces. Every pack shipped the SAME lightness for both (95/95 —
+    // clay 94/94), so switching a pack welded the file pane into the chat
+    // pane: no seam, and the canvas dropped to the chat plane's tint instead
+    // of staying the brightest step. Dark already held (11.8 vs 8).
+    // Asserted as an ORDER, not a number: a pack owns its hues, the default
+    // owns the relationship.
+    for (const pack of THEME_PACKS) {
+      const css = readFileSync(resolve(THEMES_DIR, `${pack.id}.css`), "utf8");
+      for (const selector of [`:root.theme-${pack.id} {`, `:root.theme-${pack.id}.dark {`]) {
+        const [start, end] = scopeBounds(css, selector);
+        expect(
+          lightness(css, start, end, "--color-editor-canvas"),
+          `${pack.id} ${selector} canvas vs chat plane`,
+        ).toBeGreaterThan(lightness(css, start, end, "--color-chat-body"));
+      }
     }
   });
 

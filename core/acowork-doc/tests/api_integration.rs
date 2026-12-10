@@ -1209,3 +1209,147 @@ async fn copy_and_move_paths() {
         .await;
     assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");
 }
+
+// ── docs: targeted content edit (PATCH /docs/{id}/content) ─────────────
+
+/// The REST face of `doc_edit`: a fragment in, one version bump, everything
+/// else byte-identical — and the same optimistic + refusal semantics as the
+/// whole-body update it complements.
+#[tokio::test]
+async fn patch_content_edits_a_fragment_and_guards_the_version() {
+    let srv = spawn().await;
+    let doc_id = srv
+        .mkdoc("root", "规格", "# 标题\n\n旧段落\n\n尾注\n")
+        .await;
+
+    let (status, body) = srv
+        .patch(
+            &format!("/docs/{doc_id}/content"),
+            json!({
+                "base_version": 1,
+                "old_string": "旧段落",
+                "new_string": "新段落",
+            }),
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body["version"], 2);
+
+    let (_, read) = srv.get(&format!("/docs/{doc_id}")).await;
+    assert_eq!(read["content"], "# 标题\n\n新段落\n\n尾注\n");
+
+    // Stale guard: 409, and the body says which version is current.
+    let (status, body) = srv
+        .patch(
+            &format!("/docs/{doc_id}/content"),
+            json!({ "base_version": 1, "old_string": "新段落", "new_string": "x" }),
+        )
+        .await;
+    assert_eq!(status, StatusCode::CONFLICT, "{body}");
+    assert_eq!(TestServer::error_code(&body), "version_conflict");
+
+    // Unresolvable fragment: 400 with its own code, not `bad_request` — the
+    // MCP face reports `edit_rejected` for the same refusal.
+    let (status, body) = srv
+        .patch(
+            &format!("/docs/{doc_id}/content"),
+            json!({ "base_version": 2, "old_string": "不存在", "new_string": "x" }),
+        )
+        .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");
+    assert_eq!(TestServer::error_code(&body), "edit_rejected");
+
+    // `replace_all` is the explicit opt-in for a repeated fragment.
+    let doc_id = srv.mkdoc("root", "重复", "a\nb\na\n").await;
+    let (status, body) = srv
+        .patch(
+            &format!("/docs/{doc_id}/content"),
+            json!({
+                "base_version": 1,
+                "old_string": "a",
+                "new_string": "z",
+                "replace_all": true,
+            }),
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let (_, read) = srv.get(&format!("/docs/{doc_id}")).await;
+    assert_eq!(read["content"], "z\nb\nz\n");
+}
+
+// ── docs: targeted edit (PATCH /docs/{id}/content) ─────────────────────
+
+/// The REST face of `doc_edit`. Three outcomes matter and each has its own
+/// wire shape: applied, refused-because-ambiguous, refused-because-stale.
+#[tokio::test(flavor = "multi_thread")]
+async fn patch_content_edits_a_block_instead_of_resending_the_body() {
+    let srv = spawn().await;
+    let (status, body) = srv
+        .post(
+            "/docs",
+            json!({ "parent_dir_id": "root", "title": "spec", "content": "# T
+
+alpha
+beta
+" }),
+        )
+        .await;
+    assert_eq!(status, StatusCode::CREATED, "{body}");
+    let doc_id = body["doc_id"].as_str().unwrap().to_string();
+
+    // Applied: only the changed block crossed the wire.
+    let (status, body) = srv
+        .patch(
+            &format!("/docs/{doc_id}/content"),
+            json!({ "base_version": 1, "old_string": "beta", "new_string": "BETA" }),
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body["version"], 2);
+    let (_, body) = srv.get(&format!("/docs/{doc_id}")).await;
+    assert_eq!(body["content"], "# T
+
+alpha
+BETA
+");
+
+    // No match: `edit_rejected` — a bad request, not a 404 and not a 500.
+    let (status, body) = srv
+        .patch(
+            &format!("/docs/{doc_id}/content"),
+            json!({ "base_version": 2, "old_string": "nope", "new_string": "x" }),
+        )
+        .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");
+    assert_eq!(TestServer::error_code(&body), "edit_rejected");
+
+    // Ambiguous match: refused rather than "edit the first one".
+    let (status, body) = srv
+        .patch(
+            &format!("/docs/{doc_id}/content"),
+            json!({ "base_version": 2, "old_string": "a", "new_string": "x" }),
+        )
+        .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");
+    assert_eq!(TestServer::error_code(&body), "edit_rejected");
+
+    // `replace_all` is the explicit way to mean "every occurrence".
+    let (status, body) = srv
+        .patch(
+            &format!("/docs/{doc_id}/content"),
+            json!({ "base_version": 2, "old_string": "a", "new_string": "x", "replace_all": true }),
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body["version"], 3);
+
+    // Stale `base_version`: the same optimistic contract as the whole-body PUT.
+    let (status, body) = srv
+        .patch(
+            &format!("/docs/{doc_id}/content"),
+            json!({ "base_version": 2, "old_string": "BETA", "new_string": "gamma" }),
+        )
+        .await;
+    assert_eq!(status, StatusCode::CONFLICT, "{body}");
+    assert_eq!(TestServer::error_code(&body), "version_conflict");
+}

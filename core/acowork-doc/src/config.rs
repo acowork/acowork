@@ -116,7 +116,7 @@ fn default_trash_retention_days() -> u32 {
 }
 
 fn default_max_doc_size() -> usize {
-    2 * 1024 * 1024
+    crate::limit::DEFAULT_MAX_DOC_SIZE_BYTES
 }
 
 impl Default for DocConfig {

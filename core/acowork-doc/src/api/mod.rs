@@ -55,6 +55,11 @@ impl IntoResponse for ApiError {
             DocError::BadRequest(_)
             | DocError::PathTraversal(_)
             | DocError::ReservedName(_) => (StatusCode::BAD_REQUEST, "bad_request"),
+            // Its own code, matching `DocError::code()`: a rejected targeted
+            // edit is actionable ("re-read and retry"), and collapsing it into
+            // `bad_request` would make the two wire faces disagree about the
+            // same refusal.
+            DocError::EditRejected { .. } => (StatusCode::BAD_REQUEST, "edit_rejected"),
             DocError::PayloadTooLarge { .. } => {
                 (StatusCode::PAYLOAD_TOO_LARGE, "payload_too_large")
             }

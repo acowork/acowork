@@ -72,7 +72,10 @@ impl DocState {
     pub async fn new(config: DocConfig) -> Result<Self> {
         let store = LibraryStore::new(config.data_dir.clone());
         store.ensure_root().await?;
-        let docs = Arc::new(LibraryDocumentService::new(store.clone()));
+        let docs = Arc::new(
+            LibraryDocumentService::new(store.clone())
+                .with_max_doc_size(config.max_doc_size_bytes),
+        );
         let dirs = Arc::new(LibraryDirectoryService::new(store.clone()));
         let docs_dyn = docs.clone() as Arc<dyn DocumentService>;
         // RequestService reviews by merging through the DocumentService

@@ -41,8 +41,10 @@ pub mod acl;
 pub mod copy;
 pub mod directory;
 pub mod directory_impl;
+pub mod doc_locks;
 pub mod document;
 pub mod document_impl;
+pub mod grep;
 pub mod path_renderer;
 pub mod policy;
 pub mod project_docs;
@@ -57,7 +59,12 @@ pub mod user_docs;
 pub use acl::{AclService, AclTarget, ActorCtx, Effective, LOCAL_HUMAN_ACTOR, PermissionsView};
 pub use directory::{CreateDirectoryInput, DirectoryService};
 pub use directory_impl::LibraryDirectoryService;
-pub use document::{CreateDocumentInput, DocumentService, UpdateDocumentInput};
+pub use doc_locks::DocLocks;
+pub use grep::{GrepError, GrepHit, GrepOutcome, GrepQuery};
+pub use document::{
+    AppendDocumentInput, CreateDocumentInput, DocumentEdit, DocumentService, EditDocumentInput,
+    EditOutcome, EditPreview, UpdateDocumentInput,
+};
 pub use document_impl::LibraryDocumentService;
 pub use path_renderer::DocPathRenderer;
 pub use policy::{OwnerGate, WriteGate, gate_owner, gate_write};

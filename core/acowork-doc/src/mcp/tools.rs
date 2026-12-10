@@ -23,8 +23,10 @@ use crate::path::validate_request_id;
 use crate::service::acl::{AclTarget, ActorCtx};
 use crate::service::directory::{CreateDirectoryInput, DirectoryService};
 use crate::service::document::{
-    AppendDocumentInput, CreateDocumentInput, DocumentService, UpdateDocumentInput,
+    AppendDocumentInput, CreateDocumentInput, DocumentEdit, DocumentService, EditDocumentInput,
+    UpdateDocumentInput,
 };
+use crate::service::grep::GrepQuery;
 use crate::service::path_renderer::DocPathRenderer;
 use crate::service::policy::{OwnerGate, WriteGate, gate_owner, gate_write};
 use crate::service::request::{RequestService, SubmitRequestInput};
@@ -123,6 +125,29 @@ async fn gate_create(state: &DocState, actor: &str, parent_dir_id: &str) -> Resu
                 is_admin: false,
             },
             AclTarget::Dir(parent_dir_id),
+            AclRole::Edit,
+        )
+        .await
+}
+
+/// 内容写闸门：先按**节点 ACL** 判 `Edit`，再由 [`gate_write`] 决定生效还是转评审。
+///
+/// 两道闸门回答两个不同的问题，缺一不可：
+/// - ACL 回答"这个人能不能碰这个节点"——人类把某篇文档收紧成只读后，MCP 面必须和
+///   REST 面（`PUT /api/docs/:id` → `AclTarget::Doc` + `Edit`）一样被挡住；
+/// - [`gate_write`] 回答"这次改动是我自己的还是别人的"——别人的走审阅队列。
+///
+/// 早先只有后者，creator 就绕过了前者：文档作者可以把人在 ACL 上收紧过的文档继续
+/// 改写。`doc_write` / `doc_edit` 都从这里过。
+async fn gate_edit_content(state: &DocState, actor: &str, doc_id: &str) -> Result<()> {
+    state
+        .acl
+        .check(
+            &ActorCtx {
+                id: Some(actor.to_string()),
+                is_admin: false,
+            },
+            AclTarget::Doc(doc_id),
             AclRole::Edit,
         )
         .await
@@ -381,6 +406,126 @@ async fn doc_read(state: &DocState, actor: Option<&str>, args: Value) -> Result<
     }
     Ok(v)
 }
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct GrepArgs {
+    #[serde(rename = "ref")]
+    reference: String,
+    pattern: String,
+    #[serde(default)]
+    regex: bool,
+    #[serde(default)]
+    ignore_case: bool,
+    #[serde(default)]
+    context: usize,
+    #[serde(default)]
+    offset: usize,
+    #[serde(default)]
+    limit: Option<usize>,
+}
+
+#[cfg(test)]
+impl GrepArgs {
+    const FIELDS: &'static [&'static str] = &[
+        "ref",
+        "pattern",
+        "regex",
+        "ignore_case",
+        "context",
+        "offset",
+        "limit",
+    ];
+}
+
+/// `doc_grep` — `grep`: **where** does this text occur inside one document?
+///
+/// The missing first step of the locate → read → edit chain. `doc_search`
+/// answers "which documents mention X" and hands back a snippet; a targeted
+/// edit needs the opposite — the line itself, verbatim, plus its position — so
+/// without this tool the only way to build an exact `old_string` is to page the
+/// whole body through the model's context.
+///
+/// Matching mirrors grep: literal by default (`grep -F`), a regular expression
+/// with `regex: true` (`grep -E`), `ignore_case` independent of either, at most
+/// one hit per line, 1-based line numbers. It runs **in this process** rather
+/// than shelling out to a `grep` binary: the service ships on Windows, where
+/// `grep` is not present and a child process' stdout encoding would mangle
+/// UTF-8 Chinese patterns; and the offsets a caller needs are character-based
+/// (`doc_read`'s unit), which an external tool's byte offsets would only have
+/// to be converted into afterwards.
+///
+/// Read-only, so it needs `view` — same gate as `doc_read`.
+async fn doc_grep(state: &DocState, actor: Option<&str>, args: Value) -> Result<Value> {
+    let a: GrepArgs = parse_args("doc_grep", args)?;
+    let (_dir, doc_id) =
+        resolve_doc_ref(state.dirs.as_ref(), state.docs.as_ref(), &a.reference).await?;
+    gate_view(state, actor, AclTarget::Doc(&doc_id)).await?;
+    let query = GrepQuery {
+        pattern: a.pattern,
+        regex: a.regex,
+        ignore_case: a.ignore_case,
+        context: a.context.min(MAX_GREP_CONTEXT),
+    };
+    let limit = page_limit(a.limit);
+    let found = state.docs.grep(&doc_id, &query, a.offset, limit).await?;
+    let path = DocPathRenderer::new(state.dirs.as_ref())
+        .doc_path(state.docs.as_ref(), &doc_id)
+        .await?;
+
+    let hits: Vec<Value> = found
+        .outcome
+        .hits
+        .iter()
+        .map(|h| {
+            json!({
+                "line": h.line,
+                "column": h.column,
+                "char_offset": h.char_offset,
+                "text": h.text,
+                "matches_on_line": h.matches_on_line,
+                "before": h.before,
+                "after": h.after,
+            })
+        })
+        .collect();
+
+    let mut v = json!({
+        "doc_id": doc_id,
+        "name": found.meta.name,
+        "path": path,
+        "version": found.meta.version,
+        "pattern": query.pattern,
+        "regex": query.regex,
+        "ignore_case": query.ignore_case,
+        "line_count": found.outcome.line_count,
+        "content_chars": found.outcome.char_count,
+        "match_lines": found.outcome.match_lines,
+        "returned": hits.len(),
+        "hits": hits,
+    });
+    if found.outcome.truncated {
+        let next = a.offset + hits.len();
+        v["truncated"] = Value::Bool(true);
+        v["notice"] = Value::String(format!(
+            "Showing matching lines {}..{} of {}. Call doc_grep again with offset={next} for the rest, or narrow the pattern.",
+            a.offset,
+            a.offset + hits.len(),
+            found.outcome.match_lines
+        ));
+    } else if found.outcome.hits.is_empty() {
+        v["notice"] = Value::String(
+            "No matching line. doc_grep is literal by default — set regex=true for a pattern, or ignore_case=true if the case is unknown."
+                .to_string(),
+        );
+    }
+    Ok(v)
+}
+
+/// Ceiling on requested context lines: a caller asking for 10 000 lines of
+/// context per hit would get the whole document back one hit at a time, which
+/// is the read this tool exists to avoid.
+const MAX_GREP_CONTEXT: usize = 20;
 
 /// `doc_stat` — 仅元数据（`stat(2)`）：version / size / creator / 时间。
 ///
@@ -668,6 +813,7 @@ async fn doc_write(state: &DocState, actor: &str, args: Value) -> Result<Value> 
 
         // ── overwrite / append an existing document ─────────────────
         (mode, Some(meta)) => {
+            gate_edit_content(state, actor, &meta.doc_id).await?;
             let base_version = a.if_version.unwrap_or(meta.version);
             if base_version != meta.version {
                 return Err(DocError::VersionConflict {
@@ -749,6 +895,136 @@ async fn doc_write(state: &DocState, actor: &str, args: Value) -> Result<Value> 
                     }))
                 }
             }
+        }
+    }
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct EditArgs {
+    #[serde(rename = "ref")]
+    reference: String,
+    old_string: String,
+    new_string: String,
+    #[serde(default)]
+    replace_all: bool,
+    #[serde(default)]
+    if_version: Option<u64>,
+}
+
+#[cfg(test)]
+impl EditArgs {
+    const FIELDS: &'static [&'static str] =
+        &["ref", "old_string", "new_string", "replace_all", "if_version"];
+}
+
+/// Guidance appended to a rejected edit. The caller's failure mode is to give
+/// up on the fragment and re-send the whole document through `doc_write`, which
+/// is exactly the cost this tool exists to remove — so the error says where to
+/// go instead.
+const EDIT_RETRY_HINT: &str = "Re-read the document with doc_read and retry doc_edit with text      that matches exactly; do not rewrite the whole document with doc_write.";
+
+/// `doc_edit` — `sed -i` / `patch(1)`: replace a block inside an existing
+/// document.
+///
+/// Split from `doc_write` for the same reason the builtin `file_write` and
+/// `file_edit` are split: writing a whole body and changing part of one are
+/// different intents, and one tool doing both makes the caller choose a mode
+/// before it can express either. `doc_write` creates and replaces whole
+/// documents; this one edits what is already there, and never needs the caller
+/// to hold the rest of the body.
+///
+/// Matching rules are shared with `file_edit`
+/// ([`acowork_core::textedit`]): exact match first, whitespace-flexible line
+/// match as the fallback, "must be unique unless `replace_all`", CRLF
+/// normalization. A failed match is an error, never a silent no-op.
+///
+/// Governance is **not** in the verb: the same `gate_write` policy that decides
+/// `doc_write` decides here, so editing someone else's document returns
+/// `pending_review` with the materialized result as the proposal.
+async fn doc_edit(state: &DocState, actor: &str, args: Value) -> Result<Value> {
+    let a: EditArgs = parse_args("doc_edit", args)?;
+    let (_dir, doc_id) =
+        resolve_doc_ref(state.dirs.as_ref(), state.docs.as_ref(), &a.reference).await?;
+    // `stat`, not `read`: the gate needs the creator and the version, never the
+    // body — reading it here would undo the point of a targeted edit.
+    gate_edit_content(state, actor, &doc_id).await?;
+    let st = state.docs.stat(&doc_id).await?;
+    let base_version = a.if_version.unwrap_or(st.meta.version);
+    if base_version != st.meta.version {
+        return Err(DocError::VersionConflict {
+            base_version,
+            current_version: st.meta.version,
+        });
+    }
+    let edit = DocumentEdit {
+        old_string: a.old_string,
+        new_string: a.new_string,
+        replace_all: a.replace_all,
+    };
+    let hint = |error: DocError| match error {
+        DocError::EditRejected { reason } => DocError::EditRejected {
+            reason: format!("{reason}. {EDIT_RETRY_HINT}"),
+        },
+        other => other,
+    };
+
+    match gate_write(actor, false, st.meta.creator.as_deref()) {
+        WriteGate::Apply => {
+            let outcome = state
+                .docs
+                .edit(
+                    &doc_id,
+                    EditDocumentInput {
+                        base_version,
+                        edit: edit.clone(),
+                    },
+                )
+                .await
+                .map_err(hint)?;
+            let path = DocPathRenderer::new(state.dirs.as_ref())
+                .doc_path(state.docs.as_ref(), &outcome.meta.doc_id)
+                .await?;
+            let mut v = json!({
+                "status": "applied",
+                "doc_id": outcome.meta.doc_id,
+                "name": outcome.meta.name,
+                "path": path,
+                "version": outcome.meta.version,
+                "replaced": outcome.replaced,
+            });
+            if outcome.whitespace_flex {
+                v["whitespace_flex"] = Value::Bool(true);
+                v["notice"] = Value::String(
+                    "old_string matched with whitespace flexibility: the document's indentation \
+                     differs from what you sent. Verify the replaced block before relying on it."
+                        .to_string(),
+                );
+            }
+            Ok(v)
+        }
+        WriteGate::Review => {
+            // The review flow models a proposal as a whole document, so the
+            // edit is materialized against the version it was based on. The
+            // reviewer therefore sees the resulting body, not a diff op.
+            let preview = state.docs.preview_edit(&doc_id, &edit).await.map_err(hint)?;
+            let req = state
+                .requests
+                .submit(SubmitRequestInput {
+                    doc_id: doc_id.clone(),
+                    base_version,
+                    content: preview.content,
+                    submitted_by: actor.to_string(),
+                })
+                .await?;
+            Ok(json!({
+                "status": "pending_review",
+                "request_id": req.request_id,
+                "doc_id": req.doc_id,
+                "path": req.path,
+                "base_version": req.base_version,
+                "replaced": preview.replaced,
+            }))
         }
     }
 }
@@ -943,6 +1219,7 @@ pub async fn dispatch(
         "doc_list" => doc_list(state, actor, args).await,
         "doc_read" => doc_read(state, actor, args).await,
         "doc_stat" => doc_stat(state, actor, args).await,
+        "doc_grep" => doc_grep(state, actor, args).await,
         "doc_search" => doc_search(state, actor, args).await,
         "doc_check_request" => doc_check_request(state, args).await,
 
@@ -954,6 +1231,10 @@ pub async fn dispatch(
         "doc_write" => {
             let actor = require_actor(actor)?;
             doc_write(state, actor, args).await
+        }
+        "doc_edit" => {
+            let actor = require_actor(actor)?;
+            doc_edit(state, actor, args).await
         }
         "doc_move" => {
             let actor = require_actor(actor)?;
@@ -2438,7 +2719,9 @@ pub(crate) const MANIFEST_FIELDS: &[(&str, &[&str])] = &[
     ("doc_list", ListArgs::FIELDS),
     ("doc_read", ReadArgs::FIELDS),
     ("doc_stat", DocRefArgs::FIELDS),
+    ("doc_grep", GrepArgs::FIELDS),
     ("doc_write", WriteArgs::FIELDS),
+    ("doc_edit", EditArgs::FIELDS),
     ("doc_move", MoveArgs::FIELDS),
     ("doc_remove", RemoveArgs::FIELDS),
     ("doc_mkdir", MkdirArgs::FIELDS),

@@ -12,6 +12,7 @@
 use async_trait::async_trait;
 
 use crate::error::Result;
+use crate::service::grep::{GrepOutcome, GrepQuery};
 use crate::types::{Ace, DocMeta, DocRead, ImportSource};
 
 /// Input for creating a new document.
@@ -95,6 +96,71 @@ pub struct AppendDocumentInput {
     pub content: String,
 }
 
+/// A targeted replacement inside an existing document body.
+///
+/// The address is a **literal string** (`old_string`), not a line or character
+/// range: a literal is self-verifying — if the document is not where the caller
+/// thinks it is, the match fails loudly instead of splicing text into the wrong
+/// place. `doc_read`'s paging windows are character offsets, so a range address
+/// would also force every caller to keep two coordinate systems in agreement.
+///
+/// Matching rules (exact first, whitespace-flexible line fallback, CRLF
+/// normalization) are [`acowork_core::textedit`] — character-for-character the
+/// same rules the builtin `file_edit` tool applies to workspace files.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DocumentEdit {
+    /// Text to find. Must be non-empty.
+    pub old_string: String,
+    /// Replacement text (empty deletes `old_string`).
+    pub new_string: String,
+    /// Replace every exact occurrence instead of requiring a unique match.
+    pub replace_all: bool,
+}
+
+/// Input for [`DocumentService::edit`] — a [`DocumentEdit`] plus the caller's
+/// optimistic guard.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct EditDocumentInput {
+    /// Version the caller based its edit on. A mismatch fails with
+    /// `DocError::VersionConflict` — same contract as
+    /// [`UpdateDocumentInput::base_version`].
+    pub base_version: u64,
+    pub edit: DocumentEdit,
+}
+
+/// What an edit did, for the caller's response.
+#[derive(Debug, Clone)]
+pub struct EditOutcome {
+    /// Document metadata after the bump.
+    pub meta: DocMeta,
+    /// Occurrences replaced (`1` unless `replace_all`).
+    pub replaced: usize,
+    /// The match needed the whitespace-flexible fallback, so the caller can
+    /// tell its user the document's spacing differs from what it assumed.
+    pub whitespace_flex: bool,
+}
+
+/// Result of [`DocumentService::preview_edit`] — the body an edit *would*
+/// produce, without writing it.
+///
+/// The review flow models a content proposal as a whole document
+/// (`UpdateRequest { content }`), so a reviewed edit has to be materialized
+/// against the version it was based on before it is submitted.
+#[derive(Debug, Clone)]
+pub struct EditPreview {
+    pub content: String,
+    pub replaced: usize,
+    pub whitespace_flex: bool,
+}
+
+/// Result of [`DocumentService::grep`] — where the query matched, plus the
+/// metadata a caller needs to act on the hits.
+#[derive(Debug, Clone)]
+pub struct DocGrep {
+    pub meta: DocMeta,
+    pub outcome: GrepOutcome,
+}
+
 /// Service-trait contract. Methods are `async`; `Send + Sync` is required
 /// so the impl can be shared via `Arc<dyn DocumentService>` in axum state.
 #[async_trait]
@@ -163,7 +229,54 @@ pub trait DocumentService: Send + Sync {
     /// (write to a temp name, then rename into place) it also gives an
     /// atomic publish — the filesystem's classic temp+rename pattern, with
     /// no draft/staging state in the library model.
+    ///
+    /// Not a "修改" primitive: appending grows one end of the body. Changing
+    /// text that is already there is [`DocumentService::edit`].
     async fn append(&self, doc_id: &str, input: AppendDocumentInput) -> Result<DocMeta>;
+
+    /// Replace a block **inside** an existing document body, bumping the
+    /// version once.
+    ///
+    /// The point of this method is what it does *not* require: the caller never
+    /// transfers the whole body. It reads the document as the caller of a
+    /// `file_edit` would — an `old_string` it already knows plus a replacement —
+    /// so editing a 50-page document costs the same as editing a line. The
+    /// read-modify-write happens here, under the per-document lock
+    /// ([`crate::service::doc_locks`]), and the resulting body is checked
+    /// against the document ceiling before anything is written.
+    ///
+    /// Refused for an imported file (no Markdown body) and for a stale
+    /// `base_version`. A failed match is `DocError::EditRejected` with the
+    /// reason from the shared matcher, never a silent no-op.
+    async fn edit(&self, doc_id: &str, input: EditDocumentInput) -> Result<EditOutcome>;
+
+    /// Locate `query` inside the document body, returning matching lines with
+    /// their line numbers and character offsets.
+    ///
+    /// This is the step before a targeted edit: it answers *where* without
+    /// reading the body out, so the caller can build an exact `old_string` from
+    /// one line instead of paging the whole document through its context to
+    /// find the same text. `offset` skips matching lines (paging over hits, not
+    /// over the body) and `max_matches` caps the page; the outcome still reports
+    /// the full match-line count so a capped page is visible as such.
+    ///
+    /// Read-only, and refused for imported files (no Markdown body to scan).
+    async fn grep(
+        &self,
+        doc_id: &str,
+        query: &GrepQuery,
+        offset: usize,
+        max_matches: usize,
+    ) -> Result<DocGrep>;
+
+    /// Compute the body an [`DocumentService::edit`] would produce, without
+    /// writing or bumping anything.
+    ///
+    /// Used by the review flow: a proposal is a whole document, so an edit that
+    /// must be human-reviewed is materialized first and submitted as content.
+    /// The result is **not** a commit — a concurrent writer may invalidate it,
+    /// which the `base_version` check at apply time catches.
+    async fn preview_edit(&self, doc_id: &str, edit: &DocumentEdit) -> Result<EditPreview>;
 
     /// Rename a document (both `DocMeta.name` and the `.md` filename
     /// move together; atomic on disk via the impl). Version-checked —

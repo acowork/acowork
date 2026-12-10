@@ -15,7 +15,7 @@
   --color-panel-inset: hsl(250 var(--theme-chroma) 98%);
   --color-panel-inset-2: hsl(250 var(--theme-chroma) 96%);
   --color-modal-surface: hsl(250 var(--theme-chroma) 98%);
-  --color-editor-canvas: hsl(250 var(--theme-chroma) 95%);
+  --color-editor-canvas: hsl(250 var(--theme-chroma) 98%);
   --color-nav-surface: hsl(250 var(--theme-chroma) 93%);
   --color-nav-item-hover: hsl(250 var(--theme-chroma) 83%);
   --color-nav-divider: hsl(250 calc(var(--theme-chroma) * 0.85) 79%);
