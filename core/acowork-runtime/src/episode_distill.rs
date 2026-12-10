@@ -90,17 +90,19 @@ pub fn parse_compact_output(raw: &str) -> CompactOutput {
     CompactOutput { summary }
 }
 
-/// Why one distillation/compaction tier produced no usable summary.
+/// Why one distillation/compaction call produced no usable summary.
 ///
 /// Per the "LLM summaries must guarantee quality" principle, summary output
 /// that fails the gate is **discarded** — it never lands in episodic memory
 /// and never becomes the in-memory compaction marker. Every variant means the
-/// same thing to the caller: drop this tier's output and step down to the next
-/// distillation target (`SummaryError::Timeout` is raised by the tier chain
-/// itself when the call overruns its share of the ADR-083 deadline; the other
-/// three come from [`validate_summary_output`]). Another *model* may well
-/// produce usable output, and ADR-056 §7 requires the chain to keep trying
-/// instead of aborting — so the retry policy lives in the caller, not here.
+/// same thing to the caller: this call produced no usable summary
+/// (`SummaryError::Timeout` is raised by the caller when the call overruns the
+/// ADR-083 deadline; the others come from [`validate_summary_output`]).
+///
+/// Retry policy lives in the caller, not here. Context compaction runs on the
+/// session's current model only (ADR-131 §3.3.4) and fails explicitly with
+/// `CompactionFailed` instead of falling back; the ADR-056 title/summary
+/// distillation paths may retry another target.
 #[derive(Debug, Clone)]
 pub enum SummaryError {
     /// Model returned an empty response (or only thinking blocks).
@@ -109,8 +111,8 @@ pub enum SummaryError {
     MissingBlock,
     /// Summary block exists but failed the heuristic quality gate.
     LowQuality(String),
-    /// The LLM call did not finish within its share of the compaction
-    /// deadline (ADR-083). The next tier may still be fast enough.
+    /// The LLM call did not finish within the compaction deadline
+    /// (ADR-083).
     Timeout,
     /// ADR-131 §3.4: the model hit its output limit. A cut-off summary reads
     /// like a complete one and would land in history as if it were.

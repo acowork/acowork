@@ -23,6 +23,8 @@ Settled
 
 ---
 
+> **Revision note (2026-12-11)**: context compaction's model choice is now governed by [ADR-131](./ADR-131-compaction-tail-retention-and-cache-friendly-summary.md) §3.3.4 — the summary request replays the real request to hit the prefix cache, and the cache is keyed per model, so compaction **uses only the session's current model** and no longer follows the three-tier fallback below; failures are reported explicitly per ADR-061 §11.3. The fallback chain still applies to non-replay distillation paths such as session title generation; the storage, push and UI chains for `compact_model` / `default_compact_models` are unchanged.
+
 ## 1. Decision summary
 
 Introduce a **global default compact model** concept, letting the user pick **any one** of

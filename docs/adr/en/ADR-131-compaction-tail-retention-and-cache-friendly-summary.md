@@ -169,6 +169,12 @@ Item 2 is the one both other implementations have and we lacked: a good summary 
 - Content comparison: our per-agent prompts are far more specific than codex / dsh's 9 / 15-line generic handoff, which is an advantage and stays. Only the shape changes — the nine files already had their "the conversation arrives in a `<conversation>` block" wording replaced with "the history is everything before this instruction", plus a new "do not restate user messages or the todo list; both survive verbatim". `bots/*/prompts/summary.md` is updated in the same change.
 - The built-in `COMPACTION_SYSTEM_PROMPT` becomes the distillation path's system only, no longer used for context compaction.
 
+#### 3.3.4 Which model serves the summary request: the session's current model
+
+The prefix cache is **keyed per model**: replaying the same prefix against a different model is billed as a full prompt. Cache-friendliness and "pick a separate compact model" are therefore mutually exclusive — ADR-056's three-tier fallback does not apply to compaction.
+
+Decision: **context compaction may only use the session's current model** (session provider + current chat model). It reads neither `default_compact_models` nor a provider's `compact_model`, and a failed call is reported explicitly per ADR-061 §11.3 instead of falling back to another model — a model-switching retry is a full-price replay, and the marker's `model` field would no longer match the session (2026-12-11: a MiniMax session was compacted by qwen3.6-flash; the UI showed the wrong compaction model and an empty summary). ADR-056's chain still serves non-replay paths such as session title generation.
+
 ### 3.4 Success criteria (the price of carrying tools)
 
 `tools: None` used to be the physical guarantee that the model could not "go call a tool and leave the summary empty". Three checks become mandatory, any one of which fails the attempt without writing a summary or touching history:
@@ -243,6 +249,7 @@ All summary-marker constraints stay (ADR-061 §10):
 - `agent/episode_distill.rs`: `compact_with_llm` takes `messages + tools`; `format_messages` retires from the compaction path (kept for distillation).
 - `prompt::COMPACT_PROMPT`: reduces to a bare instruction with the output contract inline; `prompts/summary.md` (per-agent) moves from a system override to a section of that instruction (§3.3.3), and `bots/*/prompts/summary.md` is rewritten where its wording was stale.
 - `agent/loop_context.rs`: adds `build_compaction_request()`.
+- `agent/loop_context.rs`: the compaction target is pinned to the session's current model (§3.3.4) — the `resolve_distill_targets()` three-tier chain and the unreachable-bench logic are deleted from `compact_history_if_needed`; `resolve_distill_model()` / `distill_provider()` stay for session title generation.
 - Usage: `cache_read_tokens` of a compaction call should be > 0 (on the second compaction).
 - AgentSetup panel: "compression ratio threshold" becomes "retained headroom".
 

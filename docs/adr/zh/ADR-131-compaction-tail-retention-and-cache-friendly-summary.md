@@ -164,6 +164,12 @@ Output only one block, nothing outside it:
 - 内容对比：我们这套 per-agent 提示词比 codex / dsh 那 9 / 15 行通用 handoff 具体得多，是优势，保留。要改的只是形态——9 份 summary.md 已把"历史会用 `<conversation>` 包裹"的说明改成"历史就是这条指令之前的全部消息"，并新增"不要复述 user 消息与 todo，两者原文保留"。`bots/*/prompts/summary.md` 已同步。
 - 内置 `COMPACTION_SYSTEM_PROMPT` 退为 distill 路径的 system，不再用于上下文压缩。
 
+#### 3.3.4 摘要请求用哪个模型：会话当前模型
+
+前缀缓存**按模型隔离**：同一段前缀换一个模型就是全价重算。因此"缓存友好"与"跨模型选精简模型"天然互斥——ADR-056 的三级 fallback 不适用于压缩。
+
+决策：**上下文压缩只允许使用会话当前模型**（session provider + 当前 chat 模型）。既不读 `default_compact_models`，也不读 provider 的 `compact_model`；调用失败即按 ADR-061 §11.3 显式报错，不降级换模型——换模型的重试等于全价重放，且写出的 marker 的 `model` 字段会与会话不符（2026-12-11：MiniMax 会话被 qwen3.6-flash 压缩，UI 显示的压缩模型与摘要均不对）。ADR-056 的三级链继续服务于会话标题生成等非重放路径。
+
 ### 3.4 成功判据（`tools` 在带之后的必付代价）
 
 `tools: None` 原本是"模型跑去调工具、摘要栏空白"的物理防线，现在没有了。三道判定同批补上，任一条命中即判失败、不落摘要、不写历史：
@@ -238,6 +244,7 @@ summary marker 的约束全部保留（ADR-061 §10）：
 - `agent/episode_distill.rs`：`compact_with_llm` 签名改为 `messages + tools`；`format_messages` 在压缩路径退休（distill 路径保留）。
 - `prompt::COMPACT_PROMPT`：退化为纯指令，输出契约内嵌；`prompts/summary.md`（per-agent）从 system 覆盖改为拼进这条指令（§3.3.3），`bots/*/prompts/summary.md` 已同步改写过时表述。
 - `agent/loop_context.rs`：新增 `build_compaction_request()`。
+- `agent/loop_context.rs`：压缩目标单一化为会话当前模型（§3.3.4）——`resolve_distill_targets()` 三级链与不可达 bench 随 `compact_history_if_needed` 改造删除；`resolve_distill_model()` / `distill_provider()` 保留给会话标题生成。
 - 用量：压缩调用的 `cache_read_tokens` 应 > 0（二次压缩时）。
 - AgentSetup 面板：「压缩比阈值」换成「保留余量（headroom）」。
 

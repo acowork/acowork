@@ -10,6 +10,8 @@
 
 ---
 
+> **修订说明（2026-12-11）**：上下文压缩的模型选择已改由 [ADR-131](./ADR-131-compaction-tail-retention-and-cache-friendly-summary.md) §3.3.4 决定——摘要请求复用真实请求以命中前缀缓存，而缓存按模型隔离，所以压缩**只使用会话当前模型**，不再走本文的三级 fallback；失败按 ADR-061 §11.3 显式报错。本文的三级 fallback 继续适用于会话标题生成等非重放蒸馏路径；`compact_model` / `default_compact_models` 的存储、推送与 UI 链路不变。
+
 ## 1. 决策摘要
 
 引入**全局默认精简模型**概念，允许用户在 Harness 界面从所有已配置 provider 的模型中**任选其一**作为跨 provider 的精简模型默认值。运行时蒸馏任务按三级 fallback 链解析执行目标：

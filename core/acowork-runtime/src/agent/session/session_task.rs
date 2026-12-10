@@ -2472,6 +2472,13 @@ impl SessionTask {
                         crate::agent::loop_::CompressionAction::CompressSummary => {
                             let model_name =
                                 agent_loop.session.model().unwrap_or("default").to_string();
+                            // ADR-131 §3.3: a compaction request replays the
+                            // head of a real request. A session resumed from
+                            // JSONL after a runtime restart has not built one
+                            // in this process yet, so the button would fail
+                            // with "no previous request to replay" — seed the
+                            // head from the live context first.
+                            agent_loop.ensure_request_head(&mut context_builder, &model_name);
                             if let Err(e) = agent_loop
                                 .compact_history_if_needed(&model_name, true)
                                 .await

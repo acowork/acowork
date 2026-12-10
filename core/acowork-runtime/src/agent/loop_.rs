@@ -1650,11 +1650,13 @@ impl AgentLoop {
                 let prompt = crate::prompt::TITLE_PROMPT
                     .replace("{language}", &lang)
                     .replace("{user_message}", title_input);
-                // ADR-056: title generation uses the same distillation
-                // target resolution + provider rebuild as compaction, so
-                // a cross-provider global default (e.g. local Ollama)
-                // drives the title call too — never a mismatched
-                // (session provider, other-provider model) pair.
+                // ADR-056: title generation resolves its distill target
+                // through the ADR-056 chain + provider rebuild, so a
+                // cross-provider global default (e.g. local Ollama) drives
+                // the title call too — never a mismatched (session provider,
+                // other-provider model) pair. (Context compaction no longer
+                // shares this path: ADR-131 §3.3.4 pins it to the session's
+                // current model for the prefix cache.)
                 let resolved_distill = self.resolve_distill_model(title_input);
                 let (provider, compact_model, _tier) = self.distill_provider(&resolved_distill);
                 // Per-model attribution for the title call: empty
@@ -2528,6 +2530,14 @@ impl AgentLoop {
         // This runs every iteration, both in auto mode (where events also
         // trigger) and manual mode (where manual commands are the only way).
         self.drain_compress_actions();
+
+        // ADR-131 §3.3: a compaction replays the head of a real request. On the
+        // first iteration after a restart the session was resumed from JSONL
+        // and no request has been built in this process yet — while the
+        // absolute-budget floor below compacts BEFORE the first
+        // `build_chat_request`. Seed the head so a cold start cannot fail with
+        // "no previous request to replay".
+        self.ensure_request_head(context_builder, current_model);
 
         // ── ② Budget + context build ──
         self.core

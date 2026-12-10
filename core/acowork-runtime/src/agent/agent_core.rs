@@ -1195,8 +1195,10 @@ impl AgentCore {
     /// `POST /search/summary` LLM call, in priority order:
     ///
     /// 1. **Global `default_compact_models` list** — same ordered list
-    ///    consulted by episodic distillation / context compaction
-    ///    (ADR-056). The first candidate whose provider is available
+    ///    consulted by episodic distillation and the other ADR-056
+    ///    resolver paths. (Context compaction no longer reads it: ADR-131
+    ///    §3.3.4 pins compaction to the session's current model.) The
+    ///    first candidate whose provider is available
     ///    (`is_compact_provider_available`) AND whose model resolves in
     ///    the global capabilities map wins. Each skip is logged at
     ///    `debug`; the chosen tier logs at `info`.

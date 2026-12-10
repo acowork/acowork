@@ -19,7 +19,7 @@ use crate::agent::context::{
     ContextBuilder, count_chat_request_chars, patch_agent_totals, patch_perf, patch_session_totals,
 };
 use crate::agent::loop_::{AgentLoop, ChunkEvent, CompactionCancelReason};
-use crate::agent::model_fallback::{ModelRef, is_unreachable};
+use crate::agent::model_fallback::ModelRef;
 use crate::agent::session::session_manager::RuntimeConfigOverrides;
 
 /// ADR-131 §3.3: the request head a compaction request reuses verbatim.
@@ -69,13 +69,14 @@ pub(crate) const CONTEXT_CRITICAL_PERCENT: f64 = 95.0;
 
 /// ADR-056: Resolution tier for a chosen distillation target.
 ///
-/// Logged on every compaction call so it's easy to verify in production
-/// which fallback chain fired.
+/// Logged by the distillation resolver so it's easy to verify in production
+/// which level fired. Context compaction no longer goes through the ADR-056
+/// chain — ADR-131 §3.3.4 pins it to `CurrentChat` — so today these tiers
+/// are produced by the session-title / search-summary paths.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum DistillTier {
     /// Level 1: `AgentCore.default_compact_models` — the user's ordered
-    /// global picks across all configured providers (each expansion in the
-    /// call-phase chain carries this tier).
+    /// global picks across all configured providers.
     GlobalDefault,
     /// Level 2: `ProviderListItem.compact_model` of the session's current
     /// provider (the pre-ADR-056 behaviour).
@@ -85,10 +86,13 @@ pub(crate) enum DistillTier {
 }
 
 /// ADR-056: Result of resolving the (provider, model) target for a
-/// distillation / compaction call. Carries the tier so the caller can
-/// log it and pick the right `Provider` instance (cross-provider
-/// distillation requires `SessionCore::build_provider_for`, while
-/// `ProviderCompact` / `CurrentChat` can reuse `self.core.provider`).
+/// distillation call (session title, search summary). Context compaction
+/// also uses this struct, but its target is pinned to the session's
+/// current model by ADR-131 §3.3.4 instead of going through the resolver.
+/// Carries the tier so the caller can log it and pick the right
+/// `Provider` instance (cross-provider distillation requires
+/// `SessionCore::build_provider_for`, while `ProviderCompact` /
+/// `CurrentChat` can reuse `self.core.provider`).
 #[derive(Debug, Clone)]
 pub(crate) struct ResolvedDistill {
     pub provider_id: String,
@@ -412,13 +416,17 @@ impl AgentLoop {
         Ok(())
     }
 
-    /// Resolve the model to use for session distillation or compaction.
+    /// Resolve the model to use for session distillation — called by the
+    /// session-title generator, NOT by context compaction (ADR-131 §3.3.4
+    /// pins compaction to the session's current model because the replayed
+    /// request must hit a per-model prefix cache).
     ///
     /// Uses [`crate::token::count_text`] — the single unified token counting API.
     ///
-    /// Priority order:
-    /// 1. Provider's configured `compact_model` from provider_list (read from disk)
-    /// 2. Current model (fallback when compact model unavailable or context too small)
+    /// Priority order (ADR-056):
+    /// 1. First usable entry of `default_compact_models` (the global default list)
+    /// 2. Session provider's `compact_model`
+    /// 3. Current chat model
     pub(crate) fn resolve_distill_model(&self, content_text: &str) -> ResolvedDistill {
         let current_model = self.resolve_current_model(None);
         let session_pid = self
@@ -432,9 +440,7 @@ impl AgentLoop {
         // ── Level 1: global compact-model candidate list (ordered) ─────
         // Walk the user's list in priority order; the first candidate that
         // passes availability + context-window checks wins. Candidates that
-        // fail are logged and skipped — the *call-phase* chain
-        // (`resolve_distill_targets`) still includes the skipped-but-
-        // available ones via `try_global_default_targets`.
+        // fail are logged and skipped.
         let globals: Vec<(String, String)> =
             self.core.default_compact_models.read().unwrap().clone();
         for (pid, mid) in &globals {
@@ -538,170 +544,6 @@ impl AgentLoop {
             model_id: current_model,
             tier: DistillTier::CurrentChat,
         }
-    }
-
-    /// ADR-056 follow-up: Return the ordered list of usable distillation
-    /// targets for [`Self::compact_history_if_needed`].
-    ///
-    /// Differences from [`Self::resolve_distill_model`]:
-    /// - Returns **all** candidates the current state can reach, in priority
-    ///   order: `[GlobalDefault…] (the whole ordered global list),
-    ///   ProviderCompact?, CurrentChat`.
-    /// - `CurrentChat` is always present as the last-resort fallback so the
-    ///   caller can guarantee at least one `distill_provider()` target.
-    /// - Does **not** log per-tier "Using X for distillation" messages; the
-    ///   caller logs the chosen tier after the LLM call returns.
-    ///
-    /// This is the input for the *call-phase* fallback chain: when a
-    /// higher tier's LLM call fails (network, 4xx, 5xx, parse error), the
-    /// caller iterates through `targets` until one succeeds, instead of
-    /// falling through to `trim_fifo` + `emergency_trim` (which would
-    /// destroy early context unconditionally).
-    /// Bench a distillation target the transport could not reach, so the next
-    /// compaction does not re-pay its connect timeout. `CurrentChat` is exempt:
-    /// benching the session's own model would also steer the chat-model
-    /// fallback away from it, turning one bad compaction into a lost session.
-    fn bench_unreachable(&self, target: &ResolvedDistill) {
-        if matches!(target.tier, DistillTier::CurrentChat) {
-            return;
-        }
-        self.core.model_health.mark_out_of_service(
-            &ModelRef::new(Some(&target.provider_id), &target.model_id, None),
-            crate::agent::model_fallback::ModelFailure::Unreachable,
-        );
-    }
-
-    pub(crate) fn resolve_distill_targets(&self) -> Vec<ResolvedDistill> {
-        // Reuse `resolve_distill_model` for the top-priority target — it
-        // already encodes the same selection logic as the single-tier
-        // resolver, including context-window and capability checks.
-        let top = self.resolve_distill_model("");
-        let mut out: Vec<ResolvedDistill> = Vec::new();
-
-        // Global tier expands to the user's whole ordered list (filtered by
-        // provider availability), not just the single head. `top` always
-        // leads the chain; the remaining global candidates follow in the
-        // user's order.
-        //
-        // When `top` is NOT a global pick, the selection phase rejected
-        // every global candidate it evaluated — provider unavailable, or
-        // model missing from `capabilities` — and picked a lower tier
-        // instead. `try_global_default_targets` filters on provider
-        // availability only, so it can still return a candidate the
-        // selection phase threw out. Appending those after `top` (rather
-        // than prepending) keeps the chain consistent with the tier
-        // `resolve_distill_model` reported, while still letting a later
-        // call failure fall through to another user pick — strictly
-        // better than skipping it outright.
-        out.push(top.clone());
-        out.extend(self.try_global_default_targets());
-
-        // Provider-compact tier: appended unless `top` already chose it.
-        if !matches!(top.tier, DistillTier::ProviderCompact)
-            && let Some(t) = self.try_provider_compact_target()
-        {
-            out.push(t);
-        }
-
-        // CurrentChat is the universal last-resort: always appended unless
-        // `resolve_distill_model` already chose it as the top tier. This
-        // guarantees the caller has at least one fallback even when both
-        // GlobalDefault and ProviderCompact are absent.
-        if !matches!(top.tier, DistillTier::CurrentChat) {
-            let current_model = self.resolve_current_model(None);
-            let session_pid = self
-                .session
-                .provider()
-                .map(str::to_string)
-                .unwrap_or_default();
-            out.push(ResolvedDistill {
-                provider_id: session_pid,
-                model_id: current_model,
-                tier: DistillTier::CurrentChat,
-            });
-        }
-
-        // De-duplicate by (provider_id, model_id) preserving order — guards
-        // against the degenerate case where two tiers resolve to the same
-        // (provider, model) pair (e.g. GlobalDefault == CurrentChat, or the
-        // top global appearing again inside `globals`).
-        let mut deduped: Vec<ResolvedDistill> = Vec::with_capacity(out.len());
-        for r in out {
-            if !deduped
-                .iter()
-                .any(|d| d.provider_id == r.provider_id && d.model_id == r.model_id)
-            {
-                deduped.push(r);
-            }
-        }
-        // Negative cache: a target that just failed at the transport layer is
-        // skipped until its verdict expires, instead of re-paying a 3×10 s
-        // connect timeout on every compaction (2026-12-10: agnes was black-
-        // holed and every compaction burned 33 s before reaching a working
-        // tier). The cache is the agent-wide `model_health`, so the chat-model
-        // fallback benefits from the same knowledge. `CurrentChat` is exempt:
-        // it is the guaranteed last resort, and filtering it could empty the
-        // chain.
-        deduped.retain(|r| {
-            matches!(r.tier, DistillTier::CurrentChat)
-                || !self.core.model_health.is_out_of_service(&ModelRef::new(
-                    Some(&r.provider_id),
-                    &r.model_id,
-                    None,
-                ))
-        });
-        deduped
-    }
-
-    /// Probe whether the global default compact model can serve as a
-    /// distillation target right now. Mirrors the selection logic in
-    /// [`Self::resolve_distill_model`] but returns `None` instead of
-    /// falling through.
-    fn try_global_default_targets(&self) -> Vec<ResolvedDistill> {
-        let globals: Vec<(String, String)> =
-            self.core.default_compact_models.read().unwrap().clone();
-        globals
-            .into_iter()
-            .filter(|(pid, _mid)| self.core.is_compact_provider_available(pid))
-            // No token-estimated context_window check here: if a global
-            // candidate's context_window is too small for the actual
-            // content, the LLM call will still succeed (just produce a
-            // short summary); the *call-phase* fallback only kicks in on
-            // call failure. The selection phase already rejected this
-            // candidate via `resolve_distill_model` when context_window <
-            // estimated_tokens, so re-checking here would only produce a
-            // different answer than the top-tier resolver — keep them
-            // aligned.
-            .map(|(pid, mid)| ResolvedDistill {
-                provider_id: pid,
-                model_id: mid,
-                tier: DistillTier::GlobalDefault,
-            })
-            .collect()
-    }
-
-    /// Probe whether the session provider's `compact_model` is usable.
-    fn try_provider_compact_target(&self) -> Option<ResolvedDistill> {
-        let session_pid = self
-            .session
-            .provider()
-            .map(str::to_string)
-            .unwrap_or_default();
-        if session_pid.is_empty() {
-            return None;
-        }
-        let compact = self
-            .core
-            .provider_compact_models
-            .read()
-            .unwrap()
-            .get(&session_pid)
-            .and_then(|cm| cm.clone())?;
-        Some(ResolvedDistill {
-            provider_id: session_pid,
-            model_id: compact,
-            tier: DistillTier::ProviderCompact,
-        })
     }
 
     /// ADR-056: Pick the `Provider` instance to use for a distillation /
@@ -834,24 +676,12 @@ impl AgentLoop {
             // targets the retired handle and is harmlessly discarded.
             let compaction_cancel = self.session_core.begin_compaction();
 
-            // ADR-083: ONE end-to-end deadline shared by every distill tier
-            // (§3.2). Established here, never re-armed per tier — that is the
-            // whole point: without it, `provider_request_timeout_ms` (10 min)
-            // × `max_attempts` (3) × N tiers had no upper bound.
+            // ADR-083: ONE end-to-end deadline for the compaction call
+            // (§3.2). Established here, never re-armed per attempt — without
+            // it, `provider_request_timeout_ms` (10 min) × `max_attempts` (3)
+            // had no upper bound.
             let deadline = tokio::time::Instant::now() + self.core.config.timeouts.compaction();
 
-            // Build combined text from history for model-aware token counting.
-            let combined_text: String =
-                self.session
-                    .history
-                    .messages()
-                    .iter()
-                    .fold(String::new(), |mut acc, m| {
-                        acc.push_str(&m.content);
-                        acc.push('\n');
-                        acc
-                    });
-            let _resolved_distill = self.resolve_distill_model(&combined_text);
             // ADR-131 §3.3: a compaction request replays the real request, so
             // the per-agent `prompts/summary.md` can no longer replace the system
             // prompt — doing that would change the first byte of the prefix and
@@ -859,9 +689,10 @@ impl AgentLoop {
             // `build_compaction_request` instead.
             //
             // `cut` is chosen once, before the summary exists, and then used by
-            // BOTH the request and the plan. The tier is decided up front (the
-            // summary priced at its upper bound), because a plan that re-derived
-            // the cut afterwards could drop messages the model never saw.
+            // BOTH the request and the plan. The compression level is decided
+            // up front (the summary priced at its upper bound), because a plan
+            // that re-derived the cut afterwards could drop messages the model
+            // never saw.
             let at = self.session.history.compaction_cut();
             let Some(compaction_request) = self.build_compaction_request(at.cut) else {
                 return Err(crate::error::RuntimeError::Tool(
@@ -870,34 +701,37 @@ impl AgentLoop {
             };
 
 
-            // ADR-056 follow-up — call-phase fallback: try the resolved
-            // target first; on LLM call failure (network, 4xx, 5xx, parse
-            // error, quality gate), step down to the next tier in
-            // `resolve_distill_targets()` order. The previous behaviour was a
-            // single attempt + unconditional `trim_fifo` + `emergency_trim` on
-            // error — which silently destroys early history when the
-            // global-default provider is down. The fallback chain mirrors the
-            // chain the *selection* phase already uses (ADR-056 §3.2), so the
-            // user only loses history when **every** distillation target
-            // fails. ADR-056 §7: "每一级降级都做最小损失尝试，绝不报错中断蒸馏"
-            // — so no tier error short-circuits the rest of the chain.
+            // ADR-131 §3.3/§3.3.4: the summary request replays the real
+            // request to hit the provider's prefix cache, and the cache is
+            // keyed per model — so compaction runs on the session's CURRENT
+            // model only. An ADR-056 compact-model tier would pay full price
+            // for the replayed transcript and leave a marker whose `model`
+            // disagrees with the session (2026-12-11: a MiniMax session was
+            // compacted through qwen3.6-flash). No call-phase fallback
+            // either: a failure is explicit (ADR-061 §11.3), history stays
+            // untouched, and the user retries.
             //
             // (post-2026-09-10: the resolved memory_provider is no longer
             // consumed here — compact summaries are not auto-written to
             // Grafeo. Memory persistence is delegated to the agent via the
             // `memory_store` tool, driven by `prompts/system.md` guidance.)
-            let targets = self.resolve_distill_targets();
+            let targets = [ResolvedDistill {
+                provider_id: self
+                    .session
+                    .provider()
+                    .map(str::to_string)
+                    .unwrap_or_default(),
+                model_id: self.resolve_current_model(None),
+                tier: DistillTier::CurrentChat,
+            }];
             tracing::info!(
-                tier = ?targets.first().map(|t| t.tier),
-                provider_id = %targets.first().map(|t| t.provider_id.clone()).unwrap_or_default(),
-                model_id = %targets.first().map(|t| t.model_id.clone()).unwrap_or_default(),
-                fallback_targets = targets.len().saturating_sub(1),
-                "Distillation target resolved (with call-phase fallback chain)"
+                provider_id = %targets[0].provider_id,
+                model_id = %targets[0].model_id,
+                "Compaction target resolved (session model only)"
             );
 
-            // Track which target produced the successful result so the post-
-            // success bookkeeping uses the right `compact_model` (which may
-            // differ from the top-priority one if a lower tier won).
+            // Track the successful target so the post-success bookkeeping
+            // uses the model that actually ran.
             let mut succeeded: Option<(
                 ResolvedDistill,
                 String,
@@ -905,10 +739,10 @@ impl AgentLoop {
             )> = None;
             let mut last_err: Option<crate::error::RuntimeError> = None;
             // ADR-083: set when the loop stopped short of a summary because
-            // of a cancel or the shared deadline (not because a tier erred).
+            // of a cancel or the deadline (not because the model call erred).
             let mut cancel_reason: Option<CompactionCancelReason> = None;
 
-            /// Outcome of one distill tier under the ADR-083 guards.
+            /// Outcome of the distill attempt under the ADR-083 guards.
             enum TierOutcome {
                 Done((String, acowork_core::providers::traits::UsageInfo)),
                 Errored(crate::error::RuntimeError),
@@ -917,28 +751,24 @@ impl AgentLoop {
             }
 
             for (idx, target) in targets.iter().enumerate() {
-                // Cancelled between tiers (e.g. while the previous tier was
-                // tearing down) — stop before spending another tier's budget.
+                // A cancel that landed before the call starts is honoured
+                // before any budget is spent.
                 if compaction_cancel.is_cancelled() {
                     cancel_reason = Some(CompactionCancelReason::UserCancelled);
                     break;
                 }
-                // Shared budget exhausted by earlier tiers → no more tiers.
+                // Deadline already exhausted → no call; classified as a
+                // timeout below.
                 let remaining = deadline.saturating_duration_since(tokio::time::Instant::now());
                 if remaining.is_zero() {
                     cancel_reason = Some(CompactionCancelReason::Timeout);
                     break;
                 }
-                // ADR-083: the deadline is ONE budget for the whole chain, so a
-                // single hanging tier used to eat all of it and starve every
-                // tier behind it (2026-11-27: tier 3 hung 4 min, the chat-model
-                // tier never got a call). Hand each remaining tier an equal
-                // share: a hang now costs at most its slice, the sum is still
-                // the deadline.
-                // ponytail: equal split, not a per-model timeout — a tier that
-                // legitimately needs more than its share is cut short when
-                // several tiers remain; upgrade path is a per-provider
-                // timeout_ms in the provider list.
+                // ADR-083: ONE end-to-end deadline — the single session-model
+                // call gets whatever is left of it. (When the chain still had
+                // several tiers, each remaining tier got an equal share so a
+                // hang could not starve the rest; with one target the split
+                // is the identity.)
                 let tier_budget = remaining / (targets.len() - idx) as u32;
 
                 let (compact_provider, compact_model, _tier) = self.distill_provider(target);
@@ -951,9 +781,9 @@ impl AgentLoop {
                     request,
                     compact_provider.as_ref(),
                 );
-                // ADR-083: race the LLM against the user's cancel and this
-                // tier's share of the budget. `biased` gives the cancel branch
-                // priority on a dead heat — an explicit user request wins.
+                // ADR-083: race the LLM against the user's cancel and the
+                // remaining budget. `biased` gives the cancel branch priority
+                // on a dead heat — an explicit user request wins.
                 let outcome = tokio::select! {
                     biased;
                     _ = compaction_cancel.cancelled() => TierOutcome::Cancelled,
@@ -987,21 +817,13 @@ impl AgentLoop {
                         tracing::warn!(
                             target_provider = %target.provider_id,
                             target_model = %target.model_id,
-                            tier = ?target.tier,
                             error = %e,
-                            "Compaction LLM call failed, trying next tier"
+                            "Compaction LLM call failed — history untouched (ADR-061)"
                         );
-                        // Transport-only: a provider that answered with a
-                        // request-shape error is repairable (the compat ladder
-                        // strips the field), so it must not be benched.
-                        if is_unreachable(&e) {
-                            self.bench_unreachable(target);
-                        }
-                        // Every error steps down the chain — including
-                        // `LowQuality`: a *different* model may well produce a
-                        // usable summary, and aborting here is exactly how the
-                        // remaining targets never got a call (ADR-056 §7).
-                        // Nothing is written unless some tier succeeds, so
+                        // No fallback target exists (the summary must run on
+                        // the session model): every error — including
+                        // `LowQuality` — surfaces as an explicit compaction
+                        // failure. Nothing is written on any failure path, so
                         // quality-over-nothing still holds.
                         last_err = Some(e);
                     }
@@ -1018,28 +840,20 @@ impl AgentLoop {
                         tracing::warn!(
                             target_provider = %target.provider_id,
                             target_model = %target.model_id,
-                            tier = ?target.tier,
                             tier_budget_ms = tier_budget.as_millis() as u64,
-                            "ADR-083: tier used up its share of the deadline — trying next tier"
+                            "ADR-083: compaction deadline expired — history untouched"
                         );
-                        // A tier that could not answer inside its share is
-                        // just as unreachable as a connect failure for the
-                        // next compaction.
-                        self.bench_unreachable(target);
                         last_err = Some(crate::episode_distill::SummaryError::Timeout.into());
                     }
                 }
             }
 
-            // ADR-083: how the chain ended decides the vocabulary the user
-            // sees. A chain that produced no summary because the shared
-            // deadline ran out is a *timeout cancellation* (retry with another
-            // model), not a compaction failure — and it must classify the same
-            // way whether the exhaustion was noticed by the `remaining.is_zero()`
-            // guard above or by the last tier's slice expiring. Without this,
-            // "all tiers timed out" would surface as `CompactionFailed` while
-            // the identical budget state one tier earlier surfaced as
-            // `CompactionCancelled(Timeout)`.
+            // ADR-083: how the attempt ended decides the vocabulary the user
+            // sees. No summary because the deadline ran out is a *timeout
+            // cancellation* (retry), not a compaction failure — and it must
+            // classify the same way whether the exhaustion was noticed by the
+            // `remaining.is_zero()` guard above or by the call's budget
+            // expiring.
             if succeeded.is_none()
                 && cancel_reason.is_none()
                 && tokio::time::Instant::now() >= deadline
@@ -1047,7 +861,7 @@ impl AgentLoop {
                 cancel_reason = Some(CompactionCancelReason::Timeout);
             }
 
-            // Whether every distill tier failed (no summary produced).
+            // Whether the session-model attempt failed (no summary produced).
             // Failure must abort the agent loop — see the tail of this fn.
             let compaction_failed = succeeded.is_none();
 
@@ -1100,8 +914,13 @@ impl AgentLoop {
                     // `<user_intent>` block is deleted — user messages above the cut
                     // survive verbatim and todo state travels as its own round, so
                     // nothing has to be re-extracted from a long history.
-                    let summary_text =
-                        crate::episode_distill::parse_and_validate_summary(&summary, None).summary;
+                    //
+                    // `compact_request_with_llm` already validated the output
+                    // and unwrapped the block: `summary` IS the sanitized body.
+                    // Parsing it again would look for a `<summary>` tag that is
+                    // no longer there and silently degrade to an empty marker
+                    // (2026-12-11: the UI showed "(empty summary)").
+                    let summary_text = summary.clone();
                     // ADR-061: summary first (input = full history), then
                     // pick the 5-level plan against the now-known summary
                     // size, then apply (§19.1). History is untouched when no
@@ -1462,8 +1281,8 @@ impl AgentLoop {
                     // while the UI already shows the failure.
                     tracing::error!(
                         error = %last_err.as_ref().map(|e| e.to_string()).unwrap_or_default(),
-                        target_count = targets.len(),
-                        "ADR-061: LLM compaction failed — history untouched (no FIFO fallback)"
+                        model_id = %targets[0].model_id,
+                        "ADR-061: LLM compaction failed — history untouched (no fallback)"
                     );
                 }
             }
@@ -1564,7 +1383,7 @@ impl AgentLoop {
                     .try_send_chunk(ChunkEvent::ContextUsage(ctx_info));
             }
 
-            // Failure tail: every distill tier failed (no summary produced).
+            // Failure tail: the session-model attempt failed (no summary produced).
             // The CompactingEnded / session-state / ContextUsage events above
             // already fired so the UI is consistent — now signal the loop to
             // STOP. The caller (pre-request / post-append / absolute-budget
@@ -1861,6 +1680,43 @@ impl AgentLoop {
         });
 
         chat_request
+    }
+
+    /// ADR-131 §3.3: make sure a compaction has a head to replay.
+    ///
+    /// `request_head` is process memory — it is captured from the last real
+    /// request (see [`Self::build_chat_request`]). A session resumed from JSONL
+    /// after a runtime restart has no live request yet, and the first things a
+    /// user can do on such a session are press "compress summary" or overflow
+    /// the input budget before the first turn. Both paths compact *before* any
+    /// request is built, so without this seed they fail with
+    /// "no previous request to replay" and surface as a generic
+    /// "Unexpected error".
+    ///
+    /// Seeding is a build, not a call: the head is the system block, the wire
+    /// tool list and the request parameters, i.e. exactly what the next real
+    /// request would put on the wire. A cold start has no provider cache to
+    /// preserve anyway — what matters is that the summary request keeps the
+    /// session's real shape rather than inventing a system prompt.
+    ///
+    /// The pending transient tool messages are stashed around the build: they
+    /// are one-shot injections owed to the next real request, and seeding must
+    /// not consume them.
+    pub(crate) fn ensure_request_head(
+        &mut self,
+        context_builder: &mut ContextBuilder,
+        current_model: &str,
+    ) {
+        if self.request_head.is_some() {
+            return;
+        }
+        let pending = std::mem::take(&mut self.pending_transient_tool_msgs);
+        let _ = self.build_chat_request(context_builder, current_model);
+        self.pending_transient_tool_msgs = pending;
+        tracing::info!(
+            model = %current_model,
+            "ADR-131: seeded the compaction request head (no live request yet in this process)"
+        );
     }
 
     /// ADR-131 §3.3: build the compaction request for a cut computed by
@@ -2570,6 +2426,94 @@ mod tests {
         assert_eq!(request.tools, Some(tools), "carried over verbatim from the head");
     }
 
+    /// ADR-131 §3.3 follow-up: a session resumed from JSONL after a runtime
+    /// restart has no live request in this process, so a compaction used to
+    /// fail with "no previous request to replay" (surfaced to the user as the
+    /// generic "Unexpected error"). `ensure_request_head` must seed the head
+    /// from the live context — and leave the next real request's one-shot
+    /// transient tool results alone.
+    #[tokio::test]
+    async fn ensure_request_head_makes_a_cold_start_compaction_work() {
+        let mut loop_ = build_loop();
+        // `build_loop` seeds a synthetic head for the other tests; a resumed
+        // session starts without one.
+        loop_.request_head = None;
+        seed_providers(&loop_);
+        set_session(&mut loop_, "deepseek", "deepseek-v4-pro");
+        // ADR-131 §3.3.4: compaction runs on the session model — one call,
+        // and it must produce the summary the marker then carries.
+        loop_.core.update_provider(
+            std::sync::Arc::new(Tier1FailThenSucceedProvider::new(
+                0,
+                "<summary>cold start compaction summary produced after resume</summary>",
+            )) as std::sync::Arc<dyn Provider>,
+            "deepseek-v4-pro".to_string(),
+        );
+
+        for i in 0..10 {
+            loop_.session.history.append(ChatMessage {
+                role: MessageRole::User,
+                content: format!("Message #{i}"),
+                ..Default::default()
+            });
+            loop_.session.history.append(ChatMessage {
+                role: MessageRole::Assistant,
+                content: format!("Reply #{i}"),
+                ..Default::default()
+            });
+        }
+
+        let mut context_builder = ContextBuilder::new("seed system prompt".to_string());
+        // A one-shot injection owed to the next real request.
+        loop_.pending_transient_tool_msgs.push(ChatMessage::tool(
+            "call-1".to_string(),
+            "transient".to_string(),
+        ));
+
+        assert!(
+            loop_.request_head.is_none(),
+            "a resumed session has no live request"
+        );
+        loop_.ensure_request_head(&mut context_builder, "deepseek-v4-pro");
+
+        let head = loop_.request_head.as_ref().expect("head seeded");
+        assert!(
+            head.system_messages
+                .first()
+                .is_some_and(|m| m.content.contains("seed system prompt")),
+            "the seeded head must carry the session's real system block"
+        );
+        assert_eq!(
+            loop_.pending_transient_tool_msgs.len(),
+            1,
+            "seeding must not consume the next request's transient tool results"
+        );
+
+        loop_
+            .compact_history_if_needed("deepseek-v4-pro", true)
+            .await
+            .expect("cold-start compaction must compact instead of erroring");
+
+        let marker = loop_
+            .session
+            .history
+            .messages()
+            .iter()
+            .find(|m| {
+                m.origin() == acowork_core::message_origin::MessageOrigin::CompactionMarker
+            })
+            .expect("compaction marker should be present");
+        // Regression guard for the 2026-12-11 "(empty summary)": the body
+        // returned by the LLM must survive into the marker verbatim.
+        assert!(
+            marker
+                .content
+                .contains("cold start compaction summary produced after resume"),
+            "marker must embed the summary body, got: {}",
+            marker.content
+        );
+    }
+
     fn build_loop() -> AgentLoop {
         let provider = Arc::new(MockProvider::single_text("ok"));
         let tools: Vec<BuiltinToolEntry> = vec![];
@@ -2893,39 +2837,6 @@ mod tests {
     }
 
     #[test]
-    fn targets_list_does_not_promote_global_rejected_by_selection_phase() {
-        // The selection phase (`resolve_distill_model`) rejects a global
-        // candidate whose model_id is missing from every provider's
-        // `models[]` (capabilities lookup fails) and falls through to
-        // ProviderCompact. The call-phase chain must honour that verdict:
-        // `try_global_default_targets` only filters on *provider*
-        // availability, so without an explicit guard the rejected
-        // candidate would be re-promoted to the head of the chain — the
-        // chain would then contradict the tier `resolve_distill_model`
-        // reported, and `compact_history_if_needed` would log a
-        // GlobalDefault tier the selection phase never chose.
-        let mut loop_ = build_loop();
-        seed_providers(&loop_);
-        set_session(&mut loop_, "deepseek", "deepseek-v4-pro");
-        set_provider_compact(&mut loop_, "deepseek", Some("deepseek-v4-flash"));
-        *loop_.core.default_compact_models.write().unwrap() =
-            vec![("ollama-local".to_string(), "ghost-model-99".to_string())];
-
-        // Selection phase rejects the ghost model and picks provider tier.
-        let resolved = loop_.resolve_distill_model("hi");
-        assert!(
-            matches!(resolved.tier, DistillTier::ProviderCompact),
-            "precondition: selection phase must reject the unknown model, got {resolved:?}"
-        );
-
-        let targets = loop_.resolve_distill_targets();
-        assert!(
-            !matches!(targets.first().map(|t| t.tier), Some(DistillTier::GlobalDefault)),
-            "call-phase chain must not lead with a global the selection phase rejected, got {targets:?}"
-        );
-    }
-
-    #[test]
     fn no_global_default_goes_straight_to_tier2_provider_compact() {
         // ADR-056 §3.2 base case: global default is None -> Tier 2 fires.
         let mut loop_ = build_loop();
@@ -3042,84 +2953,6 @@ mod tests {
         assert!(matches!(resolved.tier, DistillTier::GlobalDefault));
     }
 
-    // ── resolve_distill_targets: call-phase fallback chain ────────────
-
-    #[test]
-    fn targets_list_returns_three_tiers_in_priority_order() {
-        // All three tiers are reachable → list = [GlobalDefault,
-        // ProviderCompact, CurrentChat].
-        let mut loop_ = build_loop();
-        seed_providers(&loop_);
-        set_session(&mut loop_, "deepseek", "deepseek-v4-pro");
-        set_provider_compact(&mut loop_, "deepseek", Some("deepseek-v4-flash"));
-        *loop_.core.default_compact_models.write().unwrap() = vec![("ollama-local".to_string(), "qwen2.5:0.5b".to_string())];
-
-        let targets = loop_.resolve_distill_targets();
-        assert_eq!(targets.len(), 3, "expected three targets, got {targets:?}");
-        assert!(matches!(targets[0].tier, DistillTier::GlobalDefault));
-        assert!(matches!(targets[1].tier, DistillTier::ProviderCompact));
-        assert!(matches!(targets[2].tier, DistillTier::CurrentChat));
-        assert_eq!(targets[0].provider_id, "ollama-local");
-        assert_eq!(targets[1].provider_id, "deepseek");
-        assert_eq!(targets[1].model_id, "deepseek-v4-flash");
-        assert_eq!(targets[2].model_id, "deepseek-v4-pro");
-    }
-
-    #[test]
-    fn targets_list_skips_a_benched_provider_but_keeps_current_chat() {
-        // A transport-level failure benches the provider for the whole agent
-        // (15 min), so the next compaction must not re-pay its connect
-        // timeout. The session's own model stays: it is the guaranteed last
-        // resort, and filtering it could leave the chain empty.
-        let mut loop_ = build_loop();
-        seed_providers(&loop_);
-        set_session(&mut loop_, "deepseek", "deepseek-v4-pro");
-        set_provider_compact(&mut loop_, "deepseek", Some("deepseek-v4-flash"));
-        *loop_.core.default_compact_models.write().unwrap() = vec![
-            ("ollama-local".to_string(), "qwen2.5:0.5b".to_string()),
-            ("deepseek".to_string(), "deepseek-v4-flash".to_string()),
-        ];
-        loop_.core.model_health.mark_out_of_service(
-            &ModelRef::new(Some("ollama-local"), "qwen2.5:0.5b", None),
-            crate::agent::model_fallback::ModelFailure::Unreachable,
-        );
-
-        let targets = loop_.resolve_distill_targets();
-        assert!(
-            !targets.iter().any(|t| t.provider_id == "ollama-local"),
-            "benched provider must be skipped: {targets:?}"
-        );
-        assert_eq!(
-            targets.last().map(|t| t.tier),
-            Some(DistillTier::CurrentChat),
-            "CurrentChat is never filtered: {targets:?}"
-        );
-    }
-
-    #[test]
-    fn targets_list_expands_multiple_global_candidates_in_order() {
-        // ADR-056 list follow-up: the whole global list participates in the
-        // call-phase chain, in the user's order, ahead of the provider tier.
-        let mut loop_ = build_loop();
-        seed_providers(&loop_);
-        set_session(&mut loop_, "deepseek", "deepseek-v4-pro");
-        set_provider_compact(&mut loop_, "deepseek", Some("deepseek-v4-flash"));
-        *loop_.core.default_compact_models.write().unwrap() = vec![
-            ("ollama-local".to_string(), "qwen2.5:0.5b".to_string()),
-            ("deepseek".to_string(), "deepseek-v4-flash".to_string()),
-        ];
-
-        let targets = loop_.resolve_distill_targets();
-        // global#1, global#2 (== provider compact, deduped), CurrentChat.
-        assert_eq!(targets.len(), 3, "expected three targets, got {targets:?}");
-        assert_eq!(targets[0].provider_id, "ollama-local");
-        assert_eq!(targets[0].model_id, "qwen2.5:0.5b");
-        assert_eq!(targets[1].provider_id, "deepseek");
-        assert_eq!(targets[1].model_id, "deepseek-v4-flash");
-        assert_eq!(targets[2].tier, DistillTier::CurrentChat);
-        assert_eq!(targets[2].model_id, "deepseek-v4-pro");
-    }
-
     #[test]
     fn resolve_skips_first_global_candidate_when_provider_unavailable() {
         // First candidate lives on a keyless cloud provider (anthropic) →
@@ -3160,60 +2993,11 @@ mod tests {
         assert!(matches!(resolved.tier, DistillTier::GlobalDefault));
     }
 
-    #[test]
-    fn targets_list_collapses_to_current_chat_when_only_tier3_is_available() {
-        // No global default + no provider compact → only Level 3 is reachable.
-        let mut loop_ = build_loop();
-        seed_providers(&loop_);
-        set_session(&mut loop_, "deepseek", "deepseek-v4-pro");
-        set_provider_compact(&mut loop_, "deepseek", None);
-        assert!(loop_.core.default_compact_models.read().unwrap().is_empty());
+    // ── compact_history_if_needed: single session-model target ────────
 
-        let targets = loop_.resolve_distill_targets();
-        assert_eq!(targets.len(), 1, "expected one target, got {targets:?}");
-        assert!(matches!(targets[0].tier, DistillTier::CurrentChat));
-        assert_eq!(targets[0].model_id, "deepseek-v4-pro");
-    }
-
-    #[test]
-    fn targets_list_dedups_duplicate_provider_model_pairs() {
-        // Edge case: all three tiers resolve to the same (provider, model)
-        // (session pid = deepseek, chat = deepseek-v4-flash, provider compact
-        // = deepseek-v4-flash, global default = deepseek-v4-flash). De-dup
-        // must collapse the list to a single entry so the caller does not
-        // retry the same broken target three times.
-        let mut loop_ = build_loop();
-        seed_providers(&loop_);
-        set_session(&mut loop_, "deepseek", "deepseek-v4-flash");
-        set_provider_compact(&mut loop_, "deepseek", Some("deepseek-v4-flash"));
-        *loop_.core.default_compact_models.write().unwrap() = vec![("deepseek".to_string(), "deepseek-v4-flash".to_string())];
-
-        let targets = loop_.resolve_distill_targets();
-        let unique: std::collections::HashSet<(String, String)> = targets
-            .iter()
-            .map(|t| (t.provider_id.clone(), t.model_id.clone()))
-            .collect();
-        assert_eq!(
-            unique.len(),
-            targets.len(),
-            "duplicate (provider, model) pairs not allowed"
-        );
-        assert!(
-            targets.len() <= 2,
-            "expected at most 2 distinct targets (global default + maybe one other), got {targets:?}"
-        );
-        assert!(
-            targets
-                .iter()
-                .any(|t| matches!(t.tier, DistillTier::GlobalDefault))
-        );
-    }
-
-    // ── compact_history_if_needed: call-phase fallback integration ────
-
-    /// Wrap a MockProvider so the FIRST call to chat() returns Error and
-    /// subsequent calls return Text. The shared state (`Arc<Mutex>`) lets
-    /// the integration test inspect the model names of every call.
+    /// Scripted mock: the first `fail_count` calls to chat() return Error,
+    /// then it returns the success text. The shared state (`Arc<Mutex>`)
+    /// lets the test inspect the model names of every call.
     struct Tier1FailThenSucceedProvider {
         responses: std::sync::Arc<std::sync::Mutex<Vec<MockResponse>>>,
         call_log: std::sync::Arc<std::sync::Mutex<Vec<String>>>,
@@ -3324,152 +3108,25 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn call_phase_fallback_skips_failing_tier_and_uses_next() {
-        // Scenario: GlobalDefault = ollama-local (unreachable in tests),
-        // so the resolver falls back to Tier 2 (ProviderCompact =
-        // deepseek-v4-flash) then Tier 3 (CurrentChat = deepseek-v4-pro).
-        // We install a session provider mock that fails on the FIRST call
-        // (= Tier 2: deepseek-v4-flash) and succeeds thereafter (= Tier 3:
-        // deepseek-v4-pro). The integration test asserts:
-        //   - Tier 2 was attempted and failed
-        //   - Tier 3 was attempted next and succeeded
-        //   - History was compacted (compaction marker present)
+    async fn compaction_uses_only_the_session_model_and_keeps_the_summary() {
+        // 2026-12-11: a MiniMax session compacted through the provider's
+        // `compact_model`, and the marker carried `(empty summary)`. ADR-131
+        // §3.3/§3.3.4 replays the real request for the per-model prefix
+        // cache, so compaction must run on the session's current model
+        // exactly once — and the marker must carry the returned summary body.
         let mut loop_ = build_loop();
         seed_providers(&loop_);
         set_session(&mut loop_, "deepseek", "deepseek-v4-pro");
+        // Both ADR-056 compact tiers are configured and would have won the
+        // old three-tier race — they must be ignored now.
         set_provider_compact(&mut loop_, "deepseek", Some("deepseek-v4-flash"));
-        // GlobalDefault points to ollama-local which is NOT seeded as a
-        // provider with a key, so `resolve_distill_model` skips it at
-        // selection time and starts at Tier 2.
-        *loop_.core.default_compact_models.write().unwrap() = vec![("ollama-local".to_string(), "qwen2.5:0.5b".to_string())];
+        *loop_.core.default_compact_models.write().unwrap() =
+            vec![("deepseek".to_string(), "deepseek-v4-flash".to_string())];
 
-        let _targets = loop_.resolve_distill_targets();
-        // The session_pid is deepseek; deepseek has an API key, so the
-        // selection-time fallback should NOT exclude Tier 1 here.
-        // To force the *call-phase* fallback, install a provider mock
-        // that fails on the first call regardless of which tier it is.
-        // Three targets → three attempts. First call fails, second succeeds.
-        let fail_once = Tier1FailThenSucceedProvider::new(
-            1,
-            "<summary>a valid compact model summary output here</summary>",
+        let provider = Tier1FailThenSucceedProvider::new(
+            0,
+            "<summary>session model compaction summary body</summary>",
         );
-        let call_log = fail_once.log();
-        loop_.core.update_provider(
-            std::sync::Arc::new(fail_once) as std::sync::Arc<dyn Provider>,
-            "deepseek-v4-pro".to_string(),
-        );
-
-        // Build a non-trivial history so compaction has something to do.
-        for i in 0..10 {
-            loop_.session.history.append(ChatMessage {
-                role: MessageRole::User,
-                content: format!("Message #{i}"),
-                ..Default::default()
-            });
-            loop_.session.history.append(ChatMessage {
-                role: MessageRole::Assistant,
-                content: format!("Reply #{i}"),
-                ..Default::default()
-            });
-        }
-
-        let _ = loop_
-            .compact_history_if_needed("deepseek-v4-pro", true)
-            .await;
-
-        let log = call_log.lock().unwrap();
-        assert!(
-            log.len() >= 2,
-            "expected fallback to retry; actual call log: {log:?}"
-        );
-
-        // History was actually compacted (replace_middle_with_summary ran)
-        let has_marker = loop_
-            .session
-            .history
-            .messages()
-            .iter()
-            .any(|m| m.origin() == acowork_core::message_origin::MessageOrigin::CompactionMarker);
-        assert!(
-            has_marker,
-            "compaction marker should be present after fallback succeeded"
-        );
-    }
-
-    #[tokio::test]
-    async fn call_phase_fallback_when_all_tiers_fail_does_fifo_trim() {
-        // When ALL tiers fail (provider mock errors forever), history must
-        // fall back to trim_fifo + emergency_trim — the documented
-        // last-resort behaviour. The user loses early context, but the
-        // session can still continue (better than a panic or hanging
-        // request).
-        let mut loop_ = build_loop();
-        seed_providers(&loop_);
-        set_session(&mut loop_, "deepseek", "deepseek-v4-pro");
-        set_provider_compact(&mut loop_, "deepseek", Some("deepseek-v4-flash"));
-        *loop_.core.default_compact_models.write().unwrap() = vec![("ollama-local".to_string(), "qwen2.5:0.5b".to_string())];
-
-        loop_.core.update_provider(
-            std::sync::Arc::new(AlwaysFailProvider) as std::sync::Arc<dyn Provider>,
-            "deepseek-v4-pro".to_string(),
-        );
-
-        for i in 0..20 {
-            loop_.session.history.append(ChatMessage {
-                role: MessageRole::User,
-                content: format!("Long message {i} ").repeat(50),
-                ..Default::default()
-            });
-        }
-
-        let tokens_before = loop_.session.history.token_count();
-        let _ = loop_
-            .compact_history_if_needed("deepseek-v4-pro", true)
-            .await;
-        let tokens_after = loop_.session.history.token_count();
-
-        // No compaction marker — the trim path was taken instead.
-        let has_marker = loop_
-            .session
-            .history
-            .messages()
-            .iter()
-            .any(|m| m.origin() == acowork_core::message_origin::MessageOrigin::CompactionMarker);
-        assert!(
-            !has_marker,
-            "no compaction marker should exist when LLM compaction fully failed"
-        );
-
-        // History must not grow (FIFO+emergency path is the floor).
-        assert!(
-            tokens_after <= tokens_before,
-            "FIFO path must not grow history: before={tokens_before} after={tokens_after}"
-        );
-    }
-
-    #[tokio::test]
-    async fn call_phase_fallback_steps_down_on_low_quality() {
-        // 2026-11-27 incident: a LowQuality summary used `break` to abort the
-        // whole chain, so the other configured compact models were never even
-        // called — the "三个模型怎么会都失败" report. A discarded summary must
-        // step down like any other tier error: the *output* is thrown away
-        // (quality-over-nothing), not the remaining targets. Script: call 1
-        // returns a placeholder summary (< 20 chars → LowQuality), call 2
-        // returns a valid summary and must win.
-        let mut loop_ = build_loop();
-        seed_providers(&loop_);
-        set_session(&mut loop_, "deepseek", "deepseek-v4-pro");
-        set_provider_compact(&mut loop_, "deepseek", Some("deepseek-v4-flash"));
-        *loop_.core.default_compact_models.write().unwrap() = vec![("ollama-local".to_string(), "qwen2.5:0.5b".to_string())];
-
-        let provider = Tier1FailThenSucceedProvider::from_responses(vec![
-            MockResponse::Text {
-                content: "<summary>ok</summary>".to_string(),
-            },
-            MockResponse::Text {
-                content: "<summary>a valid compact model summary output here</summary>".to_string(),
-            },
-        ]);
         let call_log = provider.log();
         loop_.core.update_provider(
             std::sync::Arc::new(provider) as std::sync::Arc<dyn Provider>,
@@ -3489,103 +3146,105 @@ mod tests {
             });
         }
 
-        let _ = loop_
+        loop_
             .compact_history_if_needed("deepseek-v4-pro", true)
-            .await;
+            .await
+            .expect("compaction on the session model must succeed");
 
-        // Two calls: the LowQuality tier was dropped, the next tier ran.
-        let log = call_log.lock().unwrap();
+        // Exactly one call, to the session model — never a compact model.
         assert_eq!(
-            log.len(),
-            2,
-            "LowQuality must step down to the next tier; call log: {log:?}"
+            call_log.lock().unwrap().as_slice(),
+            ["deepseek-v4-pro"],
+            "compaction must call the session model only"
         );
 
-        // The lower tier's usable summary compacted the history.
-        let has_marker = loop_
+        // The marker carries the summary body (2026-12-11 regression guard:
+        // re-parsing the already-unwrapped body produced `<summary></summary>`).
+        let marker = loop_
             .session
             .history
             .messages()
             .iter()
-            .any(|m| m.origin() == acowork_core::message_origin::MessageOrigin::CompactionMarker);
+            .find(|m| {
+                m.origin() == acowork_core::message_origin::MessageOrigin::CompactionMarker
+            })
+            .expect("compaction marker should be present");
         assert!(
-            has_marker,
-            "a lower tier's valid summary must still compact the history"
+            marker
+                .content
+                .contains("session model compaction summary body"),
+            "marker must embed the summary body, got: {}",
+            marker.content
         );
     }
 
-    // ── Transport failure benches the target for the next compaction ──
-
-    /// Compact model is black-holed (connect failure), chat model answers a
-    /// valid summary. One run exercises failure → bench → step-down; the next
-    /// run must not retry the benched target at all.
-    struct UnreachableCompactProvider {
-        calls: std::sync::Arc<std::sync::Mutex<Vec<String>>>,
-    }
-
-    impl UnreachableCompactProvider {
-        fn new() -> Self {
-            Self {
-                calls: std::sync::Arc::new(std::sync::Mutex::new(Vec::new())),
-            }
-        }
-        fn calls(&self) -> std::sync::Arc<std::sync::Mutex<Vec<String>>> {
-            self.calls.clone()
-        }
-    }
-
-    #[async_trait::async_trait]
-    impl Provider for UnreachableCompactProvider {
-        fn name(&self) -> &str {
-            "unreachable-compact"
-        }
-        async fn chat(&self, request: ChatRequest) -> acowork_core::error::Result<ChatResponse> {
-            self.calls.lock().unwrap().push(request.model.clone());
-            if request.model == "deepseek-v4-flash" {
-                return Err(acowork_core::error::AcoworkError::Provider(
-                    acowork_core::providers::ProviderError::network(
-                        "error sending request for url (https://apihub.example/v1/chat/completions)"
-                            .to_string(),
-                    ),
-                ));
-            }
-            Ok(ChatResponse {
-                content:
-                    "<summary>The session discussed why compaction fell back to the chat model.</summary>"
-                        .to_string(),
-                ..Default::default()
-            })
-        }
-        async fn chat_stream(
-            &self,
-            _request: ChatRequest,
-        ) -> acowork_core::error::Result<Box<dyn futures_core::Stream<Item = StreamEvent> + Send>>
-        {
-            unimplemented!()
-        }
-        async fn chat_token_count(
-            &self,
-            _messages: &[ChatMessage],
-        ) -> acowork_core::error::Result<u64> {
-            Ok(0)
-        }
-    }
-
     #[tokio::test]
-    async fn unreachable_compact_target_is_benched_and_skipped_next_time() {
+    async fn compaction_failure_is_explicit_and_leaves_history_untouched() {
+        // ADR-061 §11.3 + ADR-131 §3.3.4: the session model is the only
+        // compaction target. When it fails there is no fallback and no FIFO
+        // trim — the error is returned so the loop stops, history intact.
         let mut loop_ = build_loop();
         seed_providers(&loop_);
         set_session(&mut loop_, "deepseek", "deepseek-v4-pro");
         set_provider_compact(&mut loop_, "deepseek", Some("deepseek-v4-flash"));
-        *loop_.core.default_compact_models.write().unwrap() =
-            vec![("deepseek".to_string(), "deepseek-v4-flash".to_string())];
 
-        let mock = UnreachableCompactProvider::new();
-        let calls = mock.calls();
         loop_.core.update_provider(
-            std::sync::Arc::new(mock) as std::sync::Arc<dyn Provider>,
+            std::sync::Arc::new(AlwaysFailProvider) as std::sync::Arc<dyn Provider>,
             "deepseek-v4-pro".to_string(),
         );
+
+        for i in 0..20 {
+            loop_.session.history.append(ChatMessage {
+                role: MessageRole::User,
+                content: format!("Long message {i} ").repeat(50),
+                ..Default::default()
+            });
+        }
+
+        let tokens_before = loop_.session.history.token_count();
+        let err = loop_
+            .compact_history_if_needed("deepseek-v4-pro", true)
+            .await
+            .expect_err("a failed compaction must be explicit");
+        assert!(
+            matches!(err, crate::error::RuntimeError::CompactionFailed(_)),
+            "expected CompactionFailed, got {err:?}"
+        );
+        assert_eq!(
+            loop_.session.history.token_count(),
+            tokens_before,
+            "failed compaction must not trim history"
+        );
+        assert!(
+            !loop_
+                .session
+                .history
+                .messages()
+                .iter()
+                .any(|m| m.origin() == acowork_core::message_origin::MessageOrigin::CompactionMarker),
+            "no compaction marker on failure"
+        );
+    }
+
+    #[tokio::test]
+    async fn low_quality_summary_fails_explicitly_instead_of_compacting() {
+        // A placeholder summary (< MIN_SUMMARY_CHARS) is discarded
+        // (quality-over-nothing) and — with the single-target policy —
+        // surfaces as CompactionFailed instead of stepping down to another
+        // model.
+        let mut loop_ = build_loop();
+        seed_providers(&loop_);
+        set_session(&mut loop_, "deepseek", "deepseek-v4-pro");
+
+        let provider = Tier1FailThenSucceedProvider::from_responses(vec![MockResponse::Text {
+            content: "<summary>ok</summary>".to_string(),
+        }]);
+        let call_log = provider.log();
+        loop_.core.update_provider(
+            std::sync::Arc::new(provider) as std::sync::Arc<dyn Provider>,
+            "deepseek-v4-pro".to_string(),
+        );
+
         for i in 0..10 {
             loop_.session.history.append(ChatMessage {
                 role: MessageRole::User,
@@ -3594,48 +3253,26 @@ mod tests {
             });
         }
 
-        // Premise: the compact model really is the chain head.
-        assert_eq!(
-            loop_.resolve_distill_targets()[0].model_id,
-            "deepseek-v4-flash"
-        );
-
-        loop_
+        match loop_
             .compact_history_if_needed("deepseek-v4-pro", true)
             .await
-            .expect("the chat-model tier produces a valid summary");
-
-        // The failure is recorded as unreachable (not a capacity verdict), and
-        // only against the compact model.
+        {
+            Err(crate::error::RuntimeError::CompactionFailed(_)) => {}
+            other => panic!("expected CompactionFailed, got {other:?}"),
+        }
         assert_eq!(
-            loop_.core.model_health.reason(&ModelRef::new(
-                Some("deepseek"),
-                "deepseek-v4-flash",
-                None
-            )),
-            Some(crate::agent::model_fallback::ModelFailure::Unreachable)
+            call_log.lock().unwrap().len(),
+            1,
+            "a discarded summary must not trigger another model"
         );
         assert!(
             !loop_
-                .core
-                .model_health
-                .is_out_of_service(&ModelRef::new(Some("deepseek"), "deepseek-v4-pro", None)),
-            "the tier that succeeded must not be benched"
-        );
-
-        // Second compaction: the benched target is no longer offered, and it is
-        // not called again.
-        assert!(
-            loop_
-                .resolve_distill_targets()
+                .session
+                .history
+                .messages()
                 .iter()
-                .all(|t| t.model_id != "deepseek-v4-flash"),
-            "benched target must not appear in the next chain"
-        );
-        assert_eq!(
-            calls.lock().unwrap().as_slice(),
-            ["deepseek-v4-flash", "deepseek-v4-pro"],
-            "compact model fails once, chat model succeeds — and never the reverse"
+                .any(|m| m.origin() == acowork_core::message_origin::MessageOrigin::CompactionMarker),
+            "a low-quality summary must not compact the history"
         );
     }
 
@@ -3643,7 +3280,7 @@ mod tests {
 
     /// Provider whose `chat()` never returns — models the incident where the
     /// distill provider is unreachable/too slow. Counts calls so tests can
-    /// assert every tier still gets its own slice of the budget.
+    /// assert the single session-model target is attempted exactly once.
     struct HangingProvider {
         calls: std::sync::Arc<std::sync::Mutex<usize>>,
     }
@@ -3685,19 +3322,12 @@ mod tests {
         }
     }
 
-    /// Seed a loop whose every distill tier resolves to `HangingProvider`,
-    /// with a tiny ADR-083 deadline, and some history to compact.
+    /// Seed a loop whose single compaction target (`HangingProvider`) never
+    /// answers, with a tiny ADR-083 deadline, and some history to compact.
     fn hanging_loop(deadline_ms: u64) -> (AgentLoop, std::sync::Arc<std::sync::Mutex<usize>>) {
         let mut loop_ = build_loop();
         seed_providers(&loop_);
         set_session(&mut loop_, "deepseek", "deepseek-v4-pro");
-        set_provider_compact(&mut loop_, "deepseek", Some("deepseek-v4-flash"));
-        // Aim every tier at the SESSION provider (`deepseek`) so all of them
-        // resolve to the injected mock via `distill_provider`'s same-provider
-        // fast path. (Pointing Tier 1 at `ollama-local` would make
-        // `build_provider_for` construct a real Ollama client and hit the
-        // network — the very thing this test needs to avoid.)
-        *loop_.core.default_compact_models.write().unwrap() = vec![("deepseek".to_string(), "deepseek-v4-flash".to_string())];
 
         let hanging = HangingProvider::new();
         let calls = hanging.calls();
@@ -3720,12 +3350,8 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn compaction_deadline_gives_every_tier_a_shot_and_stays_bounded() {
+    async fn compaction_deadline_bounds_a_hanging_session_model() {
         let (mut loop_, calls) = hanging_loop(300);
-        // Guard the premise: the chain must actually offer more than one
-        // tier, otherwise "every tier ran" would be vacuous.
-        let tiers = loop_.resolve_distill_targets().len();
-        assert!(tiers >= 2, "test needs a multi-tier distill chain");
         let start = std::time::Instant::now();
         let result = loop_.compact_history_if_needed("deepseek-v4-pro", true).await;
         let elapsed = start.elapsed();
@@ -3735,12 +3361,11 @@ mod tests {
             elapsed < std::time::Duration::from_secs(3),
             "compaction must be bounded by the deadline, took {elapsed:?}"
         );
-        // ADR-083 §3.2 + ADR-056 §7: a hanging tier only burns its own share
-        // of the budget, so every remaining tier still gets a call.
+        // ADR-131 §3.3.4: exactly one call — the session model.
         assert_eq!(
             *calls.lock().unwrap(),
-            tiers,
-            "a hanging tier must not starve the tiers behind it"
+            1,
+            "the session model is the only compaction target"
         );
         // Nothing produced a summary → the session must stop rather than grow
         // an un-compactable context. Typed as a timeout cancellation (ADR-083:
