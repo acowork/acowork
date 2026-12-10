@@ -274,7 +274,7 @@ export function TaskCard({
             {blastRadius > 0 && (
               <p
                 data-testid="rejection-blast-radius"
-                className="mb-1.5 rounded-full bg-warning-surface/70 px-2 py-0.5 text-10 text-warning-quiet"
+                className="mb-1.5 rounded-md bg-warning-surface/70 px-2 py-0.5 text-10 text-warning-quiet"
               >
                 {t("pm.review.blastRadius", { count: blastRadius })}
               </p>
