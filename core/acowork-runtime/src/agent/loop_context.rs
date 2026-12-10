@@ -12,7 +12,9 @@ use std::sync::Arc;
 
 use acowork_core::providers::traits::Provider;
 
-use crate::agent::compression_constants::{HEADROOM_TIERS, SUMMARY_TOKEN_BUDGET, skill_recall_budget_tokens};
+use crate::agent::compression_constants::{
+    SUMMARY_TOKEN_BUDGET, skill_recall_budget_tokens,
+};
 use crate::agent::context::{
     ContextBuilder, count_chat_request_chars, patch_agent_totals, patch_perf, patch_session_totals,
 };
@@ -856,13 +858,12 @@ impl AgentLoop {
             // throw the whole cache away. It is appended to the instruction inside
             // `build_compaction_request` instead.
             //
-            // `cut` is computed once, with the largest headroom, because the
-            // request must be built before the summary length is known. The plan
-            // may later pick a tighter tier (keeping less), which only shrinks the
-            // retained history — the replayed prefix stays the same.
-            let headroom = HEADROOM_TIERS[0];
-            let cut = self.session.history.compaction_cut(headroom);
-            let Some(compaction_request) = self.build_compaction_request(cut) else {
+            // `cut` is chosen once, before the summary exists, and then used by
+            // BOTH the request and the plan. The tier is decided up front (the
+            // summary priced at its upper bound), because a plan that re-derived
+            // the cut afterwards could drop messages the model never saw.
+            let at = self.session.history.compaction_cut();
+            let Some(compaction_request) = self.build_compaction_request(at.cut) else {
                 return Err(crate::error::RuntimeError::Tool(
                     "Cannot compact: no previous request to replay".to_string(),
                 ));
@@ -1123,7 +1124,7 @@ impl AgentLoop {
                     let (level, removed) = match self
                         .session
                         .history
-                        .plan_compression(&marker_text)
+                        .plan_compression(&at, &marker_text)
                     {
                         Ok(plan) => {
                             let level = plan.level;
@@ -2500,6 +2501,73 @@ mod tests {
             request.reasoning_effort,
             Some(acowork_core::providers::traits::ReasoningEffort::Medium)
         );
+    }
+
+    /// ADR-131 §3.3: the compaction request must be the previous real request
+    /// plus one appended instruction — same system block, same history prefix,
+    /// same tools, same model. Any difference at the head is a cache miss on the
+    /// most expensive call in the system.
+    #[test]
+    fn compaction_request_replays_the_real_prefix_and_appends_one_instruction() {
+        let mut loop_ = build_loop();
+        for i in 1..=4 {
+            loop_
+                .session
+                .history
+                .append(ChatMessage::user(format!("Question {i}")));
+            loop_
+                .session
+                .history
+                .append(ChatMessage::assistant(format!("Answer {i}")));
+        }
+
+        // Declared tools ride along: dropping them would break the prefix at the
+        // declaration, which is exactly where the cache decides to hit or not.
+        let tools = vec![serde_json::json!({
+            "type": "function",
+            "function": {"name": "file_read", "parameters": {"type": "object"}},
+        })];
+        loop_.request_head.as_mut().expect("head seeded").tools = Some(tools.clone());
+
+        let at = loop_.session.history.compaction_cut();
+        assert!(at.cut > 0 && at.cut < 8, "a real cut: {}", at.cut);
+        let request = loop_
+            .build_compaction_request(at.cut)
+            .expect("a real request was built before compaction");
+
+        // 1. One message more than the replayed prefix, and it is the instruction.
+        let last = request.messages.last().expect("non-empty");
+        assert_eq!(last.role, MessageRole::User);
+        assert!(
+            last.content.contains("CONTEXT CHECKPOINT COMPACTION"),
+            "the appended message is the compaction instruction"
+        );
+        assert!(
+            last.content.contains("<summary>") && !last.content.contains("<user_intent>"),
+            "the contract asks for one summary block only"
+        );
+
+        // 2. Byte-identical prefix: Block A, then msgs[..cut] in original order.
+        let prefix = &request.messages[..request.messages.len() - 1];
+        assert_eq!(prefix[0].role, MessageRole::System);
+        assert_eq!(prefix[0].content, "test system prompt");
+        let expected: Vec<&ChatMessage> = loop_
+            .session
+            .history
+            .messages()
+            .iter()
+            .take(at.cut)
+            .filter(|m| m.role != MessageRole::System)
+            .collect();
+        assert_eq!(prefix.len(), 1 + expected.len());
+        for (got, want) in prefix[1..].iter().zip(expected) {
+            assert_eq!(got.content, want.content, "prefix drift breaks the cache");
+            assert_eq!(got.role, want.role);
+        }
+
+        // 3. Same model and tools as the real request, and no thinking.
+        assert_eq!(request.model, "deepseek-v4-pro");
+        assert_eq!(request.tools, Some(tools), "carried over verbatim from the head");
     }
 
     fn build_loop() -> AgentLoop {

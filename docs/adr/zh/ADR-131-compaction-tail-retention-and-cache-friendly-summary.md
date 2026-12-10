@@ -21,7 +21,7 @@
 三条决定：
 
 1. **保留形态 = 尾部连续段 + 全部 user 原文**。删除 L1–L4 的"挑选最近 K 个 assistant + 工具结果 verbatim/fold"，改为：`[system 前缀] + [summary marker] + [cut 之前的 User 消息原文] + [尾部连续段 msgs[cut..]]`。用户约束靠原文活着，不再靠模型提炼（§3.5）。
-2. **保留多少由"要腾出多少"算出来**，而不是由"压缩后只剩 10%"算出来。`tail_budget = overflow + headroom`，headroom 默认 10K tokens；多级退化为**headroom 递增的档位**（10K → 20K → 40K）+ L5 兜底，不再是五套挑选规则。
+2. **保留多少由"要腾出多少"算出来**，而不是由"压缩后只剩 10%"算出来。`tail_budget = overflow + headroom`，headroom 默认 10K tokens；多级退化为**headroom 递减的档位**（10K → 5K → 0）+ L5 兜底，不再是五套挑选规则。
 3. **摘要请求复用真实请求**：同一份 system（Block A + identity 注入）、同一份 tools 声明、以及被压缩区间那段结构化 `ChatMessage`（`msgs[..cut]`，是上一次真实请求的真前缀），只在末尾追加一条压缩指令。随之必须补上三道成功判定（`max-tokens` / `tool_calls` / 无 `<summary>` 均判失败），因为 `tools: None` 这道"模型没工具可调"的防线不再存在。
 
 **非目标**：Block A/B/C/D 的构成（ADR-060 定）；summary 文本质量的提示词工程（ADR-053 定）；蒸馏入图（ADR-057）。
@@ -82,6 +82,8 @@ cut         = 从尾部向前累积 token 到 tail_budget 的位置（向上取�
 例（用户算例，按 token 等比）：上下文超窗口 20K → `tail_budget = 20K + 10K = 30K`，保留最新 30K 原文，压缩 30K 之前的全部 → 压缩后 ≈ 30K + summary，窗口留出 10K 余量。
 
 **summary 自己也要占预算**：cut 的真实目标是 `retained_tail + estimated_summary ≤ budget − headroom`。`estimated_summary` 取最近几次压缩的实际 summary token 数（无历史值时用 `SUMMARY_TOKEN_BUDGET`）。只按 `tail_budget` 切，会在 summary 偏大时压缩后仍然超，白升一档。
+
+**档位必须在下摘要请求之前定**：`cut` 一旦用于重放请求，就不能再被计划改掉——计划若在摘要之后才重新算 `cut`，落在两个 `cut` 之间的消息既没进摘要、也没被保留。所以档位先按 `SUMMARY_TOKEN_BUDGET`（摘要上界）挑定，请求与计划共用一个 `cut`；真实摘要更短，选中档位因此必然仍然装得下。
 
 **多级整合**：不再有"五套挑选规则"，只有一颗旋钮——`headroom`：
 
@@ -170,7 +172,7 @@ Output only one block, nothing outside it:
 2. `finish_reason == tool_calls` 或响应含工具调用 → 失败（模型没做摘要）；
 3. content 中无 `<summary>` 块 → 失败（既有 `validate_summary_output` 覆盖）。
 
-失败重试上限 1 次，且**重试必须复用同一份请求前缀**（同样的 system、同样的 tools、同样的截断点），只重发追加的那条指令——前缀已经暖在缓存里，重试的边际成本只有输出 token。为"换个说法试试"而改 system 或去掉 tools，等于用最贵的价格重试。仍失败按 §3.2 升档（headroom 翻倍）或落到 L5 兜底；LLM 完全不可用时仍按 ADR-061 §1.5 显式报错，绝不 FIFO。
+失败重试上限 1 次，且**重试必须复用同一份请求前缀**（同样的 system、同样的 tools、同样的截断点），只重发追加的那条指令——前缀已经暖在缓存里，重试的边际成本只有输出 token。为"换个说法试试"而改 system 或去掉 tools，等于用最贵的价格重试。仍失败按 §3.2 降到更紧的一档（保留更少）或落到 L5 兜底；LLM 完全不可用时仍按 ADR-061 §1.5 显式报错，绝不 FIFO。
 
 ### 3.5 `<user_intent>` 契约删除；约束靠原文 + todo
 
@@ -245,6 +247,7 @@ summary marker 的约束全部保留（ADR-061 §10）：
 
 - 单测：`build_compaction_request()` 的 `messages[..k]` 与上一轮真实请求逐元素相等（含 tools 顺序），只多一条末尾指令。
 - 单测：`tail_budget` 计算与 `cut` 边界（不劈开 tool_calls 对；最后一条 user 与最新图片不被切走）。
+- 单测：请求重放的区间与计划摘要的区间是**同一个 `cut`**（`plan_and_request_share_one_cut`），否则两者之差既不在摘要里也不在保留段里。
 - 单测：三道失败判定（`max_tokens` / `tool_calls` / 无 `<summary>`）都判失败且不改历史。
 - 单测：追加指令只要求 `<summary>` 一块；重试的第二次请求与第一次前缀逐字节相同（只差指令内容）。
 - 单测：压缩产物含 `cut` 之前全部 User 消息原文且顺序与原文一致，与尾部段无重复。
@@ -259,5 +262,5 @@ summary marker 的约束全部保留（ADR-061 §10）：
 ## 7. 待定
 
 - `headroom` 默认值（10K 是用户算例推出的起点，需按实际窗口分布校准）。
-- L1–L3 的翻倍档是否需要 L4（80K），还是三档够用。
+- 三档（10K / 5K / 0）够不够；档位再多只影响"一次压缩留多少"，不影响正确性。
 - `compression_ratio_threshold` 废止后，AgentSetup 面板的迁移（旧配置如何解释成 headroom）。

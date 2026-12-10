@@ -222,9 +222,29 @@ struct RetentionStats {
 /// Created by [`HistoryManager::plan_compression`], consumed by
 /// [`HistoryManager::apply_compression`].
 #[derive(Debug)]
+/// ADR-131 §3.2: the retention tier chosen **before** the summary exists.
+///
+/// The summary request and the plan must agree on `cut` — replaying `msgs[..cut]`
+/// while the plan summarizes a different range would leave the difference
+/// neither summarized nor retained. Both therefore read this one value.
+pub(crate) struct PreCompactionCut {
+    /// Leading history messages to summarize and replay.
+    pub cut: usize,
+    /// Tier index (1..=3) that produced it.
+    pub level: u8,
+    /// Slack this tier leaves below the budget.
+    pub headroom: u64,
+}
+
+#[derive(Debug)]
 pub(crate) struct CompressionPlan {
     /// Selected level: 1..=3 are the headroom tiers, 5 is the floor.
     pub level: u8,
+    /// Number of leading history messages this plan summarizes — the same
+    /// `cut` the compaction request replayed, so nothing is removed that the
+    /// model was not asked about (ADR-131 §3.2). The floor replays no tail and
+    /// records `msgs.len()`.
+    pub cut: usize,
     /// Slack (tokens) the plan leaves below the budget; 0 for the floor.
     pub headroom: u64,
     /// Retained messages in original order (excluding the new summary
@@ -1930,6 +1950,7 @@ impl HistoryManager {
     /// cannot fit — the caller must not touch history.
     pub(crate) fn plan_compression(
         &self,
+        at: &PreCompactionCut,
         summary: &str,
     ) -> std::result::Result<CompressionPlan, CompressError> {
         if self.current_tokens == 0 || self.max_tokens == 0 {
@@ -1940,11 +1961,10 @@ impl HistoryManager {
         }
 
         let msgs = self.messages.as_slice();
-        for (idx, &headroom) in HEADROOM_TIERS.iter().enumerate() {
-            let plan = self.build_headroom_plan(idx as u8 + 1, headroom, msgs, summary);
-            if plan.projected_tokens <= self.max_tokens {
-                return Ok(plan);
-            }
+        let marker_tokens = self.estimate_marker_tokens(summary, &[]);
+        let plan = self.build_headroom_plan(at.level, at.headroom, msgs, marker_tokens);
+        if plan.projected_tokens <= self.max_tokens {
+            return Ok(plan);
         }
 
         let floor = self.build_floor_plan(msgs, summary);
@@ -1957,35 +1977,15 @@ impl HistoryManager {
         })
     }
 
-    /// Build the retention plan for a single level (pure function over the
-    /// message snapshot; no mutation).
+    /// Where the retained tail starts (pure function; no mutation).
     ///
-    /// ADR-061 v3 (§6.2 / §20): retention is decided per **round** — an
-    /// assistant message together with the tool results that follow it is
-    /// one atomic unit. A round is either kept whole (assistant + tools) or
-    /// dropped whole into the summary middle; it is never half-kept. Among
-    /// the kept rounds, the tool results of the last `P` tool-owning rounds
-    /// stay verbatim while earlier kept rounds have their tool results
-    /// folded into placeholders ([`make_compressed_placeholder`]). Because a
-    /// kept assistant's `tool_calls[*].id` therefore always resolves to a
-    /// kept `Tool` message, no dangling-id sweep is needed (this removes the
-    /// v2 ghost-assistant bug, §20.1).
+    /// ADR-131 §3.2: the tail keeps `overflow + headroom` tokens, capped by what
+    /// is left once the headroom and the summary marker are paid for. `cut` is
+    /// the first message of that tail — everything before it is summarized.
     ///
-    /// Level table (v3 §6.2; renumbered from the former Lv4-Lv8):
-    /// | level | assistant messages kept | tool results |
-    /// |-------|-------------------------|--------------|
-    /// | 1     | last 5                  | last 1 round verbatim, rest folded |
-    /// | 2     | last 5                  | all folded |
-    /// | 3     | last 3                  | all folded |
-    /// | 4     | last 1                  | all folded |
-    /// | 5     | none (summary only)     | —           |
-    /// Where the transcript stops being verbatim: the tail keeps
-    /// `overflow + headroom` tokens, and the summary itself also has to fit.
-    ///
-    /// ADR-131 §3.2: compaction only has to remove what overflows; the headroom is
-    /// what the next turn may grow into before compacting again. Both callers (the
-    /// plan and the request builder, which must agree on `cut` or the replayed
-    /// request is not the prefix the plan assumed) go through here.
+    /// Both the summary request and the plan read this one value through
+    /// [`Self::compaction_cut`]: a request that replays a different range than
+    /// the plan summarizes would leave the difference in neither.
     fn tail_cut(
         &self,
         headroom: u64,
@@ -2046,16 +2046,36 @@ impl HistoryManager {
             .collect()
     }
 
-    /// ADR-131 §3.3: the cut for a compaction request, priced with the summary
-    /// budget as an upper bound (the real summary length is unknown until the
-    /// model answers).
-    pub(crate) fn compaction_cut(&self, headroom: u64) -> usize {
-        let system_count = self
-            .messages
-            .iter()
-            .take_while(|m| matches!(m.role, MessageRole::System))
-            .count();
-        self.tail_cut(headroom, SUMMARY_TOKEN_BUDGET, &self.messages, system_count)
+    /// ADR-131 §3.2: choose the retention tier **before** the summary exists, so
+    /// the request and the plan share one `cut`.
+    ///
+    /// The summary is priced at its upper bound ([`SUMMARY_TOKEN_BUDGET`]); the
+    /// real one is shorter, so a tier that fits here still fits afterwards. The
+    /// tiers descend because a bigger tail is a bigger post-compaction history:
+    /// when one still projects over budget the next must leave less.
+    ///
+    /// Never fails: when no tier fits, the tightest one is returned and
+    /// [`Self::plan_compression`] is free to fall to the floor.
+    pub(crate) fn compaction_cut(&self) -> PreCompactionCut {
+        let msgs = self.messages.as_slice();
+        let mut last = PreCompactionCut {
+            cut: msgs.len(),
+            level: 1,
+            headroom: 0,
+        };
+        for (idx, &headroom) in HEADROOM_TIERS.iter().enumerate() {
+            let level = idx as u8 + 1;
+            let plan = self.build_headroom_plan(level, headroom, msgs, SUMMARY_TOKEN_BUDGET);
+            last = PreCompactionCut {
+                cut: plan.cut,
+                level,
+                headroom,
+            };
+            if plan.projected_tokens <= self.max_tokens {
+                break;
+            }
+        }
+        last
     }
 
     fn build_headroom_plan(
@@ -2063,7 +2083,7 @@ impl HistoryManager {
         level: u8,
         headroom: u64,
         msgs: &[ChatMessage],
-        summary: &str,
+        marker_tokens: u64,
     ) -> CompressionPlan {
         let system_count = msgs
             .iter()
@@ -2073,7 +2093,6 @@ impl HistoryManager {
         // ADR-131 §3.2: what has to leave is the overflow; the headroom is the
         // slack the next turn gets. The summary also occupies budget, so the
         // tail target is capped by what remains after it.
-        let marker_tokens = self.estimate_marker_tokens(summary, &[]);
         let cut = self.tail_cut(headroom, marker_tokens, msgs, system_count);
 
         // ADR-131 §3.1: `[system][User 原文 before cut][msgs[cut..] verbatim]`.
@@ -2123,6 +2142,7 @@ impl HistoryManager {
         let retained_tokens = self.count_slice_tokens(&retained);
         CompressionPlan {
             level,
+            cut,
             headroom,
             retained,
             original_tokens: self.current_tokens,
@@ -2169,6 +2189,8 @@ impl HistoryManager {
         let retained_tokens = self.count_slice_tokens(&retained);
         CompressionPlan {
             level: 5,
+            // The floor replays no tail, so there is no boundary to report.
+            cut: msgs.len(),
             headroom: 0,
             retained,
             original_tokens: self.current_tokens,
@@ -3661,7 +3683,7 @@ mod tests {
             .projected_tokens;
         hm.set_max_tokens(p5);
         let plan = hm
-            .plan_compression("Summary")
+            .plan_compression(&hm.compaction_cut(), "Summary")
             .expect("level 5 must fit");
         assert_eq!(plan.level, 5);
 
@@ -3697,7 +3719,7 @@ mod tests {
             .projected_tokens;
         hm.set_max_tokens(p5);
         let plan = hm
-            .plan_compression("Summary")
+            .plan_compression(&hm.compaction_cut(), "Summary")
             .expect("level 5 must fit");
         assert_eq!(plan.level, 5, "only level 5 fits; ratio exemption required");
 
@@ -3725,7 +3747,7 @@ mod tests {
             .projected_tokens;
         hm.set_max_tokens(p5 - 1);
         let err = hm
-            .plan_compression("Summary")
+            .plan_compression(&hm.compaction_cut(), "Summary")
             .unwrap_err();
         assert!(
             matches!(err, CompressError::UnrecoverableOverflow { .. }),
@@ -3743,7 +3765,7 @@ mod tests {
         let mut hm = build_7_round_history();
         let before_users = user_count(hm.messages());
         let plan = hm
-            .plan_compression("A solid summary of everything so far")
+            .plan_compression(&hm.compaction_cut(), "A solid summary of everything so far")
             .expect("plan");
         let _ = hm
             .apply_compression(plan, "A solid summary of everything so far")
@@ -3773,7 +3795,7 @@ mod tests {
         let before_users = user_count(hm.messages());
         let total = hm.token_count();
         hm.set_max_tokens(total / 2);
-        let plan = hm.build_headroom_plan(1, 0, hm.messages(), "Summary");
+        let plan = hm.build_headroom_plan(1, 0, hm.messages(), hm.estimate_marker_tokens("Summary", &[]));
 
         assert!(
             plan.retained.len() < hm.messages().len(),
@@ -3799,7 +3821,7 @@ mod tests {
         let mut hm = build_7_round_history();
         let total = hm.token_count();
         hm.set_max_tokens(total / 2);
-        let plan = hm.plan_compression("Summary").expect("a tier fits");
+        let plan = hm.plan_compression(&hm.compaction_cut(), "Summary").expect("a tier fits");
         assert!(
             plan.projected_tokens <= hm.max_tokens,
             "projection must honor the budget: {} vs {}",
@@ -3810,7 +3832,7 @@ mod tests {
         hm.set_max_tokens(1);
         assert!(
             matches!(
-                hm.plan_compression("Summary"),
+                hm.plan_compression(&hm.compaction_cut(), "Summary"),
                 Err(CompressError::UnrecoverableOverflow { .. })
             ),
             "an impossible budget must fail loudly"
@@ -3822,6 +3844,71 @@ mod tests {
         );
     }
 
+    /// ADR-131 §3.2: the request and the plan must summarize the SAME range.
+    ///
+    /// A plan that re-derived `cut` after the summary request had already
+    /// replayed a shorter range would drop the difference unsummarized — the
+    /// model never sees it and it is not retained either.
+    #[test]
+    fn plan_and_request_share_one_cut() {
+        let mut hm = build_7_round_history();
+        let total = hm.token_count();
+        hm.set_max_tokens(total / 2);
+
+        let at = hm.compaction_cut();
+        let plan = hm.plan_compression(&at, "Summary").expect("a tier fits");
+
+        assert_eq!(
+            plan.cut, at.cut,
+            "the plan must summarize exactly the range the request replayed"
+        );
+        assert_eq!(
+            hm.compaction_prefix(at.cut).len(),
+            at.cut - 1,
+            "the replayed prefix is every pre-cut message minus the single system block"
+        );
+        // Everything from the cut onward survives verbatim, in order: the tail
+        // is contiguous, so no gap exists between the summary and the tail.
+        let tail: Vec<&str> = hm
+            .messages()
+            .iter()
+            .skip(at.cut)
+            .map(|m| m.content.as_str())
+            .collect();
+        let kept: Vec<&str> = plan.retained.iter().map(|m| m.content.as_str()).collect();
+        assert!(
+            kept.ends_with(&tail),
+            "the retained tail must be exactly msgs[cut..]: {kept:?}"
+        );
+    }
+
+    /// ADR-131 §3.2: when the largest tail still projects over budget the next
+    /// tier keeps less — the ladder descends rather than ascends.
+    #[test]
+    fn compaction_cut_falls_to_a_tighter_tier_when_the_projection_overflows() {
+        // A roomy window takes the first tier; the fixture's default budget is
+        // wide enough that nothing has to leave at all.
+        let roomy = build_7_round_history().compaction_cut();
+        assert_eq!(roomy.level, 1, "room to spare: the biggest tail wins");
+
+        let mut hm = build_7_round_history();
+        let total = hm.token_count();
+        hm.set_max_tokens(total / 2);
+        let first = roomy;
+        let tighter = hm.compaction_cut();
+        assert!(tighter.level > first.level, "a tighter budget steps down");
+        assert!(
+            tighter.headroom < first.headroom,
+            "a lower tier keeps less slack: {} vs {}",
+            tighter.headroom,
+            first.headroom
+        );
+        assert!(
+            tighter.cut >= first.cut,
+            "keeping less moves the cut forward, never backward"
+        );
+    }
+
     /// ADR-131: whatever a plan keeps must survive `sanitize_messages` — no
     /// orphan `tool_call`, no adjacent assistants.
     #[test]
@@ -3829,7 +3916,7 @@ mod tests {
         let mut hm = build_7_round_history();
         let total = hm.token_count();
         hm.set_max_tokens(total / 2);
-        let plan = hm.plan_compression("Summary").expect("plan");
+        let plan = hm.plan_compression(&hm.compaction_cut(), "Summary").expect("plan");
         let _ = hm.apply_compression(plan, "Summary").expect("apply");
 
         assert_schema_and_no_adjacency(hm.messages(), "post-apply");

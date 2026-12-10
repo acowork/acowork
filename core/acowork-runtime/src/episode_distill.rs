@@ -877,6 +877,21 @@ mod tests {
         );
     }
 
+    /// ADR-131 §3.4 failure 3: a complete, tool-free answer that simply has no
+    /// `<summary>` block is still a failed compaction — never a partial summary
+    /// written into history.
+    #[tokio::test]
+    async fn compact_request_rejects_output_without_a_summary_block() {
+        let provider = StubProvider::new("Here is what happened: everything is fine.");
+        let err = compact_request_with_llm(compaction_stub_request(), &provider)
+            .await
+            .unwrap_err();
+        assert!(
+            matches!(err, RuntimeError::Summary(SummaryError::MissingBlock)),
+            "a tagless answer must be rejected, got: {err}"
+        );
+    }
+
     #[tokio::test]
     async fn compact_request_returns_only_the_summary_block() {
         let provider = StubProvider::new(

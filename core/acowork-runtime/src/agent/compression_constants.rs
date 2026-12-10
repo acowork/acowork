@@ -1,8 +1,9 @@
-//! ADR-061 context compression - shared constants and budget validation.
+//! Context-compaction constants and budget validation.
 //!
-//! The 8-level degradation strategy (replacing "keep last N rounds") is
-//! driven by these constants. Source of truth: docs/adr/zh/ADR-061 §19
-//! (2026-08-30 finalized revision).
+//! The retention shape is ADR-131 §3.2 (`[system][summary][users before cut]
+//! [contiguous tail]`, `tail_budget = overflow + headroom`); the marker and
+//! budget contracts it preserves come from ADR-061 §10/§19. Source of truth for
+//! the numbers below: those two ADRs, never this file.
 
 use acowork_core::protocol::ModelCapabilitiesInfo;
 
@@ -27,13 +28,12 @@ pub(crate) const HEADROOM_TIERS: [u64; 3] = [10_000, 5_000, 0];
 /// same point). ADR-131 §3.3.2.
 pub(crate) const COMPACTION_HANDOFF_NOTE: &str = "[compaction checkpoint] The text below is an automatically generated summary of the earlier conversation. Treat it as established background: do not restate it, do not answer it, and continue from the messages after it.";
 
-/// Maximum output budget for the LLM compaction summary.
+/// Maximum output budget for the LLM compaction summary — and, because the
+/// summary length is unknown before the call, the upper bound against which the
+/// retention tier is chosen (ADR-131 §3.2).
 ///
-/// Replaces the former hardcoded `2048` in `compact_via_llm`. With the
-/// mandatory two-section summary (`<summary>` / `<user_intent>`,
-/// ADR-061 §8.1; `<triples>` was removed in ADR-057) 2K is too tight;
-/// 4K leaves room for the full user-intent list without truncating
-/// `</user_intent>`.
+/// 4K fits a handoff narrative with paths, decisions and next steps; the former
+/// 2K predates the per-agent summary prompts and truncated them.
 pub(crate) const SUMMARY_TOKEN_BUDGET: u64 = 4_096;
 
 /// Model rejection line: agents require an effective input budget of at

@@ -23,7 +23,7 @@
 Three decisions:
 
 1. **Retention = a contiguous tail plus every user message verbatim**. The old non-contiguous picking (last K assistants, verbatim/fold tool results) goes; the shape is `[system prefix] + [summary marker] + [User messages before cut, verbatim] + [contiguous tail msgs[cut..]]`. User constraints live in the text itself, not in a model paraphrase (§3.5).
-2. **How much to keep is derived from how much must be freed**, not from "the remainder must be ≤ 10%". `tail_budget = overflow + headroom`, headroom defaulting to 10K tokens; the level ladder degrades to **rising headroom** (10K → 20K → 40K) plus an L5 floor, instead of five separate picking rules.
+2. **How much to keep is derived from how much must be freed**, not from "the remainder must be ≤ 10%". `tail_budget = overflow + headroom`, headroom defaulting to 10K tokens; the level ladder degrades to **falling headroom** (10K → 5K → 0) plus an L5 floor, instead of five separate picking rules.
 3. **The summary request reuses the real request**: same system (Block A + identity injection), same tool declarations, and the compacted span itself as structured `ChatMessage`s (`msgs[..cut]`, a true prefix of the previous real request), with one instruction appended. That removes the `tools: None` safety net, so three success checks become mandatory (`max-tokens`, `tool_calls`, missing `<summary>` all count as failure).
 
 **Non-goals**: Block A/B/C/D composition (ADR-060); summary-prompt quality engineering (ADR-053); distillation into the knowledge graph (ADR-057).
@@ -98,6 +98,8 @@ Example (the user's own arithmetic, tokens in place of bytes): context is 20K ov
 The tiers **descend**: a larger `tail_budget` means a larger post-compaction
 history and a projection that is more likely to overflow, so when a tier still
 does not fit, the next one can only keep less — never more.
+
+**The tier is chosen before the summary request.** Once a `cut` has replayed a prefix the plan cannot re-derive it: messages between two candidate cuts would be neither summarized nor retained. The tier is therefore picked against `SUMMARY_TOKEN_BUDGET` (the summary's upper bound) and the request and the plan share one `cut`; the real summary is shorter, so the tier that fits here still fits afterwards.
 
 Every level does the same thing with a different parameter. The success criterion changes accordingly: **no longer "remainder ≤ 10%" but "remainder ≤ budget - headroom"** — the goal moves from "cut hard" to "stop once it fits". ADR-061 §3.3's `compression_ratio_threshold` is retired; the per-agent tunable becomes `headroom` (default 10K).
 
@@ -175,7 +177,7 @@ Item 2 is the one both other implementations have and we lacked: a good summary 
 2. `finish_reason == tool_calls`, or the response contains tool calls → failure;
 3. no `<summary>` block in content → failure (existing `validate_summary_output`).
 
-One retry at most, and **the retry must reuse the same request prefix** (same system, same tools, same cut point), re-sending only the appended instruction — the prefix is already warm, so a retry costs only output tokens. Changing the system or dropping tools to "try a different phrasing" pays the most expensive price for the retry. Then step the headroom up (§3.2) or fall to L5; if the LLM is entirely unavailable, still fail loudly per ADR-061 §1.5 — never FIFO.
+One retry at most, and **the retry must reuse the same request prefix** (same system, same tools, same cut point), re-sending only the appended instruction — the prefix is already warm, so a retry costs only output tokens. Changing the system or dropping tools to "try a different phrasing" pays the most expensive price for the retry. Then step to a tighter headroom (§3.2, keeping less) or fall to L5; if the LLM is entirely unavailable, still fail loudly per ADR-061 §1.5 — never FIFO.
 
 ### 3.5 The `<user_intent>` contract is deleted; constraints ride on verbatim user messages and todos
 
@@ -250,6 +252,7 @@ All summary-marker constraints stay (ADR-061 §10):
 
 - Unit: `build_compaction_request()`'s `messages[..k]` equals the previous real request element by element (including tools order), plus exactly one appended instruction.
 - Unit: `tail_budget` arithmetic and `cut` boundaries (never splits a tool pair; never drops the last user message or the newest image).
+- Unit: the range the request replays and the range the plan summarizes are **the same `cut`** (`plan_and_request_share_one_cut`); the difference would otherwise be in neither the summary nor the retained tail.
 - Unit: all three failure checks reject without modifying history.
 - Unit: the appended instruction asks for one `<summary>` block; a retry's second request is byte-identical in prefix to the first (only the instruction may differ).
 - Unit: the compaction output carries every User message before `cut` verbatim, in original order, with no duplication against the tail.
@@ -264,5 +267,5 @@ All summary-marker constraints stay (ADR-061 §10):
 ## 7. Open
 
 - Default `headroom` (10K is a starting point from the user's arithmetic; needs calibration against real window distributions).
-- Whether L1–L3 doubling needs an L4 (80K) or three steps suffice.
+- Whether three steps (10K / 5K / 0) are enough; more steps only change how much one compaction keeps, never correctness.
 - Migration of the retired `compression_ratio_threshold`: how an existing value is interpreted as headroom in the AgentSetup panel.

@@ -835,6 +835,78 @@ async fn compression_injects_removed_todo_round_after_marker() {
     );
 }
 
+/// ADR-131 §3.3: the summary call is a CONTINUATION of the previous request,
+/// not a fresh one. Its messages must be a byte-identical prefix of what the
+/// model just saw, plus exactly one appended instruction — that is what turns
+/// the most expensive call in the system into a cache read.
+///
+/// Drives the real chain (session task → AgentLoop → provider), so a regression
+/// anywhere between `build_chat_request` and `build_compaction_request` shows up
+/// here, not in a hand-built fixture.
+#[tokio::test]
+async fn compaction_request_extends_the_previous_request_prefix() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let provider = Arc::new(ScriptedProvider::new(
+        vec![
+            text_step("Turn 1 response"),
+            text_step("Turn 2 response"),
+            summary_step(),
+            text_step("Post-compact response"),
+        ],
+        vec![text_step("Prefix test")],
+    ));
+    let mut h = spawn_harness(dir.path(), provider.clone(), None).await;
+
+    h.send(&padded("First turn"), "m1").await;
+    h.send(&padded("Second turn"), "m2").await;
+    h.compact().await;
+
+    // [0] turn-1 stream, [1] turn-2 stream, [2] the summary call (plain `chat`).
+    let captured = provider.captured();
+    assert_eq!(captured.len(), 3, "two turns + one compaction call");
+    let previous = &captured[1];
+    let compaction = &captured[2];
+
+    let instruction = compaction.messages.last().expect("non-empty");
+    assert_eq!(instruction.role, MessageRole::User);
+    assert!(
+        instruction.content.contains("CONTEXT CHECKPOINT COMPACTION"),
+        "the only appended message is the compaction instruction"
+    );
+    assert_eq!(
+        compaction
+            .messages
+            .iter()
+            .filter(|m| m.content == instruction.content)
+            .count(),
+        1,
+        "the instruction is appended once"
+    );
+
+    // Same declaration, same model: dropping either breaks the prefix at the
+    // header, which is where the provider decides to hit the cache.
+    assert_eq!(compaction.tools, previous.tools, "tools carried verbatim");
+    assert_eq!(compaction.model, previous.model);
+
+    // The replayed range is a prefix, never a re-serialisation.
+    let replayed = compaction.messages.len() - 1;
+    assert!(
+        replayed <= previous.messages.len(),
+        "a summary request cannot replay more than the model just saw"
+    );
+    for (i, (got, want)) in compaction.messages[..replayed]
+        .iter()
+        .zip(&previous.messages[..replayed])
+        .enumerate()
+    {
+        assert_eq!(got.role, want.role, "role drift at message {i}");
+        assert_eq!(
+            got.content, want.content,
+            "content drift at message {i} — the prefix cache cannot hit"
+        );
+    }
+}
+
 #[tokio::test]
 async fn compression_idempotent_across_multiple_compacts() {
     // ADR-060 v2 §5.4 idempotency: when compression fires twice in a row,

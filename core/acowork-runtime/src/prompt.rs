@@ -332,6 +332,30 @@ pub fn build_language_aware_system_prompt(
 mod tests {
     use super::*;
 
+    /// ADR-131 §3.3.3: the per-agent `summary.md` is appended to the instruction,
+    /// never substituted for the system prompt, and the generic contract still
+    /// asks for exactly one block.
+    #[test]
+    fn compaction_instruction_appends_the_agent_part_and_asks_for_one_block() {
+        let generic = build_compaction_instruction(None);
+        assert_eq!(generic, COMPACT_PROMPT);
+        assert!(generic.contains("<summary>"));
+        assert!(
+            !generic.contains("<user_intent>"),
+            "the user-intent contract is gone: user text is kept verbatim"
+        );
+
+        let agent = "Keep file paths AND line numbers.
+Keep the failing test names.";
+        let joined = build_compaction_instruction(Some(agent));
+        assert!(
+            joined.starts_with(COMPACT_PROMPT),
+            "the generic contract must stay first and unchanged"
+        );
+        assert!(joined.ends_with(agent), "the agent part goes last");
+        assert_eq!(joined.matches(agent).count(), 1, "appended exactly once");
+    }
+
     #[test]
     fn build_compaction_system_prompt_none_identity_returns_base_unchanged() {
         let base = "You are a summarizer.";
