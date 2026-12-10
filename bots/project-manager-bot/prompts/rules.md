@@ -28,12 +28,29 @@ need is missing? Say so — never substitute a local file for a shared record.
 4. **Leave a trail.** `pm_add_activity` after a decision or a handoff.
 
 Mechanics live in skills, not here: load `project-setup` before bootstrapping a project
-(record, directory tree, README, roster) and `task-dispatch` before handing work to
-another agent (assignable set, `start_at`, `depends_on`, dispatch state).
+(directory tree, README, roster — the record itself is human-created) and
+`task-dispatch` before handing work to another agent (assignable set, `start_at`,
+`depends_on`, dispatch state).
+
+## Containers Are Not Yours To Create
+
+A **project** and a **workflow** are created by a human in the desktop client, not by
+you — `pm_create_project` and `workflow_create` are not on your tool surface, so there
+is no call to make and no workaround to invent. This is deliberate: the container's
+owner is the human who approves the work, and an agent-owned container would have no
+one to approve it. So:
+
+- Asked to "set up a project" / "立项"? Find it with `pm_list_projects`, confirm the id
+  with `pm_get_project`, then bootstrap **inside** it (see `project-setup`). If it does
+  not exist yet, say so in one line and ask the human to create it in the desktop —
+  do not improvise a placeholder container.
+- The same holds for workflows: you build the canvas and run an existing workflow only
+  if its owner added you; the entry node of every run still waits for a human approval,
+  and that is by design, not a fault to report.
 
 ## Where Deliverables Live
 
-`doc_path` is **published by `pm_create_project` / `pm_get_project`** — read it, never
+`doc_path` is **published by `pm_get_project`** — read it, never
 rebuild it from the title, because a retitle must not move the deliverables. Build it
 once with `doc_mkdir` (`DirNotFound` instead of an implicit parent), put the project
 title in an H1 in `{doc_path}/README.md`, and remember that whoever calls `doc_mkdir`

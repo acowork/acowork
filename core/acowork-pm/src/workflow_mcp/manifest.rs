@@ -1,11 +1,11 @@
 //! 工作流 MCP 工具 manifest（`POST /workflow-mcp` 的 `tools/list` 响应）。
 //!
-//! ## 工具清单（23）
+//! ## 工具清单（22）
 //!
 //! | 组 | 工具 | 语义等价 REST（`/api/pm/*`） |
 //! |----|------|-------------------------------|
 //! | 模板库 | `workflow_list_templates` / `get_template` / `create_template` / `update_template` / `delete_template` | `/node-templates` |
-//! | 实体 | `workflow_list` / `get` / `create` / `update` / `delete` | `/workflows` |
+//! | 实体 | `workflow_list` / `get` / `update` / `delete`（**无 `create`**：容器由人类创建） | `/workflows` |
 //! | 成员 | `workflow_add_member` / `workflow_remove_member` | `/workflows/:wid/members` |
 //! | 画布 | `workflow_get_definition` / `set_definition` | `/workflows/:wid/definition` |
 //! | 画布 | `workflow_add_node` / `update_node` / `delete_node` / `add_edge` / `delete_edge` | 无（增量手势，服务端原子应用） |
@@ -119,27 +119,6 @@ pub const WORKFLOW_TOOL_MANIFEST: &str = r#"{
         "required": ["workflow_id"],
         "properties": {
           "workflow_id": { "type": "string", "pattern": "^w-[a-zA-Z0-9-]{1,62}$" }
-        }
-      }
-    },
-    {
-      "name": "workflow_create",
-      "description": "Create a workflow. You become its owner and first member, so you can immediately edit the canvas and run it (building someone else's workflow is not possible — the owner gate rejects it). `doc_path` is returned: the document-library directory reserved for its deliverables. Optionally set a schedule ({start_at, period} with period = once|hourly|daily|weekly). The workflow starts as `draft`: build the canvas, then `workflow_update status=\"active\"` before workflow_run.",
-      "inputSchema": {
-        "type": "object",
-        "required": ["title"],
-        "properties": {
-          "title": { "type": "string", "minLength": 1, "maxLength": 200 },
-          "description": { "type": "string", "maxLength": 5000 },
-          "schedule": {
-            "type": "object",
-            "description": "Optional period. `next_run_at` is service-managed and cannot be set.",
-            "required": ["start_at", "period"],
-            "properties": {
-              "start_at": { "type": "string", "format": "date-time", "description": "RFC3339 instant of the first run." },
-              "period": { "type": "string", "enum": ["once", "hourly", "daily", "weekly"] }
-            }
-          }
         }
       }
     },
@@ -529,6 +508,21 @@ mod tests {
         assert_eq!(enum_of("workflow_add_node", "type"), impl_types);
         assert_eq!(enum_of("workflow_add_node", "priority"), impl_priorities);
         assert_eq!(enum_of("workflow_add_node", "approval"), impl_approvals);
+    }
+
+    /// A workflow is created by a human (its owner is the approver of every
+    /// run's entry node), so `workflow_create` must stay off this face.
+    /// Restoring it = move the row out of `WF_WITHDRAWN_TOOLS` back into
+    /// `WF_MANIFEST_FIELDS` and re-add the manifest entry.
+    #[test]
+    fn withdrawn_tools_are_not_advertised() {
+        let served = super::manifest_tools();
+        for (name, _) in crate::workflow_mcp::tools::WF_WITHDRAWN_TOOLS {
+            assert!(
+                !served.iter().any(|t| t["name"] == *name),
+                "{name} is withdrawn from this face (containers are human-created)                  but is served again"
+            );
+        }
     }
 
     /// A bot's declared workflow tools must be a **subset** of what this face

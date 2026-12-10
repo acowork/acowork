@@ -731,7 +731,6 @@ pub(crate) const WF_MANIFEST_FIELDS: &[(&str, &[&str])] = &[
     // 工作流实体
     ("workflow_list", ListWorkflowsArgs::FIELDS),
     ("workflow_get", GetWorkflowArgs::FIELDS),
-    ("workflow_create", CreateWorkflowArgs::FIELDS),
     ("workflow_update", UpdateWorkflowArgs::FIELDS),
     ("workflow_delete", DeleteWorkflowArgs::FIELDS),
     ("workflow_add_member", AddMemberArgs::FIELDS),
@@ -750,6 +749,14 @@ pub(crate) const WF_MANIFEST_FIELDS: &[(&str, &[&str])] = &[
     ("workflow_get_run", GetRunArgs::FIELDS),
     ("workflow_cancel_run", GetRunArgs::FIELDS),
 ];
+
+/// 从本面**收回**的工具：handler 保留，注册撤掉。工作流的 owner 必须是人类
+/// 账号（每次 run 的入口节点都要人类批准开工），所以只有人类建工作流。
+/// 恢复 = 把这一行移回 [`WF_MANIFEST_FIELDS`] 并把工具条目加回 manifest；
+/// 下面的测试钉住"收回"这个事实，谁偷偷注册回来就会红。
+#[cfg(test)]
+pub(crate) const WF_WITHDRAWN_TOOLS: &[(&str, &[&str])] =
+    &[("workflow_create", CreateWorkflowArgs::FIELDS)];
 
 // ── 投影 ──────────────────────────────────────────────────────────────────
 

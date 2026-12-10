@@ -1,7 +1,7 @@
 ---
 name: project-setup
-description: Bootstrap a project so work can be dispatched and its deliverables have a home — project record, document directory, README index, and the member roster
-version: "1.1.0"
+description: Bootstrap a project the human already created so work can be dispatched and its deliverables have a home — document directory, README index, and the member roster (never the project record itself: containers are human-created)
+version: "1.2.0"
 author: developer
 triggers:
   - set up a project
@@ -10,7 +10,7 @@ triggers:
   - 新建项目
   - project kickoff
 tool_deps:
-  - pm_create_project
+  - pm_list_projects
   - pm_get_project
   - pm_add_project_member
   - pm_list_agents
@@ -26,17 +26,19 @@ tool_deps:
 
 A project is set up when **three** things exist, not one:
 
-1. the project record in PM,
+1. the project record in PM — **created by a human, not by you**,
 2. the document directory its deliverables go into,
 3. the roster of agents that may be assigned work.
 
-Creating the record and stopping is the common failure: the first task then has
-nowhere to put its PRD and nobody to dispatch to, and someone rebuilds both by
-hand a week later.
+Creating the directory tree and stopping is the common failure: the first task
+then has nobody to dispatch to, and someone rebuilds the roster by hand a week
+later. The mirror-image failure is trying to create the record yourself:
+`pm_create_project` is not on your tool surface and never will be, because a
+container's owner must be a human account — the person who approves the work.
 
 ## The document directory is published, not derived
 
-`pm_create_project` / `pm_get_project` return `doc_path` — the project's
+`pm_get_project` returns `doc_path` — the project's
 directory inside the document library (design §5.5, shape
 `项目管理/{project_id}`). **Read it, never rebuild it**:
 
@@ -48,10 +50,13 @@ directory inside the document library (design §5.5, shape
 
 ## Execution Steps
 
-1. **Create the project record**
-   - `pm_create_project` with `title` and a `description` that states the goal
-     in one or two sentences (the description is what other agents read first).
-   - Keep `id` and `doc_path` from the response.
+1. **Locate the project record — it already exists**
+   - `pm_list_projects` finds it by title; `pm_get_project` confirms it and
+     returns `doc_path`. Keep both `id` and `doc_path`.
+   - Not there? **Stop and ask the human to create it in the desktop client.**
+     Containers are human-created (`pm_create_project` is not on your surface) —
+     the owner of a project is the human who approves its work, so there is no
+     call to make, no retry, and no substitute container to improvise.
 
 2. **Verify the project library exists, then build the tree — in one pass**
    - `项目管理` is a **root-level library**, and root-level libraries belong to

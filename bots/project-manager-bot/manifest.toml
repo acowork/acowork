@@ -2,7 +2,7 @@
 # A professional project manager for requirements, planning, tracking, risk, and communication.
 
 agent_id = "com.acowork.project-manager"
-version = "1.3.0"
+version = "1.4.0"
 name = "PM"
 role = "Project Manager"
 description = "A professional project manager skilled in requirements analysis, task decomposition, progress tracking, risk assessment, and team coordination."
@@ -116,13 +116,17 @@ enabled = false
 [[mcp_servers]]
 hosted = "pm"
 why = "Create and track tasks, dependencies and milestones in the project service"
-# This is the PM's own tool surface, so it is the full set: setting up
-# projects, keeping the member roster, and creating, dispatching and closing
-# tasks. Every other agent in a project gets only the participation slice of
-# this surface, so the separation between the person who plans the work and
-# the people who execute it is enforced by the declarations themselves.
+# This is the PM's own tool surface: finding the project the human set up,
+# keeping the member roster, and creating, dispatching and closing tasks.
+# Every other agent in a project gets only the participation slice of this
+# surface, so the separation between the person who plans the work and the
+# people who execute it is enforced by the declarations themselves.
+#
+# No `pm_create_project`: only a human creates a container, so its owner is
+# always a human account and the approval gates have someone to address. The
+# face no longer serves it (bots cannot even see it in `tools/list`).
 tools = [
-  "pm_list_projects", "pm_get_project", "pm_create_project", "pm_update_project",
+  "pm_list_projects", "pm_get_project", "pm_update_project",
   "pm_add_project_member", "pm_list_agents",
   "pm_create_task", "pm_get_task", "pm_list_tasks", "pm_update_task",
   "pm_claim_task", "pm_submit_task",
@@ -139,10 +143,13 @@ why = "Build the graph and run it: node-template library, workflow entities, can
 # node-template library, workflow entities and members, canvas editing, and
 # runs. Executors inside a workflow stay on the `pm` surface: their job is
 # their own task, not the graph.
+#
+# No `workflow_create`: like projects, a workflow is created by the human, so
+# its owner (and therefore the approver of every run's entry node) is a human.
 tools = [
   "workflow_list_templates", "workflow_get_template", "workflow_create_template",
   "workflow_update_template", "workflow_delete_template",
-  "workflow_list", "workflow_get", "workflow_create", "workflow_update",
+  "workflow_list", "workflow_get", "workflow_update",
   "workflow_delete", "workflow_add_member", "workflow_remove_member",
   "workflow_get_definition", "workflow_set_definition",
   "workflow_add_node", "workflow_update_node", "workflow_delete_node",

@@ -8,7 +8,6 @@
 //! | `pm_get_project` | 项目详情 | `GET /api/pm/projects/:pid` |
 //! | `pm_list_workflows` | 列出工作流 | `GET /api/pm/workflows` |
 //! | `pm_get_workflow` | 工作流详情 | `GET /api/pm/workflows/:wid` |
-//! | `pm_create_project` | 创建项目 | `POST /api/pm/projects` |
 //! | `pm_list_tasks` | 列出任务 | `GET /api/pm/projects/:pid/tasks` |
 //! | `pm_get_task` | 任务详情 | `GET /api/pm/tasks/:tid` |
 //! | `pm_create_task` | 创建任务 | `POST /api/pm/projects/:pid/tasks` |
@@ -103,18 +102,6 @@ pub const PM_TOOL_MANIFEST: &str = r#"{
             "type": "string",
             "pattern": "^w-[a-zA-Z0-9-]{1,62}$"
           }
-        }
-      }
-    },
-    {
-      "name": "pm_create_project",
-      "description": "Create a new project. Returns the created project with generated id, and `doc_path` — the document-library directory reserved for its deliverables (design 32 §5.5). Run doc_mkdir on `doc_path` right after creating the project so the deliverables have somewhere to land; the path is derived from the id and survives retitles.",
-      "inputSchema": {
-        "type": "object",
-        "required": ["title"],
-        "properties": {
-          "title": { "type": "string", "minLength": 1, "maxLength": 200 },
-          "description": { "type": "string", "maxLength": 5000 }
         }
       }
     },
@@ -547,7 +534,10 @@ mod tests {
     fn manifest_is_valid_json() {
         let v: serde_json::Value = serde_json::from_str(super::PM_TOOL_MANIFEST).unwrap();
         let tools = v["tools"].as_array().unwrap();
-        assert_eq!(tools.len(), 16);
+        // 15, not 16: `pm_create_project` was withdrawn from this face — only a
+        // human creates a container (owner must be human). The handler stays in
+        // `tools.rs`; re-adding it here is the whole restore.
+        assert_eq!(tools.len(), 15);
         for t in tools {
             assert!(t["name"].is_string());
             assert!(t["inputSchema"].is_object());
@@ -680,6 +670,25 @@ mod tests {
             .collect();
         for (name, _) in crate::mcp::tools::MANIFEST_FIELDS {
             assert!(names.contains(name), "unknown tool in MANIFEST_FIELDS: {name}");
+        }
+    }
+
+    /// A human creates containers, so `pm_create_project` must not come back
+    /// without the decision behind it. Restoring it = move the row out of
+    /// `WITHDRAWN_TOOLS` back into `MANIFEST_FIELDS` and re-add the manifest
+    /// entry; that edit also deletes this test's subject, which is the point.
+    #[test]
+    fn withdrawn_tools_are_not_advertised() {
+        let parsed: serde_json::Value = serde_json::from_str(super::PM_TOOL_MANIFEST).unwrap();
+        for (name, _) in crate::mcp::tools::WITHDRAWN_TOOLS {
+            assert!(
+                !parsed["tools"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .any(|t| t["name"] == *name),
+                "{name} is withdrawn from this face (containers are human-created)             but is advertised in the manifest again"
+            );
         }
     }
 

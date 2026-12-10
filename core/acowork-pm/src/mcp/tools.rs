@@ -632,7 +632,6 @@ pub(crate) const MANIFEST_FIELDS: &[(&str, &[&str])] = &[
     ("pm_get_project", GetProjectArgs::FIELDS),
     ("pm_list_workflows", ListWorkflowsArgs::FIELDS),
     ("pm_get_workflow", GetWorkflowArgs::FIELDS),
-    ("pm_create_project", CreateProjectArgs::FIELDS),
     ("pm_update_project", UpdateProjectArgs::FIELDS),
     ("pm_add_project_member", AddProjectMemberArgs::FIELDS),
     ("pm_list_agents", ListAgentsArgs::FIELDS),
@@ -645,6 +644,19 @@ pub(crate) const MANIFEST_FIELDS: &[(&str, &[&str])] = &[
     ("pm_add_activity", AddActivityArgs::FIELDS),
     ("pm_list_activity", ListActivityArgs::FIELDS),
 ];
+
+/// Tools **withdrawn** from this face while their handler stays in place.
+///
+/// A container's owner must be a human account, so only a human creates one:
+/// `pm_create_project` is no longer served (`tools/list` does not advertise it,
+/// which is what makes it unreachable for an agent). The implementation is kept
+/// deliberately — restoring the tool is moving the row back into
+/// [`MANIFEST_FIELDS`] and its entry back into the manifest. The test below
+/// pins the withdrawal, so a stray re-registration is caught instead of
+/// silently reopening the hole.
+#[cfg(test)]
+pub(crate) const WITHDRAWN_TOOLS: &[(&str, &[&str])] =
+    &[("pm_create_project", CreateProjectArgs::FIELDS)];
 
 // ── 响应序列化辅助 ────────────────────────────────────────────────────────
 
