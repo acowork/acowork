@@ -46,10 +46,9 @@ pub(crate) const DEFAULT_OUTPUT_RESERVE: u64 = 16_384;
 /// the rest being reserved for the model's next response, tool-call metadata
 /// and message-serialization overhead.
 ///
-/// Previously an inline `0.85` in `trim_tool_results_for_context`. Named and
-/// shared now because skill recall computes its headroom the same way, and
-/// the two MUST agree on what "free space" means or the two admission-control
-/// paths silently fight over the same bytes.
+/// Carried over from the per-result tool-result trimming that used to live in
+/// `trim_tool_results_for_context` (deleted: one policy, the 90% compaction
+/// line, is enough). Skill recall is now its only consumer.
 pub(crate) const CONTEXT_SAFETY_FACTOR: f64 = 0.85;
 
 // ── ADR-094 follow-up: how much skill body may survive a compaction ────
