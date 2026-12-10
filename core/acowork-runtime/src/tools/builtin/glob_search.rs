@@ -42,6 +42,14 @@ impl GlobSearchTool {
 
 #[async_trait]
 impl Tool for GlobSearchTool {
+    /// How to re-issue this call after the output was cut (see
+    /// [`acowork_core::tools::traits::Tool::truncation_recovery_hint`]).
+    /// This tool pages, so a tighter window is a cheap, exact re-query —
+    /// that is what makes dropping the tail acceptable here.
+    fn truncation_recovery_hint(&self) -> Option<&'static str> {
+        Some("Narrow the glob pattern, or reduce the directory depth.")
+    }
+
     fn spec(&self) -> ToolSpec {
         Self::spec_value()
     }

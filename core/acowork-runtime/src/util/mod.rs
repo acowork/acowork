@@ -8,5 +8,6 @@
 //! - [`image_raster`] — 送模型的图片的统一栅格处理（嗅探 / 限幅 / 降采样 /
 //!   确定性重编码）。`image_read` 工具与附件流水线共用同一份物理。
 
+pub mod http_body;
 pub mod image_raster;
 pub mod text;

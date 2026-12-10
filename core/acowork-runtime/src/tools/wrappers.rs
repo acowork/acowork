@@ -20,13 +20,14 @@ pub use crate::tools::workspace_resolver::{
 use std::time::Instant;
 
 /// Wrap a raw tool with the standard decorator stack:
-///   1. `OutputBoundedTool` (outermost) — hard-cap tool output at
-///      [`output::MAX_OUTPUT_BYTES`] (32 KB). This is the **last line of
-///      defence** against context blow-up: any tool that forgets to
-///      truncate its own output, or hits an unexpected blow-up (e.g. LSP
-///      `references` returning thousands of Locations), is caught here
-///      and a clear `TRUNCATED_OUTPUT_MARKER` is appended so the LLM
-///      knows to narrow its next call.
+///   1. `OutputBoundedTool` (outermost) — apply the tool's
+///      [`output::TruncationPolicy`] (looked up by
+///      [`output::policy_for_tool`]). This is the **last line of defence**
+///      against context blow-up: any tool that forgets to bound its own
+///      output, or hits an unexpected blow-up (e.g. LSP `references`
+///      returning thousands of Locations), is caught here and told how to
+///      recover — re-query for a paging tool, a spilled path for one that
+///      cannot re-query.
 ///   2. `RateLimitedTool` — per-tool call rate limiting
 ///   3. `PathGuardedTool` — filesystem path validation
 ///
@@ -58,10 +59,13 @@ pub(crate) fn wrap_with_security_decorators(
 /// Output-bounded tool wrapper.
 ///
 /// Sits at the **outermost** layer of the decorator stack. After the
-/// inner tool returns, this wrapper enforces the global
-/// [`output::MAX_OUTPUT_BYTES`] (32 KB) hard cap on `ToolResult.content`
-/// — a single tool call may never contribute more than this to the LLM
-/// context, regardless of what the inner tool did or didn't truncate.
+/// inner tool returns, this wrapper applies the output's
+/// [`output::TruncationPolicy`] — looked up per tool by
+/// [`output::policy_for_tool`] — so a single call's contribution to the
+/// LLM context is bounded, while the recovery route matches what the tool
+/// can actually offer (re-query for a paging tool, a spilled path for one
+/// that cannot re-query). [`output::MAX_OUTPUT_BYTES`] is no longer applied
+/// here; it survives as the nominal size of a text-ish tool output.
 ///
 /// ## Why this exists as a wrapper, not as per-tool logic
 ///
@@ -74,9 +78,8 @@ pub(crate) fn wrap_with_security_decorators(
 /// - **Separates concerns**: tools own *semantic* truncation (which
 ///   knows how to advise the LLM to recover — `grep`, `offset`/`limit`,
 ///   narrower query), the wrapper owns the *byte-level* safety net.
-/// - **Single point of change**: if the global cap ever shifts (e.g.
-///   to 64 KB for agents with larger context), one constant edit
-///   propagates everywhere.
+/// - **Single point of change**: the policy table in
+///   [`output::policy_for_tool`] is the only place a cap or a class is set.
 ///
 /// ## Why we don't truncate `ok=false` results
 ///
@@ -96,7 +99,7 @@ pub struct OutputBoundedTool {
 }
 
 impl OutputBoundedTool {
-    /// Wrap any tool with the 32 KB output cap.
+    /// Wrap any tool with its [`output::TruncationPolicy`].
     pub fn new(inner: Arc<dyn Tool>) -> Self {
         Self { inner }
     }
@@ -135,18 +138,127 @@ impl Tool for OutputBoundedTool {
         ctx: &ToolContext,
     ) -> acowork_core::error::Result<ToolResult> {
         let mut result = self.inner.execute_with_context(params, ctx).await?;
-        // Last-line-of-defence cap. Only kicks in when the inner tool
-        // forgot to truncate (or was structurally unable to — e.g. an
-        // LSP response with thousands of Locations). Per-tool semantic
-        // truncation (head+tail, max_results, truncate_line, fail-fast)
-        // happens inside the inner tool and produces much smaller
-        // outputs, so this branch is the exception, not the norm.
-        if result.ok && result.content.len() > output::MAX_OUTPUT_BYTES {
-            let (truncated, _was_truncated) = output::truncate_output(&result.content);
-            result.content = truncated;
+        if !result.ok {
+            return Ok(result);
         }
-        Ok(result)
+
+        let name = self.inner.name();
+        let hint = self.inner.truncation_recovery_hint();
+        match output::policy_for_tool(&name) {
+            // `shell` already cut itself (head+tail) and `image_read`'s bytes
+            // travel in `content_parts` — a second cut here is the exact
+            // double-truncation this table exists to remove.
+            output::TruncationPolicy::ToolOwned | output::TruncationPolicy::Exempt => Ok(result),
+
+            output::TruncationPolicy::Passthrough { max_bytes } => {
+                if result.content.len() > max_bytes {
+                    result.content = passthrough_cut(&result.content, max_bytes, hint);
+                }
+                Ok(result)
+            }
+
+            output::TruncationPolicy::Spill { max_bytes } => {
+                if result.content.len() <= max_bytes {
+                    return Ok(result);
+                }
+                let total = result.content.len();
+                let spilled = match ctx.work_dir.as_deref() {
+                    Some(dir) => spill_to_disk(dir, &name, &result.content).await,
+                    None => None,
+                };
+                match spilled {
+                    Some(path) => {
+                        let snapshot = spill_snapshot(&result.content, max_bytes);
+                        let marker = output::spill_marker(total, &path, hint);
+                        result.content = format!("{snapshot}{marker}");
+                    }
+                    // Spilling failed (no writable workspace, disk full). Never
+                    // fall back to "return everything" — that is the context
+                    // blow-up this wrapper exists to prevent. Keep both ends so
+                    // the error tail survives and say why the path is missing.
+                    None => {
+                        let snapshot = spill_snapshot(&result.content, max_bytes);
+                        result.content = format!(
+                            "{snapshot}\n\n[Output truncated: {total} bytes total, could not be \
+                             saved to disk. {}]",
+                            hint.unwrap_or(output::GENERIC_RECOVERY_HINT)
+                        );
+                    }
+                }
+                Ok(result)
+            }
+        }
     }
+}
+
+/// Bytes kept from the tail of a passthrough result.
+///
+/// Tools put their own accounting in the *last* lines (`[Next page:
+/// offset=N]`, `[Results truncated: showing first N]`). A head-only cut would
+/// delete exactly those, leaving the model with neither the total nor a way
+/// to continue — so the footer is carved out of the same budget instead of
+/// being lost.
+const PASSTHROUGH_FOOTER_BYTES: usize = 512;
+
+/// Keep the head plus the footer, drop the middle.
+///
+/// Retained bytes never exceed `max_bytes` (footer included), so the output
+/// stays monotonic in the input size.
+fn passthrough_cut(content: &str, max_bytes: usize, hint: Option<&str>) -> String {
+    let head_budget = max_bytes.saturating_sub(PASSTHROUGH_FOOTER_BYTES);
+    let head = crate::util::text::truncate_utf8(content, head_budget);
+    let tail_start = content.len().saturating_sub(PASSTHROUGH_FOOTER_BYTES);
+    let tail = crate::util::text::tail_slice_from(content, tail_start);
+    let marker = output::passthrough_marker(head.len(), tail.len(), content.len(), hint);
+    format!("{head}{marker}{tail}")
+}
+
+/// Keep both ends of a spilled result, drop the middle.
+///
+/// Retained bytes <= `max_bytes` (split evenly: an unknown output shape most
+/// likely opens with structure and ends with the error/result tail). The cut
+/// itself is [`output::truncate_head_tail_output`] — the same function
+/// `shell` uses — so there is one UTF-8-safe implementation, not two.
+fn spill_snapshot(content: &str, max_bytes: usize) -> String {
+    let head = max_bytes / 2;
+    output::truncate_head_tail_output(content, head, max_bytes - head).0
+}
+
+/// Write the untouched output to `{work_dir}/logs/spills/` and return its path.
+///
+/// `logs/spills` sits under the agent home (so `file_read` may read it back —
+/// the path is inside `allowed_dirs`), beside the runtime's own log tree, which
+/// is why the Gateway's existing cache cleanup already collects it: no new
+/// retention code, no new `StorageCategory`.
+async fn spill_to_disk(
+    work_dir: &str,
+    tool: &str,
+    content: &str,
+) -> Option<std::path::PathBuf> {
+    use std::hash::{Hash, Hasher};
+
+    let dir = std::path::Path::new(work_dir).join("logs").join("spills");
+    tokio::fs::create_dir_all(&dir).await.ok()?;
+
+    let mut hasher = std::collections::hash_map::DefaultHasher::new();
+    content.hash(&mut hasher);
+    let stamp = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_millis())
+        .unwrap_or(0);
+    let path = dir.join(format!("{stamp}-{tool}-{:016x}.txt", hasher.finish()));
+
+    // tmp + rename so a concurrent reader never sees a half-written file.
+    let tmp = path.with_extension("txt.part");
+    if tokio::fs::write(&tmp, content).await.is_err() {
+        let _ = tokio::fs::remove_file(&tmp).await;
+        return None;
+    }
+    if tokio::fs::rename(&tmp, &path).await.is_err() {
+        let _ = tokio::fs::remove_file(&tmp).await;
+        return None;
+    }
+    Some(path)
 }
 
 /// Rate-limited tool wrapper
@@ -1072,36 +1184,26 @@ mod tests {
 
     #[tokio::test]
     async fn e2e_wrapper_caps_oversized_output_with_marker() {
-        // 1 MB of payload — the wrapper must catch this even though no
-        // inner tool truncated anything. This is the headline safety net.
+        // 1 MB from a tool nobody classified. Unknown names spill, and with no
+        // writable workspace the wrapper degrades to a head+tail snapshot that
+        // says why the path is missing. It must never return everything.
         let huge = "x".repeat(1_000_000);
         let wrapped = OutputBoundedTool::new(mock(&huge));
         let result = wrapped.execute(serde_json::json!({}), None).await.unwrap();
 
         assert!(result.ok, "wrapper must not flip ok=true to false");
-        // Wrapper caps at MAX_OUTPUT_BYTES then appends TRUNCATED_OUTPUT_MARKER
-        // (~280 bytes). Total content length must be within that budget.
-        let total = result.content.len();
         assert!(
-            total <= output::MAX_OUTPUT_BYTES + output::TRUNCATED_OUTPUT_MARKER.len() + 16,
-            "wrapper exceeded its own budget: {total} bytes"
-        );
-        // The head (first MAX_OUTPUT_BYTES bytes) must be the original
-        // 'x' payload — wrapper preserves content, only cuts + appends.
-        let head = &result.content[..output::MAX_OUTPUT_BYTES];
-        assert!(
-            head.chars().all(|c| c == 'x'),
-            "head must be the original payload"
-        );
-        // And the marker must be present and teach the LLM how to recover.
-        assert!(
-            result.content.contains("OUTPUT TRUNCATED"),
-            "missing truncation marker: {:?}",
-            &result.content[output::MAX_OUTPUT_BYTES..]
+            result.content.len() <= output::SPILL_MAX_BYTES + 400,
+            "snapshot must fit the spill budget, got {} bytes",
+            result.content.len()
         );
         assert!(
-            result.content.contains("narrow") || result.content.contains("targeted"),
-            "marker must give actionable guidance"
+            result.content.starts_with(&"x".repeat(output::SPILL_MAX_BYTES / 2)),
+            "snapshot must keep the head of the payload"
+        );
+        assert!(
+            result.content.contains("could not be saved to disk"),
+            "must name the missing recovery route instead of pretending one exists"
         );
     }
 
@@ -1124,17 +1226,16 @@ mod tests {
 
     #[tokio::test]
     async fn e2e_wrapper_preserves_inner_tool_truncation_marker() {
-        // Inner tool (e.g. shell with head+tail) already truncated to
-        // 30 KB and added its own marker. Wrapper sees content < 32 KB
-        // and must NOT add its generic TRUNCATED_OUTPUT_MARKER on top —
-        // the inner marker is more specific (carries a concrete re-query
-        // command like `grep -n`).
-        let mut content = "x".repeat(30 * 1024);
+        // Inner tool (e.g. shell with head+tail) already truncated and added
+        // its own marker, staying inside the wrapper's budget. The wrapper
+        // must not stack a second marker on top — the inner hint is more
+        // specific (it carries a concrete re-query command).
+        let mut content = "x".repeat(12 * 1024);
         content.push_str(
             "\n[... 1024 bytes omitted from middle. \
             Use 'grep -n PATTERN file' to query the missing section.]\n",
         );
-        assert!(content.len() < output::MAX_OUTPUT_BYTES);
+        assert!(content.len() < output::SPILL_MAX_BYTES);
 
         let wrapped = OutputBoundedTool::new(mock(&content));
         let result = wrapped.execute(serde_json::json!({}), None).await.unwrap();
@@ -1148,12 +1249,11 @@ mod tests {
             result.content.contains("grep -n"),
             "inner marker lost its recovery hint"
         );
-        // Wrapper's generic marker NOT present (because content was under cap).
+        // Wrapper's own markers absent (content was under budget).
         assert!(
-            !result
-                .content
-                .contains("OUTPUT TRUNCATED: exceeded tool-level"),
-            "wrapper added its own marker on top of inner marker"
+            !result.content.contains("Output spilled")
+                && !result.content.contains("Output truncated"),
+            "wrapper added its own marker on top of the inner marker"
         );
     }
 
@@ -1190,61 +1290,148 @@ mod tests {
 
     #[tokio::test]
     async fn e2e_wrapper_exactly_at_cap_is_not_truncated() {
-        // Boundary: content at exactly MAX_OUTPUT_BYTES bytes must NOT
-        // be truncated. The wrapper uses strict `> MAX`, not `>= MAX`,
-        // so a payload that exactly fills the budget passes through.
-        let payload = "y".repeat(output::MAX_OUTPUT_BYTES);
+        // Boundary: a payload that exactly fills the spill budget passes
+        // through whole — the trigger is strict `>`, not `>=`.
+        let payload = "y".repeat(output::SPILL_MAX_BYTES);
         let wrapped = OutputBoundedTool::new(mock(&payload));
         let result = wrapped.execute(serde_json::json!({}), None).await.unwrap();
 
         assert_eq!(
             result.content.len(),
-            output::MAX_OUTPUT_BYTES,
+            output::SPILL_MAX_BYTES,
             "exact-cap content must pass through unchanged"
         );
         assert!(
-            !result.content.contains("TRUNCATED"),
+            !result.content.contains("spilled"),
             "exact-cap content must not trigger the marker"
         );
     }
 
     #[tokio::test]
     async fn e2e_wrapper_one_byte_over_cap_triggers_truncation() {
-        // Boundary inverse: MAX_OUTPUT_BYTES + 1 must be cut down. This
-        // pins down the strict-greater-than semantics so a future
-        // `>= MAX` off-by-one bug is caught.
-        let payload = "y".repeat(output::MAX_OUTPUT_BYTES + 1);
+        // Boundary inverse: one byte past the budget is cut — pins the
+        // strict-greater-than semantics against an off-by-one regression.
+        let payload = "y".repeat(output::SPILL_MAX_BYTES + 1);
         let wrapped = OutputBoundedTool::new(mock(&payload));
         let result = wrapped.execute(serde_json::json!({}), None).await.unwrap();
 
-        assert!(result.content.contains("OUTPUT TRUNCATED"));
-        // First MAX_OUTPUT_BYTES bytes preserved.
+        assert!(result.content.contains("could not be saved to disk"));
         assert!(
             result
                 .content
-                .starts_with(&"y".repeat(output::MAX_OUTPUT_BYTES))
+                .starts_with(&"y".repeat(output::SPILL_MAX_BYTES / 2))
         );
     }
 
     #[test]
-    fn e2e_wrapper_cap_equals_max_output_bytes_constant() {
-        // Cross-constraint: the wrapper's hard cap is the same constant
-        // every other tool reads. If this drifts, the LLM context
-        // budget is silently violated (e.g. content_search thinks the
-        // cap is 100 KB but the wrapper still cuts at 32 KB, or vice
-        // versa). The single source of truth is `output::MAX_OUTPUT_BYTES`.
-        assert_eq!(
-            output::MAX_OUTPUT_BYTES,
-            32 * 1024,
-            "MAX_OUTPUT_BYTES must stay at 32 KB to match the LLM context budget"
-        );
-        // And the marker is sized to fit on top of the cap without
-        // overshooting it by more than a small constant. If we ever
-        // lengthen the marker significantly, this guard catches it.
+    fn policy_budgets_stay_inside_the_context_budget() {
+        // Both classes must sit far under the legacy 32 KB ceiling: one result
+        // may not dominate the context on its own.
+        assert!(output::SPILL_MAX_BYTES < output::MAX_OUTPUT_BYTES);
+        assert!(output::PASSTHROUGH_MAX_BYTES < output::SPILL_MAX_BYTES);
+    }
+
+    // ── Spill -> read-back, through the real resolver ───────────────
+
+    /// The one hop no unit test can prove: a spilled file is readable by the
+    /// very decorator stack that produced it.
+    ///
+    /// Uses the **real** `WorkspaceResolver` constructor, not
+    /// `new_for_test`: `allowed_dirs` is then whatever production derives for
+    /// a workspace with no `agent_workspaces.json` (the `__agent_home__`
+    /// ReadWrite entry). If `{work_dir}/logs/spills` ever drifts outside that
+    /// set, `file_read` answers "path not allowed" and the spill recovery
+    /// route is silently dead — the model gets a path it cannot open.
+    #[tokio::test]
+    async fn spilled_output_is_read_back_through_the_real_path_guard() {
+        let work = tempfile::TempDir::new().expect("tempdir");
+        let work_dir = work.path().to_str().unwrap().to_string();
+
+        let resolver: SharedResolver = Arc::new(RwLock::new(WorkspaceResolver::new(&work_dir)));
         assert!(
-            output::TRUNCATED_OUTPUT_MARKER.len() < 512,
-            "TRUNCATED_OUTPUT_MARKER grew unexpectedly large: {} bytes",
-            output::TRUNCATED_OUTPUT_MARKER.len()
+            resolver
+                .read()
+                .unwrap()
+                .allowed_dirs()
+                .iter()
+                .any(|d| d.id == "__agent_home__"),
+            "the real resolver must expose the agent home, else this test proves nothing"
+        );
+
+        // 1000 short lines: comfortably over the spill trigger, and every line
+        // is distinguishable so the read-back can prove the *middle* — the
+        // part the snapshot drops — survives on disk.
+        let payload: String = (0..1000).map(|i| format!("line-{i:04}-marker\n")).collect();
+        assert!(payload.len() > output::SPILL_MAX_BYTES);
+
+        let producer = wrap_with_security_decorators(
+            Arc::new(MockTool {
+                // Spill class: an HTTP body cannot be re-requested with an offset.
+                name: "http_request",
+                content: payload.clone(),
+                ok: true,
+                error: None,
+            }),
+            resolver.clone(),
+            60,
+        );
+        let produced = producer
+            .execute_with_context(serde_json::json!({}), &ctx_with_work_dir(work.path()))
+            .await
+            .unwrap();
+        assert!(produced.ok);
+        assert!(
+            produced.content.contains("Output spilled:"),
+            "an oversized spill-class result must say so, got: {:?}",
+            produced.content
+        );
+        assert!(
+            !produced.content.contains("line-0500-marker"),
+            "the middle must not survive in the returned snapshot: {:?}",
+            produced.content
+        );
+
+        // Read the directory rather than parsing the marker: the marker must
+        // name a file that actually exists (that is the contract), and the
+        // directory is the trustworthy source for the path itself.
+        let spills = work.path().join("logs").join("spills");
+        let files: Vec<std::path::PathBuf> = std::fs::read_dir(&spills)
+            .expect("spills dir must exist")
+            .filter_map(|e| e.ok().map(|e| e.path()))
+            .collect();
+        assert_eq!(files.len(), 1, "one spill file for one oversized result");
+        let spill_path = files[0].to_string_lossy().to_string();
+        assert!(
+            produced.content.contains(&spill_path),
+            "the marker must name the file that exists ({spill_path}): {:?}",
+            produced.content
+        );
+
+        // The recovery route, exercised for real: same resolver, same guard
+        // stack, `file_read` pointed at the spilled path.
+        let reader = wrap_with_security_decorators(
+            Arc::new(crate::tools::builtin::file_read::FileReadTool::new()),
+            resolver.clone(),
+            60,
+        );
+        let read = reader
+            .execute(
+                serde_json::json!({ "path": spill_path, "offset": 500, "limit": 5 }),
+                None,
+            )
+            .await
+            .unwrap();
+        assert!(
+            read.ok,
+            "file_read must be allowed to read the spill back: {:?}",
+            read.error
+        );
+        // offset is 1-based: line 500 of the payload is payload index 499.
+        assert!(
+            read.content.contains("line-0499-marker")
+                && read.content.contains("line-0503-marker"),
+            "the spilled middle must be readable back, got: {:?}",
+            read.content
         );
     }
 
@@ -1403,17 +1590,17 @@ mod tests {
     #[tokio::test]
     async fn integration_full_stack_caps_huge_inner_output() {
         // Headline scenario: inner dumps 1 MB. The outermost layer
-        // (OutputBoundedTool) must catch it and append the marker.
+        // (OutputBoundedTool) must catch it, and with no workspace it says the
+        // spill could not happen rather than silently dropping the bytes.
         let stack = full_stack(mock_huge_1mb(), &["/tmp/ws"], 60);
         let r = stack.execute(serde_json::json!({}), None).await.unwrap();
         assert!(r.ok);
         assert!(
-            r.content.contains("OUTPUT TRUNCATED"),
+            r.content.contains("could not be saved to disk"),
             "wrapper at outermost layer must catch 1 MB output"
         );
-        // Cap + marker size sanity check.
         assert!(
-            r.content.len() <= output::MAX_OUTPUT_BYTES + 400,
+            r.content.len() <= output::SPILL_MAX_BYTES + 400,
             "got {} bytes",
             r.content.len()
         );
@@ -1462,7 +1649,7 @@ mod tests {
             "wrapper must not write to error result"
         );
         // And the wrapper's TRUNCATED_OUTPUT_MARKER must NOT appear.
-        assert!(!r.content.contains("OUTPUT TRUNCATED"));
+        assert!(!r.content.contains("Output truncated:"));
     }
 
     #[tokio::test]
@@ -1524,7 +1711,7 @@ mod tests {
             r.content.is_empty(),
             "wrapper must not write to error result"
         );
-        assert!(!r.content.contains("OUTPUT TRUNCATED"));
+        assert!(!r.content.contains("Output truncated:"));
         // Counter confirms the inner tool was called exactly twice —
         // rate-limit really did block the third call before inner ran.
         assert_eq!(
@@ -1564,13 +1751,10 @@ mod tests {
 
     #[tokio::test]
     async fn integration_outermost_wrapper_runs_last_on_return_path() {
-        // On the return path, the inner tool produces content first,
-        // then rate-limit, then path-guard, then the wrapper. This
-        // means the wrapper sees the *final* ToolResult. We verify
-        // by having the inner tool produce exactly MAX_OUTPUT_BYTES
-        // bytes — no marker should appear (boundary case), and the
-        // wrapper must NOT add its own marker either.
-        let boundary_payload = "y".repeat(output::MAX_OUTPUT_BYTES);
+        // On the return path the inner tool produces content first, then
+        // rate-limit, then path-guard, then the wrapper — so the wrapper sees
+        // the *final* ToolResult. At exactly the budget nothing may be added.
+        let boundary_payload = "y".repeat(output::SPILL_MAX_BYTES);
         let inner = Arc::new(MockTool {
             name: "boundary",
             content: boundary_payload.clone(),
@@ -1579,10 +1763,124 @@ mod tests {
         });
         let stack = full_stack(inner, &["/tmp/ws"], 60);
         let r = stack.execute(serde_json::json!({}), None).await.unwrap();
-        assert_eq!(r.content.len(), output::MAX_OUTPUT_BYTES);
+        assert_eq!(r.content.len(), output::SPILL_MAX_BYTES);
         assert!(
-            !r.content.contains("OUTPUT TRUNCATED"),
-            "exact-cap content must pass through all layers untouched"
+            !r.content.contains("Output spilled"),
+            "exact-budget content must pass through all layers untouched"
+        );
+    }
+
+    // ── Per-class behaviour (spill vs passthrough) ──────────────────
+
+    fn ctx_with_work_dir(dir: &std::path::Path) -> ToolContext {
+        ToolContext {
+            work_dir: Some(dir.to_string_lossy().to_string()),
+            ..ToolContext::default()
+        }
+    }
+
+    /// A passthrough-named tool that declares its own recovery sentence, so
+    /// the test can prove the wrapper actually reads it instead of falling
+    /// back to the generic one.
+    struct HintTool;
+    #[async_trait]
+    impl Tool for HintTool {
+        fn spec(&self) -> ToolSpec {
+            ToolSpec {
+                name: "file_read".to_string(),
+                description: "hint tool".to_string(),
+                input_schema: serde_json::json!({"type": "object"}),
+            }
+        }
+        fn truncation_recovery_hint(&self) -> Option<&'static str> {
+            Some("USE_OFFSET_101")
+        }
+        async fn execute(
+            &self,
+            _params: Value,
+            _work_dir: Option<&str>,
+        ) -> acowork_core::error::Result<ToolResult> {
+            Ok(ToolResult {
+                content_parts: None,
+                ok: true,
+                content: format!("head\n{}\n[Next page: offset=101]", "x".repeat(40_000)),
+                error: None,
+                token_usage: None,
+            })
+        }
+    }
+
+    #[tokio::test]
+    async fn spill_writes_the_whole_output_to_logs_spills() {
+        // The point of spilling: the model keeps a bounded snapshot, but the
+        // bytes are not lost. The file must therefore hold the ENTIRE payload,
+        // not the snapshot, and the path must be readable by `file_read`
+        // (i.e. inside the agent home, which is what `{work_dir}/logs/spills`
+        // is).
+        let work = tempfile::TempDir::new().expect("tempdir");
+        let payload = format!("HEAD-MARK\n{}\nTAIL-MARK", "x".repeat(200_000));
+        let wrapped = OutputBoundedTool::new(mock(&payload));
+
+        let result = wrapped
+            .execute_with_context(serde_json::json!({}), &ctx_with_work_dir(work.path()))
+            .await
+            .unwrap();
+
+        assert!(
+            result.content.len() <= output::SPILL_MAX_BYTES + 400,
+            "snapshot must stay bounded, got {} bytes",
+            result.content.len()
+        );
+
+        let spills = work.path().join("logs").join("spills");
+        let files: Vec<std::path::PathBuf> = std::fs::read_dir(&spills)
+            .expect("spills dir must exist")
+            .filter_map(|e| e.ok().map(|e| e.path()))
+            .collect();
+        assert_eq!(files.len(), 1, "exactly one spill file per oversized result");
+        assert!(
+            result.content.contains(&files[0].to_string_lossy().to_string()),
+            "marker must carry the readable path, got: {:?}",
+            result.content
+        );
+        assert_eq!(
+            std::fs::read_to_string(&files[0]).expect("spill file readable"),
+            payload,
+            "the spill file must hold the whole output, not the snapshot"
+        );
+    }
+
+    #[tokio::test]
+    async fn passthrough_drops_the_middle_keeps_the_footer_and_writes_nothing() {
+        // Passthrough is the *discard* class: the tool can re-query precisely,
+        // so the wrapper must not write a file (that would make it a second
+        // spill class) — but it must keep the tool's footer, because that
+        // footer is where the re-query cursor lives.
+        let work = tempfile::TempDir::new().expect("tempdir");
+        let wrapped = OutputBoundedTool::new(Arc::new(HintTool) as Arc<dyn Tool>);
+
+        let result = wrapped
+            .execute_with_context(serde_json::json!({}), &ctx_with_work_dir(work.path()))
+            .await
+            .unwrap();
+
+        assert!(result.content.contains("Output truncated:"));
+        assert!(
+            result.content.len() <= output::PASSTHROUGH_MAX_BYTES + 400,
+            "passthrough must stay inside its own budget, got {} bytes",
+            result.content.len()
+        );
+        assert!(
+            result.content.contains("[Next page: offset=101]"),
+            "the footer carries the recovery cursor and must survive the cut"
+        );
+        assert!(
+            result.content.contains("USE_OFFSET_101"),
+            "the wrapper must append the tool's own recovery sentence"
+        );
+        assert!(
+            !work.path().join("logs").join("spills").exists(),
+            "passthrough must not spill — that is what makes it a separate class"
         );
     }
 
@@ -1650,11 +1948,11 @@ mod tests {
             .unwrap();
         assert!(r.ok, "file_read should succeed: {:?}", r.error);
         assert!(
-            r.content.contains("OUTPUT TRUNCATED"),
+            r.content.contains("Output truncated:"),
             "file_read ~41 KB output must be capped by wrapper"
         );
         assert!(
-            r.content.len() <= output::MAX_OUTPUT_BYTES + 400,
+            r.content.len() <= output::PASSTHROUGH_MAX_BYTES + 400,
             "got {} bytes",
             r.content.len()
         );
@@ -1686,7 +1984,7 @@ mod tests {
             .unwrap();
         assert!(r.ok, "doc_reader paged read should succeed: {:?}", r.error);
         assert!(
-            r.content.contains("OUTPUT TRUNCATED"),
+            r.content.contains("Output truncated:"),
             "doc_reader paged ~41 KB output must be capped by wrapper"
         );
     }
@@ -1723,11 +2021,11 @@ mod tests {
             .unwrap();
         assert!(r.ok, "glob_search should succeed: {:?}", r.error);
         assert!(
-            r.content.contains("OUTPUT TRUNCATED"),
+            r.content.contains("Output truncated:"),
             "glob_search 64 KB output must be capped by wrapper"
         );
         assert!(
-            r.content.len() <= output::MAX_OUTPUT_BYTES + 400,
+            r.content.len() <= output::PASSTHROUGH_MAX_BYTES + 400,
             "got {} bytes",
             r.content.len()
         );
@@ -1764,11 +2062,11 @@ mod tests {
             .unwrap();
         assert!(r.ok, "content_search should succeed: {:?}", r.error);
         assert!(
-            r.content.contains("OUTPUT TRUNCATED"),
+            r.content.contains("Output truncated:"),
             "content_search 90 KB output must be capped by wrapper"
         );
         assert!(
-            r.content.len() <= output::MAX_OUTPUT_BYTES + 400,
+            r.content.len() <= output::PASSTHROUGH_MAX_BYTES + 400,
             "got {} bytes",
             r.content.len()
         );
@@ -1784,45 +2082,35 @@ mod tests {
         assert!(result.ok);
         assert_eq!(result.content, "", "empty content must stay empty");
         assert!(
-            !result.content.contains("OUTPUT TRUNCATED"),
+            !result.content.contains("Output truncated:"),
             "empty content must not carry a truncation marker"
         );
     }
 
     #[tokio::test]
     async fn e2e_wrapper_utf8_multibyte_truncation_is_char_safe() {
-        // 20_000 CJK chars × 3 bytes ≈ 60 KB — the 32 KB cut lands in
-        // the middle of many multibyte sequences. truncate_utf8 must
-        // cut on a char boundary; the wrapper must neither panic nor
-        // emit half a character.
-        let huge = "字".repeat(20_000);
+        // 20_000 CJK chars x 3 bytes is ~60 KB: the snapshot boundary lands in
+        // the middle of many multibyte sequences. truncate_utf8 must cut on a
+        // char boundary; the wrapper must neither panic nor emit half a char.
+        let huge = "\u{5b57}".repeat(20_000);
         let wrapped = OutputBoundedTool::new(mock(&huge));
         let result = wrapped.execute(serde_json::json!({}), None).await.unwrap();
 
         assert!(result.ok);
-        // Budget: cap + ASCII marker + slack.
         assert!(
-            result.content.len()
-                <= output::MAX_OUTPUT_BYTES + output::TRUNCATED_OUTPUT_MARKER.len() + 16,
+            result.content.len() <= output::SPILL_MAX_BYTES + 400,
             "got {} bytes",
             result.content.len()
         );
-        // The marker is ASCII and starts on its own line — find it and
-        // verify everything before it is a complete prefix of the CJK
-        // payload (no half-cut 3-byte sequence).
-        let marker = output::TRUNCATED_OUTPUT_MARKER;
+        // Everything before the omitted-bytes marker is retained head, and it
+        // must consist of whole CJK chars only.
         let marker_at = result
             .content
-            .find(marker)
-            .expect("oversized multibyte output must carry the marker");
+            .find("\n\n[")
+            .expect("oversized multibyte output must carry the snapshot marker");
         let head = &result.content[..marker_at];
         assert!(
-            head.len() <= output::MAX_OUTPUT_BYTES,
-            "head {} bytes must respect the cap",
-            head.len()
-        );
-        assert!(
-            head.chars().all(|c| c == '字'),
+            head.chars().all(|c| c == '\u{5b57}'),
             "head must be intact CJK chars, got {:?}",
             &head[head.len().saturating_sub(12)..]
         );

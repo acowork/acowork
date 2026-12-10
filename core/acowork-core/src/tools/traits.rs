@@ -196,6 +196,23 @@ pub trait Tool: Send + Sync {
         self.spec().name.clone()
     }
 
+    /// How this tool should be re-issued after its output was cut off.
+    ///
+    /// The output-bounding wrapper prepends the cut-off facts (bytes
+    /// returned vs. bytes total) and appends this one sentence, so a tool
+    /// only has to name its own recovery action. Per tool, never per
+    /// category: the action really differs — `file_read` continues from
+    /// `offset`, `doc_reader` from `page`/`start_line`, `glob_search`
+    /// narrows the glob, `content_search` narrows the pattern. One shared
+    /// sentence would list all four and mislead the model about three.
+    ///
+    /// `None` (the default) means "no tool-specific action" — the wrapper
+    /// falls back to a generic sentence that does not promise a recovery
+    /// route it cannot name.
+    fn truncation_recovery_hint(&self) -> Option<&'static str> {
+        None
+    }
+
     /// Execute the tool with given parameters.
     ///
     /// `work_dir` is the caller-resolved workspace directory path.

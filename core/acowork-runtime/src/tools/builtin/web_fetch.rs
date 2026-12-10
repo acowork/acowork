@@ -6,6 +6,7 @@ use serde_json::Value;
 use std::time::Duration;
 
 use crate::config::DEFAULT_TOOL_HTTP_TIMEOUT;
+use crate::util::http_body::read_body_limited;
 
 pub struct WebFetchTool {
     client: reqwest::Client,
@@ -64,28 +65,46 @@ impl Tool for WebFetchTool {
 
         match self.client.get(url).send().await {
             Ok(resp) => {
-                let html = resp.text().await.unwrap_or_default();
-                // Simple HTML-to-text: strip tags
-                let text = strip_html_tags(&html);
-                let max_chars = 10000;
-                let chars: Vec<char> = text.chars().collect();
-                let truncated = if chars.len() > max_chars {
-                    format!(
-                        "{}\n\n[Web page truncated: fetched {} characters, showing first {}.]",
-                        chars.iter().take(max_chars).collect::<String>(),
-                        chars.len(),
-                        max_chars
-                    )
-                } else {
-                    text
-                };
-                Ok(ToolResult {
-                    content_parts: None,
-                    ok: true,
-                    content: truncated,
-                    error: None,
-                    token_usage: None,
-                })
+                let content_type = resp
+                    .headers()
+                    .get("content-type")
+                    .and_then(|v| v.to_str().ok())
+                    .unwrap_or("")
+                    .to_string();
+                match read_body_limited(resp).await {
+                    Ok(html) => {
+                        let title = extract_title(&html);
+                        let text = strip_html_tags(&html);
+                        let chars = text.chars().count();
+
+                        // Semantic snapshot: the wrapper's generic snapshot only
+                        // keeps raw head+tail of the text below, which cannot say
+                        // what page this was or how big it really is once the
+                        // body has been spilled to disk.
+                        let mut preamble = format!("URL: {url}\nChars: {chars}");
+                        if !content_type.is_empty() {
+                            preamble.push_str(&format!("\nContent-Type: {content_type}"));
+                        }
+                        if let Some(title) = title {
+                            preamble.push_str(&format!("\nTitle: {title}"));
+                        }
+
+                        Ok(ToolResult {
+                            content_parts: None,
+                            ok: true,
+                            content: format!("{preamble}\n\n{text}"),
+                            error: None,
+                            token_usage: None,
+                        })
+                    }
+                    Err(e) => Ok(ToolResult {
+                        content_parts: None,
+                        ok: false,
+                        content: String::new(),
+                        error: Some(e),
+                        token_usage: None,
+                    }),
+                }
             }
             Err(e) => Ok(ToolResult {
                 content_parts: None,
@@ -96,6 +115,17 @@ impl Tool for WebFetchTool {
             }),
         }
     }
+}
+
+/// The page's `<title>`, for the semantic snapshot. Capped so a pathological
+/// title cannot dominate the preamble.
+fn extract_title(html: &str) -> Option<String> {
+    let lower = html.to_ascii_lowercase();
+    let tag = lower.find("<title")?;
+    let open_end = lower[tag..].find('>')? + tag + 1;
+    let close = lower[open_end..].find("</title>")? + open_end;
+    let title = html[open_end..close].trim();
+    (!title.is_empty()).then(|| title.chars().take(200).collect())
 }
 
 fn strip_html_tags(html: &str) -> String {
@@ -130,4 +160,34 @@ fn strip_html_tags(html: &str) -> String {
     // Collapse whitespace
     let re = regex::Regex::new(r"\s+").unwrap();
     re.replace_all(&result, " ").trim().to_string()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn title_is_extracted_case_insensitively_and_capped() {
+        assert_eq!(
+            extract_title("<html><head><TITLE>Hello</TITLE></head>").as_deref(),
+            Some("Hello")
+        );
+        // Nothing to show -> None, so the snapshot simply omits the line.
+        assert_eq!(extract_title("<html>no title here</html>"), None);
+        assert_eq!(extract_title("<title></title>"), None);
+        assert_eq!(extract_title("<title>unterminated"), None);
+
+        // A pathological title must not dominate the preamble.
+        let long = format!("<title>{}</title>", "字".repeat(500));
+        assert_eq!(extract_title(&long).unwrap().chars().count(), 200);
+    }
+
+    #[test]
+    fn multibyte_text_around_the_title_stays_valid() {
+        // The `<title>` scan runs over an ASCII-lowercased copy of the html and
+        // then slices the original by those indices; a 3-byte CJK lead char
+        // immediately before the tag must not panic or shift the slice.
+        let html = "<html><body>中文标题前缀<title>标题</title>尾部</body></html>";
+        assert_eq!(extract_title(html).as_deref(), Some("标题"));
+    }
 }

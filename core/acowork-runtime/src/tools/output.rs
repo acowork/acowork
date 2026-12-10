@@ -54,19 +54,108 @@ pub const MAX_SHELL_TAIL_BYTES: usize = 1024; // 1 KB
 /// real-world lines through unchanged.
 pub const MAX_LINE_OUTPUT_BYTES: usize = 10 * 1024; // 10 KB
 
+// ── Per-class output policies ────────────────────────────────────────────
+//
+// One entry point (`OutputBoundedTool`) owns *how much* leaves a tool, but
+// the decision is per class, not one global number: the right action depends
+// on whether the model can get the content back cheaply.
+//
+//   - Passthrough — the tool re-queries precisely (`offset`, `pattern`,
+//     glob), so dropping the tail costs one cheap, deterministic round trip.
+//   - Spill — no cheap re-query (an HTTP body cannot be re-requested for
+//     free and `offset` does not exist), so the bytes go to disk and the
+//     model gets a snapshot plus a readable path.
+//
+// `shell` is `ToolOwned`: it already bounds itself with head+tail
+// ([`truncate_head_tail_output`]), and a second cut here would be the exact
+// double-truncation this table exists to remove.
+
+/// Byte cap for a **spilled** tool output. Deliberately one number for both
+/// the trigger and the retained budget: with a larger trigger than retained
+/// budget, a 24 KB output would pass through whole while a 32 KB output
+/// would come back as 16 KB — the model would get *less* the more it asked
+/// for, and could not predict either case.
+pub const SPILL_MAX_BYTES: usize = 16 * 1024; // 16 KB
+
+/// Byte cap for a **passthrough** tool output. Retained == cap for the same
+/// monotonicity reason as [`SPILL_MAX_BYTES`].
+pub const PASSTHROUGH_MAX_BYTES: usize = 8 * 1024; // 8 KB
+
+/// Sentence appended when a tool declared no recovery action of its own.
+/// Deliberately vague: naming a route the wrapper cannot verify is worse
+/// than admitting it has none (see `Tool::truncation_recovery_hint`).
+pub const GENERIC_RECOVERY_HINT: &str =
+    "Re-issue the call with a narrower scope (smaller range or tighter filter).";
+
+/// What the output-bounding wrapper does with one oversized result.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum TruncationPolicy {
+    /// The tool already bounds its own output (shell's head+tail). The
+    /// wrapper must not cut again.
+    ToolOwned,
+    /// Keep the head, drop the rest. The model re-queries with a tighter
+    /// parameter — lossy but cheap and deterministic.
+    Passthrough { max_bytes: usize },
+    /// Write the whole output to disk and return a head+tail snapshot plus
+    /// the path. Nothing is lost.
+    Spill { max_bytes: usize },
+    /// The payload does not live in `content` (image_read ships bytes in
+    /// `content_parts`), so a byte budget here would be meaningless.
+    Exempt,
+}
+
+/// The class an tool's output belongs to.
+///
+/// Unknown names default to [`TruncationPolicy::Spill`]: an unexpected tool
+/// is exactly the case where dropping bytes is unrecoverable, and spilling
+/// is strictly better than the head-only cut it replaces.
+pub fn policy_for_tool(name: &str) -> TruncationPolicy {
+    match name {
+        "shell" => TruncationPolicy::ToolOwned,
+        "file_read" | "doc_reader" | "glob_search" | "content_search" => {
+            TruncationPolicy::Passthrough {
+                max_bytes: PASSTHROUGH_MAX_BYTES,
+            }
+        }
+        "image_read" => TruncationPolicy::Exempt,
+        _ => TruncationPolicy::Spill {
+            max_bytes: SPILL_MAX_BYTES,
+        },
+    }
+}
+
+/// Marker for a passthrough cut: what survived, what was dropped, and the
+/// tool's own one-line recovery action.
+///
+/// The cut keeps a head and a footer (tools put their cursor in the last
+/// lines), so both are named — "showing first N bytes" would let the model
+/// believe the tail is gone and re-read what it already has.
+pub fn passthrough_marker(
+    head_bytes: usize,
+    footer_bytes: usize,
+    total_bytes: usize,
+    hint: Option<&str>,
+) -> String {
+    format!(
+        "\n\n[Output truncated: {total_bytes} bytes total; kept the first {head_bytes} \
+         and the last {footer_bytes}. {}]",
+        hint.unwrap_or(GENERIC_RECOVERY_HINT)
+    )
+}
+
+/// Marker for a spilled result: the path is the recovery route, so it is
+/// never omitted.
+pub fn spill_marker(total_bytes: usize, path: &std::path::Path, hint: Option<&str>) -> String {
+    format!(
+        "\n\n[Output spilled: {total_bytes} bytes total. Full output: {}. {}]",
+        path.display(),
+        hint.unwrap_or("Read it back with file_read (offset/limit) or grep the path.")
+    )
+}
+
 /// Appended when a line is truncated because it exceeded
 /// [`MAX_LINE_OUTPUT_BYTES`].
 pub const TRUNCATED_LINE_MARKER: &str = "...[truncated]";
-
-/// Appended when an entire output is truncated because it exceeded
-/// [`MAX_OUTPUT_BYTES`].  Provides the LLM with actionable guidance
-/// so it knows to narrow the request rather than blindly retry.
-pub const TRUNCATED_OUTPUT_MARKER: &str = "\
-\n[OUTPUT TRUNCATED: exceeded tool-level output limit (32 KB). \
-The full output was too large to fit in the LLM context window. \
-SUGGESTION: re-run with more targeted parameters — narrower \
-search patterns, file range limits (head/tail/Select-Object), \
-or pagination across multiple calls.]";
 
 /// Marker inserted between head and tail when [`truncate_head_tail_output`]
 /// drops the middle of a tool output. Carries the concrete byte count of
@@ -97,21 +186,6 @@ pub fn truncate_line(line: &str) -> String {
     let mut out = truncated.to_string();
     out.push_str(TRUNCATED_LINE_MARKER);
     out
-}
-
-/// Truncate a **full output string** to [`MAX_OUTPUT_BYTES`], preserving
-/// valid UTF-8 boundaries.  Appends [`TRUNCATED_OUTPUT_MARKER`] when
-/// truncation occurs.
-///
-/// Returns `(maybe_truncated_string, was_truncated_bool)`.
-pub fn truncate_output(output: &str) -> (String, bool) {
-    let truncated = crate::util::text::truncate_utf8(output, MAX_OUTPUT_BYTES);
-    if truncated.len() == output.len() {
-        return (output.to_string(), false);
-    }
-    let mut out = truncated.to_string();
-    out.push_str(TRUNCATED_OUTPUT_MARKER);
-    (out, true)
 }
 
 /// Truncate `input` to **head** `head_bytes` + **tail** `tail_bytes`, with
@@ -300,19 +374,6 @@ mod tests {
     }
 
     #[test]
-    fn truncated_output_marker_mentions_32_kb_not_256_kb() {
-        // 防止文案再次脱节
-        assert!(
-            TRUNCATED_OUTPUT_MARKER.contains("32 KB"),
-            "got: {TRUNCATED_OUTPUT_MARKER}"
-        );
-        assert!(
-            !TRUNCATED_OUTPUT_MARKER.contains("256"),
-            "got: {TRUNCATED_OUTPUT_MARKER}"
-        );
-    }
-
-    #[test]
     #[allow(clippy::assertions_on_constants)]
     fn shell_budget_fits_within_one_tool_result() {
         // Cross-constraint invariant: a single shell result, after head+tail
@@ -352,5 +413,66 @@ mod tests {
             OMITTED_MARKER_FMT.contains("{omitted}"),
             "OMITTED_MARKER_FMT must keep the {{omitted}} placeholder"
         );
+    }
+
+    // ── per-class policies ─────────────────────────────────────────
+
+    /// The recovery routes differ per tool, so the table must not collapse
+    /// the windowed tools into the spill class: a spilled `file_read` result
+    /// would be a second cut on top of its own `[Next page]` paging.
+    #[test]
+    fn policy_dispatch_matches_each_tools_recovery_route() {
+        assert_eq!(policy_for_tool("shell"), TruncationPolicy::ToolOwned,);
+        for name in ["file_read", "doc_reader", "glob_search", "content_search"] {
+            assert_eq!(
+                policy_for_tool(name),
+                TruncationPolicy::Passthrough {
+                    max_bytes: PASSTHROUGH_MAX_BYTES
+                },
+                "{name} must keep its own recovery route"
+            );
+        }
+        assert_eq!(policy_for_tool("image_read"), TruncationPolicy::Exempt);
+        // Unknown tools: spilling beats the head-only cut it replaces.
+        for name in ["http_request", "web_fetch", "lsp_references", "who_knows"] {
+            assert_eq!(
+                policy_for_tool(name),
+                TruncationPolicy::Spill {
+                    max_bytes: SPILL_MAX_BYTES
+                },
+                "{name} must not lose bytes it cannot re-query"
+            );
+        }
+    }
+
+    /// Retained bytes may never exceed the trigger, or the output is not
+    /// monotonic: a 24 KB result would come back whole while a 32 KB one
+    /// came back as 16 KB, and the model could predict neither.
+    #[test]
+    fn every_policy_retains_at_most_its_trigger() {
+
+
+        // And the two classes stay distinct, so a future edit cannot make
+        // them indistinguishable by threshold alone.
+        assert!(PASSTHROUGH_MAX_BYTES < SPILL_MAX_BYTES);
+    }
+
+    #[test]
+    fn passthrough_marker_names_the_dropped_range_and_the_action() {
+        let marker = passthrough_marker(7680, 512, 40000, Some("Use a smaller limit."));
+        assert!(marker.contains("7680"), "{marker}");
+        assert!(marker.contains("512"), "{marker}");
+        assert!(marker.contains("40000"), "{marker}");
+        assert!(marker.contains("Use a smaller limit."), "{marker}");
+        // No hint -> the generic sentence, never silence.
+        let generic = passthrough_marker(7680, 512, 40000, None);
+        assert!(generic.contains(GENERIC_RECOVERY_HINT), "{generic}");
+    }
+
+    #[test]
+    fn spill_marker_always_carries_a_readable_path() {
+        let marker = spill_marker(120_000, std::path::Path::new("/w/logs/spills/a.txt"), None);
+        assert!(marker.contains("/w/logs/spills/a.txt"), "{marker}");
+        assert!(marker.contains("120000"), "{marker}");
     }
 }

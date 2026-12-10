@@ -5,6 +5,7 @@
 //! wait, and pending completion notices for the LLM (conversation injection,
 //! not MQTT).
 
+#[cfg(test)]
 use regex::Regex;
 use std::collections::HashMap;
 use std::fs::{File, OpenOptions};

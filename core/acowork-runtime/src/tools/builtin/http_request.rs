@@ -10,6 +10,8 @@ use acowork_core::tools::traits::{Tool, ToolResult, ToolSpec};
 use async_trait::async_trait;
 use serde_json::Value;
 
+use crate::util::http_body::read_body_limited;
+
 /// HTTP request tool — perform HTTP requests with method selection
 ///
 /// Supported methods: GET, POST, PUT, DELETE.
@@ -148,7 +150,7 @@ impl HttpRequestTool {
     }
 
     /// Process the HTTP response into a ToolResult
-    async fn process_response(resp: reqwest::Response, method_str: &str) -> ToolResult {
+    async fn process_response(resp: reqwest::Response, method_str: &str, url: &str) -> ToolResult {
         let status = resp.status();
         let resp_content_type = resp
             .headers()
@@ -157,39 +159,46 @@ impl HttpRequestTool {
             .unwrap_or("")
             .to_string();
 
-        match resp.text().await {
-            Ok(body) => {
-                // Auto-parse JSON responses
-                let content = if resp_content_type.contains("application/json") {
-                    if let Ok(formatted) = serde_json::from_str::<Value>(&body) {
-                        serde_json::to_string_pretty(&formatted).unwrap_or(body)
-                    } else {
-                        body
-                    }
-                } else {
-                    body
-                };
+        match read_body_limited(resp).await {
+            Ok(raw) => {
+                let raw_bytes = raw.len();
+                let is_json = resp_content_type.contains("application/json");
+                // Parse once. The same value feeds the pretty body *and* the
+                // snapshot below; parsing twice (plus three `raw.clone()`s)
+                // tripled the peak footprint on a 16 MB JSON body.
+                let parsed: Option<Value> = serde_json::from_str(&raw).ok();
 
-                let truncated = if content.len() > 50_000 {
-                    let trunc: String = content.chars().take(50_000).collect();
-                    format!(
-                        "{}\n\n... (truncated, {} chars total)",
-                        trunc,
-                        content.len()
-                    )
-                } else {
-                    content
-                };
+                // Everything above the body is the semantic snapshot: it is
+                // what the model reads first when the wrapper has to spill the
+                // body to disk, so it must answer "is this worth reading, and
+                // which part" on its own — status, the request that produced
+                // it, its size, and the shape of a JSON payload (a bare
+                // `data: [...]` says nothing about whether there are 3 or
+                // 3000 rows).
+                let mut preamble = format!(
+                    "HTTP {} {}\n{method_str} {url}\nBody: {raw_bytes} bytes",
+                    status.as_u16(),
+                    status.canonical_reason().unwrap_or("Unknown"),
+                );
+                if !resp_content_type.is_empty() {
+                    preamble.push_str(&format!("\nContent-Type: {resp_content_type}"));
+                }
+                if let Some(shape) = parsed.as_ref().and_then(top_level_summary) {
+                    preamble.push_str(&format!("\nTop-level: {shape}"));
+                }
+
+                // Prettified only when the response *is* JSON and parses; the
+                // raw body is moved, never cloned, as the fallback.
+                let body = match (&parsed, is_json) {
+                    (Some(value), true) => serde_json::to_string_pretty(value).ok(),
+                    _ => None,
+                }
+                .unwrap_or(raw);
 
                 ToolResult {
                     content_parts: None,
                     ok: status.is_success(),
-                    content: format!(
-                        "HTTP {} {} {}",
-                        status.as_u16(),
-                        status.canonical_reason().unwrap_or("Unknown"),
-                        truncated
-                    ),
+                    content: format!("{preamble}\n\n{body}"),
                     error: if status.is_success() {
                         None
                     } else {
@@ -202,10 +211,45 @@ impl HttpRequestTool {
                 content_parts: None,
                 ok: false,
                 content: String::new(),
-                error: Some(format!("Failed to read response body: {e}")),
+                error: Some(e),
                 token_usage: None,
             },
         }
+    }
+}
+
+/// One-line shape of a JSON value: object keys, array lengths, scalar types.
+///
+/// Capped at 20 members so the summary stays a single readable line for the
+/// widest realistic payload instead of becoming a second copy of the body.
+fn top_level_summary(value: &Value) -> Option<String> {
+    const MAX_KEYS: usize = 20;
+
+    fn shape_of(value: &Value) -> String {
+        match value {
+            Value::Null => "null".to_string(),
+            Value::Bool(_) => "bool".to_string(),
+            Value::Number(_) => "number".to_string(),
+            Value::String(_) => "string".to_string(),
+            Value::Array(items) => format!("array[{}]", items.len()),
+            Value::Object(map) => format!("object{{{}}}", map.len()),
+        }
+    }
+
+    match value {
+        Value::Object(map) => {
+            let mut parts: Vec<String> = map
+                .iter()
+                .take(MAX_KEYS)
+                .map(|(k, v)| format!("{k}: {}", shape_of(v)))
+                .collect();
+            if map.len() > MAX_KEYS {
+                parts.push(format!("… {} more keys", map.len() - MAX_KEYS));
+            }
+            Some(parts.join(", "))
+        }
+        Value::Array(items) => Some(format!("array[{}]", items.len())),
+        other => Some(shape_of(other)),
     }
 }
 
@@ -275,7 +319,7 @@ impl Tool for HttpRequestTool {
 
         // Send request
         match req.send().await {
-            Ok(resp) => Ok(Self::process_response(resp, &method_str).await),
+            Ok(resp) => Ok(Self::process_response(resp, &method_str, url).await),
             Err(e) => Ok(ToolResult {
                 content_parts: None,
                 ok: false,
@@ -290,6 +334,76 @@ impl Tool for HttpRequestTool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// One real request through `process_response`: the preamble is what the
+    /// model reads when the body itself has been spilled, so it has to say
+    /// which request produced it and what shape the payload has.
+    #[tokio::test]
+    async fn json_response_carries_a_semantic_snapshot_in_its_preamble() {
+        let mut server = mockito::Server::new_async().await;
+        let items: Vec<String> = (0..30).map(|i| format!(r#"{{"id":{i}}}"#)).collect();
+        let body = format!(r#"{{"items":[{}],"ok":true}}"#, items.join(","));
+        let mock = server
+            .mock("GET", "/api")
+            .with_status(200)
+            .with_header("content-type", "application/json")
+            .with_body(body)
+            .create_async()
+            .await;
+
+        let tool = HttpRequestTool::new();
+        let result = tool
+            .execute(
+                serde_json::json!({ "url": format!("{}/api", server.url()) }),
+                None,
+            )
+            .await
+            .unwrap();
+        mock.assert_async().await;
+
+        assert!(result.ok, "{:?}", result.error);
+        assert!(
+            result.content.starts_with("HTTP 200 "),
+            "status line first: {}",
+            result.content
+        );
+        assert!(result.content.contains("Body: "), "{}", result.content);
+        // 30 rows is exactly the fact a bare `items: [...]` would hide.
+        assert!(
+            result.content.contains("items: array[30]"),
+            "{}",
+            result.content
+        );
+        assert!(result.content.contains("ok: bool"), "{}", result.content);
+        // The body is still there, pretty-printed.
+        assert!(result.content.contains(r#""id": 0"#), "{}", result.content);
+    }
+
+    #[test]
+    fn top_level_summary_names_keys_and_caps_the_list() {
+        let value: Value = serde_json::from_str(
+            r#"{"a":1,"b":[1,2,3],"c":{"x":1},"d":"s","e":null}"#,
+        )
+        .unwrap();
+        let summary = top_level_summary(&value).unwrap();
+        for expected in ["a: number", "b: array[3]", "c: object{1}", "d: string", "e: null"] {
+            assert!(summary.contains(expected), "{expected} missing from {summary}");
+        }
+
+        let wide = Value::Object(
+            (0..25)
+                .map(|i| (format!("k{i:02}"), Value::Bool(true)))
+                .collect(),
+        );
+        let summary = top_level_summary(&wide).unwrap();
+        assert_eq!(summary.matches("bool").count(), 20, "{}", summary);
+        assert!(summary.contains("5 more keys"), "{}", summary);
+
+        assert_eq!(
+            top_level_summary(&serde_json::json!([1, 2])).unwrap(),
+            "array[2]"
+        );
+    }
 
     #[test]
     fn test_http_request_spec() {
