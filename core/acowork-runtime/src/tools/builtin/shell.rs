@@ -322,8 +322,10 @@ impl Tool for ShellTool {
         params: Value,
         work_dir: Option<&str>,
     ) -> acowork_core::error::Result<ToolResult> {
-        let mut ctx = acowork_core::tools::traits::ToolContext::default();
-        ctx.work_dir = work_dir.map(|s| s.to_string());
+        let ctx = acowork_core::tools::traits::ToolContext {
+            work_dir: work_dir.map(|s| s.to_string()),
+            ..Default::default()
+        };
         self.execute_with_context(params, &ctx).await
     }
 

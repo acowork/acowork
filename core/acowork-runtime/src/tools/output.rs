@@ -454,7 +454,8 @@ mod tests {
 
         // And the two classes stay distinct, so a future edit cannot make
         // them indistinguishable by threshold alone.
-        assert!(PASSTHROUGH_MAX_BYTES < SPILL_MAX_BYTES);
+        let (passthrough, spill) = (PASSTHROUGH_MAX_BYTES, SPILL_MAX_BYTES);
+        assert!(passthrough < spill);
     }
 
     #[test]

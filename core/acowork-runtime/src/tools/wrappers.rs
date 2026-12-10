@@ -1327,8 +1327,13 @@ mod tests {
     fn policy_budgets_stay_inside_the_context_budget() {
         // Both classes must sit far under the legacy 32 KB ceiling: one result
         // may not dominate the context on its own.
-        assert!(output::SPILL_MAX_BYTES < output::MAX_OUTPUT_BYTES);
-        assert!(output::PASSTHROUGH_MAX_BYTES < output::SPILL_MAX_BYTES);
+        let (passthrough, spill, cap) = (
+            output::PASSTHROUGH_MAX_BYTES,
+            output::SPILL_MAX_BYTES,
+            output::MAX_OUTPUT_BYTES,
+        );
+        assert!(spill < cap);
+        assert!(passthrough < spill);
     }
 
     // ── Spill -> read-back, through the real resolver ───────────────

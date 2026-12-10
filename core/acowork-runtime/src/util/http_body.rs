@@ -55,6 +55,7 @@ mod tests {
     fn ceiling_is_large_enough_to_be_useful() {
         // Must comfortably exceed the 16 KB spill snapshot, otherwise every
         // spilled body would already have been refused at read time.
-        assert!(MAX_RESPONSE_BYTES > 16 * 1024);
+        let limit = MAX_RESPONSE_BYTES;
+        assert!(limit > 16 * 1024);
     }
 }
