@@ -15,6 +15,32 @@ import { useLayoutStore } from "../../stores/layoutStore";
 const SHELL_CN = cn(CAPSULE_PANE_CN, "min-w-[338px] flex-1 bg-chat-body");
 
 /**
+ * The GRID's field. Same shape as `SHELL_CN`, different plane — and that is
+ * the whole change.
+ *
+ * A card's two greys are `right-panel` (its title / composer bands) and
+ * `chat-body` (its message body), and the grid used to paint its field with
+ * the second one: the field and the message body were the same token, so the
+ * only thing separating a card from the background was its bands. In the
+ * default pack that worked by 4 lightness points (`chat-body` 99% vs
+ * `right-panel` 95%); in the coloured packs the two sit 2 points apart
+ * (`chat-body` 95% vs `right-panel` 93%), so the bands and the field fused
+ * into one grey wall — reported as "the non-default themes have no contrast,
+ * the default is barely passable".
+ *
+ * So the field takes the step ABOVE both card greys instead of between them:
+ * `panel-inset`, the brightest plane of the ladder (100% default, 97–98% in
+ * the packs, 8% in every dark scope). Bands vs field then measure 1.12–1.13
+ * in light and 1.21 in dark, in every pack — the doc library's reading
+ * (white field, grey card) rather than its inverse.
+ *
+ * The card itself is untouched on purpose: its message body must stay
+ * `bg-chat-body` (peer bubbles are drawn for that plane), and the user's
+ * report is about the field.
+ */
+const GRID_SHELL_CN = cn(CAPSULE_PANE_CN, "min-w-[338px] flex-1 bg-panel-inset");
+
+/**
  * The middle pane's view selection for `AppLayout`: an agent session page, an
  * open group / DM transcript, the empty state — or the multi-chat GRID that
  * mirrors the left list (design §2/§3).
@@ -69,7 +95,7 @@ export function MiddleChatPane({
 
   if (grid) {
     return (
-      <div className={SHELL_CN}>
+      <div className={GRID_SHELL_CN}>
         <ChatWorkspaceGrid
           entries={entries}
           onOpen={(entry) => {
