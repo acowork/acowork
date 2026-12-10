@@ -1,13 +1,15 @@
 //! File edit tool — precise string replacement in files.
 //!
-//! Matching strategy (in order):
-//! 1. Exact string match — fast path, preferred.
-//! 2. Whitespace-flexible line matching — normalizes whitespace differences
-//!    (indentation, trailing spaces, tab/space mixing) to handle LLM-generated
-//!    `old_string` that doesn't exactly match file content.
+//! ## Matching
 //!
-//! Concurrency
-//! -----------
+//! The replacement rules — exact match first, whitespace-flexible line match as
+//! the fallback, CRLF normalization, "must match exactly once unless
+//! `replace_all`" — live in [`acowork_core::textedit`] and are shared with the
+//! document library's `doc_edit` tool. What is left here is the part that is
+//! specific to editing a **workspace file**: per-path serialization.
+//!
+//! ## Concurrency
+//!
 //! The read–match–write sequence is non-atomic at the OS level. Without
 //! per-path serialization, N concurrent edits to the same file all read the
 //! original content, each builds `new_content` with only its own delta, and
@@ -18,25 +20,6 @@
 //! path → lock map is bounded: idle entries (no live holder) are swept once
 //! it exceeds `MAX_IDLE_LOCKS`, so long-lived sessions that touch many
 //! distinct paths do not leak memory.
-//!
-//! Line endings
-//! ------------
-//! CRLF normalization is automatic. `detect_line_ending` inspects the file
-//! content; if the file uses CRLF uniformly (or predominantly), both
-//! `old_string` and `new_string` are upgraded LF→CRLF before matching and
-//! splicing. Callers may therefore pass LF-only `old_string` against a CRLF
-//! repository without rewriting their input. The replacement byte range
-//! stays in raw file coordinates, so the file's existing line endings are
-//! preserved byte-for-byte outside the replaced region.
-//!
-//! Files with a genuinely mixed line ending (CRLF and LF interleaved with
-//! no clear majority) are left alone — auto-upgrade would silently turn LF
-//! lines into CRLF, which is not what the caller asked for. The caller
-//! should pre-normalize the file in that case.
-//!
-//! Internally `compute_line_spans` strips a leading `\r` from each line's
-//! `content_end` when followed by `\n`, so the comparison itself is
-//! line-terminator-agnostic.
 
 use acowork_core::tools::traits::{Tool, ToolResult, ToolSpec};
 use async_trait::async_trait;
@@ -135,259 +118,6 @@ async fn path_lock_for(map: &Arc<PathLockMap>, path: &Path) -> FileLock {
     lock
 }
 
-// ---------------------------------------------------------------------------
-// Matching helpers
-// ---------------------------------------------------------------------------
-
-/// Normalize whitespace in a line for flexible comparison:
-/// - Trim trailing spaces/tabs
-/// - Collapse runs of spaces/tabs to a single space
-fn normalize_line(line: &str) -> String {
-    let trimmed = line.trim_end_matches([' ', '\t']);
-    let mut normalized = String::with_capacity(trimmed.len());
-    let mut in_whitespace_run = false;
-
-    for ch in trimmed.chars() {
-        if ch == ' ' || ch == '\t' {
-            if !in_whitespace_run {
-                normalized.push(' ');
-                in_whitespace_run = true;
-            }
-        } else {
-            normalized.push(ch);
-            in_whitespace_run = false;
-        }
-    }
-
-    normalized
-}
-
-/// Byte ranges of each line in the content.
-#[derive(Debug, Clone, Copy)]
-struct LineSpan {
-    start: usize,       // byte offset of first character
-    content_end: usize, // byte offset after last non-line-terminator character
-    end: usize,         // byte offset after line terminator (or content_end for last line)
-}
-
-fn compute_line_spans(content: &str) -> Vec<LineSpan> {
-    let mut spans = Vec::new();
-    let bytes = content.as_bytes();
-    let mut line_start = 0usize;
-
-    for (idx, byte) in bytes.iter().enumerate() {
-        if *byte == b'\n' {
-            let mut content_end = idx;
-            if content_end > line_start && bytes[content_end - 1] == b'\r' {
-                content_end -= 1;
-            }
-            spans.push(LineSpan {
-                start: line_start,
-                content_end,
-                end: idx + 1,
-            });
-            line_start = idx + 1;
-        }
-    }
-
-    if line_start < content.len() {
-        spans.push(LineSpan {
-            start: line_start,
-            content_end: content.len(),
-            end: content.len(),
-        });
-    }
-
-    spans
-}
-
-/// Detected line-ending style of the target file.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum LineEnding {
-    /// No newlines at all, or every newline is bare `\n`.
-    Lf,
-    /// Every newline is `\r\n`, or CRLF vastly outnumbers bare LF.
-    Crlf,
-    /// Both kinds are present in non-trivial amounts and no clear majority.
-    Mixed,
-}
-
-/// Count CRLF vs bare LF pairs in `content` and classify the file's
-/// dominant line ending. Empty content resolves to `Lf` (a no-op for the
-/// upgrader) since there is nothing to normalize.
-fn detect_line_ending(content: &str) -> LineEnding {
-    let bytes = content.as_bytes();
-    let mut crlf = 0usize;
-    let mut lf_only = 0usize;
-    for i in 0..bytes.len() {
-        if bytes[i] == b'\n' {
-            if i > 0 && bytes[i - 1] == b'\r' {
-                crlf += 1;
-            } else {
-                lf_only += 1;
-            }
-        }
-    }
-    match (crlf, lf_only) {
-        (0, _) => LineEnding::Lf,
-        (_, 0) => LineEnding::Crlf,
-        (c, l) => {
-            if c >= l.saturating_mul(2) {
-                LineEnding::Crlf
-            } else if l >= c.saturating_mul(2) {
-                LineEnding::Lf
-            } else {
-                LineEnding::Mixed
-            }
-        }
-    }
-}
-
-/// Upgrade bare LF to CRLF inside `text` iff `target` is `Crlf`. Every `\n`
-/// not already preceded by `\r` gets a leading `\r` inserted. If `target`
-/// is `Lf` or `Mixed`, the text is returned unchanged.
-fn upgrade_to_target_line_ending(text: &str, target: LineEnding) -> String {
-    if target != LineEnding::Crlf {
-        return text.to_string();
-    }
-    let mut out = String::with_capacity(text.len() + 16);
-    let mut prev = '\0';
-    for ch in text.chars() {
-        if ch == '\n' && prev != '\r' {
-            out.push('\r');
-        }
-        out.push(ch);
-        prev = ch;
-    }
-    out
-}
-
-/// Match outcome with start/end byte offsets and a flag indicating whether
-/// whitespace-flexible matching was used.
-#[derive(Debug, Clone, Copy)]
-struct MatchOutcome {
-    start: usize,
-    end: usize,
-    used_whitespace_flex: bool,
-}
-
-/// Try whitespace-flexible line matching.
-///
-/// When exact matching fails, this function normalizes whitespace in both the
-/// `old_string` and file content, then tries to find a unique match line-by-line.
-fn try_flexible_line_match(content: &str, old_string: &str) -> Result<MatchOutcome, String> {
-    let content_spans = compute_line_spans(content);
-    let old_spans = compute_line_spans(old_string);
-
-    if old_spans.is_empty() || content_spans.len() < old_spans.len() {
-        return Err("old_string not found in file".into());
-    }
-
-    // Refuse to match across mismatched line endings. `compute_line_spans`
-    // strips `\r` from each line's content, so the flexible matcher would
-    // otherwise happily match CRLF `old_string` against LF file content (or
-    // vice versa) and produce a mixed file. Catch it explicitly so the
-    // caller sees a clear error rather than silently corrupting the file.
-    let file_ending = detect_line_ending(content);
-    let old_ending = detect_line_ending(old_string);
-    if file_ending != old_ending
-        && file_ending != LineEnding::Mixed
-        && old_ending != LineEnding::Mixed
-    {
-        return Err(format!(
-            "old_string line ending does not match file line ending (old={old_ending:?}, file={file_ending:?}); refusing to mix line endings"
-        ));
-    }
-
-    let normalized_old_lines: Vec<String> = old_spans
-        .iter()
-        .map(|span| normalize_line(&old_string[span.start..span.content_end]))
-        .collect();
-    let normalized_content_lines: Vec<String> = content_spans
-        .iter()
-        .map(|span| normalize_line(&content[span.start..span.content_end]))
-        .collect();
-
-    let mut match_count = 0usize;
-    let mut matched_start_line = 0usize;
-    let window_size = old_spans.len();
-
-    for start_line in 0..=(content_spans.len() - window_size) {
-        let mut window_matches = true;
-        for line_offset in 0..window_size {
-            if normalized_content_lines[start_line + line_offset]
-                != normalized_old_lines[line_offset]
-            {
-                window_matches = false;
-                break;
-            }
-        }
-
-        if window_matches {
-            match_count += 1;
-            if match_count == 1 {
-                matched_start_line = start_line;
-            }
-        }
-    }
-
-    if match_count == 0 {
-        return Err("old_string not found in file".into());
-    }
-
-    if match_count > 1 {
-        return Err(format!(
-            "old_string matches {match_count} times with whitespace flexibility; must match exactly once (or set replace_all=true for exact matches)"
-        ));
-    }
-
-    let first_span = content_spans[matched_start_line];
-    let last_span = content_spans[matched_start_line + window_size - 1];
-    let end = if old_string.ends_with('\n') {
-        last_span.end
-    } else {
-        last_span.content_end
-    };
-
-    Ok(MatchOutcome {
-        start: first_span.start,
-        end,
-        used_whitespace_flex: true,
-    })
-}
-
-/// Resolve a match in `content` for `old_string`.
-///
-/// Tries exact string matching first. If no exact match is found, falls back
-/// to whitespace-flexible line matching.
-fn resolve_match(content: &str, old_string: &str) -> Result<MatchOutcome, String> {
-    // Auto-normalize `old_string` to the file's line ending so LF-only inputs
-    // match CRLF files. The replacement byte range stays in raw file
-    // coordinates; only the haystack string is rewritten. `Mixed` files fall
-    // through unchanged because we cannot infer the caller's intent.
-    let ending = detect_line_ending(content);
-    let normalized_old = upgrade_to_target_line_ending(old_string, ending);
-
-    // 1. Exact match
-    let mut exact_matches = content.match_indices(&normalized_old);
-    if let Some((start, _)) = exact_matches.next() {
-        if exact_matches.next().is_some() {
-            let match_count = 2 + exact_matches.count();
-            return Err(format!(
-                "old_string matches {match_count} times; must match exactly once (or set replace_all=true)"
-            ));
-        }
-        return Ok(MatchOutcome {
-            start,
-            end: start + normalized_old.len(),
-            used_whitespace_flex: false,
-        });
-    }
-
-    // 2. Whitespace-flexible fallback
-    try_flexible_line_match(content, &normalized_old)
-}
-
 #[async_trait]
 impl Tool for FileEditTool {
     fn spec(&self) -> ToolSpec {
@@ -454,68 +184,35 @@ impl Tool for FileEditTool {
             }
         };
 
-        // Auto-upgrade `new_string` to the file's line ending so CRLF files stay
-        // CRLF even when the caller passes LF-only input. `resolve_match`
-        // performs the same upgrade internally on `old_string`.
-        let ending = detect_line_ending(&content);
-        let final_new_string = upgrade_to_target_line_ending(new_string, ending);
-        let normalized_old = upgrade_to_target_line_ending(old_string, ending);
-
-        let (new_content, replaced_count, flex_note) = if replace_all {
-            // Exact replace-all only (Claude Code / Cursor prior). Whitespace-
-            // flexible matching is intentionally skipped: multi-site flex
-            // replaces are ambiguous about which bytes to splice.
-            let count = content.matches(normalized_old.as_str()).count();
-            if count == 0 {
+        // Matching rules (exact → whitespace-flexible fallback, CRLF
+        // normalization) live in `acowork_core::textedit`, shared with the
+        // document library's `doc_edit`. One engine, so the two tools cannot
+        // drift apart on what a legal `old_string` is.
+        let outcome = match acowork_core::textedit::apply(
+            &content,
+            acowork_core::textedit::TextEdit {
+                old: old_string,
+                new: new_string,
+                replace_all,
+            },
+        ) {
+            Ok(outcome) => outcome,
+            Err(error) => {
                 return Ok(ToolResult {
                     content_parts: None,
                     ok: false,
                     content: String::new(),
-                    error: Some("old_string not found in file".to_string()),
+                    error: Some(error.message()),
                     token_usage: None,
                 });
             }
-            (
-                content.replace(normalized_old.as_str(), final_new_string.as_str()),
-                count,
-                "",
-            )
+        };
+        let new_content = outcome.content;
+        let replaced_count = outcome.replaced;
+        let flex_note = if outcome.whitespace_flex {
+            " (matched with whitespace flexibility)"
         } else {
-            let match_outcome = match resolve_match(&content, old_string) {
-                Ok(outcome) => outcome,
-                Err(error) => {
-                    return Ok(ToolResult {
-                        content_parts: None,
-                        ok: false,
-                        content: String::new(),
-                        error: Some(error),
-                        token_usage: None,
-                    });
-                }
-            };
-
-            if match_outcome.end < match_outcome.start || match_outcome.end > content.len() {
-                return Ok(ToolResult {
-                    content_parts: None,
-                    ok: false,
-                    content: String::new(),
-                    error: Some("Internal matching error: invalid replacement range".into()),
-                    token_usage: None,
-                });
-            }
-
-            let mut rebuilt = String::with_capacity(
-                content.len() - (match_outcome.end - match_outcome.start) + final_new_string.len(),
-            );
-            rebuilt.push_str(&content[..match_outcome.start]);
-            rebuilt.push_str(&final_new_string);
-            rebuilt.push_str(&content[match_outcome.end..]);
-            let note = if match_outcome.used_whitespace_flex {
-                " (matched with whitespace flexibility)"
-            } else {
-                ""
-            };
-            (rebuilt, 1usize, note)
+            ""
         };
 
         match tokio::fs::write(&full_path, &new_content).await {
@@ -956,57 +653,4 @@ mod tests {
         assert!(required.contains(&"new_string"));
     }
 
-    /// Pure unit tests for `detect_line_ending` and the upgrader. These don't
-    /// touch the filesystem and pin down the edge cases that an integration
-    /// test might miss.
-    #[test]
-    fn detect_line_ending_classifies_correctly() {
-        assert_eq!(detect_line_ending(""), LineEnding::Lf);
-        assert_eq!(detect_line_ending("no newlines here"), LineEnding::Lf);
-        assert_eq!(detect_line_ending("AAA\nBBB\n"), LineEnding::Lf);
-        assert_eq!(detect_line_ending("AAA\r\nBBB\r\n"), LineEnding::Crlf);
-        // One bare LF + many CRLFs → CRLF (majority).
-        assert_eq!(
-            detect_line_ending("AAA\nBBB\r\nCCC\r\nDDD\r\n"),
-            LineEnding::Crlf
-        );
-        // Many CRLFs + one bare LF → Mixed (no 2x majority).
-        assert_eq!(detect_line_ending("AAA\nBBB\r\n"), LineEnding::Mixed);
-    }
-
-    #[test]
-    fn upgrade_inserts_cr_only_for_unpaired_lf() {
-        let upgraded = upgrade_to_target_line_ending("AAA\nBBB\n", LineEnding::Crlf);
-        assert_eq!(upgraded, "AAA\r\nBBB\r\n");
-
-        // Already-CRLF input passes through unchanged (no double `\r`).
-        let passthrough = upgrade_to_target_line_ending("AAA\r\nBBB\r\n", LineEnding::Crlf);
-        assert_eq!(passthrough, "AAA\r\nBBB\r\n");
-
-        // Empty + non-newline content unchanged.
-        assert_eq!(upgrade_to_target_line_ending("", LineEnding::Crlf), "");
-        assert_eq!(
-            upgrade_to_target_line_ending("no newlines", LineEnding::Crlf),
-            "no newlines"
-        );
-
-        // Lf target: pass through regardless of input bytes.
-        assert_eq!(
-            upgrade_to_target_line_ending("AAA\nBBB\n", LineEnding::Lf),
-            "AAA\nBBB\n"
-        );
-        // Mixed target: pass through (no implicit upgrade).
-        assert_eq!(
-            upgrade_to_target_line_ending("AAA\nBBB\n", LineEnding::Mixed),
-            "AAA\nBBB\n"
-        );
-
-        // Non-ASCII content preserved verbatim; UTF-8 sequences never split.
-        let utf8 = "你好\n世界\n";
-        assert_eq!(
-            upgrade_to_target_line_ending(utf8, LineEnding::Crlf),
-            "你好\r\n世界\r\n"
-        );
-        assert_eq!(upgrade_to_target_line_ending(utf8, LineEnding::Lf), utf8);
-    }
 }
