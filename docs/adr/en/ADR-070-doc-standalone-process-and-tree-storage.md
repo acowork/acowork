@@ -127,6 +127,15 @@ negative.
   with no recorded creator, returns `pending_review` + `request_id`. The old verb triple
   (`doc_add`/`doc_submit_update`/`doc_pull`) encoded governance into the name, making
   "create, but reviewed" and "overwrite, without review" inexpressible.
+- **The verb surface is the filesystem's action set, at the right granularity**: a
+  partial rewrite goes through `doc_edit` (`old_string` / `new_string` block
+  replacement + uniqueness check + per-document serialization), body lookup goes
+  through `doc_grep` (executed server-side, returning line numbers and context), and
+  `doc_write` is left with create / full overwrite / append. Without block
+  replacement, "change one line" costs "read the whole body + write the whole body" —
+  quadratic context waste for an LLM caller. Folding it into `doc_write` (`content`
+  and `old_string` both optional) is worse: the caller cannot tell which one wins,
+  and governance and size checks each grow their own patch.
 - **Structural operations are ownership-gated** (`move` / `remove`): a review request models
   a *content proposal* and cannot express delete/rename, so they do not enter the review
   flow. A document with no recorded creator is deliberately **not** refused on ownership —

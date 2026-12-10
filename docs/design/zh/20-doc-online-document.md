@@ -272,11 +272,13 @@ sequenceDiagram
 | `doc_list` | `ls` | `path?`（目录，缺省根）`query?` `offset?` `limit?` | 该目录下文档/子目录条目 | 目录树逐级浏览 |
 | `doc_read` | `read` | `doc_id` 或 `path` | Markdown 原文 + `version` + 元数据 | 读取共享文档 |
 | `doc_stat` | `stat` | `doc_id` 或 `path` | 仅元数据（`version` / `size_bytes` / 路径 / 时间戳），**不含正文** | 取 `version` 做 `if_version` 乐观并发守卫；取代旧 `doc_pull`（不再为拿一个整数回传整篇） |
-| `doc_write` | `>` / `O_EXCL` / `>>` | `ref`（`doc_id` 或 `path`）`content` `mode?`=`overwrite`\|`create`\|`append` `if_version?` `source_workspace?` `source_path?` | `status=applied` + `doc_id` + `version`；或 `status=pending_review` + `request_id` | 唯一的写入动词。`create`=同名冲突即失败（O_EXCL）；`append`=追加（短写契约见 §6.2）；`if_version`=乐观并发 |
+| `doc_write` | `>` / `O_EXCL` / `>>` | `ref`（`doc_id` 或 `path`）`content` `mode?`=`overwrite`\|`create`\|`append` `if_version?` `source_workspace?` `source_path?` | `status=applied` + `doc_id` + `version`；或 `status=pending_review` + `request_id` | **新建 / 整体覆盖 / 追加**的唯一动词（局部改写走 `doc_edit`，§6.4）。`create`=同名冲突即失败（O_EXCL）；`append`=追加（短写契约见 §6.2）；`if_version`=乐观并发 |
+| `doc_edit` | `patch` | `ref` `old_string` `new_string` `replace_all?`=`false` `if_version?` | 同 `doc_write`（`applied`+`version` / `pending_review`+`request_id`）；未命中回 `edit_rejected` | **局部替换**：只发变更块，不整篇重读写（§6.4）。精确匹配失败后退化为「逐行 trim 比较」；默认要求唯一命中，多处命中须 `replace_all=true` |
+| `doc_grep` | `grep -n` | `ref` `pattern` `regex?` `ignore_case?` `context?` `offset?` `limit?` | 命中行（`line` / `column` / `char_offset` / `text` / `before` / `after`）+ `match_lines` `truncated` `notice` | **正文内检索**：先定位、再读、再改，避免整篇读入。仅 MCP 面（调用方是 agent，见 §6.4）。导入的二进制文档拒绝 |
 | `doc_move` | `mv` | `from` `to` `overwrite?` | 移动后元数据 | 改名/跨目录移动；**temp+rename 原子发布**（§6.2）。需源文档所有权 |
 | `doc_remove` | `unlink` | `doc_id` 或 `path` | `removed: true` | 进回收站（可恢复，非物理删除）。需文档所有权 |
 | `doc_mkdir` | `mkdir` | `path` | 新目录 | 父目录须已存在；根层不接受 agent 新建，见下节「库外」 |
-| `doc_search` | `grep -r` | `keyword` `limit?` | 命中文档列表（含路径） | 跨目录检索 |
+| `doc_search` | `grep -rl` | `keyword` `limit?` | 命中文档列表（含路径） | **跨文档粗筛**：标题命中优先于正文命中，不返回行号；拿到候选后用 `doc_read` / `doc_grep` 精确定位 |
 | `doc_check_request` | — | `request_id` | 审核状态（pending/approved/rejected/expired） | 轮询 `pending_review` 的结果 |
 
 > 旧动词 `doc_add`（→ `doc_write(mode=create)`）、`doc_submit_update`（→
@@ -337,6 +339,44 @@ PROJECT_DOC_ROOT`，见 [32 §5.5](32-pm-doc-mcp-tool-surface-for-agents.md)）�
 「太大」和「JSON 坏了」）。
 
 > Bot 与现有内置工具一致地调用 `doc_*`（经 Runtime `McpManager`），无需改动 Bot 本体。
+
+---
+
+### 6.4 局部编辑与正文检索：`doc_edit` / `doc_grep`
+
+**问题**：只有 `doc_write` 时，「改一行」= 整篇 `doc_read` + 整篇重发。对 LLM 调
+用方这是平方级上下文浪费（读 N 字节、写 N 字节，只为改 20 字节），对大文档直接
+撞上 `transport_ceiling`。
+
+**`doc_edit`（分块替换）**——与 builtin `file_edit` 同语义、同匹配规则，匹配逻辑
+抽在 `acowork_core::textedit`（两侧共用一份，不各写一遍）：
+
+- `old_string` 先精确匹配；不中则退化为**逐行 `trim` 后**逐行比较（容忍缩进/行尾
+  空白漂移），替换内容仍按调用方给的原文落盘。
+- **唯一性**：默认 `old_string` 必须只命中一处，命中多处 → `edit_rejected`
+  （不是「改第一处」——猜一处等于静默改错地方）。批量改同一模式用
+  `replace_all=true`。
+- **写权限与治理和 `doc_write` 完全一致**：同一张策略表、同一个 `pending_review`
+  通道；`if_version` 是同一套乐观并发。审核是正交维度，换动词不换治理（§5.1）。
+- **同文档串行**：`edit` / `append` / `update` 是同一类「读-改-写」，靠
+  `service/doc_locks.rs` 的按路径异步互斥锁串行化，否则两个并发编辑各自读到旧
+  版本、后者覆盖前者（最后写入获胜）。锁按路径（`DocId`）取，不同文档互不阻塞；
+  空闲锁表有上限清理，不会随文档数无限增长。
+- 只对**文本文档**可用；导入的 PDF/DOCX 等没有可编辑正文，拒绝为 `edit_rejected`。
+
+**`doc_grep`（正文检索）**——先定位、再读、再改的三段式里缺的那一段：
+
+- 服务端在磁盘正文上执行（`regex` 可选，`ignore_case`、`context` 前后行），返回
+  行号 + 列号 + 该行首字符偏移（`char_offset`，直接就是 `doc_read` 的 `offset`
+  单位），分页 `offset`/`limit` 走**命中行**而非文件行——被截断的一页用 `notice`
+  给出下一段 `offset`，`match_lines` 永远是全量计数，所以一页不会被误当成全部答案。
+- 不做跨文档收集：那是 `doc_search` 的活（粗筛候选文档）。两者不重叠——一个给
+  「哪些文档提到」，一个给「第几行」。
+- **只有 MCP 面，没有 REST 端点**：它的调用方就是 agent（省上下文的定位工具）。REST
+  面（Desktop）目前没有「文档内查找」这个交互，先加一个没人调的端点是凭空多一份
+  响应整形；真需要时按 `doc_edit` 的样子补 `GET /docs/{id}/grep` 即可。`doc_edit`
+  两面对称，因为 Desktop 编辑器本来就在改正文。
+- 同样拒绝导入的二进制文档（不是 UTF-8 正文，grep 无意义）。
 
 ---
 
