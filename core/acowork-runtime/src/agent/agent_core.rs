@@ -1224,6 +1224,19 @@ impl AgentCore {
         // Same filtering contract as `resolve_distill_model` (provider
         // availability + capability lookup) but no context-window gate.
         for (pid, mid) in self.compact_model_candidates() {
+            // Same negative cache as the distillation chain: a provider that
+            // failed at the transport layer is skipped until its verdict
+            // expires instead of paying its connect timeout again.
+            if self
+                .model_health
+                .is_out_of_service(&crate::agent::model_fallback::ModelRef::new(
+                    Some(&pid),
+                    &mid,
+                    None,
+                ))
+            {
+                continue;
+            }
             if let Some(provider) = self.build_compact_provider(&pid) {
                 tracing::info!(
                     provider_id = %pid,

@@ -310,6 +310,58 @@ async fn content_integrity_400_is_surfaced_without_fallback_and_not_recorded() {
 }
 
 // ═══════════════════════════════════════════════════════════════════════
+// E2E — a thinking-only rejection is repaired, not surfaced
+// ═══════════════════════════════════════════════════════════════════════
+
+/// MiniMax-M3.1-Flash, verbatim (2026-12-10 compaction failure): the model
+/// refuses `thinking.type="disabled"` and demands adaptive thinking.
+const MINIMAX_THINKING_400: &str = r#"{"type":"error","error":{"type":"bad_request_error","message":"invalid params, model \"MiniMax-M3.1-Flash\" requires adaptive thinking; thinking.type=\"disabled\" (including reasoning.effort=none) is not allowed (2013)","http_code":"400"}}"#;
+
+#[tokio::test]
+async fn thinking_only_400_is_stripped_and_retried_instead_of_surfaced() {
+    // The auxiliary (compaction/title/search-summary) request shape: no tools,
+    // no temperature, thinking pinned to "disabled". Before the fix this 400
+    // classified as Unknown, the ladder was skipped entirely, and the tier
+    // failed — so every compaction fell through to the chat model.
+    let (_dir, path) = tmp_cache_path("thinking");
+    let server = MockLlm::start(vec![
+        (400, MINIMAX_THINKING_400),
+        (400, MINIMAX_THINKING_400),
+        (200, OK_BODY),
+    ])
+    .await;
+    let mut req = chat_request();
+    req.tools = None;
+    req.temperature = None;
+    req.thinking_mode = Some("disabled".to_string());
+
+    let ok = provider(&server, CompatCache::load(path))
+        .chat(req)
+        .await
+        .expect("retry without the thinking field must succeed");
+    assert_eq!(ok.content, "hello-e2e");
+
+    let bodies = server.bodies();
+    assert_eq!(bodies.len(), 3, "plain → FB1 → FB2: {bodies:?}");
+    assert!(
+        bodies[0].contains("\"thinking\""),
+        "first attempt carries the field: {}",
+        bodies[0]
+    );
+    assert!(
+        bodies[1].contains("\"thinking\""),
+        "FB1 only drops stream_options: {}",
+        bodies[1]
+    );
+    assert!(
+        !bodies[2].contains("\"thinking\""),
+        "FB2 must drop thinking: {}",
+        bodies[2]
+    );
+    server.stop().await;
+}
+
+// ═══════════════════════════════════════════════════════════════════════
 // E2E 2 — single success is a candidate; confirmation promotes; fast path
 // ═══════════════════════════════════════════════════════════════════════
 

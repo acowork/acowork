@@ -72,6 +72,12 @@ pub enum ModelFailure {
     /// provider may still work, which is exactly what step 1 of the ladder
     /// looks for.
     KeyRejected,
+    /// The endpoint never answered (DNS, connect, stream silence). Not a
+    /// property of the account at all — but retrying the same triple right
+    /// away is pointless, and an auxiliary caller (context distillation)
+    /// that must try every candidate in turn cannot afford to re-pay the
+    /// connect timeout on each pass.
+    Unreachable,
 }
 
 impl ModelFailure {
@@ -79,6 +85,7 @@ impl ModelFailure {
         match self {
             Self::BalanceExhausted => "balance_exhausted",
             Self::KeyRejected => "key_rejected",
+            Self::Unreachable => "unreachable",
         }
     }
 
@@ -87,6 +94,7 @@ impl ModelFailure {
         match self {
             Self::BalanceExhausted => "has no remaining balance",
             Self::KeyRejected => "rejected its API key",
+            Self::Unreachable => "is unreachable",
         }
     }
 }
@@ -212,6 +220,15 @@ impl ModelHealthRegistry {
         }
     }
 
+    /// Forget one target's verdict — a later call to it succeeded, so the
+    /// negative cache was describing a transient condition (a network blip,
+    /// not a dead key). `clear` stays the blunt "retry everything" tool.
+    pub fn reprieve(&self, target: &ModelRef) {
+        if let Ok(mut entries) = self.entries.lock() {
+            entries.remove(target);
+        }
+    }
+
     /// Forget everything. For tests and for an explicit "retry anyway" (the
     /// human pressed Retry after topping up).
     pub fn clear(&self) {
@@ -298,6 +315,26 @@ pub fn classify(err: &RuntimeError) -> Option<ModelFailure> {
     None
 }
 
+/// Transport-shaped failure: the endpoint never answered.
+///
+/// Deliberately separate from [`classify`]: this says nothing about the
+/// account, so it must NOT rotate a chat session off a healthy model (see
+/// `network_errors_are_not_capacity_failures`). It does mean a caller that
+/// must walk every candidate in turn — context distillation — cannot afford
+/// to re-pay this triple's connect timeout on the next pass, so it benches it
+/// for the registry TTL instead.
+pub fn is_unreachable(err: &RuntimeError) -> bool {
+    let provider_error = match err {
+        RuntimeError::Provider(p) => p,
+        RuntimeError::Core(AcoworkError::Provider(p)) => p,
+        _ => return false,
+    };
+    matches!(
+        provider_error.error_type,
+        ProviderErrorType::NetworkError | ProviderErrorType::StreamTimeout
+    )
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -343,6 +380,8 @@ mod tests {
             "connection reset".into(),
         )));
         assert_eq!(classify(&err), None);
+        // ...but it is exactly what the distillation chain benches.
+        assert!(is_unreachable(&err));
     }
 
     #[test]
@@ -387,6 +426,21 @@ mod tests {
         }];
         let chosen = next_usable(&failed, &candidates, &health).expect("cross-provider rung");
         assert_eq!(chosen.step, DegradationStep::AgentDefaultProvider);
+    }
+
+    #[test]
+    fn reprieve_lifts_one_verdict_and_leaves_the_others() {
+        let a = triple("agnes", "agnes-3.0-flash", None);
+        let b = triple("custom-minimax", "MiniMax-M3.1-Flash", None);
+        let health = ModelHealthRegistry::new();
+        health.mark_out_of_service(&a, ModelFailure::Unreachable);
+        health.mark_out_of_service(&b, ModelFailure::KeyRejected);
+
+        // A later successful call means the endpoint was only transitively
+        // down: lift exactly that one, keep the real key rejection.
+        health.reprieve(&a);
+        assert!(!health.is_out_of_service(&a));
+        assert_eq!(health.reason(&b), Some(ModelFailure::KeyRejected));
     }
 
     #[test]

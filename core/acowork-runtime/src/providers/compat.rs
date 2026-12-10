@@ -313,6 +313,12 @@ impl ErrorClass {
             "not supported",
             "unsupported",
             "invalid parameter",
+            // MiniMax spells it "invalid params, model ... requires adaptive
+            // thinking; thinking.type=\"disabled\" ... is not allowed (2013)".
+            // Without this marker its 400 classes as Unknown and the whole
+            // fallback ladder is skipped, so a model that only objects to the
+            // `thinking` field never gets the strip-and-retry that fixes it.
+            "invalid params",
             // Volcengine Ark puts the code straight into `error.code` with no
             // space ("InvalidParameter"), so the marker above never matched and
             // its 400s were surfaced without ever trying the fallback ladder.
@@ -924,6 +930,15 @@ mod tests {
         assert_eq!(
             ErrorClass::classify("tools[0].function.parameters: unknown field at 2:7"),
             ErrorClass::ToolsSchema,
+        );
+        // MiniMax-M3.1-Flash, verbatim: a field-value rejection that names the
+        // model's thinking requirement. It must reach the strip ladder (the
+        // ladder drops `thinking` in Fallback 2), not be surfaced as Unknown.
+        assert_eq!(
+            ErrorClass::classify(
+                r#"{"type":"error","error":{"type":"bad_request_error","message":"invalid params, model \"MiniMax-M3.1-Flash\" requires adaptive thinking; thinking.type=\"disabled\" (including reasoning.effort=none) is not allowed (2013)","http_code":"400"}}"#
+            ),
+            ErrorClass::RequestSchema,
         );
         assert_eq!(
             ErrorClass::classify("parallel_tool_calls is not supported by this deployment"),

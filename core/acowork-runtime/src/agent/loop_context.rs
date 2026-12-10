@@ -17,6 +17,7 @@ use crate::agent::context::{
     ContextBuilder, count_chat_request_chars, patch_agent_totals, patch_perf, patch_session_totals,
 };
 use crate::agent::loop_::{AgentLoop, ChunkEvent, CompactionCancelReason};
+use crate::agent::model_fallback::{ModelRef, is_unreachable};
 use crate::agent::session::session_manager::RuntimeConfigOverrides;
 
 // ── Context compression thresholds ─────────────────────────────────────
@@ -540,6 +541,20 @@ impl AgentLoop {
     /// caller iterates through `targets` until one succeeds, instead of
     /// falling through to `trim_fifo` + `emergency_trim` (which would
     /// destroy early context unconditionally).
+    /// Bench a distillation target the transport could not reach, so the next
+    /// compaction does not re-pay its connect timeout. `CurrentChat` is exempt:
+    /// benching the session's own model would also steer the chat-model
+    /// fallback away from it, turning one bad compaction into a lost session.
+    fn bench_unreachable(&self, target: &ResolvedDistill) {
+        if matches!(target.tier, DistillTier::CurrentChat) {
+            return;
+        }
+        self.core.model_health.mark_out_of_service(
+            &ModelRef::new(Some(&target.provider_id), &target.model_id, None),
+            crate::agent::model_fallback::ModelFailure::Unreachable,
+        );
+    }
+
     pub(crate) fn resolve_distill_targets(&self) -> Vec<ResolvedDistill> {
         // Reuse `resolve_distill_model` for the top-priority target — it
         // already encodes the same selection logic as the single-tier
@@ -603,6 +618,22 @@ impl AgentLoop {
                 deduped.push(r);
             }
         }
+        // Negative cache: a target that just failed at the transport layer is
+        // skipped until its verdict expires, instead of re-paying a 3×10 s
+        // connect timeout on every compaction (2026-12-10: agnes was black-
+        // holed and every compaction burned 33 s before reaching a working
+        // tier). The cache is the agent-wide `model_health`, so the chat-model
+        // fallback benefits from the same knowledge. `CurrentChat` is exempt:
+        // it is the guaranteed last resort, and filtering it could empty the
+        // chain.
+        deduped.retain(|r| {
+            matches!(r.tier, DistillTier::CurrentChat)
+                || !self.core.model_health.is_out_of_service(&ModelRef::new(
+                    Some(&r.provider_id),
+                    &r.model_id,
+                    None,
+                ))
+        });
         deduped
     }
 
@@ -923,6 +954,13 @@ impl AgentLoop {
                             summary_len = summary.len(),
                             "Compaction LLM call succeeded"
                         );
+                        // The target answered: any earlier "unreachable"
+                        // verdict was a transient condition, so lift it.
+                        self.core.model_health.reprieve(&ModelRef::new(
+                            Some(&target.provider_id),
+                            &target.model_id,
+                            None,
+                        ));
                         succeeded = Some((target.clone(), compact_model, (summary, usage)));
                         break;
                     }
@@ -934,6 +972,12 @@ impl AgentLoop {
                             error = %e,
                             "Compaction LLM call failed, trying next tier"
                         );
+                        // Transport-only: a provider that answered with a
+                        // request-shape error is repairable (the compat ladder
+                        // strips the field), so it must not be benched.
+                        if is_unreachable(&e) {
+                            self.bench_unreachable(target);
+                        }
                         // Every error steps down the chain — including
                         // `LowQuality`: a *different* model may well produce a
                         // usable summary, and aborting here is exactly how the
@@ -959,6 +1003,10 @@ impl AgentLoop {
                             tier_budget_ms = tier_budget.as_millis() as u64,
                             "ADR-083: tier used up its share of the deadline — trying next tier"
                         );
+                        // A tier that could not answer inside its share is
+                        // just as unreachable as a connect failure for the
+                        // next compaction.
+                        self.bench_unreachable(target);
                         last_err = Some(crate::episode_distill::SummaryError::Timeout.into());
                     }
                 }
@@ -2881,6 +2929,37 @@ mod tests {
     }
 
     #[test]
+    fn targets_list_skips_a_benched_provider_but_keeps_current_chat() {
+        // A transport-level failure benches the provider for the whole agent
+        // (15 min), so the next compaction must not re-pay its connect
+        // timeout. The session's own model stays: it is the guaranteed last
+        // resort, and filtering it could leave the chain empty.
+        let mut loop_ = build_loop();
+        seed_providers(&loop_);
+        set_session(&mut loop_, "deepseek", "deepseek-v4-pro");
+        set_provider_compact(&mut loop_, "deepseek", Some("deepseek-v4-flash"));
+        *loop_.core.default_compact_models.write().unwrap() = vec![
+            ("ollama-local".to_string(), "qwen2.5:0.5b".to_string()),
+            ("deepseek".to_string(), "deepseek-v4-flash".to_string()),
+        ];
+        loop_.core.model_health.mark_out_of_service(
+            &ModelRef::new(Some("ollama-local"), "qwen2.5:0.5b", None),
+            crate::agent::model_fallback::ModelFailure::Unreachable,
+        );
+
+        let targets = loop_.resolve_distill_targets();
+        assert!(
+            !targets.iter().any(|t| t.provider_id == "ollama-local"),
+            "benched provider must be skipped: {targets:?}"
+        );
+        assert_eq!(
+            targets.last().map(|t| t.tier),
+            Some(DistillTier::CurrentChat),
+            "CurrentChat is never filtered: {targets:?}"
+        );
+    }
+
+    #[test]
     fn targets_list_expands_multiple_global_candidates_in_order() {
         // ADR-056 list follow-up: the whole global list participates in the
         // call-phase chain, in the user's order, ahead of the provider tier.
@@ -3295,6 +3374,131 @@ mod tests {
         assert!(
             has_marker,
             "a lower tier's valid summary must still compact the history"
+        );
+    }
+
+    // ── Transport failure benches the target for the next compaction ──
+
+    /// Compact model is black-holed (connect failure), chat model answers a
+    /// valid summary. One run exercises failure → bench → step-down; the next
+    /// run must not retry the benched target at all.
+    struct UnreachableCompactProvider {
+        calls: std::sync::Arc<std::sync::Mutex<Vec<String>>>,
+    }
+
+    impl UnreachableCompactProvider {
+        fn new() -> Self {
+            Self {
+                calls: std::sync::Arc::new(std::sync::Mutex::new(Vec::new())),
+            }
+        }
+        fn calls(&self) -> std::sync::Arc<std::sync::Mutex<Vec<String>>> {
+            self.calls.clone()
+        }
+    }
+
+    #[async_trait::async_trait]
+    impl Provider for UnreachableCompactProvider {
+        fn name(&self) -> &str {
+            "unreachable-compact"
+        }
+        async fn chat(&self, request: ChatRequest) -> acowork_core::error::Result<ChatResponse> {
+            self.calls.lock().unwrap().push(request.model.clone());
+            if request.model == "deepseek-v4-flash" {
+                return Err(acowork_core::error::AcoworkError::Provider(
+                    acowork_core::providers::ProviderError::network(
+                        "error sending request for url (https://apihub.example/v1/chat/completions)"
+                            .to_string(),
+                    ),
+                ));
+            }
+            Ok(ChatResponse {
+                content:
+                    "<summary>The session discussed why compaction fell back to the chat model.</summary>"
+                        .to_string(),
+                ..Default::default()
+            })
+        }
+        async fn chat_stream(
+            &self,
+            _request: ChatRequest,
+        ) -> acowork_core::error::Result<Box<dyn futures_core::Stream<Item = StreamEvent> + Send>>
+        {
+            unimplemented!()
+        }
+        async fn chat_token_count(
+            &self,
+            _messages: &[ChatMessage],
+        ) -> acowork_core::error::Result<u64> {
+            Ok(0)
+        }
+    }
+
+    #[tokio::test]
+    async fn unreachable_compact_target_is_benched_and_skipped_next_time() {
+        let mut loop_ = build_loop();
+        seed_providers(&loop_);
+        set_session(&mut loop_, "deepseek", "deepseek-v4-pro");
+        set_provider_compact(&mut loop_, "deepseek", Some("deepseek-v4-flash"));
+        *loop_.core.default_compact_models.write().unwrap() =
+            vec![("deepseek".to_string(), "deepseek-v4-flash".to_string())];
+
+        let mock = UnreachableCompactProvider::new();
+        let calls = mock.calls();
+        loop_.core.update_provider(
+            std::sync::Arc::new(mock) as std::sync::Arc<dyn Provider>,
+            "deepseek-v4-pro".to_string(),
+        );
+        for i in 0..10 {
+            loop_.session.history.append(ChatMessage {
+                role: MessageRole::User,
+                content: format!("Message #{i}"),
+                ..Default::default()
+            });
+        }
+
+        // Premise: the compact model really is the chain head.
+        assert_eq!(
+            loop_.resolve_distill_targets()[0].model_id,
+            "deepseek-v4-flash"
+        );
+
+        loop_
+            .compact_history_if_needed("deepseek-v4-pro", true)
+            .await
+            .expect("the chat-model tier produces a valid summary");
+
+        // The failure is recorded as unreachable (not a capacity verdict), and
+        // only against the compact model.
+        assert_eq!(
+            loop_.core.model_health.reason(&ModelRef::new(
+                Some("deepseek"),
+                "deepseek-v4-flash",
+                None
+            )),
+            Some(crate::agent::model_fallback::ModelFailure::Unreachable)
+        );
+        assert!(
+            !loop_
+                .core
+                .model_health
+                .is_out_of_service(&ModelRef::new(Some("deepseek"), "deepseek-v4-pro", None)),
+            "the tier that succeeded must not be benched"
+        );
+
+        // Second compaction: the benched target is no longer offered, and it is
+        // not called again.
+        assert!(
+            loop_
+                .resolve_distill_targets()
+                .iter()
+                .all(|t| t.model_id != "deepseek-v4-flash"),
+            "benched target must not appear in the next chain"
+        );
+        assert_eq!(
+            calls.lock().unwrap().as_slice(),
+            ["deepseek-v4-flash", "deepseek-v4-pro"],
+            "compact model fails once, chat model succeeds — and never the reverse"
         );
     }
 

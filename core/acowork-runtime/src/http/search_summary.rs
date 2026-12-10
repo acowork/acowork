@@ -373,9 +373,9 @@ pub(crate) async fn search_summary(
         max_tokens: Some(SUMMARY_MAX_TOKENS),
         tools: None,
         reasoning_effort: None,
-        // Same convention as compaction/distillation: reasoning models
-        // must not silo the answer into reasoning_content.
-        thinking_mode: Some("disabled".to_string()),
+        // Same single definition as compaction/title: reasoning models must
+        // not silo the answer into reasoning_content.
+        thinking_mode: crate::episode_distill::aux_thinking_mode(),
     };
 
     let response = match tokio::time::timeout(PROVIDER_DEADLINE, provider.chat(request)).await {

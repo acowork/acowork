@@ -530,6 +530,27 @@ pub(crate) fn format_messages(messages: &[ChatMessage]) -> String {
         .join("\n")
 }
 
+/// Thinking control for every *auxiliary* request — compaction, session title,
+/// search summary.
+///
+/// One definition, on purpose. Normal chat resolves its `thinking_mode` from
+/// the model's capabilities (`ContextBuilder::build_chat_request`), while these
+/// auxiliary call sites each hardcoded their own literal; that divergence is
+/// what let `MiniMax-M3.1-Flash` answer 400 on compaction
+/// (`thinking.type="disabled" ... not allowed`) while normal chat on the same
+/// model worked — chat sent no `thinking` field at all.
+///
+/// `disabled` stays the intent here (a distillation prompt wants plain text,
+/// not a reasoning dump), and the *capability* question — "may this model be
+/// told not to think?" — is already answered one layer down: the OpenAI compat
+/// ladder strips `thinking` and retries when a provider rejects it. That is why
+/// no per-model flag is consulted: of 27 configured models, none declares
+/// `capabilities.thinking_mode`, so deriving from caps would silently change
+/// every reasoning model's compaction behaviour for zero real information.
+pub(crate) fn aux_thinking_mode() -> Option<String> {
+    Some("disabled".to_string())
+}
+
 /// Send a compaction prompt to the LLM and return the plain-text response.
 ///
 /// Per [ADR-011], the LLM outputs natural language — no JSON parsing needed.
@@ -537,9 +558,8 @@ pub(crate) fn format_messages(messages: &[ChatMessage]) -> String {
 /// Core LLM-based compaction call shared by all distillation paths.
 ///
 /// Builds the ChatRequest, sends it to the provider, strips thinking blocks
-/// from the response, and returns the summary. `thinking_mode` is explicitly
-/// set to `"disabled"` so reasoning models don't silo the output into
-/// `reasoning_content`.
+/// from the response, and returns the summary. `thinking_mode` comes from
+/// [`aux_thinking_mode`] — the single definition for every auxiliary call.
 ///
 /// `system_prompt` is passed through to
 /// [`crate::prompt::build_compaction_system_prompt`] together with
@@ -579,7 +599,7 @@ pub(crate) async fn compact_with_llm(
         max_tokens: Some(max_tokens),
         tools: None,
         reasoning_effort: None,
-        thinking_mode: Some("disabled".to_string()),
+        thinking_mode: aux_thinking_mode(),
     };
 
     let response = provider.chat(request).await.map_err(RuntimeError::Core)?;
@@ -643,7 +663,7 @@ pub async fn compact_session_title_with_llm(
         max_tokens: Some(max_tokens),
         tools: None,
         reasoning_effort: None,
-        thinking_mode: Some("disabled".to_string()),
+        thinking_mode: aux_thinking_mode(),
     };
 
     let response = provider.chat(request).await.map_err(RuntimeError::Core)?;
