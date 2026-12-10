@@ -11,6 +11,7 @@ import {
   ChevronLeft,
   ChevronRight,
   Copy,
+  Download,
   FilePlus2,
   FileText,
   Folder,
@@ -40,7 +41,12 @@ import type { UserAccount } from "../../lib/types";
 import { useResolvedMembers } from "../pm/pmMembers";
 import { DOC_IMPORT_ACCEPT } from "../../lib/doc-api";
 import { DocBreadcrumb } from "./DocBreadcrumb";
-import { DocTransferDialog, useCopyPath } from "./docTransfer";
+import {
+  DocDownloadBar,
+  DocTransferDialog,
+  useCopyPath,
+  useDocDownloads,
+} from "./docTransfer";
 import type { TransferTarget } from "./docTransfer";
 import { ReviewQueue } from "./ReviewQueue";
 import { LibraryIcon } from "./LibraryIcon";
@@ -94,6 +100,8 @@ export function LibraryOverview({ libraryId }: { libraryId: string }) {
   const [uploading, setUploading] = useState(false);
   const uploadInputRef = useRef<HTMLInputElement>(null);
   const copyPath = useCopyPath();
+  // 下载进度按 docId 存在面板层（行是 map 出来的，hook 不能进循环）。
+  const download = useDocDownloads();
   const userDocs = useDocTreeStore((s) => s.userDocs);
 
   const library = useMemo<LibraryMeta | null>(
@@ -503,6 +511,7 @@ export function LibraryOverview({ libraryId }: { libraryId: string }) {
                               size={14}
                             />
                             <span className="min-w-0 flex-1 truncate">{doc.name}</span>
+                            <DocDownloadBar state={download.states[doc.doc_id]} />
                             {doc.updated_at && (
                               <span className="shrink-0 text-10 text-text-tertiary">
                                 {doc.updated_at.slice(0, 10)}
@@ -524,6 +533,14 @@ export function LibraryOverview({ libraryId }: { libraryId: string }) {
                                       id: doc.doc_id,
                                       name: doc.name,
                                     }),
+                                },
+                                {
+                                  // 下载 = 把 `/file` 那份字节落盘；能 view 就能下载
+                                  // （无独立权限位），所以这一项恒在，不查 ACL。
+                                  key: "download",
+                                  icon: <Download className="h-3.5 w-3.5" />,
+                                  label: t("doc.download"),
+                                  onSelect: () => download.start(doc),
                                 },
                                 {
                                   key: "copy-path",

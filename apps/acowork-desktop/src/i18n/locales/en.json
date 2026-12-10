@@ -3044,6 +3044,8 @@
     "copiedTo": "Copied “{{name}}”",
     "movedTo": "Moved “{{name}}”",
     "copyPath": "Copy path",
+    "download": "Download",
+    "downloadFailed": "Download failed",
     "saveAsTitle": "Save to document library",
     "saveAsName": "File name",
     "saveNoAccount": "Sign in to an account to save into My Documents",

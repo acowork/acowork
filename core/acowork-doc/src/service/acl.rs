@@ -12,6 +12,10 @@
 //! - Management (reading/writing a node's ACL) is restricted to the node's
 //!   **creator** and **admins** — a granted `edit` alone does not allow
 //!   re-sharing.
+//! - **No separate `download` permission: `view` ⇒ download.** `GET
+//!   /api/docs/{id}/file` is the same byte stream the preview and the hosted
+//!   apps read, so a "may read but must not export" tier would be a UI gesture,
+//!   not a boundary. Confidential documents get `view` withheld, nothing else.
 //!
 //! Enforcement scope: both surfaces, for every caller that carries an
 //! identity. The REST surface passes the user id in `X-Actor`; the MCP

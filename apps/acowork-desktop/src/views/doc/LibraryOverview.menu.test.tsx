@@ -18,6 +18,7 @@ const mocks = vi.hoisted(() => ({
   moveEntry: vi.fn(async () => true),
   copyText: vi.fn(async () => true),
   importFiles: vi.fn(async () => []),
+  download: vi.fn(async () => true),
 }));
 
 vi.mock("../../i18n/useTranslation", () => ({
@@ -30,6 +31,8 @@ vi.mock("../../components/common/ToastProvider", () => ({
 }));
 
 vi.mock("../../lib/clipboard", () => ({ copyText: mocks.copyText }));
+
+vi.mock("../../lib/docFileBlob", () => ({ downloadDocEntry: mocks.download }));
 
 vi.mock("../../lib/doc-api", () => ({
   getProjectDocs: () => Promise.resolve({ library: null, projects: [] }),
@@ -107,7 +110,7 @@ beforeEach(() => {
       },
       [LIB]: {
         dirs: [{ dir_id: NESTED, name: "子目录" }],
-        files: [{ doc_id: DOC, name: "纪要", version: 1 }],
+        files: [{ doc_id: DOC, name: "纪要", version: 1, file_size_bytes: 1000 }],
         path: "市场调研",
       },
     },
@@ -176,6 +179,30 @@ describe("LibraryOverview — 行菜单里的复制动作", () => {
       () => expect(mocks.moveEntry).toHaveBeenCalledWith("doc", DOC, LIB, LIB),
       { timeout: 3000 },
     );
+  });
+
+  it("下载：交出 docId + 服务端文件名，并在这一行里画进度条", async () => {
+    let push: ((received: number) => void) | undefined;
+    // 挂住不结束 —— 进度条只在传输中占位，结束后行里不该留东西。
+    mocks.download.mockImplementationOnce(((_id, _name, onProgress) => {
+      push = onProgress;
+      return new Promise<boolean>(() => {});
+    }) as never);
+    render(<LibraryOverview libraryId={LIB} />);
+    clickMenu(1, "doc.download");
+    await vi.waitFor(
+      () =>
+        expect(mocks.download).toHaveBeenCalledWith(
+          DOC,
+          "纪要.md",
+          expect.any(Function),
+        ),
+      { timeout: 3000 },
+    );
+    await act(async () => {
+      push?.(500); // 总量 1000 → 50%
+    });
+    expect((await screen.findByRole("progressbar")).getAttribute("aria-valuenow")).toBe("50");
   });
 
   it("复制到：目录行同样走 copyEntry，后缀由界面给", async () => {

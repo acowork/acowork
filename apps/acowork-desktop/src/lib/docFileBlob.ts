@@ -26,6 +26,7 @@
  */
 import { DOC_FILE_AGENT_ID, getDocFileUrl } from "./doc-api";
 import { docEntryFileName, type DocEntryRef } from "./docEntry";
+import { saveUrlToDisk } from "./attachmentTransfer";
 import { primeWorkspaceFileBlob } from "./workspaceFileBlob";
 
 export { DOC_FILE_AGENT_ID };
@@ -84,4 +85,21 @@ export function primeDocFileBlobFromFileName(
 /** 文档条目的字节地址（唯一构造者是 `doc-api.ts`）。 */
 export function docEntryFileUrl(docId: string): string {
     return getDocFileUrl(docId);
+}
+
+/**
+ * 下载一条文档条目：OS 另存为对话框，Rust 侧带账号凭据直写到盘（字节不过 IPC）。
+ *
+ * 权限上「能看 = 能下载」：`/file` 本来就被 `view` 门守着，下载只是把同一份
+ * 字节落盘的显式入口，不单独设权限位（理由见 `core/acowork-doc/src/service/acl.rs`）。
+ *
+ * `false` = 用户在对话框里取消，不是错误；失败抛给调用方提示 —— 本模块是中间件，
+ * 不认识 Toast。
+ */
+export function downloadDocEntry(
+    docId: string,
+    fileName: string,
+    onProgress?: (received: number) => void,
+): Promise<boolean> {
+    return saveUrlToDisk(docEntryFileUrl(docId), fileName, onProgress);
 }

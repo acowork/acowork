@@ -2444,6 +2444,8 @@
     "copiedTo": "已複製「{{name}}」",
     "movedTo": "已移動「{{name}}」",
     "copyPath": "複製路徑",
+    "download": "下載",
+    "downloadFailed": "下載失敗",
     "saveAsTitle": "儲存到線上文件",
     "saveAsName": "檔案名稱",
     "saveNoAccount": "需要登入帳號才能儲存到「我的文件」",

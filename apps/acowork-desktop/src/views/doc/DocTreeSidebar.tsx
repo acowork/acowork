@@ -15,6 +15,7 @@ import {
   BookOpen,
   ChevronRight,
   Copy,
+  Download,
   FilePlus2,
   Folder,
   FolderPlus,
@@ -42,7 +43,12 @@ import type { DirMeta, DocMeta, LibraryMeta } from "../../lib/doc-types";
 import { LibraryIcon } from "./LibraryIcon";
 import { LibraryAvatar } from "./LibraryAvatar";
 import { RowActionsMenu } from "./RowActionsMenu";
-import { DocTransferDialog, useCopyPath } from "./docTransfer";
+import {
+  DocDownloadBar,
+  DocTransferDialog,
+  useCopyPath,
+  useDocDownloads,
+} from "./docTransfer";
 import type { TransferTarget } from "./docTransfer";
 import { SidebarEntityRow } from "../../components/common/SidebarEntityRow";
 import { getFileIcon } from "../../components/workspace/FileTree/fileIcons";
@@ -1078,6 +1084,8 @@ function DocRow({
 }) {
   const { t } = useTranslation();
   const copyPath = useCopyPath();
+  // 一行一份状态：行本身是组件，进度只重渲染这一行，不必往上抬。
+  const download = useDocDownloads();
   const activateDocsView = useActivateDocsView();
   const requestOpen = useDocEditorStore((s) => s.requestOpen);
   // 按行订阅而不是逐层透传：两个选择器都只返回布尔值，`openingDocId` 只在
@@ -1159,6 +1167,7 @@ function DocRow({
             节点 —— 行容器的 `gap-1` 会在两者之间开一个 4px 的洞，而且 hover
             才出现的 `⋯` 会把 indicator 顶得左右横跳（SidebarEntityRow 的约定）。 */}
         <span className="flex shrink-0 items-center gap-0">
+          <DocDownloadBar state={download.states[doc.doc_id]} />
           <span className="hidden items-center group-hover:flex group-focus-within:flex has-[.row-menu-open]:flex">
             <RowActionsMenu
               actions={[
@@ -1167,6 +1176,14 @@ function DocRow({
                   icon: <Pencil className="h-3.5 w-3.5" />,
                   label: t("doc.rename"),
                   onSelect: () => onRename("doc", doc.doc_id, parentDirId, doc.name),
+                },
+                {
+                  // 下载 = 把 `/file` 那份字节落盘；能 view 就能下载（无独立权限位），
+                  // 所以这一项恒在，不查 ACL。
+                  key: "download",
+                  icon: <Download className="h-3.5 w-3.5" />,
+                  label: t("doc.download"),
+                  onSelect: () => download.start(doc),
                 },
                 {
                   key: "copy-path",

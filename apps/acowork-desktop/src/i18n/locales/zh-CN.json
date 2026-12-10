@@ -3055,6 +3055,8 @@
     "copiedTo": "已复制「{{name}}」",
     "movedTo": "已移动「{{name}}」",
     "copyPath": "复制路径",
+    "download": "下载",
+    "downloadFailed": "下载失败",
     "saveAsTitle": "保存到在线文档",
     "saveAsName": "文件名",
     "saveNoAccount": "需要登录账号才能保存到「我的文档」",
