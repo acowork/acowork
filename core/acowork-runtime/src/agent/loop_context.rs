@@ -12,13 +12,27 @@ use std::sync::Arc;
 
 use acowork_core::providers::traits::Provider;
 
-use crate::agent::compression_constants::{MIN_COMPRESSION_RATIO, skill_recall_budget_tokens};
+use crate::agent::compression_constants::{HEADROOM_TIERS, SUMMARY_TOKEN_BUDGET, skill_recall_budget_tokens};
 use crate::agent::context::{
     ContextBuilder, count_chat_request_chars, patch_agent_totals, patch_perf, patch_session_totals,
 };
 use crate::agent::loop_::{AgentLoop, ChunkEvent, CompactionCancelReason};
 use crate::agent::model_fallback::{ModelRef, is_unreachable};
 use crate::agent::session::session_manager::RuntimeConfigOverrides;
+
+/// ADR-131 §3.3: the request head a compaction request reuses verbatim.
+///
+/// Only the stable part — system block(s), the wire tool list, and the request
+/// parameters. The message body is not stored: it is rebuilt from the live
+/// history up to the cut, which is what keeps the replayed prefix identical to
+/// the last real request without copying the whole transcript every turn.
+#[derive(Debug, Clone)]
+pub(crate) struct RequestHead {
+    system_messages: Vec<acowork_core::providers::traits::ChatMessage>,
+    tools: Option<Vec<serde_json::Value>>,
+    model: String,
+    temperature: Option<f64>,
+}
 
 // ── Context compression thresholds ─────────────────────────────────────
 // All *compression* percentages below are relative to the **effective
@@ -836,23 +850,24 @@ impl AgentLoop {
                         acc
                     });
             let _resolved_distill = self.resolve_distill_model(&combined_text);
-            // Compaction prompt resolution chain:
-            //   1. AgentCore.compaction_prompt — package-declared
-            //      `prompts/summary.md` (per-agent summarization rules).
-            //   2. Built-in COMPACTION_SYSTEM_PROMPT — universal fallback.
-            // The main-dialog `system_prompt_override` is deliberately NOT
-            // consulted: it overrides the dialog identity, while compaction
-            // is a summarization task with its own directive (see
-            // `AgentCore.compaction_prompt` doc).
-            // ADR-063 §3.7.5: `compaction_prompt()` returns owned `Option<String>`
-            // (cloned through the Arc<RwLock>). Bind the temporary to a
-            // local before `.as_deref()` so the returned `&str` outlives
-            // the statement — without the binding the temporary drops and
-            // the `&str` would dangle by the next use.
-            let override_prompt = self.core.compaction_prompt();
-            let system_prompt = override_prompt
-                .as_deref()
-                .unwrap_or(crate::prompt::COMPACTION_SYSTEM_PROMPT);
+            // ADR-131 §3.3: a compaction request replays the real request, so
+            // the per-agent `prompts/summary.md` can no longer replace the system
+            // prompt — doing that would change the first byte of the prefix and
+            // throw the whole cache away. It is appended to the instruction inside
+            // `build_compaction_request` instead.
+            //
+            // `cut` is computed once, with the largest headroom, because the
+            // request must be built before the summary length is known. The plan
+            // may later pick a tighter tier (keeping less), which only shrinks the
+            // retained history — the replayed prefix stays the same.
+            let headroom = HEADROOM_TIERS[0];
+            let cut = self.session.history.compaction_cut(headroom);
+            let Some(compaction_request) = self.build_compaction_request(cut) else {
+                return Err(crate::error::RuntimeError::Tool(
+                    "Cannot compact: no previous request to replay".to_string(),
+                ));
+            };
+
 
             // ADR-056 follow-up — call-phase fallback: try the resolved
             // target first; on LLM call failure (network, 4xx, 5xx, parse
@@ -926,11 +941,14 @@ impl AgentLoop {
                 let tier_budget = remaining / (targets.len() - idx) as u32;
 
                 let (compact_provider, compact_model, _tier) = self.distill_provider(target);
-                let call = self.session.history.compact_via_llm(
+                // ADR-131 §3.4: every attempt sends the same prefix (same system,
+                // same tools, same cut) — only the instruction differs, so a retry
+                // costs output tokens, not the transcript.
+                let mut request = compaction_request.clone();
+                request.model = compact_model.clone();
+                let call = crate::episode_distill::compact_request_with_llm(
+                    request,
                     compact_provider.as_ref(),
-                    &compact_model,
-                    system_prompt,
-                    self.session.identity_context(),
                 );
                 // ADR-083: race the LLM against the user's cancel and this
                 // tier's share of the budget. `biased` gives the cancel branch
@@ -1077,10 +1095,12 @@ impl AgentLoop {
                     // agent-total line in Results Panel updates even if
                     // the session's persisted meta is still on disk.
                     self.core.accumulate_llm_usage(&usage);
-                    let validated = crate::episode_distill::parse_and_validate_summary(
-                        &summary,
-                        Some(&self.session.history.user_intent_fallback_text()),
-                    );
+                    // ADR-131 §3.5: only `<summary>` is produced now. The
+                    // `<user_intent>` block is deleted — user messages above the cut
+                    // survive verbatim and todo state travels as its own round, so
+                    // nothing has to be re-extracted from a long history.
+                    let summary_text =
+                        crate::episode_distill::parse_and_validate_summary(&summary, None).summary;
                     // ADR-061: summary first (input = full history), then
                     // pick the 5-level plan against the now-known summary
                     // size, then apply (§19.1). History is untouched when no
@@ -1090,17 +1110,7 @@ impl AgentLoop {
                     // <user_intent> block (§8.2: user_intent stays inside
                     // the marker, not a separate message) so the next
                     // compaction's LLM sees the preserved user intents.
-                    let marker_text = format!(
-                        "<summary>{}</summary>\n<user_intent>{}</user_intent>",
-                        validated.summary, validated.user_intent
-                    );
-                    // ADR-061 §19.3: the per-agent compression ratio threshold
-                    // (Agent Setup panel, agent_config.json) replaces the
-                    // built-in default; None → MIN_COMPRESSION_RATIO (0.90).
-                    let min_ratio = self
-                        .core
-                        .compression_ratio_threshold
-                        .unwrap_or(MIN_COMPRESSION_RATIO);
+                    let marker_text = format!("<summary>{summary_text}</summary>");
                     // ADR-060 v2 §5.4: the injected round must be persisted to
                     // JSONL AFTER `append_compaction_event` (so the synthetic
                     // rows land AFTER the compaction offset and the restorer
@@ -1113,7 +1123,7 @@ impl AgentLoop {
                     let (level, removed) = match self
                         .session
                         .history
-                        .plan_compression(&marker_text, min_ratio)
+                        .plan_compression(&marker_text)
                     {
                         Ok(plan) => {
                             let level = plan.level;
@@ -1135,11 +1145,7 @@ impl AgentLoop {
                             let pending_skill_rounds =
                                 self.session.history.find_latest_skill_rounds();
 
-                            match self.session.history.apply_compression(
-                                plan,
-                                &marker_text,
-                                min_ratio,
-                            ) {
+                            match self.session.history.apply_compression(plan, &marker_text) {
                                 Ok(outcome) => {
                                     tracing::info!(
                                         level = outcome.level,
@@ -1837,7 +1843,57 @@ impl AgentLoop {
             tracing::debug!(count, "Injected transient tool results into chat request");
         }
 
+        // ADR-131 §3.3: remember the stable head (taken AFTER the MCP merge and
+        // the role/answerability filters, so it matches the wire exactly). The
+        // transient tool messages above are deliberately excluded — they are not
+        // part of history and must never be replayed into a summary request.
+        self.request_head = Some(RequestHead {
+            system_messages: chat_request
+                .messages
+                .iter()
+                .take_while(|m| matches!(m.role, acowork_core::providers::traits::MessageRole::System))
+                .cloned()
+                .collect(),
+            tools: chat_request.tools.clone(),
+            model: chat_request.model.clone(),
+            temperature: chat_request.temperature,
+        });
+
         chat_request
+    }
+
+    /// ADR-131 §3.3: build the compaction request for a cut computed by
+    /// [`crate::agent::history::HistoryManager::compaction_cut`].
+    ///
+    /// Shape: `[system (Block A, unchanged)][msgs[..cut]][instruction]` with the
+    /// same tools and the same model as the last real request. That is what makes
+    /// the provider see a prefix it already has in cache — the summary call then
+    /// costs the increment, not the transcript.
+    ///
+    /// `None` when no real request has been built yet (a session that overflows
+    /// before its first call). There is nothing to be cache-friendly about in that
+    /// state, and inventing a system prompt would produce a worse summary than
+    /// failing loudly.
+    pub(crate) fn build_compaction_request(
+        &self,
+        cut: usize,
+    ) -> Option<acowork_core::providers::traits::ChatRequest> {
+        let head = self.request_head.as_ref()?;
+        let mut messages = head.system_messages.clone();
+        messages.extend(self.session.history.compaction_prefix(cut));
+        messages.push(acowork_core::providers::traits::ChatMessage::user(
+            crate::prompt::build_compaction_instruction(self.core.compaction_prompt().as_deref()),
+        ));
+
+        Some(acowork_core::providers::traits::ChatRequest {
+            model: head.model.clone(),
+            messages,
+            temperature: head.temperature,
+            max_tokens: Some(SUMMARY_TOKEN_BUDGET as u32),
+            tools: head.tools.clone(),
+            reasoning_effort: None,
+            thinking_mode: crate::episode_distill::aux_thinking_mode(),
+        })
     }
 
     /// ②.6 Pre-request circuit-breaking — the single automatic compaction
@@ -2456,7 +2512,7 @@ mod tests {
             monthly_cost_usd: None,
             exceeded_action: "warn".to_string(),
         };
-        let (loop_, _inbound_tx) = AgentLoop::new(
+        let (mut loop_, _inbound_tx) = AgentLoop::new(
             minimal_config(),
             minimal_manifest(),
             provider,
@@ -2465,6 +2521,19 @@ mod tests {
             None,
             None,
         );
+        // ADR-131 §3.3: a compaction request replays the last real request, so
+        // seed that head — these tests drive the compaction chain without running
+        // a full turn first.
+        loop_.request_head = Some(RequestHead {
+            system_messages: vec![acowork_core::providers::traits::ChatMessage {
+                role: acowork_core::providers::traits::MessageRole::System,
+                content: "test system prompt".to_string(),
+                ..Default::default()
+            }],
+            tools: None,
+            model: "deepseek-v4-pro".to_string(),
+            temperature: None,
+        });
         loop_
     }
 

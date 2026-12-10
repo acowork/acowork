@@ -3122,6 +3122,33 @@ fn image_hint_line(
     }
 }
 
+
+
+/// The round a shell-job wake CONTINUES (ADR-126 D8 + ADR-106 D2).
+///
+/// The job was started by a turn, and that turn's round is still the last one
+/// this session wrote: `turn_surface` is replaced only when the next inbound
+/// message arrives, so at a wake it names exactly the round the reply belongs
+/// to. `replay` treats a named round as a continuation and re-opens it, which
+/// moves its answer coordinate onto the new reply and republishes its state —
+/// the Chat block then shows the reply instead of a question with nothing after
+/// it. Empty (a wake that follows a surface resetting transport) falls back to a
+/// minted id, which is the old behaviour: visible in the execution view only.
+fn continuation_round_id(agent_loop: &AgentLoop) -> String {
+    let round = agent_loop.turn_surface.round_id.clone();
+    if round.is_empty() {
+        format!(
+            "shell-wake-{}",
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map(|d| d.as_millis())
+                .unwrap_or(0)
+        )
+    } else {
+        round
+    }
+}
+
 #[cfg(test)]
 mod tests {
     // ADR-046: replaced the old `UploadedDocumentEntry` tests with
@@ -3703,30 +3730,5 @@ mod tests {
         // The blobs landed in the agent-home `files/` dir.
         let files_dir = dir.path().join("files");
         assert!(std::fs::read_dir(&files_dir).unwrap().count() >= 2);
-    }
-}
-
-/// The round a shell-job wake CONTINUES (ADR-126 D8 + ADR-106 D2).
-///
-/// The job was started by a turn, and that turn's round is still the last one
-/// this session wrote: `turn_surface` is replaced only when the next inbound
-/// message arrives, so at a wake it names exactly the round the reply belongs
-/// to. `replay` treats a named round as a continuation and re-opens it, which
-/// moves its answer coordinate onto the new reply and republishes its state —
-/// the Chat block then shows the reply instead of a question with nothing after
-/// it. Empty (a wake that follows a surface resetting transport) falls back to a
-/// minted id, which is the old behaviour: visible in the execution view only.
-fn continuation_round_id(agent_loop: &AgentLoop) -> String {
-    let round = agent_loop.turn_surface.round_id.clone();
-    if round.is_empty() {
-        format!(
-            "shell-wake-{}",
-            std::time::SystemTime::now()
-                .duration_since(std::time::UNIX_EPOCH)
-                .map(|d| d.as_millis())
-                .unwrap_or(0)
-        )
-    } else {
-        round
     }
 }

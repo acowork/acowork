@@ -228,9 +228,8 @@ pub struct RuntimeConfigOverrides {
     pub system_prompt_override: Option<String>,
     pub shell_approval_threshold: Option<String>,
     pub approval_timeout_secs: Option<u64>,
-    /// ADR-061: minimum compression ratio for levels 1-7 (default 0.90 =
-    /// "compress until at most 10% remains"). `None` = use the built-in
-    /// default. See [`crate::agent::compression_constants::MIN_COMPRESSION_RATIO`].
+    /// ADR-061 compression ratio — retired by ADR-131; kept only so existing
+    /// configs round-trip.
     pub compression_ratio_threshold: Option<f64>,
     // ADR-101: the `distiller_*` / `memory_forgetting_*` overrides were dropped
     // from this struct together with their `AgentConfig` counterparts — the

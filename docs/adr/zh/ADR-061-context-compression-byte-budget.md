@@ -6,6 +6,7 @@
 - 2026-08-30：完成 v2 定稿修订（§19）
 - **2026-09-05：v3 修订（5 级策略 + 三原子 + 占位符语义修正，§20）**
 **决策者**：大鱼
+**后置**：[ADR-131](./ADR-131-compaction-tail-retention-and-cache-friendly-summary.md) —— 保留形态由"非连续挑选"改为"尾部连续段 + 前缀摘要"，压缩目标由"剩 ≤ 10%"改为"`overflow + headroom`"，摘要请求改为复用真实请求以吃前缀缓存（本文 §3.3、§6 相应条款被修订，marker 契约与 5 级骨架仍有效）。
 **前置**：
 - [ADR-010](./ADR-010-context-compression-simplification.md)（程序化压缩废止的历史决策）
 - [ADR-011](./ADR-011-compaction-as-distillation.md)（上下文摘要与蒸馏统一策略）

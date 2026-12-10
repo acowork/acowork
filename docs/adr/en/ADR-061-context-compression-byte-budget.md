@@ -6,6 +6,7 @@
 - 2026-08-30: completed the v2 finalized revision (§19)
 - **2026-09-05: v3 revision (5-level strategy + three atoms + placeholder semantics correction, §20)**
 **Decider**: 大鱼
+**Revised by**: [ADR-131](./ADR-131-compaction-tail-retention-and-cache-friendly-summary.md) — retention becomes one contiguous tail with the prefix folded into the summary, the target becomes `overflow + headroom` instead of "remainder ≤ 10%", and the summary request replays the real request to hit the prefix cache (§3.3 and the retention sections here are superseded; the marker contract and the level ladder still hold).
 **Prerequisites**:
 - [ADR-010](./ADR-010-context-compression-simplification.md) (the historical decision abolishing programmatic compression)
 - [ADR-011](./ADR-011-compaction-as-distillation.md) (unified policy for context summarization and distillation)

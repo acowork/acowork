@@ -414,6 +414,11 @@ pub struct AgentLoop {
     /// The thinking_mode from the most recent build_chat_request() call.
     /// Preserved for emergency trim retry in call_llm_streaming_inner().
     pub(crate) last_thinking_mode: Option<String>,
+    /// ADR-131 §3.3: the stable head of the most recent real request — system
+    /// block(s), the wire tool list, and the request parameters. A compaction
+    /// request is this head + the messages being summarized + one instruction, so
+    /// it stays a byte-for-byte prefix of what the provider already cached.
+    pub(crate) request_head: Option<crate::agent::loop_context::RequestHead>,
     /// Pending control signal set by sub-modules when a control interrupt
     /// (Stop/Pause) is detected during a nested blocking wait.  Consumed by
     /// `poll_control()` at the next checkpoint so that interrupt intent is
@@ -649,6 +654,7 @@ impl AgentLoop {
             last_call_perf: None,
             last_reasoning_effort: None,
             last_thinking_mode: None,
+            request_head: None,
             pending_interrupt: None,
             pending_tool_cancels: std::collections::HashMap::new(),
             pending_transient_tool_msgs: Vec::new(),
@@ -730,6 +736,7 @@ impl AgentLoop {
             last_call_perf: None,
             last_reasoning_effort: None,
             last_thinking_mode: None,
+            request_head: None,
             pending_interrupt: None,
             pending_tool_cancels: std::collections::HashMap::new(),
             pending_transient_tool_msgs: Vec::new(),

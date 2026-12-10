@@ -757,6 +757,14 @@ fn count_compaction_markers(msgs: &[ChatMessage]) -> usize {
 // Compression × inject — full chain tests (ADR-060 v2 §5.4)
 // ═══════════════════════════════════════════════════════════════════════
 
+/// ADR-131: the tail-preserving plan keeps `overflow + headroom` tokens verbatim
+/// (the headroom floor is 10K), so a fixture that must actually shrink needs a
+/// history well past that floor. Padding turns keep the assertions about
+/// markers / todo state meaningful.
+fn padded(label: &str) -> String {
+    format!("{label} {}", "context padding ".repeat(1_200))
+}
+
 #[tokio::test]
 async fn compression_injects_removed_todo_round_after_marker() {
     // ADR-060 v2 §5.4 (compression injection): when level-8 compression
@@ -786,11 +794,11 @@ async fn compression_injects_removed_todo_round_after_marker() {
     ));
     let mut h = spawn_harness(work_dir, provider.clone(), None).await;
 
-    h.send("First turn", "m1").await;
-    h.send("Second turn", "m2").await;
-    h.send("Third turn", "m3").await;
+    h.send(&padded("First turn"), "m1").await;
+    h.send(&padded("Second turn"), "m2").await;
+    h.send(&padded("Third turn"), "m3").await;
     h.compact().await;
-    h.send("Fourth turn after compress", "m4").await;
+    h.send(&padded("Fourth turn after compress"), "m4").await;
 
     let captured = provider.captured();
     assert_eq!(
@@ -818,7 +826,7 @@ async fn compression_injects_removed_todo_round_after_marker() {
 
     // ── Post-compress request: A + B(marker, A2, T2, u3, u4), u4 at tail ──
     let msgs = &captured.last().unwrap().messages;
-    assert_block_v2_layout(msgs, "Fourth turn after compress");
+    assert_block_v2_layout(msgs, &padded("Fourth turn after compress"));
     assert_block_b_carries_todo_state(msgs, "toolu_01");
     assert_eq!(
         count_compaction_markers(msgs),
@@ -854,18 +862,18 @@ async fn compression_idempotent_across_multiple_compacts() {
     ));
     let mut h = spawn_harness(work_dir, provider.clone(), None).await;
 
-    h.send("First turn", "m1").await;
-    h.send("Second turn", "m2").await;
-    h.send("Third turn", "m3").await;
+    h.send(&padded("First turn"), "m1").await;
+    h.send(&padded("Second turn"), "m2").await;
+    h.send(&padded("Third turn"), "m3").await;
     h.compact().await;
     h.compact().await;
-    h.send("Fourth turn", "m4").await;
+    h.send(&padded("Fourth turn"), "m4").await;
 
     let captured = provider.captured();
     assert_eq!(captured.len(), 7, "5 chat + 2 compactions");
 
     let msgs = &captured.last().unwrap().messages;
-    assert_block_v2_layout(msgs, "Fourth turn");
+    assert_block_v2_layout(msgs, &padded("Fourth turn"));
     // ADR-060 v2 §5.4 idempotency trade-off: after the SECOND compression
     // (level 5 strips both the prior marker AND our prior splice), the
     // `injected_round_call_ids` gate refuses re-injecting the same
@@ -1059,9 +1067,9 @@ async fn restart_after_compression_preserves_todo_state() {
     ));
     let mut h = spawn_harness(work_dir, provider.clone(), None).await;
     let sid = h.sid.clone();
-    h.send("u1", "m1").await;
-    h.send("u2", "m2").await;
-    h.send("u3", "m3").await;
+    h.send(&padded("u1"), "m1").await;
+    h.send(&padded("u2"), "m2").await;
+    h.send(&padded("u3"), "m3").await;
     h.compact().await;
     h.shutdown().await;
 
@@ -1242,9 +1250,9 @@ async fn multiple_compressions_write_exactly_one_synthesized_round_to_jsonl() {
     let mut h = spawn_harness(work_dir, provider, None).await;
     let sid = h.sid.clone();
 
-    h.send("u1", "m1").await;
-    h.send("u2", "m2").await;
-    h.send("u3", "m3").await;
+    h.send(&padded("u1"), "m1").await;
+    h.send(&padded("u2"), "m2").await;
+    h.send(&padded("u3"), "m3").await;
     h.compact().await;
     h.compact().await;
     h.compact().await;

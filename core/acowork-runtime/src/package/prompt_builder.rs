@@ -112,7 +112,7 @@ pub const OVERRIDABLE_PROMPTS: &[(&str, &str)] = &[
     // ADR-063 — Runtime prompt.rs constants (2)
     (
         "compact-template.md",
-        "COMPACT_PROMPT (must keep {messages_text} placeholder)",
+        "DISTILL_PROMPT (must keep {messages_text} placeholder)",
     ),
     ("title.md", "TITLE_PROMPT"),
     // ADR-068 — only the abstention override remains of the original ADR-063

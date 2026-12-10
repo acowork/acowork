@@ -519,12 +519,10 @@ pub struct AgentConfig {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub approval_timeout_secs: Option<u64>,
 
-    /// Minimum compression ratio for ADR-061 context compaction (levels 1-7).
-    ///
-    /// Expressed as the *saved* share: 0.90 means "compress until at most
-    /// 10% of the history remains" (e.g. 200K → 20K). `None` = use
-    /// `crate::agent::compression_constants::MIN_COMPRESSION_RATIO` (0.90
-    /// default). Configured via the Agent Setup panel; valid range 0.05–0.95.
+    /// ADR-061 compression ratio — **retired by ADR-131**. Compaction no longer
+    /// targets a ratio; it keeps a contiguous tail of `overflow + headroom` tokens.
+    /// The field is still accepted and echoed so an existing `agent_config.json`
+    /// (and the Agent Setup panel that wrote it) keeps working.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub compression_ratio_threshold: Option<f64>,
 

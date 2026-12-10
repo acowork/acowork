@@ -112,6 +112,12 @@ pub enum SummaryError {
     /// The LLM call did not finish within its share of the compaction
     /// deadline (ADR-083). The next tier may still be fast enough.
     Timeout,
+    /// ADR-131 §3.4: the model hit its output limit. A cut-off summary reads
+    /// like a complete one and would land in history as if it were.
+    Truncated,
+    /// ADR-131 §3.4: the request carries tools (it must, or the prefix cache
+    /// stops matching) and the model used one instead of summarizing.
+    ToolCall,
 }
 
 impl std::fmt::Display for SummaryError {
@@ -130,6 +136,12 @@ impl std::fmt::Display for SummaryError {
                 )
             }
             SummaryError::Timeout => write!(f, "compact model did not answer within its deadline"),
+            SummaryError::Truncated => {
+                write!(f, "compact model hit its output limit — summary is cut off")
+            }
+            SummaryError::ToolCall => {
+                write!(f, "compact model called a tool instead of summarizing")
+            }
         }
     }
 }
@@ -404,7 +416,7 @@ impl EpisodeDistiller {
                 "Cannot compact empty context".to_string(),
             ));
         }
-        let prompt = crate::prompt::COMPACT_PROMPT.replace("{messages_text}", &messages_text);
+        let prompt = crate::prompt::DISTILL_PROMPT.replace("{messages_text}", &messages_text);
         compact_with_llm(
             &prompt,
             provider,
@@ -549,6 +561,55 @@ pub(crate) fn format_messages(messages: &[ChatMessage]) -> String {
 /// every reasoning model's compaction behaviour for zero real information.
 pub(crate) fn aux_thinking_mode() -> Option<String> {
     Some("disabled".to_string())
+}
+
+/// ADR-131 §3.3/§3.4: send a **replayed** compaction request and gate the answer.
+///
+/// The request is built by the caller (`AgentLoop::build_compaction_request`) so
+/// that it stays a byte-for-byte prefix of the previous real request: same
+/// system prompt, same tools, same messages up to the cut, plus one appended
+/// instruction. This function only sends it and enforces the three failure
+/// conditions that the old `tools: None` prevented physically:
+///
+/// 1. the output limit was hit — the summary is cut off and only looks complete;
+/// 2. the model called a tool — it acted instead of summarizing;
+/// 3. no `<summary>` block (the existing quality gate).
+///
+/// Every path returns an error, never a partial summary: a bad summary written
+/// into history is worse than a retry against the same warm prefix.
+pub(crate) async fn compact_request_with_llm(
+    request: ChatRequest,
+    provider: &dyn Provider,
+) -> Result<(String, UsageInfo)> {
+    let response = provider.chat(request).await.map_err(RuntimeError::Core)?;
+    let usage = response.usage.clone().unwrap_or_default();
+
+    // Provider vocabularies differ: OpenAI-compatible servers say "length",
+    // Anthropic says "max_tokens". Both mean the summary was cut off.
+    if matches!(response.finish_reason.as_deref(), Some("length") | Some("max_tokens")) {
+        return Err(RuntimeError::Summary(SummaryError::Truncated));
+    }
+    if matches!(response.finish_reason.as_deref(), Some("tool_calls"))
+        || response.tool_calls.as_ref().is_some_and(|t| !t.is_empty())
+    {
+        return Err(RuntimeError::Summary(SummaryError::ToolCall));
+    }
+
+    let raw_content = response.content.trim();
+    // Never fall back to `reasoning_content`: it is the model's internal
+    // monologue, not a summary.
+    let content = strip_think_block(raw_content);
+    if content.is_empty() {
+        let hint = if raw_content.is_empty() {
+            " (content was empty — model may have ignored thinking_mode=disabled)"
+        } else {
+            " (response contained only thinking/reasoning blocks that were stripped)"
+        };
+        return Err(RuntimeError::Summary(SummaryError::Empty(hint.to_string())));
+    }
+    validate_summary_output(&content)?;
+    let summary = extract_block(&content, "summary").expect("validated above");
+    Ok((sanitize_summary_text(&summary), usage))
 }
 
 /// Send a compaction prompt to the LLM and return the plain-text response.
@@ -707,6 +768,7 @@ mod tests {
     struct StubProvider {
         content: String,
         usage: Option<UsageInfo>,
+        finish_reason: Option<String>,
     }
 
     impl StubProvider {
@@ -714,13 +776,20 @@ mod tests {
             Self {
                 content: content.to_string(),
                 usage: None,
+                finish_reason: None,
             }
         }
         fn with_usage(content: &str, usage: UsageInfo) -> Self {
             Self {
                 content: content.to_string(),
                 usage: Some(usage),
+                finish_reason: None,
             }
+        }
+        /// ADR-131 §3.4: simulate a provider that stopped for a non-answer reason.
+        fn with_finish_reason(mut self, reason: &str) -> Self {
+            self.finish_reason = Some(reason.to_string());
+            self
         }
     }
 
@@ -736,6 +805,7 @@ mod tests {
             Ok(ChatResponse {
                 content: self.content.clone(),
                 usage: self.usage.clone(),
+                finish_reason: self.finish_reason.clone(),
                 ..Default::default()
             })
         }
@@ -759,6 +829,63 @@ mod tests {
         ) -> std::result::Result<u64, acowork_core::AcoworkError> {
             Ok(0)
         }
+    }
+
+    /// ADR-131 §3.4: with the wire tools on the request (they must be there for
+    /// the prefix cache to hit), the old `tools: None` no longer physically stops
+    /// a model from acting instead of summarizing — these three checks do.
+    fn compaction_stub_request() -> ChatRequest {
+        ChatRequest {
+            model: "compact-model".to_string(),
+            messages: vec![ChatMessage::user("replayed history")],
+            temperature: None,
+            max_tokens: Some(4096),
+            tools: None,
+            reasoning_effort: None,
+            thinking_mode: None,
+        }
+    }
+
+    #[tokio::test]
+    async fn compact_request_rejects_a_truncated_summary() {
+        let provider = StubProvider::new("<summary>half a sum").with_finish_reason("length");
+        let err = compact_request_with_llm(compaction_stub_request(), &provider)
+            .await
+            .unwrap_err();
+        assert!(
+            matches!(err, RuntimeError::Summary(SummaryError::Truncated)),
+            "a cut-off summary must be rejected, got: {err}"
+        );
+
+        // Anthropic spells the same condition differently.
+        let provider = StubProvider::new("<summary>half a sum").with_finish_reason("max_tokens");
+        let err = compact_request_with_llm(compaction_stub_request(), &provider)
+            .await
+            .unwrap_err();
+        assert!(matches!(err, RuntimeError::Summary(SummaryError::Truncated)));
+    }
+
+    #[tokio::test]
+    async fn compact_request_rejects_a_tool_call_instead_of_a_summary() {
+        let provider = StubProvider::new("<summary>never mind</summary>").with_finish_reason("tool_calls");
+        let err = compact_request_with_llm(compaction_stub_request(), &provider)
+            .await
+            .unwrap_err();
+        assert!(
+            matches!(err, RuntimeError::Summary(SummaryError::ToolCall)),
+            "a tool call must be rejected, got: {err}"
+        );
+    }
+
+    #[tokio::test]
+    async fn compact_request_returns_only_the_summary_block() {
+        let provider = StubProvider::new(
+            "here you go:\n<summary>the work is half done, tests still red</summary>\ndone",
+        );
+        let (summary, _usage) = compact_request_with_llm(compaction_stub_request(), &provider)
+            .await
+            .expect("a clean answer is accepted");
+        assert_eq!(summary, "the work is half done, tests still red");
     }
 
     #[tokio::test]

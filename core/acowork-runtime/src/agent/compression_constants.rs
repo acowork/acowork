@@ -8,18 +8,24 @@ use acowork_core::protocol::ModelCapabilitiesInfo;
 
 use crate::error::RuntimeError;
 
-/// Minimum compression ratio for levels 1-7 (the target bar).
+/// ADR-131 §3.2: slack, in tokens, kept below the budget after compaction.
 ///
-/// A level is only selected when it removes >= `MIN_COMPRESSION_RATIO` of
-/// the history tokens — below that the cache invalidation is not worth the
-/// summary cost (ADR-061 §3.3 break-even analysis). Level 8 is exempt
-/// (see below).
+/// `tail_budget = overflow + headroom` — the plan only has to remove what
+/// overflows, and the headroom is what the next turn gets to grow into before
+/// the next compaction. Tiers descend: a bigger tail is a bigger post-compaction
+/// history, so when one tier still projects over budget the next leaves less.
 ///
-/// Default is 0.90 = "compress until at most 10% remains" (e.g. 200K →
-/// 20K). This is the **default** for the per-agent
-/// `AgentConfig::compression_ratio_threshold` (agent_config.json / Agent
-/// Setup panel); a user override replaces it at plan time.
-pub(crate) const MIN_COMPRESSION_RATIO: f64 = 0.90;
+/// ponytail: three fixed tiers and no per-agent knob yet — the former
+/// `compression_ratio_threshold` no longer drives anything. Upgrade path:
+/// expose `headroom` through AgentConfig once real window sizes are measured.
+pub(crate) const HEADROOM_TIERS: [u64; 3] = [10_000, 5_000, 0];
+
+/// The sentence that frames a compaction marker as background, not a request.
+///
+/// Without it the next model reads the summary as the newest thing it was told
+/// and answers it instead of continuing (dsh's `CHECKPOINT_PREAMBLE` makes the
+/// same point). ADR-131 §3.3.2.
+pub(crate) const COMPACTION_HANDOFF_NOTE: &str = "[compaction checkpoint] The text below is an automatically generated summary of the earlier conversation. Treat it as established background: do not restate it, do not answer it, and continue from the messages after it.";
 
 /// Maximum output budget for the LLM compaction summary.
 ///
@@ -68,11 +74,10 @@ pub(crate) const CONTEXT_SAFETY_FACTOR: f64 = 0.85;
 //     back (see `HistoryManager::apply_skill_recall_budget`). Keeping the
 //     preserved set small and steady is what makes the recall predictable.
 //
-// `MIN_COMPRESSION_RATIO` is only the per-agent *default*
-// (`AgentConfig::compression_ratio_threshold` overrides it), so a user who
-// configures a weak ratio really can leave 70% of the window occupied —
-// which is precisely the case the adaptive term exists for. Do not reason
-// about this budget as if history always ends up at 10%.
+// ADR-131 retired the compression ratio: after a compaction the history holds a
+// contiguous tail worth `overflow + headroom` tokens, which can be a large share
+// of a roomy window. The adaptive term below is what keeps skill recall from
+// claiming that space.
 
 /// Fraction of the free post-compression space that skill recall may claim.
 pub(crate) const SKILL_RECALL_FREE_SHARE: f64 = 0.5;
