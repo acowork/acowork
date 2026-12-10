@@ -38,6 +38,7 @@ const h = vi.hoisted(() => ({
     closeOthers: vi.fn(),
     closeAllFiles: vi.fn(),
     refreshFile: vi.fn(),
+    refreshDoc: vi.fn(),
     openFile: vi.fn(),
     openPreview: vi.fn(),
   },

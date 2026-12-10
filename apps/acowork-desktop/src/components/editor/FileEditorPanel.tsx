@@ -182,6 +182,7 @@ export function FileEditorPanel({ width, rightGutter = 0 }: { width: number; rig
     const closeOthers = useFileEditorStore((s) => s.closeOthers);
     const closeAllFiles = useFileEditorStore((s) => s.closeAllFiles);
     const refreshFile = useFileEditorStore((s) => s.refreshFile);
+    const refreshDoc = useFileEditorStore((s) => s.refreshDoc);
     const openFile = useFileEditorStore((s) => s.openFile);
     const openPreview = useFileEditorStore((s) => s.openPreview);
     const getActiveSessionId = useChatStore((s) => s.getActiveSessionId);
@@ -1439,13 +1440,21 @@ export function FileEditorPanel({ width, rightGutter = 0 }: { width: number; rig
     }, [selectedAgentId, addToChatTarget]);
 
     /**
-     * Re-fetch the right-clicked tab's content from Gateway, replacing both
-     * the displayed content and the originalContent baseline. This silently
-     * discards any local edits — for dirty files we ask for confirmation
-     * first (matching the FileTree delete-confirm fallback pattern) to avoid
-     * surprising the user.
+     * Re-fetch the right-clicked tab's content from its source of record,
+     * replacing both the displayed content and the originalContent baseline.
+     *
+     * - Workspace files (`kind === "file"`): this silently discards any local
+     *   edits — for dirty files we ask for confirmation first (matching the
+     *   FileTree delete-confirm fallback pattern) to avoid surprising the user.
+     * - Doc-service previews (`kind === "doc"`): read-only, never dirty, so
+     *   no confirmation is needed; the store re-reads the body (Markdown) or
+     *   invalidates the byte cache and bumps `previewSeq` (imported file).
      */
     const handleTabRefresh = useCallback(async (file: OpenFile) => {
+        if (file.kind === "doc") {
+            await refreshDoc(file.id);
+            return;
+        }
         if (file.kind !== "file" || file.loading) return;
         if (file.dirty) {
             const confirmed = window.confirm(
@@ -1454,7 +1463,7 @@ export function FileEditorPanel({ width, rightGutter = 0 }: { width: number; rig
             if (!confirmed) return;
         }
         await refreshFile(file.id);
-    }, [refreshFile]);
+    }, [refreshFile, refreshDoc]);
 
     const handleCloseTab = useCallback((file: OpenFile) => {
         if (file.dirty) {
@@ -1548,12 +1557,15 @@ export function FileEditorPanel({ width, rightGutter = 0 }: { width: number; rig
         if (!target) return [];
         const canCloseOthers = openFiles.length > 1;
         const canCloseAll = openFiles.length > 0;
-        // Add to Chat / Refresh only apply to workspace files — URL-preview
+        // Add to Chat / Preview only apply to workspace files — URL-preview
         // tabs have no relPath/absPath to attach and no Gateway endpoint
-        // to refetch.
+        // to refetch. Refresh additionally covers doc-service previews:
+        // their body/bytes come from the doc service, which another writer
+        // (an agent, the doc panel) may have updated since the tab loaded.
         const showFileActions = target.kind === "file";
+        const isDocTab = target.kind === "doc";
         const canAddToChat = showFileActions && addToChatDisabledReason === null;
-        const canRefresh = showFileActions && !target.loading;
+        const canRefresh = (showFileActions || isDocTab) && !target.loading;
         // Preview is only useful for files that have a preview view
         // (Markdown / HTML / SVG), and only when the tab is currently in source
         // mode — switching preview → preview would be a no-op. SVG is included
@@ -1575,6 +1587,8 @@ export function FileEditorPanel({ width, rightGutter = 0 }: { width: number; rig
                 disabled: !canAddToChat,
                 onClick: () => { if (canAddToChat) handleTabAddToChat(target); },
             });
+        }
+        if (showFileActions || isDocTab) {
             items.push({
                 key: "refresh",
                 icon: <RefreshCw size={14} />,
@@ -1582,14 +1596,16 @@ export function FileEditorPanel({ width, rightGutter = 0 }: { width: number; rig
                 disabled: !canRefresh,
                 onClick: () => { if (canRefresh) void handleTabRefresh(target); },
             });
-            items.push({
-                key: "open-preview",
-                icon: <Eye size={14} />,
-                label: t("fileEditor.openPreview"),
-                disabled: !canPreview,
-                title: canPreview ? undefined : t("fileEditor.previewDisabled"),
-                onClick: () => { if (canPreview) handleTabPreview(target); },
-            });
+            if (showFileActions) {
+                items.push({
+                    key: "open-preview",
+                    icon: <Eye size={14} />,
+                    label: t("fileEditor.openPreview"),
+                    disabled: !canPreview,
+                    title: canPreview ? undefined : t("fileEditor.previewDisabled"),
+                    onClick: () => { if (canPreview) handleTabPreview(target); },
+                });
+            }
             // Close-group items below are visually separated from the
             // "view" group (Add to Chat / Refresh / Preview) by a divider.
             items.push({
@@ -2171,7 +2187,14 @@ export function FileEditorPanel({ width, rightGutter = 0 }: { width: number; rig
                         </div>
                     ) : activeFile.docEntry && isImportedEntry(activeFile.docEntry) ? (
                         <div className="h-full min-h-0">
-                            <DocFilePreview entry={activeFile.docEntry} />
+                            {/* `previewSeq` bumps on tab refresh — the viewers
+                                add it to their fetch effect deps, so the mounted
+                                preview re-reads the (cache-invalidated) bytes
+                                without a full tab remount. */}
+                            <DocFilePreview
+                                entry={activeFile.docEntry}
+                                previewSeq={activeFile.previewSeq}
+                            />
                         </div>
                     ) : (
                         <DocMarkdownView

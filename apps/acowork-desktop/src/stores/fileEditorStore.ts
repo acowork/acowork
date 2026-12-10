@@ -6,12 +6,14 @@ import { invalidateWorkspaceFileBlob } from "../lib/workspaceFileBlob";
 import { HOSTED_PREVIEW_EXT_RE } from "../components/editor/filePreview";
 import { log } from "../lib/logger";
 import { getDoc } from "../lib/doc-api";
+import { docFileRef } from "../lib/docFileBlob";
 import {
     docEntryFileName,
     docEntryFromRead,
     isImportedEntry,
     type DocEntryRef,
 } from "../lib/docEntry";
+import type { DocRead } from "../lib/doc-types";
 import type { GitCommitDto } from "./gitStore";
 
 /**
@@ -388,6 +390,13 @@ interface FileEditorState {
      *  when the tab turned dirty while the fetch was in flight — used by
      *  fs-event-triggered silent reloads so user input is never clobbered. */
     refreshFile: (fileId: string, opts?: { skipIfDirty?: boolean }) => Promise<void>;
+    /** Re-read a doc-service preview tab (kind === "doc") from the doc
+     *  service. Markdown bodies go through `getDoc` again; imported entries
+     *  (pdf / docx / xlsx / pptx / image) have no Markdown read — their bytes
+     *  live in the blob LRU, so the refresh drops the cached entry and bumps
+     *  `previewSeq`, which the pane keys the byte viewer on (remount → fresh
+     *  fetch through the doc route). No-op while a load is already in flight. */
+    refreshDoc: (fileId: string) => Promise<void>;
     /** ADR-058: clear the external-change conflict markers on a tab
      *  (the "Keep mine" answer to a disk-change toast). Purely local —
      *  the disk state itself is untouched. */
@@ -520,6 +529,24 @@ const DOC_MIME_MAP: Record<string, string> = {
 function inferDocMimeType(fileName: string): string {
     const ext = fileName.split(".").pop()?.toLowerCase() || "";
     return DOC_MIME_MAP[ext] ?? "application/octet-stream";
+}
+
+/**
+ * The OpenFile fields a fresh doc-service read owns: body, baseline, entry
+ * metadata and the display path/name. Shared by `openDocEntry`'s first load
+ * and `refreshDoc`'s re-read so the two paths can never drift.
+ */
+function docReadPatch(read: DocRead): Partial<OpenFile> {
+    const entry = docEntryFromRead(read);
+    return {
+        content: read.content,
+        originalContent: read.content,
+        loading: false,
+        docEntry: entry,
+        docVersion: read.meta.version,
+        relPath: `doc:${read.path}`,
+        fileName: docEntryFileName(entry),
+    };
 }
 
 export const useFileEditorStore = create<FileEditorState>((set, get) => ({
@@ -868,18 +895,7 @@ export const useFileEditorStore = create<FileEditorState>((set, get) => ({
             .then((read) => {
                 set((state) => ({
                     openFiles: state.openFiles.map((f) =>
-                        f.id === fileId
-                            ? {
-                                  ...f,
-                                  content: read.content,
-                                  originalContent: read.content,
-                                  loading: false,
-                                  docEntry: docEntryFromRead(read),
-                                  docVersion: read.meta.version,
-                                  relPath: `doc:${read.path}`,
-                                  fileName: docEntryFileName(docEntryFromRead(read)),
-                              }
-                            : f,
+                        f.id === fileId ? { ...f, ...docReadPatch(read) } : f,
                     ),
                 }));
             })
@@ -1265,6 +1281,57 @@ export const useFileEditorStore = create<FileEditorState>((set, get) => ({
             set((state) => ({
                 openFiles: state.openFiles.map((f) =>
                     f.id === fileId ? { ...f, loading: false } : f,
+                ),
+            }));
+        }
+    },
+
+    /**
+     * Re-read a doc-service tab from the doc service (tab right-click →
+     * Refresh). Two feeds, two paths — mirroring how `openDocEntry` loads
+     * them in the first place:
+     *
+     * - Markdown body: a fresh `getDoc` replaces content + baseline, exactly
+     *   like the initial load. Read-only tabs are never dirty, so no
+     *   discard-confirmation is needed.
+     * - Imported entry (pdf / docx / xlsx / pptx / image): the bytes live in
+     *   the shared blob LRU under the `__doc__` sentinel coordinates; the
+     *   body never goes through `content`. Invalidate that cache entry and
+     *   bump `previewSeq` — the same two-step `refreshFile` uses for
+     *   workspace document tabs — so the mounted viewer re-fetches.
+     */
+    refreshDoc: async (fileId: string) => {
+        const file = get().openFiles.find((f) => f.id === fileId);
+        if (!file || file.kind !== "doc" || !file.docId || file.loading) return;
+        const entry = file.docEntry;
+        if (entry && isImportedEntry(entry)) {
+            const ref = docFileRef(entry);
+            invalidateWorkspaceFileBlob(ref.agentId, ref.workspaceId, ref.relPath);
+            set((state) => ({
+                openFiles: state.openFiles.map((f) =>
+                    f.id === fileId ? { ...f, previewSeq: (f.previewSeq ?? 0) + 1 } : f,
+                ),
+            }));
+            return;
+        }
+        set((state) => ({
+            openFiles: state.openFiles.map((f) =>
+                f.id === fileId ? { ...f, loading: true } : f,
+            ),
+        }));
+        try {
+            const read = await getDoc(file.docId);
+            set((state) => ({
+                openFiles: state.openFiles.map((f) =>
+                    f.id === fileId ? { ...f, ...docReadPatch(read), saveError: undefined } : f,
+                ),
+            }));
+        } catch (e: unknown) {
+            log.warn(`[fileEditor] refreshDoc ${file.docId} failed:`, e);
+            const message = e instanceof Error ? e.message : String(e);
+            set((state) => ({
+                openFiles: state.openFiles.map((f) =>
+                    f.id === fileId ? { ...f, loading: false, saveError: message } : f,
                 ),
             }));
         }

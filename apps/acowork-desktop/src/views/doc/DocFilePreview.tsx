@@ -37,9 +37,14 @@ export function DocFilePreview({
   entry,
   /** Docs panel: after craft handoff, clear selection and stay on the folder. */
   dismissDocSelection = false,
+  /** Editor-tab refresh counter (`OpenFile.previewSeq`). Threaded into every
+   *  byte-fed viewer's fetch effect so a tab refresh re-reads the (already
+   *  cache-invalidated) bytes in place. The doc-library panel never bumps it. */
+  previewSeq,
 }: {
   entry: DocEntryRef;
   dismissDocSelection?: boolean;
+  previewSeq?: number;
 }) {
   const { t } = useTranslation();
   const file = docFileRef(entry);
@@ -51,7 +56,10 @@ export function DocFilePreview({
   const visualApp = apps ? pickVisualApp(apps, file.fileName) : null;
   const waitForVisualApp = apps === null && isHostedPreviewCandidate(file.fileName);
   // 图片要 blob URL（canvas 裁剪 / <img src>）；文档类 viewer 自己拉字节。
-  const imageBlob = useWorkspaceFileBlob(isImage ? file : null, { mode: "url" });
+  const imageBlob = useWorkspaceFileBlob(isImage ? file : null, {
+    mode: "url",
+    reloadSeq: previewSeq,
+  });
 
   if (waitForVisualApp) return <Busy label={t("common.loading")} />;
 
@@ -82,7 +90,7 @@ export function DocFilePreview({
 
   return (
     <Suspense fallback={<Busy label={t("common.loading")} />}>
-      {renderDocumentViewer(file, {})}
+      {renderDocumentViewer({ ...file, previewSeq }, {})}
     </Suspense>
   );
 }

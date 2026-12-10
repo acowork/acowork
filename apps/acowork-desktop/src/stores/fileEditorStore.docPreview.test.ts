@@ -20,6 +20,7 @@ const h = vi.hoisted(() => ({
 
 vi.mock("../lib/workspaceFileBlob", () => ({
   invalidateWorkspaceFileBlob: h.invalidate,
+  primeWorkspaceFileBlob: vi.fn(),
   fetchWorkspaceFileBlob: vi.fn(),
   fetchWorkspaceFileBlobUrl: vi.fn(),
   saveWorkspaceFileToDisk: vi.fn(),
@@ -147,5 +148,99 @@ describe("refreshFile invalidates the blob feed", () => {
     expect(fetchSpy).toHaveBeenCalledTimes(1);
     // Text/image tabs bump the same seq so preview consumers re-read.
     expect(tab("docs/logo.png").previewSeq).toBe(1);
+  });
+});
+
+/**
+ * `refreshDoc` — the doc-preview tab's right-click Refresh. Mirrors the two
+ * load paths `openDocEntry` established: a Markdown body re-reads through the
+ * doc proxy (`GET /api/doc/docs/{id}`); an imported entry has no body read at
+ * all — its bytes live in the blob LRU under the `__doc__` sentinel, so the
+ * refresh drops that cache entry and bumps `previewSeq` for the mounted viewer.
+ */
+describe("refreshDoc (doc-service preview tabs)", () => {
+  const docTab = (id: string) =>
+    useFileEditorStore.getState().openFiles.find((f) => f.id === id)!;
+
+  const mdRead = (content: string, version: number) =>
+    ({
+      ok: true,
+      json: async () => ({
+        meta: {
+          doc_id: "doc-1",
+          name: "纪要",
+          version,
+          created_at: "2026-01-01T00:00:00Z",
+          updated_at: "2026-01-01T00:00:00Z",
+          deleted: false,
+          ext: null,
+        },
+        content,
+        path: "研发/纪要.md",
+      }),
+    }) as unknown as Response;
+
+  it("re-fetches the Markdown body and replaces content + baseline + version", async () => {
+    fetchSpy.mockResolvedValue(mdRead("v1", 1));
+    useFileEditorStore.getState().openDocEntry({
+      docId: "doc-1",
+      path: "研发/纪要.md",
+      name: "纪要",
+    });
+    await vi.waitFor(() => expect(docTab("doc:doc-1").loading).toBe(false));
+    expect(docTab("doc:doc-1").content).toBe("v1");
+
+    fetchSpy.mockClear();
+    fetchSpy.mockResolvedValue(mdRead("v2", 2));
+    await useFileEditorStore.getState().refreshDoc("doc:doc-1");
+
+    expect(fetchSpy).toHaveBeenCalledTimes(1);
+    const f = docTab("doc:doc-1");
+    expect(f.content).toBe("v2");
+    expect(f.originalContent).toBe("v2");
+    expect(f.docVersion).toBe(2);
+    expect(f.loading).toBe(false);
+  });
+
+  it("an imported entry refresh drops the doc blob cache and bumps previewSeq — no fetch", async () => {
+    useFileEditorStore.getState().openDocEntry({
+      docId: "doc-2",
+      path: "研发/report.pdf",
+      name: "report",
+      ext: "pdf",
+    });
+    expect(docTab("doc:doc-2").loading).toBe(false);
+
+    h.invalidate.mockClear();
+    fetchSpy.mockClear();
+    await useFileEditorStore.getState().refreshDoc("doc:doc-2");
+
+    // The byte cache key is the sentinel triple (docFileRef), not the tab id.
+    expect(h.invalidate).toHaveBeenCalledWith("__doc__", "doc-2", "report.pdf");
+    expect(fetchSpy).not.toHaveBeenCalled();
+    expect(docTab("doc:doc-2").previewSeq).toBe(1);
+  });
+
+  it("is a no-op while the initial load is still in flight", async () => {
+    let release: (r: Response) => void = () => {};
+    fetchSpy.mockReturnValue(
+      new Promise<Response>((res) => {
+        release = res;
+      }),
+    );
+    useFileEditorStore.getState().openDocEntry({
+      docId: "doc-3",
+      path: "研发/待完成.md",
+      name: "待完成",
+    });
+    expect(docTab("doc:doc-3").loading).toBe(true);
+
+    fetchSpy.mockClear();
+    await useFileEditorStore.getState().refreshDoc("doc:doc-3");
+    expect(fetchSpy).not.toHaveBeenCalled();
+
+    // Let the pending open-load settle so the shared store state stays clean.
+    release(mdRead("v1", 1));
+    await vi.waitFor(() => expect(docTab("doc:doc-3").loading).toBe(false));
   });
 });
