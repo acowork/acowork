@@ -32,6 +32,7 @@ import {
   type ContextMenuItem,
 } from "../common/ContextMenu";
 import { MarkdownPreviewView } from "./MarkdownPreviewView";
+import { flashSearchHitLine } from "./searchHitFlash";
 import { DocMarkdownView } from "../../views/doc/DocMarkdownView";
 import { DocFilePreview } from "../../views/doc/DocFilePreview";
 import { isImportedEntry } from "../../lib/docEntry";
@@ -570,6 +571,7 @@ export function FileEditorPanel({ width, rightGutter = 0 }: { width: number; rig
             const safeLine = Math.min(Math.max(nav.line, 1), lineCount);
             ed.setPosition({ lineNumber: safeLine, column: nav.column });
             ed.revealLineInCenter(safeLine);
+            flashSearchHitLine(ed, safeLine);
             if (nav.endColumn !== undefined) {
                 ed.setSelection({
                     startLineNumber: safeLine,
@@ -613,6 +615,7 @@ export function FileEditorPanel({ width, rightGutter = 0 }: { width: number; rig
             // Editor already has the right model — navigate immediately.
             ed!.revealLineInCenter(line);
             ed!.setPosition({ lineNumber: line, column: 1 });
+            flashSearchHitLine(ed!, line);
         } else {
             // Model hasn't switched yet (or editor not mounted) —
             // defer to onDidChangeModel, or to the editor mount when Monaco

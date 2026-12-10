@@ -699,19 +699,24 @@ export function WorkspaceExplorer() {
         el.select();
     }, [workspaceSearchFocusSeq]);
 
-    const handleSearchSelect = useCallback((relPath: string) => {
+    const handleSearchSelect = useCallback((relPath: string, line?: number) => {
         if (!selectedAgentId) return;
         // Previewable files (images, SVG, Markdown, HTML) open in preview;
         // everything else opens in Monaco. Single rule shared with
         // `handleFileDoubleClick` so both entry points can't drift.
         // Office formats that need a craft app go through the install gate
         // before openPreview — no local Office→PDF convert path.
+        // `line` (the content-search hit) is forwarded to `openFile`, which
+        // sets `cursorLine` and makes Monaco reveal it after the model loads
+        // (see FileEditorPanel's cursorLine effect). The preview renderer
+        // has no line-addressing, so a previewable hit opens at its top as
+        // before.
         if (isWorkspacePreviewable(relPath)) {
             void ensureCraftThenOpen(relPath, () =>
                 openPreview(selectedAgentId, currentWorkspaceId, relPath),
             );
         } else {
-            void openFile(selectedAgentId, currentWorkspaceId, relPath);
+            void openFile(selectedAgentId, currentWorkspaceId, relPath, line);
         }
         setSearchQuery("");
         setSearchFocused(false);
@@ -771,7 +776,7 @@ export function WorkspaceExplorer() {
             if (e.ctrlKey || e.metaKey) {
                 handleSearchAddToChat(item);
             } else {
-                handleSearchSelect(item.relPath);
+                handleSearchSelect(item.relPath, item.line);
             }
         }
     }, [matchingRows, focusedIdx, handleSearchSelect, handleSearchAddToChat]);
@@ -1341,7 +1346,7 @@ export function WorkspaceExplorer() {
                                             key={`${f.relPath}:${f.line ?? 0}`}
                                             onMouseDown={(e) => e.preventDefault()}
                                             onMouseEnter={() => setFocusedIdx(idx)}
-                                            onClick={() => handleSearchSelect(f.relPath)}
+                                            onClick={() => handleSearchSelect(f.relPath, f.line)}
                                             // Names clip on very narrow panes, so the
                                             // full path stays reachable on hover.
                                             title={f.relPath}

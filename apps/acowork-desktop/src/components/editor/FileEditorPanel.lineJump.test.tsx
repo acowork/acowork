@@ -83,6 +83,13 @@ function makeEditor(model: ReturnType<typeof makeModel>) {
     revealRangeInCenter: record("revealRangeInCenter"),
     addCommand: record("addCommand"),
     addAction: record("addAction"),
+    // searchHitFlash.ts calls .clear() on the returned collection; the
+    // generic record() proxy only returns {dispose}, so give this one the
+    // real surface.
+    createDecorationsCollection: (...args: unknown[]) => {
+        (calls.createDecorationsCollection ??= []).push(args);
+        return { clear: () => {}, dispose: () => {} };
+    },
   };
   const editor = new Proxy(base, {
     get: (target, key) =>
@@ -260,6 +267,14 @@ describe("FileEditorPanel line jump on first open", () => {
 
     expect(editorCalls.setPosition?.at(-1)).toEqual([{ lineNumber: 42, column: 1 }]);
     expect(editorCalls.revealLineInCenter?.at(-1)).toEqual([42]);
+    // The jump must also flash the hit line — a caret alone is easy to miss
+    // (the defect this covers: search results opened the file at the top
+    // with no visible marker even once the line was revealed).
+    const flash = editorCalls.createDecorationsCollection?.at(-1)?.[0] as
+        Array<{ range: { startLineNumber: number }; options: { className?: string; isWholeLine?: boolean } }>;
+    expect(flash[0].range.startLineNumber).toBe(42);
+    expect(flash[0].options.isWholeLine).toBe(true);
+    expect(flash[0].options.className).toBe("editor-search-hit-flash");
   });
 
   it("clamps a stale line anchor to the model's real length", async () => {

@@ -1137,6 +1137,21 @@ body {
   -webkit-appearance: none;
 }
 
+/* Transient highlight of the line a search-result click navigated to
+ * (see components/editor/searchHitFlash.ts). The class is applied by a
+ * Monaco whole-line decoration; the JS side removes the decoration after
+ * FLASH_TTL_MS, so the animation here only needs to cover that window. */
+@keyframes editor-search-hit-flash {
+  0%   { background-color: color-mix(in srgb, var(--color-accent) 28%, transparent); }
+  70%  { background-color: color-mix(in srgb, var(--color-accent) 28%, transparent); }
+  100% { background-color: transparent; }
+}
+.editor-search-hit-flash {
+  animation: editor-search-hit-flash 1.6s ease-out forwards;
+  /* Monaco paints line decorations behind the text; keep the caret visible. */
+  z-index: 0 !important;
+}
+
 /* Reduced motion */
 @media (prefers-reduced-motion: reduce) {
 
