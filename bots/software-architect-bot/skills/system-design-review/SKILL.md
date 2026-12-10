@@ -13,6 +13,8 @@ triggers:
 tool_deps:
   - file_read
   - doc_read
+  - doc_edit
+  - doc_grep
   - doc_search
   - pm_get_task
   - pm_add_activity

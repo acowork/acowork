@@ -2,7 +2,7 @@
 # A professional project manager for requirements, planning, tracking, risk, and communication.
 
 agent_id = "com.acowork.project-manager"
-version = "1.4.0"
+version = "1.5.0"
 name = "PM"
 role = "Project Manager"
 description = "A professional project manager skilled in requirements analysis, task decomposition, progress tracking, risk assessment, and team coordination."
@@ -168,7 +168,7 @@ why = "PRDs, plans, reports and meeting notes go into the shared library, versio
 # also the only one that may rename or prune them. Documents it writes are
 # moved into place with `doc_move` rather than overwritten blind.
 tools = [
-  "doc_list", "doc_read", "doc_stat", "doc_write", "doc_move",
+  "doc_list", "doc_read", "doc_grep", "doc_stat", "doc_write", "doc_edit", "doc_move",
   "doc_mkdir", "doc_list_requests", "doc_check_request",
 ]
 

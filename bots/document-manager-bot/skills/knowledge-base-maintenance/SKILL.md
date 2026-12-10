@@ -11,6 +11,8 @@ triggers:
   - docs maintenance
 tool_deps:
   - doc_read
+  - doc_edit
+  - doc_grep
   - doc_write
   - doc_list
   - doc_search

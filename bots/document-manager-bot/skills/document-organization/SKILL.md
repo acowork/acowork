@@ -11,6 +11,8 @@ triggers:
   - docs IA
 tool_deps:
   - doc_read
+  - doc_edit
+  - doc_grep
   - doc_write
   - doc_mkdir
   - doc_move

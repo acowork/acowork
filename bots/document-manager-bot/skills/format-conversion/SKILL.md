@@ -11,6 +11,8 @@ triggers:
   - HTML
 tool_deps:
   - doc_read
+  - doc_edit
+  - doc_grep
   - doc_write
   - doc_stat
   - mcp_memory__memory_store

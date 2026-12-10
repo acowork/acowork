@@ -13,6 +13,8 @@ tool_deps:
   - file_read
   - file_write
   - doc_read
+  - doc_edit
+  - doc_grep
   - doc_search
   - shell
   - mcp_memory__memory_recall

@@ -2,7 +2,7 @@
 # A frontend engineer who implements UI in the repository's own stack and proves it in a real browser.
 
 agent_id = "com.acowork.frontend-engineer"
-version = "1.0.2"
+version = "1.1.0"
 name = "FE"
 role = "Frontend Application Engineer"
 description = "A frontend application engineer skilled in component implementation, state and data wiring, styling systems, accessibility, and rendering performance — verified by driving the running UI in a real browser rather than by reading code."
@@ -159,7 +159,7 @@ why = "Deliverables go into the shared project document tree instead of local fi
 # document tree carries the review verdict, the a11y/perf findings and the
 # verification report.
 tools = [
-  "doc_list", "doc_search", "doc_read", "doc_stat", "doc_write", "doc_move",
+  "doc_list", "doc_search", "doc_grep", "doc_read", "doc_stat", "doc_write", "doc_edit", "doc_move",
   "doc_list_requests", "doc_check_request",
 ]
 

@@ -11,6 +11,8 @@ triggers:
   - project status
 tool_deps:
   - doc_read
+  - doc_edit
+  - doc_grep
   - doc_write
   - mcp_memory__memory_store
   - mcp_memory__memory_recall

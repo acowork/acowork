@@ -11,6 +11,8 @@ triggers:
   - 优先级
 tool_deps:
   - doc_read
+  - doc_edit
+  - doc_grep
   - doc_search
   - doc_write
   - mcp_memory__memory_store

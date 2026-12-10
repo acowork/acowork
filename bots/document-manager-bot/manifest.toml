@@ -2,7 +2,7 @@
 # A documentation management agent for collection, organization, archiving, writing, format conversion, and knowledge base maintenance.
 
 agent_id = "com.acowork.document-manager"
-version = "1.2.1"
+version = "1.3.0"
 name = "Docs"
 role = "Document Manager"
 description = "A document management agent skilled in collecting, organizing, archiving, writing, reviewing, converting, and maintaining documentation and knowledge bases."
@@ -134,7 +134,7 @@ why = "Read and write the shared document library instead of local files"
 # be able to retire a document, and it is the only role that curates the
 # library's own structure.
 tools = [
-  "doc_list", "doc_read", "doc_stat", "doc_search", "doc_write",
+  "doc_list", "doc_read", "doc_stat", "doc_search", "doc_grep", "doc_write", "doc_edit",
   "doc_move", "doc_remove", "doc_mkdir", "doc_rmdir",
   "doc_check_request", "doc_list_requests",
   "doc_list_trash", "doc_restore",

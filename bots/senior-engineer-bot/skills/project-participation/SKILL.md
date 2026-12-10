@@ -19,6 +19,8 @@ tool_deps:
   - doc_list
   - doc_search
   - doc_read
+  - doc_edit
+  - doc_grep
   - doc_stat
   - doc_write
   - doc_move

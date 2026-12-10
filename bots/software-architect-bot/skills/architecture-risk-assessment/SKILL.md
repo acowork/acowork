@@ -12,6 +12,8 @@ triggers:
   - 回滚计划
 tool_deps:
   - doc_read
+  - doc_edit
+  - doc_grep
   - doc_search
   - mcp_memory__memory_store
   - mcp_memory__memory_recall

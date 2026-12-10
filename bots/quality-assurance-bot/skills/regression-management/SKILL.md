@@ -11,6 +11,8 @@ triggers:
   - flaky tests
 tool_deps:
   - doc_read
+  - doc_edit
+  - doc_grep
   - doc_search
   - doc_write
   - pm_get_task
