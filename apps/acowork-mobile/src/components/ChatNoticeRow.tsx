@@ -156,7 +156,7 @@ function ChooseSessionSheet({
   onChoose: (choice: CardChoice) => void
 }) {
   return (
-    <Sheet open onClose={onClose} title={question}>
+    <Sheet open onClose={onClose} title={question} className="sheet-chat">
       {allowNewTask ? (
         <button type="button" className="chat-sheet-option is-primary" onClick={() => onChoose({ forceNew: true })}>
           {tr('开新任务')}

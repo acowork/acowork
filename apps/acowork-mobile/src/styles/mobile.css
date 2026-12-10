@@ -25,7 +25,7 @@
   min-height: var(--touch-min);
 }
 .board-chip.is-active {
-  background: var(--color-tint);
+  background: var(--color-tint-strong);
   color: var(--color-on-tint);
 }
 .board-chip-n { opacity: 0.75; margin-left: 2px; }
@@ -63,8 +63,8 @@
   padding: var(--space-2) var(--space-4);
 }
 .review-btn.approve {
-  background: var(--color-tint);
-  color: #ffffff;
+  background: var(--color-tint-strong);
+  color: var(--color-on-accent);
 }
 .review-btn.reject { color: var(--color-danger); }
 .review-btn:active:not(:disabled) { filter: brightness(0.94); }

@@ -762,7 +762,7 @@ function CardSheet({
   const [free, setFree] = useState('')
   const options = card.options ?? []
   return (
-    <Sheet open onClose={onClose} title={card.kind === 'approval' ? tr('允许执行？') : tr('需要你的回答')}>
+    <Sheet open onClose={onClose} title={card.kind === 'approval' ? tr('允许执行？') : tr('需要你的回答')} className="sheet-chat">
       {card.prompt ? <div className="chat-sheet-question">{renderMarkdown(card.prompt)}</div> : null}
       {card.kind === 'approval' ? (
         <div className="chat-sheet-row">

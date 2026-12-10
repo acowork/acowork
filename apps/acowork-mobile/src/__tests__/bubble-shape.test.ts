@@ -36,10 +36,10 @@ function rule(css: string, selector: string): string {
 
 describe('chat bubble shape', () => {
   it('rounds the three corners at the radius desktop uses too', () => {
-    expect(rule(APP_CSS, '.bubble')).toContain('border-radius: var(--radius-md)')
-    // 12px, which is what `rounded-xl` resolves to on the desktop — one
-    // number on both ends, so the two transcripts read as one design.
-    expect(TOKENS).toMatch(/--radius-md:\s*12px/)
+    expect(rule(APP_CSS, '.bubble')).toContain('border-radius: var(--radius-bubble)')
+    // 14px — desktop's `bubbleShape.ts` rounded-[14px]. `--radius-md` stays
+    // 12px for the textarea exception; the bubble has its own token now.
+    expect(TOKENS).toMatch(/--radius-bubble:\s*14px/)
   })
 
   it('squares the corner next to the speaker avatar, on the correct side', () => {

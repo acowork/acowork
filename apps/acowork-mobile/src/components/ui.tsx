@@ -245,12 +245,14 @@ export function Stepper({
   )
 }
 
-/** Full-screen modal layer (session switcher, pickers). */
-export function Sheet({ open, onClose, children, title }: { open: boolean; onClose: () => void; children: ReactNode; title?: string }) {
+/** Full-screen modal layer (session switcher, pickers). `className` lets a
+ *  caller variant inset its content (the chat decision/addressing sheets)
+ *  without touching the edge-to-edge list look of the other sheets. */
+export function Sheet({ open, onClose, children, title, className }: { open: boolean; onClose: () => void; children: ReactNode; title?: string; className?: string }) {
   if (!open) return null
   return (
     <div className="sheet-backdrop" onClick={onClose} role="presentation">
-      <div className="sheet" onClick={(e) => e.stopPropagation()} role="dialog" aria-modal="true" aria-label={title}>
+      <div className={`sheet${className ? ` ${className}` : ''}`} onClick={(e) => e.stopPropagation()} role="dialog" aria-modal="true" aria-label={title}>
         <div className="sheet-grabber" />
         {title ? <div className="sheet-title">{title}</div> : null}
         <div className="sheet-body">{children}</div>

@@ -19,9 +19,9 @@
  *   through a mask instead of slicing a line in half. Folded and idle, the
  *   reader sees ONLY that fade — the chevron's row is fully transparent, so
  *   no rectangle is drawn over the bubble;
- * - the chevron keeps its own row BELOW the text in BOTH states. Floating it
- *   over the content puts the up-chevron on top of the answer's last line
- *   once expanded, where a transparent control is illegible;
+ * - the chevron costs NO height while folded: its row is pulled up into the
+ *   fade band the mask has already dissolved. Expanded it keeps its own row,
+ *   where a floating arrow would sit on the answer's last line;
  * - the rounded highlight is a pointer affordance, not a permanent skin: it
  *   appears on hover / keyboard focus and disappears again on leave;
  * - the chevron toggles between the two.
@@ -292,16 +292,22 @@ export const CollapsibleChatContent = memo(function CollapsibleChatContent({
       >
         <div ref={contentRef}>{children}</div>
       </div>
-      {/* The chevron keeps a row of its own BELOW the text, outside the clip:
-          a toggle the clip cuts in half is a toggle the reader cannot reach,
-          and one floating over the expanded answer sits on its last line.
-          Its idle surface is fully transparent — no rectangle over the
-          bubble. Only hover / focus paints the rounded highlight. */}
+      {/* The chevron lives OUTSIDE the clip — a toggle the overflow cuts in
+          half is a toggle the reader cannot reach — but folded it is pulled
+          back up into the fade band, where the mask has already dissolved the
+          text. There it costs ZERO vertical space: a 28px control strip under
+          every folded answer is 28px of nothing per message. Expanded it keeps
+          its own row, because there the arrow must not sit on the answer's
+          last line.
+          The `is-folded` rule in `app.css` makes this load-bearing: the clip
+          carries a `mask-image`, and a masked element hit-tests ABOVE a later
+          static sibling, so the button must be positioned or its own strip
+          would swallow the taps into the faded text underneath. */}
       {overflowing && (
         <button
           type="button"
           data-chat-fold-toggle=""
-          className="chat-fold-toggle"
+          className={`chat-fold-toggle${folded ? ' is-folded' : ' is-expanded'}`}
           onClick={toggle}
           aria-expanded={shownExpanded}
           aria-label={shownExpanded ? tr('收起全文') : tr('展开全文')}

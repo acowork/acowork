@@ -30,6 +30,9 @@
 import { act } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
+import { readFileSync } from 'node:fs'
+import { dirname, resolve } from 'node:path'
+import { fileURLToPath } from 'node:url'
 import { CollapsibleChatContent } from '../components/CollapsibleChatContent'
 import {
   FOLD_FADE_BAND_PX,
@@ -42,6 +45,8 @@ import {
 
 let host: HTMLDivElement
 let root: Root
+
+const __dirname = dirname(fileURLToPath(import.meta.url))
 
 beforeEach(() => {
   ;(globalThis as Record<string, unknown>).IS_REACT_ACT_ENVIRONMENT = true
@@ -142,6 +147,33 @@ describe('CollapsibleChatContent', () => {
     expect(clip(container).style.maskImage).toBe('')
     click(toggle(container))
     expect(clip(container).hasAttribute('data-chat-fold-fade')).toBe(true)
+  })
+
+  it('costs no height while folded, and keeps a row once expanded', () => {
+    const container = mountFold(longText())
+    const btn = toggle(container)!
+    // The strip under a folded answer is 28px of nothing per message: the
+    // row is pulled up into the fade band the mask has already dissolved.
+    expect(btn.className).toContain('is-folded')
+    // The same pull-up on desktop is `-mt-7 h-7`; here the numbers live in
+    // `app.css`, so the CSS source is the spec (jsdom applies no stylesheet).
+    const css = readFileSync(resolve(__dirname, '..', 'styles', 'app.css'), 'utf8')
+    const decls = (sel: string) => {
+      const m = css.match(new RegExp(`\\n${sel.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}\\s*\\{([^}]*)\\}`))
+      return m?.[1] ?? ''
+    }
+    expect(decls('.chat-fold-toggle')).toMatch(/height:\s*28px/)
+    expect(decls('.chat-fold-toggle.is-folded')).toMatch(/margin-top:\s*-28px/)
+    // `position: relative` is LOAD-BEARING, not styling: the clip carries a
+    // `mask-image`, and a masked element hit-tests above a later STATIC
+    // sibling. Without it the faded text swallows the taps on the strip the
+    // chevron overlaps, and the control looks right while doing nothing.
+    expect(decls('.chat-fold-toggle')).toMatch(/position:\s*relative/)
+    expect(decls('.chat-fold-toggle')).not.toMatch(/position:\s*absolute/)
+    click(btn)
+    // Expanded the row comes back — the arrow must not sit on the last line.
+    expect(toggle(container)!.className).toContain('is-expanded')
+    expect(decls('.chat-fold-toggle.is-expanded')).toMatch(/margin-top:\s*4px/)
   })
 
   it('keeps the chevron below the text after expanding', () => {

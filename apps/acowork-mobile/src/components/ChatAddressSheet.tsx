@@ -164,7 +164,7 @@ export function ChatAddressSheet({ instanceId, chatSessionId, surface = 'direct'
   }, [picked, onPick])
 
   return (
-    <Sheet open onClose={onClose} title={tr('引用哪些任务作为材料？')}>
+    <Sheet open onClose={onClose} title={tr('引用哪些任务作为材料？')} className="sheet-chat">
       <button
         type="button"
         className="chat-sheet-option is-primary"

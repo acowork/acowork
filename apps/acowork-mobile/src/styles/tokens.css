@@ -2,37 +2,45 @@
  * 44pt minimum touch target and standard system spacing, so the shell
  * matches native-feeling apps rather than looking like a shrunken desktop. */
 
+/* clean-style (t-7ad7639a): the page is the LIGHTEST surface and the layering
+ * comes from the ladder white → #fafafa (list/card face) → #ffffff (raised
+ * control) plus 1px hairlines — not from a gray page under white cards.
+ * Values are the desktop `themes/default.css` ladder re-mapped to mobile
+ * (see 项目管理/p-66e68d1a/调研/t-7ad7639a-mobile-clean-style视觉原型.md). */
 :root {
-  --color-bg: #ededed;
-  --color-bg-elevated: #ffffff;
-  --color-bg-grouped: #ededed;
-  --color-separator: #c6c6c8;
-  /* List-row hairline only. WeChat's list separators are far fainter than
-   * the iOS default #c6c6c8; kept separate from --color-separator so the
-   * switch track / grabber / tabbar border keep their needed weight. */
-  --color-list-sep: #e5e5e5;
-  /* Softened from pure #000000 — a full-black foreground on the light bg
-   * reads as over-contrasted next to WeChat. #191919 is WeChat's own
-   * primary text: still far above AA, but easier on the eyes. */
-  --color-label: #191919;
-  --color-label-secondary: #8e8e93;
+  --color-bg: #ffffff;
+  --color-bg-elevated: #fafafa;
+  --color-bg-grouped: #fcfcfc;
+  /* Navigation bar / TabBar: the one surface deliberately DARKER than the
+   * page, so the chrome reads as chrome without a shadow. */
+  --color-chrome: #f2f2f2;
+  /* A control lifted out of a soft card (search field, form input). */
+  --color-raised: #ffffff;
+  --color-separator: #ececef;
+  /* List-row hairline: desktop's `border-divider` (hsl(0 0% 88%)), one step
+   * heavier than the outer hairline so a row boundary survives at 0.5px. */
+  --color-list-sep: #dedee3;
+  /* clean-style primary ink (desktop `--color-text`, hsl(240 10% 10%)): not
+   * pure black, still far above AA on the white page. */
+  --color-label: #171719;
+  --color-label-secondary: #404040;
   /* TabBar inactive glyph+label. Deliberately its own token (not a darker
-   * --color-label-secondary): #8e8e93 is too faint at tabbar scale, but
-   * pushing the shared secondary label darker would over-weight list hints
-   * and row values, which read fine as-is. */
-  --color-tabbar-inactive: #5a5a5a;
+   * --color-label-secondary): the secondary ink is tuned for a 13px hint and
+   * would over-weight an 11px tab label, while the old #8e8e93 is too faint.
+   * clean-style: desktop's tertiary text (#6e6e76). */
+  --color-tabbar-inactive: #6e6e76;
   /* WeChat Discover-style multicolor feature glyphs (settings rows). */
   --color-icon-blue: #576b95;
   --color-icon-green: #07c160;
   --color-icon-orange: #fa9d3b;
   --color-icon-teal: #12b5a5;
   --color-icon-purple: #9333ea;
-  --color-tint: #007aff;
+  --color-tint: #3b82f6;
   /* The accent darkened for surfaces that fill with it under white text
-   * (user bubble, primary button). Fallback for the default blue accent;
+   * (user bubble, primary button). Fallback for the default accent;
    * theme.ts overwrites both from the picked accent. */
-  --color-tint-strong: #004c9e;
-  --color-destructive: #ff3b30;
+  --color-tint-strong: #255199;
+  --color-destructive: #e5484d;
   --color-success: #34c759;
   --color-warning: #ff9500;
   /* The warning you read rather than the one you heed — the desktop
@@ -40,10 +48,14 @@
    * sits under the reader's own bubble and is seen every turn, so it must not
    * glare like a destructive action. */
   --color-warning-quiet: #b45309;
-  --color-bubble-peer: #ffffff;
+  --color-bubble-peer: #f1f1f3;
+  /* The composer capsule and the search field: desktop's chat-input surface
+   * (hsl(0 0% 97%)) — one step off the bubble fill so the input row is its
+   * own object rather than a second bubble. */
+  --color-composer-bg: #f7f7f7;
   /* A card's title banner — one shade off the card's own face, so the banner
    * reads as the card's upper half rather than a second object on top of it.
-   * Light: the white card (#ffffff) with a gray banner above it. */
+   * Light: the soft card (#fafafa) with a slightly cooler banner above it. */
   --color-chat-title: #f2f2f4;
 
   --space-1: 4px;
@@ -56,6 +68,11 @@
   --radius-sm: 8px;
   --radius-md: 12px;
   --radius-lg: 16px;
+  /* clean-style: cards, sheets and dialogs share ONE large radius (desktop's
+   * `--radius-dialog`); the transcript bubble has its own (desktop
+   * `bubbleShape.ts` rounded-[14px]). */
+  --radius-card: 18px;
+  --radius-bubble: 14px;
 
   /* The chat transcript's own avatar (the one beside a speaker's name). The
    * bubbles are bounded by the OTHER side's avatar, so this is the number the
@@ -71,7 +88,7 @@
 
   /* WeChat-style list metrics */
   --avatar-size: 48px;
-  --avatar-radius: 6px;
+  --avatar-radius: 10px;
   --list-row-h: 64px;
   /* Compact height for single-line rows (no hint). Same 16px label, minus
    * the 13px hint + 2px row gap + the symmetric vertical padding so the
@@ -141,34 +158,37 @@
  * dark OS — with a media query that combination cannot be expressed without
  * duplicating this whole block. */
 :root[data-theme='dark'] {
-  --color-bg: #111111;
-  --color-bg-elevated: #1a1a1a;
-  --color-bg-grouped: #111111;
-  --color-separator: #2c2c2e;
-  /* Dark list separator unchanged — the dark hairline already reads faint. */
-  --color-list-sep: #2c2c2e;
+  --color-bg: #0d0d0e;
+  --color-bg-elevated: #141415;
+  --color-bg-grouped: #141415;
+  --color-chrome: #1e1e1e;
+  --color-raised: #1c1c1e;
+  --color-separator: #212121;
+  /* The heavier hairline of the pair (desktop `border-divider` dark): row
+   * separators and the borders a control needs in dark. */
+  --color-list-sep: #29292b;
   /* Softened from pure #ffffff — a full-white foreground on the near-black
-   * bg glares. ~90% white matches WeChat's dark-mode text and reads easier
-   * while keeping contrast well above AA on #111. */
-  --color-label: #e5e5e5;
-  --color-label-secondary: #8f8f8f;
-  /* Dark tabbar inactive matches the existing secondary gray — the light
-   * #7a7a7a would be too dark against the near-black bar. */
-  --color-tabbar-inactive: #8f8f8f;
+   * bg glares. desktop's dark text token. */
+  --color-label: #e6e6e6;
+  --color-label-secondary: #a6a6a6;
+  /* Dark tabbar inactive: desktop's tertiary ink. The light-mode value would
+   * be too dark against the near-black bar. */
+  --color-tabbar-inactive: #7a7a80;
   /* Brighten the feature glyphs on the dark bg — the muted light-mode
-   * blue/teal would sink into #1a1a1a. */
+   * blue/teal would sink into #141415. */
   --color-icon-blue: #7a9cff;
   --color-icon-teal: #3fd0c0;
   --color-icon-purple: #c084fc;
-  --color-tint: #07c160;
+  --color-tint: #3b82f6;
   /* Same pairing as the light block: the accent darkened for white-text
-   * surfaces. Raw #07c160 is only ~2.4:1 against white. */
-  --color-tint-strong: #04783c;
-  --color-destructive: #fa5151;
+   * surfaces (theme.ts recomputes it from the picked accent). */
+  --color-tint-strong: #255199;
+  --color-destructive: #f06a6e;
   /* Dimmed for the dark bg, same reason as the light value above. */
   --color-warning-quiet: #c98a1e;
-  --color-bubble-peer: #2a2a2a;
-  /* Dark: the banner is one step LIGHTER than the card (#1a1a1a), the same
+  --color-bubble-peer: #202023;
+  --color-composer-bg: #1c1c1e;
+  /* Dark: the banner is one step LIGHTER than the card (#141415), the same
    * direction the desktop card's title takes in dark. */
   --color-chat-title: #26262c;
   color-scheme: dark;

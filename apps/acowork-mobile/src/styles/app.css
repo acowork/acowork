@@ -41,7 +41,7 @@
   inset: 0;
   display: flex;
   flex-direction: column;
-  background: var(--color-bg-grouped);
+  background: var(--color-bg);
   /* Force a compositor layer: Tauri WebView on Android sometimes won't
    * promote an absolute+transformed element on will-change alone, and
    * the fall-back path repaints into the parent layer every frame,
@@ -89,7 +89,7 @@
   flex-direction: column;
   flex: 1;
   min-height: 0;
-  background: var(--color-bg-grouped);
+  background: var(--color-bg);
 }
 
 /* --- Navigation bar --- */
@@ -102,7 +102,7 @@
   min-height: var(--navbar-height);
   padding: 0 var(--space-3);
   padding-top: var(--safe-top);
-  background: var(--color-bg);
+  background: var(--color-chrome);
 }
 
 .navbar-title {
@@ -157,6 +157,7 @@
   min-height: 44px;
   min-width: 44px;
   justify-content: flex-start;
+  border-radius: var(--radius-pill);
   /* 15px, not the title's 16/600: the back affordance must not out-shout
    * the centred title it sits beside. The chevron carries the meaning the
    * text used to spell out. */
@@ -224,7 +225,7 @@
   /* Tight horizontal padding so the avatar column doesn't strand a wide
    * bubble away from the screen edge. */
   padding: 12px;
-  background: var(--color-bg);
+  background: var(--color-bg-grouped);
 }
 
 /* "N new messages" chip — the arrival counter for a reader parked higher up
@@ -260,7 +261,7 @@
   font-size: 13px;
   color: var(--color-label-secondary);
   text-transform: uppercase;
-  background: var(--color-bg-grouped);
+  background: var(--color-bg);
   display: flex;
   align-items: center;
   gap: 6px;
@@ -625,7 +626,7 @@
   font-size: 11px;
   padding: 1px 6px;
   border-radius: 4px;
-  background: var(--color-bg-grouped);
+  background: var(--color-composer-bg);
   color: var(--color-label-secondary);
   flex: none;
 }
@@ -644,7 +645,7 @@
    * `rounded-xl` resolves to); the corner facing the speaker's avatar is
    * squared off by `.bubble-self` / `.bubble-peer` below. See the comment
    * there — a bubble points at its speaker with ONE corner. */
-  border-radius: var(--radius-md);
+  border-radius: var(--radius-bubble);
   font-size: 16px;
   line-height: 1.5;
   white-space: normal;
@@ -703,7 +704,7 @@
   margin: 8px 12px calc(8px + var(--safe-bottom));
   padding: 5px;
   border-radius: 999px;
-  background: var(--color-bubble-peer);
+  background: var(--color-composer-bg);
 }
 
 .composer-input {
@@ -713,7 +714,7 @@
   min-height: 38px;
   max-height: 120px;
   padding: 8px 14px;
-  border-radius: 6px;
+  border-radius: var(--radius-md);
   border: none;
   background: var(--color-bg-elevated);
   resize: none;
@@ -922,8 +923,8 @@
   background: rgba(120, 120, 128, 0.26);
 }
 .btn-accent {
-  background: var(--color-tint);
-  color: #ffffff;
+  background: var(--color-tint-strong);
+  color: var(--color-on-accent);
 }
 .btn-accent:active:not(:disabled) {
   filter: brightness(0.9);
@@ -941,8 +942,8 @@
   display: flex;
   height: calc(var(--tabbar-height) + var(--safe-bottom));
   padding-bottom: var(--safe-bottom);
-  background: var(--color-bg-elevated);
-  border-top: 0.5px solid var(--color-separator);
+  background: var(--color-chrome);
+  border-top: 0.5px solid var(--color-list-sep);
 }
 
 .tabbar-item {
@@ -995,8 +996,8 @@
   max-height: 75dvh;
   display: flex;
   flex-direction: column;
-  background: var(--color-bg-elevated);
-  border-radius: var(--radius-lg) var(--radius-lg) 0 0;
+  background: var(--color-raised);
+  border-radius: var(--radius-card) var(--radius-card) 0 0;
   padding-bottom: var(--safe-bottom);
   animation: sheet-up 0.25s ease-out;
 }
@@ -1014,7 +1015,7 @@
   width: 36px;
   height: 5px;
   border-radius: 3px;
-  background: var(--color-separator);
+  background: var(--color-list-sep);
   margin: var(--space-2) auto;
   flex: none;
 }
@@ -1034,6 +1035,15 @@
   padding-bottom: var(--space-2);
 }
 
+/* The §6.5 decision/addressing sheets paint pill-shaped options and question
+ * text; edge-to-edge they read as clipped by the screen. Insetting the body
+ * gives them breathing room — the list sheets (settings menu, pickers) keep
+ * their deliberate full-bleed rows, so this is a per-family opt-in, not a
+ * `.sheet-body` default. */
+.sheet-chat .sheet-body {
+  padding-inline: var(--space-4);
+}
+
 .banner {
   flex: none;
   padding: var(--space-2) var(--space-4);
@@ -1041,7 +1051,7 @@
   text-align: center;
 }
 .banner-info {
-  background: var(--color-bg-grouped);
+  background: var(--color-composer-bg);
   color: var(--color-label-secondary);
 }
 .banner-warning {
@@ -1158,7 +1168,7 @@
   padding: var(--space-3) var(--space-4) var(--space-2);
   font-size: var(--font-xs);
   color: var(--color-label-secondary);
-  background: var(--color-bg-grouped);
+  background: var(--color-bg-elevated);
 }
 /* `menu-subsection` reused for a hint + trailing action row (the
  * "active skill" notice under 技能选择). The text takes the remaining
@@ -1184,7 +1194,7 @@
   width: 51px;
   height: 31px;
   border-radius: 16px;
-  background: var(--color-separator);
+  background: var(--color-list-sep);
   position: relative;
   transition: background 0.2s;
   flex: none;
@@ -1214,7 +1224,7 @@
 
 .segmented {
   display: flex;
-  background: var(--color-bg-grouped);
+  background: var(--color-composer-bg);
   border-radius: var(--radius-pill);
   padding: 2px;
   gap: 2px;
@@ -1228,7 +1238,7 @@
   color: var(--color-label);
 }
 .segmented-item.is-active {
-  background: var(--color-bg-elevated);
+  background: var(--color-raised);
   font-weight: 600;
   box-shadow: 0 1px 2px rgba(0, 0, 0, 0.12);
 }
@@ -1246,7 +1256,7 @@
   width: 44px;
   min-height: 32px;
   font-size: 20px;
-  background: var(--color-bg-grouped);
+  background: var(--color-raised);
 }
 .stepper button:disabled {
   opacity: 0.3;
@@ -1299,7 +1309,7 @@
   height: 46px;
   border-radius: var(--radius-pill);
   border: none;
-  background: var(--color-bg-elevated);
+  background: var(--color-raised);
   color: var(--color-label);
   font-size: 16px;
   padding: 0 var(--space-4);
@@ -1336,7 +1346,7 @@
   height: 44px;
   border-radius: var(--radius-pill);
   border: none;
-  background: var(--color-bg-elevated);
+  background: var(--color-raised);
   color: var(--color-tint);
   font-size: 15px;
 }
@@ -1458,7 +1468,7 @@
   border: none;
   outline: none;
   border-radius: var(--radius-pill);
-  background: var(--color-bubble-peer);
+  background: var(--color-composer-bg);
   color: var(--color-label);
   font: inherit;
   font-size: 15px;
@@ -1483,7 +1493,7 @@
   border: none;
   outline: none;
   border-radius: var(--radius-pill);
-  background: var(--color-bubble-peer);
+  background: var(--color-composer-bg);
   color: var(--color-label);
   font: inherit;
   font-size: 15px;
@@ -1669,7 +1679,7 @@
   flex: none;
   width: 36px;
   height: 36px;
-  border-radius: 4px;
+  border-radius: 50%;
   overflow: hidden;
   background: var(--color-bubble-peer);
   display: flex;
@@ -1787,10 +1797,10 @@
 }
 .md-th {
   font-weight: 600;
-  background: var(--color-bg-grouped);
+  background: var(--color-composer-bg);
 }
 .md-tr:nth-child(even) .md-td {
-  background: var(--color-bg-grouped);
+  background: var(--color-composer-bg);
 }
 .bubble-self .md-th {
   background: rgba(255, 255, 255, 0.10);
@@ -1973,7 +1983,7 @@
 .chat-run .chat-run-card {
   overflow: hidden;
   border: 0.5px solid var(--color-separator);
-  border-radius: var(--radius-md);
+  border-radius: var(--radius-card);
   background: var(--color-bg-elevated);
 }
 .chat-run .chat-run-card > .explore-toggle {
@@ -1989,7 +1999,7 @@
   padding: 8px var(--space-3) 10px;
   border: none;
   border-top: 0.5px solid var(--color-separator);
-  border-radius: 0 0 var(--radius-md) var(--radius-md);
+  border-radius: 0 0 var(--radius-card) var(--radius-card);
   background: transparent;
 }
 .explore-item {
@@ -2050,7 +2060,7 @@
   right: 0;
   bottom: 0;
   width: min(320px, 86%);
-  background: var(--color-bg);
+  background: var(--color-raised);
   z-index: 21;
   display: flex;
   flex-direction: column;
@@ -2224,7 +2234,7 @@
 .req-diff {
   padding: var(--space-3) var(--space-4);
   font-size: var(--font-sm);
-  background: var(--color-bg-grouped);
+  background: var(--color-composer-bg);
   overflow-wrap: anywhere;
   max-height: 45vh;
   overflow-y: auto;
@@ -2259,7 +2269,7 @@
   min-height: var(--touch-min);
   border: none;
   border-radius: var(--radius-pill);
-  background: var(--color-bg-elevated);
+  background: var(--color-raised);
   color: var(--color-destructive);
   font-size: var(--font-md);
   text-align: center;
@@ -2475,29 +2485,45 @@
  * The run's latest answer sits under the block in the transcript's own peer
  * skin (the desktop `RunAnswerBubble`, copied). The clip animates its
  * ceiling — a fold, not a page jump — and a mask dissolves its bottom band
- * so no line is ever sliced in half. The double-chevron toggle keeps its own
- * row BELOW the content in both states: outside the clipped box (so the
- * thumb can always reach it) and never on top of the expanded answer's last
- * line. It is fully transparent while idle; the rounded highlight is painted
- * only on hover / focus / active. */
+ * so no line is ever sliced in half. The double-chevron toggle lives OUTSIDE
+ * the clip (so the thumb can always reach it), but FOLDED it is pulled back up
+ * into the fade band and costs no height at all; expanded it keeps its own row,
+ * so the arrow never lands on the answer's last line. The toggle is fully
+ * transparent while idle; the rounded highlight is painted only on hover /
+ * focus / active. */
 .chat-fold-clip {
   overflow: hidden;
   transition-property: max-height;
   transition-timing-function: ease-out;
 }
 .chat-fold-toggle {
+  /* LOAD-BEARING, not decoration: the clip above carries a `mask-image`, and a
+   * masked element hit-tests above a later STATIC sibling. Without a positioned
+   * button, the strip the chevron overlaps while folded would give its taps to
+   * the faded text underneath — the control would look right and do nothing. */
+  position: relative;
   display: flex;
   align-items: center;
   justify-content: center;
   width: 100%;
   height: 28px;
-  margin-top: 4px;
   border: none;
   border-radius: 6px;
   background: transparent;
   color: var(--color-label-secondary);
   cursor: pointer;
   transition: background 0.12s, color 0.12s;
+}
+/* Folded: the row is pulled up over the 28px band the mask has already
+ * dissolved, so the chevron costs ZERO vertical space and the answer ends
+ * where its text does. */
+.chat-fold-toggle.is-folded {
+  margin-top: -28px;
+}
+/* Expanded: the row comes back — nothing follows it to be saved, and floating
+ * it would put the up-chevron on the answer's last line. */
+.chat-fold-toggle.is-expanded {
+  margin-top: 4px;
 }
 .chat-fold-toggle:hover,
 .chat-fold-toggle:focus-visible {
@@ -2669,9 +2695,9 @@
    behind a tap) and on the agent bubble's fill — the same surface the same
    words get in the thread. */
 .chat-block-answer {
-  /* `--color-bubble-peer` is #ffffff in light mode — on the white card it
-   * was invisible. The answer is an inset well, not a second bubble
-   * competing with the transcript's own. */
+  /* The answer is an inset well, not a second bubble competing with the
+   * transcript's own — on the clean-style peer fill (#f1f1f3) a second
+   * bubble would read as a duplicate of the turn above it. */
   padding: 8px 10px;
   border-radius: var(--radius-sm);
   background: rgba(120, 120, 128, 0.08);
@@ -2686,7 +2712,7 @@
   border: none;
   border-radius: var(--radius-pill);
   background: rgba(120, 120, 128, 0.16);
-  color: var(--color-accent, #0ea5e9);
+  color: var(--color-tint);
   font-size: 12px;
   cursor: pointer;
 }
@@ -2754,8 +2780,8 @@
   padding: 8px 16px;
   border: none;
   border-radius: var(--radius-pill);
-  background: var(--color-tint);
-  color: #ffffff;
+  background: var(--color-tint-strong);
+  color: var(--color-on-accent);
   font-size: 13px;
   cursor: pointer;
 }
@@ -2775,8 +2801,8 @@
      strands itself away from the bubble column. */
   margin: 0 0 16px;
   padding: 10px 12px;
-  border: 1px solid var(--color-border, rgba(128, 128, 128, 0.25));
-  border-radius: 12px;
+  border: 1px solid var(--color-separator);
+  border-radius: var(--radius-card);
   background: var(--color-surface, rgba(128, 128, 128, 0.06));
 }
 .chat-notice-card-main {
@@ -3078,7 +3104,7 @@
   padding: 10px 16px;
   border: none;
   border-radius: var(--radius-pill);
-  background: var(--color-bg-elevated, rgba(128, 128, 128, 0.08));
+  background: var(--color-raised);
   color: inherit;
   font-size: 15px;
 }
@@ -3087,8 +3113,8 @@
   padding: 10px 18px;
   border: none;
   border-radius: var(--radius-pill);
-  background: var(--color-accent, #0ea5e9);
-  color: #fff;
+  background: var(--color-tint-strong);
+  color: var(--color-on-accent);
   font-size: 15px;
 }
 .chat-sheet-send:disabled {
@@ -3100,9 +3126,13 @@
   background: transparent;
   /* `--color-tint`, the family the bubbles and the drill already speak —
    * a second accent (`--color-accent`) on the same bar read as a clash. */
-  color: var(--color-tint, var(--color-accent, #0ea5e9));
+  color: var(--color-tint);
   font-size: 14px;
-  padding: 6px 4px;
+  padding: 6px 10px;
+  border-radius: var(--radius-pill);
+}
+.navbar-action:active {
+  background: var(--color-composer-bg);
 }
 
 /* ------------------------------------------------------------------ */
@@ -3219,8 +3249,8 @@
   min-height: 36px;
   resize: none;
   padding: 7px 10px;
-  border: 1px solid var(--color-border, rgba(128, 128, 128, 0.25));
-  border-radius: 10px;
+  border: 1px solid var(--color-separator);
+  border-radius: var(--radius-md);
   background: var(--color-surface, rgba(128, 128, 128, 0.06));
   color: inherit;
   font-size: 14px;
@@ -3275,7 +3305,7 @@
   flex: none;
   width: 28px;
   height: 28px;
-  border-radius: 6px;
+  border-radius: 50%;
   overflow: hidden;
 }
 .group-mention-avatar img {

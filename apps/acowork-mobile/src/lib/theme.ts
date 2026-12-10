@@ -21,9 +21,10 @@ export interface Accent {
   dark: string
 }
 
-/** The iOS system colour set, restricted to what reads well as a bubble. */
+/** The accent set, aligned to desktop's `accentPresets.ts` (clean-style
+ * default is `#3b82f6`, not the iOS system blue). */
 export const ACCENTS: Accent[] = [
-  { id: 'blue', label: '蓝', light: '#007aff', dark: '#0a84ff' },
+  { id: 'blue', label: '蓝', light: '#3b82f6', dark: '#3b82f6' },
   { id: 'purple', label: '紫', light: '#5e5ce6', dark: '#5e5ce6' },
   { id: 'green', label: '绿', light: '#30d158', dark: '#30d158' },
   { id: 'orange', label: '橙', light: '#ff9500', dark: '#ff9f0a' },
