@@ -153,7 +153,7 @@ export function TitleBar({
         >
           <button
             type="button"
-            className={cn(toolbarIconButton, "h-[26px] w-[26px] rounded-full text-text-primary hover:text-text-primary")}
+            className={cn(toolbarIconButton, "h-8 w-8 rounded-full text-text-primary hover:text-text-primary")}
             title={t("agentList.searchPlaceholder")}
             aria-label={t("agentList.searchPlaceholder")}
             onClick={() => setTreePalette({ open: true, mode: "search" })}
@@ -162,7 +162,7 @@ export function TitleBar({
           </button>
           <button
             type="button"
-            className={cn(toolbarIconButton, "h-[26px] w-[26px] rounded-full text-text-primary hover:text-text-primary")}
+            className={cn(toolbarIconButton, "h-8 w-8 rounded-full text-text-primary hover:text-text-primary")}
             title={t("agentList.ariaLabelAddAgent")}
             aria-label={t("agentList.ariaLabelAddAgent")}
             onClick={() => setTreePalette({ open: true, mode: "create" })}

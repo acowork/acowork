@@ -1836,7 +1836,7 @@ export function AgentList({ width, currentView = "chat", onViewChange, onOpenSet
         <button
           type="button"
           onClick={() => onOpenSettings?.()}
-          className="rounded-md p-1 transition-colors hover:bg-[var(--color-accent)]/10"
+          className="flex h-9 w-9 shrink-0 items-center justify-center rounded-md transition-colors hover:bg-[var(--color-accent)]/10"
           aria-label={t("navBar.settings")}
         >
           <Settings className="h-3.5 w-3.5 shrink-0 text-text-tertiary" />
