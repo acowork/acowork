@@ -2,6 +2,7 @@ import { create } from "zustand";
 
 import { onScopeChange, readPref, writePref } from "../lib/prefsScope";
 import type { NavView, PaletteMode } from "../lib/types";
+import { useFileEditorStore } from "./fileEditorStore";
 import { useHostedAppDocumentStore } from "./hostedAppDocumentStore";
 
 /**
@@ -506,7 +507,19 @@ export const useLayoutStore = create<LayoutState>((set) => ({
 
     rightPanelCollapsed: false,
     chatGridOpen: false,
-    setChatGridOpen: (open) => set({ chatGridOpen: open }),
+    setChatGridOpen: (open) => {
+        if (open) {
+            // The grid is a view of ALL sessions; a file tab belongs to ONE
+            // session's workbench, and the pane squeezes the cards (the right
+            // panel folds for the same reason). Entering the grid therefore
+            // closes the file tabs. Which tabs may go is the file store's
+            // call (`closeCleanFiles` — dirty tabs are never closed silently);
+            // a surviving dirty tab still cannot break the layout, because
+            // AppLayout gates the pane on `!chatGridOpen`.
+            useFileEditorStore.getState().closeCleanFiles();
+        }
+        set({ chatGridOpen: open });
+    },
     setRightPanelCollapsed: (collapsed) =>
         set((state) => ({
             rightPanelCollapsed:

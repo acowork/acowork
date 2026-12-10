@@ -395,6 +395,12 @@ interface FileEditorState {
     /** Close all open files. If `force` is false and any file is dirty,
      *  no files are closed and the function returns `false`. */
     closeAllFiles: (force?: boolean) => boolean;
+    /** Close every tab WITHOUT unsaved changes and return how many closed.
+     *  Dirty tabs are never touched — discarding unsaved edits is always a
+     *  human decision. Used by surfaces that fold the file pane away as a
+     *  whole (the chat card grid) and need the policy "close what is safe
+     *  to close" without re-encoding the dirty rule outside this store. */
+    closeCleanFiles: () => number;
 }
 
 function getGatewayUrl(): string {
@@ -1279,6 +1285,23 @@ export const useFileEditorStore = create<FileEditorState>((set, get) => ({
         disposeFiles(state.openFiles);
         set({ openFiles: [], activeFileId: null });
         return true;
+    },
+
+    closeCleanFiles: () => {
+        const state = get();
+        const clean = state.openFiles.filter((f) => !f.dirty);
+        if (clean.length === 0) return 0;
+        // Same disposal contract as closeAllFiles: TextModels released BEFORE
+        // the mutation, and only for the tabs actually being closed.
+        disposeFiles(clean);
+        const dirty = state.openFiles.filter((f) => f.dirty);
+        set({
+            openFiles: dirty,
+            activeFileId: dirty.some((f) => f.id === state.activeFileId)
+                ? state.activeFileId
+                : (dirty[0]?.id ?? null),
+        });
+        return clean.length;
     },
 
     openUrl: (agentId: string, url: string) => {

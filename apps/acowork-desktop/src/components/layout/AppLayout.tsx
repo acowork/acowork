@@ -550,6 +550,7 @@ export function AppLayout() {
   const edgePeekEnabled =
     currentView === "chat" &&
     rightPanelCollapsed &&
+    !chatGridOpen &&
     hasOpenFiles &&
     !!selectedAgentId;
   useEffect(() => {
@@ -1325,7 +1326,13 @@ export function AppLayout() {
               <>
                 <MiddleChatPane agentId={selectedAgentId} groupId={activeGroupId} />
 
-                {hasOpenFiles && (
+                {/* The grid is a view of ALL sessions, so the file pane —
+                    one session's workbench — folds away with it, exactly as
+                    the right panel does (`rightSlotOccupied`). Entering the
+                    grid already closes the clean tabs
+                    (`layoutStore.setChatGridOpen`); this gate also covers the
+                    dirty ones, which are never closed silently. */}
+                {hasOpenFiles && !chatGridOpen && (
                   <>
                     <div
                       className={splitHandleClass}
