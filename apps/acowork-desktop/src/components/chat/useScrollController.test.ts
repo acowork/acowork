@@ -752,6 +752,70 @@ describe("useScrollController: followMode auto-follow", () => {
     expect(vml.current.scrollToBottom).not.toHaveBeenCalled();
   });
 
+  it("a wheel-up inside the tail blank releases auto-follow (no distance can)", async () => {
+    const vml = makeAutoFollowVml();
+    const { subscribe, fire } = makeDeferredSubscribe();
+    const adapter = makeMockAdapter({ subscribe });
+    // Resting at the raw end of a 400 px pane. The 1/3-viewport tail blank is
+    // 133 px, so `contentBottomGap` is already clamped to 0 — and a 100 px
+    // wheel-up stays inside the blank and still measures 0.
+    const container = {
+      scrollTop: 1600,
+      scrollHeight: 2000,
+      clientHeight: 400,
+    } as unknown as HTMLDivElement;
+    const { result } = renderHook(() =>
+      useScrollController({
+        containerRef: { current: container },
+        adapter,
+        vmlRef: vml,
+        sessionKey: "agent:sess",
+        isExecuting: true,
+
+      }),
+    );
+
+    container.scrollTop = 1500;
+    act(() => {
+      result.current.handleScroll(); // scrollingUp, but distFromBottom is still 0
+    });
+    vml.current.scrollToBottom.mockClear();
+    fire({ type: "liveUpdate" });
+    // Documented mechanism of the bug: the distance rule does NOT release
+    // follow here, so the next commit would yank the wheel-up back.
+    expect(vml.current.scrollToBottom).toHaveBeenCalled();
+
+    act(() => {
+      result.current.noteWheelUp(-100);
+    });
+    vml.current.scrollToBottom.mockClear();
+    fire({ type: "liveUpdate" });
+    expect(vml.current.scrollToBottom).not.toHaveBeenCalled();
+  });
+
+  it("a wheel-down does not release follow", () => {
+    const vml = makeAutoFollowVml();
+    const { subscribe, fire } = makeDeferredSubscribe();
+    const adapter = makeMockAdapter({ subscribe });
+    const { result } = renderHook(() =>
+      useScrollController({
+        containerRef: { current: null },
+        adapter,
+        vmlRef: vml,
+        sessionKey: "agent:sess",
+        isExecuting: true,
+
+      }),
+    );
+
+    act(() => {
+      result.current.noteWheelUp(100);
+    });
+    vml.current.scrollToBottom.mockClear();
+    fire({ type: "liveUpdate" });
+    expect(vml.current.scrollToBottom).toHaveBeenCalled();
+  });
+
   it("programmatic scroll-down does not cancel followMode", () => {
     // jumpToBottom's programmatic scroll fires a scroll event while the
     // container is already at (or moving to) the bottom.  Moving DOWN must

@@ -2338,7 +2338,12 @@ export function ChatPanel({ embedded = false }: { embedded?: boolean }) {
               scrollController.noteViewportInteraction();
               setPinnedTurnIndex(null);
             }}
-            onViewportWheel={() => setPinnedTurnIndex(null)}
+            onViewportWheel={(event) => {
+              setPinnedTurnIndex(null);
+              // A wheel-up is an explicit "leave the tail" — the only release
+              // a distance test cannot express (see noteWheelUp).
+              scrollController.noteWheelUp(event.deltaY);
+            }}
             onViewportScroll={() => {
                               setChatScrolledFromTop((messagesContainerRef.current?.scrollTop ?? 0) > CHAT_TOP_SHADOW_THRESHOLD_PX);
                               lastScrollTopRef.current = (messagesContainerRef.current?.scrollTop ?? 0);

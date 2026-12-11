@@ -160,6 +160,12 @@ export interface ScrollController {
    */
   noteProgrammaticPosition: () => void;
   /**
+   * A wheel event on the viewport. A wheel UP while the tail is following is
+   * the reader leaving it — see the implementation for why no distance test
+   * can decide that.
+   */
+  noteWheelUp: (deltaY: number) => void;
+  /**
    * Stop following new output: the reader has chosen a place in the history and
    * is not watching the tail. Re-armed only by a real input-driven scroll into
    * the bottom zone (or `jumpToBottom`).
@@ -923,6 +929,30 @@ export function useScrollController(config: ScrollControllerConfig): ScrollContr
     lastInputAtRef.current = 0;
   }, [setFollowModeSync]);
 
+  /**
+   * A wheel UP is the reader leaving the tail, and it is the only release that
+   * can be trusted while the session executes.
+   *
+   * Why not a distance test (`handleScroll`'s cancel rule): the transcript ends
+   * with a 1/3-viewport `TranscriptBottomSpace`, and `contentBottomGap`
+   * subtracts that blank. At the resting position the gap is 0, and a wheel-up
+   * INSIDE the blank is still 0 (clamped) — so on a 797 px pane the reader must
+   * travel ~315 px before the distance rule notices, while the region they are
+   * travelling through shows them nothing new. Worse, `liveUpdate` rewrites
+   * `scrollTop` to the tail on every content commit while executing, so at
+   * 60-80 commits/s the travelled distance never accumulates either: every
+   * notch was reverted, `prevScrollTopRef` reset to the tail, and the
+   * transcript looked frozen at the bottom (only `jumpToTop`'s thousands of
+   * pixels in one step escaped). The intent is in the input event, not in the
+   * geometry — so read it there.
+   */
+  const noteWheelUp = useCallback(
+    (deltaY: number) => {
+      if (deltaY < 0) leaveFollowMode();
+    },
+    [leaveFollowMode],
+  );
+
   return {
     showScrollToBottom,
     showScrollToTop,
@@ -933,6 +963,7 @@ export function useScrollController(config: ScrollControllerConfig): ScrollContr
     isPositioned,
     noteViewportInteraction,
     noteProgrammaticPosition,
+    noteWheelUp,
     leaveFollowMode,
   };
 }
