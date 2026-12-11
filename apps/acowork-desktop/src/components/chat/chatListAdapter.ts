@@ -38,6 +38,7 @@ import { useMemo, useSyncExternalStore } from "react";
 import { useChatStore, expandWindowToTurnBoundary } from "../../stores/chatStore";
 import {
   type ChatAdapterEvent,
+  type LiveBuffer,
   subscribeChatAdapter,
   getLiveBuffer,
   releaseAdapterSession,
@@ -52,6 +53,9 @@ import { isAtTail } from "../../lib/paginationUtils";
 
 const PAGINATION_PAGE_SIZE = 50;
 const EMPTY_BLOCKS: readonly MessageBlock[] = Object.freeze([]);
+/** Stable empty row window — a session with no cache must not allocate a new
+ *  array per read (it would defeat the fold memo's identity check). */
+const EMPTY_MESSAGES: readonly ChatMessage[] = Object.freeze([]);
 
 // ── Types ──────────────────────────────────────────────────────────────────
 
@@ -97,6 +101,18 @@ export interface ChatListAdapterV2 {
    * full-cache replacements — anchoring must be skipped on replace.
    */
   readonly cacheGeneration: number;
+  /**
+   * The id of the newest row the HUMAN wrote (the last `user`-type entry of the
+   * loaded window), or `null` when the window holds none.
+   *
+   * This is the edge a surface triggers on for "an exchange just opened": one
+   * value per exchange, changing once — when the optimistic send row is written,
+   * before the HTTP round trip. It is a fact about the rows, not about the fold,
+   * and it does not move when the assistant replies; a turn rail that re-probes
+   * on a render output (a block type at the tail) instead re-probes every time
+   * the fold is republished for an unrelated reason.
+   */
+  readonly newestUserRowId: string | null;
 
   // ── State queries ──
   readonly isAtTail: () => boolean;
@@ -165,47 +181,124 @@ export interface ChatListAdapterV2 {
 // ── Per-session singleton store ────────────────────────────────────────────
 
 /**
- * The store shape held outside React.  The adapter subscribes to BOTH
- * `useChatStore` (history / pagination cursor) and `chatAdapterStore`
- * (liveBuffer).  When either updates, `version` is bumped and a
- * snapshot is rebuilt.
+ * The TRANSCRIPT slice — everything a surface renders from the row window.
+ *
+ * One slice per kind of change, not one snapshot for the session. The store used
+ * to rebuild a single `AdapterSnapshot` on every upstream notification, so a
+ * write that touched only the turn ledger (a `/turns` probe) still produced a
+ * new `blocks` array — i.e. re-folded the whole transcript and re-rendered every
+ * mounted row — and every consumer that listed the facade in a dependency array
+ * re-ran its effects. Slices are compared field by field, so a slice that did
+ * not change keeps its identity and nothing downstream sees the tick.
  */
-interface AdapterStoreState {
-  agentId: string;
-  sessionId: string;
-  /** Bumped on every internal mutation; useSyncExternalStore reads this. */
-  version: number;
-  /** Cached snapshot — the snapshot the React subscription observes. */
-  snapshot: AdapterSnapshot;
+export interface ChatTranscriptSlice {
+  readonly blocks: readonly MessageBlock[];
+  readonly totalBlocks: number;
+  readonly messageOffset: number;
+  readonly messageLimit: number;
+  readonly messageTotal: number;
+  readonly isLoading: boolean;
+  readonly hasOlder: boolean;
+  readonly hasNewer: boolean;
+  readonly atTail: boolean;
+  readonly pendingCount: number;
+  readonly hasPendingFlush: boolean;
+  /**
+   * Id of the newest HUMAN row in the window — `null` when the window holds
+   * none.
+   *
+   * This is the edge a surface triggers on when it needs to react to "an
+   * exchange just opened" (the turn rail re-probing its total, ADR-131 §rail).
+   * It belongs on the data side because the fact does: the send path appends the
+   * human's row, and the id changes exactly once per exchange. Deriving the same
+   * event from the FOLD instead (`tailBlock.type === "user"`) put a store write
+   * behind a rendered projection, which is a cycle with no damping — see
+   * `ChatPanel`'s rail probe.
+   */
+  readonly newestUserRowId: string | null;
+  /**
+   * How many times the row window has been REPLACED (a jump: scrollToTop /
+   * scrollToBottom / loadPageForBlockId / loadTurnWindow), as opposed to
+   * extended by a prepend. The controller reads it to skip prepend anchoring on
+   * a replacement.
+   *
+   * It lives in this slice, not beside it, because it is a fact about the rows:
+   * a replacement that happens to fold to the same blocks must still reach the
+   * controller, and the slice is the only channel that guarantees a
+   * notification for anything a consumer of the window can observe.
+   */
+  readonly cacheGeneration: number;
 }
 
-interface AdapterSnapshot {
-  blocks: readonly MessageBlock[];
-  turnLedger: TurnLedger;
-  messageOffset: number;
-  messageLimit: number;
-  messageTotal: number;
-  isLoading: boolean;
-  hasOlder: boolean;
-  hasNewer: boolean;
-  atTail: boolean;
-  pendingCount: number;
-  hasPendingFlush: boolean;
+/** The RAIL slice — what this client knows about the session's turn sequence. */
+export interface ChatRailSlice {
+  readonly turnLedger: TurnLedger;
 }
+
+/** The aggregate view: the two slices plus nothing else. Derived on read and
+ *  cached, so it keeps its identity between real changes. */
+interface AdapterSnapshot extends ChatTranscriptSlice {
+  readonly turnLedger: TurnLedger;
+}
+
+/** The method half of the adapter — stable for the lifetime of a session. */
+export type ChatListActions = Omit<
+  ChatListAdapterV2,
+  | "blocks"
+  | "totalBlocks"
+  | "messageOffset"
+  | "messageLimit"
+  | "messageTotal"
+  | "isLoading"
+  | "turnLedger"
+  | "cacheGeneration"
+  | "hasOlder"
+  | "hasNewer"
+  | "newestUserRowId"
+  | "cacheGeneration"
+>;
 
 /** Per-session store instance — kept in a module-level Map so two
  *  components with the same (agentId, sessionId) share the same store. */
 const stores = new Map<string, AdapterStore>();
 
-/** Global listener fan-out — when ANY per-session store bumps its
- *  version, every per-session store's local subscribers fire (each
- *  store filters by its own session key). */
+/** Global listener fan-out — when ANY per-session store republishes a slice,
+ *  every per-session store's local subscribers fire (each store filters by its
+ *  own session key). */
 type LocalListener = () => void;
 
+/**
+ * The store held outside React.  The adapter subscribes to BOTH `useChatStore`
+ * (history / pagination cursor) and `chatAdapterStore` (liveBuffer); either kind
+ * of update republishes only the slice it touched.
+ */
 class AdapterStore {
   readonly agentId: string;
   readonly sessionId: string;
-  private state: AdapterStoreState;
+  /** The current transcript slice — identity-stable until a transcript-relevant
+   *  fact changes. */
+  private transcript: ChatTranscriptSlice;
+  /** The current rail slice — identity-stable until the ledger itself changes. */
+  private rail: ChatRailSlice;
+  /** `getSnapshot()`'s composition cache (see the method). */
+  private aggregate: {
+    transcript: ChatTranscriptSlice;
+    rail: ChatRailSlice;
+    built: AdapterSnapshot;
+  } | null = null;
+  /**
+   * The last live projection published — the memo that makes {@link projectLive}
+   * identity-preserving. Deliberately NOT part of any published slice: it is a
+   * derivation cache, and republishing on a cache change would be the bug again.
+   */
+  private liveProjection: readonly ChatMessage[] = EMPTY_MESSAGES;
+  /** `foldMessages` memo: the fold is rebuilt only for a new row array or a new
+   *  live-preview array — never for a cursor, a ledger or a flag. */
+  private foldMemo: {
+    messages: readonly ChatMessage[];
+    live: readonly ChatMessage[];
+    blocks: readonly MessageBlock[];
+  } | null = null;
   private listeners = new Set<LocalListener>();
   /** Event subscribers (for the `subscribe(cb)` API on ChatListAdapter). */
   private eventListeners = new Set<(event: AdapterEvent) => void>();
@@ -223,14 +316,30 @@ class AdapterStore {
    *  scrollToBottom). */
   private bottomJump: Promise<void> | null = null;
 
+  /** The stable action surface. Created once per store, so a consumer may put
+   *  it in a dependency array and depend on "the session", not on a tick. */
+  readonly actions: ChatListActions;
+
   constructor(agentId: string, sessionId: string) {
     this.agentId = agentId;
     this.sessionId = sessionId;
-    this.state = {
-      agentId,
-      sessionId,
-      version: 0,
-      snapshot: this.buildSnapshot(),
+    this.transcript = this.buildTranscriptSlice(null);
+    this.rail = { turnLedger: this.readUpstreamLedger() };
+    this.actions = {
+      isAtTail: this.isAtTail,
+      hasPendingFlush: this.hasPendingFlush,
+      loadPrevPage: this.loadPrevPage,
+      loadNextPage: this.loadNextPage,
+      loadInitialPage: this.loadInitialPage,
+      loadPageForMessage: this.loadPageForMessage,
+      loadPageForBlockId: this.loadPageForBlockId,
+      ensureTurnTotals: this.ensureTurnTotals,
+      ensureTurnWindow: this.ensureTurnWindow,
+      loadTurnWindow: this.loadTurnWindow,
+      scrollToTop: this.scrollToTop,
+      scrollToBottom: this.scrollToBottom,
+      scrollToPosition: this.scrollToPosition,
+      subscribe: this.subscribe,
     };
     this.bindUpstream();
   }
@@ -247,7 +356,23 @@ class AdapterStore {
 
   // ── useSyncExternalStore hooks ──
 
-  getSnapshot = (): AdapterSnapshot => this.state.snapshot;
+  getTranscript = (): ChatTranscriptSlice => this.transcript;
+  getRail = (): ChatRailSlice => this.rail;
+
+  /** The aggregate view, cached against the two slices it is built from. */
+  getSnapshot = (): AdapterSnapshot => {
+    const cached = this.aggregate;
+    if (cached && cached.transcript === this.transcript && cached.rail === this.rail) {
+      return cached.built;
+    }
+    const built: AdapterSnapshot = {
+      ...this.transcript,
+      turnLedger: this.rail.turnLedger,
+    };
+    this.aggregate = { transcript: this.transcript, rail: this.rail, built };
+    return built;
+  };
+
   subscribeLocal = (cb: LocalListener): (() => void) => {
     this.listeners.add(cb);
     return () => { this.listeners.delete(cb); };
@@ -263,7 +388,7 @@ class AdapterStore {
   // ── ChatListAdapter public methods ──
 
   loadPrevPage = async (): Promise<void> => {
-    const snap = this.state.snapshot;
+    const snap = this.transcript;
     if (this.isLoading()) return;
     if (!snap.hasOlder) return;
     const nextOffset = Math.max(0, snap.messageOffset - PAGINATION_PAGE_SIZE);
@@ -273,7 +398,7 @@ class AdapterStore {
   };
 
   loadNextPage = async (): Promise<void> => {
-    const snap = this.state.snapshot;
+    const snap = this.transcript;
     if (this.isLoading()) return;
     if (!snap.hasNewer) return;
     const nextOffset = snap.messageOffset + snap.messageLimit;
@@ -291,7 +416,7 @@ class AdapterStore {
     const ss = useChatStore.getState();
     const offset = Math.max(0, Math.floor(messageIndex / PAGINATION_PAGE_SIZE) * PAGINATION_PAGE_SIZE);
     await ss.loadSessionMessages(this.agentId, this.sessionId, offset, PAGINATION_PAGE_SIZE, true);
-    this.cacheGeneration++;
+    this.markCacheReplaced();
   };
 
   loadPageForBlockId = async (blockId: string, hintMessageIndex: number): Promise<void> => {
@@ -300,10 +425,10 @@ class AdapterStore {
 
     // 1. Load the hinted page (replaceCache for a clean window).
     await ss.loadSessionMessages(this.agentId, this.sessionId, pageOffset, PAGINATION_PAGE_SIZE, true);
-    this.cacheGeneration++;
+    this.markCacheReplaced();
 
     // 2. Check if the blockId is in the loaded blocks.
-    if (this.state.snapshot.blocks.some((b) => b.blockId === blockId)) return;
+    if (this.transcript.blocks.some((b) => b.blockId === blockId)) return;
 
     // 3. Not found - try one page forward.  Compaction may have replaced
     //    older messages with a summary, shifting the target message to a
@@ -313,7 +438,7 @@ class AdapterStore {
     const nextOffset = pageOffset + PAGINATION_PAGE_SIZE;
     if (nextOffset < total) {
       await ss.loadSessionMessages(this.agentId, this.sessionId, nextOffset, PAGINATION_PAGE_SIZE, true);
-      this.cacheGeneration++;
+      this.markCacheReplaced();
     }
     // If still not found, leave the last loaded page.  The controller's
     // init-scroll will try scrollToBlockId and fall back to scrollToBottom.
@@ -343,7 +468,7 @@ class AdapterStore {
     const ss = useChatStore.getState();
     const key = await ss.loadTurnWindow(this.agentId, this.sessionId, turnIndex);
     if (key === null) return null;
-    this.cacheGeneration++;
+    this.markCacheReplaced();
     return key;
   };
 
@@ -359,13 +484,12 @@ class AdapterStore {
     if (!cur) return;
     // Already at head?
     if (cur.messageOffset === 0 && cur.messages.length > 0) {
-      this.bumpVersion();
+      this.refresh();
       return;
     }
     // Single jump: replace cache with offset=0 page.
     await ss.loadSessionMessages(this.agentId, this.sessionId, 0, PAGINATION_PAGE_SIZE, true);
-    this.cacheGeneration++;
-    this.bumpVersion();
+    this.markCacheReplaced();
   };
 
   /**
@@ -413,8 +537,7 @@ class AdapterStore {
     // A bare tail page can fold to a LONE explore block (see the helper) —
     // same treatment as the session-open/switch-back path.
     await expandWindowToTurnBoundary(this.agentId, this.sessionId);
-    this.cacheGeneration++;
-    this.bumpVersion();
+    this.markCacheReplaced();
   };
 
   /**
@@ -430,11 +553,11 @@ class AdapterStore {
    * VML picks it up on its next render.
    */
   scrollToPosition = async (blockIndex: number): Promise<void> => {
-    const snap = this.state.snapshot;
+    const snap = this.transcript;
     const clamped = Math.max(0, Math.min(blockIndex, snap.blocks.length - 1));
     // Record the pending scroll target.
     this.pendingScrollIndex = clamped;
-    this.bumpVersion();
+    this.refresh();
     // Emit the scroll command — the controller (C4) subscribes and
     // executes vmlRef.scrollToIndex(index).
     this.emitEvent({ type: "scrollToIndex", index: clamped });
@@ -446,21 +569,41 @@ class AdapterStore {
   /** Bumped on every cache-replacing jump (scrollToTop/Bottom/loadPageForMessage). */
   cacheGeneration = 0;
 
-  isAtTail = (): boolean => this.state.snapshot.atTail;
-  hasPendingFlush = (): boolean => this.state.snapshot.hasPendingFlush;
-  isLoading = (): boolean => this.state.snapshot.isLoading;
+  isAtTail = (): boolean => this.transcript.atTail;
+  hasPendingFlush = (): boolean => this.transcript.hasPendingFlush;
+  isLoading = (): boolean => this.transcript.isLoading;
 
-  // ── Internal snapshot ──
+  private readUpstreamLedger(): TurnLedger {
+    const ss = useChatStore.getState();
+    return (
+      ss.agentStates[this.agentId]?.sessionStates[this.sessionId]?.turnLedger ??
+      EMPTY_LEDGER
+    );
+  }
 
-  private buildSnapshot(): AdapterSnapshot {
+  // ── Slice construction ──
+
+  /**
+   * Build the transcript slice.
+   *
+   * `prev` is the slice currently published (or `null` at construction): every
+   * field that did not change is taken from it, and the returned object is
+   * `null` when NOTHING changed — the caller then keeps the old identity and
+   * publishes nothing. That "no change, no new object" rule is what keeps a
+   * store tick that another slice caused from reaching the transcript at all.
+   */
+  private buildTranscriptSlice(prev: ChatTranscriptSlice | null): ChatTranscriptSlice;
+  private buildTranscriptSlice(prev: ChatTranscriptSlice | null): ChatTranscriptSlice | null;
+  private buildTranscriptSlice(prev: ChatTranscriptSlice | null): ChatTranscriptSlice | null {
     const ss = useChatStore.getState();
     const agent = ss.agentStates[this.agentId];
     const cur = agent?.sessionStates[this.sessionId];
-    const historyMessages = cur?.messages ?? [];
+    const historyMessages: readonly ChatMessage[] = cur?.messages ?? EMPTY_MESSAGES;
     const offset = cur?.messageOffset ?? 0;
     const limit = cur?.messageLimit ?? 0;
     const total = cur?.messageTotal ?? 0;
     const isLoading = cur?.isLoadingMore ?? false;
+    const cacheGeneration = this.cacheGeneration;
 
     // atTail: window covers [total-limit, total).  ADR-050 post-C5 fix:
     // `limit === 0` (fresh session, no messages loaded yet) is also
@@ -476,22 +619,122 @@ class AdapterStore {
     // assistantStream).  ADR-050 post-C5 fix: pendingUserMessage and
     // pendingRecordComplete are removed; completed records are written
     // directly into messages[] by chatStore.
-    const lb = getLiveBuffer(this.agentId, this.sessionId);
-    const liveEntries: ChatMessage[] = [];
-    if (atTail) {
-      if (lb.thinkingStream) liveEntries.push(lb.thinkingStream);
-      if (lb.assistantStream) liveEntries.push(lb.assistantStream);
-    }
-    // Dedup by id — history wins.
-    const historyIds = new Set(historyMessages.map((m) => m.id));
-    const dedupedLive = liveEntries.filter((m) => !historyIds.has(m.id));
+    const dedupedLive = this.projectLive(
+      atTail,
+      getLiveBuffer(this.agentId, this.sessionId),
+      historyMessages,
+    );
     const pendingCount = dedupedLive.length;
     const hasPendingFlush = pendingCount > 0;
 
-    // blocks
+    const blocks = this.fold(historyMessages, dedupedLive);
+
+    // The newest human row, by log order (the array is timestamp-sorted). The
+    // optimistic send row is one of these: `chatStore.sendMessage` writes it
+    // synchronously, before the HTTP round trip.
+    let newestUserRowId: string | null = null;
+    for (let i = historyMessages.length - 1; i >= 0; i--) {
+      const m = historyMessages[i];
+      if (m?.type === "user") {
+        newestUserRowId = m.id;
+        break;
+      }
+    }
+
+    const hasOlder = offset > 0;
+    const hasNewer = offset + limit < total;
+    if (
+      prev &&
+      prev.blocks === blocks &&
+      prev.messageOffset === offset &&
+      prev.messageLimit === limit &&
+      prev.messageTotal === total &&
+      prev.isLoading === isLoading &&
+      prev.hasOlder === hasOlder &&
+      prev.hasNewer === hasNewer &&
+      prev.atTail === atTail &&
+      prev.pendingCount === pendingCount &&
+      prev.hasPendingFlush === hasPendingFlush &&
+      prev.newestUserRowId === newestUserRowId &&
+      prev.cacheGeneration === cacheGeneration
+    ) {
+      return prev;
+    }
+    return {
+      blocks,
+      totalBlocks: blocks.length,
+      messageOffset: offset,
+      messageLimit: limit,
+      messageTotal: total,
+      isLoading,
+      hasOlder,
+      hasNewer,
+      atTail,
+      pendingCount,
+      hasPendingFlush,
+      newestUserRowId,
+      cacheGeneration,
+    };
+  }
+
+  /**
+   * The live tail of the transcript, as a value with a STABLE identity.
+   *
+   * Upstream hands us a live buffer object; the projection onto "entries not yet
+   * in history" is a derivation, and a freshly allocated array would defeat the
+   * fold memo below (identity equality) on every notification — which is exactly
+   * how a `/turns` probe or a flag write used to cost a full re-fold and a
+   * re-render of every mounted row. So the derivation compares itself against
+   * the previous projection (at most two entries, element-wise by identity) and
+   * returns that same array when nothing was actually added or removed.
+   *
+   * Dedup is by id, history wins: a stream that has just been committed to
+   * `messages` must not also appear as a live row.
+   */
+  private projectLive(
+    atTail: boolean,
+    lb: LiveBuffer,
+    historyMessages: readonly ChatMessage[],
+  ): readonly ChatMessage[] {
+    const prev = this.liveProjection;
+    if (!atTail || (!lb.thinkingStream && !lb.assistantStream)) {
+      if (prev === EMPTY_MESSAGES) return prev;
+      this.liveProjection = EMPTY_MESSAGES;
+      return EMPTY_MESSAGES;
+    }
+    const historyIds = new Set(historyMessages.map((m) => m.id));
+    const wanted: ChatMessage[] = [];
+    for (const m of [lb.thinkingStream, lb.assistantStream]) {
+      if (m && !historyIds.has(m.id)) wanted.push(m);
+    }
+    if (wanted.length === 0) {
+      if (prev === EMPTY_MESSAGES) return prev;
+      this.liveProjection = EMPTY_MESSAGES;
+      return EMPTY_MESSAGES;
+    }
+    if (prev.length === wanted.length && prev.every((m, i) => m === wanted[i])) return prev;
+    this.liveProjection = wanted;
+    return wanted;
+  }
+
+  /**
+   * Fold the row window, memoized on the two inputs the fold actually depends
+   * on. A cursor change, a flag or a turn-ledger write must not re-fold 200+
+   * rows (the fold runs a pre-pass plus a main pass and allocates a block per
+   * run), and it must not hand the render layer a new `blocks` array — every
+   * memoized row compares by identity.
+   */
+  private fold(
+    historyMessages: readonly ChatMessage[],
+    dedupedLive: readonly ChatMessage[],
+  ): readonly MessageBlock[] {
+    const memo = this.foldMemo;
+    if (memo && memo.messages === historyMessages && memo.live === dedupedLive) {
+      return memo.blocks;
+    }
     let blocks: readonly MessageBlock[];
     if (dedupedLive.length === 0) {
-      blocks = foldMessages(this.deliverablesMemo.resolve(historyMessages));
+      blocks = foldMessages(this.deliverablesMemo.resolve(historyMessages as ChatMessage[]));
     } else {
       const merged = [...historyMessages, ...dedupedLive].sort(
         (a, b) => a.timestamp - b.timestamp,
@@ -504,30 +747,39 @@ class AdapterStore {
         return isLive ? { ...b, isLive: true } : b;
       });
     }
-
-    return {
-      blocks,
-      // Passed through by identity: `applyTurnsPage` returns the same object
-      // when a probe changes nothing, so an idle probe does not re-render.
-      turnLedger: cur?.turnLedger ?? EMPTY_LEDGER,
-      messageOffset: offset,
-      messageLimit: limit,
-      messageTotal: total,
-      isLoading,
-      hasOlder: offset > 0,
-      hasNewer: offset + limit < total,
-      atTail,
-      pendingCount,
-      hasPendingFlush,
-    };
+    this.foldMemo = { messages: historyMessages, live: dedupedLive, blocks };
+    return blocks;
   }
 
-  private bumpVersion(): void {
-    this.state = {
-      ...this.state,
-      version: this.state.version + 1,
-      snapshot: this.buildSnapshot(),
-    };
+  /**
+   * The row window was REPLACED, not extended — bump the counter the controller
+   * watches, and go through `refresh()` so the bump reaches subscribers even
+   * when the replacement folds to the very same blocks.
+   *
+   * The single-snapshot version bumped the counter and left notification to
+   * whatever else happened to write; a replacement whose blocks were identical
+   * therefore reached nobody.
+   */
+  private markCacheReplaced(): void {
+    this.cacheGeneration += 1;
+    this.refresh();
+  }
+
+  /**
+   * Re-read upstream and republish ONLY the slices that changed.
+   *
+   * The single-snapshot version this replaces rebuilt `blocks` (a full fold)
+   * and every flag on any notification, including the ones a `/turns` probe or
+   * a cursor bookkeeping write produces — so "the rail learned one turn" cost a
+   * transcript re-fold and a re-render of every mounted row.
+   */
+  private refresh(): void {
+    const transcript = this.buildTranscriptSlice(this.transcript);
+    const ledger = this.readUpstreamLedger();
+    const rail = ledger === this.rail.turnLedger ? this.rail : { turnLedger: ledger };
+    if (transcript === this.transcript && rail === this.rail) return;
+    this.transcript = transcript;
+    this.rail = rail;
     this.notifyListeners();
   }
 
@@ -557,7 +809,7 @@ class AdapterStore {
       const prevOffset = p?.messageOffset ?? 0;
       const prevLimit = p?.messageLimit ?? 0;
       const prevTotal = p?.messageTotal ?? 0;
-      this.bumpVersion();
+      this.refresh();
       // Emit a pageLoaded event if the cursor changed.
       if (a && (a.messageOffset !== prevOffset
         || a.messageLimit !== prevLimit
@@ -586,16 +838,16 @@ class AdapterStore {
       if (event.sessionKey !== sessionKey(this.agentId, this.sessionId)) return;
       switch (event.kind) {
         case "liveUpdate":
-          this.bumpVersion();
+          this.refresh();
           this.emitEvent({ type: "liveUpdate", reason: "streamDelta" });
           break;
         case "recordComplete":
-          this.bumpVersion();
+          this.refresh();
           this.emitEvent({ type: "liveUpdate", reason: "recordComplete" });
           break;
         case "flushAvailable":
-          this.bumpVersion();
-          this.emitEvent({ type: "flushAvailable", pendingCount: this.state.snapshot.pendingCount });
+          this.refresh();
+          this.emitEvent({ type: "flushAvailable", pendingCount: this.transcript.pendingCount });
           break;
         case "pageLoaded":
           // Already handled by the chatStore subscription above.
@@ -624,13 +876,13 @@ function getOrCreateStore(agentId: string, sessionId: string): AdapterStore {
 }
 
 // ── Noop store (for null agent/session) ─────────────────────────────────────
-// A frozen noop snapshot + stable subscribe function so that
-// useSyncExternalStore can be called UNCONDITIONALLY in the hook body,
-// satisfying the Rules of Hooks even when agentId/sessionId is null.
+// Frozen noop slices + stable subscribe/getSnapshot functions so that
+// useSyncExternalStore can be called UNCONDITIONALLY in a hook body,
+// satisfying the Rules of Hooks even when agentId/sessionId are null.
 
-const NOOP_SNAPSHOT: AdapterSnapshot = Object.freeze({
+const NOOP_TRANSCRIPT: ChatTranscriptSlice = Object.freeze({
   blocks: EMPTY_BLOCKS,
-  turnLedger: EMPTY_LEDGER,
+  totalBlocks: 0,
   messageOffset: 0,
   messageLimit: 0,
   messageTotal: 0,
@@ -640,65 +892,23 @@ const NOOP_SNAPSHOT: AdapterSnapshot = Object.freeze({
   atTail: false,
   pendingCount: 0,
   hasPendingFlush: false,
+  newestUserRowId: null,
+  cacheGeneration: 0,
+});
+
+const NOOP_RAIL: ChatRailSlice = Object.freeze({ turnLedger: EMPTY_LEDGER });
+const NOOP_AGGREGATE: AdapterSnapshot = Object.freeze({
+  ...NOOP_TRANSCRIPT,
+  turnLedger: EMPTY_LEDGER,
 });
 
 const noopSubscribe = (_cb: LocalListener): (() => void) => () => {};
-const noopGetSnapshot = (): AdapterSnapshot => NOOP_SNAPSHOT;
+const noopGetTranscript = (): ChatTranscriptSlice => NOOP_TRANSCRIPT;
+const noopGetRail = (): ChatRailSlice => NOOP_RAIL;
 
-// ── React hook ─────────────────────────────────────────────────────────────
-
-/**
- * useChatListAdapter v2 — the React entry point.  Subscribes to the
- * per-session adapter store via useSyncExternalStore and exposes a
- * stable ChatListAdapter interface.
- *
- * ADR-050 §4.3: useSyncExternalStore ensures React 18 concurrent mode
- * tearing-safety.  Each (agentId, sessionId) gets its own singleton so
- * components can share adapter state without prop drilling.
- *
- * IMPORTANT: useSyncExternalStore is called UNCONDITIONALLY (Rules of
- * Hooks).  When agentId/sessionId is null we subscribe to a module-level
- * noop store that never emits, then return the frozen NOOP_ADAPTER.
- */
-export function useChatListAdapter(
-  agentId: string | null,
-  sessionId: string | null,
-): ChatListAdapterV2 {
-  const key = agentId && sessionId ? sessionKey(agentId, sessionId) : null;
-  const store = key ? getOrCreateStore(agentId!, sessionId!) : null;
-
-  // useSyncExternalStore MUST be called unconditionally to keep hook
-  // order stable across renders where agentId/sessionId toggle null.
-  const snapshot = useSyncExternalStore(
-    store ? store.subscribeLocal : noopSubscribe,
-    store ? store.getSnapshot : noopGetSnapshot,
-    store ? store.getSnapshot : noopGetSnapshot,
-  );
-
-  // Build the public ChatListAdapter surface.  Memoized so consumers
-  // can re-render only when `snapshot` actually changes.  Called
-  // UNCONDITIONALLY (even when `store` is null) — see useAdapterFacade
-  // for the null-handling — so the hook count stays stable across
-  // renders where the session key toggles null.  An earlier version
-  // did `if (!store) return NOOP_ADAPTER;` here, which caused React's
-  // "change in the order of Hooks" error (position 78 flipped from
-  // useState to useMemo the first time a session was bound).
-  return useAdapterFacade(store, snapshot);
-}
-
-const NOOP_ADAPTER: ChatListAdapterV2 = {
-  blocks: EMPTY_BLOCKS,
-  totalBlocks: 0,
-  messageOffset: 0,
-  messageLimit: 0,
-  messageTotal: 0,
-  turnLedger: EMPTY_LEDGER,
-  cacheGeneration: 0,
+const NOOP_ACTIONS: ChatListActions = Object.freeze({
   isAtTail: () => false,
   hasPendingFlush: () => false,
-  hasOlder: false,
-  hasNewer: false,
-  isLoading: false,
   loadPrevPage: async () => {},
   loadNextPage: async () => {},
   loadInitialPage: async () => {},
@@ -711,68 +921,109 @@ const NOOP_ADAPTER: ChatListAdapterV2 = {
   scrollToBottom: async () => {},
   scrollToPosition: async () => {},
   subscribe: () => () => {},
-};
+});
+
+const NOOP_ADAPTER: ChatListAdapterV2 = Object.freeze({
+  ...NOOP_AGGREGATE,
+  ...NOOP_ACTIONS,
+});
+
+/** The per-session store for a (agent, session) pair, or null when unbound.
+ *  Not a hook: a map lookup, so it may be called on any branch. */
+function storeFor(
+  agentId: string | null,
+  sessionId: string | null,
+): AdapterStore | null {
+  return agentId && sessionId ? getOrCreateStore(agentId, sessionId) : null;
+}
+
+// ── React hooks ────────────────────────────────────────────────────────────
 
 /**
- * Build the public ChatListAdapter facade bound to a per-session store.
- * The returned object identity is stable across renders as long as
- * `snapshot` is unchanged — every consumer re-render that does NOT
- * change data (e.g. parent re-renders, focus events, sleep-resume
- * resume) will get back the SAME facade reference, so downstream
- * `useEffect(..., [adapter])` and `useCallback(..., [adapter])` hooks
- * do not re-fire spuriously.  When the adapter snapshot genuinely
- * changes (chatStore update / liveBuffer mutation), `useSyncExternalStore`
- * has already replaced `snapshot` with a fresh reference, so the memo
- * rebuilds and consumers re-render with the new data.
+ * The transcript slice — the ONE subscription a rows-only surface needs.
  *
- * Without this memo, the old `return { ... }` allocation produced a
- * fresh facade on every render — a known footgun that fed an
- * "effect → setState → effect" loop in the contradiction-resolver
- * effect of useScrollController (see the comment on that effect).
+ * Separate from the rail's, deliberately: a `/turns` probe, a cursor write or a
+ * delivery flag used to republish the whole session (a fresh `blocks` array
+ * included), so every mounted row and every effect keyed on the facade re-ran.
+ * This slice keeps its identity through all of those, so a surface that only
+ * draws rows re-renders only when rows changed.
  *
- * MUST be called unconditionally by the consumer (useChatListAdapter):
- * `useMemo` runs every render, and skipping it on the null branch
- * would flip the hook count and trip Rules of Hooks the moment a
- * session key becomes bound.  When `store` is null the factory
- * returns the frozen NOOP_ADAPTER instead.
+ * Internal: the facade below is what the app mounts, and composing the three
+ * narrow subscriptions there is what keeps them from drifting apart. Exporting
+ * them before a surface actually splits its rendering would be an abstraction
+ * with no second user.
+ *
+ * `useSyncExternalStore` is called unconditionally (Rules of Hooks); an unbound
+ * session subscribes to a frozen noop store.
  */
-function useAdapterFacade(
+function useTranscriptSlice(
   store: AdapterStore | null,
-  snapshot: AdapterSnapshot,
+): ChatTranscriptSlice {
+  return useSyncExternalStore(
+    store ? store.subscribeLocal : noopSubscribe,
+    store ? store.getTranscript : noopGetTranscript,
+    store ? store.getTranscript : noopGetTranscript,
+  );
+}
+
+/** The rail slice — what this client knows about the session's turn sequence.
+ *  Changes when the ledger changes and at no other time. */
+function useRailSlice(store: AdapterStore | null): ChatRailSlice {
+  return useSyncExternalStore(
+    store ? store.subscribeLocal : noopSubscribe,
+    store ? store.getRail : noopGetRail,
+    store ? store.getRail : noopGetRail,
+  );
+}
+
+/**
+ * The action surface of one session: pagination, turn reads, scroll jumps,
+ * events. Its identity is per SESSION, not per tick, so it is the right thing
+ * for a dependency array — `[actions]` means "this session", never "something
+ * in this session changed".
+ *
+ * A surface must not answer "did the data change?" through this object: that
+ * question belongs to the data slices above. `[adapter]` in a dependency array
+ * is what turned a render-time derivation into a store write loop.
+ */
+export function useChatListActions(
+  agentId: string | null,
+  sessionId: string | null,
+): ChatListActions {
+  const store = storeFor(agentId, sessionId);
+  return store ? store.actions : NOOP_ACTIONS;
+}
+
+/**
+ * The aggregate facade — data slices + actions in one object, for the surfaces
+ * that need both and re-render on data anyway (the transcript, the scroll
+ * controller, the rail).
+ *
+ * Assembled from the two slice subscriptions above, so "which changes cause a
+ * render" has exactly one definition. The object is memoized on those slices
+ * plus the store, which means it is stable while they are — but it still
+ * changes when EITHER data slice does, which is why it must not appear in a
+ * dependency array whose effect only calls methods. Use `useChatListActions`
+ * for those.
+ */
+export function useChatListAdapter(
+  agentId: string | null,
+  sessionId: string | null,
 ): ChatListAdapterV2 {
+  const store = storeFor(agentId, sessionId);
+  const transcript = useTranscriptSlice(store);
+  const rail = useRailSlice(store);
   return useMemo<ChatListAdapterV2>(() => {
-    // store may be null when no session is bound; in that case return
-    // the frozen noop so consumers can still call no-op methods safely.
-    // The check lives INSIDE the factory so the useMemo call itself is
-    // unconditional from the consumer's perspective (Rules of Hooks).
+    // `store` may be null when no session is bound: the frozen noop keeps
+    // consumers callable. The check lives INSIDE the factory so `useMemo` is
+    // called unconditionally (Rules of Hooks).
     if (!store) return NOOP_ADAPTER;
     return {
-      blocks: snapshot.blocks,
-      totalBlocks: snapshot.blocks.length,
-      messageOffset: snapshot.messageOffset,
-      messageLimit: snapshot.messageLimit,
-      messageTotal: snapshot.messageTotal,
-      turnLedger: snapshot.turnLedger,
-      cacheGeneration: store.cacheGeneration,
-      isAtTail: store.isAtTail,
-      hasPendingFlush: store.hasPendingFlush,
-      hasOlder: snapshot.hasOlder,
-      hasNewer: snapshot.hasNewer,
-      isLoading: snapshot.isLoading,
-      loadPrevPage: store.loadPrevPage,
-      loadNextPage: store.loadNextPage,
-      loadInitialPage: store.loadInitialPage,
-      loadPageForMessage: store.loadPageForMessage,
-      loadPageForBlockId: store.loadPageForBlockId,
-      ensureTurnTotals: store.ensureTurnTotals,
-      ensureTurnWindow: store.ensureTurnWindow,
-      loadTurnWindow: store.loadTurnWindow,
-      scrollToTop: store.scrollToTop,
-      scrollToBottom: store.scrollToBottom,
-      scrollToPosition: store.scrollToPosition,
-      subscribe: store.subscribe,
+      ...transcript,
+      ...store.actions,
+      turnLedger: rail.turnLedger,
     };
-  }, [store, snapshot]);
+  }, [store, transcript, rail]);
 }
 
 // Re-export the in-store event API for the controller (C4) to hook into
