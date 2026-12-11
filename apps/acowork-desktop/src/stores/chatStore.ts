@@ -3849,18 +3849,28 @@ export const useChatStore = create<ChatStore>((set, get) => ({
         // follow-up before its first hover.
         previews: true,
       });
+      // A probe that learned nothing is a READ, so it must not write: no store
+      // transition, no listener notification, no re-render — and no follow-up
+      // index sync (which is itself a write). This is the other half of
+      // `applyTurnsPage`'s fixpoint: together they make "probe the turn total"
+      // an idempotent query, which is what lets a surface call it on an EVENT
+      // ("a turn just opened") instead of having to reason about identity.
+      const before = getSessionState(get(), agentId, sessionId);
+      const probed = applyTurnsPage(before.turnLedger, turnsPageOf(page));
+      // Same version-skew lesson as `ensureTurnWindow`: this probe asks for
+      // previews too, so an answer without them means the Runtime predates the
+      // flag — recorded here, the FIRST request of a session, so the rail never
+      // asks for something that cannot arrive.
+      const answeredWithoutPreviews =
+        before.turnPreviewsSupported &&
+        page.turns.length > 0 &&
+        page.turns.every((turn) => turn.preview === undefined);
+      if (probed === before.turnLedger && !answeredWithoutPreviews) return;
       set((state) => {
+        // Re-read inside the transition: the ledger may have advanced while the
+        // probe was in flight (`recordComplete` lands its own totals).
         const ss = getSessionState(state, agentId, sessionId);
         const next = applyTurnsPage(ss.turnLedger, turnsPageOf(page));
-        // Same version-skew lesson as `ensureTurnWindow`: this probe asks for
-        // previews too, so an answer without them means the Runtime predates the
-        // flag — recorded here, the FIRST request of a session, so the rail never
-        // asks for something that cannot arrive.
-        const answeredWithoutPreviews =
-          ss.turnPreviewsSupported &&
-          page.turns.length > 0 &&
-          page.turns.every((turn) => turn.preview === undefined);
-        // Identity-preserving: an unchanged probe must not re-render the rail.
         if (next === ss.turnLedger && !answeredWithoutPreviews) return state;
         return updateSessionState(state, agentId, sessionId, {
           turnLedger: next,

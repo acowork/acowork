@@ -104,19 +104,64 @@ export function emptyLedger(): TurnLedger {
  * and forth does not empty the rail.
  */
 export function applyTurnsPage(ledger: TurnLedger, page: TurnsPageLike): TurnLedger {
-    if (page.turns.length === 0 && page.turnTotal === ledger.turnTotal
-        && page.messageTotal === ledger.messageTotal) {
+    const turnTotal = Math.max(0, page.turnTotal);
+    const messageTotal = Math.max(0, page.messageTotal);
+    if (page.turns.length === 0) {
         // A totals-only probe that changed nothing: keep the identity so
         // subscribers do not re-render (identity-preserving store updates).
+        if (turnTotal === ledger.turnTotal && messageTotal === ledger.messageTotal) {
+            return ledger;
+        }
+        // Totals moved but this page carries no turns: `known` is untouched,
+        // and so is its identity — only the two counters are new facts.
+        return { turnTotal, messageTotal, known: ledger.known };
+    }
+    // ── A page that CARRIES turns must be a fixpoint when it teaches nothing ──
+    // The ledger is a cache of the server's index, and a cache has to be
+    // idempotent under a re-read of the same bytes: probing `/turns` again while
+    // a sent turn has not reached the log yet returns exactly what we already
+    // hold, and answering that with a new ledger identity is a STORE WRITE that
+    // no fact justifies. It used to answer with one every time (the empty-page
+    // guard above never fires for a tail probe, which asks for 30 turns), and a
+    // subscriber that reacted to "the ledger changed" by probing again — the turn
+    // rail — fed itself at the speed of an HTTP round trip (measured: ~30
+    // requests/s for the 2.6 s between a send and its first answer, each one
+    // rebuilding the whole transcript snapshot).
+    //
+    // `max(0, …)` keeps a degenerate server answer from erasing knowledge, so
+    // the comparison is against what this call would STORE, not the raw wire.
+    if (
+        turnTotal === ledger.turnTotal &&
+        messageTotal === ledger.messageTotal &&
+        page.turns.every((turn) => turnMetaEquals(ledger.known.get(turn.turnIndex), turn))
+    ) {
         return ledger;
     }
+    // A page that does teach something still hands back every unchanged turn by
+    // identity, so a re-read of a page whose newest turn grew repaints that one
+    // mark instead of all thirty.
     const known = new Map(ledger.known);
-    for (const turn of page.turns) known.set(turn.turnIndex, turn);
-    return {
-        turnTotal: Math.max(0, page.turnTotal),
-        messageTotal: Math.max(0, page.messageTotal),
-        known,
-    };
+    for (const turn of page.turns) {
+        const prev = ledger.known.get(turn.turnIndex);
+        known.set(turn.turnIndex, turnMetaEquals(prev, turn) ? prev! : turn);
+    }
+    return { turnTotal, messageTotal, known };
+}
+
+/** Is `a` the same turn as `b`, field for field? `undefined` (never fetched) is
+ *  never equal to a turn. The preview is compared too: it is a fact the server
+ *  sends (`previews=true`) and the rail draws. */
+export function turnMetaEquals(a: TurnMeta | undefined, b: TurnMeta): boolean {
+    return (
+        !!a &&
+        a.turnIndex === b.turnIndex &&
+        a.turnKey === b.turnKey &&
+        a.start === b.start &&
+        a.end === b.end &&
+        a.messageCount === b.messageCount &&
+        a.complete === b.complete &&
+        (a.preview?.user ?? "") === (b.preview?.user ?? "")
+    );
 }
 
 /**

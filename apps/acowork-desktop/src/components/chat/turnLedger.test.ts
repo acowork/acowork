@@ -97,6 +97,90 @@ describe("applyTurnsPage", () => {
         expect(knownTurn(probed, 0)).toEqual(T0);
     });
 
+    // ── The cache contract: a re-read of the same bytes is not a write ──
+    //
+    // This is the property the turn rail's "re-probe when a new turn opens"
+    // trigger depends on. A tail probe always carries turns (limit=30), so the
+    // empty-page guard above never covers it; without a content fixpoint, every
+    // probe produced a new ledger identity, the rail's own subscription re-armed
+    // the probe, and the two together became an HTTP loop at ~30 Hz for the whole
+    // time the reader's own message was the last block. See
+    // `chatPanelTurnProbe.test.tsx` for the wiring half of that regression.
+    it("returns the same ledger when a turn-carrying page teaches nothing", () => {
+        const ledger = applyTurnsPage(EMPTY_LEDGER, {
+            turnTotal: 3,
+            messageTotal: 9,
+            turns: [T1, T2],
+        });
+        // A fresh response with the same content but all-new object identities —
+        // what a JSON parse of the same bytes produces.
+        const probed = applyTurnsPage(ledger, {
+            turnTotal: 3,
+            messageTotal: 9,
+            turns: [{ ...T1 }, { ...T2 }],
+        });
+        expect(probed).toBe(ledger);
+    });
+
+    it("keeps the identity of an UNCHANGED turn when the page also teaches a new one", () => {
+        const ledger = applyTurnsPage(EMPTY_LEDGER, {
+            turnTotal: 3,
+            messageTotal: 9,
+            turns: [T1],
+        });
+        const grew = applyTurnsPage(ledger, {
+            turnTotal: 3,
+            messageTotal: 9,
+            turns: [{ ...T1 }, { ...T2 }],
+        });
+        expect(grew).not.toBe(ledger);
+        // Turn 1 is byte-identical to what the ledger held: a re-read must not
+        // hand the rail a new mark object for it.
+        expect(knownTurn(grew, 1)).toBe(knownTurn(ledger, 1));
+        expect(knownTurn(grew, 2)).toEqual(T2);
+    });
+
+    it("replaces a turn whose span or preview changed", () => {
+        const withPreview: TurnMeta = { ...T2, preview: { user: "先说这个" } };
+        const ledger = applyTurnsPage(EMPTY_LEDGER, {
+            turnTotal: 3,
+            messageTotal: 9,
+            turns: [T2],
+        });
+        // The live turn grew one row (an explore step landed) …
+        const grown = applyTurnsPage(ledger, {
+            turnTotal: 3,
+            messageTotal: 10,
+            turns: [{ ...T2, end: 10, messageCount: 3 }],
+        });
+        expect(knownTurn(grown, 2)).toEqual({ ...T2, end: 10, messageCount: 3 });
+        // … and a probe that asks for previews after one without them is a fact.
+        const previewed = applyTurnsPage(ledger, {
+            turnTotal: 3,
+            messageTotal: 9,
+            turns: [withPreview],
+        });
+        expect(knownTurn(previewed, 2)).toEqual(withPreview);
+    });
+
+    it("does not invent knowledge when a degenerate answer shrinks the totals", () => {
+        const ledger = applyTurnsPage(EMPTY_LEDGER, {
+            turnTotal: 3,
+            messageTotal: 9,
+            turns: [T0, T1, T2],
+        });
+        // Same content, negative counters: `max(0, …)` maps them to 0, so the
+        // totals DO change (3 → 0) and the known turns are kept verbatim.
+        const shrunk = applyTurnsPage(ledger, {
+            turnTotal: -1,
+            messageTotal: -1,
+            turns: [{ ...T0 }, { ...T1 }, { ...T2 }],
+        });
+        expect(shrunk.turnTotal).toBe(0);
+        expect([...shrunk.known.keys()].sort((a, b) => a - b)).toEqual([0, 1, 2]);
+        expect(knownTurn(shrunk, 0)).toBe(knownTurn(ledger, 0));
+    });
+
     it("never lets a negative or missing total reach the rail", () => {
         const ledger = applyTurnsPage(EMPTY_LEDGER, {
             turnTotal: -1,
