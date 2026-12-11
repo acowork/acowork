@@ -67,7 +67,9 @@ legacy offline(生命周期 cleanup)维持原 Pending 条件;两条管道各自�
 ### D5 模型选择与解析链
 
 - **UI 逻辑完全复用摘要模型下拉**(`GlobalCompactModelCard`:vault keys → `provider::model` options、乐观更新、失败回滚);但存储独立字段(`distiller_model`),**不隐式复用** `default_compact_model` 字段——蒸馏质量/成本特性与摘要不同,允许分开选择
-- effective 解析链:`agent_config.json` → manifest `[memory.distiller].model` → `default_compact_model`(全局兜底)→ provider 列表第一模型(现状保底)
+- effective 解析链:`agent_config.json` → manifest `[memory.distiller].model` → 全局兜底模型链(ADR-056 `default_fallback_models`)。**三层皆空则不蒸馏并告警**
+
+> **修订说明（2026-12-11）**:末层“provider 列表第一模型”保底删除——它与 ADR-056 的全局兜底链职责重叠且更随意,统一收敛为三层(面板列表 → manifest → 全局兜底链)。ADR-056 的字段已由 `default_compact_model` 换名为 `default_fallback_models`(语义改为 turn 兜底链),本文“蒸馏模型独立字段”的结论不变。
 
 ### D6 蒸馏 prompt 纳入 ADR-063 覆盖(per-agent)
 

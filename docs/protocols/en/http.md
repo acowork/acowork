@@ -193,7 +193,7 @@ Gateway caches avatar resources (readable even when Bot is stopped); synchronize
 
 ### 4.5 LLM Providers & Models
 
-Global LLM resources. API keys are encrypted and stored in Gateway Vault; configuration (base_url / models / compact_model) stored in `provider_list.json`.
+Global LLM resources. API keys are encrypted and stored in Gateway Vault; configuration (base_url / models / model_capabilities) stored in `provider_list.json`.
 
 | Method | Path | Purpose |
 |---|---|---|

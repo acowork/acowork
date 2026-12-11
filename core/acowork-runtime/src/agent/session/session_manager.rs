@@ -3134,13 +3134,13 @@ impl SessionManager {
         provider_list: Vec<acowork_core::protocol::ProviderListItem>,
         provider_list_version: u64,
         provider_key_vault: Vec<acowork_core::protocol::ProviderKeyEntry>,
-        default_compact_models: Vec<acowork_core::protocol::CompactModelRef>,
+        default_fallback_models: Vec<acowork_core::protocol::FallbackModelRef>,
     ) {
         tracing::info!(
             provider_count = provider_list.len(),
             version = provider_list_version,
             key_count = provider_key_vault.len(),
-            default_compact_count = default_compact_models.len(),
+            default_compact_count = default_fallback_models.len(),
             "SessionManager: updating global provider list"
         );
 
@@ -3150,18 +3150,11 @@ impl SessionManager {
         // sole-owner dance is needed. (That dance silently skipped the
         // update whenever debug mode or any other live Arc clone existed,
         // leaving in-flight sessions with the stale value.)
-        {
-            let mut pcm = self.core.provider_compact_models.write().unwrap();
-            pcm.clear();
-            for provider in &provider_list {
-                pcm.insert(provider.id.clone(), provider.compact_model.clone());
-            }
-        }
         *self.core.provider_list_version.write().unwrap() = provider_list_version;
-        // ADR-056: Sync the global compact-model candidate list through the
+        // ADR-056: Sync the user's fallback chain through the
         // shared Arc — in-flight sessions see the new value on their next
         // resolve_distill_model() call, no session broadcast needed.
-        *self.core.default_compact_models.write().unwrap() = default_compact_models
+        *self.core.default_fallback_models.write().unwrap() = default_fallback_models
             .iter()
             .map(|r| (r.provider_id.clone(), r.model_id.clone()))
             .collect();
@@ -5832,7 +5825,6 @@ mod tests {
                     base_url: None,
                     protocol_probe: None,
                 }],
-                compact_model: None,
                 custom: false,
             });
         core.set_provider_list(providers);

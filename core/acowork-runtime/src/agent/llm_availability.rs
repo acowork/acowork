@@ -189,9 +189,7 @@ mod tests {
         AvailableProviders {
             version: 1,
             providers: entries,
-            #[allow(deprecated)]
-            default_compact_model: None,
-            default_compact_models: vec![],
+            default_fallback_models: vec![],
         }
     }
 
@@ -201,7 +199,6 @@ mod tests {
             base_url: base_url.to_string(),
             protocol_type: 1,
             models: vec![],
-            compact_model: String::new(),
             custom: false,
             api_key: api_key.to_string(),
             account_id: String::new(),

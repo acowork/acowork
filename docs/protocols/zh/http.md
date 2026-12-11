@@ -248,7 +248,7 @@ Gateway 缓存了 avatar 资源（即便 Bot 停止也能读取）；通过 MQTT
 
 ### 4.5 LLM Provider 与 Models
 
-全局 LLM 资源。API Key 加密存于 Gateway Vault，配置（base_url / models / compact_model）
+全局 LLM 资源。API Key 加密存于 Gateway Vault，配置（base_url / models / model_capabilities）
 存于 `provider_list.json`。
 
 | 方法 | 路径 | 用途 |

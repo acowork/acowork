@@ -619,9 +619,9 @@ pub struct AgentConfig {
 
 /// Chat Router configuration (ADR-099 / design 29).
 ///
-/// Model resolution chain: `model` -> the agent's compact-model chain
-/// (`default_compact_models` -> first provider model) -> the agent's
-/// default model. `enabled = false` is the kill switch: a Chat message is
+/// Model resolution chain: `model` when set, otherwise the session's current
+/// model; the user's `default_fallback_models` chain is appended as the last
+/// resort (capped at 3 candidates). `enabled = false` is the kill switch: a Chat message is
 /// routed by the deterministic rule of ADR-098 §6.1 (registry key → mapped
 /// session → create-on-miss) inline on the inbound task, never queued, which
 /// is what the E2E suites rely on. It is not byte-identical to that era:
@@ -2097,13 +2097,13 @@ pub fn save_agent_provider_config_from_available(
     work_dir: &Path,
     providers: &[acowork_core::protocol::ProviderListItem],
     version: u64,
-    default_compact_models: &[acowork_core::protocol::CompactModelRef],
+    default_fallback_models: &[acowork_core::protocol::FallbackModelRef],
 ) -> Result<(), String> {
     let cfg = acowork_core::protocol::AgentProviderConfig {
         providers: providers.to_vec(),
         version,
-        default_compact_models: default_compact_models.to_vec(),
-        default_compact_model_legacy: None,
+        default_fallback_models: default_fallback_models.to_vec(),
+        default_fallback_model_legacy: None,
     };
     save_agent_provider_config(work_dir, &cfg)
 }

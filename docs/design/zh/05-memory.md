@@ -611,7 +611,7 @@ LLM 生成回复（含 tool call 判断）
 - **配置分层**：`manifest [memory.distiller]` = 包作者初值（enabled/参数/模型/周期）；`agent_config.json` = 运行时层，首次运行无参数时按 manifest 初始化一次，此后界面只读写 `agent_config.json`（与 temperature/context_window 等既有参数同构）。字段全 Option，None = 回落 manifest → 系统默认
 - **后台触发（与 legacy Pending 计数解耦）**：周期到点（`distiller_interval_minutes`，默认 60）∧（unconsolidated episode 积压 ≥ `distiller_accumulation_threshold`(默认 50) ∨ 空闲 ≥ `distiller_idle_minutes`(默认 30)）→ 跑 `run_episodic_distiller_step`；受 `distiller_enabled` 门控（默认 false，opt-in 保持）
 - **手动触发**：`POST /memory/distill` 立即跑一次（绕过周期，与后台共用同一实现；仍守 opt-in，关闭时返回 409）；`consolidation/status` 返回蒸馏配置与上次运行结果。记忆面板底部"合并节点"按钮已退役，替换为"立即蒸馏"（legacy consolidate action 删除，episodic cleanup 随周期 consolidation 自动执行）
-- **蒸馏模型**：独立字段 `distiller_model`（provider_id/model_id），UI 复用摘要模型下拉逻辑（vault keys + provider 名，与 Harness compact-model 卡片同源）；解析链 agent_config → manifest → `default_compact_model` → provider 第一模型（现状保底）
+- **蒸馏模型**：有序候选列表 `distiller.models`（`{provider_id, model_id}[]`，面板 per-instance 列表；UI 复用 Harness 兜底模型卡片的排序列表组件，vault keys + provider 名，选项同源）。解析链三层：面板列表 → `config.toml [distiller].models` → 全局兜底模型链（ADR-056 `default_fallback_models`）；三层皆空则不执行蒸馏并告警（2026-12-11 修订：原“取每个可用 provider 的第一个模型”保底层删除，统一收敛到全局兜底链）
 - **prompt per-bot**：`distiller-merge.md` 进 ADR-063 覆盖白名单（原 `distiller-extraction.md` / `distiller-judge.md` 两槽随提取段、Judge 段下线合并为一槽），Debug 界面 PromptList 可见可编辑，reload 生效；`DistillerConfig.extraction_prompt_override`/`judge_prompt_override` 在 `distiller_scheduler_config()` 组装时注入；`acowork-memory` 内置常量保留为默认
 - **配置热更新**：`ConsolidationTimer` 持有 `RwLock<SchedulerConfig>`，PUT bot config 后 `update_config()` 换值、后台 loop 每 tick 重读（≤60s 生效），不重建后台任务
 - 失败/证据不足的 episode 原样保留，下轮重试；不存在降级到规则路径的 fallback

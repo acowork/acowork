@@ -255,7 +255,6 @@ mod tests {
             base_url: String::new(),
             protocol_type: acowork_core::protocol::ProtocolType::OpenAI,
             models,
-            compact_model: None,
             custom: false,
         };
         let list = vec![

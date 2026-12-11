@@ -334,7 +334,7 @@ function GatewayStep({ onNext, onPrev }: { onNext: () => void; onPrev: () => voi
  * of that flow and could not do the two things a first-run user needs most:
  * the "Local Providers" card was read-only text (no `onConnect`, so Ollama /
  * LM Studio were not selectable) and there was no custom-provider path at all,
- * let alone model discovery, per-account aliases or a compact model. Keeping
+ * let alone model discovery or per-account aliases. Keeping
  * one implementation also means the wizard picks up provider-catalog work for
  * free rather than drifting behind Settings.
  */

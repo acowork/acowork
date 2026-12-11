@@ -21,7 +21,7 @@ use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 
 use acowork_core::protocol::{
-    CompactModelRef, EmbeddingModelsFile, McpKeyEntry, McpListItem, ProviderListItem,
+    FallbackModelRef, EmbeddingModelsFile, McpKeyEntry, McpListItem, ProviderListItem,
     ProviderModelEntry, UserProfileListFile,
 };
 
@@ -39,35 +39,40 @@ pub struct ResourceCache {
 
 /// Versioned provider list persisted to disk.
 ///
-/// ADR-056: Also carries `default_compact_models` — the user's ordered
-/// global picks for cross-provider distillation. Live at the top level (not
-/// inside any `providers[]` entry) so they can refer to any provider by id.
+/// ADR-056 (repurposed): also carries `default_fallback_models` — the user's
+/// ordered cross-provider fallback chain. Lives at the top level (not inside
+/// any `providers[]` entry) so its entries can name any provider by id.
 #[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
 #[derive(Default)]
 pub struct ProviderListFile {
     pub version: u64,
     pub providers: Vec<ProviderListItem>,
-    /// ADR-056: Ordered global compact-model candidates. Empty = no global
-    /// override (runtime degrades to provider.compact_model → chat model).
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub default_compact_models: Vec<CompactModelRef>,
+    /// ADR-056: the user's ordered fallback chain. Empty = no user chain
+    /// (a turn degrades straight to the agent's own default model).
+    /// `default_compact_models` is the pre-repurpose key — keep reading it.
+    #[serde(
+        default,
+        skip_serializing_if = "Vec::is_empty",
+        alias = "default_compact_models"
+    )]
+    pub default_fallback_models: Vec<FallbackModelRef>,
     /// Legacy single-value form (pre-list `provider_list.json`).
     /// Read-on-migrate only — see `migrate_legacy_defaults`.
     #[serde(default, skip_serializing, alias = "default_compact_model")]
-    pub default_compact_model_legacy: Option<CompactModelRef>,
+    pub default_fallback_model_legacy: Option<FallbackModelRef>,
 }
 
 impl ProviderListFile {
-    /// Fold the legacy single `default_compact_model` into the ordered list.
+    /// Fold the legacy single default model into the ordered list.
     /// Idempotent; called once after loading from disk.
     pub fn migrate_legacy_defaults(&mut self) {
-        if let Some(legacy) = self.default_compact_model_legacy.take()
+        if let Some(legacy) = self.default_fallback_model_legacy.take()
             && !self
-                .default_compact_models
+                .default_fallback_models
                 .iter()
                 .any(|r| r.provider_id == legacy.provider_id && r.model_id == legacy.model_id)
         {
-            self.default_compact_models.insert(0, legacy);
+            self.default_fallback_models.insert(0, legacy);
         }
     }
 }
@@ -298,58 +303,58 @@ pub fn save_provider_list(data_dir: &Path, list: &ProviderListFile) -> Result<()
 /// ADR-056: Validate that `(provider_id, model_id)` points to an existing
 /// model inside `providers[]`. Returns `Ok(())` on success, or an `Err`
 /// describing the mismatch — used by HTTP handlers to reject malformed
-/// `default_compact_model` updates with HTTP 422.
-pub fn validate_compact_model_ref(
+/// `default_fallback_models` updates with HTTP 422.
+pub fn validate_fallback_model_ref(
     list: &ProviderListFile,
-    r: &CompactModelRef,
+    r: &FallbackModelRef,
 ) -> Result<(), String> {
     let Some(provider) = list.providers.iter().find(|p| p.id == r.provider_id) else {
         return Err(format!(
-            "default_compact_model: provider_id '{}' not found in provider_list",
+            "default_fallback_models: provider_id '{}' not found in provider_list",
             r.provider_id
         ));
     };
     if !provider.models.iter().any(|m| m.id == r.model_id) {
         return Err(format!(
-            "default_compact_model: model_id '{}' is not a model of provider '{}'",
+            "default_fallback_models: model_id '{}' is not a model of provider '{}'",
             r.model_id, r.provider_id
         ));
     }
     Ok(())
 }
 
-/// ADR-056: Set (or clear) the ordered global compact-model candidate list
-/// on the in-memory `ProviderListFile`, bumping `version` so MQTT retained
-/// republish fires.
+/// ADR-056: Set (or clear) the user's ordered fallback chain on the
+/// in-memory `ProviderListFile`, bumping `version` so MQTT retained republish
+/// fires.
 ///
 /// The incoming list is validated entry-by-entry and de-duplicated by
 /// `(provider_id, model_id)` (first occurrence wins, order preserved).
-/// `value = []` clears the global override (Runtime then degrades to the
-/// legacy provider.compact_model → chat-model fallback chain).
+/// `value = []` clears the chain (a turn then degrades straight to the
+/// agent's own default model).
 ///
 /// Returns the previous list on success; `Err` is returned when any entry
 /// does not point to an existing model. The in-memory state is **not**
 /// mutated on error — caller decides whether to persist.
-pub fn set_default_compact_models(
+pub fn set_default_fallback_models(
     list: &mut ProviderListFile,
-    value: Vec<CompactModelRef>,
-) -> Result<Vec<CompactModelRef>, String> {
+    value: Vec<FallbackModelRef>,
+) -> Result<Vec<FallbackModelRef>, String> {
     for r in &value {
-        validate_compact_model_ref(list, r)?;
+        validate_fallback_model_ref(list, r)?;
     }
     let mut seen = std::collections::HashSet::new();
-    let deduped: Vec<CompactModelRef> = value
+    let deduped: Vec<FallbackModelRef> = value
         .into_iter()
         .filter(|r| seen.insert((r.provider_id.clone(), r.model_id.clone())))
         .collect();
-    let prev = std::mem::take(&mut list.default_compact_models);
-    list.default_compact_models = deduped;
+    let prev = std::mem::take(&mut list.default_fallback_models);
+    list.default_fallback_models = deduped;
     list.version = list.version.saturating_add(1);
     tracing::info!(
-        new = ?list.default_compact_models,
+        new = ?list.default_fallback_models,
         prev = ?prev,
         version = list.version,
-        "default_compact_models updated"
+        "default_fallback_models updated"
     );
     Ok(prev)
 }
@@ -396,7 +401,6 @@ pub(crate) fn build_provider_list_item(
     name: &str,
     base_url_override: Option<&str>,
     model_ids: &[String],
-    compact_model: Option<&str>,
     max_output_tokens: u64,
     custom: bool,
 ) -> ProviderListItem {
@@ -481,7 +485,6 @@ pub(crate) fn build_provider_list_item(
         base_url,
         protocol_type,
         models,
-        compact_model: compact_model.map(|s| s.to_string()),
         custom,
     }
 }
@@ -647,12 +650,11 @@ mod tests {
         let dir = temp_dir("save-provider");
         let list = ProviderListFile {
             version: 1,
-            default_compact_models: Vec::new(), default_compact_model_legacy: None,
+            default_fallback_models: Vec::new(), default_fallback_model_legacy: None,
             providers: vec![ProviderListItem {
                 id: "openai".to_string(),
                 base_url: "https://api.openai.com/v1".to_string(),
                 protocol_type: acowork_core::protocol::ProtocolType::OpenAI,
-                compact_model: None,
                 custom: false,
                 models: vec![ProviderModelEntry {
                     id: "gpt-4o".to_string(),
@@ -780,20 +782,19 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
-    // ── ADR-056: default_compact_model setter tests ────────────────────
+    // ── ADR-056: default_fallback_models setter tests ─────────────────
 
     /// Build a small `ProviderListFile` fixture for setter tests.
     /// Two providers (`ollama` and `deepseek`) with distinct model lists.
     fn fixture_provider_list() -> ProviderListFile {
         ProviderListFile {
             version: 7,
-            default_compact_models: Vec::new(), default_compact_model_legacy: None,
+            default_fallback_models: Vec::new(), default_fallback_model_legacy: None,
             providers: vec![
                 ProviderListItem {
                     id: "ollama".to_string(),
                     base_url: "http://localhost:11434/v1".to_string(),
                     protocol_type: acowork_core::protocol::ProtocolType::OpenAI,
-                    compact_model: None,
                     custom: false,
                     models: vec![
                         ProviderModelEntry {
@@ -824,7 +825,6 @@ mod tests {
                     id: "deepseek".to_string(),
                     base_url: "https://api.deepseek.com/v1".to_string(),
                     protocol_type: acowork_core::protocol::ProtocolType::OpenAI,
-                    compact_model: Some("deepseek-v4-flash".to_string()),
                     custom: false,
                     models: vec![ProviderModelEntry {
                         id: "deepseek-v4-flash".to_string(),
@@ -864,7 +864,7 @@ mod tests {
 
     #[test]
     fn test_load_old_provider_list_without_default_compact() {
-        // Legacy `provider_list.json` without any compact-model field must
+        // Legacy `provider_list.json` without any fallback-chain field must
         // deserialize to an empty list (no migration needed).
         let dir = temp_dir("old-provider-list");
         let raw = r#"{
@@ -883,14 +883,35 @@ mod tests {
         let loaded = load_provider_list(&dir);
         assert_eq!(loaded.version, 42);
         assert_eq!(loaded.providers.len(), 1);
-        assert!(loaded.default_compact_models.is_empty());
+        assert!(loaded.default_fallback_models.is_empty());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn test_pre_rename_list_key_still_loads() {
+        // The chain was called `default_compact_models` before the repurpose;
+        // a `provider_list.json` written by an older Gateway must keep its
+        // chain instead of silently losing it on the first load.
+        let dir = temp_dir("legacy-list-key");
+        let raw = r#"{
+            "version": 11,
+            "default_compact_models": [
+                {"provider_id": "ollama", "model_id": "qwen2.5:0.5b"},
+                {"provider_id": "deepseek", "model_id": "deepseek-v4-flash"}
+            ],
+            "providers": []
+        }"#;
+        std::fs::write(provider_list_path(&dir), raw).unwrap();
+        let loaded = load_provider_list(&dir);
+        assert_eq!(loaded.default_fallback_models.len(), 2);
+        assert_eq!(loaded.default_fallback_models[1].provider_id, "deepseek");
         let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
     fn test_load_legacy_single_value_migrates_to_list() {
         // Old on-disk shape: `"default_compact_model": {...}` (single object).
-        // load_provider_list must fold it into `default_compact_models` as
+        // load_provider_list must fold it into `default_fallback_models` as
         // the head element, and the legacy field must not survive.
         let dir = temp_dir("legacy-single-migrate");
         let raw = r#"{
@@ -908,42 +929,42 @@ mod tests {
         }"#;
         std::fs::write(provider_list_path(&dir), raw).unwrap();
         let loaded = load_provider_list(&dir);
-        assert_eq!(loaded.default_compact_models.len(), 1);
-        assert_eq!(loaded.default_compact_models[0].provider_id, "ollama");
-        assert_eq!(loaded.default_compact_models[0].model_id, "qwen2.5:0.5b");
-        assert!(loaded.default_compact_model_legacy.is_none());
+        assert_eq!(loaded.default_fallback_models.len(), 1);
+        assert_eq!(loaded.default_fallback_models[0].provider_id, "ollama");
+        assert_eq!(loaded.default_fallback_models[0].model_id, "qwen2.5:0.5b");
+        assert!(loaded.default_fallback_model_legacy.is_none());
         let _ = std::fs::remove_dir_all(&dir);
     }
 
-    fn cm(provider: &str, model: &str) -> CompactModelRef {
-        CompactModelRef {
+    fn cm(provider: &str, model: &str) -> FallbackModelRef {
+        FallbackModelRef {
             provider_id: provider.to_string(),
             model_id: model.to_string(),
         }
     }
 
     #[test]
-    fn test_set_default_compact_models_happy_path() {
+    fn test_set_default_fallback_models_happy_path() {
         let mut list = fixture_provider_list();
         let prev_version = list.version;
-        let prev = set_default_compact_models(
+        let prev = set_default_fallback_models(
             &mut list,
             vec![cm("ollama", "qwen2.5:0.5b"), cm("deepseek", "deepseek-v4-flash")],
         )
         .expect("both refs are valid");
 
         assert!(prev.is_empty());
-        assert_eq!(list.default_compact_models.len(), 2);
-        assert_eq!(list.default_compact_models[0].provider_id, "ollama");
+        assert_eq!(list.default_fallback_models.len(), 2);
+        assert_eq!(list.default_fallback_models[0].provider_id, "ollama");
         // Order preserved — the list IS the priority order.
-        assert_eq!(list.default_compact_models[1].provider_id, "deepseek");
+        assert_eq!(list.default_fallback_models[1].provider_id, "deepseek");
         assert!(list.version > prev_version, "version must monotonically increase");
     }
 
     #[test]
-    fn test_set_default_compact_models_dedup_preserves_first_order() {
+    fn test_set_default_fallback_models_dedup_preserves_first_order() {
         let mut list = fixture_provider_list();
-        set_default_compact_models(
+        set_default_fallback_models(
             &mut list,
             vec![
                 cm("deepseek", "deepseek-v4-flash"),
@@ -952,16 +973,16 @@ mod tests {
             ],
         )
         .unwrap();
-        assert_eq!(list.default_compact_models.len(), 2);
-        assert_eq!(list.default_compact_models[0].provider_id, "deepseek");
-        assert_eq!(list.default_compact_models[1].provider_id, "ollama");
+        assert_eq!(list.default_fallback_models.len(), 2);
+        assert_eq!(list.default_fallback_models[0].provider_id, "deepseek");
+        assert_eq!(list.default_fallback_models[1].provider_id, "ollama");
     }
 
     #[test]
-    fn test_set_default_compact_models_persists_and_round_trips() {
+    fn test_set_default_fallback_models_persists_and_round_trips() {
         let dir = temp_dir("default-compact-persist");
         let mut list = fixture_provider_list();
-        set_default_compact_models(
+        set_default_fallback_models(
             &mut list,
             vec![cm("deepseek", "deepseek-v4-flash"), cm("ollama", "llama3:8b")],
         )
@@ -970,54 +991,54 @@ mod tests {
 
         let loaded = load_provider_list(&dir);
         assert_eq!(
-            loaded.default_compact_models,
+            loaded.default_fallback_models,
             vec![cm("deepseek", "deepseek-v4-flash"), cm("ollama", "llama3:8b")]
         );
         let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
-    fn test_set_default_compact_models_unknown_provider_is_rejected() {
+    fn test_set_default_fallback_models_unknown_provider_is_rejected() {
         let mut list = fixture_provider_list();
-        let result = set_default_compact_models(
+        let result = set_default_fallback_models(
             &mut list,
             vec![cm("ollama", "qwen2.5:0.5b"), cm("anthropic", "claude-3-5-sonnet")],
         );
         assert!(result.is_err(), "unknown provider_id must reject the whole list");
         // State must NOT be mutated on error.
-        assert!(list.default_compact_models.is_empty());
+        assert!(list.default_fallback_models.is_empty());
         assert_eq!(list.version, fixture_provider_list().version);
     }
 
     #[test]
-    fn test_set_default_compact_models_model_not_in_provider_is_rejected() {
+    fn test_set_default_fallback_models_model_not_in_provider_is_rejected() {
         // Cross-provider sanity: `qwen2.5:0.5b` belongs to ollama, not deepseek.
         let mut list = fixture_provider_list();
-        let result = set_default_compact_models(&mut list, vec![cm("deepseek", "qwen2.5:0.5b")]);
+        let result = set_default_fallback_models(&mut list, vec![cm("deepseek", "qwen2.5:0.5b")]);
         assert!(result.is_err(), "model from another provider must be rejected");
-        assert!(list.default_compact_models.is_empty());
+        assert!(list.default_fallback_models.is_empty());
     }
 
     #[test]
-    fn test_set_default_compact_models_clear_with_empty_vec() {
+    fn test_set_default_fallback_models_clear_with_empty_vec() {
         let mut list = fixture_provider_list();
-        set_default_compact_models(&mut list, vec![cm("ollama", "qwen2.5:0.5b")]).unwrap();
-        assert_eq!(list.default_compact_models.len(), 1);
+        set_default_fallback_models(&mut list, vec![cm("ollama", "qwen2.5:0.5b")]).unwrap();
+        assert_eq!(list.default_fallback_models.len(), 1);
 
-        let prev = set_default_compact_models(&mut list, Vec::new()).unwrap();
+        let prev = set_default_fallback_models(&mut list, Vec::new()).unwrap();
         assert_eq!(prev, vec![cm("ollama", "qwen2.5:0.5b")]);
-        assert!(list.default_compact_models.is_empty());
+        assert!(list.default_fallback_models.is_empty());
     }
 
     #[test]
-    fn test_set_default_compact_models_version_monotonic_under_repeat() {
+    fn test_set_default_fallback_models_version_monotonic_under_repeat() {
         let mut list = fixture_provider_list();
         let v0 = list.version;
         let refs = vec![cm("ollama", "qwen2.5:0.5b")];
-        set_default_compact_models(&mut list, refs.clone()).unwrap();
+        set_default_fallback_models(&mut list, refs.clone()).unwrap();
         let v1 = list.version;
         assert!(v1 > v0);
-        set_default_compact_models(&mut list, refs).unwrap();
+        set_default_fallback_models(&mut list, refs).unwrap();
         let v2 = list.version;
         assert!(v2 > v1);
     }

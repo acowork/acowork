@@ -410,7 +410,6 @@ async fn spawn_harness(
                 base_url: None,
                 protocol_probe: None,
             }],
-            compact_model: None,
             custom: false,
         });
     core.set_provider_list(providers);

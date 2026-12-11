@@ -89,7 +89,6 @@ pub(crate) mod test_support {
             base_url: base_url.to_string(),
             protocol_type: ProtocolType::OpenAI,
             models,
-            compact_model: None,
             custom: false,
         }
     }

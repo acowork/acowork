@@ -1,7 +1,7 @@
 /**
  * ModelPriorityList — ordered (provider, model) candidate editor.
  *
- * Shared by the Harness "global default compact model" card and the
+ * Shared by the Harness "fallback models" card and the
  * memory-panel distiller-model card (ADR-056 list semantics): the
  * runtime walks the list top-to-bottom and uses the first candidate
  * that passes availability / context-window checks.
@@ -13,7 +13,7 @@
  */
 import { useMemo } from "react";
 import { ArrowDown, ArrowUp, X } from "lucide-react";
-import type { CompactModelRef } from "../../lib/types";
+import type { FallbackModelRef } from "../../lib/types";
 import { useTranslation } from "../../i18n/useTranslation";
 import { Dropdown } from "./Dropdown";
 import { cn } from "../../lib/utils";
@@ -26,19 +26,19 @@ export interface ModelPriorityOption {
 
 export interface ModelPriorityListProps {
   /** Ordered candidate list — first entry has highest priority. */
-  items: CompactModelRef[];
+  items: FallbackModelRef[];
   /** Selectable (provider, model) pairs built from configured keys. */
   options: ModelPriorityOption[];
   /** provider_id → display name (falls back to raw id). */
   providerNameById: Map<string, string>;
   disabled?: boolean;
-  onChange: (next: CompactModelRef[]) => void;
+  onChange: (next: FallbackModelRef[]) => void;
   className?: string;
 }
 
-const refKey = (r: CompactModelRef) => `${r.provider_id}::${r.model_id}`;
+const refKey = (r: FallbackModelRef) => `${r.provider_id}::${r.model_id}`;
 // Em-space padding around "·" — matches the historical option-label
-// grammar of the compact-model pickers.
+// grammar of the ordered model pickers.
 const SEP = "\u2003\u00b7\u2003";
 
 export function ModelPriorityList({
@@ -51,7 +51,7 @@ export function ModelPriorityList({
 }: ModelPriorityListProps) {
   const { t } = useTranslation();
 
-  const labelFor = (ref: CompactModelRef): string => {
+  const labelFor = (ref: FallbackModelRef): string => {
     const provider = providerNameById.get(ref.provider_id) ?? ref.provider_id;
     const stale = !options.some(
       (o) => o.providerId === ref.provider_id && o.modelId === ref.model_id,

@@ -1311,7 +1311,6 @@ impl GatewayClient {
         default_model: Option<&str>,
         models: Option<&[String]>,
         model_capabilities: &HashMap<String, ModelCapabilities>,
-        compact_model: Option<&str>,
         custom: bool,
         model_protocols: &ModelProtocolIntent,
         model_base_urls: &HashMap<String, String>,
@@ -1361,10 +1360,6 @@ impl GatewayClient {
                     serde_json::to_value(model_capabilities)
                         .expect("model_capabilities serialization failed twice")
                 });
-        }
-        // Send compact_model if provided
-        if let Some(cm) = compact_model {
-            body["compact_model"] = serde_json::Value::String(cm.to_string());
         }
         // ADR-103 D1/D10.3: per-model protocol intent + base URL override.
         // A `null` value is meaningful (clear the selection), so only an empty
@@ -1447,7 +1442,6 @@ impl GatewayClient {
         default_model: Option<&str>,
         models: Option<&[String]>,
         model_capabilities: &HashMap<String, ModelCapabilities>,
-        compact_model: Option<&str>,
         model_protocols: &ModelProtocolIntent,
         model_base_urls: &HashMap<String, String>,
     ) -> Result<ProviderUpdateResult> {
@@ -1501,13 +1495,6 @@ impl GatewayClient {
                     serde_json::to_value(model_capabilities)
                         .expect("model_capabilities serialization failed twice")
                 }),
-            );
-        }
-        // Send compact_model if provided
-        if let Some(cm) = compact_model {
-            body.insert(
-                "compact_model".to_string(),
-                serde_json::Value::String(cm.to_string()),
             );
         }
         // ADR-103 D1/D10.3: per-model protocol intent + base URL override.
@@ -1843,9 +1830,6 @@ pub struct VaultKeyEntry {
     /// normalised to an empty map on read; both representations show up.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub model_capabilities: Option<HashMap<String, ModelCapabilities>>,
-    /// Compact model for LLM summarization (ADR-010). None = use current model.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub compact_model: Option<String>,
     /// Whether this is a local (self-hosted) provider (no API key required)
     #[serde(default)]
     pub local: bool,

@@ -1,4 +1,4 @@
-# ADR-056: Global Default Compact Model (Cross-Provider Alternative + Three-Tier Fallback)
+# ADR-056: Global Fallback Model Chain (was: Global Default Compact Model + Three-Tier Fallback)
 
 > **Chinese source of truth**: [ADR-056](../zh/ADR-056-global-default-compact-model.md)
 > **Terminology**: see [GLOSSARY.md](./GLOSSARY.md)
@@ -23,7 +23,18 @@ Settled
 
 ---
 
-> **Revision note (2026-12-11)**: context compaction's model choice is now governed by [ADR-131](./ADR-131-compaction-tail-retention-and-cache-friendly-summary.md) §3.3.4 — the summary request replays the real request to hit the prefix cache, and the cache is keyed per model, so compaction **uses only the session's current model** and no longer follows the three-tier fallback below; failures are reported explicitly per ADR-061 §11.3. The fallback chain still applies to non-replay distillation paths such as session title generation; the storage, push and UI chains for `compact_model` / `default_compact_models` are unchanged.
+> **Revision note (2026-12-11, first)**: context compaction's model choice is now governed by [ADR-131](./ADR-131-compaction-tail-retention-and-cache-friendly-summary.md) §3.3.4 — the summary request replays the real request to hit the prefix cache, and the cache is keyed per model, so compaction **uses only the session's current model** and no longer follows the three-tier fallback below; failures are reported explicitly per ADR-061 §11.3. Session title generation also uses the session's current model.
+>
+> **Revision note (2026-12-11, second — this ADR changes meaning)**: once the previous note removed the "compact model" concept from the compaction and summary paths altogether, the global list this ADR maintains had no compact-model use left, so it is **repurposed as the fallback chain**:
+>
+> 1. `default_compact_models: Vec<CompactModelRef>` → **`default_fallback_models: Vec<FallbackModelRef>`** (proto `AvailableProviders` field 4 renamed, `reserved 3`; the JSON keeps `default_compact_models` as a serde alias so existing files still load); at most 4 entries.
+> 2. **Meaning**: no longer "which model to distill with" but "the cross-provider chain to try in order when the model the current turn runs on is unusable (no balance, quota exhausted, key rejected, model retired)". A turn's degradation ladder is now: same-provider account rotation → **the user fallback chain (this ADR)** → the agent's default model (same provider) → the agent's default model (cross-provider). See the failure degradation in [ADR-061](./ADR-061-context-compression-three-tier-fallback.md).
+> 3. **Per-provider `compact_model` removed**: `ProviderRef.compact_model` (field 5), each provider's `compact_model` in `provider_list.json`, and the "compact model" selector in the add/edit-provider flow are all gone (`reserved 5`). A provider no longer has a second-model role.
+> 4. **Memory distillation chain adjusted**: the per-instance panel list and `config.toml [distiller].models` stay; the "first model of each available provider" rung is deleted. The three layers are now panel list → `[distiller].models` → this ADR's global fallback chain; with all three empty, no distillation runs and a warning is logged.
+> 5. **Chat router**: an explicit `chat_router.model` is unchanged; the "auto" branch uses the session's current model, with this ADR's chain appended (max 3 candidates).
+> 6. **HTTP**: `/api/settings/default-compact-model` → **`/api/settings/fallback-models`** (GET/PUT, DTOs `FallbackModelsResponse` / `PutFallbackModelsRequest`).
+>
+> Sections §1–§5 below are kept as the historical decision record; this revision wins wherever they conflict.
 
 ## 1. Decision summary
 

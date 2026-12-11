@@ -2,7 +2,7 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { httpApiError } from "../../lib/api-error";
 import type {
-  CompactModelRef,
+  FallbackModelRef,
   ConsolidationStatusResponse,
   DistillerStatus,
   VaultKeyEntry,
@@ -36,7 +36,7 @@ type DistillerPatch = {
   interval_secs?: number;
   accumulation_threshold?: number;
   idle_secs?: number;
-  models?: CompactModelRef[];
+  models?: FallbackModelRef[];
 };
 
 /**
@@ -51,9 +51,10 @@ type DistillerPatch = {
  *
  * - Enabled switch → `distiller.enabled`
  * - Model list → `distiller.models` (ordered `{provider_id, model_id}[]`), same
- *   provider/model option source as the Harness compact-model card
+ *   provider/model option source as the Harness fallback-model card
  *   (vault keys + provider display names); empty = no chain of its own, the
- *   service falls back to the Gateway's global compact chain.
+ *   service falls back to `config.toml [distiller].models`, then to the
+ *   Gateway's global fallback chain.
  * - Interval / accumulation / idle inputs → the three trigger fields, minutes
  *   on screen and seconds on the wire.
  *
@@ -84,10 +85,10 @@ export function MemoryDistillSettings({
 
   const [loaded, setLoaded] = useState(false);
   const [enabled, setEnabled] = useState(false);
-  // Ordered distiller-model candidates (ADR-056 list semantics); empty = this
-  // instance has no chain of its own, so the service falls back to the
-  // Gateway's global compact chain.
-  const [models, setModels] = useState<CompactModelRef[]>([]);
+  // Ordered distiller-model candidates; empty = this instance has no chain of
+  // its own, so the service falls back to `config.toml [distiller].models`,
+  // then to the Gateway's global fallback chain.
+  const [models, setModels] = useState<FallbackModelRef[]>([]);
   const [intervalInput, setIntervalInput] = useState("");
   const [accInput, setAccInput] = useState("");
   const [idleInput, setIdleInput] = useState("");
@@ -137,7 +138,7 @@ export function MemoryDistillSettings({
   }, [loadConfig]);
 
   // ── Model options: vault keys + provider display names ───────────────
-  // Same data source as `GlobalCompactModelCard` (Harness tab): vault
+  // Same data source as `GlobalFallbackModelCard` (Harness tab): vault
   // entries define which (provider, model) pairs the user can actually
   // select; `/api/models` supplies human-readable provider names.
   const [options, providerNames] = useModelOptions();
@@ -206,7 +207,7 @@ export function MemoryDistillSettings({
     void patchDistiller("distiller_enabled", { enabled: v });
   };
 
-  const handleModelsChange = (next: CompactModelRef[]) => {
+  const handleModelsChange = (next: FallbackModelRef[]) => {
     // Optimistic local update; a failed save reloads the persisted chain.
     setModels(next);
     void patchDistiller("distiller_models", { models: next });
@@ -438,7 +439,7 @@ function useModelOptions(): [
       }
       try {
         // Configured (provider, model) pairs from the vault — same source
-        // as the Harness compact-model card.
+        // as the Harness fallback-model card.
         const keys = await invoke<VaultKeyEntry[]>("list_keys");
         if (cancelled) return;
         const opts: { key: string; providerId: string; modelId: string }[] = [];

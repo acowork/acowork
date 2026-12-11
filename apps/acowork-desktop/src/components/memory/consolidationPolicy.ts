@@ -1,5 +1,5 @@
 import type {
-  CompactModelRef,
+  FallbackModelRef,
   DistillerStatus,
   ForgettingStatus,
 } from "../../lib/types";
@@ -29,7 +29,7 @@ import type {
 /** Form values of the 记忆沉淀 card. */
 export interface DistillerForm {
   enabled: boolean;
-  models: CompactModelRef[];
+  models: FallbackModelRef[];
   /** Minutes, as text (what `<input type="number">` holds). */
   intervalMinutes: string;
   /** Episodes, as text. */
@@ -98,7 +98,7 @@ export function distillerForm(status: DistillerStatus | null | undefined): Disti
   return {
     enabled: !!status?.enabled,
     models: (status?.models ?? []).map(
-      (m): CompactModelRef => ({
+      (m): FallbackModelRef => ({
         provider_id: m.provider_id,
         model_id: m.model_id,
       }),

@@ -548,8 +548,7 @@ export interface VaultKeyEntry {
   models?: string[];
   /** Per-model capabilities map (model ID → capabilities) */
   model_capabilities?: ModelCapabilitiesMap;
-  /** Compact model for LLM summarization (ADR-010). null = use current model. */
-  compact_model?: string;
+  
   /** Whether this is a local (self-hosted) provider (no API key required) */
   local?: boolean;
   /** Whether this is a user-defined custom provider (not listed in models.dev) */
@@ -1433,20 +1432,20 @@ export interface ProviderListEntry {
   custom?: boolean;
 }
 
-// ── ADR-056: Global default compact model (cross-provider pick) ──────
+// ── ADR-056: Global fallback model chain (cross-provider, ordered) ────
 
 /** Cross-provider reference to a (provider_id, model_id) pair.
- *  Lives at the top level of `provider_list.json` — independent of
- *  any single provider's `compact_model` field. */
-export interface CompactModelRef {
+ *  Lives at the top level of `provider_list.json`. */
+export interface FallbackModelRef {
   provider_id: string;
   model_id: string;
 }
 
-/** Response from `GET /api/settings/default-compact-model`.
- *  Ordered candidate list — the runtime tries entries top to bottom. */
-export interface DefaultCompactModelResponse {
-  default_compact_models: CompactModelRef[];
+/** Response from `GET /api/settings/fallback-models`.
+ *  Ordered fallback chain — when the model a turn runs on cannot be used,
+ *  the runtime tries these entries top to bottom. */
+export interface FallbackModelsResponse {
+  default_fallback_models: FallbackModelRef[];
 }
 
 // ── Memory types ──────────────────────────────────────────────────────
@@ -1628,7 +1627,7 @@ export interface DistillerStatus {
    * retired `agent_config.json` `distiller_models` field. Empty = no chain of
    * its own; the service falls back to the Gateway's global compact chain.
    */
-  models?: CompactModelRef[];
+  models?: FallbackModelRef[];
 }
 
 /**

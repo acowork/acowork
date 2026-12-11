@@ -20,7 +20,7 @@ import { ModelMultiSelect, defaultMakeCaps } from "./ModelMultiSelect";
 import { useModelProtocolState } from "./useModelProtocolState";
 import { ProviderPicker } from "./ProviderPicker";
 import { AddProviderFlow } from "./AddProviderFlow";
-import { GlobalCompactModelCard } from "./GlobalCompactModelCard";
+import { GlobalFallbackModelCard } from "./GlobalFallbackModelCard";
 import { useTranslation } from "../../i18n/useTranslation";
 import { Tooltip } from "../common/Tooltip";
 import { ErrorBox } from "../common/ErrorBox";
@@ -77,7 +77,6 @@ export function ProvidersTab() {
   // ADR-103 D11: per-model protocol selection / base_url / verify state.
   const editProtocols = useModelProtocolState();
   const [editExpandedModels, setEditExpandedModels] = useState<Set<string>>(new Set());
-  const [editCompactModel, setEditCompactModel] = useState("");
 
   // Setup-panel style level-1 collapsible groups on this tab (default open).
 
@@ -216,7 +215,6 @@ export function ProvidersTab() {
     setEditBaseUrl(keyEntry?.base_url ?? dynamicProvider?.api ?? "");
     const configuredModels = keyEntry?.models?.length ? keyEntry.models : keyEntry?.default_model ? [keyEntry.default_model] : [];
     setEditModels(configuredModels);
-    setEditCompactModel(keyEntry?.compact_model ?? "");
     setEditModelCaps({});
     setEditExpandedModels(new Set());
     setShowEditDialog(provider);
@@ -283,8 +281,7 @@ export function ProvidersTab() {
       const isLocal = isLocalProvider(provider);
       const isCustom = keyEntry?.custom ?? false;
 
-      // 4. Provider-level config (base_url / models / compact_model /
-      //    capabilities) + appending new accounts all land in the same
+      // 4. Provider-level config (base_url / models / capabilities) + appending new accounts all land in the same
       //    `update_key` invoke. The Gateway handler applies them
       //    atomically against the in-memory state before releasing
       //    the lock. Always invoked: the Gateway treats undefined
@@ -310,13 +307,6 @@ export function ProvidersTab() {
       if (Object.keys(protocolIntent.model_base_urls).length > 0) {
         updatePayload.modelBaseUrls = protocolIntent.model_base_urls;
       }
-      // Include compact_model if set; explicitly null otherwise so the
-      // Gateway clears the field when the user empties it.
-      if (editCompactModel) {
-        updatePayload.compactModel = editCompactModel;
-      } else {
-        updatePayload.compactModel = null;
-      }
       const saved = await invoke<ProviderSaveResultLike>("update_key", updatePayload);
 
       setShowEditDialog(null);
@@ -335,8 +325,8 @@ export function ProvidersTab() {
 
   return (
     <div className="max-w-2xl space-y-4">
-      {/* ADR-056: Global default compact model — lives at the top of the Providers Tab. */}
-      <GlobalCompactModelCard
+      {/* ADR-056: Global fallback model chain — lives at the top of the Providers Tab. */}
+      <GlobalFallbackModelCard
         keys={keys}
         providers={dynamicProviders}
       />
@@ -425,13 +415,6 @@ export function ProvidersTab() {
                         <span className="text-11 text-text-tertiary">{first.default_model}</span>
                       ) : (
                         <span className="text-11 text-text-tertiary">—</span>
-                      )}
-                      {first?.compact_model && (
-                        <Tooltip content={t("harness.compactModelHint")} variant="plain">
-                          <span className="rounded bg-surface-hover px-1.5 py-0.5 text-10 text-text-secondary ">
-                            {t("harness.compact")}: {first?.compact_model}
-                          </span>
-                        </Tooltip>
                       )}
                     </div>
                   </ListRow>
@@ -646,9 +629,6 @@ export function ProvidersTab() {
                     showModelCapEditor={editIsLocal || editIsCustom}
                     protocols={editProtocols}
                     protocolProviderId={showEditDialog}
-                    compactModel={editCompactModel}
-                    onCompactModelChange={setEditCompactModel}
-                    showCompactModel={true}
                   />
                 );
               })()}

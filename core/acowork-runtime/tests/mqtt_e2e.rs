@@ -63,14 +63,11 @@ fn test_available_providers_roundtrip() {
     let providers = mqtt_proto::AvailableProviders {
         version: 42,
         // ADR-056: no global default compact model in this fixture.
-        #[allow(deprecated)]
-        default_compact_model: None,
-        default_compact_models: vec![],
+        default_fallback_models: vec![],
         providers: vec![mqtt_proto::ProviderRef {
             id: "openai".into(),
             base_url: "https://api.openai.com/v1".into(),
             protocol_type: mqtt_proto::LlmProtocol::Openai.into(),
-            compact_model: String::new(),
             custom: false,
             models: vec![],
             api_key: String::new(),

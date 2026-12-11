@@ -122,8 +122,8 @@ pub struct DistillerSection {
     pub min_pending_age_hours: u64,
     /// Ordered model candidate chain for distiller LLM calls (ADR-071 D5
     /// equivalent — tried in order, first success wins). Empty = fall back to
-    /// the Gateway-published global default compact model.
-    pub models: Vec<acowork_core::protocol::CompactModelRef>,
+    /// the Gateway-published global fallback chain.
+    pub models: Vec<acowork_core::protocol::FallbackModelRef>,
 }
 
 /// `[forgetting]` — episodic time decay and archive sweep.

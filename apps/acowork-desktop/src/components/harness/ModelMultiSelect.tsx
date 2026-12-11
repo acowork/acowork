@@ -3,7 +3,6 @@ import type { ModelInfo, ModelCapabilitiesInfo, ModelCapabilitiesMap } from "../
 import { cn } from "../../lib/utils";
 import { listRowHover } from "../../lib/ui-styles";
 import { StyledInput } from "../common/StyledInput";
-import { Dropdown } from "../common/Dropdown";
 import { OverlayScrollbar } from "../common/OverlayScrollbar";
 import { ModelCapEditor } from "./ModelCapEditor";
 import { ModelProtocolEditor } from "./ModelProtocolEditor";
@@ -55,13 +54,6 @@ export interface ModelMultiSelectProps {
   /** Provider id used for the "re-verify" call; without it the button is
    *  disabled (an unsaved provider has nothing to probe). */
   protocolProviderId?: string;
-
-  // ── Compact model selector (optional) ──
-  compactModel?: string;
-  onCompactModelChange?: (m: string) => void;
-  /** Render a "Compact Model" <select> when at least one model is selected.
-   *  Off by default. */
-  showCompactModel?: boolean;
 
   // ── UI feature toggles ──
   /** Show tool_call / reasoning / image filter chips. Default `true`. */
@@ -136,9 +128,6 @@ export function ModelMultiSelect({
   showModelCapEditor = false,
   protocols,
   protocolProviderId,
-  compactModel,
-  onCompactModelChange,
-  showCompactModel = false,
   showCapabilityFilter = true,
   showMetadata = true,
   showCustomInput = true,
@@ -470,20 +459,6 @@ export function ModelMultiSelect({
         </div>
       )}
 
-      {/* Compact model selector */}
-      {showCompactModel && onCompactModelChange && selected.length > 0 && (
-        <div className="mt-3 -mx-5 border-t border-border-divider px-5 pt-2">
-          <label className="mb-1 block text-xs text-text-tertiary">
-            {t("harness.compactModel")}
-          </label>
-          <Dropdown
-            value={compactModel ?? ""}
-            onChange={(v) => onCompactModelChange?.(v)}
-            placeholder={{ value: "", label: t("harness.useCurrentModel") }}
-            options={selected.map((m) => ({ value: m, label: m }))}
-          />
-        </div>
-      )}
     </div>
   );
 }

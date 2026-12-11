@@ -97,7 +97,6 @@ export function AddProviderFlow({
   const newProtocols = useModelProtocolState();
   const customProtocols = useModelProtocolState();
   const [newExpandedModels, setNewExpandedModels] = useState<Set<string>>(new Set());
-  const [newCompactModel, setNewCompactModel] = useState("");
   const [testing, setTesting] = useState(false);
   const [testResult, setTestResult] = useState<{ success: boolean; message: string } | null>(null);
 
@@ -122,10 +121,6 @@ export function AddProviderFlow({
   const [customTesting, setCustomTesting] = useState(false);
   const [customModelCaps, setCustomModelCaps] = useState<Record<string, ModelCapabilitiesInfo>>({});
   const [customExpandedModels, setCustomExpandedModels] = useState<Set<string>>(new Set());
-  /** Compact (summarization) model for this custom provider. Mirrors
-   *  `newCompactModel` on the add step — separate state so stepping
-   *  picker → add → back → custom never leaks a pick across steps. */
-  const [customCompactModel, setCustomCompactModel] = useState("");
   // Manual JSON import — escape hatch when the upstream base URL has no
   // /models endpoint. Mirrors the offline_providers.json model-spec shape
   // so the user can paste entries from the model vendor's docs verbatim.
@@ -186,7 +181,6 @@ export function AddProviderFlow({
     setAvailableModels([]);
     setNewModelCaps({});
     setNewExpandedModels(new Set());
-    setNewCompactModel("");
     setTesting(false);
     setTestResult(null);
     // Wipe custom-step state.
@@ -201,7 +195,6 @@ export function AddProviderFlow({
     setCustomTesting(false);
     setCustomModelCaps({});
     setCustomExpandedModels(new Set());
-    setCustomCompactModel("");
     setCustomJsonInput("");
     setCustomJsonError(null);
 
@@ -231,7 +224,6 @@ export function AddProviderFlow({
     setNewModels([]);
     setNewModelCaps({});
     setNewExpandedModels(new Set());
-    setNewCompactModel("");
     setTestResult(null);
     setStep("add");
     setModelsLoading(true);
@@ -253,7 +245,6 @@ export function AddProviderFlow({
     setCustomDiscoverError(null);
     setCustomModelCaps({});
     setCustomExpandedModels(new Set());
-    setCustomCompactModel("");
     setCustomJsonInput("");
     setCustomJsonError(null);
     setStep("custom");
@@ -296,7 +287,6 @@ export function AddProviderFlow({
           defaultModel: undefined,
           models: newModels.length > 0 ? newModels : undefined,
           modelCapabilities: newModels.length > 0 ? newModelCaps : undefined,
-          compactModel: newCompactModel || undefined,
           ...protocolPayload(newProtocols, availableModels),
         });
         window.dispatchEvent(new CustomEvent('models-added'));
@@ -363,7 +353,6 @@ export function AddProviderFlow({
         baseUrl: newBaseUrl || undefined,
         defaultModel: undefined,
         models: newModels.length > 0 ? newModels : undefined,
-        compactModel: newCompactModel || undefined,
         custom: selectedProviderIsCustom || undefined,
         ...protocolPayload(newProtocols, availableModels),
       });
@@ -444,7 +433,6 @@ export function AddProviderFlow({
         baseUrl: url,
         models: customModels.length > 0 ? customModels : undefined,
         modelCapabilities: customModels.length > 0 ? customModelCaps : undefined,
-        compactModel: customCompactModel || undefined,
         custom: true,
         ...protocolPayload(customProtocols, customAvailableModels),
       });
@@ -613,9 +601,6 @@ export function AddProviderFlow({
                     ? selectedProvider
                     : undefined
                 }
-                compactModel={newCompactModel}
-                onCompactModelChange={setNewCompactModel}
-                showCompactModel={true}
               />
 
               {/* Test result */}
@@ -816,9 +801,6 @@ export function AddProviderFlow({
                   showModelCapEditor={true}
                   protocols={customProtocols}
                   showCapabilityFilter={false}
-                  compactModel={customCompactModel}
-                  onCompactModelChange={setCustomCompactModel}
-                  showCompactModel={true}
                 />
               )}
             </div>

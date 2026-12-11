@@ -397,7 +397,7 @@ mod tests {
             ("/health", "GET"),
             ("/api/relay/status", "GET"),
             ("/api/config", "GET"),
-            ("/api/settings/default-compact-model", "PUT"),
+            ("/api/settings/fallback-models", "PUT"),
             ("/api/user/profile", "GET"),
             ("/mqtt", "GET"),
             ("/api/some/future/route", "POST"),

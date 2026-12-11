@@ -816,7 +816,7 @@ impl ApiError {
     }
 
     /// ADR-056: unprocessable entity — the request is well-formed but the
-    /// referenced entity does not exist (e.g. `default_compact_model`
+    /// referenced entity does not exist (e.g. `default_fallback_models`
     /// pointing at an unknown provider_id / model_id). Mirrors the 422
     /// contract in ADR-056 §4.1.
     pub fn unprocessable_entity(msg: &str) -> Self {

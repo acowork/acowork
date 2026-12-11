@@ -213,11 +213,11 @@ impl ModelCapabilitiesInfo {
 /// ADR-056: Cross-provider reference to a (provider_id, model_id) pair.
 ///
 /// Used for global selections that span providers, such as the user's
-/// chosen default compact model. Mirrors the on-disk
-/// `agent_provider.json` top-level `default_compact_model` object and
-/// the `AvailableProviders.default_compact_model` proto field.
+/// chosen fallback chain entry. Mirrors one element of the on-disk
+/// `agent_provider.json` top-level `default_fallback_models` array and of
+/// the `AvailableProviders.default_fallback_models` proto field.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq, Default)]
-pub struct CompactModelRef {
+pub struct FallbackModelRef {
     /// Provider identifier (matches `ProviderListItem.id`).
     pub provider_id: String,
     /// Model identifier within that provider (matches `ProviderModelEntry.id`).
@@ -244,12 +244,6 @@ pub struct ProviderListItem {
     /// Available models for this provider with full capabilities
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub models: Vec<ProviderModelEntry>,
-    /// Compact model for LLM summarization / context compression (ADR-010).
-    /// When set, the Runtime uses this model for context summarization instead
-    /// of the main chat model. Set by the user in frontend Provider Settings.
-    /// None = fall back to the session's current model.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub compact_model: Option<String>,
     /// Whether this is a user-defined custom provider (not listed in models.dev).
     /// Custom providers always use OpenAI-compatible protocol.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
@@ -477,31 +471,42 @@ pub struct AgentProviderConfig {
     pub providers: Vec<ProviderListItem>,
     /// Monotonic version for diff sync (mirrors AvailableProviders.version).
     pub version: u64,
-    /// ADR-056: Ordered list of global compact-model candidates — picked by
-    /// the user in the Harness from across all configured providers. The
-    /// Runtime tries them in order; when all fail it falls back to
-    /// `provider.compact_model` and the chat model. Empty = no global override.
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub default_compact_models: Vec<CompactModelRef>,
-    /// Legacy single-value form of `default_compact_models` (pre-list
-    /// `agent_provider.json` / `provider_list.json`). Read-on-migrate only:
-    /// `migrate_legacy_defaults()` folds it into the list and clears it;
-    /// never serialized back out.
-    #[serde(default, skip_serializing, alias = "default_compact_model")]
-    #[allow(deprecated)]
-    pub default_compact_model_legacy: Option<CompactModelRef>,
+    /// ADR-056 (repurposed): the user's ordered cross-provider fallback
+    /// chain — picked in the Harness from across all configured providers.
+    /// A turn whose model cannot be used walks it in order before degrading
+    /// to the agent's own default model. Empty = no user chain.
+    ///
+    /// Aliases keep the pre-rename keys readable: `default_compact_models`
+    /// (list form, ADR-056) and `default_compact_model` (the deprecated single
+    /// object, which `migrate_legacy_defaults` folds into the list).
+    #[serde(
+        default,
+        skip_serializing_if = "Vec::is_empty",
+        alias = "default_compact_models"
+    )]
+    pub default_fallback_models: Vec<FallbackModelRef>,
+    /// Legacy single-value form (pre-list `agent_provider.json` /
+    /// `provider_list.json`). Read-on-migrate only: `migrate_legacy_defaults()`
+    /// folds it into the list and clears it; never serialized back out.
+    #[serde(
+        default,
+        skip_serializing,
+        alias = "default_compact_model",
+        alias = "default_fallback_model"
+    )]
+    pub default_fallback_model_legacy: Option<FallbackModelRef>,
 }
 
 impl AgentProviderConfig {
-    /// Fold the legacy single `default_compact_model` into the ordered list.
-    /// Idempotent; call once after loading from disk / proto.
+    /// Fold the legacy single default into the ordered list. Idempotent; call
+    /// once after loading from disk / proto.
     pub fn migrate_legacy_defaults(&mut self) {
-        if let Some(legacy) = self.default_compact_model_legacy.take()
-            && !self.default_compact_models.iter().any(|r| {
+        if let Some(legacy) = self.default_fallback_model_legacy.take()
+            && !self.default_fallback_models.iter().any(|r| {
                 r.provider_id == legacy.provider_id && r.model_id == legacy.model_id
             })
         {
-            self.default_compact_models.insert(0, legacy);
+            self.default_fallback_models.insert(0, legacy);
         }
     }
 }

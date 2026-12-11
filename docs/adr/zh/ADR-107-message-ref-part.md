@@ -105,7 +105,7 @@ ADR-046 规定附件是**部件**：`user` 行之后新增 `role="system"` 的�
 >
 > 因此两处改动：
 >
-> 1. **让 LLM 起作用。** 路由模型调用改为候选链：`chat_router.model`（带其 provider）排第一，其后接用户的精简模型链（`AgentCore::compact_model_candidates`，与压缩/蒸馏共用同一过滤；provider 用 `build_compact_provider` 构造），按序试到有模型回答为止；**上限 3 个候选**——每个候选最坏付一次 `chat_router.timeout_ms`，不封顶就把一个不可达的 provider 变成永不返回的回合。配额耗尽（429）这类"临时不可用"由此不再等于"Router 放弃判断"。全部候选失败才降级。
+> 1. **让 LLM 起作用。** 路由模型调用改为候选链：`chat_router.model`（带其 provider）排第一；未显式配置时这一位是会话当前模型（`AgentCore::summary_llm_snapshot`），其后追加用户的全局兜底模型链（ADR-056 `default_fallback_models`；provider 用 `build_fallback_provider` 构造），按序试到有模型回答为止；**上限 3 个候选**——每个候选最坏付一次 `chat_router.timeout_ms`，不封顶就把一个不可达的 provider 变成永不返回的回合。配额耗尽（429）这类"临时不可用"由此不再等于"Router 放弃判断"。全部候选失败才降级。
 > 2. **降级不带背景。** `degraded_background`、`chat_tail_excerpt` 与三个 `FALLBACK_EXCERPT_*` 常量已删除；`Outcome::Fallback` 只带 `reason`，`params.message` 原话照发，`params.context_refs` 不再写入。D7 的其余契约（部件形状、`params.message` 不动、两条路径在持久化上的一致形状）不变，只是降级路径不再产生部件。
 
 ### D8　引用正文里不出现机器标识：名称与 ID 一起交给模型
@@ -155,6 +155,6 @@ Block C 的 `draft:` 行因此**同时给名称与 ID**：`workspace="ACoworkDev
 | 回合 | `loop_.rs` | `turn_message_refs` 在 `user` 行之后、附件之前落盘；标题输入仍取 `raw_user_message` |
 | Router | [chat_router/runner.rs](../../../core/acowork-runtime/src/agent/chat_router/runner.rs) `dispatch_parts`、[chat_router/tool.rs](../../../core/acowork-runtime/src/agent/chat_router/tool.rs) schema、[chat_prompt.rs](../../../core/acowork-core/src/chat_prompt.rs) | 入参 `background`；新会话产出 `(原话, [ref])`，续会话产出 `(原话, [])`；背景与原话同文时丢弃 |
 | 降级 | [startup/gateway_loop.rs](../../../core/acowork-runtime/src/startup/gateway_loop.rs) | 降级**不产出**引用部件（2026-11-11 修订）；`Outcome::Fallback` 只带 `reason`，`params.message` 不动 |
-| 路由模型链 | [chat_router/runner.rs](../../../core/acowork-runtime/src/agent/chat_router/runner.rs) `router_llm_candidates`、[agent_core.rs](../../../core/acowork-runtime/src/agent/agent_core.rs) `compact_model_candidates` | 配置模型 → 精简模型链，最多 3 个候选；单测钉住候选过滤（不可用 provider / 未登记模型被丢弃） |
+| 路由模型链 | [chat_router/runner.rs](../../../core/acowork-runtime/src/agent/chat_router/runner.rs) `router_llm_candidates`、[agent_core.rs](../../../core/acowork-runtime/src/agent/agent_core.rs) `summary_llm_snapshot` / `fallback_candidates` | 显式配置模型 → 会话当前模型 → 全局兜底模型链，最多 3 个候选；单测钉住候选过滤（不可用 provider / 未登记模型被丢弃） |
 | 词表（D8） | [tools/workspace_resolver.rs](../../../core/acowork-runtime/src/tools/workspace_resolver.rs) `display_name`、[chat_router/runner.rs](../../../core/acowork-runtime/src/agent/chat_router/runner.rs) `RouterDeps::workspace_display_name` + `draft_label` | ID→名称只有一条规则（`alias` → 目录末段 → `None`）；Block C 的名称与 ID 同出，解析不到只留 ID |
 | 前端 | [messageParts.ts](../../../apps/acowork-desktop/src/components/chat/messageParts.ts)（部件类型唯一判据）、[messageFolder.ts](../../../apps/acowork-desktop/src/components/chat/messageFolder.ts) `user_with_parts`、[MessageRefBlock.tsx](../../../apps/acowork-desktop/src/components/chat/MessageRefBlock.tsx)、`chatStore.convertConversationEntry`（保留部件 metadata） | 折叠 + 折叠卡片 markdown；`messageRefPart.test.tsx` 钉 7 条契约（折叠、字面、默认收起、展开 markdown、无原话仍渲染、载入链保留 metadata、附件不回归） |

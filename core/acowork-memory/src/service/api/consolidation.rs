@@ -37,7 +37,7 @@ use axum::http::StatusCode;
 use serde::Deserialize;
 use serde_json::Value;
 
-use acowork_core::protocol::CompactModelRef;
+use acowork_core::protocol::FallbackModelRef;
 
 use crate::service::api::{JsonErrorResult, err_json, resolve_instance_id};
 use crate::service::error::{Result, ServiceError};
@@ -71,7 +71,7 @@ pub struct DistillerPatch {
     pub batch_size: Option<usize>,
     pub min_pending_age_hours: Option<u64>,
     /// Ordered candidate chain (layer 1 of [`crate::service::llm::resolve_candidates`]).
-    pub models: Option<Vec<CompactModelRef>>,
+    pub models: Option<Vec<FallbackModelRef>>,
 }
 
 /// The `forgetting` half of a `PUT` body. Absent field = keep current.

@@ -114,7 +114,7 @@ type WiredField =
   // panel — see ADR-094 §4 (single source of truth, no drift).
   // ADR-099: Chat Session Router knobs. `chatRouterModel` /
   // `chatRouterProvider` are written together from the model dropdown;
-  // empty string clears (fall back to the agent's compact-model chain).
+  // empty string clears (fall back to the session's current model).
   // The router's kill switch (`chat_router_enabled`) is NOT wired here:
   // the router is always on, so there is no field to write.
   | "chatRouterModel"
@@ -320,7 +320,7 @@ export function AgentSetupTab({ section }: { section: AgentSetupSection }) {
   );
 
   // ADR-099: (provider, model) options for the router-model dropdown.
-  // Same source as the Harness compact-model card and the distiller
+  // Same source as the Harness fallback-model card and the distiller
   // model picker: vault keys define the selectable pairs, `/api/models`
   // supplies human-readable provider names.
   const [routerModelOptions, setRouterModelOptions] = useState<
@@ -845,7 +845,7 @@ export function AgentSetupTab({ section }: { section: AgentSetupSection }) {
   const ratioPct = Math.round((profile.compressionRatioThreshold ?? 0.9) * 100);
 
   // ADR-099: Chat Router model dropdown option list. `""` is the "auto"
-  // entry (fall back to the agent's compact-model chain). A persisted
+  // entry (fall back to the session's current model). A persisted
   // model that is not (yet) in the vault-derived list is added as a
   // synthetic option so the current selection never renders blank.
   const routerModelDropdownOptions = useMemo(() => {
@@ -888,7 +888,7 @@ export function AgentSetupTab({ section }: { section: AgentSetupSection }) {
 
   const handleRouterModelChange = (value: string) => {
     if (value === "") {
-      // Auto: clear both model and provider → compact-model chain.
+      // Auto: clear both model and provider → session's current model.
       saveField("chatRouterModel", "");
       saveField("chatRouterProvider", "");
       return;

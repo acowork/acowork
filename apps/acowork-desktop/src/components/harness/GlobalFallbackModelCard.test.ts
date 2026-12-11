@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { buildCompactModelOptions } from "./GlobalCompactModelCard";
+import { buildFallbackModelOptions } from "./GlobalFallbackModelCard";
 import type { VaultKeyEntry } from "../../lib/types";
 
 const key = (
@@ -13,13 +13,13 @@ const key = (
   default_model: defaultModel,
 });
 
-describe("buildCompactModelOptions", () => {
+describe("buildFallbackModelOptions", () => {
   it("returns an empty list when no keys are configured", () => {
-    expect(buildCompactModelOptions([])).toEqual([]);
+    expect(buildFallbackModelOptions([])).toEqual([]);
   });
 
   it("expands one option per (provider, model) pair in input order", () => {
-    const out = buildCompactModelOptions([
+    const out = buildFallbackModelOptions([
       key("anthropic", ["claude-3", "claude-2"]),
       key("openai", ["gpt-4o"]),
     ]);
@@ -37,7 +37,7 @@ describe("buildCompactModelOptions", () => {
   // This picker is on the (provider, model) axis — account count must
   // not multiply the option list.
   it("collapses N accounts of the same provider into one option per model", () => {
-    const out = buildCompactModelOptions([
+    const out = buildFallbackModelOptions([
       // First deepseek account
       key("deepseek", ["deepseek-chat", "deepseek-flash"]),
       // Second deepseek account (same provider, same catalog, distinct key)
@@ -53,7 +53,7 @@ describe("buildCompactModelOptions", () => {
   });
 
   it("preserves order across providers and picks the first-seen model order", () => {
-    const out = buildCompactModelOptions([
+    const out = buildFallbackModelOptions([
       key("openai", ["gpt-4o", "gpt-4o-mini"]),
       key("anthropic", ["claude-3"]),
       // Second openai account — its model list is ignored (first
@@ -69,10 +69,10 @@ describe("buildCompactModelOptions", () => {
 
   it("falls back to `default_model` when `models` is empty/absent", () => {
     expect(
-      buildCompactModelOptions([key("custom", undefined, "llama-3")]).map(
+      buildFallbackModelOptions([key("custom", undefined, "llama-3")]).map(
         (o) => o.key,
       ),
     ).toEqual(["custom::llama-3"]);
-    expect(buildCompactModelOptions([key("custom", [])])).toEqual([]);
+    expect(buildFallbackModelOptions([key("custom", [])])).toEqual([]);
   });
 });

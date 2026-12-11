@@ -1,4 +1,4 @@
-//! Integration tests for `GET/PUT /api/settings/default-compact-model`
+//! Integration tests for `GET/PUT /api/settings/fallback-models`
 //! (ADR-056).
 //!
 //! Each test:
@@ -19,7 +19,7 @@ use serde_json::{json, Value};
 use tokio::sync::RwLock;
 use tower::ServiceExt;
 
-use acowork_core::protocol::{CompactModelRef, ProtocolType, ProviderListItem, ProviderModelEntry};
+use acowork_core::protocol::{FallbackModelRef, ProtocolType, ProviderListItem, ProviderModelEntry};
 use acowork_gateway::gateway::state::GatewayState;
 use acowork_gateway::http::auth::HttpAuth;
 use acowork_gateway::http::routes::{build_router, AppState};
@@ -57,7 +57,6 @@ async fn seed_provider_list(state: &AppState, dir: &std::path::Path) {
             id: "deepseek".to_string(),
             base_url: "https://api.deepseek.com/v1".to_string(),
             protocol_type: ProtocolType::OpenAI,
-            compact_model: Some("deepseek-v4-flash".to_string()),
             custom: false,
             models: vec![ProviderModelEntry {
                 id: "deepseek-v4-flash".to_string(),
@@ -88,7 +87,6 @@ async fn seed_provider_list(state: &AppState, dir: &std::path::Path) {
             id: "ollama-local".to_string(),
             base_url: "http://localhost:11434/v1".to_string(),
             protocol_type: ProtocolType::OpenAI,
-            compact_model: None,
             custom: false,
             models: vec![ProviderModelEntry {
                 id: "qwen2.5:0.5b".to_string(),
@@ -137,7 +135,7 @@ async fn json_body(resp: axum::response::Response) -> (StatusCode, Value) {
 // ── Tests ──────────────────────────────────────────────────────────────
 
 #[tokio::test]
-async fn get_default_compact_models_returns_empty_initially() {
+async fn get_default_fallback_models_returns_empty_initially() {
     let (state, dir) = test_app_state();
     seed_provider_list(&state, &dir).await;
 
@@ -145,7 +143,7 @@ async fn get_default_compact_models_returns_empty_initially() {
     let resp = router
         .oneshot(
             Request::builder()
-                .uri("/api/settings/default-compact-model")
+                .uri("/api/settings/fallback-models")
                 .body(Body::empty())
                 .unwrap(),
         )
@@ -154,13 +152,13 @@ async fn get_default_compact_models_returns_empty_initially() {
 
     let (status, body) = json_body(resp).await;
     assert_eq!(status, StatusCode::OK);
-    assert_eq!(body, json!({ "default_compact_models": [] }));
+    assert_eq!(body, json!({ "default_fallback_models": [] }));
 
     let _ = std::fs::remove_dir_all(&dir);
 }
 
 #[tokio::test]
-async fn put_default_compact_model_happy_path_persists() {
+async fn put_default_fallback_models_happy_path_persists() {
     let (state, dir) = test_app_state();
     seed_provider_list(&state, &dir).await;
 
@@ -169,7 +167,7 @@ async fn put_default_compact_model_happy_path_persists() {
         .oneshot(
             Request::builder()
                 .method("PUT")
-                .uri("/api/settings/default-compact-model")
+                .uri("/api/settings/fallback-models")
                 .header("content-type", "application/json")
                 .body(Body::from(
                     json!({
@@ -190,7 +188,7 @@ async fn put_default_compact_model_happy_path_persists() {
     assert_eq!(
         body,
         json!({
-            "default_compact_models": [{
+            "default_fallback_models": [{
                 "provider_id": "ollama-local",
                 "model_id": "qwen2.5:0.5b"
             }]
@@ -202,7 +200,7 @@ async fn put_default_compact_model_happy_path_persists() {
     let resp = router
         .oneshot(
             Request::builder()
-                .uri("/api/settings/default-compact-model")
+                .uri("/api/settings/fallback-models")
                 .body(Body::empty())
                 .unwrap(),
         )
@@ -211,15 +209,15 @@ async fn put_default_compact_model_happy_path_persists() {
     let (status, body) = json_body(resp).await;
     assert_eq!(status, StatusCode::OK);
     assert_eq!(
-        body["default_compact_models"],
+        body["default_fallback_models"],
         json!([ { "provider_id": "ollama-local", "model_id": "qwen2.5:0.5b" } ])
     );
 
     // Disk file has the same value (re-read with resource_cache helper).
     let reloaded_cache = acowork_gateway::resource_cache::load_resource_cache(&dir);
     assert_eq!(
-        reloaded_cache.provider_list.default_compact_models,
-        vec![CompactModelRef {
+        reloaded_cache.provider_list.default_fallback_models,
+        vec![FallbackModelRef {
             provider_id: "ollama-local".to_string(),
             model_id: "qwen2.5:0.5b".to_string()
         }]
@@ -231,7 +229,7 @@ async fn put_default_compact_model_happy_path_persists() {
 }
 
 #[tokio::test]
-async fn put_default_compact_model_with_unknown_provider_returns_422() {
+async fn put_default_fallback_models_with_unknown_provider_returns_422() {
     let (state, dir) = test_app_state();
     seed_provider_list(&state, &dir).await;
 
@@ -240,7 +238,7 @@ async fn put_default_compact_model_with_unknown_provider_returns_422() {
         .oneshot(
             Request::builder()
                 .method("PUT")
-                .uri("/api/settings/default-compact-model")
+                .uri("/api/settings/fallback-models")
                 .header("content-type", "application/json")
                 .body(Body::from(
                     json!({
@@ -270,7 +268,7 @@ async fn put_default_compact_model_with_unknown_provider_returns_422() {
 }
 
 #[tokio::test]
-async fn put_default_compact_model_with_wrong_model_returns_422() {
+async fn put_default_fallback_models_with_wrong_model_returns_422() {
     // Cross-provider ref: `qwen2.5:0.5b` belongs to `ollama-local`, not
     // `deepseek`. Gateway must reject.
     let (state, dir) = test_app_state();
@@ -281,7 +279,7 @@ async fn put_default_compact_model_with_wrong_model_returns_422() {
         .oneshot(
             Request::builder()
                 .method("PUT")
-                .uri("/api/settings/default-compact-model")
+                .uri("/api/settings/fallback-models")
                 .header("content-type", "application/json")
                 .body(Body::from(
                     json!({
@@ -309,7 +307,7 @@ async fn put_default_compact_model_with_wrong_model_returns_422() {
 }
 
 #[tokio::test]
-async fn put_default_compact_model_with_null_clears() {
+async fn put_default_fallback_models_with_null_clears() {
     let (state, dir) = test_app_state();
     seed_provider_list(&state, &dir).await;
 
@@ -319,7 +317,7 @@ async fn put_default_compact_model_with_null_clears() {
         .oneshot(
             Request::builder()
                 .method("PUT")
-                .uri("/api/settings/default-compact-model")
+                .uri("/api/settings/fallback-models")
                 .header("content-type", "application/json")
                 .body(Body::from(
                     json!({
@@ -342,7 +340,7 @@ async fn put_default_compact_model_with_null_clears() {
         .oneshot(
             Request::builder()
                 .method("PUT")
-                .uri("/api/settings/default-compact-model")
+                .uri("/api/settings/fallback-models")
                 .header("content-type", "application/json")
                 .body(Body::from(json!({ "default_compact_model": null }).to_string()))
                 .unwrap(),
@@ -352,17 +350,17 @@ async fn put_default_compact_model_with_null_clears() {
 
     let (status, body) = json_body(resp).await;
     assert_eq!(status, StatusCode::OK);
-    assert_eq!(body, json!({ "default_compact_models": [] }));
+    assert_eq!(body, json!({ "default_fallback_models": [] }));
 
     // Disk also cleared.
     let reloaded_cache = acowork_gateway::resource_cache::load_resource_cache(&dir);
-    assert!(reloaded_cache.provider_list.default_compact_models.is_empty());
+    assert!(reloaded_cache.provider_list.default_fallback_models.is_empty());
 
     let _ = std::fs::remove_dir_all(&dir);
 }
 
 #[tokio::test]
-async fn put_default_compact_model_round_trip_with_two_puts_bumps_version() {
+async fn put_default_fallback_models_round_trip_with_two_puts_bumps_version() {
     let (state, dir) = test_app_state();
     seed_provider_list(&state, &dir).await;
     let v0 = {
@@ -379,7 +377,7 @@ async fn put_default_compact_model_round_trip_with_two_puts_bumps_version() {
             .oneshot(
                 Request::builder()
                     .method("PUT")
-                    .uri("/api/settings/default-compact-model")
+                    .uri("/api/settings/fallback-models")
                     .header("content-type", "application/json")
                     .body(Body::from(body.to_string()))
                     .unwrap(),
@@ -399,7 +397,7 @@ async fn put_default_compact_model_round_trip_with_two_puts_bumps_version() {
 }
 
 #[tokio::test]
-async fn put_default_compact_models_list_form_round_trips_ordered() {
+async fn put_default_fallback_models_list_form_round_trips_ordered() {
     // New list wire shape: ordered candidates survive PUT → GET → disk.
     let (state, dir) = test_app_state();
     seed_provider_list(&state, &dir).await;
@@ -413,16 +411,16 @@ async fn put_default_compact_models_list_form_round_trips_ordered() {
         .oneshot(
             Request::builder()
                 .method("PUT")
-                .uri("/api/settings/default-compact-model")
+                .uri("/api/settings/fallback-models")
                 .header("content-type", "application/json")
-                .body(Body::from(json!({ "default_compact_models": list }).to_string()))
+                .body(Body::from(json!({ "default_fallback_models": list }).to_string()))
                 .unwrap(),
         )
         .await
         .unwrap();
     let (status, body) = json_body(resp).await;
     assert_eq!(status, StatusCode::OK);
-    assert_eq!(body["default_compact_models"], list);
+    assert_eq!(body["default_fallback_models"], list);
 
     // Rejected atomically when ANY entry is invalid (nothing persisted).
     let router = build_router(state.clone());
@@ -430,11 +428,11 @@ async fn put_default_compact_models_list_form_round_trips_ordered() {
         .oneshot(
             Request::builder()
                 .method("PUT")
-                .uri("/api/settings/default-compact-model")
+                .uri("/api/settings/fallback-models")
                 .header("content-type", "application/json")
                 .body(Body::from(
                     json!({
-                        "default_compact_models": [
+                        "default_fallback_models": [
                             { "provider_id": "ollama-local", "model_id": "qwen2.5:0.5b" },
                             { "provider_id": "anthropic", "model_id": "nope" }
                         ]
@@ -450,8 +448,8 @@ async fn put_default_compact_models_list_form_round_trips_ordered() {
 
     // Old list survives the failed PUT.
     let reloaded_cache = acowork_gateway::resource_cache::load_resource_cache(&dir);
-    assert_eq!(reloaded_cache.provider_list.default_compact_models.len(), 2);
-    assert_eq!(reloaded_cache.provider_list.default_compact_models[0].provider_id, "deepseek");
+    assert_eq!(reloaded_cache.provider_list.default_fallback_models.len(), 2);
+    assert_eq!(reloaded_cache.provider_list.default_fallback_models[0].provider_id, "deepseek");
 
     let _ = std::fs::remove_dir_all(&dir);
 }

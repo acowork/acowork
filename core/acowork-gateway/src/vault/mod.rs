@@ -4,7 +4,7 @@
 //! All API keys are stored encrypted on disk via acowork_vault::Vault.
 //!
 //! Vault ONLY stores encrypted API keys. All non-secret provider configuration
-//! (base_url, models, capabilities, compact_model) is stored in
+//! (base_url, models, capabilities) is stored in
 //! provider_list.json via the resource_cache module.
 //!
 //! ## Account dimension (multi-key per provider)
@@ -78,7 +78,7 @@ struct LegacyProviderEntry {
 /// Provider entry stored in Vault — the API key plus account metadata.
 ///
 /// All non-secret provider configuration (base_url, models, capabilities,
-/// compact_model) is stored in provider_list.json, NOT in the Vault.
+/// model list) is stored in provider_list.json, NOT in the Vault.
 /// See `resource_cache.rs` for provider configuration management.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ProviderEntry {

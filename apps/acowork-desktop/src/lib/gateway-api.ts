@@ -35,8 +35,8 @@ import type {
   LspServerStatusEntry,
   LspServersConfig,
   LspServersWithStatus,
-  CompactModelRef,
-  DefaultCompactModelResponse,
+  FallbackModelRef,
+  FallbackModelsResponse,
   NodeInfo,
   ShellAccess,
 } from "./types";
@@ -935,30 +935,31 @@ export async function deleteLspServer(
 
 // ── Settings API ────────────────────────────────────────────────────────
 //
-// ADR-056: Global default compact model. The Gateway persists this on the
-// `provider_list.json` top-level `default_compact_models` field and pushes
+// ADR-056: Global fallback model chain. The Gateway persists this on the
+// `provider_list.json` top-level `default_fallback_models` field and pushes
 // it as part of `acowork/global/providers` (AvailableProviders) via MQTT
-// retained, so Runtimes can apply the three-tier distillation fallback.
+// retained, so Runtimes and the memory service can apply it as the last
+// rung of their own candidate chains.
 
 /**
- * `GET /api/settings/default-compact-model` — read the user's ordered
+ * `GET /api/settings/fallback-models` — read the user's ordered
  * global candidate list. Empty array when not configured.
  */
-export async function getDefaultCompactModels(
+export async function getFallbackModels(
   gatewayUrl = getGatewayUrl(),
-): Promise<CompactModelRef[]> {
-  const resp = await fetch(`${gatewayUrl}/api/settings/default-compact-model`);
+): Promise<FallbackModelRef[]> {
+  const resp = await fetch(`${gatewayUrl}/api/settings/fallback-models`);
   if (!resp.ok) {
-    throw new Error(`Failed to fetch default compact models: ${resp.status}`);
+    throw new Error(`Failed to fetch fallback models: ${resp.status}`);
   }
-  const data = (await resp.json()) as DefaultCompactModelResponse;
-  return data.default_compact_models ?? [];
+  const data = (await resp.json()) as FallbackModelsResponse;
+  return data.default_fallback_models ?? [];
 }
 
 /**
- * `PUT /api/settings/default-compact-model` — replace the whole ordered
- * candidate list. An empty array clears it (Runtime then falls back to
- * provider compact_model and current chat model only).
+ * `PUT /api/settings/fallback-models` — replace the whole ordered
+ * fallback chain. An empty array clears it (a turn whose model cannot be
+ * used then degrades through the agent's own defaults only).
  *
  * Returns the new list (as persisted by the Gateway).
  *
@@ -967,23 +968,23 @@ export async function getDefaultCompactModels(
  * `error` field set; the list is validated atomically, so a rejected
  * PUT leaves the previous list untouched (ADR-056 §4.1).
  */
-export async function setDefaultCompactModels(
-  refs: CompactModelRef[],
+export async function setFallbackModels(
+  refs: FallbackModelRef[],
   gatewayUrl = getGatewayUrl(),
-): Promise<CompactModelRef[]> {
-  const resp = await fetch(`${gatewayUrl}/api/settings/default-compact-model`, {
+): Promise<FallbackModelRef[]> {
+  const resp = await fetch(`${gatewayUrl}/api/settings/fallback-models`, {
     method: "PUT",
     headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ default_compact_models: refs }),
+    body: JSON.stringify({ default_fallback_models: refs }),
   });
   const data = (await resp.json().catch(() => ({}))) as {
-    default_compact_models?: CompactModelRef[];
+    default_fallback_models?: FallbackModelRef[];
     error?: string;
   };
   if (!resp.ok) {
-    throw new Error(data.error ?? `Failed to set default compact models: ${resp.status}`);
+    throw new Error(data.error ?? `Failed to set fallback models: ${resp.status}`);
   }
-  return data.default_compact_models ?? [];
+  return data.default_fallback_models ?? [];
 }
 
 /**

@@ -29,7 +29,7 @@ pub async fn list_keys(state: State<'_, AppState>) -> Result<Vec<VaultKeyEntry>,
 ///
 /// `keys` carries the actual credentials — pass one entry per account
 /// (e.g. `[{alias:"work",key:"sk-..."}, {alias:"personal",key:"sk-..."}]`).
-/// Provider-level config (base_url, models, compact_model, capabilities)
+/// Provider-level config (base_url, models, capabilities)
 /// is shared across all accounts for the same provider.
 #[tauri::command]
 #[allow(clippy::too_many_arguments)]
@@ -41,7 +41,6 @@ pub async fn add_key(
     default_model: Option<String>,
     models: Option<Vec<String>>,
     model_capabilities: Option<HashMap<String, ModelCapabilities>>,
-    compact_model: Option<String>,
     custom: Option<bool>,
     model_protocols: Option<ModelProtocolIntent>,
     model_base_urls: Option<HashMap<String, String>>,
@@ -56,7 +55,6 @@ pub async fn add_key(
             default_model.as_deref(),
             models.as_deref(),
             &caps,
-            compact_model.as_deref(),
             custom.unwrap_or(false),
             &model_protocols.unwrap_or_default(),
             &model_base_urls.unwrap_or_default(),
@@ -90,7 +88,7 @@ pub async fn remove_key(
 /// `key` (legacy) replaces the first account's API key when present.
 /// `keys` (multi-account) appends fresh accounts — existing accounts
 /// are left untouched. Provider-level config (`base_url`, `models`,
-/// `compact_model`, `model_capabilities`) is updated in the same call.
+/// `model_capabilities`) is updated in the same call.
 #[allow(clippy::too_many_arguments)]
 pub async fn update_key(
     state: State<'_, AppState>,
@@ -100,7 +98,6 @@ pub async fn update_key(
     default_model: Option<String>,
     models: Option<Vec<String>>,
     model_capabilities: Option<HashMap<String, ModelCapabilities>>,
-    compact_model: Option<String>,
     model_protocols: Option<ModelProtocolIntent>,
     model_base_urls: Option<HashMap<String, String>>,
 ) -> Result<ProviderUpdateResult, String> {
@@ -114,7 +111,6 @@ pub async fn update_key(
             default_model.as_deref(),
             models.as_deref(),
             &caps,
-            compact_model.as_deref(),
             &model_protocols.unwrap_or_default(),
             &model_base_urls.unwrap_or_default(),
         )

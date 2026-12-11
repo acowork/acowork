@@ -145,7 +145,6 @@ fn build_shared_state(vault_dir: &std::path::Path, password: &str) -> SharedHttp
         id: PROVIDER_ID.to_string(),
         base_url: "https://api.minimaxi.com/v1".to_string(),
         protocol_type: ProtocolType::OpenAI,
-        compact_model: None,
         custom: false,
         models: vec![ProviderModelEntry {
             id: "minimax-abab6".to_string(),

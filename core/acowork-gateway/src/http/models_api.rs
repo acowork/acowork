@@ -756,7 +756,7 @@ async fn resync_configured_capabilities(state: &AppState) -> usize {
 /// Skips custom providers (absent from the catalog — their capabilities are
 /// hand-written) and local providers (limits depend on the user's hardware and
 /// are editable in the UI, so the catalog must not overwrite them). Model
-/// *selection*, `base_url`, `compact_model` and `max_output_tokens_limit` are
+/// *selection*, `base_url` and `max_output_tokens_limit` are
 /// never touched — only `capabilities`.
 fn resync_capabilities_in_place(
     providers: &mut [acowork_core::protocol::ProviderListItem],
@@ -2272,7 +2272,6 @@ mod tests {
                     protocol_probe: None,
                 })
                 .collect(),
-            compact_model: None,
             custom,
         }
     }
@@ -2706,7 +2705,6 @@ mod adr103_resolve_tests {
             base_url: "https://api.openai.com/v1".into(),
             protocol_type: provider_proto,
             models: vec![m],
-            compact_model: None,
             custom: false,
         }
     }
@@ -2963,7 +2961,6 @@ mod adr103_projection_tests {
             base_url: "https://api.openai.com/v1".into(),
             protocol_type: ProtocolType::OpenAI,
             models: vec![m],
-            compact_model: None,
             custom: false,
         }
     }

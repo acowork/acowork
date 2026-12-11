@@ -65,39 +65,20 @@ pub(crate) const CONTEXT_WARN_PERCENT: f64 = 70.0;
 pub(crate) const CONTEXT_COMPACT_PERCENT: f64 = 90.0;
 pub(crate) const CONTEXT_CRITICAL_PERCENT: f64 = 95.0;
 
-// ── ADR-056: Distillation resolution types ────────────────────────
+// ── Summarization target ──────────────────────────────────────────
 
-/// ADR-056: Resolution tier for a chosen distillation target.
+/// The `(provider, model)` a summarization call runs on.
 ///
-/// Logged by the distillation resolver so it's easy to verify in production
-/// which level fired. Context compaction no longer goes through the ADR-056
-/// chain — ADR-131 §3.3.4 pins it to `CurrentChat` — so today these tiers
-/// are produced by the session-title / search-summary paths.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum DistillTier {
-    /// Level 1: `AgentCore.default_compact_models` — the user's ordered
-    /// global picks across all configured providers.
-    GlobalDefault,
-    /// Level 2: `ProviderListItem.compact_model` of the session's current
-    /// provider (the pre-ADR-056 behaviour).
-    ProviderCompact,
-    /// Level 3: the session's current chat model.
-    CurrentChat,
-}
-
-/// ADR-056: Result of resolving the (provider, model) target for a
-/// distillation call (session title, search summary). Context compaction
-/// also uses this struct, but its target is pinned to the session's
-/// current model by ADR-131 §3.3.4 instead of going through the resolver.
-/// Carries the tier so the caller can log it and pick the right
-/// `Provider` instance (cross-provider distillation requires
-/// `SessionCore::build_provider_for`, while `ProviderCompact` /
-/// `CurrentChat` can reuse `self.core.provider`).
+/// One target only, and it is always the session's own model: ADR-131 §3.3.4
+/// pins compaction there (the replayed request must hit a per-model prefix
+/// cache), and session titles follow the same rule — a summarizer running on
+/// some other model bills the transcript twice and answers in a different
+/// voice. The provider id is allowed to be empty, meaning "the session
+/// provider".
 #[derive(Debug, Clone)]
-pub(crate) struct ResolvedDistill {
+pub(crate) struct SummaryTarget {
     pub provider_id: String,
     pub model_id: String,
-    pub tier: DistillTier,
 }
 
 impl AgentLoop {
@@ -106,8 +87,6 @@ impl AgentLoop {
     ///
     /// The current provider_id is tracked in `SessionState.provider`,
     /// which the ModelSwitch handler updates before invoking this method.
-    /// At distillation time, `resolve_distill_model` looks up the
-    /// compact_model via `self.session.provider()`.
     pub fn update_provider(
         &mut self,
         new_provider: Arc<dyn Provider>,
@@ -416,206 +395,6 @@ impl AgentLoop {
         Ok(())
     }
 
-    /// Resolve the model to use for session distillation — called by the
-    /// session-title generator, NOT by context compaction (ADR-131 §3.3.4
-    /// pins compaction to the session's current model because the replayed
-    /// request must hit a per-model prefix cache).
-    ///
-    /// Uses [`crate::token::count_text`] — the single unified token counting API.
-    ///
-    /// Priority order (ADR-056):
-    /// 1. First usable entry of `default_compact_models` (the global default list)
-    /// 2. Session provider's `compact_model`
-    /// 3. Current chat model
-    pub(crate) fn resolve_distill_model(&self, content_text: &str) -> ResolvedDistill {
-        let current_model = self.resolve_current_model(None);
-        let session_pid = self
-            .session
-            .provider()
-            .map(str::to_string)
-            .unwrap_or_default();
-
-        let estimated_tokens = crate::token::count_text(content_text) as u64;
-
-        // ── Level 1: global compact-model candidate list (ordered) ─────
-        // Walk the user's list in priority order; the first candidate that
-        // passes availability + context-window checks wins. Candidates that
-        // fail are logged and skipped.
-        let globals: Vec<(String, String)> =
-            self.core.default_compact_models.read().unwrap().clone();
-        for (pid, mid) in &globals {
-            if !self.core.is_compact_provider_available(pid) {
-                tracing::warn!(
-                    provider_id = %pid,
-                    model_id = %mid,
-                    "Global compact candidate provider unavailable, trying next"
-                );
-                continue;
-            }
-            if let Some(cap) = self.core.model_caps(mid, Some(pid)) {
-                if cap.context_window < estimated_tokens {
-                    tracing::warn!(
-                        provider_id = %pid,
-                        model_id = %mid,
-                        context_window = cap.context_window,
-                        estimated_tokens,
-                        "Global compact candidate context_window too small, trying next"
-                    );
-                    continue;
-                }
-                tracing::info!(
-                    provider_id = %pid,
-                    model_id = %mid,
-                    context_window = cap.context_window,
-                    estimated_tokens,
-                    tier = "global_default",
-                    "Using global default compact model for distillation"
-                );
-                return ResolvedDistill {
-                    provider_id: pid.clone(),
-                    model_id: mid.clone(),
-                    tier: DistillTier::GlobalDefault,
-                };
-            } else {
-                tracing::warn!(
-                    provider_id = %pid,
-                    model_id = %mid,
-                    "Global compact candidate not found in capabilities, trying next"
-                );
-            }
-        }
-
-        // ── Level 2: session provider's compact_model ──────────────────
-        // Clone the map value out to an owned String so the RwLock guard
-        // temp drops with the let-chain scrutinee instead of being held
-        // across the block body.
-        if !session_pid.is_empty()
-            && let Some(compact) = self
-                .core
-                .provider_compact_models
-                .read()
-                .unwrap()
-                .get(&session_pid)
-                .and_then(|cm| cm.clone())
-        {
-            if let Some(cap) = self.core.model_caps(&compact, Some(&session_pid)) {
-                if cap.context_window < estimated_tokens {
-                    tracing::warn!(
-                        provider_id = %session_pid,
-                        model_id = %compact,
-                        context_window = cap.context_window,
-                        estimated_tokens,
-                        "Provider compact model context_window too small, falling back to Level 3"
-                    );
-                } else {
-                    tracing::info!(
-                        provider_id = %session_pid,
-                        model_id = %compact,
-                        context_window = cap.context_window,
-                        estimated_tokens,
-                        tier = "provider_compact",
-                        "Using provider's compact model for distillation"
-                    );
-                    return ResolvedDistill {
-                        provider_id: session_pid.clone(),
-                        model_id: compact.clone(),
-                        tier: DistillTier::ProviderCompact,
-                    };
-                }
-            } else {
-                tracing::warn!(
-                    provider_id = %session_pid,
-                    model_id = %compact,
-                    "Provider compact model not found in capabilities, falling back to Level 3"
-                );
-            }
-        }
-
-        // ── Level 3: current chat model ────────────────────────────────
-        tracing::info!(
-            provider_id = %session_pid,
-            model_id = %current_model,
-            estimated_tokens,
-            tier = "current_chat",
-            "Compact model not available or insufficient, using current model for distillation"
-        );
-        ResolvedDistill {
-            provider_id: session_pid,
-            model_id: current_model,
-            tier: DistillTier::CurrentChat,
-        }
-    }
-
-    /// ADR-056: Pick the `Provider` instance to use for a distillation /
-    /// compaction LLM call given a resolved target, and return the
-    /// `(provider, model_id, tier)` triple the caller must actually use.
-    ///
-    /// Levels 2 & 3 reuse the session's current provider (which matches the
-    /// resolved model). Level 1 may live on a *different* provider entirely,
-    /// so it is rebuilt via `SessionCore::build_provider_for` with the
-    /// target's base_url + api_key from the provider list / key vault.
-    ///
-    /// When the target provider cannot be rebuilt (removed from the list
-    /// between resolve and call), both the provider **and** the model are
-    /// demoted to the session's current chat model (Level 3) — never use a
-    /// cross-provider model_id with the session provider, the API would
-    /// reject it.
-    pub(crate) fn distill_provider(
-        &self,
-        resolved: &ResolvedDistill,
-    ) -> (Arc<dyn Provider>, String, DistillTier) {
-        let session_pid = self
-            .session
-            .provider()
-            .map(str::to_string)
-            .unwrap_or_default();
-
-        let same_provider = resolved.provider_id == session_pid || resolved.provider_id.is_empty();
-        if same_provider {
-            return (
-                self.core.provider.clone(),
-                resolved.model_id.clone(),
-                resolved.tier,
-            );
-        }
-
-        match self.session_core.build_provider_for(
-            &resolved.provider_id,
-            Some(resolved.model_id.as_str()),
-            None,
-            &super::session_core::ProviderBuildContext {
-                config: &self.core.config,
-                global_provider_list: &self.core.global_provider_list,
-                provider_key_vault: &self.core.provider_key_vault,
-                compat_cache: self.core.compat_cache.as_ref(),
-                    responses_compat_cache: self.core.responses_compat_cache.as_ref(),
-                    anthropic_compat_cache: self.core.anthropic_compat_cache.as_ref(),
-            },
-        ) {
-            Some(p) => {
-                tracing::info!(
-                    target_provider = %resolved.provider_id,
-                    target_model = %resolved.model_id,
-                    session_provider = %session_pid,
-                    tier = ?resolved.tier,
-                    "ADR-056: rebuilt provider for cross-provider distillation"
-                );
-                (p, resolved.model_id.clone(), resolved.tier)
-            }
-            None => {
-                tracing::warn!(
-                    target_provider = %resolved.provider_id,
-                    target_model = %resolved.model_id,
-                    "ADR-056: failed to rebuild provider for cross-provider distillation, demoting to session provider + current chat model"
-                );
-                (
-                    self.core.provider.clone(),
-                    self.resolve_current_model(None),
-                    DistillTier::CurrentChat,
-                )
-            }
-        }
-    }
 
     /// Run LLM-based context compaction (5-level plan).
     ///
@@ -714,14 +493,13 @@ impl AgentLoop {
             // consumed here — compact summaries are not auto-written to
             // Grafeo. Memory persistence is delegated to the agent via the
             // `memory_store` tool, driven by `prompts/system.md` guidance.)
-            let targets = [ResolvedDistill {
+            let targets = [SummaryTarget {
                 provider_id: self
                     .session
                     .provider()
                     .map(str::to_string)
                     .unwrap_or_default(),
                 model_id: self.resolve_current_model(None),
-                tier: DistillTier::CurrentChat,
             }];
             tracing::info!(
                 provider_id = %targets[0].provider_id,
@@ -732,7 +510,7 @@ impl AgentLoop {
             // Track the successful target so the post-success bookkeeping
             // uses the model that actually ran.
             let mut succeeded: Option<(
-                ResolvedDistill,
+                SummaryTarget,
                 String,
                 (String, acowork_core::providers::traits::UsageInfo),
             )> = None;
@@ -770,7 +548,10 @@ impl AgentLoop {
                 // is the identity.)
                 let tier_budget = remaining / (targets.len() - idx) as u32;
 
-                let (compact_provider, compact_model, _tier) = self.distill_provider(target);
+                // The session's own provider instance already serves the
+                // session's model — no rebuild, no cross-provider hop.
+                let (compact_provider, compact_model) =
+                    (self.core.provider.clone(), target.model_id.clone());
                 // ADR-131 §3.4: every attempt sends the same prefix (same system,
                 // same tools, same cut) — only the instruction differs, so a retry
                 // costs output tokens, not the transcript.
@@ -798,8 +579,17 @@ impl AgentLoop {
                         tracing::info!(
                             target_provider = %target.provider_id,
                             target_model = %target.model_id,
-                            tier = ?target.tier,
                             summary_len = summary.len(),
+                            cache_read_tokens = usage.cache_read_tokens,
+                            cache_hit_percent = format_args!(
+                                "{:.2}",
+                                if usage.prompt_tokens > 0 {
+                                    usage.cache_read_tokens as f64 * 100.0
+                                        / usage.prompt_tokens as f64
+                                } else {
+                                    0.0
+                                }
+                            ),
                             "Compaction LLM call succeeded"
                         );
                         // The target answered: any earlier "unreachable"
@@ -829,7 +619,6 @@ impl AgentLoop {
                     TierOutcome::Cancelled => {
                         tracing::warn!(
                             target_provider = %target.provider_id,
-                            tier = ?target.tier,
                             "ADR-083: compaction cancelled by user — history untouched"
                         );
                         cancel_reason = Some(CompactionCancelReason::UserCancelled);
@@ -865,7 +654,7 @@ impl AgentLoop {
             let compaction_failed = succeeded.is_none();
 
             match succeeded {
-                Some((resolved_distill, compact_model, (summary, usage))) => {
+                Some((target, compact_model, (summary, usage))) => {
                     // ADR-027 (revised for compaction): record raw Provider
                     // usage from the compaction summary call into the session
                     // token accumulator, but **do not** overwrite `last_input`
@@ -882,15 +671,14 @@ impl AgentLoop {
                     // `replace_middle_with_summary`) re-anchors `last_input`
                     // to the post-compaction `history.token_count()`.
                     if let Some(ref conversation) = self.session.conversation {
-                        // Per-model attribution: the distill target's provider
-                        // wins; an empty `provider_id` means "session
-                        // provider" (same convention as `distill_provider`).
+                        // Per-model attribution: the target's provider wins; an
+                        // empty `provider_id` means "session provider".
                         // Cost comes from the compact model's price table —
                         // `None` (no caps / no price) folds as unknown.
-                        let provider_id = if resolved_distill.provider_id.is_empty() {
+                        let provider_id = if target.provider_id.is_empty() {
                             conversation.provider()
                         } else {
-                            Some(resolved_distill.provider_id.clone())
+                            Some(target.provider_id.clone())
                         };
                         let compact_caps =
                             self.core.model_caps(&compact_model, provider_id.as_deref());
@@ -1832,6 +1620,15 @@ impl AgentLoop {
                 api_reasoning_tokens = usage.reasoning_tokens,
                 api_content_tokens = usage.completion_tokens.saturating_sub(usage.reasoning_tokens),
                 api_total_tokens = usage.total_tokens,
+                api_cache_read_tokens = usage.cache_read_tokens,
+                api_cache_hit_percent = format_args!(
+                    "{:.2}",
+                    if usage.prompt_tokens > 0 {
+                        usage.cache_read_tokens as f64 * 100.0 / usage.prompt_tokens as f64
+                    } else {
+                        0.0
+                    }
+                ),
                 "Context usage: local estimate vs API ground truth"
             );
 
@@ -2162,15 +1959,9 @@ pub(crate) fn hidden_tools_for_turn(
 
 // ── Tests ─────────────────────────────────────────────────────────────────
 //
-// ADR-056 §9.1: unit tests for `resolve_distill_model` three-tier fallback.
-//
-// We exercise the resolver end-to-end by constructing a real `AgentLoop`
-// (per the test scaffolding already in `loop_.rs::tests`) and then
-// mutating its `AgentCore` fields (`global_provider_list`,
-// `provider_key_vault`, `provider_compact_models`, `default_compact_models`)
-// to stage each scenario. The resolver is purely a synchronous,
-// self-contained function on `AgentLoop`, so this approach covers every
-// branch without mocking anything.
+// ADR-056 rev. 2026-12-11: the distillation chain is gone — compaction and session
+// titles both run on the session's own model (ADR-131 §3.3.4), so the tests
+// below cover the compaction path itself rather than a resolver.
 
 #[cfg(test)]
 mod tests {
@@ -2179,10 +1970,8 @@ mod tests {
     use crate::agent::context::ContextBuilder;
     use crate::config::RuntimeConfig;
     use acowork_core::protocol::{ModelCapabilitiesInfo, ProviderListItem, ProviderModelEntry};
-    use acowork_core::providers::mock::{MockProvider, MockResponse};
-    use acowork_core::providers::traits::{
-        ChatMessage, ChatRequest, ChatResponse, MessageRole, StreamEvent, UsageInfo,
-    };
+    use acowork_core::providers::mock::MockProvider;
+    use acowork_core::providers::traits::{ChatMessage, MessageRole};
     use acowork_core::{AgentManifest, Budget};
     use std::sync::Arc;
 
@@ -2249,7 +2038,6 @@ mod tests {
             id: provider_id.to_string(),
             base_url: "https://example.invalid/v1".to_string(),
             protocol_type: acowork_core::protocol::ProtocolType::OpenAI,
-            compact_model: None,
             custom: true,
             models: vec![ProviderModelEntry {
                 id: model.to_string(),
@@ -2271,6 +2059,103 @@ mod tests {
     /// `acowork_core::model_caps`'s unit test: that one proves the index
     /// resolves per provider, this one proves the loop asks it with the
     /// session's provider.
+    fn build_loop() -> AgentLoop {
+        let provider = Arc::new(MockProvider::single_text("ok"));
+        let tools: Vec<BuiltinToolEntry> = vec![];
+        let budget = Budget {
+            daily_tokens: Some(100_000),
+            monthly_tokens: None,
+            daily_cost_usd: Some(10.0),
+            monthly_cost_usd: None,
+            exceeded_action: "warn".to_string(),
+        };
+        let (mut loop_, _inbound_tx) = AgentLoop::new(
+            minimal_config(),
+            minimal_manifest(),
+            provider,
+            tools,
+            budget,
+            None,
+            None,
+        );
+        // ADR-131 §3.3: a compaction request replays the last real request, so
+        // seed that head — these tests drive the compaction chain without running
+        // a full turn first.
+        loop_.request_head = Some(RequestHead {
+            system_messages: vec![acowork_core::providers::traits::ChatMessage {
+                role: acowork_core::providers::traits::MessageRole::System,
+                content: "test system prompt".to_string(),
+                ..Default::default()
+            }],
+            tools: None,
+            model: "deepseek-v4-pro".to_string(),
+            temperature: None,
+        });
+        loop_
+    }
+
+    /// Stage two providers in the AgentCore's global_provider_list:
+    ///   `deepseek`     → deepseek-v4-flash (large), deepseek-v4-pro (large)
+    ///   `ollama-local` → qwen2.5:0.5b (32K), llama3:8b (8K)
+    ///
+    /// Only `deepseek` gets an API key — `ollama-local` is a local provider
+    /// with an empty key, mirroring the real-world setup where Ollama needs no
+    /// key. `is_fallback_provider_available` must accept it via the local
+    /// base_url branch (ADR-056 §2.3).
+    fn seed_providers(loop_: &AgentLoop) {
+        let list = vec![
+            ProviderListItem {
+                id: "deepseek".to_string(),
+                base_url: "https://api.deepseek.com/v1".to_string(),
+                protocol_type: acowork_core::protocol::ProtocolType::OpenAI,
+                custom: false,
+                models: vec![
+                    ProviderModelEntry {
+                        id: "deepseek-v4-flash".to_string(),
+                        capabilities: caps(128_000),
+                        max_output_tokens_limit: 32_768,
+                        protocol_type: None,
+                        base_url: None,
+                        protocol_probe: None,
+                    },
+                    ProviderModelEntry {
+                        id: "deepseek-v4-pro".to_string(),
+                        capabilities: caps(128_000),
+                        max_output_tokens_limit: 32_768,
+                        protocol_type: None,
+                        base_url: None,
+                        protocol_probe: None,
+                    },
+                ],
+            },
+            ProviderListItem {
+                id: "ollama-local".to_string(),
+                base_url: "http://localhost:11434/v1".to_string(),
+                protocol_type: acowork_core::protocol::ProtocolType::OpenAI,
+                custom: false,
+                models: vec![
+                    ProviderModelEntry {
+                        id: "qwen2.5:0.5b".to_string(),
+                        capabilities: caps(32_000),
+                        max_output_tokens_limit: 16_384,
+                        protocol_type: None,
+                        base_url: None,
+                        protocol_probe: None,
+                    },
+                    ProviderModelEntry {
+                        id: "llama3:8b".to_string(),
+                        capabilities: caps(8_000),
+                        max_output_tokens_limit: 8_192,
+                        protocol_type: None,
+                        base_url: None,
+                        protocol_probe: None,
+                    },
+                ],
+            },
+        ];
+        loop_.core.set_provider_list(list);
+    }
+
     #[test]
     fn image_capability_follows_the_sessions_provider_not_list_order() {
         let mut loop_ = build_loop();
@@ -2317,7 +2202,6 @@ mod tests {
                 id: "deepseek".to_string(),
                 base_url: "https://api.deepseek.com/v1".to_string(),
                 protocol_type: acowork_core::protocol::ProtocolType::OpenAI,
-                compact_model: None,
                 custom: false,
                 models: vec![ProviderModelEntry {
                     id: "deepseek-v4-flash".to_string(),
@@ -2371,282 +2255,6 @@ mod tests {
     /// plus one appended instruction — same system block, same history prefix,
     /// same tools, same model. Any difference at the head is a cache miss on the
     /// most expensive call in the system.
-    #[test]
-    fn compaction_request_replays_the_real_prefix_and_appends_one_instruction() {
-        let mut loop_ = build_loop();
-        for i in 1..=4 {
-            loop_
-                .session
-                .history
-                .append(ChatMessage::user(format!("Question {i}")));
-            loop_
-                .session
-                .history
-                .append(ChatMessage::assistant(format!("Answer {i}")));
-        }
-
-        // Declared tools ride along: dropping them would break the prefix at the
-        // declaration, which is exactly where the cache decides to hit or not.
-        let tools = vec![serde_json::json!({
-            "type": "function",
-            "function": {"name": "file_read", "parameters": {"type": "object"}},
-        })];
-        loop_.request_head.as_mut().expect("head seeded").tools = Some(tools.clone());
-
-        let request = loop_
-            .build_compaction_request()
-            .expect("a real request was built before compaction");
-
-        // 1. One message more than the replayed prefix, and it is the instruction.
-        let last = request.messages.last().expect("non-empty");
-        assert_eq!(last.role, MessageRole::User);
-        assert!(
-            last.content.contains("CONTEXT CHECKPOINT COMPACTION"),
-            "the appended message is the compaction instruction"
-        );
-        assert!(
-            last.content.contains("nothing else") && !last.content.contains("<user_intent>"),
-            "the contract asks for plain handoff text, without the marker block"
-        );
-
-        // 2. Byte-identical prefix: Block A, then the whole history in original order.
-        let prefix = &request.messages[..request.messages.len() - 1];
-        assert_eq!(prefix[0].role, MessageRole::System);
-        assert_eq!(prefix[0].content, "test system prompt");
-        let expected: Vec<&ChatMessage> = loop_
-            .session
-            .history
-            .messages()
-            .iter()
-            .filter(|m| m.role != MessageRole::System)
-            .collect();
-        assert!(!expected.is_empty(), "the history must have been replayed");
-        assert_eq!(prefix.len(), 1 + expected.len());
-        for (got, want) in prefix[1..].iter().zip(expected) {
-            assert_eq!(got.content, want.content, "prefix drift breaks the cache");
-            assert_eq!(got.role, want.role);
-        }
-
-        // 3. Same model and tools as the real request, and no thinking.
-        assert_eq!(request.model, "deepseek-v4-pro");
-        assert_eq!(request.tools, Some(tools), "carried over verbatim from the head");
-    }
-
-    /// ADR-131 §3.3 follow-up: a session resumed from JSONL after a runtime
-    /// restart has no live request in this process, so a compaction used to
-    /// fail with "no previous request to replay" (surfaced to the user as the
-    /// generic "Unexpected error"). `ensure_request_head` must seed the head
-    /// from the live context — and leave the next real request's one-shot
-    /// transient tool results alone.
-    #[tokio::test]
-    async fn ensure_request_head_makes_a_cold_start_compaction_work() {
-        let mut loop_ = build_loop();
-        // `build_loop` seeds a synthetic head for the other tests; a resumed
-        // session starts without one.
-        loop_.request_head = None;
-        seed_providers(&loop_);
-        set_session(&mut loop_, "deepseek", "deepseek-v4-pro");
-        // ADR-131 §3.3.4: compaction runs on the session model — one call,
-        // and it must produce the summary the marker then carries.
-        loop_.core.update_provider(
-            std::sync::Arc::new(Tier1FailThenSucceedProvider::new(
-                0,
-                "<summary>cold start compaction summary produced after resume</summary>",
-            )) as std::sync::Arc<dyn Provider>,
-            "deepseek-v4-pro".to_string(),
-        );
-
-        for i in 0..10 {
-            loop_.session.history.append(ChatMessage {
-                role: MessageRole::User,
-                content: format!("Message #{i}"),
-                ..Default::default()
-            });
-            loop_.session.history.append(ChatMessage {
-                role: MessageRole::Assistant,
-                content: format!("Reply #{i}"),
-                ..Default::default()
-            });
-        }
-
-        let mut context_builder = ContextBuilder::new("seed system prompt".to_string());
-        // A one-shot injection owed to the next real request.
-        loop_.pending_transient_tool_msgs.push(ChatMessage::tool(
-            "call-1".to_string(),
-            "transient".to_string(),
-        ));
-
-        assert!(
-            loop_.request_head.is_none(),
-            "a resumed session has no live request"
-        );
-        loop_.ensure_request_head(&mut context_builder, "deepseek-v4-pro");
-
-        let head = loop_.request_head.as_ref().expect("head seeded");
-        assert!(
-            head.system_messages
-                .first()
-                .is_some_and(|m| m.content.contains("seed system prompt")),
-            "the seeded head must carry the session's real system block"
-        );
-        assert_eq!(
-            loop_.pending_transient_tool_msgs.len(),
-            1,
-            "seeding must not consume the next request's transient tool results"
-        );
-
-        loop_
-            .compact_history_if_needed("deepseek-v4-pro", true)
-            .await
-            .expect("cold-start compaction must compact instead of erroring");
-
-        let marker = loop_
-            .session
-            .history
-            .messages()
-            .iter()
-            .find(|m| {
-                m.origin() == acowork_core::message_origin::MessageOrigin::CompactionMarker
-            })
-            .expect("compaction marker should be present");
-        // Regression guard for the 2026-12-11 "(empty summary)": the body
-        // returned by the LLM must survive into the marker verbatim.
-        assert!(
-            marker
-                .content
-                .contains("cold start compaction summary produced after resume"),
-            "marker must embed the summary body, got: {}",
-            marker.content
-        );
-    }
-
-    fn build_loop() -> AgentLoop {
-        let provider = Arc::new(MockProvider::single_text("ok"));
-        let tools: Vec<BuiltinToolEntry> = vec![];
-        let budget = Budget {
-            daily_tokens: Some(100_000),
-            monthly_tokens: None,
-            daily_cost_usd: Some(10.0),
-            monthly_cost_usd: None,
-            exceeded_action: "warn".to_string(),
-        };
-        let (mut loop_, _inbound_tx) = AgentLoop::new(
-            minimal_config(),
-            minimal_manifest(),
-            provider,
-            tools,
-            budget,
-            None,
-            None,
-        );
-        // ADR-131 §3.3: a compaction request replays the last real request, so
-        // seed that head — these tests drive the compaction chain without running
-        // a full turn first.
-        loop_.request_head = Some(RequestHead {
-            system_messages: vec![acowork_core::providers::traits::ChatMessage {
-                role: acowork_core::providers::traits::MessageRole::System,
-                content: "test system prompt".to_string(),
-                ..Default::default()
-            }],
-            tools: None,
-            model: "deepseek-v4-pro".to_string(),
-            temperature: None,
-        });
-        loop_
-    }
-
-    /// Stage two providers in the AgentCore's global_provider_list:
-    ///   `deepseek`     → deepseek-v4-flash (large), deepseek-v4-pro (large)
-    ///   `ollama-local` → qwen2.5:0.5b (32K), llama3:8b (8K)
-    ///
-    /// Only `deepseek` gets an API key — `ollama-local` is a local
-    /// provider with an empty key, mirroring the real-world setup where
-    /// Ollama needs no key. `is_compact_provider_available` must
-    /// accept it via the local base_url branch (ADR-056 §2.3).
-    fn seed_providers(loop_: &AgentLoop) {
-        let list = vec![
-            ProviderListItem {
-                id: "deepseek".to_string(),
-                base_url: "https://api.deepseek.com/v1".to_string(),
-                protocol_type: acowork_core::protocol::ProtocolType::OpenAI,
-                compact_model: Some("deepseek-v4-flash".to_string()),
-                custom: false,
-                models: vec![
-                    ProviderModelEntry {
-                        id: "deepseek-v4-flash".to_string(),
-                        capabilities: caps(128_000),
-                        max_output_tokens_limit: 32_768,
-                        protocol_type: None,
-                        base_url: None,
-                        protocol_probe: None,
-                    },
-                    ProviderModelEntry {
-                        id: "deepseek-v4-pro".to_string(),
-                        capabilities: caps(128_000),
-                        max_output_tokens_limit: 32_768,
-                        protocol_type: None,
-                        base_url: None,
-                        protocol_probe: None,
-                    },
-                ],
-            },
-            ProviderListItem {
-                id: "ollama-local".to_string(),
-                base_url: "http://localhost:11434/v1".to_string(),
-                protocol_type: acowork_core::protocol::ProtocolType::OpenAI,
-                compact_model: None,
-                custom: false,
-                models: vec![
-                    ProviderModelEntry {
-                        id: "qwen2.5:0.5b".to_string(),
-                        capabilities: caps(32_000),
-                        max_output_tokens_limit: 16_384,
-                        protocol_type: None,
-                        base_url: None,
-                        protocol_probe: None,
-                    },
-                    ProviderModelEntry {
-                        id: "llama3:8b".to_string(),
-                        capabilities: caps(8_000),
-                        max_output_tokens_limit: 8_192,
-                        protocol_type: None,
-                        base_url: None,
-                        protocol_probe: None,
-                    },
-                ],
-            },
-        ];
-        loop_.core.set_provider_list(list);
-
-        // Only the cloud provider (deepseek) gets a key; ollama-local stays
-        // keyless (local provider, no key required).
-        let mut keys = loop_.core.provider_key_vault.write().unwrap();
-        keys.insert(
-            "deepseek".to_string(),
-            vec![acowork_core::protocol::ProviderKeyEntry {
-                provider_id: "deepseek".to_string(),
-                account_id: String::new(),
-                api_key: "sk-test-deepseek".to_string(),
-            }],
-        );
-    }
-
-    fn set_session(loop_: &mut AgentLoop, provider: &str, model: &str) {
-        loop_.session.provider = Some(provider.to_string());
-        loop_.session.model = Some(model.to_string());
-    }
-
-    fn set_provider_compact(loop_: &mut AgentLoop, provider: &str, compact: Option<&str>) {
-        loop_
-            .core
-            .provider_compact_models
-            .write()
-            .unwrap()
-            .insert(provider.to_string(), compact.map(|s| s.to_string()));
-    }
-
-    // ── resolve_distill_model: three-tier fallback ─────────────────────
-
     #[test]
     fn build_chat_request_current_user_message_appears_once_in_block_b() {
         // ADR-060 v2 §5.5 + erratum: Block B is the full append-only history
@@ -2766,157 +2374,38 @@ mod tests {
     }
 
     #[test]
-    fn tier1_global_default_is_picked_when_set_and_available() {
-        // ADR-056 §1, §3.2: Global default wins when present and valid.
-        // Real-world flagship scenario: local Ollama model selected as the
-        // cross-provider default while the session chats with deepseek —
-        // ollama-local has NO API key here and must still be accepted via
-        // the local base_url branch.
-        let mut loop_ = build_loop();
-        seed_providers(&loop_);
-        set_session(&mut loop_, "deepseek", "deepseek-v4-pro");
-        set_provider_compact(&mut loop_, "deepseek", Some("deepseek-v4-flash"));
-
-        *loop_.core.default_compact_models.write().unwrap() = vec![("ollama-local".to_string(), "qwen2.5:0.5b".to_string())];
-
-        let resolved = loop_.resolve_distill_model("hello world");
-        assert_eq!(resolved.provider_id, "ollama-local");
-        assert_eq!(resolved.model_id, "qwen2.5:0.5b");
-        assert!(matches!(resolved.tier, DistillTier::GlobalDefault));
-    }
-
-    #[test]
-    fn tier1_global_default_falls_through_when_provider_unavailable() {
-        // ADR-056 §3.2 / §7: If the global provider has no API key,
-        // fall back to Level 2 (provider.compact_model).
-        let mut loop_ = build_loop();
-        seed_providers(&loop_);
-        set_session(&mut loop_, "deepseek", "deepseek-v4-pro");
-        set_provider_compact(&mut loop_, "deepseek", Some("deepseek-v4-flash"));
-
-        *loop_.core.default_compact_models.write().unwrap() = vec![("anthropic".to_string(), "claude-3-haiku".to_string())]; // not seeded
-
-        let resolved = loop_.resolve_distill_model("hello world");
-        assert_eq!(resolved.provider_id, "deepseek");
-        assert_eq!(resolved.model_id, "deepseek-v4-flash");
-        assert!(matches!(resolved.tier, DistillTier::ProviderCompact));
-    }
-
-    #[test]
-    fn tier1_global_default_falls_through_when_context_too_small() {
-        // ADR-056 §3.2 / §7: Global model exists but context_window < estimate.
-        // The estimated token count from `count_text("hello world")` is tiny,
-        // but we force the scenario by using a model with a tiny context_window
-        // that is below the estimate when the input is large enough.
-        let mut loop_ = build_loop();
-        seed_providers(&loop_);
-        set_session(&mut loop_, "deepseek", "deepseek-v4-pro");
-        set_provider_compact(&mut loop_, "deepseek", Some("deepseek-v4-flash"));
-
-        // Pick the tiny 8K model as global default; the estimated tokens for
-        // a long input will exceed 8K → fall back.
-        *loop_.core.default_compact_models.write().unwrap() = vec![("ollama-local".to_string(), "llama3:8b".to_string())];
-
-        // 50 KB of text → ~13k+ tokens by char/4 estimate, well above 8K.
-        let long_input = "x".repeat(50_000);
-        let resolved = loop_.resolve_distill_model(&long_input);
-        // Tier 1 fails (context too small) → Tier 2 fires.
-        assert_eq!(resolved.provider_id, "deepseek");
-        assert_eq!(resolved.model_id, "deepseek-v4-flash");
-        assert!(matches!(resolved.tier, DistillTier::ProviderCompact));
-    }
-
-    #[test]
-    fn tier1_falls_through_when_model_not_in_capabilities() {
-        // ADR-056 §7: If global default points at a model_id that doesn't
-        // exist in any provider's models[], warn and fall back to Tier 2.
-        let mut loop_ = build_loop();
-        seed_providers(&loop_);
-        set_session(&mut loop_, "deepseek", "deepseek-v4-pro");
-        set_provider_compact(&mut loop_, "deepseek", Some("deepseek-v4-flash"));
-
-        *loop_.core.default_compact_models.write().unwrap() = vec![("ollama-local".to_string(), "ghost-model-99".to_string())];
-
-        let resolved = loop_.resolve_distill_model("hi");
-        assert!(matches!(resolved.tier, DistillTier::ProviderCompact));
-        assert_eq!(resolved.model_id, "deepseek-v4-flash");
-    }
-
-    #[test]
-    fn no_global_default_goes_straight_to_tier2_provider_compact() {
-        // ADR-056 §3.2 base case: global default is None -> Tier 2 fires.
-        let mut loop_ = build_loop();
-        seed_providers(&loop_);
-        set_session(&mut loop_, "deepseek", "deepseek-v4-pro");
-        set_provider_compact(&mut loop_, "deepseek", Some("deepseek-v4-flash"));
-        assert!(loop_.core.default_compact_models.read().unwrap().is_empty());
-
-        let resolved = loop_.resolve_distill_model("hi");
-        assert_eq!(resolved.provider_id, "deepseek");
-        assert_eq!(resolved.model_id, "deepseek-v4-flash");
-        assert!(matches!(resolved.tier, DistillTier::ProviderCompact));
-    }
-
-    #[test]
-    fn tier1_and_tier2_both_fail_goes_to_tier3_current_chat() {
-        // Both global default and provider.compact_model are unusable.
-        let mut loop_ = build_loop();
-        seed_providers(&loop_);
-        set_session(&mut loop_, "deepseek", "deepseek-v4-pro");
-        // Provider compact missing entirely.
-        set_provider_compact(&mut loop_, "deepseek", None);
-
-        // Global default -> unknown provider, will fall through.
-        *loop_.core.default_compact_models.write().unwrap() = vec![("anthropic".to_string(), "claude-3-haiku".to_string())];
-
-        let resolved = loop_.resolve_distill_model("hi");
-        assert_eq!(resolved.provider_id, "deepseek");
-        assert_eq!(resolved.model_id, "deepseek-v4-pro");
-        assert!(matches!(resolved.tier, DistillTier::CurrentChat));
-    }
-
-    #[test]
-    fn tier3_falls_back_to_chat_model_when_session_provider_empty() {
-        // Edge case: no session provider at all -> Tier 3 still resolves
-        // to the current chat model with empty provider_id.
-        let mut loop_ = build_loop();
-        seed_providers(&loop_);
-        loop_.session.provider = None;
-        loop_.session.model = Some("deepseek-v4-pro".to_string());
-        set_provider_compact(&mut loop_, "deepseek", None);
-        *loop_.core.default_compact_models.write().unwrap() = Vec::new();
-
-        let resolved = loop_.resolve_distill_model("hi");
-        assert_eq!(resolved.provider_id, "");
-        assert_eq!(resolved.model_id, "deepseek-v4-pro");
-        assert!(matches!(resolved.tier, DistillTier::CurrentChat));
-    }
-
-    // ── helpers: is_compact_provider_available ────────────────
-
-    #[test]
-    fn default_compact_provider_available_local_without_key() {
+    fn fallback_provider_available_local_without_key() {
         // ADR-056 §2.3: local provider (Ollama) needs no API key — the
         // availability check must accept it via the local base_url branch,
         // otherwise the flagship "chat=deepseek, distill=ollama" scenario
         // would never fire.
         let loop_ = build_loop();
         seed_providers(&loop_);
-        *loop_.core.default_compact_models.write().unwrap() = vec![("ollama-local".to_string(), "qwen2.5:0.5b".to_string())];
+        *loop_.core.default_fallback_models.write().unwrap() = vec![("ollama-local".to_string(), "qwen2.5:0.5b".to_string())];
         assert!(
-            loop_.core.is_compact_provider_available("ollama-local"),
+            loop_.core.is_fallback_provider_available("ollama-local"),
             "local provider without key must be usable"
         );
     }
 
     #[test]
-    fn default_compact_provider_unavailable_cloud_without_key() {
-        // ADR-056 §7: cloud provider whose key was revoked is NOT callable
-        // → distillation falls back to Level 2.
+    fn fallback_provider_unavailable_cloud_without_key() {
+        // ADR-056 §7: a cloud provider whose key was revoked is NOT callable,
+        // so its chain entries must not be offered as a fallback target.
         let loop_ = build_loop();
         seed_providers(&loop_);
-        *loop_.core.default_compact_models.write().unwrap() = vec![("deepseek".to_string(), "deepseek-v4-flash".to_string())];
-        assert!(loop_.core.is_compact_provider_available("deepseek"));
+        *loop_.core.default_fallback_models.write().unwrap() = vec![("deepseek".to_string(), "deepseek-v4-flash".to_string())];
+        // A cloud provider has no local base_url, so availability is decided
+        // by the key alone — seed one, or the assertion below proves nothing.
+        loop_.core.provider_key_vault.write().unwrap().insert(
+            "deepseek".to_string(),
+            vec![acowork_core::protocol::ProviderKeyEntry {
+                provider_id: "deepseek".to_string(),
+                account_id: "acct-1".to_string(),
+                api_key: "sk-test".to_string(),
+            }],
+        );
+        assert!(loop_.core.is_fallback_provider_available("deepseek"));
 
         // Revoke the key -> no longer available.
         loop_
@@ -2925,515 +2414,12 @@ mod tests {
             .write()
             .unwrap()
             .remove("deepseek");
-        assert!(!loop_.core.is_compact_provider_available("deepseek"));
+        assert!(!loop_.core.is_fallback_provider_available("deepseek"));
     }
 
     #[test]
-    fn default_compact_provider_unavailable_when_not_set() {
+    fn fallback_provider_unavailable_when_not_set() {
         let loop_ = build_loop();
-        assert!(!loop_.core.is_compact_provider_available("anthropic"));
-    }
-
-    // ── Distill resolver prefers compact model over chat model ───────
-    //
-    // Regression check for the bug fix in ADR-056 §5.2: the three-tier
-    // chain must prefer the compact model over the chat model. We can
-    // prove the resolver picks the compact model when one is available —
-    // which means the chat model's own context_window never demotes the
-    // resolver.
-
-    #[test]
-    fn resolved_distill_uses_compact_model_when_global_default_available() {
-        let mut loop_ = build_loop();
-        seed_providers(&loop_);
-        // Current chat model has small-ish context.
-        set_session(&mut loop_, "deepseek", "deepseek-v4-flash");
-        set_provider_compact(&mut loop_, "deepseek", None); // no Tier 2
-
-        // Global default has ample context.
-        *loop_.core.default_compact_models.write().unwrap() = vec![("ollama-local".to_string(), "qwen2.5:0.5b".to_string())];
-
-        let resolved = loop_.resolve_distill_model("some long text");
-        assert_eq!(resolved.provider_id, "ollama-local");
-        assert_eq!(resolved.model_id, "qwen2.5:0.5b");
-        assert!(matches!(resolved.tier, DistillTier::GlobalDefault));
-    }
-
-    #[test]
-    fn resolve_skips_first_global_candidate_when_provider_unavailable() {
-        // First candidate lives on a keyless cloud provider (anthropic) →
-        // selection must step down to the second candidate, not fall to
-        // the provider tier.
-        let mut loop_ = build_loop();
-        seed_providers(&loop_);
-        set_session(&mut loop_, "deepseek", "deepseek-v4-pro");
-        set_provider_compact(&mut loop_, "deepseek", Some("deepseek-v4-flash"));
-        *loop_.core.default_compact_models.write().unwrap() = vec![
-            ("anthropic".to_string(), "claude-3-haiku".to_string()),
-            ("ollama-local".to_string(), "qwen2.5:0.5b".to_string()),
-        ];
-
-        let resolved = loop_.resolve_distill_model("hello world");
-        assert_eq!(resolved.provider_id, "ollama-local");
-        assert_eq!(resolved.model_id, "qwen2.5:0.5b");
-        assert!(matches!(resolved.tier, DistillTier::GlobalDefault));
-    }
-
-    #[test]
-    fn resolve_skips_first_global_candidate_when_context_too_small() {
-        // llama3:8b (8K window) is first but the content exceeds it →
-        // step down to qwen2.5:0.5b (32K) while staying in the global tier.
-        let mut loop_ = build_loop();
-        seed_providers(&loop_);
-        set_session(&mut loop_, "deepseek", "deepseek-v4-pro");
-        *loop_.core.default_compact_models.write().unwrap() = vec![
-            ("ollama-local".to_string(), "llama3:8b".to_string()),
-            ("ollama-local".to_string(), "qwen2.5:0.5b".to_string()),
-        ];
-
-        // 60K chars / 3.5 ratio ≈ 17K tokens: > llama3:8b's 8K window,
-        // < qwen2.5:0.5b's 32K window.
-        let big_text = "hello ".repeat(10_000);
-        let resolved = loop_.resolve_distill_model(&big_text);
-        assert_eq!(resolved.model_id, "qwen2.5:0.5b");
-        assert!(matches!(resolved.tier, DistillTier::GlobalDefault));
-    }
-
-    // ── compact_history_if_needed: single session-model target ────────
-
-    /// Scripted mock: the first `fail_count` calls to chat() return Error,
-    /// then it returns the success text. The shared state (`Arc<Mutex>`)
-    /// lets the test inspect the model names of every call.
-    struct Tier1FailThenSucceedProvider {
-        responses: std::sync::Arc<std::sync::Mutex<Vec<MockResponse>>>,
-        call_log: std::sync::Arc<std::sync::Mutex<Vec<String>>>,
-    }
-
-    impl Tier1FailThenSucceedProvider {
-        fn new(fail_count: usize, success_text: &str) -> Self {
-            let mut responses = Vec::new();
-            for i in 0..fail_count {
-                responses.push(MockResponse::Error {
-                    message: format!("provider failed at call {i}"),
-                });
-            }
-            responses.push(MockResponse::Text {
-                content: success_text.to_string(),
-            });
-            Self {
-                responses: std::sync::Arc::new(std::sync::Mutex::new(responses)),
-                call_log: std::sync::Arc::new(std::sync::Mutex::new(Vec::new())),
-            }
-        }
-        fn log(&self) -> std::sync::Arc<std::sync::Mutex<Vec<String>>> {
-            self.call_log.clone()
-        }
-        /// Build from an explicit response script — used by tests that script the
-        /// model's answers call by call.
-        fn from_responses(responses: Vec<MockResponse>) -> Self {
-            Self {
-                responses: std::sync::Arc::new(std::sync::Mutex::new(responses)),
-                call_log: std::sync::Arc::new(std::sync::Mutex::new(Vec::new())),
-            }
-        }
-    }
-
-    #[async_trait::async_trait]
-    impl Provider for Tier1FailThenSucceedProvider {
-        fn name(&self) -> &str {
-            "tier1-fail-then-succeed"
-        }
-        async fn chat(&self, request: ChatRequest) -> acowork_core::error::Result<ChatResponse> {
-            self.call_log.lock().unwrap().push(request.model.clone());
-            let mut resp = self.responses.lock().unwrap();
-            let next = if resp.is_empty() {
-                MockResponse::Text {
-                    content: "default".to_string(),
-                }
-            } else {
-                resp.remove(0)
-            };
-            match next {
-                MockResponse::Text { content } => Ok(ChatResponse {
-                    content,
-                    usage: Some(UsageInfo {
-                        prompt_tokens: 50,
-                        completion_tokens: 25,
-                        total_tokens: 75,
-                        ..Default::default()
-                    }),
-                    ..Default::default()
-                }),
-                MockResponse::Error { message } => Err(acowork_core::AcoworkError::Provider(
-                    acowork_core::providers::ProviderError::unknown(message),
-                )),
-                _ => unimplemented!(),
-            }
-        }
-        async fn chat_stream(
-            &self,
-            _request: ChatRequest,
-        ) -> acowork_core::error::Result<Box<dyn futures_core::Stream<Item = StreamEvent> + Send>>
-        {
-            unimplemented!()
-        }
-        async fn chat_token_count(
-            &self,
-            messages: &[ChatMessage],
-        ) -> acowork_core::error::Result<u64> {
-            Ok(messages.iter().map(|m| m.content.len() as u64 / 4).sum())
-        }
-    }
-
-    /// Provider that ALWAYS errors (for the "all tiers fail" test).
-    struct AlwaysFailProvider;
-
-    #[async_trait::async_trait]
-    impl Provider for AlwaysFailProvider {
-        fn name(&self) -> &str {
-            "always-fail"
-        }
-        async fn chat(&self, _request: ChatRequest) -> acowork_core::error::Result<ChatResponse> {
-            Err(acowork_core::AcoworkError::Provider(
-                acowork_core::providers::ProviderError::unknown("permanent failure".to_string()),
-            ))
-        }
-        async fn chat_stream(
-            &self,
-            _request: ChatRequest,
-        ) -> acowork_core::error::Result<Box<dyn futures_core::Stream<Item = StreamEvent> + Send>>
-        {
-            unimplemented!()
-        }
-        async fn chat_token_count(
-            &self,
-            _messages: &[ChatMessage],
-        ) -> acowork_core::error::Result<u64> {
-            Ok(0)
-        }
-    }
-
-    #[tokio::test]
-    async fn compaction_uses_only_the_session_model_and_keeps_the_summary() {
-        // 2026-12-11: a MiniMax session compacted through the provider's
-        // `compact_model`, and the marker carried `(empty summary)`. ADR-131
-        // §3.3/§3.3.4 replays the real request for the per-model prefix
-        // cache, so compaction must run on the session's current model
-        // exactly once — and the marker must carry the returned summary body.
-        let mut loop_ = build_loop();
-        seed_providers(&loop_);
-        set_session(&mut loop_, "deepseek", "deepseek-v4-pro");
-        // Both ADR-056 compact tiers are configured and would have won the
-        // old three-tier race — they must be ignored now.
-        set_provider_compact(&mut loop_, "deepseek", Some("deepseek-v4-flash"));
-        *loop_.core.default_compact_models.write().unwrap() =
-            vec![("deepseek".to_string(), "deepseek-v4-flash".to_string())];
-
-        let provider = Tier1FailThenSucceedProvider::new(
-            0,
-            "<summary>session model compaction summary body</summary>",
-        );
-        let call_log = provider.log();
-        loop_.core.update_provider(
-            std::sync::Arc::new(provider) as std::sync::Arc<dyn Provider>,
-            "deepseek-v4-pro".to_string(),
-        );
-
-        for i in 0..10 {
-            loop_.session.history.append(ChatMessage {
-                role: MessageRole::User,
-                content: format!("Message #{i}"),
-                ..Default::default()
-            });
-            loop_.session.history.append(ChatMessage {
-                role: MessageRole::Assistant,
-                content: format!("Reply #{i}"),
-                ..Default::default()
-            });
-        }
-
-        loop_
-            .compact_history_if_needed("deepseek-v4-pro", true)
-            .await
-            .expect("compaction on the session model must succeed");
-
-        // Exactly one call, to the session model — never a compact model.
-        assert_eq!(
-            call_log.lock().unwrap().as_slice(),
-            ["deepseek-v4-pro"],
-            "compaction must call the session model only"
-        );
-
-        // The marker carries the summary body (2026-12-11 regression guard:
-        // re-parsing the already-unwrapped body produced `<summary></summary>`).
-        let marker = loop_
-            .session
-            .history
-            .messages()
-            .iter()
-            .find(|m| {
-                m.origin() == acowork_core::message_origin::MessageOrigin::CompactionMarker
-            })
-            .expect("compaction marker should be present");
-        assert!(
-            marker
-                .content
-                .contains("session model compaction summary body"),
-            "marker must embed the summary body, got: {}",
-            marker.content
-        );
-    }
-
-    #[tokio::test]
-    async fn compaction_failure_is_explicit_and_leaves_history_untouched() {
-        // ADR-061 §11.3 + ADR-131 §3.3.4: the session model is the only
-        // compaction target. When it fails there is no fallback and no FIFO
-        // trim — the error is returned so the loop stops, history intact.
-        let mut loop_ = build_loop();
-        seed_providers(&loop_);
-        set_session(&mut loop_, "deepseek", "deepseek-v4-pro");
-        set_provider_compact(&mut loop_, "deepseek", Some("deepseek-v4-flash"));
-
-        loop_.core.update_provider(
-            std::sync::Arc::new(AlwaysFailProvider) as std::sync::Arc<dyn Provider>,
-            "deepseek-v4-pro".to_string(),
-        );
-
-        for i in 0..20 {
-            loop_.session.history.append(ChatMessage {
-                role: MessageRole::User,
-                content: format!("Long message {i} ").repeat(50),
-                ..Default::default()
-            });
-        }
-
-        let tokens_before = loop_.session.history.token_count();
-        let err = loop_
-            .compact_history_if_needed("deepseek-v4-pro", true)
-            .await
-            .expect_err("a failed compaction must be explicit");
-        assert!(
-            matches!(err, crate::error::RuntimeError::CompactionFailed(_)),
-            "expected CompactionFailed, got {err:?}"
-        );
-        assert_eq!(
-            loop_.session.history.token_count(),
-            tokens_before,
-            "failed compaction must not trim history"
-        );
-        assert!(
-            !loop_
-                .session
-                .history
-                .messages()
-                .iter()
-                .any(|m| m.origin() == acowork_core::message_origin::MessageOrigin::CompactionMarker),
-            "no compaction marker on failure"
-        );
-    }
-
-    #[tokio::test]
-    async fn a_placeholder_summary_still_compacts() {
-        // No content scoring: whatever the model wrote becomes the marker, and
-        // the single-target policy still means exactly one model call.
-        let mut loop_ = build_loop();
-        seed_providers(&loop_);
-        set_session(&mut loop_, "deepseek", "deepseek-v4-pro");
-
-        let provider = Tier1FailThenSucceedProvider::from_responses(vec![MockResponse::Text {
-            content: "ok".to_string(),
-        }]);
-        let call_log = provider.log();
-        loop_.core.update_provider(
-            std::sync::Arc::new(provider) as std::sync::Arc<dyn Provider>,
-            "deepseek-v4-pro".to_string(),
-        );
-
-        for i in 0..10 {
-            loop_.session.history.append(ChatMessage {
-                role: MessageRole::User,
-                content: format!("Message #{i}"),
-                ..Default::default()
-            });
-        }
-
-        loop_
-            .compact_history_if_needed("deepseek-v4-pro", true)
-            .await
-            .expect("a placeholder summary must not fail the compaction");
-        assert_eq!(
-            call_log.lock().unwrap().len(),
-            1,
-            "compaction must call the session model exactly once"
-        );
-        assert!(
-            loop_
-                .session
-                .history
-                .messages()
-                .iter()
-                .any(|m| m.origin() == acowork_core::message_origin::MessageOrigin::CompactionMarker),
-            "the summary must compact the history"
-        );
-    }
-
-    // ── ADR-083: compaction deadline + cancellation ────────────────────
-
-    /// Provider whose `chat()` never returns — models the incident where the
-    /// distill provider is unreachable/too slow. Counts calls so tests can
-    /// assert the single session-model target is attempted exactly once.
-    struct HangingProvider {
-        calls: std::sync::Arc<std::sync::Mutex<usize>>,
-    }
-
-    impl HangingProvider {
-        fn new() -> Self {
-            Self {
-                calls: std::sync::Arc::new(std::sync::Mutex::new(0)),
-            }
-        }
-        fn calls(&self) -> std::sync::Arc<std::sync::Mutex<usize>> {
-            self.calls.clone()
-        }
-    }
-
-    #[async_trait::async_trait]
-    impl Provider for HangingProvider {
-        fn name(&self) -> &str {
-            "hanging"
-        }
-        async fn chat(&self, _request: ChatRequest) -> acowork_core::error::Result<ChatResponse> {
-            *self.calls.lock().unwrap() += 1;
-            // Never resolves — only the ADR-083 timeout/cancel can end this.
-            std::future::pending::<()>().await;
-            unreachable!()
-        }
-        async fn chat_stream(
-            &self,
-            _request: ChatRequest,
-        ) -> acowork_core::error::Result<Box<dyn futures_core::Stream<Item = StreamEvent> + Send>>
-        {
-            unimplemented!()
-        }
-        async fn chat_token_count(
-            &self,
-            _messages: &[ChatMessage],
-        ) -> acowork_core::error::Result<u64> {
-            Ok(0)
-        }
-    }
-
-    /// Seed a loop whose single compaction target (`HangingProvider`) never
-    /// answers, with a tiny ADR-083 deadline, and some history to compact.
-    fn hanging_loop(deadline_ms: u64) -> (AgentLoop, std::sync::Arc<std::sync::Mutex<usize>>) {
-        let mut loop_ = build_loop();
-        seed_providers(&loop_);
-        set_session(&mut loop_, "deepseek", "deepseek-v4-pro");
-
-        let hanging = HangingProvider::new();
-        let calls = hanging.calls();
-        loop_.core.update_provider(
-            std::sync::Arc::new(hanging) as std::sync::Arc<dyn Provider>,
-            "deepseek-v4-pro".to_string(),
-        );
-        // Bypass `validate()` (which floors ms fields at 1000) — the test
-        // wants a sub-second deadline to keep the suite fast.
-        loop_.core.config.timeouts.compaction_deadline_ms = deadline_ms;
-
-        for i in 0..10 {
-            loop_.session.history.append(ChatMessage {
-                role: MessageRole::User,
-                content: format!("Message #{i}"),
-                ..Default::default()
-            });
-        }
-        (loop_, calls)
-    }
-
-    #[tokio::test]
-    async fn compaction_deadline_bounds_a_hanging_session_model() {
-        let (mut loop_, calls) = hanging_loop(300);
-        let start = std::time::Instant::now();
-        let result = loop_.compact_history_if_needed("deepseek-v4-pro", true).await;
-        let elapsed = start.elapsed();
-
-        // Bounded: the deadline (300ms) + slack, NOT 10 minutes.
-        assert!(
-            elapsed < std::time::Duration::from_secs(3),
-            "compaction must be bounded by the deadline, took {elapsed:?}"
-        );
-        // ADR-131 §3.3.4: exactly one call — the session model.
-        assert_eq!(
-            *calls.lock().unwrap(),
-            1,
-            "the session model is the only compaction target"
-        );
-        // Nothing produced a summary → the session must stop rather than grow
-        // an un-compactable context. Typed as a timeout cancellation (ADR-083:
-        // history untouched, the user retries with another model) — not a
-        // generic failure.
-        match result {
-            Err(crate::error::RuntimeError::CompactionCancelled(msg)) => assert!(
-                msg.contains("Timeout"),
-                "expected Timeout reason, got {msg:?}"
-            ),
-            other => panic!("expected CompactionCancelled(Timeout), got {other:?}"),
-        }
-        // History untouched — no compaction marker.
-        assert!(
-            !loop_
-                .session
-                .history
-                .messages()
-                .iter()
-                .any(|m| m.origin() == acowork_core::message_origin::MessageOrigin::CompactionMarker),
-            "timed-out compaction must leave history untouched"
-        );
-    }
-
-    #[tokio::test]
-    async fn compaction_is_cancelled_by_user_signal() {
-        let (mut loop_, _calls) = hanging_loop(60_000);
-        let slot = loop_.session_core.compaction_cancel_handle_arc();
-        // Fire the cancel repeatedly: the compaction re-arms the slot with a
-        // fresh handle at start, so a cancel that lands before the arm is
-        // discarded (by design) and the next iteration hits the live handle.
-        let canceller = tokio::spawn(async move {
-            for _ in 0..200 {
-                tokio::time::sleep(std::time::Duration::from_millis(10)).await;
-                slot.lock().cancel(crate::cancellation::CancellationReason::UserStop {
-                    source: crate::cancellation::StopSource::Test,
-                    reason: "test cancel compaction".to_string(),
-                });
-            }
-        });
-
-        let start = std::time::Instant::now();
-        let result = loop_.compact_history_if_needed("deepseek-v4-pro", true).await;
-        let elapsed = start.elapsed();
-        canceller.abort();
-
-        // Interrupted well before the (60s) deadline — the cancel path, not
-        // the timeout path.
-        assert!(
-            elapsed < std::time::Duration::from_secs(5),
-            "cancel must interrupt promptly, took {elapsed:?}"
-        );
-        match result {
-            Err(crate::error::RuntimeError::CompactionCancelled(msg)) => assert!(
-                msg.contains("UserCancelled"),
-                "expected UserCancelled reason, got {msg:?}"
-            ),
-            other => panic!("expected CompactionCancelled(UserCancelled), got {other:?}"),
-        }
-        assert!(
-            !loop_
-                .session
-                .history
-                .messages()
-                .iter()
-                .any(|m| m.origin() == acowork_core::message_origin::MessageOrigin::CompactionMarker),
-            "cancelled compaction must leave history untouched"
-        );
+        assert!(!loop_.core.is_fallback_provider_available("anthropic"));
     }
 }

@@ -104,8 +104,8 @@ acowork/global/
 │                              # payload = AvailableProviders {
 │                              #   version: u64,
 │                              #   providers: [ProviderRef],   # only Gateway-verified
-│                              #   default_compact_model:   # [ADR-056] cross-provider fallback candidate
-│                              #     Option<CompactModelRef>, # global default compact model (distillation fallback chain Level 1)
+│                              #   default_fallback_models:       # [ADR-056] global fallback chain (ordered, max 4)
+│                              #     Vec<FallbackModelRef>,       # tried in order when the current model is unusable
 │                              # }
 │                              # Note: ProviderRef embeds `api_key` field
 │                              # (Gateway decrypts from Vault before PUBLISH)
@@ -150,7 +150,7 @@ Secrets are legitimate payloads on the **acowork/global/* retained push channel*
   - Embedding model loads/unloads → PUBLISH `acowork/global/embedding_models` (retain=true)
   - Runtime starts → immediately receives retained current snapshot; subsequent state changes receive pushes
   - **ADR-042**: User adds/changes/deletes a user profile or switches active user in Settings → Gateway republishes `acowork/global/user_profile` (retain=true). Runtime receives and broadcasts via `SessionManager::update_user_identity` to all sessions' `ContextBuilder.identity_context`.
-  - **ADR-056**: User picks a cross-provider `(provider_id, model_id)` reference in Harness's "Global Default Compact Model" card and saves (`PUT /api/settings/default-compact-model`) → Gateway writes to disk + self-triggers publisher → `AvailableProviders.default_compact_model` field updates → republishes `acowork/global/providers` (retain=true). Runtime uses this field to refresh `AgentCore.default_compact_model`, making it the distillation fallback chain Level 1 candidate.
+  - **ADR-056**: The user maintains an ordered cross-provider `(provider_id, model_id)` chain in Harness's "Fallback Models" card and saves it (`PUT /api/settings/fallback-models`) → Gateway writes to disk + self-triggers publisher → `AvailableProviders.default_fallback_models` updates → republishes `acowork/global/providers` (retain=true). Runtime refreshes `AgentCore.default_fallback_models` from it and uses it as the user-fallback rung of a turn's degradation ladder; the memory service uses it as the last layer of its distillation candidate chain.
 - **No HTTP fallback**: After Runtime starts, `SUB acowork/global/#` immediately receives all retained snapshots; after reconnect, subscribing again immediately receives the latest retained. MQTT Retained Message semantics natively cover both "snapshot + increment" needs; **no** HTTP fallback interface like `GET /api/global/{kind}/available` is provided.
 - **Conflict Resolution**: Runtime compares `version` on push; newer version overwrites local cache, older version is ignored (to prevent ordering issues).
 - **QoS**: 1 (state changes must not be lost).

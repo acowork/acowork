@@ -79,8 +79,8 @@ export interface AgentProfileSettings {
    *  cleared on save. */
   sessionLanguage?: string | null;
   /** ADR-099: explicit router model id (`chat_router.model`).
-   *  Undefined / empty = the agent's compact-model chain — the router
-   *  deliberately does NOT follow the session's chat-model selection. */
+   *  Undefined / empty = the session's current chat model, with the global
+   *  fallback chain appended as last resort. */
   chatRouterModel?: string;
   /** ADR-099: explicit router provider id (`chat_router.provider`).
    *  Undefined / empty = whichever provider serves `chatRouterModel`. */

@@ -16,8 +16,8 @@
 //!   *which providers exist* (Vault only carries the key).
 
 use acowork_core::mqtt_proto::{
-    AvailableEmbeddingModels, AvailableMcps, AvailableProviders, AvailableUsers, CompactModelRef,
-    EmbeddingModelRef, McpRef, ProviderModelRef, ProviderRef, UserProfileRef,
+    AvailableEmbeddingModels, AvailableMcps, AvailableProviders, AvailableUsers,
+    EmbeddingModelRef, FallbackModelRef, McpRef, ProviderModelRef, ProviderRef, UserProfileRef,
 };
 use acowork_core::protocol::{McpTransportDef, ProtocolType};
 
@@ -236,7 +236,6 @@ pub(crate) fn build_available_providers(gw: &GatewayState) -> AvailableProviders
                         }
                     })
                     .collect(),
-                compact_model: p.compact_model.clone().unwrap_or_default(),
                 custom: p.custom,
                 api_key,
                 account_id,
@@ -247,24 +246,13 @@ pub(crate) fn build_available_providers(gw: &GatewayState) -> AvailableProviders
     AvailableProviders {
         version: cache.version,
         providers,
-        // ADR-056: forward the global compact-model candidate list so
-        // Runtime can resolve the distillation fallback chain without an
-        // extra round-trip. Empty = "no global override" — Runtime falls
-        // back to provider.compact_model and chat. Field 3 mirrors the
-        // head of the list for old Runtimes that predate the list form.
-        #[allow(deprecated)]
-        default_compact_model: cache
-            .default_compact_models
-            .first()
-            .cloned()
-            .map(|r| CompactModelRef {
-                provider_id: r.provider_id,
-                model_id: r.model_id,
-            }),
-        default_compact_models: cache
-            .default_compact_models
+        // ADR-056: forward the user's ordered fallback chain so a Runtime can
+        // walk it without an extra round-trip. Empty = no user chain — a turn
+        // degrades straight to the agent's own default model.
+        default_fallback_models: cache
+            .default_fallback_models
             .iter()
-            .map(|r| CompactModelRef {
+            .map(|r| FallbackModelRef {
                 provider_id: r.provider_id.clone(),
                 model_id: r.model_id.clone(),
             })
@@ -871,7 +859,6 @@ mod adr103_builder_tests {
             base_url: "http://localhost:11434/v1".into(),
             protocol_type: ProtocolType::OpenAI,
             models: vec![model],
-            compact_model: None,
             custom: false,
         }];
         gw.config = Some(crate::config::GatewayConfig::default());

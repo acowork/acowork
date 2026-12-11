@@ -1,4 +1,4 @@
-# ADR-056：全局默认精简模型（跨 provider 备选 + 三级 fallback）
+# ADR-056：全局兜底模型链（原：全局默认精简模型 + 三级 fallback）
 
 **状态**：已定案
 **日期**：2026-09-12
@@ -10,7 +10,18 @@
 
 ---
 
-> **修订说明（2026-12-11）**：上下文压缩的模型选择已改由 [ADR-131](./ADR-131-compaction-tail-retention-and-cache-friendly-summary.md) §3.3.4 决定——摘要请求复用真实请求以命中前缀缓存，而缓存按模型隔离，所以压缩**只使用会话当前模型**，不再走本文的三级 fallback；失败按 ADR-061 §11.3 显式报错。本文的三级 fallback 继续适用于会话标题生成等非重放蒸馏路径；`compact_model` / `default_compact_models` 的存储、推送与 UI 链路不变。
+> **修订说明（2026-12-11 第一次）**：上下文压缩的模型选择已改由 [ADR-131](./ADR-131-compaction-tail-retention-and-cache-friendly-summary.md) §3.3.4 决定——摘要请求复用真实请求以命中前缀缓存，而缓存按模型隔离，所以压缩**只使用会话当前模型**，不再走本文的三级 fallback；失败按 ADR-061 §11.3 显式报错。会话标题生成同样改用会话当前模型。
+>
+> **修订说明（2026-12-11 第二次，本文语义变更）**：上一条把"精简模型"这个概念整体从压缩与摘要路径上撤掉之后，本文维护的那条全局列表已无紧凑模型用途，于是**改作兜底模型链**：
+>
+> 1. `default_compact_models: Vec<CompactModelRef>` → **`default_fallback_models: Vec<FallbackModelRef>`**（proto `AvailableProviders` 字段 4 换名，`reserved 3`；JSON 保留 `default_compact_models` 为 serde alias，旧盘可读）；上限 4 条。
+> 2. **语义**：不再是"蒸馏用哪个模型"，而是"当前 turn 所用模型不可用（余额不足、额度耗尽、密钥被拒、模型下线）时，按列表顺序尝试的跨 provider 兜底链"。Runtime 的一次 turn 降级阶梯变为：同 provider 换账号 → **用户兜底链（本文）** → agent 默认模型（同 provider）→ agent 默认模型（跨 provider）。见 [ADR-061](./ADR-061-context-compression-three-tier-fallback.md) 的失效降级。
+> 3. **per-provider `compact_model` 删除**：`ProviderRef.compact_model`（字段 5）与 `provider_list.json` 每个 provider 的 `compact_model`、添加/编辑 provider 流程里的"精简模型"选择器全部删除（`reserved 5`）。provider 内不再有第二模型角色。
+> 4. **Memory 蒸馏链调整**：per-instance 面板列表与 `config.toml [distiller].models` 保留，"取每个可用 provider 的第一个模型"这一层删除；三层变为 面板列表 → `[distiller].models` → 本文的全局兜底链；三层皆空则不执行蒸馏并告警。
+> 5. **Chat router**：显式 `chat_router.model` 不变；"自动"分支改为会话当前模型，候选链末尾追加本文的兜底链（上限 3）。
+> 6. **HTTP**：`/api/settings/default-compact-model` → **`/api/settings/fallback-models`**（GET/PUT，DTO `FallbackModelsResponse` / `PutFallbackModelsRequest`）。
+>
+> 下文 §1–§5 保留为历史决策记录；与上述冲突处以本修订为准。
 
 ## 1. 决策摘要
 

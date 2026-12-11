@@ -1,7 +1,7 @@
 //! Provider configuration HTTP API handlers
 //!
 //! Full provider lifecycle management: API key (encrypted Vault) +
-//! configuration (provider_list.json: base_url, models, capabilities, compact_model).
+//! configuration (provider_list.json: base_url, models, capabilities).
 //!
 //! - GET    /api/providers          — list providers (masked keys) + config
 //! - POST   /api/providers          — add a provider (key + config)
@@ -57,7 +57,7 @@ pub fn provider_routes() -> Router<AppState> {
 
 /// Masked key entry with provider config (first 3 + last 3 chars visible).
 ///
-/// Config fields (base_url, models, compact_model) are read from
+/// Config fields (base_url, models) are read from
 /// provider_list.json, NOT from Vault.
 #[derive(Serialize)]
 pub struct ProviderEntryResponse {
@@ -77,9 +77,6 @@ pub struct ProviderEntryResponse {
     /// Selected models list (may be empty)
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub models: Vec<String>,
-    /// Compact model for LLM summarization (ADR-010). None = use current model.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub compact_model: Option<String>,
     /// Whether this is a local (self-hosted) provider (no API key required)
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub local: bool,
@@ -112,7 +109,7 @@ pub struct AddProviderKey {
 /// `keys` to attach multiple accounts (e.g. work + personal) to the
 /// same provider.
 ///
-/// `base_url`, `models`, `compact_model` → stored in provider_list.json.
+/// `base_url`, `models` → stored in provider_list.json.
 /// `model_capabilities` → user-configured overrides merged into offline data.
 #[derive(Deserialize)]
 pub struct AddProviderRequest {
@@ -133,9 +130,6 @@ pub struct AddProviderRequest {
     /// models[0] is the default/active model.
     #[serde(default)]
     pub models: Vec<String>,
-    /// Compact model for LLM summarization (ADR-010). None = use current model.
-    #[serde(default)]
-    pub compact_model: Option<String>,
     /// Whether this is a custom (user-defined) provider not listed in models.dev.
     /// Custom providers always use OpenAI-compatible protocol.
     #[serde(default)]
@@ -184,7 +178,7 @@ pub struct AddProviderRequest {
 ///   edit dialog to add new accounts without disturbing the
 ///   already-configured ones.
 ///
-/// `base_url`, `models`, `compact_model`, `model_capabilities` cover
+/// `base_url`, `models`, `model_capabilities` cover
 /// provider-level config; they're shared across all accounts.
 #[derive(Deserialize)]
 pub struct UpdateProviderRequest {
@@ -207,8 +201,6 @@ pub struct UpdateProviderRequest {
     #[serde(default)]
     pub models: Vec<String>,
     /// Compact model for LLM summarization (ADR-010).
-    #[serde(default)]
-    pub compact_model: Option<String>,
     /// Per-model capabilities overrides (model ID → capabilities).
     /// User-configured fields (e.g. `default_reasoning_effort`) are merged
     /// into the offline models.dev data so the Runtime sees user preferences.
@@ -319,7 +311,7 @@ fn account_rows_for_provider(
 ///
 /// For providers with multiple accounts the response contains one entry
 /// per `(provider, account_id)` pair; provider-level config
-/// (`base_url`, `models`, `compact_model`, `model_capabilities`) is
+/// (`base_url`, `models`, `model_capabilities`) is
 /// duplicated across each row for the same provider. Local providers
 /// (no API key) keep emitting a single row with empty `account_id`.
 pub async fn list_providers(
@@ -363,7 +355,6 @@ pub async fn list_providers(
                 },
                 default_model: cfg.models.first().map(|m| m.id.clone()),
                 models: cfg.models.iter().map(|m| m.id.clone()).collect(),
-                compact_model: cfg.compact_model.clone(),
                 local: is_local,
                 custom: cfg.custom,
                 model_capabilities: {
@@ -392,7 +383,6 @@ pub async fn list_providers(
                 base_url: None,
                 default_model: None,
                 models: Vec::new(),
-                compact_model: None,
                 local: false,
                 custom: false,
                 model_capabilities: None,
@@ -531,7 +521,7 @@ fn logo_client() -> &'static reqwest::Client {
 /// `POST /api/providers` — add a provider (key + config).
 ///
 /// API key → stored in encrypted Vault.
-/// Config (base_url, models, compact_model, model_capabilities) → built from
+/// Config (base_url, models, model_capabilities) → built from
 /// request + offline capabilities, stored in provider_list.json via resource_cache.
 pub async fn add_provider(
     State(state): State<AppState>,
@@ -610,7 +600,6 @@ pub async fn add_provider(
         &body.provider,
         body.base_url.as_deref(),
         &resolved_models,
-        body.compact_model.as_deref(),
         max_output_tokens,
         is_custom,
     );
@@ -733,7 +722,7 @@ pub async fn remove_provider(
 /// (API key) of a provider.
 ///
 /// The provider's other accounts and its provider-level config (`base_url`,
-/// `models`, `compact_model`) stay untouched. Removing the last account
+/// `models`) stay untouched. Removing the last account
 /// leaves the provider listed but keyless — `list_providers` iterates the
 /// account rows, so it drops out of the configured set and the provider
 /// returns to the "not yet configured" list.
@@ -923,18 +912,6 @@ pub async fn update_provider(
             })
     };
 
-    // 4. Resolve compact_model: provided > existing from cache.
-    let resolved_compact_model = if body.compact_model.is_some() {
-        body.compact_model.clone()
-    } else {
-        gw.resource_cache
-            .provider_list
-            .providers
-            .iter()
-            .find(|p| p.id == provider)
-            .and_then(|p| p.compact_model.clone())
-    };
-
     // 5. Rebuild ProviderListItem (capabilities from offline_providers.json).
     let max_output_tokens = gw
         .config
@@ -954,7 +931,6 @@ pub async fn update_provider(
         &provider,
         resolved_base_url.as_deref(),
         &resolved_models,
-        resolved_compact_model.as_deref(),
         max_output_tokens,
         is_custom,
     );

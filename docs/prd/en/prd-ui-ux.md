@@ -428,7 +428,7 @@ The Harness entry (puzzle icon) in the navigation bar opens `HarnessPage`, with 
 
 | Tab | Content |
 |-----|---------|
-| Providers | Provider API Key management (`AddProviderFlow` / edit dialog), model capability configuration (`ModelMultiSelect`), global default model (`GlobalCompactModelCard`) |
+| Providers | Provider API Key management (`AddProviderFlow` / edit dialog), model capability configuration (`ModelMultiSelect`), global fallback model chain (`GlobalFallbackModelCard`) |
 | MCP | MCP server management (`McpTab`, with `MCP_PRESETS`) |
 | Embedding | Embedding model configuration (`EmbeddingModelTab`) |
 | LSP | LSP server management (`LspTab`) |

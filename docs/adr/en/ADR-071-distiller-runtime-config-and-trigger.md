@@ -99,9 +99,15 @@ failure), but stores an **independent** `distiller_model` field and MUST NOT imp
 `default_compact_model` — distillation quality and cost differ from summarization, so the two
 are allowed to differ.
 
-Effective resolution chain: `agent_config.json` → manifest `[memory.distiller].model` →
-`default_compact_model` (global fallback) → the first model in the provider list (the current
-behaviour).
+Effective resolution chain: `agent_config.json` → manifest `[memory.distiller].model` → the
+global fallback model chain (ADR-056 `default_fallback_models`). **With all three empty, no
+distillation runs and a warning is logged.**
+
+> **Revision note (2026-12-11)**: the last rung — "the first model in the provider list" — is
+deleted. It overlapped ADR-056's global fallback chain and was the more arbitrary of the two, so
+the chain collapses to three layers (panel list → manifest → global fallback chain). ADR-056's
+field was renamed from `default_compact_model` to `default_fallback_models` (it now means the
+turn fallback chain); this ADR's "the distiller model is an independent field" conclusion stands.
 
 **D6 — distiller prompts join the ADR-063 allowlist (per agent).**
 

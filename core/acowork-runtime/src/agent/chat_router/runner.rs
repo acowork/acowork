@@ -1518,13 +1518,13 @@ async fn read_history(
 }
 
 /// Model resolution (ADR-099 D)-3): explicit `chat_router.model` first, then
-/// the agent's compact-model chain.
+/// the user's fallback chain.
 ///
 /// The chain exists because a router model can be *temporarily* unusable while
 /// the agent is perfectly fine: a 429 "token plan exhausted" is a routine,
 /// self-clearing state, and it used to cost the turn its decision outright. Any
-/// configured compact model can make the same decision, so the call walks the
-/// chain before giving up. Capped at [`MAX_ROUTER_CANDIDATES`]: each candidate
+/// model on the user's fallback chain can make the same decision, so the call
+/// walks it before giving up. Capped at [`MAX_ROUTER_CANDIDATES`]: each candidate
 /// pays the full per-call timeout when its provider is unreachable, so an
 /// unbounded chain would turn one dead provider into a turn that never returns.
 const MAX_ROUTER_CANDIDATES: usize = 3;
@@ -1545,19 +1545,21 @@ fn router_llm_candidates(
             .as_deref()
             .map(str::trim)
             .filter(|p| !p.is_empty());
-        chain.push(core.summary_llm_snapshot(provider, Some(model)));
+        chain.push(core.session_llm_snapshot(provider, Some(model)));
     } else {
-        let (provider, model, _tier) = core.resolve_summary_llm(None, None);
+        // No explicit router model: the session's own, exactly like the turn
+        // it is routing (the ADR-056 distillation chain is gone).
+        let (provider, model) = core.session_llm_snapshot(None, None);
         chain.push((provider, model));
     }
-    for (pid, mid) in core.compact_model_candidates() {
+    for (pid, mid) in core.fallback_model_candidates() {
         if chain.len() >= MAX_ROUTER_CANDIDATES {
             break;
         }
-        let Some(provider) = core.build_compact_provider(&pid) else {
+        let Some(provider) = core.build_fallback_provider(&pid, &mid) else {
             continue;
         };
-        // The configured router model is often itself a compact candidate;
+        // The configured router model is often itself on the fallback chain;
         // retrying the same (provider, model) that just refused buys nothing
         // but another timeout.
         if chain

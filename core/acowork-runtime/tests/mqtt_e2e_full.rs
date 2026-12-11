@@ -827,16 +827,13 @@ fn integration_providers_retained_persists_to_agent_provider_json() {
         let payload = AvailableProviders {
             version: 42,
             // ADR-056: no global default compact model in this fixture.
-            #[allow(deprecated)]
-            default_compact_model: None,
-            default_compact_models: vec![],
+            default_fallback_models: vec![],
             providers: vec![
                 ProviderRef {
                     id: "anthropic".into(),
                     base_url: "https://api.anthropic.com".into(),
                     protocol_type: LlmProtocol::Anthropic as i32,
                     models: vec![],
-                    compact_model: String::new(),
                     custom: false,
                     api_key: "sk-ant-secret-key".into(), // wire-only; must NOT persist
                     account_id: String::new(),
@@ -846,7 +843,6 @@ fn integration_providers_retained_persists_to_agent_provider_json() {
                     base_url: "https://api.openai.com/v1".into(),
                     protocol_type: LlmProtocol::Openai as i32,
                     models: vec![],
-                    compact_model: String::new(),
                     custom: false,
                     api_key: String::new(),
                     account_id: String::new(),

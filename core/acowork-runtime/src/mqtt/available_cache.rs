@@ -426,16 +426,13 @@ mod tests {
                     AvailableProviders {
                         version: 5,
                         // ADR-056: No global default compact model in this fixture.
-                        #[allow(deprecated)]
-                        default_compact_model: None,
-                        default_compact_models: vec![],
+                        default_fallback_models: vec![],
                         providers: vec![
                             acowork_core::mqtt_proto::ProviderRef {
                                 id: "openai".to_string(),
                                 base_url: "https://api.openai.com/v1".to_string(),
                                 protocol_type: acowork_core::mqtt_proto::LlmProtocol::Openai as i32,
                                 models: vec![],
-                                compact_model: String::new(),
                                 custom: false,
                                 api_key: "sk-test".to_string(),
                                 account_id: String::new(),
@@ -446,7 +443,6 @@ mod tests {
                                 base_url: "http://localhost:11434/v1".to_string(),
                                 protocol_type: acowork_core::mqtt_proto::LlmProtocol::Ollama as i32,
                                 models: vec![],
-                                compact_model: String::new(),
                                 custom: false,
                                 api_key: String::new(),
                                 account_id: String::new(),
@@ -477,15 +473,12 @@ mod tests {
                 acowork_core::mqtt_proto::data_envelope::Payload::AvailableProviders(
                     AvailableProviders {
                         version: 1,
-                        #[allow(deprecated)]
-                        default_compact_model: None,
-                        default_compact_models: vec![],
+                        default_fallback_models: vec![],
                         providers: vec![acowork_core::mqtt_proto::ProviderRef {
                             id: "ollama-local".to_string(),
                             base_url: "http://localhost:11434/v1".to_string(),
                             protocol_type: acowork_core::mqtt_proto::LlmProtocol::Ollama as i32,
                             models: vec![],
-                            compact_model: String::new(),
                             custom: false,
                             api_key: String::new(),
                             account_id: String::new(),
@@ -512,15 +505,12 @@ mod tests {
                 acowork_core::mqtt_proto::data_envelope::Payload::AvailableProviders(
                     AvailableProviders {
                         version: 1,
-                        #[allow(deprecated)]
-                        default_compact_model: None,
-                        default_compact_models: vec![],
+                        default_fallback_models: vec![],
                         providers: vec![acowork_core::mqtt_proto::ProviderRef {
                             id: "anthropic".to_string(),
                             base_url: "https://api.anthropic.com/v1".to_string(),
                             protocol_type: acowork_core::mqtt_proto::LlmProtocol::Anthropic as i32,
                             models: vec![],
-                            compact_model: String::new(),
                             custom: false,
                             api_key: String::new(),
                             account_id: String::new(),
@@ -546,9 +536,7 @@ mod tests {
                 acowork_core::mqtt_proto::data_envelope::Payload::AvailableProviders(
                     AvailableProviders {
                         version: 1,
-                        #[allow(deprecated)]
-                        default_compact_model: None,
-                        default_compact_models: vec![],
+                        default_fallback_models: vec![],
                         providers: vec![],
                     },
                 ),
@@ -884,15 +872,12 @@ mod tests {
                     acowork_core::mqtt_proto::data_envelope::Payload::AvailableProviders(
                         AvailableProviders {
                             version: 9,
-                            #[allow(deprecated)]
-                            default_compact_model: None,
-                            default_compact_models: vec![],
+                            default_fallback_models: vec![],
                             providers: vec![acowork_core::mqtt_proto::ProviderRef {
                                 id: "openai".to_string(),
                                 base_url: "https://api.openai.com/v1".to_string(),
                                 protocol_type: acowork_core::mqtt_proto::LlmProtocol::Openai as i32,
                                 models: vec![],
-                                compact_model: String::new(),
                                 custom: false,
                                 api_key: "sk-old-generation".to_string(),
                                 account_id: String::new(),
@@ -1016,9 +1001,7 @@ mod tests {
                     acowork_core::mqtt_proto::data_envelope::Payload::AvailableProviders(
                         AvailableProviders {
                             version,
-                            #[allow(deprecated)]
-                            default_compact_model: None,
-                            default_compact_models: vec![],
+                            default_fallback_models: vec![],
                             providers: vec![],
                         },
                     ),

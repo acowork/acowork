@@ -464,7 +464,6 @@ fn build_shared_state(vault_dir: &std::path::Path, password: &str) -> SharedHttp
         id: PROVIDER_ID.to_string(),
         base_url: "https://api.minimaxi.com/v1".to_string(),
         protocol_type: acowork_core::protocol::ProtocolType::OpenAI,
-        compact_model: None,
         custom: false,
         models: vec![],
     }];
@@ -933,7 +932,6 @@ async fn concurrent_provider_writes_carry_correct_versions() {
                 base_url: None,
                 default_model: None,
                 models: vec!["deepseek-chat".to_string()],
-                compact_model: None,
                 custom: Some(true),
                 model_capabilities: None,
                 protocol: None,
@@ -954,7 +952,6 @@ async fn concurrent_provider_writes_carry_correct_versions() {
                 base_url: None,
                 default_model: None,
                 models: vec!["gpt-4o".to_string()],
-                compact_model: None,
                 custom: Some(true),
                 model_capabilities: None,
                 protocol: None,

@@ -501,7 +501,6 @@ mod adr103_router_tests {
             base_url: "https://provider/v1".into(),
             protocol_type: proto,
             models,
-            compact_model: None,
             custom: false,
         }
     }

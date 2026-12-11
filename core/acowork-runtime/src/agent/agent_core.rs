@@ -94,7 +94,7 @@ pub struct AgentCore {
     /// Merged tool list for dispatch — contains enabled built-in tools + MCP tools.
     pub(crate) all_tools: Vec<Arc<dyn Tool>>,
     /// Global provider list — full metadata including models, capabilities,
-    /// base_url, protocol_type, compact_model for all configured providers.
+    /// base_url, protocol_type and model list for all configured providers.
     ///
     /// Read freely (routing, fallback), but **write it only through
     /// [`Self::set_provider_list`]**: the derived [`Self::model_catalog`] must
@@ -117,7 +117,7 @@ pub struct AgentCore {
     /// Provider list version for diff sync with Gateway.
     ///
     /// Shared via `Arc<RwLock<...>>` for the same reason as
-    /// [`Self::provider_compact_models`] — written by the SessionManager
+    /// [`Self::default_fallback_models`] — written by the SessionManager
     /// template on `acowork/global/providers` updates and read (if ever)
     /// through the same Arc by every session clone.
     pub(crate) provider_list_version: Arc<RwLock<u64>>,
@@ -149,28 +149,19 @@ pub struct AgentCore {
     pub(crate) anthropic_compat_cache:
         Option<Arc<crate::providers::anthropic_compat::AnthropicCompatCache>>,
 
-    /// Provider→compact_model mapping from provider_list at AgentHello.
+    /// ADR-056: the user's ordered cross-provider fallback chain — each entry
+    /// is `(provider_id, model_id)`. Set from
+    /// `AvailableProviders.default_fallback_models` at session init.
     ///
-    /// Shared across sessions via `Arc<RwLock<...>>` (ADR-063 §3.7.5
-    /// pattern): `SessionManager::update_global_provider_list` writes
-    /// through the RwLock, and every session's deep-cloned AgentCore
-    /// shares the same inner Arc, so in-flight sessions see the change
-    /// on their next `resolve_distill_model()` call. A plain HashMap
-    /// would be snapshotted per session and go stale.
-    pub(crate) provider_compact_models: Arc<RwLock<HashMap<String, Option<String>>>>,
-    /// ADR-056: Ordered global compact-model candidate list — each entry is
-    /// `(provider_id, model_id)`. Set from
-    /// `AvailableProviders.default_compact_models` at session init.
-    /// Top-priority tier in the distillation fallback chain
-    /// (`resolve_distill_model`): entries are tried in order; when all are
-    /// unusable the runtime falls back to `provider_compact_models`
-    /// (provider tier) and finally the session's current chat model.
-    /// Empty means no global override.
+    /// Read on a capacity failure ([`Self::fallback_candidates`] rung 2: try
+    /// the user's own picks before the agent's default model) and by the chat
+    /// router, which walks the same list when its model call fails.
+    /// Empty means the user configured no chain.
     ///
-    /// Shared across sessions via `Arc<RwLock<...>>` for the same reason
-    /// as [`Self::provider_compact_models`] — the global pick must reach
-    /// in-flight sessions, not just sessions created after the change.
-    pub(crate) default_compact_models: Arc<RwLock<Vec<(String, String)>>>,
+    /// Shared across sessions via `Arc<RwLock<...>>` (ADR-063 §3.7.5 pattern)
+    /// — an update must reach in-flight sessions, not just sessions created
+    /// after the change.
+    pub(crate) default_fallback_models: Arc<RwLock<Vec<(String, String)>>>,
     /// LLM temperature override (from Gateway config via agent_config.json).
     /// Level 1 in the resolution chain.
     pub(crate) temperature_override: Option<f32>,
@@ -386,20 +377,6 @@ pub struct AgentCore {
     pub(crate) agent_total_cache_write_tokens: Arc<AtomicU64>,
 }
 
-/// ADR-093 follow-up: which resolution tier
-/// [`AgentCore::resolve_summary_llm`] ended up using. Returned alongside
-/// the resolved `(Provider, model)` so the HTTP handler and logs can
-/// tell the two paths apart without re-parsing the model id.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum SummaryModelTier {
-    /// First usable entry from the global `default_compact_models`
-    /// list (ADR-056).
-    GlobalDefault,
-    /// Session's current `(model, provider_id)` — the pre-existing
-    /// fallback, preserved as the second tier.
-    SessionCurrent,
-}
-
 impl AgentCore {
     // ── ADR-063 §3.7.5: accessor methods for LLM call sites ──
     //
@@ -522,8 +499,7 @@ impl AgentCore {
             compat_cache: None,
             responses_compat_cache: None,
             anthropic_compat_cache: None,
-            provider_compact_models: Arc::new(RwLock::new(HashMap::new())),
-            default_compact_models: Arc::new(RwLock::new(Vec::new())),
+            default_fallback_models: Arc::new(RwLock::new(Vec::new())),
             max_output_tokens_override: None,
             temperature_override: None,
             manifest_temperature,
@@ -1128,21 +1104,20 @@ impl AgentCore {
         self.sqlite_store.clone()
     }
 
-    /// ADR-093: narrow `(Provider, model)` snapshot for the search-summary
-    /// endpoint. Resolves the session's current model/provider pair
-    /// ([`SessionManager::current_model_and_provider`] semantics live in
-    /// the session layer; here we only rebuild the provider instance from
-    /// the resolved id) and falls back to the agent's active provider when
-    /// the id is unknown or absent. Reuses the same provider factory path
-    /// as compaction — no duplicated model-priority rules in HTTP handlers.
-    pub(crate) fn summary_llm_snapshot(
+    /// The session's own `(Provider, model)` pair, rebuilt from the resolved
+    /// ids — the one target ADR-131 §3.3.4 allows for compaction, and the one
+    /// session titles, search summaries and the router's "auto" branch use as
+    /// well. Falls back to the agent's active provider when the provider id is
+    /// unknown or absent. Single factory path, so no model-priority rule is
+    /// duplicated per caller.
+    pub(crate) fn session_llm_snapshot(
         &self,
         provider_id: Option<&str>,
         model: Option<&str>,
     ) -> (Arc<dyn acowork_core::providers::traits::Provider>, String) {
         let provider = match provider_id {
             Some(pid) if !pid.is_empty() => self
-                .build_compact_provider(pid)
+                .build_fallback_provider(pid, model.unwrap_or_default())
                 .unwrap_or_else(|| self.provider.clone()),
             _ => self.provider.clone(),
         };
@@ -1153,27 +1128,23 @@ impl AgentCore {
         (provider, model)
     }
 
-    /// The usable entries of the global `default_compact_models` list, in the
-    /// user's order: provider available AND model present in the capabilities
-    /// map. **Ids only** — provider construction reads the key vault and builds
-    /// an HTTP client, which is why this returns the ids and leaves building to
-    /// the caller that will actually call them: `resolve_summary_llm` builds the
-    /// first, the chat router its whole (capped) chain.
+    /// The usable entries of the user's `default_fallback_models` chain, in the
+    /// order the user set: provider available AND model present in the
+    /// capabilities map. **Ids only** — provider construction reads the key
+    /// vault and builds an HTTP client, which is why this returns the ids and
+    /// leaves building to the caller that will actually call them (the chat
+    /// router, and [`Self::fallback_candidates`] on a capacity failure).
     ///
-    /// The one filter behind [`Self::resolve_summary_llm`] (first entry wins)
-    /// and the chat router's call-phase fallback chain (walks the whole list
-    /// when a candidate's model call fails), so the two cannot drift. Same
-    /// contract as `resolve_distill_model`, minus the context-window gate: the
-    /// router prompt and the summary prompt are both bounded by construction,
-    /// so a candidate that fits the capability map fits any window.
-    pub(crate) fn compact_model_candidates(&self) -> Vec<(String, String)> {
+    /// No context-window gate: the router prompt is bounded by construction, so
+    /// a candidate that fits the capability map fits any window.
+    pub(crate) fn fallback_model_candidates(&self) -> Vec<(String, String)> {
         let mut out = Vec::new();
-        for (pid, mid) in self.default_compact_models.read().unwrap().clone() {
-            if !self.is_compact_provider_available(&pid) {
+        for (pid, mid) in self.default_fallback_models.read().unwrap().clone() {
+            if !self.is_fallback_provider_available(&pid) {
                 tracing::debug!(
                     provider_id = %pid,
                     model_id = %mid,
-                    "compact candidate: provider unavailable, skipping"
+                    "fallback candidate: provider unavailable, skipping"
                 );
                 continue;
             }
@@ -1181,7 +1152,7 @@ impl AgentCore {
                 tracing::debug!(
                     provider_id = %pid,
                     model_id = %mid,
-                    "compact candidate: model not in capabilities, skipping"
+                    "fallback candidate: model not in capabilities, skipping"
                 );
                 continue;
             }
@@ -1190,92 +1161,20 @@ impl AgentCore {
         out
     }
 
-    /// ADR-093 follow-up: resolve the `(Provider, model)` to use for the
-    /// `POST /search/summary` LLM call, in priority order:
+    /// Build a standalone `Provider` for one `(provider, model)` pair — a
+    /// fallback-chain entry the caller is about to call.
     ///
-    /// 1. **Global `default_compact_models` list** — same ordered list
-    ///    consulted by episodic distillation and the other ADR-056
-    ///    resolver paths. (Context compaction no longer reads it: ADR-131
-    ///    §3.3.4 pins compaction to the session's current model.) The
-    ///    first candidate whose provider is available
-    ///    (`is_compact_provider_available`) AND whose model resolves in
-    ///    the global capabilities map wins. Each skip is logged at
-    ///    `debug`; the chosen tier logs at `info`.
-    /// 2. **Session's current `(model, provider_id)`** — the fallback
-    ///    that the original `summary_llm_snapshot` unconditionally used.
-    ///    Always succeeds: even when the session has no model, the
-    ///    provider defaults to the agent's active one and the model id
-    ///    becomes `"default"`.
-    ///
-    /// Deliberately *not* running a context-window check (unlike
-    /// `resolve_distill_model`): the summary prompt is bounded by
-    /// `MAX_SUMMARY_CHARS` (a few hundred tokens), so a candidate that
-    /// survived the capability lookup will trivially fit any model
-    /// window. Adding the check would just be cargo-culted code.
-    pub(crate) fn resolve_summary_llm(
-        &self,
-        current_provider_id: Option<&str>,
-        current_model: Option<&str>,
-    ) -> (
-        Arc<dyn acowork_core::providers::traits::Provider>,
-        String,
-        SummaryModelTier,
-    ) {
-        // Level 1: global compact-model candidate list, in user order.
-        // Same filtering contract as `resolve_distill_model` (provider
-        // availability + capability lookup) but no context-window gate.
-        for (pid, mid) in self.compact_model_candidates() {
-            // Same negative cache as the distillation chain: a provider that
-            // failed at the transport layer is skipped until its verdict
-            // expires instead of paying its connect timeout again.
-            if self
-                .model_health
-                .is_out_of_service(&crate::agent::model_fallback::ModelRef::new(
-                    Some(&pid),
-                    &mid,
-                    None,
-                ))
-            {
-                continue;
-            }
-            if let Some(provider) = self.build_compact_provider(&pid) {
-                tracing::info!(
-                    provider_id = %pid,
-                    model_id = %mid,
-                    tier = "global_default",
-                    "summary: using global default compact model"
-                );
-                return (provider, mid, SummaryModelTier::GlobalDefault);
-            }
-            tracing::debug!(
-                provider_id = %pid,
-                "summary: global compact candidate provider factory returned None, skipping"
-            );
-        }
-        // Level 2: session current (or agent default if session is
-        // empty). This is the previous behaviour preserved verbatim.
-        let (provider, model) =
-            self.summary_llm_snapshot(current_provider_id, current_model);
-        tracing::info!(
-            provider_id = ?current_provider_id,
-            model_id = %model,
-            tier = "session_current",
-            "summary: using session current model"
-        );
-        (provider, model, SummaryModelTier::SessionCurrent)
-    }
-
-    /// Build a standalone `Provider` for a compact/distill target id.
     /// Same construction as `SessionCore::build_provider_for` but without
-    /// session retry-UX wiring (the background pipeline has no session to
-    /// render retry state into).
+    /// session retry-UX wiring (a background call has no session to render
+    /// retry state into).
     ///
-    /// `pub(crate)`: the chat router builds its fallback chain from
-    /// [`Self::compact_model_candidates`] and must construct each candidate
-    /// the same way compaction does.
-    pub(crate) fn build_compact_provider(
+    /// `pub(crate)`: the chat router builds its call-phase chain from
+    /// [`Self::fallback_model_candidates`] and must construct each candidate
+    /// through this one factory.
+    pub(crate) fn build_fallback_provider(
         &self,
         provider_id: &str,
+        model_id: &str,
     ) -> Option<Arc<dyn acowork_core::providers::traits::Provider>> {
         let provider_meta = self
             .global_provider_list
@@ -1299,19 +1198,15 @@ impl AgentCore {
             responses_compat_cache: self.responses_compat_cache.clone(),
             anthropic_compat_cache: self.anthropic_compat_cache.clone(),
             supported_reasoning_levels: provider_meta
-                .compact_model
-                .as_deref()
-                .and_then(|mid| provider_meta.models.iter().find(|m| m.id == mid))
+                .models
+                .iter()
+                .find(|m| m.id == model_id)
                 .and_then(|m| m.capabilities.reasoning_efforts.clone()),
         };
-        // ADR-103 D2: the compact provider is built for the provider's
-        // compact model — consume the model-level protocol/base_url the
-        // same way the session path does.
+        // ADR-103 D2: consume the model-level protocol/base_url of the model
+        // this instance is being built for, the same way the session path does.
         let (effective_protocol, effective_base_url) =
-            crate::providers::router::effective_protocol_and_base(
-                &provider_meta,
-                provider_meta.compact_model.as_deref(),
-            );
+            crate::providers::router::effective_protocol_and_base(&provider_meta, Some(model_id));
         let raw = crate::providers::router::create_provider_with_wiring(
             &provider_meta.id,
             &effective_protocol,
@@ -1376,10 +1271,13 @@ impl AgentCore {
     /// used right now is [`crate::agent::model_fallback::next_usable`]'s job —
     /// that split is what lets the ladder be tested without building a vault.
     ///
-    /// Order (user-approved, plan §7 O5):
+    /// Order:
     /// 1. same provider + model, another account — the run keeps its model;
-    /// 2. the agent's default model on the same provider, any of its accounts;
-    /// 3. the agent's default model on another provider (cross-provider is
+    /// 2. **the user's own fallback chain** (`default_fallback_models`), in the
+    ///    order they set it — this is what that setting in the Harness means:
+    ///    "when the model I am running on cannot answer, try these, in order";
+    /// 3. the agent's default model on the same provider, any of its accounts;
+    /// 4. the agent's default model on another provider (cross-provider is
     ///    allowed, and the switch stays scoped to the session that failed).
     pub fn fallback_candidates(
         &self,
@@ -1424,7 +1322,31 @@ impl AgentCore {
             }
         }
 
-        // ── Rungs 2 and 3: the agent's own default model ─────────────────
+        // ── Rung 2: the user's own fallback chain ────────────────────────
+        //
+        // Only entries this runtime can actually call survive the filter: a
+        // provider with no key / no reachable local base_url, or a model the
+        // capability index does not know, would only burn a connect timeout.
+        // A `(provider, model)` equal to the failed one is skipped — the
+        // health registry would reject it anyway, but naming it here keeps the
+        // log honest about what was considered.
+        for (pid, mid) in self.fallback_model_candidates() {
+            if failed.provider.as_deref() == Some(pid.as_str()) && failed.model == mid {
+                continue;
+            }
+            for account in accounts_of(&pid) {
+                out.push(FallbackCandidate {
+                    target: ModelRef {
+                        provider: Some(pid.clone()),
+                        model: mid.clone(),
+                        account,
+                    },
+                    step: DegradationStep::UserFallbackChain,
+                });
+            }
+        }
+
+        // ── Rungs 3 and 4: the agent's own default model ─────────────────
         //
         // `default_model` is "the model this agent is configured to use", and
         // it is the only rung that keeps the *task premise* intact while
@@ -1447,7 +1369,7 @@ impl AgentCore {
         }
         let default_provider = defaults.provider.clone();
 
-        // Rung 2 — same provider.
+        // Rung 3 — same provider.
         if let Some(pid) = failed.provider.as_deref()
             && serves_model(pid, &default_model)
         {
@@ -1463,7 +1385,7 @@ impl AgentCore {
             }
         }
 
-        // Rung 3 — another provider that serves it.
+        // Rung 4 — another provider that serves it.
         let mut other_providers: Vec<String> = Vec::new();
         if let Some(dp) = default_provider.as_deref()
             && Some(dp) != failed.provider.as_deref()
@@ -1509,7 +1431,7 @@ impl AgentCore {
     /// global candidate — without the local-provider branch, a user-chosen
     /// Ollama default (ADR-056 §2.3 "chat 用 deepseek,蒸馏用本地 qwen2.5:0.5b")
     /// would always be rejected and the feature would never fire.
-    pub fn is_compact_provider_available(&self, pid: &str) -> bool {
+    pub fn is_fallback_provider_available(&self, pid: &str) -> bool {
         // 1) Cloud provider with a configured key.
         if self
             .get_provider_api_key(pid)
@@ -1737,8 +1659,7 @@ impl Clone for AgentCore {
             compat_cache: self.compat_cache.clone(),
             responses_compat_cache: self.responses_compat_cache.clone(),
             anthropic_compat_cache: self.anthropic_compat_cache.clone(),
-            provider_compact_models: Arc::clone(&self.provider_compact_models),
-            default_compact_models: Arc::clone(&self.default_compact_models),
+            default_fallback_models: Arc::clone(&self.default_fallback_models),
             max_output_tokens_override: self.max_output_tokens_override,
             temperature_override: self.temperature_override,
             manifest_temperature: self.manifest_temperature,
@@ -1888,7 +1809,6 @@ mod tests {
                     base_url: None,
                     protocol_probe: None,
                 }],
-                compact_model: None,
                 custom: false,
             };
             core.set_provider_list(vec![model]);
@@ -2453,58 +2373,6 @@ mod tests {
     }
 
     #[test]
-    fn test_agent_core_clone_shares_arc_for_compact_models() {
-        // Regression (compact-model switch didn't take effect): the SSE
-        // session kept distilling with the stale provider after the global
-        // pick was switched to minimax. Root cause — `default_compact_models`
-        // and `provider_compact_models` were plain fields, so the deep clone
-        // taken by `SessionTask::new` snapshotted them and a write from
-        // `SessionManager::update_global_provider_list` (which holds the
-        // canonical AgentCore) never reached an in-flight session.
-        //
-        // These fields MUST be shared `Arc<RwLock<...>>` (ADR-063 §3.7.5),
-        // exactly like `compaction_prompt`, so the global pick reaches every
-        // existing session on its next `resolve_distill_model()` call.
-        let core = make_core(Some(8192), None, None, 0);
-        let session_clone = core.clone(); // simulates an in-flight session
-
-        // Simulate `update_global_provider_list` writing through the
-        // canonical handle held by SessionManager.
-        core.default_compact_models.write().unwrap()
-            .push(("minimax".to_string(), "MiniMax-M2.5".to_string()));
-        core.provider_compact_models
-            .write()
-            .unwrap()
-            .insert("minimax".to_string(), Some("MiniMax-M2.5".to_string()));
-        *core.provider_list_version.write().unwrap() = 42;
-
-        // The in-flight session's clone must observe all three writes.
-        assert_eq!(
-            session_clone
-                .default_compact_models
-                .read()
-                .unwrap()
-                .first()
-                .map(|(p, m)| (p.as_str(), m.as_str())),
-            Some(("minimax", "MiniMax-M2.5")),
-            "default_compact_models must be shared, not snapshotted per session"
-        );
-        assert_eq!(
-            session_clone
-                .provider_compact_models
-                .read()
-                .unwrap()
-                .get("minimax")
-                .cloned()
-                .flatten()
-                .as_deref(),
-            Some("MiniMax-M2.5"),
-            "provider_compact_models must be shared, not snapshotted per session"
-        );
-        assert_eq!(*session_clone.provider_list_version.read().unwrap(), 42);
-    }
-
-    #[test]
     fn test_prompt_accessor_reflects_write_through_lock() {
         // ADR-063 §3.4 — the public accessor (e.g. `title_prompt`)
         // MUST read the RwLock on every call (no caching to a local
@@ -2604,7 +2472,6 @@ mod tests {
                     protocol_probe: None,
                 })
                 .collect(),
-            compact_model: None,
             custom: false,
         };
         core.set_provider_list(vec![
@@ -3061,81 +2928,10 @@ mod tests {
         assert_eq!(session_b.agent_token_totals().0, 50_000_000);
     }
 
-    /// A provider adopted at runtime must be visible to every clone.
-    ///
-    /// The bug this pins: switching embedding model reached the session's own
-    /// `AgentCore` but not the `Arc<AgentCore>` snapshot published for the
-    /// conversation indexer and the HTTP layer, because `AgentCore` is `Clone`
-    /// and the provider was a plain per-clone field. The symptom was silent:
-    /// the indexer kept embedding with the previous model against a store that
-    /// had already been re-embedded, its dimension guard deferred the sweep
-    /// forever, and the memory panel reported a dimension the process no longer
-    /// used.
-    #[test]
-    fn adopted_provider_is_visible_through_every_clone() {
-        struct Switchable(usize);
-        #[async_trait::async_trait]
-        impl EmbeddingProvider for Switchable {
-            fn name(&self) -> &str {
-                "switchable-test"
-            }
-            async fn embed(&self, _t: &str) -> Result<Vec<f32>, acowork_core::embedding::EmbeddingError> {
-                Ok(vec![0.0; self.0])
-            }
-            async fn embed_batch(&self, ts: &[&str]) -> Result<Vec<Vec<f32>>, acowork_core::embedding::EmbeddingError> {
-                Ok(ts.iter().map(|_| vec![0.0; self.0]).collect())
-            }
-            fn dimension(&self) -> usize {
-                self.0
-            }
-            async fn is_available(&self) -> bool {
-                true
-            }
-        }
-
-        let core = make_minimal_core();
-        // The three real roles: the published snapshot, the session's working
-        // copy, and any other clone derived before the switch.
-        let published = Arc::new(core.clone());
-        let mut session = core.clone();
-
-        session.update_embedding_provider(Arc::new(Switchable(768)));
-        assert_eq!(
-            published.live_embedding_provider().map(|p| p.dimension()),
-            Some(768),
-            "readers of the published snapshot must see the adopted provider"
-        );
-
-        session.clear_embedding_provider();
-        assert_eq!(
-            published.live_embedding_provider().map(|p| p.dimension()),
-            None,
-            "clearing must propagate too, or the indexer embeds into a store              whose model is gone"
-        );
-
-        // The per-clone field is the trap the cell exists to avoid: it says
-        // nothing to anybody else. Asserting it stays per-clone documents why
-        // `live_embedding_provider` must be the read path for shared readers.
-        let mut first = core.clone();
-        let second = core.clone();
-        first.update_embedding_provider(Arc::new(Switchable(512)));
-        assert!(
-            first.embedding_provider.is_some() && second.embedding_provider.is_none(),
-            "the plain field is per-clone; shared readers must not use it"
-        );
-    }
-
-    // ── resolve_summary_llm dispatch tests ──────────────────────────
-    //
-    // ADR-093 follow-up: the search-summary endpoint must prefer the
-    // user's `default_compact_models` list (the same one compaction
-    // uses — ADR-056) over the session's current model. These tests
-    // cover the four cases the dispatch has to get right.
-
-    /// Build a minimal `AgentCore` with one Ollama-protocol provider
-    /// and one model in its capabilities. The local `base_url` makes
-    /// `is_compact_provider_available` return true without any api-key
-    /// vault entry, keeping the test self-contained.
+    /// Build a minimal `AgentCore` with one Ollama-protocol provider and one
+    /// model in its capabilities. The local `base_url` makes
+    /// `is_fallback_provider_available` return true without any api-key vault
+    /// entry, keeping the test self-contained.
     fn make_core_with_ollama_candidate(
         provider_id: &str,
         model_id: &str,
@@ -3146,8 +2942,8 @@ mod tests {
             r#"
             agent_id = "com.test.summary-resolver"
             version = "1.0.0"
-            name = "Summary resolver test"
-            description = "Tests resolve_summary_llm dispatch"
+            name = "Fallback chain test"
+            description = "Tests fallback_model_candidates"
             author = "test"
             runtime_version = "0.1.0"
 
@@ -3171,100 +2967,28 @@ mod tests {
                 base_url: None,
                 protocol_probe: None,
             }],
-            compact_model: None,
             custom: false,
         };
         core.set_provider_list(vec![list_item]);
         core
     }
 
+    /// The user's list keeps its order, and only entries this runtime could
+    /// actually call survive: an unknown provider id and a model the provider
+    /// does not list are both dropped, so a stale chain cannot make the
+    /// degradation path pay three connect timeouts.
     #[test]
-    fn resolve_summary_llm_falls_back_to_session_when_candidates_empty() {
-        // No global candidates → the previous behaviour (session model
-        // wins) is preserved exactly.
-        let core = make_core(Some(64_000), Some(64_000), Some(test_model_caps(64_000, 16_384)), 128_000);
-        let (_provider, model, tier) = core.resolve_summary_llm(Some("session-pid"), Some("session-model"));
-        assert_eq!(tier, SummaryModelTier::SessionCurrent);
-        assert_eq!(model, "session-model");
-    }
-
-    #[test]
-    fn resolve_summary_llm_falls_back_to_session_when_candidates_empty_and_no_session() {
-        // Defensive: when the session slot is also empty, the resolver
-        // must still return successfully (model becomes "default", the
-        // agent's active provider is used). This is the pre-existing
-        // `summary_llm_snapshot` contract.
-        let core = make_core(Some(64_000), Some(64_000), Some(test_model_caps(64_000, 16_384)), 128_000);
-        let (_provider, model, tier) = core.resolve_summary_llm(None, None);
-        assert_eq!(tier, SummaryModelTier::SessionCurrent);
-        assert_eq!(model, "default");
-    }
-
-    #[test]
-    fn resolve_summary_llm_uses_global_candidate_when_provider_available() {
-        let core = make_core_with_ollama_candidate("ollama-local", "qwen-1.5b", 32_000);
-        *core.default_compact_models.write().unwrap() =
-            vec![("ollama-local".to_string(), "qwen-1.5b".to_string())];
-
-        let (_provider, model, tier) =
-            core.resolve_summary_llm(Some("session-pid"), Some("session-model"));
-        assert_eq!(tier, SummaryModelTier::GlobalDefault);
-        assert_eq!(model, "qwen-1.5b");
-    }
-
-    #[test]
-    fn resolve_summary_llm_skips_unavailable_candidate_and_uses_next() {
-        // First candidate's provider is not in the list (and not a
-        // configured local one) → `is_compact_provider_available`
-        // returns false → resolver falls through to the next candidate.
-        // Second candidate IS available → GlobalDefault wins.
+    fn fallback_model_candidates_drops_unusable_entries_in_user_order() {
         let core = make_core_with_ollama_candidate("ollama-local", "qwen-7b", 32_000);
-        *core.default_compact_models.write().unwrap() = vec![
-            ("missing-pid".to_string(), "missing-model".to_string()),
-            ("ollama-local".to_string(), "qwen-7b".to_string()),
-        ];
-
-        let (_provider, model, tier) = core.resolve_summary_llm(None, None);
-        assert_eq!(tier, SummaryModelTier::GlobalDefault);
-        assert_eq!(model, "qwen-7b");
-    }
-
-    /// The chat router builds its call-phase fallback chain from this list
-    /// (`chat_router::runner::router_llm_candidates`), so it must be exactly
-    /// the entries whose model call could actually succeed: an available
-    /// provider AND a model the capability map knows. Anything else in the list
-    /// would burn a per-call timeout on a model that cannot answer.
-    #[test]
-    fn compact_model_candidates_drops_unusable_entries_in_user_order() {
-        let core = make_core_with_ollama_candidate("ollama-local", "qwen-7b", 32_000);
-        *core.default_compact_models.write().unwrap() = vec![
+        *core.default_fallback_models.write().unwrap() = vec![
             ("missing-pid".to_string(), "missing-model".to_string()),
             ("ollama-local".to_string(), "model-not-listed".to_string()),
             ("ollama-local".to_string(), "qwen-7b".to_string()),
         ];
 
         assert_eq!(
-            core.compact_model_candidates(),
+            core.fallback_model_candidates(),
             vec![("ollama-local".to_string(), "qwen-7b".to_string())]
         );
     }
-
-    #[test]
-    fn resolve_summary_llm_skips_candidate_when_model_not_in_capabilities() {
-        // Provider is reachable, but the model id in the candidate row
-        // does not match any model the provider exposes. The
-        // capability lookup returns None → skip → fall through to the
-        // next entry; if that fails too, fall through to session.
-        let core = make_core_with_ollama_candidate("ollama-local", "qwen-7b", 32_000);
-        *core.default_compact_models.write().unwrap() = vec![
-            ("ollama-local".to_string(), "model-not-listed".to_string()),
-        ];
-
-        let (_provider, model, tier) =
-            core.resolve_summary_llm(Some("session-pid"), Some("session-model"));
-        assert_eq!(tier, SummaryModelTier::SessionCurrent);
-        assert_eq!(model, "session-model");
-    }
 }
-
-

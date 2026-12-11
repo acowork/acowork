@@ -161,34 +161,27 @@ message AvailableProviders {
   /// Monotonic version. Runtime compares to detect stale pushes.
   uint64 version = 1;
   repeated ProviderRef providers = 2;
-  // ADR-056: Global default compact model — picked by the user from across
-  // all configured providers. Runtime distillation fallback chain:
-  //   ① this field (if Some and the target provider is available)
-  //   ② provider.compact_model on the session's current provider
-  //   ③ the session's current chat model
-  // Absent / unset = no global override; behavior degrades to legacy chain.
+  // ADR-056 (repurposed): Ordered cross-provider model fallback chain — the
+  // user picks it in the Harness from all configured providers. The Runtime
+  // walks it in order when the model a turn is actually running on cannot be
+  // used (no balance / quota exhausted / key rejected), and the chat router
+  // walks it when its own model call fails.
+  // Empty / absent = no user chain; the Runtime degrades to the agent's own
+  // default model instead.
   //
-  // DEPRECATED: superseded by `default_compact_models` (ordered list).
-  // Kept so an old Runtime can still read the top pick; Gateway now mirrors
-  // the FIRST element of the list here. Do not remove before all Runtimes
-  // in the field understand field 4.
-  optional CompactModelRef default_compact_model = 3 [deprecated = true];
-
-  // ADR-056 follow-up: Ordered list of global compact-model candidates.
-  // The Runtime tries them in order (selection-phase availability check +
-  // call-phase LLM failure both step down to the next entry); when every
-  // candidate fails it falls back to the legacy chain above (②③).
-  // Empty / absent = no global override. When non-empty, this field is the
-  // source of truth — field 3 is only a compatibility mirror of its head.
-  repeated CompactModelRef default_compact_models = 4;
+  // Was `default_compact_model = 3` + `default_compact_models = 4` before the
+  // repurpose: field 3 is gone (the list is the only form) and field 4 keeps
+  // its number, so a Runtime from either side of the change still reads it.
+  repeated FallbackModelRef default_fallback_models = 4;
+  reserved 3;
 }
 
 /// ADR-056: Reference to a (provider_id, model_id) pair.
 ///
-/// Used for cross-provider selections such as the global default compact
-/// model. Mirrors the on-disk `agent_provider.json` top-level
-/// `default_compact_model` object.
-message CompactModelRef {
+/// Used for cross-provider selections such as one entry of the user's
+/// fallback chain. Mirrors one element of the on-disk `agent_provider.json`
+/// top-level `default_fallback_models` array.
+message FallbackModelRef {
   /// Provider identifier (matches `ProviderRef.id`).
   string provider_id = 1;
   /// Model identifier within that provider.
@@ -321,7 +314,7 @@ message ProviderRef {
   string base_url = 2;
   LlmProtocol protocol_type = 3;
   repeated ProviderModelRef models = 4;
-  string compact_model = 5;  // empty = none
+  reserved 5;  // was `compact_model` — the per-provider compact model is gone
   bool custom = 6;
   /// Decrypted API key for this provider. Empty when the provider has
   /// no key configured (e.g. local Ollama). Runtime uses this to populate

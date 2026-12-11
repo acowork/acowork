@@ -27,7 +27,7 @@ use std::time::Duration;
 use serde::Deserialize;
 use serde_json::json;
 
-use acowork_core::protocol::{CompactModelRef, ProtocolType};
+use acowork_core::protocol::{FallbackModelRef, ProtocolType};
 
 use crate::consolidation::{ConsolidationLlm, LlmMessage, LlmResponse};
 use crate::service::resources::GlobalResources;
@@ -200,11 +200,16 @@ impl ConsolidationLlm for ChainLlm {
 /// 1. `instance_override` — the per-instance model list the memory panel chose
 ///    (`PUT /memory/consolidation/status`);
 /// 2. `service_models` — `[distiller].models` in `config.toml`;
-/// 3. `resources.default_compact_models` — the Gateway's global compact chain;
-/// 4. each ready provider's own compact model (or first model), in snapshot
-///    order — the "nothing was configured anywhere" fallback, which mirrors
-///    the Runtime's "first model in the provider list" convention but keeps
-///    more than one candidate alive.
+/// 3. `resources.default_fallback_models` — the user's ordered fallback chain
+///    from the Harness, the last resort when neither list above resolved to a
+///    callable candidate.
+///
+/// Nothing is picked on the user's behalf beyond that: an earlier revision
+/// fell back to each provider's first model, which is that provider's default
+/// *chat* model (often its most expensive) and was never approved for
+/// background work. With all three layers empty or unusable the distiller
+/// simply does not run — [`crate::service::pipeline::Pipeline::llm_for`] warns,
+/// and the panel shows no run.
 ///
 /// An empty `provider_id` in a reference means "the first provider that can
 /// serve this model" (the Runtime read it as "the agent's active provider"; a
@@ -213,8 +218,8 @@ impl ConsolidationLlm for ChainLlm {
 /// client cannot talk to are skipped with a warning.
 pub fn resolve_candidates(
     resources: Option<&GlobalResources>,
-    instance_override: &[CompactModelRef],
-    service_models: &[CompactModelRef],
+    instance_override: &[FallbackModelRef],
+    service_models: &[FallbackModelRef],
 ) -> Vec<ChatCandidate> {
     let Some(resources) = resources else {
         tracing::debug!("no global-resources snapshot yet — distiller has no candidate");
@@ -229,19 +234,8 @@ pub fn resolve_candidates(
     for m in service_models {
         push_candidate(&mut out, resources, &m.provider_id, &m.model_id);
     }
-    for m in &resources.default_compact_models {
+    for m in &resources.default_fallback_models {
         push_candidate(&mut out, resources, &m.provider_id, &m.model_id);
-    }
-    if out.is_empty() {
-        for provider in &resources.providers {
-            let model = provider
-                .compact_model
-                .clone()
-                .or_else(|| provider.models.first().cloned());
-            if let Some(model) = model {
-                push_candidate(&mut out, resources, &provider.id, &model);
-            }
-        }
     }
     out
 }
@@ -277,7 +271,7 @@ fn build_candidate(
             // Unqualified reference: any provider that actually lists the
             // model. Falling back to the first provider reproduces the
             // Runtime's "active provider" reading when the id is a leftover.
-            p.models.iter().any(|m| m == model_id) || p.compact_model.as_deref() == Some(model_id)
+            p.models.iter().any(|m| m == model_id)
         } else {
             p.id == provider_id
         }
@@ -381,7 +375,6 @@ mod tests {
             protocol,
             api_key: Some(format!("sk-{id}")),
             models: models.iter().map(|m| m.to_string()).collect(),
-            compact_model: None,
         }
     }
 
@@ -407,7 +400,7 @@ mod tests {
                     &["llama"],
                 ),
             ],
-            default_compact_models: vec![CompactModelRef {
+            default_fallback_models: vec![FallbackModelRef {
                 provider_id: "volc".into(),
                 model_id: "kimi".into(),
             }],
@@ -419,17 +412,18 @@ mod tests {
     fn layers_are_ordered_and_deduplicated() {
         let got = resolve_candidates(
             Some(&resources()),
-            &[CompactModelRef {
+            &[FallbackModelRef {
                 provider_id: "volc".into(),
                 model_id: "deepseek-v3".into(),
             }],
-            &[CompactModelRef {
+            &[FallbackModelRef {
                 provider_id: "volc".into(),
                 model_id: "deepseek-v3".into(),
             }],
         );
-        // Layer 1 wins; the layer-2 duplicate is dropped, and the global
-        // compact model still contributes its own pair.
+        // Layer 1 wins, the layer-2 duplicate is dropped, and the global
+        // fallback chain contributes its own pair after it — the chain names
+        // each (provider, model) once, in layer order.
         assert_eq!(
             got.iter()
                 .map(|c| (c.provider_id.clone(), c.model.clone()))
@@ -447,15 +441,15 @@ mod tests {
         let got = resolve_candidates(
             Some(&resources()),
             &[
-                CompactModelRef {
+                FallbackModelRef {
                     provider_id: "claude".into(),
                     model_id: "sonnet".into(),
                 },
-                CompactModelRef {
+                FallbackModelRef {
                     provider_id: "local".into(),
                     model_id: "llama".into(),
                 },
-                CompactModelRef {
+                FallbackModelRef {
                     provider_id: "volc".into(),
                     model_id: "kimi".into(),
                 },
@@ -474,7 +468,7 @@ mod tests {
     fn an_unqualified_reference_resolves_against_a_provider_that_lists_the_model() {
         let got = resolve_candidates(
             Some(&resources()),
-            &[CompactModelRef {
+            &[FallbackModelRef {
                 provider_id: String::new(),
                 model_id: "kimi".into(),
             }],
@@ -485,16 +479,25 @@ mod tests {
     }
 
     #[test]
-    fn nothing_configured_anywhere_falls_back_to_each_provider() {
-        let mut res = resources();
-        res.default_compact_models.clear();
-        // Only OpenAI-compatible providers survive, so the fallback chain is
-        // one entry here — but it is a working entry, not a dead "default".
+    fn only_the_global_chain_contributes_when_no_list_is_configured() {
+        let res = resources();
+        // No panel list, no `[distiller].models` → the user's fallback chain is
+        // the whole answer. Note what is NOT here: `volc`'s first model
+        // (`deepseek-v3`), which the service used to pick on the user's behalf.
         let got = resolve_candidates(Some(&res), &[], &[]);
-        assert_eq!(got.len(), 1);
         assert_eq!(
-            got[0].model, "deepseek-v3",
-            "first model of the first usable provider"
+            got.iter().map(|c| c.model.clone()).collect::<Vec<_>>(),
+            vec!["kimi".to_string()]
+        );
+    }
+
+    #[test]
+    fn nothing_configured_anywhere_means_no_distillation() {
+        let mut res = resources();
+        res.default_fallback_models.clear();
+        assert!(
+            resolve_candidates(Some(&res), &[], &[]).is_empty(),
+            "no list anywhere must yield no candidate, not a guessed model"
         );
     }
 
@@ -507,29 +510,25 @@ mod tests {
 
     #[test]
     fn an_unknown_provider_id_is_dropped_not_substituted() {
-        let mut res = resources();
-        res.default_compact_models.clear();
+        let res = resources();
         let got = resolve_candidates(
             Some(&res),
-            &[CompactModelRef {
+            &[FallbackModelRef {
                 provider_id: "typo".into(),
                 model_id: "m".into(),
             }],
             &[],
         );
         // The bad pair is dropped outright — a typo in the panel must not
-        // silently retarget a different account — and the chain degrades to the
-        // "nothing resolved anywhere" provider fallback.
+        // silently retarget a different account — leaving the global chain.
         assert!(
             !got.iter()
                 .any(|c| c.provider_id == "typo" || c.model == "m"),
             "unknown reference leaked into the chain: {got:?}"
         );
         assert_eq!(
-            got.iter()
-                .map(|c| c.provider_id.clone())
-                .collect::<Vec<_>>(),
-            vec!["volc".to_string()]
+            got.iter().map(|c| c.model.clone()).collect::<Vec<_>>(),
+            vec!["kimi".to_string()]
         );
     }
 

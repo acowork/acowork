@@ -421,39 +421,32 @@ pub(crate) async fn phase_b_init_session(
         let providers_for_init = ctx.provider_config.as_ref().map(|c| &c.providers);
 
         if let Some(providers) = providers_for_init {
-            {
-                let mut pcm = c.provider_compact_models.write().unwrap();
-                for p in providers {
-                    pcm.insert(p.id.clone(), p.compact_model.clone());
-                }
-            }
             // `set_provider_list` rebuilds the derived capability index in
             // the same step — writing the list directly would leave every
             // capability lookup answering from an empty index.
             c.set_provider_list(providers.clone());
             tracing::info!(
                 provider_count = providers.len(),
-                compact_count = c.provider_compact_models.read().unwrap().len(),
                 "Populated AgentCore.global_provider_list from resource cache"
             );
         }
 
-        // ADR-056: Surface the global compact-model candidate list from
-        // `AgentProviderConfig` (mirrors `AvailableProviders.default_compact_models`)
-        // into `AgentCore.default_compact_models`. The MQTT path is the
+        // ADR-056: Surface the user's fallback chain from
+        // `AgentProviderConfig` (mirrors `AvailableProviders.default_fallback_models`)
+        // into `AgentCore.default_fallback_models`. The MQTT path is the
         // authoritative source for runtime sessions; the on-disk field is
         // the cold-start cache populated by the MQTT handler.
         if let Some(cfg) = ctx.provider_config.as_ref()
-            && !cfg.default_compact_models.is_empty()
+            && !cfg.default_fallback_models.is_empty()
         {
-            *c.default_compact_models.write().unwrap() = cfg
-                .default_compact_models
+            *c.default_fallback_models.write().unwrap() = cfg
+                .default_fallback_models
                 .iter()
                 .map(|cm| (cm.provider_id.clone(), cm.model_id.clone()))
                 .collect();
             tracing::info!(
-                count = c.default_compact_models.read().unwrap().len(),
-                "Populated AgentCore.default_compact_models from resource cache"
+                count = c.default_fallback_models.read().unwrap().len(),
+                "Populated AgentCore.default_fallback_models from resource cache"
             );
         }
 

@@ -22,14 +22,16 @@
 //!   candidates (it is the only one that knows the inventory), this module
 //!   decides which of them may actually be used right now.
 //!
-//! # The ladder (user-approved order, plan §7 O5)
+//! # The ladder
 //!
 //! 1. [`DegradationStep::SameProviderOtherAccount`] — same model, different key.
 //!    The cheapest, least surprising recovery: the task premise (model
 //!    behaviour, context window, capabilities) is untouched.
-//! 2. [`DegradationStep::AgentDefaultModel`] — the model this agent is
+//! 2. [`DegradationStep::UserFallbackChain`] — the ordered list the user set in
+//!    the Harness (`default_fallback_models`), walked top to bottom.
+//! 3. [`DegradationStep::AgentDefaultModel`] — the model this agent is
 //!    configured to use, on the same provider.
-//! 3. [`DegradationStep::AgentDefaultProvider`] — the same default model on
+//! 4. [`DegradationStep::AgentDefaultProvider`] — the same default model on
 //!    whichever provider serves it.
 //!
 //! Crossing providers is allowed (§7 O5), and the switch is scoped to the
@@ -251,6 +253,8 @@ impl ModelHealthRegistry {
 pub enum DegradationStep {
     /// Same provider and model, a different account of it.
     SameProviderOtherAccount,
+    /// One entry of the user's own fallback chain (`default_fallback_models`).
+    UserFallbackChain,
     /// The agent's configured default model, on the current provider.
     AgentDefaultModel,
     /// The agent's configured default model on another provider.
@@ -261,6 +265,7 @@ impl DegradationStep {
     pub fn as_str(self) -> &'static str {
         match self {
             Self::SameProviderOtherAccount => "same_provider_other_account",
+            Self::UserFallbackChain => "user_fallback_chain",
             Self::AgentDefaultModel => "agent_default_model",
             Self::AgentDefaultProvider => "agent_default_provider",
         }

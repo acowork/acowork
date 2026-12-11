@@ -101,7 +101,7 @@ pub struct SearchSummaryResponse {
     pub summary: String,
     pub citations: Vec<String>,
     /// Resolved model id actually used for this summary call (post
-    /// `summary_llm_snapshot` fallback). Empty string only when the
+    /// `session_llm_snapshot` fallback). Empty string only when the
     /// provider factory itself returned no model — the Desktop UI hides
     /// the footer line in that case.
     #[serde(default)]
@@ -344,15 +344,11 @@ pub(crate) async fn search_summary(
             None => (None, None, None),
         }
     };
-    // ADR-093 follow-up: try the user's `default_compact_models` list
-    // first; if every candidate is unusable (provider not available /
-    // model not in capabilities / factory returns None), fall back to
-    // the session's current model — preserving the previous behaviour
-    // for users who have not configured the list.
-    let (provider, model, _tier) = core.resolve_summary_llm(
-        current_provider_id.as_deref(),
-        current_model.as_deref(),
-    );
+    // ADR-131 §3.3.4: the summary runs on the session's own model. The user's
+    // fallback chain is a fallback for *their* work, not a summarizer pick —
+    // reading it here would bill a model the session never chose.
+    let (provider, model) =
+        core.session_llm_snapshot(current_provider_id.as_deref(), current_model.as_deref());
 
     let whitelist: HashSet<String> = req.candidates.iter().map(|c| c.id.clone()).collect();
     // `model` is moved into the request below; clone once now so the

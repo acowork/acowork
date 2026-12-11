@@ -428,7 +428,7 @@ Setup Tab 是全 Bot 级配置的唯一入口，7 张 level-1 折叠卡片自上
 
 | Tab | 内容 |
 |-----|------|
-| Providers | Provider API Key 管理（`AddProviderFlow` / 编辑对话框），模型能力配置（`ModelMultiSelect`）、全局默认模型（`GlobalCompactModelCard`） |
+| Providers | Provider API Key 管理（`AddProviderFlow` / 编辑对话框），模型能力配置（`ModelMultiSelect`）、全局兜底模型链（`GlobalFallbackModelCard`） |
 | Search | 联网搜索配置（`SearchTab`） |
 | MCP | MCP 服务器管理（`McpTab`，预设 `MCP_PRESETS`） |
 | Embedding | 嵌入模型配置（`EmbeddingModelTab`） |

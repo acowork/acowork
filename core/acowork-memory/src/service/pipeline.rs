@@ -38,7 +38,7 @@ use serde::{Deserialize, Serialize};
 use tokio::sync::Mutex as AsyncMutex;
 
 use acowork_core::EmbeddingProvider;
-use acowork_core::protocol::CompactModelRef;
+use acowork_core::protocol::FallbackModelRef;
 
 use crate::EpisodicDecayConfig;
 use crate::MemoryProvider;
@@ -304,8 +304,9 @@ pub struct DistillerSettings {
     pub batch_size: usize,
     pub min_pending_age_hours: u64,
     /// Layer 1 of the model candidate chain (empty = use `[distiller].models`,
-    /// then the Gateway's global compact chain, then each provider's own).
-    pub models: Vec<CompactModelRef>,
+    /// then the Gateway's global fallback chain — nothing is inferred from the
+    /// provider list).
+    pub models: Vec<FallbackModelRef>,
 }
 
 impl Default for DistillerSettings {
@@ -392,7 +393,7 @@ impl InstanceSettings {
 }
 
 impl DistillerSettings {
-    fn from_scheduler(sched: &SchedulerConfig, models: Vec<CompactModelRef>) -> Self {
+    fn from_scheduler(sched: &SchedulerConfig, models: Vec<FallbackModelRef>) -> Self {
         Self {
             enabled: sched.distiller_enabled,
             interval_secs: sched.distiller_interval_secs,
@@ -745,9 +746,9 @@ impl Pipeline {
 
     // ── Distiller execution ─────────────────────────────────────────────
 
-    /// Build the candidate chain for one instance: panel override first, then
-    /// `[distiller].models`, then the Gateway global compact chain, then each
-    /// provider's own compact model.
+    /// Build the candidate chain for one instance: the panel's per-instance
+    /// list first, then `[distiller].models`, then the user's global fallback
+    /// chain. Nothing is inferred from the provider list.
     pub fn llm_for(&self, settings: &InstanceSettings) -> ChainLlm {
         let candidates = resolve_candidates(
             self.snapshot().as_deref(),

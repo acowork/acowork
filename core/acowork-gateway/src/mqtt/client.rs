@@ -588,10 +588,8 @@ mod tests {
                 acowork_core::mqtt_proto::AvailableProviders {
                     version: 1,
                     providers: vec![],
-                    // ADR-056: forward the global compact-model list (empty here).
-                    #[allow(deprecated)]
-                    default_compact_model: None,
-                    default_compact_models: vec![],
+                    // ADR-056: the user's fallback chain (empty here).
+                    default_fallback_models: vec![],
                 },
             )),
         };

@@ -1650,20 +1650,22 @@ impl AgentLoop {
                 let prompt = crate::prompt::TITLE_PROMPT
                     .replace("{language}", &lang)
                     .replace("{user_message}", title_input);
-                // ADR-056: title generation resolves its distill target
-                // through the ADR-056 chain + provider rebuild, so a
-                // cross-provider global default (e.g. local Ollama) drives
-                // the title call too — never a mismatched (session provider,
-                // other-provider model) pair. (Context compaction no longer
-                // shares this path: ADR-131 §3.3.4 pins it to the session's
-                // current model for the prefix cache.)
-                let resolved_distill = self.resolve_distill_model(title_input);
-                let (provider, compact_model, _tier) = self.distill_provider(&resolved_distill);
-                // Per-model attribution for the title call: empty
-                // `provider_id` means "session provider" (same convention
-                // as `distill_provider`) — resolved against the
-                // conversation clone inside the spawned task.
-                let title_provider_id = resolved_distill.provider_id.clone();
+                // ADR-131 §3.3.4: the title call runs on the session's own
+                // provider + model — the same pair the turn is using, so the
+                // title cannot be billed against a model the session never
+                // chose (the ADR-056 distillation chain is gone).
+                let provider = self.core.provider.clone();
+                let title_model = self.resolve_current_model(None);
+                let title_provider_id = self
+                    .session
+                    .provider()
+                    .map(str::to_string)
+                    .or_else(|| {
+                        self.session
+                            .conversation
+                            .as_ref()
+                            .and_then(|c| c.provider())
+                    });
                 // The mailbox the checkpoint drains. Only this task
                 // writes it, and it writes at most one value.
                 let pending_title = Arc::clone(&self.session_core.pending_title);
@@ -1703,7 +1705,7 @@ impl AgentLoop {
                     match crate::episode_distill::compact_session_title_with_llm(
                         &prompt,
                         provider.as_ref(),
-                        &compact_model,
+                        &title_model,
                         120,
                     )
                     .await
@@ -1712,21 +1714,17 @@ impl AgentLoop {
                             // ADR-027: record raw Provider usage from
                             // title-generation call.
                             if let Some(ref conv) = conversation_clone {
-                                let provider_id = if title_provider_id.is_empty() {
-                                    conv.provider()
-                                } else {
-                                    Some(title_provider_id.clone())
-                                };
-                                // The title call runs against `provider_id`
-                                // above — the session's own provider unless the
-                                // title provider was resolved separately.
+                                // The title call runs on the session's own
+                                // provider — the same pair the turn used.
+                                let provider_id =
+                                    title_provider_id.clone().or_else(|| conv.provider());
                                 let caps = core_clone
-                                    .model_caps(&compact_model, provider_id.as_deref());
+                                    .model_caps(&title_model, provider_id.as_deref());
                                 conv.accumulate_llm_usage(
                                     &usage,
                                     &crate::conversation::ModelUsageAttribution {
                                         provider_id: provider_id.as_deref(),
-                                        model_id: Some(&compact_model),
+                                        model_id: Some(&title_model),
                                         cost_delta: caps.as_ref().and_then(|c| {
                                             crate::conversation::estimate_call_cost(
                                                 c.cost.as_ref(),

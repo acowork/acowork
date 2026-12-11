@@ -288,12 +288,11 @@ pub struct ResolvedLlmConfig {
     /// Capabilities for ALL models in this provider, so Runtime can
     /// look them up when switching models without a Gateway roundtrip.
     pub all_model_capabilities: Vec<acowork_core::protocol::ProviderModelEntry>,
-    pub compact_model: Option<String>,
 }
 
 /// Resolve the LLM configuration to deliver to an Agent.
 ///
-/// Config (base_url, models, capabilities, compact_model) comes from
+/// Config (base_url, models, capabilities) comes from
 /// provider_list.json (resource_cache). API key comes from Vault.
 ///
 /// Priority:
@@ -393,7 +392,6 @@ pub async fn resolve_llm_config_for_agent(
         },
         models,
         all_model_capabilities: provider_config.models,
-        compact_model: provider_config.compact_model,
     })
 }
 

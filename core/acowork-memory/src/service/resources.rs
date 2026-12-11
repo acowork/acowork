@@ -35,7 +35,7 @@ use serde::Deserialize;
 
 use acowork_core::defaults::GATEWAY_HTTP_PORT;
 use acowork_core::mqtt_proto::{DataEnvelope, data_envelope::Payload};
-use acowork_core::protocol::{CompactModelRef, ProtocolType, llm_protocol_to_protocol_type};
+use acowork_core::protocol::{FallbackModelRef, ProtocolType, llm_protocol_to_protocol_type};
 
 /// Topic key carrying the LLM provider list (with decrypted keys).
 pub const TOPIC_PROVIDERS: &str = "acowork/global/providers";
@@ -67,8 +67,6 @@ pub struct ProviderSnapshot {
     pub api_key: Option<String>,
     /// Model ids this provider serves, in the order the Gateway published.
     pub models: Vec<String>,
-    /// Per-provider compact model, when one is configured.
-    pub compact_model: Option<String>,
 }
 
 /// The embedding backend the Gateway currently considers live. Cloud selection
@@ -91,9 +89,12 @@ pub struct EmbeddingSnapshot {
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct GlobalResources {
     pub providers: Vec<ProviderSnapshot>,
-    /// Global compact-model candidate chain (ADR-056 follow-up), the distiller
-    /// fallback when `[distiller].models` is empty.
-    pub default_compact_models: Vec<CompactModelRef>,
+    /// The user's ordered cross-provider fallback chain from the Gateway
+    /// (`default_fallback_models`). Last resort for the distiller when neither
+    /// the panel list nor `[distiller].models` resolved to a callable
+    /// candidate — it is the only list the user can be said to have approved
+    /// for "run something of mine" work.
+    pub default_fallback_models: Vec<FallbackModelRef>,
     pub embedding: Option<EmbeddingSnapshot>,
     /// Gateway generation id the snapshot came from — a change means the
     /// Gateway restarted and every cached credential belongs to the previous
@@ -334,13 +335,12 @@ pub fn decode_snapshot(body: &serde_json::Value) -> std::result::Result<GlobalRe
                 protocol: llm_protocol_to_protocol_type(p.protocol_type),
                 api_key: (!p.api_key.is_empty()).then_some(p.api_key),
                 models: p.models.into_iter().map(|m| m.id).collect(),
-                compact_model: (!p.compact_model.is_empty()).then_some(p.compact_model),
             })
             .collect();
-        out.default_compact_models = providers
-            .default_compact_models
+        out.default_fallback_models = providers
+            .default_fallback_models
             .into_iter()
-            .map(|m| CompactModelRef {
+            .map(|m| FallbackModelRef {
                 provider_id: m.provider_id,
                 model_id: m.model_id,
             })
@@ -407,7 +407,7 @@ fn topic_envelope(
 mod tests {
     use super::*;
     use acowork_core::mqtt_proto::{
-        AvailableEmbeddingModels, AvailableProviders, CompactModelRef as ProtoCompactModelRef,
+        AvailableEmbeddingModels, AvailableProviders, FallbackModelRef as ProtoFallbackModelRef,
         ProviderModelRef, ProviderRef,
     };
     use axum::Json;
@@ -424,9 +424,7 @@ mod tests {
     fn providers_topic() -> Payload {
         Payload::AvailableProviders(AvailableProviders {
             version: 7,
-            #[allow(deprecated)]
-            default_compact_model: None,
-            default_compact_models: vec![ProtoCompactModelRef {
+            default_fallback_models: vec![ProtoFallbackModelRef {
                 provider_id: "volc".into(),
                 model_id: "deepseek-v3".into(),
             }],
@@ -451,7 +449,6 @@ mod tests {
                         base_url: None,
                     },
                 ],
-                compact_model: "deepseek-v3".into(),
                 custom: false,
                 api_key: "sk-live".into(),
                 account_id: String::new(),
@@ -496,8 +493,15 @@ mod tests {
             p.models,
             vec!["deepseek-v3".to_string(), "kimi".to_string()]
         );
-        assert_eq!(p.compact_model.as_deref(), Some("deepseek-v3"));
-        assert_eq!(got.default_compact_models[0].model_id, "deepseek-v3");
+        // The user's fallback chain rides along: it is the distiller's last
+        // resort, so losing it in the decode would silently disable layer 3.
+        assert_eq!(
+            got.default_fallback_models,
+            vec![FallbackModelRef {
+                provider_id: "volc".into(),
+                model_id: "deepseek-v3".into(),
+            }]
+        );
         let emb = got.embedding.unwrap();
         assert_eq!(emb.base_url.as_deref(), Some("http://127.0.0.1:18080/v1"));
         assert_eq!(emb.dimension, 512);
@@ -539,9 +543,7 @@ mod tests {
             "instance_id": "gen-A",
             "topics": {TOPIC_PROVIDERS: envelope(Payload::AvailableProviders(AvailableProviders {
                 version: 1,
-                #[allow(deprecated)]
-                default_compact_model: None,
-                default_compact_models: vec![],
+                default_fallback_models: vec![],
                 providers: vec![],
             }))}
         });
@@ -582,12 +584,10 @@ mod tests {
         let mut topic = providers_topic();
         if let Payload::AvailableProviders(ref mut p) = topic {
             p.providers[0].api_key = String::new();
-            p.providers[0].compact_model = String::new();
         }
         let body = json!({"instance_id": "g", "topics": {TOPIC_PROVIDERS: envelope(topic)}});
         let got = decode_snapshot(&body).unwrap();
         assert_eq!(got.providers[0].api_key, None, "empty key is no key");
-        assert_eq!(got.providers[0].compact_model, None);
     }
 
     #[test]
