@@ -20,6 +20,7 @@
 //! `data/` + `config/` (the pre-`workspace/` layout) silently deleted all
 //! of it.
 
+use super::clone::copy_dir_all;
 use super::install::install_package;
 use std::io::Read;
 use std::path::Path;
@@ -76,17 +77,25 @@ pub fn upgrade_package(
     if old_install_path.exists() {
         let temp_base =
             std::env::temp_dir().join(format!("acowork-upgrade-{}", key.replace('.', "-")));
+        // A previous abort can leave the staging dir behind. Reusing it
+        // makes `rename` fail with "already exists", and the copy fallback
+        // would merge two workspace snapshots — always start from an empty
+        // stage.
+        let _ = std::fs::remove_dir_all(&temp_base);
         std::fs::create_dir_all(&temp_base).ok();
 
         let mut preserved = false;
         if workspace_dir.exists() {
-            match std::fs::rename(&workspace_dir, temp_base.join(acowork_core::workspace::WORKSPACE_DIR))
-            {
+            match move_dir(
+                &workspace_dir,
+                &temp_base.join(acowork_core::workspace::WORKSPACE_DIR),
+            ) {
                 Ok(()) => preserved = true,
                 // Refusing to "upgrade" is the only safe answer here: the
                 // next line deletes the directory that holds the user's
                 // sessions and settings. Losing the package is recoverable,
-                // losing `workspace/` is not.
+                // losing `workspace/` is not. A cross-volume move is NOT such
+                // a failure — `move_dir` has already absorbed it.
                 Err(e) => {
                     let _ = std::fs::remove_dir_all(&temp_base);
                     return Err(NodeError::Package(format!(
@@ -108,9 +117,9 @@ pub fn upgrade_package(
 
         if preserved {
             let restored = temp_base.join(acowork_core::workspace::WORKSPACE_DIR);
-            if let Err(e) = std::fs::rename(
+            if let Err(e) = move_dir(
                 &restored,
-                acowork_core::workspace::workspace_dir(&new_install_path),
+                &acowork_core::workspace::workspace_dir(&new_install_path),
             ) {
                 // Same reasoning as above, one step later: the old tree is
                 // already gone, so the preserved copy in `temp_base` is now
@@ -143,6 +152,64 @@ pub fn upgrade_package(
         new_info.version
     );
     Ok(())
+}
+
+/// Move a directory tree, falling back to copy + delete when the move
+/// cannot cross a volume boundary.
+///
+/// `workspace/` is staged in `temp_dir()`, and `TEMP` regularly sits on a
+/// different volume than the install directory on Windows (a relocated
+/// `%TEMP%`, a profile on another disk — a normal configuration, not an
+/// error). `std::fs::rename` does not fall back by itself there: it fails
+/// with `ERROR_NOT_SAME_DEVICE` (`os error 17`), which used to abort every
+/// upgrade on such a machine at the "preserve instance data" step.
+/// Copy + delete is the documented semantics of a cross-volume move.
+///
+/// The delete of `src` after a successful copy is best-effort: both
+/// callers discard the source immediately afterwards, and turning the
+/// leftover into a hard error would throw away the copy that now holds the
+/// only complete workspace.
+fn move_dir(src: &Path, dst: &Path) -> Result<()> {
+    match std::fs::rename(src, dst) {
+        Ok(()) => Ok(()),
+        Err(e) if is_cross_device(&e) => {
+            copy_dir_all(src, dst)?;
+            if let Err(e) = std::fs::remove_dir_all(src) {
+                tracing::warn!(
+                    path = %src.display(),
+                    error = %e,
+                    "Staged a cross-volume copy but could not remove the source; the caller's own cleanup will retry"
+                );
+            }
+            Ok(())
+        }
+        Err(e) => Err(NodeError::Package(format!(
+            "Failed to move '{}' to '{}': {}",
+            src.display(),
+            dst.display(),
+            e
+        ))),
+    }
+}
+
+/// Is this rename failure the "different volume" case?
+///
+/// `CrossesDevices` is what std maps the platform codes to (17 on Windows,
+/// 18 on Unix); the raw-code check keeps the fallback alive on filesystems
+/// or toolchains that surface the code under another kind.
+fn is_cross_device(e: &std::io::Error) -> bool {
+    if e.kind() == std::io::ErrorKind::CrossesDevices {
+        return true;
+    }
+    #[cfg(windows)]
+    if e.raw_os_error() == Some(17) {
+        return true;
+    }
+    #[cfg(unix)]
+    if e.raw_os_error() == Some(18) {
+        return true;
+    }
+    false
 }
 
 /// Parse manifest from ZIP without full extraction
@@ -199,16 +266,18 @@ mod tests {
         zip_path
     }
 
-    #[test]
-    fn upgrade_preserves_instance_workspace() {
-        let temp_dir = std::env::temp_dir().join(format!(
-            "acowork-test-upgrade-workspace-{}",
-            std::process::id()
-        ));
-        std::fs::create_dir_all(&temp_dir).unwrap();
-        let install_dir = temp_dir.join("installed");
+    /// Install v1 with a populated workspace under `root`, upgrade to v2,
+    /// and assert the instance data survived while the old package content
+    /// did not.
+    ///
+    /// `instance_id` must be unique per test: `upgrade_package` stages the
+    /// preserved workspace in `temp_dir()/acowork-upgrade-{instance_id}`, so
+    /// tests running in parallel would race on a shared id.
+    fn assert_upgrade_preserves_workspace(root: &Path, instance_id: &str) {
+        std::fs::create_dir_all(root).unwrap();
+        let install_dir = root.join("installed");
 
-        let instance_dir = install_dir.join("com.test.weather").join("inst-weather");
+        let instance_dir = install_dir.join("com.test.weather").join(instance_id);
         let workspace = acowork_core::workspace::workspace_dir(&instance_dir);
         std::fs::create_dir_all(workspace.join("config")).unwrap();
         std::fs::create_dir_all(workspace.join("conversations")).unwrap();
@@ -226,7 +295,7 @@ mod tests {
 
         let state = NodeState::new(16);
         state.add_installed(InstalledAgent {
-            instance_id: "inst-weather".to_string(),
+            instance_id: instance_id.to_string(),
             agent_id: "com.test.weather".to_string(),
             version: "1.0.0".to_string(),
             name: "Weather".to_string(),
@@ -247,9 +316,9 @@ mod tests {
             .unwrap(),
         });
 
-        let zip_path = create_test_zip(&temp_dir, "com.test.weather", "2.0.0");
+        let zip_path = create_test_zip(root, "com.test.weather", "2.0.0");
         upgrade_package(
-            "inst-weather",
+            instance_id,
             "com.test.weather",
             &zip_path,
             &install_dir,
@@ -258,7 +327,7 @@ mod tests {
         )
         .expect("upgrade should succeed");
 
-        let new_instance_dir = install_dir.join("com.test.weather").join("inst-weather");
+        let new_instance_dir = install_dir.join("com.test.weather").join(instance_id);
         let new_workspace = acowork_core::workspace::workspace_dir(&new_instance_dir);
 
         assert_eq!(
@@ -280,8 +349,82 @@ mod tests {
                 .contains("2.0.0"),
             "manifest.toml must come from the new package"
         );
+    }
 
+    #[test]
+    fn upgrade_preserves_instance_workspace() {
+        let temp_dir = std::env::temp_dir().join(format!(
+            "acowork-test-upgrade-workspace-{}",
+            std::process::id()
+        ));
+        assert_upgrade_preserves_workspace(&temp_dir, "inst-weather");
         let _ = std::fs::remove_dir_all(&temp_dir);
+    }
+
+    /// The configuration behind `os error 17`: `TEMP` on one volume, the
+    /// install tree on another. Staging `workspace/` must fall back to
+    /// copy + delete instead of aborting the upgrade.
+    ///
+    /// Skipped when the machine has only one volume (most CI runners): the
+    /// guarded behavior — `rename` refusing with `CrossesDevices` — cannot
+    /// be produced there, and a same-volume run would prove nothing.
+    #[test]
+    fn upgrade_preserves_workspace_across_volumes() {
+        let Some(home) = std::env::var_os("USERPROFILE").or_else(|| std::env::var_os("HOME"))
+        else {
+            return;
+        };
+        let home = PathBuf::from(home);
+        if !home.is_dir() {
+            return;
+        }
+
+        // Probe whether `temp_dir()` and the home directory straddle two
+        // volumes by renaming a scratch dir between them.
+        let probe_name = format!("acowork-volume-probe-{}", std::process::id());
+        let probe = std::env::temp_dir().join(&probe_name);
+        let moved = home.join(&probe_name);
+        std::fs::create_dir_all(&probe).unwrap();
+        let cross_volume = matches!(
+            std::fs::rename(&probe, &moved),
+            Err(ref e) if is_cross_device(e)
+        );
+        let _ = std::fs::remove_dir_all(&probe);
+        let _ = std::fs::remove_dir_all(&moved);
+        if !cross_volume {
+            return;
+        }
+
+        let root = home.join(format!(
+            "acowork-test-upgrade-across-volumes-{}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&root);
+        assert_upgrade_preserves_workspace(&root, "inst-weather-cross-volume");
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn move_dir_moves_a_tree() {
+        let dir = std::env::temp_dir().join(format!(
+            "acowork-test-move-dir-{}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+        let src = dir.join("src");
+        let dst = dir.join("dst");
+        std::fs::create_dir_all(src.join("nested")).unwrap();
+        std::fs::write(src.join("nested").join("note.txt"), "body").unwrap();
+
+        move_dir(&src, &dst).expect("same-volume move must succeed");
+
+        assert!(!src.exists(), "the source tree must be gone after the move");
+        assert_eq!(
+            std::fs::read_to_string(dst.join("nested").join("note.txt")).unwrap(),
+            "body"
+        );
+
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     /// Build a package zip that ships one skill with a recognisable body, so a

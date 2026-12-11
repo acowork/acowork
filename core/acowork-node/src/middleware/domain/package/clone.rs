@@ -299,7 +299,11 @@ pub fn clone_agent(
 }
 
 /// Recursively copy a directory
-fn copy_dir_all(src: &Path, dst: &Path) -> Result<()> {
+///
+/// Shared with [`super::upgrade`], which needs it as the cross-volume
+/// half of staging `workspace/` (a plain `rename` cannot leave the
+/// volume).
+pub(super) fn copy_dir_all(src: &Path, dst: &Path) -> Result<()> {
     std::fs::create_dir_all(dst).map_err(|e| {
         NodeError::Package(format!(
             "Failed to create directory '{}': {}",
