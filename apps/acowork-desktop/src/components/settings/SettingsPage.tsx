@@ -20,6 +20,7 @@ import { DIALOG_FRAME_CLASS } from "../../lib/dialogChrome";
 import { ConfirmDialog } from "../common/ConfirmDialog";
 import { ExpandableRow, ListBox, ListRow } from "../common/list";
 import { SettingsBlock, SettingsRow, SettingsSection } from "./SettingsSection";
+import { RenderHealthRow } from "./RenderHealthRow";
 import { RadioGroup } from "../common/RadioGroup";
 import { Switch } from "../common/Switch";
 import { getGatewayUrl, DEFAULT_THEME, DEFAULT_FONT_SIZE, DEFAULT_CONTENT_WIDTH, DEFAULT_ACCENT_COLOR, DEFAULT_CONTROL_RADIUS } from "../../lib/config";
@@ -1376,6 +1377,10 @@ function GeneralTab() {
             />
           }
         />
+        {/* Render-health canary — DEBUG BUILDS ONLY. `import.meta.env.DEV`
+            is a build-time constant, so a release bundle drops the row (and
+            the probe behind it) entirely. */}
+        {import.meta.env.DEV ? <RenderHealthRow /> : null}
         <SettingsRow
           title={t("settings.logFileSize")}
           description={t("settings.logFileSizeHint")}

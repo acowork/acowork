@@ -8,6 +8,7 @@ import { CraftInstallCapsule } from "./CraftInstallCapsule";
 import { StatusPill } from "./StatusPill";
 import { GatewayOutagePill } from "./GatewayOutagePill";
 import { TopContextCapsule } from "./TopContextCapsule";
+import { RenderHealthCapsule } from "./RenderHealthCapsule";
 import type { NavView } from "../../lib/types";
 import { cn } from "../../lib/utils";
 import { toolbarIconButton } from "../../lib/ui-styles";
@@ -127,6 +128,22 @@ export function TitleBar({
           style={{ left: leftZoneWidth, right: rightZoneWidth ?? 0 }}
         >
           <TopContextCapsule view={view} />
+        </div>
+      )}
+
+      {/* Render-health capsule — left edge of the middle zone, the spot the
+          user pointed at. DEBUG BUILDS ONLY, and it renders nothing until
+          the monitor is switched on (Settings → General → Log setup).
+
+          The layer is pointer-events-none like the capsule layer above (the
+          bar's own row carries "everything clickable" and must keep its
+          drag region); the pill opts itself back in for its tooltip. */}
+      {zonePaint && (
+        <div
+          className="pointer-events-none absolute inset-y-0 z-10 flex items-center pl-3"
+          style={{ left: leftZoneWidth }}
+        >
+          {import.meta.env.DEV ? <RenderHealthCapsule /> : null}
         </div>
       )}
 

@@ -10,6 +10,7 @@
 // rate-limited, so the extra log IO is not a hot path.
 
 import { log } from "./logger";
+import { getRenderHealth, publishRenderHealth } from "./renderHealth";
 
 /** Long-task floor in ms. 100ms produced huge false-positive floods from
  *  normal React 18 reconcile + lazy image/icon decode on the Harness tab
@@ -54,11 +55,28 @@ export function installLongTaskObserver(): void {
     let lastEmittedAt = 0;
     const po = new PerformanceObserver((list) => {
       const entries = list.getEntries();
-      const now = performance.now();
-      if (now - lastEmittedAt < LONG_TASK_DEDUPE_WINDOW_MS) return;
-      const first = entries.find(
+      const longEntries = entries.filter(
         (e) => e.duration > LONG_TASK_THRESHOLD_MS,
       );
+      // Count EVERY long task, not only the ones that pass the log dedupe —
+      // the title-bar capsule shows the count, the log line stays
+      // rate-limited. The count lives in the snapshot (not in a local
+      // counter) so turning the monitor off and on again cannot resurrect
+      // the numbers of a previous session.
+      if (longEntries.length > 0) {
+        const health = getRenderHealth();
+        if (health.enabled) {
+          publishRenderHealth({
+            longTasks: health.longTasks + longEntries.length,
+            lastLongTaskMs: Math.round(
+              Math.max(...longEntries.map((e) => e.duration)),
+            ),
+          });
+        }
+      }
+      const now = performance.now();
+      if (now - lastEmittedAt < LONG_TASK_DEDUPE_WINDOW_MS) return;
+      const first = longEntries[0];
       if (!first) return;
       lastEmittedAt = now;
       log.warn(

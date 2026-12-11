@@ -24,16 +24,27 @@ describe("renderRateProbe", () => {
   });
 
   it("stays quiet below the threshold", async () => {
-    const { installRenderRateProbe, noteCommit } = await freshProbe();
-    installRenderRateProbe();
+    const { enableRenderHealth, noteCommit } = await freshProbe();
+    enableRenderHealth();
     for (let i = 0; i < 10; i += 1) noteCommit("root", "update", 3);
     vi.advanceTimersByTime(1000);
     expect(warn).not.toHaveBeenCalled();
   });
 
-  it("warns with the rate and the worst commit when the storm starts", async () => {
-    const { installRenderRateProbe, noteCommit } = await freshProbe();
-    installRenderRateProbe();
+  it("does not call one hot window a storm", async () => {
+    const { enableRenderHealth, noteCommit } = await freshProbe();
+    enableRenderHealth();
+    for (let i = 0; i < 100; i += 1) noteCommit("root", "update", 12);
+    vi.advanceTimersByTime(1000);
+    // One window is not evidence — a dialog opening can do this.
+    expect(warn).not.toHaveBeenCalled();
+  });
+
+  it("warns with the rate and the worst commit after two hot windows", async () => {
+    const { enableRenderHealth, noteCommit } = await freshProbe();
+    enableRenderHealth();
+    for (let i = 0; i < 100; i += 1) noteCommit("root", "update", 12);
+    vi.advanceTimersByTime(1000);
     for (let i = 0; i < 100; i += 1) noteCommit("root", "update", 12);
     vi.advanceTimersByTime(1000);
     expect(warn).toHaveBeenCalledTimes(1);
@@ -43,21 +54,36 @@ describe("renderRateProbe", () => {
   });
 
   it("rate-limits the warnings so a storm cannot flood the log", async () => {
-    const { installRenderRateProbe, noteCommit } = await freshProbe();
-    installRenderRateProbe();
+    const { enableRenderHealth, noteCommit } = await freshProbe();
+    enableRenderHealth();
+    for (let i = 0; i < 100; i += 1) noteCommit("root", "update", 12);
+    vi.advanceTimersByTime(1000);
     for (let i = 0; i < 100; i += 1) noteCommit("root", "update", 12);
     vi.advanceTimersByTime(1000);
     expect(warn).toHaveBeenCalledTimes(1);
 
-    // A second storm inside the cooldown window stays silent.
+    // A third hot window inside the cooldown stays silent.
     for (let i = 0; i < 100; i += 1) noteCommit("root", "update", 12);
     vi.advanceTimersByTime(1000);
     expect(warn).toHaveBeenCalledTimes(1);
 
-    // Past the cooldown it reports again.
+    // Past the cooldown it reports again — and it takes two hot windows
+    // again, exactly like the first time.
     vi.advanceTimersByTime(11000);
     for (let i = 0; i < 100; i += 1) noteCommit("root", "update", 12);
     vi.advanceTimersByTime(1000);
+    for (let i = 0; i < 100; i += 1) noteCommit("root", "update", 12);
+    vi.advanceTimersByTime(1000);
     expect(warn).toHaveBeenCalledTimes(2);
+  });
+
+  it("stops measuring once the monitor is turned off", async () => {
+    const { enableRenderHealth, disableRenderHealth, noteCommit } =
+      await freshProbe();
+    enableRenderHealth();
+    disableRenderHealth();
+    for (let i = 0; i < 100; i += 1) noteCommit("root", "update", 12);
+    vi.advanceTimersByTime(2000);
+    expect(warn).not.toHaveBeenCalled();
   });
 });

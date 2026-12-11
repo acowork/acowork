@@ -7,7 +7,7 @@ import { initThemePacks } from "./styles/themePacks";
 import { initMonaco } from "./lib/monacoBootstrap";
 import { installClipboardPatches } from "./lib/clipboard";
 import { installMainThreadProbe, installLongTaskObserver } from "./lib/mainThreadProbe";
-import { installRenderRateProbe, noteCommit } from "./lib/renderRateProbe";
+import { initRenderHealth, noteCommit } from "./lib/renderRateProbe";
 import { installPerfMeasureGc } from "./lib/perfMeasureGc";
 import { installAuthFetchInterceptor } from "./lib/authFetch";
 import { installGatewayAuthBridge } from "./lib/gatewayAuthBridge";
@@ -15,7 +15,11 @@ import { installTokenTransport } from "./lib/session/wiring";
 // ponytail: diagnostic — remove once the slow-start report is root-caused.
 installMainThreadProbe();
 installLongTaskObserver();
-installRenderRateProbe();
+// Render-health canary — DEBUG BUILDS ONLY. `import.meta.env.DEV` is a
+// build-time constant: a release bundle drops the probe (and the Profiler
+// wrapper below), so it costs nothing in production. The monitor itself is
+// off by default — initRenderHealth starts it only if the user left it on.
+if (import.meta.env.DEV) initRenderHealth();
 
 // React's dev build emits one `performance.measure` per component render and
 // never clears them; unbounded, that is what grew the renderer into an OOM kill
@@ -197,11 +201,16 @@ window.addEventListener("keydown", (e: KeyboardEvent) => {
 // editor.create with ref cleanup) — deferred.
 ReactDOM.createRoot(document.getElementById("root") as HTMLElement).render(
   <React.StrictMode>
-    {/* Root render-rate canary — lib/renderRateProbe.ts. One increment per
-        commit; the probe turns it into commits/s and warns on a storm. */}
-    <React.Profiler id="root" onRender={noteCommit}>
+    {/* Root render-rate canary — lib/renderRateProbe.ts, debug builds only.
+        One increment per commit; the probe turns it into commits/s and warns
+        on a storm. The release bundle keeps the bare <App />. */}
+    {import.meta.env.DEV ? (
+      <React.Profiler id="root" onRender={noteCommit}>
+        <App />
+      </React.Profiler>
+    ) : (
       <App />
-    </React.Profiler>
+    )}
   </React.StrictMode>,
 );
 
