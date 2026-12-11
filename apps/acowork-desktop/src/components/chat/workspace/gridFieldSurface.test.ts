@@ -66,8 +66,11 @@ describe("the chat grid's field", () => {
     expect(pane).toMatch(/GRID_SHELL_CN = cn\(CAPSULE_PANE_CN, "min-w-\[338px\] flex-1 bg-panel-inset"\)/);
     expect(pane).toMatch(/<div className=\{GRID_SHELL_CN\}>\s*<ChatWorkspaceGrid/);
     // The fullscreen surfaces keep the chat plane — this is the grid's field,
-    // not a global repaint of the chat.
-    expect(pane).toMatch(/SHELL_CN = cn\(CAPSULE_PANE_CN, "min-w-\[338px\] flex-1 bg-chat-body"\)/);
+    // not a global repaint of the chat. They own their shells (`AgentPage` /
+    // `GroupChatPanel`); `MiddleChatPane` renders them, it does not style them.
+    const agentPage = read("components/chat/AgentPage.tsx");
+    expect(agentPage).toMatch(/SHELL_CN = cn\(CAPSULE_PANE_CN, "min-w-\[338px\] flex-1 bg-chat-body"\)/);
+    expect(read("components/chat/GroupChatPanel.tsx")).toContain("flex-1 bg-chat-body");
   });
 
   it("separates the field from the card's bands in every pack and scope", () => {

@@ -10,13 +10,9 @@ import { useAgentStore } from "../../stores/agentStore";
 import { useProjectGroupStore } from "../../stores/projectGroupStore";
 import { useLayoutStore } from "../../stores/layoutStore";
 
-/** Same shell `AgentPage` / `GroupChatPanel` wear — the grid is the third
- *  view of ONE pane, so it cannot look like a different window. */
-const SHELL_CN = cn(CAPSULE_PANE_CN, "min-w-[338px] flex-1 bg-chat-body");
-
 /**
- * The GRID's field. Same shape as `SHELL_CN`, different plane — and that is
- * the whole change.
+ * The GRID's field. Same shell `AgentPage` / `GroupChatPanel` wear — different
+ * plane, and that is the whole change.
  *
  * A card's two greys are `right-panel` (its title / composer bands) and
  * `chat-body` (its message body), and the grid used to paint its field with
