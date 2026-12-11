@@ -137,9 +137,27 @@ describe("ComposerPlusMenu", () => {
       />,
     );
     fireEvent.click(screen.getByLabelText("chatPanel.plusMenu"));
-    fireEvent.click(screen.getByText("chatPanel.plusNewSession"));
+    const row = screen.getByText("chatPanel.plusNewSession").closest("button")!;
+    // The row acts immediately, so it must NOT promise a submenu — and it says
+    // what a click does, the way the visibility row says "click to toggle".
+    expect(row.querySelector(".lucide-chevron-right")).toBeNull();
+    expect(row.textContent).toContain("chatPanel.plusNewSessionHint");
+    fireEvent.click(row);
     expect(onCreateSession).toHaveBeenCalledTimes(1);
     expect(screen.queryByText("chatPanel.plusSkills")).toBeNull();
+  });
+
+  it("draws the submenu chevron only on rows that drill down", () => {
+    stubFetch();
+    renderMenu();
+    const chevronIn = (label: string) =>
+      screen.getByText(label).closest("button")!.querySelector(".lucide-chevron-right");
+    // Skills / MCP / Builtin tools open a sub-view.
+    expect(chevronIn("chatPanel.plusSkills")).not.toBeNull();
+    expect(chevronIn("chatPanel.plusMcp")).not.toBeNull();
+    expect(chevronIn("chatPanel.plusBuiltinTools")).not.toBeNull();
+    // Attachments opens a picker — no submenu behind it.
+    expect(chevronIn("chatPanel.plusAttachments")).toBeNull();
   });
 
   it("hands attachments off to the picker and closes", () => {

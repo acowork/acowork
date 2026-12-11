@@ -408,6 +408,7 @@
     "plusBuiltinTools": "Builtin tools",
     "plusAttachments": "Attachments",
     "plusNewSession": "New session",
+    "plusNewSessionHint": "click to create",
     "followAgentDefault": "Follow Bot defaults",
     "plusLoading": "Loading...",
     "plusLoadFailed": "Could not load the tool list",

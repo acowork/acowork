@@ -518,12 +518,14 @@ export function ComposerPlusMenu({
                 <RootRow
                   icon={<Sparkles className="h-3.5 w-3.5" />}
                   label={t("chatPanel.plusSkills")}
+                  submenu
                   onClick={() => setView({ kind: "skills" })}
                 />
               )}
               <RootRow
                 icon={<Plug className="h-3.5 w-3.5" />}
                 label={t("chatPanel.plusMcp")}
+                submenu
                 value={
                   inventory ? `${counts.serversOn}/${counts.serversTotal}` : undefined
                 }
@@ -532,6 +534,7 @@ export function ComposerPlusMenu({
               <RootRow
                 icon={<Wrench className="h-3.5 w-3.5" />}
                 label={t("chatPanel.plusBuiltinTools")}
+                submenu
                 value={
                   inventory ? `${counts.builtinOn}/${counts.builtinTotal}` : undefined
                 }
@@ -549,6 +552,7 @@ export function ComposerPlusMenu({
                 <RootRow
                   icon={<MessageSquarePlus className="h-3.5 w-3.5" />}
                   label={t("chatPanel.plusNewSession")}
+                  hint={t("chatPanel.plusNewSessionHint")}
                   onClick={() => {
                     setOpen(false);
                     onCreateSession();
@@ -801,16 +805,26 @@ export function ComposerPlusMenu({
   );
 }
 
-/** A level-1 row: icon + label + optional count + chevron. */
+/** A level-1 row: icon + label + optional count, then either a chevron (this
+ *  row has a submenu) or a hint (this row acts immediately).
+ *
+ *  The chevron is opt-in — the row used to always draw one, which put "there is
+ *  something behind this" on "Attachments" (opens a file picker) and "New
+ *  session" (creates one). A trailing hint says what a click does instead, the
+ *  same way the session-visibility row below says "click to toggle". */
 function RootRow({
   icon,
   label,
   value,
+  submenu,
+  hint,
   onClick,
 }: {
   icon: React.ReactNode;
   label: string;
   value?: string;
+  submenu?: boolean;
+  hint?: string;
   onClick: () => void;
 }) {
   return (
@@ -828,7 +842,8 @@ function RootRow({
       {value && (
         <span className="shrink-0 text-10 text-text-tertiary">{value}</span>
       )}
-      <ChevronRight className="h-3.5 w-3.5 shrink-0 text-text-tertiary" />
+      {hint && <span className="shrink-0 text-10 text-text-tertiary">{hint}</span>}
+      {submenu && <ChevronRight className="h-3.5 w-3.5 shrink-0 text-text-tertiary" />}
     </button>
   );
 }

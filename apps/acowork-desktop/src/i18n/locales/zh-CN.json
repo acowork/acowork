@@ -503,6 +503,7 @@
     "plusBuiltinTools": "内置工具",
     "plusAttachments": "附件",
     "plusNewSession": "新建会话",
+    "plusNewSessionHint": "点击创建",
     "followAgentDefault": "跟随 Bot 默认",
     "plusLoading": "加载中...",
     "plusLoadFailed": "工具列表加载失败",

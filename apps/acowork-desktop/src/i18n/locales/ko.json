@@ -405,6 +405,7 @@
     "plusBuiltinTools": "내장 도구",
     "plusAttachments": "첨부 파일",
     "plusNewSession": "새 세션",
+    "plusNewSessionHint": "클릭하여 생성",
     "followAgentDefault": "Bot 기본값 따르기",
     "plusLoading": "불러오는 중...",
     "plusLoadFailed": "도구 목록을 불러오지 못했습니다",
