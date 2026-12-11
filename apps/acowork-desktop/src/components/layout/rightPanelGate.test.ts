@@ -78,28 +78,31 @@ describe("memoryTabFallback", () => {
 
 describe("panelsDialogTabs", () => {
     it("offers the Setup pages and the agent panels, never the pinned one", () => {
-        expect(panelsDialogTabs()).toEqual([
+        expect(panelsDialogTabs(false)).toEqual([
             ...SETUP_SECTION_TABS,
             "status",
             "memory",
             "tasks",
-            "debug",
         ]);
         for (const tab of PINNED_PANEL_TABS) {
-            expect(panelsDialogTabs()).not.toContain(tab);
+            expect(panelsDialogTabs(false)).not.toContain(tab);
+            expect(panelsDialogTabs(true)).not.toContain(tab);
         }
     });
 
-    it("keeps debug as the LAST page, in every state", () => {
-        // DevMode is off by default and its own switch lives on that page, so
-        // the entry cannot appear/disappear with the mode: a door that only
-        // exists once you are inside the room. Rare tool, bottom slot.
-        const tabs = panelsDialogTabs();
-        expect(tabs[tabs.length - 1]).toBe("debug");
+    it("hides debug until the agent is in DevMode, then closes the list with it", () => {
+        // A debug session inspector is not a setting: it stays out of the nav
+        // until there is a session to inspect, and when it shows it is last.
+        expect(panelsDialogTabs(false)).not.toContain("debug");
+        const debugTabs = panelsDialogTabs(true);
+        expect(debugTabs[debugTabs.length - 1]).toBe("debug");
+        // Nothing else moves when it appears.
+        expect(debugTabs.slice(0, -1)).toEqual([...panelsDialogTabs(false)]);
     });
 
-    it("hands back the same array every call (hook dependency arrays)", () => {
-        expect(panelsDialogTabs()).toBe(panelsDialogTabs());
+    it("hands back the same array per mode (hook dependency arrays)", () => {
+        expect(panelsDialogTabs(false)).toBe(panelsDialogTabs(false));
+        expect(panelsDialogTabs(true)).toBe(panelsDialogTabs(true));
     });
 });
 

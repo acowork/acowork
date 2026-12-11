@@ -5,9 +5,9 @@
  * The bodies are mocked — `RightPanel` needs the Gateway, the Runtime and
  * Tauri, none of which exist here. What this file pins is the wiring that
  * would otherwise fail silently: the workspace must NOT be offered (it stayed
- * in the right pane), the debug page sits last and is always offered (its own
- * switch turns DevMode on), and a store tab the dialog does not carry must
- * land on a real one instead of rendering an empty body.
+ * in the right pane), the debug page is offered only while the agent is in
+ * DevMode — last in the nav when it shows — and a store tab the dialog does
+ * not carry must land on a real one instead of rendering an empty body.
  */
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
@@ -48,9 +48,30 @@ const navButtons = () =>
     screen.getByRole("dialog").querySelectorAll<HTMLButtonElement>("nav button"),
   );
 
+/** Flip the selected agent's DevMode, which is what offers the Debug page. */
+function seedAgentDebugState(state: "enabled" | "disabled") {
+  useAgentStore.setState((s) => {
+    const id = s.selectedAgentId;
+    const current = id ? s.agents[id] : undefined;
+    if (!id || !current) return {};
+    return {
+      agents: { ...s.agents, [id]: { ...current, meta: { ...current.meta, debug_state: state } } },
+    };
+  });
+}
+
 describe("AgentPanelsDialog", () => {
   beforeEach(() => {
-    useAgentStore.setState({ selectedAgentId: "agent-1" });
+    useAgentStore.setState({
+      selectedAgentId: "agent-1",
+      agents: {
+        "agent-1": {
+          meta: { instance_id: "inst-1", agent_id: "agent-1", name: "Tester", alive: true, debug_state: "disabled" },
+          profile: {},
+          sessions: [],
+        },
+      },
+    } as never);
     useLayoutStore.setState({
       panelsDialogOpen: true,
       activePanelTab: "status",
@@ -65,12 +86,12 @@ describe("AgentPanelsDialog", () => {
 
   it("offers every Setup page and the agent panels, never the workspace", () => {
     render(<AgentPanelsDialog />);
-    // + 3 panels + debug + the Reset entry at the end of the nav.
+    // + 3 panels + the Reset entry at the end of the nav.
     expect(navButtons()).toHaveLength(
-      SETUP_SECTION_TABS.length + 5,
+      SETUP_SECTION_TABS.length + 4,
     );
     expect(body().getAttribute("data-tabs")).toBe(
-      [...SETUP_SECTION_TABS, "status", "memory", "tasks", "debug"].join(","),
+      [...SETUP_SECTION_TABS, "status", "memory", "tasks"].join(","),
     );
   });
 
@@ -86,9 +107,16 @@ describe("AgentPanelsDialog", () => {
     expect(body().getAttribute("data-active")).toBe("setup");
   });
 
-  it("offers the Debug page last, and routes it to its own body", () => {
+  it("offers the Debug page last — but only while the agent is in DevMode", () => {
+    const { unmount } = render(<AgentPanelsDialog />);
+    expect(body().getAttribute("data-tabs")).not.toContain("debug");
+    unmount();
+
+    // DevMode on: the entry appears, at the bottom of the page list.
+    seedAgentDebugState("enabled");
     render(<AgentPanelsDialog />);
-    // Second to last: Debug is the bottom page, Reset the entry below it.
+    expect(body().getAttribute("data-tabs")).toContain("debug");
+    // Second to last nav button: Debug is the bottom page, Reset below it.
     fireEvent.click(navButtons()[navButtons().length - 2]);
     expect(useLayoutStore.getState().activePanelTab).toBe("debug");
     // The debug body is NOT a `RightPanel` page any more.

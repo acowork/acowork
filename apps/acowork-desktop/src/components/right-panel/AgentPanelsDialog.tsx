@@ -12,11 +12,11 @@
  * lists each got a row next to Setup, and the page shows its section's title
  * as a plain heading.
  *
- * `debug` closes the list. It is the last page because DevMode is off by
- * default and rarely used — but it is ALWAYS offered, since the switch that
- * turns it on lives on that page. Its body is `AgentDebugPanel`, not a
- * `RightPanel` page: that code came out of the right pane together with the
- * pane's debug tab.
+ * `debug` is the exception in two ways: it closes the list, and it is offered
+ * only while the agent is in DevMode (see `panelsDialogTabs`) — a session
+ * inspector is not a setting, so it stays out of the way until there is a
+ * session. Its body is `AgentDebugPanel`, not a `RightPanel` page: that code
+ * came out of the right pane together with the pane's debug tab.
  *
  * Layout mirrors `SettingsDialog` (left pill nav + main pane with a section
  * title and a close control) so the app has ONE dialog grammar. Almost every
@@ -95,7 +95,13 @@ export function AgentPanelsDialog() {
   // the same list.
   const pendingReview = usePendingReviewCount(open ? selectedAgentId : null);
 
-  const tabs = panelsDialogTabs();
+  // Whether the Debug page may be offered. Derived here rather than taken as a
+  // prop: the dialog already subscribes to the selection, and AppLayout's own
+  // `isDebugMode` would otherwise have to be threaded in for the same fact.
+  const debugMode = useAgentStore((s) =>
+    s.selectedAgentId ? s.agents[s.selectedAgentId]?.meta.debug_state === "enabled" : false,
+  );
+  const tabs = panelsDialogTabs(debugMode);
   const current = tabs.includes(activeTab) ? activeTab : tabs[0];
 
   // The remembered tab can be one this dialog does not carry (`workspace`,

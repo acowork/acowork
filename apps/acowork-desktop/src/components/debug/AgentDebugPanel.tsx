@@ -7,9 +7,9 @@
  *   1. The right pane keeps only `workspace` now; every "tell me about this
  *      bot" surface lives in `AgentPanelsDialog`. A ~300-line body that no
  *      pane can render does not belong inside a pane component.
- *   2. Debug is off by default and rarely used, so it is a page of its own at
- *      the BOTTOM of the dialog's nav — not a section competing for space with
- *      Setup.
+ *   2. Debug is off by default and rarely used, so its nav entry is the last
+ *      one AND hidden until the agent is actually in DevMode
+ *      (`panelsDialogTabs`) — a session inspector is not a setting.
  *
  * What the page shows is driven by ONE fact, the agent's `debug_state`
  * (ADR-048 follow-up: `"enabled"` covers both startup `--dev-mode` and the
@@ -22,7 +22,11 @@
  * Turning the switch on flips DevMode at the Runtime (`enable_agent_debug` →
  * `POST /api/agents/{id}/debug/enable`, no agent restart) and attaches the
  * debug session; turning it off tears both down through
- * `useDebugStore.disableDebugMode()`. The attach/detach lifecycle itself lives
+ * `useDebugStore.disableDebugMode()`. The gate hides this page until DevMode is
+ * already on, so in practice the switch is the way OUT; it keeps both
+ * directions because the panel is the only place that owns the whole
+ * DevMode round-trip, and the enable path is what a caller needs when DevMode is
+ * switched on from elsewhere and this page then opens. The attach/detach lifecycle itself lives
  * in `useAgentDebugSession` (mounted app-wide), so a session stays live —
  * `DebugPausedBanner` in the chat reads the same store — while this page is
  * closed.
