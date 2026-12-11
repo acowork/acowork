@@ -12,10 +12,18 @@
  * lists each got a row next to Setup, and the page shows its section's title
  * as a plain heading.
  *
+ * `debug` closes the list. It is the last page because DevMode is off by
+ * default and rarely used — but it is ALWAYS offered, since the switch that
+ * turns it on lives on that page. Its body is `AgentDebugPanel`, not a
+ * `RightPanel` page: that code came out of the right pane together with the
+ * pane's debug tab.
+ *
  * Layout mirrors `SettingsDialog` (left pill nav + main pane with a section
- * title and a close control) so the app has ONE dialog grammar. The bodies are
- * `RightPanel`'s own, not copies: it is given `embedded` (host owns the
+ * title and a close control) so the app has ONE dialog grammar. Almost every
+ * body is `RightPanel`'s own, not a copy: it is given `embedded` (host owns the
  * surface) and the tab list, and renders exactly the panels this dialog offers.
+ * `debug` is the exception — it renders `AgentDebugPanel` directly, because
+ * that code left `RightPanel` with the pane's debug tab.
  */
 import { useEffect, type ReactNode } from "react";
 import {
@@ -49,6 +57,7 @@ import { OutlineSettingsIcon } from "../common/SettingsIcon";
 import { OutlineGaugeIcon } from "../common/GaugeIcon";
 import { OutlineDatabaseIcon } from "../common/DatabaseIcon";
 import { OutlineBugIcon } from "../common/BugIcon";
+import { AgentDebugPanel } from "../debug/AgentDebugPanel";
 import { RightPanel } from "./RightPanel";
 
 const NAV_ICONS: Partial<Record<PanelTab, ReactNode>> = {
@@ -68,7 +77,7 @@ const NAV_ICONS: Partial<Record<PanelTab, ReactNode>> = {
   debug: <OutlineBugIcon className="h-4 w-4" />,
 };
 
-export function AgentPanelsDialog({ isDebugMode = false }: { isDebugMode?: boolean }) {
+export function AgentPanelsDialog() {
   const { t } = useTranslation();
   const open = useLayoutStore((s) => s.panelsDialogOpen);
   const setOpen = useLayoutStore((s) => s.setPanelsDialogOpen);
@@ -86,7 +95,7 @@ export function AgentPanelsDialog({ isDebugMode = false }: { isDebugMode?: boole
   // the same list.
   const pendingReview = usePendingReviewCount(open ? selectedAgentId : null);
 
-  const tabs = panelsDialogTabs(isDebugMode);
+  const tabs = panelsDialogTabs();
   const current = tabs.includes(activeTab) ? activeTab : tabs[0];
 
   // The remembered tab can be one this dialog does not carry (`workspace`,
@@ -186,13 +195,20 @@ export function AgentPanelsDialog({ isDebugMode = false }: { isDebugMode?: boole
             <X className="h-[18px] w-[18px]" />
           </button>
 
-          <RightPanel
-            embedded
-            tabs={tabs}
-            activeTab={current}
-            onTabChange={setActiveTab}
-            isDebugMode={isDebugMode}
-          />
+          {/* `debug` is its own surface, not a `RightPanel` page: the body
+              moved out of that component with the pane it used to live in
+              (see `AgentDebugPanel`). Every other page is still one of
+              `RightPanel`'s. */}
+          {current === "debug" ? (
+            <AgentDebugPanel />
+          ) : (
+            <RightPanel
+              embedded
+              tabs={tabs}
+              activeTab={current}
+              onTabChange={setActiveTab}
+            />
+          )}
         </div>
       </div>
     </div>

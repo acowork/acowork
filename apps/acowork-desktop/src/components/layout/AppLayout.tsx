@@ -11,6 +11,7 @@ import { RightPanel } from "../right-panel/RightPanel";
 import { type GroupPanelTab } from "./GroupRightNavBar";
 import { RightPanelDrawer } from "./RightPanelDrawer";
 import { AgentPanelsDialog } from "../right-panel/AgentPanelsDialog";
+import { useAgentDebugSession } from "../debug/useAgentDebugSession";
 import { useRightPanelDrawer } from "./useRightPanelDrawer";
 import {
   type DrawerKey,
@@ -503,6 +504,10 @@ export function AppLayout() {
   const agents = useAgentStore((s) => s.agents);
   const selectedAgent = selectedAgentId ? (agents[selectedAgentId]?.meta ?? null) : null;
   const isDebugMode = selectedAgent?.debug_state === "enabled" && selectedAgent?.alive;
+  // Keep the debug store attached to a DevMode agent for as long as it stays
+  // in DevMode — mounted here, not in the Debug page, because the chat's
+  // `DebugPausedBanner` reads the same store while that page is closed.
+  useAgentDebugSession();
   // Middle-panel routing: agent session wins; otherwise an open group / DM
   // chat session takes the pane. An explicit empty state at the bottom
   // handles "neither". (`activeGroupId` / `activeIsDm` are resolved further
@@ -605,7 +610,6 @@ export function AppLayout() {
             key={key}
             overlay
             width={rightWidth}
-            isDebugMode={isDebugMode}
             activeTab={key}
             onTabChange={() => {}}
             tabs={PINNED_PANEL_TABS}
@@ -1389,7 +1393,7 @@ export function AppLayout() {
                 )}
 
                 {!rightPanelCollapsed && !chatGridOpen && selectedAgentId && (
-                  <RightPanel width={rightWidth} isDebugMode={isDebugMode} onResizeStart={handleMouseDownRight} activeTab={activeTab} onTabChange={setActiveTab} tabs={PINNED_PANEL_TABS} />
+                  <RightPanel width={rightWidth} onResizeStart={handleMouseDownRight} activeTab={activeTab} onTabChange={setActiveTab} tabs={PINNED_PANEL_TABS} />
                 )}
 
                 {!rightPanelCollapsed && !chatGridOpen && !selectedAgentId && activeGroupId && !activeIsDm && (
@@ -1480,9 +1484,9 @@ export function AppLayout() {
           overlay; mounted regardless of current view. */}
       <GlobalSearchDialog onNavigate={handleViewChange} />
 
-      {/* Setup / Status / Memory / Tasks left the right pane for this dialog;
-          the title-bar capsule opens it (fixed overlay). */}
-      <AgentPanelsDialog isDebugMode={isDebugMode} />
+      {/* Setup / Status / Memory / Tasks / Debug left the right pane for this
+          dialog; the title-bar capsule opens it (fixed overlay). */}
+      <AgentPanelsDialog />
 
       {/* ADR-121 §6.4: the Save As target picker a hosted app's save asks for.
           Mounted once here; both the editor preview and the app canvas open it

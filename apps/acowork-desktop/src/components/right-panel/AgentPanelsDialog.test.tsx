@@ -5,9 +5,9 @@
  * The bodies are mocked — `RightPanel` needs the Gateway, the Runtime and
  * Tauri, none of which exist here. What this file pins is the wiring that
  * would otherwise fail silently: the workspace must NOT be offered (it stayed
- * in the right pane), the debug tab must appear only in debug mode, and a
- * store tab the dialog does not carry must land on a real one instead of
- * rendering an empty body.
+ * in the right pane), the debug page sits last and is always offered (its own
+ * switch turns DevMode on), and a store tab the dialog does not carry must
+ * land on a real one instead of rendering an empty body.
  */
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
@@ -28,6 +28,10 @@ vi.mock("../../lib/pm-api", () => ({
 }));
 vi.mock("@tauri-apps/api/event", () => ({
   listen: () => Promise.resolve(() => {}),
+}));
+
+vi.mock("../debug/AgentDebugPanel", () => ({
+  AgentDebugPanel: () => <div data-testid="debug-panel-body" />,
 }));
 
 vi.mock("./RightPanel", () => ({
@@ -61,12 +65,12 @@ describe("AgentPanelsDialog", () => {
 
   it("offers every Setup page and the agent panels, never the workspace", () => {
     render(<AgentPanelsDialog />);
-    // + 3 panels + the Reset entry at the end of the nav.
+    // + 3 panels + debug + the Reset entry at the end of the nav.
     expect(navButtons()).toHaveLength(
-      SETUP_SECTION_TABS.length + 4,
+      SETUP_SECTION_TABS.length + 5,
     );
     expect(body().getAttribute("data-tabs")).toBe(
-      [...SETUP_SECTION_TABS, "status", "memory", "tasks"].join(","),
+      [...SETUP_SECTION_TABS, "status", "memory", "tasks", "debug"].join(","),
     );
   });
 
@@ -82,12 +86,14 @@ describe("AgentPanelsDialog", () => {
     expect(body().getAttribute("data-active")).toBe("setup");
   });
 
-  it("adds the debug tab in debug mode only", () => {
-    const { unmount } = render(<AgentPanelsDialog />);
-    expect(body().getAttribute("data-tabs")).not.toContain("debug");
-    unmount();
-    render(<AgentPanelsDialog isDebugMode />);
-    expect(body().getAttribute("data-tabs")).toContain("debug");
+  it("offers the Debug page last, and routes it to its own body", () => {
+    render(<AgentPanelsDialog />);
+    // Second to last: Debug is the bottom page, Reset the entry below it.
+    fireEvent.click(navButtons()[navButtons().length - 2]);
+    expect(useLayoutStore.getState().activePanelTab).toBe("debug");
+    // The debug body is NOT a `RightPanel` page any more.
+    expect(screen.queryByTestId("panel-body")).toBeNull();
+    expect(screen.getByTestId("debug-panel-body")).toBeTruthy();
   });
 
   it("keeps Reset as the last nav entry and asks the Setup panel for it", () => {

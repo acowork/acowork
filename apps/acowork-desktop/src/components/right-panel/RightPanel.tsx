@@ -1,38 +1,19 @@
 import { paneGutterClass, paneResizeHandleClass, paneResizeHitClass } from "../layout/layoutGeometry";
 import { useState, useEffect, useRef, useCallback } from "react";
 import { useTranslation } from "../../i18n/useTranslation";
-import { invoke } from "@tauri-apps/api/core";
 import { useChatStore } from "../../stores/chatStore";
 import { useAgentStore } from "../../stores/agentStore";
-import { useDebugStore } from "../../stores/debugStore";
-import { useSettingsStore } from "../../stores/settingsStore";
 import type { ChatMessage, ProviderAccount, SessionStatus } from "../../lib/types";
 import { getProcessingPhase } from "../../lib/types";
 import { cn, formatPercent } from "../../lib/utils";
 import { log } from "../../lib/logger";
 import { computeCacheHitStats, formatCacheHitRate, hasCacheData, getCacheProtocol } from "../../lib/cacheHitRate";
-import {
-  WifiOff,
-  Play,
-  Pause,
-  StepForward,
-  Square,
-  RefreshCw,
-  RotateCcw,
-  Bug,
-  ChevronLeft,
-  ChevronRight,
-} from "lucide-react";
 import { AgentSetupTab } from "./AgentSetupTab";
 import { AgentTasksPanel } from "../../views/pm/AgentTasksPanel";
 import { OverlayScrollbar } from "../common/OverlayScrollbar";
 import { MemoryPanel } from "../memory/MemoryPanel";
 import { WorkspaceExplorer } from "../workspace/WorkspaceExplorer";
-import { ControlButton, StateLabel, SnapshotNode } from "../debug/DebugPanel";
-import { CompressionHistoryCard } from "../debug/CompressionHistoryCard";
-import { ListBox, ExpandableRow } from "../common/list";
 import { CAPSULE_PANE_CN } from "../common/capsule";
-import { Switch } from "../common/Switch";
 import {
   SettingsBlock,
   SettingsSection,
@@ -49,7 +30,6 @@ import type { TokenStatsResponse } from "../../lib/types";
 interface RightPanelProps {
   /** Pane width for a pinned instance; overlay / embedded fill their host. */
   width?: number;
-  isDebugMode?: boolean;
   onResizeStart?: (e: React.MouseEvent) => void;
   activeTab: PanelTab;
   onTabChange: (tab: PanelTab) => void;
@@ -92,10 +72,9 @@ const ALL_PANEL_TABS: readonly PanelTab[] = [
   "status",
   "memory",
   "tasks",
-  "debug",
 ];
 
-export function RightPanel({ width = 0, isDebugMode = false, onResizeStart, activeTab, onTabChange, overlay = false, tabs, embedded = false }: RightPanelProps) {
+export function RightPanel({ width = 0, onResizeStart, activeTab, onTabChange, overlay = false, tabs, embedded = false }: RightPanelProps) {
   // The tab actually rendered: a store tab this instance does not carry (e.g.
   // `setup` remembered from before the dialog existed) falls back to the first
   // one it does, so no surface can render an empty body.
@@ -103,13 +82,6 @@ export function RightPanel({ width = 0, isDebugMode = false, onResizeStart, acti
   const tab: PanelTab = allowedTabs.includes(activeTab) ? activeTab : (allowedTabs[0] ?? "workspace");
   const { selectedAgentId } = useAgentStore();
   const selectedAgent = useAgentStore((s) => s.selectedAgentId ? s.agents[s.selectedAgentId]?.meta : undefined);
-  // Design doc 24 §8.2 (F7): the debug RPC tunnels through the Gateway
-  // `/api/debug/*` endpoints, which the relay's remote guard 404s on
-  // purpose. DevMode stays a same-machine / LAN feature — in relay mode
-  // the toggle is disabled so the user isn't invited to enable a
-  // session that could never attach.
-  const debugRemoteUnavailable = useSettingsStore((s) => s.gatewayMode === "relay");
-  const activeSessionId = useChatStore((s) => selectedAgentId ? s.agentStates[selectedAgentId]?.activeSessionId ?? null : null);
   const tokenUsage = useChatStore((s) => {
     if (!selectedAgentId) return null;
     const agent = s.agentStates[selectedAgentId];
@@ -274,36 +246,7 @@ export function RightPanel({ width = 0, isDebugMode = false, onResizeStart, acti
   const cacheHitRatePercent =
     cacheStats.ratio != null ? Math.round(cacheStats.ratio * 100) : 0;
 
-  // ── Debug store (always called, conditionally used) ──────────────
-  const {
-    connected,
-    debugAgentId,
-    sessionStates,
-    connect,
-    disconnect,
-    disableDebugMode,
-    resume,
-    pause: pauseDebug,
-    step,
-    stop,
-    restart,
-    getSection,
-    rewind,
-    reExecute,
-    patchContext,
-  } = useDebugStore();
   const { t } = useTranslation();
-  const sessionDebugState = activeSessionId ? sessionStates[activeSessionId] : null;
-  const iteration = sessionDebugState?.iteration ?? 0;
-  const phase = sessionDebugState?.phase ?? "Idle";
-  const debugState = sessionDebugState?.debugState ?? "Stepping";
-  const promptTokens = sessionDebugState?.promptTokens ?? 0;
-  const completionTokens = sessionDebugState?.completionTokens ?? 0;
-  const snapshots = sessionDebugState?.snapshots ?? [];
-  const sectionCache = sessionDebugState?.sectionCache ?? new Map();
-  const hasPendingPatches = sessionDebugState?.hasPendingPatches ?? false;
-  const autoConnectAttempted = useRef(false);
-  const prevAgentId = useRef<string | null>(null);
 
   // ── Monaco-style top-edge shadow ───────────────────────────────
   // Drives the gradient overlay under the title hairline. Unlike the chat
@@ -354,28 +297,6 @@ export function RightPanel({ width = 0, isDebugMode = false, onResizeStart, acti
   }, [tab]);
 
 
-  // Debug section expansion / editing state
-  const [expandedSections, setExpandedSections] = useState<Set<string>>(new Set());
-  const [loadedSections, setLoadedSections] = useState<Set<string>>(new Set());
-  // ADR-048 follow-up: in-flight flag for the runtime DevMode enable
-  // button. Disables the button + changes its label while the
-  // `enable_agent_debug` Tauri command is awaiting a response, so the
-  // user can't double-click and double-fire the wiring.
-  const [enablingDebug, setEnablingDebug] = useState(false);
-  // Symmetric to `enablingDebug`: disables the "Exit Debug" button
-  // while the runtime `disable_agent_debug` Tauri command +
-  // `fetchAgents()` round-trip is in flight. The double-click
-  // scenario matters here too — Runtime `disable_debug_mode` is
-  // idempotent, but `fetchAgents()` would race with itself if the
-  // user double-clicks.
-  const [disablingDebug, setDisablingDebug] = useState(false);
-  const [editingSection, setEditingSection] = useState<{
-    iteration: number;
-    section: string;
-    original: string;
-    current: string;
-  } | null>(null);
-
   // Selected agent info (already derived above)
 
   // Iterations: 1-based per-session lifetime LLM-call count, sourced from
@@ -388,72 +309,6 @@ export function RightPanel({ width = 0, isDebugMode = false, onResizeStart, acti
   const iterations =
     contextUsage?.iteration ??
     messages.filter((m) => m.type === "assistant").length;
-
-  // ── Debug auto-connect effect ────────────────────────────────────
-  useEffect(() => {
-    if (!isDebugMode || !selectedAgentId) return;
-
-    // ADR-048 D6: debug RPC goes through the Gateway HTTP reverse proxy
-    // and debug events ride the shared MQTT subscription — the broker host
-    // is derived from the Gateway URL (`derive_mqtt_broker_host` in
-    // `commands/chat_mqtt.rs`), so remote mode (Gateway on a different
-    // host) is fully supported. No local-only guard needed.
-    const agentChanged = selectedAgentId !== prevAgentId.current;
-
-    // ADR-048 follow-up: `debug_state === "enabled"` covers both
-    // startup `--dev-mode` and runtime enable (dev_mode stays false
-    // after POST /api/agents/{id}/debug/enable).
-    if (selectedAgent?.debug_state === "enabled" && selectedAgent.alive) {
-      if (agentChanged || !connected || debugAgentId !== selectedAgentId) {
-        connect(selectedAgentId);
-      }
-      autoConnectAttempted.current = true;
-    }
-
-    if (agentChanged) {
-      prevAgentId.current = selectedAgentId;
-    }
-  }, [isDebugMode, selectedAgentId, selectedAgent?.debug_state, selectedAgent?.alive, connected, debugAgentId, connect]);
-
-  // ── Debug disconnect effect ──────────────────────────────────────
-  useEffect(() => {
-    if (!isDebugMode) return;
-    if (connected && selectedAgent && (selectedAgent.debug_state !== "enabled" || !selectedAgent.alive)) {
-      disconnect();
-    }
-  }, [isDebugMode, selectedAgent?.debug_state, selectedAgent?.alive, connected, disconnect]);
-
-  // ── Debug toggle section callback ────────────────────────────────
-  const toggleSection = useCallback(
-    async (iteration: number, section: string) => {
-      const key = `${iteration}:${section}`;
-      setExpandedSections((prev) => {
-        const next = new Set(prev);
-        if (next.has(key)) {
-          next.delete(key);
-        } else {
-          next.add(key);
-          if (!loadedSections.has(key)) {
-            getSection(activeSessionId, iteration, section);
-            setLoadedSections((l) => new Set(l).add(key));
-          }
-        }
-        return next;
-      });
-    },
-    [activeSessionId, getSection, loadedSections]
-  );
-
-  // ── Switch to debug tab when entering debug mode ─────────────────
-  const prevIsDebugMode = useRef(isDebugMode);
-  useEffect(() => {
-    if (isDebugMode && !prevIsDebugMode.current) {
-      onTabChange("debug");
-    }
-    prevIsDebugMode.current = isDebugMode;
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [isDebugMode]);
-
   // ADR-034 Phase 5: Agent status query (fire-and-forget, no UI rendering yet).
   // Guarded on running+ready — the status endpoint proxies through the
   // Runtime and 503s against an unregistered one.  When the user starts the
@@ -468,27 +323,6 @@ export function RightPanel({ width = 0, isDebugMode = false, onResizeStart, acti
       })
       .catch(() => {/* ignore */});
   }, [selectedAgentId, selectedAgent?.alive, selectedAgent?.lifecycle]);
-
-  // Context-snapshots level-1 collapse (whole card body toggles from the
-  // card header — the grammar every panel card uses). Default open: it is
-  // one of only two cards left in this tab, and the tab exists to show it.
-  const [snapshotsOpen, setSnapshotsOpen] = useState(true);
-  // Context snapshots are paged (like the memory list) so a long session
-  // with dozens of iterations cannot push the compression-history card
-  // out of the visible area. Page controls live in the empty right side
-  // of the card header.
-  const [snapshotPage, setSnapshotPage] = useState(0);
-  const SNAPSHOT_PAGE_SIZE = 20;
-  const snapshotTotalPages = Math.max(1, Math.ceil(snapshots.length / SNAPSHOT_PAGE_SIZE));
-  const snapshotStart = snapshotPage * SNAPSHOT_PAGE_SIZE;
-  const pageSnapshots = snapshots.slice(snapshotStart, snapshotStart + SNAPSHOT_PAGE_SIZE);
-  // Clamp back to the last page when the list shrinks (session switch /
-  // reload) and the current page no longer exists.
-  useEffect(() => {
-    if (snapshotPage >= snapshotTotalPages) {
-      setSnapshotPage(Math.max(0, snapshotTotalPages - 1));
-    }
-  }, [snapshotPage, snapshotTotalPages]);
 
   // Per-model token statistics (agent-scoped donut in the Agent Status
   // card). "HTTP 拉完整数据, MQTT 推变化数据": the numbers come from a
@@ -564,7 +398,6 @@ export function RightPanel({ width = 0, isDebugMode = false, onResizeStart, acti
               { tab: "status" as const, show: true },
               { tab: "memory" as const, show: true },
               { tab: "tasks" as const, show: !!selectedAgentId },
-              { tab: "debug" as const, show: !!isDebugMode && !!selectedAgent?.alive },
             ] as { tab: PanelTab; show: boolean }[]
           )
             .filter((x) => x.show && allowedTabs.includes(x.tab))
@@ -600,328 +433,6 @@ export function RightPanel({ width = 0, isDebugMode = false, onResizeStart, acti
             className="pointer-events-none absolute inset-x-0 top-0 z-10 h-2 bg-linear-to-b from-black/3 to-transparent dark:from-black/40"
           />
         )}
-
-      {/* ── Debug tab content ─────────────────────────────────────── */}
-      {/* Restructured: the debug tab always renders an action block
-          (with a two-state Enter/Exit Debug button on the left and the
-          session debug controls on the right, gated by DevMode). The
-          4 DevMode branches now live BELOW the action block:
-            1. agent not running            → "no agent in debug mode"
-               (replaces the action block — no point showing Enter Debug
-                for an agent that isn't running)
-            2. running, DevMode off         → action block only
-               (the Enter Debug button is the only interactive element;
-                the 4 session controls + lower cards are hidden)
-            3. running, DevMode on, remote  → remote-unavailable
-            4. running, DevMode on, local,
-               not connected                → "debug connection lost"
-            5. running, DevMode on, local,
-               connected                    → state + snapshots
-                                              + compression history
-
-          The package prompt / skill editor is NOT here any more: it moved
-          to the Setup panel (ADR-063 §3.7), where it sits with the rest of
-          the agent's own settings. The Debug tab is the debug switch plus
-          the context snapshots it produces. */}
-      {tab === "debug" && (
-        <OverlayScrollbar dataTabScroll className="min-h-0 flex flex-1 flex-col bg-right-panel">
-          {!selectedAgent?.alive ? (
-            <div className="flex flex-1 flex-col items-center justify-center gap-3 p-6 text-sm text-text-tertiary ">
-              <Bug className="h-5 w-5" />
-              <span className="text-center">
-                {t("rightPanel.noAgentDebug")}
-              </span>
-            </div>
-          ) : (
-            <div className="p-3 space-y-3">
-              {/* Action block — always shown when the agent is running.
-                  Left: two-state text button (Enter/Exit Debug, btn-solid,
-                  no icon). Right: 4 session debug buttons, only rendered
-                  once DevMode is on.
-
-                  Height contract — must render at the same total pixel
-                  height as the level-1 collapsible cards below (the context
-                  snapshots card; the prompt card that used to sit above it
-                  moved to the Setup panel). Tailwind defaults to
-                  `box-sizing: border-box`, so a banner that owns its own
-                  border cannot use `min-h-[36px]` and expect to match
-                  ExpandableRow's `min-h-[36px]` header — the border eats
-                  2px and the banner ends up 2px shorter than every other
-                  horizontal bar in the tab. Those cards are
-                  `ListBox (1+1 border) + ExpandableRow header (36px) =
-                  38px` total, so this banner targets 38px to match.
-
-                  Padding: `px-3` matches the ExpandableRow header so the
-                  content's left/right inset reads identical across the
-                  tab. The earlier `px-2` was 4px shy and made the
-                  Switch + label sit visibly closer to the left edge
-                  than the chevron + title of the cards below it. */}
-              <div className="flex min-h-[38px] items-center rounded-md border border-border-outer bg-panel-block px-3">
-                <div className="flex w-full items-center gap-1">
-                  <Switch
-                    checked={selectedAgent?.debug_state === "enabled"}
-                    onChange={async (checked) => {
-                      if (checked) {
-                        /* Enter Debug — ADR-048 follow-up runtime DevMode
-                           activation. Flips DevMode on at the Runtime via
-                           POST /api/agents/{id}/debug/enable without
-                           restarting the agent. Don't wait for the auto-
-                           connect useEffect — its run is deferred to after
-                           commit and would race the tab switch, leaving
-                           `connected` momentarily false. Attach the debug
-                           session synchronously. */
-                        if (!selectedAgentId) return;
-                        setEnablingDebug(true);
-                        try {
-                          log.debug("[RightPanel] enable_agent_debug: invoking", { agentId: selectedAgentId });
-                          await invoke<{ enabled: boolean; already_enabled: boolean; debug_port: number }>(
-                            "enable_agent_debug",
-                            { agentId: selectedAgentId, debugPort: 0 },
-                          );
-                          log.debug("[RightPanel] enable_agent_debug: invoke ok, refreshing agents");
-                          await useAgentStore.getState().fetchAgents();
-                          log.debug("[RightPanel] enable_agent_debug: calling connect() directly");
-                          useDebugStore.getState().connect(selectedAgentId);
-                          onTabChange("debug");
-                        } catch (err) {
-                          log.error("[RightPanel] enable_agent_debug failed:", err);
-                        } finally {
-                          setEnablingDebug(false);
-                        }
-                      } else {
-                        /* Exit Debug — tears down agent-wide DevMode via
-                           useDebugStore.disableDebugMode(). No agent restart. */
-                        if (disablingDebug) return;
-                        setDisablingDebug(true);
-                        try {
-                          log.debug("[RightPanel] exit_debug: invoking disableDebugMode");
-                          await disableDebugMode();
-                          log.debug("[RightPanel] exit_debug: disableDebugMode ok");
-                        } catch (err) {
-                          log.error("[RightPanel] exit_debug failed:", err);
-                        } finally {
-                          setDisablingDebug(false);
-                        }
-                      }
-                    }}
-                    disabled={enablingDebug || disablingDebug || debugRemoteUnavailable}
-                    size="sm"
-                    label={
-                      debugRemoteUnavailable
-                        ? t("rightPanel.debugRemoteUnavailable")
-                        : enablingDebug
-                          ? t("rightPanel.enteringDebug")
-                          : disablingDebug
-                            ? t("rightPanel.exitingDebug")
-                            : selectedAgent?.debug_state === "enabled"
-                              ? t("rightPanel.buttonExitDebug")
-                              : t("rightPanel.enterDebug")
-                    }
-                    labelPosition="right"
-                  />
-                  <div className="ml-auto" />
-                  {selectedAgent?.debug_state === "enabled" && (
-                    <>
-                      <ControlButton
-                        onClick={() => {
-                          if (debugState === "Paused") void resume(activeSessionId);
-                          else if (debugState === "Stopped") void restart(activeSessionId);
-                          else void pauseDebug(activeSessionId);
-                        }}
-                        title={
-                          debugState === "Paused"
-                            ? "Resume (F5)"
-                            : debugState === "Stopped"
-                              ? t("rightPanel.buttonRestart")
-                              : "Pause (F6)"
-                        }
-                        active={debugState === "Paused"}
-                      >
-                        {debugState === "Paused"
-                          ? <Play className="h-3.5 w-3.5" />
-                          : <Pause className="h-3.5 w-3.5" />
-                        }
-                      </ControlButton>
-                      <ControlButton
-                        onClick={() => step(activeSessionId, "iteration")}
-                        title={t("rightPanel.buttonStep")}
-                        disabled={debugState === "Stopped"}
-                      >
-                        <StepForward className="h-3.5 w-3.5" />
-                      </ControlButton>
-                      <ControlButton
-                        onClick={() => stop(activeSessionId)}
-                        title={t("rightPanel.buttonStop")}
-                        disabled={debugState === "Stopped"}
-                      >
-                        <Square className="h-3.5 w-3.5" />
-                      </ControlButton>
-                      <ControlButton onClick={() => restart(activeSessionId)} title={t("rightPanel.buttonRestart")} disabled={!debugAgentId}>
-                        <RefreshCw className="h-3.5 w-3.5" />
-                      </ControlButton>
-                      {hasPendingPatches && (
-                        <>
-                          <div className="mx-1 h-4 w-px bg-surface-hover" />
-                          <ControlButton
-                            onClick={() => reExecute(activeSessionId).catch(log.error)}
-                            title={t("rightPanel.buttonReExecute")}
-                            active
-                          >
-                            <RotateCcw className="h-3.5 w-3.5" />
-                          </ControlButton>
-                        </>
-                      )}
-                    </>
-                  )}
-                </div>
-              </div>
-
-              {/* Below action block — only when in debug mode. The
-                  lower cards (state, snapshots, compression history) are
-                  intentionally hidden until the operator commits to a debug
-                  session. */}
-              {selectedAgent?.debug_state === "enabled" && (
-                !connected ? (
-                  <div className="flex flex-col items-center justify-center gap-3 p-6 text-sm text-text-tertiary ">
-                    <WifiOff className="h-5 w-5" />
-                    <span className="text-center">
-                      {t("rightPanel.debugConnectionLost")}
-                    </span>
-                  </div>
-                ) : (
-                  <>
-                    {/* State card */}
-                    <div className="rounded-md border border-border-outer bg-panel-block p-3">
-                      <div className="grid grid-cols-2 gap-x-3 gap-y-1 text-xs">
-                        <StateLabel label={t("rightPanel.iteration")} value={`#${iteration}`} />
-                        <StateLabel label={t("rightPanel.phase")} value={phase} highlight />
-                        <StateLabel label={t("rightPanel.tokens")} value={`${promptTokens + completionTokens}`} />
-                        <StateLabel
-                          label={t("rightPanel.sessionStatusLabel")}
-                          value={debugState}
-                          highlight={debugState !== "Running" && debugState !== "Stepping"}
-                        />
-                      </div>
-                    </div>
-                    {/* Context snapshots card — level-1 collapsible list:
-                        the header toggles the whole snapshot list (the same
-                        interaction as every panel card, default open);
-                        snapshot rows are separated by the unified hairline
-                        so each iteration reads as a clear list row. When
-                        there is more than one page, the empty right side of
-                        the header carries the page number + arrows. */}
-                    <ListBox dividers={false}>
-                      <ExpandableRow
-                        open={snapshotsOpen}
-                        onToggle={() => setSnapshotsOpen((v) => !v)}
-                        title={t("rightPanel.contextSnapshots", { count: snapshots.length })}
-                        ariaLabel={t("rightPanel.contextSnapshots", { count: snapshots.length })}
-                        bodyClassName="rounded-b-md border-t border-border-divider bg-panel-inset"
-                        trailing={
-                          snapshotTotalPages > 1 ? (
-                            <span
-                              className="flex items-center gap-1"
-                              onClick={(e) => e.stopPropagation()}
-                            >
-                              <button
-                                type="button"
-                                aria-label="Previous snapshot page"
-                                disabled={snapshotPage === 0}
-                                onClick={() => {
-                                  setSnapshotsOpen(true);
-                                  setSnapshotPage((p) => Math.max(0, p - 1));
-                                }}
-                                className="rounded p-1 text-text-tertiary transition-colors hover:bg-[var(--color-accent)]/10 hover:text-text-tertiary disabled:opacity-30 disabled:hover:bg-transparent disabled:hover:text-text-disabled  dark:hover:bg-[var(--color-accent)]/15 dark:disabled:hover:bg-transparent"
-                              >
-                                <ChevronLeft className="h-3.5 w-3.5" />
-                              </button>
-                              <span className="min-w-[3ch] text-center font-mono text-10 tabular-nums text-text-tertiary ">
-                                {snapshotPage + 1}/{snapshotTotalPages}
-                              </span>
-                              <button
-                                type="button"
-                                aria-label="Next snapshot page"
-                                disabled={snapshotPage >= snapshotTotalPages - 1}
-                                onClick={() => {
-                                  setSnapshotsOpen(true);
-                                  setSnapshotPage((p) => Math.min(snapshotTotalPages - 1, p + 1));
-                                }}
-                                className="rounded p-1 text-text-tertiary transition-colors hover:bg-[var(--color-accent)]/10 hover:text-text-tertiary disabled:opacity-30 disabled:hover:bg-transparent disabled:hover:text-text-disabled  dark:hover:bg-[var(--color-accent)]/15 dark:disabled:hover:bg-transparent"
-                              >
-                                <ChevronRight className="h-3.5 w-3.5" />
-                              </button>
-                            </span>
-                          ) : undefined
-                        }
-                      >
-                        {snapshots.length === 0 && (
-                          <div className="px-3 py-3 text-center text-xs text-text-tertiary">
-                            {t("rightPanel.noSnapshots")}
-                            <br />
-                            {t("rightPanel.sendMessageToGenerate")}
-                          </div>
-                        )}
-                        {pageSnapshots.length > 0 && (
-                          <ListBox variant="plain">
-                            {pageSnapshots.map((snap) => (
-                              <SnapshotNode
-                                key={snap.iteration}
-                                snapshot={snap}
-                                expandedSections={expandedSections}
-                                sectionCache={sectionCache}
-                                editingSection={editingSection}
-                                onToggleSection={(section) => toggleSection(snap.iteration, section)}
-                                onStartEdit={(section, original) =>
-                                  setEditingSection({ iteration: snap.iteration, section, original, current: original })
-                                }
-                                onCancelEdit={() => setEditingSection(null)}
-                                onSaveEdit={(section, content) => {
-                                  const patches: Record<string, unknown> = {};
-                                  patches[section] = content;
-                                  patchContext(activeSessionId, patches).catch(log.error);
-                                  setEditingSection(null);
-                                }}
-                                onEditChange={(content) =>
-                                  setEditingSection((prev) => (prev ? { ...prev, current: content } : null))
-                                }
-                                onRewind={(iter) => rewind(activeSessionId, iter).catch(log.error)}
-                                getSection={(iteration, section) => getSection(activeSessionId, iteration, section)}
-                                // Anchor per-section token counts to the real, LLM-billed
-                                // total for the latest call so they sum exactly to
-                                // the value the user sees in the context-usage popover
-                                // instead of the per-section `token_estimate` heuristic.
-                                //
-                                // Only after the first real LLM call (`iteration` >= 1, the
-                                // runtime's per-session LLM-call counter). Before then,
-                                // `context_usage.total_tokens` is a history-only estimate
-                                // (the runtime's `emit_session_state` uses `live_tokens`,
-                                // which excludes the system prompt / tool defs), so scaling
-                                // the assembled section byte-shares by it produces wildly
-                                // small per-section numbers (a 3.4 KB system prompt shown
-                                // as ~15 tok). Without the anchor, DebugPanel falls back to
-                                // the self-consistent per-section `token_estimate`.
-                                realTotalTokens={
-                                  contextUsage && (contextUsage.iteration ?? 0) > 0
-                                    ? contextUsage.total_tokens
-                                    : undefined
-                                }
-                              />
-                            ))}
-                          </ListBox>
-                        )}
-                      </ExpandableRow>
-                    </ListBox>
-                    <CompressionHistoryCard
-                      agentId={selectedAgentId}
-                      sessionId={activeSessionId}
-                    />
-                  </>
-                )
-              )}
-            </div>
-          )}
-        </OverlayScrollbar>
-      )}
 
       {/* ── Status tab content ───────────────────────────────────── */}
       {tab === "status" && (

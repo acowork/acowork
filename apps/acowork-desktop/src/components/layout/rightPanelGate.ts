@@ -86,24 +86,29 @@ export interface PanelVisibility {
  */
 export const PINNED_PANEL_TABS: readonly PanelTab[] = ["workspace"];
 
+/**
+ * The nav items of `AgentPanelsDialog`, in order.
+ *
+ * `debug` is the last page and it is ALWAYS there: DevMode is off by default
+ * and rarely used, so it earns neither a prominent slot nor its own rail tile
+ * — but the switch that turns it on lives on that page, so hiding the page
+ * until DevMode is on would be a door locked from the inside (which is what
+ * the old `debugMode` parameter did). `workspace` never comes here: that one
+ * stayed in the pane.
+ *
+ * A module constant, not a per-render array: the dialog feeds this list into
+ * hook dependency arrays, and a fresh array every render would re-run them all.
+ */
 const DIALOG_PANEL_TABS: readonly PanelTab[] = [
     ...SETUP_SECTION_TABS,
     "status",
     "memory",
     "tasks",
+    "debug",
 ];
-const DIALOG_PANEL_TABS_DEBUG: readonly PanelTab[] = [...DIALOG_PANEL_TABS, "debug"];
 
-/**
- * The nav items of `AgentPanelsDialog`, in order. `debug` joins them only in
- * debug mode (it is the debug switch plus the snapshots it produces), and
- * `workspace` never does — that one stayed in the pane.
- *
- * Identity is stable per mode because the dialog feeds this list into hook
- * dependency arrays; a fresh array every render would re-run them all.
- */
-export function panelsDialogTabs(debugMode: boolean): readonly PanelTab[] {
-  return debugMode ? DIALOG_PANEL_TABS_DEBUG : DIALOG_PANEL_TABS;
+export function panelsDialogTabs(): readonly PanelTab[] {
+  return DIALOG_PANEL_TABS;
 }
 
 /**
