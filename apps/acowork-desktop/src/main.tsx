@@ -7,6 +7,7 @@ import { initThemePacks } from "./styles/themePacks";
 import { initMonaco } from "./lib/monacoBootstrap";
 import { installClipboardPatches } from "./lib/clipboard";
 import { installMainThreadProbe, installLongTaskObserver } from "./lib/mainThreadProbe";
+import { installRenderRateProbe, noteCommit } from "./lib/renderRateProbe";
 import { installPerfMeasureGc } from "./lib/perfMeasureGc";
 import { installAuthFetchInterceptor } from "./lib/authFetch";
 import { installGatewayAuthBridge } from "./lib/gatewayAuthBridge";
@@ -14,6 +15,7 @@ import { installTokenTransport } from "./lib/session/wiring";
 // ponytail: diagnostic — remove once the slow-start report is root-caused.
 installMainThreadProbe();
 installLongTaskObserver();
+installRenderRateProbe();
 
 // React's dev build emits one `performance.measure` per component render and
 // never clears them; unbounded, that is what grew the renderer into an OOM kill
@@ -195,7 +197,11 @@ window.addEventListener("keydown", (e: KeyboardEvent) => {
 // editor.create with ref cleanup) — deferred.
 ReactDOM.createRoot(document.getElementById("root") as HTMLElement).render(
   <React.StrictMode>
-    <App />
+    {/* Root render-rate canary — lib/renderRateProbe.ts. One increment per
+        commit; the probe turns it into commits/s and warns on a storm. */}
+    <React.Profiler id="root" onRender={noteCommit}>
+      <App />
+    </React.Profiler>
   </React.StrictMode>,
 );
 

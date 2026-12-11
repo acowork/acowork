@@ -22,6 +22,7 @@ import { zeroSizedItems } from "./virtualItemSizes";
 import { StreamingSourceBlock } from "./StreamingSourceBlock";
 import { EmptyState } from "./EmptyState";
 import type { SpeakerKind } from "./speakerBubble";
+import { log } from "../../lib/logger";
 // ADR-050 post-C5 fix: StreamingSourceBlock is used by VML to render
 // isLive assistant blocks (streaming preview).  Thought streaming
 // previews are still rendered inside ExploreBlock via ThinkBlock.
@@ -550,6 +551,59 @@ export const VirtualMessageList = React.forwardRef<
   // (virtual-core 3.16.1), and `followOnAppend` follows appends only while the
   // session is executing and the viewport was already at the end.  Nothing
   // here may write `scrollTop` again.
+
+  // ── Wheel probe (temporary) ───────────────────────────────────────
+  // Question this answers, and nothing else: "切到正在跑的会话后，轮子往上滚却
+  // 被顶回底部，只有点'上箭头'才自由" — is a user scroll-up being UNDONE?
+  //
+  // The first version of this probe checked `scrollTop` one frame after the
+  // wheel, which is too early (the compositor applies wheel scroll later), so it
+  // reported "no scroll" on healthy scrolling. This one samples three times and
+  // only speaks when the offset came BACK to where it was — the yank.
+  //
+  // The mechanism under test: `followOnAppend` is `transcriptScrollPolicy(
+  // sending)`, so while the session executes the virtualizer re-anchors to the
+  // tail on every commit whose (lagging) `scrollOffset` still reads "at the
+  // end". At 60-80 commits/s one lands inside the wheel's own frame, so a
+  // 100 px wheel-up is reverted before it is ever 8 px clear of the end
+  // (`scrollEndThreshold`) — while `jumpToTop` moves thousands of pixels at
+  // once, which is why only the arrow escapes.
+  //
+  // ponytail: diagnostic — one line per second at most, only for an undone
+  // wheel-up. Delete once the report is explained.
+  useEffect(() => {
+    const el = scrollContainerRef.current;
+    if (!el) return;
+    let lastAt = 0;
+    const onWheel = (e: WheelEvent) => {
+      if (e.deltaY >= 0) return; // only a scroll-UP is the reported symptom
+      const before = el.scrollTop;
+      const maxBefore = el.scrollHeight - el.clientHeight;
+      if (maxBefore - before < 200) return; // nothing above: the edge, not a yank
+      if (performance.now() - lastAt < 1000) return;
+      const samples: number[] = [];
+      const sample = () => samples.push(el.scrollTop);
+      requestAnimationFrame(sample);
+      setTimeout(sample, 150);
+      setTimeout(() => {
+        sample();
+        const top = el.scrollTop;
+        // Moved up and stayed: healthy.
+        if (top < before - 8) return;
+        lastAt = performance.now();
+        log.warn(
+          `[vml-yank] dy=${Math.round(e.deltaY)} before=${before} after=${top} ` +
+            `maxBefore=${maxBefore} maxAfter=${el.scrollHeight - el.clientHeight} ` +
+            `samples=${samples.map((s) => Math.round(s)).join("/")} ` +
+            `offset=${virtualizer.scrollOffset} total=${Math.round(virtualizer.getTotalSize())} ` +
+            `count=${messageBlocks.length} first=${virtualizer.getVirtualItems()[0]?.index ?? -1} ` +
+            `sending=${sendingRef.current}`,
+        );
+      }, 300);
+    };
+    el.addEventListener("wheel", onWheel, { passive: true });
+    return () => el.removeEventListener("wheel", onWheel);
+  }, [virtualizer, messageBlocks.length]);
 
   // ── Imperative handle ─────────────────────────────────────
   // Exposes data-derived queries and scroll actions to the parent

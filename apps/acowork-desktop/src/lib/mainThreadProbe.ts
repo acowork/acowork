@@ -2,6 +2,15 @@
 // tens of seconds" report (2026-09-14). Logs to console only (devtools),
 // never to disk. ponytail: diagnostic-only — delete after root cause found.
 
+// The two probes below route through `log.warn` instead of `console.warn`:
+// `log.warn` forwards to the Rust `fe_log` command (target "fe"), so a
+// stall also lands in the desktop log FILE. That matters in the field,
+// where no devtools exist — a silent console warning is invisible there.
+// Both events are rare (a stall >2s, a long task ≥250ms) and already
+// rate-limited, so the extra log IO is not a hot path.
+
+import { log } from "./logger";
+
 /** Long-task floor in ms. 100ms produced huge false-positive floods from
  *  normal React 18 reconcile + lazy image/icon decode on the Harness tab
  *  (every model row spawns a remote SVG fetch + decode). 250ms keeps the
@@ -25,7 +34,7 @@ export function installMainThreadProbe(tag = "mt-probe"): void {
     const gap = now - last;
     last = now;
     if (gap > 2000) {
-      console.warn(
+      log.warn(
         `[${tag}] main-thread blocked ~${Math.round(gap)}ms ` +
           `(tick ${new Date().toISOString()})`,
       );
@@ -52,7 +61,7 @@ export function installLongTaskObserver(): void {
       );
       if (!first) return;
       lastEmittedAt = now;
-      console.warn(
+      log.warn(
         `[longtask] ${Math.round(first.duration)}ms ` +
           `start=${Math.round(first.startTime)}ms ` +
           `(${entries.length} task(s) this batch)`,
