@@ -27,6 +27,14 @@
 
 ---
 
+## 🖥️ 界面演示
+
+<p align="center">
+  <img src="assets/desktop-chat.png" alt="ACowork 桌面端界面：左侧是机器人与工作区，中间是与 SSE.Rel 的对话，右侧是分支与任务面板。" width="100%" />
+</p>
+
+---
+
 ## ✨ 核心亮点
 
 ACowork 是一个**多用户、分布式、AI 原生的协作平台**。团队成员、AI agent、项目与文档统一装进同一个
