@@ -25,6 +25,7 @@ import { useTranslation } from "../../i18n/useTranslation";
 import { useAgentStore } from "../../stores/agentStore";
 import { useDebugStore } from "../../stores/debugStore";
 import { useFileEditorStore } from "../../stores/fileEditorStore";
+import { useLayoutStore } from "../../stores/layoutStore";
 import { fetchTreeNode, useFileTreeStore } from "../../stores/fileTree/fileTreeStore";
 import type { TreeEntry } from "../../stores/fileTree/types";
 import { getGatewayUrl } from "../../lib/config";
@@ -135,6 +136,9 @@ function FileNode({
     // to preview mode — where Save is disabled (FileEditorPanel). This card
     // exists to edit and save these files, so they always open in Monaco.
     void openFile(agentId, PACKAGE_WORKSPACE, path);
+    // 文件在主区的 tab 里打开，而这棵树长在 Setup 弹框里 —— 弹框不收起，用户
+    // 只看到"双击了没反应"。收起是这颗双击唯一的可见结果。
+    useLayoutStore.getState().setPanelsDialogOpen(false);
   }, [agentId, isDir, openFile, path]);
 
   return (

@@ -146,6 +146,10 @@ export async function openTaskExecSession(
   if (!(await sessionExists(hit.agentInstanceId, hit.execSessionId))) return "gone";
 
   useLayoutStore.getState().requestNavView("chat");
+  // 收掉 Setup 弹框：这颗按钮长在弹框的 Tasks 页里，主区被我们换了面而弹框还
+  // 盖在上面，用户看到的就是"点了没反应"。跳转失败时不收（弹框留着，提示才
+  // 有地方显示）。
+  useLayoutStore.getState().setPanelsDialogOpen(false);
   useAgentStore.getState().selectAgent(hit.agentInstanceId);
   await useChatStore.getState().openSession(hit.agentInstanceId, hit.execSessionId, { prepend: true });
   useChatSessionStore.getState().setMode(hit.agentInstanceId, "exec");

@@ -61,6 +61,10 @@ vi.mock("../../lib/config", () => ({
 }));
 
 import { PromptsSkillsCard } from "./PromptsSkillsCard";
+import { useLayoutStore } from "../../stores/layoutStore";
+
+/** The real layout store: the card must close the setup dialog it lives in. */
+const layoutState = () => useLayoutStore.getState();
 
 /** Root listing the two whitelisted subtrees, as the Runtime serves it. */
 const ROOT = {
@@ -110,6 +114,7 @@ function renderCard() {
 describe("PromptsSkillsCard", () => {
   beforeEach(() => {
     vi.clearAllMocks();
+    layoutState().setPanelsDialogOpen(false);
     h.fetchTreeNode.mockImplementation(async (_agent: string, _ws: string, relPath: string) => {
       if (relPath === "") return ROOT;
       if (relPath === "skills") return SKILL_DIR;
@@ -198,6 +203,14 @@ describe("PromptsSkillsCard", () => {
     fireEvent.dblClick(await screen.findByText("SKILL.md"));
 
     expect(h.openFile).toHaveBeenCalledWith("com.test.agent", "__agent_package__", "skills/greeting/SKILL.md");
+  });
+
+  it("closes the setup dialog on a double click — the tab opens behind it", async () => {
+    layoutState().setPanelsDialogOpen(true);
+    renderCard();
+    fireEvent.dblClick(await screen.findByText("SKILL.md"));
+
+    expect(layoutState().panelsDialogOpen).toBe(false);
   });
 
   it("moves the selection highlight between files", async () => {

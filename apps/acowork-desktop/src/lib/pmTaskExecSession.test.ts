@@ -3,9 +3,44 @@
  *
  * 这条规则住在客户端（群聊转录里找引用行），所以它得有一个能跑的检查：
  * 认错任务 / 认错行，用户就会被送到别人的执行现场。
+ *
+ * 另一半是 `openTaskExecSession` 的副作用：它把主区换到执行面，所以必须顺手
+ * 收起 Setup 弹框 —— 弹框盖着，用户看到的是"点了没反应"。
  */
-import { describe, expect, it } from "vitest";
-import { taskExecSessionIn } from "./pmTaskExecSession";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { taskExecSessionIn, openTaskExecSession } from "./pmTaskExecSession";
+import { useLayoutStore } from "../stores/layoutStore";
+
+const h = vi.hoisted(() => ({
+  fetch: vi.fn(),
+  sessionExists: vi.fn(),
+  openSession: vi.fn(),
+  selectAgent: vi.fn(),
+  setMode: vi.fn(),
+}));
+
+vi.mock("./config", () => ({ getGatewayUrl: () => "http://127.0.0.1:19876" }));
+vi.mock("./session-control", () => ({ sessionExists: h.sessionExists }));
+vi.mock("../stores/authStore", () => ({
+  useAuthStore: { getState: () => ({ accessToken: null }) },
+}));
+vi.mock("../stores/agentStore", () => ({
+  useAgentStore: { getState: () => ({ selectAgent: h.selectAgent }) },
+}));
+vi.mock("../stores/chatStore", () => ({
+  useChatStore: { getState: () => ({ openSession: h.openSession }) },
+}));
+vi.mock("../stores/chatSessionStore", () => ({
+  useChatSessionStore: { getState: () => ({ setMode: h.setMode }) },
+}));
+vi.mock("../stores/projectGroupStore", () => ({
+  useProjectGroupStore: {
+    getState: () => ({
+      groups: [{ project_id: "p-1", session_id: "chat-1" }],
+      fetchGroups: vi.fn(),
+    }),
+  },
+}));
 
 const round = (taskId: string, instance: string, session: string) => ({
   kind: "execution_round",
@@ -37,5 +72,32 @@ describe("taskExecSessionIn", () => {
 
   it("never throws on an empty transcript", () => {
     expect(taskExecSessionIn([], "t-1")).toBeNull();
+  });
+});
+
+describe("openTaskExecSession", () => {
+  beforeEach(() => {
+    vi.stubGlobal("fetch", h.fetch);
+    h.fetch.mockResolvedValue({ ok: true, json: async () => ({ messages: [round("t-1", "i", "s")] }) });
+    h.sessionExists.mockResolvedValue(true);
+    h.openSession.mockResolvedValue(undefined);
+    useLayoutStore.getState().setPanelsDialogOpen(true);
+  });
+
+  afterEach(() => {
+    vi.unstubAllGlobals();
+    vi.clearAllMocks();
+  });
+
+  it("closes the setup dialog it was clicked from once the jump succeeded", async () => {
+    expect(await openTaskExecSession("p-1", "t-1")).toBe("ok");
+    expect(useLayoutStore.getState().panelsDialogOpen).toBe(false);
+    expect(h.openSession).toHaveBeenCalledWith("i", "s", { prepend: true });
+  });
+
+  it("leaves the dialog open when there is nothing to jump to", async () => {
+    h.fetch.mockResolvedValue({ ok: true, json: async () => ({ messages: [] }) });
+    expect(await openTaskExecSession("p-1", "t-1")).toBe("not_found");
+    expect(useLayoutStore.getState().panelsDialogOpen).toBe(true);
   });
 });
