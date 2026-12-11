@@ -68,11 +68,10 @@ pub enum RuntimeError {
     #[error("Memory error: {0}")]
     Memory(String),
 
-    /// LLM summary quality/format gate failure (distillation & compaction).
+    /// LLM summary failure (distillation & compaction).
     ///
-    /// See [`crate::episode_distill::SummaryError`] — retryable variants
-    /// (`Empty`, `MissingBlock`) step down the distillation target chain,
-    /// while `LowQuality` discards the output (quality-over-nothing).
+    /// See [`crate::episode_distill::SummaryError`] — `Empty` and `Truncated`
+    /// step down the distillation target chain; nothing is written on failure.
     #[error("Summary error: {0}")]
     Summary(#[from] crate::episode_distill::SummaryError),
 

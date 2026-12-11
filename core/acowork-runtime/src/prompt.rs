@@ -97,10 +97,12 @@ Every original user intent and explicit constraint from the conversation, even i
 ///    addressed to you" — the replayed history very often ends in a user message,
 ///    so the appended instruction would otherwise read as a second request in the
 ///    same turn.
-/// 2. Only `<summary>` is requested. `<user_intent>` is gone: user messages are
-///    no longer compressed (ADR-131 §3.1), and todo state travels as its own
-///    round. Asking a model to re-extract constraints out of a long history is
-///    the low-success move that ADR deleted.
+/// 2. No output wrapper is requested: the model returns plain handoff text and
+///    the runtime wraps it in the `<summary>` marker itself (same split as
+///    codex's `SUMMARY_PREFIX` and dsh's `<compacted-summary>`). Asking the
+///    model for the tag made a formatting slip look like a failed compaction.
+///    `<user_intent>` is gone too: user messages are no longer compressed
+///    (ADR-131 §3.1), and todo state travels as its own round.
 /// 3. The language rule is two sentences instead of a three-level fallback with
 ///    examples — the model already sees the user identity block in the system
 ///    prompt.
@@ -112,12 +114,11 @@ pub const COMPACT_PROMPT: &str = r#"CONTEXT CHECKPOINT COMPACTION. The messages 
 
 Include: current progress and key decisions; what remains to be done (clear next steps); critical data needed to continue — file paths, commands, ids, error text, exact names.
 
-Output only one block, nothing outside it:
-<summary>…</summary>
+Answer with the handoff text and nothing else. The runtime stores it as the compaction marker, so do not add wrapper tags (`<summary>`), a preamble, or a sign-off.
 
-- Do not call any tool. Output only that block.
+- Do not call any tool. Output only that text.
 - Prose only — never echo [User]: / [Assistant]: / [Tool(...)]: role labels.
-- If the history already contains a <summary> block, keep what is still true and merge the new information into it; do not copy it forward verbatim.
+- If the history already contains a compaction summary, keep what is still true and merge the new information into it; do not copy it forward verbatim.
 - User messages are preserved verbatim outside this summary, and the todo state travels separately — do not restate either.
 - Write in the language of the conversation. If it is too short or ambiguous to tell, use the language named in the user identity block."#;
 
@@ -333,13 +334,16 @@ mod tests {
     use super::*;
 
     /// ADR-131 §3.3.3: the per-agent `summary.md` is appended to the instruction,
-    /// never substituted for the system prompt, and the generic contract still
-    /// asks for exactly one block.
+    /// never substituted for the system prompt, and the generic contract asks
+    /// for plain handoff text (the runtime adds the `<summary>` marker).
     #[test]
-    fn compaction_instruction_appends_the_agent_part_and_asks_for_one_block() {
+    fn compaction_instruction_appends_the_agent_part_and_asks_for_no_block() {
         let generic = build_compaction_instruction(None);
         assert_eq!(generic, COMPACT_PROMPT);
-        assert!(generic.contains("<summary>"));
+        assert!(
+            !generic.contains("<summary>…</summary>"),
+            "the model must not be asked to emit the marker the runtime adds"
+        );
         assert!(
             !generic.contains("<user_intent>"),
             "the user-intent contract is gone: user text is kept verbatim"

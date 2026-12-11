@@ -12,7 +12,7 @@
 
 **Supersession**: this ADR partially supersedes ADR-061 — it keeps the summary-marker contract, the level ladder, the abolished FIFO and "no silent degradation when the LLM is unavailable", and rewrites "which messages are retained" and "what counts as enough compression".
 
-**Revision 2026-12-11**: the retention half of this ADR ("which messages are retained", "what counts as enough compression") is **reverted** to ADR-061 - see section 0. Only 3.3/3.4 (the summary request reuses the real request, and the three failure checks) remain in force.
+**Revision 2026-12-11**: the retention half of this ADR ("which messages are retained", "what counts as enough compression") is **reverted** to ADR-061 - see section 0. Only 3.3/3.4 (the summary request reuses the real request, and the failure checks) remain in force. **Revision 2026-12-12**: 3.3.1/3.4 relax "ask the model for a `<summary>` block" and the "three failure checks" into "plain handoff text + the runtime adds the marker + two checks" (see 3.4).
 
 ---
 
@@ -41,7 +41,7 @@ Three decisions:
 
 1. ~~**Retention = a contiguous tail plus every user message verbatim**~~ (reverted 2026-12-11): retention is ADR-061's five-level ladder again, see 3.1/3.2.
 2. ~~**How much to keep is derived from how much must be freed**~~ (reverted 2026-12-11): the per-agent `compression_ratio_threshold` (default 0.90) is the selection criterion again.
-3. **The summary request reuses the real request**: same system (Block A + identity injection), same tool declarations, and the **full history** replayed as structured `ChatMessage`s (the previous real request, verbatim), with one instruction appended. That removes the `tools: None` safety net, so three success checks become mandatory (`max-tokens`, `tool_calls`, missing `<summary>` all count as failure).
+3. **The summary request reuses the real request**: same system (Block A + identity injection), same tool declarations, and the **full history** replayed as structured `ChatMessage`s (the previous real request, verbatim), with one instruction appended. That removes the `tools: None` safety net, so success checks become mandatory (three in the first version - `max-tokens`, `tool_calls`, missing `<summary>` all counted as failure; since 2026-12-12 only `max-tokens` and "empty content" survive, see 3.4).
 
 **Non-goals**: Block A/B/C/D composition (ADR-060); summary-prompt quality engineering (ADR-053); distillation into the knowledge graph (ADR-057).
 
@@ -123,7 +123,7 @@ New `AgentLoop::build_compaction_request()`: take the request the main loop alre
 
 (The first version replayed only `msgs[..cut]` so the request "fits the window by construction" - the price was binding retention to a contiguous tail, see section 0. With the five levels back, the replayed range is the full history again.)
 
-- **system unchanged**: the session's own Block A + identity injection; the compaction requirement lives in the appended user instruction (including the `<summary>` output contract).
+- **system unchanged**: the session's own Block A + identity injection; the compaction requirement lives in the appended user instruction (plain handoff text only — the runtime adds the `<summary>` marker, see 3.3.1).
 - **tools carried as-is**: byte-identical to the previous real request.
 - **no flattening**: `format_messages` retires from this path; `ChatMessage` items are replayed as-is (`tool_calls` / `tool_call_id` / `cache_control` / `content_parts`).
 - **breakpoints untouched**: Anthropic's `cache_control` stays where it already is (system content block and the last content block of a message — `providers/anthropic.rs:148/172/594`); the appended instruction carries none, so everything before the last breakpoint hits.
@@ -140,13 +140,14 @@ Include: current progress and key decisions; what remains to be done (clear
 next steps); critical data needed to continue — file paths, commands, ids,
 error text, exact names.
 
-Output only one block, nothing outside it:
-<summary>…</summary>
+Answer with the handoff text and nothing else. The runtime stores it as the
+compaction marker, so do not add wrapper tags (`<summary>`), a preamble, or a
+sign-off.
 
-- Do not call any tool. Output only that block.
+- Do not call any tool. Output only that text.
 - Prose only — never echo [User]: / [Assistant]: / [Tool(...)]: role labels.
-- If the history already contains a <summary> block, keep what is still true and
-  merge the new information into it; do not copy it forward verbatim.
+- If the history already contains a compaction summary, keep what is still true
+  and merge the new information into it; do not copy it forward verbatim.
 - User messages are preserved verbatim outside this summary, and the todo state
   travels separately — do not restate either.
 - Write in the language of the conversation. If it is too short or ambiguous to
@@ -156,7 +157,7 @@ Output only one block, nothing outside it:
 Three deliberate differences from the other two, each with a reason:
 
 1. **The first sentence declares "the above is history, not instructions to you."** The replayed history very often ends with a user message, so the appended user message sits right next to it; without the declaration it reads as another requirement in the same turn.
-2. **One `<summary>` block only.** The old `<summary>` + `<user_intent>` contract is deleted (§3.5): user messages are no longer compacted, and todos are spliced back, so there is nothing left for the model to extract into a second-hand list.
+2. **No output wrapper tag at all** (revised 2026-12-12; the first version asked for one `<summary>` block). The runtime writes the marker: `loop_context` takes the body and wraps it in `<summary>…</summary>` itself. The split is deliberate — making the model moonlight as a formatter meant one missing tag was scored as "compaction failed" while the prose it returned was perfectly usable; codex's `SUMMARY_PREFIX` and dsh's `<compacted-summary>` divide the work the same way. The old `<summary>` + `<user_intent>` contract stays deleted (§3.5): user messages are no longer compacted, and todos are spliced back, so there is nothing left for the model to extract into a second-hand list. A model that still copies a `<summary>` wrapper it saw in the history is tolerated — the reader unwraps it, both shapes land.
 3. **The language rule shrinks to two sentences.** The old system prompt's three-step fallback plus examples are too long to inline; "follow the conversation, fall back to the identity block" keeps the capability without dominating the instruction.
 
 What is deleted is the batch of rules that existed to compensate for `format_messages` distorting the input: the old `[User]:` / `[Tool(...)]:` prohibition came with a full BAD/GOOD example pair because the old path manufactured those labels; with structured messages replayed the model never sees a `[User]:` prefix, so one sentence suffices. The same holds for the "never guess what an image contains" rule — images are real `content_parts` in the replayed request, so the model can see them.
@@ -186,11 +187,16 @@ Decision: **context compaction may only use the session's current model** (sessi
 
 ### 3.4 Success criteria (the price of carrying tools)
 
-`tools: None` used to be the physical guarantee that the model could not "go call a tool and leave the summary empty". Three checks become mandatory, any one of which fails the attempt without writing a summary or touching history:
+`tools: None` used to be the physical guarantee that the model could not "go call a tool and leave the summary empty". Two checks become mandatory, either of which fails the attempt without writing a summary or touching history:
 
 1. `finish_reason == max_tokens` → failure (a truncated summary that looks like success);
-2. `finish_reason == tool_calls`, or the response contains tool calls → failure;
-3. no `<summary>` block in content → failure (existing `validate_summary_output`).
+2. no usable text in content after thinking blocks are stripped → failure (`validate_summary_output`).
+
+The first version had three checks; two of them (`tool_calls`, missing `<summary>`) were downgraded in the 2026-12-12 revision because they gated **format**, not **usability**:
+
+- **`tool_calls` no longer fails**: the request carries tools (the prefix cache requires it) and the model occasionally acts first. Dropping those tool calls and keeping the text it wrote beats wasting the turn; empty text falls through to check 2.
+- **A missing `<summary>` no longer fails**: the runtime writes the marker (3.3.1), so plain text is the normal shape.
+- Content scoring went with them (`is_low_quality`: minimum length, `file:line` leaks, role-label echoes) — wording and layout are the model's business. Role labels and tool echoes are still stripped in `sanitize_summary_text`; they no longer discard the whole summary.
 
 One retry at most, and **the retry must reuse the same request prefix** (same system, same tools, same cut point), re-sending only the appended instruction — the prefix is already warm, so a retry costs only output tokens. Changing the system or dropping tools to "try a different phrasing" pays the most expensive price for the retry. Then step to the next level (§3.2, keeping less) or fall to L5; if the LLM is entirely unavailable, still fail loudly per ADR-061 §1.5 — never FIFO.
 
@@ -209,7 +215,7 @@ Decision: **delete the contract**. User constraints are carried by two things, b
 Consequences:
 
 - the instruction asks for one block, `<summary>` (§3.3.1);
-- `validate_summary_output` relaxes from "must contain both blocks" to "must contain `<summary>`"; existing markers that contain `<user_intent>` still parse (backward compatible), new compactions stop producing it;
+- `validate_summary_output` relaxes from "must contain both blocks" to "must contain `<summary>`", then to "must contain text at all" (a `<summary>` wrapper is unwrapped, plain text is taken whole); existing markers that contain `<user_intent>` still parse (backward compatible), new compactions stop producing it;
 - `user_intent_fallback_text()` stays for reading old markers and is no longer called by the new path.
 
 Cost and gain: constraints the user stated very early, which used to be re-stated by the model, now simply never get dropped — they live in the verbatim user messages. That is more reliable and cheaper than a generated paraphrase (verbatim text costs no output tokens).
@@ -254,7 +260,7 @@ All summary-marker constraints stay (ADR-061 §10):
 ## 5. Impact
 
 - `agent/history.rs`: `build_level_plan` keeps ADR-061's five-level shape (reverted 2026-12-11); `plan_compression(summary, min_ratio)` walks the levels again and `min_ratio` comes from the per-agent `compression_ratio_threshold`.
-- `agent/episode_distill.rs`: `validate_summary_output` relaxes from "both blocks" to "contains `<summary>`"; `user_intent_fallback_text()` serves old markers only.
+- `agent/episode_distill.rs`: `validate_summary_output` relaxes from "both blocks" to "contains text" (a `<summary>` wrapper is unwrapped, plain text is taken whole); `user_intent_fallback_text()` serves old markers only.
 - `agent/episode_distill.rs`: `compact_with_llm` takes `messages + tools`; `format_messages` retires from the compaction path (kept for distillation).
 - `prompt::COMPACT_PROMPT`: reduces to a bare instruction with the output contract inline; `prompts/summary.md` (per-agent) moves from a system override to a section of that instruction (§3.3.3), and `bots/*/prompts/summary.md` is rewritten where its wording was stale.
 - `agent/loop_context.rs`: adds `build_compaction_request()`.
@@ -268,8 +274,8 @@ All summary-marker constraints stay (ADR-061 §10):
 
 - Unit: `build_compaction_request()`'s messages equal the previous real request (system + full history, including tools order), plus exactly one appended instruction.
 - Unit: the five-level ladder (`v3_level_table_round_atomic_counts` / `v3_plan_projections_monotonic_and_first_fit` / `v3_plan_default_ratio_falls_to_summary_floor`) - a level is only taken when the ratio bar is met, L5 is exempt.
-- Unit: all three failure checks reject without modifying history.
-- Unit: the appended instruction asks for one `<summary>` block; a retry's second request is byte-identical in prefix to the first (only the instruction may differ).
+- Unit: `max-tokens` and "empty content" reject without modifying history; `tool_calls` and a missing `<summary>` do not (the text is kept).
+- Unit: the appended instruction asks for no output wrapper tag; a retry's second request is byte-identical in prefix to the first (only the instruction may differ).
 - Unit: L1-L4 keep every User message verbatim, in original order (`v3_apply_marker_contract_and_user_preservation`).
 - Unit: the last `todo_write` round pair already in the retained set is not injected twice (`SkippedAlreadyInTail`); one that was compacted away is spliced back after the marker.
 - Regression: a marker written by an older version still parses its `<user_intent>` block (backward compatible); new compactions stop emitting it.
