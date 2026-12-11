@@ -55,8 +55,6 @@
 
 <text x="800" y="66" font-family="-apple-system,BlinkMacSystemFont,&quot;Segoe UI&quot;,Roboto,&quot;Helvetica Neue&quot;,Arial,&quot;Noto Sans&quot;,sans-serif" font-size="52" font-weight="800" text-anchor="middle" letter-spacing="1" class="f3">ACowork</text>
 <text x="800" y="104" font-family="-apple-system,BlinkMacSystemFont,&quot;Segoe UI&quot;,Roboto,&quot;Helvetica Neue&quot;,Arial,&quot;Noto Sans&quot;,sans-serif" font-size="20" font-weight="400" text-anchor="middle" class="f4">Your AI colleague runs on your own devices — you drive it from anywhere.</text>
-<ellipse cx="800" cy="495" rx="400" ry="115" fill="#3FC0A4" fill-opacity="0.07" />
-<ellipse cx="800" cy="495" rx="400" ry="115" fill="none" stroke="#3FC0A4" stroke-opacity="0.28" stroke-width="1.5" stroke-dasharray="3 8" />
 <path d="M 706 246 C 640 300, 540 350, 500 424" fill="none" stroke-width="2.2" stroke-linecap="round" marker-end="url(#ar_soft)" class="s5" />
 <path d="M 742 296 C 706 330, 688 380, 688 440" fill="none" stroke-width="2.2" stroke-linecap="round" marker-end="url(#ar_soft)" class="s5" />
 <path d="M 858 296 C 894 330, 912 380, 912 440" fill="none" stroke-width="2.2" stroke-linecap="round" marker-end="url(#ar_soft)" class="s5" />
