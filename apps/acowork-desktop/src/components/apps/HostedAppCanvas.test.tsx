@@ -154,10 +154,12 @@ describe("HostedAppCanvas", () => {
         expect(h.pickDir).not.toHaveBeenCalled();
     });
 
-    it("never asks on a first save, even when the app calls it Save As", async () => {
-        // gridcraft 的文档在宿主里没有文件路径，File › Save 每次都会走它自己的
-        // 「Save As」页面。首次保存问了位置，就是「保存一直弹框」。
-        const pickDir = h.pickDir;
+    it("asks on a FIRST Save As: having no entry yet does not mean no dialog", async () => {
+        // 旧实现按 `binding && saveAs` 判断，第一次点 Save As 时还没绑定，于是
+        // 不弹框、悄悄用 app 的名字落进 我的文档 —— 用户看到「点了没反应」，
+        // 第二次（已绑上）才弹。现在只看 app 的意图。
+        h.pickDir.mockResolvedValue({ dirId: "dir-other", fileName: "我的表.xlsx" });
+        h.importDoc.mockResolvedValueOnce({ doc_id: "doc-1", name: "我的表", ext: "xlsx" });
         render(<HostedAppCanvas app={app} />);
         await waitFor(() => expect(h.save).toBeTruthy());
 
@@ -165,8 +167,22 @@ describe("HostedAppCanvas", () => {
             await h.save!({ name: "Book1.xlsx", bytes: bytes(1), saveAs: true });
         });
 
-        expect(pickDir).not.toHaveBeenCalled();
-        expect(h.importDoc.mock.calls[0][0]).toBe("dir-home");
+        expect(h.pickDir).toHaveBeenCalledWith({ fileName: "Book1.xlsx", preferredDirId: "dir-home" });
+        expect(h.importDoc.mock.calls[0][0]).toBe("dir-other");
+        expect(h.importDoc.mock.calls[0][1].name).toBe("我的表.xlsx");
+    });
+
+    it("cancelling a first Save As writes nothing and tells the app the save failed", async () => {
+        // 用户在新文档上点另存为又取消：不能悄悄落一份到 我的文档。
+        render(<HostedAppCanvas app={app} />);
+        await waitFor(() => expect(h.save).toBeTruthy());
+
+        await expect(
+            act(async () => {
+                await h.save!({ name: "Book1.xlsx", bytes: bytes(1), saveAs: true });
+            }),
+        ).rejects.toThrow(/cancel/i);
+        expect(h.importDoc).not.toHaveBeenCalled();
     });
 
     it("Save As after a Save starts a new entry and rebinds the canvas to it", async () => {

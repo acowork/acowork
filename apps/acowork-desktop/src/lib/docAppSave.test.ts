@@ -217,15 +217,33 @@ describe("saveAppFileToDoc", () => {
         });
     });
 
-    it("does not ask on a FIRST save even when the app calls it Save As", async () => {
-        // gridcraft 的文档在宿主里没有文件路径，于是它每一次 File › Save 都走自己的
-        // 「Save As」页面、都报 saveAs。按 flag 弹框就是「保存一直被问位置」。
-        const pickDir = vi.fn();
+    it("asks on a FIRST Save As too: no binding yet does not mean the user wants no dialog", async () => {
+        // 第一次点 Save As 时 surface 还没有条目（`binding=null`）。旧实现因此跳过
+        // 选择器、悄悄用 app 的名字落进 我的文档 —— 用户看到的是「点了没反应」，
+        // 然后第二次（此时已绑上）才弹框。`binding` 为空只说明没存过。
+        const pickDir = vi.fn().mockResolvedValue({ dirId: "dir-other", fileName: "我的表.xlsx" });
         const out = await saveAppFileToDoc({
             binding: null,
             name: "Book1.xlsx",
             bytes: new Uint8Array([1]),
             saveAs: true,
+            pickDir,
+        });
+        expect(pickDir).toHaveBeenCalledWith({ fileName: "Book1.xlsx", preferredDirId: "dir-home" });
+        expect(mocks.importDoc.mock.calls[0][0]).toBe("dir-other");
+        expect(mocks.importDoc.mock.calls[0][1].name).toBe("我的表.xlsx");
+        expect(out.action).toBe("created");
+    });
+
+    it("still does not ask on a plain first save", async () => {
+        // 普通保存（`saveAs: false`）永远不问：这正是 gridcraft「每按一次保存就被
+        // 问一次目录」那个回归的反面。
+        const pickDir = vi.fn();
+        const out = await saveAppFileToDoc({
+            binding: null,
+            name: "Book1.xlsx",
+            bytes: new Uint8Array([1]),
+            saveAs: false,
             pickDir,
         });
         expect(pickDir).not.toHaveBeenCalled();

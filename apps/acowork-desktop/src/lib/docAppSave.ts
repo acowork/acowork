@@ -9,10 +9,12 @@
  * 2. **默认落 `我的文档`**（`GET /user-docs` 的 `home`）。选择器可以换目录，
  *    但默认就是它，不让用户每次从头找。
  * 3. **保存 ≠ 另存为**：已经有绑定、app 又没要另存为，那就是**原位覆盖** ——
- *    不问目标、不查重名、不产生第二个文件。只有 app 明确 `saveAs` 才问目录。
- *    宿主**不**从文件名猜另存为：`gridcraft` 的桥恒发 `saveAs: false`，而它的
- *    Save As 只是换个文件名（或换个扩展名导出），靠名字推断会把普通保存误判
- *    成另存为，用户每按一次保存就被问一次目录。
+ *    不问目标、不查重名、不产生第二个文件。只有 app 明确 `saveAs` 才问目录，
+ *    而且**第一次保存也一样问**：`binding` 为空只说明这篇还没存过，不说明
+ *    用户不要选位置（第一次点 Save As 悄悄落到 我的文档 = 用户说的「点了没反应」）。
+ *    宿主**不**从文件名猜另存为：普通保存传 `saveAs: false`、Save As 页传
+ *    `true`，由 app 的 `SaveIntent` 决定；靠名字推断会把普通保存误判成另存为，
+ *    用户每按一次保存就被问一次目录。
  * 4. **新建条目才去重名**：`名字 (2).docx`。`doc` 的 import 接口对重名直接 409，
  *    覆盖是数据丢失，所以只有走新建时才把空闲名字算出来。
  * 5. 返回的 `binding` 必须被调用方用来 **rebind** 预览面板（`openDoc`）：
@@ -267,12 +269,18 @@ export async function saveAppFileToDoc(input: {
         // 不悄悄退回 agent 工作区。
         throw new Error(`${NO_USER_DOCS_HOME}: sign in to save into 我的文档`);
     }
-    // 只有「已经有文档、又要另存为」才问：那才是「存成哪个名字、放到哪」的问题。
+    // app 要另存为就问，**包括第一次**：`binding` 为空只说明这篇还没存过，
+    // 不说明用户不要选位置 —— 第一次点 Save As 不弹框、悄悄用 app 自己的
+    // 名字落到 我的文档，用户看到的就是「点了没反应」。
+    // `binding` 在场的判断留给上面的原位覆盖分支（`!saveAs`），这里不看它。
     let dirId = homeDirId;
     let entryName = fileName;
-    if (saveAs && binding) {
+    if (saveAs) {
         if (!pickDir) throw new Error("Save As needs pickDir: refusing to guess a target");
-        const picked = await pickDir({ fileName, preferredDirId: homeDirId });
+        // 这份文档已经在一个目录里时，默认就落在它旁边：用户点另存为是要换个
+        // 名字，不是要把它从收藏的目录里挪回 我的文档。
+        const preferredDirId = binding?.dirId ?? homeDirId;
+        const picked = await pickDir({ fileName, preferredDirId });
         if (!picked) throw new SaveCancelled();
         dirId = picked.dirId;
         entryName = withAppExtension(baseName(picked.fileName), fileName);
