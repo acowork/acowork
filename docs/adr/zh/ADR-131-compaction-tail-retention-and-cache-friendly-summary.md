@@ -10,7 +10,22 @@
 - [ADR-061](./ADR-061-context-compression-byte-budget.md)（上下文压缩 5 级递减策略 —— 本 ADR **修订**其 §6 保留形态与 §3.3 目标）
 - [ADR-066](./ADR-066-usage-accounting.md)（用量四元组记账）
 
-**修订关系**：本 ADR 部分取代 ADR-061 —— 保留其"summary marker 契约 + 5 级递减 + FIFO 废止 + LLM 不可用不降级"的骨架，重写"保留哪些消息"与"压缩比达标"两部分。
+**修订关系**：本 ADR 部分取代 ADR-061 —— 保留其"summary marker 契约 + 5 级递减 + FIFO 废止 + LLM 不可用不降级"的骨架。**2026-12-11 修订**：本 ADR 对 ADR-061"保留哪些消息"与"压缩比达标"的重写已被回退（见 §0），只有 §3.3/§3.4（摘要请求复用真实请求、三道失败判定）继续有效。
+
+---
+
+## 0. 修订 2026-12-11：保留策略回退，摘要请求保留
+
+初版把两件独立的事绑进了一个改动：
+
+1. **摘要请求的形状**（§3.3）：system 换成 `COMPACTION_SYSTEM_PROMPT`、`tools: None`、历史序列化成 `[User]: …` 纯文本 —— 这三处任一处就让前缀缓存从第一个 token 起全部落空，一次压缩按全量历史计费。**这一项是对的，保留。**
+2. **压缩后的保留形态**：把 5 级挑选规则（L1–L4 的 assistant 窗口 + verbatim/fold 工具结果）换成 `overflow + headroom` 的单段尾部。**这一项是错的**：保留策略发生在摘要之后，既不改变喂给摘要模型的输入，也不影响缓存命中，没有任何理由跟着改。实际效果还更差——`overflow` 以 100% 预算为基准、触发线却在 90%，`overflow` 恒为 0，尾部实际恒等于 headroom 一档（约 10K），比 L1/L2 保留得少得多。
+
+修订后的分工：
+
+- **摘要请求**：保持 §3.3 —— 原样重放真实请求（system + tools + **全量历史**），末尾追加一条指令。缓存收益来自"形状相同"，与保留无关。
+- **保留策略**：恢复 ADR-061 §6/§20 的 5 级逐级试算 + per-agent `compression_ratio_threshold`（默认 0.90），顺序不变：先摘要 → 用真实摘要大小选级 → apply。
+- **`<user_intent>` 不再恢复**（ADR-131 §3.5 的结论保留）：用户约束由 L1–L4 保留的 user 原文承载，L5 兜底时靠 `todo_write` 轮对（ADR-060 v2 §5.4）；需要长期约束就写进 todo。
 
 ---
 
@@ -20,9 +35,9 @@
 
 三条决定：
 
-1. **保留形态 = 尾部连续段 + 全部 user 原文**。删除 L1–L4 的"挑选最近 K 个 assistant + 工具结果 verbatim/fold"，改为：`[system 前缀] + [summary marker] + [cut 之前的 User 消息原文] + [尾部连续段 msgs[cut..]]`。用户约束靠原文活着，不再靠模型提炼（§3.5）。
-2. **保留多少由"要腾出多少"算出来**，而不是由"压缩后只剩 10%"算出来。`tail_budget = overflow + headroom`，headroom 默认 10K tokens；多级退化为**headroom 递减的档位**（10K → 5K → 0）+ L5 兜底，不再是五套挑选规则。
-3. **摘要请求复用真实请求**：同一份 system（Block A + identity 注入）、同一份 tools 声明、以及被压缩区间那段结构化 `ChatMessage`（`msgs[..cut]`，是上一次真实请求的真前缀），只在末尾追加一条压缩指令。随之必须补上三道成功判定（`max-tokens` / `tool_calls` / 无 `<summary>` 均判失败），因为 `tools: None` 这道"模型没工具可调"的防线不再存在。
+1. ~~**保留形态 = 尾部连续段 + 全部 user 原文**~~（2026-12-11 回退）：保留形态恢复 ADR-061 §6/§20 的 5 级逐级试算，见 §3.1/§3.2。
+2. ~~**保留多少由"要腾出多少"算出来**~~（2026-12-11 回退）：恢复 per-agent 压缩比目标 `compression_ratio_threshold`（默认 0.90）作为选级判据。
+3. **摘要请求复用真实请求**：同一份 system（Block A + identity 注入）、同一份 tools 声明、以及**全量历史**那段结构化 `ChatMessage`（就是上一次真实请求的原样重放），只在末尾追加一条压缩指令。随之必须补上三道成功判定（`max-tokens` / `tool_calls` / 无 `<summary>` 均判失败），因为 `tools: None` 这道"模型没工具可调"的防线不再存在。
 
 **非目标**：Block A/B/C/D 的构成（ADR-060 定）；summary 文本质量的提示词工程（ADR-053 定）；蒸馏入图（ADR-057）。
 
@@ -51,63 +66,58 @@
 
 ## 3. 决策
 
-### 3.1 保留形态：尾部连续段 + 前缀摘要
+### 3.1 保留形态：ADR-061 的 5 级保留（2026-12-11 回退，本 ADR 不再改动）
 
-压缩后的历史固定为四段：
+> 修订说明见 §0。此处恢复 ADR-061 §6/§20 的保留形态：本 ADR 只保留"摘要请求复用真实请求"（§3.3），不再规定压缩后保留什么。
 
-```
-[Block A / system 前缀]                       ← 不动（ADR-060）
-[summary marker（含历史累积摘要）]             ← 新的，User + name="compaction_summary"
-[cut 之前的所有 User 消息原文，按原序]          ← 用户原话不压、不失真
-[尾部连续段：msgs[cut..] 原样克隆]             ← verbatim
-```
-
-保留集合一行谓词就够：`idx < cut && role == User` 的原文，加上 `idx >= cut` 的全部（两段按原序拼接，index 互斥，不会重复）。于是：
-
-- **用户消息永远原样活着**，ADR-061 L1–L4 的"保留全部 user"这条语义被保住，但不靠模型提炼，靠原文。
-- 尾部段连续，assistant `tool_calls` 与 tool 消息天然成对，边界只要不落在"tool 消息与其 owner 之间"。
-- 省掉了逐消息 rank 计算、`RoundMode` 状态机、verbatim/fold 两档工具结果、以及整个 `<user_intent>` 契约（见 §3.5）——全是删除。
-
-**唯一保留的既有语义**：L5 的"最新图片必须活过压缩"（ADR-061 §19.5）。它在尾部段里天然满足；图片若在 `cut` 之前，按既有 `fold_image_parts` 折成标签。
-
-### 3.2 保留多少：由溢出量算
-
-设 `budget = effective_input_budget`（可用输入预算），`current = 当前 token`，`overflow = current - budget`。
+压缩后的历史固定为三段：
 
 ```
-tail_budget = overflow + headroom      // headroom 默认 10K tokens
-cut         = 从尾部向前累积 token 到 tail_budget 的位置（向上取整到消息边界）
+[Block A / system 前缀]                  ← 不动（ADR-060）
+[summary marker（含历史累积摘要）]        ← 新的，User + name="compaction_summary"
+[按级别保留的消息，原序]                  ← L1–L4 见 §3.2 级别表；L5 = 最后一条真实 user（+ 最新图片）
 ```
 
-例（用户算例，按 token 等比）：上下文超窗口 20K → `tail_budget = 20K + 10K = 30K`，保留最新 30K 原文，压缩 30K 之前的全部 → 压缩后 ≈ 30K + summary，窗口留出 10K 余量。
+- **全部 User 消息原文保留**（L1–L4）：用户约束靠原文活着，不靠模型提炼。
+- **最近 K 条 Assistant + 它们自己的工具结果**：轮次是原子单位，assistant 与 tool 成对保留或成对丢弃；工具结果按级别 verbatim 或折叠成占位符（`make_compressed_placeholder`），所以 schema 里不会出现悬空 id。
+- **图片**：最新一张始终保活（ADR-061 §19.5），更早的折叠成标签。
 
-**summary 自己也要占预算**：cut 的真实目标是 `retained_tail + estimated_summary ≤ budget − headroom`。`estimated_summary` 取最近几次压缩的实际 summary token 数（无历史值时用 `SUMMARY_TOKEN_BUDGET`）。只按 `tail_budget` 切，会在 summary 偏大时压缩后仍然超，白升一档。
+### 3.2 保留多少：由压缩比参数选级
 
-**档位必须在下摘要请求之前定**：`cut` 一旦用于重放请求，就不能再被计划改掉——计划若在摘要之后才重新算 `cut`，落在两个 `cut` 之间的消息既没进摘要、也没被保留。所以档位先按 `SUMMARY_TOKEN_BUDGET`（摘要上界）挑定，请求与计划共用一个 `cut`；真实摘要更短，选中档位因此必然仍然装得下。
+`plan_compression(summary, min_ratio)` 从 L1 到 L5 逐个试算（summary 已到手，投影是精确值）：
 
-**多级整合**：不再有"五套挑选规则"，只有一颗旋钮——`headroom`：
+```
+selected = 第一个满足 1 - projected/current >= min_ratio 且 projected <= budget 的级别
+L5       = 兜底，免压缩比判定，只要求 projected <= budget
+```
 
-| 级别 | headroom | 说明 |
+`min_ratio` = per-agent `compression_ratio_threshold`（Agent Setup 面板 / `agent_config.json`），缺省 `MIN_COMPRESSION_RATIO = 0.90`。
+
+| 级别 | 保留 assistant | 工具结果 |
 |---|---|---|
-| L1 | 10K | 默认第一档 |
-| L2 | 5K | L1 的 projected 仍超预算（保留的尾巴太大） |
-| L3 | 0 | 只腾出溢出量，不再留余量 |
-| L5 | — | 兜底：只保留最后一条真实 user（+ 最新图片），其余全压 |
+| L1 | 最近 5 条 | 最近 1 轮 verbatim，其余折叠 |
+| L2 | 最近 5 条 | 全部折叠 |
+| L3 | 最近 3 条 | 全部折叠 |
+| L4 | 最近 1 条 | 全部折叠 |
+| L5 | 无 | — |
 
-档位是**递减**的：`tail_budget` 越大，压缩后的历史越大，投影越容易超预算。所以"上一档没压够"的下一步只能是保留更少，而不是更多。
+**两个 90% 是不同的东西**，不要混：
 
-每档只做同一件事，参数不同。压缩比的"达标"判据也随之改变：**不再是"压缩后 ≤ 10%"，而是"压缩后 ≤ budget - headroom"**——目标从"压得狠"变成"压够了就停"。ADR-061 §3.3 的 `compression_ratio_threshold` 随之废止，per-agent 可调参数改成 `headroom`（默认 10K）。
+- `CONTEXT_COMPACT_PERCENT = 90%`（`loop_context`）：**触发线** —— 投影输入达到可用输入预算的 90% 就发起压缩。
+- `compression_ratio_threshold = 0.90`（Agent 配置）：**目标线** —— 压缩后至少消掉这么多，只在选级时起作用，由用户可调。
+
+早期版本把 `tail_budget = overflow + headroom` 当作唯一旋钮，而 `overflow` 以 100% 预算为基准、触发却在 90%，于是 `overflow` 恒为 0，实际尾部永远等于 headroom（约 10K）。恢复 5 级后这条路径整体删除。
 
 ### 3.3 摘要请求：复用真实请求
 
-新增 `AgentLoop::build_compaction_request(cut)`：取主循环装配出的真实请求（`agent/loop_context.rs::build_chat_request`）→ clone → **把 `messages` 截到 `cut`**（只保留被压缩的那一段，见 §3.1）→ `messages` 末尾 push 一条 user 压缩指令 → `max_tokens = SUMMARY_TOKEN_BUDGET` → `thinking_mode = aux_thinking_mode()`。
+新增 `AgentLoop::build_compaction_request()`：取主循环装配出的真实请求（`agent/loop_context.rs::build_chat_request`）→ clone → **`messages` 原样保留（全量历史）** → `messages` 末尾 push 一条 user 压缩指令 → `max_tokens = SUMMARY_TOKEN_BUDGET` → `thinking_mode = aux_thinking_mode()`。
 
-**这一条是两个问题共同的解**。重放 `messages[..cut]` 而不是全量历史：
+**要点在于"形状相同"，不在于"搬了多少"**：
 
-- **它仍然是真前缀**：`system(Block A) + msgs[0..cut]` 与上一次真实请求的开头逐字节相同，前缀缓存照常命中——缓存比的是"我的序列是不是你上次请求的前缀"，不是"我有没有把整段都搬来"。
-- **它天然塞得进窗口**：`msgs[..cut]` 恰好是"被摘要的那段"，其长度 ≤ 窗口（§3.2 的 `tail_budget` 保证了这一点）。若重放全量历史，上下文已经超窗口 20K 时这个请求自己就超 20K，根本发不出去；而这正是被压缩场景的常态。
+- **它是上一次真实请求的超集**：`system(Block A) + 全量历史` 与上一次真实请求逐字节相同，只是末尾多了一条指令，前缀缓存照常命中。保留策略发生在摘要**之后**，与这里无关——所以不需要为了缓存去缩短重放区间。
+- **窗口**：压缩在 90% 触发线（`CONTEXT_COMPACT_PERCENT`）发起，留出的 10% 余量足以再塞进一条指令和 4K 摘要输出。真正的兜底边界是"历史本身已超 100% 预算"（`trim_history_to_budget`）——那时这个请求自己会超窗，压缩显式失败而不是静默降级（ADR-061 §11.3），与 ADR-061 时代的行为一致。
 
-于是"压缩请求塞不进窗口"这个通常要靠在副本上截断工具输出来绕过的问题（codex 的做法），我们不需要绕：要发出去的那段本来就更短。
+（初版为了让请求"天然塞得进窗口"而只重放 `msgs[..cut]`，代价是把保留策略绑成了连续尾部——见 §0。恢复 5 级后，重放区间回到全量。）
 
 - **system 不换**：会话自己的 Block A + identity 注入原样使用；压缩要求写在末尾那条 user 指令里（含 `<summary>` 输出契约）。
 - **tools 照带**：与上一轮真实请求逐字相同。
@@ -151,7 +161,7 @@ Output only one block, nothing outside it:
 
 压缩产物仍是一条 `User` + `name="compaction_summary"` 的 marker（ADR-061 §10），内容顺序固定为：
 
-1. `[compaction meta: headroom=N, …]` —— 纯文本元数据（沿用既有做法）；
+1. `[compaction meta: level=N, …]` —— 纯文本元数据（沿用既有做法）；
 2. **交接前言**（新增，抄 dsh 的 `CHECKPOINT_PREAMBLE` 语义）：说明这是自动生成的历史检查点、请当作已确立背景、不要复述也不要回应它、直接从后面的消息继续；
 3. `<summary>` 块（唯一块，不再有 `<user_intent>`）。
 
@@ -206,7 +216,7 @@ codex 有 `compact_remote_v2_images.rs` + image budget、dsh 有 `compaction-ima
 
 理由是 §3.3 的结构决定的：把图片折叠成 `<tool_image .../>` 标签等于改动被重放消息的内容，前缀从那条消息起全部失效——为省几千 token 赔掉整段缓存，与本文的目的正好相反。而这些图片上一次真实请求就发过，已经在缓存里，重放的边际成本只剩输出侧。
 
-图片真正的成本峰值是"被压缩区间里图片很多"：区间输入会变大，但仍 ≤ 窗口（§3.2），请求发得出去，只是按缓存价结算。若这个量级开始影响压缩频率，正确的收口是调 headroom（少留一点尾部 → 区间更短），不是折叠图片。
+图片真正的成本峰值是"被压缩区间里图片很多"：区间输入会变大，但仍 ≤ 窗口（§3.2），请求发得出去，只是按缓存价结算。若这个量级开始影响压缩频率，正确的收口是调压缩比（用更深的级别 → 保留更少），不是折叠图片。
 
 保留 ADR-061 §19.5 的一条不变：`cut` 之后的最新图片原样活在尾部；`cut` 之前的图片随区间进入摘要请求，摘要正文里按标签引用即可，像素不必写进 summary 文本。
 
@@ -221,8 +231,8 @@ summary marker 的约束全部保留（ADR-061 §10）：
 
 - 角色是 `User` + `name == "compaction_summary"`（不能改成 `System`，会被 ADR-060 Block B 过滤而静默消失；也不能是 `Assistant`，glm-5.2 on Volcano Ark 会 400）。
 - JSONL 的 `kind="compaction"` 锚点与 `last_compaction_offset` 决定恢复窗口，restorer 只尊重最近一次 compaction。
-- level 元数据（现在记录 `headroom` 档位）以纯文本写在 summary 内容最前，不改角色。
-- **`todo_write` 轮对的回填保留**：压缩后 `inject_round_after_marker` 仍要把最后一次 `todo_write` 轮对放回 marker 之后（ADR-060 v2 明确 todo 状态只由历史里的真实轮对承载，Block C 快照已删除）。新方案唯一要改的是"是否已在尾部"的判据——从"尾部保留集合"改成 `msgs[cut..]`。
+- level 元数据（`level=N`）以纯文本写在 summary 内容最前，不改角色。
+- **`todo_write` 轮对的回填保留**：压缩后 `inject_round_after_marker` 仍要把最后一次 `todo_write` 轮对放回 marker 之后（ADR-060 v2 明确 todo 状态只由历史里的真实轮对承载，Block C 快照已删除）。判定仍然是"这一轮是否已在保留集合里"，与 ADR-061 时代一致。
 
 ---
 
@@ -239,28 +249,26 @@ summary marker 的约束全部保留（ADR-061 §10）：
 
 ## 5. 影响
 
-- `agent/history.rs`：`build_level_plan` 大幅简化（删 `RoundMode` 状态机、assistant 排名、verbatim/fold 分支）；L1–L4 合并为 headroom 档位；`retained` = `msgs[..cut] 的 User` + `msgs[cut..]`。
+- `agent/history.rs`：`build_level_plan` 保持 ADR-061 §20 的 5 级形态不变（2026-12-11 回退）；`plan_compression(summary, min_ratio)` 恢复逐级试算，`min_ratio` 来自 per-agent `compression_ratio_threshold`。
 - `agent/episode_distill.rs`：`validate_summary_output` 从"必须含两块"放宽为"必须含 `<summary>`"；`user_intent_fallback_text()` 仅供旧 marker 读取。
 - `agent/episode_distill.rs`：`compact_with_llm` 签名改为 `messages + tools`；`format_messages` 在压缩路径退休（distill 路径保留）。
 - `prompt::COMPACT_PROMPT`：退化为纯指令，输出契约内嵌；`prompts/summary.md`（per-agent）从 system 覆盖改为拼进这条指令（§3.3.3），`bots/*/prompts/summary.md` 已同步改写过时表述。
 - `agent/loop_context.rs`：新增 `build_compaction_request()`。
 - `agent/loop_context.rs`：压缩目标单一化为会话当前模型（§3.3.4）——`resolve_distill_targets()` 三级链与不可达 bench 随 `compact_history_if_needed` 改造删除；`resolve_distill_model()` / `distill_provider()` 保留给会话标题生成。
 - 用量：压缩调用的 `cache_read_tokens` 应 > 0（二次压缩时）。
-- AgentSetup 面板：「压缩比阈值」换成「保留余量（headroom）」。
+- AgentSetup 面板：「压缩比阈值」**保留**（2026-12-11 回退：它重新决定选级，不再是无人读取的兼容字段）。
 
 ---
 
 ## 6. 验证
 
-- 单测：`build_compaction_request()` 的 `messages[..k]` 与上一轮真实请求逐元素相等（含 tools 顺序），只多一条末尾指令。
-- 单测：`tail_budget` 计算与 `cut` 边界（不劈开 tool_calls 对；最后一条 user 与最新图片不被切走）。
-- 单测：请求重放的区间与计划摘要的区间是**同一个 `cut`**（`plan_and_request_share_one_cut`），否则两者之差既不在摘要里也不在保留段里。
+- 单测：`build_compaction_request()` 的消息等于上一轮真实请求（system + 全量历史，含 tools 顺序），只多一条末尾指令。
+- 单测：5 级选级（`v3_level_table_round_atomic_counts` / `v3_plan_projections_monotonic_and_first_fit` / `v3_plan_default_ratio_falls_to_summary_floor`）——压缩比达标才选级，L5 免压缩比。
 - 单测：三道失败判定（`max_tokens` / `tool_calls` / 无 `<summary>`）都判失败且不改历史。
 - 单测：追加指令只要求 `<summary>` 一块；重试的第二次请求与第一次前缀逐字节相同（只差指令内容）。
-- 单测：压缩产物含 `cut` 之前全部 User 消息原文且顺序与原文一致，与尾部段无重复。
-- 单测：最后一次 `todo_write` 轮对落在 `msgs[cut..]` 时不重复注入（`SkippedAlreadyInTail`），落在 `cut` 之前时被插回 marker 之后。
+- 单测：L1–L4 的保留集合含全部 User 消息原文，顺序与原文一致（`v3_apply_marker_contract_and_user_preservation`）。
+- 单测：最后一次 `todo_write` 轮对已在保留集合时不重复注入（`SkippedAlreadyInTail`），被压掉时插回 marker 之后。
 - 回归：旧 marker 里的 `<user_intent>` 仍能解析（向后兼容），新压缩不再产出该块。
-- 单测：压缩请求的 `messages.len() == cut`，且 `msgs[..cut]` 与上一轮真实请求开头逐字节相同（缓存命中的前提），图片原样保留、不折叠。
 - 集成（mock provider）：两次请求的前缀哈希一致；第二次 `cache_read_tokens > 0`。
 - 回归：ADR-061 §10 的 marker 契约测试全绿（角色 / name / JSONL 锚点）。
 
@@ -268,6 +276,6 @@ summary marker 的约束全部保留（ADR-061 §10）：
 
 ## 7. 待定
 
-- `headroom` 默认值（10K 是用户算例推出的起点，需按实际窗口分布校准）。
+- 5 级（5/5/3/1 条 assistant）对极窄窗口是否仍合适——目前唯一的调节面是 per-agent 压缩比。
 - 三档（10K / 5K / 0）够不够；档位再多只影响"一次压缩留多少"，不影响正确性。
-- `compression_ratio_threshold` 废止后，AgentSetup 面板的迁移（旧配置如何解释成 headroom）。
+- 历史已超 100% 预算时的强制压缩：重放全量历史的摘要请求自身会超窗（见 §3.3）。真踩到时，下一步是在重放副本上从最旧的整轮开始丢。

@@ -191,10 +191,9 @@ pub struct AgentCore {
     /// Layer 1 in the resolution chain. `0` is invalid (ADR-074 §6 — the old
     /// "no limit" sentinel is abolished) and the chain skips this layer.
     pub(crate) context_window_override: Option<u64>,
-    /// ADR-061 compression ratio — **retired by ADR-131**. Still parsed from
-    /// `agent_config.json` so an existing config keeps loading, but nothing reads
-    /// it: compaction is now driven by the headroom tiers
-    /// (`compression_constants::HEADROOM_TIERS`).
+    /// ADR-061 compression ratio target for retention planning: levels 1-4 must
+    /// remove at least this share of the history (level 5 is the floor and is
+    /// exempt). The Agent Setup panel writes it; `None` → the 0.90 default.
     pub(crate) compression_ratio_threshold: Option<f64>,
     /// Context window cap from manifest.toml [llm].context_window (Layer 2).
     /// Seeded at agent startup in cli.rs; independent of context_window_override

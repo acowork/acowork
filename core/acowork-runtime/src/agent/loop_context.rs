@@ -13,7 +13,7 @@ use std::sync::Arc;
 use acowork_core::providers::traits::Provider;
 
 use crate::agent::compression_constants::{
-    SUMMARY_TOKEN_BUDGET, skill_recall_budget_tokens,
+    MIN_COMPRESSION_RATIO, SUMMARY_TOKEN_BUDGET, skill_recall_budget_tokens,
 };
 use crate::agent::context::{
     ContextBuilder, count_chat_request_chars, patch_agent_totals, patch_perf, patch_session_totals,
@@ -688,13 +688,12 @@ impl AgentLoop {
             // throw the whole cache away. It is appended to the instruction inside
             // `build_compaction_request` instead.
             //
-            // `cut` is chosen once, before the summary exists, and then used by
-            // BOTH the request and the plan. The compression level is decided
-            // up front (the summary priced at its upper bound), because a plan
-            // that re-derived the cut afterwards could drop messages the model
-            // never saw.
-            let at = self.session.history.compaction_cut();
-            let Some(compaction_request) = self.build_compaction_request(at.cut) else {
+            // The request input is the FULL history (ADR-061 §19.1: summarize
+            // everything, then pick a retention level against the known summary
+            // size). The cache win comes from the shape, not from shortening
+            // the range — and retention is decided afterwards, so it cannot
+            // influence what the summarizer sees.
+            let Some(compaction_request) = self.build_compaction_request() else {
                 return Err(crate::error::RuntimeError::Tool(
                     "Cannot compact: no previous request to replay".to_string(),
                 ));
@@ -821,10 +820,10 @@ impl AgentLoop {
                             "Compaction LLM call failed — history untouched (ADR-061)"
                         );
                         // No fallback target exists (the summary must run on
-                        // the session model): every error — including
-                        // `LowQuality` — surfaces as an explicit compaction
-                        // failure. Nothing is written on any failure path, so
-                        // quality-over-nothing still holds.
+                        // the session model): every error — a timeout, a
+                        // truncated answer, an empty one — surfaces as an
+                        // explicit compaction failure. Nothing is written on
+                        // any failure path, so quality-over-nothing holds.
                         last_err = Some(e);
                     }
                     TierOutcome::Cancelled => {
@@ -926,11 +925,20 @@ impl AgentLoop {
                     // size, then apply (§19.1). History is untouched when no
                     // plan fits the budget (§19.5).
                     //
-                    // The marker text carries both the <summary> and the
-                    // <user_intent> block (§8.2: user_intent stays inside
-                    // the marker, not a separate message) so the next
-                    // compaction's LLM sees the preserved user intents.
+                    // The marker carries the summary only: ADR-131 §3.5 retired
+                    // `<user_intent>` — user constraints are carried by the
+                    // retained user messages themselves (levels 1-4 keep them
+                    // all), and by the `todo_write` round reinjected after the
+                    // marker.
                     let marker_text = format!("<summary>{summary_text}</summary>");
+                    // ADR-061 §19.3: the per-agent compression ratio threshold
+                    // (Agent Setup panel, agent_config.json) replaces the
+                    // built-in default; None → MIN_COMPRESSION_RATIO (0.90).
+                    // This is the retention target, NOT the compaction trigger.
+                    let min_ratio = self
+                        .core
+                        .compression_ratio_threshold
+                        .unwrap_or(MIN_COMPRESSION_RATIO);
                     // ADR-060 v2 §5.4: the injected round must be persisted to
                     // JSONL AFTER `append_compaction_event` (so the synthetic
                     // rows land AFTER the compaction offset and the restorer
@@ -943,7 +951,7 @@ impl AgentLoop {
                     let (level, removed) = match self
                         .session
                         .history
-                        .plan_compression(&at, &marker_text)
+                        .plan_compression(&marker_text, min_ratio)
                     {
                         Ok(plan) => {
                             let level = plan.level;
@@ -965,7 +973,7 @@ impl AgentLoop {
                             let pending_skill_rounds =
                                 self.session.history.find_latest_skill_rounds();
 
-                            match self.session.history.apply_compression(plan, &marker_text) {
+                            match self.session.history.apply_compression(plan, &marker_text, min_ratio) {
                                 Ok(outcome) => {
                                     tracing::info!(
                                         level = outcome.level,
@@ -1356,8 +1364,8 @@ impl AgentLoop {
                     agent_total_cache_write_tokens: None,
                     sections: None,
                     // Post-compaction recompute push. The compaction's own
-                    // summary LLM call goes through `compact_via_llm`, a
-                    // separate path that does NOT bump the per-session
+                    // summary LLM call is a separate request that does NOT
+                    // bump the per-session
                     // `llm_call_counter` (only real dialog responses in
                     // `process_llm_response_usage` bump), so no count here —
                     // this push only reflects the new context shape.
@@ -1719,13 +1727,14 @@ impl AgentLoop {
         );
     }
 
-    /// ADR-131 §3.3: build the compaction request for a cut computed by
-    /// [`crate::agent::history::HistoryManager::compaction_cut`].
+    /// ADR-131 §3.3: build the compaction request by replaying the real request.
     ///
-    /// Shape: `[system (Block A, unchanged)][msgs[..cut]][instruction]` with the
+    /// Shape: `[system (Block A, unchanged)][full history][instruction]` with the
     /// same tools and the same model as the last real request. That is what makes
     /// the provider see a prefix it already has in cache — the summary call then
-    /// costs the increment, not the transcript.
+    /// costs the increment, not the transcript. The range is the *whole* history
+    /// (ADR-061 §19.1): retention is planned afterwards, so it must not decide
+    /// what the summarizer is allowed to see.
     ///
     /// `None` when no real request has been built yet (a session that overflows
     /// before its first call). There is nothing to be cache-friendly about in that
@@ -1733,11 +1742,10 @@ impl AgentLoop {
     /// failing loudly.
     pub(crate) fn build_compaction_request(
         &self,
-        cut: usize,
     ) -> Option<acowork_core::providers::traits::ChatRequest> {
         let head = self.request_head.as_ref()?;
         let mut messages = head.system_messages.clone();
-        messages.extend(self.session.history.compaction_prefix(cut));
+        messages.extend(self.session.history.prompt_messages());
         messages.push(acowork_core::providers::traits::ChatMessage::user(
             crate::prompt::build_compaction_instruction(self.core.compaction_prompt().as_deref()),
         ));
@@ -2385,10 +2393,8 @@ mod tests {
         })];
         loop_.request_head.as_mut().expect("head seeded").tools = Some(tools.clone());
 
-        let at = loop_.session.history.compaction_cut();
-        assert!(at.cut > 0 && at.cut < 8, "a real cut: {}", at.cut);
         let request = loop_
-            .build_compaction_request(at.cut)
+            .build_compaction_request()
             .expect("a real request was built before compaction");
 
         // 1. One message more than the replayed prefix, and it is the instruction.
@@ -2399,11 +2405,11 @@ mod tests {
             "the appended message is the compaction instruction"
         );
         assert!(
-            last.content.contains("<summary>") && !last.content.contains("<user_intent>"),
-            "the contract asks for one summary block only"
+            last.content.contains("nothing else") && !last.content.contains("<user_intent>"),
+            "the contract asks for plain handoff text, without the marker block"
         );
 
-        // 2. Byte-identical prefix: Block A, then msgs[..cut] in original order.
+        // 2. Byte-identical prefix: Block A, then the whole history in original order.
         let prefix = &request.messages[..request.messages.len() - 1];
         assert_eq!(prefix[0].role, MessageRole::System);
         assert_eq!(prefix[0].content, "test system prompt");
@@ -2412,9 +2418,9 @@ mod tests {
             .history
             .messages()
             .iter()
-            .take(at.cut)
             .filter(|m| m.role != MessageRole::System)
             .collect();
+        assert!(!expected.is_empty(), "the history must have been replayed");
         assert_eq!(prefix.len(), 1 + expected.len());
         for (got, want) in prefix[1..].iter().zip(expected) {
             assert_eq!(got.content, want.content, "prefix drift breaks the cache");
@@ -3022,8 +3028,8 @@ mod tests {
         fn log(&self) -> std::sync::Arc<std::sync::Mutex<Vec<String>>> {
             self.call_log.clone()
         }
-        /// Build from an explicit response script — used by tests that need
-        /// text responses of varying quality (e.g. a LowQuality first call).
+        /// Build from an explicit response script — used by tests that script the
+        /// model's answers call by call.
         fn from_responses(responses: Vec<MockResponse>) -> Self {
             Self {
                 responses: std::sync::Arc::new(std::sync::Mutex::new(responses)),
@@ -3227,17 +3233,15 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn low_quality_summary_fails_explicitly_instead_of_compacting() {
-        // A placeholder summary (< MIN_SUMMARY_CHARS) is discarded
-        // (quality-over-nothing) and — with the single-target policy —
-        // surfaces as CompactionFailed instead of stepping down to another
-        // model.
+    async fn a_placeholder_summary_still_compacts() {
+        // No content scoring: whatever the model wrote becomes the marker, and
+        // the single-target policy still means exactly one model call.
         let mut loop_ = build_loop();
         seed_providers(&loop_);
         set_session(&mut loop_, "deepseek", "deepseek-v4-pro");
 
         let provider = Tier1FailThenSucceedProvider::from_responses(vec![MockResponse::Text {
-            content: "<summary>ok</summary>".to_string(),
+            content: "ok".to_string(),
         }]);
         let call_log = provider.log();
         loop_.core.update_provider(
@@ -3253,26 +3257,23 @@ mod tests {
             });
         }
 
-        match loop_
+        loop_
             .compact_history_if_needed("deepseek-v4-pro", true)
             .await
-        {
-            Err(crate::error::RuntimeError::CompactionFailed(_)) => {}
-            other => panic!("expected CompactionFailed, got {other:?}"),
-        }
+            .expect("a placeholder summary must not fail the compaction");
         assert_eq!(
             call_log.lock().unwrap().len(),
             1,
-            "a discarded summary must not trigger another model"
+            "compaction must call the session model exactly once"
         );
         assert!(
-            !loop_
+            loop_
                 .session
                 .history
                 .messages()
                 .iter()
                 .any(|m| m.origin() == acowork_core::message_origin::MessageOrigin::CompactionMarker),
-            "a low-quality summary must not compact the history"
+            "the summary must compact the history"
         );
     }
 

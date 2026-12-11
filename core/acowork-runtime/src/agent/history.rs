@@ -20,9 +20,7 @@ use std::sync::Arc;
 use acowork_core::protocol::ProtocolType;
 use acowork_core::providers::traits::{ChatMessage, ContentPart, MessageRole, ToolCall};
 
-use crate::agent::compression_constants::{
-    COMPACTION_HANDOFF_NOTE, HEADROOM_TIERS, SUMMARY_TOKEN_BUDGET,
-};
+use crate::agent::compression_constants::COMPACTION_HANDOFF_NOTE;
 use crate::agent::image_context;
 use crate::token::counter::{TokenCounter, estimate_image_tokens};
 
@@ -222,31 +220,9 @@ struct RetentionStats {
 /// Created by [`HistoryManager::plan_compression`], consumed by
 /// [`HistoryManager::apply_compression`].
 #[derive(Debug)]
-/// ADR-131 §3.2: the retention tier chosen **before** the summary exists.
-///
-/// The summary request and the plan must agree on `cut` — replaying `msgs[..cut]`
-/// while the plan summarizes a different range would leave the difference
-/// neither summarized nor retained. Both therefore read this one value.
-pub(crate) struct PreCompactionCut {
-    /// Leading history messages to summarize and replay.
-    pub cut: usize,
-    /// Tier index (1..=3) that produced it.
-    pub level: u8,
-    /// Slack this tier leaves below the budget.
-    pub headroom: u64,
-}
-
-#[derive(Debug)]
 pub(crate) struct CompressionPlan {
-    /// Selected level: 1..=3 are the headroom tiers, 5 is the floor.
+    /// Selected level (1-5).
     pub level: u8,
-    /// Number of leading history messages this plan summarizes — the same
-    /// `cut` the compaction request replayed, so nothing is removed that the
-    /// model was not asked about (ADR-131 §3.2). The floor replays no tail and
-    /// records `msgs.len()`.
-    pub cut: usize,
-    /// Slack (tokens) the plan leaves below the budget; 0 for the floor.
-    pub headroom: u64,
     /// Retained messages in original order (excluding the new summary
     /// marker).
     retained: Vec<ChatMessage>,
@@ -272,7 +248,7 @@ pub(crate) struct CompressionPlan {
 /// "this is background, not a request" preamble prepended to the LLM summary.
 /// Metadata is runtime-generated (not LLM output) and machine-parseable.
 fn build_summary_marker(
-    meta: &str,
+    level: u8,
     original_tokens: u64,
     new_tokens: u64,
     ratio: f64,
@@ -281,8 +257,8 @@ fn build_summary_marker(
     image_refs: &[String],
 ) -> String {
     format!(
-        "[compressed: {}]\n  user_messages: {} ({})\n  assistant_messages: {} ({})\n  tool_messages: {} ({})\n  tokens: {} -> {} (ratio {:.1}%)\n\n{}\n\n{}",
-        meta,
+        "[compressed: level={}]\n  user_messages: {} ({})\n  assistant_messages: {} ({})\n  tool_messages: {} ({})\n  tokens: {} -> {} (ratio {:.1}%)\n\n{}\n\n{}",
+        level,
         stats.user_desc,
         stats.user_messages,
         stats.assistant_desc,
@@ -582,6 +558,17 @@ impl HistoryManager {
     /// Get reference to messages
     pub fn messages(&self) -> &[ChatMessage] {
         self.messages.as_slice()
+    }
+
+    /// The history as a prompt tail: every non-`System` message in original
+    /// order. Block A (`system`) is added by the caller, so replaying this after
+    /// it reproduces the real request byte for byte (ADR-131 section 3.3).
+    pub(crate) fn prompt_messages(&self) -> Vec<ChatMessage> {
+        self.messages
+            .iter()
+            .filter(|m| !matches!(m.role, MessageRole::System))
+            .cloned()
+            .collect()
     }
 
     /// Get an `Arc` clone of the messages (O(1), no copy).
@@ -1072,8 +1059,6 @@ impl HistoryManager {
             );
         }
     }
-
-    // ── Compaction methods (ADR-011: 摘要即蒸馏) ─────────────────────
 
     // ── ADR-061 v3 §20.3.1: tool-result folding primitives ─────────────
     //
@@ -1940,18 +1925,33 @@ impl HistoryManager {
         }
     }
 
-    // ── ADR-131: tail-preserving compression ──────────────────────────
+    // ── ADR-061 v3 §20: 5-level round-atomic compression ──────────────
 
-    /// ADR-131 §3.2: pick the first headroom tier whose projection fits the
-    /// budget; fall back to the floor. `summary` is already known here, so the
-    /// projection is exact (summary first, plan second).
+    /// ADR-061 v3 §19.1/§20.6 (PR3): select the 5-level degradation plan.
     ///
-    /// Errors with [`CompressError::UnrecoverableOverflow`] when even the floor
-    /// cannot fit — the caller must not touch history.
+    /// `summary` is the LLM output (already parsed by `parse_compact_output`);
+    /// its token size is known here, so the projection is exact — the plan
+    /// walk happens **after** the summary (§19.1 先摘要后 plan).
+    ///
+    /// Selection rule (§19.2, renumbered for v3):
+    /// - Levels 1-4: the **first** level satisfying
+    ///   `ratio >= min_ratio && projected <= budget` wins
+    ///   (stop at the first sufficient one — more aggressive levels are
+    ///   never tried).
+    /// - Level 5 (formerly level 8): sole fallback, **exempt** from the
+    ///   ratio bar; only requires `projected <= budget` (T > budget
+    ///   overflow lands here in one shot).
+    ///
+    /// `min_ratio` is the per-agent compression ratio threshold (default
+    /// [`MIN_COMPRESSION_RATIO`] = 0.90, i.e. "compress until at most 10%
+    /// remains", e.g. 200K → 20K).
+    ///
+    /// Errors with [`CompressError::UnrecoverableOverflow`] when level 5
+    /// still cannot fit — the caller must not touch history (§19.5).
     pub(crate) fn plan_compression(
         &self,
-        at: &PreCompactionCut,
         summary: &str,
+        min_ratio: f64,
     ) -> std::result::Result<CompressionPlan, CompressError> {
         if self.current_tokens == 0 || self.max_tokens == 0 {
             return Err(CompressError::UnrecoverableOverflow {
@@ -1961,256 +1961,283 @@ impl HistoryManager {
         }
 
         let msgs = self.messages.as_slice();
-        let marker_tokens = self.estimate_marker_tokens(summary, &[]);
-        let plan = self.build_headroom_plan(at.level, at.headroom, msgs, marker_tokens);
-        if plan.projected_tokens <= self.max_tokens {
-            return Ok(plan);
+        let mut level5_projected = 0u64;
+        for level in 1..=5u8 {
+            let plan = self.build_level_plan(level, msgs, summary);
+            let projected = plan.projected_tokens;
+            if level < 5 {
+                let ratio = 1.0 - (projected as f64 / self.current_tokens as f64);
+                if ratio >= min_ratio && projected <= self.max_tokens {
+                    return Ok(plan);
+                }
+            } else {
+                level5_projected = projected;
+                if projected <= self.max_tokens {
+                    return Ok(plan);
+                }
+            }
         }
 
-        let floor = self.build_floor_plan(msgs, summary);
-        if floor.projected_tokens <= self.max_tokens {
-            return Ok(floor);
-        }
         Err(CompressError::UnrecoverableOverflow {
-            projected: floor.projected_tokens,
+            projected: level5_projected,
             budget: self.max_tokens,
         })
     }
-
-    /// Where the retained tail starts (pure function; no mutation).
+    /// Build the retention plan for a single level (pure function over the
+    /// message snapshot; no mutation).
     ///
-    /// ADR-131 §3.2: the tail keeps `overflow + headroom` tokens, capped by what
-    /// is left once the headroom and the summary marker are paid for. `cut` is
-    /// the first message of that tail — everything before it is summarized.
+    /// ADR-061 v3 (§6.2 / §20): retention is decided per **round** — an
+    /// assistant message together with the tool results that follow it is
+    /// one atomic unit. A round is either kept whole (assistant + tools) or
+    /// dropped whole into the summary middle; it is never half-kept. Among
+    /// the kept rounds, the tool results of the last `P` tool-owning rounds
+    /// stay verbatim while earlier kept rounds have their tool results
+    /// folded into placeholders ([`make_compressed_placeholder`]). Because a
+    /// kept assistant's `tool_calls[*].id` therefore always resolves to a
+    /// kept `Tool` message, no dangling-id sweep is needed (this removes the
+    /// v2 ghost-assistant bug, §20.1).
     ///
-    /// Both the summary request and the plan read this one value through
-    /// [`Self::compaction_cut`]: a request that replays a different range than
-    /// the plan summarizes would leave the difference in neither.
-    fn tail_cut(
-        &self,
-        headroom: u64,
-        marker_tokens: u64,
-        msgs: &[ChatMessage],
-        system_count: usize,
-    ) -> usize {
-        let overflow = self.current_tokens.saturating_sub(self.max_tokens);
-        let mut keep_target = (overflow + headroom).min(
-            self.max_tokens
-                .saturating_sub(headroom)
-                .saturating_sub(marker_tokens),
-        );
-        // A *forced* compaction with no overflow still has to remove something:
-        // keeping everything would send the model an empty range to summarize and
-        // only add a marker. Keep at most half. Automatic compaction is unaffected
-        // (its target is already far below half).
-        if overflow == 0 {
-            keep_target = keep_target.min(self.current_tokens / 2);
-        }
-
-        // Walk back from the tail until the retained tail reaches the target.
-        let mut cut = msgs.len();
-        let mut acc = 0u64;
-        while cut > system_count {
-            let tokens = self
-                .counter
-                .count_message(&msgs[cut - 1], Some(&self.protocol_type));
-            if acc + tokens > keep_target {
-                break;
-            }
-            acc += tokens;
-            cut -= 1;
-        }
-        // Never cut between a tool result and the assistant that called it — the
-        // tail has to start where every provider still accepts the sequence.
-        while cut < msgs.len()
-            && cut > system_count
-            && matches!(msgs[cut].role, MessageRole::Tool)
-        {
-            cut -= 1;
-        }
-        cut
-    }
-
-    /// ADR-131 §3.3: the message slice a compaction request replays — everything
-    /// before `cut`, minus the system block (`Block A` is rebuilt from the live
-    /// request template, not from history).
-    ///
-    /// `cut` comes from [`Self::compaction_cut`], so the slice is the same
-    /// prefix the plan will summarize.
-    pub(crate) fn compaction_prefix(&self, cut: usize) -> Vec<ChatMessage> {
-        self.messages
-            .iter()
-            .take(cut)
-            .filter(|m| !matches!(m.role, MessageRole::System))
-            .cloned()
-            .collect()
-    }
-
-    /// ADR-131 §3.2: choose the retention tier **before** the summary exists, so
-    /// the request and the plan share one `cut`.
-    ///
-    /// The summary is priced at its upper bound ([`SUMMARY_TOKEN_BUDGET`]); the
-    /// real one is shorter, so a tier that fits here still fits afterwards. The
-    /// tiers descend because a bigger tail is a bigger post-compaction history:
-    /// when one still projects over budget the next must leave less.
-    ///
-    /// Never fails: when no tier fits, the tightest one is returned and
-    /// [`Self::plan_compression`] is free to fall to the floor.
-    pub(crate) fn compaction_cut(&self) -> PreCompactionCut {
-        let msgs = self.messages.as_slice();
-        let mut last = PreCompactionCut {
-            cut: msgs.len(),
-            level: 1,
-            headroom: 0,
-        };
-        for (idx, &headroom) in HEADROOM_TIERS.iter().enumerate() {
-            let level = idx as u8 + 1;
-            let plan = self.build_headroom_plan(level, headroom, msgs, SUMMARY_TOKEN_BUDGET);
-            last = PreCompactionCut {
-                cut: plan.cut,
-                level,
-                headroom,
-            };
-            if plan.projected_tokens <= self.max_tokens {
-                break;
-            }
-        }
-        last
-    }
-
-    fn build_headroom_plan(
-        &self,
-        level: u8,
-        headroom: u64,
-        msgs: &[ChatMessage],
-        marker_tokens: u64,
-    ) -> CompressionPlan {
+    /// Level table (v3 §6.2; renumbered from the former Lv4-Lv8):
+    /// | level | assistant messages kept | tool results |
+    /// |-------|-------------------------|--------------|
+    /// | 1     | last 5                  | last 1 round verbatim, rest folded |
+    /// | 2     | last 5                  | all folded |
+    /// | 3     | last 3                  | all folded |
+    /// | 4     | last 1                  | all folded |
+    /// | 5     | none (summary only)     | —           |
+    fn build_level_plan(&self, level: u8, msgs: &[ChatMessage], summary: &str) -> CompressionPlan {
         let system_count = msgs
             .iter()
             .take_while(|m| matches!(m.role, MessageRole::System))
             .count();
 
-        // ADR-131 §3.2: what has to leave is the overflow; the headroom is the
-        // slack the next turn gets. The summary also occupies budget, so the
-        // tail target is capped by what remains after it.
-        let cut = self.tail_cut(headroom, marker_tokens, msgs, system_count);
-
-        // ADR-131 §3.1: `[system][User 原文 before cut][msgs[cut..] verbatim]`.
-        // User text is never paraphrased — it carries the constraints, and it is
-        // cheaper to keep than to summarize.
+        // The newest picture in the session. Compaction may summarize the
+        // conversation *about* an image; it must not take the image the agent is
+        // working on away from the very next request. Folding (levels 1-4) keeps
+        // this one verbatim and reduces the older ones to their labels; level 5
+        // retains it alongside the last user message.
         let newest_image_index = msgs.iter().rposition(image_context::carries_image);
-        let mut retained: Vec<ChatMessage> = msgs[..system_count].to_vec();
-        let mut user_verbatim = 0usize;
-        for (i, msg) in msgs.iter().enumerate().take(cut).skip(system_count) {
-            if !matches!(msg.role, MessageRole::User) {
-                continue;
+
+        // Level 5 (formerly level 8): only system + latest real user message
+        // survive; all the rest goes to the summary. "Current user message" =
+        // last non-marker User message (§19.1 note — compaction markers are
+        // User-role too, so they must be excluded here).
+        //
+        // The newest image message survives with it (ADR-061 §19.5 keeps *one*
+        // input guaranteed to fit; a picture costs at most a few thousand tokens
+        // and the alternative is that an image-editing session compacted itself
+        // blind and spent its first post-compaction move re-reading the file).
+        if level == 5 {
+            let last_user = crate::message_view::last_user_authored_index(msgs);
+            let mut keep: Vec<usize> = [last_user, newest_image_index].into_iter().flatten().collect();
+            keep.sort_unstable();
+            keep.dedup();
+            let kept: HashSet<usize> = keep.iter().copied().collect();
+
+            let mut retained: Vec<ChatMessage> = msgs[..system_count].to_vec();
+            for &index in &keep {
+                retained.push(msgs[index].clone());
             }
-            // An older marker is an earlier summary, not user text: the new one
-            // absorbs it (the instruction says to merge what is still true).
-            if msg.name.as_deref() == Some(COMPACTION_SUMMARY_NAME) {
-                continue;
-            }
-            user_verbatim += 1;
-            // Pixels, unlike text, are expensive: an old picture before the cut
-            // keeps its label and loses its bytes (ADR-131 §3.6). The newest one
-            // lives in the tail and is never touched here.
-            if Some(i) != newest_image_index && image_context::carries_image(msg) {
-                let mut folded = msg.clone();
-                image_context::fold_image_parts(&mut folded);
-                retained.push(folded);
-            } else {
-                retained.push(msg.clone());
-            }
+            let user_kept = keep
+                .iter()
+                .filter(|&&i| matches!(msgs[i].role, MessageRole::User))
+                .count();
+            let image_refs = dropped_image_references(msgs, &kept);
+            let retained_tokens = self.count_slice_tokens(&retained);
+            return CompressionPlan {
+                level,
+                retained,
+                original_tokens: self.current_tokens,
+                retained_tokens,
+                projected_tokens: retained_tokens
+                    + self.estimate_marker_tokens(summary, &image_refs),
+                stats: RetentionStats {
+                    user_messages: user_kept,
+                    assistant_messages: 0,
+                    tool_messages: 0,
+                    user_desc: if user_kept == 0 {
+                        "none".to_string()
+                    } else if keep.len() > user_kept {
+                        "last 1 + newest image".to_string()
+                    } else {
+                        "last 1".to_string()
+                    },
+                    assistant_desc: "none".to_string(),
+                    tool_desc: "none".to_string(),
+                },
+                image_refs,
+            };
         }
-        let mut tail_assistant = 0usize;
-        let mut tail_tool = 0usize;
-        for msg in &msgs[cut..] {
-            // The previous compaction marker is superseded by the one this plan
-            // writes: the instruction asks the model to merge what is still true,
-            // so carrying the old marker forward would only stack summaries.
-            if msg.name.as_deref() == Some(COMPACTION_SUMMARY_NAME) {
-                continue;
-            }
+
+        // Levels 1-4: every user message (incl. prior compaction markers) is
+        // preserved; the last K assistant messages are kept, and every kept
+        // assistant's own tool results are kept too — verbatim for the last
+        // P tool-owning rounds, folded into placeholders otherwise. Rounds
+        // older than K are dropped whole (subsumed by the summary).
+        let (assistant_keep, verbatim_rounds) = match level {
+            // L1: last round's tool results stay verbatim; earlier kept
+            // rounds are folded (was v2 Lv4).
+            1 => (5, 1),
+            // L2: same assistant window, every kept tool result folded.
+            2 => (5, 0),
+            // L3 / L4: tighter assistant windows, everything folded.
+            3 => (3, 0),
+            4 => (1, 0),
+            _ => unreachable!("level 5 handled above"),
+        };
+
+        let n_msgs = msgs.len();
+        // 1-based rank-from-the-end of every Assistant message; 0 otherwise.
+        let assistant_positions: Vec<usize> = (0..n_msgs)
+            .filter(|&i| matches!(msgs[i].role, MessageRole::Assistant))
+            .collect();
+        let n_assistants = assistant_positions.len();
+        let mut assistant_rank = vec![0usize; n_msgs];
+        for (j, &pos) in assistant_positions.iter().enumerate() {
+            assistant_rank[pos] = n_assistants - j;
+        }
+
+        // Same ranking restricted to tool-owning assistants (an assistant
+        // whose `tool_calls` is non-empty); decides which kept rounds keep
+        // their tool results verbatim.
+        let tool_owner_positions: Vec<usize> = (0..n_msgs)
+            .filter(|&i| {
+                matches!(msgs[i].role, MessageRole::Assistant)
+                    && msgs[i]
+                        .tool_calls
+                        .as_ref()
+                        .is_some_and(|tcs| !tcs.is_empty())
+            })
+            .collect();
+        let n_tool_owners = tool_owner_positions.len();
+        let mut tool_owner_rank = vec![0usize; n_msgs];
+        for (j, &pos) in tool_owner_positions.iter().enumerate() {
+            tool_owner_rank[pos] = n_tool_owners - j;
+        }
+
+        // Effective windows (a level may ask for more rounds than exist).
+        let keep_min_rank = assistant_keep.min(n_assistants);
+        let verbatim_min_rank = verbatim_rounds.min(n_tool_owners);
+
+        // Round-atomic scanner. `mode` carries the decision of the assistant
+        // message that owns the Tool messages currently being walked, so a
+        // round is kept/dropped/folded as a unit.
+        enum RoundMode {
+            /// Before the first assistant in the buffer.
+            Lead,
+            /// Assistant round dropped whole into the summary.
+            Drop,
+            /// Assistant kept; its tool results stay verbatim.
+            Verbatim,
+            /// Assistant kept; its tool results are folded to placeholders.
+            Fold,
+        }
+
+        let mut mode = RoundMode::Lead;
+        let mut retained: Vec<ChatMessage> = Vec::with_capacity(n_msgs);
+        let mut user_kept = 0usize;
+        let mut assistant_kept = 0usize;
+        let mut tool_kept = 0usize;
+        for (i, msg) in msgs.iter().enumerate() {
             match msg.role {
-                MessageRole::Assistant => tail_assistant += 1,
-                MessageRole::Tool => tail_tool += 1,
-                _ => {}
+                MessageRole::System => retained.push(msg.clone()),
+                MessageRole::User => {
+                    user_kept += 1;
+                    // Every user message survives at these levels, so a
+                    // reference never has to be re-stated in the marker — but
+                    // its pixels do not all have to survive with it. Fold the
+                    // older pictures to their labels (the same trade the round
+                    // scanner makes for tool results): the transcript still says
+                    // which file was read, and the agent can pay for that file
+                    // once more if it actually needs it, instead of carrying
+                    // every screenshot it ever took for the rest of the session.
+                    if i != newest_image_index.unwrap_or(usize::MAX)
+                        && image_context::carries_image(msg)
+                    {
+                        let mut folded = msg.clone();
+                        image_context::fold_image_parts(&mut folded);
+                        retained.push(folded);
+                    } else {
+                        retained.push(msg.clone());
+                    }
+                }
+                MessageRole::Assistant => {
+                    let rank = assistant_rank[i];
+                    let kept = rank > 0 && rank <= keep_min_rank;
+                    let owner_rank = tool_owner_rank[i];
+                    mode = if !kept {
+                        RoundMode::Drop
+                    } else if owner_rank > 0 && owner_rank <= verbatim_min_rank {
+                        RoundMode::Verbatim
+                    } else if owner_rank > 0 {
+                        RoundMode::Fold
+                    } else {
+                        // Text-only assistant: no tool results of its own, so
+                        // nothing to fold.
+                        RoundMode::Verbatim
+                    };
+                    if kept {
+                        assistant_kept += 1;
+                        retained.push(msg.clone());
+                    }
+                }
+                MessageRole::Tool => match mode {
+                    RoundMode::Lead | RoundMode::Drop => {}
+                    RoundMode::Verbatim => {
+                        tool_kept += 1;
+                        retained.push(msg.clone());
+                    }
+                    RoundMode::Fold => {
+                        tool_kept += 1;
+                        let mut folded = msg.clone();
+                        folded.content = make_compressed_placeholder(
+                            folded.name.as_deref().unwrap_or("unknown"),
+                        );
+                        retained.push(folded);
+                    }
+                },
             }
-            retained.push(msg.clone());
         }
 
         let retained_tokens = self.count_slice_tokens(&retained);
+        let assistant_desc = if n_assistants == 0 {
+            "none".to_string()
+        } else if keep_min_rank >= n_assistants {
+            "all".to_string()
+        } else {
+            format!("last {}", assistant_keep)
+        };
+        let tool_desc = if n_tool_owners == 0 {
+            "none".to_string()
+        } else if verbatim_min_rank == 0 {
+            "all folded to placeholders".to_string()
+        } else if verbatim_min_rank >= n_tool_owners {
+            "all verbatim".to_string()
+        } else {
+            format!("last {verbatim_min_rank} round(s) verbatim, rest folded")
+        };
+        let stats = RetentionStats {
+            user_messages: user_kept,
+            assistant_messages: assistant_kept,
+            tool_messages: tool_kept,
+            user_desc: "all".to_string(),
+            assistant_desc,
+            tool_desc,
+        };
         CompressionPlan {
             level,
-            cut,
-            headroom,
             retained,
             original_tokens: self.current_tokens,
             retained_tokens,
-            projected_tokens: retained_tokens + marker_tokens,
-            stats: RetentionStats {
-                user_messages: user_verbatim,
-                assistant_messages: tail_assistant,
-                tool_messages: tail_tool,
-                user_desc: "verbatim before cut".to_string(),
-                assistant_desc: format!("tail from cut ({tail_assistant})"),
-                tool_desc: format!("tail from cut ({tail_tool})"),
-            },
-            // A folded message keeps its own label in the transcript, so the
-            // marker has no reference to restate.
+            // Priced with an empty footer because levels 1-4 write none (see
+            // `image_refs` below) - the projection still goes through the one
+            // function that composes the marker.
+            projected_tokens: retained_tokens + self.estimate_marker_tokens(summary, &[]),
+            stats,
+            // Nothing carries an image out of the transcript at these levels:
+            // a user message is kept, folded or not, and a folded message keeps
+            // its own label. The marker therefore has no reference to restate.
             image_refs: Vec::new(),
-        }
-    }
-
-    /// ADR-131 §3.2 (L5): the budget-only floor — when no headroom tier fits,
-    /// one real user message (plus the newest image) is all that survives.
-    fn build_floor_plan(&self, msgs: &[ChatMessage], summary: &str) -> CompressionPlan {
-        let system_count = msgs
-            .iter()
-            .take_while(|m| matches!(m.role, MessageRole::System))
-            .count();
-        let newest_image_index = msgs.iter().rposition(image_context::carries_image);
-
-        let last_user = crate::message_view::last_user_authored_index(msgs);
-        let mut keep: Vec<usize> = [last_user, newest_image_index].into_iter().flatten().collect();
-        keep.sort_unstable();
-        keep.dedup();
-        let kept: HashSet<usize> = keep.iter().copied().collect();
-
-        let mut retained: Vec<ChatMessage> = msgs[..system_count].to_vec();
-        for &index in &keep {
-            retained.push(msgs[index].clone());
-        }
-        let user_kept = keep
-            .iter()
-            .filter(|&&i| matches!(msgs[i].role, MessageRole::User))
-            .count();
-        let image_refs = dropped_image_references(msgs, &kept);
-        let retained_tokens = self.count_slice_tokens(&retained);
-        CompressionPlan {
-            level: 5,
-            // The floor replays no tail, so there is no boundary to report.
-            cut: msgs.len(),
-            headroom: 0,
-            retained,
-            original_tokens: self.current_tokens,
-            retained_tokens,
-            projected_tokens: retained_tokens + self.estimate_marker_tokens(summary, &image_refs),
-            stats: RetentionStats {
-                user_messages: user_kept,
-                assistant_messages: 0,
-                tool_messages: 0,
-                user_desc: if user_kept == 0 {
-                    "none".to_string()
-                } else if keep.len() > user_kept {
-                    "last 1 + newest image".to_string()
-                } else {
-                    "last 1".to_string()
-                },
-                assistant_desc: "none".to_string(),
-                tool_desc: "none".to_string(),
-            },
-            image_refs,
         }
     }
 
@@ -2226,13 +2253,15 @@ impl HistoryManager {
         &mut self,
         plan: CompressionPlan,
         summary: &str,
+        min_ratio: f64,
     ) -> std::result::Result<CompressionOutcome, CompressError> {
         let original_tokens = plan.original_tokens;
         let ratio = 1.0 - (plan.projected_tokens as f64 / original_tokens as f64);
 
-        // ADR-131 §3.2: the bar is "fits the budget with its headroom", not a
-        // compression ratio. Defensive re-check of the plan-time decision.
-        if plan.projected_tokens > self.max_tokens {
+        // Defensive re-check (plan-time validation already ran; this guards
+        // against callers bypassing `plan_compression`). Level 8 is exempt
+        // from the ratio bar (§19.2).
+        if plan.projected_tokens > self.max_tokens || (plan.level < 5 && ratio < min_ratio) {
             return Err(CompressError::InsufficientCompression {
                 projected_ratio: ratio,
             });
@@ -2241,7 +2270,7 @@ impl HistoryManager {
         let marker = ChatMessage {
             role: MessageRole::User,
             content: build_summary_marker(
-                &format!("level={} headroom={}", plan.level, plan.headroom),
+                plan.level,
                 original_tokens,
                 plan.projected_tokens,
                 ratio,
@@ -2312,6 +2341,7 @@ impl HistoryManager {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::agent::compression_constants::MIN_COMPRESSION_RATIO;
     use acowork_core::providers::traits::ContentPart;
 
     fn make_message(role: MessageRole, content: &str) -> ChatMessage {
@@ -2421,6 +2451,63 @@ mod tests {
         assert_eq!(third.deduped, 0);
     }
 
+    /// Levels 1-4 keep every user message, so an image message never leaves the
+    /// transcript - but its *pixels* do not all have to come along. The newest
+    /// picture stays byte-for-byte; older ones become their label, the same trade
+    /// the round scanner makes for tool results.
+    #[test]
+    fn compaction_folds_old_pictures_and_keeps_the_newest_pixels() {
+        let mut hm = HistoryManager::new(1_000_000);
+        hm.set_protocol_type(ProtocolType::OpenAI);
+        hm.append(make_message(MessageRole::System, "sys"));
+        hm.append(ChatMessage::user("start"));
+        hm.append_tool_image(
+            "<tool_image path=\"/tmp/old.png\"/>".into(),
+            vec![sized_image(512, 512, "OLD")],
+            218_000,
+        );
+        hm.append(ChatMessage::assistant("I can see the old shot"));
+        hm.append_tool_image(
+            "<tool_image path=\"/tmp/new.png\"/>".into(),
+            vec![sized_image(512, 512, "NEW")],
+            218_000,
+        );
+        hm.append(ChatMessage::user("now what?"));
+        hm.append(ChatMessage::assistant("answer"));
+
+        let history_tokens = hm.token_count();
+        let plan = hm.build_level_plan(1, hm.messages(), "Summary Q1");
+
+        // Exactly one message still carries pixels, and it is the newest one.
+        let with_pixels: Vec<&ChatMessage> = plan
+            .retained
+            .iter()
+            .filter(|m| image_context::carries_image(m))
+            .collect();
+        assert_eq!(with_pixels.len(), 1, "one working set, not a museum");
+        assert!(with_pixels[0].content.contains("/tmp/new.png"));
+
+        // The older one survives as its label plus an explicit note.
+        let folded = plan
+            .retained
+            .iter()
+            .find(|m| m.content.contains("/tmp/old.png"))
+            .expect("the older reference stays in the transcript");
+        assert!(folded.content_parts.is_none());
+        assert!(folded.content.contains("pixels removed by compaction"));
+        assert!(folded.content.contains("image_read"));
+
+        // Which is the point: the plan is cheaper than the history it replaces.
+        assert!(
+            plan.retained_tokens < history_tokens,
+            "retained {} vs {}",
+            plan.retained_tokens,
+            history_tokens
+        );
+        // Nothing left the transcript wholesale, so nothing needs restating.
+        assert!(plan.image_refs.is_empty());
+    }
+
     /// Level 5 is the floor: system + the last user message. It keeps the newest
     /// picture too, and every image that does leave is named in the marker - the
     /// model must not wake up blind to a task it was doing.
@@ -2444,7 +2531,7 @@ mod tests {
         );
         hm.append(ChatMessage::assistant("working on it"));
 
-        let plan = hm.build_floor_plan(hm.messages(), "Summary Q1");
+        let plan = hm.build_level_plan(5, hm.messages(), "Summary Q1");
         assert_eq!(plan.level, 5);
 
         let with_pixels: Vec<&ChatMessage> = plan
@@ -2461,7 +2548,7 @@ mod tests {
 
         hm.set_max_tokens(plan.projected_tokens);
         let applied = hm
-            .apply_compression(plan, "Summary Q1")
+            .apply_compression(plan, "Summary Q1", 0.0)
             .expect("level 5 fits by construction");
         assert_eq!(applied.level, 5);
 
@@ -3593,11 +3680,11 @@ mod tests {
         assert_eq!(messages_clone.len(), len_before, "No orphans after fix");
     }
 
-    // ── ADR-131: tail-preserving compression plan/apply tests ─
+    // \u2500\u2500 ADR-061 v3: 5-level round-atomic plan/apply tests \u2500
 
-    /// Build 7 full rounds: System + (User → Assistant{tool_calls} → Tool →
-    /// Assistant) × 7. Tool results carry extra text so the projections carry
-    /// real token weight.
+    /// Build 7 full rounds: System + (User \u2192 Assistant{tool_calls} \u2192 Tool \u2192
+    /// Assistant) \u00d7 7. Tool results carry extra text so level projections
+    /// carry real token weight.
     fn build_7_round_history() -> HistoryManager {
         let mut hm = HistoryManager::new(1_000_000);
         hm.append(make_message(MessageRole::System, "System prompt"));
@@ -3610,7 +3697,8 @@ mod tests {
             hm.append(make_tool_result(
                 &format!("tc_{i}"),
                 &format!(
-                    "Tool result for round {i} with a long payload so this message carries real token weight in every projection"
+                    "Tool result for round {i} with a long payload so this \
+                     message carries real token weight in every level projection"
                 ),
             ));
             hm.append(make_message(MessageRole::Assistant, &format!("Answer {i}")));
@@ -3622,6 +3710,24 @@ mod tests {
         msgs.iter()
             .filter(|m| matches!(m.role, MessageRole::User))
             .count()
+    }
+
+    fn has_tool_call(msgs: &[ChatMessage], id: &str) -> bool {
+        msgs.iter().any(|m| {
+            m.tool_calls
+                .as_ref()
+                .is_some_and(|tcs| tcs.iter().any(|tc| tc.id == id))
+        })
+    }
+
+    fn has_tool_result(msgs: &[ChatMessage], id: &str) -> bool {
+        msgs.iter().any(|m| m.tool_call_id.as_deref() == Some(id))
+    }
+
+    /// Find the Tool message answering `tool_call_id`.
+    fn tool_msg<'a>(msgs: &'a [ChatMessage], id: &str) -> Option<&'a ChatMessage> {
+        msgs.iter()
+            .find(|m| matches!(m.role, MessageRole::Tool) && m.tool_call_id.as_deref() == Some(id))
     }
 
     /// v3 schema invariants over a message list:
@@ -3658,6 +3764,108 @@ mod tests {
         }
     }
 
+    /// v3 ghost-bug regression (level 1): the non-final kept rounds are
+    /// folded into placeholders — their assistant KEEPS `tool_calls` and the
+    /// Tool message stays present (schema intact). v2 stripped the dangling
+    /// tool_calls and silently degraded these assistants into text-only
+    /// ghosts (deepseek-v4-flash incident, ADR-061 \u00a720.1).
+    #[test]
+    fn v3_level1_folds_non_final_rounds_keeps_schema() {
+        let hm = build_7_round_history();
+        let plan = hm.build_level_plan(1, hm.messages(), "Summary");
+
+        // Rounds 1-5 are dropped whole (subsumed by the summary): neither
+        // their tool_call nor their tool result survives.
+        for id in ["tc_1", "tc_2", "tc_3", "tc_4", "tc_5"] {
+            assert!(!has_tool_call(&plan.retained, id), "{id} call must be gone");
+            assert!(
+                !has_tool_result(&plan.retained, id),
+                "{id} result must be gone"
+            );
+        }
+
+        // tc_6: kept round, folded — assistant keeps its tool_call entry and
+        // the Tool message is present as a placeholder.
+        assert!(
+            has_tool_call(&plan.retained, "tc_6"),
+            "folded round's assistant must keep its tool_calls (no sweep)"
+        );
+        let tool6 = tool_msg(&plan.retained, "tc_6").expect("tc_6 Tool retained");
+        assert!(
+            tool6
+                .content
+                .starts_with(COMPRESSED_TOOL_PLACEHOLDER_PREFIX),
+            "tc_6 Tool must be a placeholder"
+        );
+
+        // tc_7: final round stays verbatim.
+        let tool7 = tool_msg(&plan.retained, "tc_7").expect("tc_7 Tool retained");
+        assert!(
+            tool7.content.contains("Tool result for round 7"),
+            "final round's tool result must stay verbatim"
+        );
+        assert_schema_and_no_adjacency(&plan.retained, "L1 plan");
+    }
+
+    /// The 5-level table (ADR-061 v3 6.2): per level the fixture must
+    /// keep exactly (users, assistants, tools) as follows, and every level
+    /// must satisfy the round-atomic schema invariants.
+    #[test]
+    fn v3_level_table_round_atomic_counts() {
+        let hm = build_7_round_history();
+        // (level, users kept, assistants kept, tool messages kept)
+        let table: [(u8, usize, usize, usize); 4] = [
+            (1, 7, 5, 2), // 5 assistants; last tool round verbatim, tc_6 folded
+            (2, 7, 5, 2), // same window; both kept tools folded
+            (3, 7, 3, 1), // last 3 assistants; only tc_7 round kept, folded
+            (4, 7, 1, 0), // last 1 assistant (text answer; no tools)
+        ];
+        for (level, users, assts, tools) in table {
+            let plan = hm.build_level_plan(level, hm.messages(), "Summary");
+            assert_eq!(user_count(&plan.retained), users, "L{level} users");
+            assert_eq!(
+                plan.stats.assistant_messages, assts,
+                "L{level} assistant messages kept"
+            );
+            assert_eq!(
+                plan.stats.tool_messages, tools,
+                "L{level} tool messages kept"
+            );
+            assert_schema_and_no_adjacency(&plan.retained, &format!("L{level} plan"));
+        }
+    }
+
+    #[test]
+    fn v3_plan_projections_monotonic_and_first_fit() {
+        let hm = build_7_round_history();
+        let projections: Vec<u64> = (1..=5)
+            .map(|l| {
+                hm.build_level_plan(l, hm.messages(), "Summary")
+                    .projected_tokens
+            })
+            .collect();
+        // v3 invariant: more aggressive levels never retain more.
+        for w in projections.windows(2) {
+            assert!(
+                w[0] >= w[1],
+                "level projections must be monotonic non-increasing: {w:?}"
+            );
+        }
+        assert!(
+            projections[0] > projections[4],
+            "level 5 must be strictly smaller"
+        );
+
+        // Relaxed 10% bar: level 1 is the first fit and wins.
+        let plan = hm
+            .plan_compression("Summary", 0.10)
+            .expect("level 1 must fit");
+        assert_eq!(
+            plan.level, 1,
+            "first sufficient level wins under a relaxed bar"
+        );
+    }
+
     /// Regression: a shell-job notice drained into history right before the
     /// compaction is the newest `User` row, and level 5 used to keep it as
     /// "the current user message" — dropping the turn the human was waiting on.
@@ -3679,11 +3887,11 @@ mod tests {
         });
 
         let p5 = hm
-            .build_floor_plan(hm.messages(), "Summary")
+            .build_level_plan(5, hm.messages(), "Summary")
             .projected_tokens;
         hm.set_max_tokens(p5);
         let plan = hm
-            .plan_compression(&hm.compaction_cut(), "Summary")
+            .plan_compression("Summary", MIN_COMPRESSION_RATIO)
             .expect("level 5 must fit");
         assert_eq!(plan.level, 5);
 
@@ -3715,11 +3923,11 @@ mod tests {
         hm.append(make_message(MessageRole::User, "Question 2"));
 
         let p5 = hm
-            .build_floor_plan(hm.messages(), "Summary")
+            .build_level_plan(5, hm.messages(), "Summary")
             .projected_tokens;
         hm.set_max_tokens(p5);
         let plan = hm
-            .plan_compression(&hm.compaction_cut(), "Summary")
+            .plan_compression("Summary", MIN_COMPRESSION_RATIO)
             .expect("level 5 must fit");
         assert_eq!(plan.level, 5, "only level 5 fits; ratio exemption required");
 
@@ -3743,11 +3951,11 @@ mod tests {
     fn v3_plan_unrecoverable_overflow_when_level5_exceeds_budget() {
         let mut hm = build_7_round_history();
         let p5 = hm
-            .build_floor_plan(hm.messages(), "Summary")
+            .build_level_plan(5, hm.messages(), "Summary")
             .projected_tokens;
         hm.set_max_tokens(p5 - 1);
         let err = hm
-            .plan_compression(&hm.compaction_cut(), "Summary")
+            .plan_compression("Summary", MIN_COMPRESSION_RATIO)
             .unwrap_err();
         assert!(
             matches!(err, CompressError::UnrecoverableOverflow { .. }),
@@ -3761,14 +3969,14 @@ mod tests {
     }
 
     #[test]
-    fn apply_marker_contract_and_user_preservation() {
+    fn v3_apply_marker_contract_and_user_preservation() {
         let mut hm = build_7_round_history();
-        let before_users = user_count(hm.messages());
         let plan = hm
-            .plan_compression(&hm.compaction_cut(), "A solid summary of everything so far")
+            .plan_compression("A solid summary of everything so far", 0.10)
             .expect("plan");
+        assert_eq!(plan.level, 1);
         let _ = hm
-            .apply_compression(plan, "A solid summary of everything so far")
+            .apply_compression(plan, "A solid summary of everything so far", 0.10)
             .expect("apply");
 
         let msgs = hm.messages();
@@ -3781,152 +3989,68 @@ mod tests {
             Some(COMPACTION_SUMMARY_NAME),
             "marker sits right after the leading system block"
         );
-        // Every real user message survives, plus the marker (User-role too).
-        assert_eq!(user_count(msgs), before_users + 1);
-        assert_schema_and_no_adjacency(msgs, "post-apply");
-    }
-
-    /// ADR-131 §3.1: the plan keeps one contiguous tail verbatim plus every user
-    /// message above the cut. Nothing in between is selected, so no tool result
-    /// can be orphaned by the boundary.
-    #[test]
-    fn headroom_plan_keeps_a_contiguous_tail_and_every_user_message() {
-        let mut hm = build_7_round_history();
-        let before_users = user_count(hm.messages());
-        let total = hm.token_count();
-        hm.set_max_tokens(total / 2);
-        let plan = hm.build_headroom_plan(1, 0, hm.messages(), hm.estimate_marker_tokens("Summary", &[]));
-
-        assert!(
-            plan.retained.len() < hm.messages().len(),
-            "a real cut happened"
-        );
-        assert!(
-            user_count(&plan.retained) >= before_users - 1,
-            "user messages above the cut are kept verbatim: {} vs {}",
-            user_count(&plan.retained),
-            before_users
-        );
-        assert_schema_and_no_adjacency(&plan.retained, "headroom plan");
-        assert!(
-            plan.retained_tokens < total,
-            "the plan is cheaper than what it replaces"
-        );
-    }
-
-    /// ADR-131 §3.2: the plan's bar is "fits the budget", and a budget even the
-    /// floor cannot fit is an explicit error — never a silent partial compaction.
-    #[test]
-    fn plan_compression_fits_the_budget_or_fails_loudly() {
-        let mut hm = build_7_round_history();
-        let total = hm.token_count();
-        hm.set_max_tokens(total / 2);
-        let plan = hm.plan_compression(&hm.compaction_cut(), "Summary").expect("a tier fits");
-        assert!(
-            plan.projected_tokens <= hm.max_tokens,
-            "projection must honor the budget: {} vs {}",
-            plan.projected_tokens,
-            hm.max_tokens
-        );
-
-        hm.set_max_tokens(1);
-        assert!(
-            matches!(
-                hm.plan_compression(&hm.compaction_cut(), "Summary"),
-                Err(CompressError::UnrecoverableOverflow { .. })
-            ),
-            "an impossible budget must fail loudly"
-        );
+        // 7 real users + the new marker (markers are User-role too).
         assert_eq!(
-            hm.messages().len(),
-            29,
-            "planning must never mutate history"
+            user_count(msgs),
+            8,
+            "all user messages preserved plus marker"
+        );
+        assert_schema_and_no_adjacency(msgs, "post-apply L1");
+    }
+
+    #[test]
+    fn v3_apply_rejects_insufficient_plan_without_touching_history() {
+        let mut hm = build_7_round_history();
+        let plan = hm.build_level_plan(1, hm.messages(), "Summary");
+        let before = format!("{:?}", hm.messages());
+        let err = hm
+            .apply_compression(plan, "Summary", 1.0)
+            .expect_err("L1 ratio < 1.0 => must be rejected");
+        assert!(matches!(err, CompressError::InsufficientCompression { .. }));
+        assert_eq!(
+            format!("{:?}", hm.messages()),
+            before,
+            "history must be untouched on reject"
         );
     }
 
-    /// ADR-131 §3.2: the request and the plan must summarize the SAME range.
-    ///
-    /// A plan that re-derived `cut` after the summary request had already
-    /// replayed a shorter range would drop the difference unsummarized — the
-    /// model never sees it and it is not retained either.
+    /// E2E ghost-bug regression: applying ANY v3 level must produce a
+    /// message list that survives `sanitize_messages` untouched — no orphan
+    /// tool_call, no adjacent assistants, nothing for the sanitizer to strip.
     #[test]
-    fn plan_and_request_share_one_cut() {
-        let mut hm = build_7_round_history();
-        let total = hm.token_count();
-        hm.set_max_tokens(total / 2);
+    fn v3_apply_keeps_schema_intact_through_sanitize_all_levels() {
+        for level in 1..=4u8 {
+            let mut hm = build_7_round_history();
+            let plan = hm.build_level_plan(level, hm.messages(), "Summary");
+            let _ = hm
+                .apply_compression(plan, "Summary", 0.0)
+                .unwrap_or_else(|e| panic!("L{level} apply: {e}"));
 
-        let at = hm.compaction_cut();
-        let plan = hm.plan_compression(&at, "Summary").expect("a tier fits");
+            assert_schema_and_no_adjacency(hm.messages(), &format!("L{level} post-apply"));
 
-        assert_eq!(
-            plan.cut, at.cut,
-            "the plan must summarize exactly the range the request replayed"
-        );
-        assert_eq!(
-            hm.compaction_prefix(at.cut).len(),
-            at.cut - 1,
-            "the replayed prefix is every pre-cut message minus the single system block"
-        );
-        // Everything from the cut onward survives verbatim, in order: the tail
-        // is contiguous, so no gap exists between the summary and the tail.
-        let tail: Vec<&str> = hm
-            .messages()
-            .iter()
-            .skip(at.cut)
-            .map(|m| m.content.as_str())
-            .collect();
-        let kept: Vec<&str> = plan.retained.iter().map(|m| m.content.as_str()).collect();
-        assert!(
-            kept.ends_with(&tail),
-            "the retained tail must be exactly msgs[cut..]: {kept:?}"
-        );
+            let mut sanitized = hm.messages().to_vec();
+            let pre_count = sanitized.len();
+            HistoryManager::sanitize_messages(&mut sanitized);
+            let post_count = sanitized.len();
+            assert_eq!(
+                pre_count, post_count,
+                "L{level}: sanitize must not drop any messages — v3 apply preserves schema"
+            );
+        }
     }
 
-    /// ADR-131 §3.2: when the largest tail still projects over budget the next
-    /// tier keeps less — the ladder descends rather than ascends.
     #[test]
-    fn compaction_cut_falls_to_a_tighter_tier_when_the_projection_overflows() {
-        // A roomy window takes the first tier; the fixture's default budget is
-        // wide enough that nothing has to leave at all.
-        let roomy = build_7_round_history().compaction_cut();
-        assert_eq!(roomy.level, 1, "room to spare: the biggest tail wins");
-
-        let mut hm = build_7_round_history();
-        let total = hm.token_count();
-        hm.set_max_tokens(total / 2);
-        let first = roomy;
-        let tighter = hm.compaction_cut();
-        assert!(tighter.level > first.level, "a tighter budget steps down");
-        assert!(
-            tighter.headroom < first.headroom,
-            "a lower tier keeps less slack: {} vs {}",
-            tighter.headroom,
-            first.headroom
-        );
-        assert!(
-            tighter.cut >= first.cut,
-            "keeping less moves the cut forward, never backward"
-        );
-    }
-
-    /// ADR-131: whatever a plan keeps must survive `sanitize_messages` — no
-    /// orphan `tool_call`, no adjacent assistants.
-    #[test]
-    fn headroom_plan_apply_keeps_schema_intact_through_sanitize() {
-        let mut hm = build_7_round_history();
-        let total = hm.token_count();
-        hm.set_max_tokens(total / 2);
-        let plan = hm.plan_compression(&hm.compaction_cut(), "Summary").expect("plan");
-        let _ = hm.apply_compression(plan, "Summary").expect("apply");
-
-        assert_schema_and_no_adjacency(hm.messages(), "post-apply");
-        let mut sanitized = hm.messages().to_vec();
-        let pre = sanitized.len();
-        HistoryManager::sanitize_messages(&mut sanitized);
+    fn v3_plan_default_ratio_falls_to_summary_floor() {
+        // ADR-061 19.3: the default bar is 0.90 ("compress until at most
+        // 10% remains"). The small 7-round fixture never removes 90% at
+        // levels 1-4, so plan must fall through to level 5's ratio exemption.
+        let hm = build_7_round_history();
+        let plan = hm
+            .plan_compression("Summary", MIN_COMPRESSION_RATIO)
+            .expect("level 5 must still fit");
         assert_eq!(
-            pre,
-            sanitized.len(),
-            "sanitize must not drop any message — apply preserves schema"
+            plan.level, 5,
+            "under the default 0.90 bar every level 1-4 is skipped"
         );
     }
 
@@ -3940,12 +4064,8 @@ mod tests {
             assistant_desc: "last 5".to_string(),
             tool_desc: "within last 5 assistants".to_string(),
         };
-        let marker = build_summary_marker("level=3 headroom=0", 1000, 400, 0.6, &stats, "body summary", &[]);
-        assert!(marker.starts_with("[compressed: level=3 headroom=0]\n"));
-        assert!(
-            marker.contains("[compaction checkpoint]"),
-            "the marker must frame itself as background, not a request"
-        );
+        let marker = build_summary_marker(3, 1000, 400, 0.6, &stats, "body summary", &[]);
+        assert!(marker.starts_with("[compressed: level=3]\n"));
         assert!(marker.contains("user_messages: all (7)"));
         assert!(marker.contains("assistant_messages: last 5 (5)"));
         assert!(marker.contains("tool_messages: within last 5 assistants (3)"));

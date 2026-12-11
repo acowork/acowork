@@ -12,6 +12,23 @@
 
 **Supersession**: this ADR partially supersedes ADR-061 — it keeps the summary-marker contract, the level ladder, the abolished FIFO and "no silent degradation when the LLM is unavailable", and rewrites "which messages are retained" and "what counts as enough compression".
 
+**Revision 2026-12-11**: the retention half of this ADR ("which messages are retained", "what counts as enough compression") is **reverted** to ADR-061 - see section 0. Only 3.3/3.4 (the summary request reuses the real request, and the three failure checks) remain in force.
+
+---
+
+## 0. Revision 2026-12-11: retention reverted, summary request kept
+
+The first version bound two independent things into one change:
+
+1. **The shape of the summary request** (3.3): system replaced by `COMPACTION_SYSTEM_PROMPT`, `tools: None`, history flattened to `[User]: ...` text. Any one of those throws the prefix cache away from the first token, so one compaction is billed at full-history price. **This part was right and stays.**
+2. **The post-compaction retention shape**: the five-level picking rules (L1-L4 assistant windows + verbatim/fold tool results) replaced by a single `overflow + headroom` tail. **This part was wrong**: retention happens *after* summarization - it neither changes what the summarizer reads nor how the cache hits, so there was no reason to touch it. It also behaved worse: `overflow` is measured against the 100% budget while the trigger sits at 90%, so `overflow` was always 0 and the tail was always just the headroom tier (~10K) - far less than L1/L2 kept.
+
+After the revision:
+
+- **Summary request**: 3.3 stands - replay the real request (system + tools + **full history**), append one instruction. The cache win comes from the identical shape, not from the range.
+- **Retention**: back to ADR-061 6/20's five-level ladder plus per-agent `compression_ratio_threshold` (default 0.90), in the original order: summarize -> pick a level against the real summary size -> apply.
+- **`<user_intent>` is not coming back** (the 3.5 conclusion stands): user constraints ride on the verbatim user messages L1-L4 keep, and on the `todo_write` round pair when L5 fires; anything that must outlive compaction belongs in a todo.
+
 > Chinese doc is source of truth; this English counterpart updates in the same commit.
 
 ---
@@ -22,9 +39,9 @@
 
 Three decisions:
 
-1. **Retention = a contiguous tail plus every user message verbatim**. The old non-contiguous picking (last K assistants, verbatim/fold tool results) goes; the shape is `[system prefix] + [summary marker] + [User messages before cut, verbatim] + [contiguous tail msgs[cut..]]`. User constraints live in the text itself, not in a model paraphrase (§3.5).
-2. **How much to keep is derived from how much must be freed**, not from "the remainder must be ≤ 10%". `tail_budget = overflow + headroom`, headroom defaulting to 10K tokens; the level ladder degrades to **falling headroom** (10K → 5K → 0) plus an L5 floor, instead of five separate picking rules.
-3. **The summary request reuses the real request**: same system (Block A + identity injection), same tool declarations, and the compacted span itself as structured `ChatMessage`s (`msgs[..cut]`, a true prefix of the previous real request), with one instruction appended. That removes the `tools: None` safety net, so three success checks become mandatory (`max-tokens`, `tool_calls`, missing `<summary>` all count as failure).
+1. ~~**Retention = a contiguous tail plus every user message verbatim**~~ (reverted 2026-12-11): retention is ADR-061's five-level ladder again, see 3.1/3.2.
+2. ~~**How much to keep is derived from how much must be freed**~~ (reverted 2026-12-11): the per-agent `compression_ratio_threshold` (default 0.90) is the selection criterion again.
+3. **The summary request reuses the real request**: same system (Block A + identity injection), same tool declarations, and the **full history** replayed as structured `ChatMessage`s (the previous real request, verbatim), with one instruction appended. That removes the `tools: None` safety net, so three success checks become mandatory (`max-tokens`, `tool_calls`, missing `<summary>` all count as failure).
 
 **Non-goals**: Block A/B/C/D composition (ADR-060); summary-prompt quality engineering (ADR-053); distillation into the knowledge graph (ADR-057).
 
@@ -53,66 +70,58 @@ For reference: deepseek-harness `compaction-basic` is designed for exactly this 
 
 ## 3. Decision
 
-### 3.1 Retention: contiguous tail + folded prefix
+### 3.1 Retention: ADR-061's five levels (reverted 2026-12-11)
 
-The post-compaction history is always four parts:
+> See section 0. This section restores ADR-061 6/20. The ADR keeps only "the summary request reuses the real request" (3.3); it no longer prescribes what survives compaction.
 
-```
-[Block A / system prefix]                        <- untouched (ADR-060)
-[summary marker (cumulative summary)]            <- new; User + name="compaction_summary"
-[every User message before cut, in original order] <- verbatim, not paraphrased
-[verbatim contiguous tail: msgs[cut..]]          <- verbatim
-```
-
-The retention set is one predicate: `idx < cut && role == User` keeps its text, plus everything at `idx >= cut`; the two ranges are index-disjoint and concatenated in order, so nothing repeats. Consequences:
-
-- **User messages always survive verbatim.** ADR-061 L1–L4's "keep every user message" survives as a semantic — carried by the text itself, not by a model paraphrase.
-- The tail is contiguous, so assistant `tool_calls` and their tool messages stay paired; the only boundary rule is "do not cut between a tool message and its owner".
-- The per-message rank computation, the `RoundMode` state machine, the verbatim/fold distinction and the whole `<user_intent>` contract (§3.5) all go away — deletions, not additions.
-
-**The only retained special cases**: L5's "the newest image survives compaction" (ADR-061 §19.5) and "the last real user message survives". Both follow from the cut position; an image older than `cut` is folded to its label by the existing `fold_image_parts`.
-
-### 3.2 How much to keep: derived from the overflow
-
-With `budget = effective_input_budget`, `current = current tokens`, `overflow = current - budget`:
+The post-compaction history is three parts:
 
 ```
-tail_budget = overflow + headroom      // headroom defaults to 10K tokens
-cut         = walk back from the tail accumulating tokens up to tail_budget
-              (rounded up to a message boundary)
+[Block A / system prefix]                  <- untouched (ADR-060)
+[summary marker (cumulative summary)]      <- new; User + name="compaction_summary"
+[messages kept by the chosen level, order] <- L1-L4 per 3.2; L5 = last real user (+ newest image)
 ```
 
-Example (the user's own arithmetic, tokens in place of bytes): context is 20K over the window → `tail_budget = 20K + 10K = 30K`; keep the newest 30K verbatim, fold everything before it → post-compaction ≈ 30K + summary, leaving 10K of headroom.
+- **Every User message survives verbatim** (L1-L4): constraints live in the text, not in a paraphrase.
+- **The last K assistant messages plus their own tool results**: a round is atomic - assistant and tool results are kept or dropped together, and tool results are either verbatim or folded to placeholders (`make_compressed_placeholder`), so no dangling id can appear in the schema.
+- **Images**: the newest one always survives (ADR-061 19.5); older ones are folded to their labels.
 
-**The summary itself occupies budget too**: the real target of `cut` is `retained_tail + estimated_summary ≤ budget − headroom`, where `estimated_summary` is the actual summary token count of the last few compactions (`SUMMARY_TOKEN_BUDGET` when there is no history). Cutting on `tail_budget` alone still overflows when the summary is large, and buys a level step for nothing.
+### 3.2 How much to keep: the compression ratio picks the level
 
-**Folding the ladder in**: there is no longer a set of picking rules, only one knob — `headroom`:
+`plan_compression(summary, min_ratio)` walks L1 to L5 (the summary is already known, so the projection is exact):
 
-| Level | headroom | When |
+```
+selected = the first level with 1 - projected/current >= min_ratio AND projected <= budget
+L5       = floor, exempt from the ratio, only has to fit projected <= budget
+```
+
+`min_ratio` is the per-agent `compression_ratio_threshold` (Agent Setup panel / `agent_config.json`), defaulting to `MIN_COMPRESSION_RATIO = 0.90`.
+
+| Level | Assistant messages kept | Tool results |
 |---|---|---|
-| L1 | 10K | default first try |
-| L2 | 5K | L1 still projects over budget (the kept tail is too large) |
-| L3 | 0 | remove exactly the overflow, leave no slack |
-| L5 | — | floor: keep only the last real user message (+ newest image) |
+| L1 | last 5 | last 1 round verbatim, rest folded |
+| L2 | last 5 | all folded |
+| L3 | last 3 | all folded |
+| L4 | last 1 | all folded |
+| L5 | none | - |
 
-The tiers **descend**: a larger `tail_budget` means a larger post-compaction
-history and a projection that is more likely to overflow, so when a tier still
-does not fit, the next one can only keep less — never more.
+**The two 90%s are different things** - do not conflate them:
 
-**The tier is chosen before the summary request.** Once a `cut` has replayed a prefix the plan cannot re-derive it: messages between two candidate cuts would be neither summarized nor retained. The tier is therefore picked against `SUMMARY_TOKEN_BUDGET` (the summary's upper bound) and the request and the plan share one `cut`; the real summary is shorter, so the tier that fits here still fits afterwards.
+- `CONTEXT_COMPACT_PERCENT = 90%` (`loop_context`): the **trigger** - the projected input hits 90% of the usable input budget and compaction fires.
+- `compression_ratio_threshold = 0.90` (agent config): the **target** - how much must be removed; it only matters when a level is chosen, and the user can tune it.
 
-Every level does the same thing with a different parameter. The success criterion changes accordingly: **no longer "remainder ≤ 10%" but "remainder ≤ budget - headroom"** — the goal moves from "cut hard" to "stop once it fits". ADR-061 §3.3's `compression_ratio_threshold` is retired; the per-agent tunable becomes `headroom` (default 10K).
+The earlier version made `tail_budget = overflow + headroom` the only knob, but `overflow` is measured against the 100% budget while the trigger sits at 90%, so `overflow` was always 0 and the tail was always the headroom tier (~10K). Restoring the five levels deletes that path entirely.
 
 ### 3.3 The summary request: reuse the real request
 
-New `AgentLoop::build_compaction_request(cut)`: take the request the main loop already assembles (`agent/loop_context.rs::build_chat_request`) → clone → **truncate `messages` to `cut`** (only the span being compacted, see §3.1) → push one user compaction instruction → `max_tokens = SUMMARY_TOKEN_BUDGET` → `thinking_mode = aux_thinking_mode()`.
+New `AgentLoop::build_compaction_request()`: take the request the main loop already assembles (`agent/loop_context.rs::build_chat_request`) -> clone -> **keep `messages` as-is (the full history)** -> push one user compaction instruction -> `max_tokens = SUMMARY_TOKEN_BUDGET` -> `thinking_mode = aux_thinking_mode()`.
 
-**This one move answers two problems at once.** Replaying `messages[..cut]` instead of the whole history:
+**What matters is the identical shape, not how much is replayed**:
 
-- **It is still a true prefix**: `system(Block A) + msgs[0..cut]` is byte-identical to the head of the previous real request, so the prefix cache hits as usual — the cache asks "is my sequence a prefix of your last request", not "did you bring everything".
-- **It fits the window by construction**: `msgs[..cut]` is exactly the span being summarized, so it is ≤ the window (§3.2's `tail_budget` guarantees it). Replaying the whole history would make this very request 20K over the window when the context is 20K over — which is the normal case for a forced compaction.
+- **It is a superset of the previous real request**: `system(Block A) + full history` is byte-identical to the last real request, with one instruction appended, so the prefix cache still hits. Retention happens *after* the summary, so the cache gives no reason to shorten the replayed range.
+- **Window**: compaction fires at the 90% trigger (`CONTEXT_COMPACT_PERCENT`), and the 10% left over covers one instruction plus a 4K summary. The real edge is "the history already exceeds 100% of the budget" (`trim_history_to_budget`) - then this request is itself over the window and compaction fails explicitly rather than degrading silently (ADR-061 11.3), exactly as it did under ADR-061.
 
-So the usual workaround for "the summary request does not fit" — truncating tool outputs on a copy (codex's approach) — is unnecessary here: the part we send is shorter to begin with.
+(The first version replayed only `msgs[..cut]` so the request "fits the window by construction" - the price was binding retention to a contiguous tail, see section 0. With the five levels back, the replayed range is the full history again.)
 
 - **system unchanged**: the session's own Block A + identity injection; the compaction requirement lives in the appended user instruction (including the `<summary>` output contract).
 - **tools carried as-is**: byte-identical to the previous real request.
@@ -156,7 +165,7 @@ What is deleted is the batch of rules that existed to compensate for `format_mes
 
 The artifact is still a `User` message with `name="compaction_summary"` (ADR-061 §10), in a fixed order:
 
-1. `[compaction meta: headroom=N, …]` — plain-text metadata, as today;
+1. `[compaction meta: level=N, …]` — plain-text metadata, as today;
 2. **a handoff preamble** (new; the semantics of dsh's `CHECKPOINT_PREAMBLE`): this is an automatically generated checkpoint, treat it as established background, do not restate it, do not acknowledge it, continue directly from the messages that follow;
 3. the `<summary>` block (the only block; there is no `<user_intent>` any more).
 
@@ -183,7 +192,7 @@ Decision: **context compaction may only use the session's current model** (sessi
 2. `finish_reason == tool_calls`, or the response contains tool calls → failure;
 3. no `<summary>` block in content → failure (existing `validate_summary_output`).
 
-One retry at most, and **the retry must reuse the same request prefix** (same system, same tools, same cut point), re-sending only the appended instruction — the prefix is already warm, so a retry costs only output tokens. Changing the system or dropping tools to "try a different phrasing" pays the most expensive price for the retry. Then step to a tighter headroom (§3.2, keeping less) or fall to L5; if the LLM is entirely unavailable, still fail loudly per ADR-061 §1.5 — never FIFO.
+One retry at most, and **the retry must reuse the same request prefix** (same system, same tools, same cut point), re-sending only the appended instruction — the prefix is already warm, so a retry costs only output tokens. Changing the system or dropping tools to "try a different phrasing" pays the most expensive price for the retry. Then step to the next level (§3.2, keeping less) or fall to L5; if the LLM is entirely unavailable, still fail loudly per ADR-061 §1.5 — never FIFO.
 
 ### 3.5 The `<user_intent>` contract is deleted; constraints ride on verbatim user messages and todos
 
@@ -211,14 +220,14 @@ codex has `compact_remote_v2_images.rs` plus an image budget; dsh has `compactio
 
 The reason follows from §3.3: folding an image into a `<tool_image .../>` label edits the content of a replayed message, so the prefix dies from that message onward — trading thousands of tokens for the whole cache, the exact opposite of this ADR's goal. Those images were also sent in the previous real request and are already inside the cache, so replaying them costs only the output side.
 
-The real cost peak is "many images inside the compacted span": the span grows, but it stays ≤ the window (§3.2), the request still goes out, and it is billed at cache price. If that volume starts driving compaction frequency, the right knob is headroom (keep less tail → shorter span), not folding images.
+The real cost peak is "many images inside the compacted span": the span grows, but it stays ≤ the window (§3.2), the request still goes out, and it is billed at cache price. If that volume starts driving compaction frequency, the right knob is the compression ratio (a deeper level → smaller retained set), not folding images.
 
 One rule from ADR-061 §19.5 still holds: the newest image after `cut` stays verbatim in the tail; images before `cut` travel into the summary request and the summary body refers to them by label — the pixels do not belong in the summary text.
 
 ### 3.7 Explicitly not done
 
 - **No pre-summary pruning layer** (dsh's "prune first, measure, skip summarization if it fits"). It costs a full scan plus a new placeholder semantic, and only pays off on small overflows — which §3.2 already fixes, since retention is now sized to the overflow.
-- **No codex-style copy truncation** (`truncated_output_payload` in `compact_remote_history.rs`). It trades this summary request's own cache for one request that fits; we replay `msgs[..cut]`, a true prefix that is shorter than the window by construction, so no truncation is needed to make it fit.
+- **No codex-style copy truncation** (`truncated_output_payload` in `compact_remote_history.rs`). We replay the full history, which is the same size as the last real request that already went out; truncation would trade this request's cache for nothing.
 
 ### 3.8 Contracts left untouched
 
@@ -226,8 +235,8 @@ All summary-marker constraints stay (ADR-061 §10):
 
 - role `User` with `name == "compaction_summary"` (not `System` — ADR-060 Block B would filter it out silently; not `Assistant` — glm-5.2 on Volcano Ark rejects it with 400).
 - JSONL `kind="compaction"` anchor and `last_compaction_offset` still decide the restore window; restorer honours only the latest compaction.
-- Level metadata (now the headroom step) stays as plain text at the head of the summary content, never as a role change.
-- **The `todo_write` round splice stays**: after compaction `inject_round_after_marker` must still put the last `todo_write` round pair back after the marker (ADR-060 v2 made the real round pair in history the only carrier of todo state; the Block C snapshot was deleted). The only change under the new shape is the "already in the tail" test — from the retention set to `msgs[cut..]`.
+- Level metadata (`level=N`) stays as plain text at the head of the summary content, never as a role change.
+- **The `todo_write` round splice stays**: after compaction `inject_round_after_marker` must still put the last `todo_write` round pair back after the marker (ADR-060 v2 made the real round pair in history the only carrier of todo state; the Block C snapshot was deleted). The "already in the tail" test stays "is this round already in the retained set", as it was under ADR-061.
 
 ---
 
@@ -244,28 +253,26 @@ All summary-marker constraints stay (ADR-061 §10):
 
 ## 5. Impact
 
-- `agent/history.rs`: `build_level_plan` shrinks a lot (the `RoundMode` state machine, assistant ranking and verbatim/fold branches go); L1–L4 collapse into headroom steps; `retained` = the User messages of `msgs[..cut]` plus `msgs[cut..]`.
+- `agent/history.rs`: `build_level_plan` keeps ADR-061's five-level shape (reverted 2026-12-11); `plan_compression(summary, min_ratio)` walks the levels again and `min_ratio` comes from the per-agent `compression_ratio_threshold`.
 - `agent/episode_distill.rs`: `validate_summary_output` relaxes from "both blocks" to "contains `<summary>`"; `user_intent_fallback_text()` serves old markers only.
 - `agent/episode_distill.rs`: `compact_with_llm` takes `messages + tools`; `format_messages` retires from the compaction path (kept for distillation).
 - `prompt::COMPACT_PROMPT`: reduces to a bare instruction with the output contract inline; `prompts/summary.md` (per-agent) moves from a system override to a section of that instruction (§3.3.3), and `bots/*/prompts/summary.md` is rewritten where its wording was stale.
 - `agent/loop_context.rs`: adds `build_compaction_request()`.
 - `agent/loop_context.rs`: the compaction target is pinned to the session's current model (§3.3.4) — the `resolve_distill_targets()` three-tier chain and the unreachable-bench logic are deleted from `compact_history_if_needed`; `resolve_distill_model()` / `distill_provider()` stay for session title generation.
 - Usage: `cache_read_tokens` of a compaction call should be > 0 (on the second compaction).
-- AgentSetup panel: "compression ratio threshold" becomes "retained headroom".
+- AgentSetup panel: "compression ratio threshold" **stays** (reverted 2026-12-11: it selects the level again).
 
 ---
 
 ## 6. Verification
 
-- Unit: `build_compaction_request()`'s `messages[..k]` equals the previous real request element by element (including tools order), plus exactly one appended instruction.
-- Unit: `tail_budget` arithmetic and `cut` boundaries (never splits a tool pair; never drops the last user message or the newest image).
-- Unit: the range the request replays and the range the plan summarizes are **the same `cut`** (`plan_and_request_share_one_cut`); the difference would otherwise be in neither the summary nor the retained tail.
+- Unit: `build_compaction_request()`'s messages equal the previous real request (system + full history, including tools order), plus exactly one appended instruction.
+- Unit: the five-level ladder (`v3_level_table_round_atomic_counts` / `v3_plan_projections_monotonic_and_first_fit` / `v3_plan_default_ratio_falls_to_summary_floor`) - a level is only taken when the ratio bar is met, L5 is exempt.
 - Unit: all three failure checks reject without modifying history.
 - Unit: the appended instruction asks for one `<summary>` block; a retry's second request is byte-identical in prefix to the first (only the instruction may differ).
-- Unit: the compaction output carries every User message before `cut` verbatim, in original order, with no duplication against the tail.
-- Unit: the last `todo_write` round pair inside `msgs[cut..]` is not injected twice (`SkippedAlreadyInTail`); one before `cut` is spliced back after the marker.
+- Unit: L1-L4 keep every User message verbatim, in original order (`v3_apply_marker_contract_and_user_preservation`).
+- Unit: the last `todo_write` round pair already in the retained set is not injected twice (`SkippedAlreadyInTail`); one that was compacted away is spliced back after the marker.
 - Regression: a marker written by an older version still parses its `<user_intent>` block (backward compatible); new compactions stop emitting it.
-- Unit: the compaction request's `messages.len() == cut`, and `msgs[..cut]` is byte-identical to the head of the previous real request (the cache-hit precondition); images stay as-is, never folded.
 - Integration (mock provider): prefix hash identical across the two requests; `cache_read_tokens > 0` on the second.
 - Regression: ADR-061 §10 marker-contract tests stay green (role / name / JSONL anchor).
 
@@ -273,6 +280,5 @@ All summary-marker constraints stay (ADR-061 §10):
 
 ## 7. Open
 
-- Default `headroom` (10K is a starting point from the user's arithmetic; needs calibration against real window distributions).
-- Whether three steps (10K / 5K / 0) are enough; more steps only change how much one compaction keeps, never correctness.
-- Migration of the retired `compression_ratio_threshold`: how an existing value is interpreted as headroom in the AgentSetup panel.
+- Whether the five levels (5/5/3/1 assistants) fit every window size; the per-agent ratio knob is the only tuning surface today.
+- A forced compaction on a history already over 100% of the budget sends a summary request that is itself over the window (see 3.3) - the next step, if it bites, is to drop whole oldest rounds from the replayed copy.

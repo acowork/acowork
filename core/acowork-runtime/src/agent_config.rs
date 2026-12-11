@@ -519,10 +519,13 @@ pub struct AgentConfig {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub approval_timeout_secs: Option<u64>,
 
-    /// ADR-061 compression ratio — **retired by ADR-131**. Compaction no longer
-    /// targets a ratio; it keeps a contiguous tail of `overflow + headroom` tokens.
-    /// The field is still accepted and echoed so an existing `agent_config.json`
-    /// (and the Agent Setup panel that wrote it) keeps working.
+    /// ADR-061 compression ratio target, used when retention is planned
+    /// (§19.2): levels 1-4 must remove at least this share of the history,
+    /// level 5 is the fit-the-budget floor and is exempt. `None` →
+    /// `compression_constants::MIN_COMPRESSION_RATIO` (0.90).
+    ///
+    /// Not to be confused with `CONTEXT_COMPACT_PERCENT` (90%), which is the
+    /// trigger that fires compaction at all.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub compression_ratio_threshold: Option<f64>,
 

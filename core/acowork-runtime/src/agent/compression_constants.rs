@@ -1,25 +1,28 @@
 //! Context-compaction constants and budget validation.
 //!
-//! The retention shape is ADR-131 §3.2 (`[system][summary][users before cut]
-//! [contiguous tail]`, `tail_budget = overflow + headroom`); the marker and
-//! budget contracts it preserves come from ADR-061 §10/§19. Source of truth for
-//! the numbers below: those two ADRs, never this file.
+//! The retention shape is ADR-061 §6/§19 (5 levels, level chosen against the
+//! per-agent compression ratio); the summary request and the marker contract
+//! come from ADR-131 §3.3/§3.8. Source of truth for the numbers below: those
+//! ADRs, never this file.
 
 use acowork_core::protocol::ModelCapabilitiesInfo;
 
 use crate::error::RuntimeError;
 
-/// ADR-131 §3.2: slack, in tokens, kept below the budget after compaction.
+/// Minimum compression ratio for levels 1-4 (the target bar).
 ///
-/// `tail_budget = overflow + headroom` — the plan only has to remove what
-/// overflows, and the headroom is what the next turn gets to grow into before
-/// the next compaction. Tiers descend: a bigger tail is a bigger post-compaction
-/// history, so when one tier still projects over budget the next leaves less.
+/// A level is only selected when it removes >= `MIN_COMPRESSION_RATIO` of the
+/// history tokens — below that the cache invalidation is not worth the summary
+/// cost (ADR-061 §3.3). Level 5 is exempt (it is the fit-the-budget floor).
 ///
-/// ponytail: three fixed tiers and no per-agent knob yet — the former
-/// `compression_ratio_threshold` no longer drives anything. Upgrade path:
-/// expose `headroom` through AgentConfig once real window sizes are measured.
-pub(crate) const HEADROOM_TIERS: [u64; 3] = [10_000, 5_000, 0];
+/// Default 0.90 = "compress until at most 10% remains" (200K → 20K). The
+/// per-agent `AgentConfig::compression_ratio_threshold` (agent_config.json /
+/// Agent Setup panel) replaces it at plan time; this is only the fallback.
+///
+/// Note the two 90%s are different things: this one is the compression *target*
+/// used when retention is planned, `CONTEXT_COMPACT_PERCENT` (loop_context) is
+/// the trigger that fires compaction at all.
+pub(crate) const MIN_COMPRESSION_RATIO: f64 = 0.90;
 
 /// The sentence that frames a compaction marker as background, not a request.
 ///

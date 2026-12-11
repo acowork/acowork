@@ -727,14 +727,10 @@ async fn todo_write_roundtrip_v2_layout_and_restart_recovery() {
 
 /// A scripted LLM response for the compression summary call.
 ///
-/// `validate_summary_output` (episode_distill.rs) requires:
-/// - A `<summary>...</summary>` block present (else `MissingBlock`).
-/// - Block content ≥ `MIN_SUMMARY_CHARS` (else `LowQuality`).
-/// - No `file:line` / `tool echo` / table contamination (else `LowQuality`).
-///
-/// The body is a clean Chinese narrative — passes the quality gate without
-/// triggering any contamination feature, and is long enough that future
-/// tightening of `MIN_SUMMARY_CHARS` doesn't break these tests.
+/// `validate_summary_output` (episode_distill.rs) requires no content scoring:
+/// only an answer carrying no text at all fails, and a stray `<summary>`
+/// wrapper is unwrapped. The body is a clean Chinese narrative — it passes, and
+/// stays valid however the gate is tightened later.
 fn summary_step() -> ScriptedStep {
     ScriptedStep {
         content: "<summary>本次会话围绕 ADR-060 v2 压缩路径进行端到端验证，覆盖压缩注入、重启恢复、连续压缩、无 todo 历史等场景，确保 todo 状态在压缩与恢复后仍可被 LLM 正确识别与继续操作。</summary>"
@@ -888,15 +884,18 @@ async fn compaction_request_extends_the_previous_request_prefix() {
     assert_eq!(compaction.tools, previous.tools, "tools carried verbatim");
     assert_eq!(compaction.model, previous.model);
 
-    // The replayed range is a prefix, never a re-serialisation.
+    // The replayed range is the live history in place, never a re-serialisation.
+    // It is a superset of what the previous request carried (that request's own
+    // reply landed in history afterwards), so the first `previous.len()` messages
+    // must still match byte for byte — that is the part the provider has cached.
     let replayed = compaction.messages.len() - 1;
     assert!(
-        replayed <= previous.messages.len(),
-        "a summary request cannot replay more than the model just saw"
+        replayed >= previous.messages.len(),
+        "the live history cannot have shrunk since the last request"
     );
-    for (i, (got, want)) in compaction.messages[..replayed]
+    for (i, (got, want)) in compaction.messages[..previous.messages.len()]
         .iter()
-        .zip(&previous.messages[..replayed])
+        .zip(&previous.messages)
         .enumerate()
     {
         assert_eq!(got.role, want.role, "role drift at message {i}");
