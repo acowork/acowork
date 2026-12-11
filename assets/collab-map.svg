@@ -14,19 +14,18 @@
 .s5{stroke:#C3CEDE}
 .s6{stroke:#93A1B5}
 .f7{fill:#A96B08}
-.s8{stroke:#FFFFFF}
-.s9{stroke:#0E7C64}
-.f10{fill:#FFFFFF}
-.s11{stroke:#DDE4EC}
-.f12{fill:#0E7C64}
-.f13{fill:#2F4FC0}
-.f14{fill:#475467}
-.f15{fill:#33404F}
-.f16{fill:#57C7F2}
-.f17{fill:#FFFFFF}
-.s18{stroke:#B4BFCD}
-.f19{fill:#DCE2EA}
-.f20{fill:#C2CBD7}
+.s8{stroke:#0E7C64}
+.f9{fill:#FFFFFF}
+.s10{stroke:#DDE4EC}
+.f11{fill:#0E7C64}
+.f12{fill:#2F4FC0}
+.f13{fill:#475467}
+.f14{fill:#33404F}
+.f15{fill:#57C7F2}
+.f16{fill:#FFFFFF}
+.s17{stroke:#B4BFCD}
+.f18{fill:#DCE2EA}
+.f19{fill:#C2CBD7}
 @media (prefers-color-scheme: dark){
 .f1{fill:#5A6880}
 .f2{fill:#39435A}
@@ -35,19 +34,18 @@
 .s5{stroke:#39435A}
 .s6{stroke:#5A6880}
 .f7{fill:#F2B44E}
-.s8{stroke:#0D0E10}
-.s9{stroke:#3FC0A4}
-.f10{fill:#1B212B}
-.s11{stroke:#333B47}
-.f12{fill:#3FC0A4}
-.f13{fill:#9DB4FF}
-.f14{fill:#B7C1D0}
-.f15{fill:#202733}
-.f16{fill:#4FB6E8}
-.f17{fill:#0D0E10}
-.s18{stroke:#4C586A}
-.f19{fill:#222A36}
-.f20{fill:#39434F}
+.s8{stroke:#3FC0A4}
+.f9{fill:#1B212B}
+.s10{stroke:#333B47}
+.f11{fill:#3FC0A4}
+.f12{fill:#9DB4FF}
+.f13{fill:#B7C1D0}
+.f14{fill:#202733}
+.f15{fill:#4FB6E8}
+.f16{fill:#0D0E10}
+.s17{stroke:#4C586A}
+.f18{fill:#222A36}
+.f19{fill:#39434F}
 }
 </style><defs>
 
@@ -88,45 +86,45 @@
 <g transform="translate(800,210) scale(1.0,1.0)">
 <text x="0" y="0" font-family="&quot;Segoe UI Emoji&quot;,&quot;Apple Color Emoji&quot;,&quot;Noto Color Emoji&quot;,sans-serif" font-size="88" font-weight="400" text-anchor="middle" dominant-baseline="central" class="f3">👤</text>
 </g>
-<text x="800" y="353.84" font-family="-apple-system,BlinkMacSystemFont,&quot;Segoe UI&quot;,Roboto,&quot;Helvetica Neue&quot;,Arial,&quot;Noto Sans&quot;,sans-serif" font-size="24" font-weight="700" text-anchor="middle" letter-spacing="1.5" stroke-width="2.2" stroke-linejoin="round" paint-order="stroke" class="f7 s8">HUMAN</text>
-<text x="800" y="380.84" font-family="-apple-system,BlinkMacSystemFont,&quot;Segoe UI&quot;,Roboto,&quot;Helvetica Neue&quot;,Arial,&quot;Noto Sans&quot;,sans-serif" font-size="15" font-weight="500" text-anchor="middle" stroke-width="1.6" stroke-linejoin="round" paint-order="stroke" class="f4 s8">you</text>
+<text x="800" y="353.84" font-family="-apple-system,BlinkMacSystemFont,&quot;Segoe UI&quot;,Roboto,&quot;Helvetica Neue&quot;,Arial,&quot;Noto Sans&quot;,sans-serif" font-size="24" font-weight="700" text-anchor="middle" letter-spacing="1.5" class="f7">HUMAN</text>
+<text x="800" y="380.84" font-family="-apple-system,BlinkMacSystemFont,&quot;Segoe UI&quot;,Roboto,&quot;Helvetica Neue&quot;,Arial,&quot;Noto Sans&quot;,sans-serif" font-size="15" font-weight="500" text-anchor="middle" class="f4">you</text>
 <circle cx="455" cy="480" r="87.32" fill="url(#g_entry)" />
-<path d="M 441 464 L 441 454 A 14 10 0 0 1 469 454 L 469 464" stroke-width="6" fill="none" stroke-linecap="round" stroke-linejoin="round" class="s9" />
-<path d="M 405 464 L 405 500 Q 405 514 419 514 L 491 514 Q 505 514 505 500 L 505 464 Z" stroke-width="1.5" filter="url(#g_soft)" class="f10 s11" />
-<rect x="432.0" y="466.0" width="12" height="12" rx="4" opacity="1.0" class="f12" />
-<rect x="449.0" y="466.0" width="12" height="12" rx="4" opacity="0.5" class="f12" />
-<rect x="466.0" y="466.0" width="12" height="12" rx="4" opacity="1.0" class="f12" />
-<rect x="432.0" y="483.0" width="12" height="12" rx="4" opacity="0.5" class="f12" />
-<rect x="449.0" y="483.0" width="12" height="12" rx="4" opacity="1.0" class="f12" />
-<rect x="466.0" y="483.0" width="12" height="12" rx="4" opacity="0.5" class="f12" />
-<rect x="432.0" y="500.0" width="12" height="12" rx="4" opacity="1.0" class="f12" />
-<rect x="449.0" y="500.0" width="12" height="12" rx="4" opacity="0.5" class="f12" />
-<rect x="466.0" y="500.0" width="12" height="12" rx="4" opacity="1.0" class="f12" />
-<text x="455" y="607.3199999999999" font-family="-apple-system,BlinkMacSystemFont,&quot;Segoe UI&quot;,Roboto,&quot;Helvetica Neue&quot;,Arial,&quot;Noto Sans&quot;,sans-serif" font-size="24" font-weight="700" text-anchor="middle" letter-spacing="1.5" stroke-width="2.2" stroke-linejoin="round" paint-order="stroke" class="f12 s8">APP</text>
-<text x="455" y="634.3199999999999" font-family="-apple-system,BlinkMacSystemFont,&quot;Segoe UI&quot;,Roboto,&quot;Helvetica Neue&quot;,Arial,&quot;Noto Sans&quot;,sans-serif" font-size="15" font-weight="500" text-anchor="middle" stroke-width="1.6" stroke-linejoin="round" paint-order="stroke" class="f4 s8">desktop · mobile</text>
+<path d="M 441 464 L 441 454 A 14 10 0 0 1 469 454 L 469 464" stroke-width="6" fill="none" stroke-linecap="round" stroke-linejoin="round" class="s8" />
+<path d="M 405 464 L 405 500 Q 405 514 419 514 L 491 514 Q 505 514 505 500 L 505 464 Z" stroke-width="1.5" filter="url(#g_soft)" class="f9 s10" />
+<rect x="432.0" y="466.0" width="12" height="12" rx="4" opacity="1.0" class="f11" />
+<rect x="449.0" y="466.0" width="12" height="12" rx="4" opacity="0.5" class="f11" />
+<rect x="466.0" y="466.0" width="12" height="12" rx="4" opacity="1.0" class="f11" />
+<rect x="432.0" y="483.0" width="12" height="12" rx="4" opacity="0.5" class="f11" />
+<rect x="449.0" y="483.0" width="12" height="12" rx="4" opacity="1.0" class="f11" />
+<rect x="466.0" y="483.0" width="12" height="12" rx="4" opacity="0.5" class="f11" />
+<rect x="432.0" y="500.0" width="12" height="12" rx="4" opacity="1.0" class="f11" />
+<rect x="449.0" y="500.0" width="12" height="12" rx="4" opacity="0.5" class="f11" />
+<rect x="466.0" y="500.0" width="12" height="12" rx="4" opacity="1.0" class="f11" />
+<text x="455" y="607.3199999999999" font-family="-apple-system,BlinkMacSystemFont,&quot;Segoe UI&quot;,Roboto,&quot;Helvetica Neue&quot;,Arial,&quot;Noto Sans&quot;,sans-serif" font-size="24" font-weight="700" text-anchor="middle" letter-spacing="1.5" class="f11">APP</text>
+<text x="455" y="634.3199999999999" font-family="-apple-system,BlinkMacSystemFont,&quot;Segoe UI&quot;,Roboto,&quot;Helvetica Neue&quot;,Arial,&quot;Noto Sans&quot;,sans-serif" font-size="15" font-weight="500" text-anchor="middle" class="f4">desktop · mobile</text>
 <circle cx="685" cy="505" r="87.32" fill="url(#g_entry)" />
 <g transform="translate(685,505) scale(1.0,1.0)">
 <text x="0" y="0" font-family="&quot;Segoe UI Emoji&quot;,&quot;Apple Color Emoji&quot;,&quot;Noto Color Emoji&quot;,sans-serif" font-size="74" font-weight="400" text-anchor="middle" dominant-baseline="central" class="f3">💬</text>
 </g>
-<text x="685" y="632.3199999999999" font-family="-apple-system,BlinkMacSystemFont,&quot;Segoe UI&quot;,Roboto,&quot;Helvetica Neue&quot;,Arial,&quot;Noto Sans&quot;,sans-serif" font-size="24" font-weight="700" text-anchor="middle" letter-spacing="1.5" stroke-width="2.2" stroke-linejoin="round" paint-order="stroke" class="f12 s8">CHAT</text>
-<text x="685" y="659.3199999999999" font-family="-apple-system,BlinkMacSystemFont,&quot;Segoe UI&quot;,Roboto,&quot;Helvetica Neue&quot;,Arial,&quot;Noto Sans&quot;,sans-serif" font-size="15" font-weight="500" text-anchor="middle" stroke-width="1.6" stroke-linejoin="round" paint-order="stroke" class="f4 s8">talk</text>
+<text x="685" y="632.3199999999999" font-family="-apple-system,BlinkMacSystemFont,&quot;Segoe UI&quot;,Roboto,&quot;Helvetica Neue&quot;,Arial,&quot;Noto Sans&quot;,sans-serif" font-size="24" font-weight="700" text-anchor="middle" letter-spacing="1.5" class="f11">CHAT</text>
+<text x="685" y="659.3199999999999" font-family="-apple-system,BlinkMacSystemFont,&quot;Segoe UI&quot;,Roboto,&quot;Helvetica Neue&quot;,Arial,&quot;Noto Sans&quot;,sans-serif" font-size="15" font-weight="500" text-anchor="middle" class="f4">talk</text>
 <circle cx="915" cy="505" r="87.32" fill="url(#g_entry)" />
 <g transform="translate(915,505) scale(1.0,1.0)">
 <text x="0" y="0" font-family="&quot;Segoe UI Emoji&quot;,&quot;Apple Color Emoji&quot;,&quot;Noto Color Emoji&quot;,sans-serif" font-size="74" font-weight="400" text-anchor="middle" dominant-baseline="central" class="f3">📋</text>
 </g>
-<text x="915" y="632.3199999999999" font-family="-apple-system,BlinkMacSystemFont,&quot;Segoe UI&quot;,Roboto,&quot;Helvetica Neue&quot;,Arial,&quot;Noto Sans&quot;,sans-serif" font-size="24" font-weight="700" text-anchor="middle" letter-spacing="1.5" stroke-width="2.2" stroke-linejoin="round" paint-order="stroke" class="f12 s8">PM</text>
-<text x="915" y="659.3199999999999" font-family="-apple-system,BlinkMacSystemFont,&quot;Segoe UI&quot;,Roboto,&quot;Helvetica Neue&quot;,Arial,&quot;Noto Sans&quot;,sans-serif" font-size="15" font-weight="500" text-anchor="middle" stroke-width="1.6" stroke-linejoin="round" paint-order="stroke" class="f4 s8">plan &amp; track</text>
+<text x="915" y="632.3199999999999" font-family="-apple-system,BlinkMacSystemFont,&quot;Segoe UI&quot;,Roboto,&quot;Helvetica Neue&quot;,Arial,&quot;Noto Sans&quot;,sans-serif" font-size="24" font-weight="700" text-anchor="middle" letter-spacing="1.5" class="f11">PM</text>
+<text x="915" y="659.3199999999999" font-family="-apple-system,BlinkMacSystemFont,&quot;Segoe UI&quot;,Roboto,&quot;Helvetica Neue&quot;,Arial,&quot;Noto Sans&quot;,sans-serif" font-size="15" font-weight="500" text-anchor="middle" class="f4">plan &amp; track</text>
 <circle cx="1145" cy="480" r="87.32" fill="url(#g_entry)" />
 <g transform="translate(1145,480) scale(1.0,1.0)">
 <text x="0" y="0" font-family="&quot;Segoe UI Emoji&quot;,&quot;Apple Color Emoji&quot;,&quot;Noto Color Emoji&quot;,sans-serif" font-size="74" font-weight="400" text-anchor="middle" dominant-baseline="central" class="f3">📄</text>
 </g>
-<text x="1145" y="607.3199999999999" font-family="-apple-system,BlinkMacSystemFont,&quot;Segoe UI&quot;,Roboto,&quot;Helvetica Neue&quot;,Arial,&quot;Noto Sans&quot;,sans-serif" font-size="24" font-weight="700" text-anchor="middle" letter-spacing="1.5" stroke-width="2.2" stroke-linejoin="round" paint-order="stroke" class="f12 s8">DOC</text>
-<text x="1145" y="634.3199999999999" font-family="-apple-system,BlinkMacSystemFont,&quot;Segoe UI&quot;,Roboto,&quot;Helvetica Neue&quot;,Arial,&quot;Noto Sans&quot;,sans-serif" font-size="15" font-weight="500" text-anchor="middle" stroke-width="1.6" stroke-linejoin="round" paint-order="stroke" class="f4 s8">write &amp; share</text>
+<text x="1145" y="607.3199999999999" font-family="-apple-system,BlinkMacSystemFont,&quot;Segoe UI&quot;,Roboto,&quot;Helvetica Neue&quot;,Arial,&quot;Noto Sans&quot;,sans-serif" font-size="24" font-weight="700" text-anchor="middle" letter-spacing="1.5" class="f11">DOC</text>
+<text x="1145" y="634.3199999999999" font-family="-apple-system,BlinkMacSystemFont,&quot;Segoe UI&quot;,Roboto,&quot;Helvetica Neue&quot;,Arial,&quot;Noto Sans&quot;,sans-serif" font-size="15" font-weight="500" text-anchor="middle" class="f4">write &amp; share</text>
 <circle cx="800" cy="790" r="113.28" fill="url(#g_bot)" />
 <g transform="translate(800,790) scale(1.0,1.0)">
 <text x="0" y="0" font-family="&quot;Segoe UI Emoji&quot;,&quot;Apple Color Emoji&quot;,&quot;Noto Color Emoji&quot;,sans-serif" font-size="96" font-weight="400" text-anchor="middle" dominant-baseline="central" class="f3">🤖</text>
 </g>
-<text x="800" y="943.28" font-family="-apple-system,BlinkMacSystemFont,&quot;Segoe UI&quot;,Roboto,&quot;Helvetica Neue&quot;,Arial,&quot;Noto Sans&quot;,sans-serif" font-size="24" font-weight="700" text-anchor="middle" letter-spacing="1.5" stroke-width="2.2" stroke-linejoin="round" paint-order="stroke" class="f13 s8">BOT</text>
+<text x="800" y="943.28" font-family="-apple-system,BlinkMacSystemFont,&quot;Segoe UI&quot;,Roboto,&quot;Helvetica Neue&quot;,Arial,&quot;Noto Sans&quot;,sans-serif" font-size="24" font-weight="700" text-anchor="middle" letter-spacing="1.5" class="f12">BOT</text>
 <circle cx="450" cy="1060" r="82.6" fill="url(#g_dev)" />
 <g transform="translate(406,1042) scale(1.0,1.0)">
 <text x="0" y="0" font-family="&quot;Segoe UI Emoji&quot;,&quot;Apple Color Emoji&quot;,&quot;Noto Color Emoji&quot;,sans-serif" font-size="46" font-weight="400" text-anchor="middle" dominant-baseline="central" class="f3">💻</text>
@@ -137,27 +135,27 @@
 <g transform="translate(450,1076) scale(1.0,1.0)">
 <text x="0" y="0" font-family="&quot;Segoe UI Emoji&quot;,&quot;Apple Color Emoji&quot;,&quot;Noto Color Emoji&quot;,sans-serif" font-size="64" font-weight="400" text-anchor="middle" dominant-baseline="central" class="f3">💻</text>
 </g>
-<text x="450" y="1182.6" font-family="-apple-system,BlinkMacSystemFont,&quot;Segoe UI&quot;,Roboto,&quot;Helvetica Neue&quot;,Arial,&quot;Noto Sans&quot;,sans-serif" font-size="24" font-weight="700" text-anchor="middle" letter-spacing="1.5" stroke-width="2.2" stroke-linejoin="round" paint-order="stroke" class="f14 s8">PC</text>
-<text x="450" y="1209.6" font-family="-apple-system,BlinkMacSystemFont,&quot;Segoe UI&quot;,Roboto,&quot;Helvetica Neue&quot;,Arial,&quot;Noto Sans&quot;,sans-serif" font-size="15" font-weight="500" text-anchor="middle" stroke-width="1.6" stroke-linejoin="round" paint-order="stroke" class="f4 s8">desktops</text>
+<text x="450" y="1182.6" font-family="-apple-system,BlinkMacSystemFont,&quot;Segoe UI&quot;,Roboto,&quot;Helvetica Neue&quot;,Arial,&quot;Noto Sans&quot;,sans-serif" font-size="24" font-weight="700" text-anchor="middle" letter-spacing="1.5" class="f13">PC</text>
+<text x="450" y="1209.6" font-family="-apple-system,BlinkMacSystemFont,&quot;Segoe UI&quot;,Roboto,&quot;Helvetica Neue&quot;,Arial,&quot;Noto Sans&quot;,sans-serif" font-size="15" font-weight="500" text-anchor="middle" class="f4">desktops</text>
 <circle cx="800" cy="1110" r="84.96" fill="url(#g_dev)" />
-<rect x="777" y="1062" width="46" height="96" rx="11" class="f15" />
-<rect x="783" y="1074" width="34" height="66" rx="6" class="f16" />
+<rect x="777" y="1062" width="46" height="96" rx="11" class="f14" />
+<rect x="783" y="1074" width="34" height="66" rx="6" class="f15" />
 <rect x="793" y="1067" width="14" height="3.5" rx="1.75" fill="#5A6A80" />
-<rect x="792" y="1132" width="16" height="3.5" rx="1.75" fill-opacity="0.85" class="f17" />
-<text x="800" y="1234.96" font-family="-apple-system,BlinkMacSystemFont,&quot;Segoe UI&quot;,Roboto,&quot;Helvetica Neue&quot;,Arial,&quot;Noto Sans&quot;,sans-serif" font-size="24" font-weight="700" text-anchor="middle" letter-spacing="1.5" stroke-width="2.2" stroke-linejoin="round" paint-order="stroke" class="f14 s8">PHONE</text>
-<text x="800" y="1261.96" font-family="-apple-system,BlinkMacSystemFont,&quot;Segoe UI&quot;,Roboto,&quot;Helvetica Neue&quot;,Arial,&quot;Noto Sans&quot;,sans-serif" font-size="15" font-weight="500" text-anchor="middle" stroke-width="1.6" stroke-linejoin="round" paint-order="stroke" class="f4 s8">mobile</text>
+<rect x="792" y="1132" width="16" height="3.5" rx="1.75" fill-opacity="0.85" class="f16" />
+<text x="800" y="1234.96" font-family="-apple-system,BlinkMacSystemFont,&quot;Segoe UI&quot;,Roboto,&quot;Helvetica Neue&quot;,Arial,&quot;Noto Sans&quot;,sans-serif" font-size="24" font-weight="700" text-anchor="middle" letter-spacing="1.5" class="f13">PHONE</text>
+<text x="800" y="1261.96" font-family="-apple-system,BlinkMacSystemFont,&quot;Segoe UI&quot;,Roboto,&quot;Helvetica Neue&quot;,Arial,&quot;Noto Sans&quot;,sans-serif" font-size="15" font-weight="500" text-anchor="middle" class="f4">mobile</text>
 <circle cx="1150" cy="1060" r="82.6" fill="url(#g_dev)" />
-<path d="M 1120 1054 L 1106 1008" stroke-width="8" stroke-linecap="round" fill="none" class="s18" />
-<path d="M 1180 1054 L 1194 1008" stroke-width="8" stroke-linecap="round" fill="none" class="s18" />
-<rect x="1098" y="1048" width="104" height="62" rx="14" class="f19" />
-<rect x="1110" y="1092" width="52" height="6" rx="3" class="f20" />
+<path d="M 1120 1054 L 1106 1008" stroke-width="8" stroke-linecap="round" fill="none" class="s17" />
+<path d="M 1180 1054 L 1194 1008" stroke-width="8" stroke-linecap="round" fill="none" class="s17" />
+<rect x="1098" y="1048" width="104" height="62" rx="14" class="f18" />
+<rect x="1110" y="1092" width="52" height="6" rx="3" class="f19" />
 <circle cx="1182" cy="1076" r="5" fill="#7FD6A4" />
-<text x="1150" y="1182.6" font-family="-apple-system,BlinkMacSystemFont,&quot;Segoe UI&quot;,Roboto,&quot;Helvetica Neue&quot;,Arial,&quot;Noto Sans&quot;,sans-serif" font-size="24" font-weight="700" text-anchor="middle" letter-spacing="1.5" stroke-width="2.2" stroke-linejoin="round" paint-order="stroke" class="f14 s8">DEVICE</text>
-<text x="1150" y="1209.6" font-family="-apple-system,BlinkMacSystemFont,&quot;Segoe UI&quot;,Roboto,&quot;Helvetica Neue&quot;,Arial,&quot;Noto Sans&quot;,sans-serif" font-size="15" font-weight="500" text-anchor="middle" stroke-width="1.6" stroke-linejoin="round" paint-order="stroke" class="f4 s8">embedded</text>
-<rect x="565.95" y="311" width="48.099999999999994" height="29" rx="14.5" class="f17" />
+<text x="1150" y="1182.6" font-family="-apple-system,BlinkMacSystemFont,&quot;Segoe UI&quot;,Roboto,&quot;Helvetica Neue&quot;,Arial,&quot;Noto Sans&quot;,sans-serif" font-size="24" font-weight="700" text-anchor="middle" letter-spacing="1.5" class="f13">DEVICE</text>
+<text x="1150" y="1209.6" font-family="-apple-system,BlinkMacSystemFont,&quot;Segoe UI&quot;,Roboto,&quot;Helvetica Neue&quot;,Arial,&quot;Noto Sans&quot;,sans-serif" font-size="15" font-weight="500" text-anchor="middle" class="f4">embedded</text>
+<rect x="565.95" y="311" width="48.099999999999994" height="29" rx="14.5" class="f16" />
 <text x="590" y="330" font-family="ui-monospace,SFMono-Regular,Menlo,Consolas,&quot;DejaVu Sans Mono&quot;,monospace" font-size="14" font-weight="500" text-anchor="middle" letter-spacing="0.6" class="f4">use</text>
-<rect x="706.55" y="681" width="82.9" height="29" rx="14.5" class="f17" />
+<rect x="706.55" y="681" width="82.9" height="29" rx="14.5" class="f16" />
 <text x="748" y="700" font-family="ui-monospace,SFMono-Regular,Menlo,Consolas,&quot;DejaVu Sans Mono&quot;,monospace" font-size="14" font-weight="500" text-anchor="middle" letter-spacing="0.6" class="f4">control</text>
-<rect x="933.55" y="929" width="82.9" height="29" rx="14.5" class="f17" />
+<rect x="933.55" y="929" width="82.9" height="29" rx="14.5" class="f16" />
 <text x="975" y="948" font-family="ui-monospace,SFMono-Regular,Menlo,Consolas,&quot;DejaVu Sans Mono&quot;,monospace" font-size="14" font-weight="500" text-anchor="middle" letter-spacing="0.6" class="f4">runs on</text>
 </svg>
