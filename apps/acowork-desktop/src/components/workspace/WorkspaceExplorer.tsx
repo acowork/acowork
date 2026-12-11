@@ -1183,7 +1183,13 @@ export function WorkspaceExplorer() {
                 selector row visually dwarfs the search row (~40px vs ~28px). */}
             {/* clean-style ws-search: pill field, no second bordered strip. */}
             <div className="relative px-2 pb-1.5">
-                <div className="flex min-h-[2rem] items-center gap-1.5 rounded-full bg-black/[0.045] px-2.5 py-1 dark:bg-white/[0.08]">
+                {/* The pill is transparent at rest: a permanent grey capsule
+                    over the panel read as a stray highlight sitting above the
+                    tree, not as a search field. It tints when the pointer is
+                    over the row or the box holds focus (`focus-within` keeps
+                    it tinted while typing, even after the pointer leaves) —
+                    which is exactly when it needs to read as one control. */}
+                <div className="flex min-h-[2rem] items-center gap-1.5 rounded-full bg-transparent px-2.5 py-1 transition-colors hover:bg-black/[0.045] focus-within:bg-black/[0.045] dark:hover:bg-white/[0.08] dark:focus-within:bg-white/[0.08]">
                     <Search className="h-3.5 w-3.5 shrink-0 text-text-tertiary" strokeWidth={1.5} />
                     <input
                         ref={searchInputRef}

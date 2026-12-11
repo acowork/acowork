@@ -78,6 +78,21 @@ describe("workspace search row controls", () => {
     expect(row).toMatch(/searchToggleClass\(searchMode === mode\)/);
   });
 
+  it("the search pill is transparent until the row is hovered or focused", () => {
+    // A permanent grey capsule above the tree read as a stray highlight.
+    // It tints on pointer-over or when the input holds focus — nothing else.
+    const row = searchRow();
+    expect(row).toContain("rounded-full bg-transparent");
+    expect(row).toMatch(/hover:bg-black\/\[0\.045\]/);
+    expect(row).toMatch(/focus-within:bg-black\/\[0\.045\]/);
+    expect(row).toMatch(/dark:hover:bg-white\/\[0\.08\]/);
+    expect(row).toMatch(/dark:focus-within:bg-white\/\[0\.08\]/);
+    // No idle tint left behind in light or dark mode: the tint only ever
+    // appears behind a `hover:` / `focus-within:` prefix.
+    expect(row).not.toMatch(/\sbg-black\/\[0\.045\]/);
+    expect(row).not.toMatch(/\sdark:bg-white\/\[0\.08\]/);
+  });
+
   it("the ripgrep flags are inline and disabled in file mode", () => {
     const row = searchRow();
     expect(row).toMatch(/CaseSensitive/);
