@@ -20,20 +20,12 @@
 ---
 
 <p align="center">
-  <table>
-    <tr>
-      <td width="50%" align="center" valign="top">
-        <img src="./assets/1.jpg" alt="多 Agent 协作与记忆系统" width="100%" />
-        <br />
-        <em>人与AI协作——每位 Agent 拥有独立运行环境、记忆存储、实时上下文感知和工具执行能力。</em>
-      </td>
-      <td width="50%" align="center" valign="top">
-        <img src="./assets/2.jpg" alt="调试面板与上下文快照" width="100%" />
-        <br />
-        <em>全链路开发框架：迭代调试、Token 追踪、上下文快照，深入洞察 AI 推理过程。</em>
-      </td>
-    </tr>
-  </table>
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="./assets/collab-map-dark.svg" />
+    <img src="./assets/collab-map.svg" alt="ACowork 协作地图：人通过 APP、聊天、PM 和文档指挥 Bot，Bot 运行在 PC、手机与嵌入式设备上。" width="100%" />
+  </picture>
+  <br />
+  <em>一个工作区，两面：你通过应用、聊天、PM 和文档指挥 Bot，而 Bot 本身运行在你自己设备上。</em>
 </p>
 
 ---

@@ -20,20 +20,12 @@
 ---
 
 <p align="center">
-  <table>
-    <tr>
-      <td width="50%" align="center" valign="top">
-        <img src="./assets/1.jpg" alt="Multi-Bot Collaboration &amp; Memory" width="100%" />
-        <br />
-        <em>Collaborate with multiple bots — seperated chat session and execute session.</em>
-      </td>
-      <td width="50%" align="center" valign="top">
-        <img src="./assets/2.jpg" alt="Debug Panel &amp; Context Snapshots" width="100%" />
-        <br />
-        <em>People and AI bots work together in one group</em>
-      </td>
-    </tr>
-  </table>
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="./assets/collab-map-dark.svg" />
+    <img src="./assets/collab-map.svg" alt="ACowork collaboration map: a human steers bots through APP, Chat, PM and Doc, while the bots run on PCs, phones and embedded devices." width="100%" />
+  </picture>
+  <br />
+  <em>One workspace, two sides — you steer bots through the app, chat, PM and docs; the bots themselves run on your own devices.</em>
 </p>
 
 ---
