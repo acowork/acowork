@@ -35,6 +35,10 @@ import {
 import { AgentAvatar } from "../../components/common/AgentAvatar";
 import { OverlayScrollbar } from "../../components/common/OverlayScrollbar";
 import { CAPSULE_PANE_CN } from "../../components/common/capsule";
+import {
+  COUNT_BADGE_BASE_CN,
+  COUNT_BADGE_NEUTRAL_CN,
+} from "../../components/common/sidebarCountBadge";
 import { ProjectAvatar } from "../../components/common/ProjectAvatar";
 import { useTranslation } from "../../i18n/useTranslation";
 import type { DocRequestRow, DocRow } from "../../lib/dashboard/types";
@@ -157,7 +161,9 @@ function StatLine({
       className="flex items-center gap-2 px-2 py-1 text-11 text-text-secondary"
     >
       <span className="min-w-0 flex-1 truncate">{label}</span>
-      <span className="shrink-0 tabular-nums text-text-primary">
+      <span
+        className={cn("shrink-0", COUNT_BADGE_BASE_CN, "bg-surface-hover text-text-primary")}
+      >
         {value === null ? "—" : value}
       </span>
     </div>
@@ -228,7 +234,6 @@ function Card({
   scope,
   testId,
   tone = "plain",
-  emphasis = false,
   columns,
   footer,
   className,
@@ -243,8 +248,6 @@ function Card({
   testId: string;
   /** `action` = 这一张能动手（accent 描边）。 */
   tone?: "plain" | "action";
-  /** 让计数成为卡片主角（统计卡：一个数字就是全部内容）。 */
-  emphasis?: boolean;
   /** 表格卡的列头（在卡头与卡身之间）。 */
   columns?: React.ReactNode;
   /** 卡脚（合计行）。 */
@@ -271,12 +274,7 @@ function Card({
           </span>
           {scope ? <ScopeChip scope={scope} /> : null}
           {total === undefined ? null : (
-            <span
-              className={cn(
-                "shrink-0 font-semibold tabular-nums text-text-primary",
-                emphasis ? "text-xl leading-none" : "text-xs",
-              )}
-            >
+            <span className={cn("shrink-0", COUNT_BADGE_NEUTRAL_CN)}>
               {total === null ? "—" : total}
             </span>
           )}
@@ -620,7 +618,6 @@ export function PmDashboard({ onOpenTask }: { onOpenTask: (taskId: string) => vo
               <Card
                 testId="pm-dashboard-me-stats"
                 className="md:col-span-3"
-                emphasis
                 label={t("pm.home.doneLabel")}
                 scope={
                   statsWindow === "month"
@@ -692,7 +689,13 @@ export function PmDashboard({ onOpenTask }: { onOpenTask: (taskId: string) => vo
                         <span className="min-w-0 flex-1 truncate text-xs text-text-primary">
                           {row.name}
                         </span>
-                        <span className="shrink-0 text-10 text-[var(--color-accent)]">
+                        <span
+                          className={cn(
+                            "shrink-0",
+                            COUNT_BADGE_BASE_CN,
+                            "bg-surface-hover text-[var(--color-accent)]",
+                          )}
+                        >
                           {workingLabel(row.workingSince)}
                         </span>
                       </div>
@@ -751,20 +754,34 @@ export function PmDashboard({ onOpenTask }: { onOpenTask: (taskId: string) => vo
                           {row.name}
                         </span>
                         <span
-                          className="w-28 shrink-0 text-right text-10 tabular-nums text-text-secondary"
+                          className="w-28 shrink-0 text-right"
                           data-testid={`pm-dashboard-bot-worked-${row.instanceId}`}
                         >
-                          {row.workedMs.state === "ok"
-                            ? durationLabel(row.workedMs.data ?? 0)
-                            : "—"}
+                          <span
+                            className={cn(
+                              COUNT_BADGE_BASE_CN,
+                              "bg-surface-hover text-text-secondary",
+                            )}
+                          >
+                            {row.workedMs.state === "ok"
+                              ? durationLabel(row.workedMs.data ?? 0)
+                              : "—"}
+                          </span>
                         </span>
                         <span
-                          className="w-20 shrink-0 text-right text-10 tabular-nums text-text-tertiary"
+                          className="w-20 shrink-0 text-right"
                           data-testid={`pm-dashboard-bot-tokens-${row.instanceId}`}
                         >
-                          {row.tokens.state === "ok"
-                            ? formatTokens(row.tokens.data ?? 0)
-                            : "—"}
+                          <span
+                            className={cn(
+                              COUNT_BADGE_BASE_CN,
+                              "bg-surface-hover text-text-tertiary",
+                            )}
+                          >
+                            {row.tokens.state === "ok"
+                              ? formatTokens(row.tokens.data ?? 0)
+                              : "—"}
+                          </span>
                         </span>
                       </div>
                     ))}
@@ -810,7 +827,13 @@ export function PmDashboard({ onOpenTask }: { onOpenTask: (taskId: string) => vo
                         <span className="min-w-0 flex-1 truncate text-xs text-text-primary">
                           {container.title ?? t("pm.home.unknownContainer")}
                         </span>
-                        <span className="shrink-0 text-10 tabular-nums text-text-tertiary">
+                        <span
+                          className={cn(
+                            "shrink-0",
+                            COUNT_BADGE_BASE_CN,
+                            "bg-surface-hover text-text-tertiary",
+                          )}
+                        >
                           {container.tasks.length}
                         </span>
                       </RowButton>
@@ -862,10 +885,17 @@ export function PmDashboard({ onOpenTask }: { onOpenTask: (taskId: string) => vo
                             ) : null}
                           </span>
                           <span
-                            className="w-20 shrink-0 text-right text-10 tabular-nums text-text-secondary"
+                            className="w-20 shrink-0 text-right"
                             data-testid={`pm-dashboard-projects-stats-done-${container.id}`}
                           >
-                            {container.window === null ? "—" : container.window.done}
+                            <span
+                              className={cn(
+                                COUNT_BADGE_BASE_CN,
+                                "bg-surface-hover text-text-secondary",
+                              )}
+                            >
+                              {container.window === null ? "—" : container.window.done}
+                            </span>
                           </span>
                         </RowButton>
                       ))}
@@ -922,7 +952,13 @@ export function PmDashboard({ onOpenTask }: { onOpenTask: (taskId: string) => vo
                         <span className="min-w-0 flex-1 truncate text-xs text-text-primary">
                           {container.title ?? t("pm.home.unknownContainer")}
                         </span>
-                        <span className="shrink-0 text-10 tabular-nums text-text-tertiary">
+                        <span
+                          className={cn(
+                            "shrink-0",
+                            COUNT_BADGE_BASE_CN,
+                            "bg-surface-hover text-text-tertiary",
+                          )}
+                        >
                           {container.tasks.length}
                         </span>
                       </RowButton>
@@ -974,10 +1010,17 @@ export function PmDashboard({ onOpenTask }: { onOpenTask: (taskId: string) => vo
                             ) : null}
                           </span>
                           <span
-                            className="w-20 shrink-0 text-right text-10 tabular-nums text-text-secondary"
+                            className="w-20 shrink-0 text-right"
                             data-testid={`pm-dashboard-workflows-stats-done-${container.id}`}
                           >
-                            {container.window === null ? "—" : container.window.done}
+                            <span
+                              className={cn(
+                                COUNT_BADGE_BASE_CN,
+                                "bg-surface-hover text-text-secondary",
+                              )}
+                            >
+                              {container.window === null ? "—" : container.window.done}
+                            </span>
                           </span>
                         </RowButton>
                       ))}
