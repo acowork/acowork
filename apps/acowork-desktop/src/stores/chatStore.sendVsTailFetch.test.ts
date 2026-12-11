@@ -104,6 +104,9 @@ function seedFreshSession() {
               messageOffset: 0,
               messageLimit: 0,
               messageTotal: 0,
+              // `loadSequence` gates "is this response still current"; a missing
+              // (undefined) one makes `seq = NaN` and every response stale.
+              loadSequence: 0,
             },
           },
         },
@@ -129,6 +132,48 @@ describe("a send that races the tail-page replacement", () => {
     vi.unstubAllGlobals();
     useChatStore.setState({ agentStates: {} });
     useAgentStore.setState({ agents: {} });
+  });
+
+  it("a replacing page does not delete a row this device inserted and the server has not echoed", async () => {
+    // Measured in the app (log 20261211_160711, 16:26:06.726 → .764): the
+    // bubble was on screen, then chatStore's array went to length 0 and the
+    // window to 0+0/0 — the shape of an empty tail page applied with
+    // `replaceCache` — and the bubble came back 0.6 s later with the echo.
+    // A replacement owns the WINDOW; it cannot own a row the server has not
+    // heard of yet. `_isOptimistic` is the marker `sendMessage` already puts
+    // on that row (same id survives the round trip, so `mergeMessageWindow`
+    // still lets the server's copy win when it lands).
+    const optimistic = {
+      id: "msg-optimistic-1",
+      type: "user",
+      content: "hello there",
+      timestamp: "2026-01-01T00:00:01Z",
+      _isOptimistic: true,
+    } as never;
+    useChatStore.setState((s) => {
+      const agent = s.agentStates[AGENT]!;
+      const ss0 = agent.sessionStates[SESSION]!;
+      return {
+        agentStates: {
+          ...s.agentStates,
+          [AGENT]: {
+            ...agent,
+            sessionStates: {
+              ...agent.sessionStates,
+              [SESSION]: { ...ss0, messages: [optimistic], messageTotal: 1, messageLimit: 1, loadSequence: 0, abortController: null },
+            },
+          },
+        },
+      } as never;
+    });
+
+    const jump = useChatStore.getState().loadSessionMessages(AGENT, SESSION, undefined, 50, true);
+    await flush();
+    pendingTail?.({ messages: [], offset: 0, limit: 0, total: 0 });
+    await jump;
+    await flush();
+
+    expect(ss().messages.map((m) => m.id)).toEqual(["msg-optimistic-1"]);
   });
 
   it("keeps the optimistic row when the in-flight replacement lands after it", async () => {

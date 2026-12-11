@@ -1139,9 +1139,13 @@ export interface ChatMessage {
    *  `metadata.files` / `metadata.docs` shape. */
   deliverables?: DeliverablesPayload;
   /** Internal flag: this entry is an optimistic (unconfirmed) insert from
-   *  the frontend. Set by `sendMessage` on attachment system entries and
-   *  cleared when the HTTP window lands (same id → server copy wins).
-   *  Used by `AttachmentChipRow` to render the pending visual state. */
+   *  the frontend. Set by `sendMessage` on the user bubble and on the
+   *  attachment system entries it synthesises, and cleared when the HTTP
+   *  window lands (same id → server copy wins). Two readers: the attachment
+   *  chips render it as a pending visual state, and `loadSessionMessages`
+   *  keeps such rows when a `replaceCache` page replaces the window — a read
+   *  may not delete a row the human is already reading just because the
+   *  server has not echoed it yet. */
   _isOptimistic?: true;
 
 }

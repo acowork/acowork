@@ -2918,6 +2918,11 @@ export const useChatStore = create<ChatStore>((set, get) => ({
       type: "user",
       content,
       timestamp: now,
+      // This row is on screen before the server has heard of it. The marker is
+      // what lets a cache replacement keep it instead of deleting what the
+      // human is already reading (see the `replaceCache` branch in
+      // `loadSessionMessages`); the server's copy wins by id when it lands.
+      _isOptimistic: true,
       ...getUserSenderInfo(),
     };
 
@@ -3579,7 +3584,19 @@ export const useChatStore = create<ChatStore>((set, get) => ({
         // We also notify the adapter of which optimistic ids the server
         // confirmed so it can drop them from its overlay.
         const merged = replaceCache
-          ? { messages: converted }
+          ? // A replacement page is the server's truth for the WINDOW, but a
+            // row this device inserted and the server has not echoed yet is
+            // not in that window by definition — so replacing the cache
+            // deleted it. Measured on a fresh session's first send: the
+            // gesture's own tail fetch is issued right after the optimistic
+            // write, comes back empty (the POST is still on the wire), and the
+            // bubble the human had already seen vanished for the round trip
+            // (~0.6 s). `mergeMessageWindow` dedupes by id, so the server's
+            // copy still wins when it lands.
+            mergeMessageWindow(
+              ss.messages.filter((m) => m._isOptimistic),
+              converted,
+            )
           : mergeMessageWindow(ss.messages, converted);
         const confirmedIds = new Set(
           converted.map((m) => m.id),
