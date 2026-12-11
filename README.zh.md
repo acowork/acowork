@@ -20,10 +20,7 @@
 ---
 
 <p align="center">
-  <picture>
-    <source media="(prefers-color-scheme: dark)" srcset="./assets/collab-map-dark.svg" />
-    <img src="./assets/collab-map.svg" alt="ACowork 协作地图：人通过 APP、聊天、PM 和文档指挥 Bot，Bot 运行在 PC、手机与嵌入式设备上。" width="100%" />
-  </picture>
+  <img src="assets/collab-map.svg" alt="ACowork 协作地图：人通过 APP、聊天、PM 和文档指挥 Bot，Bot 运行在 PC、手机与嵌入式设备上。" width="100%" />
   <br />
   <em>一个工作区，两面：你通过应用、聊天、PM 和文档指挥 Bot，而 Bot 本身运行在你自己设备上。</em>
 </p>

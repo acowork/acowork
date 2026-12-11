@@ -20,10 +20,7 @@
 ---
 
 <p align="center">
-  <picture>
-    <source media="(prefers-color-scheme: dark)" srcset="./assets/collab-map-dark.svg" />
-    <img src="./assets/collab-map.svg" alt="ACowork collaboration map: a human steers bots through APP, Chat, PM and Doc, while the bots run on PCs, phones and embedded devices." width="100%" />
-  </picture>
+  <img src="assets/collab-map.svg" alt="ACowork collaboration map: a human steers bots through APP, Chat, PM and Doc, while the bots run on PCs, phones and embedded devices." width="100%" />
   <br />
   <em>One workspace, two sides — you steer bots through the app, chat, PM and docs; the bots themselves run on your own devices.</em>
 </p>
