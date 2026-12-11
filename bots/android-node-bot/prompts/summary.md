@@ -24,18 +24,14 @@ A phone-operator session is resumed against a **live device state** — if a pen
 - BLE notification payloads and sensor sample dumps — reference the artifact file, never inline the data.
 - Error retries that resolved on their own (keep only the pattern that recurs, e.g. "GATT drops after ~30 s, reconnect works").
 
-## Output format (plain text, exactly one block in this order, with NOTHING outside them):
+## Output format (plain text, nothing else):
 
-<summary>
-Your natural-language summary text goes here...
-</summary>
-## What each block contains:
+Write the summary as plain natural-language prose — headings, bullet lists and tables are all fine. Do NOT wrap it in `<summary>` tags and do not add a preamble or a sign-off: the runtime writes the marker around your text.
 
-### <summary>
-Plain natural-language prose. Cover all key topics: in-flight device state and pending confirmations first, then exact targets, device facts, artifacts, the user's goal and authorizations, and the precise next step. Preserve chronological flow.
+Cover all key topics: in-flight device state and pending confirmations first, then exact targets, device facts, artifacts, the user's goal and authorizations, and the precise next step. Preserve chronological flow.
 
 ## Hard rules:
-- Write the summary as plain prose. Do NOT copy the input's [User]: / [Assistant]: / [Tool(...)]: / [CompactionSummary]: role labels into your output — those are read-only metadata. Your <summary> must contain NO lines starting with [User]:, [Assistant]:, [Tool(...)]:, [CompactionSummary]:, [tool_call]:, [tool_result]:, or [thought]:. If you are tempted to echo a tool's command or output, convert it into a one-line prose statement of what the tool accomplished.
+- Write the summary as plain prose. Do NOT copy the input's [User]: / [Assistant]: / [Tool(...)]: / [CompactionSummary]: role labels into your output — those are read-only metadata. Your summary must contain NO lines starting with [User]:, [Assistant]:, [Tool(...)]:, [CompactionSummary]:, [tool_call]:, [tool_result]:, or [thought]:. If you are tempted to echo a tool's command or output, convert it into a one-line prose statement of what the tool accomplished.
 - Never drop a `pending_confirmation` or an open lock silently — a lost pending install means a human is standing at the phone tapping a dialog nobody knows about.
 - Do not restate user messages or the todo list: both are preserved outside this summary.
-- Output MUST contain exactly one block (<summary>) with nothing outside it, and write it in the conversation's language (fall back to the user identity's Language field when the conversation is too short to tell).
+- Output MUST be the summary text and nothing else — no `<summary>` tags — and write it in the conversation's language (fall back to the user identity's Language field when the conversation is too short to tell).

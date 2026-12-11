@@ -24,28 +24,22 @@ Product decisions are resumed from the summary alone — if the problem/solution
 - Placeholder text like `[Tool result compressed...]` — acknowledge it with a short phrase like "(earlier tool results were compressed)".
 - Anything already captured in a PRD or requirements doc — reference the artifact instead of quoting it.
 
-## Output format (plain text, exactly one block in this order, with NOTHING outside them):
+## Output format (plain text, nothing else):
 
-<summary>
-Your natural-language summary text goes here...
-</summary>
-## What each block contains:
+Write the summary as plain natural-language prose — headings, bullet lists and tables are all fine. Do NOT wrap it in `<summary>` tags and do not add a preamble or a sign-off: the runtime writes the marker around your text.
 
-### <summary>
-Plain natural-language prose. Cover all key topics: decisions, evidence, problem/solution separation, priorities, design status, and launch plans. Preserve the chronological flow.
-
-
+Cover all key topics: decisions, evidence, problem/solution separation, priorities, design status, and launch plans. Preserve the chronological flow.
 
 ## Hard rules:
-- Write the summary as plain prose. Do NOT copy the input's [User]: / [Assistant]: / [Tool(...)]: / [CompactionSummary]: role labels into your output — those are read-only metadata. Your <summary> must contain NO lines starting with [User]:, [Assistant]:, [Tool(...)]:, [CompactionSummary]:, [tool_call]:, [tool_result]:, or [thought]:. If you are tempted to echo a tool's command or output, convert it into a one-line prose statement of what the tool accomplished.
-- BAD <summary> (role labels / tool echoes — never do this):
+- Write the summary as plain prose. Do NOT copy the input's [User]: / [Assistant]: / [Tool(...)]: / [CompactionSummary]: role labels into your output — those are read-only metadata. Your summary must contain NO lines starting with [User]:, [Assistant]:, [Tool(...)]:, [CompactionSummary]:, [tool_call]:, [tool_result]:, or [thought]:. If you are tempted to echo a tool's command or output, convert it into a one-line prose statement of what the tool accomplished.
+- BAD (role labels / tool echoes — never do this):
   [Tool(bash)]: grep -rn running apps/acowork-desktop/src/
   [Assistant]: 我找到了 RetryWaitBanner。
-- GOOD <summary> (plain prose — always do this):
+- GOOD (plain prose — always do this):
   用户要求查找包含 running 与 retry 的 UI 元素，助手通过 grep 检索 chat 组件，最终定位到 RetryWaitBanner。
-- Output MUST contain exactly one block (<summary>) with no extra prose before <summary>, between blocks, or after </summary>.
+- Output MUST be the summary text and nothing else — no `<summary>` tags, no extra prose before or after it.
 - Do not restate user messages or the todo list: both are preserved outside this summary.
 - Language (MUST follow):
-  - First, detect the language of the conversation above. If you can identify it confidently (the conversation is long enough or clearly monolingual — e.g. contains CJK characters, or is clearly English prose), use THAT language for <summary>.
+  - First, detect the language of the conversation above. If you can identify it confidently (the conversation is long enough or clearly monolingual — e.g. contains CJK characters, or is clearly English prose), use THAT language for the summary.
   - If the conversation is too short or too ambiguous to determine the language (e.g. only "hi", only "hello", a single emoji, or a single sentence that is identical in multiple languages), fall back to the Language field in the user identity context (provided as a separate "About the user:" block appended to this prompt). Use the code written there (e.g. "zh-CN" → Simplified Chinese, "en-US" → English).
   - If neither signal is available, default to English.
