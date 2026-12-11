@@ -753,10 +753,10 @@ fn count_compaction_markers(msgs: &[ChatMessage]) -> usize {
 // Compression × inject — full chain tests (ADR-060 v2 §5.4)
 // ═══════════════════════════════════════════════════════════════════════
 
-/// ADR-131: the tail-preserving plan keeps `overflow + headroom` tokens verbatim
-/// (the headroom floor is 10K), so a fixture that must actually shrink needs a
-/// history well past that floor. Padding turns keep the assertions about
-/// markers / todo state meaningful.
+/// The retention ladder keeps whole rounds (ADR-061 §19.2), so a fixture that
+/// must actually shrink past level 1 needs a history far larger than the
+/// summary itself. Padding turns keep the assertions about markers / todo state
+/// meaningful.
 fn padded(label: &str) -> String {
     format!("{label} {}", "context padding ".repeat(1_200))
 }

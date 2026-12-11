@@ -59,8 +59,8 @@ pub(crate) fn make_compressed_placeholder(tool_name: &str) -> String {
     )
 }
 
-/// Stable identifier string used by [`HistoryManager::replace_middle_with_summary`]
-/// to mark the synthetic Assistant message that replaces the compacted middle.
+/// Stable identifier string marking the synthetic `User` message that carries
+/// a compaction summary and stands in for the compacted middle of history.
 /// Detected by `format_messages` to label these as "CompactionSummary"
 /// (rather than "Assistant") in the summary prompt, so the LLM knows
 /// it is reading a previous compaction output rather than a fresh turn.
@@ -323,7 +323,7 @@ pub struct HistoryManager {
     /// compaction marker by [`Self::inject_round_after_marker`].
     ///
     /// Used to enforce JSONL-side idempotency on consecutive compressions —
-    /// if the next compression finds a round again here (because level 8
+    /// if the next compression finds a round again here (because level 5
     /// already stripped our previous splice), we skip re-injecting and
     /// re-persisting it to avoid duplicate synthetic rows on disk.
     ///
@@ -592,7 +592,7 @@ impl HistoryManager {
     /// conversation, not the edited message. That is why history is append-only
     /// (ADR-060 Block B) and why this accessor is not a public door: a mutation
     /// path has to be a named method that knows what it is trading — the
-    /// compaction paths ([`Self::replace_middle_with_summary`],
+    /// compaction paths ([`Self::apply_compression`],
     /// [`Self::abandon_tool_result`], [`Self::clear_round`]), the debug rewind
     /// ([`Self::truncate_to`]), and the document expiry at a round boundary
     /// ([`Self::drop_documents_from_previous_rounds`]) — and each one has to
@@ -861,8 +861,8 @@ impl HistoryManager {
     /// set is two or three pictures that change every round, and any number
     /// chosen for it is either always hit or never hit. Capacity is the global
     /// context budget's job and compaction is the only way it shrinks
-    /// ([`Self::replace_middle_with_summary`], which keeps the tail rounds'
-    /// pixels in place). What an image part actually needs is (a) a price that
+    /// ([`Self::plan_compression`], whose levels decide which pixels stay).
+    /// What an image part actually needs is (a) a price that
     /// matches what the provider will bill and (b) no duplicate bytes, both of
     /// which live here or in the estimator.
     ///
@@ -1306,145 +1306,6 @@ impl HistoryManager {
         }
     }
 
-    /// ADR-061 §8.2/§19.4: join the original user messages as the
-    /// fallback `<user_intent>` when the compaction LLM omits the block.
-    ///
-    /// "Original user messages" is decided by
-    /// [`crate::message_view::user_authored_text`], not by role: the
-    /// runtime writes shell-job and budget notices as `User` rows, and joining
-    /// those made a job notice read back as a standing user requirement.
-    pub fn user_intent_fallback_text(&self) -> String {
-        crate::message_view::user_authored_text(&self.messages)
-    }
-
-    /// Replace the middle section of history with a compaction summary.
-    ///
-    /// Keeps system messages at the start and the last `keep_last_rounds`
-    /// conversational rounds at the end. The middle is replaced with a
-    /// single `User`-role message carrying `name: "compaction_summary"` as
-    /// a compaction marker for [`last_compaction_index`].
-    ///
-    /// NOTE: The marker is stored as `User` (not `Assistant`) so that
-    /// providers which reject two consecutive `Assistant` messages in the
-    /// request payload (e.g. glm-5.2 on Volcano Ark) do not 400 when the
-    /// preserved tail's first round is also `Assistant{tool_calls}`.
-    /// Consumers that need to recognize the marker must filter by
-    /// `name == COMPACTION_SUMMARY_NAME`, not by role.
-    ///
-    /// Returns the number of messages removed.
-    pub fn replace_middle_with_summary(&mut self, summary: &str, keep_last_rounds: usize) -> usize {
-        // Count leading system messages
-        let system_count = self
-            .messages
-            .iter()
-            .take_while(|m| matches!(m.role, MessageRole::System))
-            .count();
-
-        // Find tail start: count User or Tool messages from the end.
-        // Each "round" starts with a User message (human input) or a Tool
-        // message (tool result that feeds the next assistant turn). Counting
-        // both ensures correct round detection in tool-calling scenarios
-        // where the only User messages are at the conversation start.
-        let tail_start = {
-            let mut round_count = 0usize;
-            let mut idx = self.messages.len();
-            for (i, msg) in self.messages.iter().enumerate().rev() {
-                if matches!(msg.role, MessageRole::User | MessageRole::Tool) {
-                    round_count += 1;
-                    if round_count >= keep_last_rounds {
-                        idx = i;
-                        break;
-                    }
-                }
-            }
-            // Not enough rounds: keep everything after system messages
-            if round_count < keep_last_rounds {
-                system_count
-            } else {
-                // ── Fix: expand tail boundary to include Assistant messages
-                // that own tool_calls referenced by Tool messages in the tail.
-                // Without this, sanitize_messages removes orphaned Tool results
-                // and the "kept" rounds become empty, defeating compaction.
-                //
-                // Collect tool_call_ids from Tool messages in [idx, end).
-                let tail_tool_ids: HashSet<String> = self.messages[idx..]
-                    .iter()
-                    .filter(|m| m.role == MessageRole::Tool)
-                    .filter_map(|m| m.tool_call_id.clone())
-                    .collect();
-
-                // Walk backward from idx-1 to expand tail_start to include
-                // any Assistant whose tool_calls match tail_tool_ids.
-                // Stop when hitting a User message (natural round boundary).
-                let mut expanded = idx;
-                if !tail_tool_ids.is_empty() {
-                    for j in (system_count..idx).rev() {
-                        match self.messages[j].role {
-                            MessageRole::User => break,
-                            MessageRole::Assistant | MessageRole::Tool => {
-                                if let Some(ref tcs) = self.messages[j].tool_calls
-                                    && tcs.iter().any(|tc| tail_tool_ids.contains(&tc.id))
-                                {
-                                    expanded = j;
-                                }
-                            }
-                            _ => {}
-                        }
-                    }
-                }
-                expanded
-            }
-        };
-
-        if tail_start <= system_count {
-            return 0; // Nothing to replace
-        }
-
-        let removed_count = tail_start - system_count;
-
-        // Subtract tokens of removed messages
-        for msg in &self.messages[system_count..tail_start] {
-            let tokens = self.counter.count_message(msg, Some(&self.protocol_type));
-            self.current_tokens = self.current_tokens.saturating_sub(tokens);
-        }
-
-        // Remove middle section
-        self.messages_mut().drain(system_count..tail_start);
-
-        // Insert compaction summary as a User message with marker.
-        //
-        // We use `User` (not `Assistant`) on purpose: a compaction summary
-        // represents the conversation's prior content narrated as context, not
-        // a prior assistant turn.  Crucially, this avoids producing two
-        // consecutive `Assistant` messages in the request payload when the
-        // tail's first preserved round is also `Assistant{tool_calls}`.  Some
-        // providers (notably glm-5.2 on Volcano Ark) reject that exact pattern
-        // with `400 InvalidParameter`, even though the OpenAI spec treats it
-        // permissively.  The marker is still identified by
-        // `name == COMPACTION_SUMMARY_NAME`, so consumers that filter by role
-        // must check `name` instead.
-        let summary_msg = ChatMessage {
-            role: MessageRole::User,
-            content: summary.to_string(),
-            name: Some(COMPACTION_SUMMARY_NAME.to_string()),
-            ..Default::default()
-        };
-        let summary_tokens = self
-            .counter
-            .count_message(&summary_msg, Some(&self.protocol_type));
-        self.messages_mut().insert(system_count, summary_msg);
-        self.current_tokens += summary_tokens;
-        self.recompute_byte_counters();
-
-        tracing::debug!(
-            removed = removed_count,
-            inserted_tokens = summary_tokens,
-            remaining_tokens = self.current_tokens,
-            "Middle history replaced with compaction summary"
-        );
-
-        removed_count
-    }
 
     /// Find the index of the last compaction summary message.
     ///
@@ -1453,8 +1314,7 @@ impl HistoryManager {
     /// `None` if no compaction has occurred in this session.
     ///
     /// Identification is by `name` only — the marker is a `User` message
-    /// in memory (see [`Self::replace_middle_with_summary`]), not
-    /// `Assistant`.
+    /// in memory (see [`Self::apply_compression`]), not `Assistant`.
     ///
     /// Used at session close to determine the tail distillation start point:
     /// tail = `messages[last_compaction_index + 1 ..]`.
@@ -1938,7 +1798,7 @@ impl HistoryManager {
     ///   `ratio >= min_ratio && projected <= budget` wins
     ///   (stop at the first sufficient one — more aggressive levels are
     ///   never tried).
-    /// - Level 5 (formerly level 8): sole fallback, **exempt** from the
+    /// - Level 5: sole fallback, **exempt** from the
     ///   ratio bar; only requires `projected <= budget` (T > budget
     ///   overflow lands here in one shot).
     ///
@@ -2018,7 +1878,7 @@ impl HistoryManager {
         // retains it alongside the last user message.
         let newest_image_index = msgs.iter().rposition(image_context::carries_image);
 
-        // Level 5 (formerly level 8): only system + latest real user message
+        // Level 5: only system + latest real user message
         // survive; all the rest goes to the summary. "Current user message" =
         // last non-marker User message (§19.1 note — compaction markers are
         // User-role too, so they must be excluded here).
@@ -2259,7 +2119,7 @@ impl HistoryManager {
         let ratio = 1.0 - (plan.projected_tokens as f64 / original_tokens as f64);
 
         // Defensive re-check (plan-time validation already ran; this guards
-        // against callers bypassing `plan_compression`). Level 8 is exempt
+        // against callers bypassing `plan_compression`). Level 5 is exempt
         // from the ratio bar (§19.2).
         if plan.projected_tokens > self.max_tokens || (plan.level < 5 && ratio < min_ratio) {
             return Err(CompressError::InsufficientCompression {
@@ -2358,36 +2218,6 @@ mod tests {
         hm.append(make_message(MessageRole::User, "Hello world"));
         assert_eq!(hm.len(), 1);
         assert!(hm.token_count() > 0);
-    }
-
-    /// Regression (compaction summary carried "[shell job finished] …"): the
-    /// `<user_intent>` fallback used to join *every* `User`-role row, so a
-    /// drained shell-job completion — stored as `User` with `name == "system"`
-    /// to get past providers that reject non-first `System` messages — came
-    /// back after compaction as a standing user requirement.
-    #[test]
-    fn user_intent_fallback_keeps_user_speech_and_drops_runtime_rows() {
-        let mut hm = HistoryManager::new(1_000_000);
-        hm.append(make_message(
-            MessageRole::User,
-            "把 workflow 和 projects 收进一个 dashboard",
-        ));
-
-        let mut notice = make_message(
-            MessageRole::User,
-            "[shell job finished] job_id=sh-85 reason=exited",
-        );
-        notice.name = Some(acowork_core::message_origin::INJECTED_NOTICE_NAME.to_string());
-        hm.append(notice);
-
-        let mut marker = make_message(MessageRole::User, "<summary>older pass</summary>");
-        marker.name = Some(acowork_core::message_origin::COMPACTION_SUMMARY_NAME.to_string());
-        hm.append(marker);
-
-        let text = hm.user_intent_fallback_text();
-        assert!(text.contains("收进一个 dashboard"));
-        assert!(!text.contains("shell job finished"));
-        assert!(!text.contains("older pass"));
     }
 
     fn sized_image(width: u32, height: u32, label: &str) -> ContentPart {
@@ -3518,172 +3348,6 @@ mod tests {
         );
     }
 
-    // ── replace_middle_with_summary tests ────────────────────────────────
-
-    #[test]
-    fn test_replace_middle_keeps_complete_tool_call_rounds() {
-        // Scenario: 4 user messages, each followed by Assistant tc + Tool result.
-        // With keep_last_rounds=3, Q4 should be complete, Q1 should be compacted.
-        // The core fix ensures any Tool message kept in tail has its matching
-        // Assistant preserved (no orphaned tool results that sanitize would remove).
-        let mut hm = HistoryManager::new(100000);
-        hm.append(make_message(MessageRole::System, "System prompt"));
-
-        // Q1
-        hm.append(make_message(MessageRole::User, "Question 1"));
-        hm.append(ChatMessage::assistant_with_tools(
-            "Searching",
-            vec![make_tool_call("tc_1", "search", "{}")],
-        ));
-        hm.append(make_tool_result("tc_1", "Result for Q1"));
-        hm.append(make_message(MessageRole::Assistant, "Answer 1"));
-
-        // Q2
-        hm.append(make_message(MessageRole::User, "Question 2"));
-        hm.append(ChatMessage::assistant_with_tools(
-            "Searching again",
-            vec![make_tool_call("tc_2", "search", "{}")],
-        ));
-        hm.append(make_tool_result("tc_2", "Result for Q2"));
-        hm.append(make_message(MessageRole::Assistant, "Answer 2"));
-
-        // Q3
-        hm.append(make_message(MessageRole::User, "Question 3"));
-        hm.append(ChatMessage::assistant_with_tools(
-            "Searching third",
-            vec![make_tool_call("tc_3", "search", "{}")],
-        ));
-        hm.append(make_tool_result("tc_3", "Result for Q3"));
-        hm.append(make_message(MessageRole::Assistant, "Answer 3"));
-
-        // Q4
-        hm.append(make_message(MessageRole::User, "Question 4"));
-        hm.append(ChatMessage::assistant_with_tools(
-            "Searching fourth",
-            vec![make_tool_call("tc_4", "search", "{}")],
-        ));
-        hm.append(make_tool_result("tc_4", "Result for Q4"));
-        hm.append(make_message(MessageRole::Assistant, "Answer 4"));
-
-        let removed = hm.replace_middle_with_summary("Summary Q1", 3);
-        assert!(removed > 0, "Should compact some messages");
-
-        let messages = hm.messages();
-
-        // Q1 (tc_1) should be compacted
-        let has_tc1 = messages.iter().any(|m| {
-            m.tool_calls
-                .as_ref()
-                .is_some_and(|tcs| tcs.iter().any(|tc| tc.id == "tc_1"))
-        });
-        assert!(!has_tc1, "Q1 should be compacted");
-
-        // Q4 must be complete (User + Assistant tc + Tool result)
-        let has_tc4_call = messages.iter().any(|m| {
-            m.tool_calls
-                .as_ref()
-                .is_some_and(|tcs| tcs.iter().any(|tc| tc.id == "tc_4"))
-        });
-        assert!(has_tc4_call, "Q4 tool_call should be preserved");
-        let has_tc4_result = messages
-            .iter()
-            .any(|m| m.tool_call_id.as_deref() == Some("tc_4"));
-        assert!(has_tc4_result, "Q4 tool result should be preserved");
-
-        // Key assertion: sanitize should NOT remove any messages from the tail.
-        // Before the fix, orphaned Tool results (preserved without their
-        // Assistant) would be cleaned up here.
-        let mut messages_clone = messages.to_vec();
-        let len_before = messages_clone.len();
-        HistoryManager::sanitize_messages(&mut messages_clone);
-        assert_eq!(messages_clone.len(), len_before, "No orphans after fix");
-
-        // All Tool messages still present after sanitize must have matching
-        // Assistant with tool_calls.
-        for msg in &messages_clone {
-            if msg.role == MessageRole::Tool
-                && let Some(ref tcid) = msg.tool_call_id
-            {
-                let has_call = messages_clone.iter().any(|m| {
-                    m.tool_calls
-                        .as_ref()
-                        .is_some_and(|tcs| tcs.iter().any(|tc| tc.id == *tcid))
-                });
-                assert!(has_call, "Tool result {tcid} has matching Assistant");
-            }
-        }
-    }
-
-    #[test]
-    fn test_replace_middle_single_user_many_tools() {
-        // Scenario: 1 user message followed by many tool-calling rounds.
-        // With keep_last_rounds=2, tail should keep the last 2 complete
-        // Assistant+Tool pairs (expanded from idx).
-        let mut hm = HistoryManager::new(100000);
-        hm.append(make_message(MessageRole::System, "System"));
-        hm.append(make_message(MessageRole::User, "Complex task"));
-
-        // 5 rounds of tool calls
-        for i in 1..=5 {
-            hm.append(ChatMessage::assistant_with_tools(
-                format!("Round {i}"),
-                vec![make_tool_call(&format!("tc_{i}"), "tool", "{}")],
-            ));
-            hm.append(make_tool_result(&format!("tc_{i}"), &format!("Result {i}")));
-        }
-
-        let removed = hm.replace_middle_with_summary("Summary of rounds 1-3", 2);
-        assert!(removed > 0);
-
-        let messages = hm.messages();
-
-        // Should have: [System] [User compaction_summary] [Assistant Round 4] [Tool tc_4]
-        //              [Assistant Round 5] [Tool tc_5]
-
-        // Verify compaction summary exists (User role, marker by name)
-        let has_summary = messages.iter().any(|m| {
-            m.role == MessageRole::User && m.name.as_deref() == Some(COMPACTION_SUMMARY_NAME)
-        });
-        assert!(has_summary, "Compaction summary should be present");
-
-        // Verify rounds 4 and 5 are complete (no orphans)
-        for i in 4..=5 {
-            let tc_id = format!("tc_{i}");
-            let has_call = messages.iter().any(|m| {
-                m.tool_calls
-                    .as_ref()
-                    .is_some_and(|tcs| tcs.iter().any(|tc| tc.id == tc_id))
-            });
-            assert!(has_call, "Tool call {tc_id} should be preserved");
-
-            let has_result = messages
-                .iter()
-                .any(|m| m.tool_call_id.as_deref() == Some(&tc_id));
-            assert!(has_result, "Tool result {tc_id} should be preserved");
-        }
-
-        // Verify rounds 1-3 are NOT present (compacted)
-        for i in 1..=3 {
-            let tc_id = format!("tc_{i}");
-            let has_call = messages.iter().any(|m| {
-                m.tool_calls
-                    .as_ref()
-                    .is_some_and(|tcs| tcs.iter().any(|tc| tc.id == tc_id))
-            });
-            assert!(!has_call, "Tool call {tc_id} should be compacted");
-        }
-
-        // sanitize should not remove anything
-        let mut messages_clone = messages.to_vec();
-        let len_before = messages_clone.len();
-        HistoryManager::sanitize_messages(&mut messages_clone);
-        assert_eq!(messages_clone.len(), len_before, "No orphans after fix");
-    }
-
-    // \u2500\u2500 ADR-061 v3: 5-level round-atomic plan/apply tests \u2500
-
-    /// Build 7 full rounds: System + (User \u2192 Assistant{tool_calls} \u2192 Tool \u2192
-    /// Assistant) \u00d7 7. Tool results carry extra text so level projections
     /// carry real token weight.
     fn build_7_round_history() -> HistoryManager {
         let mut hm = HistoryManager::new(1_000_000);
@@ -4198,7 +3862,7 @@ mod tests {
     #[test]
     fn inject_splices_after_marker_when_round_removed() {
         // Scenario: compression removed the todo_write round from the
-        // retained tail (e.g., level 8 emergency or aggressive keep_last).
+        // retained tail (e.g., level 5, or an aggressive assistant window).
         // Inject must splice the (Assistant, Tool) pair right after the
         // marker so the next LLM call sees the current todo state.
         let mut hm = HistoryManager::new(100_000);
@@ -4379,7 +4043,7 @@ mod tests {
     }
 
     /// ADR-060 v2 §5.4: consecutive compressions must not double-inject the
-    /// same todo_write round. Level 8 strips the previously-spliced round on
+    /// same todo_write round. Level 5 strips the previously-spliced round on
     /// the next compression, but the JSONL already holds the synthetic rows;
     /// re-injecting would write duplicates. The manager remembers the most
     /// recent call id and short-circuits when the caller hands it the same id
@@ -4393,7 +4057,7 @@ mod tests {
         hm.append(make_todo_write_assistant("tc_original"));
         hm.append(make_todo_write_tool("tc_original"));
         append_marker(&mut hm);
-        // After level 8 simulated, the original todo_write round is gone:
+        // After level 5 simulated, the original todo_write round is gone:
         // simulate by removing it from the buffer (the history.rs path
         // guarantees `messages[marker_idx + 1..]` is empty in that case).
         {
@@ -4424,7 +4088,7 @@ mod tests {
         assert_eq!(
             hm.messages()[marker_idx + 1..].len(),
             0,
-            "marker is at the very tail (simulated level 8 strip)"
+            "marker is at the very tail (simulated level 5 strip)"
         );
 
         // First injection: succeeds.
@@ -4434,7 +4098,7 @@ mod tests {
         assert!(injected_1, "first injection must succeed");
         let len_after_first = hm.messages().len();
 
-        // Second consecutive compression: level 8 strips our splice again
+        // Second consecutive compression: level 5 strips our splice again
         // (simulate by clearing the tail past the marker).
         {
             let msgs = hm.messages_mut();
@@ -4649,8 +4313,10 @@ mod tests {
         assert!(before > 0);
         assert_skills_bytes_matches(&hm);
 
-        let removed = hm.replace_middle_with_summary("Earlier rounds summarized.", 1);
-        assert!(removed > 0, "test premise: something must be compacted");
+        let summary = "Earlier rounds summarized.";
+        let plan = hm.build_level_plan(4, hm.messages(), summary);
+        hm.apply_compression(plan, summary, 0.0)
+            .expect("test premise: L4 must fit the budget");
         assert_skills_bytes_matches(&hm);
         assert!(
             hm.skills_loaded_bytes() < before,

@@ -2,33 +2,18 @@
 //! data model ([`acowork_core::message_origin`]) and every consumer that has to
 //! ask "did a human say this?".
 //!
-//! The bug this exists for: `<user_intent>` came out of a compaction carrying
-//! `[shell job finished] job_id=…` notices, because the fallback path joined
-//! *every* `User`-role row and the runtime writes its notices as `User` to get
-//! past providers that reject non-first `System` messages. Intent extraction is
-//! not the only consumer with that question — the compaction transcript's role
-//! labels and the level-5 retention plan ("keep the current user message") ask
-//! it too, and each answered it differently.
+//! The bug this exists for: a summary came out of a compaction carrying
+//! `[shell job finished] job_id=…` notices, because the old fallback path
+//! joined *every* `User`-role row and the runtime writes its notices as `User`
+//! to get past providers that reject non-first `System` messages. The
+//! compaction transcript's role labels and the level-5 retention plan ("keep
+//! the current user message") ask the same question, and each answered it
+//! differently.
 //!
 //! So the question is answered once, here, and consumers never inspect `name`.
 
 use acowork_core::message_origin::MessageOrigin;
 use acowork_core::providers::traits::ChatMessage;
-
-/// Join the text of every **user-authored** message, in order.
-///
-/// Injected notices and the compaction marker are skipped: neither is
-/// user speech, and a stale notice must never become a standing requirement
-/// (ADR-061 §8.2/§19.4).
-pub(crate) fn user_authored_text(messages: &[ChatMessage]) -> String {
-    messages
-        .iter()
-        .filter(|m| m.is_user_authored())
-        .map(|m| m.content.trim())
-        .filter(|c| !c.is_empty())
-        .collect::<Vec<_>>()
-        .join("\n")
-}
 
 /// The newest user-authored message, index and all.
 ///
@@ -76,23 +61,6 @@ mod tests {
         let mut m = ChatMessage::user("<summary>old</summary>");
         m.name = Some(acowork_core::message_origin::COMPACTION_SUMMARY_NAME.to_string());
         m
-    }
-
-    #[test]
-    fn intent_text_drops_notices_and_markers_but_keeps_the_human() {
-        let history = vec![
-            ChatMessage::user("refactor the settings page"),
-            notice("[shell job finished] job_id=sh-85 reason=exited"),
-            marker(),
-            ChatMessage::user("keep the existing interactions"),
-        ];
-        let text = user_authored_text(&history);
-        assert_eq!(
-            text,
-            "refactor the settings page\nkeep the existing interactions"
-        );
-        assert!(!text.contains("shell job finished"));
-        assert!(!text.contains("<summary>"));
     }
 
     #[test]

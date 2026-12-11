@@ -42,7 +42,7 @@ pub(crate) const SUMMARY_TOKEN_BUDGET: u64 = 4_096;
 /// Model rejection line: agents require an effective input budget of at
 /// least 64K to run the 8-level compression loop meaningfully.
 ///
-/// Below this, level 8 (system + summary + current user) dominates the
+/// Below this, level 5 (system + summary + current user) dominates the
 /// context and the mechanism degenerates (ADR-061 §19.3). 128K/200K/1M
 /// mainstream models all pass (128K - 16K output = 112K >= 64K).
 pub(crate) const MIN_BUDGET_FOR_AGENT: u64 = 65_536;
@@ -77,10 +77,9 @@ pub(crate) const CONTEXT_SAFETY_FACTOR: f64 = 0.85;
 //     back (see `HistoryManager::apply_skill_recall_budget`). Keeping the
 //     preserved set small and steady is what makes the recall predictable.
 //
-// ADR-131 retired the compression ratio: after a compaction the history holds a
-// contiguous tail worth `overflow + headroom` tokens, which can be a large share
-// of a roomy window. The adaptive term below is what keeps skill recall from
-// claiming that space.
+// A compaction level is chosen to clear the compression ratio, not to fill the
+// window: what survives can still be a large share of a roomy one. The adaptive
+// term below is what keeps skill recall from claiming that space.
 
 /// Fraction of the free post-compression space that skill recall may claim.
 pub(crate) const SKILL_RECALL_FREE_SHARE: f64 = 0.5;
