@@ -99,4 +99,15 @@ describe("the chat grid's field", () => {
     expect(card).toContain("overflow-hidden bg-chat-body px-2");
     expect(card).toContain("bg-right-panel text-text");
   });
+
+  it("wears the SAME dotted field as the workflow canvas", () => {
+    const grid = read("components/chat/workspace/ChatWorkspaceGrid.tsx");
+    const canvas = read("views/pm/workflow/WorkflowCanvas.tsx");
+    const dot = (src: string) =>
+      /radial-gradient\(circle at 1px 1px, color-mix\(in srgb, var\(--color-text\) 7%/.test(src);
+    // One dot grid for the app's two big backgrounds: the workflow canvas and
+    // the bot-card field. Two different dot grids read as two different apps.
+    expect(dot(grid)).toBe(true);
+    expect(dot(canvas)).toBe(true);
+  });
 });
