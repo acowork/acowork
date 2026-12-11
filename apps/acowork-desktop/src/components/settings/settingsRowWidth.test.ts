@@ -53,6 +53,19 @@ describe("settings rows fit their column", () => {
     expect(swatches).not.toContain("grid-cols-6");
   });
 
+  it("a SettingsRow never squeezes its title under a long value", () => {
+    const section = read("components", "settings", "SettingsSection.tsx");
+    const row = section.slice(section.indexOf("export function SettingsRow"));
+    const titleSlot = row.slice(0, row.indexOf("{control ? ("));
+    // `min-w-0 flex-1` on the title collapsed it to ~0 under a long value and
+    // its one-word text overflowed on top of that value (Bot Setup ▸ Details:
+    // "Description" printed across the description, "Install Path" across the
+    // path). The title now keeps its width, the value column wraps instead.
+    expect(titleSlot).not.toContain("flex-1");
+    expect(titleSlot).toContain("controlGrow ? \"min-w-0 shrink\" : \"shrink-0\"");
+    expect(row).toContain("flex min-w-0 flex-1 justify-end");
+  });
+
   it("the LSP server card gives its content the full width", () => {
     const lsp = read("components", "harness", "LspTab.tsx");
     const card = lsp.slice(lsp.indexOf("lsp-row-"));

@@ -21,7 +21,8 @@ interface AgentModelInfo {
 
 /** Value column: right-aligned, wraps instead of overflowing (install paths
  *  and ISO timestamps are long). */
-const VALUE = "text-right text-[length:var(--ui-text-chrome)] text-text-primary";
+const VALUE =
+  "break-words text-right text-[length:var(--ui-text-chrome)] text-text-primary";
 
 export function BotDetailCard({ agentId }: { agentId: string | null }) {
   const { t } = useTranslation();

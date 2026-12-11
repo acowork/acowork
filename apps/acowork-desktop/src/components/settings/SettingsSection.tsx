@@ -126,17 +126,17 @@ export function SettingsRow({
       )}
     >
       <div className="flex items-center justify-between gap-3">
-        <div className={cn("min-w-0", controlGrow ? "shrink" : "flex-1")}>
+        {/* The title keeps its own width (a squeezed one-word title cannot
+            wrap, so it spills across the control — Bot Setup ▸ Details
+            showed "Description" printed on top of the value); the control
+            column takes the leftover width and wraps inside it. */}
+        <div className={cn(controlGrow ? "min-w-0 shrink" : "shrink-0")}>
           <div className="text-[length:var(--ui-text-size)] font-medium text-text-primary">
             {title}
           </div>
         </div>
         {control ? (
-          <div
-            className={cn(
-              controlGrow ? "flex min-w-0 flex-1 justify-end" : "shrink-0",
-            )}
-          >
+          <div className="flex min-w-0 flex-1 justify-end">
             {controlGrow ? (
               <div className="w-full min-w-0 max-w-full">{control}</div>
             ) : (
