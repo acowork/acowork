@@ -626,7 +626,16 @@ export function PermissionDialog({
         <div
           className={
             inline
-              ? "space-y-3 text-xs"
+              ? // The inline host is a `SETTINGS_SECTION_BODY_CLASS` card,
+                // which carries no padding of its own — each row inside a
+                // `SettingsSection` brings `px-4`, and the modal's body
+                // brings `px-5`. Without one of them the card's rows sat
+                // flush against the rounded edge: labels touching the left
+                // border and the right-hand control column (switch, state
+                // caption, Save) clipped by the card's `overflow-hidden`.
+                // `px-4` is the settings-row inset, so the page reads as one
+                // of the Setup pages rather than a dialog pasted into one.
+                "space-y-3 px-4 py-2 text-xs"
               : cn(DIALOG_BODY_MAX_CLASS, "space-y-4 overflow-y-auto px-5 py-4 text-xs")
           }
         >
@@ -745,49 +754,53 @@ export function PermissionDialog({
               )}
 
               {/* Visibility toggle */}
-              <div className="flex items-center justify-between gap-2">
-                <div className="min-w-0">
+              <div className="flex items-center justify-between gap-3">
+                <div className="min-w-0 flex-1">
                   <div className="text-text-secondary">{t("permissionDialog.visibility")}</div>
                   <div className="text-10 text-text-tertiary">
                     {visibilityHint}
                   </div>
                 </div>
-                {/* Shared Switch — do NOT hand-roll a track+thumb toggle here.
-                    The previous inline <button> positioned its thumb with only
-                    `absolute top-0.5` + `translate-x-*`, no `left-*`. `left: auto`
-                    fell back to the thumb's *static* position, which inside a
-                    <button> is the inline box under the UA `text-align: center`
-                    (Tailwind preflight does not reset it) — so the dot rendered
-                    10px right of the leading edge when off, and at 26+16=42px
-                    against a 36px track when on, i.e. outside the switch.
-                    <Switch> pins `left-0.5` + `top-1/2 -translate-y-1/2`, so the
-                    static-position fallback can never apply. */}
-                <Switch
-                  checked={visibility === onValue}
-                  onChange={(v) => setVisibility(v ? onValue : "private")}
-                  disabled={visibilityLocked}
-                  aria-label={t("permissionDialog.visibility")}
-                />
-              </div>
+                {/* The state caption rides in the switch's own column.
+                    It used to be a sibling row that `justify-end`ed itself,
+                    which put an orphan line between the Visibility and
+                    "Start with node" rows — and in the inline host, with no
+                    body padding, hard against the card's right edge where it
+                    read as clipped. A column of `switch / caption` keeps the
+                    name attached to the control it names at any width.
 
-              {/* State label, directly under the switch.
-                  This used to render BOTH names side by side ("私有  共享")
-                  as a static legend. Two problems: the spans were not
-                  aligned to the switch's own two positions, so nothing
-                  connected a name to a state, and both names looked
-                  equally "current" while the track already shows which
-                  one is. A single label naming the state that is
-                  actually in effect is what the reader wants. */}
-              <div className="flex justify-end text-10 text-text-tertiary">
-                <span>{visibility === onValue ? onLabel : offLabel}</span>
+                    One label, not the old "私有  共享" legend: the track
+                    already shows both positions, and naming the state in
+                    effect is what a reader actually wants. */}
+                <div className="flex shrink-0 flex-col items-end gap-0.5">
+                  {/* Shared Switch — do NOT hand-roll a track+thumb toggle here.
+                      The previous inline <button> positioned its thumb with only
+                      `absolute top-0.5` + `translate-x-*`, no `left-*`. `left: auto`
+                      fell back to the thumb's *static* position, which inside a
+                      <button> is the inline box under the UA `text-align: center`
+                      (Tailwind preflight does not reset it) — so the dot rendered
+                      10px right of the leading edge when off, and at 26+16=42px
+                      against a 36px track when on, i.e. outside the switch.
+                      <Switch> pins `left-0.5` + `top-1/2 -translate-y-1/2`, so the
+                      static-position fallback can never apply. */}
+                  <Switch
+                    checked={visibility === onValue}
+                    onChange={(v) => setVisibility(v ? onValue : "private")}
+                    disabled={visibilityLocked}
+                    aria-label={t("permissionDialog.visibility")}
+                  />
+                  <span className="text-10 text-text-tertiary">
+                    {visibility === onValue ? onLabel : offLabel}
+                  </span>
+                </div>
               </div>
 
               {/* "自启动" — agents only: a node has no process table to fill.
                   Written to the same per-instance row as the fields above, and
                   applied by the Gateway when the hosting node comes up. */}
               {target.kind === "agent" && (
-                <div className="flex items-center justify-between gap-2">
-                  <div className="min-w-0">
+                <div className="flex items-center justify-between gap-3">
+                  <div className="min-w-0 flex-1">
                     <div className="text-text-secondary">
                       {t("permissionDialog.autoStart")}
                     </div>
@@ -882,7 +895,8 @@ export function PermissionDialog({
             inline
               ? // A card has no Cancel and no close: Save is the only commit
                 // path, and it already disables itself when nothing changed.
-                "flex items-center justify-end gap-2 pt-3"
+                // `px-4` matches the body inset above.
+                "flex items-center justify-end gap-2 px-4 pb-2 pt-3"
               : "flex items-center justify-between gap-2 border-t border-border-divider px-5 min-h-[var(--ui-dialog-zone-h)]"
           }
         >

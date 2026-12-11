@@ -285,7 +285,21 @@ describe("PermissionDialog visibility toggle", () => {
       expect(screen.queryByText("permissionDialog.visibilityPublic")).toBeNull();
     });
 
-    it("flips the label when the switch is turned on", async () => {
+      // The caption and the switch are one control column. As siblings at the
+    // row level the caption was pushed to the far right on its own line — an
+    // orphan between two rows, and in the inline (Setup page) host, where the
+    // card carries no body padding, right against the rounded edge.
+    it("keeps the state caption in the switch's own column", async () => {
+      const sw = await renderOpen();
+      await screen.findByText("permissionDialog.visibilityOffHint");
+      // `Switch` renders its own <label> wrapper, so the column is the
+      // nearest `flex-col` ancestor rather than the direct parent.
+      const column = sw.closest(".flex-col");
+      expect(column).not.toBeNull();
+      expect(column?.textContent).toContain("permissionDialog.visibilityPrivate");
+    });
+
+  it("flips the label when the switch is turned on", async () => {
       const sw = await renderOpen();
       await screen.findByText("permissionDialog.visibilityOffHint");
       fireEvent.click(sw);
@@ -1010,5 +1024,16 @@ describe("PermissionDialog fetch addressing", () => {
     expect(
       screen.getByRole("switch", { name: "permissionDialog.autoStart" }),
     ).toBeTruthy();
+  });
+});
+
+describe("PermissionDialog inline host", () => {
+  it("insets its rows instead of running them into the card's edge", async () => {
+    render(<PermissionDialog inline open target={NODE} onClose={() => {}} />);
+    const sw = await screen.findByRole("switch");
+    // Nearest ancestor that carries the row inset; the card itself only has
+    // `py-1`, so a missing `px-4` here means labels on the border.
+    const padded = sw.closest("[class*='px-4']");
+    expect(padded).not.toBeNull();
   });
 });
