@@ -58,7 +58,8 @@ import { absoluteMessageIndexAt, firstBlockIdOfTurn, fractionalRawRowAt } from "
 import { OverlayScrollbar, OverlayScrollTarget } from "../common/OverlayScrollbar";
 import { OVERLAY_SCROLL_HOST_CLASS, OVERLAY_SCROLL_VIEWPORT_CLASS } from "../common/overlayScrollThumb";
 import { useLiveStream, getChatAdapterSession, releaseAdapterSession } from "./chatAdapterStore";
-import { useChatListAdapter } from "./chatListAdapter";
+import { useChatListAdapter, useChatListActions } from "./chatListAdapter";
+import { useTurnTotalProbe } from "./useTurnTotalProbe";
 import { useScrollController } from "./useScrollController";
 import { ContextMenu, useContextMenu } from "../common/ContextMenu";
 import { ProviderLogo } from "../common/ProviderLogo";
@@ -887,7 +888,7 @@ export function ChatPanel({ embedded = false }: { embedded?: boolean }) {
     // To the last ROW, not to the bottom of the scroller: the blank under the
     // last row is not transcript. ./lib/transcriptBottomSpace.ts owns the rule.
     return contentBottomGap(el) <= RAIL_BOTTOM_SLACK_PX;
-  }, [adapter]);
+  }, [adapter.isAtTail]);
 
   /**
    * The rail's position, as ONE continuous coordinate.
@@ -1088,7 +1089,7 @@ export function ChatPanel({ embedded = false }: { embedded?: boolean }) {
       return;
     }
     setPendingTurnScroll(turnIndex);
-  }, [adapter, currentSessionId, messageBlocks, scrollController, selectedAgentId]);
+  }, [adapter.loadTurnWindow, adapter.messageOffset, currentSessionId, messageBlocks, scrollController, selectedAgentId]);
 
   // Perform a pending turn scroll once its rows are in the block window.
   useEffect(() => {
@@ -1114,18 +1115,13 @@ export function ChatPanel({ embedded = false }: { embedded?: boolean }) {
     [turnLedger],
   );
 
-  // A new exchange opens a new turn, which means the ledger's `turn_total` is now
-  // one short — the rail would stop one mark before the turn the reader is
-  // watching, with no active mark at all. Re-probe when the tail block becomes a
-  // human message: that is exactly one event per turn, so this costs one cheap
-  // request per exchange rather than one per streamed row.
-  const tailBlock = messageBlocks[messageBlocks.length - 1];
-  const tailBlockId = tailBlock?.blockId ?? null;
-  const tailOpensTurn = tailBlock?.type === "user" || tailBlock?.type === "user_with_parts";
-  useEffect(() => {
-    if (!tailOpensTurn) return;
-    void adapter.ensureTurnTotals();
-  }, [adapter, tailBlockId, tailOpensTurn]);
+  // A new exchange opens a new turn, so the ledger's `turn_total` is now one
+  // short and the rail would stop one mark before the turn being read. The
+  // trigger contract lives in ./useTurnTotalProbe (one probe per exchange, keyed
+  // on the data edge and on the stable action, never on the facade object) —
+  // hence the action surface here rather than a member of `adapter`.
+  const actions = useChatListActions(selectedAgentId, currentSessionId);
+  useTurnTotalProbe(adapter.newestUserRowId, actions.ensureTurnTotals);
 
   // Persist scroll state across top-level navigation.  AppLayout unmounts the
   // whole chat subtree for Settings/Harness/Docs/Projects, so component-local
@@ -1257,7 +1253,7 @@ export function ChatPanel({ embedded = false }: { embedded?: boolean }) {
       }
       await adapter.loadInitialPage();
     },
-    [adapter],
+    [adapter.ensureTurnTotals, adapter.loadTurnWindow, adapter.loadPageForBlockId, adapter.loadInitialPage],
   );
 
   // ── Session load coordinator (mount + session switch) ────────────

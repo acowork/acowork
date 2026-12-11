@@ -507,7 +507,7 @@ export function useScrollController(config: ScrollControllerConfig): ScrollContr
     };
 
     attempt();
-  }, [blocksLen, sessionKey, initialAtBottom, initialFirstVisibleBlockId, adapter]);
+  }, [blocksLen, sessionKey, initialAtBottom, initialFirstVisibleBlockId, initialBlockOffset, config.resolveFallbackBlockId]);
 
   // ── Prepending is the virtualizer's job now ──────────────────────
   // This effect used to shift `scrollTop += scrollHeight delta` after detecting
@@ -710,7 +710,7 @@ export function useScrollController(config: ScrollControllerConfig): ScrollContr
       }
     });
     return unsub;
-  }, [adapter, sessionKey, scheduleEdgeCheck]);
+  }, [adapter.subscribe, sessionKey, scheduleEdgeCheck]);
 
   // ── handleScroll ──
   // Called from the scroll container's onScroll event (bound in
@@ -818,7 +818,7 @@ export function useScrollController(config: ScrollControllerConfig): ScrollContr
       const vml = vmlRefRef.current.current;
       if (vml) vml.scrollToBottom();
     });
-  }, [adapter, setFollowModeSync]);
+  }, [adapter.scrollToBottom, setFollowModeSync]);
 
   const jumpToTop = useCallback(() => {
     // User explicitly asked to jump to the oldest content → exit
@@ -829,7 +829,7 @@ export function useScrollController(config: ScrollControllerConfig): ScrollContr
       const vml = vmlRefRef.current.current;
       if (vml) vml.scrollToTop();
     });
-  }, [adapter, setFollowModeSync]);
+  }, [adapter.scrollToTop, setFollowModeSync]);
 
   // ── Contradiction resolver (auto-follow convergence) ──
   // followMode says "keep me anchored at the latest content", but the
@@ -843,17 +843,16 @@ export function useScrollController(config: ScrollControllerConfig): ScrollContr
   // a visible arrow.
   //
   // Why ref (not dep) for jumpToBottom:
-  //   The effect deps are the two booleans only.  jumpToBottom's identity
-  //   changes on every ChatPanel re-render because the `adapter` arg is a
-  //   fresh facade object each render (see chatListAdapter.ts:628
-  //   useAdapterFacade).  Including it in the deps would re-fire the
-  //   effect on EVERY render while `followMode && needsLatestContent`
-  //   holds true — and each fire calls adapter.scrollToBottom(), which
-  //   triggers a ChatPanel re-render via the chatStore subscription,
-  //   re-creating `adapter` and the `jumpToBottom` closure, and the loop
-  //   repeats: "Maximum update depth exceeded" on resume-from-sleep
-  //   (when many spurious re-renders happen at once).  Mirror via ref so
-  //   the latest jumpToBottom is invoked without re-firing the effect.
+  //   The effect deps are the two booleans only. `jumpToBottom` is stable per
+  //   session now (it depends on `adapter.scrollToBottom`, a per-session action
+  //   rather than the facade object), but the effect's contract stays "the two
+  //   booleans", so a future dep on the closure cannot silently re-arm it while
+  //   `followMode && needsLatestContent` holds — each fire calls
+  //   adapter.scrollToBottom(), which publishes data, which re-renders ChatPanel,
+  //   which would re-create any facade-derived closure: "Maximum update depth
+  //   exceeded" on resume-from-sleep (when many spurious re-renders happen at
+  //   once). Mirror via ref so the latest jumpToBottom is invoked without
+  //   re-firing the effect.
   const jumpToBottomRef = useRef(jumpToBottom);
   jumpToBottomRef.current = jumpToBottom;
 
@@ -870,7 +869,7 @@ export function useScrollController(config: ScrollControllerConfig): ScrollContr
   // computed query on the adapter.
   const isAtLatest = useCallback((): boolean => {
     return adapter.isAtTail() && !adapter.hasPendingFlush();
-  }, [adapter]);
+  }, [adapter.isAtTail, adapter.hasPendingFlush]);
 
   const isPositioned = useCallback((): boolean => positionedRef.current, []);
 
