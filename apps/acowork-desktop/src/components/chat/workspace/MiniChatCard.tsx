@@ -483,7 +483,7 @@ export function MiniChatCard({
       />
 
       {/* ── Band 3: composer, scaled down ────────────────────────────── */}
-      <footer className="shrink-0 px-2 pb-1.5">
+      <footer className="shrink-0 px-2 py-1.5">
         <div className="flex items-center gap-1 rounded-full border border-chat-input-border bg-chat-input-top p-0.5">
           {/* The fullscreen composer's own two circles, same tokens: the pill's
               ends are what make it read as the same control scaled down, not a
