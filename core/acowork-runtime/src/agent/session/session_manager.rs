@@ -2816,10 +2816,15 @@ impl SessionManager {
         // Store the registry in the MCP manager
         self.mcp_manager.set_registry(registry);
 
-        // Store MCP tool wrappers (Arc<dyn Tool>) for dispatch
+        // Store MCP tool wrappers (Arc<dyn Tool>) for dispatch.
+        //
+        // MCP tools do not travel through `wrap_with_security_decorators`
+        // (they are not in `builtin_tools`), so the output-bounding wrapper
+        // has to be applied here — otherwise the truncation policy table
+        // never sees an MCP result and a chatty server floods the context.
         let mcp_tool_arcs: Vec<Arc<dyn Tool>> = wrappers
             .into_iter()
-            .map(|w| Arc::new(w) as Arc<dyn Tool>)
+            .map(|w| crate::tools::wrappers::bound_output(Arc::new(w) as Arc<dyn Tool>))
             .collect();
         self.mcp_tools = Some(mcp_tool_arcs.clone());
 

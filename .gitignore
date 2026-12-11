@@ -103,3 +103,9 @@ build/
 # Release packaging output (installers, core bundle, latest.json) — the release
 # workflow regenerates it; a local `package_desktop_*` run leaves the same tree.
 release-assets/
+
+# Tool-output spill directory (`{work_dir}/logs/spills`, see
+# docs: 设计/工具输出截断与溢出落盘方案.md §7). When the agent workspace IS
+# this repo, the runtime writes oversized tool outputs here; they are TTL-purged
+# by the runtime, never committed.
+/logs/

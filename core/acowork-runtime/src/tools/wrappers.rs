@@ -56,6 +56,20 @@ pub(crate) fn wrap_with_security_decorators(
     Arc::new(OutputBoundedTool::new(rate_limited)) as Arc<dyn Tool>
 }
 
+/// Apply **only** the output policy to a tool that did not come through
+/// [`wrap_with_security_decorators`].
+///
+/// Today that is exactly the MCP set: `SessionManager::apply_mcp_connection_result`
+/// installs `McpToolWrapper`s straight into the session's dispatch list, so
+/// without this they never meet `OutputBoundedTool` and a chatty MCP server
+/// can dump an unbounded result into the context (measured: a 20 000-character
+/// `doc_read` result arrived whole). Rate limiting and path guarding are
+/// deliberately NOT applied here — the MCP server owns both, and a second
+/// layer would change its semantics rather than fix the leak.
+pub(crate) fn bound_output(tool: Arc<dyn Tool>) -> Arc<dyn Tool> {
+    Arc::new(OutputBoundedTool::new(tool)) as Arc<dyn Tool>
+}
+
 /// Output-bounded tool wrapper.
 ///
 /// Sits at the **outermost** layer of the decorator stack. After the
@@ -339,6 +353,13 @@ impl Tool for RateLimitedTool {
         }
         self.inner.execute_with_context(params, ctx).await
     }
+
+    /// Forward the tool's own recovery sentence. A decorator that drops it
+    /// silently downgrades every passthrough truncation to the generic one —
+    /// the outermost `OutputBoundedTool` only ever sees this layer.
+    fn truncation_recovery_hint(&self) -> Option<&'static str> {
+        self.inner.truncation_recovery_hint()
+    }
 }
 
 /// Path-guarded tool wrapper
@@ -604,6 +625,13 @@ impl Tool for PathGuardedTool {
             }
         }
         self.inner.execute_with_context(params, ctx).await
+    }
+
+    /// Forward the tool's own recovery sentence — same reason as
+    /// [`RateLimitedTool::truncation_recovery_hint`]. This is the innermost
+    /// decorator, so it is the last layer that can still ask the real tool.
+    fn truncation_recovery_hint(&self) -> Option<&'static str> {
+        self.inner.truncation_recovery_hint()
     }
 }
 
@@ -1563,6 +1591,89 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn full_stack_forwards_the_tools_own_recovery_hint() {
+        // Regression: `RateLimitedTool` / `PathGuardedTool` did not override
+        // `truncation_recovery_hint`, so they answered the trait default
+        // (`None`) and the outermost wrapper always fell back to the generic
+        // sentence. Every passthrough tool's one-line recovery route was dead
+        // code in production — verified by calling the real `file_read`
+        // through the real session stack, which printed the generic sentence.
+        let tool = full_stack(Arc::new(HintTool), &["/allowed"], 60);
+        let work = tempfile::TempDir::new().expect("tempdir");
+        let result = tool
+            .execute_with_context(serde_json::json!({}), &ctx_with_work_dir(work.path()))
+            .await
+            .unwrap();
+
+        assert!(result.content.contains("Output truncated:"));
+        assert!(
+            result.content.contains("USE_OFFSET_101"),
+            "the stack must forward the tool's own sentence, got: {}",
+            &result.content[result.content.len().saturating_sub(200)..]
+        );
+        assert!(
+            !result.content.contains(output::GENERIC_RECOVERY_HINT),
+            "a tool that names its own route must not get the generic one"
+        );
+    }
+
+    #[tokio::test]
+    async fn bound_output_puts_mcp_tools_under_the_spill_policy() {
+        // MCP tools are installed by `SessionManager::apply_mcp_connection_result`
+        // outside the decorator stack, so they used to bypass the policy table
+        // entirely: a 20 000-character `mcp_doc__doc_read` result reached the
+        // context whole. `bound_output` is that missing layer — an `mcp_*`
+        // name is not in the table, so it must land on the Spill default.
+        struct McpTool;
+        #[async_trait]
+        impl Tool for McpTool {
+            fn spec(&self) -> ToolSpec {
+                ToolSpec {
+                    name: "mcp_doc__doc_read".to_string(),
+                    description: "mcp tool".to_string(),
+                    input_schema: serde_json::json!({"type": "object"}),
+                }
+            }
+            async fn execute(
+                &self,
+                _params: Value,
+                _work_dir: Option<&str>,
+            ) -> acowork_core::error::Result<ToolResult> {
+                Ok(ToolResult {
+                    content_parts: None,
+                    ok: true,
+                    content: "d".repeat(40_000),
+                    error: None,
+                    token_usage: None,
+                })
+            }
+        }
+
+        let work = tempfile::TempDir::new().expect("tempdir");
+        let tool = bound_output(Arc::new(McpTool) as Arc<dyn Tool>);
+        let result = tool
+            .execute_with_context(serde_json::json!({}), &ctx_with_work_dir(work.path()))
+            .await
+            .unwrap();
+
+        assert!(
+            result.content.contains("Output spilled:"),
+            "an MCP result over the budget must spill, got {} bytes",
+            result.content.len()
+        );
+        assert!(
+            result.content.len() <= output::SPILL_MAX_BYTES + 400,
+            "spilled snapshot must stay bounded, got {} bytes",
+            result.content.len()
+        );
+        let spills: Vec<_> = std::fs::read_dir(work.path().join("logs").join("spills"))
+            .expect("spills dir must exist")
+            .filter_map(|e| e.ok())
+            .collect();
+        assert_eq!(spills.len(), 1, "the whole MCP result must be on disk");
+    }
+
+    #[tokio::test]
     async fn bare_execute_through_stack_still_reaches_inner() {
         // The delegation direction must not invert: a wrapper's `execute`
         // funnels into its own `execute_with_context` with a default ctx,
@@ -1961,6 +2072,17 @@ mod tests {
             "got {} bytes",
             r.content.len()
         );
+        // §15.3-A reproduced end to end with the REAL tool: the marker must
+        // carry file_read's own re-query sentence, not the generic fallback.
+        // Before the decorator-forwarding fix this asserted the opposite.
+        assert!(
+            r.content.contains("Use a smaller `limit`, or continue from a larger `offset`."),
+            "file_read's own recovery sentence must survive the decorator stack"
+        );
+        assert!(
+            !r.content.contains(output::GENERIC_RECOVERY_HINT),
+            "a tool that names its own route must not get the generic one"
+        );
     }
 
     #[tokio::test]
@@ -1991,6 +2113,10 @@ mod tests {
         assert!(
             r.content.contains("Output truncated:"),
             "doc_reader paged ~41 KB output must be capped by wrapper"
+        );
+        assert!(
+            r.content.contains("Read a smaller range with `page`/`end_page`"),
+            "doc_reader's own recovery sentence must survive the decorator stack"
         );
     }
 
