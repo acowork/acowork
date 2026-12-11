@@ -52,7 +52,7 @@ export function RenderHealthCapsule(): React.ReactElement | null {
         className={cn(
           "pointer-events-auto inline-flex h-6 shrink-0 items-center gap-1.5 rounded-full pl-2 pr-2.5 text-xs font-medium",
           health.storm
-            ? "bg-red-500/90 text-white"
+            ? "bg-danger-surface text-danger-text"
             : "bg-black/[0.06] text-text-secondary dark:bg-white/[0.10]",
         )}
       >
