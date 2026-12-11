@@ -27,10 +27,8 @@
 
 ---
 
-## 🖥️ Interface
-
 <p align="center">
-  <img src="assets/desktop-chat.png" alt="The ACowork desktop app: bots and the workspace on the left, a chat with SSE.Rel in the middle, the branch and task panels on the right." width="100%" />
+  <img src="assets/desktop-chat.png" alt="The ACowork desktop app: bots and the workspace on the left, a chat with SSE.Rel in the middle, the branch and task panels on the right." width="66%" />
 </p>
 
 ---

@@ -27,10 +27,8 @@
 
 ---
 
-## 🖥️ 界面演示
-
 <p align="center">
-  <img src="assets/desktop-chat.png" alt="ACowork 桌面端界面：左侧是机器人与工作区，中间是与 SSE.Rel 的对话，右侧是分支与任务面板。" width="100%" />
+  <img src="assets/desktop-chat.png" alt="ACowork 桌面端界面：左侧是机器人与工作区，中间是与 SSE.Rel 的对话，右侧是分支与任务面板。" width="66%" />
 </p>
 
 ---
