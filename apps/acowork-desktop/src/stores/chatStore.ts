@@ -2515,13 +2515,18 @@ export const useChatStore = create<ChatStore>((set, get) => ({
         const agent = getAgentState(state, agentId);
         const patches: Partial<AgentState> = { activeSessionId: sessionId };
 
-        if (!agent.openSessionIds.includes(sessionId)) {
+        // `?? []`: an agent entry can arrive without the field (a partially
+        // seeded store, e.g. a test that sets `agentStates` by hand). It is
+        // in-memory only, so the field is absent rather than stale — opening
+        // must repair it, not throw.
+        const openIds = agent.openSessionIds ?? [];
+        if (!openIds.includes(sessionId)) {
           // New sessions (just created) prepend to sit next to the pinned
           // chat tab; opening an existing session (history, drill) appends
           // so the tab order stays stable.
           patches.openSessionIds = opts?.prepend
-            ? [sessionId, ...agent.openSessionIds]
-            : [...agent.openSessionIds, sessionId];
+            ? [sessionId, ...openIds]
+            : [...openIds, sessionId];
         }
 
         // Lazy-create the session state entry so downstream consumers
