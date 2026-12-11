@@ -100,7 +100,7 @@ export function isValidNodeName(name: string): boolean {
 /**
  * ADR-087 permissions dialog — owner / guests / visibility editor for a
  * single agent or node. Rendered in the app-wide dialog chrome (backdrop +
- * max-w-md card, same zones as AgentDetailDialog).
+ * max-w-md card).
  *
  * Gating contract (mirrors the Gateway middleware):
  * - The entry points that open this dialog are hidden unless the list

@@ -149,10 +149,22 @@ describe("AgentSetupTab card composition", () => {
 
     await waitFor(() => expect(sectionTitles().length).toBeGreaterThanOrEqual(2));
 
+    // Bot Info + the package / process details that used to be the
+    // right-click "Details" popup. The ACL editor is NOT here any more — it is
+    // its own page (see the next test).
     expect(sectionTitles()).toEqual([
       i18n.t("agentSetup.sectionAgentInfo"),
-      i18n.t("agentSetup.sectionPermissions"),
+      i18n.t("agentSetup.sectionDetails"),
     ]);
+  });
+
+  it("keeps the ACL editor on its own page", () => {
+    render(<AgentSetupTab section="permissions" />);
+
+    expect(screen.getByTestId("agent-setup-permissions")).toBeTruthy();
+    // The page heading already says Permissions, so the card brings no second
+    // one — and nothing from the Setup page leaks in beside it.
+    expect(screen.queryAllByRole("heading", { level: 3 })).toEqual([]);
   });
 
   it("shows one section per page, with a plain title and no collapse toggle", async () => {

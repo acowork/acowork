@@ -10,7 +10,6 @@ vi.mock("../../i18n/useTranslation", () => ({ useTranslation: () => ({ t: (key: 
 vi.mock("@tauri-apps/api/core", () => ({ invoke: vi.fn().mockResolvedValue({ enrolled: true }) }));
 vi.mock("../common/ToastProvider", () => ({ useToast: () => ({ addToast: vi.fn() }), showToast: vi.fn() }));
 vi.mock("./AgentLibraryDialog", () => ({ AgentLibraryDialog: () => null }));
-vi.mock("./AgentDetailDialog", () => ({ AgentDetailDialog: () => null }));
 vi.mock("./CloneDialog", () => ({ CloneDialog: () => null }));
 vi.mock("./PermissionDialog", () => ({ PermissionDialog: () => null }));
 vi.mock("./PublishWizard", () => ({ PublishWizard: () => null }));

@@ -28,6 +28,7 @@ import {
   Server,
   SlidersHorizontal,
   Sparkles,
+  UserCog,
   Wrench,
   X,
 } from "lucide-react";
@@ -52,6 +53,7 @@ import { RightPanel } from "./RightPanel";
 
 const NAV_ICONS: Partial<Record<PanelTab, ReactNode>> = {
   setup: <OutlineSettingsIcon className="h-4 w-4" />,
+  permissions: <UserCog className="h-4 w-4" />,
   schedules: <CalendarClock className="h-4 w-4" />,
   sessionParams: <SlidersHorizontal className="h-4 w-4" />,
   modelParams: <Cpu className="h-4 w-4" />,

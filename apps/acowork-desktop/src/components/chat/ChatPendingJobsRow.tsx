@@ -144,7 +144,7 @@ function PendingJobDetailDialog({
   // Must portal out of VirtualMessageList: rows use `transform`, which makes
   // `position: fixed` resolve against the row — the overlay then paints as a
   // black block only over that chat message instead of the viewport.
-  // Layout matches AgentDetailDialog: header / body / footer.
+  // Layout matches the record dialogs: header / body / footer.
   return createPortal(
     <div className="fixed inset-0 z-50 flex items-center justify-center">
       <div className={DIALOG_BACKDROP_CLASS} onClick={onClose} />

@@ -7,7 +7,6 @@ import { splitGroupsByKind, useProjectGroupStore, type GroupBucket } from "../..
 import { useSettingsStore } from "../../stores/settingsStore";
 import { useToast } from "../common/ToastProvider";
 import { ConfirmDialog } from "../common/ConfirmDialog";
-import { AgentDetailDialog } from "./AgentDetailDialog";
 import { CloneDialog } from "./CloneDialog";
 import { PermissionDialog, type PermissionTarget } from "./PermissionDialog";
 import { AgentLibraryDialog } from "./AgentLibraryDialog";
@@ -35,7 +34,7 @@ import {
   SIDEBAR_GROUP_HEADER_ICON_CN,
   TREE_NEST_CN,
 } from "../common/sidebarGroupBanner";
-import { Play, Square, Trash2, Info, Copy, Plus, Package, Bug, ChevronRight, ChevronLeft, Check, Globe, Palette, UserCog, Settings, Server, Monitor, MessagesSquare, Contact, FolderKanban, Workflow, Eye, EyeOff, FileText, AppWindow, LayoutDashboard, RefreshCw, Smartphone, SquareTerminal, type LucideIcon } from "lucide-react";
+import { Play, Square, Trash2, Copy, Plus, Package, Bug, ChevronRight, ChevronLeft, Check, Globe, Palette, Settings, Server, Monitor, MessagesSquare, Contact, FolderKanban, Workflow, Eye, EyeOff, FileText, AppWindow, LayoutDashboard, RefreshCw, Smartphone, SquareTerminal, type LucideIcon } from "lucide-react";
 import { invoke } from "@tauri-apps/api/core";
 import { instanceIdOf, type AgentInfo, type CloneResponse, type NavView, type ShellAccess, type Theme } from "../../lib/types";
 import { openNodeShellTab } from "../../lib/shellTabs";
@@ -284,8 +283,6 @@ export function AgentList({ width, currentView = "chat", onViewChange, onOpenSet
     onConfirm: () => { },
   });
 
-  // Agent detail dialog state
-  const [detailAgentId, setDetailAgentId] = useState<string | null>(null);
   // ADR-087: agent/node permissions dialog target (owner/guests/visibility).
   const [permTarget, setPermTarget] = useState<PermissionTarget | null>(null);
 
@@ -551,31 +548,20 @@ export function AgentList({ width, currentView = "chat", onViewChange, onOpenSet
         onClick: ({ payload }) => payload && handleStop(payload.agentId),
       });
     }
+    // One entry for the whole bot surface: the panels dialog carries the
+    // details, the permissions and every config page. It reads the SELECTED
+    // agent, so a right-click on a bot that is not selected selects it first.
     items.push({
-      key: "details",
-      icon: <Info size={14} />,
-      label: t("agentList.contextDetails"),
-      onClick: ({ payload }) => payload && setDetailAgentId(payload.agentId),
+      key: "setup",
+      icon: <Settings size={14} />,
+      label: t("agentList.contextSetup"),
+      onClick: ({ payload }) => {
+        if (!payload) return;
+        useAgentStore.getState().selectAgent(payload.agentId);
+        useLayoutStore.getState().setActivePanelTab("setup");
+        useLayoutStore.getState().setPanelsDialogOpen(true);
+      },
     });
-    // ADR-087: permissions entry — hidden for callers without manage on
-    // this agent. `can_manage` absent/null = pre-087 Gateway or Local
-    // single-user mode, both of which are manageable → show.
-    if (contextAgent && contextAgent.can_manage !== false) {
-      items.push({
-        key: "permissions",
-        icon: <UserCog size={14} />,
-        label: t("agentList.contextPermissions"),
-        onClick: ({ payload }) => {
-          if (!payload || !contextAgent) return;
-          setPermTarget({
-            kind: "agent",
-            // Instance key (ADR-073) — the ownership row is keyed by it.
-            id: payload.agentId,
-            name: contextAgent.name,
-          });
-        },
-      });
-    }
     items.push({
       key: "clone",
       icon: <Copy size={14} />,
@@ -1893,14 +1879,8 @@ export function AgentList({ width, currentView = "chat", onViewChange, onOpenSet
         onCancel={() => setConfirmDialog((prev) => ({ ...prev, open: false }))}
       />
 
-      {/* Agent detail dialog */}
-      <AgentDetailDialog
-        open={!!detailAgentId}
-        agentId={detailAgentId}
-        onClose={() => setDetailAgentId(null)}
-      />
-
-      {/* ADR-087: agent / node permissions dialog */}
+      {/* ADR-087: node permissions dialog — a bot's own ACL moved into the
+          Setup dialog's Permissions page. */}
       <PermissionDialog
         open={!!permTarget}
         target={permTarget}

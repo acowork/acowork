@@ -2,7 +2,7 @@
  * useEscapeClose — bind Escape to a dismiss callback while `open`.
  *
  * Exists because the six modal dialogs (PermissionDialog,
- * AgentDetailDialog, ConfirmDialog, CloneDialog, CreateWizard,
+ * ConfirmDialog, CloneDialog, CreateWizard,
  * PublishWizard) each inlined the same effect, and every copy listed the
  * close callback in its dependency array:
  *

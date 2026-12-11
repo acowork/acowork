@@ -36,10 +36,12 @@ import { PermissionDialog } from "../agent-list/PermissionDialog";
 import { ToolsCards } from "./ToolsCards";
 import { OverlayScrollbar } from "../common/OverlayScrollbar";
 import {
+  SETTINGS_SECTION_BODY_CLASS,
   SettingsBlock,
   SettingsRow,
   SettingsSection,
 } from "../settings/SettingsSection";
+import { BotDetailCard } from "./BotDetailCard";
 import { useLayoutStore, type AgentSetupSection } from "../../stores/layoutStore";
 import { CONTROL_SURFACE_CLASS } from "../../lib/ui-styles";
 import { cn } from "../../lib/utils";
@@ -181,7 +183,7 @@ const DEBOUNCE_BY_FIELD: Record<WiredField, number> = {
  * The Setup panel, one section per page.
  *
  * `section` picks what this page shows: the bot's own Setup page (Bot Info +
- * Permissions) or one of the sections that became pages of their own in the
+ * package / process details), Permissions, or one of the sections that became pages of their own in the
  * agent-panels dialog. Every section stays mounted and is hidden with
  * `display:none` — the pages share one config fetch, one pending-write queue
  * and one set of loaded card lists, and remounting them per page would refetch
@@ -1229,12 +1231,18 @@ export function AgentSetupTab({ section }: { section: AgentSetupSection }) {
         />
       </SettingsSection>
 
-      {/* Permissions — same PermissionDialog inline form, SettingsSection chrome. */}
-      <SettingsSection
-        title={t("agentSetup.sectionPermissions")}
-      >
-        <SettingsBlock>
-          {/* `open` + a no-op `onClose`: the section cannot be dismissed, and the
+      {/* The bot's package / runtime facts — this page's replacement for the
+          old right-click "Details" popup, which is gone (the menu offers
+          Setup, and this IS where Setup keeps the details). */}
+      <BotDetailCard agentId={selectedAgentId} />
+      </div>
+
+      {/* Permissions — its own page rather than a card at the bottom of
+          Setup: it is an ACL editor, not a display of the bot, and the menu
+          entry that used to open it as a modal is gone too. */}
+      <div style={{ display: section === "permissions" ? undefined : "none" }}>
+        <div data-testid="agent-setup-permissions" className={cn(SETTINGS_SECTION_BODY_CLASS, "mb-[22px]")}>
+          {/* `open` + a no-op `onClose`: the page cannot be dismissed, and the
               form only calls it from the (absent) Cancel / post-save path. */}
           <PermissionDialog
             inline
@@ -1246,8 +1254,7 @@ export function AgentSetupTab({ section }: { section: AgentSetupSection }) {
             }}
             onClose={() => {}}
           />
-        </SettingsBlock>
-      </SettingsSection>
+        </div>
       </div>
 
       <div style={{ display: section === "sessionParams" ? undefined : "none" }}>

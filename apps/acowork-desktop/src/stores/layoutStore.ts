@@ -27,10 +27,13 @@ import { useHostedAppDocumentStore } from "./hostedAppDocumentStore";
  * section's title as a plain heading).
  *
  * `setup` is the page that keeps what belongs to the bot itself: Bot Info
- * and Permissions. The rest moved out of it.
+ * and the package / process details. `permissions` sits right next to it —
+ * it used to be a card inside `setup`, and it answers the same question
+ * ("what is this bot, and who may touch it").
  */
 export const SETUP_SECTION_TABS = [
     "setup",
+    "permissions",
     "schedules",
     "sessionParams",
     "modelParams",
