@@ -1241,10 +1241,21 @@ export const useChatSessionStore = create<ChatSessionStore>((set, get) => ({
       const page = await fetchChatMessages(chatSessionId, 0);
       const cur = get().windows[chatSessionId];
       // A reader parked mid-history (after a locate jump) must not be yanked
-      // back to the newest page by a doorbell wake — only an at-tail window,
-      // or an explicit `force` (open / send / tab flip), resets to the tail.
-      // We still fold in the new `total` so the "newer" affordance stays true.
-      if (cur && !force && !atTail(cur)) {
+      // back to the newest page by a doorbell wake — only a window nobody
+      // owns, or an explicit `force` (open / send / tab flip), resets to the
+      // tail. We still fold in the new `total` so the "newer" affordance stays
+      // true.
+      //
+      // "Parked" is a FACT the store already holds, never a geometry reading.
+      // A near-tail jump leaves `lastPos === total-1`, so `!atTail` alone sent
+      // the wake down the rebuild branch: it replaced the loaded span with the
+      // newest page and `emptyWindow()` wiped `pendingLocateSeq`, so the panel
+      // neither flashed nor scrolled — and even with the stamp kept, the row
+      // it names can fall outside the new span. Positions are absolute indices
+      // from the oldest row and an append does not move them, so folding
+      // `total` alone keeps the located span and the stamp intact, and the
+      // newer gap (`total - 1 - lastPos`) grows on its own.
+      if (cur && !force && (cur.pendingLocateSeq != null || !atTail(cur))) {
         // Equivalence gate (render-perf L3): a doorbell that carries no new
         // row for THIS session must not produce a new store identity at all.
         if (page.total === cur.total) {
@@ -1287,6 +1298,10 @@ export const useChatSessionStore = create<ChatSessionStore>((set, get) => ({
       const older = cur?.older ?? [];
       const tail = shareRowIdentities(cur?.tail ?? [], page.messages);
       const n = older.length + tail.length;
+      // Reaching here means no locate owns this window (the gate above folds
+      // instead) — a forced refresh is the reader claiming the tail, and an
+      // at-tail window has nothing parked. `emptyWindow()` therefore clearing
+      // `pendingLocateSeq` is the intended outcome, not a loss.
       set((s) => ({
         windows: {
           ...s.windows,

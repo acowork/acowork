@@ -136,6 +136,50 @@ describe("jumpToMessage: land mid-history around a target line_pos", () => {
     expect(w.pendingLocateSeq).toBe(118);
   });
 
+  it("keeps the near-tail locate stamp and its page across a doorbell wake", async () => {
+    // Near-tail jumps leave lastPos === total-1, so geometry alone used to send
+    // the wake down the rebuild branch: the loaded span was replaced by the
+    // newest page and `emptyWindow()` wiped pendingLocateSeq — no flash, no
+    // scroll, and the row could fall outside the new span. The store now gates
+    // on the fact it already holds (`pendingLocateSeq != null`), so the wake
+    // folds `total` and everything the locate needs survives. Force still
+    // clears (open / send claims the tail).
+    let liveTotal = TOTAL;
+    fetchMock.mockImplementation(async (url: string) => {
+      if (String(url).includes("/messages")) return serveMessages(String(url), liveTotal);
+      return { ok: false, status: 503, json: async () => ({}), text: async () => "" };
+    });
+    try {
+      await useChatSessionStore.getState().refresh("cs-1", true);
+      await useChatSessionStore.getState().jumpToMessage("cs-1", 118, 118);
+      expect(win("cs-1").pendingLocateSeq).toBe(118);
+      expect(win("cs-1").lastPos).toBe(win("cs-1").total - 1);
+      const parkedLastPos = win("cs-1").lastPos;
+      const parkedFirstPos = win("cs-1").firstPos;
+
+      liveTotal = TOTAL + 1;
+      await useChatSessionStore.getState().refresh("cs-1"); // wake, force=false
+      expect(win("cs-1").pendingLocateSeq).toBe(118);
+      expect(win("cs-1").total).toBe(TOTAL + 1);
+      // The stamp is worthless without the row it names: the located page is
+      // still the window, at its absolute positions, and the newer gap grew.
+      expect(seqs(win("cs-1").tail)).toContain(118);
+      expect(win("cs-1").lastPos).toBe(parkedLastPos);
+      expect(win("cs-1").firstPos).toBe(parkedFirstPos);
+      expect(win("cs-1").lastPos).toBeLessThan(win("cs-1").total - 1);
+
+      await useChatSessionStore.getState().refresh("cs-1", true); // force
+      expect(win("cs-1").pendingLocateSeq).toBeNull();
+      expect(win("cs-1").lastPos).toBe(win("cs-1").total - 1);
+    } finally {
+      // Restore the suite's default TOTAL mock so later cases stay at 120.
+      fetchMock.mockImplementation(async (url: string) => {
+        if (String(url).includes("/messages")) return serveMessages(String(url), TOTAL);
+        return { ok: false, status: 503, json: async () => ({}), text: async () => "" };
+      });
+    }
+  });
+
   it("pulls one page first when the window is unknown (total<=0)", async () => {
     // No prior refresh → jump must fetch to learn total before doing locate math.
     await useChatSessionStore.getState().jumpToMessage("cs-2", 10, 10);
