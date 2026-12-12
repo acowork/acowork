@@ -22,6 +22,13 @@
  * of the state has to be rebuilt.
  */
 
+/** A record whose whole state is its own enumerable keys — the only shape
+ *  `sameValue` may compare member-wise. `Object.create(null)` maps included. */
+function isPlainRecord(v: object): boolean {
+  const proto = Object.getPrototypeOf(v);
+  return proto === Object.prototype || proto === null;
+}
+
 /**
  * Structural comparison of the fields a caller is about to write, used to
  * decide whether a patch is a no-op.
@@ -38,6 +45,15 @@
  * paths, not render paths. A wrong "changed" verdict only costs the write we had
  * before; a wrong "unchanged" verdict is impossible — equal contents is exactly
  * what "the subscriber already holds this" means.
+ *
+ * "Impossible" holds only for PLAIN data, which is why anything else is a
+ * change by construction. A `Date`, a `Map`, a `Set` or a class instance keeps
+ * its state outside its own enumerable keys — two different Dates have zero own
+ * keys, so a key-set comparison would call them equal. `mergeIfChanged` used to
+ * spread whole patches, where such a miss had to be unanimous to matter; now it
+ * spreads only the delta, so a false "equal" silently drops ONE field while its
+ * siblings land. Cheap to prevent, so: `Object.is` above settles identity, and
+ * a non-plain object below is `false`.
  */
 export function sameValue(a: unknown, b: unknown): boolean {
   if (Object.is(a, b)) return true;
@@ -46,6 +62,7 @@ export function sameValue(a: unknown, b: unknown): boolean {
     if (!Array.isArray(a) || !Array.isArray(b) || a.length !== b.length) return false;
     return a.every((v, i) => sameValue(v, b[i]));
   }
+  if (!isPlainRecord(a) || !isPlainRecord(b)) return false;
   const ak = Object.keys(a);
   const bk = Object.keys(b);
   if (ak.length !== bk.length) return false;
@@ -71,9 +88,15 @@ export function changedFields<T extends object>(base: T, patch: Partial<T>): Par
  * `base` merged with `patch`, or `base` **itself** when the patch changes
  * nothing. The identity guarantee is this function's whole contract: `===` on
  * the result is the only thing a caller needs to test.
+ *
+ * Only fields that actually differ are spread onto `base`. A mixed patch
+ * (one real change + nested objects rebuilt with equal contents) must keep
+ * the nested references subscribers already hold — spreading the full
+ * `patch` would replace them and undercut the identity contract.
  */
 export function mergeIfChanged<T extends object>(base: T, patch: Partial<T>): T {
-  return changedFields(base, patch) ? { ...base, ...patch } : base;
+  const delta = changedFields(base, patch);
+  return delta ? { ...base, ...delta } : base;
 }
 
 /**

@@ -76,6 +76,24 @@ describe("mergeIfChanged", () => {
     expect(next.detail).toBe(detail);
     expect(base.status).toBe("ok");
   });
+
+  it("keeps nested identities when a sibling field changes and the nest is deep-equal", () => {
+    // Poll / heartbeat shape: one field really moves, another arrives as a
+    // freshly allocated object with the same contents. Spreading the whole
+    // patch would replace `detail` and break memo subscribers; only the
+    // delta may land.
+    const detail = { id: "t-1", n: 1 };
+    const base = { status: "ok", detail, count: 3 };
+    const next = mergeIfChanged(base, {
+      status: "error",
+      detail: { id: "t-1", n: 1 },
+      count: 3,
+    });
+    expect(next).not.toBe(base);
+    expect(next.status).toBe("error");
+    expect(next.detail).toBe(detail);
+    expect(next.count).toBe(3);
+  });
 });
 
 describe("patchEntry", () => {
