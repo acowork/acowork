@@ -786,6 +786,18 @@ mod tests {
             .unwrap();
     }
 
+    async fn reject_review(store: &Arc<dyn PmStore>, tid: &str) {
+        store
+            .review_task(
+                &TaskId::parse(tid).unwrap(),
+                false,
+                "human",
+                Some("needs rework"),
+            )
+            .await
+            .unwrap();
+    }
+
     /// 白名单 Agent 目录（测试桩）：仅当 agent_id 在白名单内才返回 true。
     /// 用于验证 `pm_create_task` 的 assignee 存在性校验（设计 §9.1）。
     struct WhitelistAgentDirectory {
@@ -1553,13 +1565,14 @@ mod tests {
         );
     }
 
-    /// G1-c / A5: the creator's minimal fix right — non-status fields on
-    /// their own task yes; `assignee` and `status` no.
+    /// G1-c: creator may fix fields, reassign, and drive non-human status
+    /// edges (e.g. cancel). Human-only edges stay forbidden.
     #[tokio::test]
-    async fn e2e_creator_can_fix_nonstatus_fields_only() {
+    async fn e2e_creator_can_fix_reassign_and_drive_non_human_status() {
         let (router, store) = test_router_and_store().await;
         let owner = "agent-owner";
         let creator = "agent-creator";
+        let worker = "agent-worker";
 
         let v = call_tool(
             &router,
@@ -1570,14 +1583,16 @@ mod tests {
         )
         .await;
         let pid = tool_text(&v)["id"].as_str().unwrap().to_string();
-        store
-            .add_project_member(
-                &pid.parse().unwrap(),
-                creator,
-                crate::types::MemberKind::Agent,
-            )
-            .await
-            .unwrap();
+        for member in [creator, worker] {
+            store
+                .add_project_member(
+                    &pid.parse().unwrap(),
+                    member,
+                    crate::types::MemberKind::Agent,
+                )
+                .await
+                .unwrap();
+        }
         // The creator is a member but NOT the project owner.
         let v = call_tool(
             &router,
@@ -1589,8 +1604,6 @@ mod tests {
         .await;
         let tid = tool_text(&v)["id"].as_str().unwrap().to_string();
 
-        // Positive: title / description / priority / type are the dispatch
-        // brief itself — a typo in them would ride along until closure.
         let v = call_tool(
             &router,
             Some(creator),
@@ -1605,41 +1618,35 @@ mod tests {
         assert_eq!(t["description"], "corrected brief");
         assert_eq!(t["priority"], "high");
 
-        // Negative 1: assignee is an owner action, not a creator action.
+        // Creator may reassign (dispatcher ownership).
         let v = call_tool(
             &router,
             Some(creator),
             74,
             "pm_update_task",
-            json!({ "task_id": tid, "assignee": creator }),
+            json!({ "task_id": tid, "assignee": worker }),
         )
         .await;
-        let (_, prefix, msg) = assert_rpc_error(&v);
-        assert_eq!(prefix, "forbidden", "creator must not adopt: {v}");
-        assert!(
-            msg.contains("only the project owner"),
-            "must say who may: {v}"
-        );
+        assert!(v["error"].is_null(), "creator reassign failed: {v}");
+        assert_eq!(tool_text(&v)["assignee"], worker);
 
-        // Negative 2: status stays with the assignee and the human surfaces.
+        // Creator may cancel (non-human FSM edge).
         let v = call_tool(
             &router,
             Some(creator),
             75,
             "pm_update_task",
-            json!({ "task_id": tid, "status": "in_progress" }),
+            json!({ "task_id": tid, "status": "cancelled" }),
         )
         .await;
-        let (_, prefix, msg) = assert_rpc_error(&v);
-        assert_eq!(prefix, "forbidden", "creator must not move status: {v}");
-        assert!(msg.contains("status"), "must name the reserved field: {v}");
+        assert!(v["error"].is_null(), "creator cancel failed: {v}");
+        assert_eq!(tool_text(&v)["status"], "cancelled");
     }
 
-    /// G1-c constraint 4: the owner tier may adopt and edit, but a `status`
-    /// write by a non-assignee is refused — the state machine did not gain
-    /// new actors, only the field set gained new editors.
+    /// G1-c: owner may drive non-human status edges; assignee path stays open;
+    /// human-only edges (e.g. → done) stay on the review surface.
     #[tokio::test]
-    async fn e2e_owner_update_refuses_status_but_keeps_assignee_status_path() {
+    async fn e2e_owner_may_drive_status_assignee_path_and_human_gate_hold() {
         let (router, store) = test_router_and_store().await;
         let owner = "agent-owner";
         let worker = "agent-worker";
@@ -1671,7 +1678,7 @@ mod tests {
         .await;
         let tid = tool_text(&v)["id"].as_str().unwrap().to_string();
 
-        // Owner (not the assignee) tries status → forbidden, no half-write.
+        // Owner (not the assignee) may cancel — non-human edge.
         let v = call_tool(
             &router,
             Some(owner),
@@ -1680,41 +1687,37 @@ mod tests {
             json!({ "task_id": tid, "status": "cancelled" }),
         )
         .await;
-        let (_, prefix, _) = assert_rpc_error(&v);
-        assert_eq!(prefix, "forbidden", "owner must not drive status: {v}");
+        assert!(v["error"].is_null(), "owner cancel failed: {v}");
+        assert_eq!(tool_text(&v)["status"], "cancelled");
+
+        // Fresh card for the assignee path + human-only gate.
         let v = call_tool(
             &router,
             Some(owner),
             79,
-            "pm_get_task",
-            json!({ "task_id": tid }),
+            "pm_create_task",
+            json!({ "project_id": pid, "title": "T2", "assignee": worker }),
         )
         .await;
-        assert_eq!(
-            tool_text(&v)["status"],
-            "pending",
-            "refused status write must not apply: {v}"
-        );
+        let tid2 = tool_text(&v)["id"].as_str().unwrap().to_string();
 
-        // Owner may still rename it (field right, no status in the call).
         let v = call_tool(
             &router,
             Some(owner),
             80,
             "pm_update_task",
-            json!({ "task_id": tid, "title": "owner rename" }),
+            json!({ "task_id": tid2, "title": "owner rename" }),
         )
         .await;
         assert!(v["error"].is_null(), "owner field update: {v}");
 
-        // The assignee path is untouched: approved + claimed → status moves.
-        approve_creation(&store, &tid).await;
+        approve_creation(&store, &tid2).await;
         call_tool(
             &router,
             Some(worker),
             81,
             "pm_claim_task",
-            json!({ "task_id": tid }),
+            json!({ "task_id": tid2 }),
         )
         .await;
         let v = call_tool(
@@ -1722,14 +1725,556 @@ mod tests {
             Some(worker),
             82,
             "pm_update_task",
-            json!({ "task_id": tid, "status": "submitted" }),
+            json!({ "task_id": tid2, "status": "submitted" }),
         )
         .await;
-        // in_progress → submitted is the assignee's legal move (via store FSM).
         assert!(
             v["error"].is_null(),
             "assignee status path must stay open: {v}"
         );
+
+        // Human-only: MCP must not jump submitted → done.
+        let v = call_tool(
+            &router,
+            Some(worker),
+            821,
+            "pm_update_task",
+            json!({ "task_id": tid2, "status": "done" }),
+        )
+        .await;
+        let (_, prefix, msg) = assert_rpc_error(&v);
+        assert_eq!(prefix, "forbidden", "MCP must not write done: {v}");
+        assert!(
+            msg.contains("human review") || msg.contains("Desktop review"),
+            "must name the human surface: {v}"
+        );
+    }
+
+    /// MCP must not drive creation reject; a status-only reject via the store
+    /// still cannot skip the creation gate into in_progress.
+    #[tokio::test]
+    async fn e2e_creation_reject_stays_on_human_face_and_gate_holds() {
+        let (router, store) = test_router_and_store().await;
+        let owner = "agent-owner";
+        let creator = "agent-creator";
+        let worker = "agent-worker";
+
+        let v = call_tool(
+            &router,
+            Some(owner),
+            890,
+            "pm_create_project",
+            json!({ "title": "P" }),
+        )
+        .await;
+        let pid = tool_text(&v)["id"].as_str().unwrap().to_string();
+        for member in [creator, worker] {
+            store
+                .add_project_member(
+                    &pid.parse().unwrap(),
+                    member,
+                    crate::types::MemberKind::Agent,
+                )
+                .await
+                .unwrap();
+        }
+        let v = call_tool(
+            &router,
+            Some(creator),
+            891,
+            "pm_create_task",
+            json!({ "project_id": pid, "title": "gated", "assignee": worker }),
+        )
+        .await;
+        let tid = tool_text(&v)["id"].as_str().unwrap().to_string();
+
+        // Face split: MCP cannot pending → rejected.
+        let v = call_tool(
+            &router,
+            Some(creator),
+            892,
+            "pm_update_task",
+            json!({ "task_id": tid, "status": "rejected" }),
+        )
+        .await;
+        let (_, prefix, msg) = assert_rpc_error(&v);
+        assert_eq!(prefix, "forbidden", "creation reject is human-only: {v}");
+        assert!(
+            msg.contains("human review") || msg.contains("Desktop"),
+            "must name the human surface: {v}"
+        );
+
+        // Even a store-level status reject (REST board path) cannot then
+        // jump to in_progress without re-approval.
+        store
+            .update_task(
+                &TaskId::parse(&tid).unwrap(),
+                crate::types::UpdateTask {
+                    status: Some(crate::types::TaskStatus::Rejected),
+                    ..Default::default()
+                },
+            )
+            .await
+            .unwrap();
+        let v = call_tool(
+            &router,
+            Some(creator),
+            893,
+            "pm_update_task",
+            json!({ "task_id": tid, "status": "in_progress" }),
+        )
+        .await;
+        let (_, prefix, _) = assert_rpc_error(&v);
+        assert_eq!(
+            prefix, "review_not_approved",
+            "status-only reject must not unlock in_progress: {v}"
+        );
+    }
+
+    /// Creation reject → creator reopens to pending (Strategy B): review
+    /// re-arms; direct in_progress is refused; after human re-approve, claim works.
+    #[tokio::test]
+    async fn e2e_creator_reopens_creation_reject_into_creation_gate() {
+        let (router, store) = test_router_and_store().await;
+        let owner = "agent-owner";
+        let creator = "agent-creator";
+        let worker = "agent-worker";
+
+        let v = call_tool(
+            &router,
+            Some(owner),
+            900,
+            "pm_create_project",
+            json!({ "title": "P" }),
+        )
+        .await;
+        let pid = tool_text(&v)["id"].as_str().unwrap().to_string();
+        for member in [creator, worker] {
+            store
+                .add_project_member(
+                    &pid.parse().unwrap(),
+                    member,
+                    crate::types::MemberKind::Agent,
+                )
+                .await
+                .unwrap();
+        }
+        let v = call_tool(
+            &router,
+            Some(creator),
+            901,
+            "pm_create_task",
+            json!({ "project_id": pid, "title": "dispatch me", "assignee": worker }),
+        )
+        .await;
+        let tid = tool_text(&v)["id"].as_str().unwrap().to_string();
+        reject_review(&store, &tid).await;
+
+        // Direct start after creation reject must not skip the gate.
+        let v = call_tool(
+            &router,
+            Some(creator),
+            902,
+            "pm_update_task",
+            json!({ "task_id": tid, "status": "in_progress" }),
+        )
+        .await;
+        let (_, prefix, _) = assert_rpc_error(&v);
+        assert_eq!(
+            prefix, "review_not_approved",
+            "creation-reject must not jump to in_progress: {v}"
+        );
+
+        // Creator fixes brief + reopens to pending → review_status back to pending.
+        let v = call_tool(
+            &router,
+            Some(creator),
+            903,
+            "pm_update_task",
+            json!({
+                "task_id": tid,
+                "title": "dispatch me (fixed)",
+                "status": "pending"
+            }),
+        )
+        .await;
+        assert!(v["error"].is_null(), "creator reopen failed: {v}");
+        let t = tool_text(&v);
+        assert_eq!(t["status"], "pending");
+        assert_eq!(t["review_status"], "pending");
+
+        // Still gated until human re-approves.
+        let v = call_tool(
+            &router,
+            Some(worker),
+            904,
+            "pm_claim_task",
+            json!({ "task_id": tid }),
+        )
+        .await;
+        let (_, prefix, _) = assert_rpc_error(&v);
+        assert_eq!(prefix, "review_not_approved", "must wait for re-approve: {v}");
+
+        approve_creation(&store, &tid).await;
+        let v = call_tool(
+            &router,
+            Some(worker),
+            905,
+            "pm_claim_task",
+            json!({ "task_id": tid }),
+        )
+        .await;
+        assert!(v["error"].is_null(), "claim after re-approve: {v}");
+        assert_eq!(tool_text(&v)["status"], "in_progress");
+    }
+
+    /// Result reject → assignee reopens without re-entering the creation gate
+    /// (Strategy A), resubmits, human accepts to done; MCP never writes done /
+    /// never reopens done.
+    #[tokio::test]
+    async fn e2e_assignee_reopens_result_reject_without_creation_gate() {
+        let (router, store) = test_router_and_store().await;
+        let owner = "agent-owner";
+        let worker = "agent-worker";
+
+        let v = call_tool(
+            &router,
+            Some(owner),
+            910,
+            "pm_create_project",
+            json!({ "title": "P" }),
+        )
+        .await;
+        let pid = tool_text(&v)["id"].as_str().unwrap().to_string();
+        store
+            .add_project_member(
+                &pid.parse().unwrap(),
+                worker,
+                crate::types::MemberKind::Agent,
+            )
+            .await
+            .unwrap();
+        let v = call_tool(
+            &router,
+            Some(owner),
+            911,
+            "pm_create_task",
+            json!({ "project_id": pid, "title": "do work", "assignee": worker }),
+        )
+        .await;
+        let tid = tool_text(&v)["id"].as_str().unwrap().to_string();
+        approve_creation(&store, &tid).await;
+        call_tool(
+            &router,
+            Some(worker),
+            912,
+            "pm_claim_task",
+            json!({ "task_id": tid }),
+        )
+        .await;
+        call_tool(
+            &router,
+            Some(worker),
+            913,
+            "pm_submit_task",
+            json!({ "task_id": tid, "text": "first draft" }),
+        )
+        .await;
+
+        // MCP cannot close acceptance itself.
+        let v = call_tool(
+            &router,
+            Some(worker),
+            9131,
+            "pm_update_task",
+            json!({ "task_id": tid, "status": "done" }),
+        )
+        .await;
+        assert_eq!(assert_rpc_error(&v).1, "forbidden");
+        let v = call_tool(
+            &router,
+            Some(worker),
+            9132,
+            "pm_update_task",
+            json!({ "task_id": tid, "status": "rejected" }),
+        )
+        .await;
+        assert_eq!(assert_rpc_error(&v).1, "forbidden");
+
+        reject_review(&store, &tid).await;
+
+        let v = call_tool(
+            &router,
+            Some(worker),
+            914,
+            "pm_update_task",
+            json!({ "task_id": tid, "status": "in_progress" }),
+        )
+        .await;
+        assert!(v["error"].is_null(), "result-reject reopen failed: {v}");
+        let t = tool_text(&v);
+        assert_eq!(t["status"], "in_progress");
+        assert_eq!(t["review_status"], "not_required");
+
+        call_tool(
+            &router,
+            Some(worker),
+            915,
+            "pm_submit_task",
+            json!({ "task_id": tid, "text": "revised draft" }),
+        )
+        .await;
+        store
+            .review_task(&TaskId::parse(&tid).unwrap(), true, "human", None)
+            .await
+            .unwrap();
+        let v = call_tool(
+            &router,
+            Some(worker),
+            916,
+            "pm_get_task",
+            json!({ "task_id": tid }),
+        )
+        .await;
+        assert_eq!(tool_text(&v)["status"], "done");
+        assert_eq!(tool_text(&v)["review_status"], "approved");
+
+        let v = call_tool(
+            &router,
+            Some(worker),
+            917,
+            "pm_update_task",
+            json!({ "task_id": tid, "status": "in_progress" }),
+        )
+        .await;
+        assert_eq!(
+            assert_rpc_error(&v).1,
+            "forbidden",
+            "done → in_progress stays human-only: {v}"
+        );
+    }
+
+    /// Full dispatcher stuck-scenario lifecycle on **one** card:
+    /// create → creation reject → creator fix/reassign/reopen → re-approve →
+    /// claim/submit → result reject → reopen/resubmit → human done.
+    /// Also asserts every human-only MCP edge along the way.
+    #[tokio::test]
+    async fn e2e_dispatcher_full_reject_reopen_accept_lifecycle() {
+        let (router, store) = test_router_and_store().await;
+        let owner = "agent-owner";
+        let creator = "agent-creator";
+        let worker_a = "agent-worker-a";
+        let worker_b = "agent-worker-b";
+
+        let v = call_tool(
+            &router,
+            Some(owner),
+            920,
+            "pm_create_project",
+            json!({ "title": "Dispatcher lifecycle" }),
+        )
+        .await;
+        let pid = tool_text(&v)["id"].as_str().unwrap().to_string();
+        for member in [creator, worker_a, worker_b] {
+            store
+                .add_project_member(
+                    &pid.parse().unwrap(),
+                    member,
+                    crate::types::MemberKind::Agent,
+                )
+                .await
+                .unwrap();
+        }
+
+        // 1) Creator dispatches to A — lands in creation-approval backlog.
+        let v = call_tool(
+            &router,
+            Some(creator),
+            921,
+            "pm_create_task",
+            json!({
+                "project_id": pid,
+                "title": "ship feature (v1 brief)",
+                "assignee": worker_a
+            }),
+        )
+        .await;
+        assert!(v["error"].is_null(), "create: {v}");
+        let tid = tool_text(&v)["id"].as_str().unwrap().to_string();
+        assert_eq!(tool_text(&v)["status"], "pending");
+        assert_eq!(tool_text(&v)["review_status"], "pending");
+
+        let v = call_tool(
+            &router,
+            Some(worker_a),
+            922,
+            "pm_claim_task",
+            json!({ "task_id": tid }),
+        )
+        .await;
+        assert_eq!(assert_rpc_error(&v).1, "review_not_approved");
+
+        // 2) Human rejects creation; MCP cannot invent that reject itself.
+        let v = call_tool(
+            &router,
+            Some(creator),
+            923,
+            "pm_update_task",
+            json!({ "task_id": tid, "status": "rejected" }),
+        )
+        .await;
+        assert_eq!(assert_rpc_error(&v).1, "forbidden");
+        reject_review(&store, &tid).await;
+
+        let v = call_tool(
+            &router,
+            Some(creator),
+            924,
+            "pm_get_task",
+            json!({ "task_id": tid }),
+        )
+        .await;
+        assert_eq!(tool_text(&v)["status"], "rejected");
+        assert_eq!(tool_text(&v)["review_status"], "rejected");
+
+        // 3) Creator cannot skip the gate; fixes brief, reassigns to B, reopens.
+        let v = call_tool(
+            &router,
+            Some(creator),
+            925,
+            "pm_update_task",
+            json!({ "task_id": tid, "status": "in_progress" }),
+        )
+        .await;
+        assert_eq!(assert_rpc_error(&v).1, "review_not_approved");
+
+        let v = call_tool(
+            &router,
+            Some(creator),
+            926,
+            "pm_update_task",
+            json!({
+                "task_id": tid,
+                "title": "ship feature (v2 brief after reject)",
+                "description": "addressed review comments",
+                "assignee": worker_b,
+                "status": "pending"
+            }),
+        )
+        .await;
+        assert!(v["error"].is_null(), "creator reopen+reassign: {v}");
+        let t = tool_text(&v);
+        assert_eq!(t["status"], "pending");
+        assert_eq!(t["review_status"], "pending", "Strategy B re-arms gate");
+        assert_eq!(t["assignee"], worker_b);
+        assert_eq!(t["title"], "ship feature (v2 brief after reject)");
+
+        let v = call_tool(
+            &router,
+            Some(worker_b),
+            927,
+            "pm_claim_task",
+            json!({ "task_id": tid }),
+        )
+        .await;
+        assert_eq!(assert_rpc_error(&v).1, "review_not_approved");
+
+        // 4) Human re-approves → claim/submit.
+        approve_creation(&store, &tid).await;
+        let v = call_tool(
+            &router,
+            Some(worker_b),
+            928,
+            "pm_claim_task",
+            json!({ "task_id": tid }),
+        )
+        .await;
+        assert!(v["error"].is_null(), "claim after re-approve: {v}");
+        assert_eq!(tool_text(&v)["status"], "in_progress");
+
+        let v = call_tool(
+            &router,
+            Some(worker_b),
+            929,
+            "pm_submit_task",
+            json!({ "task_id": tid, "text": "first delivery" }),
+        )
+        .await;
+        assert!(v["error"].is_null(), "submit: {v}");
+        assert_eq!(tool_text(&v)["status"], "submitted");
+        assert_eq!(tool_text(&v)["review_status"], "pending");
+
+        // 5) Acceptance is human-only; reject → Strategy A reopen → resubmit → done.
+        let v = call_tool(
+            &router,
+            Some(worker_b),
+            930,
+            "pm_update_task",
+            json!({ "task_id": tid, "status": "done" }),
+        )
+        .await;
+        assert_eq!(assert_rpc_error(&v).1, "forbidden");
+        let v = call_tool(
+            &router,
+            Some(creator),
+            931,
+            "pm_update_task",
+            json!({ "task_id": tid, "status": "rejected" }),
+        )
+        .await;
+        assert_eq!(assert_rpc_error(&v).1, "forbidden");
+
+        reject_review(&store, &tid).await;
+        let v = call_tool(
+            &router,
+            Some(worker_b),
+            932,
+            "pm_update_task",
+            json!({ "task_id": tid, "status": "in_progress" }),
+        )
+        .await;
+        assert!(v["error"].is_null(), "result-reject reopen: {v}");
+        assert_eq!(tool_text(&v)["status"], "in_progress");
+        assert_eq!(tool_text(&v)["review_status"], "not_required");
+
+        let v = call_tool(
+            &router,
+            Some(worker_b),
+            933,
+            "pm_submit_task",
+            json!({ "task_id": tid, "text": "revised delivery" }),
+        )
+        .await;
+        assert!(v["error"].is_null(), "resubmit: {v}");
+
+        store
+            .review_task(&TaskId::parse(&tid).unwrap(), true, "human", None)
+            .await
+            .unwrap();
+        let v = call_tool(
+            &router,
+            Some(creator),
+            934,
+            "pm_get_task",
+            json!({ "task_id": tid }),
+        )
+        .await;
+        let t = tool_text(&v);
+        assert_eq!(t["status"], "done", "same card reaches done: {t}");
+        assert_eq!(t["review_status"], "approved");
+        assert_eq!(t["assignee"], worker_b);
+        assert_eq!(t["title"], "ship feature (v2 brief after reject)");
+        assert_eq!(t["created_by"], creator);
+
+        let v = call_tool(
+            &router,
+            Some(worker_b),
+            935,
+            "pm_update_task",
+            json!({ "task_id": tid, "status": "in_progress" }),
+        )
+        .await;
+        assert_eq!(assert_rpc_error(&v).1, "forbidden");
     }
 
     /// G1-c / A6: a caller who is neither assignee, owner, nor creator keeps
@@ -5283,13 +5828,28 @@ mod tests {
         )
         .await;
 
-        // in_progress → done is not a legal move (the work must be submitted).
+        // in_progress → done is a human-only edge (MCP refuses before the FSM).
         let v = call_tool(
             &router,
             Some(agent),
             5,
             "pm_update_task",
             json!({ "task_id": tid, "status": "done" }),
+        )
+        .await;
+        let msg = v["error"]["message"].as_str().unwrap_or_default();
+        assert!(
+            msg.starts_with("forbidden:") && msg.contains("human review"),
+            "MCP must refuse → done as a human review transition: {v}"
+        );
+
+        // in_progress → rejected is illegal in the FSM — error lists legal moves.
+        let v = call_tool(
+            &router,
+            Some(agent),
+            51,
+            "pm_update_task",
+            json!({ "task_id": tid, "status": "rejected" }),
         )
         .await;
         let msg = v["error"]["message"].as_str().unwrap_or_default();

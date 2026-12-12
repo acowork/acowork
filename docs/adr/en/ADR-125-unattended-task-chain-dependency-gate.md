@@ -275,6 +275,8 @@ The consequence of removing gate A: the moment the PM created a task, Bots start
 
 ### 10.3 Invariants added by the revision
 
-1. Creation approval blocks **first start only**: the approval is permanent (`Approved`); reject→pending re-runs and cascade re-schedules do not re-gate an already-approved card.
+1. Creation approval blocks cards that are **not yet approved to start**, not "once in a lifetime":
+   - An **already-approved** card (`review_status=Approved`) that is later result-rejected and reopened, and cascade re-schedules (`rearm_invalidated_consumers` → `NotRequired`), do **not** re-enter the gate.
+   - A **creation rejection** (never submitted, `submitted_at` is `None`) reopened via `rejected → pending` resets `review_status` to `Pending` and **re-enters** the gate — a repaired card must be re-approved (pairs with MCP G1-c allowing the dispatcher to edit and re-queue).
 2. "Acceptance never unlocks a dependency" cuts both ways: **creation approval never participates in dependency evaluation** — whether a task is blocked depends only on upstream `status` and the edge's `unblocks_on`, never on whether the upstream was ever approved.
 3. Bulk approve is the gate's **obligatory companion**: a creation gate without a bulk entry is a disguised 2N-click process. The design is accepted only as "two checkpoints, one of them batchable".

@@ -185,7 +185,7 @@ pub const PM_TOOL_MANIFEST: &str = r#"{
           "parent_task_id": { "type": "string", "pattern": "^t-[a-zA-Z0-9-]{1,62}$" },
           "assignee": {
             "type": "string",
-            "description": "agent_instance_id (UUID v4, ADR-073 §1.2) to assign, or \"me\" for yourself (resolved server-side; both gates below apply unchanged). TWO gates must both pass or the call is rejected: (1) the instance must exist in the Gateway agent directory — `assignee_not_found`; (2) it must already be a MEMBER of this project — `assignee_not_project_member`, enforced by the store. Read the roster with pm_get_project (members[].instance_id), discover installable agents with pm_list_agents, and invite with pm_add_project_member (project owner only). Never pass a package id like com.acowork.foo. An agent-created task needs no human approval to start: it is dispatchable and claimable as soon as start_at is reached and its dependencies are released. The dispatch scanner (not your polling) wakes the assignee."
+            "description": "agent_instance_id (UUID v4, ADR-073 §1.2) to assign, or \"me\" for yourself (resolved server-side; both gates below apply unchanged). TWO gates must both pass or the call is rejected: (1) the instance must exist in the Gateway agent directory — `assignee_not_found`; (2) it must already be a MEMBER of this project — `assignee_not_project_member`, enforced by the store. Read the roster with pm_get_project (members[].instance_id), discover installable agents with pm_list_agents, and invite with pm_add_project_member (project owner only). Never pass a package id like com.acowork.foo. An agent-created task lands with review_status=pending and is neither dispatchable nor claimable until a human approves it to start (ADR-125); after approval the dispatch scanner (not your polling) wakes the assignee when start_at is reached and dependencies are released."
           },
           "reviewer_id": {
             "type": "string",
@@ -229,7 +229,7 @@ pub const PM_TOOL_MANIFEST: &str = r#"{
     },
     {
       "name": "pm_update_task",
-      "description": "Update task fields. Only provided fields are modified. Authorization (G1-c): the assignee may change any field; the project owner may change any field EXCEPT `status` — and is the only role that may set `assignee` on a task the assignee cannot act on (adoption of an unassigned or orphaned task); the task's creator may fix non-status fields (title / description / type / priority / parent_task_id / depends_on / due_at / start_at) but not `assignee` or `status`; anyone else gets `forbidden`. `status` follows the task state machine and is NOT free-form: in_progress can only go to submitted (never straight to done — submit first), cancelled is terminal, rejected can be re-claimed. The one precondition for `in_progress` is a released dependency (409 dependency_not_satisfied; see `unblocks_on`). Wrong transitions return `invalid_state_transition` with the legal target — read it instead of retrying.",
+      "description": "Update task fields. Only provided fields are modified. Authorization (G1-c): the assignee, the task's creator, and the project owner may change any field (including `status` and `assignee`); anyone else gets `forbidden`. Human-only transitions MCP must NOT drive: any → `done`, `pending` → `rejected`, `submitted` → `rejected`, `done` → `in_progress` (Desktop review/board). All other legal FSM edges are allowed — including `rejected` → `pending` so a dispatcher can fix a creation-rejected card and re-queue it (that reopen resets `review_status` to `pending` and needs human approve-to-start again). Result-rejected cards may reopen without re-gating; acceptance still waits after the next submit. New `assignee` must exist in the agent directory AND already be a project member. Wrong transitions return `invalid_state_transition` with the legal target — read it instead of retrying.",
       "inputSchema": {
         "type": "object",
         "required": ["task_id"],
@@ -253,7 +253,7 @@ pub const PM_TOOL_MANIFEST: &str = r#"{
           "priority": { "type": "string", "enum": ["low", "normal", "high", "urgent"] },
           "assignee": {
             "type": ["string", "null"],
-            "description": "agent_instance_id (UUID v4) or null to unassign. Changing it is a project-owner action (G1-c adoption of an unassigned or orphaned task); the assignee themselves may also hand the task over. The new assignee must exist in the agent directory (`assignee_not_found`) AND already be a member of the task's project (`assignee_not_project_member`) — adoption is not an inspection exemption. Check with pm_get_project (members[]), invite with pm_add_project_member. Do NOT pass the package id like com.acowork.foo."
+            "description": "agent_instance_id (UUID v4) or null to unassign. The assignee, the task's creator, and the project owner may change it (G1-c). The new assignee must exist in the agent directory (`assignee_not_found`) AND already be a member of the task's project (`assignee_not_project_member`) — reassignment is not an inspection exemption. Check with pm_get_project (members[]), invite with pm_add_project_member. Do NOT pass the package id like com.acowork.foo."
           },
           "reviewer_id": {
             "type": ["string", "null"],

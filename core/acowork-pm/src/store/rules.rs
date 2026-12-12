@@ -72,30 +72,91 @@ pub fn validate_transition(from: TaskStatus, to: TaskStatus, task_id: &TaskId) -
     })
 }
 
-/// **创建审批闸门**（ADR-125 修订，2026-12）：Agent 创建的任务在人类批准
-/// 开工前，不得进入 `in_progress`。挂在所有进入该状态的写路径上（claim /
-/// update_task）。
+/// **创建审批闸门**（ADR-125 修订，2026-12；agent 权限收窄修订续）：Agent
+/// 创建的任务在人类批准开工前，不得进入 `in_progress`。挂在所有进入该状态
+/// 的写路径上（claim / update_task）。
 ///
-/// 修订理由：ADR-125 初版（D5）把本闸门连同依赖闸门一起拆掉，是对原始问题
-/// 的过度修正——要治的只是**依赖判据等验收**（submitted 的下游被 `done` 卡
-/// 住，任务链停摆）。创建审批发生在任务流开始**之前**：PM 批量建卡、人类批
-/// 量批准，不占关键路径；拆掉它换来的只是"Bot 立刻开跑"，代价是人类失去
-/// 对任务本身的 review 机会。依赖侧的修复（D1–D4：边级 `unblocks_on`，默认
-/// submitted 解锁）保留不变。
+/// **单点判据**：从未交活（`submitted_at.is_none()`）的卡，只有
+/// `review_status ∈ {Approved, NotRequired}` 才可开工。覆盖：
+/// - 待批开工（`Pending`）与创建驳回后重开再入闸（Strategy B 重置为 `Pending`）；
+/// - 创建驳回未重排（`Rejected`），含 `update_task` 只拨 `status`、未同步
+///   `review_status` 留下的不一致态（`Rejected` + 仍为 `Pending`）。
 ///
-/// 判据是 `review_status == Pending ∧ status == Pending`，即**只挡首次开
-/// 工**：人类裁决一次就永久放行——批准把 `review_status` 翻成 `Approved`，
-/// 驳回翻成 `Rejected`，之后无论 rejected → pending 重开还是级联重排
-/// （`rearm_invalidated_consumers` 写 `NotRequired`），谓词都不再命中，
-/// 不会二次入闸（ADR-125 §10.3 不变量 1）。把 rejected 卡挪回 pending
-/// 本身就是一次裁决后的重排动作，创建闸门不负责对其再把关。
+/// **不**二次入闸（ADR-125 §10.3 不变量 1）：已交活过的卡（结果驳回 /
+/// 级联重排）`submitted_at.is_some()`，本谓词直接放行；Strategy A /
+/// `rearm_invalidated_consumers` 另把 `review_status` 清成 `NotRequired`。
 pub fn ensure_creation_approved(task: &Task) -> Result<()> {
-    if task.review_status == ReviewStatus::Pending && task.status == TaskStatus::Pending {
+    if task.submitted_at.is_none()
+        && !matches!(
+            task.review_status,
+            ReviewStatus::Approved | ReviewStatus::NotRequired
+        )
+    {
         return Err(PmError::ReviewNotApproved {
             task_id: task.id.to_string(),
         });
     }
     Ok(())
+}
+
+/// MCP 面不得驱动的状态跃迁——**face policy**（仅 `pm_update_task` 调用；
+/// REST / Desktop 看板仍可 PATCH，那是人类面）。
+///
+/// 人类独占：验收与创建驳回、以及从 done 退回。其余 FSM 合法边对
+/// assignee ∪ creator ∪ owner 放行。
+pub fn ensure_mcp_may_drive_status(from: TaskStatus, to: TaskStatus, task_id: &TaskId) -> Result<()> {
+    let human_only = matches!(
+        (from, to),
+        (_, TaskStatus::Done)
+            | (TaskStatus::Pending, TaskStatus::Rejected)
+            | (TaskStatus::Submitted, TaskStatus::Rejected)
+            | (TaskStatus::Done, TaskStatus::InProgress)
+    );
+    if human_only {
+        return Err(PmError::Forbidden(format!(
+            "task {task_id}: `{from}` → `{to}` is a human review/board transition; MCP cannot drive it — use the Desktop review/board surface",
+            from = from.board_column(),
+            to = to.board_column(),
+        )));
+    }
+    Ok(())
+}
+
+/// When `update_task` writes `status=Rejected`, keep `review_status` in lockstep
+/// with the human `review` path. Without this, a status-only reject leaves
+/// `review_status=Pending` and pairs inconsistently with `status=Rejected`.
+pub fn sync_review_status_on_reject(task: &mut Task, to: TaskStatus) {
+    if to == TaskStatus::Rejected {
+        task.review_status = ReviewStatus::Rejected;
+    }
+}
+
+/// 驳回后重开时的 `review_status` 策略（与 [`ensure_creation_approved`] 配套）。
+///
+/// - **Strategy B**（从未交活 = 创建驳回）：`rejected → pending` 时重置为
+///   `Pending`，再次进入创建审批闸。
+/// - **Strategy A**（已交活 = 结果驳回）：重开到 `pending` / `in_progress`
+///   时清成 `NotRequired`，不再挡开工；验收闸仍在下一次 `submit` 之后。
+///
+/// 返回是否改写了 `review_status`。
+pub fn apply_reopen_review_policy(task: &mut Task, to: TaskStatus) -> bool {
+    if task.status != TaskStatus::Rejected {
+        return false;
+    }
+    if task.submitted_at.is_none() {
+        if to == TaskStatus::Pending && task.review_status != ReviewStatus::Pending {
+            task.review_status = ReviewStatus::Pending;
+            return true;
+        }
+        return false;
+    }
+    if matches!(to, TaskStatus::Pending | TaskStatus::InProgress)
+        && task.review_status == ReviewStatus::Rejected
+    {
+        task.review_status = ReviewStatus::NotRequired;
+        return true;
+    }
+    false
 }
 
 /// **The** dependency-release predicate (ADR-125 D3).
@@ -562,6 +623,139 @@ mod tests {
         assert_eq!(cascade_action(TaskStatus::Pending), CascadeAction::None);
         assert_eq!(cascade_action(TaskStatus::Rejected), CascadeAction::None);
         assert_eq!(cascade_action(TaskStatus::Cancelled), CascadeAction::None);
+    }
+
+    fn sample_task(status: TaskStatus, review: ReviewStatus, submitted: bool) -> Task {
+        Task {
+            id: parse_task_id("t-sample01").unwrap(),
+            project_id: None,
+            workflow_id: None,
+            run_id: None,
+            definition_node_id: None,
+            title: "t".into(),
+            description: String::new(),
+            task_type: crate::types::TaskType::Task,
+            status,
+            review_status: review,
+            priority: Priority::Normal,
+            assignee: None,
+            reviewer_id: None,
+            due_at: None,
+            start_at: None,
+            dispatched_at: None,
+            dispatch_message_id: None,
+            dispatch_attempts: 0,
+            dispatch_error: None,
+            depends_on: vec![],
+            consumed_inputs: vec![],
+            basis_invalid: None,
+            attachments: vec![],
+            result: None,
+            created_by: "agent".into(),
+            source_session_id: None,
+            created_at: chrono::Utc::now(),
+            updated_at: chrono::Utc::now(),
+            claimed_at: None,
+            submitted_at: submitted.then(chrono::Utc::now),
+        }
+    }
+
+    #[test]
+    fn creation_gate_blocks_never_submitted_until_approved_or_not_required() {
+        let awaiting = sample_task(TaskStatus::Pending, ReviewStatus::Pending, false);
+        assert!(matches!(
+            ensure_creation_approved(&awaiting),
+            Err(PmError::ReviewNotApproved { .. })
+        ));
+
+        let creation_rejected =
+            sample_task(TaskStatus::Rejected, ReviewStatus::Rejected, false);
+        assert!(matches!(
+            ensure_creation_approved(&creation_rejected),
+            Err(PmError::ReviewNotApproved { .. })
+        ));
+
+        // Status-only reject without syncing review_status — must still gate.
+        let inconsistent =
+            sample_task(TaskStatus::Rejected, ReviewStatus::Pending, false);
+        assert!(matches!(
+            ensure_creation_approved(&inconsistent),
+            Err(PmError::ReviewNotApproved { .. })
+        ));
+
+        let result_rejected = sample_task(TaskStatus::Rejected, ReviewStatus::Rejected, true);
+        assert!(ensure_creation_approved(&result_rejected).is_ok());
+
+        let approved = sample_task(TaskStatus::Pending, ReviewStatus::Approved, false);
+        assert!(ensure_creation_approved(&approved).is_ok());
+
+        let human = sample_task(TaskStatus::Pending, ReviewStatus::NotRequired, false);
+        assert!(ensure_creation_approved(&human).is_ok());
+    }
+
+    #[test]
+    fn sync_review_status_on_reject_keeps_axes_aligned() {
+        let mut task = sample_task(TaskStatus::Pending, ReviewStatus::Pending, false);
+        sync_review_status_on_reject(&mut task, TaskStatus::Rejected);
+        assert_eq!(task.review_status, ReviewStatus::Rejected);
+        // Non-reject targets leave review alone.
+        let mut keep = sample_task(TaskStatus::Pending, ReviewStatus::Pending, false);
+        sync_review_status_on_reject(&mut keep, TaskStatus::InProgress);
+        assert_eq!(keep.review_status, ReviewStatus::Pending);
+    }
+
+    #[test]
+    fn reopen_review_policy_b_resets_creation_reject_a_clears_result_reject() {
+        let mut creation = sample_task(TaskStatus::Rejected, ReviewStatus::Rejected, false);
+        assert!(apply_reopen_review_policy(
+            &mut creation,
+            TaskStatus::Pending
+        ));
+        assert_eq!(creation.review_status, ReviewStatus::Pending);
+        // Direct start path must not quietly clear the rejection.
+        let mut creation2 = sample_task(TaskStatus::Rejected, ReviewStatus::Rejected, false);
+        assert!(!apply_reopen_review_policy(
+            &mut creation2,
+            TaskStatus::InProgress
+        ));
+        assert_eq!(creation2.review_status, ReviewStatus::Rejected);
+
+        let mut result = sample_task(TaskStatus::Rejected, ReviewStatus::Rejected, true);
+        assert!(apply_reopen_review_policy(&mut result, TaskStatus::Pending));
+        assert_eq!(result.review_status, ReviewStatus::NotRequired);
+        let mut result2 = sample_task(TaskStatus::Rejected, ReviewStatus::Rejected, true);
+        assert!(apply_reopen_review_policy(
+            &mut result2,
+            TaskStatus::InProgress
+        ));
+        assert_eq!(result2.review_status, ReviewStatus::NotRequired);
+    }
+
+    #[test]
+    fn mcp_human_only_status_transitions_are_refused() {
+        let id = parse_task_id("t-sample01").unwrap();
+        assert!(matches!(
+            ensure_mcp_may_drive_status(TaskStatus::Submitted, TaskStatus::Done, &id),
+            Err(PmError::Forbidden(_))
+        ));
+        assert!(matches!(
+            ensure_mcp_may_drive_status(TaskStatus::Pending, TaskStatus::Rejected, &id),
+            Err(PmError::Forbidden(_))
+        ));
+        assert!(matches!(
+            ensure_mcp_may_drive_status(TaskStatus::Submitted, TaskStatus::Rejected, &id),
+            Err(PmError::Forbidden(_))
+        ));
+        assert!(matches!(
+            ensure_mcp_may_drive_status(TaskStatus::Done, TaskStatus::InProgress, &id),
+            Err(PmError::Forbidden(_))
+        ));
+        assert!(
+            ensure_mcp_may_drive_status(TaskStatus::Rejected, TaskStatus::Pending, &id).is_ok()
+        );
+        assert!(
+            ensure_mcp_may_drive_status(TaskStatus::Pending, TaskStatus::Cancelled, &id).is_ok()
+        );
     }
 
     #[test]

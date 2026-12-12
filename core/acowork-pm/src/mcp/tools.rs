@@ -6,15 +6,16 @@
 //! 2. 执行身份校验（设计 §9.2 / §9.3）：
 //!    - 匿名（无 `X-MCP-Actor`）仅允许只读工具：`pm_list_*` / `pm_get_*`
 //!    - 状态变更工具要求身份
-//!    - `pm_claim_task` / `pm_submit_task` / `pm_update_task` 要求
-//!      调用者 `instance_id` == 任务 `assignee`（**ADR-073**：`agent_instance_id`
-//!      是唯一身份 key；`agent_id` 仅显示用），否则 403。例外（**G1-b**）：
-//!      `pm_claim_task` 允许**项目成员**认领一张**未指派**（`assignee = None`）
-//!      的任务，认领时由 store 原子地把 assignee 写成该成员；非成员仍 403，
-//!      且措辞指向「不是成员」。例外（**G1-c**）：`pm_update_task` 允许
-//!      **项目 owner** 改除 `status` 外的全部字段（含 `assignee`，即收养
-//!      未指派/孤儿任务），**创建者**改自己任务的非状态字段；`pm_submit_task`
-//!      无例外，语义不变。
+//!    - `pm_claim_task` / `pm_submit_task` 要求调用者 `instance_id` == 任务
+//!      `assignee`（**ADR-073**：`agent_instance_id` 是唯一身份 key；`agent_id`
+//!      仅显示用），否则 403。例外（**G1-b**）：`pm_claim_task` 允许**项目
+//!      成员**认领一张**未指派**（`assignee = None`）的任务，认领时由 store
+//!      原子地把 assignee 写成该成员；非成员仍 403，且措辞指向「不是成员」。
+//!    - **G1-c**（`pm_update_task`）：写权限 = **assignee ∪ creator ∪ project
+//!      owner**；字段（含 `status` / `assignee`）默认可改。人类独占跃迁
+//!      （`→ done`、`pending|submitted → rejected`、`done → in_progress`）由
+//!      [`crate::store::rules::ensure_mcp_may_drive_status`] 拒绝；其余 FSM
+//!      合法边放行。`pm_submit_task` 无例外，语义不变。
 //!    - `pm_create_task` 的 `assignee` 必须存在于 Agent 目录（§9.1，
 //!      按 instance_id 校验 `GET /api/agents/{instance_id}`）
 //! 3. 调用 [`PmStore`] trait 业务方法
@@ -167,7 +168,7 @@ pub(crate) fn resolve_instance_me(raw: &str, actor: Option<&str>, tool: &str) ->
 /// 要求调用方 == 任务 assignee（设计 §9.2）。`pm_submit_task` 全程使用，
 /// `pm_claim_task` 仅对**已指派**任务使用（未指派任务走成员自领路径，见
 /// [`pm_claim_task`] 与 G1-b），`pm_update_task` 仅对**陌生人**使用——
-/// owner 收养与创建者修复走各自的字段闸（G1-c），见 [`pm_update_task`]。
+/// assignee / creator / owner 已在 G1-c 放行，见 [`pm_update_task`]。
 ///
 /// **ADR-073**：两侧比较的都是 `agent_instance_id`（UUID）——
 /// `actor` 来自 `X-MCP-Actor` header（Gateway 注入 `{instance_id}` 模板，
@@ -1415,20 +1416,19 @@ async fn pm_create_task(
 
 /// `pm_update_task` — 更新任务。
 ///
-/// **授权分层（G1-c）**——此前这里只有"assignee 本人"一道闸，未指派 /
-/// 孤儿（重装后 UUID 失效）任务因此对所有人永久冻结：
+/// **授权（G1-c，人类独占跃迁白名单）**——默认允许关联 agent 改卡，只禁止
+/// 必须人类裁决的跃迁：
 ///
 /// | 角色 | 可改字段 |
 /// |---|---|
-/// | assignee | 全部（含 `status`），语义不变 |
-/// | 项目 owner（[`Project::can_govern`]，与 `pm_update_project` / REST 同一判据） | 全部**除 `status`**；`assignee` 只有 owner 能在非 assignee 路径上改（收养），新值仍过目录存在性（`assignee_not_found`）+ 成员闸（`assignee_not_project_member`）——收养不是免检 |
-/// | 创建者（`Task::created_by`） | 非状态字段修复集：title / description / type / priority / parent_task_id / depends_on / due_at / start_at。**不含** assignee 与 status |
+/// | assignee / 创建者（`Task::created_by`）/ 项目 owner（[`Project::can_govern`]） | 全部（含 `status` 与 `assignee`） |
 /// | 其他人 | `ensure_assignee` 原样拒绝，措辞不变（A6） |
 ///
-/// `status` 刻意不随收养放开：本工具放开的是"谁能改字段"，不是"谁能推
-/// 状态机"。状态跃迁仍只属于 assignee（受状态机 + 审批闸约束）与人类面。
-/// 任何经本面发生的 assignee 变更都落一条 activity 留痕（A8），否则
-/// "任务怎么换的人"事后无从查证。
+/// **人类独占跃迁**（MCP face policy，走 Desktop review / 看板）：`→ done`、
+/// `pending → rejected`、`submitted → rejected`、`done → in_progress`。其余
+/// FSM 合法边（含 `rejected → pending` 以便派发方重修后再派发）放行；创建闸 /
+/// 结果闸仍由 store 层把关。新 `assignee` 仍过目录存在性 + 成员闸——改派不是
+/// 免检。任何经本面发生的 assignee 变更都落一条 activity 留痕（A8）。
 async fn pm_update_task(state: &McpState, actor: &str, args: Value) -> Result<Value> {
     let a: UpdateTaskArgs = parse_args("pm_update_task", args)?;
 
@@ -1439,31 +1439,24 @@ async fn pm_update_task(state: &McpState, actor: &str, args: Value) -> Result<Va
         .ok_or_else(|| PmError::TaskNotFound(a.task_id.to_string()))?;
 
     let is_assignee = existing.assignee.as_deref() == Some(actor);
-    if !is_assignee {
-        let is_owner = match existing.project_id.as_ref() {
+    let is_creator = existing.created_by == actor;
+    let is_owner = if is_assignee || is_creator {
+        false
+    } else {
+        match existing.project_id.as_ref() {
             Some(pid) => match state.store.get_project(pid).await? {
                 Some(project) => project.can_govern(actor, false),
                 None => false,
             },
             None => false,
-        };
-        let is_creator = existing.created_by == actor;
-        if !is_owner && !is_creator {
-            // 陌生人路径保持历史行为与历史措辞（验收 A6）。
-            ensure_assignee(&existing, actor)?;
         }
-        if a.status.is_some() {
-            return Err(PmError::Forbidden(format!(
-                "task {} is not assigned to `{actor}`; status transitions stay with the assignee and the human surfaces — an owner or creator may update fields, but not `status`",
-                existing.id
-            )));
-        }
-        if a.assignee.is_some() && !is_owner {
-            return Err(PmError::Forbidden(format!(
-                "task {}: only the project owner can change `assignee` (adoption of an unassigned or orphaned task); as the creator you may fix the non-status fields (title / description / type / priority / parent_task_id / depends_on / due_at / start_at)",
-                existing.id
-            )));
-        }
+    };
+    if !is_assignee && !is_creator && !is_owner {
+        // 陌生人路径保持历史行为与历史措辞（验收 A6）。
+        ensure_assignee(&existing, actor)?;
+    }
+    if let Some(to) = a.status {
+        crate::store::rules::ensure_mcp_may_drive_status(existing.status, to, &existing.id)?;
     }
 
     // 存在性闸对所有改 assignee 的路径生效（与 `pm_create_task` §9.1 同闸，

@@ -1716,6 +1716,14 @@ impl PmStore for SqlitePmStore {
         }
         if let Some(s) = input.status {
             validate_transition(task.status, s, id)?;
+            // Status-only reject must not leave review_status=Pending (gate hole).
+            crate::store::rules::sync_review_status_on_reject(&mut task, s);
+            // Creation-reject reopen re-arms the creation gate (Strategy B);
+            // result-reject reopen clears review noise without re-gating (A).
+            // Must run *before* `ensure_creation_approved` so a direct
+            // `rejected → in_progress` on a never-submitted card still sees
+            // `review_status=Rejected` and is refused.
+            let _ = crate::store::rules::apply_reopen_review_policy(&mut task, s);
             if s == TaskStatus::InProgress {
                 // Entering `in_progress` has two preconditions, enforced on
                 // *every* write path: the creation approval gate (ADR-125
@@ -1927,6 +1935,12 @@ impl PmStore for SqlitePmStore {
             )));
         }
         validate_transition(task.status, TaskStatus::InProgress, id)?;
+        // Result-reject claim clears review noise (Strategy A). Creation-reject
+        // claim is refused below — must reopen via `rejected → pending` first.
+        let _ = crate::store::rules::apply_reopen_review_policy(
+            &mut task,
+            TaskStatus::InProgress,
+        );
         // ADR-125 修订：创建审批闸门恢复——Agent 建的卡在人类批准开工前
         // 不得 claim（409 `review_not_approved`）。
         ensure_creation_approved(&task)?;
