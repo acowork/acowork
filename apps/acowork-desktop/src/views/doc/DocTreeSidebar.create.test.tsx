@@ -45,6 +45,7 @@ vi.mock("../../components/common/ToastProvider", () => ({
 vi.mock("../../lib/doc-api", () => ({
   DOC_IMPORT_ACCEPT: ".md",
   getProjectDocs: () => Promise.resolve({ library: null, projects: [] }),
+  getWorkflowDocs: () => Promise.resolve({ library: null, workflows: [] }),
   // 选择器把「我的文档」并进根列表（普通用户在根层看不到容器）。这几条用例
   // 关心的是复制/移动的接线，所以给一个没有 home 的账号视图。
   getUserDocs: async () => ({ library: null, home: null, home_path: null }),
@@ -71,6 +72,7 @@ beforeEach(() => {
     loadDir: vi.fn(async () => true),
     loadUserDocs: vi.fn(async () => {}),
     loadProjectDocs: vi.fn(async () => {}),
+    loadWorkflowDocs: vi.fn(async () => {}),
     importFiles: vi.fn(async () => []),
     createDoc: mocks.createDoc,
     createDir: mocks.createDir,

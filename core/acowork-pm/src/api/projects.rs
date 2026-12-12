@@ -85,7 +85,7 @@ pub async fn create(
                 .await;
         });
     }
-    // The project's document directory (`项目管理/<id>`) is as automatic as
+    // The project's document directory (`Projects/<id>`) is as automatic as
     // its group chat: created here so a member finds `doc_path` usable on the
     // first task, best-effort for the same reason.
     crate::project_docs::sync_for(&state.gateway, &project);
@@ -241,7 +241,7 @@ pub async fn update(
     if project.title != before.title {
         sync_group_chat(&state.gateway, &project);
         // A retitle only moves the doc directory's **display label**
-        // (`项目管理/<id>` keeps the id) — pushed for the same reason as the
+        // (`Projects/<id>` keeps the id) — pushed for the same reason as the
         // chat name: the sidebar must not keep showing the old title.
         crate::project_docs::sync_for(&state.gateway, &project);
     }

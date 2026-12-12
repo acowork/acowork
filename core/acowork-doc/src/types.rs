@@ -78,13 +78,15 @@ pub struct Ace {
 /// must survive a rename and must not be re-derived from a display name:
 ///
 /// - [`LibraryKind::UserDocs`] — the single root-level library that holds one
-///   personal directory per registered account (`用户文档库`).
+///   personal directory per registered account (`Documents`).
 /// - [`LibraryKind::UserHome`] — one account's personal directory inside it
 ///   (named by the user id, ADR-076).
 /// - [`LibraryKind::ProjectDocs`] / [`LibraryKind::ProjectDir`] — the same
-///   two-level shape for projects: one container (`项目管理`) plus one
+///   two-level shape for projects: one container (`Projects`) plus one
 ///   directory per project, named by the `project_id`. The roster comes from
 ///   PM (which owns project identity), the ACL is written here.
+/// - [`LibraryKind::WorkflowDocs`] / [`LibraryKind::WorkflowDir`] — peer of
+///   the project pair for workflows (`Workflows` / `w-…`).
 ///
 /// Everything else is [`LibraryKind::Standard`]: a library or folder the user
 /// created and may rename freely. `#[serde(default)]` on the field keeps every
@@ -97,11 +99,16 @@ pub enum LibraryKind {
     UserDocs,
     UserHome,
     /// The root-level library holding one directory per project
-    /// (`项目管理`) — the container PM's project writes provision.
+    /// (`Projects`) — the container PM's project writes provision.
     ProjectDocs,
     /// One project's directory inside it, named by the `project_id` so the
-    /// path (`项目管理/p-1a2b3c`) stays derivable from the id alone.
+    /// path (`Projects/p-1a2b3c`) stays derivable from the id alone.
     ProjectDir,
+    /// The root-level library holding one directory per workflow
+    /// (`Workflows`) — peer of [`LibraryKind::ProjectDocs`].
+    WorkflowDocs,
+    /// One workflow's directory inside it, named by the `workflow_id`.
+    WorkflowDir,
 }
 
 impl LibraryKind {
@@ -109,6 +116,17 @@ impl LibraryKind {
     /// never by a rename or a user-authored PATCH.
     pub fn is_platform(self) -> bool {
         !matches!(self, LibraryKind::Standard)
+    }
+
+    /// Root shelf every authenticated caller may *view* (`Projects` /
+    /// `Workflows`). The container keeps an empty ACL so Edit/manage stay
+    /// admin-only; [`crate::service::acl::AclService`] opens View for these
+    /// kinds so members see the shelf and nest under it instead of having
+    /// titles flattened onto the doc root. `Documents` is deliberately not
+    /// included — personal homes still surface as the synthesised
+    /// "My Documents" entry.
+    pub fn is_shared_shelf(self) -> bool {
+        matches!(self, LibraryKind::ProjectDocs | LibraryKind::WorkflowDocs)
     }
 
     /// Serde `skip_serializing_if` target: `Standard` is the absent value, so

@@ -97,7 +97,7 @@ function docRow(docs: unknown[]): ChatMessage {
 
 const doc = {
   docId: "doc-1a2b",
-  path: "项目管理/p-1/评审/spec.md",
+  path: "Projects/p-1/评审/spec.md",
   name: "spec",
   version: 3,
 };
@@ -283,7 +283,7 @@ describe("ChatDeliverablesRow", () => {
    * blank Markdown editor.
    */
   it("opens a document through the shared entry shape", async () => {
-    const deck = { ...doc, docId: "doc-9", path: "项目管理/p-1/汇报/季度复盘.pptx", name: "季度复盘" };
+    const deck = { ...doc, docId: "doc-9", path: "Projects/p-1/汇报/季度复盘.pptx", name: "季度复盘" };
     render(<ChatDeliverablesRow message={docRow([deck])} agentId="a1" />);
 
     fireEvent.click(screen.getByTitle(deck.path));
@@ -291,7 +291,7 @@ describe("ChatDeliverablesRow", () => {
     await waitFor(() =>
       expect(openDocEntry).toHaveBeenCalledWith({
         docId: "doc-9",
-        path: "项目管理/p-1/汇报/季度复盘.pptx",
+        path: "Projects/p-1/汇报/季度复盘.pptx",
         name: "季度复盘",
         ext: null,
       }),

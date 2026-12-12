@@ -670,7 +670,7 @@ impl PmStore for SqlitePmStore {
                 s
             }),
             definition: Default::default(),
-            doc_path: Some(format!("workflows/{}", id.as_str())),
+            doc_path: Some(acowork_core::doc_layout::workflow_doc_dir(id.as_str())),
         };
         self.insert_workflow(&workflow)?;
         Ok(workflow)

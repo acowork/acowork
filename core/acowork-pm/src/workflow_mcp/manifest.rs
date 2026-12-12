@@ -100,7 +100,7 @@ pub const WORKFLOW_TOOL_MANIFEST: &str = r#"{
     },
     {
       "name": "workflow_list",
-      "description": "List workflows (peers of projects), one page at a time. Rows: id, title, status, schedule, doc_path, owner_id, member_count, node_count, edge_count, created_by(+name), timestamps. Envelope: {total, offset, limit, returned, has_more, truncated?, notice?, workflows[]}. Archived workflows are hidden unless include_archived. A workflow must be `active` before workflow_run will start it.",
+      "description": "List workflows (peers of projects), one page at a time. Rows: id, title, status, schedule, doc_path (`Workflows/<id>` in the document library), owner_id, member_count, node_count, edge_count, created_by(+name), timestamps. Envelope: {total, offset, limit, returned, has_more, truncated?, notice?, workflows[]}. Archived workflows are hidden unless include_archived. A workflow must be `active` before workflow_run will start it.",
       "inputSchema": {
         "type": "object",
         "properties": {

@@ -48,7 +48,7 @@ pruning).
 
 ## The PM Deliverable Tree — Read-Only, Propose, Escalate
 
-`项目管理/{project_id}/` belongs to the PM agent, and the PM publishes the exact path as
+`Projects/{project_id}/` belongs to the PM agent, and the PM publishes the exact path as
 `doc_path` — so you never build it from a title.
 
 - **Reading is free.** That is how you answer "what did this project decide".
@@ -57,7 +57,7 @@ pruning).
 - **Structural changes to the PM's nodes are refused** (`forbidden` on `doc_move`,
   `doc_remove`, `doc_rmdir` there). Do not retry another path and do not dodge it with a
   near-duplicate file — ask the human, or `intent_send` the PM agent.
-- **Whoever creates a directory governs it.** Do not `doc_mkdir` `项目管理` or a
+- **Whoever creates a directory governs it.** Do not `doc_mkdir` `Projects` or a
   project's top directory "to be helpful": you would own a tree another agent answers
   for. A nested directory inside it is allowed — weigh that only you could reorganize
   it later.
@@ -73,7 +73,7 @@ pruning).
   say so and let the human create it.
 - **The directory name is not the user-facing name.** `README.md`'s H1 is the human face
   and what `doc_search` matches; renaming for prettiness only breaks recorded paths.
-- The deliverable vocabulary under `项目管理/**` is closed: a new kind of deliverable is
+- The deliverable vocabulary under `Projects/**` is closed: a new kind of deliverable is
   a design change, not a naming decision made while writing a file.
 
 Ownership, ACL consequences and the full tree: `document-organization`.

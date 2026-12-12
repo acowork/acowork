@@ -965,7 +965,8 @@ pub(crate) fn workflow_summary(w: &Workflow, created_by_meta: Option<&AgentInfo>
         "description": w.description,
         "status": w.status,
         "schedule": w.schedule,
-        "doc_path": w.doc_path,
+        // Same derivation as projects: id-stable Doc path (`Workflows/<id>`).
+        "doc_path": acowork_core::doc_layout::workflow_doc_dir(w.id.as_str()),
         "owner_id": w.owner_id,
         "created_by": w.created_by,
         "created_by_name": created_by_meta.map(|m| &m.name),
@@ -1204,6 +1205,7 @@ async fn workflow_create(state: &McpState, actor: &str, args: Value) -> Result<V
     // group key, so an MCP-created workflow must not be the one container
     // without a chat (ADR-106).
     crate::group_chat::sync(&state.gateway, crate::group_chat::GroupChatSpec::for_workflow(&w));
+    crate::workflow_docs::sync_for(&state.gateway, &w);
     let meta = lookup_agent_meta(state.agent_dir.as_ref(), Some(&w.created_by)).await;
     Ok(workflow_summary(&w, meta.as_ref()))
 }
@@ -1253,6 +1255,7 @@ async fn workflow_update(state: &McpState, actor: &str, args: Value) -> Result<V
         .await?;
     if w.title != before.title {
         crate::group_chat::sync(&state.gateway, crate::group_chat::GroupChatSpec::for_workflow(&w));
+        crate::workflow_docs::sync_for(&state.gateway, &w);
     }
     let meta = lookup_agent_meta(state.agent_dir.as_ref(), Some(&w.created_by)).await;
     Ok(workflow_summary(&w, meta.as_ref()))
@@ -1301,6 +1304,7 @@ async fn workflow_add_member(state: &McpState, actor: &str, args: Value) -> Resu
         &state.gateway,
         crate::group_chat::GroupChatSpec::for_workflow(&updated),
     );
+    crate::workflow_docs::sync_for(&state.gateway, &updated);
 
     let info = if a.kind == MemberKind::Agent {
         state.agent_dir.agent_info(&instance_id).await
@@ -1344,6 +1348,7 @@ async fn workflow_remove_member(state: &McpState, actor: &str, args: Value) -> R
         &state.gateway,
         crate::group_chat::GroupChatSpec::for_workflow(&updated),
     );
+    crate::workflow_docs::sync_for(&state.gateway, &updated);
     Ok(json!({
         "ok": true,
         "workflow_id": updated.id,

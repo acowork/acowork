@@ -1,4 +1,4 @@
-//! `UserDocsService` — the platform-owned "用户文档库" and one personal home
+//! `UserDocsService` — the platform-owned "Documents" and one personal home
 //! per registered account.
 //!
 //! ## Why this is a business module and not a directory convention
@@ -12,18 +12,18 @@
 //! a business module that reuses the directory service and the ACL service
 //! rather than to either of them.
 //!
-//! ## Shape (design: doc 用户文档库)
+//! ## Shape (design: doc Documents)
 //!
 //! ```text
 //! root
-//! └── 用户文档库                kind = UserDocs, acl = [] (admins only)
+//! └── Documents                kind = UserDocs, acl = [] (admins only)
 //!     ├── u-alice              kind = UserHome, acl = [u-alice: edit]
 //!     └── u-bob                kind = UserHome, acl = [u-bob: edit]
 //! ```
 //!
 //! - The container is **admin-only**: `acl = Some(vec![])` grants nothing, so
 //!   `Allows` fails for every ordinary user and passes only for admins (role)
-//!   — which is exactly "admin 登录时根目录看到用户文档库".
+//!   — i.e. only an admin's root tree shows the `Documents` shelf.
 //! - A home grants `edit` to its account and to nobody else. The user never
 //!   needs `view` on the container: ACL checks are per node, and the ancestor
 //!   chain is only used to *inherit*, never to gate a traversal.
@@ -60,14 +60,11 @@ use crate::service::directory::{
 };
 use crate::types::{AclRole, Ace, DirMeta, LibraryKind, ROOT_DIR_ID};
 
-/// Stored name of the container library.
-///
-/// It is a **display** name, not the identity — [`LibraryKind::UserDocs`] is.
-/// A Chinese literal is deliberate: `path_of()` publishes the stored name, and
-/// that string is what a user sees when copying a path
-/// (`用户文档库/u-alice/纪要.md`), so it must be the human name rather than a
-/// slug like `user-docs`.
-pub const USER_DOCS_LIBRARY_NAME: &str = "用户文档库";
+/// Stored name of the container library — the **path segment**, not the
+/// display label. Identity is [`LibraryKind::UserDocs`]; the Desktop renders
+/// the label from i18n (`kind → key`). `path_of()` publishes this ASCII
+/// constant (`Documents/u-alice/…`).
+pub const USER_DOCS_LIBRARY_NAME: &str = acowork_core::doc_layout::USER_DOC_ROOT;
 
 /// Icon key for the container. Opaque to the Doc service (the Desktop owns
 /// the glyph catalogue); a stable value here keeps every install looking the
@@ -78,12 +75,12 @@ pub const USER_DOCS_LIBRARY_ICON: &str = "icon-user";
 #[derive(Debug, Clone)]
 pub struct UserDocsView {
     /// The container, present only when the caller may view it (admins). A
-    /// regular user gets `None`: their root shows `我的文档`, not the
-    /// container that happens to hold every home.
+    /// regular user gets `None`: their root shows the synthesised
+    /// "My Documents" entry, not the container that holds every home.
     pub library: Option<DirMeta>,
     /// The caller's own personal directory.
     pub home: Option<DirMeta>,
-    /// Human path of `home` (`用户文档库/u-alice`) — the value a "copy path"
+    /// Human path of `home` (`Documents/u-alice`) — the value a "copy path"
     /// action publishes, and the one an app stores when it binds a file.
     pub home_path: Option<String>,
 }
@@ -175,7 +172,7 @@ impl UserDocsService {
     /// The container library: look it up by kind, else adopt a same-named
     /// library, else create it. Adopting by name is what makes the very first
     /// run after this feature shipped converge on an install where an
-    /// administrator already created a `用户文档库` by hand.
+    /// administrator already created a `Documents` by hand.
     async fn ensure_container(&self) -> Result<DirMeta> {
         let root = self.dirs.list_tree(ROOT_DIR_ID).await?;
         if let Some(found) = root
@@ -357,7 +354,7 @@ mod tests {
         let h = setup().await;
         let alice = actor(Some("u-alice"), false);
         let first = h.svc.resolve(&alice).await.unwrap();
-        assert_eq!(first.home_path.as_deref(), Some("用户文档库/u-alice"));
+        assert_eq!(first.home_path.as_deref(), Some("Documents/u-alice"));
         let second = h.svc.resolve(&alice).await.unwrap();
         assert_eq!(
             first.home.as_ref().unwrap().dir_id,
@@ -390,7 +387,7 @@ mod tests {
         assert!(view.home.is_some());
         assert!(
             view.library.is_none(),
-            "a regular user's root shows 我的文档, not the container"
+            "a regular user's root shows My Documents, not the container"
         );
     }
 
@@ -400,7 +397,7 @@ mod tests {
         let admin = actor(Some("u-admin"), true);
         let view = h.svc.resolve(&admin).await.unwrap();
         assert!(view.library.is_some());
-        assert_eq!(view.home_path.as_deref(), Some("用户文档库/u-admin"));
+        assert_eq!(view.home_path.as_deref(), Some("Documents/u-admin"));
     }
 
     #[tokio::test]

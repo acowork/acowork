@@ -1080,7 +1080,7 @@
     "noCompressionEvents": "暫無壓縮事件。上下文壓縮發生後會顯示在這裡。",
     "buttonRefresh": "重新整理",
     "compTime": "時間",
-        "compLevel": "級別",
+    "compLevel": "級別",
     "compRounds": "輪次",
     "compRoundsFolded": "已摺疊輪次",
     "compMode": "模式",
@@ -2321,7 +2321,11 @@
       "pageShowing": "第 {{start}}–{{end}} 項，共 {{total}} 項",
       "pageOf": "{{current}} / {{total}}",
       "prevPage": "上一頁",
-      "nextPage": "下一頁"
+      "nextPage": "下一頁",
+      "mine": "我的文件",
+      "userDocs": "使用者文件",
+      "projects": "專案管理",
+      "workflows": "工作流"
     },
     "nav": {
       "breadcrumb": "文件位置",

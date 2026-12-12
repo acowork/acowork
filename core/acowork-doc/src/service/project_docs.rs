@@ -1,20 +1,22 @@
-//! `ProjectDocsService` — the platform-owned `项目管理` library and one
+//! `ProjectDocsService` — the platform-owned `Projects` library and one
 //! directory per project, provisioned from PM's project writes.
 //!
 //! ## Shape
 //!
 //! ```text
 //! root
-//! └── 项目管理                  kind = ProjectDocs, acl = []      (admins only)
+//! └── Projects                  kind = ProjectDocs, acl = []  (Edit: admin;
 //!     ├── p-1a2b3c              kind = ProjectDir,   acl = [成员: edit]
 //!     └── p-9z8y7x              kind = ProjectDir,   acl = [成员: edit]
 //! ```
 //!
-//! The same two-level policy as [`crate::service::user_docs`], for the same
-//! reasons:
+//! Peer of [`crate::service::workflow_docs`] (Documents stays admin-only via
+//! [`crate::service::user_docs`]):
 //!
-//! - the container is **admin-only** (`acl = Some(vec![])` grants nothing, so
-//!   `Allows` passes only for an admin role);
+//! - the container keeps `acl = Some(vec![])` so **Edit/manage stay admin-only**,
+//!   but [`AclService`] opens **View** for every authenticated caller
+//!   (`LibraryKind::is_shared_shelf`) — members see the `Projects` shelf and
+//!   nest under it instead of having titles flattened onto the doc root;
 //! - a project directory grants `edit` to every principal PM reports for the
 //!   project (owner ∪ members — the owner is folded in by the caller, so an
 //!   ownership transfer converges here too), and to nobody else;
@@ -22,11 +24,9 @@
 //!   so only an admin may manage their permissions — a member cannot re-share
 //!   a project's deliverables behind the roster PM owns.
 //!
-//! A member never needs `view` on the container: ACL checks are per node and
-//! the ancestor chain is only used to *inherit*, never to gate a traversal.
-//! That is why `resolve` hands a non-admin the project directories it may see
-//! and leaves `library` `None` — the Desktop splices those into the root as
-//! `项目管理/<id>`, exactly like `我的文档` stands in for a personal home.
+//! `resolve` therefore returns `library` for any caller that may View the
+//! shelf (everyone authenticated), and `projects` still filters to the
+//! directories that caller may View.
 //!
 //! ## Provisioning is convergent
 //!
@@ -35,7 +35,7 @@
 //! `kind` (container) or `kind + name` (project directory), so a replay —
 //! PM's startup backfill, a retry after a Gateway hiccup, a rename — converges
 //! instead of minting a second directory. Adoption by name is what lets an
-//! install where an agent already created `项目管理/p-…` (the pre-feature
+//! install where an agent already created `Projects/p-…` (the pre-feature
 //! convention) keep its documents: the directory is stamped, its ACL replaced
 //! with the project's current roster.
 //!
@@ -53,7 +53,7 @@ use crate::service::directory::{CreateDirectoryInput, DirectoryService, UpdateDi
 use crate::types::{Ace, AclRole, DirMeta, LibraryKind, ROOT_DIR_ID};
 
 /// Stored name of the container library — the value `path_of` renders, so it
-/// is the human name a "copy path" publishes (`项目管理/p-1a2b3c/PRD.md`),
+/// is the human name a "copy path" publishes (`Projects/p-1a2b3c/PRD.md`),
 /// and it must match the documented convention
 /// ([`acowork_core::doc_layout::PROJECT_DOC_ROOT`]) that PM and the agent
 /// prompts already speak.
@@ -61,14 +61,14 @@ pub const PROJECT_DOCS_LIBRARY_NAME: &str = acowork_core::doc_layout::PROJECT_DO
 
 /// Icon key for the container (opaque to the Doc service — the Desktop owns
 /// the glyph catalogue; a stable value keeps every install identical).
-pub const PROJECT_DOCS_LIBRARY_ICON: &str = "icon-folder";
+pub const PROJECT_DOCS_LIBRARY_ICON: &str = "briefcase";
 
 /// One project's converged directory.
 #[derive(Debug, Clone)]
 pub struct ProjectEntry {
     pub project_id: String,
     pub dir: DirMeta,
-    /// Human path (`项目管理/p-1a2b3c`) — what "copy path" publishes. The
+    /// Human path (`Projects/p-1a2b3c`) — what "copy path" publishes. The
     /// caller's UI label may be the project title; this stays the truth.
     pub path: String,
     /// `true` when this call created the directory.
@@ -82,7 +82,7 @@ pub struct ProjectSpec {
     pub project_id: String,
     /// The project's **title**, shown to humans instead of the id. Stored as
     /// [`DirMeta::display_name`]; the directory keeps the `project_id` as its
-    /// name, because the name is the path (`项目管理/p-1a2b3c`) and a retitle
+    /// name, because the name is the path (`Projects/p-1a2b3c`) and a retitle
     /// must not break paths already written into `doc_refs`.
     pub title: Option<String>,
     /// Principals that get `edit` — owner ∪ members, as PM resolved them.
@@ -94,7 +94,8 @@ pub struct ProjectSpec {
 /// Resolution of the project-docs area for one caller.
 #[derive(Debug, Clone)]
 pub struct ProjectDocsView {
-    /// The container, present only when the caller may view it (admins).
+    /// The `Projects` shelf — present for every authenticated caller (View
+    /// is opened on shared shelves; Edit stays admin-only via empty ACL).
     pub library: Option<DirMeta>,
     /// Project directories this caller may `view`, in tree order. A regular
     /// member sees only their own projects; that is the whole point of the
@@ -118,7 +119,7 @@ impl ProjectDocsService {
     /// Converge the directories for a batch of projects (PM's push).
     ///
     /// An **identified non-admin** caller is refused: the roster is PM's fact,
-    /// so minting `项目管理/<project_id>` with a roster of one's choosing would
+    /// so minting `Projects/<project_id>` with a roster of one's choosing would
     /// be a self-grant. PM reaches here through the Gateway as the trusted
     /// local actor (`ActorCtx::enforce` is `false` for it), which is the same
     /// gate every write path already applies — `/user-docs/homes` differs only
@@ -182,7 +183,7 @@ impl ProjectDocsService {
 
     /// The container library: look it up by kind, else adopt a same-named
     /// library, else create it. Adoption by name converges an install where a
-    /// human already created `项目管理` by hand.
+    /// human already created `Projects` by hand.
     async fn ensure_container(&self) -> Result<DirMeta> {
         let root = self.dirs.list_tree(ROOT_DIR_ID).await?;
         if let Some(found) = root
@@ -412,7 +413,7 @@ mod tests {
             .sync(&svc(), &[spec("p-1a2b3c", &["u-alice"])])
             .await
             .unwrap();
-        assert_eq!(first[0].path, "项目管理/p-1a2b3c");
+        assert_eq!(first[0].path, "Projects/p-1a2b3c");
         let second = h
             .svc
             .sync(&svc(), &[spec("p-1a2b3c", &["u-alice"])])
@@ -443,7 +444,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn container_is_admin_only_but_members_see_their_project() {
+    async fn members_see_the_shelf_but_only_their_own_projects() {
         let h = setup().await;
         h.svc
             .sync(&svc(), &[spec("p-1a2b3c", &["u-alice"])])
@@ -451,12 +452,28 @@ mod tests {
             .unwrap();
 
         let alice = h.svc.resolve(&actor(Some("u-alice"), false)).await.unwrap();
-        assert!(alice.library.is_none(), "the container is admin-only");
+        assert!(
+            alice.library.is_some(),
+            "shared shelves are View-open so members nest under Projects"
+        );
         assert_eq!(alice.projects.len(), 1, "a member sees their own project");
-        assert_eq!(alice.projects[0].path, "项目管理/p-1a2b3c");
+        assert_eq!(alice.projects[0].path, "Projects/p-1a2b3c");
+        // Edit on the shelf itself stays denied (empty ACL + no View bypass).
+        assert!(
+            h.acl
+                .check(
+                    &actor(Some("u-alice"), false),
+                    AclTarget::Dir(&alice.library.as_ref().unwrap().dir_id),
+                    AclRole::Edit
+                )
+                .await
+                .is_err(),
+            "members must not mint siblings under Projects"
+        );
 
         let bob = h.svc.resolve(&actor(Some("u-bob"), false)).await.unwrap();
-        assert!(bob.projects.is_empty(), "a non-member sees nothing");
+        assert!(bob.library.is_some(), "non-members still see the empty shelf");
+        assert!(bob.projects.is_empty(), "a non-member sees no project dirs");
 
         let admin = h.svc.resolve(&actor(Some("u-admin"), true)).await.unwrap();
         assert!(admin.library.is_some());
@@ -513,7 +530,7 @@ mod tests {
     #[tokio::test]
     async fn pre_existing_same_named_directories_are_adopted() {
         let h = setup().await;
-        // The pre-feature convention: an agent created 项目管理/p-… by hand.
+        // The pre-feature convention: an agent created Projects/p-… by hand.
         let container = h
             .dirs
             .create(CreateDirectoryInput {
@@ -562,7 +579,7 @@ mod tests {
         let first = h.svc.sync(&svc(), &[spec("p-1a2b3c", &[])]).await.unwrap();
         assert_eq!(first[0].dir.display_name.as_deref(), Some("ACowork"));
         assert_eq!(
-            first[0].path, "项目管理/p-1a2b3c",
+            first[0].path, "Projects/p-1a2b3c",
             "the label never reaches the path"
         );
 
@@ -580,7 +597,7 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(renamed[0].dir.display_name.as_deref(), Some("ACowork 2"));
-        assert_eq!(renamed[0].path, "项目管理/p-1a2b3c");
+        assert_eq!(renamed[0].path, "Projects/p-1a2b3c");
     }
 
     /// The push is PM's (or an admin's) alone: a caller the Gateway

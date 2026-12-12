@@ -32,6 +32,7 @@ import type {
   UpdateRequest,
   UserDocsView,
   UserHomeEntry,
+  WorkflowDocsView,
 } from "./doc-types";
 
 /** 当前人类操作者标识（服务端约定：human，doc_proxy 注入） */
@@ -128,7 +129,7 @@ export function listLibraries(): Promise<DirMeta[]> {
 }
 
 /**
- * `GET /api/doc/user-docs` — 当前调用者的用户文档区（`我的文档` / `用户文档库`）。
+ * `GET /api/doc/user-docs` — 当前调用者的用户文档区（`我的文档` / `Documents`）。
  *
  * 服务端按身份回答，并且**会**在缺失时补建调用者自己的目录（幂等）：普通
  * 用户第一次打开 doc 就是自己的 provisioning。三个字段都可能为 null（本地
@@ -139,13 +140,23 @@ export function getUserDocs(): Promise<UserDocsView> {
 }
 
 /**
- * `GET /api/doc/project-docs` — 当前调用者的项目文档区（`项目管理` / 项目目录）。
+ * `GET /api/doc/project-docs` — 当前调用者的项目文档区（`Projects` / 项目目录）。
  *
  * 与 `getUserDocs` 同构：服务端按身份 + ACL 回答。admin 拿到容器本体，普通
  * 成员拿到自己可见的项目目录（带真实路径）。目录由 PM 推送创建，这里只读。
  */
 export function getProjectDocs(): Promise<ProjectDocsView> {
   return request<ProjectDocsView>("/project-docs");
+}
+
+/**
+ * `GET /api/doc/workflow-docs` — 当前调用者的工作流文档区（`Workflows` / 工作流目录）。
+ *
+ * 与 `getProjectDocs` 同构：admin 拿到容器本体，普通成员拿到自己可见的工作流
+ * 目录（带真实路径）。目录由 PM 推送创建，这里只读。
+ */
+export function getWorkflowDocs(): Promise<WorkflowDocsView> {
+  return request<WorkflowDocsView>("/workflow-docs");
 }
 
 /**

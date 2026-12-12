@@ -1,35 +1,58 @@
 //! The single naming convention the PM and Doc services share (design 32 §5.5).
 //!
-//! PM owns project identity, the Doc service owns the document tree; the only
-//! thing both must agree on is *where a project's deliverables live*. That
-//! agreement is one string, and it lives here — not copied into each agent's
-//! prompt — because a convention duplicated across prompts is a convention
-//! that will drift the first time one of them is edited.
+//! PM owns project / workflow identity, the Doc service owns the document
+//! tree; the only thing both must agree on is *where deliverables live*. That
+//! agreement is a small set of path strings, and they live here — not copied
+//! into each agent's prompt — because a convention duplicated across prompts
+//! is a convention that will drift the first time one of them is edited.
 //!
 //! The coupling is deliberately one-way: PM **renders** the path into its tool
 //! responses (so every agent — including the ones we did not rewrite — reads
 //! the convention out of a tool result instead of out of its instructions),
-//! and Doc never learns that PM exists. Doc-side code may reference
-//! [`PROJECT_DOC_ROOT`] to recognise the tree it is serving, but must not
-//! derive anything from it.
+//! and Doc never learns that PM exists. Doc-side code may reference the
+//! `*_DOC_ROOT` constants to recognise the tree it is serving, but must not
+//! derive anything from them.
 //!
-//! Directory name is the `project_id`, not a slug of the title: it is
-//! derivable from a single value (no lookup, works in any session), and a
-//! retitled project does not break the link (`pm_update_project` makes
-//! retitling routine). Human readability is carried by `README.md` inside the
-//! directory — the directory is a machine handle, the README is the human
-//! face.
+//! ## Three layers of a name
+//!
+//! - **Identity** — `LibraryKind` on the doc side (`UserDocs` / `ProjectDocs` /
+//!   `WorkflowDocs`, …). Stable across renames and locales.
+//! - **Path segment** — the ASCII constants below (`Documents` / `Projects` /
+//!   `Workflows`). What `path_of()` publishes and what `doc_refs` carry. Not a
+//!   kebab slug (`user-docs`), not a localised label.
+//! - **Display label** — frontend i18n keyed by kind. Never written back into
+//!   `display_name` of a container.
+//!
+//! Under a project / workflow container, the **directory name is the id**,
+//! not a slug of the title: it is derivable from a single value (no lookup,
+//! works in any session), and a retitle does not break already-published
+//! `doc_refs`. Human readability of that child is `display_name` (title) /
+//! the documents inside — the directory itself is a machine handle.
+
+/// Root-level personal-documents library (one home per account underneath).
+///
+/// Platform-provisioned; agents cannot `doc_mkdir` / `doc_rmdir` at the root
+/// (design 20 §6.1). Display label is frontend i18n, not this string.
+pub const USER_DOC_ROOT: &str = "Documents";
 
 /// Root directory of every project's deliverables inside the document
 /// library. The vocabulary of file names under it is closed and specified in
 /// design 32 §5.5; agents must not invent new names.
 ///
-/// This is a **root-level library**, so it is created by the human client, not
+/// This is a **root-level library**, so it is created by the platform, not
 /// by an agent: the doc service refuses `doc_mkdir` / `doc_rmdir` on any name
 /// whose parent is the root, this one included (design 20 §6.1). Only the
 /// directories below it — [`project_doc_dir`] and its children — are an
 /// agent's to create.
-pub const PROJECT_DOC_ROOT: &str = "项目管理";
+pub const PROJECT_DOC_ROOT: &str = "Projects";
+
+/// Root directory of every workflow's deliverables inside the document
+/// library — peer of [`PROJECT_DOC_ROOT`] (design 36).
+///
+/// Distinct from the on-disk **attachment** namespace
+/// `assets/workflows/{wid}/runs/…` (lowercase): that layout is PM's binary
+/// asset tree, not a document-library path.
+pub const WORKFLOW_DOC_ROOT: &str = "Workflows";
 
 /// The doc service's **internal** route for batch doc-reference validation
 /// (`POST /refs/validate`) — the endpoint `pm_submit_task` calls to learn
@@ -77,6 +100,14 @@ pub const DOC_PROJECT_DOCS_ROUTE: &str = "/project-docs/projects";
 /// `POST /api/doc/project-docs/projects` — what PM actually calls.
 pub const DOC_PROJECT_DOCS_GATEWAY_PATH: &str = "/api/doc/project-docs/projects";
 
+/// The doc service's route for **converging one workflow's document
+/// directory** (`POST /workflow-docs/workflows`) — peer of
+/// [`DOC_PROJECT_DOCS_ROUTE`].
+pub const DOC_WORKFLOW_DOCS_ROUTE: &str = "/workflow-docs/workflows";
+
+/// Gateway-facing form: `POST /api/doc/workflow-docs/workflows`.
+pub const DOC_WORKFLOW_DOCS_GATEWAY_PATH: &str = "/api/doc/workflow-docs/workflows";
+
 /// `POST /refs/resolve` — 地址解析（不是校验）：一条 ref → 它指向的条目描述
 /// （`doc_id` / 人读 path / `name` / `ext`），或者 `denied` / `not_found` / `invalid`。
 ///
@@ -96,7 +127,7 @@ pub const DOC_REFS_RESOLVE_ROUTE: &str = "/refs/resolve";
 pub const DOC_REFS_RESOLVE_GATEWAY_PATH: &str = "/api/doc/refs/resolve";
 
 /// The document directory of one project, as a Doc path
-/// (`项目管理/p-1a2b3c/`-style, **without** a trailing slash so it can be
+/// (`Projects/p-1a2b3c`-style, **without** a trailing slash so it can be
 /// joined with `/`).
 ///
 /// Callers pass the value straight through to `doc_mkdir` /
@@ -104,6 +135,15 @@ pub const DOC_REFS_RESOLVE_GATEWAY_PATH: &str = "/api/doc/refs/resolve";
 /// path.
 pub fn project_doc_dir(project_id: &str) -> String {
     format!("{PROJECT_DOC_ROOT}/{project_id}")
+}
+
+/// The document directory of one workflow, as a Doc path
+/// (`Workflows/w-d3e1a502`-style, **without** a trailing slash).
+///
+/// Same join rule as [`project_doc_dir`]. Not the on-disk attachment root
+/// under `assets/workflows/…`.
+pub fn workflow_doc_dir(workflow_id: &str) -> String {
+    format!("{WORKFLOW_DOC_ROOT}/{workflow_id}")
 }
 
 /// The five participant deliverable areas under [`project_doc_dir`] — the
@@ -140,7 +180,7 @@ pub const DOC_AREAS: [&str; 5] = [
 ];
 
 /// The document directory of one area of one project, as a Doc path
-/// (`项目管理/p-1a2b3c/技术方案`-style, **without** a trailing slash, same
+/// (`Projects/p-1a2b3c/技术方案`-style, **without** a trailing slash, same
 /// join rule as [`project_doc_dir`]).
 ///
 /// `area` is a single tree segment. The five participant areas are the
@@ -158,19 +198,28 @@ mod tests {
 
     #[test]
     fn project_dir_is_derived_from_the_id_alone() {
-        assert_eq!(project_doc_dir("p-1a2b"), "项目管理/p-1a2b");
+        assert_eq!(project_doc_dir("p-1a2b"), "Projects/p-1a2b");
         // No trailing slash: callers join with `/` themselves.
         assert!(!project_doc_dir("p-1a2b").ends_with('/'));
     }
 
     #[test]
-    fn root_is_a_single_segment() {
-        assert!(!PROJECT_DOC_ROOT.contains('/'));
+    fn workflow_dir_is_derived_from_the_id_alone() {
+        assert_eq!(workflow_doc_dir("w-d3e1a502"), "Workflows/w-d3e1a502");
+        assert!(!workflow_doc_dir("w-d3e1a502").ends_with('/'));
+    }
+
+    #[test]
+    fn roots_are_single_ascii_segments() {
+        for root in [USER_DOC_ROOT, PROJECT_DOC_ROOT, WORKFLOW_DOC_ROOT] {
+            assert!(!root.contains('/'));
+            assert!(root.is_ascii());
+        }
     }
 
     /// **Design 32 §5.5 controlled revision (plan §6):** the five
     /// participant areas compose with the project directory into
-    /// `项目管理/{project_id}/{area}` — the shape the PM `project-setup`
+    /// `Projects/{project_id}/{area}` — the shape the PM `project-setup`
     /// bootstrap builds and the participant `project-participation` skill
     /// writes into. The composition must go through [`project_doc_dir`]
     /// (one join rule), and every area must stay a single tree segment.
@@ -191,7 +240,10 @@ mod tests {
                 format!("{}/{}", project_doc_dir("p-1a2b"), area)
             );
         }
-        assert_eq!(project_doc_area("p-1a2b", DOC_AREA_TECH_DESIGN), "项目管理/p-1a2b/技术方案");
+        assert_eq!(
+            project_doc_area("p-1a2b", DOC_AREA_TECH_DESIGN),
+            "Projects/p-1a2b/技术方案"
+        );
     }
 
     #[test]
@@ -250,6 +302,11 @@ mod tests {
             DOC_PROJECT_DOCS_GATEWAY_PATH,
             format!("/api/doc{DOC_PROJECT_DOCS_ROUTE}"),
             "same inversion rule for the project-docs route PM pushes"
+        );
+        assert_eq!(
+            DOC_WORKFLOW_DOCS_GATEWAY_PATH,
+            format!("/api/doc{DOC_WORKFLOW_DOCS_ROUTE}"),
+            "same inversion rule for the workflow-docs route PM pushes"
         );
     }
 }

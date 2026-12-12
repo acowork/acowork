@@ -976,7 +976,8 @@ fn workflow_to_value(w: crate::types::Workflow, created_by_meta: Option<&AgentIn
         "created_at": w.created_at,
         "updated_at": w.updated_at,
         "schedule": w.schedule,
-        "doc_path": w.doc_path,
+        // Same derivation as projects: id-stable Doc path, never a filesystem path.
+        "doc_path": acowork_core::doc_layout::workflow_doc_dir(w.id.as_str()),
     })
 }
 

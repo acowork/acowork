@@ -33,13 +33,25 @@ fn dispatch_timeout() -> Duration {
 
 /// One project in a [`GatewayClient::sync_project_docs`] batch.
 ///
-/// `project_id` names the directory (`项目管理/<id>`, so it must never
+/// `project_id` names the directory (`Projects/<id>`, so it must never
 /// change), `title` is the human label the doc side stores as the directory's
 /// `display_name`. Keeping them apart is what lets a retitled project keep
 /// its already-published `doc_refs` paths.
 #[derive(Debug, Clone)]
 pub struct ProjectDocPush {
     pub project_id: String,
+    pub title: String,
+    /// Principals that get `edit`: owner ∪ members.
+    pub members: Vec<String>,
+}
+
+/// One workflow in a [`GatewayClient::sync_workflow_docs`] batch.
+///
+/// Peer of [`ProjectDocPush`]: `workflow_id` names the directory
+/// (`Workflows/<id>`), `title` is the display label, `members` is the ACL.
+#[derive(Debug, Clone)]
+pub struct WorkflowDocPush {
+    pub workflow_id: String,
     pub title: String,
     /// Principals that get `edit`: owner ∪ members.
     pub members: Vec<String>,
@@ -264,6 +276,57 @@ impl GatewayClient {
             return false;
         }
         tracing::info!(count = projects.len(), "project docs synced");
+        true
+    }
+
+    /// Converge the doc domain's workflow directories (design 36):
+    /// `POST /api/doc/workflow-docs/workflows` through the Gateway's doc
+    /// reverse proxy. Peer of [`Self::sync_project_docs`] — one request per
+    /// batch so the startup backfill pushes every workflow at once.
+    ///
+    /// Path comes from
+    /// [`acowork_core::doc_layout::DOC_WORKFLOW_DOCS_GATEWAY_PATH`].
+    pub async fn sync_workflow_docs(&self, workflows: &[WorkflowDocPush]) -> bool {
+        if workflows.is_empty() {
+            return true;
+        }
+        let body = serde_json::json!({
+            "workflows": workflows
+                .iter()
+                .map(|w| serde_json::json!({
+                    "workflow_id": w.workflow_id,
+                    "title": w.title,
+                    "members": w.members,
+                }))
+                .collect::<Vec<_>>(),
+        });
+        let mut req = self.client.post(format!(
+            "{}{}",
+            self.gateway_url,
+            acowork_core::doc_layout::DOC_WORKFLOW_DOCS_GATEWAY_PATH
+        ));
+        if let Some(token) = &self.auth_token {
+            req = req.bearer_auth(token);
+        }
+        let resp = match req.json(&body).send().await {
+            Ok(r) => r,
+            Err(e) => {
+                tracing::warn!(error = %e, count = workflows.len(), "workflow docs sync unreachable");
+                return false;
+            }
+        };
+        let status = resp.status();
+        if !status.is_success() {
+            let body = resp.text().await.unwrap_or_default();
+            tracing::warn!(
+                %status,
+                body = %body,
+                count = workflows.len(),
+                "workflow docs sync rejected by the doc service"
+            );
+            return false;
+        }
+        tracing::info!(count = workflows.len(), "workflow docs synced");
         true
     }
 

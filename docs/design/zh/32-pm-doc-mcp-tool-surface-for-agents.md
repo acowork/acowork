@@ -205,24 +205,24 @@ graph TD
 PM 的规划产出落文档库，固定形态：
 
 ```
-项目管理/{project_id}/README.md          ← 人面入口（H1 = 项目标题，链接下列全部产出）
-项目管理/{project_id}/PRD.md
-项目管理/{project_id}/风险登记册.md
-项目管理/{project_id}/冲刺计划.md
-项目管理/{project_id}/复盘.md
-项目管理/{project_id}/周报/{YYYY-WW}.md
-项目管理/{project_id}/会议纪要/{YYYY-MM-DD}-{slug}.md
+Projects/{project_id}/README.md          ← 人面入口（H1 = 项目标题，链接下列全部产出）
+Projects/{project_id}/PRD.md
+Projects/{project_id}/风险登记册.md
+Projects/{project_id}/冲刺计划.md
+Projects/{project_id}/复盘.md
+Projects/{project_id}/周报/{YYYY-WW}.md
+Projects/{project_id}/会议纪要/{YYYY-MM-DD}-{slug}.md
 ```
 
 参与方（Product / QA / SSE / Architect）的交付物用**同一棵树**，占 5 个受控 area（§5.5 封闭词表的受控修订，计划 §6；决策 D-2：树由 PM 的 `project-setup` **一次建好**，参与方只写文件、不建目录）：
 
 | 路径 | owner | 内容 |
 |---|---|---|
-| `项目管理/{project_id}/技术方案/{slug}.md` | Architect, SSE | 系统设计、ADR、权衡、技术调研 |
-| `项目管理/{project_id}/评审/{YYYY-MM-DD}-{slug}.md` | Architect, SSE | 设计评审、代码评审 |
-| `项目管理/{project_id}/测试/{测试计划\|测试报告\|回归报告}.md` | QA | 测试计划、测试报告、回归报告 |
-| `项目管理/{project_id}/验收/{slug}-验收报告.md` | Product | 产品验收 |
-| `项目管理/{project_id}/调研/{slug}.md` | Product | 用户调研、市场调研 |
+| `Projects/{project_id}/技术方案/{slug}.md` | Architect, SSE | 系统设计、ADR、权衡、技术调研 |
+| `Projects/{project_id}/评审/{YYYY-MM-DD}-{slug}.md` | Architect, SSE | 设计评审、代码评审 |
+| `Projects/{project_id}/测试/{测试计划\|测试报告\|回归报告}.md` | QA | 测试计划、测试报告、回归报告 |
+| `Projects/{project_id}/验收/{slug}-验收报告.md` | Product | 产品验收 |
+| `Projects/{project_id}/调研/{slug}.md` | Product | 用户调研、市场调研 |
 
 词表的代码侧唯一事实来源是 `acowork_core::doc_layout`：项目目录串（`project_doc_dir`）由 PM 渲染进工具响应、Doc 侧测试对同一函数断言；5 个 area 名是同一模块的常量（`DOC_AREA_*` / `DOC_AREAS`），`project_doc_area` 只是沿用同一个拼接规则。注意**目前只有测试消费 area 常量**——建树的执行者仍是 `project-setup` skill 的散文（bot 侧），所以两侧一致性靠「PM 散文照抄这 5 个名字 + 本模块测试钉住形状」，而不是靠类型强制。
 
@@ -241,7 +241,7 @@ PM 的规划产出落文档库，固定形态：
 
 **这条约定以工具响应字段发布，不以 prompt 文案发布**（P3.1 修正）：
 
-- `pm_create_project` / `pm_get_project` / `pm_list_projects` / `pm_update_project` 的响应都带 `doc_path = "项目管理/{project_id}"`，字符串由 `acowork_core::doc_layout` 提供（PM 渲染、Doc 侧测试引用，两侧同一常量）。
+- `pm_create_project` / `pm_get_project` / `pm_list_projects` / `pm_update_project` 的响应都带 `doc_path = "Projects/{project_id}"`，字符串由 `acowork_core::doc_layout` 提供（PM 渲染、Doc 侧测试引用，两侧同一常量）。
 - 理由：写进 prompt 的约定会被上下文压缩吃掉，且覆盖不到未改造的 bot 与用户自建 bot；工具响应字段则被压缩后仍可重读，并且天然进入模板。
 - **不隐式建目录**：`doc_write` 遇到不存在的父目录报 `DirNotFound`（逐级），所以约定要配一个建树序列（`doc_mkdir` 根 → `doc_mkdir` `doc_path`）。这是刻意的——自动建父目录会让拼错的路径静默长出一棵平行树。
 - **谁建谁治理**：`doc_mkdir` 把调用方记为创建人，结构操作（改名/删除）只对创建人放行。所以 `{doc_path}/**` 必须由 PM bot 自己建，代建等于把治理权交给别人（根层的 `项目管理` 不在此列 —— 它是人类的）。
@@ -264,7 +264,7 @@ PM 的规划产出落文档库，固定形态：
 
 | 文件 | 改造 |
 |---|---|
-| `prompts/system.md` | 新增 §5.3 写入纪律 / §5.4 ID 路径纪律 / §5.5 约定；确立「库是事实源，workspace 只是导入源」。`项目管理/**` 的规则按**代码实际强制的东西**写：正文改动转审核提案（可接受）、结构改动被拒（`forbidden`，报人）、自己在项目树里建子目录则只有自己能重组它 |
+| `prompts/system.md` | 新增 §5.3 写入纪律 / §5.4 ID 路径纪律 / §5.5 约定；确立「库是事实源，workspace 只是导入源」。`Projects/**` 的规则按**代码实际强制的东西**写：正文改动转审核提案（可接受）、结构改动被拒（`forbidden`，报人）、自己在项目树里建子目录则只有自己能重组它 |
 | `manifest.toml` | `tool_deps` 声明 `doc_*`；修 D4 注释；shell 保留 |
 | 现有 7 skills | `document-collection` 改为「读 workspace（`file_read`，需在 manifest 声明）→ `doc_write(mode=create, source_workspace, source_path)`」；`document-organization` 用 `doc_mkdir` / `doc_move`（**文档**，目录靠移出 + `doc_rmdir` + `doc_mkdir`）/ `doc_rmdir`；`document-quality-review` 用 `doc_read` + `doc_stat` + 审核队列三件 |
 | 新增 0 skill | ~~`review-tracking`~~：与 `document-quality-review` 能力重复（后者 `tool_deps` 已含 `doc_list_requests` / `doc_check_request`，`System of Record` 段已覆盖 `pending_review` 生命周期），**不建文件**，内容并入既有 skill |
@@ -298,7 +298,7 @@ Product / QA / SSE / Architect 四个原生 Bot **只参与、不管理**项目�
 | **Q3** | 官方 bot 是否保留 shell | **保留**，仅修 D4 矛盾注释 | 用户决策 |
 | **Q4** | deprecated 别名移除时点 | **读时迁移 + 原子回写**（复用 [agent_config.rs:1097](../../../core/acowork-runtime/src/agent_config.rs#L1097) 既有模式），配置一经加载即自愈；别名随 P4 交付的重写表在**下一 minor** 删除，删除门为可验证 checklist（计划 T4-5） | 不受「某 bot 从未启动」阻塞 |
 | **Q5** | `pm_list_agents` 是否按权限过滤 | **按项目成员过滤**（`project_id` 参数即边界）。**原风险「越权指派」是虚警并已撤销**——`assignee ∈ project.members` 早已由 store 强制（M7）。因此不新建权限模型（原则 5），改为：① `pm_list_agents(project_id)` 返回合法指派集；② 补 `pm_add_project_member` 作为 M7 的解锁键；③ `pm_create_task` 存在性校验**不放宽** | [types.rs:233](../../../core/acowork-pm/src/types.rs#L233) · [tree.rs:620](../../../core/acowork-pm/src/store/tree.rs#L620) · [projects.rs:327](../../../core/acowork-pm/src/api/projects.rs#L327) |
-| **Q6** | PM 产出物路径约定 | `项目管理/{project_id}/…`，目录名用 id 不用 slug，`README.md` 承担人面；文件名词汇表封闭 | §5.5 权衡表：可从单值推导 + 改名不断链 优先于 目录可读性 |
+| **Q6** | PM 产出物路径约定 | `Projects/{project_id}/…`，目录名用 id 不用 slug，`README.md` 承担人面；文件名词汇表封闭 | §5.5 权衡表：可从单值推导 + 改名不断链 优先于 目录可读性 |
 | **Q7** | `pm_list_agents` 的两条实现期边界 | ① **模式不对称的失败语义**：全局目录模式在首次刷新未完成时 503（假阴性「没人可派工」比一次重试昂贵），roster 模式**不**503——指派 key 来自 PM store，目录挂了也照样能派给已知成员，行内元信息为 null 并以 `directory_available: false` 说明；② **`online` 是信息不是闸门**：投递本身会拉起离线目标（`wake_and_deliver` 第 3 步在宿主节点 start 并等 online 翻转），故 `null` ≠ 离线，description 明写「派给离线 bot 可行」，防止 bot 自行加一条平台没有的闸门 | 实现期发现（P0）；[delivery.rs:215-251](../../../core/acowork-gateway/src/intent/delivery.rs#L215) |
 
 ---

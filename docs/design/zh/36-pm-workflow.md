@@ -37,7 +37,7 @@
 | D9 | 审批 | 节点配置 `approval: auto \| human`，不新增任务状态。人类审批走现有 `POST /tasks/:id/review`。 |
 | D10 | UI 复用 | 图标 = `ProjectIconPicker`；成员 = `MemberManagerSection`；节点表单 = `TaskEditDialog`。定义层无 task id → 隐藏「文件上传 / 提交记录」（与新建任务相同）。 |
 | D11 | MCP | 工作流侧给**完整工具链**，挂在独立的 `workflow` 服务面（§6）：模板库 / 实体 / 成员 / 画布 / 运行 共 23 个工具。`pm` 面不变。Bot 跑 Run 任务仍走 `pm_claim_task` / `pm_submit_task`。 |
-| D12 | 群聊 / 文档目录 | 工作流创建时同步建群聊（与项目相同），派发仍走 ADR-102。`doc_path` 按工作流 id 预留，brief 沿用现有「没有就说 no doc_path」。 |
+| D12 | 群聊 / 文档目录 | 工作流创建时同步建群聊（与项目相同），派发仍走 ADR-102。文档库 `doc_path` 为 `Workflows/<wid>`（与磁盘附件根 `workflows/{wid}/runs/...` 分立），brief 沿用现有「没有就说 no doc_path」。 |
 
 ### 1.3 非目标（与产品一致）
 
@@ -107,7 +107,7 @@ flowchart TB
 | `schedule.period` | `once` / `hourly` / `daily` / `weekly` |
 | `schedule.next_run_at` | 扫描器投影，写入 props，避免每 tick 重算 |
 | `definition` | **只含实例节点 + 边**，见 §2.3；**不含**模板列表 |
-| `doc_path` | 与项目相同，由 id 派生，改名不搬家 |
+| `doc_path` | 文档库路径 `Workflows/<wid>`（由 id 派生，改名不搬家）；磁盘附件仍在 `workflows/{wid}/runs/...` |
 
 ID 前缀 `w-` 与 `p-` / `t-` / `tpl-` 并列，走现有 `define_id!`。
 

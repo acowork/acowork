@@ -221,7 +221,7 @@ pub const DOC_TOOL_MANIFEST: &str = r#"{
     },
     {
       "name": "doc_mkdir",
-      "description": "Create a sub-directory INSIDE an existing library. The parent must already exist; create levels one at a time. A path with no `/` names a root-level directory, and every directory on the root IS a library — libraries belong to the human client (icon, description and members have no MCP path at all), so such a call is always rejected, including `项目管理`. Do not attempt any top-level name; ask the user to create the library, then work below it.",
+      "description": "Create a sub-directory INSIDE an existing library. The parent must already exist; create levels one at a time. A path with no `/` names a root-level directory, and every directory on the root IS a library — libraries belong to the human client (icon, description and members have no MCP path at all), so such a call is always rejected, including `Projects` / `Workflows` / `Documents`. Do not attempt any top-level name; ask the user or the platform to create the library, then work below it.",
       "inputSchema": {
         "type": "object",
         "required": ["path"],

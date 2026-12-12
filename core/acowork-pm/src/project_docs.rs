@@ -1,39 +1,43 @@
-//! 项目文档目录同步：把「项目 id + 当前 roster」推给 doc 域。
+//! Project document-directory sync: push `project id + current roster` to
+//! the doc domain.
 //!
-//! ## 为什么是中间件
+//! ## Why a middleware module
 //!
-//! 和 [`crate::group_chat`] 同一层、同一理由：项目 / 工作流的写入口散落在
-//! REST（`api::projects`）与 MCP（`mcp::tools`）两个业务面，把「推给 doc」写进
-//! 任一表现层，另一个面就得反向依赖它。本模块只依赖数据模型和
-//! [`crate::gateway_client`]，两个面各自向下调用。
+//! Same layer and rationale as [`crate::group_chat`]: project writes land in
+//! both REST (`api::projects`) and MCP (`mcp::tools`). Putting the doc push
+//! inside either surface would force the other to depend on it. This module
+//! only needs the data model and [`crate::gateway_client`]; both surfaces
+//! call down into it.
 //!
-//! ## 推什么、不推什么
+//! ## What is pushed
 //!
-//! doc 侧认三件事：目录叫 `项目管理/<project_id>`（**目录名恒等于 id**，
-//! 否则已落地的 `doc_refs` 全部失效）、显示标签是项目标题（`display_name`，
-//! 重命名只换标签不动路径）、ACL 是这一次推送的 roster。
+//! Doc accepts three facts: the directory is named `Projects/<project_id>`
+//! (**name always equals id**, otherwise published `doc_refs` break), the
+//! display label is the project title (`display_name` — a retitle changes
+//! the label only), and the ACL is this push's roster.
 //!
-//! ## roster 的唯一实现
+//! ## One roster implementation
 //!
-//! 「参与者 = owner ∪ members」这条规则已经有且只有一份实现
-//! （[`crate::group_chat::GroupChatSpec::for_project`]，群聊也是靠它收敛的），
-//! 文档 ACL 直接复用它的结果：owner 转让后不需要额外一次推送，成员增删也
-//! 不会出现「群里有、文档没权限」这种两套口径。
+//! "Participants = owner ∪ members" already has a single implementation
+//! ([`crate::group_chat::GroupChatSpec::for_project`], also used by group
+//! chat). Document ACL reuses that result so an ownership transfer or
+//! membership change cannot leave chat and docs out of sync.
 //!
-//! best-effort：PM 是项目与 roster 的唯一真值，doc 侧下一次推送会收敛；
-//! 失败只记日志，不影响项目写入本身（目录缺了下次启动的回填会补）。
+//! Best-effort: PM is the source of truth for projects and roster; the next
+//! doc push converges. Failures are logged only — a missing directory is
+//! repaired by the startup backfill.
 
 use crate::group_chat::GatewayHandle;
 use crate::types::Project;
 
-/// 一次推送所需的项目事实。
+/// Facts one push needs about a project.
 #[derive(Debug, Clone)]
 pub(crate) struct ProjectDocsSpec {
     pub project_id: String,
-    /// 项目标题 —— doc 侧存成目录的 `display_name`，前端据此把
-    /// `p-1a2b3c` 显示成 `ACowork`，路径仍是 `项目管理/p-1a2b3c`。
+    /// Project title — stored as the directory `display_name` so the UI can
+    /// render `p-1a2b3c` as `ACowork` while the path stays `Projects/p-1a2b3c`.
     pub title: String,
-    /// 拿到 `edit` 的主体（owner ∪ members，见模块注释）。
+    /// Principals that receive `edit` (owner ∪ members; see module docs).
     pub members: Vec<String>,
 }
 
@@ -47,13 +51,16 @@ impl ProjectDocsSpec {
     }
 }
 
-/// 把一批项目推给 doc 域（批量：启动回填是一次请求，不是每项目一次）。
+/// Push a batch of projects to the doc domain (startup backfill is one
+/// request, not one per project).
 ///
-/// 返回 doc 是否全部收敛成功 —— 回填循环用它决定要不要继续重试；单点写路径
-/// 忽略返回值（下一次必然再推）。
+/// Returns whether doc converged on the whole batch — the backfill loop uses
+/// that to decide whether to retry. Single-write paths ignore the bool (the
+/// next mutation pushes again).
 pub(crate) async fn push(gateway: &GatewayHandle, specs: &[ProjectDocsSpec]) -> bool {
     let Some((gw_url, token)) = gateway else {
-        return true; // 无 Gateway（独立/测试模式）：没有 doc 域可推，不算失败
+        // No Gateway (standalone / test): nothing to push, not a failure.
+        return true;
     };
     if specs.is_empty() {
         return true;
@@ -70,12 +77,14 @@ pub(crate) async fn push(gateway: &GatewayHandle, specs: &[ProjectDocsSpec]) -> 
     client.sync_project_docs(&payload).await
 }
 
-/// 收敛一个项目的目录（创建 / 改 owner / 成员增删 / 改名后的统一入口）。
+/// Converge one project directory (create / owner change / membership /
+/// retitle share this entry point).
 pub(crate) fn sync_for(gateway: &GatewayHandle, project: &Project) {
     sync(gateway, ProjectDocsSpec::for_project(project));
 }
 
-/// 推送单个项目（[`sync_for`] 的实现，供批量路径复用）。
+/// Push a single project (implementation behind [`sync_for`], reusable by
+/// batch paths).
 fn sync(gateway: &GatewayHandle, spec: ProjectDocsSpec) {
     if gateway.is_none() {
         return;

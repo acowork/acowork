@@ -2,7 +2,7 @@
  * 聊天里的 Markdown 链接 → 文档库（doc 域收敛 P3 的行为契约）。
  *
  * 这是用户报的那个 bug 的正面：agent 交付物写的是**文档库路径**
- * （`项目管理/p-x/评审/y.md`、`….pdf`、`….pptx`），而点击处理器过去只认工作区
+ * （`Projects/p-x/评审/y.md`、`….pdf`、`….pptx`），而点击处理器过去只认工作区
  * 文件，于是链接全部落到「未找到」，观感就是「点了没反应」。
  *
  * 钉住的四件事：
@@ -80,20 +80,20 @@ describe("聊天链接 → 文档库兜底", () => {
     it("没有活动会话也照样问文档库（不再早退）", async () => {
         h.resolveDocEntries.mockResolvedValue([
             {
-                ref: "项目管理/p-1/评审/spec.md",
+                ref: "Projects/p-1/评审/spec.md",
                 status: "found",
                 doc_id: "doc-1",
-                path: "项目管理/p-1/评审/spec.md",
+                path: "Projects/p-1/评审/spec.md",
                 name: "spec",
                 ext: null,
             },
         ]);
-        handleChatMarkdownLinkClick("项目管理/p-1/评审/spec.md");
+        handleChatMarkdownLinkClick("Projects/p-1/评审/spec.md");
         await settle();
-        expect(h.resolveDocEntries).toHaveBeenCalledWith(["项目管理/p-1/评审/spec.md"]);
+        expect(h.resolveDocEntries).toHaveBeenCalledWith(["Projects/p-1/评审/spec.md"]);
         expect(h.openDocEntry).toHaveBeenCalledWith({
             docId: "doc-1",
-            path: "项目管理/p-1/评审/spec.md",
+            path: "Projects/p-1/评审/spec.md",
             name: "spec",
             ext: null,
         });
@@ -103,19 +103,19 @@ describe("聊天链接 → 文档库兜底", () => {
     it("导入文件（pdf/pptx）同样交给 openDocEntry，由它决定用哪个 viewer", async () => {
         h.resolveDocEntries.mockResolvedValue([
             {
-                ref: "项目管理/p-1/汇报/复盘.pptx",
+                ref: "Projects/p-1/汇报/复盘.pptx",
                 status: "found",
                 doc_id: "doc-7",
-                path: "项目管理/p-1/汇报/复盘.pptx",
+                path: "Projects/p-1/汇报/复盘.pptx",
                 name: "复盘",
                 ext: "pptx",
             },
         ]);
-        handleChatMarkdownLinkClick("项目管理/p-1/汇报/复盘.pptx");
+        handleChatMarkdownLinkClick("Projects/p-1/汇报/复盘.pptx");
         await settle();
         expect(h.openDocEntry).toHaveBeenCalledWith({
             docId: "doc-7",
-            path: "项目管理/p-1/汇报/复盘.pptx",
+            path: "Projects/p-1/汇报/复盘.pptx",
             name: "复盘",
             ext: "pptx",
         });

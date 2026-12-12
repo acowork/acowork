@@ -231,10 +231,26 @@ impl AclService {
         if Self::allows(&eff, actor.id.as_deref(), need) {
             return Ok(());
         }
+        // `Projects` / `Workflows` keep `acl = []` (Edit stays admin-only) but
+        // every authenticated caller may open the shelf so children nest under
+        // it instead of being synthesised onto the doc root.
+        if need == AclRole::View {
+            if let AclTarget::Dir(id) = target {
+                if self.is_shared_shelf_dir(id).await? {
+                    return Ok(());
+                }
+            }
+        }
         Err(DocError::AclDenied {
             actor: actor.id_str().to_string(),
             required: need.as_str(),
         })
+    }
+
+    /// Whether `dir_id` is the platform `Projects` / `Workflows` shelf.
+    async fn is_shared_shelf_dir(&self, dir_id: &str) -> Result<bool> {
+        let idx = self.store.load(dir_id).await?;
+        Ok(idx.kind.is_shared_shelf())
     }
 
     /// Gate an ACL read/write itself: creator ∨ admin ∨ local human.
@@ -270,6 +286,13 @@ impl AclService {
         let store = self.store.clone();
         let mut visible_dirs = Vec::with_capacity(tree.dirs.len());
         for d in std::mem::take(&mut tree.dirs) {
+            // Shared shelves stay in the root tree for every authenticated
+            // caller (see [`Self::check`]); roster ACL on their children still
+            // gates what appears *inside* the shelf.
+            if d.kind.is_shared_shelf() {
+                visible_dirs.push(d);
+                continue;
+            }
             let (own_acl, own_creator) = match store.load(&d.dir_id).await {
                 Ok(idx) => (idx.acl, idx.creator),
                 // Unreadable child index: keep it (the dir entry exists in

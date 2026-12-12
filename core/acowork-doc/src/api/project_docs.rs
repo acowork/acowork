@@ -1,4 +1,4 @@
-//! Project-docs REST surface — the platform-owned `项目管理` library and one
+//! Project-docs REST surface — the platform-owned `Projects` library and one
 //! directory per project.
 //!
 //! | method | path | purpose |
@@ -12,7 +12,7 @@
 //!
 //! ## Why `POST` is service-gated
 //!
-//! Minting `项目管理/<project_id>` writes an ACL derived from a roster, and
+//! Minting `Projects/<project_id>` writes an ACL derived from a roster, and
 //! the roster is PM's fact — so a caller that can name its own roster could
 //! grant itself a project's documents. [`ProjectDocsService::sync`] therefore
 //! refuses every identified non-admin caller; PM is admitted because the
@@ -36,7 +36,7 @@ pub struct ProjectEntryDto {
     /// derivable from the id alone.
     pub project_id: String,
     pub dir: DirMetaDto,
-    /// Human path (`项目管理/p-1a2b3c`). This is what "copy path" publishes
+    /// Human path (`Projects/p-1a2b3c`). This is what "copy path" publishes
     /// and what a task's `doc_refs` carries; the UI label (the project
     /// *title*) is the client's business, the path is the truth.
     pub path: String,
@@ -57,10 +57,9 @@ impl From<ProjectEntry> for ProjectEntryDto {
 
 /// `GET /project-docs` response.
 ///
-/// `library` is `None` for everyone but an administrator — the container is
-/// admin-only and a regular member reaches their projects directly. `projects`
-/// is the ACL-filtered set the caller may `view`, so it is the answer to
-/// "which projects does this caller have documents for".
+/// `library` is the `Projects` shelf (View-open for every authenticated
+/// caller; Edit stays admin-only). `projects` is the ACL-filtered set the
+/// caller may `view` — "which projects does this caller have documents for".
 #[derive(Debug, Serialize)]
 pub struct ProjectDocsDto {
     pub library: Option<DirMetaDto>,

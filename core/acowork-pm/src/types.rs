@@ -1077,7 +1077,7 @@ pub struct TaskResult {
     /// Structured references to doc-library artifacts (plan §7 G4).
     ///
     /// Each entry is a doc id (`doc-…`) or a library path
-    /// (`项目管理/p-…/技术方案/x.md`) **validated by the doc service at
+    /// (`Projects/p-…/技术方案/x.md`) **validated by the doc service at
     /// submit time** (`POST /refs/validate`) — a ref that does not resolve
     /// fails the submission instead of being dropped, because the desktop
     /// panel renders every entry as a link and a dead link is indistinguishable

@@ -1082,7 +1082,7 @@
     "noCompressionEvents": "아직 압축 이벤트가 없습니다. 컨텍스트 압축이 발생하면 여기에 표시됩니다.",
     "buttonRefresh": "새로고침",
     "compTime": "시간",
-        "compLevel": "레벨",
+    "compLevel": "레벨",
     "compRounds": "라운드",
     "compRoundsFolded": "접힌 라운드",
     "compMode": "모드",
@@ -2331,7 +2331,11 @@
       "pageShowing": "{{start}}–{{end}} / 총 {{total}}개",
       "pageOf": "{{current}} / {{total}}",
       "prevPage": "이전 페이지",
-      "nextPage": "다음 페이지"
+      "nextPage": "다음 페이지",
+      "mine": "내 문서",
+      "userDocs": "사용자 문서",
+      "projects": "프로젝트",
+      "workflows": "워크플로우"
     },
     "nav": {
       "breadcrumb": "문서 위치",

@@ -4317,7 +4317,7 @@ mod tests {
             Some("pm-inst"),
             4,
             "pm_add_activity",
-            json!({ "task_id": tid, "text": "PRD is at 项目管理/p-1/PRD.md" }),
+            json!({ "task_id": tid, "text": "PRD is at Projects/p-1/PRD.md" }),
         )
         .await;
         assert!(v["error"].is_null(), "creator comment: {v}");
@@ -4368,7 +4368,7 @@ mod tests {
             .iter()
             .map(|a| a["text"].as_str().unwrap())
             .collect();
-        assert!(texts.contains(&"PRD is at 项目管理/p-1/PRD.md"), "{got}");
+        assert!(texts.contains(&"PRD is at Projects/p-1/PRD.md"), "{got}");
         assert!(texts.contains(&"blocked on the API contract"), "{got}");
     }
 
@@ -6258,7 +6258,7 @@ mod tests {
     #[tokio::test(flavor = "multi_thread")]
     async fn submit_with_doc_refs_records_and_reads_back() {
         let (router, store) =
-            mcp_state_with_gateway(stub_doc(&[("项目管理/p-1/技术方案/x.md", "doc-4f2a")]).await)
+            mcp_state_with_gateway(stub_doc(&[("Projects/p-1/技术方案/x.md", "doc-4f2a")]).await)
                 .await;
         let actor = "g4-eng";
         let tid = claimable_task(&router, &store, actor, 2).await;
@@ -6281,7 +6281,7 @@ mod tests {
             json!({
                 "task_id": tid,
                 "text": "delivered",
-                "doc_refs": ["项目管理/p-1/技术方案/x.md"],
+                "doc_refs": ["Projects/p-1/技术方案/x.md"],
             }),
         )
         .await;
@@ -6317,7 +6317,7 @@ mod tests {
     async fn submit_doc_refs_collapse_to_canonical_ids() {
         let (router, store) = mcp_state_with_gateway(
             stub_doc(&[
-                ("项目管理/p-1/技术方案/x.md", "doc-4f2a"),
+                ("Projects/p-1/技术方案/x.md", "doc-4f2a"),
                 ("doc-4f2a", "doc-4f2a"),
             ])
             .await,
@@ -6343,7 +6343,7 @@ mod tests {
             json!({
                 "task_id": tid,
                 "text": "delivered",
-                "doc_refs": ["项目管理/p-1/技术方案/x.md", "doc-4f2a"],
+                "doc_refs": ["Projects/p-1/技术方案/x.md", "doc-4f2a"],
             }),
         )
         .await;

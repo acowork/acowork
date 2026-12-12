@@ -40,7 +40,7 @@ container's owner must be a human account — the person who approves the work.
 
 `pm_get_project` returns `doc_path` — the project's
 directory inside the document library (design §5.5, shape
-`项目管理/{project_id}`). **Read it, never rebuild it**:
+`Projects/{project_id}`). **Read it, never rebuild it**:
 
 - It is keyed on the `project_id`, not on the title. A retitle — which
   `pm_update_project` makes routine — must not move the deliverables.
@@ -59,13 +59,13 @@ directory inside the document library (design §5.5, shape
      call to make, no retry, and no substitute container to improvise.
 
 2. **Verify the project library exists, then build the tree — in one pass**
-   - `项目管理` is a **root-level library**, and root-level libraries belong to
-     the human client: `doc_mkdir` on it — or on any other top-level name — is
-     refused with `root-level libraries … belong to the human client`. On a
-     fresh install the human creates it once (desktop document library view,
-     the `+` at the bottom of the tree). Start by listing it: `doc_list` on
-     `项目管理`. If it is missing, **stop and report** — you cannot create it,
-     and retrying spends a turn on a refusal. Everything below it is yours.
+   - `Projects` is a **platform-provisioned** root-level library (path segment
+     ASCII; display label is UI i18n). Agents cannot `doc_mkdir` / `doc_rmdir`
+     at the root — refused with `root-level libraries … belong to the human
+     client`. PM creates `Projects/<project_id>` when the project is created;
+     start from the `doc_path` `pm_get_project` returned. If listing `Projects`
+     fails, **stop and report** — you cannot create the shelf. Everything
+     under `doc_path` is yours.
    - Parents are **not** created implicitly: `doc_write` into a path whose
      parent is missing fails with `DirNotFound` naming the segment that does
      not exist. That is deliberate — a typo becomes an error instead of a
@@ -87,13 +87,14 @@ directory inside the document library (design §5.5, shape
 
    - **Idempotent: check before you create.** `doc_list` tells you what already
      exists, but only of a directory that does — listing a missing one fails
-     with `DirNotFound`. So list `项目管理` to see whether `doc_path` is there,
-     then list `doc_path` to see which of the seven areas are, and `doc_mkdir`
-     only what is missing. A re-run on a half-built tree creates the rest
-     instead of stopping. `NameConflict` means a directory appeared since the
-     listing (another agent got there first, or the tree was built by hand):
-     **use it**, never invent a suffixed name like `项目管理-2`. It is a signal
-     to stop creating, not an error to retry through.
+     with `DirNotFound`. So list `doc_path`'s parent (`Projects`) to confirm
+     the project directory is there, then list `doc_path` to see which of the
+     seven areas are, and `doc_mkdir` only what is missing. A re-run on a
+     half-built tree creates the rest instead of stopping. `NameConflict`
+     means a directory appeared since the listing (another agent got there
+     first, or the tree was built by hand): **use it**, never invent a
+     suffixed name. It is a signal to stop creating, not an error to retry
+     through.
    - **You are the only one who creates directories in this tree.** Participants
      (Product / QA / SSE / Architect) write files but hold no `doc_mkdir` —
      whoever creates a directory governs it (see *Ownership and ACL facts*
@@ -159,9 +160,9 @@ These are enforced in code, not conventions:
   the directory's creator, and the structural gate reads that stamp later when
   anyone tries to rename or prune it. So *you* create everything under
   `doc_path` — if a helper agent creates it, you cannot reorganize it
-  afterwards. The exception is the shelf itself: `项目管理` and every other
-  root-level library is the human's, sealed in code against agent create,
-  rename and removal.
+  afterwards. The exception is the shelf itself: `Projects` (and `Documents` /
+  `Workflows`) are platform-owned root libraries, sealed in code against agent
+  create, rename and removal.
 - **Creating into a restricted directory is refused** (`AclDenied`). Library
   ACLs are public by default, so this only happens when a human tightened one.
   Report it and stop; do not look for another path to the same content — an
@@ -174,7 +175,7 @@ These are enforced in code, not conventions:
 
 | Symptom | Meaning | What to do |
 |---|---|---|
-| `DirNotFound: directory path segment: 项目管理` | the human has not created the project library yet | list it, report the gap, stop — a root-level library cannot be created by an agent |
+| `DirNotFound: directory path segment: Projects` | platform project library missing / not provisioned | list it, report the gap, stop — a root-level library cannot be created by an agent |
 | `NameConflict` on `doc_mkdir` | directory exists already | use it; do not suffix |
 | `assignee_not_project_member` | agent not on the roster | `pm_add_project_member` (you must own the project) |
 | `assignee_not_found` | id is not an installed instance | `pm_list_agents` and use its `instance_id` |

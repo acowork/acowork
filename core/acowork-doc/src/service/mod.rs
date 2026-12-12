@@ -23,11 +23,13 @@
 //!   restore, and 30-day lazy purge.
 //! - `search.rs` / `search_impl.rs` — `SearchService` cross-directory
 //!   keyword scan (no global index, design §3).
-//! - `user_docs.rs` — `UserDocsService`: the platform-owned `用户文档库` and
+//! - `user_docs.rs` — `UserDocsService`: the platform-owned `Documents` and
 //!   one personal home per account (ACL + convergent provisioning on top of
 //!   the directory and ACL services).
 //! - `project_docs.rs` — `ProjectDocsService`: the same two-level policy for
-//!   projects (`项目管理/<project_id>`), driven by PM's roster push.
+//!   projects (`Projects/<project_id>`), driven by PM's roster push.
+//! - `workflow_docs.rs` — `WorkflowDocsService`: peer of project-docs for
+//!   workflows (`Workflows/<workflow_id>`).
 //! - `path_renderer.rs` — `DocPathRenderer`: the single translation from the
 //!   store's `{dir_id}/{file_name}` layout to the human path (`研发/纪要.md`)
 //!   that REST / MCP / refs all publish.
@@ -48,6 +50,7 @@ pub mod grep;
 pub mod path_renderer;
 pub mod policy;
 pub mod project_docs;
+pub mod workflow_docs;
 pub mod request;
 pub mod request_impl;
 pub mod search;
@@ -69,6 +72,7 @@ pub use document_impl::LibraryDocumentService;
 pub use path_renderer::DocPathRenderer;
 pub use policy::{OwnerGate, WriteGate, gate_owner, gate_write};
 pub use project_docs::{ProjectDocsService, ProjectDocsView, ProjectEntry, ProjectSpec};
+pub use workflow_docs::{WorkflowDocsService, WorkflowDocsView, WorkflowEntry, WorkflowSpec};
 pub use request::{ApproveOutcome, RequestService, SubmitRequestInput};
 pub use request_impl::LibraryRequestService;
 pub use search::SearchService;

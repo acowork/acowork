@@ -16,7 +16,7 @@ use crate::service::{
     AclService, DirectoryService, DocumentService, LibraryDirectoryService,
     LibraryDocumentService,
     LibraryRequestService, LibrarySearchService, LibraryTrashService,
-    ProjectDocsService, TrashService, UserDocsService,
+    ProjectDocsService, TrashService, UserDocsService, WorkflowDocsService,
 };
 use crate::store::library::LibraryStore;
 use crate::store::requests::RequestsStore;
@@ -44,11 +44,13 @@ pub struct DocState {
     pub search: Arc<LibrarySearchService>,
     /// Node-level view/edit permissions + ACL management (design §9).
     pub acl: Arc<AclService>,
-    /// The platform-owned 用户文档库 + one personal home per account.
+    /// The platform-owned `Documents` library + one personal home per account.
     pub user_docs: Arc<UserDocsService>,
-    /// Platform-owned `项目管理` library + one directory per project, the same
+    /// Platform-owned `Projects` library + one directory per project, the same
     /// convergence contract as `user_docs` with PM's roster as the input.
     pub project_docs: Arc<ProjectDocsService>,
+    /// Platform-owned `Workflows` library + one directory per workflow.
+    pub workflow_docs: Arc<WorkflowDocsService>,
     /// Gateway HTTP endpoint for the review receipt push (plan §7 G5).
     /// `None` = standalone doc without a Gateway — receipts are dropped
     /// (warn-logged), the `doc_check_request` poll remains the fallback.
@@ -108,6 +110,10 @@ impl DocState {
             dirs.clone() as Arc<dyn DirectoryService>,
             acl.clone(),
         ));
+        let workflow_docs = Arc::new(WorkflowDocsService::new(
+            dirs.clone() as Arc<dyn DirectoryService>,
+            acl.clone(),
+        ));
         trash.purge_expired().await?;
         // Gateway HTTP endpoint for the review receipt push (plan §7 G5).
         // The token arrives via env `ACOWORK_DOC_GATEWAY_TOKEN` (never
@@ -132,6 +138,7 @@ impl DocState {
             acl,
             user_docs,
             project_docs,
+            workflow_docs,
             gateway,
         })
     }

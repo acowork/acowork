@@ -1081,7 +1081,7 @@
     "noCompressionEvents": "圧縮イベントはまだありません。コンテキスト圧縮が発生するとここに表示されます。",
     "buttonRefresh": "更新",
     "compTime": "時刻",
-        "compLevel": "レベル",
+    "compLevel": "レベル",
     "compRounds": "ラウンド",
     "compRoundsFolded": "折りたたみラウンド",
     "compMode": "モード",
@@ -2330,7 +2330,11 @@
       "pageShowing": "{{start}}–{{end}} / {{total}} 件",
       "pageOf": "{{current}} / {{total}}",
       "prevPage": "前のページ",
-      "nextPage": "次のページ"
+      "nextPage": "次のページ",
+      "mine": "マイドキュメント",
+      "userDocs": "ユーザードキュメント",
+      "projects": "プロジェクト",
+      "workflows": "ワークフロー"
     },
     "nav": {
       "breadcrumb": "ドキュメントの場所",

@@ -38,7 +38,7 @@ function read(path: string, patch: Partial<DocMeta> = {}): DocRead {
 describe("docEntryFileName — 文件名只有一条规则", () => {
     it("取人读路径的末段（服务端渲染的 file_name），不重新拼 name + ext", () => {
         expect(
-            docEntryFileName({ docId: "d", path: "项目管理/p-1/评审/v1.2 复盘.pdf", name: "v1.2 复盘", ext: "pdf" }),
+            docEntryFileName({ docId: "d", path: "Projects/p-1/评审/v1.2 复盘.pdf", name: "v1.2 复盘", ext: "pdf" }),
         ).toBe("v1.2 复盘.pdf");
     });
 

@@ -2334,12 +2334,11 @@ mod tests {
 
     /// **Design 32 §5.5, verified against the real resolver.**
     ///
-    /// The PM surface publishes `doc_path` (`项目管理/{project_id}`); this is
+    /// The PM surface publishes `doc_path` (`Projects/{project_id}`); this is
     /// the other half of the contract — that the string is addressable, and
-    /// that it is **not** created implicitly. `doc_write` into a missing
-    /// directory chain fails with `DirNotFound`, so the convention's carrier
-    /// skill must create the chain first. A typo therefore surfaces as an
-    /// error instead of silently building a parallel tree.
+    /// that the root library is **not** agent-creatable. `doc_write` into a
+    /// missing directory chain fails with `DirNotFound`. A typo therefore
+    /// surfaces as an error instead of silently building a parallel tree.
     #[tokio::test]
     async fn the_project_document_directory_round_trips() {
         let (_tmp, state) = setup().await;
@@ -2355,7 +2354,7 @@ mod tests {
         )
         .await;
         match e {
-            DocError::DirNotFound(seg) => assert_eq!(seg, "directory path segment: 项目管理"),
+            DocError::DirNotFound(seg) => assert_eq!(seg, "directory path segment: Projects"),
             other => panic!("expected DirNotFound, got {other:?}"),
         }
 

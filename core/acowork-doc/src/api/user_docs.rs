@@ -1,4 +1,4 @@
-//! User-docs REST surface — the platform-owned `用户文档库` and one personal
+//! User-docs REST surface — the platform-owned `Documents` and one personal
 //! home per registered account.
 //!
 //! | method | path | purpose |
@@ -35,12 +35,12 @@ use crate::api::{account_backed, actor_from, ApiError, ApiResult, ApiState};
 /// error.
 #[derive(Debug, Serialize)]
 pub struct UserDocsDto {
-    /// The `用户文档库` container — present only when the caller may view it
+    /// The `Documents` container — present only when the caller may view it
     /// (an administrator).
     pub library: Option<DirMetaDto>,
     /// The caller's personal directory (rendered as `我的文档`).
     pub home: Option<DirMetaDto>,
-    /// Human path of `home` (`用户文档库/u-alice`). This is what "copy path"
+    /// Human path of `home` (`Documents/u-alice`). This is what "copy path"
     /// publishes and what an app stores when it binds a file — the UI label
     /// is the client's business, the path is the truth.
     pub home_path: Option<String>,

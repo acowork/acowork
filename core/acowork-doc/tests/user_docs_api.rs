@@ -6,8 +6,8 @@
 //! *view that depends on who is asking*:
 //!
 //! ```text
-//! admin  → { library: 用户文档库, home: 用户文档库/u-admin }
-//! user   → { library: null,     home: 用户文档库/u-alice }
+//! admin  → { library: Documents, home: Documents/u-admin }
+//! user   → { library: null,     home: Documents/u-alice }
 //! no acct→ { library: null,     home: null }   (local single-user mode)
 //! ```
 
@@ -103,9 +103,9 @@ async fn admin_sees_the_library_a_user_sees_only_their_home() {
 
     let (status, admin) = s.get_user_docs(Some(ADMIN), Some("admin")).await;
     assert_eq!(status, StatusCode::OK);
-    assert_eq!(admin["library"]["name"], "用户文档库");
+    assert_eq!(admin["library"]["name"], "Documents");
     assert_eq!(admin["home"]["name"], ADMIN);
-    assert_eq!(admin["home_path"], "用户文档库/u-admin");
+    assert_eq!(admin["home_path"], "Documents/u-admin");
 
     let (status, alice) = s.get_user_docs(Some(ALICE), Some("user")).await;
     assert_eq!(status, StatusCode::OK);
@@ -114,7 +114,7 @@ async fn admin_sees_the_library_a_user_sees_only_their_home() {
         "a regular user's root shows 我的文档, not the container: {alice}"
     );
     assert_eq!(alice["home"]["name"], ALICE);
-    assert_eq!(alice["home_path"], "用户文档库/u-alice");
+    assert_eq!(alice["home_path"], "Documents/u-alice");
 }
 
 #[tokio::test]
