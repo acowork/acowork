@@ -5,8 +5,7 @@
  * The switch *semantics* (narrow-never-widen, deny bookkeeping) live in
  * `lib/toolInventory.ts` and are pinned there; the persistence contract lives
  * in `stores/toolPolicyStore.ts`. This file pins the navigation and the wiring:
- * four level-1 entries, drill-down into a server's tools, the attachment row
- * handing off to the picker, and a switch reaching the store.
+ * the level-1 entries, drill-down into a server's tools, the attachment row * handing off to the picker, and a switch reaching the store.
  */
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { fireEvent, render, screen, waitFor } from "@testing-library/react";
@@ -65,6 +64,19 @@ function stubFetch(putStatus = 200) {
         Promise.resolve({ ok: true, status: 200, json: () => Promise.resolve(payload) });
       if (url.endsWith("/agents/agent-1/tools")) return ok(TOOLS);
       if (url.endsWith("/agents/agent-1/mcp-tools")) return ok(MCP_TOOLS);
+      if (url.endsWith("/agents/agent-1/config"))
+        return ok({ config: { shell_approval_threshold: "low" } });
+      if (url.includes("/sessions/s-1/config")) {
+        if (init?.method === "PUT") {
+          puts.push(JSON.parse(String(init.body)));
+          return Promise.resolve({
+            ok: putStatus === 200,
+            status: putStatus,
+            json: () => Promise.resolve(JSON.parse(String(init.body))),
+          });
+        }
+        return ok({ shell_approval_threshold: null });
+      }
       if (url.includes("/sessions/s-1/tool-policy")) {
         if (init?.method === "PUT") {
           puts.push(JSON.parse(String(init.body)));
@@ -110,7 +122,7 @@ describe("ComposerPlusMenu", () => {
     vi.unstubAllGlobals();
   });
 
-  it("opens on four level-1 entries", () => {
+  it("opens on the level-1 entries", () => {
     stubFetch();
     renderMenu();
     expect(screen.getByText("chatPanel.plusSkills")).toBeTruthy();
@@ -168,8 +180,64 @@ describe("ComposerPlusMenu", () => {
     expect(screen.queryByText("chatPanel.plusSkills")).toBeNull();
   });
 
-  it("drills into skills and closes on a pick", () => {
-    stubFetch();
+  /**
+   * Shell command approval is the one session setting the `+` menu carries: the
+   * four thresholds are the same four the Bot Setup panel's Session tab offers,
+   * and a pick must reach `PUT /sessions/{sid}/config` — the session override,
+   * not the agent default.
+   */
+  it("shows the agent's setting until the session picks its own", async () => {
+    const puts = stubFetch();
+    renderMenu();
+    fireEvent.click(screen.getByText("agentSetup.shellCommandApproval"));
+    // No session override → the agent's `low` is the selected row, not an
+    // empty "inherit" line the user has to go read the Setup panel for.
+    const low = await screen.findByRole("menuitemradio", {
+      name: /agentSetup.approvalLow/,
+    });
+    expect(low.getAttribute("aria-checked")).toBe("true");
+    fireEvent.click(
+      screen.getByRole("menuitemradio", { name: /agentSetup.approvalMedium/ }),
+    );
+    await waitFor(() => expect(puts.length).toBe(1));
+    expect(puts[0]).toEqual({ shell_approval_threshold: "medium" });
+  });
+
+  /**
+   * The failure mode the "show the effective value" redesign invites: if the
+   * session read fails, the menu must not fall back to rendering `high` (or the
+   * agent's value) as if it were what the run enforces.
+   */
+  it("reports a failed read instead of guessing the threshold", async () => {
+    vi.stubGlobal(
+      "fetch",
+      vi.fn((url: string) => {
+        if (url.includes("/sessions/s-1/config")) {
+          return Promise.resolve({
+            ok: false,
+            status: 500,
+            text: () => Promise.resolve("runtime is restarting"),
+            json: () => Promise.resolve({ error: "runtime is restarting" }),
+          });
+        }
+        return Promise.resolve({
+          ok: true,
+          status: 200,
+          json: () => Promise.resolve({ config: { shell_approval_threshold: "low" } }),
+        });
+      }),
+    );
+    renderMenu();
+    fireEvent.click(screen.getByText("agentSetup.shellCommandApproval"));
+    expect(await screen.findByText(/runtime is restarting/)).toBeTruthy();
+    expect(
+      screen.queryAllByRole("menuitemradio").filter(
+        (r) => r.getAttribute("aria-checked") === "true",
+      ),
+    ).toHaveLength(0);
+  });
+
+  it("drills into skills and closes on a pick", () => {    stubFetch();
     renderMenu();
     fireEvent.click(screen.getByText("chatPanel.plusSkills"));
     fireEvent.click(screen.getByText("pick-skill"));
