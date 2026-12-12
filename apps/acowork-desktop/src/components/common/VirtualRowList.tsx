@@ -626,15 +626,21 @@ export function VirtualRowList<T>({
         const idx = itemsRef.current.findIndex(
           (it, i) => keyOfRef.current(it, i) === key,
         );
+        // False only means "this key is not in the loaded items". A late-ref
+        // window (scroll element not attached yet) is NOT a miss — arm the
+        // key pin first, same contract as `scrollToBottom`, so locate does
+        // not clear its stamp and the pin effect lands once the element
+        // appears.
+        //
+        // Ceiling: the pin lives KEY_PIN_MS from THIS call, so an element that
+        // attaches later than that returns true and then lands nothing (the
+        // same bound `BOTTOM_PIN_MAX_MS` puts on the bottom anchor). A hidden
+        // pane that stays detached past it is a locate the reader has to
+        // re-issue, never a stuck scroll.
         if (idx < 0) return false;
-        // virtualizer.scrollToIndex is a SILENT no-op while no scroll element
-        // is attached — report false so the caller does not treat the pane
-        // as positioned (the locate path depends on this).
-        if (!virtualizer.scrollElement) return false;
-        virtualizer.scrollToIndex(idx, { align });
-        // Ride the commits that follow: on a replaced window the offsets above
-        // are still estimates, and they shrink the moment the rows measure.
         keyPinRef.current = { key, align, deadline: performance.now() + KEY_PIN_MS };
+        if (!virtualizer.scrollElement) return true;
+        virtualizer.scrollToIndex(idx, { align });
         return true;
       },
     }),
