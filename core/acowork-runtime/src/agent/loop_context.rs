@@ -13,7 +13,7 @@ use std::sync::Arc;
 use acowork_core::providers::traits::Provider;
 
 use crate::agent::compression_constants::{
-    MIN_COMPRESSION_RATIO, SUMMARY_TOKEN_BUDGET, skill_recall_budget_tokens,
+    MIN_COMPRESSION_RATIO, skill_recall_budget_tokens,
 };
 use crate::agent::context::{
     ContextBuilder, count_chat_request_chars, patch_agent_totals, patch_perf, patch_session_totals,
@@ -34,6 +34,20 @@ pub(crate) struct RequestHead {
     tools: Option<Vec<serde_json::Value>>,
     model: String,
     temperature: Option<f64>,
+    /// ADR-131 §3.3: the remaining wire knobs of the last real request. They
+    /// are replayed unchanged — a compaction call that overrides any of them
+    /// stops being a prefix of the request the provider already cached.
+    max_tokens: Option<u32>,
+    reasoning_effort: Option<acowork_core::providers::traits::ReasoningEffort>,
+    /// ADR-131 §3.3: replayed too, even though it is a top-level body field
+    /// rather than part of the message prefix. It still decides which prompt
+    /// template the provider renders (measured: sending `disabled` on the
+    /// compaction call while the real call sent nothing dropped the hit rate
+    /// from 98.5% to 0 — first byte already differed). A helper call may not
+    /// pick its own mode, and it may not pick "off" for the summary either:
+    /// the summary came back in the model's thinking voice both with and
+    /// without it, so switching bought nothing and cost the cache.
+    thinking_mode: Option<String>,
 }
 
 // ── Context compression thresholds ─────────────────────────────────────
@@ -464,8 +478,9 @@ impl AgentLoop {
             // ADR-131 §3.3: a compaction request replays the real request, so
             // the per-agent `prompts/summary.md` can no longer replace the system
             // prompt — doing that would change the first byte of the prefix and
-            // throw the whole cache away. It is appended to the instruction inside
-            // `build_compaction_request` instead.
+            // throw the whole cache away. It overrides the compaction INSTRUCTION
+            // instead (ADR-053): its body replaces `COMPACT_PROMPT` wholesale and
+            // is delivered as the tail user message by `build_compaction_request`.
             //
             // The request input is the FULL history (ADR-061 §19.1: summarize
             // everything, then pick a retention level against the known summary
@@ -512,7 +527,7 @@ impl AgentLoop {
             let mut succeeded: Option<(
                 SummaryTarget,
                 String,
-                (String, acowork_core::providers::traits::UsageInfo),
+                (String, acowork_core::providers::traits::UsageInfo, u32),
             )> = None;
             let mut last_err: Option<crate::error::RuntimeError> = None;
             // ADR-083: set when the loop stopped short of a summary because
@@ -521,7 +536,7 @@ impl AgentLoop {
 
             /// Outcome of the distill attempt under the ADR-083 guards.
             enum TierOutcome {
-                Done((String, acowork_core::providers::traits::UsageInfo)),
+                Done((String, acowork_core::providers::traits::UsageInfo, u32)),
                 Errored(crate::error::RuntimeError),
                 Cancelled,
                 TimedOut,
@@ -575,11 +590,14 @@ impl AgentLoop {
                 };
 
                 match outcome {
-                    TierOutcome::Done((summary, usage)) => {
+                    TierOutcome::Done((summary, usage, llm_rounds)) => {
                         tracing::info!(
                             target_provider = %target.provider_id,
                             target_model = %target.model_id,
                             summary_len = summary.len(),
+                            llm_rounds,
+                            completion_tokens = usage.completion_tokens,
+                            reasoning_tokens = usage.reasoning_tokens,
                             cache_read_tokens = usage.cache_read_tokens,
                             cache_hit_percent = format_args!(
                                 "{:.2}",
@@ -599,7 +617,8 @@ impl AgentLoop {
                             &target.model_id,
                             None,
                         ));
-                        succeeded = Some((target.clone(), compact_model, (summary, usage)));
+                        succeeded =
+                            Some((target.clone(), compact_model, (summary, usage, llm_rounds)));
                         break;
                     }
                     TierOutcome::Errored(e) => {
@@ -650,11 +669,12 @@ impl AgentLoop {
             }
 
             // Whether the session-model attempt failed (no summary produced).
+            // Empty/Truncated may still recover via tool-fold below.
             // Failure must abort the agent loop — see the tail of this fn.
-            let compaction_failed = succeeded.is_none();
+            let mut compaction_failed = succeeded.is_none();
 
             match succeeded {
-                Some((target, compact_model, (summary, usage))) => {
+                Some((target, compact_model, (summary, usage, llm_rounds))) => {
                     // ADR-027 (revised for compaction): record raw Provider
                     // usage from the compaction summary call into the session
                     // token accumulator, but **do not** overwrite `last_input`
@@ -921,6 +941,10 @@ impl AgentLoop {
                             model: compact_model.clone(),
                             before_tokens: current_tokens,
                             after_tokens: new_tokens,
+                            llm_rounds,
+                            mode: crate::conversation::CompactionMode::Llm,
+                            rounds_folded: 0,
+                            folded_tool_ids: Vec::new(),
                         };
                         // Sync handshake — the writer has seeked, written the
                         // compaction entry, and updated `last_compaction_offset`
@@ -1069,17 +1093,87 @@ impl AgentLoop {
                     }
                 }
                 None => {
-                    // ADR-061 §11.3: LLM unavailable → explicit failure.
-                    // History is left untouched; the FIFO + emergency trim
-                    // fallback is deleted. The error is RETURNED (not just
-                    // logged) so the caller aborts the loop → session Idle,
-                    // instead of continuing to grow an over-budget context
-                    // while the UI already shows the failure.
-                    tracing::error!(
-                        error = %last_err.as_ref().map(|e| e.to_string()).unwrap_or_default(),
-                        model_id = %targets[0].model_id,
-                        "ADR-061: LLM compaction failed — history untouched (no fallback)"
-                    );
+                    // Cancel / deadline: history untouched (ADR-083).
+                    // Empty / Truncated: deterministic tool-fold fallback —
+                    // fold tool results oldest-first until tokens ≤
+                    // window × (1 − compression_ratio). Success is still a
+                    // compaction success (UI card + CompactingEnded) with
+                    // empty summary text and fold metadata. Other LLM
+                    // errors stay hard failures (ADR-061 §11.3).
+                    let fold_eligible = cancel_reason.is_none()
+                        && last_err.as_ref().is_some_and(|e| {
+                            matches!(
+                                e,
+                                crate::error::RuntimeError::Summary(
+                                    crate::episode_distill::SummaryError::Empty(_)
+                                        | crate::episode_distill::SummaryError::Truncated
+                                )
+                            )
+                        });
+                    if fold_eligible {
+                        let min_ratio = self
+                            .core
+                            .compression_ratio_threshold
+                            .unwrap_or(MIN_COMPRESSION_RATIO);
+                        let window = self.session.history.max_tokens();
+                        let target = ((window as f64) * (1.0 - min_ratio)).floor() as u64;
+                        let report = self.session.history.fold_tools_to_target(target);
+                        // Persist folded ids whenever anything changed so
+                        // restore can re-apply placeholders (JSONL still
+                        // holds the full tool bodies).
+                        if report.rounds_folded > 0 {
+                            if let Some(ref conversation) = self.session.conversation {
+                                conversation.set_history_anchor(report.after_tokens);
+                                let meta = crate::conversation::CompactionEventMeta {
+                                    compacted_from_id: String::new(),
+                                    compacted_to_id: String::new(),
+                                    level: 0,
+                                    model: targets[0].model_id.clone(),
+                                    before_tokens: report.before_tokens,
+                                    after_tokens: report.after_tokens,
+                                    llm_rounds: 0,
+                                    mode: crate::conversation::CompactionMode::ToolFold,
+                                    rounds_folded: report.rounds_folded,
+                                    folded_tool_ids: report.folded_tool_ids.clone(),
+                                };
+                                conversation.append_tool_fold_compaction_event(meta);
+                            }
+                        }
+                        if report.reached_target {
+                            tracing::warn!(
+                                error = %last_err.as_ref().map(|e| e.to_string()).unwrap_or_default(),
+                                rounds_folded = report.rounds_folded,
+                                before_tokens = report.before_tokens,
+                                after_tokens = report.after_tokens,
+                                target_tokens = target,
+                                "LLM compaction failed — tool-fold fallback reached target"
+                            );
+                            compaction_failed = false;
+                            self.session.is_compacted = true;
+                            tracing::info!(
+                                rounds_folded = report.rounds_folded,
+                                before_tokens = report.before_tokens,
+                                after_tokens = report.after_tokens,
+                                "Tool-fold compaction completed"
+                            );
+                        } else {
+                            tracing::error!(
+                                error = %last_err.as_ref().map(|e| e.to_string()).unwrap_or_default(),
+                                rounds_folded = report.rounds_folded,
+                                before_tokens = report.before_tokens,
+                                after_tokens = report.after_tokens,
+                                target_tokens = target,
+                                model_id = %targets[0].model_id,
+                                "LLM compaction failed and tool-fold could not reach target — treating as failure"
+                            );
+                        }
+                    } else if cancel_reason.is_none() {
+                        tracing::error!(
+                            error = %last_err.as_ref().map(|e| e.to_string()).unwrap_or_default(),
+                            model_id = %targets[0].model_id,
+                            "ADR-061: LLM compaction failed — history untouched (no fold-eligible error)"
+                        );
+                    }
                 }
             }
 
@@ -1473,6 +1567,9 @@ impl AgentLoop {
             tools: chat_request.tools.clone(),
             model: chat_request.model.clone(),
             temperature: chat_request.temperature,
+            max_tokens: chat_request.max_tokens,
+            reasoning_effort: chat_request.reasoning_effort,
+            thinking_mode: chat_request.thinking_mode.clone(),
         });
 
         chat_request
@@ -1534,18 +1631,40 @@ impl AgentLoop {
         let head = self.request_head.as_ref()?;
         let mut messages = head.system_messages.clone();
         messages.extend(self.session.history.prompt_messages());
+        // ADR-131 §3.3: the same wire preparation the real request ran, then the
+        // same tail breakpoint ON THE SAME MESSAGE (the last one before the
+        // instruction) — everything here has to be byte-identical, otherwise the
+        // replay is not a prefix and the provider re-charges the transcript.
+        let caps = self.model_caps(&head.model);
+        crate::agent::context::prepare_messages_for_wire(&mut messages, caps.as_ref());
+        crate::agent::context::mark_tail_cache_breakpoint(&mut messages);
         messages.push(acowork_core::providers::traits::ChatMessage::user(
             crate::prompt::build_compaction_instruction(self.core.compaction_prompt().as_deref()),
         ));
+
+        // ADR-131 §3.3: raise the output ceiling independently of the chat
+        // budget. `max_tokens` is not part of the rendered prefix, so this does
+        // not break the cache; thinking stays ON and needs room for reasoning
+        // plus the visible checkpoint text.
+        let model_output_limit = self.max_output_tokens_limit(&head.model);
+        let max_tokens = crate::agent::compression_constants::compaction_max_tokens(
+            head.max_tokens,
+            model_output_limit,
+        );
 
         Some(acowork_core::providers::traits::ChatRequest {
             model: head.model.clone(),
             messages,
             temperature: head.temperature,
-            max_tokens: Some(SUMMARY_TOKEN_BUDGET as u32),
+            max_tokens,
             tools: head.tools.clone(),
-            reasoning_effort: None,
-            thinking_mode: crate::episode_distill::aux_thinking_mode(),
+            reasoning_effort: head.reasoning_effort,
+            // ADR-131: NOT `aux_thinking_mode()`. Changing the flag on the wire
+            // invalidates the provider's prefix cache — the same transcript that
+            // hit 96% through the session's own shape came back at 0% when the
+            // request differed (2026-12-12). This field stays a copy, so the
+            // replay remains the real request plus one appended instruction.
+            thinking_mode: head.thinking_mode.clone(),
         })
     }
 
@@ -2090,6 +2209,9 @@ mod tests {
             tools: None,
             model: "deepseek-v4-pro".to_string(),
             temperature: None,
+            thinking_mode: None,
+            max_tokens: None,
+            reasoning_effort: None,
         });
         loop_
     }
@@ -2421,5 +2543,64 @@ mod tests {
     fn fallback_provider_unavailable_when_not_set() {
         let loop_ = build_loop();
         assert!(!loop_.core.is_fallback_provider_available("anthropic"));
+    }
+
+    /// ADR-131 §3.3: compaction raises `max_tokens` independently of the chat
+    /// budget and keeps the session's `thinking_mode` so the prefix cache still
+    /// hits. Disabling thinking is never done on this path.
+    #[test]
+    fn build_compaction_request_raises_max_tokens_without_changing_thinking_mode() {
+        use crate::agent::compression_constants::SUMMARY_OUTPUT_BUDGET;
+
+        let mut loop_ = build_loop();
+        seed_providers(&loop_);
+        loop_.request_head = Some(RequestHead {
+            system_messages: vec![ChatMessage {
+                role: MessageRole::System,
+                content: "test system prompt".to_string(),
+                ..Default::default()
+            }],
+            tools: None,
+            model: "deepseek-v4-pro".to_string(),
+            temperature: None,
+            thinking_mode: Some("enabled".to_string()),
+            max_tokens: Some(4_096),
+            reasoning_effort: Some(acowork_core::providers::traits::ReasoningEffort::High),
+        });
+        loop_
+            .session
+            .history
+            .append(ChatMessage::user("please continue the work"));
+
+        let request = loop_
+            .build_compaction_request()
+            .expect("a seeded head must produce a compaction request");
+
+        assert_eq!(
+            request.thinking_mode.as_deref(),
+            Some("enabled"),
+            "thinking_mode must stay a copy of the session head"
+        );
+        assert_eq!(
+            request.reasoning_effort,
+            Some(acowork_core::providers::traits::ReasoningEffort::High),
+            "reasoning_effort must stay a copy of the session head"
+        );
+        assert_eq!(
+            request.max_tokens,
+            Some(SUMMARY_OUTPUT_BUDGET),
+            "a chat-sized head must be raised to SUMMARY_OUTPUT_BUDGET"
+        );
+        assert_eq!(
+            request.messages.first().map(|m| m.content.as_str()),
+            Some("test system prompt"),
+            "system block must be replayed unchanged"
+        );
+        let last = request.messages.last().expect("instruction appended");
+        assert_eq!(last.role, MessageRole::User);
+        assert!(
+            last.content.contains("CONTEXT CHECKPOINT COMPACTION"),
+            "the compaction instruction is the only novel tail message"
+        );
     }
 }

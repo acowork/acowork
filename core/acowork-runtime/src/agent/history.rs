@@ -367,15 +367,26 @@ pub struct HistoryManager {
 // ── ADR-061 v3 §20.3: round-primitive report types ────────────────────
 
 /// Report from [`HistoryManager::clear_round`].
-// ADR-061 v3 §20.3 report contract: exercised by the unit suite;
-// the compression-plan consumer is not wired in yet.
-#[allow(dead_code)]
 #[derive(Debug, Default, Clone)]
 pub(crate) struct ClearRoundReport {
     /// Tool call ids that were folded (idempotent calls contribute empty).
     pub cleared_tool_ids: Vec<String>,
     /// Total bytes reclaimed (sum of original content lengths).
     pub bytes_reclaimed: usize,
+}
+
+/// Report from [`HistoryManager::fold_tools_to_target`].
+#[derive(Debug, Default, Clone)]
+pub(crate) struct FoldToolsReport {
+    /// How many assistant tool-rounds were folded (oldest → newest).
+    pub rounds_folded: u32,
+    /// Every `tool_call_id` whose result content became a placeholder.
+    pub folded_tool_ids: Vec<String>,
+    pub before_tokens: u64,
+    pub after_tokens: u64,
+    /// True when `after_tokens <= target` (may be false if user/assistant
+    /// text alone still exceeds the target after every tool is folded).
+    pub reached_target: bool,
 }
 
 /// Report from [`HistoryManager::fix_round`].
@@ -1121,10 +1132,6 @@ impl HistoryManager {
     // Returns: report describing which tool ids were folded and how many
     // bytes were reclaimed.
 
-    // ADR-061 v3 §20.3 round primitive: implemented and unit-tested,
-    // awaiting wiring into the 5-level compression plan (dead in
-    // non-test builds until then).
-    #[allow(dead_code)]
     pub(crate) fn clear_round(&mut self, assistant_idx: usize) -> ClearRoundReport {
         assert!(
             assistant_idx < self.messages.len(),
@@ -1198,6 +1205,65 @@ impl HistoryManager {
             cleared_tool_ids: cleared,
             bytes_reclaimed,
         }
+    }
+
+    /// LLM-summary failure fallback: fold tool results oldest-first until
+    /// `current_tokens <= target_tokens` (or nothing left to fold).
+    ///
+    /// Target is typically `max_tokens * (1 - compression_ratio_threshold)`
+    /// — e.g. 0.90 → keep ≤ 10% of the window (200K → 20K). Schema stays
+    /// intact (`clear_round`); only Tool `content` becomes placeholders.
+    pub(crate) fn fold_tools_to_target(&mut self, target_tokens: u64) -> FoldToolsReport {
+        let before_tokens = self.current_tokens;
+        let mut folded_tool_ids: Vec<String> = Vec::new();
+        let mut rounds_folded: u32 = 0;
+
+        while self.current_tokens > target_tokens {
+            let Some(idx) = self.next_foldable_round_from_start() else {
+                break;
+            };
+            let report = self.clear_round(idx);
+            if report.cleared_tool_ids.is_empty() {
+                // Defensive: index looked foldable but clear was a no-op.
+                break;
+            }
+            rounds_folded = rounds_folded.saturating_add(1);
+            folded_tool_ids.extend(report.cleared_tool_ids);
+        }
+
+        FoldToolsReport {
+            rounds_folded,
+            folded_tool_ids,
+            before_tokens,
+            after_tokens: self.current_tokens,
+            reached_target: self.current_tokens <= target_tokens,
+        }
+    }
+
+    /// Oldest assistant index that still has at least one unfolded tool result.
+    fn next_foldable_round_from_start(&self) -> Option<usize> {
+        for (i, msg) in self.messages.iter().enumerate() {
+            if !matches!(msg.role, MessageRole::Assistant) {
+                continue;
+            }
+            let Some(tcs) = msg.tool_calls.as_ref() else {
+                continue;
+            };
+            if tcs.is_empty() {
+                continue;
+            }
+            let has_unfolded = tcs.iter().any(|tc| {
+                self.messages.iter().any(|m| {
+                    matches!(m.role, MessageRole::Tool)
+                        && m.tool_call_id.as_deref() == Some(tc.id.as_str())
+                        && !m.content.starts_with(COMPRESSED_TOOL_PLACEHOLDER_PREFIX)
+                })
+            });
+            if has_unfolded {
+                return Some(i);
+            }
+        }
+        None
     }
 
     // ── ADR-061 v3 §20.3.3: fix_round ───────────────────────────────────
@@ -3105,6 +3171,72 @@ mod tests {
         assert_eq!(r1.cleared_tool_ids.len(), 1);
         assert_eq!(r2.cleared_tool_ids.len(), 0, "second call must be no-op");
         assert_eq!(r2.bytes_reclaimed, 0);
+    }
+
+    #[test]
+    fn test_fold_tools_to_target_folds_oldest_first_until_budget() {
+        let mut hm = HistoryManager::new(100_000);
+        // Three tool rounds with bulky results.
+        for (i, id) in ["tc_1", "tc_2", "tc_3"].iter().enumerate() {
+            hm.append(ChatMessage::assistant_with_tools(
+                format!("round {i}"),
+                vec![make_tool_call(id, "bash", "{}")],
+            ));
+            hm.append(make_tool_message(
+                id,
+                "bash",
+                &"x".repeat(4_000),
+            ));
+        }
+        let before = hm.token_count();
+        assert!(before > 100, "fixture must be non-trivial");
+
+        // Target just below "after folding the oldest round once".
+        let after_one = {
+            let mut probe = HistoryManager::new(100_000);
+            for (i, id) in ["tc_1", "tc_2", "tc_3"].iter().enumerate() {
+                probe.append(ChatMessage::assistant_with_tools(
+                    format!("round {i}"),
+                    vec![make_tool_call(id, "bash", "{}")],
+                ));
+                probe.append(make_tool_message(id, "bash", &"x".repeat(4_000)));
+            }
+            probe.clear_round(0);
+            probe.token_count()
+        };
+
+        let report = hm.fold_tools_to_target(after_one);
+        assert!(report.rounds_folded >= 1);
+        assert!(report.reached_target);
+        assert!(report.after_tokens <= after_one);
+        assert!(report.folded_tool_ids.contains(&"tc_1".to_string()));
+        // Newest rounds stay verbatim until needed.
+        let msgs = hm.messages();
+        let tc3 = msgs
+            .iter()
+            .find(|m| m.tool_call_id.as_deref() == Some("tc_3"))
+            .expect("tc_3 present");
+        assert!(
+            !tc3.content.starts_with(COMPRESSED_TOOL_PLACEHOLDER_PREFIX),
+            "newest tool result should remain until older rounds are exhausted"
+        );
+    }
+
+    #[test]
+    fn test_fold_tools_to_target_reports_miss_when_text_alone_exceeds() {
+        let mut hm = HistoryManager::new(100_000);
+        hm.append(make_message(MessageRole::User, &"u".repeat(8_000)));
+        hm.append(ChatMessage::assistant_with_tools(
+            "a",
+            vec![make_tool_call("tc_a", "bash", "{}")],
+        ));
+        hm.append(make_tool_message("tc_a", "bash", "tiny"));
+        let report = hm.fold_tools_to_target(10);
+        assert!(report.rounds_folded >= 1);
+        assert!(
+            !report.reached_target,
+            "user text alone still exceeds a tiny target"
+        );
     }
 
     #[test]

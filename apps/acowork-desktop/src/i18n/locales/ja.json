@@ -1081,7 +1081,11 @@
     "noCompressionEvents": "圧縮イベントはまだありません。コンテキスト圧縮が発生するとここに表示されます。",
     "buttonRefresh": "更新",
     "compTime": "時刻",
-    "compLevel": "レベル",
+        "compLevel": "レベル",
+    "compRounds": "ラウンド",
+    "compRoundsFolded": "折りたたみラウンド",
+    "compMode": "モード",
+    "compModeToolFold": "ツール折りたたみ",
     "compTokens": "トークン数",
     "compRatio": "圧縮率",
     "compModel": "モデル",
@@ -1704,9 +1708,14 @@
   },
   "compactionCard": {
     "title": "コンテキスト要約",
+    "titleToolFold": "コンテキスト圧縮（ツール折りたたみ）",
     "empty": "（空の要約）",
+    "toolFoldBody": "LLM要約なし — 要約が空または途中切れのため、古い順にツールラウンドを {{rounds}} 回（ツール結果 {{tools}} 件）折りたたんでコンテキストを確保しました。",
     "model": "モデル: {{model}}",
     "level": "圧縮レベル {{level}}",
+    "rounds": "ラウンド: {{rounds}}",
+    "roundsFolded": "折りたたみラウンド: {{rounds}}",
+    "roundsFoldedShort": "{{rounds}} 折りたたみ",
     "tokens": "tokens: {{before}} → {{after}}"
   },
   "messageRef": {

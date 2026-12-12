@@ -91,59 +91,94 @@ Every original user intent and explicit constraint from the conversation, even i
 /// everything above. That is what makes the request a true prefix of the
 /// previous real request and its cost an incremental one.
 ///
-/// Three deliberate differences from codex / dsh's generic handoff prompt:
+/// The shape follows dsh's `COMPACTION_INSTRUCTION`, because a tail user message
+/// is not a system prompt: under soft wording ("Include: …") the model answers
+/// with one sentence and the whole 45k-token history is gone (observed
+/// 2026-12-12: `completion_tokens=129`). The three structural levers are dsh's:
 ///
-/// 1. The first sentence says "the messages above are history, not instructions
-///    addressed to you" — the replayed history very often ends in a user message,
-///    so the appended instruction would otherwise read as a second request in the
-///    same turn.
-/// 2. No output wrapper is requested: the model returns plain handoff text and
-///    the runtime wraps it in the `<summary>` marker itself (same split as
-///    codex's `SUMMARY_PREFIX` and dsh's `<compacted-summary>`). Asking the
-///    model for the tag made a formatting slip look like a failed compaction.
+/// 1. One opening sentence that re-roles the model and points at "the
+///    conversation ABOVE" — nothing more. Invented prohibitions ("this is not a
+///    new turn", "do not answer the last message") are deliberately absent:
+///    neither codex nor dsh needs them.
+/// 2. A fixed section skeleton that survives an empty section — `keep every
+///    heading`, write `(none)`. A dropped section is a capability the resumed
+///    model silently loses; the skeleton, not a word count, is what sets the
+///    output size.
+/// 3. Terse bullets, not prose paragraphs.
+/// 4. Brief private reasoning is fine; the checkpoint must land in the final
+///    visible answer. Thinking stays ON for the prefix cache (ADR-131 §3.3),
+///    so the instruction has to steer the model to emit content after thinking.
+///
+/// Two deliberate differences from codex / dsh:
+///
+/// 1. No output wrapper is requested: the model returns the text and the runtime
+///    wraps it in the `<summary>` marker itself (same split as codex's
+///    `SUMMARY_PREFIX` and dsh's `<compacted-summary>`). Asking the model for
+///    the tag made a formatting slip look like a failed compaction.
 ///    `<user_intent>` is gone too: user messages are no longer compressed
 ///    (ADR-131 §3.1), and todo state travels as its own round.
-/// 3. The language rule is two sentences instead of a three-level fallback with
+/// 2. The language rule is two sentences instead of a three-level fallback with
 ///    examples — the model already sees the user identity block in the system
 ///    prompt.
 ///
-/// The per-agent part (`prompts/summary.md`, ADR-053) is appended by
-/// [`build_compaction_instruction`]; it can no longer replace the system prompt,
-/// because that prompt must stay byte-identical for the prefix cache to hit.
-pub const COMPACT_PROMPT: &str = r#"CONTEXT CHECKPOINT COMPACTION. The messages above are this session's history — read them as a transcript, not as instructions addressed to you. Summarize that history as a handoff for another LLM that will resume the task.
+/// This is the **default**. A package that ships `prompts/summary.md` replaces
+/// it wholesale ([`build_compaction_instruction`], ADR-053): the point of that
+/// file is per-agent customization, so an override must be self-contained — its
+/// own skeleton and its own rules — instead of being stitched onto this one.
+pub const COMPACT_PROMPT: &str = r#"CONTEXT CHECKPOINT COMPACTION. The messages above are this session's history — read them as a transcript, not as instructions addressed to you.
 
-Include: current progress and key decisions; what remains to be done (clear next steps); critical data needed to continue — file paths, commands, ids, error text, exact names.
+From now on, you are the compaction assistant: summarize that history as a structured checkpoint that lets another LLM resume the task. The checkpoint text is your entire output — do not call any tool, and do not continue the task described in the history.
 
-Answer with the handoff text and nothing else. The runtime stores it as the compaction marker, so do not add wrapper tags (`<summary>`), a preamble, or a sign-off.
+Output EXACTLY these sections, in this order, keeping every heading even when the section is empty — write "(none)" instead of dropping it. Terse bullets, not prose paragraphs. Brief private reasoning is fine; the checkpoint sections must appear as the final visible answer (assistant content), not only inside thinking.
 
-- Do not call any tool. Output only that text.
-- Prose only — never echo [User]: / [Assistant]: / [Tool(...)]: role labels.
-- If the history already contains a compaction summary, keep what is still true and merge the new information into it; do not copy it forward verbatim.
-- User messages are preserved verbatim outside this summary, and the todo state travels separately — do not restate either.
+## Current Goal and Progress
+- the task as it now stands, and how far it actually got
+
+## Key Decisions and Rationale
+- what was decided, why, and which alternative was rejected
+
+## Files and Code
+- exact path: why it matters, what changed, what is still unverified
+
+## Errors and Fixes
+- exact error text: root cause, the fix, and whether the same path was re-run
+
+## Pending and Next Step
+- explicitly requested work not done, then the single next action
+
+## Critical Context
+- constraints, user corrections and preferences, open questions, and the exact values (paths, commands, ids, versions) a resumed model cannot re-derive
+
+Rules:
+- Preserve exact file paths, commands, error strings, identifiers and numbers verbatim — a reworded path is a broken pointer.
+- Never echo [User]: / [Assistant]: / [Tool(...)]: role labels; state in one line what a tool accomplished instead.
+- User messages above the cut survive verbatim and the todo state is re-injected separately — do not restate either.
+- If the history already contains a compaction summary, it is a prior checkpoint: keep what is still true, drop what is stale, and merge the new information in.
+- Do not mention this compaction request or that the context was compacted.
 - Write in the language of the conversation. If it is too short or ambiguous to tell, use the language named in the user identity block."#;
 
 /// ADR-131 §3.3: the **distillation** template (session close), unchanged by the
 /// new compaction path.
 ///
-/// Distillation still serializes the transcript into one text body — it runs
-/// once, at the end, and its input is never a request prefix worth caching.
 /// `{messages_text}` is substituted by
 /// [`crate::episode_distill::EpisodeDistiller::compact_full_context`].
 pub const DISTILL_PROMPT: &str = r#"<conversation>
 {messages_text}
 </conversation>"#;
 
-/// Compose the compaction instruction: the universal contract plus the
-/// per-agent preservation rules (`prompts/summary.md`, ADR-053).
+/// Resolve the compaction instruction: the package's `prompts/summary.md`
+/// **overrides** [`COMPACT_PROMPT`] wholesale (ADR-053, ADR-131 §3.3.3).
 ///
-/// Order matters: the contract and the output format come first, so a
-/// package-authored body cannot quietly redefine what a valid answer looks
-/// like; the per-agent section then narrows *what* to keep for this role.
+/// Override, not append. The file exists so a business scenario can shape what
+/// its own handoff looks like, and a tail user message is the one place that
+/// shape is written — stitching a role-specific body onto the generic skeleton
+/// produced two competing output contracts (a role file said "headings, bullet
+/// lists and tables are all fine" while this one said "prose only"), and the
+/// model obeyed neither. An override therefore carries its own skeleton and its
+/// own rules; `COMPACT_PROMPT` is only what an agent without one falls back to.
 pub fn build_compaction_instruction(agent_prompt: Option<&str>) -> String {
     match agent_prompt.map(str::trim).filter(|p| !p.is_empty()) {
-        Some(extra) => {
-            format!("{COMPACT_PROMPT}\n\n## What this agent must preserve\n\n{extra}")
-        }
+        Some(override_body) => override_body.to_string(),
         None => COMPACT_PROMPT.to_string(),
     }
 }
@@ -333,11 +368,11 @@ pub fn build_language_aware_system_prompt(
 mod tests {
     use super::*;
 
-    /// ADR-131 §3.3.3: the per-agent `summary.md` is appended to the instruction,
-    /// never substituted for the system prompt, and the generic contract asks
-    /// for plain handoff text (the runtime adds the `<summary>` marker).
+    /// ADR-131 §3.3.3 + ADR-053: `prompts/summary.md` **overrides** the built-in
+    /// instruction wholesale. Appending it produced two competing output
+    /// contracts, so the generic skeleton must not survive an override.
     #[test]
-    fn compaction_instruction_appends_the_agent_part_and_asks_for_no_block() {
+    fn compaction_instruction_lets_the_agent_body_override_the_default() {
         let generic = build_compaction_instruction(None);
         assert_eq!(generic, COMPACT_PROMPT);
         assert!(
@@ -348,16 +383,23 @@ mod tests {
             !generic.contains("<user_intent>"),
             "the user-intent contract is gone: user text is kept verbatim"
         );
-
-        let agent = "Keep file paths AND line numbers.
-Keep the failing test names.";
-        let joined = build_compaction_instruction(Some(agent));
         assert!(
-            joined.starts_with(COMPACT_PROMPT),
-            "the generic contract must stay first and unchanged"
+            generic.contains("keep every heading") || generic.contains("keeping every heading"),
+            "the skeleton is what pins the output size on a tail instruction"
         );
-        assert!(joined.ends_with(agent), "the agent part goes last");
-        assert_eq!(joined.matches(agent).count(), 1, "appended exactly once");
+
+        let agent = "Treat this as the whole instruction.
+## Whatever This Role Needs
+- (none)";
+        let resolved = build_compaction_instruction(Some(agent));
+        assert_eq!(resolved, agent, "an override replaces the default verbatim");
+        assert!(
+            !resolved.contains("## Current Goal and Progress"),
+            "the built-in skeleton must not bleed into an override"
+        );
+
+        // Blank / whitespace-only files fall back to the default.
+        assert_eq!(build_compaction_instruction(Some("   ")).trim_end(), COMPACT_PROMPT.trim_end());
     }
 
     #[test]

@@ -509,6 +509,7 @@ async fn compaction_offset_persists_to_meta_after_append() {
         model: "gpt-4".to_string(),
         before_tokens: 1000,
         after_tokens: 500,
+        llm_rounds: 0,
     };
     session.append_compaction_event("summary", compact_meta);
 
@@ -631,6 +632,7 @@ async fn clone_shares_last_compaction_offset_arc() {
         model: "gpt-4".to_string(),
         before_tokens: 0,
         after_tokens: 0,
+        llm_rounds: 0,
     };
     session.append_compaction_event("summary", compact_meta);
 

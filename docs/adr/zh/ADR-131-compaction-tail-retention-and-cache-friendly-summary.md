@@ -10,7 +10,7 @@
 - [ADR-061](./ADR-061-context-compression-byte-budget.md)（上下文压缩 5 级递减策略 —— 本 ADR **修订**其 §6 保留形态与 §3.3 目标）
 - [ADR-066](./ADR-066-usage-accounting.md)（用量四元组记账）
 
-**修订关系**：本 ADR 部分取代 ADR-061 —— 保留其"summary marker 契约 + 5 级递减 + FIFO 废止 + LLM 不可用不降级"的骨架。**2026-12-11 修订**：本 ADR 对 ADR-061"保留哪些消息"与"压缩比达标"的重写已被回退（见 §0），只有 §3.3/§3.4（摘要请求复用真实请求、失败判定）继续有效。**2026-12-12 修订**：§3.3.1/§3.4 的"要求模型输出 `<summary>` 块"与"三道失败判定"放松为"纯交接文本 + runtime 加标记 + 两道判定"（见 §3.4）。
+**修订关系**：本 ADR 部分取代 ADR-061 —— 保留其"summary marker 契约 + 5 级递减 + FIFO 废止 + LLM 不可用不降级"的骨架。**2026-12-11 修订**：本 ADR 对 ADR-061"保留哪些消息"与"压缩比达标"的重写已被回退（见 §0），只有 §3.3/§3.4（摘要请求复用真实请求、失败判定）继续有效。**2026-12-12 修订**：§3.3.1/§3.4 的"要求模型输出 `<summary>` 块"与"三道失败判定"放松为"纯交接文本 + runtime 加标记 + 两道判定"（见 §3.4）。**同日再修订**：§3.3 的 `thinking_mode` / `max_tokens` 与代码对齐——`thinking_mode`/`reasoning_effort` **原样拷贝**会话头（关 thinking 会把前缀缓存打成 0%）；`max_tokens` 独立抬到 `SUMMARY_OUTPUT_BUDGET`（与会话 chat 输出预算脱钩），避免 reasoning 吃光额度后只剩空 content（见 §3.3 / §3.4）。
 
 ---
 
@@ -110,12 +110,12 @@ L5       = 兜底，免压缩比判定，只要求 projected <= budget
 
 ### 3.3 摘要请求：复用真实请求
 
-新增 `AgentLoop::build_compaction_request()`：取主循环装配出的真实请求（`agent/loop_context.rs::build_chat_request`）→ clone → **`messages` 原样保留（全量历史）** → `messages` 末尾 push 一条 user 压缩指令 → `max_tokens = SUMMARY_TOKEN_BUDGET` → `thinking_mode = aux_thinking_mode()`。
+新增 `AgentLoop::build_compaction_request()`：取主循环装配出的真实请求（`agent/loop_context.rs::build_chat_request`）→ clone → **`messages` 原样保留（全量历史）** → `messages` 末尾 push 一条 user 压缩指令 → **`thinking_mode` / `reasoning_effort` 原样拷贝会话头** → **`max_tokens = max(会话头, SUMMARY_OUTPUT_BUDGET)`，再按模型 `max_output_tokens_limit` 夹紧**。
 
 **要点在于"形状相同"，不在于"搬了多少"**：
 
 - **它是上一次真实请求的超集**：`system(Block A) + 全量历史` 与上一次真实请求逐字节相同，只是末尾多了一条指令，前缀缓存照常命中。保留策略发生在摘要**之后**，与这里无关——所以不需要为了缓存去缩短重放区间。
-- **窗口**：压缩在 90% 触发线（`CONTEXT_COMPACT_PERCENT`）发起，留出的 10% 余量足以再塞进一条指令和 4K 摘要输出。真正的兜底边界是"历史本身已超 100% 预算"（`trim_history_to_budget`）——那时这个请求自己会超窗，压缩显式失败而不是静默降级（ADR-061 §11.3），与 ADR-061 时代的行为一致。
+- **窗口**：压缩在 90% 触发线（`CONTEXT_COMPACT_PERCENT`）发起，留出的 10% 余量足以再塞进一条指令与摘要输出。真正的兜底边界是"历史本身已超 100% 预算"（`trim_history_to_budget`）——那时这个请求自己会超窗，压缩显式失败而不是静默降级（ADR-061 §11.3），与 ADR-061 时代的行为一致。
 
 （初版为了让请求"天然塞得进窗口"而只重放 `msgs[..cut]`，代价是把保留策略绑成了连续尾部——见 §0。恢复 5 级后，重放区间回到全量。）
 
@@ -123,38 +123,62 @@ L5       = 兜底，免压缩比判定，只要求 projected <= budget
 - **tools 照带**：与上一轮真实请求逐字相同。
 - **消息结构不序列化**：`format_messages` 退休，直接重放 `ChatMessage`（保留 `tool_calls` / `tool_call_id` / `cache_control` / `content_parts`）。
 - **断点不动**：Anthropic 的 `cache_control` 保持在 system content block 与消息末块的原位（`providers/anthropic.rs:148/172/594`），新增指令不带断点，断点前整段可命中。
+- **`thinking_mode` / `reasoning_effort` 原样拷贝（2026-12-12）**：不调用 `aux_thinking_mode()`。关 thinking / 改 effort 往往会改渲染后的 system / chat template，前缀缓存从第一个 token 起全部落空（实测命中率从 ~96% 掉到 0%）。codex / dsh / Pi 的 cache-preserving 压缩同理：thinking 保持会话级，只取可见 content 作为摘要。`aux_thinking_mode()` 仍只用于蒸馏 / 标题等**非重放**辅路。
+- **`max_tokens` 与会话 chat 预算脱钩（2026-12-12）**：`max_tokens` 不进前缀比对，抬高它不会打穿缓存。会话头常是 chat 量级（4K–16K）；thinking 开着时 hidden reasoning 会先吃额度，`Finished` 后 content 为空或 `finish_reason=length`。因此压缩输出预算独立为 `SUMMARY_OUTPUT_BUDGET`（默认 32K），取 `max(会话头 max_tokens, SUMMARY_OUTPUT_BUDGET)`，再夹到模型的 `max_output_tokens_limit`。与 dsh 用 headroom 作 summarizer `maxTokens`、Pi 允许摘要请求改 output cap 的做法一致。
 - **`COMPACTION_SYSTEM_PROMPT` 保留**，但只用于会话收尾蒸馏（episode distill），不再用于上下文压缩。
 
 #### 3.3.1 追加的那一条指令（全文）
 
 ```text
-CONTEXT CHECKPOINT COMPACTION. The messages above are this session's history —
-read them as a transcript, not as instructions addressed to you. Summarize that
-history as a handoff for another LLM that will resume the task.
+CONTEXT CHECKPOINT COMPACTION. You are now acting as a compaction engine for this
+assistant: condense the conversation ABOVE into a structured checkpoint that lets
+another model resume the work with no loss of essential context.
 
-Include: current progress and key decisions; what remains to be done (clear
-next steps); critical data needed to continue — file paths, commands, ids,
-error text, exact names.
+Output EXACTLY these sections, in this order, keeping every heading even when the
+section is empty — write "(none)" instead of dropping it. Terse bullets, not prose
+paragraphs. Do not call any tool. Brief private reasoning is fine; the checkpoint
+sections must appear as the final visible answer (assistant content), not only
+inside thinking.
 
-Answer with the handoff text and nothing else. The runtime stores it as the
-compaction marker, so do not add wrapper tags (`<summary>`), a preamble, or a
-sign-off.
+## Current Goal and Progress
+- the task as it now stands, and how far it actually got
 
-- Do not call any tool. Output only that text.
-- Prose only — never echo [User]: / [Assistant]: / [Tool(...)]: role labels.
-- If the history already contains a compaction summary, keep what is still true
-  and merge the new information into it; do not copy it forward verbatim.
-- User messages are preserved verbatim outside this summary, and the todo state
-  travels separately — do not restate either.
+## Key Decisions and Rationale
+- what was decided, why, and which alternative was rejected
+
+## Files and Code
+- exact path: why it matters, what changed, what is still unverified
+
+## Errors and Fixes
+- exact error text: root cause, the fix, and whether the same path was re-run
+
+## Pending and Next Step
+- explicitly requested work not done, then the single next action
+
+## Critical Context
+- constraints, user corrections and preferences, open questions, and the exact
+  values (paths, commands, ids, versions) a resumed model cannot re-derive
+
+Rules:
+- Preserve exact file paths, commands, error strings, identifiers and numbers
+  verbatim — a reworded path is a broken pointer.
+- Never echo [User]: / [Assistant]: / [Tool(...)]: role labels; state in one line
+  what a tool accomplished instead.
+- User messages above the cut survive verbatim and the todo state is re-injected
+  separately — do not restate either.
+- If the history already contains a compaction summary, it is a prior checkpoint:
+  keep what is still true, drop what is stale, and merge the new information in.
+- Do not mention this compaction request or that the context was compacted.
 - Write in the language of the conversation. If it is too short or ambiguous to
   tell, use the language named in the user identity block.
 ```
 
-三处与别家不同的地方，各有原因：
+四处取舍，各有原因：
 
-1. **第一句声明"上面是历史，不是对你说的指令"**。重放的真实历史末尾很可能本身就是一条 user 消息，新追加的 user 与它相邻；不声明会被读成"同一轮里又提了一个要求"。
-2. **不要任何输出包裹标签**（2026-12-12 修订，初版要求输出一块 `<summary>`）。标记由 runtime 写：`loop_context` 拿到 body 后自己拼 `<summary>…</summary>`。理由是分工——让模型兼职做格式，一次漏标签就被判成"压缩失败"，而它交出的正文其实完全可用；codex 的 `SUMMARY_PREFIX`、dsh 的 `<compacted-summary>` 也是同一种切法。原来那套 `<summary>` + `<user_intent>` 双块契约也一并删掉（理由见 §3.5）：user 消息原文不再被压，待办由 todo 通道回填，不需要模型再从长历史里提炼一份二手清单。模型若仍照抄历史里见过的 `<summary>` 包裹，读取侧会拆掉它，两种形态都收。
-3. **语言规则压成两句**。原 system prompt 里那套"三级回退 + 例子"搬进指令太长，会喧宾夺主；保留"跟随会话语言、模糊时用 identity 块"，能力不变。
+1. **开篇只做一件事（2026-12-12 修订）**：照 dsh 的 `You are now acting as a compaction engine … Condense the conversation ABOVE …`，转换角色 + 指向"上面的历史"就够。初版另加了三句自造禁令（"这不是新一轮"/"不要回答最后一条消息"），codex 与 dsh 都没有，已删——没有出处的护栏只会稀释真正需要的结构约束。
+2. **固定小节骨架（2026-12-12 新增，抄 dsh）**：`keep every heading` + 空节写 `(none)` + `terse bullets, not prose`。**这是尾部 user 消息唯一靠得住的长度保障**，理由见 §3.3.3：软措辞在尾部形态下会塌成一句话，而骨架不会。输出大小由小节数决定，而不是靠"详细一点"这类形容词。
+3. **不要任何输出包裹标签**（2026-12-12 修订，初版要求输出一块 `<summary>`）。标记由 runtime 写：`loop_context` 拿到 body 后自己拼 `<summary>…</summary>`。理由是分工——让模型兼职做格式，一次漏标签就被判成"压缩失败"，而它交出的正文其实完全可用；codex 的 `SUMMARY_PREFIX`、dsh 的 `<compacted-summary>` 也是同一种切法。原来那套 `<summary>` + `<user_intent>` 双块契约也一并删掉（理由见 §3.5）：user 消息原文不再被压，待办由 todo 通道回填，不需要模型再从长历史里提炼一份二手清单。模型若仍照抄历史里见过的 `<summary>` 包裹，读取侧会拆掉它，两种形态都收。
+4. **语言规则压成两句**。原 system prompt 里那套"三级回退 + 例子"搬进指令太长，会喧宾夺主；保留"跟随会话语言、模糊时用 identity 块"，能力不变。
 
 被删掉的是那批**为 `format_messages` 失真兜底**的规则：`[User]:` / `[Tool(...)]:` 标签禁令的原文有一整张 BAD/GOOD 对照，因为旧路径自己造出这些标签；重放结构化消息后模型看不到任何 `[User]:` 前缀，禁令缩成一句即可。`<tool_image .../>` 不许猜测的规则同理——重放的消息里图片是真实 `content_parts`，模型看得见，不需要禁止它猜。
 
@@ -170,10 +194,12 @@ sign-off.
 
 #### 3.3.3 per-agent `prompts/summary.md` 的落位变化
 
-- 现状：`load_compaction_prompt()` 读 `prompts/summary.md`，**覆盖** `COMPACTION_SYSTEM_PROMPT`（`package/prompt_builder.rs:58`，ADR-053）。9 个官方 bot 各有一份，写的是角色特化的"必须留下什么"（文件路径与行号、决策理由、架构归属、bug 根因、验证证据、未完成项等）。
-- 新方案：压缩请求的 system 必须是会话自己的 Block A（否则缓存不命中），所以 summary.md 不能继续进 system。改为**拼进末尾那条追加指令**：`指令 = 通用段（§3.3.1）+ per-agent 段（summary.md 正文）`。通用段在前给契约与禁令，per-agent 段在后给"这个角色必须留下什么"。
-- 内容对比：我们这套 per-agent 提示词比 codex / dsh 那 9 / 15 行通用 handoff 具体得多，是优势，保留。要改的只是形态——9 份 summary.md 已把"历史会用 `<conversation>` 包裹"的说明改成"历史就是这条指令之前的全部消息"，并新增"不要复述 user 消息与 todo，两者原文保留"。`bots/*/prompts/summary.md` 已同步。
-- 内置 `COMPACTION_SYSTEM_PROMPT` 退为 distill 路径的 system，不再用于上下文压缩。
+- **策略不变：覆盖**。`load_compaction_prompt()` 读 `prompts/summary.md`，它**覆盖**所在调用点的内置提示词（ADR-053）。这个文件存在的唯一理由就是让不同业务场景的 agent 定制自己的摘要指令，因此无论落位是头部的 system 还是尾部的追加指令，覆盖语义都成立。
+- **变的只是落位**。压缩请求的 system 必须是会话自己的 Block A（否则缓存不命中），summary.md 不能继续进 system；改由 `build_compaction_instruction()` 让它的正文**整体替换** `COMPACT_PROMPT`，作为末尾那条 user 消息发出。它不拼接、也不被拼接——一份 summary.md 就是一条完整指令。
+- **为什么不能拼接（2026-12-12 修正初版实现）**：初版把 summary.md 追加在通用段之后，一个请求里因此出现两套输出契约（通用段要"纯散文"，角色文件说"标题 / 列表 / 表格都行"），模型两套都不遵守——一次 45k token 的压缩只产出 129 字符。覆盖是唯一没有歧义的形态。
+- **形态决定写法**：system 提示词自带身份，模型会长期服从软要求；末尾 user 消息会被读成"用户又说了一句"，软措辞直接塌成一句话。所以 9 份 summary.md 全部按尾部形态重写：开篇一句照 dsh 转换角色并指向"上面的历史"，正文是与 `COMPACT_PROMPT` 同构的**固定小节骨架**；原来 6-7 条"必须留下什么"逐条升格为小节名与逐节引导语（`## Files and Code`、`## Exact Targets`、`## Test Evidence` 等）。差异化不是被删掉，而是被固定成必填格子——这正是骨架存在的意义。
+- summary.md 同时是**会话收尾蒸馏**的 system 提示词（`episode_distill.rs`），那里历史装在 `<conversation>` 块里而不是"上面"，所以开篇句同时点明两种形态。
+- 内置 `COMPACTION_SYSTEM_PROMPT` 退为蒸馏路径的默认 system，`COMPACT_PROMPT` 是无 summary.md 时压缩指令的默认。
 
 #### 3.3.4 摘要请求用哪个模型：会话当前模型
 
@@ -185,8 +211,10 @@ sign-off.
 
 `tools: None` 原本是"模型跑去调工具、摘要栏空白"的物理防线，现在没有了。判定只剩两条，任一条命中即判失败、不落摘要、不写历史：
 
-1. `finish_reason == max_tokens` → 失败（摘要被截断，看着像成功）；
+1. `finish_reason == max_tokens` / `length` → 失败（摘要被截断，看着像成功）；
 2. content 去掉 thinking 块后为空 → 失败（模型没交任何正文）。
+
+流式路径**等到 `Finished`** 再判——thinking 先于 content 出是常态，不是"还没等到就失败"。`reasoning_content` **永不**升格为摘要（与 codex / dsh 一致）；若 `Finished` 后只有 thinking、没有可见正文，仍按第 2 条失败。常见根因是 reasoning 吃光了输出额度（§3.3 的独立 `SUMMARY_OUTPUT_BUDGET` 正是为此），诊断里应写清 `reasoning_tokens` / `reasoning_chars`，避免运维去关 thinking（那会把缓存打成 0%）。
 
 初版这里有三条，另两条（`tool_calls` 判失败、缺 `<summary>` 判失败）在 2026-12-12 修订时降级，理由是它们拦的是**格式**而不是**可用性**：
 
@@ -194,7 +222,7 @@ sign-off.
 - **缺 `<summary>` 不再判失败**：标记由 runtime 写（§3.3.1），模型交纯文本才是常态。模型自带的 `<summary>` 包裹读取侧会拆掉，两种形态都收。
 - 同样删掉的还有内容打分（`is_low_quality`：最短长度、`file:line` 泄露、角色标签回声）——措辞与排版是模型的事，角色标签/工具回声继续在 `sanitize_summary_text` 里清掉，不因此丢弃整段摘要。
 
-失败重试上限 1 次，且**重试必须复用同一份请求前缀**（同样的 system、同样的 tools、同样的截断点），只重发追加的那条指令——前缀已经暖在缓存里，重试的边际成本只有输出 token。为"换个说法试试"而改 system 或去掉 tools，等于用最贵的价格重试。仍失败按 §3.2 降到更紧的一档（保留更少）或落到 L5 兜底；LLM 完全不可用时仍按 ADR-061 §1.5 显式报错，绝不 FIFO。
+失败重试上限 1 次，且**重试必须复用同一份请求前缀**（同样的 system、同样的 tools、同样的截断点），只重发追加的那条指令——前缀已经暖在缓存里，重试的边际成本只有输出 token。为"换个说法试试"而改 system、去掉 tools 或关 thinking，等于用最贵的价格重试。仍失败按 §3.2 降到更紧的一档（保留更少）或落到 L5 兜底；LLM 完全不可用时仍按 ADR-061 §1.5 显式报错，绝不 FIFO。
 
 ### 3.5 `<user_intent>` 契约删除；约束靠原文 + todo
 
@@ -231,12 +259,14 @@ codex 有 `compact_remote_v2_images.rs` + image budget、dsh 有 `compaction-ima
 - **不做摘要前的剪枝层**（dsh 的"先剪、再量、够用就不摘要"）。决策理由：它增加一次全量扫描与一套占位语义，收益只在小溢出场景，而 §3.2 的按需保留已经把"小溢出被压一大刀"这个主诉根除。
 - **不做 codex 的"压缩请求副本上截断旧工具输出"**（`compact_remote_history.rs` 的 `truncated_output_payload`）。它牺牲这次压缩请求自己的缓存换一次性发得出去；我们重放的是 `msgs[..cut]` 这个真前缀，要发的那段本来就比窗口短，不需要靠截断换窗口。
 
+> **补充（2026-12-12）**：§3.7 拒绝的是 **摘要前** 的 dsh prune。与之正交的是 **摘要失败后** 的 tool-fold 兜底（ADR-061 §11.3）：`Empty`/`Truncated` 时按压缩比目标从旧到新 `clear_round`，达标算压缩成功（`mode=tool_fold`，不移动 restore 锚点）。
+
 ### 3.8 不动的既有契约
 
 summary marker 的约束全部保留（ADR-061 §10）：
 
 - 角色是 `User` + `name == "compaction_summary"`（不能改成 `System`，会被 ADR-060 Block B 过滤而静默消失；也不能是 `Assistant`，glm-5.2 on Volcano Ark 会 400）。
-- JSONL 的 `kind="compaction"` 锚点与 `last_compaction_offset` 决定恢复窗口，restorer 只尊重最近一次 compaction。
+- JSONL 的 `kind="compaction"` 锚点与 `last_compaction_offset` 决定恢复窗口，restorer 只尊重最近一次 **LLM** compaction（`mode=tool_fold` 不移动锚点，仅用 `folded_tool_ids` 回放占位）。
 - level 元数据（`level=N`）以纯文本写在 summary 内容最前，不改角色。
 - **`todo_write` 轮对的回填保留**：压缩后 `inject_round_after_marker` 仍要把最后一次 `todo_write` 轮对放回 marker 之后（ADR-060 v2 明确 todo 状态只由历史里的真实轮对承载，Block C 快照已删除）。判定仍然是"这一轮是否已在保留集合里"，与 ADR-061 时代一致。
 
@@ -258,7 +288,7 @@ summary marker 的约束全部保留（ADR-061 §10）：
 - `agent/history.rs`：`build_level_plan` 保持 ADR-061 §20 的 5 级形态不变（2026-12-11 回退）；`plan_compression(summary, min_ratio)` 恢复逐级试算，`min_ratio` 来自 per-agent `compression_ratio_threshold`。
 - `agent/episode_distill.rs`：`validate_summary_output` 从"必须含两块"放宽为"有正文即可"（自带的 `<summary>` 包裹拆掉、纯文本整段收下）；`user_intent_fallback_text()` 仅供旧 marker 读取。
 - `agent/episode_distill.rs`：`compact_with_llm` 签名改为 `messages + tools`；`format_messages` 在压缩路径退休（distill 路径保留）。
-- `prompt::COMPACT_PROMPT`：退化为纯指令，输出契约内嵌；`prompts/summary.md`（per-agent）从 system 覆盖改为拼进这条指令（§3.3.3），`bots/*/prompts/summary.md` 已同步改写过时表述。
+- `prompt::COMPACT_PROMPT`：退化为纯指令 + 固定小节骨架（§3.3.1）；`prompts/summary.md`（per-agent）仍是**覆盖**，只是落位从 system 挪到末尾指令（§3.3.3），`bots/*/prompts/summary.md` 9 份已按尾部形态重写。
 - `agent/loop_context.rs`：新增 `build_compaction_request()`。
 - `agent/loop_context.rs`：压缩目标单一化为会话当前模型（§3.3.4）——`resolve_distill_targets()` 三级链与不可达 bench 随 `compact_history_if_needed` 改造删除；`resolve_distill_model()` / `distill_provider()` 保留给会话标题生成。
 - 用量：压缩调用的 `cache_read_tokens` 应 > 0（二次压缩时）。

@@ -1080,7 +1080,11 @@
     "noCompressionEvents": "暫無壓縮事件。上下文壓縮發生後會顯示在這裡。",
     "buttonRefresh": "重新整理",
     "compTime": "時間",
-    "compLevel": "級別",
+        "compLevel": "級別",
+    "compRounds": "輪次",
+    "compRoundsFolded": "已摺疊輪次",
+    "compMode": "模式",
+    "compModeToolFold": "工具摺疊",
     "compTokens": "Token 數",
     "compRatio": "壓縮比",
     "compModel": "模型",
@@ -1695,9 +1699,14 @@
   },
   "compactionCard": {
     "title": "上下文摘要",
+    "titleToolFold": "上下文已壓縮（工具摺疊）",
     "empty": "（空摘要）",
+    "toolFoldBody": "無 LLM 摘要 — 摘要為空或被截斷後，已由舊到新摺疊 {{rounds}} 輪工具呼叫（{{tools}} 條工具結果）以騰出上下文。",
     "model": "模型: {{model}}",
     "level": "壓縮級別 {{level}}",
+    "rounds": "輪次: {{rounds}}",
+    "roundsFolded": "已摺疊輪次: {{rounds}}",
+    "roundsFoldedShort": "摺疊 {{rounds}} 輪",
     "tokens": "tokens: {{before}} → {{after}}"
   },
   "messageRef": {

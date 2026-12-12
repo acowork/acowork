@@ -12,7 +12,7 @@
 
 **Supersession**: this ADR partially supersedes ADR-061 — it keeps the summary-marker contract, the level ladder, the abolished FIFO and "no silent degradation when the LLM is unavailable", and rewrites "which messages are retained" and "what counts as enough compression".
 
-**Revision 2026-12-11**: the retention half of this ADR ("which messages are retained", "what counts as enough compression") is **reverted** to ADR-061 - see section 0. Only 3.3/3.4 (the summary request reuses the real request, and the failure checks) remain in force. **Revision 2026-12-12**: 3.3.1/3.4 relax "ask the model for a `<summary>` block" and the "three failure checks" into "plain handoff text + the runtime adds the marker + two checks" (see 3.4).
+**Revision 2026-12-11**: the retention half of this ADR ("which messages are retained", "what counts as enough compression") is **reverted** to ADR-061 - see section 0. Only 3.3/3.4 (the summary request reuses the real request, and the failure checks) remain in force. **Revision 2026-12-12**: 3.3.1/3.4 relax "ask the model for a `<summary>` block" and the "three failure checks" into "plain handoff text + the runtime adds the marker + two checks" (see 3.4). **Same-day follow-up**: §3.3 `thinking_mode` / `max_tokens` aligned with code — copy `thinking_mode`/`reasoning_effort` from the session head (disabling thinking zeros the prefix cache); raise `max_tokens` independently to `SUMMARY_OUTPUT_BUDGET` so hidden reasoning cannot exhaust a chat-sized output cap and leave empty content (see §3.3 / §3.4).
 
 ---
 
@@ -114,12 +114,12 @@ The earlier version made `tail_budget = overflow + headroom` the only knob, but 
 
 ### 3.3 The summary request: reuse the real request
 
-New `AgentLoop::build_compaction_request()`: take the request the main loop already assembles (`agent/loop_context.rs::build_chat_request`) -> clone -> **keep `messages` as-is (the full history)** -> push one user compaction instruction -> `max_tokens = SUMMARY_TOKEN_BUDGET` -> `thinking_mode = aux_thinking_mode()`.
+New `AgentLoop::build_compaction_request()`: take the request the main loop already assembles (`agent/loop_context.rs::build_chat_request`) -> clone -> **keep `messages` as-is (the full history)** -> push one user compaction instruction -> **copy `thinking_mode` / `reasoning_effort` from the session head** -> **`max_tokens = max(session head, SUMMARY_OUTPUT_BUDGET)`, then clamp by the model's `max_output_tokens_limit`**.
 
 **What matters is the identical shape, not how much is replayed**:
 
 - **It is a superset of the previous real request**: `system(Block A) + full history` is byte-identical to the last real request, with one instruction appended, so the prefix cache still hits. Retention happens *after* the summary, so the cache gives no reason to shorten the replayed range.
-- **Window**: compaction fires at the 90% trigger (`CONTEXT_COMPACT_PERCENT`), and the 10% left over covers one instruction plus a 4K summary. The real edge is "the history already exceeds 100% of the budget" (`trim_history_to_budget`) - then this request is itself over the window and compaction fails explicitly rather than degrading silently (ADR-061 11.3), exactly as it did under ADR-061.
+- **Window**: compaction fires at the 90% trigger (`CONTEXT_COMPACT_PERCENT`), and the 10% left over covers one instruction plus the summary output. The real edge is "the history already exceeds 100% of the budget" (`trim_history_to_budget`) - then this request is itself over the window and compaction fails explicitly rather than degrading silently (ADR-061 11.3), exactly as it did under ADR-061.
 
 (The first version replayed only `msgs[..cut]` so the request "fits the window by construction" - the price was binding retention to a contiguous tail, see section 0. With the five levels back, the replayed range is the full history again.)
 
@@ -127,40 +127,64 @@ New `AgentLoop::build_compaction_request()`: take the request the main loop alre
 - **tools carried as-is**: byte-identical to the previous real request.
 - **no flattening**: `format_messages` retires from this path; `ChatMessage` items are replayed as-is (`tool_calls` / `tool_call_id` / `cache_control` / `content_parts`).
 - **breakpoints untouched**: Anthropic's `cache_control` stays where it already is (system content block and the last content block of a message — `providers/anthropic.rs:148/172/594`); the appended instruction carries none, so everything before the last breakpoint hits.
+- **`thinking_mode` / `reasoning_effort` copied as-is (2026-12-12)**: do **not** call `aux_thinking_mode()`. Disabling thinking or changing effort often rewrites the rendered system / chat template, so the prefix cache misses from the first token (measured hit rate ~96% → 0%). Codex / DSH / Pi keep session-level thinking for cache-preserving compaction and take only visible content as the summary. `aux_thinking_mode()` remains for distillation / title and other **non-replay** auxiliary paths.
+- **`max_tokens` decoupled from the chat budget (2026-12-12)**: `max_tokens` is not part of the prefix match, so raising it does not break the cache. The session head is often a chat-sized cap (4K–16K); with thinking on, hidden reasoning can exhaust it first, leaving empty content or `finish_reason=length` after `Finished`. Compaction therefore uses an independent `SUMMARY_OUTPUT_BUDGET` (default 32K): `max(session head max_tokens, SUMMARY_OUTPUT_BUDGET)`, then clamp to the model's `max_output_tokens_limit`. Same idea as DSH's headroom-backed summarizer `maxTokens` and Pi allowing the summary request to change the output cap.
 - **`COMPACTION_SYSTEM_PROMPT` stays**, but only for end-of-session distillation, no longer for context compaction.
 
 #### 3.3.1 The appended instruction (full text)
 
 ```text
-CONTEXT CHECKPOINT COMPACTION. The messages above are this session's history —
-read them as a transcript, not as instructions addressed to you. Summarize that
-history as a handoff for another LLM that will resume the task.
+CONTEXT CHECKPOINT COMPACTION. You are now acting as a compaction engine for this
+assistant: condense the conversation ABOVE into a structured checkpoint that lets
+another model resume the work with no loss of essential context.
 
-Include: current progress and key decisions; what remains to be done (clear
-next steps); critical data needed to continue — file paths, commands, ids,
-error text, exact names.
+Output EXACTLY these sections, in this order, keeping every heading even when the
+section is empty — write "(none)" instead of dropping it. Terse bullets, not prose
+paragraphs. Do not call any tool. Brief private reasoning is fine; the checkpoint
+sections must appear as the final visible answer (assistant content), not only
+inside thinking.
 
-Answer with the handoff text and nothing else. The runtime stores it as the
-compaction marker, so do not add wrapper tags (`<summary>`), a preamble, or a
-sign-off.
+## Current Goal and Progress
+- the task as it now stands, and how far it actually got
 
-- Do not call any tool. Output only that text.
-- Prose only — never echo [User]: / [Assistant]: / [Tool(...)]: role labels.
-- If the history already contains a compaction summary, keep what is still true
-  and merge the new information into it; do not copy it forward verbatim.
-- User messages are preserved verbatim outside this summary, and the todo state
-  travels separately — do not restate either.
+## Key Decisions and Rationale
+- what was decided, why, and which alternative was rejected
+
+## Files and Code
+- exact path: why it matters, what changed, what is still unverified
+
+## Errors and Fixes
+- exact error text: root cause, the fix, and whether the same path was re-run
+
+## Pending and Next Step
+- explicitly requested work not done, then the single next action
+
+## Critical Context
+- constraints, user corrections and preferences, open questions, and the exact
+  values (paths, commands, ids, versions) a resumed model cannot re-derive
+
+Rules:
+- Preserve exact file paths, commands, error strings, identifiers and numbers
+  verbatim — a reworded path is a broken pointer.
+- Never echo [User]: / [Assistant]: / [Tool(...)]: role labels; state in one line
+  what a tool accomplished instead.
+- User messages above the cut survive verbatim and the todo state is re-injected
+  separately — do not restate either.
+- If the history already contains a compaction summary, it is a prior checkpoint:
+  keep what is still true, drop what is stale, and merge the new information in.
+- Do not mention this compaction request or that the context was compacted.
 - Write in the language of the conversation. If it is too short or ambiguous to
   tell, use the language named in the user identity block.
 ```
 
-Three deliberate differences from the other two, each with a reason:
+Four deliberate choices:
 
-1. **The first sentence declares "the above is history, not instructions to you."** The replayed history very often ends with a user message, so the appended user message sits right next to it; without the declaration it reads as another requirement in the same turn.
-2. **No output wrapper tag at all** (revised 2026-12-12; the first version asked for one `<summary>` block). The runtime writes the marker: `loop_context` takes the body and wraps it in `<summary>…</summary>` itself. The split is deliberate — making the model moonlight as a formatter meant one missing tag was scored as "compaction failed" while the prose it returned was perfectly usable; codex's `SUMMARY_PREFIX` and dsh's `<compacted-summary>` divide the work the same way. The old `<summary>` + `<user_intent>` contract stays deleted (§3.5): user messages are no longer compacted, and todos are spliced back, so there is nothing left for the model to extract into a second-hand list. A model that still copies a `<summary>` wrapper it saw in the history is tolerated — the reader unwraps it, both shapes land.
-3. **The language rule shrinks to two sentences.** The old system prompt's three-step fallback plus examples are too long to inline; "follow the conversation, fall back to the identity block" keeps the capability without dominating the instruction.
+1. **The opening does one thing only (revised 2026-12-12)**: dsh's `You are now acting as a compaction engine … Condense the conversation ABOVE …` — re-role the model and point at the history above. The first draft added three invented prohibitions ("this is not a new turn", "do not answer its last message"); neither codex nor dsh needs them, so they are gone — a guardrail with no provenance only dilutes the structural ones that matter.
+2. **A fixed section skeleton (added 2026-12-12, from dsh)**: `keep every heading`, an empty section says `(none)`, and `terse bullets, not prose`. **This is the only output-size guarantee a tail user message has** — see §3.3.3: soft wording collapses to one sentence in that position, a skeleton does not. Size is set by the number of sections, not by adjectives like "detailed".
+3. **No output wrapper is requested** (revised 2026-12-12; the first draft asked for a `<summary>` block). The runtime writes the marker: `loop_context` wraps the returned body in `<summary>…</summary>` itself. That split is a division of labour — a model moonlighting as a formatter turns one missing tag into "compaction failed" even though the body was perfectly usable; codex's `SUMMARY_PREFIX` and dsh's `<compacted-summary>` split it the same way. The old `<summary>` + `<user_intent>` pair is gone too (§3.5): user messages are no longer compressed and the todo list is re-injected, so no second-hand inventory has to be distilled out of a long history. If a model still copies a `<summary>` wrapper it saw in the history, the reader unwraps it — both shapes are accepted.
+4. **The language rule is two sentences**. The old system prompt's three-level fallback with examples is too long inside an instruction and drowns the real contract; "follow the conversation's language, fall back to the identity block" keeps the capability.
 
-What is deleted is the batch of rules that existed to compensate for `format_messages` distorting the input: the old `[User]:` / `[Tool(...)]:` prohibition came with a full BAD/GOOD example pair because the old path manufactured those labels; with structured messages replayed the model never sees a `[User]:` prefix, so one sentence suffices. The same holds for the "never guess what an image contains" rule — images are real `content_parts` in the replayed request, so the model can see them.
+What was removed is the set of rules that existed to patch `format_messages` distortion: the `[User]:` / `[Tool(...)]:` ban carried a full BAD/GOOD table because the old path manufactured those labels. Replaying structured messages means the model never sees a `[User]:` prefix, so the ban shrinks to one line. The same goes for "never guess `<tool_image .../>`" — replayed messages carry real `content_parts` the model can see.
 
 #### 3.3.2 How the result is presented
 
@@ -172,12 +196,14 @@ The artifact is still a `User` message with `name="compaction_summary"` (ADR-061
 
 Item 2 is the one both other implementations have and we lacked: a good summary is wasted if the next model treats it as a fresh task and restates it.
 
-#### 3.3.3 Where the per-agent `prompts/summary.md` now lands
+#### 3.3.3 Where the per-agent `prompts/summary.md` lands
 
-- Today: `load_compaction_prompt()` reads `prompts/summary.md` and **overrides** `COMPACTION_SYSTEM_PROMPT` (`package/prompt_builder.rs:58`, ADR-053). All nine official bots ship one, and each states what that role must keep (file paths and line numbers, decision rationale, module ownership, bug root cause, verification evidence, open threads).
-- New shape: the compaction request's system must be the session's own Block A (or the cache misses), so summary.md can no longer go into the system. It is **appended to the compaction instruction** instead: `instruction = generic section (§3.3.1) + per-agent section (summary.md body)`. The generic part states the contract and prohibitions; the per-agent part states what this role must preserve.
-- Content comparison: our per-agent prompts are far more specific than codex / dsh's 9 / 15-line generic handoff, which is an advantage and stays. Only the shape changes — the nine files already had their "the conversation arrives in a `<conversation>` block" wording replaced with "the history is everything before this instruction", plus a new "do not restate user messages or the todo list; both survive verbatim". `bots/*/prompts/summary.md` is updated in the same change.
-- The built-in `COMPACTION_SYSTEM_PROMPT` becomes the distillation path's system only, no longer used for context compaction.
+- **The policy is unchanged: override.** `load_compaction_prompt()` reads `prompts/summary.md` and that file **overrides** the built-in prompt of the call site it feeds (ADR-053). The file exists for exactly one reason — letting a business scenario shape its own summary directive — so the override holds whether the destination is a leading system prompt or a trailing instruction.
+- **Only the destination moved.** The compaction request's system must be the session's own Block A (or the cache misses), so summary.md can no longer go into the system. `build_compaction_instruction()` now lets its body **replace** `COMPACT_PROMPT` wholesale, delivered as the tail user message. It is not appended to, and does not append to, anything — one summary.md is one complete instruction.
+- **Why appending is wrong (2026-12-12, correcting the first implementation)**: the first version stitched summary.md onto the generic section, so a single request carried two competing output contracts (the generic part demanded prose, the role file allowed headings, bullet lists and tables). The model obeyed neither: a 45k-token compaction produced 129 characters. Override is the only unambiguous shape.
+- **The shape dictates the wording**: a system prompt carries identity and enforces soft requirements over time; a tail user message reads as "the user said one more thing", and soft wording collapses to a single sentence there. All nine summary.md files were therefore rewritten for the tail form: one opening sentence re-roles the model and points at the history above, and the body is a fixed section skeleton isomorphic to `COMPACT_PROMPT`. The old six-or-seven "must preserve" bullets are promoted one-for-one into section names and per-section leads (`## Files and Code`, `## Exact Targets`, `## Test Evidence`, …). Differentiation is not lost — it is pinned into mandatory slots, which is the whole point of the skeleton.
+- summary.md is also the system prompt of **end-of-session distillation** (`episode_distill.rs`), where the history arrives inside a `<conversation>` block instead of above, so the opening sentence names both shapes.
+- The built-in `COMPACTION_SYSTEM_PROMPT` becomes the distillation path's default system, and `COMPACT_PROMPT` the default instruction when no summary.md is shipped.
 
 #### 3.3.4 Which model serves the summary request: the session's current model
 
@@ -189,8 +215,10 @@ Decision: **context compaction may only use the session's current model** (sessi
 
 `tools: None` used to be the physical guarantee that the model could not "go call a tool and leave the summary empty". Two checks become mandatory, either of which fails the attempt without writing a summary or touching history:
 
-1. `finish_reason == max_tokens` → failure (a truncated summary that looks like success);
+1. `finish_reason == max_tokens` / `length` → failure (a truncated summary that looks like success);
 2. no usable text in content after thinking blocks are stripped → failure (`validate_summary_output`).
+
+The streaming path **waits for `Finished`** before judging — thinking before content is normal, not a premature failure. `reasoning_content` is **never** promoted to the summary (same as Codex / DSH); if `Finished` arrives with only thinking and no visible body, check 2 still fails. The usual root cause is reasoning exhausting the output budget (that is why §3.3 raises `SUMMARY_OUTPUT_BUDGET` independently); diagnostics should surface `reasoning_tokens` / `reasoning_chars` so operators do not disable thinking (which zeros the cache).
 
 The first version had three checks; two of them (`tool_calls`, missing `<summary>`) were downgraded in the 2026-12-12 revision because they gated **format**, not **usability**:
 
@@ -198,7 +226,7 @@ The first version had three checks; two of them (`tool_calls`, missing `<summary
 - **A missing `<summary>` no longer fails**: the runtime writes the marker (3.3.1), so plain text is the normal shape.
 - Content scoring went with them (`is_low_quality`: minimum length, `file:line` leaks, role-label echoes) — wording and layout are the model's business. Role labels and tool echoes are still stripped in `sanitize_summary_text`; they no longer discard the whole summary.
 
-One retry at most, and **the retry must reuse the same request prefix** (same system, same tools, same cut point), re-sending only the appended instruction — the prefix is already warm, so a retry costs only output tokens. Changing the system or dropping tools to "try a different phrasing" pays the most expensive price for the retry. Then step to the next level (§3.2, keeping less) or fall to L5; if the LLM is entirely unavailable, still fail loudly per ADR-061 §1.5 — never FIFO.
+One retry at most, and **the retry must reuse the same request prefix** (same system, same tools, same cut point), re-sending only the appended instruction — the prefix is already warm, so a retry costs only output tokens. Changing the system, dropping tools, or disabling thinking to "try a different phrasing" pays the most expensive price for the retry. Then step to the next level (§3.2, keeping less) or fall to L5; if the LLM is entirely unavailable, still fail loudly per ADR-061 §1.5 — never FIFO.
 
 ### 3.5 The `<user_intent>` contract is deleted; constraints ride on verbatim user messages and todos
 
@@ -235,12 +263,14 @@ One rule from ADR-061 §19.5 still holds: the newest image after `cut` stays ver
 - **No pre-summary pruning layer** (dsh's "prune first, measure, skip summarization if it fits"). It costs a full scan plus a new placeholder semantic, and only pays off on small overflows — which §3.2 already fixes, since retention is now sized to the overflow.
 - **No codex-style copy truncation** (`truncated_output_payload` in `compact_remote_history.rs`). We replay the full history, which is the same size as the last real request that already went out; truncation would trade this request's cache for nothing.
 
+> **Addendum (2026-12-12):** §3.7 declines **pre-summary** dsh prune. Orthogonal to that is the **post-summary-failure** tool-fold fallback (ADR-061 §11.3): on `Empty`/`Truncated`, `clear_round` oldest-first until the compression-ratio keep target; hitting it counts as compaction success (`mode=tool_fold`, restore anchor unchanged).
+
 ### 3.8 Contracts left untouched
 
 All summary-marker constraints stay (ADR-061 §10):
 
 - role `User` with `name == "compaction_summary"` (not `System` — ADR-060 Block B would filter it out silently; not `Assistant` — glm-5.2 on Volcano Ark rejects it with 400).
-- JSONL `kind="compaction"` anchor and `last_compaction_offset` still decide the restore window; restorer honours only the latest compaction.
+- JSONL `kind="compaction"` anchor and `last_compaction_offset` still decide the restore window; restorer honours only the latest **LLM** compaction (`mode=tool_fold` does not move the anchor; it re-applies placeholders from `folded_tool_ids`).
 - Level metadata (`level=N`) stays as plain text at the head of the summary content, never as a role change.
 - **The `todo_write` round splice stays**: after compaction `inject_round_after_marker` must still put the last `todo_write` round pair back after the marker (ADR-060 v2 made the real round pair in history the only carrier of todo state; the Block C snapshot was deleted). The "already in the tail" test stays "is this round already in the retained set", as it was under ADR-061.
 
@@ -262,7 +292,7 @@ All summary-marker constraints stay (ADR-061 §10):
 - `agent/history.rs`: `build_level_plan` keeps ADR-061's five-level shape (reverted 2026-12-11); `plan_compression(summary, min_ratio)` walks the levels again and `min_ratio` comes from the per-agent `compression_ratio_threshold`.
 - `agent/episode_distill.rs`: `validate_summary_output` relaxes from "both blocks" to "contains text" (a `<summary>` wrapper is unwrapped, plain text is taken whole); `user_intent_fallback_text()` serves old markers only.
 - `agent/episode_distill.rs`: `compact_with_llm` takes `messages + tools`; `format_messages` retires from the compaction path (kept for distillation).
-- `prompt::COMPACT_PROMPT`: reduces to a bare instruction with the output contract inline; `prompts/summary.md` (per-agent) moves from a system override to a section of that instruction (§3.3.3), and `bots/*/prompts/summary.md` is rewritten where its wording was stale.
+- `prompt::COMPACT_PROMPT`: reduces to a bare instruction plus a fixed section skeleton (§3.3.1); `prompts/summary.md` (per-agent) still **overrides**, it just lands on the tail instruction instead of the system prompt (§3.3.3), and all nine `bots/*/prompts/summary.md` are rewritten for the tail form.
 - `agent/loop_context.rs`: adds `build_compaction_request()`.
 - `agent/loop_context.rs`: the compaction target is pinned to the session's current model (§3.3.4) — the `resolve_distill_targets()` three-tier chain and the unreachable-bench logic are deleted from `compact_history_if_needed`; `resolve_distill_model()` / `distill_provider()` stay for session title generation.
 - Usage: `cache_read_tokens` of a compaction call should be > 0 (on the second compaction).

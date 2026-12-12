@@ -186,6 +186,15 @@ export function CompressionHistoryCard({
                     { k: t("rightPanel.compLevel"), v: m.level },
                     { k: t("rightPanel.compTokens"), v: `${formatTokens(before)} → ${formatTokens(after)}` },
                     { k: t("rightPanel.compRatio"), v: ratio },
+                    ...(m.llm_rounds && m.llm_rounds > 0
+                      ? [{ k: t("rightPanel.compRounds"), v: m.llm_rounds }]
+                      : []),
+                    ...(m.mode === "tool_fold"
+                      ? [{ k: t("rightPanel.compMode"), v: t("rightPanel.compModeToolFold") }]
+                      : []),
+                    ...(m.rounds_folded && m.rounds_folded > 0
+                      ? [{ k: t("rightPanel.compRoundsFolded"), v: m.rounds_folded }]
+                      : []),
                     ...(m.model ? [{ k: t("rightPanel.compModel"), v: m.model }] : []),
                     ...(m.compacted_from_id || m.compacted_to_id
                       ? [{

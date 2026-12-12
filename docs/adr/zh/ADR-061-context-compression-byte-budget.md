@@ -453,21 +453,24 @@ pub fn make_compressed_placeholder(tool_name: &str) -> String {
 
 ### 11.3 极端场景行为
 
-LLM 不可用 / 压缩失败时：
+> **修订（2026-12-12）**：`Empty` / `Truncated`（含三轮 tool-stub 仍无正文）不再直接失败。先走确定性 **tool-fold 兜底**：按 `compression_ratio_threshold` 算出目标保留量（默认 0.90 → 窗口的 10%），从最旧 tool-round 起 `clear_round`，直到 `current_tokens ≤ target`。达标视为压缩成功（`CompactingEnded` + `kind=compaction` 卡片，`mode=tool_fold`，无 LLM 摘要正文，元数据含 `rounds_folded` / 前后 token）；**不移动** `last_compaction_offset`，restorer 用 `folded_tool_ids` 回放占位。达不到目标仍 `CompactionFailed`。取消 / 超时不变。仍拒绝 FIFO。
+
+LLM 不可用 / 不可 fold 的失败时：
 
 ```rust
 match compact_via_llm(...).await {
-    Ok(artifacts) => { /* 8 级 plan + apply */ }
+    Ok(artifacts) => { /* 5 级 plan + apply */ }
+    Err(Empty | Truncated) => { /* fold_tools_to_target; success or CompactionFailed */ }
     Err(e) => {
         tracing::error!(error = %e, "LLM compaction failed — refusing to fall back to FIFO");
-        // 1. 不修改 history
-        // 2. emit ChunkEvent::Error
+        // 1. 不修改 history（fold 未触发时）
+        // 2. emit CompactionCancelled / CompactionFailed
         return CompactResult::LlmUnavailable { reason: e };
     }
 }
 ```
 
-前端响应：`ChunkEvent::Error { user_message: "Context compaction failed. Please start a new conversation or compress manually.", error_type: "ContextOverflow" }`。
+前端响应：硬失败仍走 `ContextOverflow` / 失败 toast；tool-fold 成功走摘要卡片（仅元数据）。
 
 用户可选动作：新建会话 / 手动选更大 context window 的模型 / 手动触发压缩（已有 "Compress Summary" 按钮）。
 

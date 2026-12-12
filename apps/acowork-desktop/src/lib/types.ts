@@ -1149,6 +1149,9 @@ export interface ChatMessage {
 
 }
 
+/** How the compaction event was produced (mirrors backend `CompactionMode`). */
+export type CompactionMode = "llm" | "tool_fold";
+
 /** Compaction event metadata (mirrors backend `CompactionEventMeta`).
  *  Carried inside `ConversationEntry.metadata` when `kind === "compaction"`. */
 export interface CompactionEventMeta {
@@ -1164,6 +1167,14 @@ export interface CompactionEventMeta {
   before_tokens: number;
   /** History token estimate after compaction (diagnostic only) */
   after_tokens: number;
+  /** LLM stream rounds used for the summarizer (1 = first shot; >1 after tool stubs). */
+  llm_rounds?: number;
+  /** `llm` (default) or `tool_fold` fallback after Empty/Truncated. */
+  mode?: CompactionMode;
+  /** Tool-fold only: assistant tool-rounds folded oldest → newest. */
+  rounds_folded?: number;
+  /** Tool-fold only: tool_call_ids whose results became placeholders. */
+  folded_tool_ids?: string[];
 }
 
 /** Token usage stats */

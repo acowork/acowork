@@ -94,6 +94,8 @@ export function CompactionCard({ summary, meta, timestampMs }: CompactionCardPro
   const hasTokenStats = before > 0 || after > 0;
   const beforeStr = before >= 1000 ? `${(before / 1000).toFixed(1)}k` : `${before}`;
   const afterStr = after >= 1000 ? `${(after / 1000).toFixed(1)}k` : `${after}`;
+  const isToolFold = meta?.mode === "tool_fold";
+  const title = isToolFold ? t("compactionCard.titleToolFold") : t("compactionCard.title");
 
   return (
     <div className="my-1 max-w-[var(--content-max-width)]">
@@ -105,10 +107,15 @@ export function CompactionCard({ summary, meta, timestampMs }: CompactionCardPro
         style={{ fontSize: CARD_FONT_SIZE }}
       >
         <FileText className="h-3.5 w-3.5 shrink-0 text-text-tertiary" />
-        <span className="shrink-0 font-medium">{t("compactionCard.title")}</span>
+        <span className="shrink-0 font-medium">{title}</span>
         {hasTokenStats && (
           <span className="shrink-0 text-text-tertiary ">
             · {beforeStr} → {afterStr} tokens
+          </span>
+        )}
+        {isToolFold && meta?.rounds_folded != null && meta.rounds_folded > 0 && (
+          <span className="shrink-0 text-text-tertiary">
+            · {t("compactionCard.roundsFoldedShort", { rounds: meta.rounds_folded })}
           </span>
         )}
         {expanded ? (
@@ -130,7 +137,14 @@ export function CompactionCard({ summary, meta, timestampMs }: CompactionCardPro
             className="prose prose-sm max-w-none text-text-secondary dark:prose-invert  select-text"
             style={{ fontSize: CARD_FONT_SIZE }}
           >
-            {summary ? (
+            {isToolFold ? (
+              <p className="m-0 text-text-secondary">
+                {t("compactionCard.toolFoldBody", {
+                  rounds: meta?.rounds_folded ?? 0,
+                  tools: meta?.folded_tool_ids?.length ?? 0,
+                })}
+              </p>
+            ) : summary ? (
               <ReactMarkdown remarkPlugins={[remarkGfm]} urlTransform={markdownUrlTransform} components={markdownComponents}>{summary}</ReactMarkdown>
             ) : (
               <span className="italic text-text-tertiary">{t("compactionCard.empty")}</span>
@@ -143,6 +157,12 @@ export function CompactionCard({ summary, meta, timestampMs }: CompactionCardPro
             {meta?.model && <span>{t("compactionCard.model", { model: meta.model })}</span>}
             {meta?.level != null && meta.level > 0 && (
               <span>{t("compactionCard.level", { level: meta.level })}</span>
+            )}
+            {meta?.llm_rounds != null && meta.llm_rounds > 0 && (
+              <span>{t("compactionCard.rounds", { rounds: meta.llm_rounds })}</span>
+            )}
+            {isToolFold && meta?.rounds_folded != null && meta.rounds_folded > 0 && (
+              <span>{t("compactionCard.roundsFolded", { rounds: meta.rounds_folded })}</span>
             )}
             <span>{formatTime(timestampMs)}</span>
             {hasTokenStats && (

@@ -4801,6 +4801,12 @@ export function convertConversationEntry(
         model: meta.model as string | undefined,
         before_tokens: (meta.before_tokens as number) ?? 0,
         after_tokens: (meta.after_tokens as number) ?? 0,
+        llm_rounds: (meta.llm_rounds as number) ?? 0,
+        mode: (meta.mode as "llm" | "tool_fold" | undefined) ?? "llm",
+        rounds_folded: (meta.rounds_folded as number) ?? 0,
+        folded_tool_ids: Array.isArray(meta.folded_tool_ids)
+          ? (meta.folded_tool_ids as string[])
+          : undefined,
       },
     };
   }

@@ -416,21 +416,24 @@ pub fn make_compressed_placeholder(tool_name: &str) -> String {
 
 ### 11.3 Behavior in Extreme Scenarios
 
-When the LLM is unavailable / compression fails:
+> **Revision (2026-12-12):** `Empty` / `Truncated` (including three tool-stub rounds with no visible text) no longer fail immediately. A deterministic **tool-fold fallback** runs first: target keep size is `window × (1 − compression_ratio_threshold)` (default 0.90 → 10% of the window), then `clear_round` from the oldest tool-round until `current_tokens ≤ target`. Hitting the target counts as compaction success (`CompactingEnded` + a `kind=compaction` card with `mode=tool_fold`, no LLM summary body, metadata carries `rounds_folded` / before·after tokens); **`last_compaction_offset` is not moved** — the restorer re-applies placeholders from `folded_tool_ids`. Missing the target still yields `CompactionFailed`. Cancel / timeout unchanged. FIFO remains forbidden.
+
+When the LLM is unavailable / fold cannot reach the target:
 
 ```rust
 match compact_via_llm(...).await {
-    Ok(artifacts) => { /* 8-level plan + apply */ }
+    Ok(artifacts) => { /* 5-level plan + apply */ }
+    Err(Empty | Truncated) => { /* fold_tools_to_target; success or CompactionFailed */ }
     Err(e) => {
         tracing::error!(error = %e, "LLM compaction failed — refusing to fall back to FIFO");
-        // 1. do not modify history
-        // 2. emit ChunkEvent::Error
+        // 1. do not modify history (when fold did not run)
+        // 2. emit CompactionCancelled / CompactionFailed
         return CompactResult::LlmUnavailable { reason: e };
     }
 }
 ```
 
-Frontend response: `ChunkEvent::Error { user_message: "Context compaction failed. Please start a new conversation or compress manually.", error_type: "ContextOverflow" }`.
+Frontend: hard failures still use the overflow / failure toast; tool-fold success uses the compaction card (metadata only).
 
 User-selectable actions: create a new session / manually pick a model with a larger context window / manually trigger compression (the "Compress Summary" button already exists).
 

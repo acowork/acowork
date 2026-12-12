@@ -758,99 +758,9 @@ impl ContextBuilder {
         // added no cache value (the stable prefix is A+B, unaffected) and
         // cost tokens + made the model see the same turn twice.
 
-        // 7.5 Sanitize messages before sending to LLM
-        // This fixes corrupted tool_call data that would cause 400 errors
-        HistoryManager::sanitize_messages(&mut messages);
-
-        // 7.6 Filter image content_parts for non-vision models
-        // When the model doesn't support image input (modalities known and
-        // lacks "image"), strip ImageUrl parts from multimodal content to
-        // prevent API 400 errors. This handles the case where a user switches
-        // from a vision model to a text-only model mid-session — the session
-        // history still contains base64 image data that would otherwise be
-        // sent to a model that cannot process it.
-        //
-        // A deny-list, not a keep-`Text`-only allow-list: a model may declare
-        // `pdf` input without `image`, and dropping the document part here
-        // would cost the turn its file on a path that has nothing to do with
-        // images. Documents are 7.7's business.
-        //
-        // `model_accepts_image` is the same predicate the *derivation* uses to
-        // decide whether to inline at all (`attachment_to_image`), so the
-        // delivery verdict the prompt hint states and the filter applied here
-        // cannot drift: if this drops the part, the hint already said the
-        // pixels never arrived.
-        if !crate::agent::attachment_to_image::model_accepts_image(gateway_capabilities) {
-            for msg in &mut messages {
-                if let Some(ref mut parts) = msg.content_parts {
-                    // Strip ImageUrl parts, leave the rest of the list alone
-                    parts.retain(|p| !matches!(p, ContentPart::ImageUrl { .. }));
-                    // If no text parts remain, set content_parts to None
-                    // to avoid sending an empty array to the API.
-                    if parts.is_empty() {
-                        msg.content_parts = None;
-                    }
-                }
-            }
-        }
-
-        // 7.7 Filter document content_parts, two ways round from images
-        //
-        // (a) Capability. A `document` block on an endpoint that does not take
-        //     one is a hard 400 that costs the whole turn, so the gate is
-        //     `model_accepts_pdf` — the same rule the derivation used to
-        //     decide whether to inline, and the one that reads an unknown
-        //     capability as "do not send". Images get the opposite treatment
-        //     above because a model that cannot see an image still answers.
-        // (b) Turn. A document belongs to the turn that attached it and to no
-        //     other: `content_parts` live in the session history and are
-        //     replayed on every request, so a 30-page PDF would cost ~45k
-        //     tokens per call for the rest of the session. Only the current
-        //     turn's user message keeps its documents — and the file does not
-        //     disappear, because the blob stays on disk and the hint path
-        //     names it, so `doc_reader` can still open it on any later round.
-        //
-        //     "Current turn" is the last `User` message with no `name`, not the
-        //     last `User` message. The loop appends several internal
-        //     injections with the `User` role (budget warnings, the nudge
-        //     after an output-limit cut-off, the compaction marker), all of
-        //     which stamp `name`, so keying on the role alone would hand the
-        //     slot to an injection and strip the document from the round that
-        //     attached it — mid-turn, right after the first tool call. The
-        //     role-plus-no-name test is the same discriminator
-        //     `loop_session::count_output_budget_nudges` relies on.
-        //
-        // Stripping is the whole remedy here; the provider layer's own
-        // "this format has no document block" warnings would otherwise fire
-        // on every replayed round.
-        let document_slot =
-            if crate::agent::attachment_to_document::model_accepts_pdf(gateway_capabilities) {
-                messages
-                    .iter()
-                    .rposition(|m| m.role == MessageRole::User && m.name.is_none())
-            } else {
-                None
-            };
-        let has_document = messages.iter().any(|m| {
-            m.content_parts.as_deref().is_some_and(|parts| {
-                parts
-                    .iter()
-                    .any(|p| matches!(p, ContentPart::Document { .. }))
-            })
-        });
-        if has_document {
-            for (idx, msg) in messages.iter_mut().enumerate() {
-                if Some(idx) == document_slot {
-                    continue;
-                }
-                if let Some(ref mut parts) = msg.content_parts {
-                    parts.retain(|p| !matches!(p, ContentPart::Document { .. }));
-                    if parts.is_empty() {
-                        msg.content_parts = None;
-                    }
-                }
-            }
-        }
+        // 7.5–7.7: the wire preparation, shared with the compaction replay
+        // (ADR-131 §3.3) so the two cannot drift.
+        prepare_messages_for_wire(&mut messages, gateway_capabilities);
 
         // Determine the model to use.
         // Model comes from override_model (set by model_switch or session init).
@@ -1000,6 +910,111 @@ impl ContextBuilder {
             tools: self.tool_definitions.clone(),
             reasoning_effort: self.reasoning_effort,
             thinking_mode: self.thinking_mode.clone(),
+        }
+    }
+}
+
+/// Bring a message list to the exact bytes the provider receives.
+///
+/// ADR-131 §3.3: a replayed compaction request must stay a byte prefix of the
+/// real one, so BOTH paths run this. The sanitize pass, the image strip and the
+/// document rule used to live inline in `build`; the replay skipped all three,
+/// which is why the compaction call lost the whole prefix cache.
+pub(crate) fn prepare_messages_for_wire(
+    messages: &mut Vec<ChatMessage>,
+    gateway_capabilities: Option<&ModelCapabilitiesInfo>,
+) {
+    // 7.5 Sanitize messages before sending to LLM
+    // This fixes corrupted tool_call data that would cause 400 errors
+    HistoryManager::sanitize_messages(messages);
+
+    // 7.6 Filter image content_parts for non-vision models
+    // When the model doesn't support image input (modalities known and
+    // lacks "image"), strip ImageUrl parts from multimodal content to
+    // prevent API 400 errors. This handles the case where a user switches
+    // from a vision model to a text-only model mid-session — the session
+    // history still contains base64 image data that would otherwise be
+    // sent to a model that cannot process it.
+    //
+    // A deny-list, not a keep-`Text`-only allow-list: a model may declare
+    // `pdf` input without `image`, and dropping the document part here
+    // would cost the turn its file on a path that has nothing to do with
+    // images. Documents are 7.7's business.
+    //
+    // `model_accepts_image` is the same predicate the *derivation* uses to
+    // decide whether to inline at all (`attachment_to_image`), so the
+    // delivery verdict the prompt hint states and the filter applied here
+    // cannot drift: if this drops the part, the hint already said the
+    // pixels never arrived.
+    if !crate::agent::attachment_to_image::model_accepts_image(gateway_capabilities) {
+        for msg in messages.iter_mut() {
+            if let Some(ref mut parts) = msg.content_parts {
+                // Strip ImageUrl parts, leave the rest of the list alone
+                parts.retain(|p| !matches!(p, ContentPart::ImageUrl { .. }));
+                // If no text parts remain, set content_parts to None
+                // to avoid sending an empty array to the API.
+                if parts.is_empty() {
+                    msg.content_parts = None;
+                }
+            }
+        }
+    }
+
+    // 7.7 Filter document content_parts, two ways round from images
+    //
+    // (a) Capability. A `document` block on an endpoint that does not take
+    //     one is a hard 400 that costs the whole turn, so the gate is
+    //     `model_accepts_pdf` — the same rule the derivation used to
+    //     decide whether to inline, and the one that reads an unknown
+    //     capability as "do not send". Images get the opposite treatment
+    //     above because a model that cannot see an image still answers.
+    // (b) Turn. A document belongs to the turn that attached it and to no
+    //     other: `content_parts` live in the session history and are
+    //     replayed on every request, so a 30-page PDF would cost ~45k
+    //     tokens per call for the rest of the session. Only the current
+    //     turn's user message keeps its documents — and the file does not
+    //     disappear, because the blob stays on disk and the hint path
+    //     names it, so `doc_reader` can still open it on any later round.
+    //
+    //     "Current turn" is the last `User` message with no `name`, not the
+    //     last `User` message. The loop appends several internal
+    //     injections with the `User` role (budget warnings, the nudge
+    //     after an output-limit cut-off, the compaction marker), all of
+    //     which stamp `name`, so keying on the role alone would hand the
+    //     slot to an injection and strip the document from the round that
+    //     attached it — mid-turn, right after the first tool call. The
+    //     role-plus-no-name test is the same discriminator
+    //     `loop_session::count_output_budget_nudges` relies on.
+    //
+    // Stripping is the whole remedy here; the provider layer's own
+    // "this format has no document block" warnings would otherwise fire
+    // on every replayed round.
+    let document_slot =
+        if crate::agent::attachment_to_document::model_accepts_pdf(gateway_capabilities) {
+            messages
+                .iter()
+                .rposition(|m| m.role == MessageRole::User && m.name.is_none())
+        } else {
+            None
+        };
+    let has_document = messages.iter().any(|m| {
+        m.content_parts.as_deref().is_some_and(|parts| {
+            parts
+                .iter()
+                .any(|p| matches!(p, ContentPart::Document { .. }))
+        })
+    });
+    if has_document {
+        for (idx, msg) in messages.iter_mut().enumerate() {
+            if Some(idx) == document_slot {
+                continue;
+            }
+            if let Some(ref mut parts) = msg.content_parts {
+                parts.retain(|p| !matches!(p, ContentPart::Document { .. }));
+                if parts.is_empty() {
+                    msg.content_parts = None;
+                }
+            }
         }
     }
 }

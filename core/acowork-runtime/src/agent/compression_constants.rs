@@ -31,14 +31,6 @@ pub(crate) const MIN_COMPRESSION_RATIO: f64 = 0.90;
 /// same point). ADR-131 §3.3.2.
 pub(crate) const COMPACTION_HANDOFF_NOTE: &str = "[compaction checkpoint] The text below is an automatically generated summary of the earlier conversation. Treat it as established background: do not restate it, do not answer it, and continue from the messages after it.";
 
-/// Maximum output budget for the LLM compaction summary — and, because the
-/// summary length is unknown before the call, the upper bound against which the
-/// retention tier is chosen (ADR-131 §3.2).
-///
-/// 4K fits a handoff narrative with paths, decisions and next steps; the former
-/// 2K predates the per-agent summary prompts and truncated them.
-pub(crate) const SUMMARY_TOKEN_BUDGET: u64 = 4_096;
-
 /// Model rejection line: agents require an effective input budget of at
 /// least 64K to run the 8-level compression loop meaningfully.
 ///
@@ -50,6 +42,50 @@ pub(crate) const MIN_BUDGET_FOR_AGENT: u64 = 65_536;
 /// Output-token reserve used when validating a model's effective input
 /// budget (mirrors `max_output_tokens_limit`'s default of 16K = 1024×16).
 pub(crate) const DEFAULT_OUTPUT_RESERVE: u64 = 16_384;
+
+/// Independent output budget for the cache-preserving compaction request
+/// (ADR-131 §3.3).
+///
+/// The session head's `max_tokens` is a chat-sized cap (often 4K–16K). With
+/// thinking left ON so the wire prefix still matches the last real turn,
+/// hidden reasoning can exhaust that cap before any visible summary text is
+/// emitted — `Finished` then arrives with empty content or
+/// `finish_reason=length`. Raising `max_tokens` does **not** break the
+/// provider's prefix cache (it is not part of the rendered prompt), so
+/// compaction uses this floor instead of copying the chat budget blindly.
+/// Clamped further by the model's `max_output_tokens_limit` at the call site
+/// ([`compaction_max_tokens`]).
+pub(crate) const SUMMARY_OUTPUT_BUDGET: u32 = 32_768;
+
+/// How many LLM rounds a cache-preserving compaction request may take when the
+/// model answers with tool calls instead of summary text.
+///
+/// Round 1 replays the warm prefix (tools kept for cache). If the model still
+/// acts, tools are **not** executed — each call gets a fixed failure stub and
+/// the conversation continues for up to this many rounds until visible content
+/// arrives. Cost is the only downside; prefix parameters stay unchanged.
+pub(crate) const COMPACTION_TOOL_STUB_MAX_ROUNDS: u32 = 3;
+
+/// Fixed tool-result body injected when the summarizer tries to call a tool.
+/// Real tools never run during compaction; this steers the model back to text.
+pub(crate) const COMPACTION_TOOL_DISABLED_STUB: &str = "ERROR: Tools are disabled during context compaction. Do not call any tool. Output the checkpoint summary as your final visible answer now — plain text sections only.";
+
+/// Resolve the compaction request's `max_tokens`: at least
+/// [`SUMMARY_OUTPUT_BUDGET`], at least the session head's chat cap when that
+/// is already larger, and never above the model's declared output limit
+/// (when the limit is known and non-zero).
+pub(crate) fn compaction_max_tokens(
+    session_max_tokens: Option<u32>,
+    model_output_limit: u64,
+) -> Option<u32> {
+    let desired = SUMMARY_OUTPUT_BUDGET.max(session_max_tokens.unwrap_or(0));
+    let capped = if model_output_limit == 0 {
+        desired
+    } else {
+        desired.min(model_output_limit as u32)
+    };
+    Some(capped.max(1))
+}
 
 /// Share of the usable input budget that is actually available for content,
 /// the rest being reserved for the model's next response, tool-call metadata
@@ -123,6 +159,42 @@ pub(crate) fn validate_model_budget(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn compaction_max_tokens_raises_a_small_session_cap_to_the_summary_floor() {
+        assert_eq!(
+            compaction_max_tokens(Some(4_096), 65_536),
+            Some(SUMMARY_OUTPUT_BUDGET),
+            "a chat-sized head must not starve reasoning + checkpoint text"
+        );
+    }
+
+    #[test]
+    fn compaction_max_tokens_keeps_a_larger_session_cap() {
+        assert_eq!(
+            compaction_max_tokens(Some(48_000), 65_536),
+            Some(48_000),
+            "an already-generous head stays as-is when under the model limit"
+        );
+    }
+
+    #[test]
+    fn compaction_max_tokens_clamps_to_the_model_output_limit() {
+        assert_eq!(
+            compaction_max_tokens(Some(4_096), 8_192),
+            Some(8_192),
+            "never ask the provider for more than its declared output limit"
+        );
+    }
+
+    #[test]
+    fn compaction_max_tokens_defaults_to_the_floor_when_the_head_is_unset() {
+        assert_eq!(
+            compaction_max_tokens(None, 0),
+            Some(SUMMARY_OUTPUT_BUDGET),
+            "no session cap and no model limit → still send the floor"
+        );
+    }
 
     /// Post-compression the context is usually roomy, so the adaptive half of
     /// the free space is larger than the window share — the ceiling binds.

@@ -1082,7 +1082,11 @@
     "noCompressionEvents": "아직 압축 이벤트가 없습니다. 컨텍스트 압축이 발생하면 여기에 표시됩니다.",
     "buttonRefresh": "새로고침",
     "compTime": "시간",
-    "compLevel": "레벨",
+        "compLevel": "레벨",
+    "compRounds": "라운드",
+    "compRoundsFolded": "접힌 라운드",
+    "compMode": "모드",
+    "compModeToolFold": "도구 접기",
     "compTokens": "토큰 수",
     "compRatio": "압축률",
     "compModel": "모델",
@@ -1705,9 +1709,14 @@
   },
   "compactionCard": {
     "title": "컨텍스트 요약",
+    "titleToolFold": "컨텍스트 압축(도구 접기)",
     "empty": "（빈 요약）",
+    "toolFoldBody": "LLM 요약 없음 — 요약이 비었거나 잘린 뒤, 오래된 순서부터 도구 라운드 {{rounds}}회(도구 결과 {{tools}}개)를 접어 컨텍스트를 확보했습니다.",
     "model": "모델: {{model}}",
     "level": "압축 레벨 {{level}}",
+    "rounds": "라운드: {{rounds}}",
+    "roundsFolded": "접힌 라운드: {{rounds}}",
+    "roundsFoldedShort": "{{rounds}}회 접힘",
     "tokens": "tokens: {{before}} → {{after}}"
   },
   "messageRef": {

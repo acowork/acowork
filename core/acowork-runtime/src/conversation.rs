@@ -453,6 +453,24 @@ pub fn record_seed_at(path: &Path, start: u64) -> Option<String> {
     record_seed_before(path, Some(start))
 }
 
+/// How a compaction event was produced.
+///
+/// - [`Self::Llm`]: cache-preserving summary + 5-level retention (default).
+/// - [`Self::ToolFold`]: LLM summary failed (Empty/Truncated); tool results
+///   were folded oldest-first until the compression-ratio target. Not a
+///   restore anchor — see [`ConversationSession::append_compaction_event`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum CompactionMode {
+    #[default]
+    Llm,
+    ToolFold,
+}
+
+fn is_default_compaction_mode(mode: &CompactionMode) -> bool {
+    matches!(mode, CompactionMode::Llm)
+}
+
 /// Structured metadata payload for `kind="compaction"` entries.
 ///
 /// Stored in `ConversationEntry.metadata` as a JSON object so legacy
@@ -469,7 +487,7 @@ pub struct CompactionEventMeta {
     pub compacted_to_id: String,
     /// ADR-061: compression level (1-8) applied by this compaction event.
     /// Diagnostic only; the restorer anchors on the event's *position* in
-    /// the log, not on this value.
+    /// the log, not on this value. Tool-fold fallback uses `0`.
     pub level: u8,
     /// Compaction model used (diagnostic only).
     #[serde(default, skip_serializing_if = "String::is_empty")]
@@ -478,6 +496,26 @@ pub struct CompactionEventMeta {
     pub before_tokens: u64,
     /// History token estimate after compaction (diagnostic only).
     pub after_tokens: u64,
+    /// How many LLM stream rounds the summarizer took (1 = first-shot text;
+    /// >1 = tool-stub continuations). Diagnostic / UI only; absent on older
+    /// events → 0.
+    #[serde(default, skip_serializing_if = "is_zero_u32")]
+    pub llm_rounds: u32,
+    /// Production path: LLM summary (default) or tool-fold fallback.
+    #[serde(default, skip_serializing_if = "is_default_compaction_mode")]
+    pub mode: CompactionMode,
+    /// Tool-fold only: how many assistant tool-rounds were folded.
+    #[serde(default, skip_serializing_if = "is_zero_u32")]
+    pub rounds_folded: u32,
+    /// Tool-fold only: `tool_call_id`s whose results were replaced with
+    /// placeholders. The restorer re-applies these on resume without
+    /// moving `last_compaction_offset`.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub folded_tool_ids: Vec<String>,
+}
+
+fn is_zero_u32(v: &u32) -> bool {
+    *v == 0
 }
 
 // ── Attachment metadata (ADR-046) ──────────────────────────────────────────
@@ -663,6 +701,11 @@ pub enum WriterCommand {
     AppendCompactionEntry {
         entry: ConversationEntry,
         done: std::sync::mpsc::SyncSender<()>,
+        /// When false, the JSONL row is still written for the UI, but
+        /// `last_compaction_offset` is left alone so restore keeps the
+        /// prior LLM summary (or full history) as its anchor. Used by the
+        /// tool-fold fallback (`CompactionMode::ToolFold`).
+        update_restore_anchor: bool,
     },
     /// ADR-060 v2 §5.4: synchronous flush — call `file.flush()` and reply on
     /// `done` once all previously-enqueued `AppendEntry` commands have been
@@ -974,13 +1017,18 @@ impl ConversationWriter {
                         }
                     }
                 }
-                WriterCommand::AppendCompactionEntry { entry, done } => {
+                WriterCommand::AppendCompactionEntry {
+                    entry,
+                    done,
+                    update_restore_anchor,
+                } => {
                     // Synchronous compaction write: capture the offset,
-                    // write the entry, and update the shared Arc — all
-                    // before sending the reply on `done`. Callers (see
-                    // `ConversationSession::append_compaction_event`) block
-                    // on `done` so the very next `write_meta()` is
-                    // guaranteed to read a fresh `last_compaction_offset`.
+                    // write the entry, and (for LLM summaries) update the
+                    // shared Arc — all before sending the reply on `done`.
+                    // Callers block on `done` so the very next `write_meta()`
+                    // reads a fresh `last_compaction_offset` when the anchor
+                    // moved. Tool-fold markers pass `update_restore_anchor =
+                    // false` so resume still anchors on the prior LLM cut.
                     let abs_offset = match self.file.seek(std::io::SeekFrom::End(0)) {
                         Ok(pos) => Some(pos),
                         Err(e) => {
@@ -1001,11 +1049,20 @@ impl ConversationWriter {
                                 starts_turn(&entry),
                             );
                             self.committed_lines.fetch_add(1, Ordering::Relaxed);
-                            if let Some(abs) = abs_offset {
-                                if let Ok(mut guard) = self.last_compaction_offset.lock() {
-                                    *guard = Some(abs);
+                            if update_restore_anchor {
+                                if let Some(abs) = abs_offset {
+                                    if let Ok(mut guard) = self.last_compaction_offset.lock() {
+                                        *guard = Some(abs);
+                                    }
+                                    tracing::debug!(
+                                        abs_offset = abs,
+                                        "Recorded compaction offset (sync)"
+                                    );
                                 }
-                                tracing::debug!(abs_offset = abs, "Recorded compaction offset (sync)");
+                            } else {
+                                tracing::debug!(
+                                    "Wrote compaction marker without moving restore anchor (tool-fold)"
+                                );
                             }
                         }
                     }
@@ -2729,6 +2786,23 @@ impl ConversationSession {
     /// The entry's `role` is set to `"system"` so legacy v1 readers (and any
     /// frontend that ignores `kind`) treat it as a benign system note.
     pub fn append_compaction_event(&self, summary: &str, meta: CompactionEventMeta) {
+        self.write_compaction_entry(summary, meta, /*update_restore_anchor=*/ true);
+    }
+
+    /// Tool-fold fallback marker: same UI `kind="compaction"` row, but the
+    /// restore anchor stays on the prior LLM summary (or full history).
+    /// Folded tool ids live in `meta.folded_tool_ids` so the restorer can
+    /// re-apply placeholders without discarding the conversation.
+    pub fn append_tool_fold_compaction_event(&self, meta: CompactionEventMeta) {
+        self.write_compaction_entry("", meta, /*update_restore_anchor=*/ false);
+    }
+
+    fn write_compaction_entry(
+        &self,
+        summary: &str,
+        meta: CompactionEventMeta,
+        update_restore_anchor: bool,
+    ) {
         let metadata_value = serde_json::to_value(&meta).ok();
         let entry = ConversationEntry {
             id: uuid::Uuid::new_v4().to_string(),
@@ -2747,6 +2821,7 @@ impl ConversationSession {
         if let Err(e) = self.sender.send(WriterCommand::AppendCompactionEntry {
             entry,
             done: done_tx,
+            update_restore_anchor,
         }) {
             tracing::error!(
                 "Failed to send compaction event to conversation writer: {}",
@@ -2754,13 +2829,13 @@ impl ConversationSession {
             );
             return;
         }
-        // Block until the writer has flushed the entry + updated the shared
-        // `last_compaction_offset`. The writer always sends on `done` (even
-        // on write failure) so this cannot deadlock under normal conditions.
-        // A std `sync_channel(0)` `recv` is safe to block on from any context
-        // — including inside an async tokio task — unlike
-        // `tokio::sync::oneshot::blocking_recv` which panics when invoked
-        // from within a tokio runtime.
+        // Block until the writer has flushed the entry (+ updated the shared
+        // `last_compaction_offset` when `update_restore_anchor`). The writer
+        // always sends on `done` (even on write failure) so this cannot
+        // deadlock under normal conditions. A std `sync_channel(0)` `recv`
+        // is safe to block on from any context — including inside an async
+        // tokio task — unlike `tokio::sync::oneshot::blocking_recv` which
+        // panics when invoked from within a tokio runtime.
         match done_rx.recv() {
             Ok(()) => {}
             Err(e) => tracing::error!(
@@ -2769,15 +2844,10 @@ impl ConversationSession {
             ),
         }
 
-        // ADR-024 / ADR-060 v2 §5.4: persist the freshly-recorded
-        // `last_compaction_offset` to meta.json **now**. The writer has
-        // already updated the shared Arc (synchronously, via the handshake
-        // above); the next `write_meta()` on the high-frequency append path
-        // (`append_message_with_id`) may be suppressed by the 3 s cooldown,
-        // so relying on it would leave meta.json with `None` and force the
-        // next restore to fall back to the O(N) rposition scan — or worse,
-        // lose the injected todo round entirely. Compaction is rare, so the
-        // extra meta write here is negligible.
+        // ADR-024 / ADR-060 v2 §5.4: persist meta.json **now** so the next
+        // restore sees a fresh `last_compaction_offset` when the LLM path
+        // moved it. Tool-fold still writes meta (harmless) so other fields
+        // stay current. Compaction is rare; the extra write is negligible.
         self.write_meta();
     }
 

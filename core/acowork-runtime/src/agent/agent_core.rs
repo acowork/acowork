@@ -209,8 +209,12 @@ pub struct AgentCore {
     /// Shared across session clones; empty registry = no skills installed.
     pub(crate) skill_registry: Arc<std::sync::RwLock<Arc<crate::skills::parser::SkillRegistry>>>,
     /// Agent-specific compaction prompt (from `prompts/summary.md` in the
-    /// .bot package). `None` (the inner `Option`) = use the built-in
-    /// [`crate::prompt::COMPACTION_SYSTEM_PROMPT`] fallback.
+    /// .bot package). It **overrides** the built-in prompt of whichever call
+    /// site consumes it: [`crate::prompt::COMPACT_PROMPT`] for compaction
+    /// (delivered as the tail user message, ADR-131 §3.3.3) and
+    /// [`crate::prompt::COMPACTION_SYSTEM_PROMPT`] for session-close
+    /// distillation (delivered as the system message). `None` (the inner
+    /// `Option`) = keep those built-in defaults.
     ///
     /// This is the package-declared summarization directive for context
     /// compaction and episode distillation. It is deliberately independent
@@ -234,9 +238,8 @@ pub struct AgentCore {
     // `crate::package::prompt_builder::OVERRIDABLE_PROMPTS`; see ADR-063
     // §3.2 for the full list and resolution chain.
     /// Override for `crate::prompt::COMPACT_PROMPT`
-    /// (`prompts/compact-template.md`). Authors MUST preserve the
-    /// `{messages_text}` placeholder — the runtime substitution is the
-    /// same `format!` pattern used for the built-in constant.
+    /// (`prompts/compact-template.md`). Replaces the constant wholesale — it
+    /// receives no placeholder substitution, so no placeholder is required.
     pub(crate) compact_template: Arc<std::sync::RwLock<Option<String>>>,
 
     /// Override for `crate::prompt::TITLE_PROMPT`

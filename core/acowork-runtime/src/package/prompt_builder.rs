@@ -50,10 +50,12 @@ use crate::error::{Result, RuntimeError};
 
 /// Filename of the agent-specific compaction prompt inside `prompts/`.
 ///
-/// When present, this file replaces the built-in
-/// [`crate::prompt::COMPACTION_SYSTEM_PROMPT`] as the system prompt for
-/// context compaction and episode distillation. It is a summarization
-/// directive, not a dialog identity section, so [`build_system_prompt_with_mode`]
+/// When present, this file **overrides** the built-in summary directive of the
+/// call site that consumes it: [`crate::prompt::COMPACT_PROMPT`] for context
+/// compaction (tail user message, ADR-131 §3.3.3) and
+/// [`crate::prompt::COMPACTION_SYSTEM_PROMPT`] for session-close distillation
+/// (system message). It is a summarization directive, not a dialog identity
+/// section, so [`build_system_prompt_with_mode`]
 /// skips it when assembling the main system prompt.
 pub const COMPACTION_PROMPT_FILE: &str = "summary.md";
 

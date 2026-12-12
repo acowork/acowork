@@ -19,10 +19,12 @@
 //! - `role="tool_result"` → emitted as `MessageRole::Tool` with `tool_call_id`
 //!   from metadata; orphaned results (no matching tool_call in the same
 //!   contiguous block) are dropped.
-//! - `kind="compaction"` → produces a `User{name="compaction_summary"}`
-//!   marker. Only the **last** compaction event is honored: every entry
-//!   strictly before the last compaction marker (except leading `system`
-//!   messages) is discarded.
+//! - `kind="compaction"` with LLM mode → produces a `User{name="compaction_summary"}`
+//!   marker. Only the **last LLM** compaction event is the restore anchor:
+//!   every entry strictly before it (except leading `system` messages) is
+//!   discarded. Tool-fold markers (`mode=tool_fold`) are UI/diagnostic only —
+//!   they do not move the anchor; their `folded_tool_ids` re-apply placeholders
+//!   onto matching `tool_result` rows during replay.
 //!
 //!   NOTE: The marker uses `User` role (not `Assistant`) in memory to
 //!   avoid an `Assistant → Assistant{tool_calls}` adjacency in the
@@ -46,7 +48,10 @@ use std::path::Path;
 
 use acowork_core::providers::traits::{ChatMessage, FunctionCall, MessageRole, ToolCall};
 
-use crate::conversation::{ConversationEntry, ENTRY_KIND_COMPACTION};
+use crate::agent::history::make_compressed_placeholder;
+use crate::conversation::{
+    CompactionEventMeta, CompactionMode, ConversationEntry, ENTRY_KIND_COMPACTION,
+};
 
 /// Outcome of a successful restore call.
 #[derive(Debug, Clone)]
@@ -233,17 +238,19 @@ pub fn restore_history_from_jsonl(
         }
     }
 
-    // Pass 2: locate the most recent compaction marker. On the fast path
-    // there is exactly one (the anchored one); on the legacy path there may
-    // be several and only the last is honored.
-    let last_compaction_idx = entries
-        .iter()
-        .rposition(|e| e.kind.as_deref() == Some(ENTRY_KIND_COMPACTION));
+    // Pass 2: locate the most recent *LLM* compaction marker. Tool-fold
+    // markers must not become the restore cut — they leave history in place
+    // and only fold tool bodies. On the fast path the anchored row is
+    // already an LLM marker (tool-fold never moves the offset).
+    let last_compaction_idx = entries.iter().rposition(|e| {
+        e.kind.as_deref() == Some(ENTRY_KIND_COMPACTION) && !compaction_entry_is_tool_fold(e)
+    });
 
     // Pass 3: build the working entry slice based on whether a compaction
     // exists. With compaction: keep leading System entries + the compaction
     // entry itself (transformed into the marker) + all entries after it.
-    // Without compaction: use the full entry list.
+    // Without compaction: use the full entry list (tool-fold events may
+    // still appear and contribute folded_tool_ids).
     let working: Vec<&ConversationEntry> = if let Some(comp_idx) = last_compaction_idx {
         let leading_system: Vec<&ConversationEntry> = entries[..comp_idx]
             .iter()
@@ -256,6 +263,11 @@ pub fn restore_history_from_jsonl(
     } else {
         entries.iter().collect()
     };
+
+    // Collect tool-fold placeholder ids from every tool-fold marker in the
+    // working window (and from pre-window entries when there is no LLM
+    // anchor — full-history restore).
+    let folded_tool_ids = collect_folded_tool_ids(&working);
 
     // Pass 4: translate entries into ChatMessages, merging adjacent tool_call
     // rows onto their preceding assistant.
@@ -289,6 +301,13 @@ pub fn restore_history_from_jsonl(
         // but defensively skip them).
         if entry.kind.as_deref() == Some(ENTRY_KIND_COMPACTION) {
             pending_reasoning = None;
+            // Tool-fold markers are UI/diagnostic only — placeholders are
+            // applied on tool_result rows via `folded_tool_ids`. Do not
+            // inject an empty summary into the LLM transcript.
+            if compaction_entry_is_tool_fold(entry) {
+                skipped += 1;
+                continue;
+            }
             // Compaction markers live at `User` role in memory (see
             // `HistoryManager::replace_middle_with_summary`).  Using
             // `Assistant` here would recreate the
@@ -466,9 +485,16 @@ pub fn restore_history_from_jsonl(
                     continue;
                 }
 
+                let content = if folded_tool_ids.contains(&tool_call_id) {
+                    let name = tool_name.as_deref().unwrap_or("unknown");
+                    make_compressed_placeholder(name)
+                } else {
+                    entry.content.clone()
+                };
+
                 messages.push(ChatMessage {
                     role: MessageRole::Tool,
-                    content: entry.content.clone(),
+                    content,
                     tool_call_id: Some(tool_call_id),
                     name: tool_name,
                     ..Default::default()
@@ -500,6 +526,34 @@ pub fn restore_history_from_jsonl(
         skipped_entry_count: skipped,
         injected_round_call_ids,
     })
+}
+
+fn compaction_entry_is_tool_fold(entry: &ConversationEntry) -> bool {
+    entry
+        .metadata
+        .as_ref()
+        .and_then(|m| serde_json::from_value::<CompactionEventMeta>(m.clone()).ok())
+        .is_some_and(|meta| matches!(meta.mode, CompactionMode::ToolFold))
+}
+
+fn collect_folded_tool_ids(entries: &[&ConversationEntry]) -> std::collections::HashSet<String> {
+    let mut ids = std::collections::HashSet::new();
+    for entry in entries {
+        if entry.kind.as_deref() != Some(ENTRY_KIND_COMPACTION) {
+            continue;
+        }
+        let Some(meta) = entry
+            .metadata
+            .as_ref()
+            .and_then(|m| serde_json::from_value::<CompactionEventMeta>(m.clone()).ok())
+        else {
+            continue;
+        };
+        if matches!(meta.mode, CompactionMode::ToolFold) {
+            ids.extend(meta.folded_tool_ids);
+        }
+    }
+    ids
 }
 
 /// Read every non-empty entry from `reader` at its current position into
@@ -1062,6 +1116,10 @@ mod tests {
                 model: "test-model".into(),
                 before_tokens: 1000,
                 after_tokens: 100,
+                llm_rounds: 0,
+                mode: crate::conversation::CompactionMode::Llm,
+                rounds_folded: 0,
+                folded_tool_ids: Vec::new(),
             },
         );
         // Post-compaction tail
@@ -1185,6 +1243,10 @@ mod tests {
                 model: "test-model".into(),
                 before_tokens: 1000,
                 after_tokens: 100,
+                llm_rounds: 0,
+                mode: crate::conversation::CompactionMode::Llm,
+                rounds_folded: 0,
+                folded_tool_ids: Vec::new(),
             },
         );
         // Raw rounds BETWEEN compactions (must NOT survive: they were
@@ -1200,6 +1262,10 @@ mod tests {
                 model: "test-model".into(),
                 before_tokens: 500,
                 after_tokens: 80,
+                llm_rounds: 0,
+                mode: crate::conversation::CompactionMode::Llm,
+                rounds_folded: 0,
+                folded_tool_ids: Vec::new(),
             },
         );
         // Post-compaction tail (must survive).
@@ -1270,6 +1336,10 @@ mod tests {
                 model: "test-model".into(),
                 before_tokens: 100,
                 after_tokens: 50,
+                llm_rounds: 0,
+                mode: crate::conversation::CompactionMode::Llm,
+                rounds_folded: 0,
+                folded_tool_ids: Vec::new(),
             },
         );
         session.append_message("user", "post", None);
@@ -1330,6 +1400,10 @@ mod tests {
                 model: "test-model".into(),
                 before_tokens: 1000,
                 after_tokens: 120,
+                llm_rounds: 0,
+                mode: crate::conversation::CompactionMode::Llm,
+                rounds_folded: 0,
+                folded_tool_ids: Vec::new(),
             },
         );
 

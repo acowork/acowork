@@ -1767,7 +1767,11 @@
     "noCompressionEvents": "No compression events yet. Context compactions will appear here.",
     "buttonRefresh": "Refresh",
     "compTime": "Time",
-    "compLevel": "Level",
+        "compLevel": "Level",
+    "compRounds": "Rounds",
+    "compRoundsFolded": "Rounds folded",
+    "compMode": "Mode",
+    "compModeToolFold": "Tool fold",
     "compTokens": "Tokens",
     "compRatio": "Ratio",
     "compModel": "Model",
@@ -2295,9 +2299,14 @@
   },
   "compactionCard": {
     "title": "Context summary",
+    "titleToolFold": "Context compacted (tool fold)",
     "empty": "(empty summary)",
+    "toolFoldBody": "No LLM summary — folded {{rounds}} tool round(s) ({{tools}} tool result(s)) to free context after the summarizer returned empty or truncated output.",
     "model": "model: {{model}}",
     "level": "compression level: {{level}}",
+    "rounds": "rounds: {{rounds}}",
+    "roundsFolded": "rounds folded: {{rounds}}",
+    "roundsFoldedShort": "{{rounds}} folded",
     "tokens": "tokens: {{before}} → {{after}}"
   },
   "messageRef": {

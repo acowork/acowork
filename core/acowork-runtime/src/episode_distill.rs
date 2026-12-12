@@ -29,7 +29,10 @@ use std::sync::OnceLock;
 use regex::Regex;
 
 use acowork_core::protocol::ModelCapabilitiesInfo;
-use acowork_core::providers::traits::{ChatMessage, ChatRequest, MessageRole, Provider, UsageInfo};
+use acowork_core::providers::traits::{
+    ChatMessage, ChatRequest, ChatResponse, MessageRole, Provider, StreamEvent, ToolCall,
+    UsageInfo,
+};
 
 // ADR-101: `DistilledEpisode` is a memory-service type; the Runtime does not
 // name it any more (the re-export is gone with the acowork-memory dependency).
@@ -471,60 +474,249 @@ pub(crate) fn aux_thinking_mode() -> Option<String> {
 /// The request is built by the caller (`AgentLoop::build_compaction_request`) so
 /// that it stays a byte-for-byte prefix of the previous real request: same
 /// system prompt, same tools, same messages up to the cut, plus one appended
-/// instruction. This function only sends it and enforces the two conditions
-/// that make an answer unusable (the old `tools: None` used to prevent the
-/// first one physically):
+/// instruction. Prefix parameters (`tools` / `thinking_mode` / `reasoning_effort`)
+/// stay unchanged across every round so the warm KV cache still hits.
+///
+/// Failure gates (after the stub-tool loop below):
 ///
 /// 1. the output limit was hit — the summary is cut off and only looks complete;
 /// 2. nothing but empty/thinking content came back.
 ///
-/// A tool call is not a failure: the request carries tools for the prefix cache
-/// and the model may act instead of summarizing, so the calls are dropped and
-/// whatever text it wrote is kept. A `<summary>` wrapper is optional too — the
-/// runtime adds the marker (ADR-131 §3.5).
+/// **Tool-call loop (not a real tool loop):** the request carries tools for the
+/// prefix cache, so the model may still act. Real tools are never executed.
+/// Each tool call gets a fixed "tools disabled" stub result and the request is
+/// resent for up to [`COMPACTION_TOOL_STUB_MAX_ROUNDS`] rounds until visible
+/// content arrives. If a round also produced text, that text wins immediately.
 ///
-/// Every failure path returns an error, never a partial summary: a bad summary
-/// written into history is worse than a retry against the same warm prefix.
+/// A `<summary>` wrapper is optional — the runtime adds the marker
+/// (ADR-131 §3.5). Every terminal failure returns an error, never a partial
+/// summary written into history.
+/// Returns `(summary, usage, llm_rounds)` — `llm_rounds` is how many stream
+/// rounds were consumed (1 on a first-shot answer; higher when tool stubs
+/// forced continuations).
 pub(crate) async fn compact_request_with_llm(
-    request: ChatRequest,
+    mut request: ChatRequest,
     provider: &dyn Provider,
-) -> Result<(String, UsageInfo)> {
-    let response = provider.chat(request).await.map_err(RuntimeError::Core)?;
+) -> Result<(String, UsageInfo, u32)> {
+    use crate::agent::compression_constants::COMPACTION_TOOL_STUB_MAX_ROUNDS;
+
+    let mut total_usage = UsageInfo::default();
+    let mut last_empty_hint = String::new();
+
+    for round in 1..=COMPACTION_TOOL_STUB_MAX_ROUNDS {
+        let outcome = drain_compaction_stream(&request, provider).await?;
+        add_usage(&mut total_usage, &outcome.usage);
+
+        if matches!(
+            outcome.finish_reason.as_deref(),
+            Some("length") | Some("max_tokens")
+        ) {
+            if outcome.usage.reasoning_tokens > 0 || outcome.reasoning_len > 0 {
+                tracing::warn!(
+                    round,
+                    finish_reason = ?outcome.finish_reason,
+                    completion_tokens = outcome.usage.completion_tokens,
+                    reasoning_tokens = outcome.usage.reasoning_tokens,
+                    reasoning_chars = outcome.reasoning_len,
+                    text_len = outcome.text.trim().len(),
+                    "compaction hit the output limit while reasoning was active — keep thinking_mode from the session head and raise SUMMARY_OUTPUT_BUDGET rather than disabling thinking"
+                );
+            }
+            return Err(RuntimeError::Summary(SummaryError::Truncated));
+        }
+
+        let raw_content = outcome.text.trim();
+        // Never fall back to `reasoning_content`: it is the model's internal
+        // monologue, not a summary (ADR-131 §3.4; same as Codex / DSH).
+        let content = strip_think_block(raw_content);
+        if !content.is_empty() {
+            if !outcome.tool_calls.is_empty() {
+                tracing::warn!(
+                    round,
+                    tool_call_count = outcome.tool_calls.len(),
+                    tool_names = ?outcome
+                        .tool_calls
+                        .iter()
+                        .map(|c| c.function.name.as_str())
+                        .collect::<Vec<_>>(),
+                    text_len = content.len(),
+                    "compact model called a tool but also wrote text — keeping the text, ignoring tools"
+                );
+            } else if round > 1 {
+                tracing::info!(
+                    round,
+                    text_len = content.len(),
+                    "compaction produced summary text after tool-stub round(s)"
+                );
+            }
+            let summary = validate_summary_output(&content)?;
+            return Ok((sanitize_summary_text(&summary), total_usage, round));
+        }
+
+        if !outcome.tool_calls.is_empty() && round < COMPACTION_TOOL_STUB_MAX_ROUNDS {
+            tracing::warn!(
+                round,
+                tool_call_count = outcome.tool_calls.len(),
+                tool_names = ?outcome
+                    .tool_calls
+                    .iter()
+                    .map(|c| c.function.name.as_str())
+                    .collect::<Vec<_>>(),
+                "compact model called a tool with no summary text — stubbing tool results and continuing (tools not executed)"
+            );
+            append_tool_stub_round(&mut request, &outcome.tool_calls, raw_content);
+            continue;
+        }
+
+        last_empty_hint = if raw_content.is_empty() {
+            let budget_hint = if outcome.usage.reasoning_tokens > 0 || outcome.reasoning_len > 0 {
+                "; reasoning likely exhausted the output budget — keep thinking_mode from the session head and raise SUMMARY_OUTPUT_BUDGET rather than disabling thinking (disabling zeros the prefix cache)"
+            } else if !outcome.tool_calls.is_empty() {
+                "; model kept calling tools after stub failures — no visible summary text"
+            } else {
+                ""
+            };
+            format!(
+                " (content was empty after {round} round(s) — finish_reason={:?}, completion_tokens={}, reasoning_tokens={}, reasoning_chars={}, tool_calls={}{})",
+                outcome.finish_reason,
+                outcome.usage.completion_tokens,
+                outcome.usage.reasoning_tokens,
+                outcome.reasoning_len,
+                outcome.tool_calls.len(),
+                budget_hint
+            )
+        } else {
+            " (response contained only thinking/reasoning blocks that were stripped; put the checkpoint in visible assistant content, not only inside thinking)".to_string()
+        };
+        break;
+    }
+
+    Err(RuntimeError::Summary(SummaryError::Empty(last_empty_hint)))
+}
+
+/// One streamed compaction round: content, tool calls, reasoning size, usage.
+struct CompactionRoundOutcome {
+    text: String,
+    tool_calls: Vec<ToolCall>,
+    reasoning_len: usize,
+    finish_reason: Option<String>,
+    usage: UsageInfo,
+}
+
+/// Drain one streaming compaction call.
+///
+/// Uses the same `chat_stream` entry point as a real turn so the wire shape
+/// (`stream: true` + `stream_options`) matches the warm prefix cache.
+async fn drain_compaction_stream(
+    request: &ChatRequest,
+    provider: &dyn Provider,
+) -> Result<CompactionRoundOutcome> {
+    use futures_util::StreamExt as _;
+    use std::collections::{HashMap, HashSet};
+
+    let stream = provider
+        .chat_stream(request.clone())
+        .await
+        .map_err(RuntimeError::Core)?;
+    let mut stream = Box::into_pin(stream);
+
+    let mut text = String::new();
+    let mut tool_calls: Vec<ToolCall> = Vec::new();
+    let mut tool_call_args_buffer: HashMap<u64, String> = HashMap::new();
+    let mut finished_tool_indices: HashSet<u64> = HashSet::new();
+    let mut reasoning_len = 0usize;
+    let mut finished: Option<ChatResponse> = None;
+
+    while let Some(event) = stream.next().await {
+        match event {
+            StreamEvent::Content(chunk) => text.push_str(&chunk),
+            StreamEvent::ToolCallStart(call) => tool_calls.push(call),
+            StreamEvent::ToolCallChunk { index, arguments } => {
+                if !finished_tool_indices.contains(&index) {
+                    let buffer = tool_call_args_buffer.entry(index).or_default();
+                    buffer.push_str(&arguments);
+                    if serde_json::from_str::<serde_json::Value>(buffer).is_ok() {
+                        finished_tool_indices.insert(index);
+                    }
+                }
+            }
+            StreamEvent::ReasoningContent(chunk) => reasoning_len += chunk.len(),
+            StreamEvent::Error(err) => {
+                return Err(RuntimeError::Core(acowork_core::AcoworkError::Provider(
+                    acowork_core::ProviderError::unknown(format!(
+                        "compaction stream failed: {}",
+                        err.message
+                    )),
+                )));
+            }
+            StreamEvent::Finished(resp) => {
+                finished = Some(resp);
+                break;
+            }
+        }
+    }
+
+    let Some(response) = finished else {
+        return Err(RuntimeError::Summary(SummaryError::Truncated));
+    };
     let usage = response.usage.clone().unwrap_or_default();
 
-    // Provider vocabularies differ: OpenAI-compatible servers say "length",
-    // Anthropic says "max_tokens". Both mean the summary was cut off.
-    if matches!(response.finish_reason.as_deref(), Some("length") | Some("max_tokens")) {
-        return Err(RuntimeError::Summary(SummaryError::Truncated));
+    // Prefer stream Content; some stubs/providers only land text on Finished.
+    if text.is_empty() && !response.content.is_empty() {
+        text = response.content.clone();
     }
-    // The request carries tools (it must, or the prefix cache stops matching),
-    // so the model can answer with a tool call. Degrade instead of failing:
-    // drop the tool calls and keep whatever text it wrote — a summary it did
-    // produce is worth more than a dead turn.
-    if matches!(response.finish_reason.as_deref(), Some("tool_calls"))
-        || response.tool_calls.as_ref().is_some_and(|t| !t.is_empty())
-    {
-        tracing::warn!(
-            tool_call_count = response.tool_calls.as_ref().map_or(0, |t| t.len()),
-            text_len = response.content.trim().len(),
-            "compact model called a tool instead of summarizing — dropping the tool calls, keeping the text"
-        );
+    if let Some(resp_tools) = response.tool_calls.clone() {
+        // Finished carries complete tool calls when the provider omits
+        // ToolCallStart during streaming.
+        tool_calls = resp_tools;
+    } else {
+        for (i, tc) in tool_calls.iter_mut().enumerate() {
+            if let Some(args) = tool_call_args_buffer.get(&(i as u64))
+                && (tc.function.arguments.is_empty() || tc.function.arguments == "{}")
+            {
+                tc.function.arguments = args.clone();
+            }
+        }
     }
 
-    let raw_content = response.content.trim();
-    // Never fall back to `reasoning_content`: it is the model's internal
-    // monologue, not a summary.
-    let content = strip_think_block(raw_content);
-    if content.is_empty() {
-        let hint = if raw_content.is_empty() {
-            " (content was empty — model may have ignored thinking_mode=disabled)"
-        } else {
-            " (response contained only thinking/reasoning blocks that were stripped)"
-        };
-        return Err(RuntimeError::Summary(SummaryError::Empty(hint.to_string())));
+    Ok(CompactionRoundOutcome {
+        text,
+        tool_calls,
+        reasoning_len,
+        finish_reason: response.finish_reason.clone(),
+        usage,
+    })
+}
+
+fn append_tool_stub_round(request: &mut ChatRequest, tool_calls: &[ToolCall], assistant_text: &str) {
+    use crate::agent::compression_constants::COMPACTION_TOOL_DISABLED_STUB;
+
+    request.messages.push(ChatMessage::assistant_with_tools(
+        assistant_text.to_string(),
+        tool_calls.to_vec(),
+    ));
+    for call in tool_calls {
+        request
+            .messages
+            .push(ChatMessage::tool(&call.id, COMPACTION_TOOL_DISABLED_STUB));
     }
-    let summary = validate_summary_output(&content)?;
-    Ok((sanitize_summary_text(&summary), usage))
+}
+
+fn add_usage(total: &mut UsageInfo, round: &UsageInfo) {
+    total.prompt_tokens = total.prompt_tokens.saturating_add(round.prompt_tokens);
+    total.completion_tokens = total
+        .completion_tokens
+        .saturating_add(round.completion_tokens);
+    total.total_tokens = total.total_tokens.saturating_add(round.total_tokens);
+    total.cache_read_tokens = total
+        .cache_read_tokens
+        .saturating_add(round.cache_read_tokens);
+    total.cache_write_tokens = total
+        .cache_write_tokens
+        .saturating_add(round.cache_write_tokens);
+    total.reasoning_tokens = total
+        .reasoning_tokens
+        .saturating_add(round.reasoning_tokens);
 }
 
 /// Send a compaction prompt to the LLM and return the plain-text response.
@@ -673,37 +865,87 @@ mod tests {
     use acowork_core::message_origin::COMPACTION_SUMMARY_NAME;
 
     use super::*;
-    use acowork_core::providers::traits::ChatResponse;
+    use acowork_core::providers::traits::{FunctionCall, ToolCall as TraitToolCall};
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::sync::Arc;
 
-    /// Minimal stub Provider that returns a canned `ChatResponse`.
-    ///
-    /// Used to verify that `compact_with_llm` / `compact_session_title_with_llm`
-    /// correctly thread `UsageInfo` through their return tuple (ADR-027).
-    struct StubProvider {
+    /// One scripted stream round for [`StubProvider`].
+    struct StubRound {
         content: String,
         usage: Option<UsageInfo>,
         finish_reason: Option<String>,
+        tool_calls: Vec<TraitToolCall>,
+    }
+
+    /// Minimal stub Provider that returns canned streaming rounds.
+    ///
+    /// Used to verify that `compact_with_llm` / `compact_session_title_with_llm`
+    /// correctly thread `UsageInfo` through their return tuple (ADR-027), and
+    /// that `compact_request_with_llm` can stub tool calls across rounds.
+    struct StubProvider {
+        rounds: Vec<StubRound>,
+        call_idx: Arc<AtomicUsize>,
     }
 
     impl StubProvider {
         fn new(content: &str) -> Self {
             Self {
-                content: content.to_string(),
-                usage: None,
-                finish_reason: None,
+                rounds: vec![StubRound {
+                    content: content.to_string(),
+                    usage: None,
+                    finish_reason: None,
+                    tool_calls: Vec::new(),
+                }],
+                call_idx: Arc::new(AtomicUsize::new(0)),
             }
         }
         fn with_usage(content: &str, usage: UsageInfo) -> Self {
             Self {
-                content: content.to_string(),
-                usage: Some(usage),
-                finish_reason: None,
+                rounds: vec![StubRound {
+                    content: content.to_string(),
+                    usage: Some(usage),
+                    finish_reason: None,
+                    tool_calls: Vec::new(),
+                }],
+                call_idx: Arc::new(AtomicUsize::new(0)),
             }
         }
         /// ADR-131 §3.4: simulate a provider that stopped for a non-answer reason.
         fn with_finish_reason(mut self, reason: &str) -> Self {
-            self.finish_reason = Some(reason.to_string());
+            if let Some(round) = self.rounds.last_mut() {
+                round.finish_reason = Some(reason.to_string());
+            }
             self
+        }
+        fn with_tool_call(mut self, id: &str, name: &str) -> Self {
+            if let Some(round) = self.rounds.last_mut() {
+                round.tool_calls.push(TraitToolCall {
+                    id: id.to_string(),
+                    call_type: "function".to_string(),
+                    function: FunctionCall {
+                        name: name.to_string(),
+                        arguments: "{}".to_string(),
+                    },
+                });
+            }
+            self
+        }
+        /// Queue an extra stream round (used after the first call is consumed).
+        fn then_text(mut self, content: &str) -> Self {
+            self.rounds.push(StubRound {
+                content: content.to_string(),
+                usage: None,
+                finish_reason: None,
+                tool_calls: Vec::new(),
+            });
+            self
+        }
+        fn current_round(&self) -> &StubRound {
+            let idx = self
+                .call_idx
+                .load(Ordering::SeqCst)
+                .min(self.rounds.len().saturating_sub(1));
+            &self.rounds[idx]
         }
     }
 
@@ -716,10 +958,16 @@ mod tests {
             &self,
             _request: ChatRequest,
         ) -> std::result::Result<ChatResponse, acowork_core::AcoworkError> {
+            let round = self.current_round();
             Ok(ChatResponse {
-                content: self.content.clone(),
-                usage: self.usage.clone(),
-                finish_reason: self.finish_reason.clone(),
+                content: round.content.clone(),
+                usage: round.usage.clone(),
+                finish_reason: round.finish_reason.clone(),
+                tool_calls: if round.tool_calls.is_empty() {
+                    None
+                } else {
+                    Some(round.tool_calls.clone())
+                },
                 ..Default::default()
             })
         }
@@ -727,15 +975,40 @@ mod tests {
             &self,
             _request: ChatRequest,
         ) -> std::result::Result<
-            Box<
-                dyn futures_core::Stream<Item = acowork_core::providers::traits::StreamEvent>
-                    + Send,
-            >,
+            Box<dyn futures_core::Stream<Item = StreamEvent> + Send>,
             acowork_core::AcoworkError,
         > {
-            Err(acowork_core::AcoworkError::Unknown(
-                "streaming not supported in stub".to_string(),
-            ))
+            let idx = self.call_idx.fetch_add(1, Ordering::SeqCst);
+            let round = self
+                .rounds
+                .get(idx)
+                .or_else(|| self.rounds.last())
+                .expect("stub has at least one round");
+            let mut events: Vec<StreamEvent> = Vec::new();
+            if !round.content.is_empty() {
+                events.push(StreamEvent::Content(round.content.clone()));
+            }
+            for call in &round.tool_calls {
+                events.push(StreamEvent::ToolCallStart(call.clone()));
+            }
+            events.push(StreamEvent::Finished(ChatResponse {
+                content: round.content.clone(),
+                usage: round.usage.clone(),
+                finish_reason: round.finish_reason.clone().or_else(|| {
+                    if round.tool_calls.is_empty() {
+                        Some("stop".to_string())
+                    } else {
+                        Some("tool_calls".to_string())
+                    }
+                }),
+                tool_calls: if round.tool_calls.is_empty() {
+                    None
+                } else {
+                    Some(round.tool_calls.clone())
+                },
+                ..Default::default()
+            }));
+            Ok(Box::new(futures_util::stream::iter(events)))
         }
         async fn chat_token_count(
             &self,
@@ -780,15 +1053,35 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn compact_request_drops_a_tool_call_and_keeps_the_text() {
-        // The model used a tool although it was told not to. The tool call is
-        // dropped; the text it wrote is still the summary.
-        let provider =
-            StubProvider::new("任务已完成一半，测试仍红。").with_finish_reason("tool_calls");
-        let (summary, _usage) = compact_request_with_llm(compaction_stub_request(), &provider)
+    async fn compact_request_keeps_text_even_when_a_tool_was_also_called() {
+        // Same round produced tool_calls and visible text — text wins, no stub loop.
+        let provider = StubProvider::new("任务已完成一半，测试仍红。")
+            .with_tool_call("call_1", "bash")
+            .with_finish_reason("tool_calls");
+        let (summary, _usage, rounds) = compact_request_with_llm(compaction_stub_request(), &provider)
             .await
-            .expect("a tool call must degrade, not fail the compaction");
+            .expect("text alongside a tool call must still be accepted");
         assert_eq!(summary, "任务已完成一半，测试仍红。");
+        assert_eq!(rounds, 1);
+    }
+
+    #[tokio::test]
+    async fn compact_request_stubs_tools_and_waits_for_text_on_a_later_round() {
+        // Round 1: tool only. Round 2: summary text after the stub failure.
+        let provider = StubProvider::new("")
+            .with_tool_call("call_1", "bash")
+            .with_finish_reason("tool_calls")
+            .then_text("## Current Goal and Progress\n- resume the failed compact");
+        let (summary, _usage, rounds) = compact_request_with_llm(compaction_stub_request(), &provider)
+            .await
+            .expect("stubbed tool rounds must eventually accept summary text");
+        assert!(summary.contains("resume the failed compact"));
+        assert_eq!(rounds, 2);
+        assert_eq!(
+            provider.call_idx.load(Ordering::SeqCst),
+            2,
+            "exactly two stream rounds: tool then text"
+        );
     }
 
     /// ADR-131 §3.4: a complete, tool-free answer with no `<summary>` block is
@@ -796,10 +1089,11 @@ mod tests {
     #[tokio::test]
     async fn compact_request_keeps_output_without_a_summary_block() {
         let provider = StubProvider::new("Here is what happened: everything is fine.");
-        let (summary, _usage) = compact_request_with_llm(compaction_stub_request(), &provider)
+        let (summary, _usage, rounds) = compact_request_with_llm(compaction_stub_request(), &provider)
             .await
             .expect("a tagless answer must not fail the compaction");
         assert_eq!(summary, "Here is what happened: everything is fine.");
+        assert_eq!(rounds, 1);
     }
 
     #[tokio::test]
@@ -807,10 +1101,11 @@ mod tests {
         let provider = StubProvider::new(
             "here you go:\n<summary>the work is half done, tests still red</summary>\ndone",
         );
-        let (summary, _usage) = compact_request_with_llm(compaction_stub_request(), &provider)
+        let (summary, _usage, rounds) = compact_request_with_llm(compaction_stub_request(), &provider)
             .await
             .expect("a clean answer is accepted");
         assert_eq!(summary, "the work is half done, tests still red");
+        assert_eq!(rounds, 1);
     }
 
     #[tokio::test]
