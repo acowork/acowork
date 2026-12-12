@@ -1,4 +1,4 @@
-import { useEffect, useState, useRef, useCallback } from "react";
+import { useEffect, useState, useRef } from "react";
 import { Clock, SkipForward, RefreshCw } from "lucide-react";
 import { useAgentStore } from "../../stores/agentStore";
 import { useChatStore } from "../../stores/chatStore";
@@ -65,37 +65,28 @@ export function RetryWaitBanner() {
   // Determine if this is a timeout retry (long wait) or 429 retry (short wait)
   const isTimeoutMode = retryInfo !== null && retryInfo.wait_ms >= TIMEOUT_RETRY_THRESHOLD_MS;
 
-  // Local countdown state — derived from startedAt + waitMs
+  // Local countdown state — derived from startedAt + waitMs.
+  //
+  // Tick at the DISPLAY's resolution, not the frame rate: the banner prints
+  // whole seconds and its bar animates with a 1 s CSS transition, so a
+  // per-frame (`requestAnimationFrame`) countdown bought nothing and cost one
+  // React commit per frame — ~60/s for the whole wait window (a 5 min timeout
+  // retry = ~18 000 commits, a red render-health capsule) on a wait that can
+  // last minutes. Same 1 s convention as the other countdowns in this
+  // directory (ExploreBlock approval timer, ChatPendingJobsRow).
   const [remainingMs, setRemainingMs] = useState<number>(0);
-  const rafRef = useRef<number | null>(null);
 
-  // Recalculate remaining time every animation frame for smooth countdown
-  const tick = useCallback(() => {
+  useEffect(() => {
     if (!retryInfo) {
       setRemainingMs(0);
       return;
     }
-    const elapsed = Date.now() - startedAt;
-    const remaining = Math.max(0, retryInfo.wait_ms - elapsed);
-    setRemainingMs(remaining);
-    if (remaining > 0) {
-      rafRef.current = requestAnimationFrame(tick);
-    }
+    const deadline = startedAt + retryInfo.wait_ms;
+    const tick = () => setRemainingMs(Math.max(0, deadline - Date.now()));
+    tick();
+    const id = setInterval(tick, 1000);
+    return () => clearInterval(id);
   }, [retryInfo, startedAt]);
-
-  useEffect(() => {
-    if (retryInfo) {
-      rafRef.current = requestAnimationFrame(tick);
-    } else {
-      setRemainingMs(0);
-    }
-    return () => {
-      if (rafRef.current !== null) {
-        cancelAnimationFrame(rafRef.current);
-        rafRef.current = null;
-      }
-    };
-  }, [retryInfo, tick]);
 
   const handleSkip = () => {
     if (selectedAgentId) {
