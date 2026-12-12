@@ -381,9 +381,9 @@ mod tests {
         assert_eq!(code, -32001, "expected unauthenticated, got {msg}");
     }
 
-    /// 非 owner 不能改：治理闸与 REST 同源（`Workflow::can_govern`）。
+    /// 非成员不能改画布；成员可改画布但不能启动 / 加成员 / 改 status。
     #[tokio::test]
-    async fn a_non_owner_cannot_edit_or_run_someone_elses_workflow() {
+    async fn a_member_may_edit_canvas_but_not_start_or_invite() {
         let (router, _tmp) = app().await;
         let wf = ok(
             &router,
@@ -395,6 +395,7 @@ mod tests {
         let wid = wf["id"].as_str().unwrap().to_string();
 
         let other = "9a1f0c3e-5b6d-4c8a-9f1e-2d7b8c6a5e40";
+        // Stranger (not on the roster): canvas write refused.
         let (code, msg) = err(
             &router,
             Some(other),
@@ -403,7 +404,72 @@ mod tests {
         )
         .await;
         assert_eq!(code, -32002, "expected forbidden, got {msg}");
-        assert!(msg.contains("owned by"), "unhelpful error: {msg}");
+        assert!(
+            msg.contains("member") || msg.contains("roster"),
+            "unhelpful error: {msg}"
+        );
+
+        // Owner invites the agent — then canvas writes succeed.
+        ok(
+            &router,
+            Some(ME),
+            "workflow_add_member",
+            json!({ "workflow_id": wid, "instance_id": other }),
+        )
+        .await;
+        let node = ok(
+            &router,
+            Some(other),
+            "workflow_add_node",
+            json!({ "workflow_id": wid, "title": "member-built", "assignee": other }),
+        )
+        .await;
+        assert_eq!(node["node"]["title"], "member-built");
+
+        let renamed = ok(
+            &router,
+            Some(other),
+            "workflow_update",
+            json!({ "workflow_id": wid, "title": "mine (member rename)" }),
+        )
+        .await;
+        assert_eq!(renamed["title"], "mine (member rename)");
+
+        // Human gates: status, run, invite stay owner-only.
+        let (code, _) = err(
+            &router,
+            Some(other),
+            "workflow_update",
+            json!({ "workflow_id": wid, "status": "active" }),
+        )
+        .await;
+        assert_eq!(code, -32002, "member must not activate");
+
+        ok(
+            &router,
+            Some(ME),
+            "workflow_update",
+            json!({ "workflow_id": wid, "status": "active" }),
+        )
+        .await;
+        let (code, msg) = err(
+            &router,
+            Some(other),
+            "workflow_run",
+            json!({ "workflow_id": wid }),
+        )
+        .await;
+        assert_eq!(code, -32002, "member must not start a run: {msg}");
+
+        let stranger = "aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee";
+        let (code, _) = err(
+            &router,
+            Some(other),
+            "workflow_add_member",
+            json!({ "workflow_id": wid, "instance_id": stranger }),
+        )
+        .await;
+        assert_eq!(code, -32002, "member must not invite");
     }
 
     /// 非成员 assignee 被拒：成员名单是画布的权限边界。

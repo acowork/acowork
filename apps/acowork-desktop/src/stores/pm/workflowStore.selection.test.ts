@@ -9,6 +9,7 @@ const mocks = vi.hoisted(() => ({
   listWorkflows: vi.fn(),
   listWorkflowCounts: vi.fn(),
   deleteWorkflow: vi.fn(),
+  getWorkflow: vi.fn(),
 }));
 
 vi.mock("../../lib/pm-api", () => ({
@@ -18,6 +19,7 @@ vi.mock("../../lib/pm-api", () => ({
   listWorkflows: () => mocks.listWorkflows(),
   listWorkflowCounts: () => mocks.listWorkflowCounts(),
   deleteWorkflow: (wid: string) => mocks.deleteWorkflow(wid),
+  getWorkflow: (wid: string) => mocks.getWorkflow(wid),
 }));
 vi.mock("../../lib/logger", () => ({
   log: { debug: () => {}, info: () => {}, warn: () => {}, error: () => {} },
@@ -72,5 +74,42 @@ describe("workflowStore selection for home", () => {
     expect(ok).toBe(true);
     expect(usePmWorkflowStore.getState().workflows.map((w) => w.id)).toEqual(["w-2"]);
     expect(usePmWorkflowStore.getState().selected).toBeNull();
+  });
+
+  it("select refreshes definition from the server (agent MCP may have filled it)", async () => {
+    const empty = workflow("w-1");
+    const filled = {
+      ...empty,
+      updated_at: "2026-01-01T01:00:00Z",
+      definition: {
+        nodes: [
+          {
+            id: "n-1",
+            x: 0,
+            y: 0,
+            title: "from agent",
+            description: "",
+            type: "task" as const,
+            priority: "normal" as const,
+            assignee: null,
+            approval: "auto" as const,
+          },
+        ],
+        edges: [],
+      },
+    };
+    usePmWorkflowStore.setState({ workflows: [empty], selected: null });
+    mocks.getWorkflow.mockResolvedValue(filled);
+
+    usePmWorkflowStore.getState().selectWorkflow("w-1");
+    expect(usePmWorkflowStore.getState().selected?.definition.nodes).toHaveLength(0);
+
+    await vi.waitFor(() => {
+      expect(usePmWorkflowStore.getState().selected?.definition.nodes).toHaveLength(1);
+    });
+    expect(usePmWorkflowStore.getState().selected?.definition.nodes[0]?.title).toBe(
+      "from agent",
+    );
+    expect(mocks.getWorkflow).toHaveBeenCalledWith("w-1");
   });
 });

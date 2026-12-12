@@ -132,7 +132,26 @@ export const usePmWorkflowStore = create<PmWorkflowState>((set, get) => ({
       set({ selected: null });
       return;
     }
-    set({ selected: get().workflows.find((w) => w.id === wid) ?? null });
+    // Paint from cache immediately, then pull the server row. Agent MCP
+    // canvas edits (add_node / set_definition) update SQLite without any
+    // Desktop invalidation — without this refetch the open pane keeps the
+    // empty definition from the last list load until process restart.
+    const cached = get().workflows.find((w) => w.id === wid) ?? null;
+    set({ selected: cached });
+    void (async () => {
+      try {
+        const fresh = await pmApi.getWorkflow(wid);
+        set((s) => {
+          if (s.selected?.id !== wid) return s;
+          return {
+            workflows: s.workflows.map((w) => (w.id === wid ? fresh : w)),
+            selected: fresh,
+          };
+        });
+      } catch (e) {
+        log.warn("[pm:workflow] selectWorkflow refresh failed:", e);
+      }
+    })();
   },
 
   createWorkflow: async (draft) => {

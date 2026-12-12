@@ -6,13 +6,14 @@
 //! （`"me"` 哨兵 → 调用方自己的 instance id）与分页 helper；不共用的是一行
 //! 业务代码——两个面各自回答不同的问题。
 //!
-//! ## 权限模型（与 REST 一一对应，不另立一套）
+//! ## 权限模型（人类三道门槛 + 成员默认可写画布）
 //!
 //! | 工具组 | 闸门 | 依据 |
 //! |--------|------|------|
 //! | 列表 / 详情（`list*` / `get*`） | 匿名允许 | 与 `pm_*` 只读工具一致 |
-//! | 节点模板库 写 | 需身份 | REST `/node-templates` 无治理闸（库级共享） |
-//! | 工作流 实体/成员/画布/运行 写 | 需身份 **且** `Workflow::can_govern` | REST `require_governance` |
+//! | 节点模板库 写 | 需身份；改/删限 `created_by` | 共享蓝图 |
+//! | 画布 / `set_definition` / 非启动类 `update` | 需身份 **且** 工作流**成员** | 对齐 PM G1-c：MCP 不形同虚设 |
+//! | 创建（已撤）/ 启动 / 取消 / 删 / 成员 / status·schedule | 需身份 **且** `Workflow::can_govern` | 人类门槛 |
 //!
 //! `can_govern` 在 MCP 侧一律传 `is_admin = false`：MCP 调用方是 agent，没有
 //! 管理角色这一说（角色在 Gateway 账号体系里，ADR-084）。管理员若要改别人的
@@ -978,10 +979,9 @@ pub(crate) fn workflow_summary(w: &Workflow, created_by_meta: Option<&AgentInfo>
 
 // ── 工作流实体（design 36 §2.2 / §5.1）──────────────────────────────────
 
-/// 治理闸：加载工作流并校验调用方是其 owner（MCP 侧 `is_admin` 恒 false）。
+/// 人类/owner 治理闸：创建（已撤）、启动、取消、删、成员、status/schedule。
 ///
-/// REST 的 `require_governance` 与这里都折叠进 [`Workflow::can_govern`]，
-/// 两个面不会长成两套授权模型（design 32 §2 principle 5）。
+/// MCP 侧 `is_admin` 恒 false。REST Desktop 仍用 `require_governance`。
 async fn load_governed(
     state: &McpState,
     workflow_id: &WorkflowId,
@@ -996,12 +996,34 @@ async fn load_governed(
     if !w.can_govern(actor, false) {
         return Err(PmError::Forbidden(format!(
             "only the workflow owner can {action}; workflow {workflow_id} is owned by `{}`, not by caller `{actor}`. \
-             Building or running someone else's workflow is governance, not participation — \
-             if the workflow must be yours, create one with workflow_create",
+             Starting, cancelling, deleting, inviting members, and changing status/schedule stay with the owner/Desktop — \
+             canvas edits are open to workflow members instead",
             w.owner()
         )));
     }
     Ok(w)
+}
+
+/// 成员写闸：画布与非启动类元信息。人类建流并邀请 agent 后，成员必须能改图，
+/// 否则 MCP 工具有名无权（对齐 PM G1-c）。
+async fn load_member(
+    state: &McpState,
+    workflow_id: &WorkflowId,
+    actor: &str,
+    action: &str,
+) -> Result<Workflow> {
+    let w = state
+        .store
+        .get_workflow(workflow_id)
+        .await?
+        .ok_or_else(|| PmError::WorkflowNotFound(workflow_id.to_string()))?;
+    if w.can_govern(actor, false) || w.has_member(actor) {
+        return Ok(w);
+    }
+    Err(PmError::Forbidden(format!(
+        "only a member of workflow {workflow_id} can {action}; caller `{actor}` is not on the roster. \
+         Ask the workflow owner to invite you with workflow_add_member (Desktop / owner MCP)"
+    )))
 }
 
 /// 模板治理闸：只有**创建者**能改/删一个共享模板。
@@ -1191,14 +1213,28 @@ async fn workflow_create(state: &McpState, actor: &str, args: Value) -> Result<V
 /// 画布**不在这里**（`definition` 不暴露）：改图走 `workflow_set_definition`
 /// 与增量节点/边工具，两条路径各有各的校验，不给"顺手改一行 definition"
 /// 留后门。
+///
+/// **分层**：title / description → 成员可写；status / schedule → owner（贴近
+/// 「启动」门槛：激活与排期会让扫描器自动开跑）。
 async fn workflow_update(state: &McpState, actor: &str, args: Value) -> Result<Value> {
     let a: UpdateWorkflowArgs = parse_args("workflow_update", args)?;
-    let before = load_governed(state, &a.workflow_id, actor, "update the workflow").await?;
     if a.title.is_none() && a.description.is_none() && a.status.is_none() && a.schedule.is_none() {
         return Err(PmError::BadRequest(
             "workflow_update needs at least one of title / description / status / schedule".into(),
         ));
     }
+    let start_adjacent = a.status.is_some() || a.schedule.is_some();
+    let before = if start_adjacent {
+        load_governed(
+            state,
+            &a.workflow_id,
+            actor,
+            "change workflow status or schedule",
+        )
+        .await?
+    } else {
+        load_member(state, &a.workflow_id, actor, "update workflow metadata").await?
+    };
     let schedule = resolve_schedule(a.schedule);
     let w = state
         .store
@@ -1336,7 +1372,7 @@ async fn workflow_get_definition(state: &McpState, args: Value) -> Result<Value>
 async fn workflow_set_definition(state: &McpState, actor: &str, args: Value) -> Result<Value> {
     let a: SetDefinitionArgs = parse_args("workflow_set_definition", args)?;
     let governed =
-        load_governed(state, &a.workflow_id, actor, "edit the workflow canvas").await?;
+        load_member(state, &a.workflow_id, actor, "edit the workflow canvas").await?;
 
     let mut nodes = Vec::with_capacity(a.nodes.len());
     for n in &a.nodes {
@@ -1359,7 +1395,7 @@ async fn workflow_set_definition(state: &McpState, actor: &str, args: Value) -> 
 async fn workflow_add_node(state: &McpState, actor: &str, args: Value) -> Result<Value> {
     let a: AddNodeArgs = parse_args("workflow_add_node", args)?;
     let governed =
-        load_governed(state, &a.workflow_id, actor, "edit the workflow canvas").await?;
+        load_member(state, &a.workflow_id, actor, "edit the workflow canvas").await?;
 
     let template = match a.template_id.as_ref() {
         Some(tid) => Some(
@@ -1397,7 +1433,7 @@ async fn workflow_add_node(state: &McpState, actor: &str, args: Value) -> Result
 async fn workflow_update_node(state: &McpState, actor: &str, args: Value) -> Result<Value> {
     let a: UpdateNodeArgs = parse_args("workflow_update_node", args)?;
     let governed =
-        load_governed(state, &a.workflow_id, actor, "edit the workflow canvas").await?;
+        load_member(state, &a.workflow_id, actor, "edit the workflow canvas").await?;
 
     let assignee = match a.assignee {
         None => None,
@@ -1461,7 +1497,7 @@ async fn workflow_update_node(state: &McpState, actor: &str, args: Value) -> Res
 /// `workflow_delete_node` — 删节点（连带删掉挂在它身上的边）。
 async fn workflow_delete_node(state: &McpState, actor: &str, args: Value) -> Result<Value> {
     let a: NodeIdArgs = parse_args("workflow_delete_node", args)?;
-    load_governed(state, &a.workflow_id, actor, "edit the workflow canvas").await?;
+    load_member(state, &a.workflow_id, actor, "edit the workflow canvas").await?;
     let w = state
         .store
         .apply_workflow_definition_edit(
@@ -1486,7 +1522,7 @@ async fn workflow_delete_node(state: &McpState, actor: &str, args: Value) -> Res
 /// `dependency_cycle`，调用方据此改连法，而不是原样重试。
 async fn workflow_add_edge(state: &McpState, actor: &str, args: Value) -> Result<Value> {
     let a: AddEdgeArgs = parse_args("workflow_add_edge", args)?;
-    load_governed(state, &a.workflow_id, actor, "edit the workflow canvas").await?;
+    load_member(state, &a.workflow_id, actor, "edit the workflow canvas").await?;
     let edge = WorkflowEdge {
         id: a.edge_id.clone().unwrap_or_else(mint_edge_id),
         from: a.from_node_id.clone(),
@@ -1507,7 +1543,7 @@ async fn workflow_add_edge(state: &McpState, actor: &str, args: Value) -> Result
 /// `workflow_delete_edge` — 删一条边。
 async fn workflow_delete_edge(state: &McpState, actor: &str, args: Value) -> Result<Value> {
     let a: EdgeIdArgs = parse_args("workflow_delete_edge", args)?;
-    load_governed(state, &a.workflow_id, actor, "edit the workflow canvas").await?;
+    load_member(state, &a.workflow_id, actor, "edit the workflow canvas").await?;
     let w = state
         .store
         .apply_workflow_definition_edit(
