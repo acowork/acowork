@@ -120,6 +120,7 @@ fn row_to_meta(row: &rusqlite::Row<'_>) -> rusqlite::Result<SessionMeta> {
     let reasoning_effort: Option<String> = row.get("reasoning_effort")?;
     let temperature: Option<f64> = row.get("temperature")?;
     let context_window: Option<i64> = row.get("context_window")?;
+    let shell_approval_threshold: Option<String> = row.get("shell_approval_threshold")?;
     let todos_json: Option<String> = row.get("todos")?;
     // Per-session tool narrowing. Corrupt JSON reads as "inherit the agent
     // layer" (an empty policy) rather than failing the whole listing — the
@@ -229,6 +230,7 @@ fn row_to_meta(row: &rusqlite::Row<'_>) -> rusqlite::Result<SessionMeta> {
         reasoning_effort,
         temperature: temperature.map(|t| t as f32),
         context_window: context_window.map(|c| c.max(0) as u64),
+        shell_approval_threshold,
         todos,
         tool_policy,
         message_count: message_count.max(0) as u64,
@@ -739,7 +741,7 @@ const SELECT_ALL_COLUMNS: &str = "SELECT \
     session_id, agent_id, created_at, last_active_at, \
     version, corrupted, initiator, visibility, \
     title, title_source, workspace_id, model, provider, account_id, reasoning_effort, \
-    temperature, context_window, todos, message_count, \
+    temperature, context_window, shell_approval_threshold, todos, message_count, \
     llm_call_counter, model_ratio, last_compaction_offset, \
     token_last_input, token_last_output, token_total_input, token_total_output, \
     token_last_cache_read, token_last_cache_write, token_total_cache_read, token_total_cache_write, \
@@ -750,7 +752,7 @@ const SELECT_ALL_COLUMNS_PREFIX: &str = "SELECT \
     session_id, agent_id, created_at, last_active_at, \
     version, corrupted, initiator, visibility, \
     title, title_source, workspace_id, model, provider, account_id, reasoning_effort, \
-    temperature, context_window, todos, message_count, \
+    temperature, context_window, shell_approval_threshold, todos, message_count, \
     llm_call_counter, model_ratio, last_compaction_offset, \
     token_last_input, token_last_output, token_total_input, token_total_output, \
     token_last_cache_read, token_last_cache_write, token_total_cache_read, token_total_cache_write, \
@@ -809,7 +811,7 @@ fn upsert_row(
             token_last_input, token_last_output, token_total_input, token_total_output, \
             token_last_cache_read, token_last_cache_write, token_total_cache_read, token_total_cache_write, \
             perf_tps_sum, perf_tps_samples, perf_ttft_ms_sum, perf_ttft_ms_samples, \
-            version, corrupted, initiator, visibility, chat_session_id, aware_users, model_usage, tool_policy, interveners \
+            version, corrupted, initiator, visibility, chat_session_id, aware_users, model_usage, tool_policy, interveners, shell_approval_threshold \
          ) VALUES ( \
             ?1, ?2, ?3, ?4, \
             ?5, ?6, ?7, ?8, ?9, ?10, ?11, \
@@ -818,7 +820,7 @@ fn upsert_row(
             ?19, ?20, ?21, ?22, \
             ?23, ?24, ?25, ?26, \
             ?27, ?28, ?29, ?30, \
-            ?31, ?32, ?33, ?34, ?35, ?36, ?37, ?38, ?39 \
+            ?31, ?32, ?33, ?34, ?35, ?36, ?37, ?38, ?39, ?40 \
          ) \
          ON CONFLICT(session_id) DO UPDATE SET \
             agent_id = excluded.agent_id, \
@@ -858,7 +860,8 @@ fn upsert_row(
             aware_users = excluded.aware_users, \
             model_usage = excluded.model_usage, \
             tool_policy = excluded.tool_policy, \
-            interveners = excluded.interveners",
+            interveners = excluded.interveners, \
+            shell_approval_threshold = excluded.shell_approval_threshold",
         params![
             meta.session_id,
             meta.agent_id,
@@ -902,6 +905,7 @@ fn upsert_row(
             serialize_model_usage(meta.model_usage.as_ref()),
             tool_policy_json,
             interveners_json,
+            meta.shell_approval_threshold,
         ],
     )?;
     Ok(())

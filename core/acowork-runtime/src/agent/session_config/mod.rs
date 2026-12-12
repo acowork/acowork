@@ -39,6 +39,19 @@ pub(crate) fn is_valid_context_window(n: u64) -> bool {
     (CONTEXT_WINDOW_FLOOR..=CONTEXT_WINDOW_CEILING).contains(&n)
 }
 
+/// Canonicalise a per-session shell approval threshold coming off the wire.
+///
+/// The **single** interpretation point for that field, so the resident write
+/// path, the meta-row write path and the HTTP 400 check cannot disagree:
+/// `""` means "clear the override" and every other unrecognised value is
+/// `None` — which is exactly what the HTTP layer rejects with 400, so a value
+/// that reaches a write path unrecognised can only have come from a hand-edited
+/// row or a caller that is not the HTTP surface.
+pub(crate) fn normalize_shell_approval_threshold(raw: &str) -> Option<String> {
+    acowork_core::permission::ShellApprovalThreshold::from_str_loose(raw)
+        .map(|t| t.label().to_string())
+}
+
 /// Resolve the effective context window cap for a session (ADR-074 §3).
 ///
 /// # Resolution chain (each layer takes the FIRST valid value)

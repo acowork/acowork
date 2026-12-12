@@ -227,6 +227,20 @@ pub struct SessionConfigDelta {
 > thresholds and context_usage pushes; clearing = inherit the per-agent chain. See
 > [ADR-074](ADR-074-per-session-context-window-override.md).
 
+> **Per-session shell approval override (2026-12-12)**: `SessionConfigDelta` /
+> `SessionConfigSnapshot` gain `shell_approval_threshold: Option<String>`. Encoding
+> semantics: an absent field = unchanged; `Some("")` = **clear the override** (back to
+> inheriting the per-agent threshold); `Some(v)` (`v ∈ low / medium / high / auto_approve`,
+> with `from_str_loose` still reading the legacy `never`) = set it; an unrecognised non-empty
+> value returns HTTP 400 from `put_session_config`. Authority: `ConfigField::ShellApprovalThreshold`
+> is the **Owner**'s — it decides which commands run without asking a human, so widening it is a
+> premise change, not "how this run executes", and it stays out of the Intervener list. How it
+> takes effect: `AgentLoop` reads the session override fresh on every tool batch
+> (`agent/loop_tools.rs`) and falls back to the agent-level threshold when there is none, so no
+> turn boundary is needed. On disk it is `sessions.shell_approval_threshold` (memory sqlite
+> `SCHEMA_VERSION` 17); the MQTT `SessionConfig` message does not carry it yet — only the HTTP
+> snapshot does.
+
 #### 3.2.3 `ConversationSession::apply_config` — the single write entry point
 
 ```rust

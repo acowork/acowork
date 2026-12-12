@@ -45,6 +45,18 @@ pub struct SessionConfigDelta {
     /// `put_session_config` before reaching `apply_config`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub context_window: Option<u64>,
+    /// Per-session shell-command approval threshold override.
+    ///
+    /// - `Some("")` = clear the override (inherit the agent-level threshold)
+    /// - `Some(v)` where `v` is a `ShellApprovalThreshold` spelling = set
+    /// - `None` = unchanged
+    ///
+    /// An unrecognised non-empty value is rejected with HTTP 400 at
+    /// `put_session_config`; both write paths normalise through
+    /// [`super::normalize_shell_approval_threshold`], so they store the same
+    /// canonical label.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub shell_approval_threshold: Option<String>,
     pub title: Option<String>,
 }
 
@@ -67,6 +79,9 @@ impl SessionConfigDelta {
                 ConfigField::ReasoningEffort => self.reasoning_effort.is_some(),
                 ConfigField::Temperature => self.temperature.is_some(),
                 ConfigField::ContextWindow => self.context_window.is_some(),
+                ConfigField::ShellApprovalThreshold => {
+                    self.shell_approval_threshold.is_some()
+                }
                 ConfigField::Workspace => self.workspace_id.is_some(),
                 ConfigField::Title => self.title.is_some(),
                 // Not carried by this delta: they have their own endpoints
@@ -106,6 +121,10 @@ pub struct SessionConfigSnapshot {
     /// the `contextUsage.context_window` push (§11.3).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub context_window: Option<u64>,
+    /// Raw per-session shell approval threshold override. `null` = no
+    /// override (the session inherits the agent-level threshold).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub shell_approval_threshold: Option<String>,
     pub title: Option<String>,
 }
 
@@ -130,6 +149,7 @@ mod tests {
             reasoning_effort: Some("low".into()),
             temperature: Some(0.5),
             context_window: Some(200_000),
+            shell_approval_threshold: Some("medium".into()),
             title: Some("t".into()),
         };
         assert_eq!(
@@ -141,6 +161,7 @@ mod tests {
                 ConfigField::ReasoningEffort,
                 ConfigField::Temperature,
                 ConfigField::ContextWindow,
+                ConfigField::ShellApprovalThreshold,
                 ConfigField::Workspace,
                 ConfigField::Title,
             ]

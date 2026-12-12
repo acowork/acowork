@@ -155,7 +155,9 @@ CREATE INDEX IF NOT EXISTS idx_purge_log_purged_at ON purge_log(purged_at);
 /// `NULL` = a pre-upgrade row, i.e. generated); 16 = `session_working_intervals`
 /// (the working-time ledger — one row per working stretch, so "this week" can
 /// be cut at query time in the caller's timezone).
-pub const SCHEMA_VERSION: i64 = 16;
+/// History continues: 17 = `sessions.shell_approval_threshold` (per-session
+/// override of the agent-level shell approval threshold — `NULL` = inherit).
+pub const SCHEMA_VERSION: i64 = 17;
 
 /// Versioned upgrade steps, ordered.
 ///
@@ -402,7 +404,15 @@ const MIGRATIONS: &[(i64, &str)] = &[
              ended_at   INTEGER\n \
          );\n \
          CREATE INDEX IF NOT EXISTS idx_working_int_agent ON session_working_intervals(agent_id, started_at);\n \
-         CREATE UNIQUE INDEX IF NOT EXISTS idx_working_int_open ON session_working_intervals(session_id) WHERE ended_at IS NULL;",
+          CREATE UNIQUE INDEX IF NOT EXISTS idx_working_int_open ON session_working_intervals(session_id) WHERE ended_at IS NULL;",
+    ),
+    // v17 — per-session shell approval threshold override (`low` / `medium` /
+    // `high` / `auto_approve`), written by `PUT /sessions/{sid}/config` from the
+    // composer's `+` menu. NULL = no override: the session inherits the
+    // agent-level threshold, so no backfill and no behaviour change.
+    (
+        17,
+        "ALTER TABLE sessions ADD COLUMN shell_approval_threshold TEXT;",
     ),
 ];
 
@@ -624,6 +634,12 @@ const TARGET_SCHEMA: &[SchemaObject] = &[
         name: "title_source",
         decl: "title_source TEXT",
     },
+    // v17 — per-session shell approval threshold override; NULL = inherit agent.
+    SchemaObject::Column {
+        table: "sessions",
+        name: "shell_approval_threshold",
+        decl: "shell_approval_threshold TEXT",
+    },
     // v16 — the working-time ledger (flow table, one row per stretch).
     SchemaObject::Table {
         name: "session_working_intervals",
@@ -711,6 +727,12 @@ pub(crate) fn apply_migrations(conn: &mut rusqlite::Connection) -> rusqlite::Res
             }
             // v15 is the `title_source` column-add; same guard, same reason.
             if *target == 15 && has_column(&tx, "sessions", "title_source")? {
+                continue;
+            }
+            // v17 likewise (`shell_approval_threshold`).
+            if *target == 17
+                && has_column(&tx, "sessions", "shell_approval_threshold")?
+            {
                 continue;
             }
             tx.execute_batch(sql)?;

@@ -786,6 +786,12 @@ pub enum ConfigField {
     ReasoningEffort,
     Temperature,
     ContextWindow,
+    /// Per-session shell-command approval threshold override.
+    ///
+    /// Owner's field, not the intervener's: it decides which commands run
+    /// **without asking a human**, so widening it changes what the run may do
+    /// unattended — a premise change, not "how the run is executed".
+    ShellApprovalThreshold,
     /// The directory the agent works in — part of the task's own premise, so
     /// it stays the owner's.
     ///
@@ -812,6 +818,7 @@ impl ConfigField {
             Self::ReasoningEffort => "reasoning_effort",
             Self::Temperature => "temperature",
             Self::ContextWindow => "context_window",
+            Self::ShellApprovalThreshold => "shell_approval_threshold",
             Self::Workspace => "workspace_id",
             Self::ToolPolicy => "tool_policy",
             Self::Title => "title",
@@ -828,6 +835,7 @@ impl ConfigField {
         Self::ReasoningEffort,
         Self::Temperature,
         Self::ContextWindow,
+        Self::ShellApprovalThreshold,
         Self::Workspace,
         Self::ToolPolicy,
         Self::Title,
@@ -847,9 +855,8 @@ impl ConfigField {
             | Self::ReasoningEffort
             | Self::Temperature
             | Self::ContextWindow => SessionAuthority::Intervener,
-            Self::Workspace | Self::ToolPolicy | Self::Title | Self::Visibility | Self::Delete => {
-                SessionAuthority::Owner
-            }
+            Self::Workspace | Self::ShellApprovalThreshold | Self::ToolPolicy | Self::Title
+            | Self::Visibility | Self::Delete => SessionAuthority::Owner,
         }
     }
 }
@@ -1013,6 +1020,12 @@ pub struct SessionMeta {
     pub temperature: Option<f32>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub context_window: Option<u64>,
+    /// Per-session shell-command approval threshold override — one of
+    /// `low` / `medium` / `high` / `auto_approve` (the spellings
+    /// [`crate::permission::ShellApprovalThreshold`] reads). `None` = no
+    /// override: the session inherits the agent-level threshold.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub shell_approval_threshold: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub todos: Option<Vec<TodoItem>>,
     /// Per-session tool narrowing (see [`SessionToolPolicy`]). `None` = the

@@ -100,6 +100,7 @@ fn meta(sid: &str, initiator: Option<&str>, interveners: &[&str]) -> SessionMeta
         reasoning_effort: None,
         temperature: None,
         context_window: None,
+        shell_approval_threshold: None,
         todos: None,
         tool_policy: None,
         message_count: 3,

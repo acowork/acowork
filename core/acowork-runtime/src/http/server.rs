@@ -1690,6 +1690,23 @@ async fn put_session_config(
         ));
     }
 
+    // An unrecognised shell approval threshold → 400. `""` is legal (clear the
+    // override); anything else must be a spelling the runtime can read, or the
+    // row would carry a value the shell gate silently ignores.
+    if let Some(ref raw) = delta.shell_approval_threshold
+        && !raw.is_empty()
+        && crate::agent::session_config::normalize_shell_approval_threshold(raw).is_none()
+    {
+        return Err((
+            StatusCode::BAD_REQUEST,
+            Json(serde_json::json!({
+                "error": format!(
+                    "unknown shell_approval_threshold: {raw}. Valid: low / medium / high / auto_approve (\"\" = clear override)"
+                )
+            })),
+        ));
+    }
+
     let svc = state.session_config.lock().await;
     let svc = svc.as_ref().ok_or((
         StatusCode::SERVICE_UNAVAILABLE,
@@ -4966,6 +4983,7 @@ name"] {
             reasoning_effort: None,
             temperature: None,
             context_window: None,
+            shell_approval_threshold: None,
             todos: None,
             tool_policy: None,
             message_count: 3,
@@ -5743,6 +5761,7 @@ name"] {
             reasoning_effort: None,
             temperature: None,
             context_window: None,
+            shell_approval_threshold: None,
             todos: None,
             tool_policy: None,
             message_count: 0,
@@ -8047,6 +8066,7 @@ name"] {
             reasoning_effort: None,
             temperature: None,
             context_window: None,
+            shell_approval_threshold: None,
             todos: None,
             tool_policy: None,
             message_count: 0,
@@ -8837,6 +8857,7 @@ name"] {
             reasoning_effort: None,
             temperature: Some(0.5),
             context_window: None,
+            shell_approval_threshold: None,
             todos: None,
             tool_policy: None,
             message_count: 0,
