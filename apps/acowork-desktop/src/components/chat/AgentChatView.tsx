@@ -85,6 +85,8 @@ import { bubbleMetaAnchor } from "./bubbleMetaAnchor";
 import { detectPaste } from "./pasteDetect";
 import { useChatComposerBridge } from "../../hooks/useChatComposerBridge";
 import { COMPOSER_FIELD_ONE_LINE_PX, useAutoGrowTextarea } from "../../hooks/useAutoGrowTextarea";
+import { useComposerAutofocus } from "../../hooks/useComposerAutofocus";
+import { usePersistedChatComposerDraft } from "../../hooks/usePersistedChatComposerDraft";
 import { bubbleShapeClass } from "./bubbleShape";
 import { ChatMarkdown } from "./ChatMarkdown";
 import { CollapsibleChatContent } from "./CollapsibleChatContent";
@@ -127,7 +129,6 @@ import {
   useChatSessionStore,
   type ChatMessageRow,
   type ChatSessionConfig,
-  type ChatAttachmentMeta,
   type ChatAddress,
 } from "../../stores/chatSessionStore";
 import { DeliveryAlertLine } from "./DeliveryAlertLine";
@@ -568,7 +569,15 @@ export function AgentChatView({ agentId, sessionId }: AgentChatViewProps) {
   const agentMeta = useAgentStore((s) => s.agents[agentId]?.meta);
   const agentName = agentMeta?.name ?? "";
 
-  const [input, setInput] = useState("");
+  // Text + finished attachment chips survive leaving this Chat session
+  // (switch bot / exec tab / remount) via composerDraftCache.
+  const {
+    text: input,
+    setText: setInput,
+    attachments: pendingAttachments,
+    setAttachments: setPendingAttachments,
+    clearDraft: clearComposerDraft,
+  } = usePersistedChatComposerDraft(sessionId);
   const [replyTarget, setReplyTarget] = useState<ReplyTarget | null>(null);
   // The second level of the `@` (ADR-106 D7). On this surface the first level is
   // degenerate — one agent — so the human names only the task. `addressStage` is
@@ -585,12 +594,6 @@ export function AgentChatView({ agentId, sessionId }: AgentChatViewProps) {
   // The card asks the person who spoke, and in local mode there is exactly one
   // person but no id to compare against (see `mayAnswerCard`).
   const me = useAuthStore((s) => s.account?.user_id ?? "");
-  // Composer attachments — uploaded into the Chat session's `files/` dir
-  // (§4.2.1) before send; the send carries their ids so the durable row and
-  // the execution turn both see them.
-  const [pendingAttachments, setPendingAttachments] = useState<
-    ChatAttachmentMeta[]
-  >([]);
   // In-flight uploads: the finished chip needs the server's meta, so the
   // bytes on the wire are only visible through this tray.
   const { uploadingFiles, begin: beginUpload, cancel: cancelUpload } =
@@ -614,6 +617,9 @@ export function AgentChatView({ agentId, sessionId }: AgentChatViewProps) {
   const textareaRef = useRef<HTMLTextAreaElement>(null);
   // One line when empty, six at most, then the field scrolls.
   useAutoGrowTextarea(textareaRef, input);
+  // Switch bot / open Chat tab / remount on session id: land the caret in
+  // the composer so the next keystroke is not lost to a click.
+  useComposerAutofocus(textareaRef, sessionId);
   const lastCompositionEndRef = useRef(0);
   // The scroll viewport, captured alongside `useStickToBottom`'s callback ref
   // so the locate effect can query `[data-seq]` rows within it.
@@ -1028,11 +1034,10 @@ export function AgentChatView({ agentId, sessionId }: AgentChatViewProps) {
       : chosen?.forceNew
         ? { forceNew: true }
         : undefined;
-    setInput("");
+    clearComposerDraft();
     setReplyTarget(null);
     setFocusBlockSessionId(null);
     setAddress(null);
-    setPendingAttachments([]);
     stickNow();
     // A pasted wall of text does not ride the message: past the threshold it
     // becomes a workspace file and the turn carries an "Add to Chat" reference

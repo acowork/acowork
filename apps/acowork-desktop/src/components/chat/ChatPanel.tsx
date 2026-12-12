@@ -23,6 +23,7 @@ import { isFileDropClaimed } from "../../lib/fileDropClaim";
 import { blobToBase64, extensionForFile } from "./clipboardImageExt";
 import { useChatComposerBridge } from "../../hooks/useChatComposerBridge";
 import { COMPOSER_FIELD_ONE_LINE_PX, useAutoGrowTextarea } from "../../hooks/useAutoGrowTextarea";
+import { useComposerAutofocus } from "../../hooks/useComposerAutofocus";
 import { detectPaste } from "./pasteDetect";
 import { COMPOSER_SHELL_CN, COMPOSER_WRAP_CN, composerChip, composerModelPill, composerModelPillDrawer, composerPlusButton, composerSendButton, listRowHover, menuItemHover, menuItemSelected, toolbarIconButton } from "../../lib/ui-styles";
 import { AddProviderFlow } from "../harness/AddProviderFlow";
@@ -110,6 +111,7 @@ import { RetryWaitBanner } from "./RetryWaitBanner";
 import { SessionTabBar } from "./SessionTabBar";
 import { ComposerPlusMenu } from "./ComposerPlusMenu";
 import { DocumentChip } from "./DocumentChip";
+import { AttachmentChipRow } from "./AttachmentChipRow";
 import { AttachedContextChips } from "./AttachedContextChips";
 import { ToolbarDropdownTrigger } from "../common/ToolbarDropdown";
 import { computeDropdownPlacement } from "../../lib/dropdownPosition";
@@ -623,6 +625,10 @@ export function ChatPanel({ embedded = false }: { embedded?: boolean }) {
   const textareaRef = useRef<HTMLTextAreaElement | null>(null);
   // One line when empty, six at most, then the field scrolls.
   useAutoGrowTextarea(textareaRef, session.inputValue);
+  // Switch exec session / create / start: ChatPanel keeps its instance across
+  // tab picks, so the key (not mount) must drive focus. Null key covers the
+  // spinner / start-agent screens that have no composer yet.
+  useComposerAutofocus(textareaRef, currentScrollKey);
 
   // Right-click context menu for the textarea — gives the user a working
   // "Paste / Upload File" menu since Tauri WebViews do NOT render the
@@ -1439,6 +1445,8 @@ export function ChatPanel({ embedded = false }: { embedded?: boolean }) {
     const attachedItems = session.pendingAttachedItems
       .filter((it) => it.status === "success" && it.item !== undefined)
       .map((it) => it.item!) as AttachedItem[];
+    // Snapshot before clearComposerDraft — that path also clears activeSkill.
+    const skillName = activeSkill?.name;
 
     // sendMessage is async but we fire-and-forget here.
     // The store handles all state updates internally.
@@ -1453,9 +1461,10 @@ export function ChatPanel({ embedded = false }: { embedded?: boolean }) {
     // from racing with ensureLatestInCache.
     //
     // Input is cleared immediately for responsiveness; the actual send
-    // waits for the jump to complete.
-    session.setInputValue("");
-    session.setPendingAttachedItems([]);
+    // waits for the jump to complete. clearComposerDraft also drops the
+    // parked cache entry so switching away mid-flight cannot resurrect a
+    // message that already left the box.
+    session.clearComposerDraft();
 
     // Sending is the one unambiguous "take me to the newest message" gesture a
     // chat has, so it re-claims the follow unconditionally — AgentChatView and
@@ -1488,12 +1497,10 @@ export function ChatPanel({ embedded = false }: { embedded?: boolean }) {
     void sendMessage(
       spill.text,
       selectedAgentId,
-      activeSkill?.name,
+      skillName,
       attachedItems.length > 0 ? attachedItems : undefined,
       interrupt ? { interrupt: true } : undefined,
-    ).then(() => {
-      clearActiveSkill();
-    });
+    );
   };
 
   // Stop button: stops, and nothing else. Sending is `handleSend` — while a
@@ -2868,27 +2875,19 @@ export function ChatPanel({ embedded = false }: { embedded?: boolean }) {
                       />
                     );
                   }
-                  // Image upload (or pre-upload with only localUrl set).
+                  // Image upload (resolved). Always fetch via AttachmentChipRow
+                  // — a parked `localUrl` (asset:// / clipboard temp) can die
+                  // after leave/remount, and a bare `/api/agents/.../files/...`
+                  // <img src> never reaches the auth interceptor. In-flight
+                  // previews still use `localUrl` below while `item` is absent.
                   if (item && item.type === "image_upload") {
                     return (
-                      <div
+                      <AttachmentChipRow
                         key={p.tempId}
-                        className="fixed-radius group relative h-14 w-14 shrink-0 overflow-hidden rounded-md border border-border-outer"
-                      >
-                        <img
-                          src={p.localUrl ?? `/api/agents/${selectedAgentId ?? ""}/files/${item.documentId}`}
-                          alt={item.filename}
-                          className="h-full w-full object-cover"
-                        />
-                        <button
-                          type="button"
-                          onClick={() => handleRemovePending(p.tempId)}
-                          className="absolute -right-0.5 -top-0.5 flex h-4 w-4 items-center justify-center rounded-full bg-danger-solid text-white opacity-0 transition-opacity group-hover:opacity-100"
-                          aria-label={`Remove ${item.filename}`}
-                        >
-                          <X size={10} />
-                        </button>
-                      </div>
+                        item={item}
+                        agentId={selectedAgentId}
+                        onRemove={() => handleRemovePending(p.tempId)}
+                      />
                     );
                   }
                   // Pre-upload preview for an image that has only a localUrl.
