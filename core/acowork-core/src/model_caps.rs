@@ -262,7 +262,6 @@ mod tests {
             base_url: "https://example.invalid/v1".to_string(),
             protocol_type: ProtocolType::OpenAI,
             models,
-            compact_model: None,
             custom,
         }
     }
