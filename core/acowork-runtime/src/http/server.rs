@@ -655,6 +655,10 @@ impl RuntimeHttpServer {
                 post(crate::http::session_control::post_close_intent_context),
             )
             .route(
+                "/intent-context/message",
+                post(crate::http::session_control::post_intent_context_message),
+            )
+            .route(
                 "/sessions/{sid}/visibility",
                 put(crate::http::session_control::put_session_visibility),
             )

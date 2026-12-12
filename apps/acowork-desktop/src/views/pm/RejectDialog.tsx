@@ -3,9 +3,14 @@
  *
  * 对齐 UX 设计 §3.6：拒绝前二次确认 + 可选填理由。
  * 理由通过 reviewTask(_comment) 透传服务端（ReviewTaskRequest._comment）。
+ *
+ * Must portal to `document.body`: TaskCard mounts this under the Kanban
+ * virtualizer's `transform: translateY(...)` rows, which trap `position:
+ * fixed` and paint the sheet over the next card (buttons unclickable).
  */
 
 import { useEffect, useRef, useState } from "react";
+import { createPortal } from "react-dom";
 import { useTranslation } from "../../i18n/useTranslation";
 import { StyledTextarea } from "../../components/common/StyledInput";
 import { DIALOG_BACKDROP_CLASS, DIALOG_SHEET_CLASS } from "../../lib/dialogChrome";
@@ -35,12 +40,13 @@ export function RejectDialog({ open, taskTitle, onConfirm, onCancel }: RejectDia
   }, [open, onCancel]);
 
   if (!open) return null;
+  if (typeof document === "undefined") return null;
 
   const handleConfirm = () => {
     onConfirm(reason.trim() || undefined);
   };
 
-  return (
+  return createPortal(
     <div className="fixed inset-0 z-[60] flex items-center justify-center">
       <div className={DIALOG_BACKDROP_CLASS} onClick={onCancel} />
       <div
@@ -87,6 +93,7 @@ export function RejectDialog({ open, taskTitle, onConfirm, onCancel }: RejectDia
           </button>
         </div>
       </div>
-    </div>
+    </div>,
+    document.body,
   );
 }

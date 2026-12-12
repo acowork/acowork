@@ -106,6 +106,29 @@ fn not_found(sid: &str) -> ApiError {
     )
 }
 
+/// Shared node-token gate for `/intent-context/*` (close + message).
+fn authorize_intent_context(state: &HttpState, headers: &HeaderMap) -> Result<(), ApiError> {
+    let expected = state
+        .agent_core
+        .read()
+        .ok()
+        .and_then(|g| g.as_ref().and_then(|c| c.config.mqtt_password.clone()))
+        .filter(|t| !t.is_empty());
+    if let Some(expected) = expected {
+        let provided = headers
+            .get(acowork_core::auth::NODE_TOKEN_HEADER)
+            .and_then(|v| v.to_str().ok())
+            .unwrap_or("");
+        if !constant_time_eq(provided.as_bytes(), expected.as_bytes()) {
+            return Err(err(
+                StatusCode::UNAUTHORIZED,
+                "intent context requires the node token",
+            ));
+        }
+    }
+    Ok(())
+}
+
 /// `POST /intent-context/close` — design 27 §4.1 T2-a: a PM task reached a
 /// terminal state, so its logical execution context ends. The Gateway
 /// (acting for the PM service) resolves the target instance and calls this
@@ -123,24 +146,7 @@ pub(crate) async fn post_close_intent_context(
     headers: HeaderMap,
     Json(req): Json<serde_json::Value>,
 ) -> Result<Json<serde_json::Value>, ApiError> {
-    let expected = state
-        .agent_core
-        .read()
-        .ok()
-        .and_then(|g| g.as_ref().and_then(|c| c.config.mqtt_password.clone()))
-        .filter(|t| !t.is_empty());
-    if let Some(expected) = expected {
-        let provided = headers
-            .get(acowork_core::auth::NODE_TOKEN_HEADER)
-            .and_then(|v| v.to_str().ok())
-            .unwrap_or("");
-        if !constant_time_eq(provided.as_bytes(), expected.as_bytes()) {
-            return Err(err(
-                StatusCode::UNAUTHORIZED,
-                "intent context close requires the node token",
-            ));
-        }
-    }
+    authorize_intent_context(&state, &headers)?;
     let key = req
         .get("key")
         .and_then(|v| v.as_str())
@@ -153,6 +159,83 @@ pub(crate) async fn post_close_intent_context(
         .await
         .map_err(|e| err(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
     Ok(Json(serde_json::json!({ "status": "closed", "key": key })))
+}
+
+/// `POST /intent-context/message` — deliver a notice into the execution
+/// session mapped to an intent key (PM task review receipt → assignee).
+/// Skips when no mapping exists (task never dispatched) so a creation-gate
+/// reject cannot open an orphan session.
+pub(crate) async fn post_intent_context_message(
+    State(state): State<HttpState>,
+    headers: HeaderMap,
+    Json(req): Json<serde_json::Value>,
+) -> Result<Json<serde_json::Value>, ApiError> {
+    authorize_intent_context(&state, &headers)?;
+    let key = req
+        .get("key")
+        .and_then(|v| v.as_str())
+        .filter(|k| !k.is_empty())
+        .ok_or_else(|| err(StatusCode::BAD_REQUEST, "key is required"))?;
+    let content = req
+        .get("content")
+        .and_then(|v| v.as_str())
+        .unwrap_or("")
+        .to_string();
+    if content.trim().is_empty() {
+        return Err(err(StatusCode::BAD_REQUEST, "content is required"));
+    }
+    let message_id = req
+        .get("message_id")
+        .and_then(|v| v.as_str())
+        .filter(|s| !s.is_empty())
+        .map(str::to_string)
+        .unwrap_or_else(|| format!("pm-review-{}", uuid::Uuid::new_v4()));
+
+    let sm = session_manager(&state).await?;
+    let sid = sm
+        .lock()
+        .await
+        .lookup_intent_session(key)
+        .map_err(|e| err(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
+    let Some(sid) = sid else {
+        return Ok(Json(serde_json::json!({
+            "status": "skipped",
+            "reason": "no_mapping",
+            "key": key,
+        })));
+    };
+
+    open_for_action(&state, &sid, "send").await?;
+    let queued = crate::http::server::dispatch_session_action(
+        &state,
+        "chat_message",
+        &sid,
+        InboundMessage::ChatMessage {
+            content,
+            message_id: message_id.clone(),
+            chat_trigger_row_id: String::new(),
+            command: String::new(),
+            params_json: String::new(),
+            answerable_by: String::new(),
+            speaker: None,
+            interrupt: None,
+        },
+    )
+    .await;
+    if !queued {
+        return Ok(Json(serde_json::json!({
+            "status": "failed",
+            "reason": "session_not_queued",
+            "key": key,
+            "session_id": sid,
+        })));
+    }
+    Ok(Json(serde_json::json!({
+        "status": "delivered",
+        "key": key,
+        "session_id": sid,
+        "message_id": message_id,
+    })))
 }
 
 /// Timing-unsafe comparison would leak token bytes over loopback only in

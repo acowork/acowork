@@ -140,11 +140,15 @@ impl McpFace {
         self,
         state: &McpState,
         actor: Option<&str>,
+        source_session_id: Option<&str>,
         name: &str,
         args: Value,
     ) -> Result<Value> {
         match self {
-            Self::Project => tools::dispatch(state, actor, name, args).await,
+            Self::Project => {
+                tools::dispatch(state, actor, source_session_id, name, args).await
+            }
+            // Workflow tools do not record a source session today.
             Self::Workflow => crate::workflow_mcp::tools::dispatch(state, actor, name, args).await,
         }
     }
@@ -379,6 +383,7 @@ pub async fn workflow_jsonrpc_endpoint(
 /// 解析 + 分发（两个面共用的协议实现）。
 async fn endpoint_for(face: McpFace, state: McpState, headers: HeaderMap, body: Bytes) -> Response {
     let actor = extract_actor(&headers);
+    let source_session_id = extract_source_session(&headers);
 
     // 解析失败 → -32700 Parse error
     let text = match std::str::from_utf8(&body) {
@@ -416,7 +421,7 @@ async fn endpoint_for(face: McpFace, state: McpState, headers: HeaderMap, body: 
         );
     }
 
-    handle_request(face, state, actor, req).await
+    handle_request(face, state, actor, source_session_id, req).await
 }
 
 /// 从 header 提取调用方 agent_id（`X-MCP-Actor`）。缺失 → 匿名（None）。
@@ -428,10 +433,37 @@ fn extract_actor(headers: &HeaderMap) -> Option<String> {
         .filter(|s| !s.is_empty())
 }
 
+/// Calling execution session (`X-MCP-Session`). Distinct from the MCP
+/// protocol `Mcp-Session-Id` header on the HTTP transport.
+fn extract_source_session(headers: &HeaderMap) -> Option<String> {
+    headers
+        .get("x-mcp-session")
+        .and_then(|v| v.to_str().ok())
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty())
+}
+
+#[cfg(test)]
+mod source_session_header_tests {
+    use super::*;
+    use axum::http::HeaderValue;
+
+    #[test]
+    fn extract_source_session_trims_and_rejects_blank() {
+        let mut headers = HeaderMap::new();
+        assert!(extract_source_session(&headers).is_none());
+        headers.insert("x-mcp-session", HeaderValue::from_static("  sess-9  "));
+        assert_eq!(extract_source_session(&headers).as_deref(), Some("sess-9"));
+        headers.insert("x-mcp-session", HeaderValue::from_static("   "));
+        assert!(extract_source_session(&headers).is_none());
+    }
+}
+
 async fn handle_request(
     face: McpFace,
     state: McpState,
     actor: Option<String>,
+    source_session_id: Option<String>,
     req: JsonRpcRequest,
 ) -> Response {
     let id = req.id.clone();
@@ -473,7 +505,16 @@ async fn handle_request(
                 );
             };
 
-            match face.dispatch(&state, actor.as_deref(), &name, args).await {
+            match face
+                .dispatch(
+                    &state,
+                    actor.as_deref(),
+                    source_session_id.as_deref(),
+                    &name,
+                    args,
+                )
+                .await
+            {
                 Ok(result) => {
                     // 规范化 MCP content 块：数据序列化为 JSON 文本
                     let text =

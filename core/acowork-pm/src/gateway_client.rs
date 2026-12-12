@@ -426,6 +426,59 @@ impl GatewayClient {
         Ok(mid)
     }
 
+    /// Human review receipt (reject): notify the creating bot's source
+    /// session and the assignee's task execution session via Gateway
+    /// `/api/intents/task-review`. Best-effort — a failed push must not
+    /// undo the durable review decision.
+    #[allow(clippy::too_many_arguments)]
+    pub async fn notify_task_review(
+        &self,
+        project_id: &str,
+        task_id: &str,
+        result: &str,
+        review_note: Option<&str>,
+        created_by: &str,
+        source_session_id: Option<&str>,
+        assignee: Option<&str>,
+        title: &str,
+    ) {
+        let mut req = self.client.post(format!(
+            "{}/api/intents/task-review",
+            self.gateway_url
+        ));
+        if let Some(token) = &self.auth_token {
+            req = req.bearer_auth(token);
+        }
+        match req
+            .json(&serde_json::json!({
+                "project_id": project_id,
+                "task_id": task_id,
+                "result": result,
+                "review_note": review_note,
+                "created_by": created_by,
+                "source_session_id": source_session_id,
+                "assignee": assignee,
+                "title": title,
+            }))
+            .send()
+            .await
+        {
+            Ok(r) if r.status().is_success() => {
+                tracing::info!(task_id, result, "task review receipt pushed");
+            }
+            Ok(r) => {
+                tracing::warn!(
+                    task_id,
+                    status = %r.status(),
+                    "task review receipt rejected by Gateway"
+                );
+            }
+            Err(e) => {
+                tracing::warn!(error = %e, task_id, "task review receipt unreachable");
+            }
+        }
+    }
+
     /// Design 27 §2.1 T2-a: a task reached a terminal state, so the target
     /// agent's logical execution context for it ends. Best-effort: the
     /// Runtime self-heals dead mappings on the next dispatch, so a failed

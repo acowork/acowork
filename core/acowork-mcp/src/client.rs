@@ -299,18 +299,21 @@ impl McpClient {
         tool_name: &str,
         arguments: serde_json::Value,
     ) -> Result<serde_json::Value> {
-        self.call_tool_in_workspace(tool_name, arguments, None)
+        self.call_tool_in_workspace(tool_name, arguments, None, None)
             .await
     }
 
     /// Like [`Self::call_tool`], and for HTTP transports attach
     /// `X-MCP-Workspace-Root` so hosted apps can confine `open_file` /
-    /// `save_file` to this Agent's current workspace (ADR-121).
+    /// `save_file` to this Agent's current workspace (ADR-121), plus
+    /// `X-MCP-Session` so services can correlate the calling execution
+    /// session (PM reject receipt).
     pub async fn call_tool_in_workspace(
         &self,
         tool_name: &str,
         arguments: serde_json::Value,
         workspace_root: Option<&str>,
+        calling_session: Option<&str>,
     ) -> Result<serde_json::Value> {
         let id = self.next_id.fetch_add(1, Ordering::Relaxed);
         let req = JsonRpcRequest::new(
@@ -338,6 +341,7 @@ impl McpClient {
             }
         };
         transport.set_workspace_root(workspace_root);
+        transport.set_calling_session(calling_session);
 
         let result = timeout(
             Duration::from_secs(tool_timeout),
@@ -506,16 +510,18 @@ impl McpRegistry {
         prefixed_name: &str,
         arguments: serde_json::Value,
     ) -> Result<String> {
-        self.call_tool_in_workspace(prefixed_name, arguments, None)
+        self.call_tool_in_workspace(prefixed_name, arguments, None, None)
             .await
     }
 
-    /// Execute a tool, forwarding the session workspace root on HTTP MCP.
+    /// Execute a tool, forwarding the session workspace root and calling
+    /// execution session on HTTP MCP.
     pub async fn call_tool_in_workspace(
         &self,
         prefixed_name: &str,
         arguments: serde_json::Value,
         workspace_root: Option<&str>,
+        calling_session: Option<&str>,
     ) -> Result<String> {
         let (server_idx, def) = self
             .tool_index
@@ -536,7 +542,7 @@ impl McpRegistry {
         }
 
         let result = server
-            .call_tool_in_workspace(original_name, arguments, workspace_root)
+            .call_tool_in_workspace(original_name, arguments, workspace_root, calling_session)
             .await?;
         serde_json::to_string_pretty(&result)
             .with_context(|| format!("failed to serialize result of MCP tool `{prefixed_name}`"))

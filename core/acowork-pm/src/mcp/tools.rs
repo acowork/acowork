@@ -46,6 +46,7 @@ use crate::types::{
 pub async fn dispatch(
     state: &McpState,
     actor: Option<&str>,
+    source_session_id: Option<&str>,
     name: &str,
     args: Value,
 ) -> Result<Value> {
@@ -65,7 +66,7 @@ pub async fn dispatch(
         }
         "pm_create_task" => {
             let a = require_actor(actor)?;
-            pm_create_task(state, a, args).await
+            pm_create_task(state, a, source_session_id, args).await
         }
         "pm_update_task" => {
             let a = require_actor(actor)?;
@@ -1367,7 +1368,12 @@ async fn pm_update_project(state: &McpState, actor: &str, args: Value) -> Result
 /// `assignee` 若提供则必须存在于 Agent 目录（§9.1）；不要求是调用者本人（§9.2）。
 /// `assignee: "me"` 是例外中的例外：**解析成调用方自己的 instance id**
 /// （agent 读不到自己的 id，只能这样指名），但照样要过下面两道闸。
-async fn pm_create_task(state: &McpState, actor: &str, args: Value) -> Result<Value> {
+async fn pm_create_task(
+    state: &McpState,
+    actor: &str,
+    source_session_id: Option<&str>,
+    args: Value,
+) -> Result<Value> {
     let a: CreateTaskArgs = parse_args("pm_create_task", args)?;
 
     // `assignee: "me"` → 调用方自己的 instance id（解析后存的是 UUID，
@@ -1397,6 +1403,8 @@ async fn pm_create_task(state: &McpState, actor: &str, args: Value) -> Result<Va
         reviewer_id: a.reviewer_id,
         due_at: a.due_at,
         start_at: a.start_at,
+        // Runtime stamps `X-MCP-Session`; never taken from LLM args.
+        source_session_id: source_session_id.map(str::to_string),
     };
     let task = state
         .store

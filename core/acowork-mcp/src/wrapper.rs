@@ -251,6 +251,30 @@ impl acowork_core::tools::Tool for McpToolWrapper {
         params: serde_json::Value,
         work_dir: Option<&str>,
     ) -> acowork_core::error::Result<acowork_core::tools::ToolResult> {
+        self.call_mcp(params, work_dir, None).await
+    }
+
+    async fn execute_with_context(
+        &self,
+        params: serde_json::Value,
+        ctx: &acowork_core::tools::traits::ToolContext,
+    ) -> acowork_core::error::Result<acowork_core::tools::ToolResult> {
+        self.call_mcp(
+            params,
+            ctx.work_dir.as_deref(),
+            ctx.session_id.as_deref(),
+        )
+        .await
+    }
+}
+
+impl McpToolWrapper {
+    async fn call_mcp(
+        &self,
+        params: serde_json::Value,
+        work_dir: Option<&str>,
+        calling_session: Option<&str>,
+    ) -> acowork_core::error::Result<acowork_core::tools::ToolResult> {
         // Strip the `approved` field before forwarding to the MCP server.
         // ACowork's security model may inject `approved: bool` into tool calls
         // for approval flows. MCP servers are unaware of this field.
@@ -264,7 +288,7 @@ impl acowork_core::tools::Tool for McpToolWrapper {
 
         match self
             .registry
-            .call_tool_in_workspace(&self.prefixed_name, args, work_dir)
+            .call_tool_in_workspace(&self.prefixed_name, args, work_dir, calling_session)
             .await
         {
             Ok(output) => {

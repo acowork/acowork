@@ -38,6 +38,9 @@ const MCP_JSON_CONTENT_TYPE: &str = "application/json";
 const MCP_SESSION_ID_HEADER: &str = "Mcp-Session-Id";
 /// Absolute path of the calling Agent's current workspace (ADR-121).
 pub const MCP_WORKSPACE_ROOT_HEADER: &str = "X-MCP-Workspace-Root";
+/// Calling agent execution session id (PM reject-receipt correlation).
+/// Distinct from the MCP streamable-HTTP protocol header [`MCP_SESSION_ID_HEADER`].
+pub const MCP_CALLING_SESSION_HEADER: &str = "X-MCP-Session";
 
 // ── Transport Trait ──────────────────────────────────────────────────────
 
@@ -53,6 +56,10 @@ pub trait McpTransportConn: Send + Sync {
     /// Attach the session workspace root to the next HTTP request (ADR-121).
     /// Stdio transports ignore this.
     fn set_workspace_root(&mut self, _root: Option<&str>) {}
+
+    /// Attach the calling execution session id to the next HTTP request.
+    /// Stdio transports ignore this.
+    fn set_calling_session(&mut self, _session_id: Option<&str>) {}
 }
 
 // ── Stdio Transport ──────────────────────────────────────────────────────
@@ -281,6 +288,8 @@ pub struct HttpTransport {
     session_id: Option<String>,
     /// Per-request workspace root; not part of the catalog-static headers.
     workspace_root: Option<String>,
+    /// Per-request calling execution session (`X-MCP-Session`).
+    calling_session: Option<String>,
 }
 
 impl HttpTransport {
@@ -302,12 +311,23 @@ impl HttpTransport {
             headers: config.headers.clone(),
             session_id: None,
             workspace_root: None,
+            calling_session: None,
         })
     }
 
     fn apply_workspace_root_header(&self, req: reqwest::RequestBuilder) -> reqwest::RequestBuilder {
         match self.workspace_root.as_deref() {
             Some(root) if !root.is_empty() => req.header(MCP_WORKSPACE_ROOT_HEADER, root),
+            _ => req,
+        }
+    }
+
+    fn apply_calling_session_header(
+        &self,
+        req: reqwest::RequestBuilder,
+    ) -> reqwest::RequestBuilder {
+        match self.calling_session.as_deref() {
+            Some(sid) if !sid.is_empty() => req.header(MCP_CALLING_SESSION_HEADER, sid),
             _ => req,
         }
     }
@@ -354,6 +374,7 @@ impl McpTransportConn for HttpTransport {
             req = req.header(key, value);
         }
         req = self.apply_workspace_root_header(req);
+        req = self.apply_calling_session_header(req);
         req = self.apply_session_header(req);
         if !has_accept {
             req = req.header("Accept", MCP_STREAMABLE_ACCEPT);
@@ -403,6 +424,13 @@ impl McpTransportConn for HttpTransport {
 
     fn set_workspace_root(&mut self, root: Option<&str>) {
         self.workspace_root = root
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(str::to_string);
+    }
+
+    fn set_calling_session(&mut self, session_id: Option<&str>) {
+        self.calling_session = session_id
             .map(str::trim)
             .filter(|s| !s.is_empty())
             .map(str::to_string);

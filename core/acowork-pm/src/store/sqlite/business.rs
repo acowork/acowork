@@ -1043,6 +1043,7 @@ impl PmStore for SqlitePmStore {
                 attachments: vec![],
                 result: None,
                 created_by: created_by.clone(),
+                source_session_id: None,
                 created_at: now,
                 updated_at: now,
                 claimed_at: None,
@@ -1596,6 +1597,7 @@ impl PmStore for SqlitePmStore {
             attachments: vec![],
             result: None,
             created_by: created_by.to_string(),
+            source_session_id: input.source_session_id.take(),
             created_at: now,
             updated_at: now,
             claimed_at: None,
@@ -2616,6 +2618,7 @@ mod tests {
             reviewer_id: None,
             due_at: None,
             start_at: None,
+            source_session_id: None,
         }
     }
 
@@ -2962,11 +2965,19 @@ mod tests {
             .unwrap();
         let mut input = task_input("self-assigned", None);
         input.assignee = Some("agent-1".into());
+        input.source_session_id = Some("sess-plan-1".into());
         let task = db
             .create_task_as(&project.id, input, "agent-1", MemberKind::Agent)
             .await
             .unwrap();
         assert_eq!(task.created_by, "agent-1");
+        assert_eq!(
+            task.source_session_id.as_deref(),
+            Some("sess-plan-1"),
+            "MCP calling session must persist for reject receipts"
+        );
+        let reloaded = db.get_task(&task.id).await.unwrap().unwrap();
+        assert_eq!(reloaded.source_session_id.as_deref(), Some("sess-plan-1"));
 
         // The creation gate holds: unapproved, not dispatchable, not claimable.
         assert_eq!(task.review_status, ReviewStatus::Pending);
