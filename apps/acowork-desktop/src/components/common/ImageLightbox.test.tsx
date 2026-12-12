@@ -169,7 +169,14 @@ describe("ImageLightboxHost", () => {
     return { img, scroller };
   }
 
-  it("zooms by button and by wheel, clamped to the shared range", () => {
+  // Wheel commits ride the frame budget (lib/frameBudget): at most one commit
+  // per frame, so every wheel assertion below lands one frame later.
+  const nextFrame = () =>
+    act(async () => {
+      await new Promise((resolve) => setTimeout(resolve, 50));
+    });
+
+  it("zooms by button and by wheel, clamped to the shared range", async () => {
     const { img, scroller } = openWithGeometry();
 
     // Fitted: 800×400 into the 432×232 content box = 54% → 432×216. (jsdom's
@@ -180,10 +187,16 @@ describe("ImageLightboxHost", () => {
     fireEvent.click(screen.getByRole("button", { name: "放大" }));
     expect(img.style.width).toBe(`${432 * 1.25}px`);
 
+    // Two steps inside ONE frame must BOTH count: the steps are
+    // multiplicative, so dropping one would make fast spins zoom less than slow
+    // ones. Coalescing accumulates the factors and commits the product.
     fireEvent.wheel(scroller, { deltaY: -100 });
-    expect(img.style.width).toBe(`${432 * 1.25 * 1.25}px`);
+    fireEvent.wheel(scroller, { deltaY: -100 });
+    await nextFrame();
+    expect(img.style.width).toBe(`${432 * 1.25 * 1.25 * 1.25}px`);
     fireEvent.wheel(scroller, { deltaY: 100 });
-    expect(img.style.width).toBe(`${432 * 1.25}px`);
+    await nextFrame();
+    expect(img.style.width).toBe(`${432 * 1.25 * 1.25}px`);
 
     // At the clamp the button stops, so the image cannot vanish or explode.
     for (let i = 0; i < 40; i++) fireEvent.click(screen.getByRole("button", { name: "放大" }));

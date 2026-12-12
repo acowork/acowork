@@ -189,7 +189,7 @@ describe("TurnRail", () => {
         expect(windowStart(container)).toBe("0");
     });
 
-    it("shows a FIXED-SIZE bubble with the hovered turn's opening message", () => {
+    it("shows a FIXED-SIZE bubble with the hovered turn's opening message", async () => {
         const preview = { user: "我点了这个位置" };
         const previewOf = vi.fn(() => preview);
         const { container } = render(
@@ -207,6 +207,13 @@ describe("TurnRail", () => {
         // a MouseEvent under the pointermove name carries the coordinates React
         // reads. (Same trick for any test that drives pointer geometry.)
         fireEvent(strip, new MouseEvent("pointermove", { clientY: RAIL_ROW_PITCH_PX + 1, clientX: 10, bubbles: true }));
+        // The hover pass rides the commit budget (lib/frameBudget), so it lands
+        // on the next FRAME rather than inside the event handler. One frame of
+        // latency is the price of not re-measuring on every one of a 1000 Hz
+        // mouse's moves; advance past it.
+        await act(async () => {
+            await new Promise((resolve) => setTimeout(resolve, 50));
+        });
         const bubble = container.querySelector('[data-testid="turn-rail-preview"]') as HTMLElement;
         expect(bubble).not.toBeNull();
         // The bubble names a TURN INDEX — the rail does not know keys for turns

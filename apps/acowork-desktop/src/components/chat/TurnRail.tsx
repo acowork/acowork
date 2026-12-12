@@ -25,9 +25,10 @@
  * with the caller (VirtualMessageList's visible range), so the rail can be
  * asserted without a scroll container.
  */
-import { forwardRef, useImperativeHandle, useLayoutEffect, useRef, useState } from "react";
+import { forwardRef, useEffect, useImperativeHandle, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { useTranslation } from "../../i18n/useTranslation";
 import { cn } from "../../lib/utils";
+import { createCoalesced } from "../../lib/frameBudget";
 import { RAIL_MAX_MARKS, railWindow } from "./railWindow";
 import type { RailMark } from "./turnLedger";
 import { RAIL_MAGNIFY_MAX_SCALE, isPinReleased, magnificationAt, scaleAtCentre } from "./railMagnification";
@@ -247,54 +248,14 @@ export const TurnRail = forwardRef<TurnRailHandle, TurnRailProps>(function TurnR
   // The bubble follows the row under the pointer, not the pointer itself: it
   // names an exchange, so it must sit beside that exchange's mark.
   const [hovered, setHovered] = useState<{ key: number; top: number } | null>(null);
-  const onPointerMove = (e: React.PointerEvent<HTMLDivElement>) => {
-    const origin = pinOriginRef.current;
-    if (isPinReleased(origin, { x: e.clientX, y: e.clientY })) {
-      // The reader took the pointer back: drop the pinned hump and go back to
-      // following the cursor.
-      pinOriginRef.current = null;
-      setPinnedKey(null);
-    }
-    // The rows are inside the sliding wrapper, so the strip's direct children
-    // are no longer the marks: resolve them by their own attribute, in DOM order.
-    const visible = rowsInViewport(e.currentTarget);
-    if (visible.length === 0) return;
-    const next = new Map<number, number>();
-    for (const row of visible) {
-      const turnIndex = Number(row.dataset.turnIndex);
-      const rect = row.getBoundingClientRect();
-      next.set(turnIndex, scaleAtCentre(rect.top + rect.height / 2, e.clientY));
-    }
-    const prev = scalesRef.current;
-    let changed = next.size !== prev.size;
-    if (!changed) {
-      for (const [turnIndex, scale] of next) {
-        const before = prev.get(turnIndex);
-        if (before === undefined || Math.abs(before - scale) >= 0.002) {
-          changed = true;
-          break;
-        }
-      }
-    }
-    if (!changed) {
-      // Still track the pointer for the bubble: the row under it changes even
-      // when every scale is already settled at 1.
-      updateHovered(visible, e);
-      return;
-    }
-    scalesRef.current = next;
-    forceScaleRender((n) => n + 1);
-    updateHovered(visible, e);
-  };
-  const updateHovered = (rows: HTMLElement[], e: React.PointerEvent<HTMLDivElement>) => {
+  const updateHovered = (rows: HTMLElement[], pointerY: number, stripTop: number) => {
     let best: HTMLElement | null = null;
     let bestDistance = Number.POSITIVE_INFINITY;
     let bestTop = 0;
-    const stripTop = e.currentTarget.getBoundingClientRect().top;
     for (const row of rows) {
       const rect = row.getBoundingClientRect();
       const centre = rect.top + rect.height / 2;
-      const distance = Math.abs(e.clientY - centre);
+      const distance = Math.abs(pointerY - centre);
       if (distance < bestDistance) {
         best = row;
         bestDistance = distance;
@@ -307,7 +268,75 @@ export const TurnRail = forwardRef<TurnRailHandle, TurnRailProps>(function TurnR
       setHovered((prevState) => (prevState === null ? prevState : null));
       return;
     }
+    // Identity-preserving: the same row stays the same hovered value, so an
+    // unchanged pointer position costs no re-render at all.
     setHovered((prevState) => (prevState && prevState.key === turnIndex ? prevState : { key: turnIndex, top: bestTop }));
+  };
+  /**
+   * The magnification pass, wound through the commit budget (lib/frameBudget):
+   * a 1000 Hz mouse fires `pointermove` ~1000 times/s and a trackpad ~120, and
+   * this pass costs a `getBoundingClientRect` per visible mark PLUS a fresh Map
+   * per event. Once per event that is layout thrash and garbage for a hump that
+   * cannot repaint faster than a frame anyway, so the measurement itself moved
+   * into the flush: per event this handler now only records where the pointer
+   * is. The pin release stays immediate — it is a discrete gesture, not a
+   * stream.
+   */
+  const stripRef = useRef<HTMLDivElement | null>(null);
+  const pointerYRef = useRef(0);
+  const magnify = useMemo(
+    () =>
+      createCoalesced(() => {
+        const strip = stripRef.current;
+        if (!strip) return;
+        const pointerY = pointerYRef.current;
+        // The rows are inside the sliding wrapper, so the strip's direct
+        // children are no longer the marks: resolve them by their own
+        // attribute, in DOM order.
+        const visible = rowsInViewport(strip);
+        if (visible.length === 0) return;
+        const next = new Map<number, number>();
+        for (const row of visible) {
+          const turnIndex = Number(row.dataset.turnIndex);
+          const rect = row.getBoundingClientRect();
+          next.set(turnIndex, scaleAtCentre(rect.top + rect.height / 2, pointerY));
+        }
+        const prev = scalesRef.current;
+        let changed = next.size !== prev.size;
+        if (!changed) {
+          for (const [turnIndex, scale] of next) {
+            const before = prev.get(turnIndex);
+            if (before === undefined || Math.abs(before - scale) >= 0.002) {
+              changed = true;
+              break;
+            }
+          }
+        }
+        // Still track the pointer for the bubble: the row under it changes even
+        // when every scale is already settled at 1.
+        if (changed) {
+          scalesRef.current = next;
+          forceScaleRender((n) => n + 1);
+        }
+        updateHovered(visible, pointerY, strip.getBoundingClientRect().top);
+      }),
+    // The pass reads refs and stable setters only; the row geometry is measured
+    // inside the flush, so it needs no dependency of its own.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [],
+  );
+  useEffect(() => () => magnify.cancel(), [magnify]);
+
+  const onPointerMove = (e: React.PointerEvent<HTMLDivElement>) => {
+    const origin = pinOriginRef.current;
+    if (isPinReleased(origin, { x: e.clientX, y: e.clientY })) {
+      // The reader took the pointer back: drop the pinned hump and go back to
+      // following the cursor.
+      pinOriginRef.current = null;
+      setPinnedKey(null);
+    }
+    pointerYRef.current = e.clientY;
+    magnify.call();
   };
   const preview = hovered !== null && previewOf ? previewOf(hovered.key) : null;
   if (turns.length === 0 || shown === 0) return null;
@@ -318,6 +347,7 @@ export const TurnRail = forwardRef<TurnRailHandle, TurnRailProps>(function TurnR
       role="navigation"
       aria-label={t("chatPanel.turnRailLabel")}
       data-testid="turn-rail"
+      ref={stripRef}
       onPointerMove={onPointerMove}
       // The rows tile the column, but at a 9px pitch a click can land on the
       // 2px gap the strip itself owns (or on the strip's padding) and do
@@ -340,6 +370,9 @@ export const TurnRail = forwardRef<TurnRailHandle, TurnRailProps>(function TurnR
         best.click();
       }}
       onPointerLeave={() => {
+        // Drop any flush still queued for this frame: it would re-install the
+        // marks this handler is about to clear.
+        magnify.cancel();
         setHovered((prevState) => (prevState === null ? prevState : null));
         if (scalesRef.current.size === 0) return;
         scalesRef.current = new Map();

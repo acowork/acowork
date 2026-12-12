@@ -32,6 +32,7 @@ import type {
   PointerEvent as ReactPointerEvent,
 } from "react";
 import { Copy, Download, X, ZoomIn, ZoomOut } from "lucide-react";
+import { createCoalesced } from "../../lib/frameBudget";
 import {
   MAX_ZOOM,
   MIN_ZOOM,
@@ -187,16 +188,36 @@ export function ImageLightboxHost() {
   }, [natural, viewport]);
 
   // Wheel = zoom. The base above is derived, so this only scales.
+  //
+  // A free-spinning wheel reports 100+ events/s and every one of them used to
+  // be a React commit. The steps are MULTIPLICATIVE, so unlike a pointer
+  // position they cannot simply be dropped — a dropped event is a lost zoom
+  // step, and zooming would get slower the faster the reader spun. The pending
+  // factors therefore ACCUMULATE and the product is committed once per frame.
+  const pendingZoom = useRef(1);
+  const commitZoom = useMemo(
+    () =>
+      createCoalesced(() => {
+        const factor = pendingZoom.current;
+        pendingZoom.current = 1;
+        setZoom((z) => clampZoom(z * factor));
+      }),
+    [],
+  );
   useEffect(() => {
     const el = scrollerRef.current;
     if (!request || !el) return;
     const onWheel = (e: WheelEvent) => {
       e.preventDefault();
-      setZoom((z) => clampZoom(z * wheelZoomFactor(e.deltaY)));
+      pendingZoom.current *= wheelZoomFactor(e.deltaY);
+      commitZoom.call();
     };
     el.addEventListener("wheel", onWheel, { passive: false });
-    return () => el.removeEventListener("wheel", onWheel);
-  }, [request]);
+    return () => {
+      el.removeEventListener("wheel", onWheel);
+      commitZoom.cancel();
+    };
+  }, [request, commitZoom]);
 
   // Keep what grew in the middle of the viewport instead of the top-left
   // corner. `ponytail:` centre-anchored only — cursor-anchored zoom needs the

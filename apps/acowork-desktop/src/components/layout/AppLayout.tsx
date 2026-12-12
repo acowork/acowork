@@ -1,4 +1,5 @@
 import { useState, useCallback, useEffect, useLayoutEffect, useMemo, useRef, lazy, Suspense } from "react";
+import { createCoalesced } from "../../lib/frameBudget";
 import { invoke } from "@tauri-apps/api/core";
 import type { NavView } from "../../lib/types";
 import { TitleBar } from "./TitleBar";
@@ -1084,6 +1085,21 @@ export function AppLayout() {
   const aliveHostedAppIds = useLayoutStore((s) => s.aliveHostedAppIds);
   const openDocTabCount = useDocEditorStore((s) => s.openTabIds.length);
 
+  // Drag streams (a 1000 Hz pointer, ~120 Hz trackpad) wound through the commit
+  // budget: one width commit per frame, the latest position wins. The widths in
+  // between describe a pointer position nobody ever saw painted.
+  const commitSidebarWidth = useMemo(() => createCoalesced((w: number) => setSidebarWidth(w)), []);
+  const commitRightWidth = useMemo(() => createCoalesced((w: number) => setRightWidth(w)), []);
+  const commitFileWidth = useMemo(() => createCoalesced((w: number) => setFileWidth(w)), []);
+  useEffect(
+    () => () => {
+      commitSidebarWidth.cancel();
+      commitRightWidth.cancel();
+      commitFileWidth.cancel();
+    },
+    [commitSidebarWidth, commitRightWidth, commitFileWidth],
+  );
+
   // Sidebar resize handlers
   const handleMouseMove = useCallback((e: MouseEvent) => {
     e.preventDefault();
@@ -1096,7 +1112,7 @@ export function AppLayout() {
       if (rawWidth >= MIN_SIDEBAR_WIDTH) {
         const newWidth = Math.min(rawWidth, MAX_SIDEBAR_WIDTH);
         currentWidthRef.current = newWidth;
-        setSidebarWidth(newWidth);
+        commitSidebarWidth.call(newWidth);
       }
       return;
     }
@@ -1104,15 +1120,15 @@ export function AppLayout() {
     if (rawWidth < MIN_SIDEBAR_WIDTH) {
       // Crossed below minimum — collapse to avatar width
       currentWidthRef.current = AVATAR_SIDEBAR_WIDTH;
-      setSidebarWidth(AVATAR_SIDEBAR_WIDTH);
+      commitSidebarWidth.call(AVATAR_SIDEBAR_WIDTH);
     } else if (rawWidth > MAX_SIDEBAR_WIDTH) {
       currentWidthRef.current = MAX_SIDEBAR_WIDTH;
-      setSidebarWidth(MAX_SIDEBAR_WIDTH);
+      commitSidebarWidth.call(MAX_SIDEBAR_WIDTH);
     } else {
       currentWidthRef.current = rawWidth;
-      setSidebarWidth(rawWidth);
+      commitSidebarWidth.call(rawWidth);
     }
-  }, []);
+  }, [commitSidebarWidth]);
 
   const handleMouseUp = useCallback(() => {
     if (!isResizing.current) return;
@@ -1141,8 +1157,8 @@ export function AppLayout() {
     const delta = e.clientX - startXRight.current;
     const newWidth = Math.min(Math.max(startWidthRight.current - delta, MIN_RIGHT_WIDTH), MAX_RIGHT_WIDTH);
     currentWidthRefRight.current = newWidth;
-    setRightWidth(newWidth);
-  }, []);
+    commitRightWidth.call(newWidth);
+  }, [commitRightWidth]);
 
   const handleMouseUpRight = useCallback(() => {
     if (!isResizingRight.current) return;
@@ -1175,11 +1191,11 @@ export function AppLayout() {
     const delta = e.clientX - startXFile.current;
     const newWidth = clampFileWidth(startWidthFile.current - delta, maxFileWidthRef.current);
     currentWidthRefFile.current = newWidth;
-    setFileWidth(newWidth);
+    commitFileWidth.call(newWidth);
     // A drag is the reader sizing the pane by hand. From here on their width
     // wins over the fair split — the split is the DEFAULT, not a ceiling.
     setFilePaneUserSized(true);
-  }, [setFilePaneUserSized]);
+  }, [commitFileWidth, setFilePaneUserSized]);
 
   const handleMouseUpFile = useCallback(() => {
     if (!isResizingFile.current) return;
