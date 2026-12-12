@@ -850,12 +850,11 @@ export function AgentChatView({ agentId, sessionId }: AgentChatViewProps) {
   // write the viewport back to the tail in the same commit and hide it.
   useRevealPendingAsk(items, keyOfSeqRef.current, listRef);
   const highlightSeq = useLocateMessage(
-    () => containerRef.current,
     pendingLocateSeq,
     () => clearLocate(sessionId),
-    // Virtualization fallback: the row is in the window but not in the DOM. A
-    // folded row is not in the transcript as its own item either, so its seq
-    // resolves through the layout's `keyOfSeq` to the block that holds it.
+    // The handle path is the only one: a folded row is not a transcript item
+    // of its own either, so its seq resolves through the layout's `keyOfSeq`
+    // to the block that holds it (ADR-097).
     (seq) => {
       const key = keyOfSeqRef.current.get(seq);
       if (!key) return false;

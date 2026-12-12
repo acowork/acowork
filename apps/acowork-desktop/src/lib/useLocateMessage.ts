@@ -5,18 +5,12 @@
  * around a search hit and stamps `pendingLocateSeq`; this hook scrolls that row
  * into view, flashes it, and clears the stamp after the fade.
  *
- * The consumer must render each message row with `data-seq={row.seq}` on a DOM
- * node inside the scroll container, and call this AFTER `useStickToBottom` so
- * the center-scroll wins over the follow-to-bottom on the jump commit.
- *
- * The list handle comes FIRST, mounted row or not (render-perf L2): a
- * `scrollIntoView` lands against the row heights measured SO FAR, and on a
- * window that was just replaced the rows above the target then measure in
- * taller than their estimate and push it back out of view — the "it loaded the
- * page but not the row" first click. The handle's key scroll re-centres across
- * the commits that follow (`VirtualRowList`). `scrollIntoView` stays as the
- * fallback for surfaces without a virtualized handle, and only when NEITHER
- * path can place the row is the stamp stale.
+ * One placement mechanism, and only one: the virtualized list handle. Off-
+ * viewport rows are not in the DOM (AGENTS.md — a transcript row is never
+ * located by a DOM selector), so a `[data-seq]` query could only ever find rows
+ * that are already visible. `scrollToSeq` returns false ONLY when the seq is
+ * absent from the loaded window; a late scroll-element attach is armed inside
+ * the list and still reports true, so this hook must not re-try it.
  */
 import { useEffect, useRef, useState } from "react";
 
@@ -24,18 +18,17 @@ import { useEffect, useRef, useState } from "react";
 const LOCATE_FADE_MS = 5000;
 
 export function useLocateMessage(
-  /** Read the mounted scroll container (the panel's viewport element). */
-  getContainer: () => HTMLElement | null,
   /** The `seq` to locate, from the window's `pendingLocateSeq`. */
   pendingLocateSeq: number | null,
   /** Clear the stamp once located (or when the row is genuinely absent). */
   clearLocate: () => void,
-  /** Virtualization fallback: center-scroll the row by seq through the
-   *  list handle. Return false when the seq is not in the loaded window. */
-  scrollToSeq?: (seq: number) => boolean,
-  /** Fired when the locate scroll is issued (either path). A locate parks
-   *  the reader mid-history ON PURPOSE — the surface must take them out of
-   *  the follow-to-bottom here. The follow rule's scroll-event unpin is
+  /** Center-scroll the row by seq through the list handle. Return false only
+   *  when the seq is not in the loaded window; the handle keeps re-centring
+   *  across the commits that follow a window replacement. */
+  scrollToSeq: (seq: number) => boolean,
+  /** Fired when the locate scroll is issued. A locate parks the reader
+   *  mid-history ON PURPOSE — the surface must take them out of the
+   *  follow-to-bottom here. The follow rule's scroll-event unpin is
    *  direction-guarded (a virtualized pane's stale event must not fake
    *  intent), so a downward jump would otherwise keep the follow alive and
    *  the persistent anchor would ride the next commit straight back to the
@@ -47,25 +40,18 @@ export function useLocateMessage(
 
   useEffect(() => {
     if (pendingLocateSeq == null) return;
-    const target =
-      getContainer()?.querySelector<HTMLElement>(`[data-seq="${pendingLocateSeq}"]`) ?? null;
-    if (scrollToSeq?.(pendingLocateSeq)) {
-      // Off-viewport in a virtualized window: the handle moved the pane (and
-      // keeps it centred while measurements settle); the row mounts on the
-      // next commit and paints the flash from there.
-      setHighlightSeq(pendingLocateSeq);
-      onLocate?.();
-    } else if (target) {
-      setHighlightSeq(pendingLocateSeq);
-      onLocate?.();
-      target.scrollIntoView({ block: "center" });
-    } else {
+
+    if (!scrollToSeq(pendingLocateSeq)) {
       // `jumpToMessage` only stamps a row it just fetched into the window, so
-      // a miss here means the window moved on (a wake reset it to the tail).
-      // Drop the stale stamp rather than strand a pending highlight.
+      // a miss here means the window moved on under the stamp. Drop it rather
+      // than strand a pending highlight.
       clearLocate();
       return;
     }
+
+    setHighlightSeq(pendingLocateSeq);
+    onLocate?.();
+
     if (timerRef.current) window.clearTimeout(timerRef.current);
     timerRef.current = window.setTimeout(() => {
       setHighlightSeq(null);
@@ -74,8 +60,8 @@ export function useLocateMessage(
     return () => {
       if (timerRef.current) window.clearTimeout(timerRef.current);
     };
-    // Intentionally keyed only on the stamp: the container query is read fresh
-    // per jump, and re-running on every render would re-fire the scroll.
+    // Intentionally keyed only on the stamp: the handle is read fresh per
+    // jump, and re-running on every render would re-fire the scroll.
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [pendingLocateSeq]);
 

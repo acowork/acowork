@@ -1083,14 +1083,13 @@ export function GroupChatPanel({
   // Locate-and-flash for history jumps (ADR-097) — declared AFTER the follow
   // hook so the center-scroll wins over follow-to-bottom on the jump commit.
   const highlightSeq = useLocateMessage(
-    () => containerRef.current,
     pendingLocateSeq,
     () =>
       activeGroupId &&
       useChatSessionStore.getState().clearLocate(activeGroupId),
-    // Virtualization fallback: the row is in the window but not in the DOM. A
-    // folded row is not an item of its own either, so its seq resolves through
-    // the layout's `keyOfSeq` to the block that holds it (ADR-097).
+    // The handle path is the only one: a folded row is not an item of its own
+    // either, so its seq resolves through the layout's `keyOfSeq` to the block
+    // that holds it (ADR-097).
     (seq) => {
       const key = keyOfSeqRef.current.get(seq);
       if (!key) return false;
