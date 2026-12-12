@@ -3645,36 +3645,9 @@ export function ModelMenu({
               </h2>
             </div>
           )}
-          {/* Reasoning depth — at the TOP, because it is the second half of
-              "which model am I talking to" and the level only exists for the
-              model selected right below it. Clicking it swaps this panel to
-              the level list (see `effortView`); absent for a model that does
-              not reason. */}
-          {!effortView && effort != null && onEffortChange && (
-            <>
-              <button
-                type="button"
-                onClick={() => setPending({ kind: "effort" })}
-                className={cn(
-                  "flex w-full items-center justify-between px-3 py-1.5 text-xs font-medium transition-colors",
-                  menuItemHover,
-                )}
-              >
-                <span className="flex min-w-0 items-center gap-1.5">
-                  <Brain size={12} style={{ color: currentEffort?.color }} />
-                  <span className="truncate">{t("chatPanel.reasoningMenuTitle")}</span>
-                </span>
-                <span className="ml-2 flex shrink-0 items-center gap-1">
-                  <span className="text-10 text-text-tertiary">{currentEffort?.label}</span>
-                  <ChevronRight size={12} className="text-text-tertiary" />
-                </span>
-              </button>
-              {/* Title / content divider — same token as the provider-section
-                  dividers below so the menu reads as one visual surface. */}
-              <div className="border-t border-border-divider" />
-            </>
-          )}
-          {!effortView && effort == null && <div className="border-t border-border-divider" />}
+          {/* Title / content divider — same token as the provider-section
+              dividers below so the menu reads as one visual surface. */}
+          {!effortView && <div className="border-t border-border-divider" />}
 
           {effortView ? (
             <div className="py-1" data-testid="effort-levels">
@@ -3854,6 +3827,31 @@ export function ModelMenu({
 
           {/* Divider */}
           <div className="border-t border-border-divider" />
+
+          {/* Reasoning depth — in the footer, above "Add Model": it configures
+              the model selected in the list above, so it reads as an action on
+              the current pick, not part of the list. Clicking it swaps this
+              panel to the level list (see `effortView`); absent for a model
+              that does not reason. */}
+          {effort != null && onEffortChange && (
+            <button
+              type="button"
+              onClick={() => setPending({ kind: "effort" })}
+              className={cn(
+                "flex w-full items-center justify-between px-3 py-1.5 text-xs font-medium transition-colors",
+                menuItemHover,
+              )}
+            >
+              <span className="flex min-w-0 items-center gap-1.5">
+                <Brain size={12} style={{ color: currentEffort?.color }} />
+                <span className="truncate">{t("chatPanel.reasoningMenuTitle")}</span>
+              </span>
+              <span className="ml-2 flex shrink-0 items-center gap-1">
+                <span className="text-10 text-text-tertiary">{currentEffort?.label}</span>
+                <ChevronRight size={12} className="text-text-tertiary" />
+              </span>
+            </button>
+          )}
 
           {/* Add Models button — same style as Install Agent */}
           <button
