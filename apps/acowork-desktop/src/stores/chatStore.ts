@@ -23,6 +23,7 @@ import i18n from "../i18n";
 import { showToast } from "../components/common/ToastProvider";
 import { log } from "../lib/logger";
 import { blockRefOf } from "../lib/chatBlocks";
+import { mergeIfChanged } from "../lib/identityPatch";
 import { isExploreRunRow, isTurnPartMeta } from "../components/chat/messageParts";
 import { EMPTY_LEDGER, applyTurnsPage, pageTurnCount, unknownWindows, type TurnLedger } from "../components/chat/turnLedger";
 import { PAGE_TARGET_ROWS, TURN_PROBE_TAIL_TURNS } from "../components/chat/turnLedger";
@@ -1184,15 +1185,25 @@ function updateAgentState(
   patch: Partial<AgentState>,
 ): { agentStates: Record<string, AgentState> } {
   const current = getAgentState(state, agentId);
-  return {
-    agentStates: {
-      ...state.agentStates,
-      [agentId]: { ...current, ...patch },
-    },
-  };
+  const next = mergeIfChanged(current, patch);
+  if (next === current) return { agentStates: state.agentStates };
+  return { agentStates: { ...state.agentStates, [agentId]: next } };
 }
 
-/** Produce a new agentStates patch that merges `patch` into a specific session's state */
+/**
+ * Produce a new agentStates patch that merges `patch` into a specific session's
+ * state — or NOTHING when the patch changes nothing.
+ *
+ * Identity preservation matters here more than anywhere else: every session
+ * event (a stream delta, a tool heartbeat, a status flip) lands through this
+ * function, and the old body rebuilt `agentStates` -> `agent` -> `sessionStates`
+ * -> the session on EVERY call. `Object.is` then never matched, so each event
+ * re-rendered the whole chat panel for a value that was often already there.
+ *
+ * `lastAccessed` is deliberately NOT stamped on a no-op: touching a session is
+ * an access, but an access that changes nothing is not worth a re-render. LRU
+ * eviction only needs a monotonic ordering, and every real write provides one.
+ */
 function updateSessionState(
   state: ChatStore,
   agentId: string,
@@ -1201,18 +1212,13 @@ function updateSessionState(
 ): { agentStates: Record<string, AgentState> } {
   const agent = getAgentState(state, agentId);
   const currentSession = agent.sessionStates[sessionId] ?? DEFAULT_SESSION_STATE;
-  return {
-    agentStates: {
-      ...state.agentStates,
-      [agentId]: {
-        ...agent,
-        sessionStates: {
-          ...agent.sessionStates,
-          [sessionId]: { ...currentSession, ...patch, lastAccessed: Date.now() },
-        },
-      },
-    },
-  };
+  const merged = mergeIfChanged(currentSession, patch);
+  if (merged === currentSession) return { agentStates: state.agentStates };
+  const nextSession = { ...merged, lastAccessed: patch.lastAccessed ?? Date.now() };
+  const nextAgent = mergeIfChanged(agent, {
+    sessionStates: { ...agent.sessionStates, [sessionId]: nextSession },
+  });
+  return { agentStates: { ...state.agentStates, [agentId]: nextAgent } };
 }
 
 /**
@@ -5393,6 +5399,12 @@ export function handleMessageEvent(
             const agent = getAgentState(state, agentId);
             const ss = agent.sessionStates[sid];
             if (!ss) return {};
+            const previous = ss.toolProgress[toolCallId];
+            // A repeated heartbeat carrying the same numbers is not news: skip
+            // the write so it costs no object, no allocation, no re-render.
+            if (previous && previous.elapsedMs === elapsedMs && previous.timeoutMs === timeoutMs) {
+              return {};
+            }
             const updated = { ...ss.toolProgress };
             updated[toolCallId] = { elapsedMs, timeoutMs };
             return updateSessionState(state, agentId, sid, {

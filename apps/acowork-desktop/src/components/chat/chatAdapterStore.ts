@@ -43,6 +43,7 @@
  */
 import { create } from "zustand";
 import type { ChatMessage, StreamLine } from "../../lib/types";
+import { mergeIfChanged } from "../../lib/identityPatch";
 
 // ── Constants ──────────────────────────────────────────────────────────────
 
@@ -249,8 +250,13 @@ function patchSession(
   let result: AdapterSessionState | null = null;
   useChatAdapterStore.setState((state) => {
     const { next, session } = getOrCreate(state, key);
-    const merged: AdapterSessionState = { ...session, ...patch };
+    const merged: AdapterSessionState = mergeIfChanged(session, patch);
     result = merged;
+    // Identity-preserving (AGENTS.md): a patch that changed nothing hands back
+    // the same session object, so subscribers keep their identities and the
+    // `liveUpdate` fan-out below re-renders nobody. `next` is still returned —
+    // it carries the session `getOrCreate` may have just installed.
+    if (merged === session) return next;
     return { ...next, sessions: { ...next.sessions, [key]: merged } };
   });
   // setState is synchronous; result is guaranteed populated.

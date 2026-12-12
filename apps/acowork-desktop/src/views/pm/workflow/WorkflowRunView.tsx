@@ -8,6 +8,7 @@ import { OverlayScrollbar } from "../../../components/common/OverlayScrollbar";
 import { showToast } from "../../../components/common/ToastProvider";
 import { cn } from "../../../lib/utils";
 import { log } from "../../../lib/logger";
+import { mergeIfChanged } from "../../../lib/identityPatch";
 import * as pmApi from "../../../lib/pm-api";
 import type {
   PmWorkflow,
@@ -110,7 +111,14 @@ export function WorkflowRunView({ workflow }: { workflow: PmWorkflow }) {
   useEffect(() => {
     if (detail?.status !== "running") return;
     const t = setInterval(() => {
-      void pmApi.getWorkflowRun(workflow.id, detail.id).then(setDetail).catch(() => {});
+      void pmApi
+        .getWorkflowRun(workflow.id, detail.id)
+        // A poll that returns what we already show must not install a new
+        // object: every status field here feeds memoized rows, and three
+        // seconds of identical `setDetail` calls re-render the whole run view
+        // for nothing (AGENTS.md, "Identity-preserving store updates").
+        .then((d) => setDetail((prev) => (prev ? mergeIfChanged(prev, d) : d)))
+        .catch(() => {});
     }, 3000);
     return () => clearInterval(t);
   }, [workflow.id, detail?.id, detail?.status]);

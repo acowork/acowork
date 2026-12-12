@@ -174,11 +174,11 @@ describe("turn probe: an adversarial server proves the trigger, not the guard", 
    *  writes every time. A trigger re-armed by that write loops; a trigger keyed
    *  on the human row cannot. The cap keeps a broken trigger from hanging the
    *  suite instead of failing it. */
-  function teachingServer() {
-    let n = 0;
+  function teachingServer(fromTotal = 1) {
+    let n = fromTotal;
     fetchTurnsMock.mockImplementation(async () => {
-      n += 1;
       const total = Math.min(n, 5);
+      n += 1;
       const turns: Array<[number, string, number, number]> = [];
       for (let i = 0; i < total; i++) turns.push([i, `k${i}`, i, i + 1]);
       return wirePage(total, total + 1, turns);
@@ -206,7 +206,15 @@ describe("turn probe: an adversarial server proves the trigger, not the guard", 
 
   it("the old trigger runs away on the same server — this is what the test detects", async () => {
     seed([msg("u1", 100), msg("a1", 200, "assistant")], ledgerOf(1, 2, [[0, "u1", 0, 2]]));
-    teachingServer();
+    // Unlike the shipped-trigger case above, the FIRST answer here already
+    // teaches a turn the ledger does not hold (`fromTotal = 2`). That matters:
+    // a probe whose answer changes nothing is now a no-op write the store does
+    // not even notify on (AGENTS.md, "Identity-preserving store updates" — see
+    // `lib/identityPatch.ts`), so a loop fuelled only by no-op writes is gone at
+    // the layer underneath. What is left, and what this canary must still
+    // detect, is a trigger re-armed by REAL changes: a session gaining turns
+    // under the reader.
+    teachingServer(2);
 
     render(<OldStyleHarness />);
     await flush();
