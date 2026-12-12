@@ -660,7 +660,7 @@ export function WorkflowCanvas({ workflow }: { workflow: PmWorkflow }) {
   return (
     <div className="absolute inset-0 flex bg-chat-body">
       {/* ── Shared template palette ──────────────────────────────── */}
-      <aside className="flex h-full w-52 shrink-0 flex-col border-r border-black/[0.04] bg-right-panel dark:border-white/[0.06]">
+      <aside className="flex h-full w-52 shrink-0 flex-col border-r border-black/[0.04] bg-chat-body dark:border-white/[0.06]">
         <div className="flex shrink-0 items-center gap-1 px-3 py-2.5">
           <span className="min-w-0 flex-1 truncate text-[length:var(--ui-text-size)] font-semibold text-text-tertiary">
             节点库
