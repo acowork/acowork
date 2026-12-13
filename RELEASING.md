@@ -90,6 +90,13 @@ node dev/common/version.mjs assert v0.1.0
 git add -A && git commit -m "chore(release): prepare v0.1.0"
 #    Open PR → CI green → maintainer merges into master
 git checkout master && git pull github master
+# Dry run BEFORE tagging: builds all three installers on the branch and creates
+# no release. Tag only when this run is green. A tag is the LAST step of a
+# release, never the way to find out that a platform does not build: a tag that
+# failed to build cannot be moved or reused, it only burns the next version
+# number (v0.1.1 and v0.1.2 were spent like that and had to be deleted).
+gh workflow run release.yml --ref master
+gh run watch
 git tag -a v0.1.0 -m "ACowork v0.1.0"
 git push github v0.1.0
 ```

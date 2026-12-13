@@ -11,6 +11,17 @@ on:
   push:
     tags:
       - 'v*'
+  # Dry run: build all three installers from a branch WITHOUT tagging or
+  # publishing. A tag is the last step of a release, not the way to discover
+  # that a platform does not build — the first three tags here were spent
+  # learning exactly that. Push a branch, dispatch this on it, and tag only
+  # once every installer is green.
+  workflow_dispatch:
+    inputs:
+      publish:
+        description: 'Also create the draft Release (normally left false)'
+        type: boolean
+        default: false
 
 permissions:
   contents: read
@@ -30,7 +41,10 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: 24
+      # On a dry run there is no tag to assert against; the declaration check
+      # below still runs, so a branch build cannot hide a version mismatch.
       - name: Tag matches VERSION
+        if: github.event_name == 'push'
         run: node dev/common/version.mjs assert "$GITHUB_REF_NAME"
       - name: All version declarations agree
         run: node dev/common/version.mjs check
@@ -206,6 +220,9 @@ jobs:
   publish:
     name: Draft GitHub Release
     needs: [verify, build]
+    # Drafts are cut from tags only. A dispatch run must never leave a release
+    # behind unless someone explicitly asked for one.
+    if: github.event_name == 'push' || inputs.publish
     runs-on: ubuntu-latest
     permissions:
       contents: write
