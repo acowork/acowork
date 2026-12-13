@@ -27,7 +27,7 @@
 import { DOC_FILE_AGENT_ID, getDocFileUrl } from "./doc-api";
 import { docEntryFileName, type DocEntryRef } from "./docEntry";
 import { saveUrlToDisk } from "./attachmentTransfer";
-import { primeWorkspaceFileBlob } from "./workspaceFileBlob";
+import { invalidateWorkspaceFileBlob, primeWorkspaceFileBlob } from "./workspaceFileBlob";
 
 export { DOC_FILE_AGENT_ID };
 
@@ -80,6 +80,18 @@ export function primeDocFileBlobFromFileName(
     bytes: Uint8Array,
 ): void {
     primeDocFileBlob({ docId, path: fileName, name: fileName }, bytes);
+}
+
+/**
+ * 丢掉这条导入条目的字节缓存，让下一个挂载的 viewer 重新取。
+ *
+ * 与 `primeDocFileBlob` 成对：坐标规则只住在这个模块里，调用方（tab 右键 →
+ * 刷新）不必知道 `__doc__` 三元组，也不必自己调 `docFileRef` —— 那是 P2 R2
+ * 明令禁止的「业务层拼字节坐标」。
+ */
+export function invalidateDocFileBlob(entry: DocEntryRef): void {
+    const ref = docFileRef(entry);
+    invalidateWorkspaceFileBlob(ref.agentId, ref.workspaceId, ref.relPath);
 }
 
 /** 文档条目的字节地址（唯一构造者是 `doc-api.ts`）。 */
