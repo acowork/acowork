@@ -130,9 +130,11 @@ export function TaskCard({
   // 把过程搬上卡片：转录是执行面的职责（ADR-106 D3 只搬坐标）。
   const handleOpenExec = async () => {
     if (openingExec) return;
+    const containerId = task.project_id || task.workflow_id;
+    if (!containerId) return;
     setOpeningExec(true);
     try {
-      const result = await openTaskExecSession(task.project_id, task.id);
+      const result = await openTaskExecSession(containerId, task.id);
       if (result === "gone") {
         showToast({ type: "info", message: t("chatView.execSessionGone") });
       } else if (result === "not_found") {
@@ -249,10 +251,10 @@ export function TaskCard({
               裁决：审核条带上那两颗实心按钮决定任务去哪，这颗只回答"它到底
               干了什么"。三态都出（进行中 / 待审核 / 已完成）—— 这三种状态
               背后都有一个或多个执行 session；pending / rejected / cancelled
-              上没有可看的东西，就不摆一颗点了会报"未找到"的按钮。 */}
-          {/* 工作流节点任务没有项目（`project_id` 为空），执行 session 是按项目
-              群聊找的 —— 没有项目就没有可看的地方，按钮不出。 */}
-          {canViewExecSession(task.status) && task.project_id && (
+              上没有可看的东西，就不摆一颗点了会报"未找到"的按钮。
+              容器 id：项目任务用 project_id，工作流节点任务用 workflow_id
+              （群聊行的 project_id 字段挂的是 w-…）。 */}
+          {canViewExecSession(task.status) && (task.project_id || task.workflow_id) && (
             <button
               type="button"
               disabled={draggableDisabled || openingExec}

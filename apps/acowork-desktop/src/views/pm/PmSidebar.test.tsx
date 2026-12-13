@@ -37,8 +37,11 @@ const mocks = vi.hoisted(() => ({
   openWorkflowCreate: vi.fn(),
   closeWorkflowCreate: vi.fn(),
   loadWorkflows: vi.fn(async () => {}),
+  approvals: [] as Array<Record<string, unknown>>,
+  loadApprovals: vi.fn(async () => {}),
   healthy: true,
   showToast: vi.fn(),
+  selfAccount: { user_id: "u-1", username: "me", display_name: "Me" },
 }));
 
 vi.mock("../../stores/pm/projectStore", () => ({
@@ -78,6 +81,18 @@ vi.mock("../../stores/pm/workflowStore", () => ({
 vi.mock("../../stores/pm/healthStore", () => ({
   usePmHealthStore: (selector: (s: Record<string, unknown>) => unknown) =>
     selector({ healthy: mocks.healthy }),
+}));
+
+vi.mock("../../stores/pm/approvalStore", () => ({
+  usePmApprovalStore: (selector: (s: Record<string, unknown>) => unknown) =>
+    selector({
+      approvals: mocks.approvals,
+      load: mocks.loadApprovals,
+    }),
+}));
+
+vi.mock("./pmMembers", () => ({
+  useSelfAccount: () => mocks.selfAccount,
 }));
 
 vi.mock("../../components/common/ToastProvider", () => ({
@@ -127,6 +142,7 @@ beforeEach(() => {
   mocks.activePane = "projects";
   mocks.loadingWorkflows = false;
   mocks.workflowError = null;
+  mocks.approvals = [];
   mocks.healthy = true;
 });
 
@@ -185,6 +201,18 @@ describe("PmSidebar — two banners", () => {
     expect(
       screen.getByTestId("pm-dashboard-row").getAttribute("aria-current"),
     ).toBe("page");
+  });
+
+  it("shows a red attention dot on 工作台 when approvals are waiting", () => {
+    mocks.approvals = [{ id: "t-1" }, { id: "t-2" }];
+    render(<PmSidebar />);
+    expect(screen.getByTestId("pm-dashboard-row-approval-dot")).toBeTruthy();
+    expect(mocks.loadApprovals).toHaveBeenCalled();
+  });
+
+  it("hides the 工作台 attention dot when the approval queue is empty", () => {
+    render(<PmSidebar />);
+    expect(screen.queryByTestId("pm-dashboard-row-approval-dot")).toBeNull();
   });
 
   it("routes a row click to its own group and moves the right pane with it", () => {

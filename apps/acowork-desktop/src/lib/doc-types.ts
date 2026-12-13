@@ -284,6 +284,8 @@ export interface UpdateRequest {
   /** 提交者标识（runtime instance UUID, ADR-073），如
    *  `inst-aaaa-bbbb-...`。UI 通过 agentStore 解析为 display name。 */
   submitted_by: string;
+  /** Calling execution session at submit (`X-MCP-Session`); used to wake the bot on review. */
+  source_session_id?: string | null;
   status: RequestStatus;
   /** RFC 3339 */
   created_at: string;

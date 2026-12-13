@@ -59,6 +59,8 @@ pub async fn submit_request(
             base_version: body.base_version,
             content: body.content,
             submitted_by: body.submitted_by,
+            // REST shell has no MCP session header; wake skipped without it.
+            source_session_id: None,
         })
         .await
         .map_err(ApiError::from)?;

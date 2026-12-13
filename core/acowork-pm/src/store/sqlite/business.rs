@@ -714,9 +714,16 @@ impl PmStore for SqlitePmStore {
         if let Some(m) = input.metadata {
             workflow.metadata = m;
         }
-        if let Some(mut s) = input.schedule {
-            s.ensure_next_run_at();
-            workflow.schedule = Some(s);
+        // Tri-state (`deserialize_clearable`): omit = leave, `null` = clear
+        // (no period scanner — manual 开跑 only), value = set + fill next_run_at.
+        if let Some(schedule) = input.schedule {
+            workflow.schedule = match schedule {
+                Some(mut s) => {
+                    s.ensure_next_run_at();
+                    Some(s)
+                }
+                None => None,
+            };
         }
         if let Some(d) = input.definition {
             workflow.definition = self.prepare_workflow_definition(&workflow, d)?;
@@ -4128,6 +4135,74 @@ mod tests {
         // Second concurrent spawn must 409.
         let conflict = db.spawn_workflow_run(&wf.id, Utc::now()).await.unwrap_err();
         assert_eq!(conflict.error_code(), "conflict");
+    }
+
+    /// PATCH `schedule: null` clears the period scanner — active workflows stay
+    /// manual-spawn only (Desktop 「无」).
+    #[tokio::test]
+    async fn update_workflow_null_schedule_clears_period_scanner() {
+        use crate::types::{
+            CreateWorkflow, UpdateWorkflow, WorkflowPeriod, WorkflowSchedule, WorkflowStatus,
+        };
+
+        let tmp = tempfile::tempdir().unwrap();
+        let db = new_store(tmp.path());
+        let due_at = Utc::now() + chrono::Duration::hours(1);
+        let wf = db
+            .create_workflow_as(
+                CreateWorkflow {
+                    title: "clear schedule".into(),
+                    description: String::new(),
+                    metadata: Default::default(),
+                    schedule: Some(WorkflowSchedule {
+                        start_at: due_at,
+                        period: WorkflowPeriod::Daily,
+                        next_run_at: None,
+                    }),
+                },
+                "human",
+                MemberKind::User,
+            )
+            .await
+            .unwrap();
+        assert!(wf.schedule.is_some());
+
+        let cleared = db
+            .update_workflow(
+                &wf.id,
+                UpdateWorkflow {
+                    title: None,
+                    description: None,
+                    status: Some(WorkflowStatus::Active),
+                    metadata: None,
+                    schedule: Some(None),
+                    definition: None,
+                    doc_path: None,
+                },
+            )
+            .await
+            .unwrap();
+        assert!(cleared.schedule.is_none());
+        assert_eq!(cleared.status, WorkflowStatus::Active);
+
+        // Omitted schedule must not resurrect a cleared value.
+        let status_only = db
+            .update_workflow(
+                &wf.id,
+                UpdateWorkflow {
+                    title: None,
+                    description: None,
+                    status: Some(WorkflowStatus::Paused),
+                    metadata: None,
+                    schedule: None,
+                    definition: None,
+                    doc_path: None,
+                },
+            )
+            .await
+            .unwrap();
+        assert!(status_only.schedule.is_none());
+        assert_eq!(status_only.status, WorkflowStatus::Paused);
     }
 
     /// Design 36 M4 / §4.1 D7: an overlapping period tick inserts a skipped

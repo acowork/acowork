@@ -60,11 +60,20 @@ export const usePmApprovalStore = create<PmApprovalState>((set, get) => ({
       // 换人先清空：否则上一位审批人的卡片会先被画出来一帧。
       ...(same ? {} : { approvals: [], reviewerId, updatedAt: null }),
     });
+    // Stamp before the await so a review that lands mid-flight wins the
+    // write — otherwise a stale listPendingReviews snapshot puts the
+    // just-approved card back on the dashboard until the next remount.
+    const startedAt = Date.now();
     try {
       const tasks = await pmApi.listPendingReviews();
       const approvals = approvalsForMe(tasks, reviewerId);
       // 响应回来时已经换人了 —— 丢掉，别把别人的审批落到当前用户头上。
       if (get().reviewerId !== reviewerId) return;
+      const latest = get().updatedAt;
+      if (latest !== null && latest >= startedAt) {
+        set({ loading: false, error: null });
+        return;
+      }
       set({ approvals, reviewerId, loading: false, error: null, updatedAt: Date.now() });
     } catch (e) {
       const message = e instanceof Error ? e.message : String(e);

@@ -120,6 +120,17 @@ pub fn mcp_router(state: DocState) -> Router {
         .with_state(state)
 }
 
+/// Calling execution session (`X-MCP-Session`). Distinct from the MCP
+/// protocol `Mcp-Session-Id` header on the HTTP transport — same contract
+/// as acowork-pm so a `pending_review` can wake its proposer later.
+fn extract_source_session(headers: &HeaderMap) -> Option<String> {
+    headers
+        .get("x-mcp-session")
+        .and_then(|v| v.to_str().ok())
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty())
+}
+
 /// 从 header 读取可信调用方 **runtime instance id**（UUID, ADR-073）。
 ///
 /// 由 Gateway catalog 通过 `{instance_id}` 模板注入（仅在 agent 已安装且
@@ -162,6 +173,7 @@ pub async fn jsonrpc_endpoint(
     req: Request,
 ) -> Response {
     let actor = extract_actor(&headers);
+    let source_session_id = extract_source_session(&headers);
 
     let ceiling = transport_ceiling(state.config.max_doc_size_bytes);
     let body = match axum::body::to_bytes(req.into_body(), ceiling).await {
@@ -206,7 +218,11 @@ pub async fn jsonrpc_endpoint(
         );
     }
 
-    mcp_guarded(req.id.clone(), handle_request(state, actor, req)).await
+    mcp_guarded(
+        req.id.clone(),
+        handle_request(state, actor, source_session_id, req),
+    )
+    .await
 }
 
 /// 分发 JSON-RPC 方法到协议处理，并在 handler panic 时给出 JSON-RPC 错误。
@@ -233,7 +249,12 @@ where
 }
 
 /// 分发 JSON-RPC 方法到协议处理。
-async fn handle_request(state: DocState, actor: Option<String>, req: JsonRpcRequest) -> Response {
+async fn handle_request(
+    state: DocState,
+    actor: Option<String>,
+    source_session_id: Option<String>,
+    req: JsonRpcRequest,
+) -> Response {
     let id = req.id.clone();
 
     match req.method.as_str() {
@@ -273,7 +294,15 @@ async fn handle_request(state: DocState, actor: Option<String>, req: JsonRpcRequ
                 );
             };
 
-            match tools::dispatch(&state, actor.as_deref(), &name, args).await {
+            match tools::dispatch(
+                &state,
+                actor.as_deref(),
+                source_session_id.as_deref(),
+                &name,
+                args,
+            )
+            .await
+            {
                 Ok(result) => {
                     // 规范化 MCP content 块：数据序列化为 JSON 文本
                     let text =
@@ -1149,5 +1178,21 @@ mod tests {
         .await;
         assert!(v["error"].is_null(), "per-doc list: {v}");
         assert!(content(&v)["requests"].is_array());
+    }
+}
+
+#[cfg(test)]
+mod source_session_header_tests {
+    use super::*;
+    use axum::http::HeaderValue;
+
+    #[test]
+    fn extract_source_session_trims_and_rejects_blank() {
+        let mut headers = HeaderMap::new();
+        assert!(extract_source_session(&headers).is_none());
+        headers.insert("x-mcp-session", HeaderValue::from_static("  sess-9  "));
+        assert_eq!(extract_source_session(&headers).as_deref(), Some("sess-9"));
+        headers.insert("x-mcp-session", HeaderValue::from_static("   "));
+        assert!(extract_source_session(&headers).is_none());
     }
 }

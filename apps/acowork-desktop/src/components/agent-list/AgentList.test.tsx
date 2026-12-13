@@ -25,6 +25,7 @@ import { useAgentInboxStore } from "../../stores/agentInboxStore";
 import { CONVERSATION_PIN_MS, useLayoutStore } from "../../stores/layoutStore";
 import { usePmProjectStore } from "../../stores/pm/projectStore";
 import { usePmWorkflowStore } from "../../stores/pm/workflowStore";
+import { usePmApprovalStore } from "../../stores/pm/approvalStore";
 import type { AgentInfo, NodeInfo, NavView } from "../../lib/types";
 
 const node = (id: string): NodeInfo => ({ node_id: id, node_name: id, online: true, capabilities: [] });
@@ -50,6 +51,14 @@ beforeEach(() => {
   useProjectGroupStore.setState({ fetchGroups: vi.fn().mockResolvedValue(undefined) });
   useChatStore.setState({ agentStates: {} });
   useAgentInboxStore.setState({ unread: {}, visibleAgentId: null });
+  usePmApprovalStore.setState({
+    approvals: [],
+    reviewerId: null,
+    loading: false,
+    error: null,
+    updatedAt: null,
+    load: vi.fn(async () => {}),
+  });
 });
 afterEach(cleanup);
 
@@ -284,6 +293,34 @@ describe("AgentList PM root sections", () => {
     // 「我的待办」原来的两行（项目任务 / 工作流任务）没有了。
     expect(screen.queryByText("pm.myTodoProjects")).toBeNull();
     expect(screen.queryByText("pm.myTodoWorkflows")).toBeNull();
+  });
+
+  it("shows a red attention dot on 工作台 when approvals are waiting", () => {
+    useSettingsStore.setState({ gatewayMode: "local" });
+    usePmApprovalStore.setState({
+      approvals: [{ id: "t-1" } as never],
+      load: vi.fn(async () => {}),
+    });
+    render(<AgentList currentView="chat" />);
+    expect(
+      within(screen.getByTestId("tree-section-todos")).getByTestId(
+        "tree-dashboard-approval-dot",
+      ),
+    ).toBeTruthy();
+  });
+
+  it("hides the 工作台 attention dot when the approval queue is empty", () => {
+    useSettingsStore.setState({ gatewayMode: "local" });
+    usePmApprovalStore.setState({
+      approvals: [],
+      load: vi.fn(async () => {}),
+    });
+    render(<AgentList currentView="chat" />);
+    expect(
+      within(screen.getByTestId("tree-section-todos")).queryByTestId(
+        "tree-dashboard-approval-dot",
+      ),
+    ).toBeNull();
   });
 
   it("trailing + raises the create dialog and takes the pane with it", () => {

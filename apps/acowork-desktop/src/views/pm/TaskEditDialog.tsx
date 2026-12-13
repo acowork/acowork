@@ -366,9 +366,11 @@ function TaskDialogPane({
    */
   const handleOpenExec = useCallback(async () => {
     if (!detail || openingExec) return;
+    const containerId = detail.project_id || detail.workflow_id;
+    if (!containerId) return;
     setOpeningExec(true);
     try {
-      const result = await openTaskExecSession(detail.project_id, detail.id);
+      const result = await openTaskExecSession(containerId, detail.id);
       if (result === "gone") {
         showToast({ type: "info", message: t("chatView.execSessionGone") });
       } else if (result === "not_found") {
@@ -606,7 +608,10 @@ function TaskDialogPane({
                 "它干了什么"。只在有执行 session 的三态上出现（与看板卡片同一
                 个判断，`canViewExecSession`），安静的文字按钮 —— 底栏的重量
                 分配是 实心红删除 | 安静查看 …… 安静取消 | 强调保存。 */}
-            {hasRow && detail && canViewExecSession(detail.status) && (
+            {hasRow &&
+              detail &&
+              canViewExecSession(detail.status) &&
+              (detail.project_id || detail.workflow_id) && (
               <button
                 type="button"
                 onClick={() => requestLeave(() => void handleOpenExec())}

@@ -504,7 +504,7 @@ pub enum WorkflowPeriod {
 }
 
 /// Schedule projection stored on the workflow (scanner writes `next_run_at`).
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct WorkflowSchedule {
     pub start_at: DateTime<Utc>,
@@ -713,7 +713,10 @@ pub struct UpdateWorkflow {
     pub description: Option<String>,
     pub status: Option<WorkflowStatus>,
     pub metadata: Option<IndexMap<String, serde_json::Value>>,
-    pub schedule: Option<WorkflowSchedule>,
+    /// Tri-state like [`UpdateTask::assignee`]: omit = leave unchanged,
+    /// `null` = clear (manual-only / no period scanner), value = set.
+    #[serde(default, deserialize_with = "deserialize_clearable")]
+    pub schedule: Option<Option<WorkflowSchedule>>,
     pub definition: Option<WorkflowDefinition>,
     pub doc_path: Option<String>,
 }
@@ -1580,6 +1583,28 @@ mod tests {
         assert!(ProjectId::parse("p-abc/def").is_err()); // invalid char
         assert!(ProjectId::parse("x-abc").is_err()); // wrong prefix
         assert!(ProjectId::parse(&format!("p-{}", "x".repeat(70))).is_err()); // too long
+    }
+
+    /// PATCH workflow `schedule` is clearable: omit / null / value.
+    #[test]
+    fn update_workflow_schedule_tri_state() {
+        let omit: UpdateWorkflow = serde_json::from_str(r#"{"status":"active"}"#).unwrap();
+        assert_eq!(omit.schedule, None);
+
+        let clear: UpdateWorkflow = serde_json::from_str(r#"{"schedule":null}"#).unwrap();
+        assert_eq!(clear.schedule, Some(None));
+
+        let set: UpdateWorkflow = serde_json::from_str(
+            r#"{"schedule":{"start_at":"2026-01-01T00:00:00Z","period":"daily"}}"#,
+        )
+        .unwrap();
+        assert!(matches!(
+            set.schedule,
+            Some(Some(WorkflowSchedule {
+                period: WorkflowPeriod::Daily,
+                ..
+            }))
+        ));
     }
 
     #[test]

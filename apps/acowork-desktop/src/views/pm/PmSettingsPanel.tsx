@@ -69,7 +69,15 @@ interface PmSettingsPanelProps {
   overlay?: boolean;
 }
 
-const WORKFLOW_PERIODS: WorkflowPeriod[] = ["once", "hourly", "daily", "weekly"];
+/** UI period including 「无」 — maps to `schedule: null` on save. */
+type WorkflowPeriodChoice = "none" | WorkflowPeriod;
+const WORKFLOW_PERIODS: WorkflowPeriodChoice[] = [
+  "none",
+  "once",
+  "hourly",
+  "daily",
+  "weekly",
+];
 const WORKFLOW_STATUSES: WorkflowStatus[] = ["draft", "active", "paused"];
 
 export function PmSettingsPanel({ width, onResizeStart, onClose, overlay = false }: PmSettingsPanelProps) {
@@ -385,8 +393,10 @@ function WorkflowInfoSection({
 }
 
 /**
- * 工作流周期 + 状态。保存走 `updateWorkflowMeta`；激活时服务端
- * `ensure_next_run_at` 会补齐 `schedule.next_run_at`。
+ * 工作流周期 + 状态。保存走 `updateWorkflowMeta`。
+ *
+ * 「无」= `schedule: null`（不进周期扫描，仅手动开跑）；「一次」仍是预约
+ * 到点跑一轮。选「无」时不要求开始时间。
  */
 function WorkflowScheduleSection({
   workflow,
@@ -400,8 +410,8 @@ function WorkflowScheduleSection({
   const healthy = usePmHealthStore((s) => s.healthy);
   const blocked = healthy === false || !canGovern;
 
-  const [period, setPeriod] = useState<WorkflowPeriod>(
-    workflow.schedule?.period ?? "daily",
+  const [period, setPeriod] = useState<WorkflowPeriodChoice>(
+    workflow.schedule?.period ?? "none",
   );
   const [startAt, setStartAt] = useState(
     () => isoToLocalDateTime(workflow.schedule?.start_at) || nowDateTimeField(),
@@ -410,24 +420,32 @@ function WorkflowScheduleSection({
   const [saving, setSaving] = useState(false);
 
   useEffect(() => {
-    setPeriod(workflow.schedule?.period ?? "daily");
+    setPeriod(workflow.schedule?.period ?? "none");
     setStartAt(isoToLocalDateTime(workflow.schedule?.start_at) || nowDateTimeField());
     setStatus(workflow.status);
   }, [workflow.id, workflow.schedule?.period, workflow.schedule?.start_at, workflow.status]);
 
   const handleSave = useCallback(async () => {
-    const startIso = startAt ? localDateTimeToIso(startAt) : "";
-    if (!startIso) {
-      showToast({ type: "error", message: t("pm.workflowScheduleStartRequired") });
-      return;
+    let patch: { status: WorkflowStatus; schedule: PmWorkflowSchedule | null };
+    if (period === "none") {
+      patch = { status, schedule: null };
+    } else {
+      const startIso = startAt ? localDateTimeToIso(startAt) : "";
+      if (!startIso) {
+        showToast({ type: "error", message: t("pm.workflowScheduleStartRequired") });
+        return;
+      }
+      patch = {
+        status,
+        schedule: {
+          period,
+          start_at: startIso,
+          next_run_at: workflow.schedule?.next_run_at ?? null,
+        },
+      };
     }
-    const schedule: PmWorkflowSchedule = {
-      period,
-      start_at: startIso,
-      next_run_at: workflow.schedule?.next_run_at ?? null,
-    };
     setSaving(true);
-    const ok = await updateWorkflowMeta(workflow.id, { schedule, status });
+    const ok = await updateWorkflowMeta(workflow.id, patch);
     setSaving(false);
     if (ok) showToast({ type: "success", message: t("pm.workflowUpdated") });
   }, [period, startAt, status, workflow, updateWorkflowMeta, t]);
@@ -459,7 +477,7 @@ function WorkflowScheduleSection({
           <Dropdown
             id="pm-workflow-period"
             value={period}
-            onChange={(v) => setPeriod(v as WorkflowPeriod)}
+            onChange={(v) => setPeriod(v as WorkflowPeriodChoice)}
             disabled={blocked || saving}
             aria-label={t("pm.workflowPeriodLabel")}
             className={ROW_DROPDOWN}
@@ -470,22 +488,24 @@ function WorkflowScheduleSection({
           />
         }
       />
-      <SettingsRow
-        controlGrow
-        title={t("pm.workflowStartAt")}
-        control={
-          <StyledInput
-            id="pm-workflow-start-at"
-            type="datetime-local"
-            value={startAt}
-            disabled={blocked || saving}
-            onChange={(e) => setStartAt(e.target.value)}
-            className={cn(ROW_CONTROL, "disabled:cursor-not-allowed disabled:opacity-50")}
-            aria-label={t("pm.workflowStartAt")}
-          />
-        }
-      />
-      {workflow.schedule?.next_run_at && (
+      {period !== "none" && (
+        <SettingsRow
+          controlGrow
+          title={t("pm.workflowStartAt")}
+          control={
+            <StyledInput
+              id="pm-workflow-start-at"
+              type="datetime-local"
+              value={startAt}
+              disabled={blocked || saving}
+              onChange={(e) => setStartAt(e.target.value)}
+              className={cn(ROW_CONTROL, "disabled:cursor-not-allowed disabled:opacity-50")}
+              aria-label={t("pm.workflowStartAt")}
+            />
+          }
+        />
+      )}
+      {period !== "none" && workflow.schedule?.next_run_at && (
         <SettingsRow
           controlGrow
           title={t("pm.workflowNextRun")}

@@ -755,7 +755,12 @@ async fn resolve_target(
 /// records a `pending` update request and returns `status: "pending_review"`.
 /// The verb never changes with the gate — the filesystem analogue is one
 /// `write(2)` returning EACCES or blocking, not a different system call.
-async fn doc_write(state: &DocState, actor: &str, args: Value) -> Result<Value> {
+async fn doc_write(
+    state: &DocState,
+    actor: &str,
+    source_session_id: Option<&str>,
+    args: Value,
+) -> Result<Value> {
     let a: WriteArgs = parse_args("doc_write", args)?;
     let (dir_id, existing) =
         resolve_target(state.dirs.as_ref(), state.docs.as_ref(), &a.reference).await?;
@@ -884,6 +889,7 @@ async fn doc_write(state: &DocState, actor: &str, args: Value) -> Result<Value> 
                             base_version,
                             content: proposal,
                             submitted_by: actor.to_string(),
+                            source_session_id: source_session_id.map(str::to_string),
                         })
                         .await?;
                     Ok(json!({
@@ -942,7 +948,12 @@ const EDIT_RETRY_HINT: &str = "Re-read the document with doc_read and retry doc_
 /// Governance is **not** in the verb: the same `gate_write` policy that decides
 /// `doc_write` decides here, so editing someone else's document returns
 /// `pending_review` with the materialized result as the proposal.
-async fn doc_edit(state: &DocState, actor: &str, args: Value) -> Result<Value> {
+async fn doc_edit(
+    state: &DocState,
+    actor: &str,
+    source_session_id: Option<&str>,
+    args: Value,
+) -> Result<Value> {
     let a: EditArgs = parse_args("doc_edit", args)?;
     let (_dir, doc_id) =
         resolve_doc_ref(state.dirs.as_ref(), state.docs.as_ref(), &a.reference).await?;
@@ -1015,6 +1026,7 @@ async fn doc_edit(state: &DocState, actor: &str, args: Value) -> Result<Value> {
                     base_version,
                     content: preview.content,
                     submitted_by: actor.to_string(),
+                    source_session_id: source_session_id.map(str::to_string),
                 })
                 .await?;
             Ok(json!({
@@ -1208,9 +1220,13 @@ async fn doc_check_request(state: &DocState, args: Value) -> Result<Value> {
 // ── dispatch ─────────────────────────────────────────────────────────────
 
 /// 按工具名分发；写工具先过 `require_actor`（设计 §9）。
+///
+/// `source_session_id` comes from `X-MCP-Session` and is recorded on
+/// `pending_review` so a later human reject/approve can wake that session.
 pub async fn dispatch(
     state: &DocState,
     actor: Option<&str>,
+    source_session_id: Option<&str>,
     name: &str,
     args: Value,
 ) -> Result<Value> {
@@ -1230,11 +1246,11 @@ pub async fn dispatch(
         }
         "doc_write" => {
             let actor = require_actor(actor)?;
-            doc_write(state, actor, args).await
+            doc_write(state, actor, source_session_id, args).await
         }
         "doc_edit" => {
             let actor = require_actor(actor)?;
-            doc_edit(state, actor, args).await
+            doc_edit(state, actor, source_session_id, args).await
         }
         "doc_move" => {
             let actor = require_actor(actor)?;
@@ -1289,7 +1305,7 @@ mod tests {
 
     /// 成功调用的 content（错误则 panic 并打印）。
     async fn ok(state: &DocState, actor: Option<&str>, name: &str, args: Value) -> Value {
-        dispatch(state, actor, name, args)
+        dispatch(state, actor, None, name, args)
             .await
             .unwrap_or_else(|e| {
                 panic!("tool {name} should succeed, got: {e:?}");
@@ -1298,7 +1314,7 @@ mod tests {
 
     /// 期望失败：断言 `DocError` 匹配。
     async fn err(state: &DocState, actor: Option<&str>, name: &str, args: Value) -> DocError {
-        dispatch(state, actor, name, args)
+        dispatch(state, actor, None, name, args)
             .await
             .expect_err("expected error")
     }

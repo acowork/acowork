@@ -140,9 +140,8 @@ pub fn intent_routes() -> Router<AppState> {
         // PM human review receipt: notify the creating bot's source session
         // and the assignee's task execution session (same Runtime HTTP path).
         .route("/api/intents/task-review", post(task_review_receipt))
-        // Plan §7 G5: a doc review decision wakes its proposer with a
-        // receipt. The doc service cannot address a Runtime — same trusted-
-        // service rule as task-dispatch.
+        // Plan §7 G5: a doc review decision writes an owner-chat notice and
+        // wakes the proposer's recorded source session (task-review shape).
         .route("/api/intents/doc-review", post(doc_review_receipt))
         .route("/api/intents/{message_id}", get(intent_status))
         .route("/api/intents/{message_id}/response", post(deliver_response))
@@ -1826,21 +1825,20 @@ async fn deliver_review_to_assignee(
 /// A `doc_write` that returned `pending_review` + `request_id` left the agent
 /// with nothing to wait on: the approval landing produced only
 /// `acowork/doc/tree/changed`, a UI event no agent subscribes to. This route
-/// turns the durable review fact into one `system_notice` row in the
-/// proposer's 1:1 Chat with its owner — the transcript the human already
-/// reads, and the only place a notification belongs. Auth is the
-/// internal-service boundary (same rule as `/api/intents/task-dispatch`): the
-/// doc service acts from its own request record — the Gateway does not
-/// re-validate `submitted_by` against the doc store, and the receipt text is
-/// built from the fields the service owns.
+/// does two things:
 ///
-/// No turn is delivered, so no execution session is created: a notification
-/// is not work, and the session it used to open was one nobody asked for (see
-/// the failure note in the handler). A target that is not an installed agent
-/// (a human actor, an uninstalled package) or that has no owner to write to
-/// answers `skipped`, not `failed` — the review decision is already durable in
-/// the request record, and a receipt nobody can address must never turn into a
-/// review error the human would see.
+/// 1. **Owner chat notice** — one `system_notice` in the proposer's 1:1 Chat
+///    with its owner (human-readable fact; no turn).
+/// 2. **Source-session wake** — when `source_session_id` was recorded at
+///    submit (`X-MCP-Session`), a Runtime message into that session so the
+///    proposer continues the workflow — same delivery as
+///    `/api/intents/task-review`. Unlike task review (approve is silent
+///    because the dispatch scanner wakes the assignee), **both** approve and
+///    reject wake here: there is no scanner for doc proposals.
+///
+/// Auth is the internal-service boundary (same rule as
+/// `/api/intents/task-dispatch`). A target that is not an installed agent
+/// answers `skipped`, not `failed` — the review decision is already durable.
 #[derive(Debug, Deserialize)]
 struct DocReviewReceiptRequest {
     /// The `request_id` the proposer was handed at `doc_write` time — the
@@ -1854,6 +1852,10 @@ struct DocReviewReceiptRequest {
     result: String,
     /// The proposer's agent instance id (`X-MCP-Actor` at submit time).
     submitted_by: String,
+    /// Calling execution session recorded at submit (`X-MCP-Session`).
+    /// Absent → wake leg skipped (REST / pre-field records).
+    #[serde(default)]
+    source_session_id: Option<String>,
     /// The reviewing human's display string (`human:xxx`). Audit only — it is
     /// **not** an account id, so it must never become a session's initiator
     /// (that is what made the receipt's session unreadable to everyone).
@@ -1901,20 +1903,22 @@ async fn doc_review_receipt(
         })));
     };
 
-    // A receipt is a **notification, not work** (2026-12-09 defect). Waking
-    // the proposer for it opened an execution session nobody asked for — and
-    // since `reviewed_by` is a free-form display string (`human:desktop` from
-    // the Desktop's review button), that session was stamped `private` to an
-    // account that does not exist: absent from every list (the listing filter
-    // is `is_readable_by`), 404 on read, with the tab its own `session_created`
-    // event had just opened sitting there empty.
-    //
-    // Its durable home is the Chat the human already reads: the proposer's 1:1
-    // Chat with its owner (the person who can act on the decision), written as
-    // the notice kind the vocabulary already has — the same shape
-    // `write_limit_receipt` uses. No turn runs, so there is no session to
-    // mis-own; the agent learns the outcome the way `doc_write` told it to,
-    // through `doc_check_request` (plan §7 T2).
+    // ── Wake the proposer's recorded execution session (task-review shape).
+    // Never invent a new session: only POST into `source_session_id` when the
+    // submit recorded one. The 2026-12-09 defect opened a *fresh* private
+    // session stamped to `reviewed_by` — that path stays gone.
+    let wake_content = doc_review_wake_content(&req, &result);
+    let message_id = format!("doc-review-{}", uuid::Uuid::new_v4());
+    let source_delivery = deliver_review_to_session(
+        &state,
+        &req.submitted_by,
+        req.source_session_id.as_deref(),
+        &wake_content,
+        &message_id,
+    )
+    .await;
+
+    // ── Owner 1:1 Chat notice (human-readable; no turn).
     let owner = state.agent_owners.as_ref().and_then(|store| {
         crate::gateway::ownership::lock(store)
             .get(&req.submitted_by)
@@ -1924,62 +1928,90 @@ async fn doc_review_receipt(
         let gw = state.gateway_state.read().await;
         gw.user_process.as_ref().filter(|p| p.ready).map(|p| p.port)
     };
-    let (Some(owner), Some(port)) = (owner, user_port) else {
-        tracing::info!(
-            request_id = %req.request_id,
-            submitted_by = %req.submitted_by,
-            reviewed_by = %req.reviewed_by,
-            "doc review receipt skipped: no owner chat to write it in"
-        );
-        return Ok(Json(serde_json::json!({
-            "status": "skipped", "reason": "no_owner_chat",
-        })));
-    };
-
-    // `ensure_pair` is idempotent — the same 1:1 Chat the Chat surface opens
-    // on demand, created here if this is the first thing anyone says in it.
-    let session =
-        match chat_client::ensure_pair(port, &owner, &req.submitted_by, "user_agent").await {
-            Ok(s) => s,
-            Err(e) => {
-                tracing::warn!(
-                    error = %e,
-                    request_id = %req.request_id,
-                    "doc review receipt: proposer chat unavailable"
-                );
-                return Ok(Json(serde_json::json!({
-                    "status": "failed", "error_code": "chat_unavailable",
-                })));
+    let (chat_status, chat_session_id) = match (owner.as_deref(), user_port) {
+        (Some(owner), Some(port)) => {
+            match chat_client::ensure_pair(port, owner, &req.submitted_by, "user_agent").await {
+                Ok(session) => {
+                    let row = review_receipt_row(owner, &req, &result);
+                    match chat_client::append_message(port, &session.session_id, &row).await {
+                        Ok(_) => ("notified".to_string(), Some(session.session_id)),
+                        Err(e) => {
+                            tracing::warn!(
+                                error = %e,
+                                session_id = %session.session_id,
+                                request_id = %req.request_id,
+                                "doc review receipt append failed"
+                            );
+                            ("failed".to_string(), Some(session.session_id))
+                        }
+                    }
+                }
+                Err(e) => {
+                    tracing::warn!(
+                        error = %e,
+                        request_id = %req.request_id,
+                        "doc review receipt: proposer chat unavailable"
+                    );
+                    ("failed:chat_unavailable".to_string(), None)
+                }
             }
-        };
-
-    let row = review_receipt_row(&owner, &req, &result);
-    let status = match chat_client::append_message(port, &session.session_id, &row).await {
-        Ok(_) => "notified",
-        Err(e) => {
-            tracing::warn!(
-                error = %e,
-                session_id = %session.session_id,
+        }
+        _ => {
+            tracing::info!(
                 request_id = %req.request_id,
-                "doc review receipt append failed"
+                submitted_by = %req.submitted_by,
+                reviewed_by = %req.reviewed_by,
+                "doc review receipt: no owner chat to write notice in"
             );
-            "failed"
+            ("skipped:no_owner_chat".to_string(), None)
         }
     };
+
     tracing::info!(
         request_id = %req.request_id,
         doc_id = %req.doc_id,
         target = %req.submitted_by,
         reviewed_by = %req.reviewed_by,
+        source_session = ?req.source_session_id,
         %result,
-        chat_session_id = %session.session_id,
-        status,
-        "doc review receipt written to the proposer's chat"
+        chat_status = %chat_status,
+        chat_session_id = ?chat_session_id,
+        source_delivery = %source_delivery,
+        "doc review receipt delivered"
     );
     Ok(Json(serde_json::json!({
-        "status": status,
-        "chat_session_id": session.session_id,
+        "status": "ok",
+        "chat_status": chat_status,
+        "chat_session_id": chat_session_id,
+        "source_delivery": source_delivery,
+        "message_id": message_id,
     })))
+}
+
+/// Runtime-facing wake body for a doc review — facts the proposer needs to
+/// resume (`path`, `request_id`, optional note). English, like task-review.
+fn doc_review_wake_content(req: &DocReviewReceiptRequest, result: &str) -> String {
+    let verdict = if result == "approved" {
+        "approved"
+    } else {
+        "rejected"
+    };
+    let mut body = format!(
+        "Document update request {verdict} by human reviewer.\n\
+         Path: {path}\n\
+         Request: {rid}",
+        path = req.path.trim(),
+        rid = req.request_id,
+    );
+    if let Some(note) = req
+        .review_note
+        .as_deref()
+        .map(str::trim)
+        .filter(|n| !n.is_empty())
+    {
+        body.push_str(&format!("\nReason: {note}"));
+    }
+    body
 }
 
 /// The chat row a review receipt is.
@@ -5588,6 +5620,7 @@ mod doc_review_receipt_tests {
             "path": "项目管理/p-1/技术方案/x.md",
             "result": "approved",
             "submitted_by": submitted_by,
+            "source_session_id": "sess-exec-1",
             "reviewed_by": "u-dana",
             "review_note": "ok",
         })
@@ -5642,18 +5675,14 @@ mod doc_review_receipt_tests {
         assert_eq!(body["reason"], "proposer_not_installed");
     }
 
-    /// The receipt is a **chat notice, not a turn** (the 2026-12-09 defect was
-    /// an orphan execution session): it must not claim a threading coordinate
-    /// it has no row for, and it speaks as the proposer inside the
-    /// proposer↔owner pair so the owner can read the line at all.
-    ///
-    /// It also carries **facts, not a sentence**: the verdict is the notice
-    /// type (one type per outcome) and the body is the document path, so every
-    /// surface renders the line in its own language.
+    /// The chat notice is still facts-only (the 2026-12-09 defect was an
+    /// orphan *new* execution session). The wake leg reuses the recorded
+    /// `source_session_id` and never invents one.
     #[test]
     fn the_receipt_is_an_unthreaded_notice_of_facts_not_a_sentence() {
         let req: DocReviewReceiptRequest =
             serde_json::from_value(receipt_body("agent-1")).expect("receipt body");
+        assert_eq!(req.source_session_id.as_deref(), Some("sess-exec-1"));
         let row = review_receipt_row("u-owner", &req, "approved");
         assert_eq!(row.kind, acowork_core::intent::chat_kinds::SYSTEM_NOTICE);
         assert_eq!(row.from, "agent-1", "the writer must be a participant");
@@ -5672,9 +5701,63 @@ mod doc_review_receipt_tests {
             "the verdict belongs to the notice type, not to the body: {}",
             row.body
         );
-        // The other outcome is its own type — a surface reads the verdict off
-        // the type alone.
         let rejected = review_receipt_row("u-owner", &req, "rejected");
         assert_eq!(rejected.meta["notice_type"], "doc_review_rejected");
+    }
+
+    #[test]
+    fn wake_content_names_path_request_and_optional_note() {
+        let req: DocReviewReceiptRequest =
+            serde_json::from_value(receipt_body("agent-1")).expect("receipt body");
+        let approved = doc_review_wake_content(&req, "approved");
+        assert!(approved.contains("approved"), "{approved}");
+        assert!(approved.contains("项目管理/p-1/技术方案/x.md"), "{approved}");
+        assert!(approved.contains("r-abc123"), "{approved}");
+        assert!(approved.contains("Reason: ok"), "{approved}");
+        let rejected = doc_review_wake_content(&req, "rejected");
+        assert!(rejected.contains("rejected"), "{rejected}");
+    }
+
+    /// Installed proposer + recorded source session, but no Runtime registry:
+    /// wake skips the same way as task-review; chat skips (no owner store);
+    /// overall status stays `ok` so fire-and-forget never fails the review.
+    #[tokio::test]
+    async fn reject_without_runtime_skips_wake_leg() {
+        let dir = crate::test_support::unique_temp_dir(format!(
+            "acowork-test-doc-receipt-wake-{}",
+            uuid::Uuid::new_v4()
+        ));
+        let mut gw = GatewayState::new(&dir.to_string_lossy());
+        gw.internal_service_token = Some("svc-token".to_string());
+        let instance = "11111111-1111-4111-8111-111111111111";
+        let toml = "agent_id = \"com.test.doc\"\nversion = \"1.0.0\"\nname = \"Doc\"\ndescription = \"d\"\nauthor = \"t\"\nruntime_version = \"0.1.0\"\n";
+        let manifest = acowork_core::AgentManifest::from_toml(toml).expect("manifest");
+        gw.installed_agents.insert(
+            instance.to_string(),
+            crate::gateway::state::AgentInfo {
+                instance_id: instance.to_string(),
+                agent_id: "com.test.doc".to_string(),
+                version: "1.0.0".to_string(),
+                name: "Doc".to_string(),
+                install_path: "/tmp/pkg/com.test.doc".to_string(),
+                manifest,
+                node_id: "local".to_string(),
+            },
+        );
+        let state = AppState::new(
+            std::sync::Arc::new(tokio::sync::RwLock::new(gw)),
+            std::sync::Arc::new(HttpAuth::new(false)),
+        );
+        let mut body = receipt_body(instance);
+        body["result"] = serde_json::json!("rejected");
+        let (status, v) = post_receipt(state, body, "svc-token").await;
+        assert_eq!(status, StatusCode::OK, "{v}");
+        assert_eq!(v["status"], "ok", "{v}");
+        assert_eq!(
+            v["source_delivery"],
+            "skipped:runtime_registry_unavailable",
+            "{v}"
+        );
+        assert_eq!(v["chat_status"], "skipped:no_owner_chat", "{v}");
     }
 }
