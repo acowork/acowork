@@ -34,7 +34,7 @@ import type { ChatMessage } from "./types";
 /** One online document a turn produced, addressable by `doc_id`. */
 export interface DeliverableDoc {
   docId: string;
-  /** Library-relative path, e.g. `项目管理/p-x/评审/y.md`. */
+  /** Library-relative path, e.g. `Projects/p-x/评审/y.md`. */
   path: string;
   /** Document title (the path's stem). */
   name: string;

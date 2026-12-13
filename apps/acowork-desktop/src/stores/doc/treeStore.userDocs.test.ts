@@ -18,6 +18,7 @@ const mocks = vi.hoisted(() => ({
 
 vi.mock("../../lib/doc-api", () => ({
   getProjectDocs: () => Promise.resolve({ library: null, projects: [] }),
+  getWorkflowDocs: () => Promise.resolve({ library: null, workflows: [] }),
   getTree: (dirId?: string) => mocks.getTree(dirId),
   getUserDocs: () => mocks.getUserDocs(),
 }));
@@ -56,7 +57,7 @@ function rootNode(): DocTreeNode {
 }
 
 function aliceView(): UserDocsView {
-  return { library: null, home, home_path: "用户文档库/u-alice" };
+  return { library: null, home, home_path: "Documents/u-alice" };
 }
 
 describe("useDocTreeStore × 我的文档", () => {

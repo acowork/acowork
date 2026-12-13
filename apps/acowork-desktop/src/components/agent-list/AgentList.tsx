@@ -1392,7 +1392,7 @@ export function AgentList({ width, currentView = "chat", onViewChange, onOpenSet
           {runningOpen && !chatSectionEmpty && (
             <div
               data-testid="chat-strip-row"
-              className={cn(TREE_NEST_CN, "flex flex-wrap items-center gap-1.5 py-1")}
+              className={cn(TREE_NEST_CN, "flex flex-wrap items-center gap-2 py-1")}
             >
               {/* Bots first, groups after — one shared wrap, so a long bot row
                   pushes a group to the next line instead of leaving a gap. */}

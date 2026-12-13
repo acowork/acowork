@@ -25,6 +25,7 @@ pub mod libraries;
 pub mod library_icon;
 pub mod permissions;
 pub mod project_docs;
+pub mod workflow_docs;
 pub mod refs;
 pub mod requests;
 pub mod router;

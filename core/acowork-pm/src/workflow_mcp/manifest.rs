@@ -100,7 +100,7 @@ pub const WORKFLOW_TOOL_MANIFEST: &str = r#"{
     },
     {
       "name": "workflow_list",
-      "description": "List workflows (peers of projects), one page at a time. Rows: id, title, status, schedule, doc_path, owner_id, member_count, node_count, edge_count, created_by(+name), timestamps. Envelope: {total, offset, limit, returned, has_more, truncated?, notice?, workflows[]}. Archived workflows are hidden unless include_archived. A workflow must be `active` before workflow_run will start it.",
+      "description": "List workflows (peers of projects), one page at a time. Rows: id, title, status, schedule, doc_path (`Workflows/<id>` in the document library), owner_id, member_count, node_count, edge_count, created_by(+name), timestamps. Envelope: {total, offset, limit, returned, has_more, truncated?, notice?, workflows[]}. Archived workflows are hidden unless include_archived. A workflow must be `active` before workflow_run will start it.",
       "inputSchema": {
         "type": "object",
         "properties": {
@@ -124,7 +124,7 @@ pub const WORKFLOW_TOOL_MANIFEST: &str = r#"{
     },
     {
       "name": "workflow_update",
-      "description": "Change workflow metadata: title, description, status, schedule. Status is the run switch — `active` allows runs, `draft`/`paused` do not, `archived` hides it from lists. The canvas is deliberately NOT settable here: use workflow_set_definition or the incremental node/edge tools so every graph write goes through the same validation. Owner only.",
+      "description": "Change workflow metadata: title, description, status, schedule. Status is the run switch — `active` allows runs, `draft`/`paused` do not, `archived` hides it from lists. The canvas is deliberately NOT settable here: use workflow_set_definition or the incremental node/edge tools. Authorization: workflow members may change title/description; only the owner may change status or schedule (those sit next to the human start gate). Adding members, starting, and cancelling runs stay owner/Desktop.",
       "inputSchema": {
         "type": "object",
         "required": ["workflow_id"],
@@ -194,7 +194,7 @@ pub const WORKFLOW_TOOL_MANIFEST: &str = r#"{
     },
     {
       "name": "workflow_set_definition",
-      "description": "Replace the ENTIRE canvas in one call (use it to paste a graph you designed wholesale). Everything you omit is gone — for single changes prefer workflow_add_node / update_node / add_edge, which never touch the rest of the graph. The server validates the result: a cycle, an edge endpoint outside the graph, or a node assignee that is not a workflow member rejects the whole call and nothing is written. Omitted `node_id`/`edge_id` are minted server-side.",
+      "description": "Replace the ENTIRE canvas in one call (use it to paste a graph you designed wholesale). Everything you omit is gone — for single changes prefer workflow_add_node / update_node / add_edge, which never touch the rest of the graph. Any workflow member may call this (not only the owner). The server validates the result: a cycle, an edge endpoint outside the graph, or a node assignee that is not a workflow member rejects the whole call and nothing is written. Omitted `node_id`/`edge_id` are minted server-side.",
       "inputSchema": {
         "type": "object",
         "required": ["workflow_id", "nodes"],
@@ -236,7 +236,7 @@ pub const WORKFLOW_TOOL_MANIFEST: &str = r#"{
     },
     {
       "name": "workflow_add_node",
-      "description": "Add ONE canvas node. Give `template_id` to copy a library template (the copy is independent — later template edits do not reach it), or give `title` to build the node from scratch; explicit fields override whatever came from the template. `assignee` must already be a workflow member or the call is rejected. Returns the new `node_id` — use it for edges. The edit is applied atomically, so parallel add_node calls cannot lose each other.",
+      "description": "Add ONE canvas node. Any workflow member may call this (not only the owner). Give `template_id` to copy a library template (the copy is independent — later template edits do not reach it), or give `title` to build the node from scratch; explicit fields override whatever came from the template. `assignee` must already be a workflow member or the call is rejected. Returns the new `node_id` — use it for edges. The edit is applied atomically, so parallel add_node calls cannot lose each other.",
       "inputSchema": {
         "type": "object",
         "required": ["workflow_id"],
@@ -257,7 +257,7 @@ pub const WORKFLOW_TOOL_MANIFEST: &str = r#"{
     },
     {
       "name": "workflow_update_node",
-      "description": "Change fields of ONE canvas node; the other nodes and the edges are untouched. `assignee: null` clears the assignment, `template_id: null` unlinks the template (the node keeps its fields), omitting a field leaves it alone. Fails when nothing is given, and when the node id does not exist (read ids with workflow_get_definition).",
+      "description": "Change fields of ONE canvas node; the other nodes and the edges are untouched. Any workflow member may call this. `assignee: null` clears the assignment, `template_id: null` unlinks the template (the node keeps its fields), omitting a field leaves it alone. Fails when nothing is given, and when the node id does not exist (read ids with workflow_get_definition).",
       "inputSchema": {
         "type": "object",
         "required": ["workflow_id", "node_id"],
@@ -316,7 +316,7 @@ pub const WORKFLOW_TOOL_MANIFEST: &str = r#"{
     },
     {
       "name": "workflow_run",
-      "description": "Start one run NOW, ignoring the schedule. The workflow must be `active` (workflow_update status=\"active\") and must not already have a running run — both are refused with a clear error, not queued. Entry nodes (no inbound edge) become dispatchable immediately and wake their assignees through the dispatch scanner; downstream nodes are scheduled as upstream edges release. Runs snapshot the canvas, so later edits do not affect this run. Returns the run envelope; follow it with workflow_get_run.",
+      "description": "Start one run NOW, ignoring the schedule. Owner/Desktop only — members may edit the canvas but cannot start a run (human start gate). The workflow must be `active` (owner workflow_update status=\"active\") and must not already have a running run — both are refused with a clear error, not queued. Entry nodes (no inbound edge) become dispatchable immediately and wake their assignees through the dispatch scanner; downstream nodes are scheduled as upstream edges release. Runs snapshot the canvas, so later edits do not affect this run. Returns the run envelope; follow it with workflow_get_run.",
       "inputSchema": {
         "type": "object",
         "required": ["workflow_id"],
@@ -353,7 +353,7 @@ pub const WORKFLOW_TOOL_MANIFEST: &str = r#"{
     },
     {
       "name": "workflow_cancel_run",
-      "description": "Abort a run: every task of this run that is not yet terminal becomes `cancelled`, and the run is marked cancelled. Cancelling is closure, not deletion — the history and the tasks stay readable. Owner only.",
+      "description": "Abort a run: every task of this run that is not yet terminal becomes `cancelled`, and the run is marked cancelled. Cancelling is closure, not deletion — the history and the tasks stay readable. Owner/Desktop only — members cannot cancel runs.",
       "inputSchema": {
         "type": "object",
         "required": ["workflow_id", "run_id"],

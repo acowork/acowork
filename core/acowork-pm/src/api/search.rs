@@ -209,6 +209,7 @@ mod tests {
                     reviewer_id: None,
                     due_at: None,
                     start_at: None,
+                    source_session_id: None,
                 },
                 "human",
             )

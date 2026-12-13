@@ -290,9 +290,11 @@ stateDiagram-v2
 - **done / rejected**：人类 `review(approved)` 决定（`submitted → done` 或 `submitted → rejected`）。
 - **退回**：done → in_progress（人类操作）。
 - **审核流（两种语义，由 `status` 区分）**：
-  - **创建审批**（`status=pending` + `review_status=pending`，Bot 刚建、从未开工）：人类 `review{approved:true}` **只把 `review_status` 翻为 `approved`，`status` 留在 `pending`** —— 审批是*授权开工*而非*完成工作*，之后由 Bot 自己 `pm_claim_task` 推进；`approved:false` 则 `pending → rejected`（D-1：Bot 仍可重新自领重做）。
+  - **创建审批**（`status=pending` + `review_status=pending`，Bot 刚建、从未开工）：人类 `review{approved:true}` **只把 `review_status` 翻为 `approved`，`status` 留在 `pending`** —— 审批是*授权开工*而非*完成工作*，之后由 Bot 自己 `pm_claim_task` 推进；`approved:false` 则 `pending → rejected`（D-1：派发方经 `rejected → pending` 重修后再入创建闸，不得直跳 `in_progress`）。
   - **结果审核**（`status=submitted`，Bot 已交活）：`submitted → done` / `submitted → rejected`。
-- **审批闸门**：`review_status=pending` 的任务不得进入 `in_progress`。该闸门在 store 层挂在**所有**进入 `in_progress` 的写路径上（`claim_task` + `update_task(status)`），否则 Bot 换个 MCP 工具即可绕过；违反返回 409 `review_not_approved`。只卡 `pending` 一种——`rejected` 不卡（保留 D-1 的重做路径）。
+- **审批闸门**：`review_status=pending ∧ status=pending` 的任务不得进入 `in_progress`。该闸门在 store 层挂在**所有**进入 `in_progress` 的写路径上（`claim_task` + `update_task(status)`），否则 Bot 换个 MCP 工具即可绕过；违反返回 409 `review_not_approved`。
+  - **创建驳回重开（Strategy B）**：从未交活（`submitted_at` 为空）的 `rejected → pending` 会把 `review_status` 重置为 `pending`，须人类再批开工；`rejected → in_progress` 直跳同样 409。
+  - **结果驳回重开（Strategy A）**：已交活过的卡重开不二次入创建闸（`review_status` 清为 `not_required`）；验收闸仍在下一次 `submit` 之后。
   - ponytail：闸门对人类操作面同样生效（REST `PATCH status`），即人类想强推一个 Bot 建的垃圾任务也需先点一次"批准"。有意的简化：审批是一个显式可审计的写入动作，比在闸门里开人类特权后门更简单也更可查。
 
 ---
@@ -335,8 +337,8 @@ stateDiagram-v2
 
 - MCP Server 端点：`http://{advertise_host}:{gw_http_port}/api/pm/mcp`（Q3 = HTTP，P4 定稿 advertise endpoint）。远程 Runtime 用 §8 的 advertise endpoint 直接 HTTP 调用。
 - Gateway 将 pm MCP 配置注入每个 Bot 的 `catalog` 列表（`auto_inject_mcp=true` 时），Bot 默认获得 `pm_*` 工具。
-- 身份：调用方经 **`X-MCP-Actor` header** 携带 `agent_instance_id`（UUID，ADR-073 §1.3 不变量 1）— Gateway 下发 `{instance_id}` 模板，Runtime 收到 `acowork/global/mcps` 时替换为 `self.bootstrap_data.instance_id`；服务端校验（§9），**所有状态变更工具都校验调用者 instance_id 与任务 assignee 一致**。
-- 错误码：`-32001` Unauthenticated（无可信身份调变更工具）、`-32002` Forbidden（非 assignee）；业务错误（409 依赖未满足等）映射为对应 `PmError` code。
+- 身份：调用方经 **`X-MCP-Actor` header** 携带 `agent_instance_id`（UUID，ADR-073 §1.3 不变量 1）— Gateway 下发 `{instance_id}` 模板，Runtime 收到 `acowork/global/mcps` 时替换为 `self.bootstrap_data.instance_id`；服务端校验（§9）。`claim` / `submit` 仍要求调用者 == assignee；`pm_update_task` 放宽为 assignee ∪ creator ∪ owner（§9.2 G1-c）。
+- 错误码：`-32001` Unauthenticated（无可信身份调变更工具）、`-32002` Forbidden（非关联角色 / 人类独占跃迁）；业务错误（409 依赖未满足等）映射为对应 `PmError` code。
 
 > **工具表已迁出本节。** 参数、返回形状、错误码与 deprecated 别名的**唯一事实来源**是
 > [`core/acowork-pm/src/mcp/manifest.rs`](../../../core/acowork-pm/src/mcp/manifest.rs)
@@ -389,7 +391,8 @@ stateDiagram-v2
 
 | 场景 | 规则 |
 |------|------|
-| `pm_claim_task` / `pm_submit_task` / `pm_update_task`（MCP） | 调用者 `instance_id` 必须 == 任务 `assignee`（两者均为 UUID，ADR-073）；否则 JSON-RPC `-32002` Forbidden（实现：[`mcp/mod.rs`](../../../core/acowork-pm/src/mcp/mod.rs) `CODE_FORBIDDEN`） |
+| `pm_claim_task` / `pm_submit_task`（MCP） | 调用者 `instance_id` 必须 == 任务 `assignee`（两者均为 UUID，ADR-073）；否则 JSON-RPC `-32002` Forbidden |
+| `pm_update_task`（MCP，G1-c） | 写权限 = **assignee ∪ creator ∪ project owner**；字段（含 `status` / `assignee`）默认可改。人类独占跃迁 MCP 拒绝：`→ done`、`pending → rejected`、`submitted → rejected`、`done → in_progress`（走 Desktop review / 看板）。创建驳回后 `rejected → pending` 会把 `review_status` 重置为 `pending`（须再批开工）；结果驳回重开不二次入创建闸。陌生人仍 Forbidden |
 | 匿名调变更工具（无 `X-MCP-Actor`） | JSON-RPC `-32001` Unauthenticated |
 | `pm_create_task` | 不要求 assignee 是调用者（Bot 可为他人/项目建任务，但要审核）；assignee 必须存在（§9.1） |
 | REST claim/submit/review | 经 Gateway 反代 + `X-Actor` header；review 仅人类（Desktop 会话鉴权面） |
@@ -478,7 +481,7 @@ async fn rebuild_index(projects_dir: &Path) -> Result<TaskIndex> {
 
 | 编号 | 决策点 | 定稿结论 | 落点 |
 |------|--------|----------|------|
-| D-1 | Bot 创建任务被拒绝后的语义 | **关闭为 rejected** 并保留记录；Bot 可重新自领（rejected → in_progress）或新建 | §4 状态机 |
+| D-1 | Bot 创建任务被拒绝后的语义 | **关闭为 rejected** 并保留记录；派发方/assignee 经 `rejected → pending` 重修后再入创建闸（须人类再批），不得直跳 `in_progress`；结果驳回则可直接重开重做 | §4 状态机 / §9.2 |
 | D-2 | 待审核任务展示方式 | 看板 `pending` 列展示，`review_status=pending` 高亮；人类 `review` 决定 | §4 / §7 |
 | D-3 | 任务「退回」权限 | 退回仅人类（done → in_progress）；Bot 只能 claim/submit | §4 / §5 `review` |
 | D-4 | 批量指派能力 | **本版不需要（YAGNI）**，后续 PM Bot 迭代 | — |

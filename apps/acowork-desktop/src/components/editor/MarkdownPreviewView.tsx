@@ -248,7 +248,7 @@ export function MarkdownPreviewView({ file }: MarkdownPreviewViewProps) {
             //
             // Second stage: the doc library. A preview pane that only knew about
             // workspace files reported every library link (the shape agents use
-            // for their deliverables — `项目管理/p-x/评审/y.pdf`) as "not found",
+            // for their deliverables — `Projects/p-x/评审/y.pdf`) as "not found",
             // which reads as "clicking does nothing". The decision and its
             // wording live in `markdownLinkResolver`, shared with the chat
             // surface, so the two cannot drift.

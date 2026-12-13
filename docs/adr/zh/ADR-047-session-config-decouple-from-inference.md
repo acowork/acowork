@@ -184,6 +184,8 @@ pub struct SessionConfigDelta {
 
 > **ADR-074 修订（2026-09-15）**：`SessionConfigDelta` / `SessionConfigSnapshot` 新增 `context_window: Option<u64>`（与 model / provider / reasoning_effort / temperature 并列）。编码语义：`Some(0)` / `null` / 字段缺失 = **清除覆盖**（无效值，落盘归一为字段不存在）；`Some(n)`（`n ∈ FLOOR..=CEILING`，`FLOOR = 8_192`、`CEILING = 4_194_304`）= 设置；越界由 HTTP `put_session_config` 返回 400。生效方式：参与 ADR-026 解析链最高优先级 Layer 0，per-session 覆盖该会话的 trim / compaction 阈值与 context_usage 推送；清除 = 继承 per-agent 链。详见 [ADR-074](ADR-074-per-session-context-window-override.md)。
 
+> **会话级 Shell 命令审批覆盖（2026-12-12）**：`SessionConfigDelta` / `SessionConfigSnapshot` 新增 `shell_approval_threshold: Option<String>`。编码语义：字段缺失 = 不变；`Some("")` = **清除覆盖**（回到继承 per-agent 阈值）；`Some(v)`（`v ∈ low / medium / high / auto_approve`，`from_str_loose` 兼容旧 `never` 拼写）= 设置；无法识别的非空值由 HTTP `put_session_config` 返回 400。授权层级：`ConfigField::ShellApprovalThreshold` 归 **Owner**——它决定哪些命令可以不询问人直接执行，属于前提变更而非"这次怎么跑"，因此不在 Intervener 可改列表内。生效方式：`AgentLoop` 每个 tool batch 现读会话覆盖（`agent/loop_tools.rs`），无覆盖则回落 agent 级阈值，不需要 turn 边界。落盘为 `sessions.shell_approval_threshold`（memory sqlite `SCHEMA_VERSION` 17）；MQTT `SessionConfig` 暂不携带该字段，只有 HTTP 快照可见。
+
 #### 3.2.3 ConversationSession::apply_config -- 单一写入入口
 
 ```rust

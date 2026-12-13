@@ -1606,6 +1606,9 @@ pub struct ConversationSession {
     /// Per-session context window override (ADR-074), persisted in meta
     /// file. `None` = no override (inherit the per-agent chain).
     context_window: std::sync::Mutex<Option<u64>>,
+    /// Per-session shell approval threshold override, persisted in the meta
+    /// file. `None` = no override (inherit the agent-level threshold).
+    shell_approval_threshold: std::sync::Mutex<Option<String>>,
     /// ADR-076 §决策 4: owner of this session, mirrored from
     /// `SessionMeta.initiator`. Immutable after creation — the only writer
     /// is [`Self::set_initiator`], called by the creation path once.
@@ -1896,6 +1899,11 @@ impl ConversationSession {
             reasoning_effort: self.reasoning_effort.lock().ok().and_then(|r| r.clone()),
             temperature: self.temperature.lock().ok().and_then(|t| *t),
             context_window: self.context_window.lock().ok().and_then(|c| *c),
+            shell_approval_threshold: self
+                .shell_approval_threshold
+                .lock()
+                .ok()
+                .and_then(|t| t.clone()),
             todos: self.todos.lock().ok().and_then(|t| t.clone()),
             tool_policy: self
                 .tool_policy
@@ -1951,6 +1959,12 @@ impl ConversationSession {
             llm_availability: llm_availability as i32,
             context_window: full.context_window,
             account_id: full.account_id.unwrap_or_default(),
+            // ponytail: `shell_approval_threshold` is deliberately absent — the
+            // MQTT `SessionConfig` message has no such field, and the only
+            // consumer so far (the composer `+` menu) reads the HTTP snapshot.
+            // Ceiling: an MQTT subscriber cannot see the per-session approval
+            // override. Upgrade path: add the field to the proto, then
+            // `shell_approval_threshold: full.shell_approval_threshold.unwrap_or_default()`.
         }
     }
 
@@ -2261,6 +2275,7 @@ impl ConversationSession {
             reasoning_effort: std::sync::Mutex::new(None),
             temperature: std::sync::Mutex::new(None),
             context_window: std::sync::Mutex::new(None),
+            shell_approval_threshold: std::sync::Mutex::new(None),
             todos: std::sync::Mutex::new(None),
             tool_policy: std::sync::Mutex::new(None),
             initiator: std::sync::Mutex::new(None),
@@ -2413,6 +2428,9 @@ impl ConversationSession {
                 reasoning_effort: std::sync::Mutex::new(meta.reasoning_effort),
                 temperature: std::sync::Mutex::new(meta.temperature),
                 context_window: std::sync::Mutex::new(meta.context_window),
+                shell_approval_threshold: std::sync::Mutex::new(
+                    meta.shell_approval_threshold,
+                ),
                 todos: std::sync::Mutex::new(meta.todos),
                 tool_policy: std::sync::Mutex::new(meta.tool_policy.clone()),
                 initiator: std::sync::Mutex::new(meta.initiator),
@@ -3180,6 +3198,21 @@ impl ConversationSession {
         self.context_window.lock().ok().and_then(|c| *c)
     }
 
+    /// The per-session shell approval threshold override, if any.
+    ///
+    /// Read fresh on every tool batch (never cached), so a change made from
+    /// the composer's `+` menu reaches the next shell call without a turn
+    /// boundary. `None` = inherit the agent-level threshold.
+    pub fn shell_approval_threshold(
+        &self,
+    ) -> Option<acowork_core::permission::ShellApprovalThreshold> {
+        self.shell_approval_threshold
+            .lock()
+            .ok()
+            .and_then(|t| t.clone())
+            .and_then(|raw| acowork_core::permission::ShellApprovalThreshold::from_str_loose(&raw))
+    }
+
     /// Persist the per-session context window override to meta file
     /// (ADR-074). `None` (or an invalid value such as `0` / out-of-range)
     /// clears the override: the field is normalized to `None` and omitted
@@ -3557,6 +3590,16 @@ impl ConversationSession {
             }
             changed = true;
         }
+        if let Some(ref raw) = delta.shell_approval_threshold {
+            // Same normalisation as the meta-row path (`session_config_meta`):
+            // "" / unrecognised means "clear the override", and a recognised
+            // value is stored as its canonical label.
+            let normalized = crate::agent::session_config::normalize_shell_approval_threshold(raw);
+            if let Ok(mut t) = self.shell_approval_threshold.lock() {
+                *t = normalized;
+            }
+            changed = true;
+        }
         if let Some(ref title) = delta.title {
             // A `title` on the config path is always a **human** rename
             // (this is the `PUT /sessions/{sid}/config` write), so it stamps
@@ -3594,6 +3637,11 @@ impl ConversationSession {
             reasoning_effort: self.reasoning_effort.lock().ok().and_then(|r| r.clone()),
             temperature: self.temperature.lock().ok().and_then(|t| *t),
             context_window: self.context_window.lock().ok().and_then(|c| *c),
+            shell_approval_threshold: self
+                .shell_approval_threshold
+                .lock()
+                .ok()
+                .and_then(|t| t.clone()),
             title: self.current_title.lock().ok().and_then(|t| t.clone()),
         }
     }
@@ -3938,6 +3986,9 @@ impl Clone for ConversationSession {
             ),
             temperature: std::sync::Mutex::new(self.temperature.lock().ok().and_then(|t| *t)),
             context_window: std::sync::Mutex::new(self.context_window.lock().ok().and_then(|c| *c)),
+            shell_approval_threshold: std::sync::Mutex::new(
+                self.shell_approval_threshold.lock().ok().and_then(|t| t.clone()),
+            ),
             todos: std::sync::Mutex::new(self.todos.lock().ok().and_then(|t| t.clone())),
             tool_policy: std::sync::Mutex::new(
                 self.tool_policy.lock().ok().and_then(|p| p.clone()),
@@ -6544,6 +6595,7 @@ mod tests {
             reasoning_effort: None,
             temperature: None,
             context_window: None,
+            shell_approval_threshold: None,
             todos: None,
             tool_policy: None,
             message_count: 0,
@@ -6786,6 +6838,7 @@ mod tests {
                 reasoning_effort: None,
                 temperature: None,
                 context_window: None,
+                shell_approval_threshold: None,
                 todos: None,
                 tool_policy: None,
                 message_count: 0,
@@ -7081,6 +7134,7 @@ mod tests {
             reasoning_effort: None,
             temperature: None,
             context_window: None,
+            shell_approval_threshold: None,
             todos: None,
             tool_policy: None,
             message_count: 0,
@@ -7836,6 +7890,7 @@ mod tests {
             reasoning_effort: None,
             temperature: Some(0.7),
             context_window: None,
+            shell_approval_threshold: None,
             todos: None,
             tool_policy: None,
             message_count: 5,
@@ -8180,6 +8235,7 @@ mod tests {
                 reasoning_effort: None,
                 temperature: None,
                 context_window: None,
+                shell_approval_threshold: None,
                 todos: None,
                 tool_policy: None,
                 message_count: 5,
@@ -10234,6 +10290,7 @@ mod tests {
             reasoning_effort: None,
             temperature: None,
             context_window: None,
+            shell_approval_threshold: None,
             todos: None,
             tool_policy: None,
             message_count: 0,
@@ -10311,6 +10368,7 @@ mod tests {
             reasoning_effort: None,
             temperature: None,
             context_window: None,
+            shell_approval_threshold: None,
             todos: None,
             tool_policy: None,
             message_count: 0,
@@ -10417,6 +10475,7 @@ mod tests {
                 reasoning_effort: None,
                 temperature: None,
                 context_window: None,
+                shell_approval_threshold: None,
                 todos: None,
                 tool_policy: None,
                 message_count: 0,
@@ -10548,6 +10607,7 @@ mod tests {
                 reasoning_effort: None,
                 temperature: None,
                 context_window: None,
+                shell_approval_threshold: None,
                 todos: None,
                 tool_policy: None,
                 message_count: 0,
@@ -10708,6 +10768,7 @@ mod tests {
                 reasoning_effort: None,
                 temperature: None,
                 context_window: None,
+                shell_approval_threshold: None,
                 todos: None,
                 tool_policy: None,
                 message_count: 0,
@@ -10830,6 +10891,7 @@ mod tests {
             reasoning_effort: None,
             temperature: None,
             context_window: None,
+            shell_approval_threshold: None,
             todos: None,
             tool_policy: None,
             message_count: 0,

@@ -670,7 +670,7 @@ impl PmStore for SqlitePmStore {
                 s
             }),
             definition: Default::default(),
-            doc_path: Some(format!("workflows/{}", id.as_str())),
+            doc_path: Some(acowork_core::doc_layout::workflow_doc_dir(id.as_str())),
         };
         self.insert_workflow(&workflow)?;
         Ok(workflow)
@@ -1043,6 +1043,7 @@ impl PmStore for SqlitePmStore {
                 attachments: vec![],
                 result: None,
                 created_by: created_by.clone(),
+                source_session_id: None,
                 created_at: now,
                 updated_at: now,
                 claimed_at: None,
@@ -1596,6 +1597,7 @@ impl PmStore for SqlitePmStore {
             attachments: vec![],
             result: None,
             created_by: created_by.to_string(),
+            source_session_id: input.source_session_id.take(),
             created_at: now,
             updated_at: now,
             claimed_at: None,
@@ -1714,6 +1716,14 @@ impl PmStore for SqlitePmStore {
         }
         if let Some(s) = input.status {
             validate_transition(task.status, s, id)?;
+            // Status-only reject must not leave review_status=Pending (gate hole).
+            crate::store::rules::sync_review_status_on_reject(&mut task, s);
+            // Creation-reject reopen re-arms the creation gate (Strategy B);
+            // result-reject reopen clears review noise without re-gating (A).
+            // Must run *before* `ensure_creation_approved` so a direct
+            // `rejected → in_progress` on a never-submitted card still sees
+            // `review_status=Rejected` and is refused.
+            let _ = crate::store::rules::apply_reopen_review_policy(&mut task, s);
             if s == TaskStatus::InProgress {
                 // Entering `in_progress` has two preconditions, enforced on
                 // *every* write path: the creation approval gate (ADR-125
@@ -1925,6 +1935,12 @@ impl PmStore for SqlitePmStore {
             )));
         }
         validate_transition(task.status, TaskStatus::InProgress, id)?;
+        // Result-reject claim clears review noise (Strategy A). Creation-reject
+        // claim is refused below — must reopen via `rejected → pending` first.
+        let _ = crate::store::rules::apply_reopen_review_policy(
+            &mut task,
+            TaskStatus::InProgress,
+        );
         // ADR-125 修订：创建审批闸门恢复——Agent 建的卡在人类批准开工前
         // 不得 claim（409 `review_not_approved`）。
         ensure_creation_approved(&task)?;
@@ -2616,6 +2632,7 @@ mod tests {
             reviewer_id: None,
             due_at: None,
             start_at: None,
+            source_session_id: None,
         }
     }
 
@@ -2962,11 +2979,19 @@ mod tests {
             .unwrap();
         let mut input = task_input("self-assigned", None);
         input.assignee = Some("agent-1".into());
+        input.source_session_id = Some("sess-plan-1".into());
         let task = db
             .create_task_as(&project.id, input, "agent-1", MemberKind::Agent)
             .await
             .unwrap();
         assert_eq!(task.created_by, "agent-1");
+        assert_eq!(
+            task.source_session_id.as_deref(),
+            Some("sess-plan-1"),
+            "MCP calling session must persist for reject receipts"
+        );
+        let reloaded = db.get_task(&task.id).await.unwrap().unwrap();
+        assert_eq!(reloaded.source_session_id.as_deref(), Some("sess-plan-1"));
 
         // The creation gate holds: unapproved, not dispatchable, not claimable.
         assert_eq!(task.review_status, ReviewStatus::Pending);

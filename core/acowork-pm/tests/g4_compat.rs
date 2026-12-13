@@ -65,7 +65,7 @@ fn pre_g4_task_json_deserializes_and_round_trips_with_doc_refs() {
     //    write lands a file that still deserializes against
     //    `deny_unknown_fields` — and the value survives the trip.
     task.result = Some(TaskResult {
-        doc_refs: vec!["项目管理/p-1/技术方案/x.md".to_string()],
+        doc_refs: vec!["Projects/p-1/技术方案/x.md".to_string()],
         ..result
     });
     let written = serde_json::to_string(&task).unwrap();
@@ -74,6 +74,6 @@ fn pre_g4_task_json_deserializes_and_round_trips_with_doc_refs() {
         .expect("a post-G4 task.json must re-read against the same struct");
     assert_eq!(
         reread.result.as_ref().unwrap().doc_refs,
-        vec!["项目管理/p-1/技术方案/x.md".to_string()],
+        vec!["Projects/p-1/技术方案/x.md".to_string()],
     );
 }

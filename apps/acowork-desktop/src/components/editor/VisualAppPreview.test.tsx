@@ -177,7 +177,7 @@ beforeEach(() => {
     h.getUserDocs.mockResolvedValue({
         library: null,
         home: { dir_id: "dir-home", name: "u-alice" },
-        home_path: "用户文档库/u-alice",
+        home_path: "Documents/u-alice",
     });
     h.blob.blob = new Blob([new Uint8Array([1, 2, 3])]);
     h.blob.loading = false;

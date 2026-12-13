@@ -1384,7 +1384,7 @@
     "noCompressionEvents": "暂无压缩事件。上下文压缩发生后会显示在这里。",
     "buttonRefresh": "刷新",
     "compTime": "时间",
-        "compLevel": "级别",
+    "compLevel": "级别",
     "compRounds": "轮次",
     "compRoundsFolded": "已折叠轮次",
     "compMode": "模式",
@@ -2877,7 +2877,11 @@
       "pageShowing": "第 {{start}}–{{end}} 项，共 {{total}} 项",
       "pageOf": "{{current}} / {{total}}",
       "prevPage": "上一页",
-      "nextPage": "下一页"
+      "nextPage": "下一页",
+      "mine": "我的文档",
+      "userDocs": "用户文档",
+      "projects": "项目管理",
+      "workflows": "工作流"
     },
     "nav": {
       "breadcrumb": "文档位置",

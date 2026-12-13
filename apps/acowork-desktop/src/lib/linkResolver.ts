@@ -7,7 +7,7 @@
  * 链接点击过去分散在三处：聊天气泡（`handleChatMarkdownLinkClick`）、Markdown
  * 预览（`MarkdownPreviewView.handleLinkClick`）、交付物卡片。它们各写一遍
  * 「http(s)？锚点？透传协议？本地路径？」的判定，而且**都只认工作区文件** ——
- * 于是指向文档库的链接（agent 交付物的自然形状：`项目管理/p-x/评审/y.md`、
+ * 于是指向文档库的链接（agent 交付物的自然形状：`Projects/p-x/评审/y.md`、
  * `.pdf`、`.pptx`）一律落到「未找到」的 toast，用户读到的就是「点了没反应」。
  *
  * 这个模块回答两个**纯问题**（不认识 store、不认识 tab、不认识 toast）：

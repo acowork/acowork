@@ -73,7 +73,7 @@ describe("myDocsDirId", () => {
         mocks.getUserDocs.mockResolvedValue({
             library: null,
             home: { dir_id: "dir-home", name: "u-alice" },
-            home_path: "用户文档库/u-alice",
+            home_path: "Documents/u-alice",
         });
         await expect(myDocsDirId()).resolves.toBe("dir-home");
     });
@@ -136,7 +136,7 @@ describe("saveAppFileToDoc", () => {
     const home = {
         library: null,
         home: { dir_id: "dir-home", name: "u-alice" },
-        home_path: "用户文档库/u-alice",
+        home_path: "Documents/u-alice",
     };
 
     beforeEach(() => {

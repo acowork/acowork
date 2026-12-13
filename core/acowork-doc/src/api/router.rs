@@ -37,10 +37,12 @@
 //! - `POST   /refs/validate`  batch doc-reference validation (G4)
 //! - `GET    /permissions/{kind}/{id}` node ACL view (design §9)
 //! - `PUT    /permissions/{kind}/{id}` replace node ACL (creator/admin)
-//! - `GET    /user-docs`      resolve (and provision) 我的文档 / 用户文档库
+//! - `GET    /user-docs`      resolve (and provision) Documents / my docs
 //! - `POST   /user-docs/homes` ensure one home per account (admin)
-//! - `GET    /project-docs`   resolve (and provision) 项目管理 / one dir per project
+//! - `GET    /project-docs`   resolve (and provision) Projects / one dir per project
 //! - `POST   /project-docs/projects` converge project dirs (PM push)
+//! - `GET    /workflow-docs`  resolve (and provision) Workflows / one dir per workflow
+//! - `POST   /workflow-docs/workflows` converge workflow dirs (PM push)
 //! - `GET    /libraries`      list top-level libraries
 //! - `POST   /libraries`      create a library (root-level node)
 //! - `PATCH  /libraries/{id}` edit a library (name/icon/description/owner)
@@ -57,6 +59,7 @@ use crate::api::libraries as lb;
 use crate::api::library_icon as li;
 use crate::api::permissions as p;
 use crate::api::project_docs as pd;
+use crate::api::workflow_docs as wd;
 use crate::api::refs as rf;
 use crate::api::requests as r;
 use crate::api::search as s;
@@ -114,16 +117,22 @@ pub fn doc_router(state: DocState) -> Router {
         )
         .route("/libraries/{dir_id}/icon-assets", get(li::list_assets))
         .route("/libraries/{dir_id}/icon-file", get(li::serve))
-        // ── user docs (我的文档 / 用户文档库) ───────────────────────
+        // ── user docs (Documents / my docs) ─────────────────────────
         .route("/user-docs", get(ud::get_user_docs))
         .route("/user-docs/homes", post(ud::ensure_homes))
-        // ── project docs (项目管理/<project_id>) ───────────────────
+        // ── project docs (Projects/<project_id>) ────────────────────
         // The push route comes from the shared constant: PM builds its
         // Gateway URL from the same one (see `acowork_core::doc_layout`).
         .route("/project-docs", get(pd::get_project_docs))
         .route(
             acowork_core::doc_layout::DOC_PROJECT_DOCS_ROUTE,
             post(pd::sync_projects),
+        )
+        // ── workflow docs (Workflows/<workflow_id>) ────────────────
+        .route("/workflow-docs", get(wd::get_workflow_docs))
+        .route(
+            acowork_core::doc_layout::DOC_WORKFLOW_DOCS_ROUTE,
+            post(wd::sync_workflows),
         )
         // ── tree ────────────────────────────────────────────────────
         .route("/tree", get(d::list_tree))

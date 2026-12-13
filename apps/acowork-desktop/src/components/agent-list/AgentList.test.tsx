@@ -381,6 +381,8 @@ describe("AgentList chat strip group activity", () => {
 
     const row = screen.getByTestId("chat-strip-row");
     expect(row.className).toContain("flex-wrap");
+    // 8px both ways (6px read as one dense block, wrapped lines worst).
+    expect(row.className).toContain("gap-2");
     const bot = within(row).getByTestId("chat-strip-bot");
     const group = within(row).getByTestId("chat-strip-group");
     // One shared wrap, bots ahead of groups — no wrapper per kind.

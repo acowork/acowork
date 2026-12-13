@@ -70,6 +70,7 @@ pub(crate) fn snapshot_from_meta(meta: &SessionMeta) -> SessionConfigSnapshot {
         reasoning_effort: meta.reasoning_effort.clone(),
         temperature: meta.temperature,
         context_window: meta.context_window,
+        shell_approval_threshold: meta.shell_approval_threshold.clone(),
         title: meta.title.clone(),
     }
 }
@@ -127,6 +128,12 @@ fn apply_field(meta: &mut SessionMeta, delta: &SessionConfigDelta) -> bool {
         } else {
             None
         };
+        changed = true;
+    }
+    if let Some(ref raw) = delta.shell_approval_threshold {
+        // Same normalisation as the live path (`ConversationSession::apply_config`).
+        meta.shell_approval_threshold =
+            crate::agent::session_config::normalize_shell_approval_threshold(raw);
         changed = true;
     }
     if let Some(ref title) = delta.title {
@@ -208,6 +215,7 @@ mod tests {
             reasoning_effort: None,
             temperature: None,
             context_window: None,
+            shell_approval_threshold: None,
             todos: None,
             tool_policy: None,
             message_count: 0,
@@ -273,6 +281,7 @@ mod tests {
             reasoning_effort: Some("high".into()),
             temperature: Some(0.25),
             context_window: Some(200_000),
+            shell_approval_threshold: Some("medium".into()),
             title: Some("t".into()),
         };
         assert!(apply_field(&mut m, &delta));
@@ -283,6 +292,7 @@ mod tests {
         assert_eq!(m.reasoning_effort.as_deref(), Some("high"));
         assert_eq!(m.temperature, Some(0.25));
         assert_eq!(m.context_window, Some(200_000));
+        assert_eq!(m.shell_approval_threshold.as_deref(), Some("medium"));
         assert_eq!(m.title.as_deref(), Some("t"));
     }
 
@@ -370,6 +380,7 @@ mod tests {
             reasoning_effort: Some("high".into()),
             temperature: Some(0.3),
             context_window: Some(200_000),
+            shell_approval_threshold: Some("medium".into()),
             title: Some("分支出重构".into()),
         };
 

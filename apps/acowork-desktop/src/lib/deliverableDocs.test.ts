@@ -24,7 +24,7 @@ const applied = {
   status: "applied",
   doc_id: "doc-abc",
   name: "方案.md",
-  path: "项目管理/p-x/技术方案/方案.md",
+  path: "Projects/p-x/技术方案/方案.md",
   version: 3,
 };
 
@@ -33,7 +33,7 @@ describe("parseDocToolResult", () => {
     const doc = parseDocToolResult(docResult("mcp_doc__doc_write", applied));
     expect(doc).toEqual({
       docId: "doc-abc",
-      path: "项目管理/p-x/技术方案/方案.md",
+      path: "Projects/p-x/技术方案/方案.md",
       name: "方案.md",
       version: 3,
     });
@@ -45,10 +45,10 @@ describe("parseDocToolResult", () => {
   });
 
   it("parses a doc_move (no status field)", () => {
-    const moved = { doc_id: "doc-abc", name: "终稿.md", path: "项目管理/p-x/评审/终稿.md", version: 4 };
+    const moved = { doc_id: "doc-abc", name: "终稿.md", path: "Projects/p-x/评审/终稿.md", version: 4 };
     const doc = parseDocToolResult(docResult("mcp_doc__doc_move", moved));
     expect(doc?.docId).toBe("doc-abc");
-    expect(doc?.path).toBe("项目管理/p-x/评审/终稿.md");
+    expect(doc?.path).toBe("Projects/p-x/评审/终稿.md");
     expect(doc?.version).toBe(4);
   });
 
@@ -139,12 +139,12 @@ describe("collectTurnDocs", () => {
     const move = docResult("mcp_doc__doc_move", {
       doc_id: "doc-abc",
       name: "终稿.md",
-      path: "项目管理/p-x/评审/终稿.md",
+      path: "Projects/p-x/评审/终稿.md",
       version: 4,
     });
     const docs = collectTurnDocs([write, move]);
     expect(docs).toHaveLength(1);
-    expect(docs[0].path).toBe("项目管理/p-x/评审/终稿.md");
+    expect(docs[0].path).toBe("Projects/p-x/评审/终稿.md");
     expect(docs[0].version).toBe(4);
   });
 

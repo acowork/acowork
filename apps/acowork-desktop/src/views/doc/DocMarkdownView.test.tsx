@@ -32,7 +32,7 @@ function renderWithLink(href: string) {
     render(
         <DocMarkdownView
             content={`见 [目标](${href})`}
-            basePath="项目管理/p-1/评审/纪要.md"
+            basePath="Projects/p-1/评审/纪要.md"
         />,
     );
     return screen.getByText("目标");
@@ -43,7 +43,7 @@ describe("DocMarkdownView 链接分派", () => {
         const a = renderWithLink("../设计/方案.md");
         fireEvent.click(a);
         expect(h.openDocLink).toHaveBeenCalledWith("../设计/方案.md", {
-            basePath: "项目管理/p-1/评审/纪要.md",
+            basePath: "Projects/p-1/评审/纪要.md",
         });
     });
 

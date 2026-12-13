@@ -137,6 +137,9 @@ pub fn intent_routes() -> Router<AppState> {
         )
         .route("/api/intents/task-dispatch", post(dispatch_task))
         .route("/api/intents/task-close", post(close_task_context))
+        // PM human review receipt: notify the creating bot's source session
+        // and the assignee's task execution session (same Runtime HTTP path).
+        .route("/api/intents/task-review", post(task_review_receipt))
         // Plan §7 G5: a doc review decision wakes its proposer with a
         // receipt. The doc service cannot address a Runtime — same trusted-
         // service rule as task-dispatch.
@@ -1592,6 +1595,228 @@ async fn close_task_context(
         Err(e) => Ok(Json(serde_json::json!({
             "status": "failed", "key": key, "error": e.to_string(),
         }))),
+    }
+}
+
+/// `POST /api/intents/task-review` — PM human review receipt.
+///
+/// One delivery path for every reject (creation gate or submission review):
+/// Runtime HTTP message into (1) the creating bot's `source_session_id` and
+/// (2) the assignee agent's mapped task execution session. Missing targets
+/// are skipped (no source session, agent offline, task never dispatched) —
+/// never invent a new execution session for a notification.
+#[derive(Debug, Deserialize)]
+struct TaskReviewReceiptRequest {
+    project_id: String,
+    task_id: String,
+    /// `"rejected"` | `"approved"` — only rejected wakes today; approved is
+    /// accepted for forward compatibility and skipped.
+    result: String,
+    #[serde(default)]
+    review_note: Option<String>,
+    /// Agent instance that created the task (`Task.created_by`).
+    created_by: String,
+    /// Creating bot's planning session (`Task.source_session_id`).
+    #[serde(default)]
+    source_session_id: Option<String>,
+    /// Executing agent (`Task.assignee`). Human / absent → skip.
+    #[serde(default)]
+    assignee: Option<String>,
+    #[serde(default)]
+    title: Option<String>,
+}
+
+async fn task_review_receipt(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Json(req): Json<TaskReviewReceiptRequest>,
+) -> Result<Json<serde_json::Value>, ApiError> {
+    if !token_presents_node(&state, &headers).await {
+        return Err(ApiError::unauthorized(
+            "task review receipt requires a valid internal-service token",
+        ));
+    }
+    if req.project_id.trim().is_empty()
+        || req.task_id.trim().is_empty()
+        || req.created_by.trim().is_empty()
+    {
+        return Err(ApiError::bad_request(
+            "project_id, task_id and created_by are required",
+        ));
+    }
+    let result = match req.result.as_str() {
+        "rejected" | "approved" => req.result.as_str(),
+        other => {
+            return Err(ApiError::bad_request(&format!(
+                "result must be approved | rejected, got {other:?}"
+            )));
+        }
+    };
+    // Approve-to-start is silent for bots today (dispatch scanner wakes the
+    // assignee later). Only reject needs an immediate follow-up turn.
+    if result != "rejected" {
+        return Ok(Json(serde_json::json!({
+            "status": "skipped",
+            "reason": "approve_is_silent",
+        })));
+    }
+
+    let title = req
+        .title
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .unwrap_or(req.task_id.as_str());
+    let note = req
+        .review_note
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty());
+    let content = match note {
+        Some(n) => format!(
+            "Task rejected by human reviewer.\nTask: {title} ({tid})\nReason: {n}",
+            tid = req.task_id
+        ),
+        None => format!(
+            "Task rejected by human reviewer.\nTask: {title} ({tid})",
+            tid = req.task_id
+        ),
+    };
+    let message_id = format!("pm-review-{}", uuid::Uuid::new_v4());
+
+    let creator = deliver_review_to_session(
+        &state,
+        &req.created_by,
+        req.source_session_id.as_deref(),
+        &content,
+        &message_id,
+    )
+    .await;
+    let assignee = deliver_review_to_assignee(
+        &state,
+        &req.project_id,
+        &req.task_id,
+        req.assignee.as_deref(),
+        &content,
+        &format!("{message_id}-assignee"),
+    )
+    .await;
+
+    tracing::info!(
+        task_id = %req.task_id,
+        created_by = %req.created_by,
+        source_session = ?req.source_session_id,
+        assignee = ?req.assignee,
+        creator = %creator,
+        assignee_delivery = %assignee,
+        "task review receipt delivered"
+    );
+    Ok(Json(serde_json::json!({
+        "status": "ok",
+        "creator": creator,
+        "assignee": assignee,
+        "message_id": message_id,
+    })))
+}
+
+/// Creator leg: `POST /sessions/{source_session_id}/messages` on the creating
+/// bot's Runtime. Skips when session id missing or agent not running.
+async fn deliver_review_to_session(
+    state: &AppState,
+    agent: &str,
+    source_session_id: Option<&str>,
+    content: &str,
+    message_id: &str,
+) -> String {
+    let Some(sid) = source_session_id.map(str::trim).filter(|s| !s.is_empty()) else {
+        return "skipped:no_source_session".into();
+    };
+    // Human creator — no Runtime.
+    if agent == "human" || agent.starts_with("human:") {
+        return "skipped:creator_not_agent".into();
+    }
+    let endpoint = {
+        let Some(registry) = state.runtime_http_registry.as_ref() else {
+            return "skipped:runtime_registry_unavailable".into();
+        };
+        let reg = registry.read().await;
+        reg.get_endpoint(agent)
+    };
+    let Some(endpoint) = endpoint else {
+        return "skipped:agent_not_running".into();
+    };
+    let client = crate::http::proxy::runtime_http_client();
+    let mut request = client
+        .post(format!("{endpoint}/sessions/{sid}/messages"))
+        .json(&serde_json::json!({
+            "content": content,
+            "message_id": message_id,
+        }));
+    if let Some(token) = crate::http::proxy::resolve_node_token(state, agent).await {
+        request = request.header(acowork_core::auth::NODE_TOKEN_HEADER, token);
+    }
+    match request.send().await {
+        Ok(r) if r.status().is_success() || r.status().as_u16() == 202 => {
+            "delivered".into()
+        }
+        Ok(r) => format!("failed:runtime_{}", r.status()),
+        Err(e) => format!("failed:{e}"),
+    }
+}
+
+/// Assignee leg: `POST /intent-context/message` with the task routing key.
+/// Skips humans and tasks that were never dispatched (no mapping → Runtime
+/// returns skipped). Self-assigned tasks still get this leg: the task
+/// execution session is distinct from the planning `source_session_id`.
+async fn deliver_review_to_assignee(
+    state: &AppState,
+    project_id: &str,
+    task_id: &str,
+    assignee: Option<&str>,
+    content: &str,
+    message_id: &str,
+) -> String {
+    let Some(assignee) = assignee.map(str::trim).filter(|s| !s.is_empty()) else {
+        return "skipped:no_assignee".into();
+    };
+    if assignee == "human" || assignee.starts_with("human:") {
+        return "skipped:assignee_human".into();
+    }
+    let key = acowork_core::intent::task_routing_key(project_id, task_id);
+    let endpoint = {
+        let Some(registry) = state.runtime_http_registry.as_ref() else {
+            return "skipped:runtime_registry_unavailable".into();
+        };
+        let reg = registry.read().await;
+        reg.get_endpoint(assignee)
+    };
+    let Some(endpoint) = endpoint else {
+        return "skipped:agent_not_running".into();
+    };
+    let client = crate::http::proxy::runtime_http_client();
+    let mut request = client
+        .post(format!("{endpoint}/intent-context/message"))
+        .json(&serde_json::json!({
+            "key": key,
+            "content": content,
+            "message_id": message_id,
+        }));
+    if let Some(token) = crate::http::proxy::resolve_node_token(state, assignee).await {
+        request = request.header(acowork_core::auth::NODE_TOKEN_HEADER, token);
+    }
+    match request.send().await {
+        Ok(r) if r.status().is_success() => {
+            match r.json::<serde_json::Value>().await {
+                Ok(body) => body
+                    .get("status")
+                    .and_then(|v| v.as_str())
+                    .unwrap_or("delivered")
+                    .to_string(),
+                Err(_) => "delivered".into(),
+            }
+        }
+        Ok(r) => format!("failed:runtime_{}", r.status()),
+        Err(e) => format!("failed:{e}"),
     }
 }
 
@@ -5228,6 +5453,95 @@ mod aware_users_seed_tests {
         assert_eq!(pm_task_initiator(Some("   "), "creator"), "creator");
         // Absent owner → creator (pre-fix behavior for human-filed tasks).
         assert_eq!(pm_task_initiator(None, "creator"), "creator");
+    }
+}
+
+/// PM task review receipt: auth gate + approve-is-silent. Delivery into a
+/// live Runtime needs the HTTP registry (covered by task-close shape).
+#[cfg(test)]
+mod task_review_receipt_tests {
+    use super::*;
+    use crate::gateway::state::GatewayState;
+    use crate::http::auth::HttpAuth;
+    use axum::body::Body;
+    use axum::http::Request;
+    use axum::http::StatusCode;
+    use tower::ServiceExt;
+
+    async fn post_review(
+        state: AppState,
+        body: serde_json::Value,
+        token: &str,
+    ) -> (StatusCode, serde_json::Value) {
+        let app = intent_routes().with_state(state);
+        let resp = app
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri("/api/intents/task-review")
+                    .header("authorization", format!("Bearer {token}"))
+                    .header("content-type", "application/json")
+                    .body(Body::from(body.to_string()))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        let status = resp.status();
+        let bytes = axum::body::to_bytes(resp.into_body(), 4096).await.unwrap();
+        (
+            status,
+            serde_json::from_slice(&bytes).unwrap_or(serde_json::Value::Null),
+        )
+    }
+
+    fn bare_state() -> AppState {
+        let dir = crate::test_support::unique_temp_dir(format!(
+            "acowork-test-task-review-{}",
+            uuid::Uuid::new_v4()
+        ));
+        let mut gw = GatewayState::new(&dir.to_string_lossy());
+        gw.internal_service_token = Some("svc-token".to_string());
+        AppState::new(
+            std::sync::Arc::new(tokio::sync::RwLock::new(gw)),
+            std::sync::Arc::new(HttpAuth::new(false)),
+        )
+    }
+
+    fn review_body(result: &str) -> serde_json::Value {
+        serde_json::json!({
+            "project_id": "p-1",
+            "task_id": "t-1",
+            "result": result,
+            "created_by": "agent-pm",
+            "source_session_id": "sess-1",
+            "assignee": "agent-dev",
+            "title": "Do the thing",
+            "review_note": "not yet",
+        })
+    }
+
+    #[tokio::test]
+    async fn bad_token_is_refused() {
+        let (status, _) = post_review(bare_state(), review_body("rejected"), "wrong").await;
+        assert_eq!(status, StatusCode::UNAUTHORIZED);
+    }
+
+    #[tokio::test]
+    async fn approve_is_silent() {
+        let (status, body) = post_review(bare_state(), review_body("approved"), "svc-token").await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(body["status"], "skipped");
+        assert_eq!(body["reason"], "approve_is_silent");
+    }
+
+    #[tokio::test]
+    async fn reject_without_running_agents_skips_both_legs() {
+        let (status, body) = post_review(bare_state(), review_body("rejected"), "svc-token").await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(body["status"], "ok");
+        // Bare AppState has no runtime HTTP registry — both legs skip the same way.
+        assert_eq!(body["creator"], "skipped:runtime_registry_unavailable");
+        assert_eq!(body["assignee"], "skipped:runtime_registry_unavailable");
     }
 }
 

@@ -37,7 +37,7 @@
 | D9 | 审批 | 节点配置 `approval: auto \| human`，不新增任务状态。人类审批走现有 `POST /tasks/:id/review`。 |
 | D10 | UI 复用 | 图标 = `ProjectIconPicker`；成员 = `MemberManagerSection`；节点表单 = `TaskEditDialog`。定义层无 task id → 隐藏「文件上传 / 提交记录」（与新建任务相同）。 |
 | D11 | MCP | 工作流侧给**完整工具链**，挂在独立的 `workflow` 服务面（§6）：模板库 / 实体 / 成员 / 画布 / 运行 共 23 个工具。`pm` 面不变。Bot 跑 Run 任务仍走 `pm_claim_task` / `pm_submit_task`。 |
-| D12 | 群聊 / 文档目录 | 工作流创建时同步建群聊（与项目相同），派发仍走 ADR-102。`doc_path` 按工作流 id 预留，brief 沿用现有「没有就说 no doc_path」。 |
+| D12 | 群聊 / 文档目录 | 工作流创建时同步建群聊（与项目相同），派发仍走 ADR-102。文档库 `doc_path` 为 `Workflows/<wid>`（与磁盘附件根 `workflows/{wid}/runs/...` 分立），brief 沿用现有「没有就说 no doc_path」。 |
 
 ### 1.3 非目标（与产品一致）
 
@@ -107,7 +107,7 @@ flowchart TB
 | `schedule.period` | `once` / `hourly` / `daily` / `weekly` |
 | `schedule.next_run_at` | 扫描器投影，写入 props，避免每 tick 重算 |
 | `definition` | **只含实例节点 + 边**，见 §2.3；**不含**模板列表 |
-| `doc_path` | 与项目相同，由 id 派生，改名不搬家 |
+| `doc_path` | 文档库路径 `Workflows/<wid>`（由 id 派生，改名不搬家）；磁盘附件仍在 `workflows/{wid}/runs/...` |
 
 ID 前缀 `w-` 与 `p-` / `t-` / `tpl-` 并列，走现有 `define_id!`。
 
@@ -388,7 +388,7 @@ Desktop 画布防抖 PUT definition；冲突用 `updated_at` 乐观锁，409 后
 | 画布 | `workflow_add_node` / `update_node` / `delete_node` / `add_edge` / `delete_edge` | 无（见 6.3） |
 | 运行 | `workflow_run` / `list_runs` / `get_run` / `cancel_run` | `/workflows/{wid}/run[s]` |
 
-治理闸复用 `Workflow::can_govern`（localhost `human` / owner / admin），MCP 侧 `is_admin` 恒 `false`：Agent 只能治理自己是 owner 的工作流。模板库另有一条闸：**建**开放，**改/删**限 `created_by == caller`（共享蓝图被第三方悄悄改过，受害者要到下一次拖入才看得见，所以必须在写入口拒绝）。`workflow_get_run` 返回 `node_task_map` 里的 `task_id`，任务的明细仍走 `pm_get_task` / `pm_list_activity`——任务状态机只有一套。
+人类门槛（创建 / 启动 / 取消 / 成员 / 删 / status·schedule）复用 `Workflow::can_govern`（localhost `human` / owner / admin），MCP 侧 `is_admin` 恒 `false`。画布写与 title/description 改为**工作流成员**即可（`has_member`），否则人类建流后 agent 有工具无权。模板库另有一条闸：**建**开放，**改/删**限 `created_by == caller`。`workflow_get_run` 返回 `node_task_map` 里的 `task_id`，任务的明细仍走 `pm_get_task` / `pm_list_activity`——任务状态机只有一套。
 
 ### 6.3 增量画布工具：给 AI 的手势，不是 REST 的影子
 
@@ -454,9 +454,12 @@ Gateway 不依赖 `acowork-pm`（进程边界只有 HTTP），因此靠**路径�
 
 ## 8. 权限与安全
 
-- 治理（改定义、周期、成员、删、手动开跑、中止）：`can_govern`。
-- 普通成员：看运行态；作为 assignee 被派发；人类成员可 review。
-- 非成员：404（与项目一致，不暴露存在性差异）。
+人类三道门槛（MCP 不放开）：**创建**（`workflow_create` 已撤，Desktop REST）、**启动**（`workflow_run` + `status`/`schedule`）、**结束验收**（任务 `submitted→done` 仍走人类 review，MCP 不暴露 review）。另：加/删成员、取消 run、删工作流仍 `can_govern`。
+
+- 治理（创建 / 启动 / 取消 / 成员 / 删 / status·schedule）：`can_govern`（MCP `is_admin=false`）。
+- **成员可写画布**：`workflow_add_node` / `update_node` / `delete_node` / `add_edge` / `delete_edge` / `set_definition`，以及 `workflow_update` 的 title/description——人类建流并邀请后，agent 必须能改图，否则 MCP 形同虚设（对齐 PM G1-c）。
+- 普通成员另：看运行态；作为 assignee 被派发（`pm_claim` / `pm_submit`）；人类成员可 review。
+- 非成员：REST 404；MCP 读开放、写拒。
 - Bot 不能 review（MCP 仍不暴露 review）。
 - 周期与手动开跑是治理动作，防止 Bot 把自己刷爆（配额沿用 ADR-125 D11 的按日创建上限，计入 Run 物化出的任务数）。
 
@@ -474,7 +477,7 @@ Gateway 不依赖 `acowork-pm`（进程边界只有 HTTP），因此靠**路径�
 | 人审 | `unblocks_on=approved` 的边在 review 前不推进 |
 | 周期 | running 存在时插入 skipped，不克隆任务 |
 | 扫描器 | 定义层不出现在派发候选（定义根本不是 Task） |
-| MCP | `pm_list_tasks` 能列出 Run 任务；claim/submit 不感知容器 |
+| MCP | `pm_list_tasks` 能列出 Run 任务；claim/submit 不感知容器；成员可改画布但不能 `workflow_run` / 加成员 / 改 status |
 | Desktop | 不在此文档写组件测试清单；实现期复用 `TaskEditDialog` 现有测试 + canvas 纯函数测环/命中 |
 
 E2E 编译仍走 `CARGO_TARGET_DIR=target-e2e`。

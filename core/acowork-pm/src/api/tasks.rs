@@ -320,6 +320,13 @@ pub async fn review(
         .store
         .review_task(&tid, input.approved, reviewer, input._comment.as_deref())
         .await?;
+    // Reject receipt first (creator source session + assignee task session),
+    // then close the assignee context. Order matters: a close that races
+    // ahead of the notice leaves the assignee with nothing to read.
+    if !input.approved {
+        notify_task_review_receipt(&state.gateway, &task, "rejected", input._comment.as_deref())
+            .await;
+    }
     // Design 27 §5.4 (revised): creation approval does **not** dispatch
     // immediately here — dispatch is triggered solely by
     // `dispatch::spawn_scanner` on `start_at` due (the task stays `pending`
@@ -329,6 +336,34 @@ pub async fn review(
         close_task_context_if_terminal(&state.gateway, &before, &task).await;
     }
     Ok(Json(task))
+}
+
+/// Best-effort Gateway push for a human review decision. Failures are logged
+/// only — the review row is already durable.
+async fn notify_task_review_receipt(
+    gateway: &Option<(String, Option<String>)>,
+    task: &Task,
+    result: &str,
+    review_note: Option<&str>,
+) {
+    let Some(client) = provisioner(gateway) else {
+        return;
+    };
+    let Some(project_id) = task.project_id.as_ref() else {
+        return;
+    };
+    client
+        .notify_task_review(
+            project_id.as_str(),
+            task.id.as_str(),
+            result,
+            review_note,
+            &task.created_by,
+            task.source_session_id.as_deref(),
+            task.assignee.as_deref(),
+            &task.title,
+        )
+        .await;
 }
 
 #[derive(Debug, serde::Deserialize)]
@@ -516,6 +551,7 @@ mod tests {
                         reviewer_id: None,
                         due_at: None,
                         start_at: None,
+                        source_session_id: None,
                     },
                     "human",
                 )

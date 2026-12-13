@@ -959,6 +959,13 @@ pub struct Task {
     #[serde(default)]
     pub result: Option<TaskResult>,
     pub created_by: String,
+    /// Execution session that called `pm_create_task` (Runtime → `X-MCP-Session`).
+    /// Used by the reject receipt so the creating bot's planning turn learns
+    /// the human's decision. Absent for human-created tasks and for tasks
+    /// created before this field existed (`serde(default)` — props JSON, no
+    /// schema migration).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub source_session_id: Option<String>,
     pub created_at: DateTime<Utc>,
     pub updated_at: DateTime<Utc>,
     #[serde(default)]
@@ -1070,7 +1077,7 @@ pub struct TaskResult {
     /// Structured references to doc-library artifacts (plan §7 G4).
     ///
     /// Each entry is a doc id (`doc-…`) or a library path
-    /// (`项目管理/p-…/技术方案/x.md`) **validated by the doc service at
+    /// (`Projects/p-…/技术方案/x.md`) **validated by the doc service at
     /// submit time** (`POST /refs/validate`) — a ref that does not resolve
     /// fails the submission instead of being dropped, because the desktop
     /// panel renders every entry as a link and a dead link is indistinguishable
@@ -1214,6 +1221,10 @@ pub struct CreateTask {
     /// 填 `now`（= 立即）。
     #[serde(default)]
     pub start_at: Option<DateTime<Utc>>,
+    /// Calling execution session (MCP `X-MCP-Session`). Not an LLM argument —
+    /// the Runtime stamps it; REST / human creates leave it `None`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub source_session_id: Option<String>,
 }
 
 fn default_task_type() -> TaskType {
@@ -1599,6 +1610,7 @@ mod tests {
             attachments: vec![],
             result: None,
             created_by: "human".to_string(),
+            source_session_id: None,
             created_at: Utc::now(),
             updated_at: Utc::now(),
             claimed_at: None,
@@ -1612,6 +1624,10 @@ mod tests {
         assert!(!json.contains("parent_id"));
         assert!(!json.contains("subtask_ids"));
         assert!(!json.contains("subtask_count"));
+        assert!(
+            !json.contains("source_session_id"),
+            "None source_session_id must skip_serializing"
+        );
     }
 
     /// Pre-workflow `task.json` (required `project_id`, no workflow fields)

@@ -275,6 +275,8 @@ pub fn dependency_satisfied(upstream: Option<&Task>, gate: DependencyGate) -> bo
 
 ### 10.3 修订后的不变量补充
 
-1. 创建审批只挡**首次开工**：批准是永久性的（`review_status=Approved`），rejected→pending 重开、级联重排都不再二次入闸（被驳回的卡重新排期时 `review_status=NotRequired`，见 `rearm_invalidated_consumers`）。
+1. 创建审批挡的是**尚未获批开工的卡**，不是"一生一次"：
+   - **已批准**（`review_status=Approved`）后的结果驳回重开、以及级联重排（`rearm_invalidated_consumers` → `NotRequired`）**不**二次入闸。
+   - **创建驳回**（从未交活，`submitted_at` 为空）经 `rejected → pending` 重开时，store 把 `review_status` 重置为 `Pending`，**再次**进入创建闸——修过的卡也要再过眼（与 MCP G1-c「派发方可改卡再派发」配套）。
 2. 验收永远不解锁依赖的**反面也成立**：创建审批永远不参与依赖判定——下游是否被挡只看上游 `status` 与边的 `unblocks_on`，与上游是否被批准过无关。
 3. 批量批准是闸门 A 的**义务配套**：没有批量入口的创建审批就是变相的 2N 次点击，红线与测试都按"两处把关、一处可批量"验收。

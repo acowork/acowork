@@ -410,7 +410,7 @@ export function PmDashboard({ onOpenTask }: { onOpenTask: (taskId: string) => vo
     [workflowStats.data],
   );
   /**
-   * 文档路径里的容器目录是**项目 id**（`项目管理/p-66e68d1a/…`）。首屏七行路径
+   * 文档路径里的容器目录是**项目 id**（`Projects/p-66e68d1a/…`）。首屏七行路径
    * 有七次同一个 id 时一行都读不出区别，所以显示前换成名字 —— 转换是纯函数，
    * 打不开的 id 原样保留（见 `docPathLabel`）。
    */

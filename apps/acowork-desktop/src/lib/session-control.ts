@@ -223,9 +223,59 @@ export function patchSessionConfig(
     title?: string;
     temperature?: number;
     context_window?: number;
+    /** Per-session shell approval override. `""` clears it (inherit the agent). */
+    shell_approval_threshold?: string;
   },
 ): Promise<void> {
   return controlRequest("PUT", `/api/agents/${agentId}/sessions/${sessionId}/config`, patch);
+}
+
+/**
+ * What the shell command approval actually is for this session, and where it
+ * came from.
+ *
+ * `GET /sessions/{sid}/config` only carries the session's own override, and an
+ * untouched session has none — which the menu must not render as "nothing
+ * chosen". So a session without an override reads the agent's setting off
+ * `GET /api/agents/{id}/config` (the same envelope the Bot Setup panel edits)
+ * and shows that, falling back to the runtime default (`high`) when neither
+ * layer has an opinion. `overridden` is what the header's reset arrow keys on.
+ *
+ * Both layers are read: the session's own override first, and only when the
+ * session has none the agent's setting off `GET /api/agents/{id}/config` (the
+ * same envelope the Bot Setup panel edits), falling back to the runtime default
+ * (`high`) when neither has an opinion. `overridden` is what the header's reset
+ * arrow keys on.
+ *
+ * A failed *session* read throws — this is a security-relevant control, and
+ * rendering the agent's value or `high` in its place would be a lie about what
+ * the run enforces. The agent-level read is best-effort by contrast: its only
+ * job is to label the row, and the menu must still open if it fails.
+ */
+export async function getEffectiveShellApproval(
+  agentId: string,
+  sessionId: string,
+): Promise<{ value: string; overridden: boolean }> {
+  const path = `/api/agents/${agentId}/sessions/${sessionId}/config`;
+  const resp = await controlFetch("GET", path);
+  if (!resp.ok) await throwControlFailure(resp, path);
+  const data = (await resp.json()) as { shell_approval_threshold?: string | null };
+  if (data.shell_approval_threshold) {
+    return { value: data.shell_approval_threshold, overridden: true };
+  }
+  try {
+    const agentResp = await controlFetch("GET", `/api/agents/${agentId}/config`);
+    if (agentResp.ok) {
+      const envelope = (await agentResp.json()) as {
+        config?: { shell_approval_threshold?: string | null };
+      };
+      const raw = envelope?.config?.shell_approval_threshold;
+      if (typeof raw === "string" && raw) return { value: raw, overridden: false };
+    }
+  } catch {
+    /* the row falls back to the runtime default */
+  }
+  return { value: "high", overridden: false };
 }
 
 /**

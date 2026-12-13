@@ -23,7 +23,11 @@ import type {
   UpdateLibraryInput,
   UserDocsView,
 } from "../../lib/doc-types";
-import { mergeUserDocsIntoRoot, projectRootEntries } from "../../lib/userDocs";
+import {
+  mergeUserDocsIntoRoot,
+  projectRootEntries,
+  workflowRootEntries,
+} from "../../lib/userDocs";
 import { useDocEditorStore } from "./editorStore";
 
 /** 树中选中的节点（权限卡片的作用对象，设计 §9） */
@@ -55,12 +59,19 @@ interface DocTreeState {
   userDocsLoaded: boolean;
   /**
    * 根层合成的项目目录（非 admin 才有）：显示名 = 项目名，`path` = 真实
-   * 路径 `项目管理/<project_id>`。空数组 = 无需合成（admin 看容器本体，或
+   * 路径 `Projects/<project_id>`。空数组 = 无需合成（admin 看容器本体，或
    * 该调用者没有任何项目）。
    */
   projectRootDirs: DirMeta[];
   /** project-docs 拉取标记，防重复请求 */
   projectDocsLoaded: boolean;
+  /**
+   * 根层合成的工作流目录（非 admin 才有）：显示名 = 工作流标题，`path` =
+   * 真实路径 `Workflows/<workflow_id>`。与 `projectRootDirs` 同构。
+   */
+  workflowRootDirs: DirMeta[];
+  /** workflow-docs 拉取标记，防重复请求 */
+  workflowDocsLoaded: boolean;
   /** `refreshVisible` 进行中（防 30s 轮询与手动点击打架） */
   refreshingVisible: boolean;
   /** 树中最后点击的节点（目录或文档）；权限卡片作用对象 */
@@ -99,6 +110,11 @@ interface DocTreeState {
    * 一次请求就够 —— doc 视图不依赖 PM 服务的可用性。
    */
   loadProjectDocs: (opts?: { force?: boolean }) => Promise<void>;
+  /**
+   * 拉取 `/workflow-docs` 并把工作流目录合成进根节点（与 `loadProjectDocs`
+   * 同构，同一注入点）。
+   */
+  loadWorkflowDocs: (opts?: { force?: boolean }) => Promise<void>;
   toggleDir: (dirId: string) => Promise<void>;
   expandDir: (dirId: string) => Promise<void>;
   collapseDir: (dirId: string) => void;
@@ -175,6 +191,8 @@ export const useDocTreeStore = create<DocTreeState>((set, get) => ({
   userDocsLoaded: false,
   projectRootDirs: [],
   projectDocsLoaded: false,
+  workflowRootDirs: [],
+  workflowDocsLoaded: false,
   refreshingVisible: false,
   selectedNode: null,
   focusedLibraryId: null,
@@ -201,6 +219,7 @@ export const useDocTreeStore = create<DocTreeState>((set, get) => ({
             s.userDocs,
             DOC_ROOT_DIR_ID,
             s.projectRootDirs,
+            s.workflowRootDirs,
           ),
         },
         loadingDirs: { ...s.loadingDirs, [dirId]: false },
@@ -231,6 +250,7 @@ export const useDocTreeStore = create<DocTreeState>((set, get) => ({
                   view,
                   DOC_ROOT_DIR_ID,
                   s.projectRootDirs,
+                  s.workflowRootDirs,
                 ),
               }
             : s.nodes,
@@ -261,15 +281,58 @@ export const useDocTreeStore = create<DocTreeState>((set, get) => ({
                   s.userDocs,
                   DOC_ROOT_DIR_ID,
                   projectRootDirs,
+                  s.workflowRootDirs,
                 ),
               }
             : s.nodes,
         };
       });
+      // Shared shelves come from the server tree (not root synthesis). A just-
+      // provisioned `Projects` container is invisible until root is re-fetched.
+      if (view.library) {
+        await get().loadDir(DOC_ROOT_DIR_ID, { force: true });
+      }
     } catch (e) {
       // doc 服务未就绪 / 无账号都不是错误：根目录维持没有项目区的形态。
       log.warn("[doc:tree] loadProjectDocs failed:", e);
       set({ projectDocsLoaded: true });
+    }
+  },
+
+  loadWorkflowDocs: async ({ force = false } = {}) => {
+    if (get().workflowDocsLoaded && !force) return;
+    try {
+      const view = await docApi.getWorkflowDocs();
+      const workflowRootDirs = workflowRootEntries(view);
+      set((s) => {
+        const cachedRoot = s.nodes[DOC_ROOT_DIR_ID];
+        return {
+          workflowRootDirs,
+          workflowDocsLoaded: true,
+          nodes: cachedRoot
+            ? {
+                ...s.nodes,
+                [DOC_ROOT_DIR_ID]: mergeUserDocsIntoRoot(
+                  cachedRoot,
+                  s.userDocs,
+                  DOC_ROOT_DIR_ID,
+                  s.projectRootDirs,
+                  workflowRootDirs,
+                ),
+              }
+            : s.nodes,
+        };
+      });
+      // Same as project-docs: the `Workflows` shelf arrives via the server
+      // tree. Without a force refresh, a container created during this resolve
+      // never appears (and the fallback root synthesis would flatten titles).
+      if (view.library) {
+        await get().loadDir(DOC_ROOT_DIR_ID, { force: true });
+      }
+    } catch (e) {
+      // doc 服务未就绪 / 无账号都不是错误：根目录维持没有工作流区的形态。
+      log.warn("[doc:tree] loadWorkflowDocs failed:", e);
+      set({ workflowDocsLoaded: true });
     }
   },
 
@@ -546,6 +609,8 @@ export const useDocTreeStore = create<DocTreeState>((set, get) => ({
       userDocsLoaded: false,
       projectRootDirs: [],
       projectDocsLoaded: false,
+      workflowRootDirs: [],
+      workflowDocsLoaded: false,
       refreshingVisible: false,
       selectedNode: null,
       focusedLibraryId: null,

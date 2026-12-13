@@ -57,6 +57,8 @@ import { contentBottomGap } from "../../lib/transcriptBottomSpace";
 import { cn } from "../../lib/utils";
 import { CAPSULE_PANE_CN } from "../common/capsule";
 import { COMPOSER_FIELD_ONE_LINE_PX, useAutoGrowTextarea } from "../../hooks/useAutoGrowTextarea";
+import { useComposerAutofocus } from "../../hooks/useComposerAutofocus";
+import { usePersistedChatComposerDraft } from "../../hooks/usePersistedChatComposerDraft";
 import { COMPOSER_SHELL_CN, COMPOSER_WRAP_CN, composerChip, composerPlusButton, composerSendButton, listRowSelected, toolbarIconButton } from "../../lib/ui-styles";
 import { getGatewayUrl } from "../../lib/config";
 import { fetchDirectory } from "../../lib/auth-api";
@@ -874,7 +876,16 @@ export function GroupChatPanel({
   // the locate effect can query `[data-seq]` rows within it.
   const containerRef = useRef<HTMLDivElement | null>(null);
 
-  const [draft, setDraft] = useState("");
+  // Text + finished attachment chips survive leaving this group/DM
+  // (switch bot / remount) via composerDraftCache.
+  const {
+    text: draft,
+    setText: setDraft,
+    attachments: pendingAttachments,
+    setAttachments: setPendingAttachments,
+    clearDraft: clearComposerDraft,
+    parkDraft,
+  } = usePersistedChatComposerDraft(activeGroupId);
   // The round the composer is answering, when it is answering one (the chip
   // above the input names it; see `ReplyTarget`).
   const [replyTarget, setReplyTarget] = useState<ReplyTarget | null>(null);
@@ -885,15 +896,12 @@ export function GroupChatPanel({
   // One line tall until the draft wraps, six lines max — the same field the
   // 1:1 composers use.
   useAutoGrowTextarea(textareaRef, draft);
+  // Open / switch group or DM: the pane remounts on groupId, so a mount
+  // focus is enough — without it every open needs a mouse click first.
+  useComposerAutofocus(textareaRef, activeGroupId);
   // Right-click on an agent's avatar / name → the "@name" menu. One menu for
   // the whole panel: the payload carries the right-clicked participant.
   const mentionMenu = useContextMenu<{ id: string }>();
-  // Composer attachments — uploaded into the group's `files/` dir (§4.2.1)
-  // before send; the send carries their ids so the durable row and each
-  // mentioned agent's execution turn both see them (mirrors AgentChatView).
-  const [pendingAttachments, setPendingAttachments] = useState<
-    ChatAttachmentMeta[]
-  >([]);
   const [uploading, setUploading] = useState(false);
   // In-flight uploads for the tray below. This panel owns both group chats and
   // one-to-one DMs, so a large attachment to another human lands here.
@@ -1381,11 +1389,10 @@ export function GroupChatPanel({
       composerLocked
     )
       return;
-    setDraft("");
     const sentAttachments = pendingAttachments;
     const sentReplyTo = replyTarget?.id;
     const sentAddresses = addresses;
-    setPendingAttachments([]);
+    clearComposerDraft();
     setAddresses({});
     setFocusBlockSessionId(null);
     stickNow();
@@ -1421,10 +1428,11 @@ export function GroupChatPanel({
       );
     if (ok) setReplyTarget(null);
     // Refund the composer on failure so nothing typed, attached or addressed is
-    // lost — an address is as much the human's input as the text is.
+    // lost — an address is as much the human's input as the text is. parkDraft
+    // also re-writes the cache so a leave-and-return after a failed send
+    // still sees the refunded text.
     if (!ok) {
-      setDraft(body);
-      setPendingAttachments(sentAttachments);
+      parkDraft({ text: body, attachments: sentAttachments });
       setAddresses(sentAddresses);
     }
   }, [
@@ -1439,6 +1447,8 @@ export function GroupChatPanel({
     composerLocked,
     rows,
     group,
+    clearComposerDraft,
+    parkDraft,
   ]);
 
   // Upload each chosen file into the group's `files/` dir and stack a chip.

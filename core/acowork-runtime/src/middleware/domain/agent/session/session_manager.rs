@@ -1006,6 +1006,15 @@ impl SessionManager {
         Ok(())
     }
 
+    /// Look up the execution session currently bound to an intent key
+    /// (`conv:task:{project}:{task}`). `None` when the task was never
+    /// dispatched (or the mapping was already closed).
+    pub fn lookup_intent_session(&self, key: &str) -> Result<Option<String>> {
+        self.meta_store()?
+            .intent_lookup(key)
+            .map_err(|e| RuntimeError::Config(format!("intent lookup failed: {e}")))
+    }
+
     /// Create a new session, spawning it as an independent tokio task.
     ///
     /// Returns the session ID on success.
@@ -6171,6 +6180,7 @@ mod tests {
                 reasoning_effort: None,
                 temperature: None,
                 context_window: None,
+                shell_approval_threshold: None,
                 todos: None,
                 tool_policy: None,
                 message_count: 0,
@@ -7440,6 +7450,7 @@ mod tests {
             reasoning_effort: None,
             temperature: None,
             context_window: None,
+            shell_approval_threshold: None,
             todos: None,
             tool_policy: None,
             message_count: 0,

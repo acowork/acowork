@@ -204,7 +204,10 @@ export function WorkflowCanvas({ workflow }: { workflow: PmWorkflow }) {
     return m;
   }, [resolvedMembers]);
 
-  // Sync local graph when switching workflows (or external definition reload).
+  // Sync local graph when switching workflows or when the store picks up a
+  // newer server definition (e.g. agent MCP wrote nodes while the list still
+  // held an empty canvas). `updated_at` is the cheap fingerprint; skipNextSave
+  // keeps the debounce effect from echoing the sync back as a dirty PUT.
   useEffect(() => {
     const next = cloneDefinition(workflow.definition ?? { nodes: [], edges: [] });
     skipNextSave.current = true;
@@ -214,7 +217,7 @@ export function WorkflowCanvas({ workflow }: { workflow: PmWorkflow }) {
     setEditor(null);
     setSaveState("idle");
     setVp({ x: 40, y: 40, scale: 1 });
-  }, [workflow.id]);
+  }, [workflow.id, workflow.updated_at]);
 
   // Load shared templates once (and when remounting).
   useEffect(() => {

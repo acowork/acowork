@@ -63,7 +63,7 @@ pub const PM_TOOL_MANIFEST: &str = r#"{
     },
     {
       "name": "pm_get_project",
-      "description": "Get project details: task count breakdown AND the member roster. `members[]` is the set of agents you may assign work to — pm_create_task rejects any assignee outside it with error `assignee_not_project_member`, so read the roster here BEFORE dispatching. Each entry carries `instance_id` (the only value valid as `assignee`), `kind` (agent|user), and `agent_id` / `name` / `role` for display (may be null). If the agent you want is not in `members`, invite it with pm_add_project_member (project owner only). `doc_path` is where this project's deliverables go in the document library (design 32 §5.5): create it with doc_mkdir before the first write, and never re-derive the path from the title — a retitle does not move it.",
+      "description": "Get project details: task count breakdown AND the member roster. `members[]` is the set of agents you may assign work to — pm_create_task rejects any assignee outside it with error `assignee_not_project_member`, so read the roster here BEFORE dispatching. Each entry carries `instance_id` (the only value valid as `assignee`), `kind` (agent|user), and `agent_id` / `name` / `role` for display (may be null). If the agent you want is not in `members`, invite it with pm_add_project_member (project owner only). `doc_path` is where this project's deliverables go in the document library (design 32 §5.5): the platform provisions `Projects/<id>` — do not doc_mkdir the shelf, and never re-derive the path from the title — a retitle does not move it.",
       "inputSchema": {
         "type": "object",
         "required": ["project_id"],
@@ -77,7 +77,7 @@ pub const PM_TOOL_MANIFEST: &str = r#"{
     },
     {
       "name": "pm_list_workflows",
-      "description": "List workflows (peer of projects — design 36). Returns summary rows: id, title, status, schedule, doc_path. Envelope: {total, offset, limit, returned, has_more, truncated?, notice?, workflows[]} — a page is at most 20 rows (10 by default). Read-only: there is no MCP tool to create or edit a workflow.",
+      "description": "List workflows (peer of projects — design 36). Returns summary rows: id, title, status, schedule, doc_path (`Workflows/<id>` in the document library). Envelope: {total, offset, limit, returned, has_more, truncated?, notice?, workflows[]} — a page is at most 20 rows (10 by default). Read-only: there is no MCP tool to create or edit a workflow.",
       "inputSchema": {
         "type": "object",
         "properties": {
@@ -93,7 +93,7 @@ pub const PM_TOOL_MANIFEST: &str = r#"{
     },
     {
       "name": "pm_get_workflow",
-      "description": "Get workflow details: members, schedule, doc_path, and a current_run summary (running run if any, else the newest run envelope; null when none). Use this instead of pm_get_project when a task carries workflow_id — the assignment brief points here for the deliverable doc_path. Read-only: Bot agents execute run tasks via pm_claim_task / pm_submit_task; they do not edit the canvas.",
+      "description": "Get workflow details: members, schedule, doc_path, and a current_run summary (running run if any, else the newest run envelope; null when none). Use this instead of pm_get_project when a task carries workflow_id — the assignment brief points here for the deliverable doc_path (`Workflows/<workflow_id>` in the document library; the platform provisions that directory — do not doc_mkdir the shelf, and never re-derive the path from the title — a retitle does not move it). Read-only: Bot agents execute run tasks via pm_claim_task / pm_submit_task; they do not edit the canvas.",
       "inputSchema": {
         "type": "object",
         "required": ["workflow_id"],
@@ -185,7 +185,7 @@ pub const PM_TOOL_MANIFEST: &str = r#"{
           "parent_task_id": { "type": "string", "pattern": "^t-[a-zA-Z0-9-]{1,62}$" },
           "assignee": {
             "type": "string",
-            "description": "agent_instance_id (UUID v4, ADR-073 §1.2) to assign, or \"me\" for yourself (resolved server-side; both gates below apply unchanged). TWO gates must both pass or the call is rejected: (1) the instance must exist in the Gateway agent directory — `assignee_not_found`; (2) it must already be a MEMBER of this project — `assignee_not_project_member`, enforced by the store. Read the roster with pm_get_project (members[].instance_id), discover installable agents with pm_list_agents, and invite with pm_add_project_member (project owner only). Never pass a package id like com.acowork.foo. An agent-created task needs no human approval to start: it is dispatchable and claimable as soon as start_at is reached and its dependencies are released. The dispatch scanner (not your polling) wakes the assignee."
+            "description": "agent_instance_id (UUID v4, ADR-073 §1.2) to assign, or \"me\" for yourself (resolved server-side; both gates below apply unchanged). TWO gates must both pass or the call is rejected: (1) the instance must exist in the Gateway agent directory — `assignee_not_found`; (2) it must already be a MEMBER of this project — `assignee_not_project_member`, enforced by the store. Read the roster with pm_get_project (members[].instance_id), discover installable agents with pm_list_agents, and invite with pm_add_project_member (project owner only). Never pass a package id like com.acowork.foo. An agent-created task lands with review_status=pending and is neither dispatchable nor claimable until a human approves it to start (ADR-125); after approval the dispatch scanner (not your polling) wakes the assignee when start_at is reached and dependencies are released."
           },
           "reviewer_id": {
             "type": "string",
@@ -229,7 +229,7 @@ pub const PM_TOOL_MANIFEST: &str = r#"{
     },
     {
       "name": "pm_update_task",
-      "description": "Update task fields. Only provided fields are modified. Authorization (G1-c): the assignee may change any field; the project owner may change any field EXCEPT `status` — and is the only role that may set `assignee` on a task the assignee cannot act on (adoption of an unassigned or orphaned task); the task's creator may fix non-status fields (title / description / type / priority / parent_task_id / depends_on / due_at / start_at) but not `assignee` or `status`; anyone else gets `forbidden`. `status` follows the task state machine and is NOT free-form: in_progress can only go to submitted (never straight to done — submit first), cancelled is terminal, rejected can be re-claimed. The one precondition for `in_progress` is a released dependency (409 dependency_not_satisfied; see `unblocks_on`). Wrong transitions return `invalid_state_transition` with the legal target — read it instead of retrying.",
+      "description": "Update task fields. Only provided fields are modified. Authorization (G1-c): the assignee, the task's creator, and the project owner may change any field (including `status` and `assignee`); anyone else gets `forbidden`. Human-only transitions MCP must NOT drive: any → `done`, `pending` → `rejected`, `submitted` → `rejected`, `done` → `in_progress` (Desktop review/board). All other legal FSM edges are allowed — including `rejected` → `pending` so a dispatcher can fix a creation-rejected card and re-queue it (that reopen resets `review_status` to `pending` and needs human approve-to-start again). Result-rejected cards may reopen without re-gating; acceptance still waits after the next submit. New `assignee` must exist in the agent directory AND already be a project member. Wrong transitions return `invalid_state_transition` with the legal target — read it instead of retrying.",
       "inputSchema": {
         "type": "object",
         "required": ["task_id"],
@@ -253,7 +253,7 @@ pub const PM_TOOL_MANIFEST: &str = r#"{
           "priority": { "type": "string", "enum": ["low", "normal", "high", "urgent"] },
           "assignee": {
             "type": ["string", "null"],
-            "description": "agent_instance_id (UUID v4) or null to unassign. Changing it is a project-owner action (G1-c adoption of an unassigned or orphaned task); the assignee themselves may also hand the task over. The new assignee must exist in the agent directory (`assignee_not_found`) AND already be a member of the task's project (`assignee_not_project_member`) — adoption is not an inspection exemption. Check with pm_get_project (members[]), invite with pm_add_project_member. Do NOT pass the package id like com.acowork.foo."
+            "description": "agent_instance_id (UUID v4) or null to unassign. The assignee, the task's creator, and the project owner may change it (G1-c). The new assignee must exist in the agent directory (`assignee_not_found`) AND already be a member of the task's project (`assignee_not_project_member`) — reassignment is not an inspection exemption. Check with pm_get_project (members[]), invite with pm_add_project_member. Do NOT pass the package id like com.acowork.foo."
           },
           "reviewer_id": {
             "type": ["string", "null"],
@@ -328,7 +328,7 @@ pub const PM_TOOL_MANIFEST: &str = r#"{
             "type": "array",
             "items": { "type": "string", "maxLength": 512 },
             "maxItems": 50,
-            "description": "Doc-library artifacts this submission delivers: doc ids (`doc-…`) or library paths (`项目管理/p-…/技术方案/x.md`). Every ref is validated against the doc service BEFORE the transition — a missing or unreadable ref returns `doc_refs_unresolved` and the task stays in_progress. What is recorded (and readable back via pm_get_task) is the resolved canonical doc id, not your input string, so a later rename or move cannot rot the link; refs naming the same document collapse into one entry. Omit (default) and the submission behaves exactly as before."
+            "description": "Doc-library artifacts this submission delivers: doc ids (`doc-…`) or library paths (`Projects/p-…/技术方案/x.md`). Every ref is validated against the doc service BEFORE the transition — a missing or unreadable ref returns `doc_refs_unresolved` and the task stays in_progress. What is recorded (and readable back via pm_get_task) is the resolved canonical doc id, not your input string, so a later rename or move cannot rot the link; refs naming the same document collapse into one entry. Omit (default) and the submission behaves exactly as before."
           }
         }
       }

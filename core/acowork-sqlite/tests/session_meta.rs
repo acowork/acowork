@@ -49,6 +49,7 @@ fn make_meta(
         reasoning_effort: None,
         temperature: Some(0.7),
         context_window: Some(128_000),
+        shell_approval_threshold: Some("auto_approve".into()),
         todos: Some(vec![TodoItem {
             id: "todo-1".into(),
             content: "ship it".into(),
@@ -134,6 +135,8 @@ fn round_trip_preserves_every_field() -> AcoworkResult<()> {
     assert_eq!(got.account_id.as_deref(), Some("acct-default"));
     assert_eq!(got.temperature, Some(0.7));
     assert_eq!(got.context_window, Some(128_000));
+    // The per-session shell approval override round-trips through its column.
+    assert_eq!(got.shell_approval_threshold.as_deref(), Some("auto_approve"));
     assert_eq!(got.message_count, 3);
     assert_eq!(got.llm_call_counter, Some(2));
     assert_eq!(got.perf.as_ref().and_then(|p| p.avg_tps()), Some(52.5));
@@ -687,6 +690,7 @@ fn fresh_and_upgraded_databases_share_one_sessions_shape() -> AcoworkResult<()> 
              ALTER TABLE sessions DROP COLUMN tool_policy;
              ALTER TABLE sessions DROP COLUMN interveners;
              ALTER TABLE sessions DROP COLUMN title_source;
+             ALTER TABLE sessions DROP COLUMN shell_approval_threshold;
              PRAGMA user_version = 1;",
         )
         .unwrap();
@@ -863,6 +867,7 @@ fn v6_migration_backfills_unknown_breakdown_and_aggregate() -> AcoworkResult<()>
              ALTER TABLE sessions DROP COLUMN tool_policy;
              ALTER TABLE sessions DROP COLUMN interveners;
              ALTER TABLE sessions DROP COLUMN title_source;
+             ALTER TABLE sessions DROP COLUMN shell_approval_threshold;
              PRAGMA user_version = 5;",
         )
         .unwrap();

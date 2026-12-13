@@ -4,8 +4,8 @@
  * the strip below the composer). Two things are load-bearing and easy to lose
  * in a refactor:
  *
- *   1. the level is visible on the menu's top row without opening anything
- *      (otherwise the current depth becomes unreadable state), and
+ *   1. the level is visible on the menu's footer row (above "Add Model")
+ *      without opening anything (the current depth stays readable), and
  *   2. the second level offers `auto` / `off` PLUS the levels the model
  *      declares, and a pick is what reaches the caller — a level the model
  *      does not declare must never be offered. It is a panel SWAP, not a
@@ -43,7 +43,7 @@ function renderMenu(onEffortChange = vi.fn()) {
 beforeEach(() => cleanup());
 
 describe("ModelMenu reasoning depth", () => {
-  it("shows the current level on the menu's top row", () => {
+  it("shows the current level on the menu's footer row", () => {
     renderMenu();
     fireEvent.click(screen.getByRole("button", { name: /gpt-5/ }));
 

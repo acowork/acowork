@@ -188,18 +188,18 @@ impl PmService {
         self.serve(bind).await
     }
 
-    /// Startup backfill of a project's two derived artefacts: its unique
-    /// group chat (design 27 Phase 2) and its document directory
-    /// (`项目管理/<project_id>`, design 32 §5.5).
+    /// Startup backfill of container derived artefacts: each project's /
+    /// workflow's unique group chat and its document directory
+    /// (`Projects/<id>` / `Workflows/<id>`).
     ///
-    /// Both pushes are idempotent on `project_id`, so this is safe to run on
-    /// every start — and it is what gives projects created before either
-    /// feature their chat and its doc directory without a migration. Retries
+    /// Pushes are idempotent on the container id, so this is safe to run on
+    /// every start — and it is what gives containers created before either
+    /// feature their chat and doc directory without a migration. Retries
     /// with backoff because at PM start the Gateway / user service / doc
     /// service may still be warming up (the endpoints answer 503) — on a cold
     /// start the user service can take well over 30s to become ready, so the
     /// window is generous. Best-effort like the create-time provisioning: a
-    /// project without its chat or its document directory still works.
+    /// container without its chat or its document directory still works.
     pub fn spawn_project_backfill(self: &Arc<Self>) {
         let Some((gw_url, token)) = self.gateway.clone() else {
             return; // standalone/test mode — no Gateway to provision through
@@ -216,7 +216,14 @@ impl PmService {
                 let projects = match store.list_projects().await {
                     Ok(p) => p,
                     Err(e) => {
-                        tracing::warn!(error = %e, attempt, "group chat backfill: project list failed");
+                        tracing::warn!(error = %e, attempt, "container backfill: project list failed");
+                        continue;
+                    }
+                };
+                let workflows = match store.list_workflows().await {
+                    Ok(w) => w,
+                    Err(e) => {
+                        tracing::warn!(error = %e, attempt, "container backfill: workflow list failed");
                         continue;
                     }
                 };
@@ -237,27 +244,54 @@ impl PmService {
                         failed += 1;
                     }
                 }
+                for w in &workflows {
+                    let participants = crate::api::workflows::group_participants(w);
+                    let owner = w.owner().to_string();
+                    if client
+                        .ensure_group(w.id.as_str(), &w.title, &participants, &owner)
+                        .await
+                        .is_none()
+                    {
+                        failed += 1;
+                    }
+                }
                 // One batched push for every project's document directory —
                 // same roster, same convergence rule, so the doc ACL can never
                 // disagree with the group chat's participant set.
-                let specs: Vec<crate::project_docs::ProjectDocsSpec> = projects
+                let project_specs: Vec<crate::project_docs::ProjectDocsSpec> = projects
                     .iter()
                     .map(crate::project_docs::ProjectDocsSpec::for_project)
                     .collect();
-                if !crate::project_docs::push(&Some((gw_url.clone(), token.clone())), &specs).await
+                if !crate::project_docs::push(
+                    &Some((gw_url.clone(), token.clone())),
+                    &project_specs,
+                )
+                .await
+                {
+                    failed += 1;
+                }
+                let workflow_specs: Vec<crate::workflow_docs::WorkflowDocsSpec> = workflows
+                    .iter()
+                    .map(crate::workflow_docs::WorkflowDocsSpec::for_workflow)
+                    .collect();
+                if !crate::workflow_docs::push(
+                    &Some((gw_url.clone(), token.clone())),
+                    &workflow_specs,
+                )
+                .await
                 {
                     failed += 1;
                 }
                 if failed == 0 {
                     tracing::info!(
-                        "project backfill complete (all projects have their group chat + doc directory)"
+                        "container backfill complete (all projects/workflows have their group chat + doc directory)"
                     );
                     return;
                 }
                 tracing::warn!(
                     failed,
                     attempt,
-                    "project backfill: some projects could not be provisioned"
+                    "container backfill: some containers could not be provisioned"
                 );
             }
         });

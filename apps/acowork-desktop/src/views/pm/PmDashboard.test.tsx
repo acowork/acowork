@@ -464,7 +464,7 @@ describe("PmDashboard", () => {
   });
 
   /**
-   * 文档库把项目文档放在以**项目 id** 命名的目录下（`项目管理/p-1/…`）。七行
+   * 文档库把项目文档放在以**项目 id** 命名的目录下（`Projects/p-1/…`）。七行
    * 路径写着同一个 id 时一行都读不出区别，所以显示前换成项目名；名字没装载
    * 出来时保留 id，绝不留空。打开走的仍是真实路径 —— 换的只是显示。
    */
@@ -472,7 +472,7 @@ describe("PmDashboard", () => {
     docMocks.getTree.mockResolvedValue({
       dir_id: "dir-plan",
       name: "技术方案",
-      path: "项目管理/p-1",
+      path: "Projects/p-1",
       files: [todayDoc("doc-2", "方案")],
       dirs: [],
     });

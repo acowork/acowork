@@ -175,6 +175,11 @@ export interface PmTask {
   attachments: PmAttachmentMeta[];
   result: PmTaskResult | null;
   created_by: string;
+  /**
+   * Execution session that called `pm_create_task` (agent-created tasks).
+   * Used server-side for reject receipts; optional on older tasks.
+   */
+  source_session_id?: string | null;
   created_at: string;
   updated_at: string;
   claimed_at: string | null;

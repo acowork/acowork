@@ -52,6 +52,10 @@ pub async fn create(
                 .await;
         });
     }
+    // The workflow's document directory (`Workflows/<id>`) is as automatic as
+    // its group chat: created here so a member finds `doc_path` usable on the
+    // first task, best-effort for the same reason.
+    crate::workflow_docs::sync_for(&state.gateway, &workflow);
     Ok(Json(workflow))
 }
 
@@ -130,6 +134,7 @@ pub async fn update(
     let workflow = state.store.update_workflow(&wid, input).await?;
     if workflow.title != before.title {
         sync_group_chat(&state.gateway, &workflow);
+        crate::workflow_docs::sync_for(&state.gateway, &workflow);
     }
     Ok(Json(workflow))
 }
@@ -184,6 +189,7 @@ pub async fn add_member(
         .add_workflow_member(&wid, &input.instance_id, input.kind)
         .await?;
     sync_group_chat(&state.gateway, &workflow);
+    crate::workflow_docs::sync_for(&state.gateway, &workflow);
     Ok(Json(workflow))
 }
 
@@ -205,6 +211,7 @@ pub async fn remove_member(
         .remove_workflow_member(&wid, &instance_id)
         .await?;
     sync_group_chat(&state.gateway, &workflow);
+    crate::workflow_docs::sync_for(&state.gateway, &workflow);
     Ok(Json(workflow))
 }
 
@@ -265,6 +272,7 @@ pub async fn transfer_owner(
         .transfer_workflow_owner(&wid, &input.new_owner)
         .await?;
     sync_group_chat(&state.gateway, &workflow);
+    crate::workflow_docs::sync_for(&state.gateway, &workflow);
     Ok(Json(workflow))
 }
 

@@ -1767,7 +1767,7 @@
     "noCompressionEvents": "No compression events yet. Context compactions will appear here.",
     "buttonRefresh": "Refresh",
     "compTime": "Time",
-        "compLevel": "Level",
+    "compLevel": "Level",
     "compRounds": "Rounds",
     "compRoundsFolded": "Rounds folded",
     "compMode": "Mode",
@@ -2866,7 +2866,11 @@
       "pageShowing": "{{start}}–{{end}} of {{total}}",
       "pageOf": "{{current}} / {{total}}",
       "prevPage": "Previous page",
-      "nextPage": "Next page"
+      "nextPage": "Next page",
+      "mine": "My Documents",
+      "userDocs": "User Documents",
+      "projects": "Projects",
+      "workflows": "Workflows"
     },
     "nav": {
       "breadcrumb": "Document location",

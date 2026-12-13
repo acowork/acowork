@@ -27,6 +27,7 @@ const mocks = vi.hoisted(() => ({
 
 vi.mock("../../lib/doc-api", () => ({
   getProjectDocs: () => Promise.resolve({ library: null, projects: [] }),
+  getWorkflowDocs: () => Promise.resolve({ library: null, workflows: [] }),
   listLibraries: mocks.listLibraries,
   getTree: mocks.getTree,
   getUserDocs: mocks.getUserDocs,
@@ -104,7 +105,7 @@ describe("DocImportTargetDialog", () => {
   });
 
   it("offers 我的文档 as the target when the user sees no library at root", async () => {
-    // 普通用户在根层看不到 `用户文档库` 容器（服务端按 ACL 隐藏），个人目录
+    // 普通用户在根层看不到 `Documents` 容器（服务端按 ACL 隐藏），个人目录
     // 也不在根层。只拼 `listLibraries()` 会让选择器空着 —— 用户没有任何可写
     // 目标。合成后默认落点就是自己的目录。
     mocks.listLibraries.mockResolvedValue([]);
@@ -118,11 +119,12 @@ describe("DocImportTargetDialog", () => {
         deleted: false,
         kind: "user_home",
       },
-      home_path: "用户文档库/u-alice",
+      home_path: "Documents/u-alice",
     });
     const onConfirm = vi.fn();
     render(<DocImportTargetDialog onCancel={() => {}} onConfirm={onConfirm} />);
-    await screen.findByTitle("我的文档");
+    // useTranslation mock returns the key; composeRootDirs gets t(MINE_LABEL_KEY).
+    await screen.findByTitle("doc.library.mine");
     await waitFor(() =>
       expect(mocks.getTree).toHaveBeenCalledWith("dir-home-alice"),
     );
@@ -141,7 +143,7 @@ describe("DocImportTargetDialog", () => {
         deleted: false,
         kind: "user_home",
       },
-      home_path: "用户文档库/u-alice",
+      home_path: "Documents/u-alice",
     });
     const onConfirm = vi.fn();
     render(
@@ -151,7 +153,7 @@ describe("DocImportTargetDialog", () => {
         preferredDirId="dir-home-alice"
       />,
     );
-    await screen.findByTitle("我的文档");
+    await screen.findByTitle("doc.library.mine");
     fireEvent.click(screen.getByText("doc.importTarget.confirm"));
     expect(onConfirm).toHaveBeenCalledWith("dir-home-alice");
   });

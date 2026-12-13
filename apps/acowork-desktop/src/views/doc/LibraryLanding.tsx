@@ -17,6 +17,7 @@ import { useDocTreeStore } from "../../stores/doc/treeStore";
 import { useDocHealthStore } from "../../stores/doc/healthStore";
 import { DOC_ROOT_DIR_ID } from "../../lib/doc-types";
 import type { LibraryMeta } from "../../lib/doc-types";
+import { dirLabel, libraryLabelsFrom } from "../../lib/userDocs";
 import { useResolvedMembers } from "../pm/pmMembers";
 import { DocBreadcrumb } from "./DocBreadcrumb";
 import { ReviewQueue } from "./ReviewQueue";
@@ -40,6 +41,7 @@ export function LibraryLanding() {
   }, [root, loadDir]);
 
   const libraries = useMemo<LibraryMeta[]>(() => root?.dirs ?? [], [root]);
+  const libraryLabels = useMemo(() => libraryLabelsFrom(t), [t]);
 
   // 所有 owner 一次解析（hooks 不能在 map 里逐个调）。
   const ownerMembers = useMemo(
@@ -101,17 +103,19 @@ export function LibraryLanding() {
           </div>
         ) : (
           <div className="grid grid-cols-[repeat(auto-fill,minmax(220px,1fr))] gap-3">
-            {libraries.map((lib) => (
+            {libraries.map((lib) => {
+              const label = dirLabel(lib, libraryLabels, t("doc.library.mine"));
+              return (
               <button
                 key={lib.dir_id}
                 type="button"
-                onClick={() => enterLibrary(lib.dir_id, lib.name)}
+                onClick={() => enterLibrary(lib.dir_id, label)}
                 className="list-row group flex min-h-[104px] flex-col gap-2 rounded-[14px] bg-black/[0.04] p-3.5 text-left transition-colors hover:bg-[var(--color-accent)]/10 dark:bg-white/[0.07] dark:hover:bg-[var(--color-accent)]/15"
               >
                 <span className="flex items-center gap-2">
                   <LibraryIcon icon={lib.icon} size={28} />
                   <span className="min-w-0 flex-1 truncate text-xs font-medium text-text-primary">
-                    {lib.name}
+                    {label}
                   </span>
                 </span>
                 <span className="line-clamp-2 min-h-[2.4em] text-11 text-text-tertiary">
@@ -127,7 +131,8 @@ export function LibraryLanding() {
                   </span>
                 </span>
               </button>
-            ))}
+              );
+            })}
           </div>
         )}
       </OverlayScrollbar>

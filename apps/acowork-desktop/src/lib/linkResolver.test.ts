@@ -141,16 +141,16 @@ describe("resolveDocLink — 库内地址解析", () => {
 });
 describe("resolveLibraryPath — 正文里的相对链接", () => {
     it("同级引用按当前文档所在目录解析", () => {
-        expect(resolveLibraryPath("项目管理/p-1/评审/a.md", "./b.md")).toBe("项目管理/p-1/评审/b.md");
-        expect(resolveLibraryPath("项目管理/p-1/评审/a.md", "b.md")).toBe("项目管理/p-1/评审/b.md");
+        expect(resolveLibraryPath("Projects/p-1/评审/a.md", "./b.md")).toBe("Projects/p-1/评审/b.md");
+        expect(resolveLibraryPath("Projects/p-1/评审/a.md", "b.md")).toBe("Projects/p-1/评审/b.md");
     });
 
     it("上一级引用", () => {
-        expect(resolveLibraryPath("项目管理/p-1/评审/a.md", "../设计/d.md")).toBe("项目管理/p-1/设计/d.md");
+        expect(resolveLibraryPath("Projects/p-1/评审/a.md", "../设计/d.md")).toBe("Projects/p-1/设计/d.md");
     });
 
     it("根起（前导斜杠）不受当前目录影响", () => {
-        expect(resolveLibraryPath("项目管理/p-1/评审/a.md", "/研发/纪要.md")).toBe("研发/纪要.md");
+        expect(resolveLibraryPath("Projects/p-1/评审/a.md", "/研发/纪要.md")).toBe("研发/纪要.md");
     });
 
     it("越过库根的 `..` 被钳制，不产出非法地址", () => {
@@ -168,15 +168,15 @@ describe("resolveLibraryPath — 正文里的相对链接", () => {
 
 describe("docLinkRefs — 两种合法读法，去重", () => {
     it("相对写法先按当前目录，再按库根读一次（后者可能只是根下同名条目）", () => {
-        expect(docLinkRefs("项目管理/p-1/评审/a.md", "b.md")).toEqual([
-            "项目管理/p-1/评审/b.md",
+        expect(docLinkRefs("Projects/p-1/评审/a.md", "b.md")).toEqual([
+            "Projects/p-1/评审/b.md",
             "b.md",
         ]);
     });
 
     it("两种读法不同时都保留（顺序即优先级）", () => {
-        expect(docLinkRefs("项目管理/p-1/a.md", "评审/b.md")).toEqual([
-            "项目管理/p-1/评审/b.md",
+        expect(docLinkRefs("Projects/p-1/a.md", "评审/b.md")).toEqual([
+            "Projects/p-1/评审/b.md",
             "评审/b.md",
         ]);
     });

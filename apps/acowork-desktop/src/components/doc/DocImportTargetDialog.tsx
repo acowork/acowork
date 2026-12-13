@@ -18,8 +18,21 @@ import { ChevronRight, Folder, Loader2 } from "lucide-react";
 import { useTranslation } from "../../i18n/useTranslation";
 import { cn } from "../../lib/utils";
 import { DIALOG_BACKDROP_CLASS, DIALOG_SHEET_CLASS, DIALOG_COMPACT_MAX_CLASS } from "../../lib/dialogChrome";
-import { getProjectDocs, getUserDocs, listLibraries, getTree } from "../../lib/doc-api";
-import { composeRootDirs, dirLabel, projectRootEntries } from "../../lib/userDocs";
+import {
+  getProjectDocs,
+  getUserDocs,
+  getWorkflowDocs,
+  listLibraries,
+  getTree,
+} from "../../lib/doc-api";
+import {
+  composeRootDirs,
+  dirLabel,
+  libraryLabelsFrom,
+  MINE_LABEL_KEY,
+  projectRootEntries,
+  workflowRootEntries,
+} from "../../lib/userDocs";
 import { OverlayScrollbar } from "../common/OverlayScrollbar";
 import type { DirMeta, DocTreeNode } from "../../lib/doc-types";
 
@@ -89,17 +102,24 @@ export function DocImportTargetDialog({
     let cancelled = false;
     void (async () => {
       try {
-        // 普通用户在根层看不到 `用户文档库` / `项目管理` 容器（服务端按 ACL
-        // 隐藏），个人目录与项目目录也不在根层 —— 只取 `listLibraries()` 会让
-        // 选择器空着，用户没有任何可写目标。所以根列表按同一份显示策略合成：
-        // 置顶 `我的文档` 与自己的项目目录（显示项目名）。
-        const [list, view, projectView] = await Promise.all([
+        // 普通用户在根层看不到 `Documents` / `Projects` / `Workflows` 容器
+        // （服务端按 ACL 隐藏），个人目录与项目/工作流目录也不在根层 —— 只取
+        // `listLibraries()` 会让选择器空着，用户没有任何可写目标。所以根列表
+        // 按同一份显示策略合成：置顶 `我的文档` 与自己的项目/工作流目录。
+        const [list, view, projectView, workflowView] = await Promise.all([
           listLibraries(),
           optional(getUserDocs),
           optional(getProjectDocs),
+          optional(getWorkflowDocs),
         ]);
         if (cancelled) return;
-        const composed = composeRootDirs(list, view, projectRootEntries(projectView));
+        const composed = composeRootDirs(
+          list,
+          view,
+          projectRootEntries(projectView),
+          workflowRootEntries(workflowView),
+          t(MINE_LABEL_KEY),
+        );
         setLibraries(composed);
         const first = composed[0];
         if (first) {
@@ -129,6 +149,9 @@ export function DocImportTargetDialog({
     return () => {
       cancelled = true;
     };
+    // `t` is stable across language ticks for this dialog's lifetime; including
+    // it would re-fetch on every render under the identity-mock used in tests.
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- intentional
   }, [preferredDirId]);
 
   const loadDir = async (dirId: string) => {
@@ -193,7 +216,7 @@ export function DocImportTargetDialog({
                 onDoubleClick={() => toggleDir(d.dir_id)}
               >
                 <Folder className="h-3 w-3 shrink-0 text-text-tertiary" aria-hidden />
-                <span className="truncate">{dirLabel(d)}</span>
+                <span className="truncate">{dirLabel(d, libraryLabelsFrom(t), t(MINE_LABEL_KEY))}</span>
               </button>
             </div>
             {open ? renderDirRows(d.dir_id, depth + 1) : null}
@@ -258,14 +281,16 @@ export function DocImportTargetDialog({
                   fill="flex"
                   className="rounded-md border border-border-divider p-1"
                 >
-                  {libraries.map((lib) => (
+                  {libraries.map((lib) => {
+                    const label = dirLabel(lib, libraryLabelsFrom(t), t(MINE_LABEL_KEY));
+                    return (
                     <button
                       key={lib.dir_id}
                       type="button"
                       // 库本身不可移动 / 复制到库根之外，但**库内的目录**仍可
                       // 作为目标，所以只是不能把它当终点，不是不能看。
                       onClick={() => pickLibrary(lib.dir_id)}
-                      title={lib.name}
+                      title={label}
                       className={cn(
                         "block w-full truncate rounded-md px-2 py-1 text-left text-xs",
                         libraryId === lib.dir_id
@@ -273,9 +298,10 @@ export function DocImportTargetDialog({
                           : "text-text-secondary hover:bg-[var(--color-accent)]/10",
                       )}
                     >
-                      {lib.name}
+                      {label}
                     </button>
-                  ))}
+                    );
+                  })}
                 </OverlayScrollbar>
               </div>
 
@@ -305,7 +331,9 @@ export function DocImportTargetDialog({
                   >
                     <Folder className="h-3 w-3 shrink-0 text-text-tertiary" aria-hidden />
                     <span className="truncate">
-                      {activeLibrary?.name ?? t("doc.importTarget.libraryRoot")}
+                      {activeLibrary
+                        ? dirLabel(activeLibrary, libraryLabelsFrom(t), t(MINE_LABEL_KEY))
+                        : t("doc.importTarget.libraryRoot")}
                       <span className="ml-1 text-10 text-text-tertiary">
                         {t("doc.importTarget.libraryRoot")}
                       </span>

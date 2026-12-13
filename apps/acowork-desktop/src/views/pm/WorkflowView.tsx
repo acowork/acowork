@@ -5,7 +5,7 @@
  * Run mode stays a placeholder until M3.
  */
 
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { cn } from "../../lib/utils";
 import { CAPSULE_PANE_CN } from "../../components/common/capsule";
 import { ProjectAvatar } from "../../components/common/ProjectAvatar";
@@ -25,9 +25,19 @@ type Mode = "edit" | "run";
 export function WorkflowView() {
   const { t } = useTranslation();
   const selected = usePmWorkflowStore((s) => s.selected);
+  const selectWorkflow = usePmWorkflowStore((s) => s.selectWorkflow);
   const pmPanelOpen = useLayoutStore((s) => s.pmPanelOpen);
   const setPmPanelOpen = useLayoutStore((s) => s.setPmPanelOpen);
   const [mode, setMode] = useState<Mode>("edit");
+
+  // Re-enter / remount must re-pull definition: switching panes keeps
+  // `selected` in the store, so selectWorkflow is not called again.
+  useEffect(() => {
+    if (!selected?.id) return;
+    selectWorkflow(selected.id);
+    // Only on id change / mount — not on every definition patch from the refresh itself.
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- intentional: id only
+  }, [selected?.id, selectWorkflow]);
 
   // Null selection is routed to WorkflowsHome by ProjectsView; keep a
   // defensive guard so this detail pane never paints an orphan placeholder.

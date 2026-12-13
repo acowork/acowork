@@ -18,6 +18,8 @@ import {
   ChevronRight,
   RotateCcw,
   Loader2,
+  ShieldCheck,
+  Check,
 } from "lucide-react";
 import { cn } from "../../lib/utils";
 import { computeDropdownPlacement, DROPDOWN_EDGE_GAP } from "../../lib/dropdownPosition";
@@ -42,6 +44,10 @@ import {
   type SessionToolPolicy,
 } from "../../lib/toolInventory";
 import { emitAgentConfigRefresh } from "../../lib/refresh";
+import {
+  getEffectiveShellApproval,
+  patchSessionConfig,
+} from "../../lib/session-control";
 import { useMcpStore } from "../../stores/mcpStore";
 import { useTranslation } from "../../i18n/useTranslation";
 import { SkillMenuList } from "../skills/SkillMenuList";
@@ -64,6 +70,8 @@ import { SkillMenuList } from "../skills/SkillMenuList";
  *   Skills      → the skill list (pick = the next message carries `skill_name`)
  *   MCP Servers → server switches, chevron → that server's tool switches
  *   Builtin     → tool switches
+ *   Shell approval → the four thresholds, written as a session override
+ *                 (execution scope only — a Chat session has no shell to approve)
  *   Attachments → not a panel: closes the menu and opens the OS file picker
  *
  * # What the switches mean
@@ -96,7 +104,21 @@ type PlusView =
   | { kind: "skills" }
   | { kind: "builtin" }
   | { kind: "mcp" }
-  | { kind: "mcpTools"; server: string };
+  | { kind: "mcpTools"; server: string }
+  | { kind: "shellApproval" };
+
+/** The four thresholds, in the order the Agent Setup panel lists them, using
+ *  that panel's own `agentSetup.approval*` strings — `"<name> — <what it does>"`
+ *  — so the two surfaces cannot drift in wording. The row splits each string into
+ *  a title and a sub-line instead of truncating one sentence into a 288px panel. */
+const SHELL_APPROVAL_OPTIONS = ["medium", "low", "high", "auto_approve"] as const;
+
+const SHELL_APPROVAL_KEYS: Record<string, string> = {
+  medium: "agentSetup.approvalMedium",
+  low: "agentSetup.approvalLow",
+  high: "agentSetup.approvalHigh",
+  auto_approve: "agentSetup.approvalAutoApprove",
+};
 
 /**
  * The `+` trigger's mark.
@@ -273,6 +295,64 @@ export function ComposerPlusMenu({
   const [agentSaving, setAgentSaving] = useState(false);
   const [agentError, setAgentError] = useState<string | null>(null);
 
+  /** What this session enforces right now — its own override, or the agent's
+   *  setting when it has none — plus whether an override exists (that is what
+   *  the reset arrow is for). Read on open like the two tool layers; a failed
+   *  write re-reads rather than leaving the row showing a value the Runtime
+   *  rejected. */
+  const [shell, setShell] = useState<{
+    value: string | null;
+    overridden: boolean;
+    loading: boolean;
+    saving: boolean;
+    error: string | null;
+  }>({ value: null, overridden: false, loading: false, saving: false, error: null });
+
+  /** `[name, what it does]` for one threshold value. */
+  const approvalLabel = (value: string): [string, string] => {
+    const label = t(SHELL_APPROVAL_KEYS[value] ?? value);
+    const i = label.indexOf(" — ");
+    return i < 0 ? [label, ""] : [label.slice(0, i), label.slice(i + 3)];
+  };
+
+  const loadShell = useCallback(async () => {
+    if (!targetAgentId || !targetSessionId) return;
+    setShell((s) => ({ ...s, loading: true }));
+    try {
+      const eff = await getEffectiveShellApproval(targetAgentId, targetSessionId);
+      setShell({ ...eff, loading: false, saving: false, error: null });
+    } catch (e) {
+      setShell((s) => ({ ...s, loading: false, error: e instanceof Error ? e.message : String(e) }));
+    }
+  }, [targetAgentId, targetSessionId]);
+
+  const writeShell = useCallback(
+    async (value: string) => {
+      if (!targetAgentId || !targetSessionId) return;
+      setShell((s) => ({ ...s, saving: true, value: value || null, overridden: !!value }));
+      try {
+        await patchSessionConfig(targetAgentId, targetSessionId, {
+          shell_approval_threshold: value,
+        });
+        if (value) {
+          setShell((s) => ({ ...s, saving: false }));
+        } else {
+          // Cleared: what shows now is the agent's setting, which this write
+          // response does not carry.
+          await loadShell();
+        }
+      } catch (e) {
+        setShell((s) => ({
+          ...s,
+          saving: false,
+          error: e instanceof Error ? e.message : String(e),
+        }));
+        void loadShell();
+      }
+    },
+    [targetAgentId, targetSessionId, loadShell],
+  );
+
   /** One agent-layer write: persist, then re-read the inventory so the menu and
    *  the right panel show what the Runtime now holds. The panel reloads itself
    *  off `acowork:refresh-agent-config` — the only way it learns about a write
@@ -322,8 +402,9 @@ export function ComposerPlusMenu({
     // reading one for the Chat session id would be a request about nothing.
     if (!agentScope && targetSessionId) {
       void loadPolicy(targetAgentId, targetSessionId, { force: true });
+      void loadShell();
     }
-  }, [open, targetAgentId, targetSessionId, agentScope, loadInventory, loadPolicy]);
+  }, [open, targetAgentId, targetSessionId, agentScope, loadInventory, loadPolicy, loadShell]);
 
   // Closing resets the depth, so reopening always starts at level 1 — and drops
   // the last write's error, which is about a row the user has stopped looking at.
@@ -540,6 +621,18 @@ export function ComposerPlusMenu({
                 }
                 onClick={() => setView({ kind: "builtin" })}
               />
+              {/* Session-only: the agent layer already has this setting in the
+                  Bot Setup panel, and a Chat surface has no session config row
+                  to write. */}
+              {!agentScope && (
+                <RootRow
+                  icon={<ShieldCheck className="h-3.5 w-3.5" />}
+                  label={t("agentSetup.shellCommandApproval")}
+                  submenu
+                  value={shell.value ? approvalLabel(shell.value)[0] : undefined}
+                  onClick={() => setView({ kind: "shellApproval" })}
+                />
+              )}
               <RootRow
                 icon={<Paperclip className="h-3.5 w-3.5" />}
                 label={t("chatPanel.plusAttachments")}
@@ -569,8 +662,10 @@ export function ComposerPlusMenu({
                     ? t("chatPanel.plusSkills")
                     : view.kind === "builtin"
                       ? t("chatPanel.plusBuiltinTools")
-                      : view.kind === "mcp"
-                        ? t("chatPanel.plusMcp")
+                    : view.kind === "mcp"
+                      ? t("chatPanel.plusMcp")
+                      : view.kind === "shellApproval"
+                        ? t("agentSetup.shellCommandApproval")
                         : (activeServer?.displayName?.trim() || activeServer?.name || view.server)
                 }
                 onBack={() => setView({ kind: "root" })}
@@ -588,11 +683,15 @@ export function ComposerPlusMenu({
                       : view.kind === "mcpTools"
                         ? () => targetAgentId && targetSessionId &&
                             void resetGroup(targetAgentId, targetSessionId, "mcpTools")
-                        : undefined
+                        : view.kind === "shellApproval"
+                          ? () => void writeShell("")
+                          : undefined
                 }
                 resetDisabled={
-                  !policyReady ||
-                  (view.kind === "builtin"
+                  view.kind === "shellApproval"
+                    ? shell.saving || !shell.overridden
+                    : !policyReady ||
+                      (view.kind === "builtin"
                     ? policy.disabled_builtin_tools.length === 0
                     : view.kind === "mcp"
                       ? policy.disabled_mcp_servers.length === 0
@@ -601,7 +700,11 @@ export function ComposerPlusMenu({
                         : true)
                 }
                 resetTip={t("chatPanel.followAgentDefault")}
-                saving={policyEntry.saving || policyEntry.loading}
+                saving={
+                  view.kind === "shellApproval"
+                    ? shell.saving || shell.loading
+                    : policyEntry.saving || policyEntry.loading
+                }
               />
 
               {/* The menu body is the only part that can overflow (the panel is
@@ -617,6 +720,25 @@ export function ComposerPlusMenu({
                   view.kind === "mcpTools") &&
                   inventory !== undefined &&
                   !policyReady && <BusyLine label={t("chatPanel.plusLoading")} />}
+
+                {view.kind === "shellApproval" &&
+                  (shell.loading ? (
+                    <BusyLine label={t("chatPanel.plusLoading")} />
+                  ) : (
+                    SHELL_APPROVAL_OPTIONS.map((v) => {
+                      const [name, desc] = approvalLabel(v);
+                      return (
+                        <OptionRow
+                          key={v}
+                          label={name}
+                          sub={desc || undefined}
+                          selected={shell.value === v}
+                          disabled={shell.saving || shell.value === v}
+                          onClick={() => void writeShell(v)}
+                        />
+                      );
+                    })
+                  ))}
 
                 {view.kind === "skills" && (
                   <SkillMenuList
@@ -789,9 +911,15 @@ export function ComposerPlusMenu({
                 )}
               </OverlayScrollbar>
 
-              {(agentScope ? agentError : policyEntry.error) && (
+              {(agentScope ? agentError : view.kind === "shellApproval" ? shell.error : policyEntry.error) && (
                 <HintLine
-                  text={(agentScope ? agentError : policyEntry.error) as string}
+                  text={
+                    (agentScope
+                      ? agentError
+                      : view.kind === "shellApproval"
+                        ? shell.error
+                        : policyEntry.error) as string
+                  }
                   tone="error"
                 />
               )}
@@ -988,6 +1116,56 @@ function SwitchRow({
         />
       </span>
     </div>
+  );
+}
+
+/**
+ * One choice row: the four shell approval thresholds are mutually exclusive, so
+ * this is a check mark on the active one, not a switch.
+ */
+function OptionRow({
+  label,
+  sub,
+  selected,
+  disabled,
+  onClick,
+}: {
+  label: string;
+  sub?: string;
+  selected: boolean;
+  disabled?: boolean;
+  onClick: () => void;
+}) {
+  return (
+    <button
+      type="button"
+      role="menuitemradio"
+      aria-checked={selected}
+      disabled={disabled}
+      onClick={onClick}
+      className={cn(
+        "flex w-full items-start gap-1.5 rounded px-1.5 py-1 text-left transition-colors",
+        menuItemHover,
+        disabled && "cursor-default opacity-60",
+      )}
+    >
+      <span className="min-w-0 flex-1">
+        <span
+          className={cn(
+            "block truncate text-xs",
+            selected ? "text-text" : "text-text-secondary",
+          )}
+        >
+          {label}
+        </span>
+        {sub && (
+          <span className="block truncate text-10 text-text-tertiary">{sub}</span>
+        )}
+      </span>
+      {selected && (
+        <Check className="mt-0.5 h-3.5 w-3.5 shrink-0 text-text-secondary" />
+      )}
+    </button>
   );
 }
 

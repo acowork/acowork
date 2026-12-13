@@ -38,6 +38,7 @@ fn make_meta(sid: &str, last_active: &str, title: &str) -> SessionMeta {
         reasoning_effort: None,
         temperature: None,
         context_window: None,
+        shell_approval_threshold: None,
         todos: None,
         tool_policy: None,
         message_count: 1,

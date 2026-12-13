@@ -33,13 +33,25 @@ fn dispatch_timeout() -> Duration {
 
 /// One project in a [`GatewayClient::sync_project_docs`] batch.
 ///
-/// `project_id` names the directory (`项目管理/<id>`, so it must never
+/// `project_id` names the directory (`Projects/<id>`, so it must never
 /// change), `title` is the human label the doc side stores as the directory's
 /// `display_name`. Keeping them apart is what lets a retitled project keep
 /// its already-published `doc_refs` paths.
 #[derive(Debug, Clone)]
 pub struct ProjectDocPush {
     pub project_id: String,
+    pub title: String,
+    /// Principals that get `edit`: owner ∪ members.
+    pub members: Vec<String>,
+}
+
+/// One workflow in a [`GatewayClient::sync_workflow_docs`] batch.
+///
+/// Peer of [`ProjectDocPush`]: `workflow_id` names the directory
+/// (`Workflows/<id>`), `title` is the display label, `members` is the ACL.
+#[derive(Debug, Clone)]
+pub struct WorkflowDocPush {
+    pub workflow_id: String,
     pub title: String,
     /// Principals that get `edit`: owner ∪ members.
     pub members: Vec<String>,
@@ -267,6 +279,57 @@ impl GatewayClient {
         true
     }
 
+    /// Converge the doc domain's workflow directories (design 36):
+    /// `POST /api/doc/workflow-docs/workflows` through the Gateway's doc
+    /// reverse proxy. Peer of [`Self::sync_project_docs`] — one request per
+    /// batch so the startup backfill pushes every workflow at once.
+    ///
+    /// Path comes from
+    /// [`acowork_core::doc_layout::DOC_WORKFLOW_DOCS_GATEWAY_PATH`].
+    pub async fn sync_workflow_docs(&self, workflows: &[WorkflowDocPush]) -> bool {
+        if workflows.is_empty() {
+            return true;
+        }
+        let body = serde_json::json!({
+            "workflows": workflows
+                .iter()
+                .map(|w| serde_json::json!({
+                    "workflow_id": w.workflow_id,
+                    "title": w.title,
+                    "members": w.members,
+                }))
+                .collect::<Vec<_>>(),
+        });
+        let mut req = self.client.post(format!(
+            "{}{}",
+            self.gateway_url,
+            acowork_core::doc_layout::DOC_WORKFLOW_DOCS_GATEWAY_PATH
+        ));
+        if let Some(token) = &self.auth_token {
+            req = req.bearer_auth(token);
+        }
+        let resp = match req.json(&body).send().await {
+            Ok(r) => r,
+            Err(e) => {
+                tracing::warn!(error = %e, count = workflows.len(), "workflow docs sync unreachable");
+                return false;
+            }
+        };
+        let status = resp.status();
+        if !status.is_success() {
+            let body = resp.text().await.unwrap_or_default();
+            tracing::warn!(
+                %status,
+                body = %body,
+                count = workflows.len(),
+                "workflow docs sync rejected by the doc service"
+            );
+            return false;
+        }
+        tracing::info!(count = workflows.len(), "workflow docs synced");
+        true
+    }
+
     /// Tell the chat domain that the project was archived, so its group chat
     /// is now deletable by its owner (design 27 §4.4). The chat channel is
     /// **not** deleted here — the history stays until a human removes it, and
@@ -424,6 +487,59 @@ impl GatewayClient {
             .to_string();
         tracing::info!(task_id, target = target_agent, message_id = %mid, "task dispatched to project group chat");
         Ok(mid)
+    }
+
+    /// Human review receipt (reject): notify the creating bot's source
+    /// session and the assignee's task execution session via Gateway
+    /// `/api/intents/task-review`. Best-effort — a failed push must not
+    /// undo the durable review decision.
+    #[allow(clippy::too_many_arguments)]
+    pub async fn notify_task_review(
+        &self,
+        project_id: &str,
+        task_id: &str,
+        result: &str,
+        review_note: Option<&str>,
+        created_by: &str,
+        source_session_id: Option<&str>,
+        assignee: Option<&str>,
+        title: &str,
+    ) {
+        let mut req = self.client.post(format!(
+            "{}/api/intents/task-review",
+            self.gateway_url
+        ));
+        if let Some(token) = &self.auth_token {
+            req = req.bearer_auth(token);
+        }
+        match req
+            .json(&serde_json::json!({
+                "project_id": project_id,
+                "task_id": task_id,
+                "result": result,
+                "review_note": review_note,
+                "created_by": created_by,
+                "source_session_id": source_session_id,
+                "assignee": assignee,
+                "title": title,
+            }))
+            .send()
+            .await
+        {
+            Ok(r) if r.status().is_success() => {
+                tracing::info!(task_id, result, "task review receipt pushed");
+            }
+            Ok(r) => {
+                tracing::warn!(
+                    task_id,
+                    status = %r.status(),
+                    "task review receipt rejected by Gateway"
+                );
+            }
+            Err(e) => {
+                tracing::warn!(error = %e, task_id, "task review receipt unreachable");
+            }
+        }
     }
 
     /// Design 27 §2.1 T2-a: a task reached a terminal state, so the target

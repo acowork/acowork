@@ -103,7 +103,12 @@ impl AgentLoop {
         // Clone shared state for spawned tasks
         let approval_handle = self.approval_handle.clone();
         let approval_gate = self.core.approval_gate.clone();
-        let shell_threshold = *self.core.shell_approval_threshold();
+        let shell_threshold = self
+            .session
+            .conversation
+            .as_ref()
+            .and_then(|c| c.shell_approval_threshold())
+            .unwrap_or(*self.core.shell_approval_threshold());
         let use_gateway_approval = self.session_core.approval_handle.is_some();
         // ADR-124 §5: one tool-call round = one turn for the self_evolve write
         // budget. Reset here, before any call of this batch is spawned.

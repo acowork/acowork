@@ -55,7 +55,13 @@ import { getFileIcon } from "../../components/workspace/FileTree/fileIcons";
 import { SetiIcon } from "../../components/common/SetiIcon";
 import { DocLibraryDialog } from "./DocLibraryDialog";
 import { DOC_IMPORT_ACCEPT } from "../../lib/doc-api";
-import { dirLabel, isPlatformNode, realPathOf } from "../../lib/userDocs";
+import {
+  dirLabel,
+  isPlatformNode,
+  libraryLabelsFrom,
+  MINE_LABEL_KEY,
+  realPathOf,
+} from "../../lib/userDocs";
 
 import {
   enterFolder,
@@ -156,6 +162,7 @@ export function DocTreeSidebar({
   const loadDir = useDocTreeStore((s) => s.loadDir);
   const loadUserDocs = useDocTreeStore((s) => s.loadUserDocs);
   const loadProjectDocs = useDocTreeStore((s) => s.loadProjectDocs);
+  const loadWorkflowDocs = useDocTreeStore((s) => s.loadWorkflowDocs);
   useEffect(() => {
     if (!rootReady && healthy !== false) {
       void loadDir(DOC_ROOT_DIR_ID);
@@ -164,10 +171,13 @@ export function DocTreeSidebar({
   useEffect(() => {
     if (healthy !== false) void loadUserDocs();
   }, [healthy, loadUserDocs]);
-  // 项目文档区：与 user-docs 并行解析，同样合成进根节点缓存。
+  // 项目 / 工作流文档区：与 user-docs 并行解析，同样合成进根节点缓存。
   useEffect(() => {
     if (healthy !== false) void loadProjectDocs();
   }, [healthy, loadProjectDocs]);
+  useEffect(() => {
+    if (healthy !== false) void loadWorkflowDocs();
+  }, [healthy, loadWorkflowDocs]);
 
   // store 层操作错误 → toast（错误已在 store 记录并 clear）
   useEffect(() => {
@@ -613,12 +623,14 @@ function LibraryRow({
   onEditLibrary: (library: LibraryMeta) => void;
 }) {
   const { t } = useTranslation();
+  const libraryLabels = libraryLabelsFrom(t);
+  const libraryTitle = dirLabel(library, libraryLabels, t(MINE_LABEL_KEY));
   const copyPath = useCopyPath();
   const activateDocsView = useActivateDocsView();
   // The row's actions are offered but not performed when the doc service is
   // offline — the trigger stays reachable (same rule as the sidebar header).
   const healthy = useDocHealthStore((s) => s.healthy);
-  // 平台节点（用户文档库容器 / 某人的个人目录）不改名、不转移、不删除：服务端
+  // 平台节点（Documents 容器 / 某人的个人目录）不改名、不转移、不删除：服务端
   // 一律 403，菜单里就不该出现。`我的文档` 这一行正是个人目录。
   const userDocs = useDocTreeStore((s) => s.userDocs);
   const platform = isPlatformNode(library);
@@ -651,13 +663,13 @@ function LibraryRow({
             tree.selectNode({
               kind: "dir",
               id: library.dir_id,
-              name: library.name,
+              name: libraryTitle,
             });
             tree.setFocusedLibrary(library.dir_id);
             tree.setFocusedDir(null);
             tree.collapseDir(library.dir_id);
           } else {
-            enterLibrary(library.dir_id, library.name);
+            enterLibrary(library.dir_id, libraryTitle);
           }
         }}
         ariaCurrent={selected ? "page" : undefined}
@@ -668,7 +680,7 @@ function LibraryRow({
         // 放进右侧簇的话，`⋯` 一出现它就被夹在两个图标中间。
         title={
           <span className="flex min-w-0 items-center gap-1.5">
-            <span className="min-w-0 truncate">{library.name}</span>
+            <span className="min-w-0 truncate">{libraryTitle}</span>
             {childCount > 0 && (
               <span
                 className={cn(
@@ -732,9 +744,9 @@ function LibraryRow({
                 icon: <Link2 className="h-3.5 w-3.5" />,
                 label: t("doc.copyPath"),
                 // 库恒在根层：库内地址就是它的名字。两个渲染别名例外 ——
-                // `我的文档`（`用户文档库/u-alice`）与项目目录
-                // （`项目管理/<project_id>`，显示名是项目名），它们带真实
-                // 路径，复制路径必须给真实那条。
+                // `我的文档`（`Documents/u-alice`）与项目/工作流目录
+                // （`Projects/<id>` / `Workflows/<id>`，显示名是标题），它们
+                // 带真实路径，复制路径必须给真实那条。
                 onSelect: () =>
                   copyPath(realPathOf(library, userDocs) ?? library.name),
               },
@@ -770,7 +782,7 @@ function LibraryRow({
           「结构」，高亮线是「你正在这里」—— 同一根线承担两个意思，靠颜色
           区分，而不是再加第二个装饰件。 */}
       {(isOpen || childCreating) && (
-        <div className="relative" role="group" aria-label={library.name}>
+        <div className="relative" role="group" aria-label={libraryTitle}>
           <span
             aria-hidden
             className={cn(
@@ -918,8 +930,11 @@ function DirRow({
           )}
           {/* `font-medium` 与 chat 侧边栏的 agent 名一致（见 SectionPane）——
               行高比 pm/harness/settings 密一档，字重保持同档才不会显轻。 */}
-          {/* 项目目录的 `name` 是 `project_id`（路径要可推导），显示用项目名。 */}
-          <span className="min-w-0 flex-1 truncate font-medium">{dirLabel(dir)}</span>
+          {/* 项目/工作流目录的 `name` 是 id（路径要可推导），显示用标题；
+              平台容器走 kind → i18n。 */}
+          <span className="min-w-0 flex-1 truncate font-medium">
+            {dirLabel(dir, libraryLabelsFrom(t), t(MINE_LABEL_KEY))}
+          </span>
           {/* 数字属于名称一侧：放进右侧簇的话，`⋯` 一出现就被夹到中间。 */}
           {isOpen && childCount > 0 && (
             <span className="shrink-0 text-10 text-text-secondary">{childCount}</span>
