@@ -1808,12 +1808,16 @@ $hits
         exit 1
     fi
 
-    if cd "$root" && grep -qE 'use (super::pty|axum)' core/acowork-node/src/shell/protocol.rs 2>/dev/null; then
+    # The `cd` must be inside a subshell: this script runs cargo from `core/`
+    # (line 12), and an un-restored `cd` leaves `run_check` in a directory with
+    # no Cargo.toml — which is exactly how CI's `cargo check --all` failed with
+    # "could not find `Cargo.toml` in /home/runner/work/acowork/acowork".
+    if (cd "$root" && grep -qE 'use (super::pty|axum)' core/acowork-node/src/shell/protocol.rs 2>/dev/null); then
         echo "ERROR: core/acowork-node/src/shell/protocol.rs must stay pure data"
         echo "       (no pty, no axum) - it is the module the frame tests own."
         exit 1
     fi
-    if cd "$root" && grep -rn 'new WebSocket' apps/acowork-desktop/src/components/shell 2>/dev/null         | grep -v '\.test\.' | grep -q .; then
+    if (cd "$root" && grep -rn 'new WebSocket' apps/acowork-desktop/src/components/shell 2>/dev/null         | grep -v '\.test\.' | grep -q .); then
         echo "ERROR: a shell component opened its own socket (ADR-130 §7.4)."
         echo "       Transport belongs to lib/shellConnection.ts, behind shellStore."
         exit 1
