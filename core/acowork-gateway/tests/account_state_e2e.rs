@@ -34,7 +34,7 @@ mod proc;
 
 /// How long a *successful* boot may take before we call it a hang. Generous:
 /// the point is to catch "never binds", not to benchmark startup.
-const BOOT_TIMEOUT: Duration = Duration::from_secs(30);
+const BOOT_TIMEOUT: Duration = Duration::from_secs(150);
 
 /// Pick a free TCP port. The listener is dropped immediately, so the port is
 /// only *probably* free — and the four tests in this file ask for their ports
@@ -197,6 +197,7 @@ fn spawn_on(
         .stdout(Stdio::null())
         .stderr(Stdio::piped());
     proc::group_leader(&mut cmd);
+    proc::test_readiness_budget(&mut cmd);
     let mut child = cmd.spawn().expect("spawn acowork-gateway");
     let stderr = Arc::new(Mutex::new(String::new()));
     if let Some(pipe) = child.stderr.take() {

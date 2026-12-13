@@ -26,7 +26,7 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 const BOOT_TIMEOUT: Duration = Duration::from_secs(30);
-const READY_TIMEOUT: Duration = Duration::from_secs(60);
+const READY_TIMEOUT: Duration = Duration::from_secs(180);
 
 fn free_port() -> u16 {
     let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("bind ephemeral port");
@@ -150,6 +150,11 @@ fn spawn(home: &Path, http_port: u16, mqtt_port: u16) -> Gateway {
         .arg("--no-spawn-local-node")
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
+    // This file does not include `support/proc.rs`, so it cannot borrow
+    // `TEST_STARTUP_GRACE_SECS`; it supervises the same five services as every
+    // other Gateway e2e suite, so it needs the same widened grace. The 10s
+    // shipping default turns a slow boot under load into a restart storm.
+    cmd.env("ACOWORK_STARTUP_GRACE_SECS", "60");
     let mut child = cmd.spawn().expect("spawn acowork-gateway");
     let stderr = Arc::new(Mutex::new(String::new()));
     if let Some(pipe) = child.stderr.take() {

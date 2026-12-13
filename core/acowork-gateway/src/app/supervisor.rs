@@ -328,7 +328,8 @@ async fn spawn_and_monitor(cfg: &GenericAppConfig, state: &SharedState) {
 }
 
 async fn wait_for_ready(cfg: &GenericAppConfig, pid: u32) -> Option<u16> {
-    let deadline = Instant::now() + supervisor_defaults::STARTUP_GRACE;
+    let grace = supervisor_defaults::startup_grace();
+    let deadline = Instant::now() + grace;
     loop {
         if let Ok(text) = tokio::fs::read_to_string(&cfg.port_file).await
             && let Ok(port) = text.trim().parse::<u16>()
@@ -340,6 +341,15 @@ async fn wait_for_ready(cfg: &GenericAppConfig, pid: u32) -> Option<u16> {
             return None;
         }
         if Instant::now() >= deadline {
+            tracing::warn!(
+                app_id = %cfg.app_id,
+                grace_secs = grace.as_secs(),
+                child_log = %crate::lifecycle::child_log_tail(
+                    &cfg.log_dir.join(format!("{}.log", cfg.app_id)),
+                    20
+                ),
+                "app did not become ready within the startup grace"
+            );
             return None;
         }
         sleep(supervisor_defaults::STARTUP_POLL).await;

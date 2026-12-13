@@ -177,6 +177,7 @@ display_name = "Root"
         .stdout(Stdio::null())
         .stderr(Stdio::piped());
     proc::group_leader(&mut cmd);
+    proc::test_readiness_budget(&mut cmd);
     let mut child = cmd.spawn().expect("spawn acowork-gateway");
     let stderr = Arc::new(Mutex::new(String::new()));
     if let Some(pipe) = child.stderr.take() {

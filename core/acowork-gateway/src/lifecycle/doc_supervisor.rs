@@ -178,7 +178,8 @@ async fn spawn_and_monitor(cfg: &DocSupervisorConfig, state: &SharedState) {
 /// Wait up to `STARTUP_GRACE` for doc to write its port file and answer
 /// `/health`. Returns the actual bound port, or `None` on timeout/death.
 async fn wait_for_ready(cfg: &DocSupervisorConfig, pid: u32) -> Option<u16> {
-    let deadline = Instant::now() + supervisor_defaults::STARTUP_GRACE;
+    let grace = supervisor_defaults::startup_grace();
+    let deadline = Instant::now() + grace;
     loop {
         if let Ok(port_str) = tokio::fs::read_to_string(&cfg.port_file).await
             && let Ok(port) = port_str.trim().parse::<u16>()
@@ -193,8 +194,9 @@ async fn wait_for_ready(cfg: &DocSupervisorConfig, pid: u32) -> Option<u16> {
         }
         if Instant::now() >= deadline {
             tracing::warn!(
-                "doc did not become ready within {:?}",
-                supervisor_defaults::STARTUP_GRACE
+                grace_secs = grace.as_secs(),
+                child_log = %super::child_log_tail(&cfg.log_dir.join("doc.log"), 20),
+                "doc did not become ready within the startup grace"
             );
             return None;
         }
