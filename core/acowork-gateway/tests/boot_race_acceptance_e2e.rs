@@ -51,6 +51,7 @@ fn temp_home(tag: &str) -> PathBuf {
 struct Gateway {
     child: std::process::Child,
     http_port: u16,
+    home: PathBuf,
     stderr: Arc<Mutex<String>>,
 }
 
@@ -61,6 +62,18 @@ impl Gateway {
 
     fn pid(&self) -> u32 {
         self.child.id()
+    }
+
+    /// Everything an operator would look at: the child's own output plus the
+    /// structured log it wrote under `<home>/data/logs`. Without this a
+    /// timeout says only "last: BOOTING", which is exactly the state the
+    /// 2026-11-24 incident left people staring at.
+    fn diagnostics(&self) -> String {
+        let mut out = self.stderr();
+        out.push_str("--- gateway log tail ---
+");
+        out.push_str(&log_tail(&self.home, 120));
+        out
     }
 
     fn assert_alive(&mut self, context: &str) {
@@ -136,7 +149,7 @@ fn spawn(home: &Path, http_port: u16, mqtt_port: u16) -> Gateway {
         .arg("--mqtt-addr")
         .arg(format!("127.0.0.1:{mqtt_port}"))
         .arg("--no-spawn-local-node")
-        .stdout(Stdio::null())
+        .stdout(Stdio::piped())
         .stderr(Stdio::piped());
     let mut child = cmd.spawn().expect("spawn acowork-gateway");
     let stderr = Arc::new(Mutex::new(String::new()));
@@ -156,6 +169,7 @@ fn spawn(home: &Path, http_port: u16, mqtt_port: u16) -> Gateway {
     Gateway {
         child,
         http_port,
+        home: home.to_path_buf(),
         stderr,
     }
 }
@@ -195,6 +209,43 @@ enabled = false
 "#
     );
     std::fs::write(home.join("config").join("gateway.toml"), body).expect("write gateway.toml");
+}
+
+/// Last `lines` lines of the newest file under `<home>/data/logs`.
+fn log_tail(home: &Path, lines: usize) -> String {
+    use std::fs;
+    let dir = home.join("data").join("logs");
+    let mut newest: Option<(std::time::SystemTime, PathBuf)> = None;
+    let Ok(entries) = fs::read_dir(&dir) else {
+        return format!("(no log dir at {})
+", dir.display());
+    };
+    for entry in entries.flatten() {
+        let path = entry.path();
+        if !path.is_file() {
+            continue;
+        }
+        if let Ok(meta) = entry.metadata()
+            && let Ok(modified) = meta.modified()
+            && newest.as_ref().is_none_or(|(t, _)| modified > *t)
+        {
+            newest = Some((modified, path));
+        }
+    }
+    let Some((_, path)) = newest else {
+        return format!("(no log files under {})
+", dir.display());
+    };
+    let Ok(body) = fs::read_to_string(&path) else {
+        return format!("(unreadable {})
+", path.display());
+    };
+    let all: Vec<&str> = body.lines().collect();
+    let start = all.len().saturating_sub(lines);
+    format!("{:?}
+{}
+", path, all[start..].join("
+"))
 }
 
 /// Minimal raw-socket HTTP/1.1 GET → body (None on connect/parse failure).
