@@ -45,6 +45,15 @@ import {
  * chosen by the user. Best-effort: errors are logged, never thrown — settings
  * persistence must not be blocked by a transient Tauri command failure.
  */
+/** Keep the screenshot overlay selection chrome on the current highlight color.
+ *  Overlay webview has its own profile (no shared localStorage), so Rust holds
+ *  the hex and returns it with `screenshot_get_frame`. Best-effort. */
+function pushAccentColorToRust(color: string): void {
+  void invoke("screenshot_set_accent_color", { color }).catch((err) => {
+    log.warn("Failed to push accent color to screenshot backend:", err);
+  });
+}
+
 async function pushGatewayConfigToRust(mode: GatewayMode, url: string): Promise<void> {
   try {
     await invoke("set_gateway_config", {
@@ -407,6 +416,7 @@ export const useSettingsStore = create<SettingsStore>((set, get) => {
   applyControlRadius(initialControlRadius);
   applyContentWidth(initialContentWidth);
   applyAccentPreset(resolveAccentPreset(initialAccentColor));
+  pushAccentColorToRust(initialAccentColor);
   setLoggerLevel(initialFrontendLogLevel);
 
   if (typeof window !== "undefined" && window.matchMedia) {
@@ -532,6 +542,7 @@ export const useSettingsStore = create<SettingsStore>((set, get) => {
       writePref(STORAGE_KEY_ACCENT_COLOR, value);
       const custom = isCustomAccent(value) ? value : get().customAccent;
       if (isCustomAccent(value)) writePref(STORAGE_KEY_ACCENT_CUSTOM, value);
+      pushAccentColorToRust(value);
       set({ accentColor: value, customAccent: custom });
     },
 
@@ -650,6 +661,7 @@ function rehydrateUserPrefs(): void {
   applyControlRadius(controlRadius);
   applyContentWidth(contentWidth);
   applyAccentPreset(resolveAccentPreset(accentColor));
+  pushAccentColorToRust(accentColor);
   useSettingsStore.setState({ theme, osTheme, fontSize, contentWidth, opacity, controlRadius, accentColor, customAccent });
 }
 

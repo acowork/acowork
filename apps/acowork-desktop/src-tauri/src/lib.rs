@@ -34,6 +34,7 @@ mod mqtt_client;
 mod navigation_guard;
 pub mod navigation_policy;
 mod process_stop;
+mod screenshot;
 mod state;
 mod tray;
 #[cfg(target_os = "windows")]
@@ -795,9 +796,20 @@ pub fn run() {
             browser::host::preview_close,
             browser::host::preview_close_all,
             browser::host::preview_list,
+            // Design doc 38: desktop region screenshot overlay.
+            screenshot::screenshot_start,
+            screenshot::screenshot_get_frame,
+            screenshot::screenshot_set_accent_color,
+            screenshot::screenshot_confirm,
+            screenshot::screenshot_cancel,
+            screenshot::screenshot_cleanup_temp,
         ])
         .setup(|app| {
             tray::setup(app)?;
+
+            // Design doc 38: global Alt+S → screenshot_start. Failure
+            // is non-fatal — the Composer "+" menu entry still works.
+            screenshot::init_screenshot_hotkey(app.handle());
 
             // ADR-076 §决策 3: give the Gateway client's account-session
             // mirror the webview handle it emits `gateway-auth-required` on.
@@ -1050,7 +1062,13 @@ pub fn run() {
                 // ── Hide to tray instead of closing ──────────────────────────
                 // Only intercept close when window is visible.
                 // This prevents interference with system tray menu on Windows.
+                // The screenshot overlay (design doc 38) must actually destroy
+                // — hiding it would leave a stuck always-on-top ghost.
                 tauri::WindowEvent::CloseRequested { api, .. } => {
+                    if crate::screenshot::is_overlay_label(window.label()) {
+                        tracing::debug!("Allowing screenshot overlay close");
+                        return;
+                    }
                     match window.is_visible() {
                         Ok(true) => {
                             tracing::debug!("Intercepting close request, hiding to tray");

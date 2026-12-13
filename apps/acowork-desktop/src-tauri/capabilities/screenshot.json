@@ -1,0 +1,15 @@
+{
+  "identifier": "screenshot-capability",
+  "description": "Minimal capability for the design-doc-38 screenshot overlay webview. Scoped by webview label — must NOT grant shell/dialog/fs, which the overlay never needs.",
+  "webviews": [
+    "screenshot"
+  ],
+  "permissions": [
+    "core:default",
+    "core:window:allow-show",
+    "core:window:allow-close",
+    "core:window:allow-set-focus",
+    "core:window:allow-set-always-on-top",
+    "core:event:default"
+  ]
+}

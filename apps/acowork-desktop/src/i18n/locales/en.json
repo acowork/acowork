@@ -407,6 +407,7 @@
     "plusMcp": "MCP servers",
     "plusBuiltinTools": "Builtin tools",
     "plusAttachments": "Attachments",
+    "plusScreenshot": "Screenshot",
     "plusNewSession": "New session",
     "plusNewSessionHint": "click to create",
     "followAgentDefault": "Follow Bot defaults",

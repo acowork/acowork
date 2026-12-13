@@ -14,7 +14,8 @@
     "macOSPrivateApi": true,
     "security": {
       "capabilities": [
-        "main-capability"
+        "main-capability",
+        "screenshot-capability"
       ],
       "assetProtocol": {
         "enable": true,

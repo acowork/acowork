@@ -129,6 +129,26 @@ describe("ComposerPlusMenu", () => {
     expect(screen.getByText("chatPanel.plusMcp")).toBeTruthy();
     expect(screen.getByText("chatPanel.plusBuiltinTools")).toBeTruthy();
     expect(screen.getByText("chatPanel.plusAttachments")).toBeTruthy();
+    // Screenshot is opt-in via `onPickScreenshot` — absent by default.
+    expect(screen.queryByText("chatPanel.plusScreenshot")).toBeNull();
+  });
+
+  it("offers screenshot when onPickScreenshot is supplied", () => {
+    stubFetch();
+    const onPickScreenshot = vi.fn();
+    render(
+      <ComposerPlusMenu
+        readOnly={false}
+        onPickAttachments={vi.fn()}
+        onPickScreenshot={onPickScreenshot}
+      />,
+    );
+    fireEvent.click(screen.getByLabelText("chatPanel.plusMenu"));
+    const row = screen.getByText("chatPanel.plusScreenshot").closest("button")!;
+    fireEvent.click(row);
+    expect(onPickScreenshot).toHaveBeenCalledTimes(1);
+    // Menu closes after the row acts.
+    expect(screen.queryByText("chatPanel.plusAttachments")).toBeNull();
   });
 
   it("offers the new-session row only when the caller supplies it", () => {

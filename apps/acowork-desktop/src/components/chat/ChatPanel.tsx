@@ -25,6 +25,7 @@ import { useChatComposerBridge } from "../../hooks/useChatComposerBridge";
 import { COMPOSER_FIELD_ONE_LINE_PX, useAutoGrowTextarea } from "../../hooks/useAutoGrowTextarea";
 import { useComposerAutofocus } from "../../hooks/useComposerAutofocus";
 import { detectPaste } from "./pasteDetect";
+import { startScreenshot } from "../../lib/screenshot";
 import { COMPOSER_SHELL_CN, COMPOSER_WRAP_CN, composerChip, composerModelPill, composerModelPillDrawer, composerPlusButton, composerSendButton, listRowHover, menuItemHover, menuItemSelected, toolbarIconButton } from "../../lib/ui-styles";
 import { AddProviderFlow } from "../harness/AddProviderFlow";
 import * as sessionControl from "../../lib/session-control";
@@ -2964,6 +2965,9 @@ export function ChatPanel({ embedded = false }: { embedded?: boolean }) {
                 readOnly={readOnlySession}
                 disabled={!selectedAgentId || !currentSessionId}
                 onPickAttachments={() => void handleFileUpload()}
+                onPickScreenshot={() => {
+                  void startScreenshot();
+                }}
                 onCreateSession={handleCreateSession}
                 visibilityItem={
                   selectedAgentId && currentSessionId ? (

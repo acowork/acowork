@@ -405,6 +405,7 @@
     "plusMcp": "MCP サーバー",
     "plusBuiltinTools": "組み込みツール",
     "plusAttachments": "添付ファイル",
+    "plusScreenshot": "スクリーンショット",
     "plusNewSession": "新しいセッション",
     "plusNewSessionHint": "クリックで作成",
     "followAgentDefault": "Bot の既定値に従う",

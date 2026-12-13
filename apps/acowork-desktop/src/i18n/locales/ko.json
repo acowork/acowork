@@ -404,6 +404,7 @@
     "plusMcp": "MCP 서버",
     "plusBuiltinTools": "내장 도구",
     "plusAttachments": "첨부 파일",
+    "plusScreenshot": "스크린샷",
     "plusNewSession": "새 세션",
     "plusNewSessionHint": "클릭하여 생성",
     "followAgentDefault": "Bot 기본값 따르기",
