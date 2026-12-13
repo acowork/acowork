@@ -70,8 +70,7 @@ impl Gateway {
     /// 2026-11-24 incident left people staring at.
     fn diagnostics(&self) -> String {
         let mut out = self.stderr();
-        out.push_str("--- gateway log tail ---
-");
+        out.push_str("\n--- gateway log tail ---\n");
         out.push_str(&log_tail(&self.home, 120));
         out
     }
@@ -79,8 +78,8 @@ impl Gateway {
     fn assert_alive(&mut self, context: &str) {
         if let Some(status) = self.child.try_wait().expect("try_wait") {
             panic!(
-                "gateway exited ({status}) {context}; stderr:\n{}",
-                self.stderr()
+                "gateway exited ({status}) {context}; diagnostics:\n{}",
+                self.diagnostics()
             );
         }
     }
@@ -96,9 +95,9 @@ impl Gateway {
             std::thread::sleep(Duration::from_millis(100));
         }
         panic!(
-            "gateway did not serve on port {} within {BOOT_TIMEOUT:?}; stderr:\n{}",
+            "gateway did not serve on port {} within {BOOT_TIMEOUT:?}; diagnostics:\n{}",
             self.http_port,
-            self.stderr()
+            self.diagnostics()
         );
     }
 
@@ -122,8 +121,8 @@ impl Gateway {
             std::thread::sleep(Duration::from_millis(200));
         }
         panic!(
-            "phase never reached {want} within {budget:?} (last: {last}) {context}; stderr:\n{}",
-            self.stderr()
+            "phase never reached {want} within {budget:?} (last: {last}) {context}; diagnostics:\n{}",
+            self.diagnostics()
         );
     }
 }
