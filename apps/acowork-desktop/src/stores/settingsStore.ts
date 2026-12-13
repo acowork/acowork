@@ -416,7 +416,11 @@ export const useSettingsStore = create<SettingsStore>((set, get) => {
   applyControlRadius(initialControlRadius);
   applyContentWidth(initialContentWidth);
   applyAccentPreset(resolveAccentPreset(initialAccentColor));
-  pushAccentColorToRust(initialAccentColor);
+  // NOT `pushAccentColorToRust` here: this block runs at module evaluation,
+  // and a Tauri `invoke` then lands before any test's hoisted `vi.mock`
+  // factory has initialised its spy — importing this store would break every
+  // suite that mocks `@tauri-apps/api/core`. `main.tsx` calls
+  // `syncScreenshotAccent()` once the webview is alive instead.
   setLoggerLevel(initialFrontendLogLevel);
 
   if (typeof window !== "undefined" && window.matchMedia) {
@@ -666,3 +670,15 @@ function rehydrateUserPrefs(): void {
 }
 
 onScopeChange(() => rehydrateUserPrefs());
+
+/**
+ * Hand the current accent color to the screenshot backend.
+ *
+ * The capture overlay runs in its own webview profile, so Rust is the only
+ * place the hex survives between the main window and the overlay. Called from
+ * `main.tsx` at boot — deliberately NOT at module scope, where the `invoke`
+ * would fire during import (see the note in the store initializer).
+ */
+export function syncScreenshotAccent(): void {
+  pushAccentColorToRust(useSettingsStore.getState().accentColor);
+}

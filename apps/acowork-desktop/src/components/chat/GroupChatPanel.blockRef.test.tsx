@@ -7,10 +7,25 @@
  * draws only the picks the draft mentions, and `buildChatAddress` sends only
  * those, so the click used to leave the composer untouched and the reference
  * silently out of the message.
+ *
+ * Virtualization contract (this file's transcript is real, not stubbed):
+ * `VirtualRowList` mounts only the rows the viewport can hold, and the
+ * viewport is the scroll container the surface captures through
+ * `useStickToBottom`'s callback ref, merged into a stable `setViewport`.
+ * Two rules follow. (1) jsdom has no layout, so geometry comes from
+ * `src/test/setup.ts` (600x800 on every element) — the virtualizer then
+ * behaves as it does in the browser. (2) `lib/stickToBottom` is NOT mocked
+ * here: a stub that hands back a fresh `{ current: null }` (or a new arrow)
+ * on every render changes `setViewport`'s identity, React detaches and
+ * re-attaches the viewport node on each commit, and the virtualizer's
+ * `_willUpdate` only ever observes `null` — zero rows, and every `findBy…`
+ * below fails on an empty transcript. Row CONTENT stubs (avatars, tooltips,
+ * markdown, CodeBlock, ModelMenu) stay exactly as they were.
  */
 import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { GroupChatPanel } from "./GroupChatPanel";
+import { clearAllComposerDrafts } from "../../lib/composerDraftCache";
 import type { ChatMessageRow } from "../../stores/chatSessionStore";
 import type { ChatBlockEntry } from "../../lib/chatBlocks";
 
@@ -111,9 +126,6 @@ vi.mock("../../stores/userProfileStore", () => ({
 
 vi.mock("../../lib/auth-api", () => ({ fetchDirectory: vi.fn().mockResolvedValue([]) }));
 vi.mock("../../lib/config", () => ({ getGatewayUrl: () => "http://127.0.0.1:1" }));
-vi.mock("../../lib/stickToBottom", () => ({
-  useStickToBottom: () => ({ ref: { current: null }, stickNow: vi.fn() }),
-}));
 vi.mock("../../i18n/useTranslation", () => ({
   useTranslation: () => ({ t: (key: string) => key }),
 }));
@@ -184,6 +196,10 @@ async function clickBlockReference(): Promise<void> {
 describe("GroupChatPanel block @ action", () => {
   beforeEach(() => {
     vi.clearAllMocks();
+    // The composer draft survives a remount by design (composerDraftCache),
+    // so a test that typed in the previous case would hand its text to the
+    // next one. Parked drafts are per-session state, not fixtures.
+    clearAllComposerDrafts();
     blockEntry = entryOf();
     tail = [userRow(1, "ping"), roundRow(2)];
     sendGroupTextMock = vi.fn().mockResolvedValue(true);
