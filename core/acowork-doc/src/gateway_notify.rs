@@ -4,9 +4,9 @@
 //! `request_id` and then went silent: the review landing produced only
 //! `acowork/doc/tree/changed`, a UI event no agent subscribes to. The
 //! Gateway's `/api/intents/doc-review` route turns the durable review fact
-//! into one `system_notice` row in the proposer's 1:1 Chat with its owner
-//! (never an execution session — a notification is not work); this module is
-//! the doc-side caller.
+//! into (1) one `system_notice` in the proposer's 1:1 Chat with its owner
+//! and (2) a Runtime message into the recorded `source_session_id` so the
+//! proposer wakes and can continue — same shape as `/api/intents/task-review`.
 //!
 //! The push is **fire-and-forget by contract**: the review decision is
 //! already durable in the request record when this runs, so nothing here
@@ -39,6 +39,7 @@ pub fn spawn_review_receipt(state: &DocState, req: &UpdateRequest, result: &'sta
     let doc_id = req.doc_id.clone();
     let path = req.path.clone();
     let submitted_by = req.submitted_by.clone();
+    let source_session_id = req.source_session_id.clone();
     let reviewed_by = req.reviewed_by.clone().unwrap_or_default();
     let review_note = req.review_note.clone();
     let dirs = state.dirs.clone();
@@ -61,6 +62,7 @@ pub fn spawn_review_receipt(state: &DocState, req: &UpdateRequest, result: &'sta
             "path": path,
             "result": result,
             "submitted_by": submitted_by,
+            "source_session_id": source_session_id,
             "reviewed_by": reviewed_by,
             "review_note": review_note,
         });

@@ -33,6 +33,13 @@ import type { UpdateRequest } from "../../lib/doc-types";
 /** 浮层宽度（px）。面板靠触发器左沿向右生长。 */
 const PANEL_WIDTH = 380;
 
+/** Map store error → toast copy (read after await; render-time `error` is stale). */
+function reviewErrorMessage(t: (key: string) => string): string {
+  const { error, errorCode } = useDocRequestStore.getState();
+  if (errorCode === "version_conflict") return t("doc.reviewVersionConflict");
+  return error ?? t("doc.reviewFailed");
+}
+
 /** 解析 instance_id → 显示名（meta.display_name ?? meta.name ?? id）。
  *  agentStore 按 instance_id（UUID, ADR-073）索引，而 `submitted_by`
  *  服务端就存的是 instance_id —— 键即查表 key。 */
@@ -51,7 +58,6 @@ export function ReviewQueue() {
   const toast = useToast();
   const requests = useDocRequestStore((s) => s.requests);
   const loading = useDocRequestStore((s) => s.loading);
-  const error = useDocRequestStore((s) => s.error);
   const loadPending = useDocRequestStore((s) => s.loadPending);
   const approve = useDocRequestStore((s) => s.approve);
   const reject = useDocRequestStore((s) => s.reject);
@@ -82,7 +88,7 @@ export function ReviewQueue() {
       }
       toast.addToast({ type: "success", message: t("doc.reviewApproved", { name: req.path }) });
     } else {
-      toast.addToast({ type: "error", message: error ?? t("doc.reviewFailed") });
+      toast.addToast({ type: "error", message: reviewErrorMessage(t) });
     }
   };
 
@@ -97,7 +103,7 @@ export function ReviewQueue() {
     if (ok) {
       toast.addToast({ type: "success", message: t("doc.reviewRejected", { name: req.path }) });
     } else {
-      toast.addToast({ type: "error", message: error ?? t("doc.reviewFailed") });
+      toast.addToast({ type: "error", message: reviewErrorMessage(t) });
     }
   };
 

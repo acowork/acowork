@@ -96,6 +96,10 @@ impl RequestService for LibraryRequestService {
                 current_version: read.meta.version,
             });
         }
+        let source_session_id = input
+            .source_session_id
+            .map(|s| s.trim().to_string())
+            .filter(|s| !s.is_empty());
         let req = UpdateRequest {
             request_id: generate_request_id(),
             doc_id: input.doc_id.clone(),
@@ -103,6 +107,7 @@ impl RequestService for LibraryRequestService {
             base_version: input.base_version,
             content: input.content,
             submitted_by: input.submitted_by,
+            source_session_id,
             status: RequestStatus::Pending,
             created_at: self.now(),
             reviewed_at: None,
@@ -277,6 +282,7 @@ mod tests {
                 base_version: 1,
                 content: content.into(),
                 submitted_by: "agent:test-agent".into(),
+                source_session_id: Some("sess-exec-1".into()),
             })
             .await
             .unwrap()
@@ -315,6 +321,7 @@ mod tests {
         assert_eq!(req.base_version, 1);
         assert_eq!(req.doc_id, h.doc);
         assert_eq!(req.submitted_by, "agent:test-agent");
+        assert_eq!(req.source_session_id.as_deref(), Some("sess-exec-1"));
         assert!(req.request_id.starts_with("r-"));
         assert!(req.path.ends_with(".md"), "path snapshot: {}", req.path);
         assert!(req.reviewed_at.is_none());
@@ -330,6 +337,7 @@ mod tests {
                 base_version: 0, // document is already at v1
                 content: "based on nothing".into(),
                 submitted_by: "agent:test-agent".into(),
+                source_session_id: None,
             })
             .await
             .unwrap_err();
@@ -350,6 +358,7 @@ mod tests {
                 base_version: 1,
                 content: "   ".into(),
                 submitted_by: "agent:x".into(),
+                source_session_id: None,
             })
             .await
             .unwrap_err();
@@ -362,6 +371,7 @@ mod tests {
                 base_version: 1,
                 content: "x".into(),
                 submitted_by: "agent:x".into(),
+                source_session_id: None,
             })
             .await
             .unwrap_err();

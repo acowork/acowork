@@ -49,8 +49,14 @@ interface PmWorkflowState {
    * **右 pane 跟谁**。点哪一组的行就切到哪一组。
    */
   activePane: PmActivePane;
+  /**
+   * Workflow detail tab: edit canvas vs run canvas.
+   * Dashboard "正在运行" opens into `run` so approve/docs are one hop away.
+   */
+  detailMode: "edit" | "run";
 
   setActivePane: (pane: PmActivePane) => void;
+  setDetailMode: (mode: "edit" | "run") => void;
   openCreate: () => void;
   closeCreate: () => void;
   loadWorkflows: (opts?: { silent?: boolean }) => Promise<void>;
@@ -90,8 +96,10 @@ export const usePmWorkflowStore = create<PmWorkflowState>((set, get) => ({
   counts: {},
   creating: false,
   activePane: "projects",
+  detailMode: "edit",
 
   setActivePane: (pane) => set({ activePane: pane }),
+  setDetailMode: (mode) => set({ detailMode: mode }),
   openCreate: () => set({ creating: true }),
   closeCreate: () => set({ creating: false }),
 
@@ -129,7 +137,7 @@ export const usePmWorkflowStore = create<PmWorkflowState>((set, get) => ({
 
   selectWorkflow: (wid) => {
     if (!wid) {
-      set({ selected: null });
+      set({ selected: null, detailMode: "edit" });
       return;
     }
     // Paint from cache immediately, then pull the server row. Agent MCP
@@ -340,5 +348,6 @@ export const usePmWorkflowStore = create<PmWorkflowState>((set, get) => ({
       updatedAt: null,
       counts: {},
       creating: false,
+      detailMode: "edit",
     }),
 }));

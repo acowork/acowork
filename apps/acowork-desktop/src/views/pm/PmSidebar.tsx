@@ -45,6 +45,7 @@ import {
 import { usePmProjectStore } from "../../stores/pm/projectStore";
 import { usePmWorkflowStore } from "../../stores/pm/workflowStore";
 import { usePmHealthStore } from "../../stores/pm/healthStore";
+import { usePmApprovalStore } from "../../stores/pm/approvalStore";
 import { ConfirmDialog } from "../../components/common/ConfirmDialog";
 import { OverlayScrollbar } from "../../components/common/OverlayScrollbar";
 import { StyledInput } from "../../components/common/StyledInput";
@@ -54,10 +55,12 @@ import { showToast } from "../../components/common/ToastProvider";
 import { SIDEBAR_GROUP_BANNER_CN } from "../../components/common/sidebarGroupBanner";
 import { COUNT_BADGE_NEUTRAL_CN } from "../../components/common/sidebarCountBadge";
 import { cn } from "../../lib/utils";
+import { myActorId } from "../../lib/pm-actor";
 import { SIDEBAR_ROW_AVATAR_PX } from "../../lib/ui-styles";
 import { CAPSULE_PANE_CN } from "../../components/common/capsule";
 import { useTranslation } from "../../i18n/useTranslation";
 import type { PmProject, PmWorkflow } from "../../lib/pm-types";
+import { useSelfAccount } from "./pmMembers";
 
 /**
  * 工作流状态 → 文案：走 `pm.workflowStatus_*`（与 `PmSettingsPanel` 的下拉
@@ -112,6 +115,11 @@ export function PmSidebar({ width }: { width?: number }) {
   // 工作台（dashboard）是左侧栏的第三个入口：它决定右侧看工作台还是容器。
   const dashboardFocused = activePane === "dashboard";
 
+  const self = useSelfAccount();
+  const actorId = myActorId(self?.user_id);
+  const approvalCount = usePmApprovalStore((s) => s.approvals.length);
+  const loadApprovals = usePmApprovalStore((s) => s.load);
+
   const [searchQuery, setSearchQuery] = useState("");
   const [deletingProject, setDeletingProject] = useState<PmProject | null>(null);
   const [deletingWorkflow, setDeletingWorkflow] = useState<PmWorkflow | null>(null);
@@ -123,6 +131,12 @@ export function PmSidebar({ width }: { width?: number }) {
   useEffect(() => {
     void loadWorkflows();
   }, [loadWorkflows]);
+
+  // Keep the 工作台 red-dot live even when the dashboard pane is not open.
+  useEffect(() => {
+    if (!actorId) return;
+    void loadApprovals(actorId, { silent: true });
+  }, [actorId, loadApprovals]);
 
   // `+` 菜单：点外面 / Esc 关闭（与 chat 的 agent 列表同一套处理）。
   useEffect(() => {
@@ -231,6 +245,15 @@ export function PmSidebar({ width }: { width?: number }) {
             />
           }
           title={t("pm.dashboard")}
+          trailing={
+            approvalCount > 0 ? (
+              <span
+                data-testid="pm-dashboard-row-approval-dot"
+                aria-label={t("navBar.pendingReview")}
+                className="h-2 w-2 shrink-0 rounded-full bg-[var(--color-destructive)]"
+              />
+            ) : undefined
+          }
         />
 
         {/* ── 项目 band ─────────────────────────────────────────── */}

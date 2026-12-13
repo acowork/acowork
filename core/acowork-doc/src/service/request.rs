@@ -32,6 +32,9 @@ pub struct SubmitRequestInput {
     /// (design §5.3). Populated by the MCP layer in D3; the REST shell
     /// falls back to a caller-supplied value for curl / tests.
     pub submitted_by: String,
+    /// Calling execution session from `X-MCP-Session` (same as PM tasks).
+    /// Optional — REST / tests leave it empty; review receipt skips wake.
+    pub source_session_id: Option<String>,
 }
 
 /// Result of an approve: the reviewed request plus the document version

@@ -195,7 +195,19 @@ export const useDashboardStore = create<DashboardState>((set) => ({
           return;
         }
         markFresh("approvals");
-        set({ approvals: okSource(after.approvals) });
+        // A review may have already dropped rows from the dashboard projection
+        // while this fetch was in flight. Prefer that shorter local list when
+        // it is a subset of the incoming snapshot — never resurrect a card
+        // the user just approved.
+        set((state) => {
+          const local = state.approvals.data;
+          const incoming = after.approvals;
+          const keepLocal =
+            local !== null &&
+            local.length < incoming.length &&
+            local.every((t) => incoming.some((x) => x.id === t.id));
+          return { approvals: okSource(keepLocal ? local : incoming) };
+        });
       } catch (e) {
         log.warn("[dashboard] approvals:", e);
         set({ approvals: failedSource<PmTaskResponse[]>(e) });
@@ -223,7 +235,20 @@ export const useDashboardStore = create<DashboardState>((set) => ({
     return single("inProgress", async () => {
       set((state) => ({ inProgress: refreshing(state.inProgress) }));
       try {
-        const tasks = await pmApi.listTasksByStatus("in_progress");
+        // Live containers = work in flight OR waiting on human review.
+        // Submitted-only workflows used to vanish from「正在运行」because
+        // this feed was in_progress-only.
+        const [running, submitted] = await Promise.all([
+          pmApi.listTasksByStatus("in_progress"),
+          pmApi.listTasksByStatus("submitted"),
+        ]);
+        const seen = new Set<string>();
+        const tasks: PmTaskResponse[] = [];
+        for (const task of [...running, ...submitted]) {
+          if (seen.has(task.id)) continue;
+          seen.add(task.id);
+          tasks.push(task);
+        }
         markFresh("inProgress");
         set({ inProgress: okSource(tasks) });
       } catch (e) {
@@ -378,8 +403,21 @@ export const useDashboardStore = create<DashboardState>((set) => ({
     });
   },
 
-  review: (taskId, approved, comment) =>
-    usePmApprovalStore.getState().review(taskId, approved, comment),
+  review: async (taskId, approved, comment) => {
+    const ok = await usePmApprovalStore.getState().review(taskId, approved, comment);
+    if (!ok) return false;
+    // Drop from *this* projection by id. Copying approvalStore.approvals is
+    // racy: a silent loadApprovals that started before the click can finish
+    // after review and put the old snapshot back into approvalStore — then
+    // reading it here would resurrect the card until the next remount.
+    set((state) => {
+      const current = state.approvals.data ?? [];
+      return { approvals: okSource(current.filter((t) => t.id !== taskId)) };
+    });
+    // Refresh live cards / attention badges (submitted → done).
+    void useDashboardStore.getState().loadInProgress({ force: true });
+    return true;
+  },
 
   reset: () => {
     for (const key of Object.keys(updatedAt) as SourceKey[]) delete updatedAt[key];

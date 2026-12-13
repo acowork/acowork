@@ -113,7 +113,8 @@ export function groupInProgress(
   let totalTasks = 0;
 
   for (const task of tasks) {
-    if (task.status !== "in_progress") continue;
+    // Live = executing or waiting on human acceptance (submitted).
+    if (task.status !== "in_progress" && task.status !== "submitted") continue;
     totalTasks += 1;
     const row = taskRowFrom(task, names);
     const kind = task.workflow_id ? "workflow" : "project";

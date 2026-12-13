@@ -49,6 +49,8 @@ interface PmPopoverProps {
   children: ReactNode;
   /** 面板宽度（px）。内容自适应时可以不传。 */
   width?: number;
+  /** Cap when `width` is omitted (content-sized). */
+  maxWidth?: number;
   /** 水平贴边：`left` = 从 anchor 左沿向右长，`right` = 贴 anchor 右沿向左长。 */
   align?: "left" | "right";
   className?: string;
@@ -59,6 +61,7 @@ export function PmPopover({
   onClose,
   children,
   width,
+  maxWidth,
   align = "left",
   className,
 }: PmPopoverProps) {
@@ -142,7 +145,8 @@ export function PmPopover({
       style={{
         top: pos?.top ?? -9999,
         left: pos?.left ?? -9999,
-        width,
+        width: width ?? (maxWidth != null ? "max-content" : undefined),
+        maxWidth,
         // 测量完成前不可见：避免 (0,0) 闪一帧。
         visibility: pos ? "visible" : "hidden",
       }}

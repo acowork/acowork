@@ -418,6 +418,11 @@ pub struct UpdateRequest {
     pub base_version: u64,
     pub content: String,
     pub submitted_by: String,
+    /// Calling execution session (`X-MCP-Session` at submit). Used to wake
+    /// the proposer when the review lands — same role as
+    /// `Task.source_session_id`. Absent on REST / pre-field records.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub source_session_id: Option<String>,
     pub status: RequestStatus,
     pub created_at: DateTime<Utc>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -713,6 +718,7 @@ mod tests {
             base_version: 4,
             content: "# 新版本".into(),
             submitted_by: "agent:com.example.agent".into(),
+            source_session_id: None,
             status: RequestStatus::Pending,
             created_at: fixed_now(),
             reviewed_at: None,
@@ -730,6 +736,7 @@ mod tests {
             json
         );
         assert!(json.contains("\"status\":\"pending\""), "{}", json);
+        assert!(!json.contains("source_session_id"), "{}", json);
         assert!(!json.contains("reviewed_at"), "{}", json);
         assert!(!json.contains("reviewed_by"), "{}", json);
         assert!(!json.contains("review_note"), "{}", json);
@@ -747,6 +754,7 @@ mod tests {
             base_version: 1,
             content: "fixed".into(),
             submitted_by: "agent:a".into(),
+            source_session_id: Some("sess-plan-1".into()),
             status: RequestStatus::Approved,
             created_at: fixed_now(),
             reviewed_at: Some(reviewed),
@@ -760,6 +768,7 @@ mod tests {
         assert!(json.contains("\"reviewed_by\":\"human:alice\""));
         assert!(json.contains("\"review_note\":\"LGTM\""));
         assert!(json.contains("\"status\":\"approved\""));
+        assert!(json.contains("\"source_session_id\":\"sess-plan-1\""));
     }
 
     #[test]

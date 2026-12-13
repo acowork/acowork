@@ -64,6 +64,17 @@ const docMocks = vi.hoisted(() => ({
   listRequests: vi.fn(async () => [] as Array<Record<string, unknown>>),
   listLibraries: vi.fn(async () => [] as Array<Record<string, unknown>>),
   getTree: vi.fn(async () => ({ dir_id: "", name: "", path: "", files: [], dirs: [] })),
+  getDoc: vi.fn(async (docId: string) => ({
+    meta: {
+      doc_id: docId,
+      name: docId,
+      version: 1,
+      created_at: "",
+      updated_at: "",
+      deleted: false,
+    },
+    content: "",
+  })),
 }));
 vi.mock("../../lib/doc-api", async (importOriginal) => {
   const actual = await importOriginal<typeof import("../../lib/doc-api")>();
@@ -72,6 +83,7 @@ vi.mock("../../lib/doc-api", async (importOriginal) => {
     listRequests: docMocks.listRequests,
     listLibraries: docMocks.listLibraries,
     getTree: docMocks.getTree,
+    getDoc: docMocks.getDoc,
   };
 });
 
@@ -89,7 +101,7 @@ import { PmDashboard } from "./PmDashboard";
 import { useAgentStore } from "../../stores/agentStore";
 import { useAuthStore } from "../../stores/authStore";
 import { useDashboardStore } from "../../stores/dashboardStore";
-import { useFileEditorStore } from "../../stores/fileEditorStore";
+import { useDocEditorStore } from "../../stores/doc/editorStore";
 import { usePmApprovalStore } from "../../stores/pm/approvalStore";
 import { usePmProjectStore } from "../../stores/pm/projectStore";
 import { usePmWorkflowStore } from "../../stores/pm/workflowStore";
@@ -172,6 +184,25 @@ beforeEach(() => {
   cleanup();
   vi.clearAllMocks();
   useDashboardStore.getState().reset();
+  useDocEditorStore.setState({
+    doc: null,
+    content: "",
+    dirty: false,
+    saving: false,
+    loading: false,
+    mode: "preview",
+    conflict: false,
+    saveError: null,
+    lastSavedAt: null,
+    pendingOpenDocId: null,
+    pendingNav: null,
+    openingDocId: null,
+    openTabIds: [],
+    tabLabels: {},
+    tabStash: {},
+    activeTabId: null,
+    pendingCloseTabId: null,
+  });
   apiMocks.listPendingReviews.mockResolvedValue([]);
   apiMocks.listAssignedTasks.mockResolvedValue([]);
   apiMocks.listTasksByStatus.mockResolvedValue([]);
@@ -258,6 +289,28 @@ describe("PmDashboard", () => {
     }
   });
 
+  it("highlights the pending-approval count in red when the queue is non-empty", async () => {
+    apiMocks.listPendingReviews.mockResolvedValue([
+      task({
+        id: "t-mine",
+        title: "Mine",
+        status: "submitted",
+        review_status: "pending",
+      }),
+      task({
+        id: "t-two",
+        title: "Two",
+        status: "submitted",
+        review_status: "pending",
+      }),
+    ]);
+    render(<PmDashboard onOpenTask={() => {}} />);
+    const badge = await vi.waitFor(() =>
+      screen.getByTestId("pm-dashboard-me-approvals-attention-count"),
+    );
+    expect(badge.textContent).toBe("2");
+  });
+
   it("keeps the two Me queues apart: my open tasks vs what waits for my approval", async () => {
     apiMocks.listAssignedTasks.mockResolvedValue([
       task({ id: "t-open", title: "Open", status: "in_progress" }),
@@ -314,6 +367,65 @@ describe("PmDashboard", () => {
     fireEvent.click(screen.getByTestId("pm-dashboard-approve-t-mine"));
     await vi.waitFor(() => expect(apiMocks.reviewTask).toHaveBeenCalled());
     expect(apiMocks.reviewTask).toHaveBeenCalledWith("t-mine", true, undefined);
+    // dashboardStore must drop the projected row immediately — not wait for
+    // a view switch to re-call loadApprovals.
+    await vi.waitFor(() =>
+      expect(screen.queryByTestId("pm-dashboard-approval-t-mine")).toBeNull(),
+    );
+  });
+
+  it("does not resurrect an approved card when a stale approvals fetch lands", async () => {
+    let releaseFetch!: (tasks: Array<Record<string, unknown>>) => void;
+    const pending = new Promise<Array<Record<string, unknown>>>((resolve) => {
+      releaseFetch = resolve;
+    });
+    const mine = task({
+      id: "t-stale",
+      title: "Stale",
+      status: "submitted",
+      review_status: "pending",
+    });
+    // First paint from a resolved load; second call (forced) hangs until we release.
+    apiMocks.listPendingReviews
+      .mockResolvedValueOnce([mine])
+      .mockImplementationOnce(() => pending);
+
+    render(<PmDashboard onOpenTask={() => {}} />);
+    await vi.waitFor(() =>
+      expect(screen.getByTestId("pm-dashboard-approve-t-stale")).toBeTruthy(),
+    );
+
+    // Start a silent reload that will complete with the pre-review snapshot.
+    const reload = useDashboardStore
+      .getState()
+      .loadApprovals(ME, { force: true });
+
+    fireEvent.click(screen.getByTestId("pm-dashboard-approve-t-stale"));
+    await vi.waitFor(() => expect(apiMocks.reviewTask).toHaveBeenCalled());
+    await vi.waitFor(() =>
+      expect(screen.queryByTestId("pm-dashboard-approval-t-stale")).toBeNull(),
+    );
+
+    releaseFetch([mine]);
+    await reload;
+    expect(screen.queryByTestId("pm-dashboard-approval-t-stale")).toBeNull();
+  });
+
+  it("paints a red attention badge when a live workflow has submitted work", async () => {
+    apiMocks.listTasksByStatus.mockResolvedValue([
+      task({
+        id: "t-w-sub",
+        title: "Need review",
+        status: "submitted",
+        workflow_id: "w-1",
+        project_id: null,
+      }),
+    ]);
+    render(<PmDashboard onOpenTask={() => {}} />);
+    await vi.waitFor(() =>
+      expect(screen.getByTestId("pm-dashboard-workflow-attention-w-1")).toBeTruthy(),
+    );
+    expect(screen.getByTestId("pm-dashboard-workflow-attention-w-1").textContent).toBe("1");
   });
 
   it("shows only containers that have a task running, and routes a row into the container", async () => {
@@ -460,7 +572,9 @@ describe("PmDashboard", () => {
     await vi.waitFor(() => expect(screen.getByTestId("pm-dashboard-doc-doc-1")).toBeTruthy());
 
     fireEvent.click(screen.getByTestId("pm-dashboard-doc-doc-1"));
-    expect(useFileEditorStore.getState().activeFileId).toBe("doc:doc-1");
+    await vi.waitFor(() =>
+      expect(useDocEditorStore.getState().activeTabId).toBe("doc-1"),
+    );
   });
 
   /**
@@ -484,7 +598,9 @@ describe("PmDashboard", () => {
     expect(row.textContent).not.toContain("p-1");
 
     fireEvent.click(row);
-    expect(useFileEditorStore.getState().activeFileId).toBe("doc:doc-2");
+    await vi.waitFor(() =>
+      expect(useDocEditorStore.getState().activeTabId).toBe("doc-2"),
+    );
   });
 
   /**

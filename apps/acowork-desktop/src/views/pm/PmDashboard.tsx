@@ -59,11 +59,12 @@ import { cn } from "../../lib/utils";
 import { cardSurface, docTopBarRow } from "../../lib/ui-styles";
 import { useAgentStore } from "../../stores/agentStore";
 import { useDashboardStore } from "../../stores/dashboardStore";
-import { useFileEditorStore } from "../../stores/fileEditorStore";
+import { useDocEditorStore } from "../../stores/doc/editorStore";
 import { useLayoutStore } from "../../stores/layoutStore";
 import { usePmProjectStore } from "../../stores/pm/projectStore";
 import { usePmWorkflowStore } from "../../stores/pm/workflowStore";
 import { useWorkingClockStore } from "../../stores/workingClockStore";
+import { rememberLibraryForDoc } from "../doc/docNav";
 import { RejectDialog } from "./RejectDialog";
 import { useSelfAccount } from "./pmMembers";
 
@@ -231,6 +232,7 @@ function SourceBody<T>({
 function Card({
   label,
   total,
+  totalTone = "neutral",
   scope,
   testId,
   tone = "plain",
@@ -243,6 +245,8 @@ function Card({
   label?: string;
   /** 标题右侧的计数；`null` = 取不到（不画 0）。 */
   total?: number | null;
+  /** `attention` = 有事等你（红底白字），用于待我审批。 */
+  totalTone?: "neutral" | "attention";
   /** 口径标签（此刻 / 本周 / 累计），贴在标题旁边。 */
   scope?: string;
   testId: string;
@@ -256,6 +260,8 @@ function Card({
   className?: string;
   children: React.ReactNode;
 }) {
+  const attention =
+    totalTone === "attention" && typeof total === "number" && total > 0;
   return (
     <div
       data-testid={testId}
@@ -274,7 +280,15 @@ function Card({
           </span>
           {scope ? <ScopeChip scope={scope} /> : null}
           {total === undefined ? null : (
-            <span className={cn("shrink-0", COUNT_BADGE_NEUTRAL_CN)}>
+            <span
+              className={cn(
+                "shrink-0",
+                attention
+                  ? cn(COUNT_BADGE_BASE_CN, "bg-danger-solid text-white")
+                  : COUNT_BADGE_NEUTRAL_CN,
+              )}
+              data-testid={attention ? `${testId}-attention-count` : undefined}
+            >
               {total === null ? "—" : total}
             </span>
           )}
@@ -442,21 +456,20 @@ export function PmDashboard({ onOpenTask }: { onOpenTask: (taskId: string) => vo
     },
     [selectProject, setActivePane],
   );
+  const setDetailMode = usePmWorkflowStore((s) => s.setDetailMode);
   const openWorkflow = useCallback(
     (id: string) => {
+      // From the live list → run canvas (approve + docs), not the editor.
+      setDetailMode("run");
       selectWorkflow(id);
       setActivePane("workflows");
     },
-    [selectWorkflow, setActivePane],
+    [selectWorkflow, setActivePane, setDetailMode],
   );
-  /** 文档走唯一的入口 `openDocEntry`，再把人送到文档视图（工作台不内嵌编辑器）。 */
+  /** Docs 视图吃 `docEditorStore.requestOpen`，不是聊天侧的 fileEditorStore。 */
   const openDoc = useCallback((row: DocRow) => {
-    useFileEditorStore.getState().openDocEntry({
-      docId: row.docId,
-      path: row.path,
-      name: row.name,
-      ext: row.ext,
-    });
+    rememberLibraryForDoc(row.docId);
+    void useDocEditorStore.getState().requestOpen(row.docId);
     useLayoutStore.getState().requestNavView("docs");
   }, []);
 
@@ -555,6 +568,7 @@ export function PmDashboard({ onOpenTask }: { onOpenTask: (taskId: string) => vo
                 tone="action"
                 label={t("pm.approvals")}
                 total={approvals.state === "ok" ? approvalList.length : null}
+                totalTone="attention"
               >
                 <SourceBody
                   source={approvals}
@@ -936,7 +950,17 @@ export function PmDashboard({ onOpenTask }: { onOpenTask: (taskId: string) => vo
                   emptyText={t("pm.home.workflowsEmpty")}
                 >
                   {(data) =>
-                    groupInProgress(data, names).workflows.map((container) => (
+                    groupInProgress(data, names).workflows.map((container) => {
+                      // Attention: pending reviews for this workflow (待我审批),
+                      // or any in-flight task already submitted for human gate.
+                      const pendingMine = approvalList.filter(
+                        (task) => task.workflow_id === container.id,
+                      ).length;
+                      const submittedLive = container.tasks.filter(
+                        (task) => task.status === "submitted",
+                      ).length;
+                      const attention = Math.max(pendingMine, submittedLive);
+                      return (
                       <RowButton
                         key={container.id}
                         testId={`pm-dashboard-workflow-${container.id}`}
@@ -952,17 +976,32 @@ export function PmDashboard({ onOpenTask }: { onOpenTask: (taskId: string) => vo
                         <span className="min-w-0 flex-1 truncate text-xs text-text-primary">
                           {container.title ?? t("pm.home.unknownContainer")}
                         </span>
-                        <span
-                          className={cn(
-                            "shrink-0",
-                            COUNT_BADGE_BASE_CN,
-                            "bg-surface-hover text-text-tertiary",
-                          )}
-                        >
-                          {container.tasks.length}
-                        </span>
+                        {attention > 0 ? (
+                          <span
+                            className={cn(
+                              "shrink-0",
+                              COUNT_BADGE_BASE_CN,
+                              "bg-danger-solid text-white",
+                            )}
+                            data-testid={`pm-dashboard-workflow-attention-${container.id}`}
+                            title={t("pm.home.workflowAttention")}
+                          >
+                            {attention}
+                          </span>
+                        ) : (
+                          <span
+                            className={cn(
+                              "shrink-0",
+                              COUNT_BADGE_BASE_CN,
+                              "bg-surface-hover text-text-tertiary",
+                            )}
+                          >
+                            {container.tasks.length}
+                          </span>
+                        )}
                       </RowButton>
-                    ))
+                      );
+                    })
                   }
                 </SourceBody>
               </Card>

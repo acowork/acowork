@@ -36,7 +36,10 @@ vi.mock("../stores/chatSessionStore", () => ({
 vi.mock("../stores/projectGroupStore", () => ({
   useProjectGroupStore: {
     getState: () => ({
-      groups: [{ project_id: "p-1", session_id: "chat-1" }],
+      groups: [
+        { project_id: "p-1", session_id: "chat-1" },
+        { project_id: "w-1", session_id: "chat-w" },
+      ],
       fetchGroups: vi.fn(),
     }),
   },

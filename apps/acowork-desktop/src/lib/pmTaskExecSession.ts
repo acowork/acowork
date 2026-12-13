@@ -92,10 +92,16 @@ export function taskExecSessionIn(
   return null;
 }
 
-/** 项目群聊的 session id（`project_group` 与项目一一对应，project_id 是它的幂等键）。 */
-async function projectGroupChatId(projectId: string): Promise<string | null> {
+/**
+ * 容器群聊的 session id。
+ *
+ * 项目群与工作流群都挂在 `projectGroupStore.groups` 上：行的 `project_id`
+ * 字段存容器 id（`p-…` 或 `w-…`）。工作流节点任务没有 `project_id`，跳转
+ * 「查看执行」时传 workflow id 即可。
+ */
+async function containerGroupChatId(containerId: string): Promise<string | null> {
   const find = (): string | null =>
-    useProjectGroupStore.getState().groups.find((g) => g.project_id === projectId)?.session_id ??
+    useProjectGroupStore.getState().groups.find((g) => g.project_id === containerId)?.session_id ??
     null;
   const cached = find();
   if (cached) return cached;
@@ -123,16 +129,18 @@ async function readPage(chatSessionId: string, offset: number): Promise<RoundRow
 /**
  * 「查看执行」：解析出任务的执行 session，切到那个执行面的聊天界面。
  *
- * 跳转动作用的是群聊里 "查看执行" 的同一组动作（`GroupChatPanel.jumpToExec`），
- * 只是一开始不在群聊页上，所以先把主区切回 chat —— `currentView` 归
- * `AppLayout` 所有，跨组件请求走 layoutStore 的 consume-once seq 契约。
- * 已删除的 session 不跳（否则冷开一个每轮加载都失败的空 exec tab）。
+ * `containerId` = 项目 id（`p-…`）或工作流 id（`w-…`）—— 群聊行用同一字段
+ * 挂容器。跳转动作用的是群聊里 "查看执行" 的同一组动作
+ * （`GroupChatPanel.jumpToExec`），只是一开始不在群聊页上，所以先把主区切回
+ * chat —— `currentView` 归 `AppLayout` 所有，跨组件请求走 layoutStore 的
+ * consume-once seq 契约。已删除的 session 不跳（否则冷开一个每轮加载都失败
+ * 的空 exec tab）。
  */
 export async function openTaskExecSession(
-  projectId: string,
+  containerId: string,
   taskId: string,
 ): Promise<TaskExecOpenResult> {
-  const chatSessionId = await projectGroupChatId(projectId);
+  const chatSessionId = await containerGroupChatId(containerId);
   if (!chatSessionId) return "not_found";
   let hit: TaskExecSession | null = null;
   for (let page = 0; page < MAX_PAGES; page++) {

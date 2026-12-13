@@ -411,7 +411,7 @@ export function LibraryOverview({ libraryId }: { libraryId: string }) {
                             <button
                               type="button"
                               onClick={() => enterFolder(dir.dir_id, dir.name)}
-                              className="flex min-w-0 flex-1 items-center gap-2 rounded px-1 py-0.5 text-left text-xs text-text-secondary transition-colors hover:bg-[var(--color-accent)]/10 dark:hover:bg-[var(--color-accent)]/15"
+                              className="flex min-w-0 flex-1 items-center gap-2 rounded px-1 py-0.5 text-left text-xs text-text-secondary"
                             >
                               <Folder
                                 className="h-3.5 w-3.5 shrink-0 text-text-tertiary"
@@ -508,7 +508,7 @@ export function LibraryOverview({ libraryId }: { libraryId: string }) {
                           <button
                             type="button"
                             onClick={() => openDoc(doc.doc_id)}
-                            className="flex min-w-0 flex-1 items-center gap-2 rounded px-1 py-0.5 text-left text-xs text-text-secondary transition-colors hover:bg-[var(--color-accent)]/10 dark:hover:bg-[var(--color-accent)]/15"
+                            className="flex min-w-0 flex-1 items-center gap-2 rounded px-1 py-0.5 text-left text-xs text-text-secondary"
                           >
                             <SetiIcon
                               name={getFileIcon(docFileName(doc)).name}

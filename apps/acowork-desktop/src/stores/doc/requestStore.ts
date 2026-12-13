@@ -15,6 +15,15 @@ import * as docApi from "../../lib/doc-api";
 import { log } from "../../lib/logger";
 import type { UpdateRequest } from "../../lib/doc-types";
 
+function requestErrorMessage(e: unknown): string {
+  if (e instanceof docApi.DocApiError) return e.message;
+  return e instanceof Error ? e.message : String(e);
+}
+
+function requestErrorCode(e: unknown): string | null {
+  return e instanceof docApi.DocApiError ? e.code : null;
+}
+
 interface ReviewedEvent {
   requestId: string;
   docId: string;
@@ -29,6 +38,8 @@ interface DocRequestState {
   requests: UpdateRequest[];
   loading: boolean;
   error: string | null;
+  /** Last failed review API code (`version_conflict`, `not_authorized`, …). */
+  errorCode: string | null;
   /** 最近一次审核结果（DocsView 消费后 clear） */
   lastReviewed: ReviewedEvent | null;
 
@@ -42,22 +53,28 @@ export const useDocRequestStore = create<DocRequestState>((set, get) => ({
   requests: [],
   loading: false,
   error: null,
+  errorCode: null,
   lastReviewed: null,
 
   loadPending: async () => {
     if (get().loading) return;
-    set({ loading: true, error: null });
+    set({ loading: true, error: null, errorCode: null });
     try {
       const requests = await docApi.listRequests("pending");
       // 服务端按 created_at 排序，保持升序展示
       set({ requests, loading: false });
     } catch (e) {
       log.warn("[doc:request] loadPending failed:", e);
-      set({ loading: false, error: e instanceof Error ? e.message : String(e) });
+      set({
+        loading: false,
+        error: requestErrorMessage(e),
+        errorCode: requestErrorCode(e),
+      });
     }
   },
 
   approve: async (request, note) => {
+    set({ error: null, errorCode: null });
     try {
       const res = await docApi.approveRequest(request.request_id, { note });
       set((s) => ({
@@ -73,12 +90,16 @@ export const useDocRequestStore = create<DocRequestState>((set, get) => ({
       return true;
     } catch (e) {
       log.warn("[doc:request] approve failed:", e);
-      set({ error: e instanceof Error ? e.message : String(e) });
+      set({
+        error: requestErrorMessage(e),
+        errorCode: requestErrorCode(e),
+      });
       return false;
     }
   },
 
   reject: async (request, note) => {
+    set({ error: null, errorCode: null });
     try {
       await docApi.rejectRequest(request.request_id, { note });
       set((s) => ({
@@ -94,7 +115,10 @@ export const useDocRequestStore = create<DocRequestState>((set, get) => ({
       return true;
     } catch (e) {
       log.warn("[doc:request] reject failed:", e);
-      set({ error: e instanceof Error ? e.message : String(e) });
+      set({
+        error: requestErrorMessage(e),
+        errorCode: requestErrorCode(e),
+      });
       return false;
     }
   },

@@ -61,6 +61,8 @@ import { UnifiedCommandPalette } from "../layout/UnifiedCommandPalette";
 import { BrowseGalleryDialog } from "../apps/BrowseGalleryDialog";
 import { usePmWorkflowStore, type PmActivePane } from "../../stores/pm/workflowStore";
 import { usePmProjectStore } from "../../stores/pm/projectStore";
+import { usePmApprovalStore } from "../../stores/pm/approvalStore";
+import { myActorId } from "../../lib/pm-actor";
 import { ProjectAvatar } from "../common/ProjectAvatar";
 import { SidebarEntityRow } from "../common/SidebarEntityRow";
 import {
@@ -649,6 +651,11 @@ export function AgentList({ width, currentView = "chat", onViewChange, onOpenSet
   const selectedPmWorkflow = usePmWorkflowStore((s) => s.selected);
   const selectPmWorkflow = usePmWorkflowStore((s) => s.selectWorkflow);
   const loadPmWorkflows = usePmWorkflowStore((s) => s.loadWorkflows);
+  const approvalCount = usePmApprovalStore((s) => s.approvals.length);
+  const loadApprovals = usePmApprovalStore((s) => s.load);
+  // Empty string from the `?? ""` selfUserId path is not a real id — fall
+  // through to the local `human` sentinel the same way dashboard does.
+  const actorId = myActorId(selfUserId || undefined);
   const [newGroupOpen, setNewGroupOpen] = useState(false);
   const [browseGalleryOpen, setBrowseGalleryOpen] = useState(false);
 
@@ -657,6 +664,12 @@ export function AgentList({ width, currentView = "chat", onViewChange, onOpenSet
     void loadPmProjects({ silent: true });
     void loadPmWorkflows({ silent: true });
   }, [loadPmProjects, loadPmWorkflows]);
+
+  // Keep the 工作台 attention dot live even when the dashboard pane is closed.
+  useEffect(() => {
+    if (!actorId) return;
+    void loadApprovals(actorId, { silent: true });
+  }, [actorId, loadApprovals]);
 
   /** 展开某个 L1；PM 的三个根互斥（它们共享同一个视图）。 */
   const expandL1 = useCallback((key: TreeL1) => {
@@ -1620,6 +1633,8 @@ export function AgentList({ width, currentView = "chat", onViewChange, onOpenSet
             collapsed={collapsedL1.todos}
             active={currentView === "projects" && pmActivePane === "dashboard"}
             onToggle={() => openDashboard()}
+            attention={approvalCount > 0}
+            attentionLabel={t("navBar.pendingReview")}
           />
         </div>
         <div data-testid="tree-section-projects" className="mb-0 pt-1">
@@ -2019,6 +2034,8 @@ function TreeSectionHeader({
   active,
   onToggle,
   leaf = false,
+  attention = false,
+  attentionLabel,
 }: {
   icon: LucideIcon;
   label: string;
@@ -2028,6 +2045,9 @@ function TreeSectionHeader({
   onToggle: () => void;
   /** Leaf row: no children to expand, so no chevron and no `aria-expanded`. */
   leaf?: boolean;
+  /** Red attention dot (e.g. 工作台 has pending approvals). */
+  attention?: boolean;
+  attentionLabel?: string;
 }) {
   return (
     <button
@@ -2064,14 +2084,20 @@ function TreeSectionHeader({
           aria-hidden
         />
       )}
-      {count != null && (
+      {attention ? (
+        <span
+          data-testid="tree-dashboard-approval-dot"
+          aria-label={attentionLabel}
+          className="ml-auto h-2 w-2 shrink-0 rounded-full bg-[var(--color-destructive)]"
+        />
+      ) : count != null ? (
         // The shared number-pill (`COUNT_BADGE_NEUTRAL_CN`), same as the L2
         // group banners below — an L1 count rendered as bare dimmed text
         // read as a different kind of element than the pill beside it.
         <span className={cn("ml-auto leading-none", COUNT_BADGE_NEUTRAL_CN)}>
           {count}
         </span>
-      )}
+      ) : null}
     </button>
   );
 }

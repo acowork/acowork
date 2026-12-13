@@ -5,7 +5,7 @@
  * Run mode stays a placeholder until M3.
  */
 
-import { useEffect, useState } from "react";
+import { useEffect } from "react";
 import { cn } from "../../lib/utils";
 import { CAPSULE_PANE_CN } from "../../components/common/capsule";
 import { ProjectAvatar } from "../../components/common/ProjectAvatar";
@@ -20,15 +20,14 @@ import { useTranslation } from "../../i18n/useTranslation";
 import { WorkflowCanvas } from "./workflow/WorkflowCanvas";
 import { WorkflowRunView } from "./workflow/WorkflowRunView";
 
-type Mode = "edit" | "run";
-
 export function WorkflowView() {
   const { t } = useTranslation();
   const selected = usePmWorkflowStore((s) => s.selected);
   const selectWorkflow = usePmWorkflowStore((s) => s.selectWorkflow);
+  const mode = usePmWorkflowStore((s) => s.detailMode);
+  const setDetailMode = usePmWorkflowStore((s) => s.setDetailMode);
   const pmPanelOpen = useLayoutStore((s) => s.pmPanelOpen);
   const setPmPanelOpen = useLayoutStore((s) => s.setPmPanelOpen);
-  const [mode, setMode] = useState<Mode>("edit");
 
   // Re-enter / remount must re-pull definition: switching panes keeps
   // `selected` in the store, so selectWorkflow is not called again.
@@ -75,7 +74,7 @@ export function WorkflowView() {
                 ? "bg-panel-block text-text-primary shadow-sm"
                 : "text-text-tertiary hover:text-text-secondary",
             )}
-            onClick={() => setMode("edit")}
+            onClick={() => setDetailMode("edit")}
           >
             编辑
           </button>
@@ -89,7 +88,7 @@ export function WorkflowView() {
                 ? "bg-panel-block text-text-primary shadow-sm"
                 : "text-text-tertiary hover:text-text-secondary",
             )}
-            onClick={() => setMode("run")}
+            onClick={() => setDetailMode("run")}
           >
             运行
           </button>

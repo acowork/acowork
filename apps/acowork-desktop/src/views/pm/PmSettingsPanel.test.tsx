@@ -12,7 +12,7 @@
  */
 import { describe, it, expect, vi, beforeEach } from "vitest";
 import { fireEvent, render, screen, waitFor } from "@testing-library/react";
-import type { PmProject, PmProjectMember } from "../../lib/pm-types";
+import type { PmProject, PmProjectMember, PmWorkflow } from "../../lib/pm-types";
 
 const MOCK_USER_ID = "21a727ee-d2ac-4d7a-9bb1-a846cb34cf3c";
 const addedAt = "2026-10-08T07:22:18Z";
@@ -315,5 +315,48 @@ describe("PmSettingsPanel", () => {
     render(<PmSettingsPanel width={340} onClose={onClose} />);
     fireEvent.click(screen.getByLabelText("common.close"));
     expect(onClose).toHaveBeenCalledTimes(1);
+  });
+
+  it("workflow schedule 「无」 saves status with schedule:null (no start time)", async () => {
+    mocks.activePane = "workflows";
+    mocks.selected = null;
+    mocks.workflowSelected = {
+      id: "w-panel",
+      title: "Manual only",
+      description: "",
+      status: "draft",
+      created_by: MOCK_USER_ID,
+      created_at: addedAt,
+      updated_at: addedAt,
+      metadata: {},
+      members: [{ instance_id: MOCK_USER_ID, kind: "user", added_at: addedAt }],
+      definition: { nodes: [], edges: [] },
+      schedule: {
+        period: "daily",
+        start_at: "2026-12-13T03:50:00Z",
+        next_run_at: "2026-12-13T03:50:00Z",
+      },
+    } satisfies PmWorkflow;
+
+    renderPanel();
+
+    expect(screen.getByText("pm.settingsPanel.workflowSchedule")).toBeTruthy();
+    // Period dropdown: switch to 「无」 (native combobox carrier).
+    fireEvent.change(screen.getByRole("combobox", { name: "pm.workflowPeriodLabel" }), {
+      target: { value: "none" },
+    });
+    expect(screen.queryByLabelText("pm.workflowStartAt")).toBeNull();
+
+    fireEvent.change(screen.getByRole("combobox", { name: "pm.workflowStatusLabel" }), {
+      target: { value: "active" },
+    });
+
+    fireEvent.click(screen.getByRole("button", { name: "pm.workflowScheduleSave" }));
+    await waitFor(() => {
+      expect(mocks.updateWorkflowMeta).toHaveBeenCalledWith("w-panel", {
+        status: "active",
+        schedule: null,
+      });
+    });
   });
 });

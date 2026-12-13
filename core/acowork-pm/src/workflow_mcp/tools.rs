@@ -307,8 +307,9 @@ struct UpdateWorkflowArgs {
     description: Option<String>,
     #[serde(default)]
     status: Option<WorkflowStatus>,
-    #[serde(default)]
-    schedule: Option<ScheduleInput>,
+    /// Omit = leave; `null` = clear schedule (manual-only); object = set.
+    #[serde(default, deserialize_with = "deserialize_clearable")]
+    schedule: Option<Option<ScheduleInput>>,
 }
 
 #[cfg(test)]
@@ -372,15 +373,29 @@ struct ScheduleInput {
     period: WorkflowPeriod,
 }
 
-fn resolve_schedule(input: Option<ScheduleInput>) -> Option<WorkflowSchedule> {
-    let s = input?;
+fn schedule_from_input(s: ScheduleInput) -> WorkflowSchedule {
     let mut schedule = WorkflowSchedule {
         start_at: s.start_at,
         period: s.period,
         next_run_at: None,
     };
     schedule.ensure_next_run_at();
-    Some(schedule)
+    schedule
+}
+
+fn resolve_schedule_create(input: Option<ScheduleInput>) -> Option<WorkflowSchedule> {
+    input.map(schedule_from_input)
+}
+
+/// Tri-state for `workflow_update`: omit / clear / set.
+fn resolve_schedule_update(
+    input: Option<Option<ScheduleInput>>,
+) -> Option<Option<WorkflowSchedule>> {
+    match input {
+        None => None,
+        Some(None) => Some(None),
+        Some(Some(s)) => Some(Some(schedule_from_input(s))),
+    }
 }
 
 /// `workflow_get_definition` arguments.
@@ -1195,7 +1210,7 @@ async fn workflow_create(state: &McpState, actor: &str, args: Value) -> Result<V
         title: a.title,
         description: a.description,
         metadata: Default::default(),
-        schedule: resolve_schedule(a.schedule),
+        schedule: resolve_schedule_create(a.schedule),
     };
     let w = state
         .store
@@ -1237,7 +1252,7 @@ async fn workflow_update(state: &McpState, actor: &str, args: Value) -> Result<V
     } else {
         load_member(state, &a.workflow_id, actor, "update workflow metadata").await?
     };
-    let schedule = resolve_schedule(a.schedule);
+    let schedule = resolve_schedule_update(a.schedule);
     let w = state
         .store
         .update_workflow(
