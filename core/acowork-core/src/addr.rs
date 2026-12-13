@@ -37,6 +37,22 @@ impl std::fmt::Display for HostPort {
     }
 }
 
+/// How many consecutive ports a Gateway-managed service scans past its
+/// configured port before it gives up.
+///
+/// Every one of them (`acowork-doc`, `-pm`, `-user`, `-memory`) binds its
+/// configured port and, on `EADDRINUSE`, walks upward one port at a time —
+/// that is what lets a second Gateway on the same machine coexist with the
+/// first. The window used to be 20, which is enough for two idle machines and
+/// not enough for a 4-vCPU CI runner running fifteen Gateway e2e suites at
+/// once: sixteen services start from four base ports (18081-18084) inside the
+/// same few milliseconds, every window overlaps, and the last one to start
+/// exhausts its 20 ports and dies with `Address already in use` — after which
+/// the supervisor times out waiting for a port file that will never appear.
+/// 200 keeps the scan bounded while leaving room for any realistic number of
+/// co-located instances.
+pub const PORT_SCAN_WINDOW: u16 = 200;
+
 /// Parse `input` as `HOST[:PORT]` (see module docs for the exact grammar).
 pub fn parse_host_port(input: &str, default_port: u16) -> Result<HostPort, String> {
     let raw = input.trim();
