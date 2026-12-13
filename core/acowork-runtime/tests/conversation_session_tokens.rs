@@ -484,7 +484,7 @@ fn session_tokens_wire_format_is_stable() {
 //     "restore loads full session because meta.json never recorded the
 //     compaction offset" bug) ────────────────────────────────────────
 
-use acowork_runtime::conversation::CompactionEventMeta;
+use acowork_runtime::conversation::{CompactionEventMeta, CompactionMode};
 
 /// After `append_compaction_event`, the offset must be visible in
 /// `build_meta()` immediately (the writer uses a sync handshake) and
@@ -511,6 +511,9 @@ async fn compaction_offset_persists_to_meta_after_append() {
         before_tokens: 1000,
         after_tokens: 500,
         llm_rounds: 0,
+        mode: CompactionMode::Llm,
+        rounds_folded: 0,
+        folded_tool_ids: Vec::new(),
     };
     session.append_compaction_event("summary", compact_meta);
 
@@ -635,6 +638,9 @@ async fn clone_shares_last_compaction_offset_arc() {
         before_tokens: 0,
         after_tokens: 0,
         llm_rounds: 0,
+        mode: CompactionMode::Llm,
+        rounds_folded: 0,
+        folded_tool_ids: Vec::new(),
     };
     session.append_compaction_event("summary", compact_meta);
 

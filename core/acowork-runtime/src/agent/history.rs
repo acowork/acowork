@@ -372,6 +372,11 @@ pub(crate) struct ClearRoundReport {
     /// Tool call ids that were folded (idempotent calls contribute empty).
     pub cleared_tool_ids: Vec<String>,
     /// Total bytes reclaimed (sum of original content lengths).
+    ///
+    /// Read by the tests that pin the clear-round accounting; production does
+    /// not consume the sum yet, so it is dead code in a lib-only build (and
+    /// `clippy --all-targets -D warnings` runs one).
+    #[cfg_attr(not(test), allow(dead_code))]
     pub bytes_reclaimed: usize,
 }
 

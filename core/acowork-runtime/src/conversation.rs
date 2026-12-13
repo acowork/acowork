@@ -497,8 +497,8 @@ pub struct CompactionEventMeta {
     /// History token estimate after compaction (diagnostic only).
     pub after_tokens: u64,
     /// How many LLM stream rounds the summarizer took (1 = first-shot text;
-    /// >1 = tool-stub continuations). Diagnostic / UI only; absent on older
-    /// events → 0.
+    /// more than 1 = tool-stub continuations). Diagnostic / UI only; absent
+    /// on older events → 0.
     #[serde(default, skip_serializing_if = "is_zero_u32")]
     pub llm_rounds: u32,
     /// Production path: LLM summary (default) or tool-fold fallback.

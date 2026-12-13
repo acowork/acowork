@@ -442,8 +442,10 @@ mod tests {
         // Package ships the new default only — the stale config path is gone.
         std::fs::write(dir.join("assets/avatar.jpg"), b"jpg").unwrap();
 
-        let mut cfg = crate::agent_config::AgentConfig::default();
-        cfg.avatar = Some("assets/avatar.png".to_string());
+        let cfg = crate::agent_config::AgentConfig {
+            avatar: Some("assets/avatar.png".to_string()),
+            ..Default::default()
+        };
         let manifest = acowork_core::AgentManifest::from_toml(
             r#"
             agent_id = "com.test.weather"
@@ -483,8 +485,10 @@ mod tests {
         std::fs::write(dir.join("assets/avatar-02.png"), b"png").unwrap();
         std::fs::write(dir.join("assets/avatar.jpg"), b"jpg").unwrap();
 
-        let mut cfg = crate::agent_config::AgentConfig::default();
-        cfg.avatar = Some("assets/avatar-02.png".to_string());
+        let cfg = crate::agent_config::AgentConfig {
+            avatar: Some("assets/avatar-02.png".to_string()),
+            ..Default::default()
+        };
         let manifest = acowork_core::AgentManifest::from_toml(
             r#"
             agent_id = "com.test.weather"
