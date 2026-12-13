@@ -186,6 +186,13 @@ if [ "$OS" = "linux" ]; then
     ORT_ARCHIVE_EXT="tgz"
 elif [ "$OS" = "macos" ]; then
     ORT_PLATFORM="osx"
+    # Microsoft publishes Apple Silicon builds as `osx-arm64`, while Linux uses
+    # `linux-aarch64`. The shared normalisation above picks the Linux spelling,
+    # so v0.1.1's macOS build 404'd on `onnxruntime-osx-aarch64-1.22.0.tgz`
+    # (the assets are osx-arm64 / osx-x86_64 / osx-universal2).
+    if [ "$ARCH" = "aarch64" ]; then
+        ARCH="arm64"
+    fi
     ORT_LIB_NAME="libonnxruntime.dylib"
     ORT_ARCHIVE_EXT="tgz"
 fi

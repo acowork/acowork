@@ -70,16 +70,40 @@ function signatures() {
     .map((sig) => ({ sig, artifact: sig.slice(0, -'.sig'.length) }));
 }
 
+// The artifact the in-app updater can actually install, per platform.
+//
+// `bundle.targets` is "all", so Windows produces an NSIS `-setup.exe` *and* an
+// MSI, each with its own `.sig` — and the updater only knows how to apply the
+// NSIS one. Requiring "exactly one .sig" therefore failed every Windows
+// release (v0.1.1 died here after a successful 40-minute build); picking
+// `found[0]` instead would silently hand users an MSI the plugin cannot run.
+// Order matters: NSIS before MSI, AppImage before anything else on Linux.
+const UPDATER_TARGET = [
+  /-setup\.exe$/, // Windows NSIS — the updater's own installer format
+  /\.AppImage$/, // Linux
+  /\.app\.tar\.gz$/, // macOS
+];
+
+function pickUpdaterArtifact(found, key) {
+  for (const re of UPDATER_TARGET) {
+    const hits = found.filter((f) => re.test(f.artifact));
+    if (hits.length === 1) return hits[0];
+    if (hits.length > 1) {
+      throw new Error(
+        `ambiguous ${key}: ${hits.length} artifacts match ${re}: ${hits.map((h) => h.artifact).join(', ')}`,
+      );
+    }
+  }
+  // No known updater target: accept a lone signature (an unusual packaging
+  // config), and refuse to guess when there is more than one.
+  if (found.length === 1) return found[0];
+  throw new Error(`no updater artifact for ${key} among: ${found.map((f) => f.artifact).join(', ')}`);
+}
+
 function fragment() {
   const key = platformKey();
   const found = signatures();
-  // Two updater artifacts on one platform means the config produced an extra
-  // bundle (e.g. both NSIS and MSI). Picking one silently would point every
-  // user of this platform at a file we did not intend.
-  if (found.length !== 1) {
-    throw new Error(`expected exactly one .sig for ${key}, found ${found.length}: ${found.map((f) => f.sig).join(', ')}`);
-  }
-  const { sig, artifact } = found[0];
+  const { sig, artifact } = pickUpdaterArtifact(found, key);
   const body = {
     platform: key,
     url: artifact,
