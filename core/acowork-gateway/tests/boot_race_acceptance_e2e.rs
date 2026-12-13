@@ -216,8 +216,7 @@ fn log_tail(home: &Path, lines: usize) -> String {
     let dir = home.join("data").join("logs");
     let mut newest: Option<(std::time::SystemTime, PathBuf)> = None;
     let Ok(entries) = fs::read_dir(&dir) else {
-        return format!("(no log dir at {})
-", dir.display());
+        return format!("(no log dir at {})", dir.display());
     };
     for entry in entries.flatten() {
         let path = entry.path();
@@ -232,19 +231,14 @@ fn log_tail(home: &Path, lines: usize) -> String {
         }
     }
     let Some((_, path)) = newest else {
-        return format!("(no log files under {})
-", dir.display());
+        return format!("(no log files under {})", dir.display());
     };
     let Ok(body) = fs::read_to_string(&path) else {
-        return format!("(unreadable {})
-", path.display());
+        return format!("(unreadable {})", path.display());
     };
     let all: Vec<&str> = body.lines().collect();
     let start = all.len().saturating_sub(lines);
-    format!("{:?}
-{}
-", path, all[start..].join("
-"))
+    format!("{:?}\n{}", path, all[start..].join("\n"))
 }
 
 /// Minimal raw-socket HTTP/1.1 GET → body (None on connect/parse failure).
