@@ -507,16 +507,16 @@ export function loadConversationPins(): Record<string, number> {
 }
 
 /**
- * Ctrl/Cmd+Shift+F → the palette's search mode, Ctrl/Cmd+Shift+N → create.
+ * Alt+F → the palette's search mode, Alt+N → create.
  * `null` for every other key, so the caller can bail without repeating the
  * modifier test. Pure and exported: `AppLayout` owns the listener, and a
  * keydown handler is the one thing a component test cannot reach cheaply.
  */
 export function paletteModeForShortcut(e: KeyboardEvent): TreePalette["mode"] | null {
-    if (!(e.ctrlKey || e.metaKey) || !e.shiftKey || e.altKey) return null;
-    const key = e.key.toLowerCase();
-    if (key === "f") return "search";
-    if (key === "n") return "create";
+    if (!e.altKey || e.ctrlKey || e.metaKey || e.shiftKey) return null;
+    // `code`, not `key`: macOS Option+F reports "ƒ", the physical key does not drift.
+    if (e.code === "KeyF") return "search";
+    if (e.code === "KeyN") return "create";
     return null;
 }
 

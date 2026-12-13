@@ -12,23 +12,23 @@ const key = (init: KeyboardEventInit & { key: string }) =>
   new KeyboardEvent("keydown", init);
 
 describe("paletteModeForShortcut", () => {
-  it("maps Ctrl+Shift+F to search and Ctrl+Shift+N to create", () => {
-    expect(paletteModeForShortcut(key({ key: "f", ctrlKey: true, shiftKey: true }))).toBe("search");
-    expect(paletteModeForShortcut(key({ key: "n", ctrlKey: true, shiftKey: true }))).toBe("create");
-    // Upper case when Shift is held — the mapping must not care.
-    expect(paletteModeForShortcut(key({ key: "F", ctrlKey: true, shiftKey: true }))).toBe("search");
-    expect(paletteModeForShortcut(key({ key: "N", ctrlKey: true, shiftKey: true }))).toBe("create");
+  it("maps Alt+F to search and Alt+N to create", () => {
+    expect(paletteModeForShortcut(key({ key: "f", code: "KeyF", altKey: true }))).toBe("search");
+    expect(paletteModeForShortcut(key({ key: "n", code: "KeyN", altKey: true }))).toBe("create");
   });
 
-  it("accepts Cmd on macOS", () => {
-    expect(paletteModeForShortcut(key({ key: "f", metaKey: true, shiftKey: true }))).toBe("search");
+  it("reads the physical key, so a mangled Alt glyph still maps", () => {
+    // macOS Option+F / Option+N are dead keys producing "ƒ" / "˜".
+    expect(paletteModeForShortcut(key({ key: "ƒ", code: "KeyF", altKey: true }))).toBe("search");
+    expect(paletteModeForShortcut(key({ key: "˜", code: "KeyN", altKey: true }))).toBe("create");
   });
 
   it("ignores every other combination", () => {
-    expect(paletteModeForShortcut(key({ key: "f", ctrlKey: true }))).toBeNull();
-    expect(paletteModeForShortcut(key({ key: "f", shiftKey: true }))).toBeNull();
-    expect(paletteModeForShortcut(key({ key: "f", ctrlKey: true, shiftKey: true, altKey: true }))).toBeNull();
-    // Ctrl+Shift+P is the blocked Print/command key, not the palette.
-    expect(paletteModeForShortcut(key({ key: "p", ctrlKey: true, shiftKey: true }))).toBeNull();
+    expect(paletteModeForShortcut(key({ key: "f", code: "KeyF" }))).toBeNull();
+    expect(paletteModeForShortcut(key({ key: "n", code: "KeyN", shiftKey: true }))).toBeNull();
+    expect(paletteModeForShortcut(key({ key: "f", code: "KeyF", ctrlKey: true, altKey: true }))).toBeNull();
+    expect(paletteModeForShortcut(key({ key: "n", code: "KeyN", altKey: true, shiftKey: true }))).toBeNull();
+    // Alt+P is not the palette.
+    expect(paletteModeForShortcut(key({ key: "p", code: "KeyP", altKey: true }))).toBeNull();
   });
 });

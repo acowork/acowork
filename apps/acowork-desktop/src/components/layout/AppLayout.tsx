@@ -1250,7 +1250,7 @@ export function AppLayout() {
     currentView === "docs" ||
     currentView === "extensions" ||
     currentView === "app";
-  // ── Command palette shortcuts: Ctrl/Cmd+Shift+F (search) / +N (create) ──
+  // ── Command palette shortcuts: Alt+F (search) / Alt+N (create) ──
   // Window-level so they fire wherever the focus is (the same reason the
   // ADR-081 search shortcut lived here). The palette is rendered by
   // `AgentList`, which only exists in the tree shell — off that shell the
