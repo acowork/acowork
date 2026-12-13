@@ -70,21 +70,17 @@ jobs:
       # the npm core:build:* scripts run cargo with --manifest-path core/. Pin
       # the target dir so both agree; Tauri's bundle output follows it too.
       CARGO_TARGET_DIR: ${{ github.workspace }}/target
-      # Signing is opt-in, through a repository variable. A .p12 that does not
-      # import does not make Tauri fall back to an unsigned bundle — it aborts
-      # the whole macOS build ("failed to import keychain certificate"), which
-      # is what killed v0.1.3 after the app itself had already been built. So
-      # the credentials are only handed over when vars.MACOS_SIGN is true;
-      # otherwise macOS ships unsigned (right-click → Open on first launch) and
-      # Windows/Linux are unaffected. Flip the variable once a Developer ID
-      # certificate and its password are known to import on the runner.
-      APPLE_CERTIFICATE: ${{ vars.MACOS_SIGN == 'true' && secrets.APPLE_CERTIFICATE || '' }}
-      APPLE_CERTIFICATE_PASSWORD: ${{ vars.MACOS_SIGN == 'true' && secrets.APPLE_CERTIFICATE_PASSWORD || '' }}
-      # Optional: set only if Tauri cannot infer the identity from the .p12.
-      APPLE_SIGNING_IDENTITY: ${{ vars.MACOS_SIGN == 'true' && secrets.APPLE_SIGNING_IDENTITY || '' }}
-      APPLE_ID: ${{ vars.MACOS_SIGN == 'true' && secrets.APPLE_ID || '' }}
-      APPLE_PASSWORD: ${{ vars.MACOS_SIGN == 'true' && secrets.APPLE_PASSWORD || '' }}
-      APPLE_TEAM_ID: ${{ vars.MACOS_SIGN == 'true' && secrets.APPLE_TEAM_ID || '' }}
+      # Apple code signing is opt-in, through vars.MACOS_SIGN == 'true'.
+      #
+      # It cannot be expressed as `APPLE_CERTIFICATE: ${{ ... || '' }}` here:
+      # Tauri tests for these with `env::var(...).ok()`, so an EMPTY STRING
+      # counts as "a certificate was provided" — it then runs `security import`
+      # on an empty base64 blob and aborts the bundle with
+      # "SecKeychainItemImport: One or more parameters passed to a function were
+      # not valid / failed to import keychain certificate". That is what killed
+      # v0.1.3 after the app had already been built and what the previous gate
+      # still reproduced. The variables must be ABSENT, so they live on the
+      # packaging step below instead of in this job-wide env.
       WINDOWS_CERTIFICATE: ${{ secrets.WINDOWS_CERTIFICATE }}
       WINDOWS_CERTIFICATE_PASSWORD: ${{ secrets.WINDOWS_CERTIFICATE_PASSWORD }}
       # Reserved until createUpdaterArtifacts is enabled (RELEASING.md §4).
@@ -164,7 +160,20 @@ jobs:
       # anything: "FATAL ERROR: Reached heap limit". 4 GB sits above what the
       # transform actually needs and still inside the runner's RAM, so raise the
       # cap here rather than discovering it again per platform.
+      - name: Stage sidecars and bundle installers (signed macOS)
+        if: runner.os == 'macOS' && vars.MACOS_SIGN == 'true'
+        env:
+          NODE_OPTIONS: --max-old-space-size=4096
+          APPLE_CERTIFICATE: ${{ secrets.APPLE_CERTIFICATE }}
+          APPLE_CERTIFICATE_PASSWORD: ${{ secrets.APPLE_CERTIFICATE_PASSWORD }}
+          APPLE_SIGNING_IDENTITY: ${{ secrets.APPLE_SIGNING_IDENTITY }}
+          APPLE_ID: ${{ secrets.APPLE_ID }}
+          APPLE_PASSWORD: ${{ secrets.APPLE_PASSWORD }}
+          APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
+        run: ${{ matrix.pack }}
+
       - name: Stage sidecars and bundle installers
+        if: runner.os != 'macOS' || vars.MACOS_SIGN != 'true'
         env:
           NODE_OPTIONS: --max-old-space-size=4096
         run: ${{ matrix.pack }}
