@@ -1161,7 +1161,10 @@
       "searchFilesMode": "파일 이름으로 검색",
       "searchContentMode": "내용으로 검색",
       "matchCase": "대소문자 구분",
-      "matchWholeWord": "단어 단위 검색"
+      "matchWholeWord": "단어 단위 검색",
+      "sourceLabel": "탐색 소스",
+      "sourceWorkspace": "워크스페이스",
+      "sourceDocs": "문서 라이브러리"
     },
     "contextMenu": {
       "addToDocLibrary": "문서 라이브러리에 추가",

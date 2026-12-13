@@ -1160,7 +1160,10 @@
       "searchFilesMode": "ファイル名で検索",
       "searchContentMode": "内容で検索",
       "matchCase": "大文字小文字を区別",
-      "matchWholeWord": "単語単位で検索"
+      "matchWholeWord": "単語単位で検索",
+      "sourceLabel": "参照元",
+      "sourceWorkspace": "ワークスペース",
+      "sourceDocs": "ドキュメントライブラリ"
     },
     "contextMenu": {
       "addToDocLibrary": "ドキュメントライブラリに追加",

@@ -33,6 +33,7 @@ import { useTranslation } from "../../i18n/useTranslation";
 import { useDocTreeStore } from "../../stores/doc/treeStore";
 import { useDocEditorStore } from "../../stores/doc/editorStore";
 import { useDocHealthStore } from "../../stores/doc/healthStore";
+import { useFileEditorStore } from "../../stores/fileEditorStore";
 import { useToast } from "../../components/common/ToastProvider";
 import { ConfirmDialog } from "../../components/common/ConfirmDialog";
 import { cn } from "../../lib/utils";
@@ -40,6 +41,7 @@ import { listRowHover, listRowSelected } from "../../lib/ui-styles";
 import { CAPSULE_PANE_CN } from "../../components/common/capsule";
 import { DOC_ROOT_DIR_ID, docFileName, docPathOf } from "../../lib/doc-types";
 import type { DirMeta, DocMeta, LibraryMeta } from "../../lib/doc-types";
+import { docEntryFromMeta } from "../../lib/docEntry";
 import { LibraryIcon } from "./LibraryIcon";
 import { LibraryAvatar } from "./LibraryAvatar";
 import { RowActionsMenu } from "./RowActionsMenu";
@@ -85,6 +87,24 @@ function useActivateDocsView(): () => void {
 }
 
 /**
+ * How a doc / library / folder click should open.
+ *
+ * - `docs-view` (default): switch to the Docs workbench + `requestOpen` /
+ *   `enterLibrary` / `enterFolder` (existing left-nav / Docs view behaviour).
+ * - `editor-panel`: stay on Chat; click selects, double-click opens into the
+ *   middle `FileEditorPanel` via `openDocEntry` (same as workspace FileTree).
+ *   Library / folder clicks only expand the tree — they must not call
+ *   `focusExplorer` (that would stash the Docs-view editor) or flip
+ *   `currentView` away from chat.
+ */
+type DocTreeOpenMode = "docs-view" | "editor-panel";
+const DocTreeOpenModeContext = createContext<DocTreeOpenMode>("docs-view");
+
+function useDocTreeOpenMode(): DocTreeOpenMode {
+  return useContext(DocTreeOpenModeContext);
+}
+
+/**
  * 树的行缩进几何 —— 只有这两个数字，一处定义。
  *
  * 每级步长 = 一个行内图标的宽（14px，与 `SetiIcon size={14}` / 目录图标的
@@ -121,10 +141,19 @@ export function DocTreeSidebar({
   embedded = false,
   /** Embedded only: switch the workbench center pane to Docs. */
   onActivateView,
+  /**
+   * Right-rail WorkspaceExplorer Docs source: fill the panel height and open
+   * entries into FileEditorPanel instead of the Docs workbench.
+   */
+  openInEditorPanel = false,
+  /** Grow with the host (workspace panel). Overrides the AgentList max-height. */
+  fillHeight = false,
 }: {
   width?: number;
   embedded?: boolean;
   onActivateView?: () => void;
+  openInEditorPanel?: boolean;
+  fillHeight?: boolean;
 }) {
   const { t } = useTranslation();
   const toast = useToast();
@@ -135,9 +164,17 @@ export function DocTreeSidebar({
   const loadingDirs = useDocTreeStore((s) => s.loadingDirs);
   const refreshingVisible = useDocTreeStore((s) => s.refreshingVisible);
   const refreshVisible = useDocTreeStore((s) => s.refreshVisible);
-  const selectedDocId = useDocEditorStore((s) => s.doc?.meta.doc_id ?? null);
+  const docsViewSelectedDocId = useDocEditorStore((s) => s.doc?.meta.doc_id ?? null);
+  // Right-rail Docs source: highlight follows tree selection (click = select,
+  // double-click = open) — same contract as the workspace FileTree. Docs view
+  // still highlights the open editor doc.
+  const treeSelectedDocId = useDocTreeStore((s) =>
+    s.selectedNode?.kind === "doc" ? s.selectedNode.id : null,
+  );
+  const selectedDocId = openInEditorPanel ? treeSelectedDocId : docsViewSelectedDocId;
   const treeError = useDocTreeStore((s) => s.error);
   const clearTreeError = useDocTreeStore((s) => s.clearError);
+  const openMode: DocTreeOpenMode = openInEditorPanel ? "editor-panel" : "docs-view";
 
   const [editing, setEditing] = useState<InlineEdit>(null);
   const [uploading, setUploading] = useState(false);
@@ -239,14 +276,15 @@ export function DocTreeSidebar({
   };
 
   return (
+    <DocTreeOpenModeContext.Provider value={openMode}>
     <DocsViewActivateContext.Provider value={onActivateView ?? null}>
     <aside
       className={cn(
-        embedded
-          ? "flex w-full min-h-0 flex-col text-xs"
+        embedded || fillHeight
+          ? "flex w-full min-h-0 flex-1 flex-col text-xs"
           : cn(CAPSULE_PANE_CN, "h-full shrink-0 bg-nav-surface text-xs"),
       )}
-      style={embedded ? undefined : { width: width ?? 240 }}
+      style={embedded || fillHeight ? undefined : { width: width ?? 240 }}
       aria-label={t("doc.sidebarLabel")}
     >
       {/* Hidden picker always mounted — library/folder `⋯` → upload. */}
@@ -269,9 +307,10 @@ export function DocTreeSidebar({
           所指的容器里；新建库保留底部的整宽按钮（与 ProjectSidebar 同一语法），
           顶部的 + 是它的重复入口，已删。
 
-          Embedded under AgentList Docs L1: skip the title band — the L1
-          header already names Docs. */}
-      {!embedded && (
+          Embedded under AgentList Docs L1 / right-rail editor-panel: skip the
+          title band — the host already names Docs, and `goDocHome()` would
+          stash the Docs workbench editor while Chat stays on screen. */}
+      {!embedded && !openInEditorPanel && (
         <div className="flex min-h-[var(--ui-list-header-h)] items-center gap-1 border-b border-border-divider px-3">
           <BookOpen className="mr-1 h-3.5 w-3.5 text-text-tertiary" aria-hidden />
           <button
@@ -301,7 +340,7 @@ export function DocTreeSidebar({
       <div
         className={cn(
           "min-h-0 overflow-y-auto px-1 py-1",
-          embedded ? "max-h-[min(420px,50vh)]" : "flex-1",
+          fillHeight ? "flex-1" : embedded ? "max-h-[min(420px,50vh)]" : "flex-1",
         )}
         role="tree"
         aria-label={t("doc.treeLabel")}
@@ -397,6 +436,7 @@ export function DocTreeSidebar({
       )}
     </aside>
     </DocsViewActivateContext.Provider>
+    </DocTreeOpenModeContext.Provider>
   );
 }
 
@@ -627,6 +667,7 @@ function LibraryRow({
   const libraryTitle = dirLabel(library, libraryLabels, t(MINE_LABEL_KEY));
   const copyPath = useCopyPath();
   const activateDocsView = useActivateDocsView();
+  const openMode = useDocTreeOpenMode();
   // The row's actions are offered but not performed when the doc service is
   // offline — the trigger stays reachable (same rule as the sidebar header).
   const healthy = useDocHealthStore((s) => s.healthy);
@@ -654,12 +695,15 @@ function LibraryRow({
       <SidebarEntityRow
         selected={selected}
         onClick={() => {
-          // Tree row: each click toggles expand/collapse and focuses the
-          // library overview. Chevron is status-only (too small to hit).
-          activateDocsView();
+          // Tree row: each click toggles expand/collapse. Docs-view mode also
+          // focuses the library overview; editor-panel mode stays on Chat and
+          // only mutates tree expand / selection.
+          if (openMode === "docs-view") activateDocsView();
           if (isOpen) {
             const tree = useDocTreeStore.getState();
-            useDocEditorStore.getState().focusExplorer();
+            if (openMode === "docs-view") {
+              useDocEditorStore.getState().focusExplorer();
+            }
             tree.selectNode({
               kind: "dir",
               id: library.dir_id,
@@ -668,6 +712,16 @@ function LibraryRow({
             tree.setFocusedLibrary(library.dir_id);
             tree.setFocusedDir(null);
             tree.collapseDir(library.dir_id);
+          } else if (openMode === "editor-panel") {
+            const tree = useDocTreeStore.getState();
+            tree.selectNode({
+              kind: "dir",
+              id: library.dir_id,
+              name: libraryTitle,
+            });
+            tree.setFocusedLibrary(library.dir_id);
+            tree.setFocusedDir(null);
+            void tree.expandDir(library.dir_id);
           } else {
             enterLibrary(library.dir_id, libraryTitle);
           }
@@ -866,6 +920,7 @@ function DirRow({
   const { t } = useTranslation();
   const copyPath = useCopyPath();
   const activateDocsView = useActivateDocsView();
+  const openMode = useDocTreeOpenMode();
   const isOpen = !!expanded[dir.dir_id];
   // depth 0 = root 的直接子节点 = 文档库（有图标/描述/所有者）；
   // 再往下才是普通目录，不渲染库语义。
@@ -909,8 +964,12 @@ function DirRow({
             // → expand; ← collapse (same as body click toggle).
             if (e.key === "ArrowRight" && !isOpen) {
               e.preventDefault();
-              activateDocsView();
-              enterFolder(dir.dir_id, dir.name);
+              if (openMode === "docs-view") {
+                activateDocsView();
+                enterFolder(dir.dir_id, dir.name);
+              } else {
+                void useDocTreeStore.getState().expandDir(dir.dir_id);
+              }
             } else if (e.key === "ArrowLeft" && isOpen) {
               e.preventDefault();
               useDocTreeStore.getState().collapseDir(dir.dir_id);
@@ -1055,17 +1114,28 @@ function DirRow({
   );
 
   async function toggle() {
-    // Tree row: each click toggles expand/collapse and focuses the folder
-    // overview in the center pane.
-    activateDocsView();
+    // Tree row: each click toggles expand/collapse. Docs-view mode also
+    // focuses the folder overview; editor-panel mode only mutates the tree.
+    if (openMode === "docs-view") activateDocsView();
     if (isOpen) {
       const tree = useDocTreeStore.getState();
-      useDocEditorStore.getState().focusExplorer();
+      if (openMode === "docs-view") {
+        useDocEditorStore.getState().focusExplorer();
+      }
       const libId = libraryIdOwningDir(dir.dir_id, tree.nodes);
       tree.selectNode({ kind: "dir", id: dir.dir_id, name: dir.name });
       if (libId) tree.setFocusedLibrary(libId);
       tree.setFocusedDir(dir.dir_id === libId ? null : dir.dir_id);
       tree.collapseDir(dir.dir_id);
+      return;
+    }
+    if (openMode === "editor-panel") {
+      const tree = useDocTreeStore.getState();
+      const libId = libraryIdOwningDir(dir.dir_id, tree.nodes);
+      tree.selectNode({ kind: "dir", id: dir.dir_id, name: dir.name });
+      if (libId) tree.setFocusedLibrary(libId);
+      tree.setFocusedDir(dir.dir_id === libId ? null : dir.dir_id);
+      await tree.expandDir(dir.dir_id);
       return;
     }
     enterFolder(dir.dir_id, dir.name);
@@ -1102,15 +1172,27 @@ function DocRow({
   // 一行一份状态：行本身是组件，进度只重渲染这一行，不必往上抬。
   const download = useDocDownloads();
   const activateDocsView = useActivateDocsView();
+  const openMode = useDocTreeOpenMode();
   const requestOpen = useDocEditorStore((s) => s.requestOpen);
+  const openDocEntry = useFileEditorStore((s) => s.openDocEntry);
   // 按行订阅而不是逐层透传：两个选择器都只返回布尔值，`openingDocId` 只在
   // 开档 / 结束各翻转一次，一行最多跟着重渲染两次；透传则要改
   // DirContents / LibraryRow / DirRow / DocRow 四层签名（树是递归的）。
   const openingThis = useDocEditorStore((s) => s.openingDocId === doc.doc_id);
   const openingOther = useDocEditorStore((s) => Boolean(s.openingDocId));
+  // editor-panel: also treat a loading FileEditorPanel doc tab as "opening"
+  // so the row highlights immediately on click (same "选中跟着点击走" rule).
+  const editorPanelOpeningThis = useFileEditorStore(
+    (s) =>
+      openMode === "editor-panel" &&
+      s.openFiles.some((f) => f.kind === "doc" && f.docId === doc.doc_id && f.loading),
+  );
   // 选中态跟着「点击」走，而不是跟着「已加载」走：点下去高亮立刻搬到这一行、
   // 原来那行让位。否则请求这段时间里整棵树一动不动 —— 那正是「卡住」的观感。
-  const selected = openingThis || (!openingOther && selectedDocId === doc.doc_id);
+  const selected =
+    openMode === "editor-panel"
+      ? editorPanelOpeningThis || selectedDocId === doc.doc_id
+      : openingThis || (!openingOther && selectedDocId === doc.doc_id);
 
   if (editing?.mode === "rename" && editing.kind === "doc" && editing.id === doc.doc_id) {
     return (
@@ -1118,9 +1200,15 @@ function DocRow({
         initial={doc.name}
         depth={depth}
         onSubmit={async (name) => {
+          // Prefer the FileEditorPanel tab's version after a panel save —
+          // the tree row's `doc.version` can lag until the next refreshDir.
+          const openTab = useFileEditorStore
+            .getState()
+            .openFiles.find((f) => f.kind === "doc" && f.docId === doc.doc_id);
+          const baseVersion = openTab?.docVersion ?? doc.version;
           const ok = await useDocTreeStore
             .getState()
-            .renameDoc(doc.doc_id, parentDirId, doc.version, name);
+            .renameDoc(doc.doc_id, parentDirId, baseVersion, name);
           // 改名后名称变了，编辑器打开的最新元数据也需刷新（重拉）
           if (ok && useDocEditorStore.getState().doc?.meta.doc_id === doc.doc_id) {
             await useDocEditorStore.getState().reload();
@@ -1148,13 +1236,26 @@ function DocRow({
         <button
           type="button"
           onClick={() => {
-            // 选中跟随打开（权限卡片切到本文档，设计 §9）
-            activateDocsView();
+            // Select always. Docs view still opens on single click (workbench
+            // affordance). Right-rail editor-panel matches workspace FileTree:
+            // click = select only; open is onDoubleClick below.
             useDocTreeStore
               .getState()
               .selectNode({ kind: "doc", id: doc.doc_id, name: doc.name });
             rememberLibraryForDoc(doc.doc_id);
+            if (openMode === "editor-panel") return;
+            activateDocsView();
             void requestOpen(doc.doc_id);
+          }}
+          onDoubleClick={() => {
+            if (openMode !== "editor-panel") return;
+            useDocTreeStore
+              .getState()
+              .selectNode({ kind: "doc", id: doc.doc_id, name: doc.name });
+            rememberLibraryForDoc(doc.doc_id);
+            openDocEntry(
+              docEntryFromMeta(doc, docPathOf(parentPath, docFileName(doc))),
+            );
           }}
           className="flex min-w-0 flex-1 items-center gap-1.5 py-0.5 text-left select-none"
         >

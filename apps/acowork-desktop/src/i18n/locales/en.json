@@ -972,7 +972,10 @@
       "searchFilesMode": "Search file names",
       "searchContentMode": "Search file contents",
       "matchCase": "Match case",
-      "matchWholeWord": "Match whole word"
+      "matchWholeWord": "Match whole word",
+      "sourceLabel": "Browse source",
+      "sourceWorkspace": "Workspace",
+      "sourceDocs": "Doc library"
     },
     "contextMenu": {
       "addToDocLibrary": "Add to document library",

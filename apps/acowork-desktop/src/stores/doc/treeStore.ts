@@ -29,6 +29,7 @@ import {
   workflowRootEntries,
 } from "../../lib/userDocs";
 import { useDocEditorStore } from "./editorStore";
+import { useFileEditorStore } from "../fileEditorStore";
 
 /** 树中选中的节点（权限卡片的作用对象，设计 §9） */
 export interface DocSelectedNode {
@@ -439,24 +440,36 @@ export const useDocTreeStore = create<DocTreeState>((set, get) => ({
     try {
       await docApi.deleteDir(dirId);
       // 目录级联删除（含其下所有文档）：移除该目录的展开态与缓存。
-      // 编辑器若正打开被删目录下的文档，后续保存会因文档不存在而报错，
-      // 由 editorStore.save 的错误路径提示用户（无法在此精确枚举被删 doc）。
       // 选中节点在被删子树内 → 清空（权限卡片不能指向鬼魂节点）。遍历必须在
       // 删缓存之前进行：从 dirId 往下走才能覆盖全部已加载后代（树节点
       // 只有加载后才能被点击选中，缓存遍历足以判定命中）。
+      // 同时关掉 FileEditorPanel 里已加载子树中的 doc tabs（右侧文档库打开的），
+      // 与 docs 编辑器 closeDoc 对称；未加载进缓存的子孙仍只能靠后续保存 404。
       const sel = get().selectedNode;
-      if (sel) {
+      const doomedDocIds: string[] = [];
+      {
         const stack = [dirId];
-        let hit = sel.kind === "dir" && sel.id === dirId;
-        while (stack.length && !hit) {
+        let hit = sel?.kind === "dir" && sel.id === dirId;
+        while (stack.length) {
           const id = stack.pop()!;
           const n = get().nodes[id];
           if (!n) continue;
-          if (sel.kind === "doc" && n.files.some((f) => f.doc_id === sel.id)) hit = true;
-          if (sel.kind === "dir" && n.dirs.some((d) => d.dir_id === sel.id)) hit = true;
+          for (const f of n.files) {
+            if (!f.deleted) doomedDocIds.push(f.doc_id);
+            if (sel?.kind === "doc" && f.doc_id === sel.id) hit = true;
+          }
+          if (sel?.kind === "dir" && n.dirs.some((d) => d.dir_id === sel.id)) hit = true;
           n.dirs.forEach((d) => stack.push(d.dir_id));
         }
         if (hit) set({ selectedNode: null });
+      }
+      if (doomedDocIds.length > 0) {
+        useFileEditorStore.getState().closeDocTabs(doomedDocIds);
+      }
+      // Docs workbench: if the open doc lived under this dir, close it too.
+      const ed = useDocEditorStore.getState();
+      if (ed.doc && doomedDocIds.includes(ed.doc.meta.doc_id)) {
+        ed.closeDoc();
       }
       set((s) => {
         const expanded = { ...s.expanded };
@@ -526,12 +539,17 @@ export const useDocTreeStore = create<DocTreeState>((set, get) => ({
 
   renameDoc: async (docId, parentDirId, baseVersion, newTitle) => {
     try {
-      await docApi.renameDoc(docId, baseVersion, newTitle);
+      const meta = await docApi.renameDoc(docId, baseVersion, newTitle);
       // 权限卡片跟随改名（id 不变，名字变了）
       const sel = get().selectedNode;
       if (sel?.kind === "doc" && sel.id === docId) {
         set({ selectedNode: { ...sel, name: newTitle } });
       }
+      // FileEditorPanel tab (right-rail open) keeps its title / version in sync.
+      useFileEditorStore.getState().patchDocTabMeta(docId, {
+        name: newTitle,
+        version: meta.version,
+      });
       await get().refreshDir(parentDirId);
       return true;
     } catch (e) {
@@ -549,6 +567,8 @@ export const useDocTreeStore = create<DocTreeState>((set, get) => ({
       if (ed.doc?.meta.doc_id === docId) {
         ed.closeDoc();
       }
+      // Right-rail FileEditorPanel tab opened via openDocEntry — same gate.
+      useFileEditorStore.getState().closeDocTabs([docId]);
       // 选中节点被删 → 回退到打开的文档或清空（权限卡片不能指向鬼魂节点）
       const sel = get().selectedNode;
       if (sel?.kind === "doc" && sel.id === docId) {
