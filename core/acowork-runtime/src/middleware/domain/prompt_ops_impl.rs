@@ -1,0 +1,182 @@
+//! [`PromptOpsService`] — the reload, reset, and builtin-tools bodies.
+
+use std::path::Path;
+use std::sync::Arc;
+
+use crate::middleware::domain::agent::agent_core::AgentCore;
+use crate::middleware::domain::agent::inbound::InboundMessage;
+use crate::middleware::domain::agent::level_config::{dispatch_agent_level, SharedDispatchSender};
+use crate::middleware::domain::agent_config::AgentToolEntry;
+use crate::middleware::domain::package::framework_defaults::WriteDefaultError;
+use crate::service::prompt_ops::{
+    PromptOpError, PromptOpsService, PromptResetOutcome, PromptRuntime,
+};
+use crate::middleware::domain::skills::SkillLayers;
+
+pub struct RuntimePromptOpsService;
+
+#[async_trait::async_trait]
+impl PromptOpsService for RuntimePromptOpsService {
+    fn overridable_count(&self) -> usize {
+        crate::middleware::domain::package::prompt_builder::OVERRIDABLE_PROMPTS.len()
+    }
+
+    async fn reload_live(
+        &self,
+        rt: &PromptRuntime,
+        core: &Arc<AgentCore>,
+    ) -> Result<bool, PromptOpError> {
+        crate::middleware::domain::package::prompt_builder::reload_prompts_into_core(&rt.package_dir, core)
+            .map_err(|e| PromptOpError::Dispatch(e.to_string()))?;
+
+        match SkillLayers::new(&rt.package_dir, &rt.work_dir).load() {
+            Ok(merged) => {
+                dispatch_agent_level(
+                    &rt.dispatch,
+                    &rt.agent_id,
+                    "skill_registry_reload",
+                    InboundMessage::UpdateSkillRegistry {
+                        registry: merged.into_registry(),
+                    },
+                )
+                .await;
+            }
+            Err(error) => {
+                tracing::warn!(agent_id = %rt.agent_id, %error, "skill registry reload failed")
+            }
+        }
+        Ok(self.rebuild_system_prompt(rt).await)
+    }
+
+    fn reset_files(
+        &self,
+        package_dir: &Path,
+        files: Option<Vec<String>>,
+        role: Option<&str>,
+        description: &str,
+    ) -> Result<PromptResetOutcome, WriteDefaultError> {
+        let requested = files.unwrap_or_else(|| {
+            crate::middleware::domain::package::framework_defaults::FRAMEWORK_DEFAULT_PROMPTS
+                .iter()
+                .map(|entry| entry.filename.to_string())
+                .collect()
+        });
+        let mut outcome = PromptResetOutcome::default();
+        for filename in requested {
+            match crate::middleware::domain::package::framework_defaults::write_default(
+                package_dir,
+                &filename,
+                role,
+                description,
+            ) {
+                Ok(bytes) => {
+                    tracing::info!(file = %filename, bytes, "prompt reset to the framework default");
+                    outcome.reset.push(filename);
+                }
+                Err(WriteDefaultError::NoDefault { filename }) => {
+                    outcome.unsupported.push(filename)
+                }
+                Err(other) => return Err(other),
+            }
+        }
+        Ok(outcome)
+    }
+
+    async fn rebuild_skill_instructions(
+        &self,
+        package_dir: &Path,
+        work_dir: &Path,
+        dispatch: &SharedDispatchSender,
+        agent_id: &str,
+    ) -> bool {
+        crate::middleware::domain::agent::level_config::rebuild_and_dispatch_skill_instructions(
+            &SkillLayers::new(package_dir, work_dir),
+            dispatch,
+            agent_id,
+        )
+        .await
+    }
+
+    async fn broadcast_builtin_tools(&self, rt: &PromptRuntime, entries: &[AgentToolEntry]) {
+        dispatch_agent_level(
+            &rt.dispatch,
+            &rt.agent_id,
+            "builtin_tools",
+            InboundMessage::UpdateBuiltinTools {
+                entries: entries.to_vec(),
+            },
+        )
+        .await;
+        match crate::middleware::domain::package::prompt_builder::compute_skill_instructions_payload(
+            &SkillLayers::new(&rt.package_dir, &rt.work_dir),
+        ) {
+            Ok(summary) => {
+                dispatch_agent_level(
+                    &rt.dispatch,
+                    &rt.agent_id,
+                    "skill_instructions_reload",
+                    InboundMessage::UpdateSkillInstructions {
+                        instructions: summary,
+                    },
+                )
+                .await;
+            }
+            Err(e) => {
+                tracing::warn!(
+                    agent_id = %rt.agent_id,
+                    error = %e,
+                    "skill instructions live-coupling skipped after builtin_tools update (on-disk file is authoritative for next boot)"
+                );
+            }
+        }
+    }
+}
+
+impl RuntimePromptOpsService {
+    async fn rebuild_system_prompt(&self, rt: &PromptRuntime) -> bool {
+        let manifest = match crate::middleware::domain::package::loader::load_manifest(&rt.package_dir) {
+            Ok(m) => m,
+            Err(e) => {
+                tracing::warn!(
+                    agent_id = %rt.agent_id,
+                    error = %e,
+                    "system prompt hot-reload skipped: failed to load manifest (on-disk file is authoritative for next boot)"
+                );
+                return false;
+            }
+        };
+        let skill_mode = crate::middleware::domain::skill_catalog_impl::resolve_skill_mode(
+            &manifest,
+            &rt.work_dir.to_string_lossy(),
+        );
+        let prompt_parts = match crate::middleware::domain::package::prompt_builder::build_system_prompt_with_mode(
+            &SkillLayers::new(&rt.package_dir, &rt.work_dir),
+            skill_mode,
+        ) {
+            Ok(p) => p,
+            Err(e) => {
+                tracing::warn!(
+                    agent_id = %rt.agent_id,
+                    error = %e,
+                    "system prompt hot-reload skipped: failed to rebuild prompt (on-disk file is authoritative for next boot)"
+                );
+                return false;
+            }
+        };
+        let system_prompt = prompt_parts.base.clone();
+        dispatch_agent_level(
+            &rt.dispatch,
+            &rt.agent_id,
+            "system_prompt_reload",
+            InboundMessage::UpdateSystemPrompt { system_prompt },
+        )
+        .await;
+        self.rebuild_skill_instructions(
+            &rt.package_dir,
+            &rt.work_dir,
+            &rt.dispatch,
+            &rt.agent_id,
+        )
+        .await
+    }
+}

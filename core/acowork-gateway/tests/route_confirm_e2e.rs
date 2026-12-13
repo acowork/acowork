@@ -45,8 +45,8 @@ use std::time::{Duration, Instant};
 use acowork_core::mqtt_proto::{
     self, data_envelope, AgentIdentity, AgentStatus, DataEnvelope, InstalledAgentInfo,
 };
-use acowork_runtime::agent::chat_router::{ChatSessionManager, RouteAnswer};
-use acowork_runtime::agent::inbound::IntentEnvelope;
+use acowork_runtime::middleware::domain::agent::chat_router::{ChatSessionManager, RouteAnswer};
+use acowork_runtime::middleware::domain::agent::inbound::IntentEnvelope;
 use prost::Message as _;
 use rumqttc::{AsyncClient, Event, Incoming, MqttOptions, QoS};
 
@@ -124,7 +124,14 @@ fn temp_home(tag: &str) -> PathBuf {
 /// the same shape as `chat_sessions_e2e::boot_multi_user`.
 fn boot_multi_user(tag: &str) -> (Gateway, String /*token*/, String /*root uid*/) {
     let home = temp_home(tag);
+    // Ephemeral for every fixed default that collides with a live Desktop /
+    // Gateway on the same machine (HTTP/MQTT already were; 19877 remote-
+    // origin and the 1808x supervisors were not — that is what made this
+    // e2e fail with "user service never became ready" under a busy host).
     let (http, mqtt) = (free_port(), free_port());
+    let (remote_http, remote_mqtt) = (free_port(), free_port());
+    let (user_port, doc_port, pm_port, memory_port) =
+        (free_port(), free_port(), free_port(), free_port());
     let home_s = home.display().to_string().replace('\\', "/");
     let config_path = home.join("config").join("gateway.toml");
     fs::write(
@@ -135,10 +142,30 @@ vault_dir = "{home}/data/vault"
 packages_dir = "{home}/config/packages"
 data_dir = "{home}/data"
 
+[relay]
+remote_http_port = {remote_http}
+remote_mqtt_port = {remote_mqtt}
+
 [user]
+port = {user_port}
 config = "{home}/acowork-user.toml"
+
+[doc]
+port = {doc_port}
+
+[pm]
+port = {pm_port}
+
+[memory]
+port = {memory_port}
 "#,
-            home = home_s
+            home = home_s,
+            remote_http = remote_http,
+            remote_mqtt = remote_mqtt,
+            user_port = user_port,
+            doc_port = doc_port,
+            pm_port = pm_port,
+            memory_port = memory_port,
         ),
     )
     .expect("write gateway.toml");

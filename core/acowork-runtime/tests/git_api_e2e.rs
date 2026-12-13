@@ -106,9 +106,9 @@ async fn spawn_server_with_git_bin(tag: &str, git_bin: String) -> (u16, std::pat
     // REAL git service: work_dir = temp_dir, so `/git/*` without a
     // workspace_id resolves to the repo we create inside temp_dir.
     let git_query: Arc<
-        tokio::sync::Mutex<Option<Arc<dyn acowork_runtime::usecases::GitQueryService>>>,
+        tokio::sync::Mutex<Option<Arc<dyn acowork_runtime::service::GitQueryService>>>,
     > = Arc::new(tokio::sync::Mutex::new(Some(Arc::new(
-        acowork_runtime::usecases::git_query_impl::RuntimeGitQueryService::new_with_git_bin(
+        acowork_runtime::middleware::domain::RuntimeGitQueryService::new_with_git_bin(
             temp_dir.clone(),
             AGENT_ID.to_string(),
             git_bin,
@@ -122,17 +122,17 @@ async fn spawn_server_with_git_bin(tag: &str, git_bin: String) -> (u16, std::pat
         Arc::new(std::sync::RwLock::new(None));
     let debug_service = Arc::new(tokio::sync::Mutex::new(None));
     let workspace_resolver: Arc<
-        std::sync::RwLock<acowork_runtime::tools::workspace_resolver::WorkspaceResolver>,
+        std::sync::RwLock<acowork_runtime::middleware::domain::tools::workspace_resolver::WorkspaceResolver>,
     > = Arc::new(std::sync::RwLock::new(
-        acowork_runtime::tools::workspace_resolver::WorkspaceResolver::new_for_test(vec![]),
+        acowork_runtime::middleware::domain::tools::workspace_resolver::WorkspaceResolver::new_for_test(vec![]),
     ));
     let session_manager_slot: Arc<
         tokio::sync::RwLock<
-            Option<Arc<tokio::sync::Mutex<acowork_runtime::agent::session::SessionManager>>>,
+            Option<Arc<tokio::sync::Mutex<acowork_runtime::middleware::domain::agent::session::SessionManager>>>,
         >,
     > = Arc::new(tokio::sync::RwLock::new(None));
 
-    let server = acowork_runtime::http::RuntimeHttpServer::start(
+    let server = acowork_runtime::adapter::http::RuntimeHttpServer::start(
         temp_dir.clone(),
         temp_dir.clone(), // package_dir
         AGENT_ID.to_string(),

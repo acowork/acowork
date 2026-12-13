@@ -2,13 +2,37 @@
 
 **Position**: Unified binary that loads .bot package and executes Bot logic. Each Bot is an independent process.
 
+## Layering (ADR-132, aligned with acowork-node)
+
+```text
+adapter/     # cli · http · mqtt — protocol translation; call service only
+service/     # trait + DTO + Error (former usecases)
+middleware/
+  domain/    # service implementations
+  common/    # business-agnostic shared (includes util/)
+model/       # pure data
+startup/     # transitional composition root
+```
+
+Dependencies point inward. Path debt is closed; remaining business smells: [runtime-layering-debt.md](../../plan/zh/runtime-layering-debt.md). CI: `run_runtime_layer_redline`.
+
+> S3/S4 done: capabilities live under `middleware/domain/` (`agent/`, `package/`, `tools/`, …); `config`/`error` under `model/`; CLI under `adapter/cli.rs`. The tree below keeps short names for readability; real imports are `crate::middleware::domain::…` / `crate::model::…`.
+
 ```
 crates/acowork-runtime/
 ├── Cargo.toml
 └── src/
-    ├── main.rs                    # CLI entry (clap)
+    ├── main.rs                    # CLI entry (clap) → adapter/cli
     ├── lib.rs                     # library entry
-    ├── agent/
+    ├── adapter/                   # ADR-132: cli / http / mqtt
+    ├── service/                   # ADR-132: former usecases
+    ├── middleware/                # ADR-132: domain + common
+    │   ├── domain/                # capabilities (agent / package / tools / …)
+    │   └── common/                # util and other non-business shared code
+    ├── model/                     # ADR-132: pure data
+    │   ├── config.rs              # Agent Runtime config
+    │   └── error.rs               # RuntimeError / SummaryError
+    ├── agent/                     # → middleware/domain/agent/
     │   ├── mod.rs
     │   ├── loop_.rs               # main loop
     │   ├── context.rs             # context building (prompt + history + identity + skills; the memory-RAG injection was removed by ADR-101 — the `retrieved_memory` slot can now only be filled by a DevMode override)
@@ -153,8 +177,7 @@ crates/acowork-runtime/
     │   ├── observer.rs            # main loop observer (pause/step etc. control signals)
     │   ├── observer_impl.rs       # observer default implementation
     │   └── protocol.rs            # Debug Protocol DTO (ADR-048 only retains data, removes JSON-RPC frames)
-    ├── config.rs                  # Agent Runtime config
-    └── cli.rs                     # CLI subcommand definitions
+    └── (config → model/; cli → adapter/cli.rs)
 ```
 
 ## Key Module Descriptions

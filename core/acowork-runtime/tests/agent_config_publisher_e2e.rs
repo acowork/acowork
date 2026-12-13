@@ -21,7 +21,7 @@ use std::time::{Duration, Instant};
 
 use acowork_core::mqtt_proto::{AgentConfig, DataEnvelope, data_envelope::Payload};
 use acowork_gateway::mqtt::start_broker;
-use acowork_runtime::mqtt::{
+use acowork_runtime::adapter::mqtt::{
     MqttAgentConfigPublisher, MqttConnectConfig, RuntimeMqttClient, new_shared_cache,
 };
 use prost::Message as _;

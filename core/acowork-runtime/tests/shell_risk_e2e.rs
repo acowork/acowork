@@ -31,17 +31,17 @@ async fn test_shell_risk_rules_get_put_roundtrip() {
         Arc::new(std::sync::RwLock::new(None));
     let debug_service = Arc::new(tokio::sync::Mutex::new(None));
     let workspace_resolver: Arc<
-        std::sync::RwLock<acowork_runtime::tools::workspace_resolver::WorkspaceResolver>,
+        std::sync::RwLock<acowork_runtime::middleware::domain::tools::workspace_resolver::WorkspaceResolver>,
     > = Arc::new(std::sync::RwLock::new(
-        acowork_runtime::tools::workspace_resolver::WorkspaceResolver::new_for_test(vec![]),
+        acowork_runtime::middleware::domain::tools::workspace_resolver::WorkspaceResolver::new_for_test(vec![]),
     ));
     let session_manager_slot: Arc<
         tokio::sync::RwLock<
-            Option<Arc<tokio::sync::Mutex<acowork_runtime::agent::session::SessionManager>>>,
+            Option<Arc<tokio::sync::Mutex<acowork_runtime::middleware::domain::agent::session::SessionManager>>>,
         >,
     > = Arc::new(tokio::sync::RwLock::new(None));
 
-    let server = acowork_runtime::http::RuntimeHttpServer::start(
+    let server = acowork_runtime::adapter::http::RuntimeHttpServer::start(
         temp_dir.clone(),
         temp_dir.clone(), // package_dir (ADR-063): tests reuse work_dir as package dir
         "com.test.agent".to_string(),

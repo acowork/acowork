@@ -36,9 +36,7 @@ pub(crate) use subsystems::phase_c_spawn_subsystems;
 //
 // ADR-040: `connect_gateway_client` removed — gRPC path is dead.
 pub(crate) mod super_mod {
-    // ADR-094: `resolve_skill_mode` is still in `cli.rs` (kept there so
-    // the existing call sites in `agent_init` / `http/prompts` need
-    // only the function name — no signature churn). Phase A still uses
-    // the re-export below.
-    pub(crate) use crate::cli::resolve_skill_mode;
+    // ADR-094: skill-mode resolution lives on `SkillCatalogService`.
+    // The name stays so `agent_init` does not change its call.
+    pub(crate) use crate::middleware::domain::skill_catalog_impl::resolve_skill_mode;
 }

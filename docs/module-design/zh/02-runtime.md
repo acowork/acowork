@@ -2,13 +2,37 @@
 
 **定位**：加载 .bot 包并执行 Bot 逻辑的统一二进制。每个 Bot 是一个独立进程。
 
+## 分层（ADR-132，对齐 acowork-node）
+
+```text
+adapter/     # cli · http · mqtt — 协议转换，只调 service
+service/     # trait + DTO + Error（原 usecases 改名）
+middleware/
+  domain/    # service 实现与业务能力
+  common/    # 业务无关共用（已含 util/）
+model/       # 纯数据（含 config / error）
+startup/     # 过渡 composition root
+```
+
+依赖只向内。路径债已收口；仍开放的业务坏味道见 [runtime-layering-debt.md](../../plan/zh/runtime-layering-debt.md)。CI：`run_runtime_layer_redline`。
+
+> S3/S4 已完成：业务能力物理路径在 `middleware/domain/`（`agent/`、`package/`、`tools/`…），`config`/`error` 在 `model/`，CLI 在 `adapter/cli.rs`。下文树用短名标逻辑模块，便于对照历史文档；真实 import 为 `crate::middleware::domain::…` / `crate::model::…`。
+
 ```
 crates/acowork-runtime/
 ├── Cargo.toml
 └── src/
-    ├── main.rs                    # CLI 入口（clap）
+    ├── main.rs                    # CLI 入口（clap）→ adapter/cli
     ├── lib.rs                     # 库入口
-    ├── agent/
+    ├── adapter/                   # ADR-132：cli / http / mqtt
+    ├── service/                   # ADR-132：原 usecases
+    ├── middleware/                # ADR-132：domain + common
+    │   ├── domain/                # 业务能力（agent / package / tools / …）
+    │   └── common/                # util 等业务无关共用
+    ├── model/                     # ADR-132：纯数据
+    │   ├── config.rs              # Agent Runtime 配置
+    │   └── error.rs               # RuntimeError / SummaryError
+    ├── agent/                     # → middleware/domain/agent/
     │   ├── mod.rs
     │   ├── loop_.rs               # 主循环
     │   ├── context.rs             # 上下文构建（prompt + history + identity + skills；memory RAG 注入已随 ADR-101 移除，`retrieved_memory` 槽位只剩 DevMode 覆写能填）
@@ -151,8 +175,7 @@ crates/acowork-runtime/
     │   ├── observer.rs            # 主循环观察者（pause/step 等控制信号）
     │   ├── observer_impl.rs       # observer 默认实现
     │   └── protocol.rs            # Debug Protocol DTO（ADR-048 后仅保留数据，移除 JSON-RPC 帧）
-    ├── config.rs                  # Agent Runtime 配置
-    └── cli.rs                     # CLI 子命令定义
+    └── （config → model/；cli → adapter/cli.rs）
 ```
 
 ## 关键模块说明

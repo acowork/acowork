@@ -15,8 +15,8 @@ use std::sync::Arc;
 
 use acowork_core::protocol::ProtocolType;
 
-use crate::config::RuntimeConfig;
-use crate::error::Result;
+use crate::model::config::RuntimeConfig;
+use crate::model::error::Result;
 use crate::startup::context::AgentBootContext;
 use crate::startup::pull_global_resources_from_gateway;
 
@@ -27,14 +27,14 @@ use crate::startup::pull_global_resources_from_gateway;
 pub(crate) async fn phase_a_init_agent(config: &RuntimeConfig) -> Result<AgentBootContext> {
     let _span = tracing::info_span!("startup_phase_a").entered();
 
-    use crate::agent::context::ContextBuilder;
-    use crate::agent_config::load_agent_provider_config;
-    use crate::embedding::EmbeddingProvider;
-    use crate::embedding::remote::RemoteEmbeddingProvider;
-    use crate::package::loader::load_package;
-    use crate::package::prompt_builder::build_system_prompt_with_mode;
-    use crate::tools::builtin;
-    use crate::tools::registry::ToolRegistry;
+    use crate::middleware::domain::agent::context::ContextBuilder;
+    use crate::middleware::domain::agent_config::load_agent_provider_config;
+    use crate::middleware::domain::embedding::EmbeddingProvider;
+    use crate::middleware::domain::embedding::remote::RemoteEmbeddingProvider;
+    use crate::middleware::domain::package::loader::load_package;
+    use crate::middleware::domain::package::prompt_builder::build_system_prompt_with_mode;
+    use crate::middleware::domain::tools::builtin;
+    use crate::middleware::domain::tools::registry::ToolRegistry;
 
     // ── Step 1: Load .bot package ─────────────────────────────────
     tracing::info!(path = %config.package_path, "Loading .bot package");
@@ -55,8 +55,8 @@ pub(crate) async fn phase_a_init_agent(config: &RuntimeConfig) -> Result<AgentBo
     // as `None` on purpose — the rename then reports `Pending` with a
     // diagnosable reason rather than silently claiming a projection.
     if let Some(base) = &config.http_advertise_endpoint {
-        crate::usecases::instance_identity::install_node_projection(
-            crate::usecases::instance_identity::IdentityNotifier::new(
+        crate::service::instance_identity::install_node_projection(
+            crate::service::instance_identity::IdentityNotifier::new(
                 base,
                 config.node_token.clone(),
                 &config.agent_instance_id,
@@ -65,8 +65,8 @@ pub(crate) async fn phase_a_init_agent(config: &RuntimeConfig) -> Result<AgentBo
     }
 
     // ── ADR-033: Start MQTT client + HTTP server ─────────────────────
-    let mut mqtt_client: Option<crate::mqtt::RuntimeMqttClient> = None;
-    let mut available_cache: Option<crate::mqtt::SharedAvailableCache> = None;
+    let mut mqtt_client: Option<crate::adapter::mqtt::RuntimeMqttClient> = None;
+    let mut available_cache: Option<crate::adapter::mqtt::SharedAvailableCache> = None;
     let mut control_rx: Option<tokio::sync::mpsc::UnboundedReceiver<(String, Vec<u8>)>> = None;
     // ADR-042: receiver for `acowork/global/user_profile` retained updates,
     // wired through `gateway_loop` to SessionManager.
@@ -74,84 +74,84 @@ pub(crate) async fn phase_a_init_agent(config: &RuntimeConfig) -> Result<AgentBo
         tokio::sync::mpsc::UnboundedReceiver<acowork_core::protocol::UserProfile>,
     > = None;
     let mut provider_update_rx: Option<
-        tokio::sync::mpsc::UnboundedReceiver<crate::mqtt::client::ProviderUpdate>,
+        tokio::sync::mpsc::UnboundedReceiver<crate::adapter::mqtt::client::ProviderUpdate>,
     > = None;
     // ADR-033: receiver for `acowork/global/embedding_models` retained
     // updates, wired through `gateway_loop` to SessionManager so sessions
     // rebuild their embedding provider when the embed sidecar becomes
     // ready or the active model switches.
     let mut embedding_update_rx: Option<
-        tokio::sync::mpsc::UnboundedReceiver<crate::mqtt::client::EmbeddingUpdate>,
+        tokio::sync::mpsc::UnboundedReceiver<crate::adapter::mqtt::client::EmbeddingUpdate>,
     > = None;
     // ADR-055 §6.7 (Phase 4): receiver for node LSP relay state changes,
     // wired through `gateway_loop` to SessionManager.
     let mut lsps_update_rx: Option<
-        tokio::sync::mpsc::UnboundedReceiver<crate::mqtt::client::LspRelayUpdate>,
+        tokio::sync::mpsc::UnboundedReceiver<crate::adapter::mqtt::client::LspRelayUpdate>,
     > = None;
     let mut runtime_http_port: Option<u16> = None;
 
     // Shared session snapshot map, created here so it can be passed to both
     // the HTTP server (Phase A) and SessionManager (Phase B). The same Arc
     // is shared, so session state writes are immediately visible to HTTP reads.
-    let session_snapshots: crate::agent::session_state::SharedSessionSnapshots =
+    let session_snapshots: crate::middleware::domain::agent::session_state::SharedSessionSnapshots =
         Arc::new(std::sync::RwLock::new(std::collections::HashMap::new()));
 
     // Shared latest session Arc, written by SessionManager on every session
     // creation and startup scan, read by the HTTP /sessions/latest endpoint.
-    let latest_session: crate::agent::session_state::SharedLatestSession =
+    let latest_session: crate::middleware::domain::agent::session_state::SharedLatestSession =
         Arc::new(std::sync::RwLock::new(None));
 
     // ADR-047: Shared session config map for SessionConfigService.
-    let session_configs: crate::usecases::SharedSessionConfigs =
+    let session_configs: crate::middleware::domain::SharedSessionConfigs =
         Arc::new(std::sync::RwLock::new(std::collections::HashMap::new()));
 
     // ADR-033: Dispatch channel for Runtime HTTP → agent loop write operations.
     // HTTP handlers send (session_id, InboundMessage) tuples; the gateway loop
     // forwards them to the right session's AgentLoop via send_inbound().
     let (http_dispatch_tx, http_dispatch_rx) =
-        tokio::sync::mpsc::unbounded_channel::<(String, crate::agent::inbound::InboundMessage)>();
-    let http_dispatch_shared: crate::http::SharedDispatchSender =
+        tokio::sync::mpsc::unbounded_channel::<(String, crate::middleware::domain::agent::inbound::InboundMessage)>();
+    let http_dispatch_shared: crate::adapter::http::SharedDispatchSender =
         Arc::new(tokio::sync::Mutex::new(Some(http_dispatch_tx)));
 
     // Shared degradation reasons. Created empty here and populated by
     // Phase B if session persistence fails. The same Arc is passed to
     // the HTTP server so `/health` can surface non-fatal startup errors.
-    let degraded_reasons: crate::http::SharedDegradation =
+    let degraded_reasons: crate::adapter::http::SharedDegradation =
         Arc::new(std::sync::RwLock::new(Vec::new()));
 
     // ADR-028: Late-bind slot for the AgentCore. Created empty in Phase A
     // and populated by Phase B once `AgentCore::new` completes. The
     // `list_sessions` HTTP handler uses it to merge disk-scanned token
     // totals and report `agent_total_input_tokens` / `agent_total_output_tokens`.
-    let agent_core_shared: crate::http::SharedAgentCore = Arc::new(std::sync::RwLock::new(None));
+    let agent_core_shared: crate::adapter::http::SharedAgentCore = Arc::new(std::sync::RwLock::new(None));
 
     // ADR-040: Late-bind slot for session metadata service. Populated
     // by Phase B. The `list_sessions` handler falls back to direct
     // implementation when this is still None.
     let session_metadata_slot: Arc<
-        tokio::sync::Mutex<Option<Arc<dyn crate::usecases::SessionMetadataService>>>,
+        tokio::sync::Mutex<Option<Arc<dyn crate::service::SessionMetadataService>>>,
     > = Arc::new(tokio::sync::Mutex::new(None));
 
     // ADR-081 §4.2: Late-bind slot for the conversation vector index.
     // Populated in Phase B (session_init.rs) once the Runtime SQLite store is
     // open; the indexer task tails the JSONL conversation logs from there.
-    let conversation_index_slot: crate::http::SharedConversationIndex =
+    let conversation_index_slot: crate::adapter::http::SharedConversationIndex =
         Arc::new(std::sync::RwLock::new(None));
 
     // ADR-040: Late-bind slots for workspace query + mutation services.
     // Workspace services are populated immediately after the runtime
     // boots (no async dependency like memory) — see session_init.rs.
     let workspace_query_slot: Arc<
-        tokio::sync::Mutex<Option<Arc<dyn crate::usecases::WorkspaceQueryService>>>,
+        tokio::sync::Mutex<Option<Arc<dyn crate::service::WorkspaceQueryService>>>,
     > = Arc::new(tokio::sync::Mutex::new(None));
     let workspace_mutation_slot: Arc<
-        tokio::sync::Mutex<Option<Arc<dyn crate::usecases::WorkspaceMutationService>>>,
+        tokio::sync::Mutex<Option<Arc<dyn crate::service::WorkspaceMutationService>>>,
     > = Arc::new(tokio::sync::Mutex::new(None));
 
     // ADR-078: Late-bind slot for the git query service (read-only
     // `/git/*` endpoints). Same sync-work_dir pattern — populated
     // alongside the workspace services in session_init.rs.
-    let git_query_slot: Arc<tokio::sync::Mutex<Option<Arc<dyn crate::usecases::GitQueryService>>>> =
+    let git_query_slot: Arc<tokio::sync::Mutex<Option<Arc<dyn crate::service::GitQueryService>>>> =
         Arc::new(tokio::sync::Mutex::new(None));
 
     // ADR-040 follow-up: Late-bind slot for the Tools-panel persistence
@@ -159,7 +159,7 @@ pub(crate) async fn phase_a_init_agent(config: &RuntimeConfig) -> Result<AgentBo
     // only the work_dir (sync, no async dependency), so we wire it
     // immediately after the workspace services in session_init.rs.
     let agent_tools_slot: Arc<
-        tokio::sync::Mutex<Option<Arc<dyn crate::usecases::AgentToolsService>>>,
+        tokio::sync::Mutex<Option<Arc<dyn crate::service::AgentToolsService>>>,
     > = Arc::new(tokio::sync::Mutex::new(None));
 
     // ADR-040 follow-up: Late-bind slot for the per-agent runtime
@@ -167,35 +167,45 @@ pub(crate) async fn phase_a_init_agent(config: &RuntimeConfig) -> Result<AgentBo
     // sync-work_dir state as `agent_tools_slot`, so the same
     // session_init Phase B pattern applies.
     let agent_config_slot: Arc<
-        tokio::sync::Mutex<Option<Arc<dyn crate::usecases::AgentConfigService>>>,
+        tokio::sync::Mutex<Option<Arc<dyn crate::service::AgentConfigService>>>,
     > = Arc::new(tokio::sync::Mutex::new(None));
 
     // ADR-046: attachment blob store (`POST /sessions/{sid}/files` +
     // `GET /files/{doc_id}`). Same sync-work_dir pattern as the other
     // services — populates in Phase B.
     let attachment_slot: Arc<
-        tokio::sync::Mutex<Option<Arc<dyn crate::usecases::AttachmentService>>>,
+        tokio::sync::Mutex<Option<Arc<dyn crate::service::AttachmentService>>>,
     > = Arc::new(tokio::sync::Mutex::new(None));
 
     // ADR-047: session config service for GET/PUT /sessions/{sid}/config.
     let session_config_slot: Arc<
-        tokio::sync::Mutex<Option<Arc<dyn crate::usecases::SessionConfigService>>>,
+        tokio::sync::Mutex<Option<Arc<dyn crate::service::SessionConfigService>>>,
     > = Arc::new(tokio::sync::Mutex::new(None));
-    let rag_provider_slot: crate::http::server::SharedRagProvider =
+    // D-006 / D-011: ChatUsage + SessionControl late-bind slots. When HTTP
+    // starts it creates them (same Arcs on HttpState); we adopt below.
+    // Standalone (no `--http-port`) keeps these empty Arcs so Phase B
+    // still has a place to publish.
+    let mut chat_usage_slot: Arc<
+        tokio::sync::Mutex<Option<Arc<dyn crate::service::ChatUsageService>>>,
+    > = Arc::new(tokio::sync::Mutex::new(None));
+    let mut session_control_slot: Arc<
+        tokio::sync::Mutex<Option<Arc<dyn crate::service::SessionControlService>>>,
+    > = Arc::new(tokio::sync::Mutex::new(None));
+    let rag_provider_slot: crate::adapter::http::server::SharedRagProvider =
         Arc::new(std::sync::RwLock::new(None));
     // ADR-048: late-bind slot for the Debug service. Empty in Phase A;
     // populated in Phase B once SessionManager has built per-session
     // debug controllers (only when DevMode is active — outside DevMode
     // the slot stays None and `/api/debug/*` returns 503).
     let debug_service_slot: Arc<
-        tokio::sync::Mutex<Option<Arc<dyn crate::usecases::DebugService>>>,
+        tokio::sync::Mutex<Option<Arc<dyn crate::service::DebugService>>>,
     > = Arc::new(tokio::sync::Mutex::new(None));
 
     // Late-bind slot for `SessionManager`. Empty in Phase A; populated
     // by Phase B once SessionManager is constructed. Cloned into the
     // Runtime HTTP server so the runtime `POST /api/debug/enable`
     // route can flip DevMode on for an agent that started without it.
-    let session_manager_slot: crate::http::server::SharedSessionManagerSlot =
+    let session_manager_slot: crate::adapter::http::server::SharedSessionManagerSlot =
         Arc::new(tokio::sync::RwLock::new(None));
 
     // ADR-038-style late-bind slot for the MQTT client. The Runtime HTTP
@@ -203,7 +213,7 @@ pub(crate) async fn phase_a_init_agent(config: &RuntimeConfig) -> Result<AgentBo
     // we hand the server an `Arc<Mutex<Option<_>>>` slot and populate it
     // once the broker connection succeeds. The `PUT /agents/{id}/config`
     // handler uses it to re-PUBLISH the retained AgentConfig snapshot.
-    let mqtt_client_slot: crate::http::server::SharedMqttClientSlot =
+    let mqtt_client_slot: crate::adapter::http::server::SharedMqttClientSlot =
         Arc::new(tokio::sync::Mutex::new(None));
 
     // Shared WorkspaceResolver — created in Phase A so the HTTP server
@@ -212,9 +222,9 @@ pub(crate) async fn phase_a_init_agent(config: &RuntimeConfig) -> Result<AgentBo
     // `context.rs` / `session_init.rs`), so a reload triggered by a
     // mutation handler is immediately visible to `route_workspace_switch`
     // — a freshly-added workspace becomes selectable without a restart.
-    let workspace_resolver: crate::tools::workspace_resolver::SharedResolver =
+    let workspace_resolver: crate::middleware::domain::tools::workspace_resolver::SharedResolver =
         Arc::new(std::sync::RwLock::new(
-            crate::tools::workspace_resolver::WorkspaceResolver::new(&config.work_dir),
+            crate::middleware::domain::tools::workspace_resolver::WorkspaceResolver::new(&config.work_dir),
         ));
     // Fix-3 observability: log the on-disk path + allowed_dirs count at
     // startup so users reporting "workspace disappeared on restart" can
@@ -239,28 +249,28 @@ pub(crate) async fn phase_a_init_agent(config: &RuntimeConfig) -> Result<AgentBo
     // set is created below. Either way Phase C and the (future) CRUD
     // hooks reconcile the same Arc. Publishing goes through the same
     // `mqtt_client_slot` the HTTP server holds.
-    let mut workspace_watcher_set: Option<crate::workspace::SharedWorkspaceWatcherSet> = None;
+    let mut workspace_watcher_set: Option<crate::middleware::domain::workspace::SharedWorkspaceWatcherSet> = None;
 
     // ADR-069 follow-up: shared MCP config notifier. When the HTTP
     // server starts it creates the notifier (and exposes it on the
     // handle); we clone it out above. Otherwise (no `--http-port`,
     // standalone) we create a fresh one below the `if let` — either way
     // the builtin MCP tools and the gateway loop subscribe to one Arc.
-    let mut mcp_notifier: Arc<crate::mcp_notify::McpConfigNotifier> =
-        Arc::new(crate::mcp_notify::McpConfigNotifier::default());
+    let mut mcp_notifier: Arc<crate::middleware::domain::mcp_notify::McpConfigNotifier> =
+        Arc::new(crate::middleware::domain::mcp_notify::McpConfigNotifier::default());
 
     // ADR-124 §6: `self_evolve` writes the instance layer, and the Desktop has
     // to see it without a remount. No HTTP route needs this signal — a skill is
     // installed by the agent, not by a panel PUT — so unlike `mcp_notifier`
     // there is nothing to adopt from the HTTP handle: this Arc is created here
     // and handed to both the tool and the main loop.
-    let instance_changes: Arc<crate::instance_change::InstanceChangeNotifier> =
-        Arc::new(crate::instance_change::InstanceChangeNotifier::default());
+    let instance_changes: Arc<crate::middleware::domain::instance_change::InstanceChangeNotifier> =
+        Arc::new(crate::middleware::domain::instance_change::InstanceChangeNotifier::default());
 
     if let Some(bind_port) = config.http_port {
         // ADR-055 §6.4: bind the Node-allocated loopback port so the
         // Node reverse proxy has a stable `{agent_id} → port` mapping.
-        match crate::http::RuntimeHttpServer::start_with_bind_port(
+        match crate::adapter::http::RuntimeHttpServer::start_with_bind_port(
             bind_port,
             std::path::PathBuf::from(&config.work_dir),
             // ADR-063: the agent's `.bot` package directory holds
@@ -317,6 +327,10 @@ pub(crate) async fn phase_a_init_agent(config: &RuntimeConfig) -> Result<AgentBo
                 if let Some(n) = server.mcp_notifier.clone() {
                     mcp_notifier = n;
                 }
+                // D-006 / D-011: adopt the slots the HTTP server created so
+                // Phase B fills the same Arcs handlers lock.
+                chat_usage_slot = server.chat_usage_slot.clone();
+                session_control_slot = server.session_control_slot.clone();
                 tracing::info!(port = server.port, "Runtime HTTP server started");
                 std::mem::forget(server);
             }
@@ -326,10 +340,10 @@ pub(crate) async fn phase_a_init_agent(config: &RuntimeConfig) -> Result<AgentBo
 
     // Fallback for the no-HTTP-server path: create the set standalone so
     // Phase C's startup hook always has a set to reconcile into.
-    let workspace_watcher_set: crate::workspace::SharedWorkspaceWatcherSet = workspace_watcher_set
+    let workspace_watcher_set: crate::middleware::domain::workspace::SharedWorkspaceWatcherSet = workspace_watcher_set
         .unwrap_or_else(|| {
             Arc::new(tokio::sync::Mutex::new(
-                crate::workspace::WorkspaceWatcherSet::new(
+                crate::middleware::domain::workspace::WorkspaceWatcherSet::new(
                     loaded.manifest.agent_id.clone(),
                     mqtt_client_slot.clone(),
                 ),
@@ -337,7 +351,7 @@ pub(crate) async fn phase_a_init_agent(config: &RuntimeConfig) -> Result<AgentBo
         });
 
     if let Some(mqtt_port) = config.mqtt_port {
-        let cache = crate::mqtt::new_shared_cache();
+        let cache = crate::adapter::mqtt::new_shared_cache();
         let (control_tx, ctrl_rx) = tokio::sync::mpsc::unbounded_channel();
         // ADR-042: sink for `acowork/global/user_profile` retained updates.
         // The MQTT event loop decodes the payload and pushes the latest
@@ -346,18 +360,18 @@ pub(crate) async fn phase_a_init_agent(config: &RuntimeConfig) -> Result<AgentBo
         let (identity_update_tx, identity_update_chan_rx) =
             tokio::sync::mpsc::unbounded_channel::<acowork_core::protocol::UserProfile>();
         let (provider_update_tx, provider_update_chan_rx) =
-            tokio::sync::mpsc::unbounded_channel::<crate::mqtt::client::ProviderUpdate>();
+            tokio::sync::mpsc::unbounded_channel::<crate::adapter::mqtt::client::ProviderUpdate>();
         // ADR-033: sink for `acowork/global/embedding_models` retained
         // updates (embed sidecar ready / model switch). gateway_loop
         // forwards to SessionManager::handle_embedding_config_update.
         let (embedding_update_tx, embedding_update_chan_rx) =
-            tokio::sync::mpsc::unbounded_channel::<crate::mqtt::client::EmbeddingUpdate>();
+            tokio::sync::mpsc::unbounded_channel::<crate::adapter::mqtt::client::EmbeddingUpdate>();
         // ADR-055 §6.7 (Phase 4): sink for the node's LSP relay state.
         // The MQTT event loop decodes `acowork/nodes/{id}/lsps` retained
         // pushes; gateway_loop forwards to SessionManager so the
         // codebase tool is registered / unregistered in all sessions.
         let (lsps_update_tx, lsps_update_chan_rx) =
-            tokio::sync::mpsc::unbounded_channel::<crate::mqtt::client::LspRelayUpdate>();
+            tokio::sync::mpsc::unbounded_channel::<crate::adapter::mqtt::client::LspRelayUpdate>();
         // §6.3.3: sink for the node's reverse-proxy base URL on change
         // (LAN IP switch). The MQTT event loop decodes the retained
         // `acowork/nodes/{id}/info` push; when the base changed, we
@@ -366,12 +380,12 @@ pub(crate) async fn phase_a_init_agent(config: &RuntimeConfig) -> Result<AgentBo
         let (node_proxy_update_tx, mut node_proxy_update_rx) =
             tokio::sync::mpsc::unbounded_channel::<String>();
         let config_json =
-            crate::agent_config::load_agent_config(std::path::Path::new(&config.work_dir))
+            crate::middleware::domain::agent_config::load_agent_config(std::path::Path::new(&config.work_dir))
                 .ok()
                 .flatten()
                 .map(|c| serde_json::to_string(&c).unwrap_or_default())
                 .unwrap_or_default();
-        match crate::mqtt::RuntimeMqttClient::spawn(crate::mqtt::client::MqttConnectConfig {
+        match crate::adapter::mqtt::RuntimeMqttClient::spawn(crate::adapter::mqtt::client::MqttConnectConfig {
             // ADR-055 D3: parameterise the broker host instead of
             // hard-coding 127.0.0.1 so the Runtime can connect to a
             // remote / distributed Gateway broker. Defaults to
@@ -435,7 +449,7 @@ pub(crate) async fn phase_a_init_agent(config: &RuntimeConfig) -> Result<AgentBo
                         .publish_raw(
                             &topic,
                             endpoint.as_bytes(),
-                            crate::mqtt::client::MqttQoS::AtLeastOnce,
+                            crate::adapter::mqtt::client::MqttQoS::AtLeastOnce,
                             true, // Retained — so Gateway can discover on restart
                         )
                         .await
@@ -491,7 +505,7 @@ pub(crate) async fn phase_a_init_agent(config: &RuntimeConfig) -> Result<AgentBo
                                 .publish_raw(
                                     &topic,
                                     endpoint.as_bytes(),
-                                    crate::mqtt::client::MqttQoS::AtLeastOnce,
+                                    crate::adapter::mqtt::client::MqttQoS::AtLeastOnce,
                                     true,
                                 )
                                 .await
@@ -614,7 +628,7 @@ pub(crate) async fn phase_a_init_agent(config: &RuntimeConfig) -> Result<AgentBo
     // point is its single source of truth. `None` (no file) means the
     // built-in COMPACTION_SYSTEM_PROMPT fallback is used at compaction time.
     let compaction_prompt =
-        crate::package::prompt_builder::load_compaction_prompt(&loaded.package_dir);
+        crate::middleware::domain::package::prompt_builder::load_compaction_prompt(&loaded.package_dir);
     if let Some(ref p) = compaction_prompt {
         tracing::debug!(
             prompt_len = p.len(),
@@ -629,7 +643,7 @@ pub(crate) async fn phase_a_init_agent(config: &RuntimeConfig) -> Result<AgentBo
     // common case for the v1 .bot packages shipped today.
     let load_or_trace = |filename: &'static str, ctx_desc: &'static str| {
         let loaded =
-            crate::package::prompt_builder::load_optional_prompt(&loaded.package_dir, filename);
+            crate::middleware::domain::package::prompt_builder::load_optional_prompt(&loaded.package_dir, filename);
         if let Some(ref p) = loaded {
             tracing::debug!(
                 filename,
@@ -652,7 +666,7 @@ pub(crate) async fn phase_a_init_agent(config: &RuntimeConfig) -> Result<AgentBo
     // not just the persona section. Seed it on first boot with the built-in
     // default so the Debug tab always opens a real, editable file; a missing
     // file keeps the built-in default in force.
-    crate::package::prompt_builder::seed_chat_prompt(
+    crate::middleware::domain::package::prompt_builder::seed_chat_prompt(
         &loaded.package_dir,
         loaded.manifest.role.as_deref(),
         &loaded.manifest.description,
@@ -670,7 +684,7 @@ pub(crate) async fn phase_a_init_agent(config: &RuntimeConfig) -> Result<AgentBo
     // policy (warn + no skills) belongs to `SkillLayers`, same as every other
     // reader.
     let skill_registry = Arc::new(
-        crate::skills::SkillLayers::new(&loaded.package_dir, &config.work_dir)
+        crate::middleware::domain::skills::SkillLayers::new(&loaded.package_dir, &config.work_dir)
             .load_or_default()
             .into_registry(),
     );
@@ -694,12 +708,12 @@ pub(crate) async fn phase_a_init_agent(config: &RuntimeConfig) -> Result<AgentBo
         );
     }
 
-    let mut compat_cache: Option<Arc<crate::providers::compat::CompatCache>> = None;
+    let mut compat_cache: Option<Arc<crate::middleware::domain::providers::compat::CompatCache>> = None;
     let mut responses_compat_cache: Option<
-        Arc<crate::providers::responses_compat::ResponsesCompatCache>,
+        Arc<crate::middleware::domain::providers::responses_compat::ResponsesCompatCache>,
     > = None;
     let mut anthropic_compat_cache: Option<
-        Arc<crate::providers::anthropic_compat::AnthropicCompatCache>,
+        Arc<crate::middleware::domain::providers::anthropic_compat::AnthropicCompatCache>,
     > = None;
 
     let (provider, resolved_model, available_models, protocol_type) = {
@@ -757,7 +771,7 @@ pub(crate) async fn phase_a_init_agent(config: &RuntimeConfig) -> Result<AgentBo
                         .and_then(|m| m.base_url.as_deref())
                         .filter(|u| !u.is_empty())
                         .or((!prov.base_url.is_empty()).then_some(prov.base_url.as_str()));
-                    let timeouts = Some(crate::providers::router::ProviderTimeouts::from(config));
+                    let timeouts = Some(crate::middleware::domain::providers::router::ProviderTimeouts::from(config));
 
                     // Load (or initialize) the per-agent compatibility cache.
                     // Persisted to `{work_dir}/config/provider_compat.json` so
@@ -766,25 +780,25 @@ pub(crate) async fn phase_a_init_agent(config: &RuntimeConfig) -> Result<AgentBo
                         .join("config")
                         .join("provider_compat.json");
                     let compat_cache_arc =
-                        crate::providers::compat::CompatCache::load(compat_cache_path);
+                        crate::middleware::domain::providers::compat::CompatCache::load(compat_cache_path);
                     compat_cache = Some(compat_cache_arc.clone());
 
                     // ADR-103 D8/S7: the Responses trim cache lives in its own
                     // file — same directory, different payload type.
                     let responses_cache_arc =
-                        crate::providers::responses_compat::load(std::path::Path::new(
+                        crate::middleware::domain::providers::responses_compat::load(std::path::Path::new(
                             &config.work_dir,
                         ));
                     responses_compat_cache = Some(responses_cache_arc.clone());
 
                     // Messages-API parameter trims (temperature / thinking
                     // shape) — own file again, same reason.
-                    let anthropic_cache_arc = crate::providers::anthropic_compat::load(
+                    let anthropic_cache_arc = crate::middleware::domain::providers::anthropic_compat::load(
                         std::path::Path::new(&config.work_dir),
                     );
                     anthropic_compat_cache = Some(anthropic_cache_arc.clone());
 
-                    let wiring = crate::providers::router::ProviderWiring {
+                    let wiring = crate::middleware::domain::providers::router::ProviderWiring {
                         provider_id: Some(prov.id.clone()),
                         compat_cache: Some(compat_cache_arc),
                         responses_compat_cache: Some(responses_cache_arc),
@@ -796,7 +810,7 @@ pub(crate) async fn phase_a_init_agent(config: &RuntimeConfig) -> Result<AgentBo
                         }),
                     };
 
-                    let provider = crate::providers::router::create_provider_with_wiring(
+                    let provider = crate::middleware::domain::providers::router::create_provider_with_wiring(
                         &prov.id,
                         &proto_str,
                         api_key_opt,
@@ -954,7 +968,7 @@ pub(crate) async fn phase_a_init_agent(config: &RuntimeConfig) -> Result<AgentBo
     // entry — it needs this agent's instance identity, the Gateway host,
     // and the machine's node token (the same credential the MQTT session
     // and the global-resources pull use).
-    let intent_send_config = crate::tools::builtin::intent_send::IntentSendConfig {
+    let intent_send_config = crate::middleware::domain::tools::builtin::intent_send::IntentSendConfig {
         instance_id: config.agent_instance_id.clone(),
         gateway_host: config
             .gateway_host
@@ -964,7 +978,7 @@ pub(crate) async fn phase_a_init_agent(config: &RuntimeConfig) -> Result<AgentBo
     };
     // ADR-126: one job registry per agent; shared by shell tools and AgentCore.
     // Logs live under `{work_dir}/logs/shell-jobs` (ADR-123 Runtime `logs`).
-    let shell_jobs = std::sync::Arc::new(crate::tools::shell_jobs::ShellJobManager::new(
+    let shell_jobs = std::sync::Arc::new(crate::middleware::domain::tools::shell_jobs::ShellJobManager::new(
         &config.work_dir,
     ));
     for tool in builtin::all_builtin_tools(
@@ -1032,7 +1046,7 @@ pub(crate) async fn phase_a_init_agent(config: &RuntimeConfig) -> Result<AgentBo
                         .auth_ref
                         .as_deref()
                         .and_then(|ref_str| {
-                            crate::tools::rag::client::RagAuthCredential::vault_provider_name(
+                            crate::middleware::domain::tools::rag::client::RagAuthCredential::vault_provider_name(
                                 ref_str,
                             )
                         })
@@ -1044,13 +1058,13 @@ pub(crate) async fn phase_a_init_agent(config: &RuntimeConfig) -> Result<AgentBo
                         })
                 })
             });
-            crate::tools::rag::client::RagAuthCredential::from_vault_ref(
+            crate::middleware::domain::tools::rag::client::RagAuthCredential::from_vault_ref(
                 rag_config.auth_ref.as_deref(),
                 &rag_config.auth_type,
                 key_value.as_deref(),
             )
         };
-        if matches!(auth, crate::tools::rag::client::RagAuthCredential::None)
+        if matches!(auth, crate::middleware::domain::tools::rag::client::RagAuthCredential::None)
             && rag_config.auth_ref.is_some()
         {
             tracing::warn!(
@@ -1059,17 +1073,17 @@ pub(crate) async fn phase_a_init_agent(config: &RuntimeConfig) -> Result<AgentBo
             );
         }
 
-        let rag_client_config = crate::tools::rag::client::RagClientConfig::from_manifest(
+        let rag_client_config = crate::middleware::domain::tools::rag::client::RagClientConfig::from_manifest(
             rag_config,
             tool_name.to_string(),
             auth,
         );
-        let provider = Arc::new(crate::tools::rag::client::HttpRagProvider::new(
+        let provider = Arc::new(crate::middleware::domain::tools::rag::client::HttpRagProvider::new(
             rag_client_config,
         ));
 
         // Register the rag_query tool so the LLM can invoke it.
-        let rag_tool = crate::tools::builtin::rag_query::RagQueryTool::new(provider.clone());
+        let rag_tool = crate::middleware::domain::tools::builtin::rag_query::RagQueryTool::new(provider.clone());
         registry.register(Arc::new(rag_tool) as Arc<dyn acowork_core::tools::traits::Tool>);
         tracing::info!("rag_query tool registered");
 
@@ -1096,22 +1110,22 @@ pub(crate) async fn phase_a_init_agent(config: &RuntimeConfig) -> Result<AgentBo
         .collect();
     let manifest_tool_names = loaded.manifest.builtin_tool_names();
 
-    let resolved_entries: Vec<crate::agent_config::AgentToolEntry> =
-        match crate::agent_config::load_agent_tools_config(work_path) {
+    let resolved_entries: Vec<crate::middleware::domain::agent_config::AgentToolEntry> =
+        match crate::middleware::domain::agent_config::load_agent_tools_config(work_path) {
             Ok(Some(persisted_cfg)) => {
                 tracing::info!(
                     count = persisted_cfg.tools.len(),
                     "Loaded existing agent_tools.json — merging with code registry"
                 );
                 let merged =
-                    crate::agent_config::merge_tools_config(&code_tool_list, &persisted_cfg.tools);
+                    crate::middleware::domain::agent_config::merge_tools_config(&code_tool_list, &persisted_cfg.tools);
                 // Persist the merged result so new tools from code
                 // upgrades are written to agent_tools.json immediately.
                 // This ensures the file is always a complete,
                 // up-to-date reflection of the code registry.
-                if let Err(e) = crate::agent_config::save_agent_tools_config(
+                if let Err(e) = crate::middleware::domain::agent_config::save_agent_tools_config(
                     work_path,
-                    &crate::agent_config::AgentToolsConfig {
+                    &crate::middleware::domain::agent_config::AgentToolsConfig {
                         tools: merged.clone(),
                     },
                 ) {
@@ -1127,7 +1141,7 @@ pub(crate) async fn phase_a_init_agent(config: &RuntimeConfig) -> Result<AgentBo
                 // Only tools listed in the manifest are enabled; everything
                 // else is disabled (opt-in model).  If the manifest has no
                 // [[tools]] section, all tools are disabled by default.
-                let initial = crate::agent_config::init_tools_config_from_manifest(
+                let initial = crate::middleware::domain::agent_config::init_tools_config_from_manifest(
                     &code_tool_list,
                     &manifest_tool_names,
                 );
@@ -1138,9 +1152,9 @@ pub(crate) async fn phase_a_init_agent(config: &RuntimeConfig) -> Result<AgentBo
                     "agent_tools.json absent — seeded from manifest [[tools]]"
                 );
                 // Persist the freshly generated config so future startups see it
-                if let Err(e) = crate::agent_config::save_agent_tools_config(
+                if let Err(e) = crate::middleware::domain::agent_config::save_agent_tools_config(
                     work_path,
-                    &crate::agent_config::AgentToolsConfig {
+                    &crate::middleware::domain::agent_config::AgentToolsConfig {
                         tools: initial.clone(),
                     },
                 ) {
@@ -1153,7 +1167,7 @@ pub(crate) async fn phase_a_init_agent(config: &RuntimeConfig) -> Result<AgentBo
                     error = %e,
                     "Failed to parse agent_tools.json — falling back to manifest-derived config"
                 );
-                crate::agent_config::init_tools_config_from_manifest(
+                crate::middleware::domain::agent_config::init_tools_config_from_manifest(
                     &code_tool_list,
                     &manifest_tool_names,
                 )
@@ -1187,7 +1201,7 @@ pub(crate) async fn phase_a_init_agent(config: &RuntimeConfig) -> Result<AgentBo
         "Skill mode resolved from the persisted agent_tools.json"
     );
     let prompt_parts = build_system_prompt_with_mode(
-        &crate::skills::SkillLayers::new(&loaded.package_dir, &config.work_dir),
+        &crate::middleware::domain::skills::SkillLayers::new(&loaded.package_dir, &config.work_dir),
         skill_mode,
     )?;
     tracing::debug!(
@@ -1277,7 +1291,7 @@ pub(crate) async fn phase_a_init_agent(config: &RuntimeConfig) -> Result<AgentBo
                             // the override if set. See
                             // `SessionManager::apply_runtime_config_override`
                             // + `update_user_identity`.
-                            crate::agent::session::session_manager::format_user_profile_context(
+                            crate::middleware::domain::agent::session::session_manager::format_user_profile_context(
                                 &profile, None,
                             )
                         });
@@ -1341,7 +1355,7 @@ pub(crate) async fn phase_a_init_agent(config: &RuntimeConfig) -> Result<AgentBo
     // Data events (Delta, ReasoningDelta, ToolCall, ToolResult) are no longer
     // pushed via channel — the frontend polls them via HTTP.
     let (chunk_tx, chunk_rx) = if mqtt_client.is_some() {
-        let (tx, rx) = tokio::sync::mpsc::channel::<crate::agent::loop_::SessionChunkEvent>(
+        let (tx, rx) = tokio::sync::mpsc::channel::<crate::middleware::domain::agent::loop_::SessionChunkEvent>(
             config.data_flow.chunk_capacity,
         );
         (Some(tx), Some(rx))
@@ -1426,6 +1440,8 @@ pub(crate) async fn phase_a_init_agent(config: &RuntimeConfig) -> Result<AgentBo
         agent_config_slot,
         attachment_slot,
         session_config_slot,
+        chat_usage_slot,
+        session_control_slot,
         rag_provider_slot,
         debug_service_slot,
         session_manager_slot,
@@ -1445,7 +1461,7 @@ fn noop_provider_tuple() -> (
     ProtocolType,
 ) {
     (
-        crate::providers::router::create_noop_provider(),
+        crate::middleware::domain::providers::router::create_noop_provider(),
         "no-model".to_string(),
         vec![],
         ProtocolType::OpenAI,
@@ -1455,7 +1471,7 @@ fn noop_provider_tuple() -> (
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::tools::registry::ToolRegistry;
+    use crate::middleware::domain::tools::registry::ToolRegistry;
 
     /// G2: Verify that when a manifest declares a RAG tool, the
     /// `rag_config()` extraction, `RagClientConfig::from_manifest`,
@@ -1500,25 +1516,25 @@ mod tests {
         assert_eq!(rag_config.endpoint, "https://rag.corp.example.com/v1/query");
 
         // Build RagClientConfig (same as agent_init.rs lines 597-601).
-        let auth = crate::tools::rag::client::RagAuthCredential::from_vault_ref(
+        let auth = crate::middleware::domain::tools::rag::client::RagAuthCredential::from_vault_ref(
             rag_config.auth_ref.as_deref(),
             &rag_config.auth_type,
             None, // no key resolved (simulates MQTT race)
         );
-        let rag_client_config = crate::tools::rag::client::RagClientConfig::from_manifest(
+        let rag_client_config = crate::middleware::domain::tools::rag::client::RagClientConfig::from_manifest(
             rag_config,
             tool_name.to_string(),
             auth,
         );
 
         // Construct HttpRagProvider (same as agent_init.rs line 602).
-        let provider = Arc::new(crate::tools::rag::client::HttpRagProvider::new(
+        let provider = Arc::new(crate::middleware::domain::tools::rag::client::HttpRagProvider::new(
             rag_client_config,
         ));
 
         // Register RagQueryTool in registry (same as agent_init.rs lines 605-606).
         let mut registry = ToolRegistry::new();
-        let rag_tool = crate::tools::builtin::rag_query::RagQueryTool::new(provider.clone());
+        let rag_tool = crate::middleware::domain::tools::builtin::rag_query::RagQueryTool::new(provider.clone());
         registry.register(Arc::new(rag_tool) as Arc<dyn acowork_core::tools::traits::Tool>);
 
         // G8: Verify the tool is discoverable in the registry by name.
@@ -1585,15 +1601,15 @@ mod tests {
             score_threshold: 0.7,
             timeout_secs: 10,
         };
-        let client_config = crate::tools::rag::client::RagClientConfig::from_manifest(
+        let client_config = crate::middleware::domain::tools::rag::client::RagClientConfig::from_manifest(
             &rag_config,
             "enterprise_knowledge".to_string(),
-            crate::tools::rag::client::RagAuthCredential::None,
+            crate::middleware::domain::tools::rag::client::RagAuthCredential::None,
         );
-        let provider = Arc::new(crate::tools::rag::client::HttpRagProvider::new(
+        let provider = Arc::new(crate::middleware::domain::tools::rag::client::HttpRagProvider::new(
             client_config,
         ));
-        let rag_tool = crate::tools::builtin::rag_query::RagQueryTool::new(provider);
+        let rag_tool = crate::middleware::domain::tools::builtin::rag_query::RagQueryTool::new(provider);
 
         // The tool's name() must be "rag_query" - this is what the LLM sees.
         let tool: Arc<dyn acowork_core::tools::traits::Tool> = Arc::new(rag_tool);

@@ -22,12 +22,12 @@ use std::time::Duration;
 
 use acowork_core::mqtt_proto::{DataEnvelope, FsChangeKind, data_envelope};
 use acowork_gateway::mqtt::start_broker;
-use acowork_runtime::http::server::SharedMqttClientSlot;
-use acowork_runtime::mqtt::{MqttConnectConfig, RuntimeMqttClient, new_shared_cache};
-use acowork_runtime::tools::workspace_resolver::{
+use acowork_runtime::adapter::http::server::SharedMqttClientSlot;
+use acowork_runtime::adapter::mqtt::{MqttConnectConfig, RuntimeMqttClient, new_shared_cache};
+use acowork_runtime::middleware::domain::tools::workspace_resolver::{
     WorkspaceAccess, WorkspaceDir, WorkspaceResolver,
 };
-use acowork_runtime::workspace::WorkspaceWatcherSet;
+use acowork_runtime::middleware::domain::workspace::WorkspaceWatcherSet;
 use prost::Message;
 use rumqttc::AsyncClient;
 use tokio::sync::mpsc;

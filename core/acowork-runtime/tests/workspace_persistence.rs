@@ -24,12 +24,12 @@
 //! `tokio::runtime::Runtime::block_on` pattern in
 //! `acowork-runtime/tests/fs_watcher_e2e.rs`.
 
-use acowork_runtime::tools::workspace_resolver::WorkspaceResolver;
-use acowork_runtime::usecases::RuntimeWorkspaceMutationService;
-use acowork_runtime::usecases::workspace_mutation::{
+use acowork_runtime::middleware::domain::tools::workspace_resolver::WorkspaceResolver;
+use acowork_runtime::middleware::domain::RuntimeWorkspaceMutationService;
+use acowork_runtime::service::workspace_mutation::{
     WorkspaceEntryInput, WorkspaceMutationResponse, WorkspaceMutationService,
 };
-use acowork_runtime::usecases::workspace_query::WorkspaceError;
+use acowork_runtime::service::workspace_query::WorkspaceError;
 
 /// Build the canonical `<work_dir>/config/agent_workspaces.json` path
 /// used by both the mutation service and the resolver. Mirrors

@@ -241,13 +241,68 @@ async fn an_oversized_client_frame_closes_with_1009() {
 /// shell's quoting, and the first version of this test silently expanded `$b`
 /// in the outer pwsh and then measured a PowerShell parse error for two
 /// minutes. Generating the flood in the shell's own syntax has no quoting seam.
+/// Drop CSI (`ESC [ … letter`) and OSC (`ESC ] … BEL/ST`) so ConPTY repaint
+/// noise cannot split an `L00001` token across escape boundaries.
+fn strip_conpty_escapes(input: &str) -> String {
+    let bytes = input.as_bytes();
+    let mut out = Vec::with_capacity(bytes.len());
+    let mut i = 0;
+    while i < bytes.len() {
+        if bytes[i] != 0x1b {
+            out.push(bytes[i]);
+            i += 1;
+            continue;
+        }
+        i += 1;
+        if i >= bytes.len() {
+            break;
+        }
+        match bytes[i] {
+            b'[' => {
+                i += 1;
+                while i < bytes.len() && !bytes[i].is_ascii_alphabetic() {
+                    i += 1;
+                }
+                if i < bytes.len() {
+                    i += 1;
+                }
+            }
+            b']' => {
+                i += 1;
+                while i < bytes.len() {
+                    if bytes[i] == 0x07 {
+                        i += 1;
+                        break;
+                    }
+                    if bytes[i] == 0x1b && i + 1 < bytes.len() && bytes[i + 1] == b'\\' {
+                        i += 2;
+                        break;
+                    }
+                    i += 1;
+                }
+            }
+            _ => {
+                // Lone ESC + next byte (e.g. ESC M): drop both.
+                i += 1;
+            }
+        }
+    }
+    String::from_utf8_lossy(&out).into_owned()
+}
+
 fn flood_command() -> &'static str {
-    use acowork_core::shell_discovery::{detect_shells, ShellKind};
-    match detect_shells().first().map(|c| c.kind) {
+    use acowork_core::shell_discovery::{preferred_interactive, ShellKind};
+    // Must match the shell the harness actually spawns (`preferred_interactive`),
+    // not `detect_shells().first()` — on Windows those lists lead with different
+    // candidates (Pwsh vs Git Bash), and a POSIX `seq` flood against pwsh yields
+    // zero numbered lines.
+    match preferred_interactive().map(|c| c.kind) {
         // 20 000 lines of ~35 bytes ≈ 700 KiB, nearly three times the reader
         // queue (32 × 8 KiB), so it cannot have been buffered whole.
         Some(ShellKind::Pwsh) | Some(ShellKind::WindowsPowerShell) => {
-            "1..20000|%{[Console]::Out.Write(('L{0:d5}'-f $_)+('x'*28));[Console]::Out.Write([char]10)}"
+            // Space after the token is load-bearing: the parser splits on
+            // non-alphanumeric, so `L00001xxx` would not parse as a number.
+            "1..20000|%{[Console]::Out.Write(('L{0:d5} '-f $_)+('x'*28));[Console]::Out.Write([char]10)}"
         }
         Some(ShellKind::Cmd) => "for /L %i in (1,1,20000) do @echo L%i xxxxxxxxxxxxxxxxxxxxxxxxxxxx",
         _ => "seq -f 'L%05g xxxxxxxxxxxxxxxxxxxxxxxxxxxx' 1 20000",
@@ -267,12 +322,15 @@ async fn a_flood_above_the_queue_depth_arrives_whole_and_in_order() {
 
     // Parse line tokens (`L00001`, …) rather than matching a byte blob: ConPTY
     // repaints the screen with escape sequences whose digits corrupt any raw
-    // digit projection, while an `L`-prefixed token cannot be forged by an
-    // escape sequence.
+    // digit projection. Strip CSI/OSC noise first so an `L`-prefixed token
+    // that ConPTY split with `\x1b[…m` re-forms; escape digits alone cannot
+    // forge a leading `L`.
     let mut raw = String::new();
-    let deadline = std::time::Instant::now() + Duration::from_secs(120);
+    // pwsh-through-ConPTY is slower than seq/bash; 120s left the flood mid-way
+    // on a loaded Windows runner (~12k of 20k lines).
+    let deadline = std::time::Instant::now() + Duration::from_secs(240);
     while std::time::Instant::now() < deadline {
-        let msg = match tokio::time::timeout(Duration::from_secs(30), ws.next()).await {
+        let msg = match tokio::time::timeout(Duration::from_secs(45), ws.next()).await {
             Ok(Some(Ok(msg))) => msg,
             _ => break,
         };
@@ -280,21 +338,25 @@ async fn a_flood_above_the_queue_depth_arrives_whole_and_in_order() {
             let chunk = String::from_utf8_lossy(&bytes).to_string();
             super::e2e_channel::answer_dsr(&mut ws, &chunk).await;
             raw.push_str(&chunk);
-            if raw.contains('L') && raw.contains("L20000") {
+            let cleaned = strip_conpty_escapes(&raw);
+            if cleaned.contains("L20000") {
                 break;
             }
         }
     }
 
-    let lines: Vec<u32> = raw
+    let cleaned = strip_conpty_escapes(&raw);
+    let lines: Vec<u32> = cleaned
         .split(|c: char| !c.is_ascii_alphanumeric())
         .filter_map(|tok| tok.strip_prefix('L').and_then(|n| n.parse::<u32>().ok()))
         .collect();
     assert!(
         lines.len() >= 10_000,
-        "only {} numbered lines arrived ({} bytes)",
+        "only {} numbered lines arrived ({} raw bytes, {} cleaned; sample={:?})",
         lines.len(),
-        raw.len()
+        raw.len(),
+        cleaned.len(),
+        cleaned.chars().take(200).collect::<String>()
     );
     // In order, no duplication, no gap: the flood was delivered as written,
     // which is what "the queue blocked and resumed" means observably.

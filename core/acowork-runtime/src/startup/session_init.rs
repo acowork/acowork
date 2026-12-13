@@ -12,11 +12,11 @@
 
 use std::sync::Arc;
 
-use crate::agent::agent_core::AgentCore;
-use crate::agent::session::session_manager::RuntimeConfigOverrides;
-use crate::agent::session::{SessionManager, SessionManagerConfig};
-use crate::config::RuntimeConfig;
-use crate::error::Result;
+use crate::middleware::domain::agent::agent_core::AgentCore;
+use crate::middleware::domain::agent::session::session_manager::RuntimeConfigOverrides;
+use crate::middleware::domain::agent::session::{SessionManager, SessionManagerConfig};
+use crate::model::config::RuntimeConfig;
+use crate::model::error::Result;
 use crate::startup::context::{AgentBootContext, SessionBootContext, build_session_manager_config};
 use acowork_core::timeout_config::constants;
 
@@ -40,7 +40,7 @@ pub(crate) async fn phase_b_init_session(
     let committed_lines = Arc::new(std::sync::atomic::AtomicUsize::new(0));
 
     // ADR-024: load agent_config.json early so max_sessions override is available.
-    let mut agent_cfg = crate::agent_config::load_agent_config(work_dir_path)
+    let mut agent_cfg = crate::middleware::domain::agent_config::load_agent_config(work_dir_path)
         .unwrap_or_default()
         .unwrap_or_default();
 
@@ -105,10 +105,10 @@ pub(crate) async fn phase_b_init_session(
     }
 
     let conversation_session = if let Some(latest_id) =
-        crate::conversation::find_latest_session(&conversations_dir)
+        crate::middleware::domain::conversation::find_latest_session(&conversations_dir)
     {
         tracing::info!(session_id = %latest_id, "Resuming latest conversation session");
-        match crate::conversation::ConversationSession::resume(
+        match crate::middleware::domain::conversation::ConversationSession::resume(
             work_dir_path,
             &latest_id,
             committed_lines.clone(),
@@ -156,7 +156,7 @@ pub(crate) async fn phase_b_init_session(
             }
         }
     } else {
-        let new_id = crate::conversation::generate_session_id();
+        let new_id = crate::middleware::domain::conversation::generate_session_id();
         tracing::info!(session_id = %new_id, "Creating new conversation session");
         // Use the cache-resolved values when present (Bug B fix v4);
         // fall back to None so the legacy validation / noop path
@@ -165,10 +165,10 @@ pub(crate) async fn phase_b_init_session(
             Some((pid, mid)) => (Some(mid), Some(pid)),
             None => (None, None),
         };
-        let (conv, config_rx, state_rx) = crate::conversation::ConversationSession::new(
+        let (conv, config_rx, state_rx) = crate::middleware::domain::conversation::ConversationSession::new(
             work_dir_path,
             &new_id,
-            crate::conversation::SessionConfig {
+            crate::middleware::domain::conversation::SessionConfig {
                 agent_id: config.agent_id.clone(),
                 workspace_id: None,
                 model: initial_model,
@@ -275,11 +275,11 @@ pub(crate) async fn phase_b_init_session(
     let latest_session_scan = ctx.latest_session.clone();
     let conversations_dir_clone = conversations_dir.clone();
     let _session_scan_handle = tokio::spawn(async move {
-        let handle = crate::conversation::scan_sessions_async(
+        let handle = crate::middleware::domain::conversation::scan_sessions_async(
             conversations_dir_clone,
             None,
             None,
-            crate::conversation::SessionScope::Unfiltered,
+            crate::middleware::domain::conversation::SessionScope::Unfiltered,
         );
         let (sessions, _, _agent_totals) = handle.await.unwrap_or((Vec::new(), 0, (0, 0, 0, 0)));
         if let Some(s) = sessions.first() {
@@ -313,7 +313,7 @@ pub(crate) async fn phase_b_init_session(
     // publish a `git-changed` event.
     Arc::get_mut(&mut core)
         .expect("AgentCore must be unshared at construction")
-        .set_git_nudge(crate::agent::git_nudge::GitNudgeSlots {
+        .set_git_nudge(crate::middleware::domain::agent::git_nudge::GitNudgeSlots {
             mqtt_slot: ctx.mqtt_client_slot.clone(),
             resolver: ctx.workspace_resolver.clone(),
         });
@@ -337,7 +337,7 @@ pub(crate) async fn phase_b_init_session(
             .and_then(|c| c.model().map(|model| (model, c.provider())));
         if let Some((model, provider)) = boot_target
             && let Some(caps) = core.model_caps(&model, provider.as_deref())
-            && let Err(e) = crate::agent::compression_constants::validate_model_budget(&caps)
+            && let Err(e) = crate::middleware::domain::agent::compression_constants::validate_model_budget(&caps)
         {
             tracing::warn!(
                 model = %model,
@@ -354,8 +354,8 @@ pub(crate) async fn phase_b_init_session(
     // `POST /sessions/{sid}/files` and `GET /files/{document_id}` work).
     // `RuntimeAttachmentService` only needs the boot-time `work_dir`;
     // no async resource dependency, so the construction is sync.
-    let attach_svc: Arc<dyn crate::usecases::AttachmentService> = Arc::new(
-        crate::usecases::RuntimeAttachmentService::new(work_dir_path.to_path_buf()),
+    let attach_svc: Arc<dyn crate::service::AttachmentService> = Arc::new(
+        crate::middleware::domain::RuntimeAttachmentService::new(work_dir_path.to_path_buf()),
     );
 
     // ADR-104: project the package's `[[mcp_servers]]` into
@@ -364,7 +364,7 @@ pub(crate) async fn phase_b_init_session(
     // Tools panel renders as "this agent suggests" plus what seeds
     // `agent_mcp_tools.json`'s per-server defaults. A failure here must not
     // block startup: the agent runs fine without its recommendations.
-    if let Err(e) = crate::agent_config::project_recommended_mcp_servers(
+    if let Err(e) = crate::middleware::domain::agent_config::project_recommended_mcp_servers(
         work_dir_path,
         &ctx.loaded.manifest,
     ) {
@@ -374,7 +374,7 @@ pub(crate) async fn phase_b_init_session(
     // ADR-101: the agent's MCP catalog (pushed by the Gateway) decides whether
     // the official memory service is wired for this agent. Read once here; the
     // manifest hand-off below keys on it and nothing else.
-    let catalog_mcps = crate::agent_config::load_agent_mcp_config(work_dir_path)
+    let catalog_mcps = crate::middleware::domain::agent_config::load_agent_mcp_config(work_dir_path)
         .ok()
         .flatten()
         .map(|cfg| cfg.catalog)
@@ -503,14 +503,14 @@ pub(crate) async fn phase_b_init_session(
         // Keyed on the MCP catalog only — no official `memory` server means
         // no coupling at all. Fire-and-forget: agent startup must not block
         // on (or fail with) the service, which may still be booting.
-        if let Some(base) = crate::agent::bootstrap_autobio::service_base(&catalog_mcps) {
+        if let Some(base) = crate::middleware::domain::agent::bootstrap_autobio::service_base(&catalog_mcps) {
             let client = reqwest::Client::new();
             let instance_id = config.agent_instance_id.clone();
             let node_token = config.mqtt_password.clone().unwrap_or_default();
             let manifest = ctx.loaded.manifest.clone();
             let instance_name = c.instance_name();
             tokio::spawn(async move {
-                crate::agent::bootstrap_autobio::import_manifest(
+                crate::middleware::domain::agent::bootstrap_autobio::import_manifest(
                     &client,
                     &base,
                     &instance_id,
@@ -537,7 +537,7 @@ pub(crate) async fn phase_b_init_session(
             // second, orphan file.
             let opened = match c.sqlite_store() {
                 Some(store) => {
-                    crate::conversation_index::ConversationIndex::from_store(store, work_dir_path)
+                    crate::middleware::domain::conversation_index::ConversationIndex::from_store(store, work_dir_path)
                         .map(Some)
                 }
                 None => Ok(None),
@@ -552,7 +552,7 @@ pub(crate) async fn phase_b_init_session(
                             "Failed to publish conversation_index_slot — /search conversation scope unavailable"
                         );
                     }
-                    let indexer = Arc::new(crate::conversation_index::ConversationIndexer::new(
+                    let indexer = Arc::new(crate::middleware::domain::conversation_index::ConversationIndexer::new(
                         index,
                         work_dir_path,
                         ctx.agent_core_shared.clone(),
@@ -583,8 +583,8 @@ pub(crate) async fn phase_b_init_session(
         // can wire them immediately. Both services must be published
         // BEFORE the workspace HTTP handlers can serve a real response.
         {
-            let query_svc: Arc<dyn crate::usecases::WorkspaceQueryService> = Arc::new(
-                crate::usecases::RuntimeWorkspaceQueryService::new_with_package_dir(
+            let query_svc: Arc<dyn crate::service::WorkspaceQueryService> = Arc::new(
+                crate::middleware::domain::RuntimeWorkspaceQueryService::new_with_package_dir(
                     work_dir_path.to_path_buf(),
                     ctx.agent_id.clone(),
                     ctx.loaded.package_dir.clone(),
@@ -594,8 +594,8 @@ pub(crate) async fn phase_b_init_session(
             *slot = Some(query_svc);
         }
         {
-            let mutation_svc: Arc<dyn crate::usecases::WorkspaceMutationService> = Arc::new(
-                crate::usecases::RuntimeWorkspaceMutationService::new_with_package_dir(
+            let mutation_svc: Arc<dyn crate::service::WorkspaceMutationService> = Arc::new(
+                crate::middleware::domain::RuntimeWorkspaceMutationService::new_with_package_dir(
                     work_dir_path.to_path_buf(),
                     ctx.loaded.package_dir.clone(),
                 ),
@@ -609,8 +609,8 @@ pub(crate) async fn phase_b_init_session(
             // commands inside the Runtime (workspace owner); the Gateway
             // only reverse-proxies `/git/*`. Must be published before the
             // git HTTP handlers can serve a real response.
-            let git_svc: Arc<dyn crate::usecases::GitQueryService> =
-                Arc::new(crate::usecases::RuntimeGitQueryService::new(
+            let git_svc: Arc<dyn crate::service::GitQueryService> =
+                Arc::new(crate::middleware::domain::RuntimeGitQueryService::new(
                     work_dir_path.to_path_buf(),
                     ctx.agent_id.clone(),
                 ));
@@ -624,8 +624,8 @@ pub(crate) async fn phase_b_init_session(
         // async dependency), so it can be wired immediately alongside the
         // workspace services.
         {
-            let tools_svc: Arc<dyn crate::usecases::AgentToolsService> = Arc::new(
-                crate::usecases::RuntimeAgentToolsService::new(work_dir_path.to_path_buf()),
+            let tools_svc: Arc<dyn crate::service::AgentToolsService> = Arc::new(
+                crate::middleware::domain::RuntimeAgentToolsService::new(work_dir_path.to_path_buf()),
             );
             let mut slot = ctx.agent_tools_slot.lock().await;
             *slot = Some(tools_svc);
@@ -635,8 +635,8 @@ pub(crate) async fn phase_b_init_session(
         // The `PUT /agents/{id}/config` handler routes through this trait.
         // Same sync-work_dir pattern as `agent_tools_slot` above.
         {
-            let config_svc: Arc<dyn crate::usecases::AgentConfigService> = Arc::new(
-                crate::usecases::RuntimeAgentConfigService::new(work_dir_path.to_path_buf()),
+            let config_svc: Arc<dyn crate::service::AgentConfigService> = Arc::new(
+                crate::middleware::domain::RuntimeAgentConfigService::new(work_dir_path.to_path_buf()),
             );
             let mut slot = ctx.agent_config_slot.lock().await;
             *slot = Some(config_svc);
@@ -645,7 +645,7 @@ pub(crate) async fn phase_b_init_session(
         // ADR-046: Inject attachment blob store into AgentCore so that
         // `SessionTask` can derive multimodal image parts from
         // `AttachedItem::ImageUpload` (see
-        // `crate::agent::attachment_to_image::derive_image_parts`).
+        // `crate::middleware::domain::agent::attachment_to_image::derive_image_parts`).
         // Without this injection, the slot stays `None` and every
         // image-attached chat turn degrades to plain text. The HTTP
         // server sees the same Arc via `ctx.attachment_slot`, published
@@ -687,7 +687,7 @@ pub(crate) async fn phase_b_init_session(
             // DEFAULT_CONTEXT_WINDOW. We still persist whatever the manifest
             // says; the chain does the filtering at resolve time.
             if updated.context_window.is_none() {
-                updated.context_window = Some(crate::config::DEFAULT_CONTEXT_WINDOW);
+                updated.context_window = Some(crate::model::config::DEFAULT_CONTEXT_WINDOW);
                 dirty = true;
             }
             c.context_window_override = updated.context_window;
@@ -704,7 +704,7 @@ pub(crate) async fn phase_b_init_session(
 
             // ── temperature: → 0.3 ──
             if updated.temperature.is_none() {
-                updated.temperature = Some(crate::config::DEFAULT_TEMPERATURE);
+                updated.temperature = Some(crate::model::config::DEFAULT_TEMPERATURE);
                 dirty = true;
             }
             c.temperature_override = updated.temperature;
@@ -766,7 +766,7 @@ pub(crate) async fn phase_b_init_session(
             // `POST /admin/bootstrap` and then owns it.
 
             if dirty {
-                if let Err(e) = crate::agent_config::save_agent_config(work_dir_path, &updated) {
+                if let Err(e) = crate::middleware::domain::agent_config::save_agent_config(work_dir_path, &updated) {
                     tracing::warn!(
                         error = %e,
                         "Failed to persist resolved defaults to agent_config.json",
@@ -793,7 +793,7 @@ pub(crate) async fn phase_b_init_session(
     // persisted inside the AgentCore init block above. The outer variable
     // must be current so the has_overrides / apply_runtime_config_override
     // section below sees every resolved field.
-    agent_cfg = crate::agent_config::load_agent_config(work_dir_path)
+    agent_cfg = crate::middleware::domain::agent_config::load_agent_config(work_dir_path)
         .unwrap_or_default()
         .unwrap_or_default();
 
@@ -809,11 +809,11 @@ pub(crate) async fn phase_b_init_session(
     // Assigned unconditionally inside the block below (never read as None
     // on the production path) — declared without an initializer so the
     // compiler can prove it is set before the Phase B use at the bottom.
-    let session_config_impl: Option<Arc<crate::usecases::RuntimeSessionConfigService>>;
+    let session_config_impl: Option<Arc<crate::middleware::domain::RuntimeSessionConfigService>>;
     // Hoisted like `session_config_impl`: the resume step below needs the
     // same instance the metadata service holds, to fold the Chat ledger into
     // the agent counters on startup (design 29 §4.4).
-    let chat_usage_service: Arc<dyn crate::usecases::ChatUsageService>;
+    let chat_usage_service: Arc<dyn crate::service::ChatUsageService>;
     {
         let core_clone = Arc::clone(&core);
         if let Ok(mut slot) = ctx.agent_core_shared.write() {
@@ -823,19 +823,24 @@ pub(crate) async fn phase_b_init_session(
         }
 
         // Build the AgentTokenService (thin wrapper around AgentCore).
-        let agent_token: Arc<dyn crate::usecases::AgentTokenService> =
-            Arc::new(crate::usecases::RuntimeAgentTokenService::new(core_clone));
+        let agent_token: Arc<dyn crate::service::AgentTokenService> =
+            Arc::new(crate::middleware::domain::RuntimeAgentTokenService::new(core_clone));
 
         // Build the ChatUsageService (Chat Router token ledger funnel).
         // The same `Arc<AgentCore>` backs both services: the ledger feeds
         // the agent counters through it.
-        let chat_usage: Arc<dyn crate::usecases::ChatUsageService> =
-            crate::usecases::chat_usage_impl::RuntimeChatUsageService::new(Arc::clone(&core));
+        let chat_usage: Arc<dyn crate::service::ChatUsageService> =
+            crate::middleware::domain::RuntimeChatUsageService::new(Arc::clone(&core));
         chat_usage_service = Arc::clone(&chat_usage);
+        // D-006: publish the same Arc HTTP GET/DELETE /chat-usage locks.
+        {
+            let mut slot = ctx.chat_usage_slot.lock().await;
+            *slot = Some(Arc::clone(&chat_usage));
+        }
 
         // Build the SessionMetadataService.
-        let session_metadata: Arc<dyn crate::usecases::SessionMetadataService> =
-            Arc::new(crate::usecases::RuntimeSessionMetadataService::new(
+        let session_metadata: Arc<dyn crate::service::SessionMetadataService> =
+            Arc::new(crate::middleware::domain::RuntimeSessionMetadataService::new(
                 work_dir_path.to_path_buf(),
                 agent_token,
                 chat_usage,
@@ -869,7 +874,7 @@ pub(crate) async fn phase_b_init_session(
         // ADR-074 §11.1: keep the concrete Arc so Phase B can inject the
         // idle-session `usage_recompute` callback once SessionManager is
         // constructed (it owns the session snapshots + chunk channel).
-        let impl_arc = Arc::new(crate::usecases::RuntimeSessionConfigService::new(
+        let impl_arc = Arc::new(crate::middleware::domain::RuntimeSessionConfigService::new(
             ctx.session_configs.clone(),
             // The meta row is the config of a session this process does not
             // hold open, so the service needs the dir those rows live in.
@@ -878,7 +883,7 @@ pub(crate) async fn phase_b_init_session(
             ctx.agent_core_shared.clone(),
         ));
         session_config_impl = Some(impl_arc.clone());
-        let session_config: Arc<dyn crate::usecases::SessionConfigService> = impl_arc;
+        let session_config: Arc<dyn crate::service::SessionConfigService> = impl_arc;
         {
             let mut slot = ctx.session_config_slot.lock().await;
             *slot = Some(session_config);
@@ -1030,6 +1035,18 @@ pub(crate) async fn phase_b_init_session(
     // (rather than later in Phase C) means both consumers can rely on
     // the slot being populated as soon as Phase B returns.
     *ctx.session_manager_slot.write().await = Some(session_manager_arc.clone());
+
+    // D-011: publish SessionControl over the same SessionManager Arc HTTP
+    // create/open/close/delete/visibility lock (no per-request `new(sm)`).
+    {
+        let control: Arc<dyn crate::service::SessionControlService> = Arc::new(
+            crate::middleware::domain::RuntimeSessionControlService::new(
+                session_manager_arc.clone(),
+            ),
+        );
+        let mut slot = ctx.session_control_slot.lock().await;
+        *slot = Some(control);
+    }
 
     // ADR-074 §11.1: inject the idle-session usage recompute callback into
     // the SessionConfigService. Fire-and-forget — the callback spawns its

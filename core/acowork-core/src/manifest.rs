@@ -322,7 +322,7 @@ impl McpServerDecl {
 
 /// Minimal skill projection used by [`AgentManifest::validate_graph`].
 ///
-/// Deliberately not `acowork_runtime::skills::SkillDefinition`: `acowork-core`
+/// Deliberately not `acowork_runtime::middleware::domain::skills::SkillDefinition`: `acowork-core`
 /// must not depend on the Runtime, and the graph check only needs the name
 /// plus the declared tool dependencies (both come from `SKILL.md`
 /// frontmatter, parsed by whoever owns the package contents).

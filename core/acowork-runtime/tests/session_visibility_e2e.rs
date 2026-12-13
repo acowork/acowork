@@ -17,10 +17,10 @@ use std::sync::Arc;
 
 use acowork_core::providers::traits::UsageInfo;
 use acowork_core::session_meta::{SessionMeta, SessionMetaStore, SessionVisibility};
-use acowork_runtime::agent::session_state::{SharedLatestSession, SharedSessionSnapshots};
-use acowork_runtime::http::server::RuntimeHttpServer;
-use acowork_runtime::usecases::agent_token::AgentTokenService;
-use acowork_runtime::usecases::RuntimeSessionMetadataService;
+use acowork_runtime::middleware::domain::agent::session_state::{SharedLatestSession, SharedSessionSnapshots};
+use acowork_runtime::adapter::http::server::RuntimeHttpServer;
+use acowork_runtime::service::agent_token::AgentTokenService;
+use acowork_runtime::middleware::domain::RuntimeSessionMetadataService;
 use acowork_sqlite::{SqliteSessionMetaStore, SqliteStore};
 
 const AGENT_ID: &str = "com.test.visibility";
@@ -41,7 +41,7 @@ impl AgentTokenService for NoopTokens {
 /// No-op Chat ledger: this test drives session visibility, not token
 /// accounting. The ledger totals read as zero so the merge is a no-op.
 struct NoopChatUsage;
-impl acowork_runtime::usecases::chat_usage::ChatUsageService for NoopChatUsage {
+impl acowork_runtime::service::chat_usage::ChatUsageService for NoopChatUsage {
     fn record_chat_llm_usage(
         &self,
         _chat_session_id: &str,
@@ -100,7 +100,7 @@ fn meta(sid: &str, owner: &str, visibility: Option<SessionVisibility>, chat: Opt
 /// Boot the server over a seeded workspace; returns the port and the
 /// inbound dispatch receiver (keep it alive: dropping it makes every
 /// queued action fail with 503 instead of reaching the loop).
-async fn boot(work_dir: PathBuf) -> (u16, tokio::sync::mpsc::UnboundedReceiver<(String, acowork_runtime::agent::inbound::InboundMessage)>) {
+async fn boot(work_dir: PathBuf) -> (u16, tokio::sync::mpsc::UnboundedReceiver<(String, acowork_runtime::middleware::domain::agent::inbound::InboundMessage)>) {
     std::fs::create_dir_all(work_dir.join("memory")).unwrap();
     std::fs::create_dir_all(work_dir.join("conversations")).unwrap();
     let db = SqliteStore::open_dim_agnostic(work_dir.join("memory").join("private.sqlite")).unwrap();
@@ -116,12 +116,12 @@ async fn boot(work_dir: PathBuf) -> (u16, tokio::sync::mpsc::UnboundedReceiver<(
     store.upsert(&unowned).unwrap();
 
     let (dispatch_tx, dispatch_rx) =
-        tokio::sync::mpsc::unbounded_channel::<(String, acowork_runtime::agent::inbound::InboundMessage)>();
+        tokio::sync::mpsc::unbounded_channel::<(String, acowork_runtime::middleware::domain::agent::inbound::InboundMessage)>();
 
     let snapshots: SharedSessionSnapshots = Arc::new(std::sync::RwLock::new(HashMap::new()));
     let latest: SharedLatestSession = Arc::new(std::sync::RwLock::new(None));
     let session_metadata: Arc<
-        tokio::sync::Mutex<Option<Arc<dyn acowork_runtime::usecases::session_metadata::SessionMetadataService>>>,
+        tokio::sync::Mutex<Option<Arc<dyn acowork_runtime::service::session_metadata::SessionMetadataService>>>,
     > = Arc::new(tokio::sync::Mutex::new(Some(Arc::new(RuntimeSessionMetadataService::new(
         work_dir.clone(),
         Arc::new(NoopTokens),
@@ -153,7 +153,7 @@ async fn boot(work_dir: PathBuf) -> (u16, tokio::sync::mpsc::UnboundedReceiver<(
         Arc::new(std::sync::RwLock::new(None)),
         Arc::new(tokio::sync::Mutex::new(None)),
         Arc::new(std::sync::RwLock::new(
-            acowork_runtime::tools::workspace_resolver::WorkspaceResolver::new_for_test(vec![]),
+            acowork_runtime::middleware::domain::tools::workspace_resolver::WorkspaceResolver::new_for_test(vec![]),
         )),
         Arc::new(tokio::sync::RwLock::new(None)),
         Arc::new(std::sync::RwLock::new(None)),
@@ -275,7 +275,7 @@ async fn card_answers_gate_on_membership_not_write() {
     assert_eq!(status, 202, "member may answer ask_question on an ownerless Members session");
     let (sid, msg) = rx.recv().await.expect("answer dispatched");
     assert_eq!(sid, "s-unowned");
-    assert!(matches!(msg, acowork_runtime::agent::inbound::InboundMessage::QuestionAnswer { .. }));
+    assert!(matches!(msg, acowork_runtime::middleware::domain::agent::inbound::InboundMessage::QuestionAnswer { .. }));
 
     // Same for the approval card.
     let status = post(
@@ -289,7 +289,7 @@ async fn card_answers_gate_on_membership_not_write() {
     .unwrap();
     assert_eq!(status, 202, "member may decide approval on an ownerless Members session");
     let (_, msg) = rx.recv().await.expect("approval dispatched");
-    assert!(matches!(msg, acowork_runtime::agent::inbound::InboundMessage::ApprovalDecision { .. }));
+    assert!(matches!(msg, acowork_runtime::middleware::domain::agent::inbound::InboundMessage::ApprovalDecision { .. }));
 
     // Fail-closed halves: revoked membership still 404 (hidden, not 403 —
     // no existence oracle), and an unrelated account cannot reach a

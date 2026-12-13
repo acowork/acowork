@@ -13,7 +13,7 @@ use acowork_core::error::AcoworkError;
 use acowork_core::session_meta::{SessionMeta, SessionMetaStore};
 use acowork_sqlite::{SqliteSessionMetaStore, SqliteStore};
 
-use acowork_runtime::conversation::{
+use acowork_runtime::middleware::domain::conversation::{
     delete_session_meta, find_latest_session, install_session_meta_backend, read_session_meta,
     scan_sessions_from_meta, session_meta_exists, write_session_meta,
 };

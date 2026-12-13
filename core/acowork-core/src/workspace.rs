@@ -33,7 +33,7 @@ pub fn workspace_dir(install_dir: impl AsRef<Path>) -> PathBuf {
 /// to agree and neither can see the other: the Node lands imported skills at
 /// `{workspace}/skills` (`acowork_node::package::skills::agent_skills_dir`) and
 /// the Runtime reads `{package_dir}/skills` + `{work_dir}/skills`
-/// (`acowork_runtime::skills::load_merged`). The Runtime treats an absent
+/// (`acowork_runtime::middleware::domain::skills::load_merged`). The Runtime treats an absent
 /// directory as "that layer is empty", so a rename on one side alone would not
 /// fail to compile — it would silently drop a whole layer. One constant makes
 /// the two ends impossible to rename apart.

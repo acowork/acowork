@@ -34,10 +34,10 @@ use std::path::PathBuf;
 use std::sync::Arc;
 
 use acowork_core::providers::traits::UsageInfo;
-use acowork_runtime::agent::session_state::{SharedLatestSession, SharedSessionSnapshots};
-use acowork_runtime::usecases::agent_token::AgentTokenService;
-use acowork_runtime::usecases::session_metadata::{MessageGroups, SessionMetadataService};
-use acowork_runtime::usecases::RuntimeSessionMetadataService;
+use acowork_runtime::middleware::domain::agent::session_state::{SharedLatestSession, SharedSessionSnapshots};
+use acowork_runtime::service::agent_token::AgentTokenService;
+use acowork_runtime::service::session_metadata::{MessageGroups, SessionMetadataService};
+use acowork_runtime::middleware::domain::RuntimeSessionMetadataService;
 
 struct NoopTokens;
 impl AgentTokenService for NoopTokens {
@@ -52,7 +52,7 @@ impl AgentTokenService for NoopTokens {
 }
 
 struct NoopChatUsage;
-impl acowork_runtime::usecases::chat_usage::ChatUsageService for NoopChatUsage {
+impl acowork_runtime::service::chat_usage::ChatUsageService for NoopChatUsage {
     fn record_chat_llm_usage(
         &self,
         _chat_session_id: &str,
@@ -125,7 +125,7 @@ fn seed(dir: &std::path::Path) -> PathBuf {
 
 /// `(identity, block_open)` per wire row, in wire order, using the SAME rule a
 /// surface uses: `block_id ?? id` — a row without the field is its own record.
-fn ids(page: &acowork_runtime::usecases::session_metadata::MessagesResponse) -> Vec<(String, String, bool)> {
+fn ids(page: &acowork_runtime::service::session_metadata::MessagesResponse) -> Vec<(String, String, bool)> {
     page.messages
         .iter()
         .map(|m| {

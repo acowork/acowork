@@ -117,13 +117,13 @@ pub const DEFAULT_MAX_OUTPUT_TOKENS: u64 = 16_384;
 pub const DEFAULT_MAX_ITERATIONS: u32 = 500;
 /// Default LLM temperature (final fallback in the chain
 /// session → agent_config.json → manifest.toml [llm].temperature → here).
-/// **Keep aligned** with `acowork_runtime::config::DEFAULT_TEMPERATURE`
+/// **Keep aligned** with `acowork_runtime::model::config::DEFAULT_TEMPERATURE`
 /// so the Gateway HTTP API and Runtime resolve to the same value when both
 /// manifest and override are absent.
 pub const DEFAULT_TEMPERATURE: f32 = 0.3;
 /// Default context window cap (tokens) — final fallback in the per-agent
 /// chain: agent_config.json → manifest.llm.context_window → here.
-/// **Keep aligned** with `acowork_runtime::config::DEFAULT_CONTEXT_WINDOW`.
+/// **Keep aligned** with `acowork_runtime::model::config::DEFAULT_CONTEXT_WINDOW`.
 pub const DEFAULT_CONTEXT_WINDOW: u64 = 200_000;
 pub const DEFAULT_SHELL_APPROVAL_THRESHOLD: ShellApprovalThreshold = ShellApprovalThreshold::High;
 

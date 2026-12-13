@@ -117,7 +117,7 @@ pub fn load_skills_from_dir(skills_dir: &Path) -> HashMap<String, ParsedSkill> {
 /// all resolve the target through here, so a skill a user imports survives a
 /// package upgrade. The Runtime resolves the same directory from its
 /// `--work-dir` as `{work_dir}/skills` when it merges the two layers
-/// (`acowork_runtime::skills::load_merged`).
+/// (`acowork_runtime::middleware::domain::skills::load_merged`).
 pub fn agent_skills_dir(install_path: &str) -> PathBuf {
     acowork_core::workspace::workspace_dir(install_path)
         .join(acowork_core::workspace::SKILLS_DIR)

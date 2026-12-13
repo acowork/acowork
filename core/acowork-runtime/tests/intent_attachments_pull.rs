@@ -10,7 +10,7 @@
 //! The pull takes the Gateway base URL as an argument (rather than looking up
 //! a port), which is what lets a stand-in server stand in for the Gateway.
 
-use acowork_runtime::agent::intent_turn::{pull_intent_attachments, transfer_attachments_from_params};
+use acowork_runtime::middleware::domain::agent::intent_turn::{pull_intent_attachments, transfer_attachments_from_params};
 
 #[tokio::test]
 async fn an_intent_attachment_is_streamed_into_the_workspace() {

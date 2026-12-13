@@ -54,7 +54,7 @@ use acowork_core::mqtt_proto::{
     ControlCommand, DataEnvelope, Intent, control_command::Command,
 };
 use acowork_gateway::mqtt::{GatewayMqttClient, start_broker};
-use acowork_runtime::mqtt::{MqttConnectConfig, RuntimeMqttClient, new_shared_cache};
+use acowork_runtime::adapter::mqtt::{MqttConnectConfig, RuntimeMqttClient, new_shared_cache};
 
 /// Reserve a unique broker port per `cargo test` worker. See the long
 /// comment in `mqtt_e2e_full.rs::fresh_broker_port` for why this is

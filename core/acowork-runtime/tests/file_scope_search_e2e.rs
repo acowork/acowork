@@ -27,10 +27,10 @@
 use std::collections::HashMap;
 use std::sync::Arc;
 
-use acowork_runtime::agent::session_state::{SharedLatestSession, SharedSessionSnapshots};
-use acowork_runtime::http::server::RuntimeHttpServer;
-use acowork_runtime::usecases::workspace_query_impl::RuntimeWorkspaceQueryService;
-use acowork_runtime::usecases::workspace_query::WorkspaceQueryService;
+use acowork_runtime::middleware::domain::agent::session_state::{SharedLatestSession, SharedSessionSnapshots};
+use acowork_runtime::adapter::http::server::RuntimeHttpServer;
+use acowork_runtime::middleware::domain::RuntimeWorkspaceQueryService;
+use acowork_runtime::service::workspace_query::WorkspaceQueryService;
 
 const AGENT_ID: &str = "com.test.filescope";
 const INSTANCE_ID: &str = "00000000-0000-4000-8000-0000000000ff";
@@ -95,7 +95,7 @@ async fn boot() -> Harness {
         Arc::new(std::sync::RwLock::new(None)),  // rag_provider
         Arc::new(tokio::sync::Mutex::new(None)), // debug_service
         Arc::new(std::sync::RwLock::new(
-            acowork_runtime::tools::workspace_resolver::WorkspaceResolver::new_for_test(vec![]),
+            acowork_runtime::middleware::domain::tools::workspace_resolver::WorkspaceResolver::new_for_test(vec![]),
         )),
         Arc::new(tokio::sync::RwLock::new(None)), // session_manager_slot
         Arc::new(std::sync::RwLock::new(None)), // agent_core

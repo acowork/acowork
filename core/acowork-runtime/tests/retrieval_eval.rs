@@ -6,7 +6,7 @@
 //! which measured quality moves, and by how much?" ADR-095 D6 makes a Phase-2
 //! weight change conditional on that being answered, so this file is the gate,
 //! not documentation. The analyzer knob lives here and nowhere else: it is a
-//! Runtime component (`crate::search::analyzer`), and the memory service
+//! Runtime component (`crate::middleware::domain::search::analyzer`), and the memory service
 //! deliberately runs with `analyzer_mode = off`.
 //!
 //! ## Scope discipline
@@ -56,7 +56,7 @@ use acowork_eval::{
     exact_terms_present, stand_in_embedding, DatasetQuery, EvalDataset, EvalReport, QualityTally,
     VariantReport,
 };
-use acowork_runtime::search::analyzer::{analyze, AnalyzerConfig};
+use acowork_runtime::middleware::domain::search::analyzer::{analyze, AnalyzerConfig};
 
 const K: usize = 10;
 /// The scope this harness owns; annotations of any other scope are skipped.
@@ -257,7 +257,7 @@ fn compare_retrieval_variants() {
     let ds = EvalDataset::load_repo();
     let fx = build_fixture(&ds);
     let analyzer_cfg =
-        acowork_runtime::search::policy::SearchPolicyConfig::default().analyzer_config();
+        acowork_runtime::middleware::domain::search::policy::SearchPolicyConfig::default().analyzer_config();
 
     let variants = [
         Variant::Baseline,

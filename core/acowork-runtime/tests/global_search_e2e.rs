@@ -57,15 +57,15 @@ use acowork_eval::{
     kept_cell, stand_in_embedding, CorpusRow, DatasetQuery, EvalDataset, EvalReport, QualityTally,
     VariantReport,
 };
-use acowork_runtime::agent::session_state::{SharedLatestSession, SharedSessionSnapshots};
-use acowork_runtime::conversation_index::ConversationIndex;
-use acowork_runtime::embedding::remote::RemoteEmbeddingProvider;
-use acowork_runtime::embedding::EmbeddingProvider;
-use acowork_runtime::http::server::RuntimeHttpServer;
-use acowork_runtime::search::analyzer::analyze;
-use acowork_runtime::search::policy::SearchPolicyConfig;
-use acowork_runtime::usecases::agent_config::AgentConfigService;
-use acowork_runtime::usecases::agent_config_impl::RuntimeAgentConfigService;
+use acowork_runtime::middleware::domain::agent::session_state::{SharedLatestSession, SharedSessionSnapshots};
+use acowork_runtime::middleware::domain::conversation_index::ConversationIndex;
+use acowork_runtime::middleware::domain::embedding::remote::RemoteEmbeddingProvider;
+use acowork_runtime::middleware::domain::embedding::EmbeddingProvider;
+use acowork_runtime::adapter::http::server::RuntimeHttpServer;
+use acowork_runtime::middleware::domain::search::analyzer::analyze;
+use acowork_runtime::middleware::domain::search::policy::SearchPolicyConfig;
+use acowork_runtime::service::agent_config::AgentConfigService;
+use acowork_runtime::middleware::domain::RuntimeAgentConfigService;
 use acowork_sqlite::SqliteStore;
 
 const AGENT_ID: &str = "com.test.globalsearch";
@@ -196,7 +196,7 @@ async fn tier1(analyzer_mode: &str) -> Harness {
 
     let snapshots: SharedSessionSnapshots = Arc::new(std::sync::RwLock::new(HashMap::new()));
     let latest: SharedLatestSession = Arc::new(std::sync::RwLock::new(None));
-    let conversation_index: acowork_runtime::http::SharedConversationIndex =
+    let conversation_index: acowork_runtime::adapter::http::SharedConversationIndex =
         Arc::new(std::sync::RwLock::new(Some(index.clone())));
     let agent_config: Arc<tokio::sync::Mutex<Option<Arc<dyn AgentConfigService>>>> =
         Arc::new(tokio::sync::Mutex::new(Some(Arc::new(
@@ -229,7 +229,7 @@ async fn tier1(analyzer_mode: &str) -> Harness {
         Arc::new(std::sync::RwLock::new(None)),  // rag_provider
         Arc::new(tokio::sync::Mutex::new(None)), // debug_service
         Arc::new(std::sync::RwLock::new(
-            acowork_runtime::tools::workspace_resolver::WorkspaceResolver::new_for_test(vec![]),
+            acowork_runtime::middleware::domain::tools::workspace_resolver::WorkspaceResolver::new_for_test(vec![]),
         )),
         Arc::new(tokio::sync::RwLock::new(None)), // session_manager_slot
         Arc::new(std::sync::RwLock::new(None)),   // agent_core

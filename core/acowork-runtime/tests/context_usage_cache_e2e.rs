@@ -28,8 +28,8 @@ use std::sync::atomic::AtomicUsize;
 
 use acowork_core::protocol::{ContextUsageInfo, ModelCapabilitiesInfo};
 use acowork_core::providers::traits::UsageInfo;
-use acowork_runtime::agent::context::{build_context_usage_from_persisted, patch_session_totals};
-use acowork_runtime::conversation::{ ConversationSession, SessionConfig, SessionTokens, ModelUsageAttribution };
+use acowork_runtime::middleware::domain::agent::context::{build_context_usage_from_persisted, patch_session_totals};
+use acowork_runtime::middleware::domain::conversation::{ ConversationSession, SessionConfig, SessionTokens, ModelUsageAttribution };
 use tempfile::TempDir;
 
 const AGENT_ID: &str = "com.acowork.test.cache_e2e";
@@ -179,7 +179,7 @@ async fn push_path_carries_total_cache_fields_after_resume() {
         None,
         Some(&persisted),
         None,
-        Some(&acowork_runtime::conversation::SessionPerf {
+        Some(&acowork_runtime::middleware::domain::conversation::SessionPerf {
             tps_sum: 184.5,
             tps_samples: 3,
             ttft_ms_sum: 720.0,
@@ -241,7 +241,7 @@ async fn cumulative_cache_accumulates_across_calls() {
         None,
         Some(&persisted),
         None,
-        Some(&acowork_runtime::conversation::SessionPerf {
+        Some(&acowork_runtime::middleware::domain::conversation::SessionPerf {
             tps_sum: 184.5,
             tps_samples: 3,
             ttft_ms_sum: 720.0,
@@ -286,7 +286,7 @@ async fn openai_zero_cache_write_surfaces_as_some_zero() {
         None,
         Some(&persisted),
         None,
-        Some(&acowork_runtime::conversation::SessionPerf {
+        Some(&acowork_runtime::middleware::domain::conversation::SessionPerf {
             tps_sum: 184.5,
             tps_samples: 3,
             ttft_ms_sum: 720.0,
@@ -335,7 +335,7 @@ async fn anthropic_cache_write_round_trips() {
         None,
         Some(&persisted),
         None,
-        Some(&acowork_runtime::conversation::SessionPerf {
+        Some(&acowork_runtime::middleware::domain::conversation::SessionPerf {
             tps_sum: 184.5,
             tps_samples: 3,
             ttft_ms_sum: 720.0,

@@ -30,7 +30,7 @@
 
 use std::sync::Arc;
 
-use crate::http::server::{SharedMqttClientSlot, SharedSessionManagerSlot};
+use crate::adapter::http::server::{SharedMqttClientSlot, SharedSessionManagerSlot};
 
 /// Outcome of [`enable_debug_mode_and_fill_slot`] — distinguishes a
 /// fresh activation from a no-op confirmation so the Desktop can show
@@ -63,7 +63,7 @@ pub(crate) enum DebugEnableOutcome {
 /// listener and DevMode is now pure HTTP + MQTT.
 #[allow(clippy::too_many_arguments)]
 pub(crate) async fn enable_debug_mode_and_fill_slot(
-    debug_service_slot: &Arc<tokio::sync::Mutex<Option<Arc<dyn crate::usecases::DebugService>>>>,
+    debug_service_slot: &Arc<tokio::sync::Mutex<Option<Arc<dyn crate::service::DebugService>>>>,
     mqtt_client_slot: &SharedMqttClientSlot,
     session_manager_slot: &SharedSessionManagerSlot,
     debug_port: u32,
@@ -100,7 +100,7 @@ pub(crate) async fn enable_debug_mode_and_fill_slot(
     // enable_debug_mode tolerates None — debug events just won't
     // reach the broker in that case (the same warning is logged
     // inside the SessionManager).
-    let mqtt_client: Option<Arc<crate::mqtt::RuntimeMqttClient>> = {
+    let mqtt_client: Option<Arc<crate::adapter::mqtt::RuntimeMqttClient>> = {
         let guard = mqtt_client_slot.lock().await;
         match guard.as_ref() {
             Some(shared) => {
@@ -125,7 +125,7 @@ pub(crate) async fn enable_debug_mode_and_fill_slot(
     let svc_opt = session_manager.lock().await.debug_service();
     match svc_opt {
         Some(svc) => {
-            let svc_dyn: Arc<dyn crate::usecases::DebugService> = svc;
+            let svc_dyn: Arc<dyn crate::service::DebugService> = svc;
             *debug_service_slot.lock().await = Some(svc_dyn);
             tracing::info!(
                 debug_port,
@@ -188,7 +188,7 @@ pub(crate) enum DebugDisableOutcome {
 /// [`enable_debug_mode_and_fill_slot`] so the two endpoints form a
 /// symmetric pair.
 pub(crate) async fn disable_debug_mode_and_clear_slot(
-    debug_service_slot: &Arc<tokio::sync::Mutex<Option<Arc<dyn crate::usecases::DebugService>>>>,
+    debug_service_slot: &Arc<tokio::sync::Mutex<Option<Arc<dyn crate::service::DebugService>>>>,
     session_manager_slot: &SharedSessionManagerSlot,
 ) -> DebugDisableOutcome {
     // Idempotency guard — symmetric to the enable helper. If the
@@ -236,9 +236,9 @@ pub(crate) async fn disable_debug_mode_and_clear_slot(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::agent::agent_core::{AgentCore, BuiltinToolEntry};
-    use crate::agent::session::session_manager::{SessionManager, SessionManagerConfig};
-    use crate::config::RuntimeConfig;
+    use crate::middleware::domain::agent::agent_core::{AgentCore, BuiltinToolEntry};
+    use crate::middleware::domain::agent::session::session_manager::{SessionManager, SessionManagerConfig};
+    use crate::model::config::RuntimeConfig;
     use acowork_core::providers::mock::MockProvider;
     use std::sync::Arc;
 
@@ -287,7 +287,7 @@ mod tests {
         let session_manager_slot: SharedSessionManagerSlot =
             Arc::new(tokio::sync::RwLock::new(Some(session_manager.clone())));
         let debug_service_slot: Arc<
-            tokio::sync::Mutex<Option<Arc<dyn crate::usecases::DebugService>>>,
+            tokio::sync::Mutex<Option<Arc<dyn crate::service::DebugService>>>,
         > = Arc::new(tokio::sync::Mutex::new(None));
 
         // 1. Empty slot → NewlyEnabled.
@@ -324,7 +324,7 @@ mod tests {
 
         // 3. Empty session_manager_slot → SessionManagerUnavailable.
         let empty_sm_slot: SharedSessionManagerSlot = Arc::new(tokio::sync::RwLock::new(None));
-        let fresh_slot: Arc<tokio::sync::Mutex<Option<Arc<dyn crate::usecases::DebugService>>>> =
+        let fresh_slot: Arc<tokio::sync::Mutex<Option<Arc<dyn crate::service::DebugService>>>> =
             Arc::new(tokio::sync::Mutex::new(None));
         let outcome3 =
             enable_debug_mode_and_fill_slot(&fresh_slot, &mqtt_client_slot, &empty_sm_slot, 19876)
@@ -350,7 +350,7 @@ mod tests {
         let session_manager_slot: SharedSessionManagerSlot =
             Arc::new(tokio::sync::RwLock::new(Some(session_manager.clone())));
         let debug_service_slot: Arc<
-            tokio::sync::Mutex<Option<Arc<dyn crate::usecases::DebugService>>>,
+            tokio::sync::Mutex<Option<Arc<dyn crate::service::DebugService>>>,
         > = Arc::new(tokio::sync::Mutex::new(None));
 
         let outcome = enable_debug_mode_and_fill_slot(
@@ -376,7 +376,7 @@ mod tests {
             .await
             .expect_err("state for unknown session should be an error");
         assert!(
-            matches!(err, crate::debug::handlers::DebugError::SessionNotFound(_)),
+            matches!(err, crate::middleware::domain::debug::handlers::DebugError::SessionNotFound(_)),
             "expected SessionNotFound, got {:?}",
             err
         );
@@ -399,7 +399,7 @@ mod tests {
         let session_manager_slot: SharedSessionManagerSlot =
             Arc::new(tokio::sync::RwLock::new(Some(session_manager.clone())));
         let debug_service_slot: Arc<
-            tokio::sync::Mutex<Option<Arc<dyn crate::usecases::DebugService>>>,
+            tokio::sync::Mutex<Option<Arc<dyn crate::service::DebugService>>>,
         > = Arc::new(tokio::sync::Mutex::new(None));
 
         // 1. Empty slot → AlreadyDisabled.
@@ -461,9 +461,9 @@ mod tests {
         // not short-circuited by the idempotency guard; the guard
         // then sees a non-empty slot and tries to acquire the
         // SessionManager slot, which is empty.
-        let leaked_slot: Arc<tokio::sync::Mutex<Option<Arc<dyn crate::usecases::DebugService>>>> =
+        let leaked_slot: Arc<tokio::sync::Mutex<Option<Arc<dyn crate::service::DebugService>>>> =
             Arc::new(tokio::sync::Mutex::new(Some(Arc::new(
-                crate::usecases::RuntimeDebugService::new(
+                crate::middleware::domain::RuntimeDebugService::new(
                     Arc::new(tokio::sync::RwLock::new(std::collections::HashMap::new())),
                     Arc::new(tokio::sync::RwLock::new(std::collections::HashMap::new())),
                 ),
@@ -488,7 +488,7 @@ mod tests {
         let session_manager_slot: SharedSessionManagerSlot =
             Arc::new(tokio::sync::RwLock::new(Some(session_manager.clone())));
         let debug_service_slot: Arc<
-            tokio::sync::Mutex<Option<Arc<dyn crate::usecases::DebugService>>>,
+            tokio::sync::Mutex<Option<Arc<dyn crate::service::DebugService>>>,
         > = Arc::new(tokio::sync::Mutex::new(None));
 
         let _ = enable_debug_mode_and_fill_slot(

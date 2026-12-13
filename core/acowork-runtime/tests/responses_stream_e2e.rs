@@ -12,7 +12,7 @@ use std::time::Duration;
 use acowork_core::providers::traits::{
     ChatMessage, ChatRequest, Provider, ProviderErrorType, StreamEvent,
 };
-use acowork_runtime::providers::responses::ResponsesProvider;
+use acowork_runtime::middleware::domain::providers::responses::ResponsesProvider;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpListener;
 

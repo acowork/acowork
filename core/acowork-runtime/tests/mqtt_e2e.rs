@@ -11,7 +11,7 @@
 
 use acowork_core::mqtt_proto::{self, DataEnvelope, data_envelope::Payload};
 use acowork_gateway::mqtt::broker::build_broker_config;
-use acowork_runtime::mqtt::control_handler;
+use acowork_runtime::adapter::mqtt::control_handler;
 use prost::Message;
 
 // ═══════════════════════════════════════════════════════════════════════
@@ -154,7 +154,7 @@ fn test_session_lifecycle_state_machine_enum() {
     // Pure type-level smoke test: verifies SessionLifecycleState variants
     // exist and compare correctly. Runtime semantics are covered by
     // SessionManager integration tests.
-    use acowork_runtime::agent::session::{SessionLifecycleState as S, SessionOpenOutcome as O};
+    use acowork_runtime::middleware::domain::agent::session::{SessionLifecycleState as S, SessionOpenOutcome as O};
     assert_eq!(S::NotFound, S::NotFound);
     assert_eq!(S::Closed, S::Closed);
     assert_eq!(S::Active, S::Active);
@@ -182,7 +182,7 @@ fn test_session_lifecycle_state_machine_enum() {
 async fn adr046_image_pipeline_produces_multimodal_chat_message_shape() {
     use acowork_core::protocol::AttachedItem;
     use acowork_core::providers::traits::{ChatMessage as CoreChatMessage, ContentPart};
-    use acowork_runtime::agent::attachment_to_image::{
+    use acowork_runtime::middleware::domain::agent::attachment_to_image::{
         derive_image_parts, merge_turn_parts, model_accepts_image, ImageDelivery,
     };
     use std::sync::Arc;
@@ -193,41 +193,41 @@ async fn adr046_image_pipeline_produces_multimodal_chat_message_shape() {
     // integration test so the public API surface stays pinned.
     struct FakeAttachment;
     #[async_trait::async_trait]
-    impl acowork_runtime::usecases::AttachmentService for FakeAttachment {
+    impl acowork_runtime::service::AttachmentService for FakeAttachment {
         async fn upload_file(
             &self,
-            _params: acowork_runtime::usecases::attachment::UploadFileParams,
+            _params: acowork_runtime::service::attachment::UploadFileParams,
         ) -> Result<
-            acowork_runtime::usecases::attachment::UploadedFileResponse,
-            acowork_runtime::usecases::attachment::AttachmentError,
+            acowork_runtime::service::attachment::UploadedFileResponse,
+            acowork_runtime::service::attachment::AttachmentError,
         > {
             unimplemented!()
         }
         async fn adopt_staged_file(
             &self,
-            _params: acowork_runtime::usecases::attachment::StagedUploadParams,
+            _params: acowork_runtime::service::attachment::StagedUploadParams,
         ) -> Result<
-            acowork_runtime::usecases::attachment::UploadedFileResponse,
-            acowork_runtime::usecases::attachment::AttachmentError,
+            acowork_runtime::service::attachment::UploadedFileResponse,
+            acowork_runtime::service::attachment::AttachmentError,
         > {
             unimplemented!()
         }
         async fn read_file(
             &self,
             document_id: &str,
-        ) -> Result<Vec<u8>, acowork_runtime::usecases::attachment::AttachmentError> {
+        ) -> Result<Vec<u8>, acowork_runtime::service::attachment::AttachmentError> {
             match document_id {
                 "img-1" => Ok(b"\x89PNG\r\n\x1a\nfake-png".to_vec()),
                 "img-2" => Ok(b"\xff\xd8\xff\xe0fake-jpg".to_vec()),
                 other => Err(
-                    acowork_runtime::usecases::attachment::AttachmentError::NotFound(
+                    acowork_runtime::service::attachment::AttachmentError::NotFound(
                         other.to_string(),
                     ),
                 ),
             }
         }
     }
-    let svc: Arc<dyn acowork_runtime::usecases::AttachmentService> = Arc::new(FakeAttachment);
+    let svc: Arc<dyn acowork_runtime::service::AttachmentService> = Arc::new(FakeAttachment);
 
     // Simulated desktop chat_send payload: user typed "see these:" and
     // attached two images (no inline content_parts — this is the

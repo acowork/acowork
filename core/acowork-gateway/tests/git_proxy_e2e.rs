@@ -162,7 +162,11 @@ fn gateway_state(registry: SharedRuntimeHttpRegistry) -> (AppState, std::path::P
     ));
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).unwrap();
-    let gw_state = GatewayState::new(&dir.to_string_lossy());
+    let mut gw_state = GatewayState::new(&dir.to_string_lossy());
+    // ADR-114: the always-on bearer gate accepts the Gateway's internal
+    // service token without a user-service verifier. Install one so the
+    // in-process proxy oneshots look like a sibling service (pm today).
+    gw_state.internal_service_token = Some(TEST_SVC_TOKEN.to_string());
     let mut state = AppState::new(
         Arc::new(RwLock::new(gw_state)),  // tokio::sync::RwLock
         Arc::new(HttpAuth::new(false)),
@@ -170,6 +174,8 @@ fn gateway_state(registry: SharedRuntimeHttpRegistry) -> (AppState, std::path::P
     state.runtime_http_registry = Some(registry);
     (state, dir)
 }
+
+const TEST_SVC_TOKEN: &str = "test-git-proxy-svc-token";
 
 /// Send a GET through the Gateway router; returns `(status, body, retry_after)`.
 async fn gateway_get(
@@ -181,6 +187,7 @@ async fn gateway_get(
         .oneshot(
             Request::builder()
                 .uri(path_and_query)
+                .header("authorization", format!("Bearer {TEST_SVC_TOKEN}"))
                 .body(Body::empty())
                 .unwrap(),
         )
@@ -273,6 +280,7 @@ async fn revert_forwards_post_method_body_and_passthrough_json() {
             Request::builder()
                 .method("POST")
                 .uri(format!("/api/agents/{INSTANCE_ID}/git/revert"))
+                .header("authorization", format!("Bearer {TEST_SVC_TOKEN}"))
                 .header("content-type", "application/json")
                 .body(Body::from(body))
                 .unwrap(),

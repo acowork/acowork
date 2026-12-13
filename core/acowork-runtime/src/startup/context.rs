@@ -6,9 +6,9 @@
 
 use std::sync::Arc;
 
-use crate::agent::session::SessionManagerConfig;
-use crate::agent::session_state::{SharedLatestSession, SharedSessionSnapshots};
-use crate::config::RuntimeConfig;
+use crate::middleware::domain::agent::session::SessionManagerConfig;
+use crate::middleware::domain::agent::session_state::{SharedLatestSession, SharedSessionSnapshots};
+use crate::model::config::RuntimeConfig;
 use acowork_core::protocol::{AgentProviderConfig, ProtocolType};
 
 /// Intermediate context produced by Phase A (per-agent initialization).
@@ -18,7 +18,7 @@ use acowork_core::protocol::{AgentProviderConfig, ProtocolType};
 /// without extra accessor indirection.
 pub(crate) struct AgentBootContext {
     // Package & manifest
-    pub loaded: crate::package::loader::LoadedPackage,
+    pub loaded: crate::middleware::domain::package::loader::LoadedPackage,
 
     // ── ADR-040: gRPC path removed. Only MQTT transport remains. ───
 
@@ -26,9 +26,9 @@ pub(crate) struct AgentBootContext {
     // These are populated during startup and will be consumed when
     // session routing via control_handler is completed (Phase 4).
     #[allow(dead_code)]
-    pub mqtt_client: Option<crate::mqtt::RuntimeMqttClient>,
+    pub mqtt_client: Option<crate::adapter::mqtt::RuntimeMqttClient>,
     #[allow(dead_code)]
-    pub available_cache: Option<crate::mqtt::SharedAvailableCache>,
+    pub available_cache: Option<crate::adapter::mqtt::SharedAvailableCache>,
     /// ADR-042: receiver for `acowork/global/user_profile` retained updates.
     /// Consumed by `gateway_loop::mqtt_only_loop` and forwarded to
     /// `SessionManager::update_user_identity`.
@@ -38,19 +38,19 @@ pub(crate) struct AgentBootContext {
     /// Consumed by `gateway_loop::mqtt_only_loop` and forwarded to
     /// `SessionManager::update_global_provider_list`.
     pub provider_update_rx:
-        Option<tokio::sync::mpsc::UnboundedReceiver<crate::mqtt::client::ProviderUpdate>>,
+        Option<tokio::sync::mpsc::UnboundedReceiver<crate::adapter::mqtt::client::ProviderUpdate>>,
     /// Receiver for `acowork/global/embedding_models` updates (ADR-033).
     /// Consumed by `gateway_loop::mqtt_only_loop` and forwarded to
     /// `SessionManager::handle_embedding_config_update` so sessions rebuild
     /// their embedding provider when the embed sidecar becomes ready or
     /// the active model switches.
     pub embedding_update_rx:
-        Option<tokio::sync::mpsc::UnboundedReceiver<crate::mqtt::client::EmbeddingUpdate>>,
+        Option<tokio::sync::mpsc::UnboundedReceiver<crate::adapter::mqtt::client::EmbeddingUpdate>>,
     /// Receiver for node LSP relay state changes (ADR-055 §6.7,
     /// Phase 4). Consumed by `gateway_loop::mqtt_only_loop` and
     /// forwarded to `SessionManager::handle_lsp_relay_update`.
     pub lsps_update_rx:
-        Option<tokio::sync::mpsc::UnboundedReceiver<crate::mqtt::client::LspRelayUpdate>>,
+        Option<tokio::sync::mpsc::UnboundedReceiver<crate::adapter::mqtt::client::LspRelayUpdate>>,
     /// Control command receiver (from MQTT control topics)
     pub control_rx: Option<tokio::sync::mpsc::UnboundedReceiver<(String, Vec<u8>)>>,
     #[allow(dead_code)]
@@ -72,32 +72,32 @@ pub(crate) struct AgentBootContext {
     /// `{work_dir}/config/provider_compat.json`).  Shared across all
     /// providers created for this agent, including those rebuilt by
     /// `build_provider_for` during 429-retry / session-resume.
-    pub compat_cache: Option<Arc<crate::providers::compat::CompatCache>>,
+    pub compat_cache: Option<Arc<crate::middleware::domain::providers::compat::CompatCache>>,
 
     /// ADR-103 D8/S7 trim cache for the `/responses` shape (persisted to
     /// `{work_dir}/config/provider_compat_responses.json`). Threaded exactly
     /// like `compat_cache`, but never mixed with it: the two files hold
     /// different payload types.
     pub responses_compat_cache:
-        Option<Arc<crate::providers::responses_compat::ResponsesCompatCache>>,
+        Option<Arc<crate::middleware::domain::providers::responses_compat::ResponsesCompatCache>>,
 
     /// Parameter-trim cache for Anthropic-protocol providers (persisted to
     /// `{work_dir}/config/provider_compat_anthropic.json`).
     pub anthropic_compat_cache:
-        Option<Arc<crate::providers::anthropic_compat::AnthropicCompatCache>>,
+        Option<Arc<crate::middleware::domain::providers::anthropic_compat::AnthropicCompatCache>>,
 
     // Embedding provider (None when Tier-1 ONNX provider construction failed —
     // memory then degrades to text-only search via memory::manager fallback)
-    pub emb_provider: Option<Arc<dyn crate::embedding::EmbeddingProvider>>,
+    pub emb_provider: Option<Arc<dyn crate::middleware::domain::embedding::EmbeddingProvider>>,
 
     // Tools
     /// ADR-126: soft-yield job registry shared by shell builtins and AgentCore.
-    pub shell_jobs: std::sync::Arc<crate::tools::shell_jobs::ShellJobManager>,
+    pub shell_jobs: std::sync::Arc<crate::middleware::domain::tools::shell_jobs::ShellJobManager>,
     /// ADR-029: builtin tools as `BuiltinToolEntry` (each carries its
     /// `enabled` flag). Phase B reads this directly to seed
-    /// [`crate::agent::AgentCore::builtin_tools`] via
-    /// [`crate::agent::AgentCore::new`].
-    pub active_tools: Vec<crate::agent::agent_core::BuiltinToolEntry>,
+    /// [`crate::middleware::domain::agent::AgentCore::builtin_tools`] via
+    /// [`crate::middleware::domain::agent::AgentCore::new`].
+    pub active_tools: Vec<crate::middleware::domain::agent::agent_core::BuiltinToolEntry>,
     /// Full builtin specs including disabled ones (keyed by name),
     /// used by `/api/agents/{id}/builtin-tools` GET responses.
     pub full_tool_specs: Vec<(String, serde_json::Value)>,
@@ -116,7 +116,7 @@ pub(crate) struct AgentBootContext {
     /// built-in `COMPACTION_SYSTEM_PROMPT` fallback is used at compaction
     /// time. Loaded once in Phase A so Gateway and Standalone modes behave
     /// identically; each `AgentCore` constructor injects it into
-    /// [`crate::agent::AgentCore::compaction_prompt`].
+    /// [`crate::middleware::domain::agent::AgentCore::compaction_prompt`].
     pub compaction_prompt: Option<String>,
 
     /// Per-agent skill registry (`skills/*/SKILL.md`), loaded once in
@@ -124,12 +124,12 @@ pub(crate) struct AgentBootContext {
     /// `command` (skill name) into skill instructions — the frontend only
     /// sends names. Injected into `AgentCore` in Phase B (see
     /// `AgentCore::skill_registry`); shared across session clones.
-    pub skill_registry: Arc<crate::skills::parser::SkillRegistry>,
+    pub skill_registry: Arc<crate::middleware::domain::skills::parser::SkillRegistry>,
 
     // ── ADR-063: 7 additional package-level LLM prompt overrides ──
     //
     // Each field corresponds 1-to-1 to an entry in
-    // `crate::package::prompt_builder::OVERRIDABLE_PROMPTS`. Phase A loads
+    // `crate::middleware::domain::package::prompt_builder::OVERRIDABLE_PROMPTS`. Phase A loads
     // all 8 (this one + the 7 below); Phase B injects them into
     // `AgentCore` as `Arc<RwLock<Option<String>>>` so the L1+L2 reload path
     // (Debug panel §3.7.5) can write them in place without recreating the
@@ -139,14 +139,14 @@ pub(crate) struct AgentBootContext {
     // `prompts/` — `None` is the normal "no override" state and the LLM
     // call site resolves to the built-in constant via
     // `core.<field>.read().unwrap().as_deref().unwrap_or(const)`.
-    /// Override for `crate::prompt::COMPACT_PROMPT`
+    /// Override for `crate::middleware::domain::prompt::COMPACT_PROMPT`
     /// (package file: `prompts/compact-template.md`).
     /// Package authors MUST preserve the `{messages_text}` placeholder
     /// in their override — the runtime substitution at the call site
     /// panics with a clear error if the placeholder is missing.
     pub compact_template: Option<String>,
 
-    /// Override for `crate::prompt::TITLE_PROMPT`
+    /// Override for `crate::middleware::domain::prompt::TITLE_PROMPT`
     /// (package file: `prompts/title.md`). Authors may customise
     /// `{language}` and `{user_message}` placeholders per their style.
     pub title_prompt: Option<String>,
@@ -171,15 +171,15 @@ pub(crate) struct AgentBootContext {
     pub chat_persona: Option<String>,
 
     // Shared handles
-    pub mcp_notifier: Arc<crate::mcp_notify::McpConfigNotifier>,
+    pub mcp_notifier: Arc<crate::middleware::domain::mcp_notify::McpConfigNotifier>,
     /// ADR-124 §6: "this agent's writable layer changed". `self_evolve` rings
     /// it after a successful write; `mqtt_only_loop` answers by re-publishing
     /// the retained config snapshot, so an install is visible in the Desktop
     /// panels before the turn even ends. Separate from `mcp_notifier` on
     /// purpose — that one means "reconnect the MCP servers", which a skill
     /// install must not trigger.
-    pub instance_changes: Arc<crate::instance_change::InstanceChangeNotifier>,
-    pub workspace_resolver: crate::tools::workspace_resolver::SharedResolver,
+    pub instance_changes: Arc<crate::middleware::domain::instance_change::InstanceChangeNotifier>,
+    pub workspace_resolver: crate::middleware::domain::tools::workspace_resolver::SharedResolver,
 
     /// ADR-051: RAG provider (None when manifest has no RAG tool declaration).
     /// Constructed in Phase A from manifest `RagToolConfig`; injected into
@@ -188,13 +188,13 @@ pub(crate) struct AgentBootContext {
     pub rag_provider: Option<Arc<dyn acowork_core::rag::RagProvider>>,
 
     // Context builder (standalone mode only)
-    pub context_builder: Option<crate::agent::context::ContextBuilder>,
+    pub context_builder: Option<crate::middleware::domain::agent::context::ContextBuilder>,
 
     // Session manager config fields
     pub identity_context: Option<String>,
     /// ADR-021: Single chunk channel for control events.
-    pub chunk_tx: Option<tokio::sync::mpsc::Sender<crate::agent::loop_::SessionChunkEvent>>,
-    pub chunk_rx: Option<tokio::sync::mpsc::Receiver<crate::agent::loop_::SessionChunkEvent>>,
+    pub chunk_tx: Option<tokio::sync::mpsc::Sender<crate::middleware::domain::agent::loop_::SessionChunkEvent>>,
+    pub chunk_rx: Option<tokio::sync::mpsc::Receiver<crate::middleware::domain::agent::loop_::SessionChunkEvent>>,
 
     // Budget
     pub budget: acowork_core::Budget,
@@ -213,7 +213,7 @@ pub(crate) struct AgentBootContext {
     /// SessionManager populates this on session create/remove; the
     /// `RuntimeSessionConfigService` reads from it to serve
     /// `GET/PUT /sessions/{sid}/config`.
-    pub session_configs: crate::usecases::SharedSessionConfigs,
+    pub session_configs: crate::middleware::domain::SharedSessionConfigs,
 
     /// Shared latest session Arc, populated by Phase A and consumed by
     /// Phase B (via SessionManagerConfig). SessionManager writes to it on
@@ -228,7 +228,7 @@ pub(crate) struct AgentBootContext {
     /// HTTP handlers send (session_id, InboundMessage); gateway loop
     /// forwards to the right session's AgentLoop.
     pub http_dispatch_rx: Option<
-        tokio::sync::mpsc::UnboundedReceiver<(String, crate::agent::inbound::InboundMessage)>,
+        tokio::sync::mpsc::UnboundedReceiver<(String, crate::middleware::domain::agent::inbound::InboundMessage)>,
     >,
 
     /// Late-bind slot for the Runtime's MQTT client. Same lifecycle as
@@ -238,70 +238,79 @@ pub(crate) struct AgentBootContext {
     /// creates the slot and passes a clone to the HTTP server; Phase
     /// A also fills the slot once the MQTT connect succeeds. Phase C
     /// reads from it via `ctx.mqtt_client_slot`.
-    pub mqtt_client_slot: crate::http::server::SharedMqttClientSlot,
+    pub mqtt_client_slot: crate::adapter::http::server::SharedMqttClientSlot,
 
     /// Startup-phase degradation reasons — non-fatal errors that
     /// degrade runtime capabilities (e.g. session persistence
     /// unavailable due to filesystem sandbox). Read by `/health`.
     /// Populated during Phase B; passed to the HTTP server in
     /// Phase A via the same `Arc`.
-    pub degraded_reasons: crate::http::SharedDegradation,
+    pub degraded_reasons: crate::adapter::http::SharedDegradation,
 
     /// Late-bind slot for the `AgentCore`. Created empty in Phase A and
     /// passed to the Runtime HTTP server; populated by Phase B once
     /// `AgentCore::new` completes. The `list_sessions` handler uses it
     /// for ADR-028 agent-level token totals.
-    pub agent_core_shared: crate::http::SharedAgentCore,
+    pub agent_core_shared: crate::adapter::http::SharedAgentCore,
 
     /// ADR-040: Late-bind slot for session metadata service.
     pub session_metadata_slot:
-        Arc<tokio::sync::Mutex<Option<Arc<dyn crate::usecases::SessionMetadataService>>>>,
+        Arc<tokio::sync::Mutex<Option<Arc<dyn crate::service::SessionMetadataService>>>>,
     /// ADR-081 §4.2: Late-bind slot for the conversation vector index.
-    pub conversation_index_slot: crate::http::SharedConversationIndex,
+    pub conversation_index_slot: crate::adapter::http::SharedConversationIndex,
     /// ADR-040: Late-bind slot for workspace query service
     /// (read-only: `list_workspaces` / `list_tree` / `read_file` /
     /// `find_files` / `search_files`).
     pub workspace_query_slot:
-        Arc<tokio::sync::Mutex<Option<Arc<dyn crate::usecases::WorkspaceQueryService>>>>,
+        Arc<tokio::sync::Mutex<Option<Arc<dyn crate::service::WorkspaceQueryService>>>>,
     /// ADR-040: Late-bind slot for workspace mutation service
     /// (workspace CRUD + file/dir mutation).
     pub workspace_mutation_slot:
-        Arc<tokio::sync::Mutex<Option<Arc<dyn crate::usecases::WorkspaceMutationService>>>>,
+        Arc<tokio::sync::Mutex<Option<Arc<dyn crate::service::WorkspaceMutationService>>>>,
     /// ADR-078: Late-bind slot for the git query service (read-only
     /// `/git/status` `/git/diff` `/git/log`). Same sync-work_dir
     /// pattern as the workspace services — populated in Phase B.
-    pub git_query_slot: Arc<tokio::sync::Mutex<Option<Arc<dyn crate::usecases::GitQueryService>>>>,
+    pub git_query_slot: Arc<tokio::sync::Mutex<Option<Arc<dyn crate::service::GitQueryService>>>>,
     /// ADR-040 follow-up: Late-bind slot for Tools-panel persistence
     /// (the `/agents/{id}/mcp-servers` and
     /// `/agents/{id}/builtin-tools` HTTP handlers). Populated in
     /// Phase B (sync — no async resource dependency like memory).
     pub agent_tools_slot:
-        Arc<tokio::sync::Mutex<Option<Arc<dyn crate::usecases::AgentToolsService>>>>,
+        Arc<tokio::sync::Mutex<Option<Arc<dyn crate::service::AgentToolsService>>>>,
     /// ADR-040 follow-up: Late-bind slot for per-agent runtime config
     /// (`agent_config.json`) persistence. Mirrors `agent_tools_slot` —
     /// populated in Phase B (sync — no async resource dependency).
     pub agent_config_slot:
-        Arc<tokio::sync::Mutex<Option<Arc<dyn crate::usecases::AgentConfigService>>>>,
+        Arc<tokio::sync::Mutex<Option<Arc<dyn crate::service::AgentConfigService>>>>,
     /// ADR-046: Late-bind slot for the attachment blob store
     /// (`<work_dir>/files/<document_id>`). Same Phase B pattern as
     /// `agent_tools_slot` / `agent_config_slot`.
     pub attachment_slot:
-        Arc<tokio::sync::Mutex<Option<Arc<dyn crate::usecases::AttachmentService>>>>,
+        Arc<tokio::sync::Mutex<Option<Arc<dyn crate::service::AttachmentService>>>>,
     /// ADR-047: Late-bind slot for session config service
     /// (`GET/PUT /sessions/{sid}/config`). Populated in Phase B.
     pub session_config_slot:
-        Arc<tokio::sync::Mutex<Option<Arc<dyn crate::usecases::SessionConfigService>>>>,
+        Arc<tokio::sync::Mutex<Option<Arc<dyn crate::service::SessionConfigService>>>>,
+    /// Chat Router token ledger (debt D-006). Same Arc as
+    /// `HttpState.chat_usage` when HTTP is up; a standalone empty slot
+    /// otherwise. Phase B fills it with the Arc SessionMetadata also holds.
+    pub chat_usage_slot:
+        Arc<tokio::sync::Mutex<Option<Arc<dyn crate::service::ChatUsageService>>>>,
+    /// Session control (debt D-011). Same Arc as `HttpState.session_control`
+    /// when HTTP is up; Phase B fills it once `SessionManager` exists.
+    pub session_control_slot:
+        Arc<tokio::sync::Mutex<Option<Arc<dyn crate::service::SessionControlService>>>>,
     /// Late-bind slot for the RAG provider. Populated in Phase B from
     /// `AgentBootContext.rag_provider`. Used by `GET /agents/{id}/rag/status`
     /// and `POST /agents/{id}/rag/query`.
-    pub rag_provider_slot: crate::http::server::SharedRagProvider,
+    pub rag_provider_slot: crate::adapter::http::server::SharedRagProvider,
 
     /// ADR-048: Late-bind slot for the Debug service. Populated in
     /// Phase B after SessionManager has wired up per-session debug
     /// controllers (DevMode must be active for this to be set; outside
     /// DevMode the slot stays empty and the `/api/debug/*` routes
     /// return 503 with "Debug service not ready").
-    pub debug_service_slot: Arc<tokio::sync::Mutex<Option<Arc<dyn crate::usecases::DebugService>>>>,
+    pub debug_service_slot: Arc<tokio::sync::Mutex<Option<Arc<dyn crate::service::DebugService>>>>,
 
     /// Late-bind slot for `SessionManager`. Populated by Phase B once
     /// the session manager is constructed; cloned into the HTTP server
@@ -310,13 +319,13 @@ pub(crate) struct AgentBootContext {
     /// `SessionManager::enable_debug_mode` without a restart. Same
     /// ADR-040 late-bind pattern as `debug_service_slot` and the other
     /// use-case slots.
-    pub session_manager_slot: crate::http::server::SharedSessionManagerSlot,
+    pub session_manager_slot: crate::adapter::http::server::SharedSessionManagerSlot,
 
     /// ADR-058: workspace FS watcher set. Created empty in Phase A
     /// (same Arc as the one cloned into the Runtime HTTP server);
     /// Phase C reconciles it against the shared `WorkspaceResolver`
     /// so every user-configured workspace gets an event publisher.
-    pub workspace_watcher_set: crate::workspace::SharedWorkspaceWatcherSet,
+    pub workspace_watcher_set: crate::middleware::domain::workspace::SharedWorkspaceWatcherSet,
 }
 
 /// Context produced by Phase B (per-session initialization).
@@ -330,7 +339,7 @@ pub(crate) struct SessionBootContext {
     // tick) can read the live state without competing for `&mut
     // session_manager` against the rest of the runtime. Locks are
     // short-lived (held only for the duration of `any_session_active`).
-    pub session_manager: Arc<tokio::sync::Mutex<crate::agent::session::SessionManager>>,
+    pub session_manager: Arc<tokio::sync::Mutex<crate::middleware::domain::agent::session::SessionManager>>,
     /// ADR-022: Shared committed-lines counter for the initial session.
     /// The writer thread increments this after each disk write.
     /// `AgentCore` adopts this Arc so `read_messages_since` sees the
@@ -362,7 +371,7 @@ pub(crate) fn build_session_manager_config(
         session_events: ctx
             .mqtt_client
             .as_ref()
-            .map(crate::mqtt::MqttChunkPublisher::from_runtime_client),
+            .map(crate::adapter::mqtt::MqttChunkPublisher::from_runtime_client),
         full_tool_specs: ctx.full_tool_specs.clone(),
         identity_context: ctx.identity_context.clone(),
         protocol_type: ctx.protocol_type.clone(),

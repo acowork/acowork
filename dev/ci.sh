@@ -202,6 +202,74 @@ run_node_layer_redline() {
     echo "acowork-node layer red lines: OK"
 }
 
+# ADR-132: acowork-runtime layering aligned with acowork-node.
+# `model/` is pure data; `middleware/common/` is business-agnostic;
+# `service/` is traits + DTOs; `middleware/domain/` implements services;
+# `adapter/` is protocol only. Comment lines are ignored.
+run_runtime_layer_redline() {
+    echo "Checking acowork-runtime layer red lines (ADR-132)..."
+    local violations
+    # Empty dirs are fine during S0; skip if the path has no .rs yet.
+    if [ -d acowork-runtime/src/model ] || [ -d acowork-runtime/src/middleware/common ]; then
+        violations=$(grep -rn "crate::" acowork-runtime/src/model acowork-runtime/src/middleware/common --include="*.rs" 2>/dev/null \
+            | grep -v ":[0-9]*:[[:space:]]*//" \
+            | grep -v "crate::model" || true)
+        if [ -n "$violations" ]; then
+            echo "ERROR: acowork-runtime model/ and middleware/common/ may only reference crate::model"
+            echo "$violations"
+            exit 1
+        fi
+    fi
+    if [ -d acowork-runtime/src/service ]; then
+        local service_violations
+        # After D-019: config/error live under model. service may name
+        # startup and reach domain via crate::middleware::….
+        service_violations=$(grep -rn "crate::" acowork-runtime/src/service --include="*.rs" 2>/dev/null \
+            | grep -v ":[0-9]*:[[:space:]]*//" \
+            | grep -vE "crate::(model|service|middleware|adapter|startup)" || true)
+        if [ -n "$service_violations" ]; then
+            echo "ERROR: acowork-runtime service/ references a forbidden crate path"
+            echo "$service_violations"
+            exit 1
+        fi
+    fi
+    if [ -d acowork-runtime/src/middleware/domain ]; then
+        local domain_violations
+        domain_violations=$(grep -rn "crate::" acowork-runtime/src/middleware/domain --include="*.rs" 2>/dev/null \
+            | grep -v ":[0-9]*:[[:space:]]*//" \
+            | grep -vE "crate::(model|middleware|service|startup|adapter)" || true)
+        if [ -n "$domain_violations" ]; then
+            echo "ERROR: acowork-runtime middleware/domain/ references a forbidden crate path"
+            echo "$domain_violations"
+            exit 1
+        fi
+    fi
+    if [ -d acowork-runtime/src/adapter ]; then
+        local adapter_violations
+        # Adapters may call service / middleware (composition) / startup /
+        # model. Legacy crate-root capability names are forbidden.
+        adapter_violations=$(grep -rn "crate::" acowork-runtime/src/adapter --include="*.rs" 2>/dev/null \
+            | grep -v ":[0-9]*:[[:space:]]*//" \
+            | grep -vE "crate::(adapter|service|model|middleware|startup)" || true)
+        if [ -n "$adapter_violations" ]; then
+            echo "ERROR: acowork-runtime adapter/ references a forbidden crate path"
+            echo "$adapter_violations"
+            exit 1
+        fi
+    fi
+    local protocol_violations
+    protocol_violations=$(for f in $(find acowork-runtime/src/model acowork-runtime/src/service \
+            acowork-runtime/src/middleware/domain -name "*.rs" 2>/dev/null); do
+        awk '/#\[cfg\(test\)\]/{exit} /(^|[^a-z_])(axum|tower)::/ && $0 !~ /^[[:space:]]*\/\// {print FILENAME":"FNR": "$0}' "$f"
+    done || true)
+    if [ -n "$protocol_violations" ]; then
+        echo "ERROR: axum/tower types must stay in the adapter layer (acowork-runtime model / service / middleware-domain)"
+        echo "$protocol_violations"
+        exit 1
+    fi
+    echo "acowork-runtime layer red lines: OK"
+}
+
 # ADR-065 §7 #1 red line: ErrorKind::MqttState MUST NOT appear outside
 # acowork-mqtt-session. Reintroducing this literal in any consumer
 # crate (Node / Gateway / Desktop / Runtime) recreates the original
@@ -290,7 +358,7 @@ run_gateway_fs_redline() {
     if [ "$failed" -ne 0 ]; then
         echo ""
         echo "Agent-private data must be proxied through the Runtime, not read by the Gateway:"
-        echo "  core/acowork-gateway/src/http/proxy.rs  ->  core/acowork-runtime/src/http/"
+        echo "  core/acowork-gateway/src/http/proxy.rs  ->  core/acowork-runtime/src/adapter/http/"
         echo "User-domain data must be proxied through acowork-user, not read by the Gateway:"
         echo "  core/acowork-gateway/src/http/user_proxy.rs  ->  core/acowork-user/"
         exit 1
@@ -300,7 +368,7 @@ run_gateway_fs_redline() {
 
 # ADR-024 / session-listing cache: the on-disk meta layout
 # (`conversations/meta/{session_id}.json`) has exactly one owner —
-# core/acowork-runtime/src/conversation.rs — because session listings are
+# core/acowork-runtime/src/middleware/domain/conversation.rs — because session listings are
 # served from an in-memory cache kept in sync by `write_session_meta` and
 # `remove_session_meta`. A new place that builds or mutates a meta path can
 # silently desync that cache: list a session whose file is gone, or hide one
@@ -311,8 +379,8 @@ run_gateway_fs_redline() {
 # would refuse to emit. Counts may only go DOWN — lower a number in the same
 # commit that removes a call site, and add nothing new.
 META_LAYOUT_CEILING="
-acowork-runtime/src/agent/session/session_manager.rs:1
-acowork-runtime/src/http/server.rs:3
+acowork-runtime/src/middleware/domain/agent/session/session_manager.rs:1
+acowork-runtime/src/adapter/http/server.rs:3
 acowork-runtime/tests/conversation_session_tokens.rs:3
 # Negative assertion only: the SQLite e2e test asserts the legacy JSON meta
 # directory was never created, i.e. it checks the *absence* of the layout this
@@ -325,7 +393,7 @@ run_meta_layout_redline() {
     local hits
     hits=$(grep -rnE 'join\("meta"\)|META_DIR' --include='*.rs' "$root" \
         | grep -vE '/target/' \
-        | grep -vE "^$root/acowork-runtime/src/conversation\.rs:" \
+        | grep -vE "^$root/acowork-runtime/src/middleware/domain/conversation\.rs:" \
         || true)
 
     local failed=0 rel count ceiling files f
@@ -348,7 +416,7 @@ run_meta_layout_redline() {
         echo ""
         echo "Meta files must be written and removed through conversation.rs, or the"
         echo "cached session listing goes stale:"
-        echo "  core/acowork-runtime/src/conversation.rs  ->  write_session_meta / remove_session_meta"
+        echo "  core/acowork-runtime/src/middleware/domain/conversation.rs  ->  write_session_meta / remove_session_meta"
         exit 1
     fi
     echo "Session meta layout red line: OK"
@@ -375,7 +443,7 @@ run_session_full_read_redline() {
     local failed=0
     local files=(
         "acowork-user/src/chat_sessions.rs"
-        "acowork-runtime/src/conversation.rs"
+        "acowork-runtime/src/middleware/domain/conversation.rs"
     )
     local rel offenders
     for rel in "${files[@]}"; do
@@ -1151,11 +1219,11 @@ run_desktop_ipc_scope_redline() {
 run_deliverables_coupling_redline() {
     echo "Checking ADR-119 deliverables decoupling red line..."
     local root="$SCRIPT_DIR/.."
-    local rust_mod="$root/core/acowork-runtime/src/agent/turn_deliverables.rs"
+    local rust_mod="$root/core/acowork-runtime/src/middleware/domain/agent/turn_deliverables.rs"
     # The artifact-fact registry (the transcript projection's forward list) is
     # the same kind of surface: it names metadata KEYS and must never learn the
     # tool that stamped them, or the projection becomes tool-aware.
-    local rust_facts="$root/core/acowork-runtime/src/agent/artifact_facts.rs"
+    local rust_facts="$root/core/acowork-runtime/src/middleware/domain/agent/artifact_facts.rs"
     local ts_lib="$root/apps/acowork-desktop/src/lib/deliverableFiles.ts"
     local ts_row="$root/apps/acowork-desktop/src/components/chat/ChatDeliverablesRow.tsx"
     local f
@@ -1241,7 +1309,7 @@ run_model_caps_redline() {
             /global_provider_list/ { pending = 4 }
             pending > 0 && /\.write\(\)/ { print FILENAME ":" FNR ":" $0 }
             { if (pending > 0) pending-- }
-        ' 2>/dev/null | grep -v '^acowork-runtime/src/agent/agent_core.rs:' || true)
+        ' 2>/dev/null | grep -v '^acowork-runtime/src/middleware/domain/agent/agent_core.rs:' || true)
     if [ -n "$offenders" ]; then
         echo "ERROR: the provider list is written outside AgentCore::set_provider_list:"
         echo "$offenders"
@@ -1815,6 +1883,7 @@ $hits
 run_all_redlines() {
     run_node_redline
     run_node_layer_redline
+    run_runtime_layer_redline
     run_mqtt_redline
     run_gateway_fs_redline
     run_user_boundary_redline

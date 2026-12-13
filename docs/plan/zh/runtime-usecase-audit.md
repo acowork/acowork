@@ -1,9 +1,11 @@
 # acowork-runtime HTTP / MQTT 接口 usecase 层合规性审计
 
+> **2026-12-12 修订**：分层命名与强制方式已由 [ADR-132](../../adr/zh/ADR-132-runtime-layering-align-node.md) 对齐 node（`usecases`→`service`，`http/mqtt/cli`→`adapter`）。本文仍是改造前的审计基线；**进行中的迁移动作与未接线债务**以 [runtime-layering-debt.md](./runtime-layering-debt.md) 为准。下文路径名请按 ADR-132 映射阅读。
+
 **日期**：2026-02（审计基线：当前工作区 HEAD）
 **范围**：`core/acowork-runtime` 内全部 HTTP 路由与全部 MQTT 订阅/分发入口
-**判定基准**：[ADR-040：Runtime Adapter 整合 — UseCase Trait 层](../../adr/zh/ADR-040-runtime-adapter-use-case-layer.md)
-**性质**：只读分析，未修改任何生产代码。本文是唯一新增文件。
+**判定基准**：[ADR-040](../../adr/zh/ADR-040-runtime-adapter-use-case-layer.md)（概念）→ [ADR-132](../../adr/zh/ADR-132-runtime-layering-align-node.md)（现行命名与红线）
+**性质**：只读分析基线；落地进度见债务清单。
 
 ---
 

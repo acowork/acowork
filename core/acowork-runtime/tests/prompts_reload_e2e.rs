@@ -63,7 +63,7 @@ const OLD_RELOAD_PATH: &str = "/api/agents/com.test.prompts-reload-e2e/debug/pro
 /// 503 vs (future) 200 paths can be exercised.
 async fn spawn_server(
     tag: &str,
-    agent_core: acowork_runtime::http::SharedAgentCore,
+    agent_core: acowork_runtime::adapter::http::SharedAgentCore,
 ) -> (u16, std::path::PathBuf) {
     let temp_dir = std::env::temp_dir().join(format!(
         "acowork-test-prompts-reload-{}-{}",
@@ -91,17 +91,17 @@ async fn spawn_server(
         Arc::new(std::sync::RwLock::new(None));
     let debug_service = Arc::new(tokio::sync::Mutex::new(None));
     let workspace_resolver: Arc<
-        std::sync::RwLock<acowork_runtime::tools::workspace_resolver::WorkspaceResolver>,
+        std::sync::RwLock<acowork_runtime::middleware::domain::tools::workspace_resolver::WorkspaceResolver>,
     > = Arc::new(std::sync::RwLock::new(
-        acowork_runtime::tools::workspace_resolver::WorkspaceResolver::new_for_test(vec![]),
+        acowork_runtime::middleware::domain::tools::workspace_resolver::WorkspaceResolver::new_for_test(vec![]),
     ));
     let session_manager_slot: Arc<
         tokio::sync::RwLock<
-            Option<Arc<tokio::sync::Mutex<acowork_runtime::agent::session::SessionManager>>>,
+            Option<Arc<tokio::sync::Mutex<acowork_runtime::middleware::domain::agent::session::SessionManager>>>,
         >,
     > = Arc::new(tokio::sync::RwLock::new(None));
 
-    let server = acowork_runtime::http::RuntimeHttpServer::start(
+    let server = acowork_runtime::adapter::http::RuntimeHttpServer::start(
         temp_dir.clone(),
         temp_dir.clone(), // package_dir (ADR-063): same dir; tests create prompts/ inside
         AGENT_ID.to_string(),

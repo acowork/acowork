@@ -7,17 +7,17 @@
 //!   - Spawn MCP auto-connect background task
 //!   - Send workspace config snapshot to Gateway
 
-use crate::config::RuntimeConfig;
-use crate::conversation::{ConfigChange, ConversationSession, StateChange};
-use crate::error::Result;
-use crate::http::SharedAgentCore;
+use crate::model::config::RuntimeConfig;
+use crate::middleware::domain::conversation::{ConfigChange, ConversationSession, StateChange};
+use crate::model::error::Result;
+use crate::adapter::http::SharedAgentCore;
 use crate::startup::context::{AgentBootContext, SessionBootContext};
 use acowork_core::mqtt_proto::StreamLine;
 
 /// Re-export the wire enum under the runtime alias to avoid a name
-/// collision with [`crate::agent::LlmAvailability`] (the runtime-side
+/// collision with [`crate::middleware::domain::agent::LlmAvailability`] (the runtime-side
 /// view) in this module.
-use crate::agent::llm_availability::WireAvailability;
+use crate::middleware::domain::agent::llm_availability::WireAvailability;
 
 /// Future that resolves when the LLM availability watch channel fires.
 ///
@@ -25,7 +25,7 @@ use crate::agent::llm_availability::WireAvailability;
 /// `available_cache`) the branch pends forever, keeping the
 /// availability fan-out disabled.
 async fn llm_changed(
-    rx: &mut Option<tokio::sync::watch::Receiver<crate::agent::LlmAvailability>>,
+    rx: &mut Option<tokio::sync::watch::Receiver<crate::middleware::domain::agent::LlmAvailability>>,
 ) -> bool {
     match rx.as_mut() {
         Some(r) => r.changed().await.is_ok(),
@@ -39,10 +39,10 @@ pub(crate) struct SubsystemHandles {
     pub chunk_relay: Option<tokio::task::JoinHandle<()>>,
     /// MCP startup result receiver (Gateway mode only).
     pub mcp_startup_rx:
-        Option<tokio::sync::mpsc::Receiver<crate::tools::mcp_manager::McpPass>>,
+        Option<tokio::sync::mpsc::Receiver<crate::middleware::domain::tools::mcp_manager::McpPass>>,
     /// Runtime MCP channel used by run_gateway_loop.
-    pub mcp_runtime_tx: tokio::sync::mpsc::Sender<crate::tools::mcp_manager::McpPass>,
-    pub mcp_runtime_rx: tokio::sync::mpsc::Receiver<crate::tools::mcp_manager::McpPass>,
+    pub mcp_runtime_tx: tokio::sync::mpsc::Sender<crate::middleware::domain::tools::mcp_manager::McpPass>,
+    pub mcp_runtime_rx: tokio::sync::mpsc::Receiver<crate::middleware::domain::tools::mcp_manager::McpPass>,
 }
 
 /// Phase C: spawn background subsystems (Gateway mode).
@@ -66,7 +66,7 @@ pub(crate) async fn phase_c_spawn_subsystems(
     // (the chunk_relay task below is the only consumer).
     let llm_availability = ctx.available_cache.as_ref().map(|cache| {
         std::sync::Arc::new(
-            crate::agent::llm_availability::LlmAvailabilityRegistry::new(cache.clone()),
+            crate::middleware::domain::agent::llm_availability::LlmAvailabilityRegistry::new(cache.clone()),
         )
     });
 
@@ -89,7 +89,7 @@ pub(crate) async fn phase_c_spawn_subsystems(
         if let Some(ref mqtt_client) = ctx.mqtt_client {
             // MQTT chunk relay — publish all events via MQTT broker.
             let chunk_rx = ctx.chunk_rx.take().unwrap();
-            let chunk_publisher = crate::mqtt::MqttChunkPublisher::from_runtime_client(mqtt_client);
+            let chunk_publisher = crate::adapter::mqtt::MqttChunkPublisher::from_runtime_client(mqtt_client);
             let session_manager_arc = std::sync::Arc::clone(&session_ctx.session_manager);
             let llm_rx = llm_availability.as_ref().map(|r| r.subscribe());
             let llm_registry_arc = llm_availability.clone();
@@ -116,7 +116,7 @@ pub(crate) async fn phase_c_spawn_subsystems(
                                     // per-session config re-publishes level-correct
                                     // without threading the registry through
                                     // ConversationSession or the config-change relay.
-                                    if let crate::agent::loop_::ChunkEvent::SessionConfigChanged { config } =
+                                    if let crate::middleware::domain::agent::loop_::ChunkEvent::SessionConfigChanged { config } =
                                         &mut session_event.event
                                         && let Some(reg) = llm_registry_arc.as_ref()
                                     {
@@ -129,7 +129,7 @@ pub(crate) async fn phase_c_spawn_subsystems(
                                             "DIAG: stamping llm_availability"
                                         );
                                         config.llm_availability = stamped;
-                                    } else if let crate::agent::loop_::ChunkEvent::SessionConfigChanged { config: _ } =
+                                    } else if let crate::middleware::domain::agent::loop_::ChunkEvent::SessionConfigChanged { config: _ } =
                                         &mut session_event.event
                                     {
                                         tracing::info!(
@@ -246,12 +246,12 @@ pub(crate) async fn phase_c_spawn_subsystems(
 
     // ── MCP auto-connect at startup (background, non-blocking) ───────
     let mcp_startup_rx: Option<
-        tokio::sync::mpsc::Receiver<crate::tools::mcp_manager::McpPass>,
+        tokio::sync::mpsc::Receiver<crate::middleware::domain::tools::mcp_manager::McpPass>,
     > = {
-        let mcp_configs = crate::agent_config::load_active_mcp_configs(work_dir_path);
+        let mcp_configs = crate::middleware::domain::agent_config::load_active_mcp_configs(work_dir_path);
         if !mcp_configs.is_empty() {
             let (tx, rx) =
-                tokio::sync::mpsc::channel::<crate::tools::mcp_manager::McpPass>(1);
+                tokio::sync::mpsc::channel::<crate::middleware::domain::tools::mcp_manager::McpPass>(1);
             tracing::info!(
                 mcp_count = mcp_configs.len(),
                 "Auto-connecting to persisted MCP servers at startup (background)"
@@ -269,7 +269,7 @@ pub(crate) async fn phase_c_spawn_subsystems(
                 // reconcile+filter path — reconcile agent_mcp_tools.json
                 // against the live tools/list, then expose only enabled
                 // tools.
-                let pass = crate::tools::mcp_manager::connect_mcp_with_reconcile_and_filter(
+                let pass = crate::middleware::domain::tools::mcp_manager::connect_mcp_with_reconcile_and_filter(
                     &reload_work_dir,
                     &mcp_configs,
                     node_token.as_deref(),
@@ -325,7 +325,7 @@ pub(crate) async fn phase_c_spawn_subsystems(
     }
 
     let (mcp_runtime_tx, mcp_runtime_rx) =
-        tokio::sync::mpsc::channel::<crate::tools::mcp_manager::McpPass>(1);
+        tokio::sync::mpsc::channel::<crate::middleware::domain::tools::mcp_manager::McpPass>(1);
 
     Ok(SubsystemHandles {
         chunk_relay,
@@ -347,12 +347,12 @@ pub(crate) async fn phase_c_spawn_subsystems(
 /// between events of asymmetric payload size (notably
 /// `session_state_changed(idle)` racing the last `record_complete`).
 async fn relay_chunk_event_mqtt(
-    publisher: &crate::mqtt::MqttChunkPublisher,
+    publisher: &crate::adapter::mqtt::MqttChunkPublisher,
     _agent_id: &str,
     sid: &str,
-    event: crate::agent::loop_::ChunkEvent,
+    event: crate::middleware::domain::agent::loop_::ChunkEvent,
 ) {
-    use crate::agent::loop_::ChunkEvent;
+    use crate::middleware::domain::agent::loop_::ChunkEvent;
 
     match event {
         ChunkEvent::ContextUsage(ctx_info) => {
@@ -394,7 +394,7 @@ async fn relay_chunk_event_mqtt(
             approval_timeout_secs,
         } => {
             publisher
-                .publish_tool_approval_needed(crate::mqtt::client::ToolApprovalNeededEvent {
+                .publish_tool_approval_needed(crate::adapter::mqtt::client::ToolApprovalNeededEvent {
                     session_id: sid,
                     request_id: &request_id,
                     tool_name: &tool_name,
@@ -587,7 +587,7 @@ async fn relay_chunk_event_mqtt(
 /// immediately with no throttle.
 pub(crate) fn spawn_config_change_relay(
     mut config_rx: tokio::sync::mpsc::UnboundedReceiver<ConfigChange>,
-    chunk_tx: tokio::sync::mpsc::Sender<crate::agent::loop_::SessionChunkEvent>,
+    chunk_tx: tokio::sync::mpsc::Sender<crate::middleware::domain::agent::loop_::SessionChunkEvent>,
     conv: ConversationSession,
     session_id: String,
     // Late-bind slot for AgentCore. Used to run
@@ -597,7 +597,7 @@ pub(crate) fn spawn_config_change_relay(
     core_slot: SharedAgentCore,
 ) {
     tokio::spawn(async move {
-        use crate::agent::loop_::{ChunkEvent, SessionChunkEvent};
+        use crate::middleware::domain::agent::loop_::{ChunkEvent, SessionChunkEvent};
 
         while let Some(change) = config_rx.recv().await {
             // Drop sentinel: empty session_id means the ConversationSession
@@ -630,7 +630,7 @@ pub(crate) fn spawn_config_change_relay(
                     .then_some(config.provider_id.as_str());
                 let caps = core.model_caps(&config.model_id, provider);
                 if let Some(effort) =
-                    crate::agent::session_config::llm_effects::resolve_effective_reasoning_effort(
+                    crate::middleware::domain::agent::session_config::llm_effects::resolve_effective_reasoning_effort(
                         caps.as_ref(),
                         None,
                     )
@@ -677,12 +677,12 @@ pub(crate) fn spawn_config_change_relay(
 /// even a disconnected Desktop receives the latest snapshot on reconnect.
 pub(crate) fn spawn_state_change_relay(
     mut state_rx: tokio::sync::mpsc::UnboundedReceiver<StateChange>,
-    chunk_tx: tokio::sync::mpsc::Sender<crate::agent::loop_::SessionChunkEvent>,
+    chunk_tx: tokio::sync::mpsc::Sender<crate::middleware::domain::agent::loop_::SessionChunkEvent>,
     conv: ConversationSession,
     session_id: String,
 ) {
     tokio::spawn(async move {
-        use crate::agent::loop_::{ChunkEvent, SessionChunkEvent};
+        use crate::middleware::domain::agent::loop_::{ChunkEvent, SessionChunkEvent};
         use std::time::{Duration, Instant};
 
         const COALESCE_WINDOW: Duration = Duration::from_millis(500);
@@ -699,7 +699,7 @@ pub(crate) fn spawn_state_change_relay(
 
         /// Publish a single snapshot to the chunk channel (best-effort).
         fn publish(
-            chunk_tx: &tokio::sync::mpsc::Sender<crate::agent::loop_::SessionChunkEvent>,
+            chunk_tx: &tokio::sync::mpsc::Sender<crate::middleware::domain::agent::loop_::SessionChunkEvent>,
             session_id: &str,
             state: acowork_core::mqtt_proto::SessionState,
         ) {

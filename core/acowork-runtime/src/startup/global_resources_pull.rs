@@ -102,8 +102,8 @@ use tracing::{debug, error, info, warn};
 use acowork_core::defaults::gateway_http_port;
 use acowork_core::mqtt_proto::DataEnvelope;
 
-use crate::config::RuntimeConfig;
-use crate::mqtt::SharedAvailableCache;
+use crate::model::config::RuntimeConfig;
+use crate::adapter::mqtt::SharedAvailableCache;
 
 /// Total wall-clock budget for the retry loop. After this elapses we
 /// give up regardless of how many attempts remain. Tuned to comfortably
@@ -481,7 +481,7 @@ async fn apply_pull_body(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::mqtt::new_shared_cache;
+    use crate::adapter::mqtt::new_shared_cache;
     use acowork_core::mqtt_proto::{BootstrapState, LlmProtocol, ProviderRef};
     use mockito::Server;
 

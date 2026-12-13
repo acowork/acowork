@@ -41,10 +41,40 @@ fn test_app_state() -> (AppState, std::path::PathBuf) {
         data_dir: dir.to_string_lossy().to_string(),
         ..Default::default()
     });
+    // ADR-114: publish a fixture verifier so auth middleware does not
+    // 503 with "user service not ready" on every `/api/settings/*` call.
+    // Integration tests cannot reach `http::test_support` (`cfg(test)` only
+    // applies to the crate's own unit tests), so mint a local pair here.
+    gw_state.user_verifier = Some(Arc::new(token_issuer().verifier()));
 
     (
         AppState::new(Arc::new(RwLock::new(gw_state)), Arc::new(HttpAuth::new(false))),
         dir,
+    )
+}
+
+fn token_issuer() -> &'static acowork_core::auth::TokenIssuer {
+    static ISSUER: std::sync::OnceLock<acowork_core::auth::TokenIssuer> = std::sync::OnceLock::new();
+    ISSUER.get_or_init(|| {
+        use ed25519_dalek::SigningKey;
+        // Fixture seed — not a secret; only signs tokens for this binary.
+        const SEED: [u8; 32] = [
+            0x11, 0x22, 0x33, 0x44, 0x55, 0x66, 0x77, 0x88, 0x99, 0xaa, 0xbb, 0xcc, 0xdd, 0xee,
+            0xff, 0x00, 0x0f, 0x1e, 0x2d, 0x3c, 0x4b, 0x5a, 0x69, 0x78, 0x87, 0x96, 0xa5, 0xb4,
+            0xc3, 0xd2, 0xe1, 0xf0,
+        ];
+        acowork_core::auth::TokenIssuer::new(SigningKey::from_bytes(&SEED))
+    })
+}
+
+fn auth_header() -> String {
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .expect("system clock")
+        .as_secs() as i64;
+    format!(
+        "Bearer {}",
+        token_issuer().sign_access("u-alice", "admin", now)
     )
 }
 
@@ -144,6 +174,7 @@ async fn get_default_fallback_models_returns_empty_initially() {
         .oneshot(
             Request::builder()
                 .uri("/api/settings/fallback-models")
+                .header("authorization", auth_header())
                 .body(Body::empty())
                 .unwrap(),
         )
@@ -168,13 +199,14 @@ async fn put_default_fallback_models_happy_path_persists() {
             Request::builder()
                 .method("PUT")
                 .uri("/api/settings/fallback-models")
+                .header("authorization", auth_header())
                 .header("content-type", "application/json")
                 .body(Body::from(
                     json!({
-                        "default_compact_model": {
+                        "default_fallback_models": [{
                             "provider_id": "ollama-local",
                             "model_id": "qwen2.5:0.5b"
-                        }
+                        }]
                     })
                     .to_string(),
                 ))
@@ -201,6 +233,7 @@ async fn put_default_fallback_models_happy_path_persists() {
         .oneshot(
             Request::builder()
                 .uri("/api/settings/fallback-models")
+                .header("authorization", auth_header())
                 .body(Body::empty())
                 .unwrap(),
         )
@@ -239,13 +272,14 @@ async fn put_default_fallback_models_with_unknown_provider_returns_422() {
             Request::builder()
                 .method("PUT")
                 .uri("/api/settings/fallback-models")
+                .header("authorization", auth_header())
                 .header("content-type", "application/json")
                 .body(Body::from(
                     json!({
-                        "default_compact_model": {
+                        "default_fallback_models": [{
                             "provider_id": "anthropic",
                             "model_id": "claude-3-5-sonnet"
-                        }
+                        }]
                     })
                     .to_string(),
                 ))
@@ -280,13 +314,14 @@ async fn put_default_fallback_models_with_wrong_model_returns_422() {
             Request::builder()
                 .method("PUT")
                 .uri("/api/settings/fallback-models")
+                .header("authorization", auth_header())
                 .header("content-type", "application/json")
                 .body(Body::from(
                     json!({
-                        "default_compact_model": {
+                        "default_fallback_models": [{
                             "provider_id": "deepseek",
                             "model_id": "qwen2.5:0.5b"
-                        }
+                        }]
                     })
                     .to_string(),
                 ))
@@ -318,13 +353,14 @@ async fn put_default_fallback_models_with_null_clears() {
             Request::builder()
                 .method("PUT")
                 .uri("/api/settings/fallback-models")
+                .header("authorization", auth_header())
                 .header("content-type", "application/json")
                 .body(Body::from(
                     json!({
-                        "default_compact_model": {
+                        "default_fallback_models": [{
                             "provider_id": "deepseek",
                             "model_id": "deepseek-v4-flash"
-                        }
+                        }]
                     })
                     .to_string(),
                 ))
@@ -341,8 +377,9 @@ async fn put_default_fallback_models_with_null_clears() {
             Request::builder()
                 .method("PUT")
                 .uri("/api/settings/fallback-models")
+                .header("authorization", auth_header())
                 .header("content-type", "application/json")
-                .body(Body::from(json!({ "default_compact_model": null }).to_string()))
+                .body(Body::from(json!({ "default_fallback_models": [] }).to_string()))
                 .unwrap(),
         )
         .await
@@ -369,8 +406,8 @@ async fn put_default_fallback_models_round_trip_with_two_puts_bumps_version() {
     };
 
     for body in [
-        json!({ "default_compact_model": { "provider_id": "deepseek", "model_id": "deepseek-v4-flash" } }),
-        json!({ "default_compact_model": { "provider_id": "ollama-local", "model_id": "qwen2.5:0.5b" } }),
+        json!({ "default_fallback_models": [{ "provider_id": "deepseek", "model_id": "deepseek-v4-flash" }] }),
+        json!({ "default_fallback_models": [{ "provider_id": "ollama-local", "model_id": "qwen2.5:0.5b" }] }),
     ] {
         let router = build_router(state.clone());
         let resp = router
@@ -378,6 +415,7 @@ async fn put_default_fallback_models_round_trip_with_two_puts_bumps_version() {
                 Request::builder()
                     .method("PUT")
                     .uri("/api/settings/fallback-models")
+                    .header("authorization", auth_header())
                     .header("content-type", "application/json")
                     .body(Body::from(body.to_string()))
                     .unwrap(),
@@ -412,6 +450,7 @@ async fn put_default_fallback_models_list_form_round_trips_ordered() {
             Request::builder()
                 .method("PUT")
                 .uri("/api/settings/fallback-models")
+                .header("authorization", auth_header())
                 .header("content-type", "application/json")
                 .body(Body::from(json!({ "default_fallback_models": list }).to_string()))
                 .unwrap(),
@@ -429,6 +468,7 @@ async fn put_default_fallback_models_list_form_round_trips_ordered() {
             Request::builder()
                 .method("PUT")
                 .uri("/api/settings/fallback-models")
+                .header("authorization", auth_header())
                 .header("content-type", "application/json")
                 .body(Body::from(
                     json!({

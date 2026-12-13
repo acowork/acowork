@@ -589,7 +589,7 @@ fn read_jsonl<T: for<'de> serde::Deserialize<'de>>(path: &Path) -> Vec<T> {
 /// as a Chinese corpus row; without it a whole sentence hashes to one bucket and
 /// the semantic source degenerates to "identical sentence or nothing".
 ///
-/// The character classes mirror `acowork_runtime::search::analyzer`, because the
+/// The character classes mirror `acowork_runtime::middleware::domain::search::analyzer`, because the
 /// stand-in's only job is to approximate the production lexer's token granularity
 /// at zero cost. A divergence moves the semantic leg of the measurement without
 /// anyone touching a fusion weight — the original version got this wrong, since

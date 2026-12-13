@@ -31,10 +31,10 @@ use std::sync::Arc;
 
 use acowork_core::providers::traits::UsageInfo;
 use acowork_core::session_meta::{SessionMeta, SessionMetaStore, SessionVisibility};
-use acowork_runtime::agent::session_state::{SharedLatestSession, SharedSessionSnapshots};
-use acowork_runtime::http::server::RuntimeHttpServer;
-use acowork_runtime::usecases::agent_token::AgentTokenService;
-use acowork_runtime::usecases::RuntimeSessionMetadataService;
+use acowork_runtime::middleware::domain::agent::session_state::{SharedLatestSession, SharedSessionSnapshots};
+use acowork_runtime::adapter::http::server::RuntimeHttpServer;
+use acowork_runtime::service::agent_token::AgentTokenService;
+use acowork_runtime::middleware::domain::RuntimeSessionMetadataService;
 use acowork_sqlite::{SqliteSessionMetaStore, SqliteStore};
 
 const AGENT_ID: &str = "com.test.intervention";
@@ -58,7 +58,7 @@ impl AgentTokenService for NoopTokens {
 }
 
 struct NoopChatUsage;
-impl acowork_runtime::usecases::chat_usage::ChatUsageService for NoopChatUsage {
+impl acowork_runtime::service::chat_usage::ChatUsageService for NoopChatUsage {
     fn record_chat_llm_usage(
         &self,
         _chat_session_id: &str,
@@ -128,7 +128,7 @@ async fn boot(work_dir: PathBuf) -> u16 {
     store.upsert(&meta("s-exec-locked", Some(DISPATCHER), &[])).unwrap();
 
     let (dispatch_tx, dispatch_rx) =
-        tokio::sync::mpsc::unbounded_channel::<(String, acowork_runtime::agent::inbound::InboundMessage)>();
+        tokio::sync::mpsc::unbounded_channel::<(String, acowork_runtime::middleware::domain::agent::inbound::InboundMessage)>();
     // The receiver half is dropped deliberately: nothing in this file dispatches
     // a turn, and a kept-alive receiver would make a queued action look accepted.
     drop(dispatch_rx);
@@ -136,7 +136,7 @@ async fn boot(work_dir: PathBuf) -> u16 {
     let snapshots: SharedSessionSnapshots = Arc::new(std::sync::RwLock::new(HashMap::new()));
     let latest: SharedLatestSession = Arc::new(std::sync::RwLock::new(None));
     let session_metadata: Arc<
-        tokio::sync::Mutex<Option<Arc<dyn acowork_runtime::usecases::session_metadata::SessionMetadataService>>>,
+        tokio::sync::Mutex<Option<Arc<dyn acowork_runtime::service::session_metadata::SessionMetadataService>>>,
     > = Arc::new(tokio::sync::Mutex::new(Some(Arc::new(RuntimeSessionMetadataService::new(
         work_dir.clone(),
         Arc::new(NoopTokens),
@@ -168,7 +168,7 @@ async fn boot(work_dir: PathBuf) -> u16 {
         Arc::new(std::sync::RwLock::new(None)),
         Arc::new(tokio::sync::Mutex::new(None)),
         Arc::new(std::sync::RwLock::new(
-            acowork_runtime::tools::workspace_resolver::WorkspaceResolver::new_for_test(vec![]),
+            acowork_runtime::middleware::domain::tools::workspace_resolver::WorkspaceResolver::new_for_test(vec![]),
         )),
         Arc::new(tokio::sync::RwLock::new(None)),
         Arc::new(std::sync::RwLock::new(None)),

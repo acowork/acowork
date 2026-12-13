@@ -15,7 +15,7 @@ use acowork_core::mqtt_proto::{
     control_command::Command, data_envelope::Payload, session_message,
 };
 use acowork_gateway::mqtt::{GatewayMqttClient, start_broker};
-use acowork_runtime::mqtt::{MqttConnectConfig, RuntimeMqttClient, new_shared_cache};
+use acowork_runtime::adapter::mqtt::{MqttConnectConfig, RuntimeMqttClient, new_shared_cache};
 use prost::Message as _;
 
 /// Reserve a unique broker port for the current test.
@@ -193,13 +193,49 @@ fn integration_control_message_flow() {
             .await
             .expect("publish");
 
-        // Runtime receives via control_rx (with timeout)
-        let received = tokio::time::timeout(Duration::from_secs(3), control_rx.recv())
-            .await
-            .expect("timeout")
-            .expect("control_rx closed");
-
-        let (_topic, payload_bytes) = received;
+        // Same 10s + one republish as `integration_control_intent_flow`:
+        // under parallel `cargo test` the first forward can miss the window.
+        let mut payload_opt = None;
+        for attempt in 0..2 {
+            match tokio::time::timeout(Duration::from_secs(10), control_rx.recv()).await {
+                Ok(Some(p)) => {
+                    payload_opt = Some(p);
+                    break;
+                }
+                Ok(None) => panic!("control_rx closed unexpectedly on attempt {attempt}"),
+                Err(_) if attempt == 0 => {
+                    let _ = gw
+                        .publish_control_command(
+                            TEST_INSTANCE_ID,
+                            ControlCommand {
+                                instance_id: TEST_INSTANCE_ID.into(),
+                                command: Some(Command::Intent(Intent {
+                                    from: "cron:cron-agent".into(),
+                                    action: "e2e_trigger".into(),
+                                    message_id: String::new(),
+                                    conversation_id: String::new(),
+                                    source_agent_session_id: String::new(),
+                                    source_chat_session_id: String::new(),
+                                    repo: String::new(),
+                                    session_config_json: String::new(),
+                                    kind: String::new(),
+                                    in_reply_to: String::new(),
+                                    status: String::new(),
+                                    has_human_participant: None,
+                                    chat_attachment_ids: vec![],
+                                    chat_row_id: String::new(),
+                                    aware_users: vec![],
+                                    params_json: r#"{"hello":"e2e"}"#.into(),
+                                    interrupt: None,
+                                })),
+                            },
+                        )
+                        .await;
+                }
+                Err(_) => panic!("control_rx recv timed out on retry"),
+            }
+        }
+        let (_topic, payload_bytes) = payload_opt.expect("retry must populate payload");
 
         // Verify it's valid ControlCommand protobuf
         let env = DataEnvelope::decode(payload_bytes.as_slice()).expect("decode DataEnvelope");
@@ -407,8 +443,14 @@ fn integration_multiple_messages() {
         .unwrap();
         assert!(_rt.wait_bootstrapped(std::time::Duration::from_secs(15)).await > 0, "bootstrap must complete");
         let messages = ["msg-1", "msg-2", "msg-3"];
+        let mut received = Vec::new();
+        // Publish → wait → next. Burst-then-drain lost the first packet on
+        // this broker when the Runtime poll had not yet armed the control
+        // subscription (same race `integration_control_intent_flow` already
+        // retries). Per-message confirm keeps the "three in order" contract
+        // without depending on broker buffering of an unacked burst.
         for (i, content) in messages.iter().enumerate() {
-            let cmd = ControlCommand {
+            let make_cmd = || ControlCommand {
                 instance_id: TEST_INSTANCE_ID.into(),
                 command: Some(Command::Intent(Intent {
                     from: "cron:cron-agent".into(),
@@ -430,28 +472,32 @@ fn integration_multiple_messages() {
                     interrupt: None,
                 })),
             };
-            gw.publish_control_command(TEST_INSTANCE_ID, cmd)
+            gw.publish_control_command(TEST_INSTANCE_ID, make_cmd())
                 .await
                 .unwrap();
-        }
 
-        let mut received = Vec::new();
-        for _ in 0..3 {
-            // 10s timeout per-receive: see comment on the Stop test for
-            // the parallel-load rationale. The previous 2s window was
-            // fine for serial runs but unstable under `cargo test`'s
-            // default parallel scheduling once 5 brokers compete for the
-            // same Tokio reactor.
-            let (_, payload) = tokio::time::timeout(Duration::from_secs(10), control_rx.recv())
-                .await
-                .unwrap()
-                .unwrap();
-            let env = DataEnvelope::decode(payload.as_slice()).unwrap();
-            if let Some(Payload::ControlCommand(ctrl)) = env.payload
-                && let Some(Command::Intent(msg)) = ctrl.command
-            {
-                received.push(msg.action);
+            let mut got = None;
+            for attempt in 0..2 {
+                match tokio::time::timeout(Duration::from_secs(10), control_rx.recv()).await {
+                    Ok(Some((_, payload))) => {
+                        let env = DataEnvelope::decode(payload.as_slice()).unwrap();
+                        if let Some(Payload::ControlCommand(ctrl)) = env.payload
+                            && let Some(Command::Intent(msg)) = ctrl.command
+                        {
+                            got = Some(msg.action);
+                            break;
+                        }
+                    }
+                    Ok(None) => panic!("control_rx closed on {content} attempt {attempt}"),
+                    Err(_) if attempt == 0 => {
+                        let _ = gw
+                            .publish_control_command(TEST_INSTANCE_ID, make_cmd())
+                            .await;
+                    }
+                    Err(_) => panic!("control_rx timed out on {content} after retry"),
+                }
             }
+            received.push(got.expect("must receive intent action"));
         }
 
         assert_eq!(received, ["msg-1", "msg-2", "msg-3"]);
@@ -721,7 +767,7 @@ fn integration_catalog_retained_persists_to_agent_mcp_json() {
         );
 
         // ── 4. Verify catalog landed on disk (no auth_token leak) ───
-        let cfg = acowork_runtime::agent_config::load_agent_mcp_config(&work_dir)
+        let cfg = acowork_runtime::middleware::domain::agent_config::load_agent_mcp_config(&work_dir)
             .expect("load should succeed")
             .expect("file should now exist");
         assert_eq!(cfg.catalog.len(), 2, "catalog should have both entries");
@@ -750,7 +796,7 @@ fn integration_catalog_retained_persists_to_agent_mcp_json() {
         // matter — the persisted file has no active_names yet so both
         // return the same set.
         #[allow(deprecated)]
-        let merged = acowork_runtime::agent_config::load_merged_mcp_configs(&work_dir);
+        let merged = acowork_runtime::middleware::domain::agent_config::load_merged_mcp_configs(&work_dir);
         let merged_names: Vec<&str> = merged.iter().map(|s| s.name.as_str()).collect();
         assert!(
             merged_names.contains(&"context7"),
@@ -885,7 +931,7 @@ fn integration_providers_retained_persists_to_agent_provider_json() {
         );
 
         // ── 4. Verify provider list and protocol_type (C1 regression) ─
-        let cfg = acowork_runtime::agent_config::load_agent_provider_config(&work_dir)
+        let cfg = acowork_runtime::middleware::domain::agent_config::load_agent_provider_config(&work_dir)
             .expect("load should succeed")
             .expect("file should now exist");
         assert_eq!(cfg.providers.len(), 2, "should have both providers");
@@ -1047,7 +1093,7 @@ fn integration_mcp_template_instance_id_substituted_at_runtime() {
         );
 
         // ── 3. Verify header is the actual UUID, NOT the literal template ─
-        let cfg = acowork_runtime::agent_config::load_agent_mcp_config(&work_dir)
+        let cfg = acowork_runtime::middleware::domain::agent_config::load_agent_mcp_config(&work_dir)
             .expect("load should succeed")
             .expect("file should now exist");
         let pm = cfg

@@ -10,7 +10,7 @@ pub use traits::{Tool, ToolResult, ToolSpec};
 /// Used by the Desktop `CreateWizard` to render a multi-select step
 /// without having to maintain a parallel hardcoded list — the catalog
 /// is the single source of truth shared with the Runtime
-/// ([`acowork_runtime::tools::builtin::all_builtin_tools`]). The
+/// ([`acowork_runtime::middleware::domain::tools::builtin::all_builtin_tools`]). The
 /// `name` field matches the corresponding `Tool::name()` value, so a
 /// wizard-selected name always round-trips through
 /// `[[tools]] name = "..."` in the manifest.

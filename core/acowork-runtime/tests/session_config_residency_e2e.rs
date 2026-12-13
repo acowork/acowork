@@ -30,11 +30,11 @@ use std::sync::atomic::AtomicUsize;
 
 use acowork_core::providers::traits::UsageInfo;
 use acowork_core::session_meta::{SessionMeta, SessionMetaStore, TitleSource};
-use acowork_runtime::agent::session_state::{SharedLatestSession, SharedSessionSnapshots};
-use acowork_runtime::conversation::{ConversationSession, SessionConfig};
-use acowork_runtime::http::server::RuntimeHttpServer;
-use acowork_runtime::usecases::agent_token::AgentTokenService;
-use acowork_runtime::usecases::{
+use acowork_runtime::middleware::domain::agent::session_state::{SharedLatestSession, SharedSessionSnapshots};
+use acowork_runtime::middleware::domain::conversation::{ConversationSession, SessionConfig};
+use acowork_runtime::adapter::http::server::RuntimeHttpServer;
+use acowork_runtime::service::agent_token::AgentTokenService;
+use acowork_runtime::middleware::domain::{
     RuntimeSessionConfigService, RuntimeSessionMetadataService, SharedSessionConfigs,
 };
 use acowork_sqlite::{SqliteSessionMetaStore, SqliteStore};
@@ -56,7 +56,7 @@ impl AgentTokenService for NoopTokens {
 }
 
 struct NoopChatUsage;
-impl acowork_runtime::usecases::chat_usage::ChatUsageService for NoopChatUsage {
+impl acowork_runtime::service::chat_usage::ChatUsageService for NoopChatUsage {
     fn record_chat_llm_usage(
         &self,
         _chat_session_id: &str,
@@ -139,9 +139,9 @@ async fn boot(
     let shared_configs: SharedSessionConfigs = Arc::new(std::sync::RwLock::new(map));
 
     let resolver = Arc::new(std::sync::RwLock::new(
-        acowork_runtime::tools::workspace_resolver::WorkspaceResolver::new_for_test(vec![]),
+        acowork_runtime::middleware::domain::tools::workspace_resolver::WorkspaceResolver::new_for_test(vec![]),
     ));
-    let config_svc: Arc<dyn acowork_runtime::usecases::SessionConfigService> = Arc::new(
+    let config_svc: Arc<dyn acowork_runtime::service::SessionConfigService> = Arc::new(
         RuntimeSessionConfigService::new(
             shared_configs,
             work_dir.clone(),
@@ -152,7 +152,7 @@ async fn boot(
 
     let session_metadata: Arc<
         tokio::sync::Mutex<
-            Option<Arc<dyn acowork_runtime::usecases::session_metadata::SessionMetadataService>>,
+            Option<Arc<dyn acowork_runtime::service::session_metadata::SessionMetadataService>>,
         >,
     > = Arc::new(tokio::sync::Mutex::new(Some(Arc::new(
         RuntimeSessionMetadataService::new(
