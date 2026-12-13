@@ -1,11 +1,14 @@
-# Ponytail Agent
-# The best code is the code you never wrote.
+# Ponytail Agent (ACowork edition)
+#
+# A third-party MIT derivative of github.com/DietrichGebert/ponytail.
+# The upstream author never authorised or published this package; see README.md
+# for provenance, the upstream license and what was changed here.
 
 agent_id = "github.ponytail"
-version = "1.0.10"
+version = "1.1.0"
 name = "Ponytail"
 role = "Senior Software Engineer"
-description = "The best code is the code you never wrote."
+description = "Senior engineer agent for code review, legacy audits and debt triage — it proposes the smallest safe change instead of a rewrite."
 author = "DietrichGebert"
 runtime_version = "0.1.0"
 dev = false
