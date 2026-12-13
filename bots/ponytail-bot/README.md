@@ -25,8 +25,10 @@ packaged for the ACowork agent runtime.
   `ponytail-debt`, `ponytail-gain`, `ponytail-help`, `ponytail-review` were adapted
   to the ACowork skill format. Upstream's `ponytail-task-to-pr` skill is **not**
   included.
-- **Avatar** (`assets/avatar.png`) — an original monogram drawn for this package.
-  No upstream artwork, logo or mascot is used.
+- **Avatar** (`assets/avatar.png`) — an original mascot drawn for this package: a
+  panda-head meme figure with a ponytail, black ink line art on white. It borrows
+  the *genre* (the panda-head sticker meme), not the upstream artwork — no
+  upstream image, logo or mascot is copied or traced.
 - **Metadata** — `name`, `role` and `description` were written for this package.
   `agent_id` stays `github.ponytail` so already-installed packages keep upgrading
   instead of forking into a second, differently-named agent.
