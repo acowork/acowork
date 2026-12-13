@@ -21,6 +21,13 @@ class ResizeObserverStub {
  * a transcript therefore need a measurable viewport, exactly as a real
  * browser gives them. One shared default here instead of a per-file mock;
  * configurable so a test can still pin its own geometry (including 0).
+ *
+ * The viewport is only half of it: `VirtualRowList` finds that element through
+ * the surface's `useStickToBottom` callback ref, merged into a `useCallback`
+ * keyed on it. Mocking `lib/stickToBottom` with a fresh `{ current: null }` per
+ * render changes that callback's identity, React detaches and re-attaches the
+ * node every commit, and the virtualizer never binds — zero rows regardless of
+ * the geometry below. The chat transcript suites therefore run the real hook.
  */
 for (const [prop, px] of [
   ["offsetHeight", 600],

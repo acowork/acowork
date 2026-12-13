@@ -11,6 +11,20 @@
  *   4. no address (empty `to`, no mentions) → no capsule.
  *
  * Mock harness mirrors `GroupChatPanel.taskChip.test.tsx`.
+ *
+ * Virtualization contract (this file's transcript is real, not stubbed):
+ * `VirtualRowList` mounts only the rows the viewport can hold, and the
+ * viewport is the scroll container the surface captures through
+ * `useStickToBottom`'s callback ref, merged into a stable `setViewport`.
+ * Two rules follow. (1) jsdom has no layout, so geometry comes from
+ * `src/test/setup.ts` (600x800 on every element) — the virtualizer then
+ * behaves as it does in the browser. (2) `lib/stickToBottom` is NOT mocked
+ * here: a stub that hands back a fresh `{ current: null }` (or a new arrow)
+ * on every render changes `setViewport`'s identity, React detaches and
+ * re-attaches the viewport node on each commit, and the virtualizer's
+ * `_willUpdate` only ever observes `null` — zero rows, and every `findBy…`
+ * below fails on an empty transcript. Row CONTENT stubs (avatars, tooltips,
+ * markdown, CodeBlock, ModelMenu) stay exactly as they were.
  */
 import { render, screen } from "@testing-library/react";
 import { beforeEach, describe, expect, it, vi } from "vitest";
@@ -109,9 +123,6 @@ vi.mock("../../lib/auth-api", () => ({
     .mockResolvedValue([{ user_id: "user-me", username: "you", display_name: "You" }]),
 }));
 vi.mock("../../lib/config", () => ({ getGatewayUrl: () => "http://127.0.0.1:1" }));
-vi.mock("../../lib/stickToBottom", () => ({
-  useStickToBottom: () => ({ ref: { current: null }, stickNow: vi.fn() }),
-}));
 // Echo the key and the interpolated name so assertions see both.
 vi.mock("../../i18n/useTranslation", () => ({
   useTranslation: () => ({
