@@ -93,12 +93,17 @@ installScreenshotReadyListener();
 // The store initializer calls applyTheme() which toggles the .dark class
 // based on the persisted preference from localStorage.
 import "./stores/settingsStore";
-import { useSettingsStore } from "./stores/settingsStore";
+import { syncScreenshotAccent, useSettingsStore } from "./stores/settingsStore";
 
 // Theme packs are discovered from styles/themes/*.css at build time. Apply the
 // persisted one after settingsStore has set the .dark class, so an active pack
 // always sees the correct light/dark mode on its first paint.
 initThemePacks();
+
+// The capture overlay runs in its own webview profile, so Rust holds the accent
+// hex. Push it now that the webview is alive — the store cannot do it at import
+// without firing a Tauri `invoke` during module evaluation.
+syncScreenshotAccent();
 
 // Font size steps for Ctrl+/Ctrl- global shortcuts.
 const FONT_SIZE_STEPS = [0.75, 0.875, 1.0, 1.125, 1.25];
