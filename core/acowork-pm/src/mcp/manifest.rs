@@ -47,7 +47,7 @@ pub const PM_TOOL_MANIFEST: &str = r#"{
   "tools": [
     {
       "name": "pm_list_projects",
-      "description": "List projects, one page at a time. Returns summary rows: id, title, status, task counts, and `doc_path` (the project's document-library directory, design 32 §5.5). Envelope: {total, offset, limit, returned, has_more, truncated?, notice?, projects[]} — a page is at most 20 rows (10 by default), and `notice` tells you the offset to resume from when there are more.",
+      "description": "List projects. Rows: id, title, status, task counts, doc_path (the project's doc-library directory). Paged ≤ 20 (default 10); `notice` gives the resume offset.",
       "inputSchema": {
         "type": "object",
         "properties": {
@@ -63,7 +63,7 @@ pub const PM_TOOL_MANIFEST: &str = r#"{
     },
     {
       "name": "pm_get_project",
-      "description": "Get project details: task count breakdown AND the member roster. `members[]` is the set of agents you may assign work to — pm_create_task rejects any assignee outside it with error `assignee_not_project_member`, so read the roster here BEFORE dispatching. Each entry carries `instance_id` (the only value valid as `assignee`), `kind` (agent|user), and `agent_id` / `name` / `role` for display (may be null). If the agent you want is not in `members`, invite it with pm_add_project_member (project owner only). `doc_path` is where this project's deliverables go in the document library (design 32 §5.5): the platform provisions `Projects/<id>` — do not doc_mkdir the shelf, and never re-derive the path from the title — a retitle does not move it.",
+      "description": "Project details + member roster. `members[].instance_id` is the only valid `assignee` value — check here before assigning; invite missing agents with pm_add_project_member (owner only). `doc_path` is where deliverables go; never re-derive it from the title.",
       "inputSchema": {
         "type": "object",
         "required": ["project_id"],
@@ -77,7 +77,7 @@ pub const PM_TOOL_MANIFEST: &str = r#"{
     },
     {
       "name": "pm_list_workflows",
-      "description": "List workflows (peer of projects — design 36). Returns summary rows: id, title, status, schedule, doc_path (`Workflows/<id>` in the document library). Envelope: {total, offset, limit, returned, has_more, truncated?, notice?, workflows[]} — a page is at most 20 rows (10 by default). Read-only: there is no MCP tool to create or edit a workflow.",
+      "description": "List workflows (peer of projects): id, title, status, schedule, doc_path. Read-only here — the workflow_* tools own the canvas.",
       "inputSchema": {
         "type": "object",
         "properties": {
@@ -93,7 +93,7 @@ pub const PM_TOOL_MANIFEST: &str = r#"{
     },
     {
       "name": "pm_get_workflow",
-      "description": "Get workflow details: members, schedule, doc_path, and a current_run summary (running run if any, else the newest run envelope; null when none). Use this instead of pm_get_project when a task carries workflow_id — the assignment brief points here for the deliverable doc_path (`Workflows/<workflow_id>` in the document library; the platform provisions that directory — do not doc_mkdir the shelf, and never re-derive the path from the title — a retitle does not move it). Read-only: Bot agents execute run tasks via pm_claim_task / pm_submit_task; they do not edit the canvas.",
+      "description": "Workflow details: members, schedule, doc_path, current_run summary. A task carrying `workflow_id` reads its deliverable doc_path HERE, not from pm_get_project.",
       "inputSchema": {
         "type": "object",
         "required": ["workflow_id"],
@@ -107,7 +107,7 @@ pub const PM_TOOL_MANIFEST: &str = r#"{
     },
     {
       "name": "pm_list_tasks",
-      "description": "The one task query, returning SUMMARIES. `project_id` given = inside that project; `workflow_id` given = tasks materialised from that workflow (any run); omitted = across every container, which then REQUIRES at least one narrowing filter (status / assignee / review_status / type / query / parent_task_id / only_roots / only_blocked). A page is at most 20 rows (10 by default) in either mode. Each row carries id / project_id / title / type / status / review_status / priority / assignee(+assignee_name) / created_by(+created_by_name) / due_at / depth / parent_id / is_blocked / blocked_by / created_at / updated_at — deliberately NOT the description, the submission result, attachments or depends_on, so a 50-row page stays small; call pm_get_task for a task's full record. `assignee` also accepts the sentinel \"me\" (resolved from your own MCP identity — you never need to know your instance id). Rows carry the parent link as `parent_id` (the create/update input is named `parent_task_id`). Returns an envelope, not an array: {total, offset, limit, returned, has_more, truncated?, notice?, tasks[]} — `has_more` is how you know paging is left, and when the page was capped the response also carries `truncated: true` plus a `notice` naming the offset to resume from. A bare limit silently hides everything past it; this envelope does not. `review_status=pending` is ambiguous by design and disambiguated by `status` (ADR-125 revision 2026-12): on a `pending` card it is the creation backlog (awaiting approval-to-start), on a `submitted` card the acceptance backlog (awaiting review) — combine with the `status` filter to query either; `order_by`: created_at (default, newest first) | updated_at | due_at (soonest first) | priority (highest first).",
+      "description": "Task query, summaries only (full body: pm_get_task). Scope by project_id or workflow_id; with neither, at least one narrowing filter is required. `assignee` accepts \"me\". `review_status=pending` means approval-to-start backlog on a `pending` card, review backlog on a `submitted` one — combine with `status`. Paged ≤ 20; `notice` gives the resume offset.",
       "inputSchema": {
         "type": "object",
         "properties": {
@@ -115,13 +115,13 @@ pub const PM_TOOL_MANIFEST: &str = r#"{
           "workflow_id": {
             "type": "string",
             "pattern": "^w-[a-zA-Z0-9-]{1,62}$",
-            "description": "Scope to tasks of one workflow (any run). Composes with other filters."
+            "description": "Tasks of one workflow (any run)."
           },
           "status": {
             "type": "string",
             "enum": ["pending", "in_progress", "submitted", "done", "rejected", "cancelled"]
           },
-          "assignee": { "type": "string", "description": "human literal, agent_instance_id (UUID v4, ADR-073 §1.2), or \"me\"" },
+          "assignee": { "type": "string", "description": "human literal, agent instance UUID, or \"me\"." },
           "only_blocked": { "type": "boolean", "default": false },
           "review_status": {
             "type": "string",
@@ -131,20 +131,20 @@ pub const PM_TOOL_MANIFEST: &str = r#"{
           "type": {
             "type": "string",
             "enum": ["task", "bug", "feature", "chore", "checkpoint", "milestone"],
-            "description": "Task kind filter — the same six values pm_create_task / pm_update_task accept (plan §7 G7). `epic` was never a TaskType variant and deserialized to a parse error; it is removed here rather than added to the store so no value is ever accepted in one call and refused in another."
+            "description": "Task kind filter."
           },
           "query": { "type": "string", "description": "Case-insensitive substring over the task title" },
           "parent_task_id": {
             "type": "string",
             "pattern": "^t-[a-zA-Z0-9-]{1,62}$",
-            "description": "Direct children of this task. null means \"no filter\" here — use only_roots for the roots"
+            "description": "Direct children of this task; use only_roots for the roots."
           },
           "only_roots": { "type": "boolean", "default": false },
           "order_by": { "type": "string", "enum": ["created_at", "updated_at", "due_at", "priority"] },
           "updated_since": {
             "type": "string",
             "format": "date-time",
-            "description": "RFC3339 delta filter: only tasks whose updated_at is at or after this instant (\"what changed since my last read\"). Covers task-record rewrites (edits, status, submit/review, attachments); reparent moves and activity comments do not change updated_at and are NOT in this window. Composes with every other filter; an unparseable value returns bad_request."
+            "description": "RFC3339: only tasks updated at/after this instant (reparent and comments do NOT bump updated_at)."
           },
           "offset": { "type": "integer", "minimum": 0, "default": 0 },
           "limit": { "type": "integer", "minimum": 1, "maximum": 20, "default": 10 }
@@ -153,7 +153,7 @@ pub const PM_TOOL_MANIFEST: &str = r#"{
     },
     {
       "name": "pm_get_task",
-      "description": "Full record of ONE task: description, the last submission result (text + doc_refs + submitted_by/at), attachments, depends_on, dispatch state, plus derived dependency status and depth. `is_blocked` / `blocked_by` are OMITTED when the task is not blocked — absence means unblocked, not unknown. `reviewer` is the EFFECTIVE approver (the explicit `reviewer_id` if one was set, otherwise the container owner) — read it, do not recompute it; `reviewer_id` on the task is only the override.",
+      "description": "Full record of one task: description, last submission, attachments, depends_on, blocked state, and the EFFECTIVE `reviewer` (read it, do not recompute).",
       "inputSchema": {
         "type": "object",
         "required": ["task_id"],
@@ -164,7 +164,7 @@ pub const PM_TOOL_MANIFEST: &str = r#"{
     },
     {
       "name": "pm_create_task",
-      "description": "Create a task. Set parent_task_id to create a child task. Use depends_on to declare BLOCKING dependencies (other tasks must exist; `kind` is always `blocks` — a soft link is not expressible and will be rejected, because a declared-but-unenforced dependency is how work starts before its prerequisites). An agent-created task lands on the human's approval-to-start queue (`review_status=pending`, ADR-125 revision 2026-12): it is dispatched and claimable only after a human approves — typically in one bulk pass after the PM finishes planning, so the gate sits BEFORE the flow and never stalls it. A human-created task skips that queue. Each `depends_on` entry may set `unblocks_on`: `submitted` (default — the upstream's submission, not its acceptance, releases this task) or `approved` (wait for the human; required when the upstream is a checkpoint or bug).",
+      "description": "Create a task (parent_task_id = child; depends_on = blocking edges, kind `blocks` only). Agent-created cards wait for human approval-to-start before dispatch/claim; human-created skip that queue.",
       "inputSchema": {
         "type": "object",
         "required": ["project_id", "title"],
@@ -174,7 +174,7 @@ pub const PM_TOOL_MANIFEST: &str = r#"{
           "description": {
             "type": "string",
             "maxLength": 4000,
-            "description": "The brief, and only the brief. The dispatch scanner sends this verbatim as the message the assignee wakes up to, with `title` above it — write it for an executor who will open the spec, not as a document: what to do / how it is accepted / what must not be touched, ~10 lines. Specs, tables, file lists, line numbers and commands belong in the document the task names: cite its path, do not copy it (a copy is the version that rots). The claim → work → submit playbook reaches the assignee separately as `assignment_brief`, so never restate tool names or submission requirements here."
+            "description": "The brief the assignee reads verbatim: what to do / how it is accepted / what must not be touched, ~10 lines; put detail in a document and cite its path."
           },
           "type": {
             "type": "string",
@@ -185,25 +185,25 @@ pub const PM_TOOL_MANIFEST: &str = r#"{
           "parent_task_id": { "type": "string", "pattern": "^t-[a-zA-Z0-9-]{1,62}$" },
           "assignee": {
             "type": "string",
-            "description": "agent_instance_id (UUID v4, ADR-073 §1.2) to assign, or \"me\" for yourself (resolved server-side; both gates below apply unchanged). TWO gates must both pass or the call is rejected: (1) the instance must exist in the Gateway agent directory — `assignee_not_found`; (2) it must already be a MEMBER of this project — `assignee_not_project_member`, enforced by the store. Read the roster with pm_get_project (members[].instance_id), discover installable agents with pm_list_agents, and invite with pm_add_project_member (project owner only). Never pass a package id like com.acowork.foo. An agent-created task lands with review_status=pending and is neither dispatchable nor claimable until a human approves it to start (ADR-125); after approval the dispatch scanner (not your polling) wakes the assignee when start_at is reached and dependencies are released."
+            "description": "agent instance UUID (from pm_get_project / pm_list_agents) or \"me\" — NEVER a package id; must already be a project member."
           },
           "reviewer_id": {
             "type": "string",
-            "description": "Who accepts the result: a USER account id, never an agent instance. Omit to follow the container owner (project owner / workflow owner) — that default tracks an ownership transfer, so it is the right answer in almost every case. An explicit value must be a human member of the project (`reviewer_not_member` / `reviewer_not_human` otherwise). Acceptance is a human gate: an agent cannot approve, and passing an agent id here is refused."
+            "description": "Human USER id who accepts the result; omit = container owner (almost always right)."
           },
           "due_at": {
             "type": "string",
             "format": "date-time",
-            "description": "RFC3339 due timestamp, e.g. 2026-09-05T00:00:00Z"
+            "description": "RFC3339 due timestamp."
           },
           "start_at": {
             "type": "string",
             "format": "date-time",
-            "description": "RFC3339 start timestamp. The PM dispatch scanner sends the wake-up intent to the assignee agent when start_at is reached (after human approval). Omit = the store fills `now` (dispatch as soon as the task is actionable); set a future timestamp to schedule the wake-up."
+            "description": "RFC3339; the dispatch scanner wakes the assignee then (after approval). Omit = as soon as actionable."
           },
           "depends_on": {
             "type": "array",
-            "description": "Blocking dependencies. A task is neither dispatched (the scanner skips it) nor claimable (409 dependency_not_satisfied) until every edge is released; `start_at` alone never makes a task runnable. `unblocks_on` decides what \"released\" means: `submitted` (default) = the upstream has delivered, whoever accepts it later; `approved` = a human has accepted it (mandatory when the upstream is a `checkpoint`/`bug`). `kind` has exactly one accepted value (`blocks`); `relates`/`duplicates` are legacy read-only values and are rejected on write.",
+            "description": "Blocking: the task is neither dispatched nor claimable until every edge releases.",
             "items": {
               "type": "object",
               "required": ["task_id"],
@@ -213,13 +213,13 @@ pub const PM_TOOL_MANIFEST: &str = r#"{
                   "type": "string",
                   "enum": ["blocks"],
                   "default": "blocks",
-                  "description": "Only `blocks` exists: a dependency means it blocks. Omit it and you get `blocks`."
+                  "description": "Only `blocks` (the default)."
                 },
                 "unblocks_on": {
                   "type": "string",
                   "enum": ["submitted", "approved"],
                   "default": "submitted",
-                  "description": "When this edge stops blocking. `submitted` (default): the upstream's submission releases you — work from what it published; the human's acceptance happens later and may rework it. `approved`: wait for the human; required for a `checkpoint`/`bug` upstream."
+                  "description": "`submitted` (default): upstream submission releases you. `approved`: wait for the human — required for checkpoint/bug upstreams."
                 }
               }
             }
@@ -229,7 +229,7 @@ pub const PM_TOOL_MANIFEST: &str = r#"{
     },
     {
       "name": "pm_update_task",
-      "description": "Update task fields. Only provided fields are modified. Authorization (G1-c): the assignee, the task's creator, and the project owner may change any field (including `status` and `assignee`); anyone else gets `forbidden`. Human-only transitions MCP must NOT drive: any → `done`, `pending` → `rejected`, `submitted` → `rejected`, `done` → `in_progress` (Desktop review/board). All other legal FSM edges are allowed — including `rejected` → `pending` so a dispatcher can fix a creation-rejected card and re-queue it (that reopen resets `review_status` to `pending` and needs human approve-to-start again). Result-rejected cards may reopen without re-gating; acceptance still waits after the next submit. New `assignee` must exist in the agent directory AND already be a project member. Wrong transitions return `invalid_state_transition` with the legal target — read it instead of retrying.",
+      "description": "Update task fields (only those provided). The assignee, creator and project owner may edit; others get `forbidden`. Human-only transitions MCP must not drive: →done, →rejected, done→in_progress. `invalid_state_transition` names the legal target — read it, don't retry.",
       "inputSchema": {
         "type": "object",
         "required": ["task_id"],
@@ -239,12 +239,12 @@ pub const PM_TOOL_MANIFEST: &str = r#"{
           "description": {
             "type": "string",
             "maxLength": 4000,
-            "description": "Same brief contract as pm_create_task: the assignee reads it verbatim as its dispatch message, so ~10 lines of what to do / how it is accepted / what must not be touched, with detail cited by document path. Editing it replaces the acceptance criteria — log progress with pm_add_activity instead."
+            "description": "Editing REPLACES the acceptance criteria — log progress with pm_add_activity instead."
           },
           "type": {
             "type": "string",
             "enum": ["task", "bug", "feature", "chore", "checkpoint", "milestone"],
-            "description": "Setting type=checkpoint or type=bug changes nothing about the state machine — every submission waits for human acceptance (ADR-125 D6); the type only marks the card as a human decision point in the board."
+            "description": "checkpoint/bug only marks a human decision point on the board; every submission waits for acceptance anyway."
           },
           "status": {
             "type": "string",
@@ -253,11 +253,11 @@ pub const PM_TOOL_MANIFEST: &str = r#"{
           "priority": { "type": "string", "enum": ["low", "normal", "high", "urgent"] },
           "assignee": {
             "type": ["string", "null"],
-            "description": "agent_instance_id (UUID v4) or null to unassign. The assignee, the task's creator, and the project owner may change it (G1-c). The new assignee must exist in the agent directory (`assignee_not_found`) AND already be a member of the task's project (`assignee_not_project_member`) — reassignment is not an inspection exemption. Check with pm_get_project (members[]), invite with pm_add_project_member. Do NOT pass the package id like com.acowork.foo."
+            "description": "instance UUID or null to unassign; must be a project member. NOT the package id."
           },
           "reviewer_id": {
             "type": ["string", "null"],
-            "description": "Who accepts the result: a USER account id (human member), or null to reset to the default (follow the container owner). Same gates as pm_create_task: `reviewer_not_member` / `reviewer_not_human`."
+            "description": "Human USER id or null = container-owner default."
           },
           "due_at": {
             "type": ["string", "null"],
@@ -271,7 +271,7 @@ pub const PM_TOOL_MANIFEST: &str = r#"{
           },
           "depends_on": {
             "type": "array",
-            "description": "Replaces the task's dependency list. Referenced tasks must already exist (a dangling edge is refused, not silently kept: it would block the task forever) and the new edges must not close a cycle in the dependency graph. Dependencies are blocking — see pm_create_task.",
+            "description": "Replace the blocking set; edges must resolve and must not close a cycle.",
             "items": {
               "type": "object",
               "required": ["task_id"],
@@ -281,27 +281,27 @@ pub const PM_TOOL_MANIFEST: &str = r#"{
                   "type": "string",
                   "enum": ["blocks"],
                   "default": "blocks",
-                  "description": "Only `blocks` exists: a dependency means it blocks. Omit it and you get `blocks`."
+                  "description": "Only `blocks` (the default)."
                 },
                 "unblocks_on": {
                   "type": "string",
                   "enum": ["submitted", "approved"],
                   "default": "submitted",
-                  "description": "When this edge stops blocking. `submitted` (default): the upstream's submission releases you — work from what it published; the human's acceptance happens later and may rework it. `approved`: wait for the human; required for a `checkpoint`/`bug` upstream."
+                  "description": "`submitted` (default): upstream submission releases you. `approved`: wait for the human — required for checkpoint/bug upstreams."
                 }
               }
             }
           },
           "parent_task_id": {
             "type": ["string", "null"],
-            "description": "Move the task in the tree: a task id re-parents it under that task, null promotes it to a project root, omitting the key leaves the position alone. Cycles are rejected (you cannot move a task under its own descendant)."
+            "description": "task id re-parents, null promotes to root, omit leaves the position. Cycles rejected."
           }
         }
       }
     },
     {
       "name": "pm_claim_task",
-      "description": "Claim a task as the current agent. Transitions pending → in_progress. For an ASSIGNED task only the assignee may claim it (403 otherwise). For an UNASSIGNED task any project member may claim it, and claiming sets the assignee to you atomically (403 if you are not a member). Returns 409 `dependency_not_satisfied` when a blocking edge is not released yet (ADR-125: an upstream's *submission* releases it by default, its acceptance only when the edge says `unblocks_on: approved`). Returns 409 `review_not_approved` while an agent-created card still awaits the human's approval-to-start (ADR-125 revision 2026-12: the creation gate stands; approval happens in bulk before the flow runs, so it never stalls a chain mid-flight). Actor is taken from MCP client identity.",
+      "description": "Claim a task (pending → in_progress). Normal flow: claim → work → pm_submit_task. Only the assignee may claim an assigned task; any project member may claim an unassigned one (it becomes yours). 409 `dependency_not_satisfied` / `review_not_approved` = prerequisites unmet — report, don't retry.",
       "inputSchema": {
         "type": "object",
         "required": ["task_id"],
@@ -312,7 +312,7 @@ pub const PM_TOOL_MANIFEST: &str = r#"{
     },
     {
       "name": "pm_submit_task",
-      "description": "Submit work results for a claimed task. Transitions in_progress → submitted, which is where the human's acceptance queue starts: the task stays `submitted` (review_status=pending) until a human approves it to `done` or rejects it. Nothing in the MCP surface can approve a submission — that is the point of the gate. Put everything the reviewer needs in `text`. Deliverables that live in the doc library go in `doc_refs` (doc id `doc-…` or library path `…/技术方案/x.md`) — the doc service validates each ref at submit time and an unresolved ref fails the submission (`doc_refs_unresolved`) rather than being dropped, so the task panel can always render them as working links. There is no file-upload path from an agent: `attachment_ids` is accepted by the API but only a human can upload through the Desktop task panel.",
+      "description": "Submit results (in_progress → submitted). Only a human accepts to `done` or rejects — nothing in MCP can approve.",
       "inputSchema": {
         "type": "object",
         "required": ["task_id", "text"],
@@ -322,31 +322,31 @@ pub const PM_TOOL_MANIFEST: &str = r#"{
           "attachment_ids": {
             "type": "array",
             "items": { "type": "string" },
-            "description": "Optional attachment ids. There is no upload path from an agent (a human attaches files in the Desktop task panel), so leave this out and put what the reviewer needs in `text`."
+            "description": "No agent upload path — omit; put what the reviewer needs in `text`."
           },
           "doc_refs": {
             "type": "array",
             "items": { "type": "string", "maxLength": 512 },
             "maxItems": 50,
-            "description": "Doc-library artifacts this submission delivers: doc ids (`doc-…`) or library paths (`Projects/p-…/技术方案/x.md`). Every ref is validated against the doc service BEFORE the transition — a missing or unreadable ref returns `doc_refs_unresolved` and the task stays in_progress. What is recorded (and readable back via pm_get_task) is the resolved canonical doc id, not your input string, so a later rename or move cannot rot the link; refs naming the same document collapse into one entry. Omit (default) and the submission behaves exactly as before."
+            "description": "Delivered doc-library artifacts (doc ids or paths). Validated at submit; an unresolved ref fails the submission (`doc_refs_unresolved`), task stays in_progress."
           }
         }
       }
     },
     {
       "name": "pm_list_agents",
-      "description": "Find the `instance_id` values that `assignee` accepts (ADR-073: a UUID instance id, never a package id like com.acowork.foo). TWO MODES. With `project_id`: returns that project's agent members — the set you may actually assign work to, because the store rejects every other assignee (`assignee_not_project_member`) and the dispatch scanner can only wake an installed agent instance. Omit `project_id`: returns every agent installed on this machine — the set to *invite*, which is wider than any one project's assignable set; use it before pm_add_project_member. Human accounts that belong to the project are NOT listed as assignable (they are reachable through pm_get_project's roster, and assigning them is a Desktop-side action); when any exist the result carries `human_member_count`. `online` is ADR-085 liveness as the Gateway reports it and is informational only: dispatching to an offline agent works, the Gateway starts the target when the intent is delivered. `null` means the directory did not report it, NOT that the agent is down. `name` is the instance's own name (e.g. `SSE.Kevin`) — what a human calls this agent, what the agent calls itself, and the ONLY field that distinguishes several installs of one package; `package_name` (e.g. `SSE`), `agent_id` and `role` are package-level and identical across them. `query` filters on instance name / package_name / role / agent_id, so it drops any row whose metadata is unavailable — omit it to get the complete set. A page is at most 20 rows (10 by default); the response is an envelope with `total` / `offset` / `returned` / `has_more`, and `truncated` + `notice` (naming the offset to resume from) when the page was capped — a capped roster is NOT the whole roster. Returns 503 `directory_unavailable` ONLY in the no-project mode when the directory has not finished its first refresh: that is NOT an empty roster, retry shortly instead of concluding there is nobody to dispatch to.",
+      "description": "Find instance UUIDs valid as `assignee`. With project_id: that project's assignable members; without: every installed agent (the invitable set). `online` is informational — offline agents are started on dispatch. 503 `directory_unavailable` = retry shortly, not an empty roster. Paged ≤ 20.",
       "inputSchema": {
         "type": "object",
         "properties": {
           "project_id": {
             "type": "string",
             "pattern": "^p-[a-zA-Z0-9-]{1,62}$",
-            "description": "Scope the result to one project's members (the assignable set). Omit to list the whole local directory (the invitable set)."
+            "description": "Project members (assignable). Omit = whole local directory (invitable)."
           },
           "query": {
             "type": "string",
-            "description": "Case-insensitive substring over the instance name / package_name / role / agent_id. Use it on a large directory instead of paging; it drops rows without directory metadata."
+            "description": "Substring over instance name / package_name / role / agent_id."
           },
           "offset": { "type": "integer", "minimum": 0, "default": 0 },
           "limit": { "type": "integer", "minimum": 1, "maximum": 20, "default": 10 }
@@ -355,7 +355,7 @@ pub const PM_TOOL_MANIFEST: &str = r#"{
     },
     {
       "name": "pm_add_project_member",
-      "description": "Invite an agent instance (or a human account) into a project, which is what makes it assignable: pm_create_task rejects any assignee outside the project roster with `assignee_not_project_member`. Adding a member widens the project, so it is a governance action — only the project owner may do it (you are the owner of a project you created). Re-inviting an existing member is not an error: the response carries `already_member: true`. The newcomer also joins the project group chat.",
+      "description": "Invite an agent/user into a project — this is what makes it assignable. Owner only; idempotent (`already_member: true`).",
       "inputSchema": {
         "type": "object",
         "required": ["project_id", "instance_id"],
@@ -376,7 +376,7 @@ pub const PM_TOOL_MANIFEST: &str = r#"{
     },
     {
       "name": "pm_add_activity",
-      "description": "Append a note to a task's activity stream. This is the channel for context that must NOT overwrite the task: blockers, re-scheduling reasons, links to documents in the doc library. Editing `description` for the same purpose destroys the original acceptance criteria — comment instead. Allowed for the task's assignee, its creator, and the project owner (G1-c: the owner who adopts or reassigns a task can record why; the auto-generated `[reassign]` trail carries no reason).",
+      "description": "Append a note to a task's activity stream (blockers, reasons, doc links) — instead of editing `description`, which rewrites the acceptance criteria.",
       "inputSchema": {
         "type": "object",
         "required": ["task_id", "text"],
@@ -386,14 +386,14 @@ pub const PM_TOOL_MANIFEST: &str = r#"{
             "type": "string",
             "minLength": 1,
             "maxLength": 2000,
-            "description": "A note, not a document: where the spec lives, what was already decided, what a blocked run means — a few lines, anything longer belongs in the doc library with a link. It must not restate or overwrite the acceptance criteria (that is the task description)."
+            "description": "A few lines; anything longer belongs in the doc library with a link."
           }
         }
       }
     },
     {
       "name": "pm_list_activity",
-      "description": "Read a task's activity stream (submissions, reviews, comments), oldest first. pm_get_task only carries the LAST submission in `result`; the history lives here. Paging walks BACKWARD from the newest entry: `offset` is how many of the newest entries to skip, a page is at most 20 entries (10 by default), and `truncated` + `notice` say how to read the older ones — do not treat a truncated page as the whole history. Each entry's `text` is cut at 500 characters (flagged `text_truncated` + `text_total_chars` when it happened); the full text of a submission is `pm_get_task().result.text`.",
+      "description": "Task history (submissions/reviews/comments); pm_get_task carries only the LAST submission. Paging skips from the NEWEST; entry text cut at 500 chars.",
       "inputSchema": {
         "type": "object",
         "required": ["task_id"],
@@ -406,7 +406,7 @@ pub const PM_TOOL_MANIFEST: &str = r#"{
     },
     {
       "name": "pm_update_project",
-      "description": "Rename, re-describe, archive or complete a project. Owner only — the same rule as the REST endpoint, so an agent cannot reshape a project it does not own. `status=completed` also ends every agent task context under the project (the agents stop holding that context); `archived` makes it read-only without ending them. At least one of title / description / status must be given: a call that changes nothing is rejected rather than answered with 200.",
+      "description": "Rename / re-describe / archive / complete a project (owner only). `completed` ends agent task contexts under it; `archived` = read-only. At least one field required.",
       "inputSchema": {
         "type": "object",
         "required": ["project_id"],
