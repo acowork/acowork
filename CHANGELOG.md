@@ -17,6 +17,47 @@ Commit subjects are English, `<type>(<scope>): <summary>` — see
 
 ## [Unreleased]
 
+## [0.1.2]
+
+The first release that publishes. `v0.1.1` was tagged, but its release never
+happened: all three installer jobs failed, so nothing was ever published under
+that tag and it must not be reused.
+
+### Release builds work on all three platforms
+
+`v0.1.1` proved the packaging path only by failing — one bug per platform, each
+in code no earlier gate had compiled or run.
+
+- **macOS**: `dev/common/setup_ort.sh` normalised `uname -m` to the Linux
+  spelling `aarch64` and then asked GitHub for
+  `onnxruntime-osx-aarch64-1.22.0.tgz`. Microsoft publishes Apple Silicon as
+  `osx-arm64`, so the download 404'd before the build started.
+- **Linux**: the desktop crate did not compile at all. `linux_logind.rs` and
+  `linux_screensaver.rs` still imported `zbus::message::MessageType`, which
+  zbus 5 renamed to `zbus::message::Type`. The CI `desktop` job runs tsc and
+  vitest only, so the release build was the first thing ever to compile that
+  module.
+- **Windows**: `bundle.targets` is `all`, so the build emits an NSIS
+  `-setup.exe` and an MSI, each with its own `.sig`. `release_assets.mjs`
+  required exactly one signature and aborted after a successful 40-minute
+  build. It now picks the artifact the in-app updater can install — NSIS on
+  Windows, AppImage on Linux, `.app.tar.gz` on macOS — and still refuses to
+  guess when two unknown signatures are present.
+
+### The e2e suites fit a 4-vCPU runner
+
+`Rust workspace / Tests` failed on master with "user service never became
+ready". A 10s startup grace — a production value, sized for an idle laptop —
+was applied to fifteen Gateway e2e suites that each boot five services, four at
+a time on a four-core runner, and the supervisor's own retry turned a slow boot
+into a restart storm. The grace is now overridable with
+`ACOWORK_STARTUP_GRACE_SECS` (production still uses the constant, and only the
+e2e harnesses set the variable), and a grace timeout now carries the supervised
+child's log tail into the Gateway log, which is what identified the second
+cause: four services scanning twenty ports each from four fixed base ports
+(18081-18084) exhausted the range and died with `Address already in use`. The
+scan window is now 200 (`acowork_core::addr::PORT_SCAN_WINDOW`).
+
 ## [0.1.1]
 
 The first published release. `v0.1.0` was never cut — the tag and the release
